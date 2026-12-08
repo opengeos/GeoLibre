@@ -5,7 +5,9 @@ import {
   S2_COLLECTIONS,
   aggregateMonths,
   bandRescale,
+  cellsInView,
   filterScenes,
+  geometryBox,
   l2aArchivePart,
   monthsIn,
   onRamp,
@@ -315,5 +317,68 @@ describe("Sentinel-2 explorer composites", () => {
     assert.equal(utmProj4(32631), "+proj=utm +zone=31 +datum=WGS84 +units=m +no_defs");
     assert.equal(utmProj4(32755), "+proj=utm +zone=55 +south +datum=WGS84 +units=m +no_defs");
     assert.throws(() => utmProj4(3857));
+  });
+});
+
+describe("Sentinel-2 explorer globe culling", () => {
+  /** A square MGRS-like cell `size` degrees wide with its south-west corner at lng, lat. */
+  const cell = (id: string, lng: number, lat: number, size = 1) => ({
+    type: "Feature" as const,
+    properties: { mgrs_tile: id },
+    geometry: {
+      type: "Polygon" as const,
+      coordinates: [
+        [
+          [lng, lat],
+          [lng + size, lat],
+          [lng + size, lat + size],
+          [lng, lat + size],
+          [lng, lat],
+        ],
+      ],
+    },
+  });
+
+  it("boxes a polygon and memoizes the box on its geometry", () => {
+    const feature = cell("31UFU", 2, 48);
+    const box = geometryBox(feature.geometry);
+    assert.deepEqual(box, [2, 48, 3, 49]);
+    assert.equal(geometryBox(feature.geometry), box, "a second read reuses the first box");
+    assert.equal(geometryBox({ type: "Polygon", coordinates: [] }), null);
+  });
+
+  it("keeps the cells that meet the view and drops the rest", () => {
+    const grid = [cell("A", 0, 0), cell("B", 10, 10), cell("C", 2.5, 0.5)];
+    const { cells, tooMany } = cellsInView(grid, [0.5, 0.5, 3, 3], 10);
+    assert.equal(tooMany, false);
+    assert.deepEqual(
+      cells.map((f) => f.properties.mgrs_tile),
+      ["A", "C"],
+    );
+  });
+
+  it("returns no cells once the view holds more than the cap", () => {
+    const grid = Array.from({ length: 5 }, (_, i) => cell(`T${i}`, i, 0));
+    const capped = cellsInView(grid, [-180, -90, 180, 90], 4);
+    assert.deepEqual(capped, { cells: [], tooMany: true });
+    const fits = cellsInView(grid, [-180, -90, 180, 90], 5);
+    assert.equal(fits.cells.length, 5);
+    assert.equal(fits.tooMany, false);
+  });
+
+  it("finds cells across the antimeridian of an unwrapped view", () => {
+    // Cesium unwraps a view spanning the antimeridian to an east past 180.
+    const grid = [cell("WEST", -179.5, 0), cell("EAST", 179, 0), cell("FAR", 0, 0)];
+    const { cells } = cellsInView(grid, [178, -1, 182, 2], 10);
+    assert.deepEqual(cells.map((f) => f.properties.mgrs_tile).sort(), ["EAST", "WEST"]);
+  });
+
+  it("skips features without a geometry", () => {
+    const { cells } = cellsInView(
+      [{ type: "Feature" as const, properties: {}, geometry: null }],
+      [-180, -90, 180, 90],
+      10,
+    );
+    assert.deepEqual(cells, []);
   });
 });

@@ -12,7 +12,8 @@ import {
   type LabelStyle,
 } from "@geolibre/core";
 import { Button } from "@geolibre/ui";
-import { SKETCHES_SOURCE_KIND, TIME_SLIDER_SOURCE_KIND } from "@geolibre/plugins";
+import { SKETCHES_SOURCE_KIND } from "@geolibre/plugins/geo-editor-state";
+import { TIME_SLIDER_SOURCE_KIND } from "@geolibre/plugins/time-slider-state";
 import {
   arcgisRasterEffect,
   arcgisUnsupportedStyleSettings,
@@ -23,6 +24,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { PanelRightClose, PanelRightOpen, SlidersHorizontal } from "lucide-react";
 import { type PointerEvent as ReactPointerEvent, type RefObject, useEffect, useState } from "react";
+import { useSideSheet } from "../../hooks/useSideSheet";
 import { getAttributePropertyNames } from "../../lib/expression-inputs";
 import {
   IMPORTED_STYLE_NOTE_DURATION_MS,
@@ -57,7 +59,7 @@ import { ZoomRangeControls } from "./style-panel/ZoomRangeControls";
 
 interface StylePanelProps {
   mapControllerRef: RefObject<MapEngine | null>;
-  /** Bumped when the map (re)initializes; see {@link useQuickFilterProfiles}. */
+  /** Bumped when the map (re)initializes; see `useQuickFilterProfiles`. */
   mapReadyGeneration?: number;
   onResizeStart: (event: ReactPointerEvent<HTMLDivElement>) => void;
   /** Incremented when another part of the UI explicitly requests this panel. */
@@ -126,6 +128,8 @@ export function StylePanel({
     controlledCollapsed,
     onCollapsedChange,
   });
+  // On a narrow viewport, fold back to the rail when Layers opens after us.
+  useSideSheet("style", isCollapsed, setIsCollapsed);
   // Layers whose style suggestions the user waved off this session (#1519).
   const [dismissedSuggestions, setDismissedSuggestions] = useState<Set<string>>(() => new Set());
   // Which expression surface the shared Expression Builder is editing; null

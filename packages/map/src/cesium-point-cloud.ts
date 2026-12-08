@@ -50,12 +50,32 @@ export function isSplatTilesetUrl(url: string | undefined): boolean {
   return pointCloudSourceKind(url) === "tileset";
 }
 
+/** Per-class color and visibility override for classification rendering. */
+export interface PointCloudClassStyle {
+  color: [number, number, number];
+  visible?: boolean;
+}
+
+/** Custom style overrides keyed by ASPRS / user classification code (0-255). */
+export type PointCloudClassStyleMap = Record<number, PointCloudClassStyle>;
+
+/** Rendering color scheme for decoded/streamed Cesium point clouds. */
+export type PointCloudColorScheme = "default" | "classification";
+
 /** A decoded, reprojected point cloud ready to become primitives. */
 export interface DecodedPointCloud {
   /** `[lng, lat, height, ...]` per point, WGS84 degrees and metres. */
   positions: Float64Array;
   /** `[r, g, b, ...]` per point, 0–255, or `null` when the cloud carries no colour. */
   colors: Uint8Array | null;
+  /** Per-point ASPRS classification code (0–255), when the source carries Classification. */
+  classifications?: Uint8Array;
+  /** Original 0-based point index within the source file or octree node before noise/invalid points were dropped. */
+  sourceOffsets?: Uint32Array;
+  /** The source CRS WKT, when present. */
+  wkt?: string;
+  /** Metres per source vertical unit applied during decoding, when known. */
+  verticalScale?: number;
   count: number;
   zMin: number;
   zMax: number;
@@ -83,14 +103,23 @@ export interface CopcModule {
     ): Promise<{
       nodes: Record<
         string,
-        { pointCount: number; pointDataOffset: number; pointDataLength: number } | undefined
+        | {
+            pointCount: number;
+            pointDataOffset: number;
+            pointDataLength: number;
+          }
+        | undefined
       >;
       pages: Record<string, { pageOffset: number; pageLength: number } | undefined>;
     }>;
     loadPointDataView(
       source: string,
       copc: unknown,
-      node: { pointCount: number; pointDataOffset: number; pointDataLength: number },
+      node: {
+        pointCount: number;
+        pointDataOffset: number;
+        pointDataLength: number;
+      },
       options?: { include?: string[]; lazPerf?: unknown },
     ): Promise<{
       pointCount: number;
@@ -122,23 +151,67 @@ export interface OpenCopcOptions {
   projector?: (wkt: string | undefined) => Promise<PointCloudProjector | null>;
 }
 
-/** The dimensions every decoder reads; Classification only to drop noise. */
+/** The dimensions every decoder reads, including Classification for noise filtering and annotation. */
 const POINT_DIMENSIONS = ["X", "Y", "Z", "Red", "Green", "Blue", "Classification"];
 
 /** ASPRS low (7) and high (18) noise, which 2D viewers hide and which would stretch the height ramp. */
 const NOISE_CLASSES = new Set([7, 18]);
 
 /**
- * A per-point noise test for a decoded view, or null when the point format
- * carries no classification.
+ * ASPRS LAS 1.4 standard classification colours (0–18), matching
+ * `packages/plugins/src/plugins/point-cloud-annotation/classes.ts`.
  */
-function noiseTest(view: {
+const ASPRS_CLASS_COLORS: Readonly<Record<number, readonly [number, number, number]>> = {
+  0: [128, 128, 128],
+  1: [128, 128, 128],
+  2: [165, 113, 78],
+  3: [144, 238, 144],
+  4: [34, 139, 34],
+  5: [0, 100, 0],
+  6: [255, 165, 0],
+  7: [255, 0, 0],
+  8: [128, 128, 128],
+  9: [0, 0, 255],
+  10: [139, 90, 43],
+  11: [128, 128, 128],
+  12: [128, 128, 128],
+  13: [255, 255, 0],
+  14: [255, 200, 0],
+  15: [200, 200, 0],
+  16: [100, 100, 100],
+  17: [0, 128, 255],
+  18: [255, 0, 255],
+};
+
+const DEFAULT_CLASS_COLOR: readonly [number, number, number] = [128, 128, 128];
+
+/**
+ * Resolve the 0–255 RGB colour for an ASPRS (or custom) classification code.
+ *
+ * @param code - Classification code (0–255).
+ * @param customStyles - Optional per-code style overrides (custom classes).
+ * @returns `[r, g, b]` in 0–255.
+ */
+export function classificationColor(
+  code: number,
+  customStyles?: PointCloudClassStyleMap,
+): [number, number, number] {
+  const custom = customStyles?.[code]?.color;
+  if (custom) return [custom[0], custom[1], custom[2]];
+  const standard = ASPRS_CLASS_COLORS[code] ?? DEFAULT_CLASS_COLOR;
+  return [standard[0], standard[1], standard[2]];
+}
+
+/**
+ * Per-point Classification reader for a decoded view, or null when the point
+ * format carries no Classification dimension.
+ */
+function classificationGetter(view: {
   dimensions: Record<string, unknown>;
   getter(name: string): (index: number) => number;
-}): ((index: number) => boolean) | null {
+}): ((index: number) => number) | null {
   if (!("Classification" in view.dimensions)) return null;
-  const classification = view.getter("Classification");
-  return (index) => NOISE_CLASSES.has(classification(index));
+  return view.getter("Classification");
 }
 
 /** Heights sampled at most when estimating a cloud's height range. */
@@ -168,6 +241,21 @@ export function heightRange(
     zMin: heights[Math.floor(last * 0.01)],
     zMax: heights[Math.ceil(last * 0.99)],
   };
+}
+
+/**
+ * How far the globe moves a point cloud vertically so it sits on the ground
+ * (#3476). Without terrain the ground is the ellipsoid at 0 m, so the cloud is
+ * shifted by minus its ground height, as the 2D map's LiDAR control does with
+ * its automatic Z offset; with terrain the surveyed heights are kept.
+ *
+ * @param baseHeight - The cloud's ground height in metres, if known.
+ * @param terrain - Whether the globe draws a terrain surface.
+ * @returns The vertical shift in metres (0 when there is nothing to do).
+ */
+export function pointCloudGroundOffset(baseHeight: number | undefined, terrain: boolean): number {
+  if (terrain || typeof baseHeight !== "number" || !Number.isFinite(baseHeight)) return 0;
+  return baseHeight === 0 ? 0 : -baseHeight;
 }
 
 async function defaultLazPerf(): Promise<unknown> {
@@ -265,6 +353,7 @@ export async function openCopcSource(
       const extras = flat as Partial<Pick<LasProjector, "inverse" | "metresPerUnit">>;
       projectFlat.inverse = extras.inverse;
       projectFlat.metresPerUnit = extras.metresPerUnit;
+      projectFlat.verticalScale = zScale;
       project = projectFlat;
     } else project = null;
   } else {
@@ -283,7 +372,11 @@ export async function openCopcSource(
   const lazPerf = await (options.lazPerf ?? defaultLazPerf)();
   signal?.throwIfAborted();
 
-  type Node = { pointCount: number; pointDataOffset: number; pointDataLength: number };
+  type Node = {
+    pointCount: number;
+    pointDataOffset: number;
+    pointDataLength: number;
+  };
   type Page = { pageOffset: number; pageLength: number };
   const nodes = new Map<string, Node>();
   const pages = new Map<string, Page>();
@@ -326,6 +419,10 @@ export async function openCopcSource(
     span,
     project: projectPoint,
     counts,
+    wkt: copc.wkt,
+    ...(projectPoint.verticalScale !== undefined
+      ? { verticalScale: projectPoint.verticalScale }
+      : {}),
     loadSubtree: (key, subtreeSignal) => {
       // Concurrent refreshes share one read of a page.
       const running = subtreeLoads.get(key);
@@ -354,7 +451,7 @@ export async function openCopcSource(
         lazPerf,
       });
       nodeSignal?.throwIfAborted();
-      return decodeView(view, projectPoint);
+      return decodeView(view, projectPoint, copc.wkt);
     },
   };
 }
@@ -434,6 +531,59 @@ export function setPointCloudOpacity(collection: PointPrimitiveCollection, opaci
   }
 }
 
+/**
+ * Re-colour every primitive in a `PointPrimitiveCollection` in place according
+ * to the chosen colour scheme (`"default"` = RGB or elevation ramp;
+ * `"classification"` = ASPRS class colours with optional custom overrides and
+ * per-class visibility).
+ */
+export function recolorPointCloudCollection(
+  collection: PointPrimitiveCollection,
+  cloud: DecodedPointCloud,
+  scheme: PointCloudColorScheme,
+  opacity: number,
+  customStyles?: PointCloudClassStyleMap,
+  Cesium?: Pick<CesiumNs, "Color">,
+): void {
+  const alpha = Math.min(1, Math.max(0, opacity));
+  const ramp = getVectorColorRamp("viridis").colors;
+  const count = Math.min(collection.length, cloud.count);
+  for (let i = 0; i < count; i++) {
+    const point = collection.get(i);
+    let r: number;
+    let g: number;
+    let b: number;
+    let visible = true;
+    if (scheme === "classification") {
+      const code = cloud.classifications ? cloud.classifications[i] : 1;
+      visible = customStyles?.[code]?.visible !== false;
+      [r, g, b] = classificationColor(code, customStyles);
+    } else {
+      [r, g, b] = pointCloudColor(cloud, i, ramp);
+    }
+    if (point.show !== visible) point.show = visible;
+    const ColorCtor =
+      Cesium?.Color ??
+      (point.color && point.color.constructor && point.color.constructor !== Object
+        ? (point.color.constructor as new (
+            red: number,
+            green: number,
+            blue: number,
+            alpha: number,
+          ) => typeof point.color)
+        : null);
+    point.color = ColorCtor
+      ? new ColorCtor(r / 255, g / 255, b / 255, alpha)
+      : ({
+          ...point.color,
+          red: r / 255,
+          green: g / 255,
+          blue: b / 255,
+          alpha,
+        } as never);
+  }
+}
+
 // --- Plain LAS / LAZ -------------------------------------------------------
 
 /**
@@ -483,7 +633,9 @@ export interface LasModule {
         header: LasHeader,
       ): Promise<LasVlr[]>;
     };
-    PointData: { decompressFile(file: Uint8Array, lazPerf?: unknown): Promise<Uint8Array> };
+    PointData: {
+      decompressFile(file: Uint8Array, lazPerf?: unknown): Promise<Uint8Array>;
+    };
     View: {
       create(
         buffer: Uint8Array,
@@ -509,6 +661,8 @@ export type LasProjector = ((x: number, y: number, z: number) => [number, number
   inverse?: (lng: number, lat: number) => [number, number];
   /** Metres per horizontal source unit (≈111 320 for a geographic CRS). */
   metresPerUnit?: number;
+  /** Metres per vertical source unit applied to Z (1 for metres). */
+  verticalScale?: number;
 };
 
 /** Metres per degree, for the level-of-detail estimate on a geographic CRS. */
@@ -682,6 +836,7 @@ async function lasProjector(crs: LasCrs): Promise<LasProjector | null> {
         project.metresPerUnit = resolved.isGCS
           ? METRES_PER_DEGREE
           : (xUnit || 1) * proj4LinearUnit(definition);
+        project.verticalScale = zScale;
         return project;
       }
       geoKeyFailure = "the GeoKeys name a CRS the EPSG tables do not support";
@@ -709,6 +864,7 @@ async function lasProjector(crs: LasCrs): Promise<LasProjector | null> {
       project.metresPerUnit = /PROJ(?:CS|CRS)\[/.test(horizontal)
         ? wktHeightScale(horizontal)
         : METRES_PER_DEGREE;
+      project.verticalScale = zScale;
       return project;
     } catch {
       return null;
@@ -791,6 +947,9 @@ export async function loadLasPointCloud(
   const hasColor =
     "Red" in view.dimensions && "Green" in view.dimensions && "Blue" in view.dimensions;
   const colors = hasColor ? new Uint8Array(planned * 3) : null;
+  const getClass = classificationGetter(view);
+  const classifications = getClass ? new Uint8Array(planned) : undefined;
+  const sourceOffsets = new Uint32Array(planned);
   const x = view.getter("X");
   const y = view.getter("Y");
   const z = view.getter("Z");
@@ -799,9 +958,9 @@ export async function loadLasPointCloud(
   const b = colors ? view.getter("Blue") : null;
   const scale = (v: number) => (v > 255 ? v >> 8 : v);
   let count = 0;
-  const isNoise = noiseTest(view);
   for (let i = 0; i < view.pointCount; i += stride) {
-    if (isNoise?.(i)) continue;
+    const classCode = getClass ? getClass(i) : undefined;
+    if (classCode !== undefined && NOISE_CLASSES.has(classCode)) continue;
     const [lng, lat, height] = project(x(i), y(i), z(i));
     if (!Number.isFinite(lng) || !Number.isFinite(lat) || !Number.isFinite(height)) continue;
     positions[count * 3] = lng;
@@ -812,11 +971,23 @@ export async function loadLasPointCloud(
       colors[count * 3 + 1] = scale(g(i));
       colors[count * 3 + 2] = scale(b(i));
     }
+    if (classifications && classCode !== undefined) {
+      classifications[count] = classCode & 0xff;
+    }
+    sourceOffsets[count] = i;
     count++;
   }
   return {
     positions: count === planned ? positions : positions.subarray(0, count * 3),
     colors: colors ? (count === planned ? colors : colors.subarray(0, count * 3)) : null,
+    ...(classifications
+      ? {
+          classifications: count === planned ? classifications : classifications.subarray(0, count),
+        }
+      : {}),
+    sourceOffsets: count === planned ? sourceOffsets : sourceOffsets.subarray(0, count),
+    ...(crs.wkt ? { wkt: crs.wkt } : {}),
+    ...(project.verticalScale !== undefined ? { verticalScale: project.verticalScale } : {}),
     count,
     ...heightRange(positions, count),
     truncated: stride > 1,
@@ -831,7 +1002,12 @@ interface EptManifest {
   span?: number;
   dataType?: string;
   hierarchyType?: string;
-  srs?: { wkt?: string; authority?: string; horizontal?: string; vertical?: string };
+  srs?: {
+    wkt?: string;
+    authority?: string;
+    horizontal?: string;
+    vertical?: string;
+  };
 }
 
 /**
@@ -890,6 +1066,10 @@ export interface PointCloudOctree {
   project: LasProjector;
   /** Point counts by key, as far as the hierarchy has been read; -1 marks an unread subtree. */
   counts: Map<string, number>;
+  /** Source CRS WKT, when available. */
+  wkt?: string;
+  /** Metres per source vertical unit applied during decoding, when known. */
+  verticalScale?: number;
   /** Reads the hierarchy file for a subtree whose count is -1. */
   loadSubtree(key: string, signal?: AbortSignal): Promise<void>;
   /** Downloads and decodes one node, noise dropped, reprojected to WGS84 with heights in metres. */
@@ -967,35 +1147,40 @@ export async function openEptSource(
       POINT_DIMENSIONS,
     );
     nodeSignal?.throwIfAborted();
-    return decodeView(view, project);
+    return decodeView(view, project, crs.wkt);
   };
   return {
     cube,
     span,
     project,
     counts,
+    wkt: crs.wkt,
+    ...(project.verticalScale !== undefined ? { verticalScale: project.verticalScale } : {}),
     loadSubtree: (key, subtreeSignal) => readPage(key, subtreeSignal),
     loadNode,
   };
 }
 
-/** Every point of a decoded view, noise dropped, reprojected; used per EPT node. */
-function decodeView(view: LasPointView, project: LasProjector): DecodedPointCloud {
+/** Every point of a decoded view, noise dropped, reprojected; used per EPT/COPC node. */
+function decodeView(view: LasPointView, project: LasProjector, wkt?: string): DecodedPointCloud {
   const positions = new Float64Array(view.pointCount * 3);
   const hasColor =
     "Red" in view.dimensions && "Green" in view.dimensions && "Blue" in view.dimensions;
   const colors = hasColor ? new Uint8Array(view.pointCount * 3) : null;
+  const getClass = classificationGetter(view);
+  const classifications = getClass ? new Uint8Array(view.pointCount) : undefined;
+  const sourceOffsets = new Uint32Array(view.pointCount);
   const x = view.getter("X");
   const y = view.getter("Y");
   const z = view.getter("Z");
   const r = colors ? view.getter("Red") : null;
   const g = colors ? view.getter("Green") : null;
   const b = colors ? view.getter("Blue") : null;
-  const isNoise = noiseTest(view);
   const scale8 = (v: number) => (v > 255 ? v >> 8 : v);
   let count = 0;
   for (let i = 0; i < view.pointCount; i++) {
-    if (isNoise?.(i)) continue;
+    const classCode = getClass ? getClass(i) : undefined;
+    if (classCode !== undefined && NOISE_CLASSES.has(classCode)) continue;
     const [lng, lat, height] = project(x(i), y(i), z(i));
     if (!Number.isFinite(lng) || !Number.isFinite(lat) || !Number.isFinite(height)) continue;
     positions[count * 3] = lng;
@@ -1006,11 +1191,24 @@ function decodeView(view: LasPointView, project: LasProjector): DecodedPointClou
       colors[count * 3 + 1] = scale8(g(i));
       colors[count * 3 + 2] = scale8(b(i));
     }
+    if (classifications && classCode !== undefined) {
+      classifications[count] = classCode & 0xff;
+    }
+    sourceOffsets[count] = i;
     count++;
   }
   return {
     positions: count === view.pointCount ? positions : positions.subarray(0, count * 3),
     colors: colors ? (count === view.pointCount ? colors : colors.subarray(0, count * 3)) : null,
+    ...(classifications
+      ? {
+          classifications:
+            count === view.pointCount ? classifications : classifications.subarray(0, count),
+        }
+      : {}),
+    sourceOffsets: count === view.pointCount ? sourceOffsets : sourceOffsets.subarray(0, count),
+    ...(wkt ? { wkt } : {}),
+    ...(project.verticalScale !== undefined ? { verticalScale: project.verticalScale } : {}),
     count,
     ...heightRange(positions, count),
     truncated: false,

@@ -1,4 +1,5 @@
 import type { QuickFilterDateKind, QuickFilterKind } from "@geolibre/core";
+import { typicalRange } from "./typical-range";
 
 /**
  * Field profiling for quick filters (issue #2114): decide which control a
@@ -16,7 +17,7 @@ import type { QuickFilterDateKind, QuickFilterKind } from "@geolibre/core";
  * checkboxes if that is what the question calls for.
  */
 
-/** A distinct value of a field, with how many sampled features carry it. */
+/** A distinct value of a field, with how many inspected features carry it. */
 export interface QuickFilterValueCount {
   value: string | number | boolean;
   count: number;
@@ -36,9 +37,27 @@ export interface QuickFilterFieldProfile {
   values: QuickFilterValueCount[];
   /** Distinct values exceeded the cap, so `values` is not the whole set. */
   valuesTruncated: boolean;
+  /**
+   * Inspected features with no value for this field: a missing property,
+   * `null`, or an empty string. These are left out of `values`, and the value
+   * list offers them as one "(blank)" option, matching the Dashboard charts.
+   * Counted over the inspected features only (see {@link sampled}), so on a
+   * layer past the profile limit it covers that sample, not the whole layer.
+   */
+  blankCount: number;
   /** Numeric extent, present for a field that supports a range control. */
   min?: number;
   max?: number;
+  /**
+   * Set when a few outliers stretch the numeric extent far past where the
+   * values typically fall (#3455): the 1st–99th percentile the range slider
+   * scales to, and how many values lie below and above it. Absent for a field
+   * without outliers, whose slider spans `min`–`max` exactly. Like `min`,
+   * `max` and {@link blankCount}, it covers the inspected features only (see
+   * {@link sampled}), so on a layer past the profile limit the below/above
+   * counts are counts within that sample.
+   */
+  typical?: { min: number; max: number; below: number; above: number };
   /** How a date field stores its values, and its `YYYY-MM-DD` extent. */
   dateKind?: QuickFilterDateKind;
   minDate?: string;
@@ -48,19 +67,60 @@ export interface QuickFilterFieldProfile {
   present: number;
 }
 
-export interface ProfileQuickFilterOptions {
-  /** Features to inspect. Defaults to {@link SAMPLE_LIMIT}. */
+export interface ProfileQuickFilterOptions<T = Record<string, unknown> | null | undefined> {
+  /** Features to inspect. Defaults to {@link PROFILE_LIMIT}. */
   sampleLimit?: number;
   /** Field names to skip (geometry helpers, tracking columns, …). */
   exclude?: readonly string[];
+  /**
+   * Profile only these fields instead of every field. A quick filter needs the
+   * profile of the one field it is on, so asking for that field alone costs a
+   * property read per feature rather than a tally of the whole attribute table.
+   * A requested field that no inspected record carries is profiled as all
+   * blank (`present: 0`, `blankCount` = every inspected record), the same as
+   * a field that is null everywhere. With no records to inspect, no field
+   * gets a profile.
+   */
+  fields?: readonly string[];
+  /**
+   * How to reach a record's property bag. Lets a caller hand over its features
+   * as they are instead of first mapping them to a second array of bags.
+   */
+  properties?: (record: T) => Record<string, unknown> | null | undefined;
 }
 
 /**
- * Features inspected per layer. A profile is a picture of the data, not a
- * census: a few thousand features settle the value list and the extents for
- * every real dataset, and reading more would stall the panel on a large layer.
+ * A pass over a layer's records that can be run a slice at a time, so a caller
+ * can keep it off the render path and yield to the event loop between slices.
  */
-const SAMPLE_LIMIT = 5000;
+export interface QuickFilterScan {
+  /**
+   * Read records until the pass is complete or `shouldYield` asks for a break.
+   *
+   * @param shouldYield - Polled every {@link SCAN_YIELD_INTERVAL} records;
+   *   return `true` to stop the slice. Omit to run to completion.
+   * @returns `true` once every record within the sample limit has been read.
+   */
+  step(shouldYield?: () => boolean): boolean;
+  /** One profile per scanned field, in first-seen order. Call once the scan is done. */
+  profiles(): QuickFilterFieldProfile[];
+  /**
+   * Every field name seen, in first-seen order, when the scan was created with
+   * `names: true`. Not narrowed by `fields` or `exclude`.
+   */
+  fieldNames(): string[];
+}
+
+/**
+ * Features inspected per layer by default. The value counts are shown next to
+ * each checkbox and the numeric/date extents bound the range sliders, so the
+ * profile reads every feature of an ordinary layer (as the attribute table's
+ * column explorer does) rather than presenting a sample as totals. At this
+ * many features a pass over a wide attribute table already takes about half a
+ * second, so a larger layer is profiled from its first {@link PROFILE_LIMIT}
+ * features and the panel says so (see `useQuickFilterProfiles`).
+ */
+const PROFILE_LIMIT = 50_000;
 
 /**
  * Distinct values past which a field is not offered as checkboxes. A list this
@@ -144,6 +204,12 @@ interface FieldTally {
   maxEpochMagnitude: number;
   counts: Map<string | number | boolean, number>;
   distinctOverflow: boolean;
+  /**
+   * Every numeric value, for the percentiles a range control scales to. Dropped
+   * (set to `null`) at the first value that is not numeric, since only an
+   * all-numeric field offers a range.
+   */
+  numericValues: number[] | null;
 }
 
 function newTally(): FieldTally {
@@ -164,6 +230,7 @@ function newTally(): FieldTally {
     maxEpochMagnitude: 0,
     counts: new Map(),
     distinctOverflow: false,
+    numericValues: [],
   };
 }
 
@@ -177,6 +244,7 @@ function tallyValue(tally: FieldTally, value: unknown): void {
     else tally.strings += 1;
     tally.min = Math.min(tally.min, numeric);
     tally.max = Math.max(tally.max, numeric);
+    tally.numericValues?.push(numeric);
     const magnitude = Math.abs(numeric);
     if (magnitude >= EPOCH_SECONDS_MIN) {
       // Only a clearly epoch-scale number is a timestamp candidate. A bare
@@ -189,6 +257,7 @@ function tallyValue(tally: FieldTally, value: unknown): void {
       tally.maxEpochMs = Math.max(tally.maxEpochMs, ms);
     }
   } else if (typeof value === "string") {
+    tally.numericValues = null;
     tally.strings += 1;
     const trimmed = value.trim();
     const isDateOnly = ISO_DATE_ONLY.test(trimmed);
@@ -202,8 +271,10 @@ function tallyValue(tally: FieldTally, value: unknown): void {
       }
     }
   } else if (typeof value === "boolean") {
+    tally.numericValues = null;
     tally.booleans += 1;
   } else {
+    tally.numericValues = null;
     // Nested objects and arrays cannot be compared by any of the controls.
     tally.others += 1;
     return;
@@ -249,11 +320,16 @@ function profileFromTally(
   const availableKinds: QuickFilterKind[] = [];
   if (isDate) availableKinds.push("date");
   if (allNumbers && !isEpochDate) availableKinds.push("range");
-  if (canEnumerate) availableKinds.push("categorical");
-  if (tally.strings > 0) availableKinds.push("text");
+  // A sample with no values at all still has blanks to pick, so it is offered
+  // as checkboxes holding just "(blank)": the first features of a large layer
+  // can all be blank while later ones carry values.
+  if (canEnumerate || (present === 0 && sampled > 0)) availableKinds.push("categorical");
   // A field of nothing but nested values (or one with no values at all) still
-  // offers a text match, so it is never listed with no way to filter it.
-  if (availableKinds.length === 0) availableKinds.push("text");
+  // offers a text match, so it is never listed with no way to filter it. That
+  // stays true for a blank-only sample, which is still *suggested* as text.
+  if (tally.strings > 0 || present === 0 || availableKinds.length === 0) {
+    availableKinds.push("text");
+  }
 
   // A numeric field is always *suggested* as a range: guessing that a small set
   // of numbers is a code rather than a measure gets it wrong as often as right
@@ -282,6 +358,10 @@ function profileFromTally(
     availableKinds,
     values,
     valuesTruncated: tally.distinctOverflow,
+    // Every inspected feature that did not count toward `present`: the ones
+    // without the property at all are never tallied, and an empty value is
+    // tallied as absent (see `tallyField`).
+    blankCount: Math.max(0, sampled - present),
     sampled,
     present,
   };
@@ -289,6 +369,15 @@ function profileFromTally(
   if (availableKinds.includes("range")) {
     profile.min = tally.min;
     profile.max = tally.max;
+    const range = tally.numericValues ? typicalRange(tally.numericValues) : null;
+    if (range?.clipped) {
+      profile.typical = {
+        min: range.low,
+        max: range.high,
+        below: range.below,
+        above: range.above,
+      };
+    }
   }
   if (isDate) {
     profile.dateKind = isIsoDate
@@ -303,35 +392,108 @@ function profileFromTally(
 }
 
 /**
- * Profile every field across a sample of feature property bags.
+ * Records read between two `shouldYield` polls of a {@link QuickFilterScan}.
+ * Small enough that a wide attribute table cannot run far past a caller's time
+ * budget between polls; a poll is one clock read, so it costs next to nothing.
+ */
+const SCAN_YIELD_INTERVAL = 128;
+
+const hasOwn = Object.prototype.hasOwnProperty;
+
+/**
+ * Start a resumable pass over a layer's records.
+ *
+ * With `fields`, only those fields are tallied; without it, every field is
+ * (minus `exclude`). With `names`, the pass also collects every field name it
+ * sees, which is all the "Add a filter" menu needs until a field is picked: a
+ * scan created with `fields: []` and `names: true` lists the fields without
+ * tallying a single value.
+ *
+ * @param records - The layer's records, in sample order.
+ * @param options - Sample size, the fields to profile or skip, how to reach a
+ *   record's properties, and whether to collect field names.
+ * @returns The scan, not yet started.
+ */
+export function createQuickFilterScan<T = Record<string, unknown> | null | undefined>(
+  records: readonly T[],
+  options: ProfileQuickFilterOptions<T> & { names?: boolean } = {},
+): QuickFilterScan {
+  const limit = Math.max(0, options.sampleLimit ?? PROFILE_LIMIT);
+  const excluded = new Set(options.exclude ?? []);
+  const wanted = options.fields
+    ? [...new Set(options.fields)].filter((field) => !excluded.has(field))
+    : null;
+  const propertiesOf = options.properties;
+  const names = options.names ? new Set<string>() : null;
+  const tallies = new Map<string, FieldTally>();
+  const inspected = Math.min(records.length, limit);
+  // Every requested field gets a tally up front, so a field that no inspected
+  // record carries is profiled as all blank (its features match "(blank)")
+  // instead of dropped. A saved filter on a field the current sample lacks
+  // still offers the "(blank)" option, like a field that is null everywhere.
+  // With no records there is nothing to count, and no profile.
+  if (wanted && inspected > 0) for (const field of wanted) tallies.set(field, newTally());
+  let index = 0;
+
+  const tallyField = (field: string, value: unknown): void => {
+    let tally = tallies.get(field);
+    if (!tally) tallies.set(field, (tally = newTally()));
+    if (!isEmptyValue(value)) tallyValue(tally, value);
+  };
+
+  return {
+    step(shouldYield) {
+      while (index < inspected) {
+        const record = records[index];
+        index += 1;
+        const properties = propertiesOf
+          ? propertiesOf(record)
+          : (record as Record<string, unknown> | null | undefined);
+        if (properties) {
+          if (wanted) {
+            if (names) for (const field of Object.keys(properties)) names.add(field);
+            for (const field of wanted) {
+              if (hasOwn.call(properties, field)) tallyField(field, properties[field]);
+            }
+          } else {
+            for (const [field, value] of Object.entries(properties)) {
+              names?.add(field);
+              if (!excluded.has(field)) tallyField(field, value);
+            }
+          }
+        }
+        if (index % SCAN_YIELD_INTERVAL === 0 && index < inspected && shouldYield?.()) {
+          return false;
+        }
+      }
+      return true;
+    },
+    profiles() {
+      return [...tallies.entries()].map(([field, tally]) =>
+        profileFromTally(field, tally, inspected),
+      );
+    },
+    fieldNames() {
+      return names ? [...names] : [];
+    },
+  };
+}
+
+/**
+ * Profile fields across feature property bags in one synchronous pass.
  *
  * @param records - Feature property bags, in sample order. Tile-backed layers
  *   pass whatever is currently loaded; GeoJSON layers pass their features.
- * @param options - Sample size and fields to skip.
+ * @param options - Sample size, and the fields to profile or skip.
  * @returns One profile per field, in first-seen order.
  */
-export function profileQuickFilterFields(
-  records: readonly (Record<string, unknown> | null | undefined)[],
-  options: ProfileQuickFilterOptions = {},
+export function profileQuickFilterFields<T = Record<string, unknown> | null | undefined>(
+  records: readonly T[],
+  options: ProfileQuickFilterOptions<T> = {},
 ): QuickFilterFieldProfile[] {
-  const limit = Math.max(0, options.sampleLimit ?? SAMPLE_LIMIT);
-  const excluded = new Set(options.exclude ?? []);
-  const tallies = new Map<string, FieldTally>();
-  const inspected = Math.min(records.length, limit);
-
-  for (let index = 0; index < inspected; index += 1) {
-    const properties = records[index];
-    if (!properties) continue;
-    for (const [field, value] of Object.entries(properties)) {
-      if (excluded.has(field)) continue;
-      let tally = tallies.get(field);
-      if (!tally) tallies.set(field, (tally = newTally()));
-      if (isEmptyValue(value)) continue;
-      tallyValue(tally, value);
-    }
-  }
-
-  return [...tallies.entries()].map(([field, tally]) => profileFromTally(field, tally, inspected));
+  const scan = createQuickFilterScan(records, options);
+  scan.step();
+  return scan.profiles();
 }
 
-export const QUICK_FILTER_SAMPLE_LIMIT = SAMPLE_LIMIT;
+export const QUICK_FILTER_PROFILE_LIMIT = PROFILE_LIMIT;

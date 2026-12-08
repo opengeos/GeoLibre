@@ -1,6 +1,15 @@
 import { addProtocol, config } from "maplibre-gl";
-import { FileSource, PMTiles, Protocol } from "pmtiles";
-import { PMTILES_PROTOCOL, remotePMTilesArchive } from "./pmtiles-layer";
+import {
+  FileSource,
+  FetchSource,
+  PMTiles,
+  Protocol,
+  SharedPromiseCache,
+  type Cache,
+  type DecompressFunc,
+  type Source,
+} from "pmtiles";
+import { PMTILES_PROTOCOL, remotePMTilesArchive, stripPMTilesProtocol } from "./pmtiles-layer";
 
 // The process-wide `pmtiles://` archive registry.
 //
@@ -69,6 +78,41 @@ export function registerPMTilesArchive(key: string, bytes: Uint8Array): string {
 }
 
 /**
+ * Registers an archive read through a caller-supplied byte source under the
+ * source's key, so a store layer whose URL is that key draws through it instead
+ * of the default `FetchSource`. The MCP map preview uses this to route every
+ * range read through its consent-gated server tool. Freed like an in-memory
+ * archive, by {@link unregisterPMTilesArchive}.
+ *
+ * @param source The byte source; `getKey()` is the archive URL, with or without `pmtiles://`.
+ * @param options Optional payload decoder and cache (the cache owns directory decompression).
+ * @returns The `pmtiles://<key>` URL MapLibre requests tiles under.
+ */
+export function registerPMTilesSource(
+  source: Source,
+  options: { decompress?: DecompressFunc; cache?: Cache } = {},
+): string {
+  const protocol = getSharedPMTilesProtocol();
+  if (!isMapLibreProtocolRegistered()) {
+    addProtocol(PMTILES_PROTOCOL, protocol.tile);
+  }
+  const name = stripPMTilesProtocol(source.getKey());
+  const cache =
+    options.cache ??
+    (options.decompress
+      ? new SharedPromiseCache(undefined, undefined, options.decompress)
+      : undefined);
+  protocol.tiles.set(name, new PMTiles(source, cache, options.decompress));
+  getRegisteredPMTilesArchiveKeys().add(name);
+  return `${PMTILES_PROTOCOL}://${name}`;
+}
+
+/** Register a range-backed archive whose lifetime the caller explicitly owns. */
+export function registerPMTilesRangeSource(url: string): string {
+  return registerPMTilesSource(new FetchSource(stripPMTilesProtocol(url)));
+}
+
+/**
  * Frees an in-memory archive registered by {@link registerPMTilesArchive}.
  *
  * Only keys this module registered are removed, so passing a remote
@@ -79,7 +123,18 @@ export function unregisterPMTilesArchive(key: string): boolean {
   const name = stripPMTilesProtocol(key);
   const registered = getRegisteredPMTilesArchiveKeys();
   if (!registered.has(name)) return false;
-  registered.delete(name);
+  return unregisterPMTilesSource(name);
+}
+
+/**
+ * Release an explicitly owned source, including a range-backed native archive.
+ * The owner must first remove its live layer references. Unlike the guarded
+ * in-memory cleanup above, this also drops a FetchSource recreated by another
+ * layer after an earlier layer removal cleared the registration key.
+ */
+export function unregisterPMTilesSource(key: string): boolean {
+  const name = stripPMTilesProtocol(key);
+  getRegisteredPMTilesArchiveKeys().delete(name);
   return getSharedPMTilesProtocol().tiles.delete(name);
 }
 
@@ -87,6 +142,12 @@ export function unregisterPMTilesArchive(key: string): boolean {
  * a caller decide between reusing it and reloading its bytes from disk. */
 export function hasPMTilesArchive(key: string): boolean {
   return getRegisteredPMTilesArchiveKeys().has(stripPMTilesProtocol(key));
+}
+
+/** Look up a caller-registered archive without creating a remote FetchSource. */
+export function getRegisteredPMTilesArchive(key: string): PMTiles | undefined {
+  if (!hasPMTilesArchive(key)) return undefined;
+  return getSharedPMTilesProtocol().tiles.get(stripPMTilesProtocol(key));
 }
 
 /**
@@ -145,10 +206,4 @@ function isMapLibreProtocolRegistered(): boolean {
       }
     ).REGISTERED_PROTOCOLS?.[PMTILES_PROTOCOL],
   );
-}
-
-function stripPMTilesProtocol(url: string): string {
-  return url.startsWith(`${PMTILES_PROTOCOL}://`)
-    ? url.slice(`${PMTILES_PROTOCOL}://`.length)
-    : url;
 }

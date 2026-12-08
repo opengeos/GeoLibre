@@ -1,5 +1,11 @@
-import type { DashboardWidget, IndicatorAggregation } from "@geolibre/core";
-import { MAX_DASHBOARD_COLUMNS, MIN_DASHBOARD_COLUMNS, useAppStore } from "@geolibre/core";
+import type { DashboardWidget } from "@geolibre/core";
+import {
+  createLayerSliceSelector,
+  MAX_DASHBOARD_COLUMNS,
+  MIN_DASHBOARD_COLUMNS,
+  useAppStore,
+  useLayerSlices,
+} from "@geolibre/core";
 import { Button, Select } from "@geolibre/ui";
 import {
   ChevronLeft,
@@ -15,9 +21,10 @@ import {
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  computeIndicator,
   distinctCategoryValues,
   filterRowsBySelections,
-  numericValues,
+  sortRowsByField,
   type CategorySelection,
   type ChartRow,
   type ChartType,
@@ -38,39 +45,6 @@ const MIN_DASHBOARD_ROW_HEIGHT = 200;
 // and does not re-run its filter memo on every render.
 const EMPTY_SELECTION: string[] = [];
 const EMPTY_SELECTIONS: CategorySelection[] = [];
-
-/** Compute the indicator value from layer data and an aggregation. Returns
- * null when there is no numeric data to aggregate. Count works on any layer. */
-function computeIndicator(
-  rows: ChartRow[],
-  field: string | undefined,
-  aggregation: IndicatorAggregation,
-): number | null {
-  if (aggregation === "count") {
-    return rows.length;
-  }
-  if (!field) return null;
-  // Reuse the shared coercion so numeric strings count, as they do in the charts.
-  const values = numericValues(rows, field);
-  if (values.length === 0) return null;
-  switch (aggregation) {
-    case "sum":
-      return values.reduce((a, b) => a + b, 0);
-    case "mean":
-      return values.reduce((a, b) => a + b, 0) / values.length;
-    case "min":
-      return Math.min(...values);
-    case "max":
-      return Math.max(...values);
-    case "median": {
-      const sorted = [...values].sort((a, b) => a - b);
-      const mid = Math.floor(sorted.length / 2);
-      return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-    }
-    default:
-      return null;
-  }
-}
 
 /** Format a number for display in the indicator tile. Large numbers get
  * locale-aware grouping; small numbers keep up to 2 decimal places. */
@@ -98,6 +72,15 @@ function widgetToSpec(widget: DashboardWidget, type: ChartType): ChartSpec {
 }
 
 /**
+ * Layers that expose chartable attributes, as the `{ id, name }` the widget
+ * editor's layer picker lists.
+ */
+const selectChartableLayers = () =>
+  createLayerSliceSelector((layer) =>
+    isChartableLayer(layer) ? { id: layer.id, name: layer.name } : null,
+  );
+
+/**
  * The Dashboard panel: a bottom-docked, resizable strip of chart widgets, each
  * bound to a layer and field(s), in the spirit of CARTO Builder / Foursquare
  * Studio (issue #401). Widgets are stored in the project, so a dashboard
@@ -108,7 +91,6 @@ function widgetToSpec(widget: DashboardWidget, type: ChartType): ChartSpec {
 export function DashboardPanel() {
   const { t } = useTranslation();
   const widgets = useAppStore((s) => s.widgets);
-  const layers = useAppStore((s) => s.layers);
   const columns = useAppStore((s) => s.dashboardColumns);
   const setDashboardOpen = useAppStore((s) => s.setDashboardOpen);
   const setDashboardColumns = useAppStore((s) => s.setDashboardColumns);
@@ -175,13 +157,7 @@ export function DashboardPanel() {
   }, [widgets, selections]);
 
   // Layers that expose chartable attributes, for the editor's layer picker.
-  const chartableLayers = useMemo(
-    () =>
-      layers
-        .filter((layer) => isChartableLayer(layer))
-        .map((layer) => ({ id: layer.id, name: layer.name })),
-    [layers],
-  );
+  const chartableLayers = useLayerSlices(useMemo(selectChartableLayers, []));
 
   const startResize = (event: ReactMouseEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -280,7 +256,8 @@ export function DashboardPanel() {
     <section
       ref={sectionRef}
       style={isCollapsed ? undefined : { height }}
-      className="relative flex shrink-0 flex-col border-t bg-card"
+      data-collapsed={isCollapsed || undefined}
+      className="geolibre-bottom-panel relative flex shrink-0 flex-col border-t bg-card"
     >
       {!isCollapsed ? (
         <div
@@ -454,6 +431,18 @@ function WidgetCard({
   const rows = useMemo(
     () => (widget.type === "selector" ? data.rows : filterRowsBySelections(data.rows, selections)),
     [data.rows, selections, widget.type],
+  );
+  // The list widget's rows in display order. Memoized so an unrelated re-render
+  // does not re-sort the whole layer just to show the first few rows.
+  const listRows = useMemo(
+    () =>
+      widget.type === "list"
+        ? sortRowsByField(rows, widget.sortBy, widget.sortDir ?? "desc").slice(
+            0,
+            widget.limit ?? 20,
+          )
+        : [],
+    [rows, widget.type, widget.sortBy, widget.sortDir, widget.limit],
   );
   const result = useMemo(
     () =>
@@ -647,41 +636,15 @@ function WidgetCard({
             }
             // `rows` is the outer memo: already narrowed by the selectors on
             // this layer, so a list cross-filters like every other widget.
-            const sortBy = widget.sortBy;
-            const sortDir = widget.sortDir ?? "desc";
-            const limit = widget.limit ?? 20;
-
-            // Sort rows if sortBy is set.
-            let sorted = rows;
-            if (sortBy) {
-              sorted = [...rows].sort((a, b) => {
-                const av = (a as unknown as Record<string, unknown>)[sortBy];
-                const bv = (b as unknown as Record<string, unknown>)[sortBy];
-                // Numeric comparison if both values are numbers.
-                const an = Number(av);
-                const bn = Number(bv);
-                if (Number.isFinite(an) && Number.isFinite(bn) && an !== bn) {
-                  return sortDir === "asc" ? an - bn : bn - an;
-                }
-                // Fall back to string comparison.
-                const as = String(av ?? "");
-                const bs = String(bv ?? "");
-                return sortDir === "asc" ? as.localeCompare(bs) : bs.localeCompare(as);
-              });
-            }
-
-            return (
-              <ListTable
-                fields={widget.listFields}
-                rows={sorted.slice(0, limit) as unknown as Record<string, unknown>[]}
-              />
-            );
+            return <ListTable fields={widget.listFields} rows={listRows} />;
           })()}
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col [&>svg]:min-h-0 [&>svg]:flex-1">
+        <div className="flex min-h-0 flex-1 flex-col">
+          {/* `fill` draws the chart at this column's measured size (less the
+              caption), so labels stay readable in a small card. */}
           {data.hasData && result ? (
-            <ChartView result={result} color={widget.color} />
+            <ChartView result={result} color={widget.color} fill />
           ) : (
             <p className="flex flex-1 items-center justify-center py-4 text-center text-xs text-muted-foreground">
               {t("dashboard.noData")}
@@ -772,8 +735,8 @@ function SelectorValues({
 
 /** Renders the list widget body: a compact scrollable HTML table showing the
  * selected columns for the top-N features (by sortBy/sortDir, limited by limit).
- * Like the selector, this does not yet participate in cross-filtering. */
-function ListTable({ fields, rows }: { fields: string[]; rows: Record<string, unknown>[] }) {
+ * Each row is a `{ properties }` bag, so cells read from `row.properties`. */
+function ListTable({ fields, rows }: { fields: string[]; rows: ChartRow[] }) {
   return (
     <table className="w-full border-collapse text-xs">
       <thead>
@@ -781,7 +744,7 @@ function ListTable({ fields, rows }: { fields: string[]; rows: Record<string, un
           {fields.map((f) => (
             <th
               key={f}
-              className="border-b border-border px-1.5 py-1 text-left font-medium text-muted-foreground"
+              className="border-b border-border px-1.5 py-1 text-start font-medium text-muted-foreground"
             >
               {f}
             </th>
@@ -792,7 +755,7 @@ function ListTable({ fields, rows }: { fields: string[]; rows: Record<string, un
         {rows.map((row, i) => (
           <tr key={i} className="hover:bg-muted/50">
             {fields.map((f) => {
-              const v = row[f];
+              const v = row.properties[f];
               return (
                 <td key={f} className="border-b border-border/50 px-1.5 py-0.5">
                   {v === null || v === undefined ? "" : String(v)}

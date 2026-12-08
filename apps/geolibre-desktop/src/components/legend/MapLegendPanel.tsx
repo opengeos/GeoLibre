@@ -20,8 +20,8 @@ import {
   useLayersWhen,
 } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
-import { colormapColors, warmColormapColors } from "@geolibre/plugins";
-import { cn } from "@geolibre/ui";
+import { colormapColors, warmColormapColors } from "@geolibre/plugins/colormap-colors";
+import { cn, Select } from "@geolibre/ui";
 import {
   ArrowDown,
   ArrowUp,
@@ -650,7 +650,9 @@ export function MapLegendPanel({
           </button>
           <label className="flex items-center gap-2 text-[10px] text-muted-foreground">
             {t("legendPanel.position")}
-            <select
+            <Select
+              compact
+              className="flex-1"
               value={position}
               onChange={(event) =>
                 commit({
@@ -658,14 +660,13 @@ export function MapLegendPanel({
                   panelPosition: event.target.value as LegendPanelPosition,
                 })
               }
-              className="h-6 flex-1 rounded-sm border border-input bg-background px-1 text-xs text-foreground focus-visible:outline-none"
             >
               {POSITIONS.map((corner) => (
                 <option key={corner} value={corner}>
                   {t(`legendPanel.positions.${corner}`)}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
         </div>
       )}
@@ -687,8 +688,10 @@ export function MapLegendPanel({
             onKeyDown={(event) => {
               if (stepResize("right", event.key)) event.preventDefault();
             }}
+            // eslint-disable-next-line local/no-physical-tailwind -- the resize grips' drag math and cursors are physical corners.
             className="absolute bottom-0 right-0 z-10 h-6 w-6 cursor-nwse-resize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
+            {/* eslint-disable-next-line local/no-physical-tailwind -- the resize grips' drag math and cursors are physical corners. */}
             <span className="absolute bottom-1 right-1 h-2 w-2 border-b-2 border-r-2 border-muted-foreground/60" />
           </div>
           <div
@@ -701,8 +704,10 @@ export function MapLegendPanel({
             onKeyDown={(event) => {
               if (stepResize("left", event.key)) event.preventDefault();
             }}
+            // eslint-disable-next-line local/no-physical-tailwind -- the resize grips' drag math and cursors are physical corners.
             className="absolute bottom-0 left-0 z-10 h-6 w-6 cursor-nesw-resize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
+            {/* eslint-disable-next-line local/no-physical-tailwind -- the resize grips' drag math and cursors are physical corners. */}
             <span className="absolute bottom-1 left-1 h-2 w-2 border-b-2 border-l-2 border-muted-foreground/60" />
           </div>
         </>

@@ -1,3 +1,5 @@
+import { createStyleLayerEvaluator, type StyleGeometryKind } from "@geolibre/core";
+import type { Feature, Geometry } from "geojson";
 import type {
   AddLayerObject,
   CustomLayerInterface,
@@ -51,6 +53,17 @@ export interface ShadowStyleMethods {
   getFilter: (layerId: string) => FilterSpecification | undefined;
   getStyle: () => StyleSpecification;
   isStyleLoaded: () => boolean;
+  querySourceFeatures: (
+    sourceId: string,
+    params?: { sourceLayer?: string; filter?: FilterSpecification },
+  ) => Array<{
+    type: "Feature";
+    id: string | number | undefined;
+    properties: Record<string, unknown>;
+    geometry: Geometry;
+    source: string;
+    state: Record<string, never>;
+  }>;
 }
 
 /**
@@ -62,6 +75,10 @@ export interface ShadowStyleMethods {
 export interface ShadowStyleHost {
   fire: (type: string, data?: Record<string, unknown>) => void;
   self: () => unknown;
+  /** Called synchronously when a source is added, removed, or has `setData` invoked. */
+  onSourceDataChange?: (sourceId: string) => void;
+  /** Optional resolver for externally loaded source data (such as cached URL-backed GeoJSON). */
+  resolveSourceData?: (sourceId: string, spec: Record<string, unknown>) => unknown;
 }
 
 /**
@@ -83,7 +100,10 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
    * it; unlike `getStyle`, which a control may mutate, the caller must not
    * edit it. Not a MapLibre method: keep it off the map facade.
    */
-  peek: () => { sources: Record<string, Record<string, unknown>>; layers: LayerSpecification[] };
+  peek: () => {
+    sources: Record<string, Record<string, unknown>>;
+    layers: LayerSpecification[];
+  };
 } {
   const sources = new Map<string, Record<string, unknown>>();
   const layers: LayerSpecification[] = [];
@@ -94,7 +114,11 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
   const changed = (sourceId?: string) => {
     if (sourceId !== undefined)
       queueMicrotask(() =>
-        host.fire("sourcedata", { dataType: "source", sourceId, isSourceLoaded: true }),
+        host.fire("sourcedata", {
+          dataType: "source",
+          sourceId,
+          isSourceLoaded: true,
+        }),
       );
     if (changeQueued) return;
     changeQueued = true;
@@ -117,12 +141,13 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
   };
 
   const sourceView = (id: string, spec: Record<string, unknown>): ShadowSource => {
-    const update = (patch: Record<string, unknown>) => {
+    const update = (patch: Record<string, unknown>, dataChanged = false) => {
       // Merge into the recorded spec, not the one this view was built from; a
       // view of a removed source is detached, as a removed MapLibre source is.
       const current = sources.get(id);
       if (!current) return sourceView(id, spec);
       sources.set(id, { ...current, ...patch });
+      if (dataChanged) host.onSourceDataChange?.(id);
       changed(id);
       return sourceView(id, sources.get(id)!);
     };
@@ -132,7 +157,7 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
       type: String(spec.type),
       // The live entry, as a held MapLibre source reflects later edits.
       serialize: () => structuredClone(sources.get(id) ?? spec) as unknown as SourceSpecification,
-      setData: (data) => update({ data }),
+      setData: (data) => update({ data }, true),
       setTiles: (tiles) => update({ tiles: [...tiles] }),
       setUrl: (url) => update({ url }),
       setCoordinates: (coordinates) => update({ coordinates }),
@@ -149,28 +174,51 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
     changed();
     return host.self();
   };
+  const cloneValue = (value: unknown): unknown =>
+    value !== null && typeof value === "object" ? structuredClone(value) : value;
   const readProperty = (layerId: string, group: "paint" | "layout", name: string) => {
     const layer = layers[layerIndex(layerId)] as
       | (LayerSpecification & Record<"paint" | "layout", Record<string, unknown> | undefined>)
       | undefined;
-    return layer?.[group]?.[name];
+    return cloneValue(layer?.[group]?.[name]);
   };
   const writeProperty =
-    (group: "paint" | "layout") => (layerId: string, name: string, value: unknown) =>
-      updateLayer(layerId, (layer) => {
-        const current = (layer as unknown as Record<string, Record<string, unknown> | undefined>)[
-          group
-        ];
-        const next = { ...current };
-        if (value === undefined || value === null) delete next[name];
-        else next[name] = value;
-        return { ...layer, [group]: next } as LayerSpecification;
-      });
+    (group: "paint" | "layout") => (layerId: string, name: string, value: unknown) => {
+      const index = layerIndex(layerId);
+      if (index < 0) return fail(`Cannot style non-existing layer "${layerId}".`);
+      const layer = layers[index];
+      const current = (layer as unknown as Record<string, Record<string, unknown> | undefined>)[
+        group
+      ];
+      const deleting = value === undefined || value === null;
+      const hadKey = Boolean(current && Object.hasOwn(current, name));
+      if (deleting && !hadKey) return host.self();
+      const prev = hadKey ? current![name] : undefined;
+      if (
+        !deleting &&
+        hadKey &&
+        (prev === value ||
+          (value !== null &&
+            prev !== null &&
+            typeof value === "object" &&
+            typeof prev === "object" &&
+            JSON.stringify(prev) === JSON.stringify(value)))
+      ) {
+        return host.self();
+      }
+      const next = { ...current };
+      if (deleting) delete next[name];
+      else next[name] = cloneValue(value);
+      layers[index] = { ...layer, [group]: next } as LayerSpecification;
+      changed();
+      return host.self();
+    };
 
   return {
     addSource: (id, spec) => {
       if (sources.has(id)) return fail(`Source "${id}" already exists.`);
       sources.set(id, { ...(spec as unknown as Record<string, unknown>) });
+      host.onSourceDataChange?.(id);
       changed(id);
       return host.self();
     },
@@ -184,6 +232,7 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
       if (user)
         return fail(`Source "${id}" cannot be removed while layer "${user.id}" is using it.`);
       sources.delete(id);
+      host.onSourceDataChange?.(id);
       changed();
       return host.self();
     },
@@ -212,7 +261,8 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
         return fail(`Cannot add layer "${layer.id}" before non-existing layer "${beforeId}".`);
       }
       layers.splice(at, 0, structuredClone(recorded));
-      changed();
+      if (inlineSource) host.onSourceDataChange?.(layer.id);
+      changed(inlineSource ? layer.id : undefined);
       return host.self();
     },
     getLayer: (id) => {
@@ -233,8 +283,9 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
       if (beforeId !== undefined && layerIndex(beforeId) < 0)
         return fail(`Layer "${beforeId}" does not exist in the map's style.`);
       const [layer] = layers.splice(index, 1);
-      layers.splice(insertAt(beforeId)!, 0, layer);
-      changed();
+      const targetIndex = insertAt(beforeId)!;
+      layers.splice(targetIndex, 0, layer);
+      if (targetIndex !== index) changed();
       return host.self();
     },
     getLayersOrder: () => layers.map((layer) => layer.id),
@@ -246,7 +297,9 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
     getLayoutProperty: (layerId, name) => readProperty(layerId, "layout", name),
     setFilter: (layerId, filter) =>
       updateLayer(layerId, (layer) => {
-        const next = { ...layer } as LayerSpecification & { filter?: FilterSpecification };
+        const next = { ...layer } as LayerSpecification & {
+          filter?: FilterSpecification;
+        };
         if (filter === undefined || filter === null) delete next.filter;
         else next.filter = filter;
         return next;
@@ -260,6 +313,74 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
         layers,
       }),
     isStyleLoaded: () => true,
+    querySourceFeatures: (sourceId, params) => {
+      const spec = sources.get(sourceId);
+      if (!spec || spec.type !== "geojson") return [];
+      const resolvedData =
+        typeof spec.data === "string" && host.resolveSourceData
+          ? host.resolveSourceData(sourceId, spec)
+          : spec.data;
+      const raw = resolvedData as { type?: string; features?: Feature[] } | undefined;
+      if (!raw || typeof raw !== "object") return [];
+      const list: Feature[] =
+        raw.type === "FeatureCollection"
+          ? Array.isArray(raw.features)
+            ? raw.features.filter(Boolean)
+            : []
+          : raw.type === "Feature"
+            ? [raw as Feature]
+            : typeof raw.type === "string"
+              ? [{ type: "Feature", properties: {}, geometry: raw as Geometry }]
+              : [];
+      const evaluator = params?.filter
+        ? createStyleLayerEvaluator({
+            id: "__query__",
+            type: "fill",
+            source: sourceId,
+            filter: params.filter,
+          } as never)
+        : null;
+      const results: Array<{
+        type: "Feature";
+        id: string | number | undefined;
+        properties: Record<string, unknown>;
+        geometry: Geometry;
+        source: string;
+        state: Record<string, never>;
+      }> = [];
+      for (const feature of list) {
+        if (!feature.geometry) continue;
+        if (evaluator) {
+          const kind: StyleGeometryKind | null =
+            feature.geometry.type === "Point" || feature.geometry.type === "MultiPoint"
+              ? "Point"
+              : feature.geometry.type === "LineString" ||
+                  feature.geometry.type === "MultiLineString"
+                ? "LineString"
+                : feature.geometry.type === "Polygon" || feature.geometry.type === "MultiPolygon"
+                  ? "Polygon"
+                  : null;
+          if (!kind) continue;
+          if (
+            !evaluator.passes(0, {
+              id: feature.id,
+              properties: feature.properties,
+              kind,
+            })
+          )
+            continue;
+        }
+        results.push({
+          type: "Feature",
+          id: feature.id,
+          properties: structuredClone((feature.properties ?? {}) as Record<string, unknown>),
+          geometry: structuredClone(feature.geometry),
+          source: sourceId,
+          state: {},
+        });
+      }
+      return results;
+    },
     peek: () => ({ sources: Object.fromEntries(sources), layers }),
   };
 }
@@ -283,6 +404,7 @@ export function controlLayerMirrors<L extends { id: string; metadata: Record<str
   sourceId: string | undefined,
 ): L[] {
   return layers.filter((layer) => {
+    if (layer.metadata.renderViaControlOverlay === true) return false;
     const { nativeLayerIds, sourceIds } = layer.metadata as {
       nativeLayerIds?: unknown;
       sourceIds?: unknown;
@@ -332,7 +454,12 @@ export function storeStyleLayer(
 ): LayerSpecification | undefined {
   for (const layer of layers) {
     const type = storeStyleLayerType(layer.id, id);
-    if (type) return { id, type, source: storeSourceId(layer.id) } as LayerSpecification;
+    if (type)
+      return {
+        id,
+        type,
+        source: storeSourceId(layer.id),
+      } as LayerSpecification;
   }
   return undefined;
 }

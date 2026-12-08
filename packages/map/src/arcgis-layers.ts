@@ -27,6 +27,7 @@ import type { Feature, FeatureCollection, Geometry, Position } from "geojson";
 import { createFeatureStyleResolver, type FeatureSymbol } from "./feature-style";
 import { KML_ICON_URL_PROPERTY } from "./markers";
 import { compileMapboxLayer } from "./gl-style-compiler";
+import { heatmapWeightMax, heatmapWeightNumber } from "./style-mapper";
 import { arcgisVectorStyle } from "./vector-style";
 import { proxyWmsTiles } from "./wms-proxy";
 import { hasRegisteredProtocol, protocolScheme } from "./protocol-tiles";
@@ -334,6 +335,9 @@ export type ArcgisLayerPlan = ArcgisPlanBase &
     | { kind: "tile-service"; url: string }
     | { kind: "map-image"; url: string }
     | { kind: "imagery"; url: string }
+    | { kind: "scene-layer"; url: string }
+    | { kind: "integrated-mesh-3d-tiles"; url: string }
+    | { kind: "point-cloud-layer"; url: string }
     /** A tiled imagery layer whose cache holds raw (LERC) pixel values. */
     | {
         kind: "imagery-tile";
@@ -686,6 +690,13 @@ export function filterToSql(filter: unknown): string | null {
       }
       const field = sqlField(left);
       if (!field) return null;
+      // The numeric quick filter's blank guard (`quick-filters.ts`):
+      // `to-string` turns null into "", which SQL does not, and `<> ''` on a
+      // numeric column is a type error (PostgreSQL) or reads '' as 0 (SQL
+      // Server). A numeric column cannot hold '', so IS NOT NULL is the guard.
+      if (op === "!=" && right === "" && Array.isArray(left) && left[0] === "to-string") {
+        return `${field} IS NOT NULL`;
+      }
       if (right === null) {
         if (op === "==") return `${field} IS NULL`;
         if (op === "!=") return `${field} IS NOT NULL`;
@@ -1053,9 +1064,11 @@ function compileExtrusion(style: LayerStyle): ExtrusionReader {
   };
 }
 
-function heatmapWeight(feature: Feature, style: LayerStyle): number {
+function heatmapWeight(feature: Feature, style: LayerStyle, weightMax: number | null): number {
   const field = style.heatmapWeightProperty.trim();
-  const value = field ? Number(feature.properties?.[field] ?? 0) : 1;
+  // Scaled into 0..1 by the field maximum, as the MapLibre heatmap does (see
+  // `heatmapWeightMax`), so a weight in the millions does not saturate.
+  const value = field ? heatmapWeightNumber(feature.properties?.[field]) / (weightMax ?? 1) : 1;
   const intensity = Number.isFinite(style.heatmapIntensity)
     ? Math.max(0, style.heatmapIntensity)
     : 1;
@@ -1144,6 +1157,7 @@ function compileGeoJson(
   // label class, keyed through the symbol field.
   const textMarkers: Feature[] = [];
   const textColors = new Map<string, string>();
+  const weightMax = style.pointRenderer === "heatmap" ? heatmapWeightMax(style, geojson) : null;
   data.features.forEach((feature, index) => {
     if (!feature.geometry) return;
     if (filter.test && !filter.test(feature, zoom)) return;
@@ -1208,7 +1222,7 @@ function compileGeoJson(
           [ARCGIS_SYMBOL_FIELD]: symbolId,
           [ARCGIS_LABEL_FIELD]: text,
           ...(kind === "point" && style.pointRenderer === "heatmap"
-            ? { [ARCGIS_WEIGHT_FIELD]: heatmapWeight(feature, style) }
+            ? { [ARCGIS_WEIGHT_FIELD]: heatmapWeight(feature, style, weightMax) }
             : {}),
           ...(extruded ? { [ARCGIS_HEIGHT_FIELD]: extrusion.height(feature, zoom) } : {}),
           ...(extruded && extrusion.dataDrivenBase
@@ -1953,27 +1967,39 @@ function isArcgisExternalDeckLayer(layer: GeoLibreLayer): boolean {
   }
 }
 
-/** Store layers are immutable records, so the answer is memoized per object. */
-const supportedLayerCache = new WeakMap<GeoLibreLayer, boolean>();
+/** Store layers are immutable records, so the answer is memoized per `(deckOverlay, scene)` pair. */
+const supportedLayerCaches = [
+  new WeakMap<GeoLibreLayer, boolean>(),
+  new WeakMap<GeoLibreLayer, boolean>(),
+  new WeakMap<GeoLibreLayer, boolean>(),
+  new WeakMap<GeoLibreLayer, boolean>(),
+] as const;
 
 /**
  * Whether the ArcGIS engine can draw a layer. The layer panels badge the rest
  * before the engine's error banner would report them.
  */
-export function isArcgisSupportedLayer(layer: GeoLibreLayer, deckOverlay = true): boolean {
-  if (isArcgisExternalDeckLayer(layer)) return deckOverlay;
-  const cached = supportedLayerCache.get(layer);
+export function isArcgisSupportedLayer(
+  layer: GeoLibreLayer,
+  deckOverlay = true,
+  scene = false,
+): boolean {
+  const cache = supportedLayerCaches[(scene ? 2 : 0) | (deckOverlay ? 1 : 0)];
+  const cached = cache.get(layer);
   if (cached !== undefined) return cached;
   let supported = true;
-  if (isArcgisPluginLayer(layer)) supported = false;
-  else {
+  if (!scene && isArcgisExternalDeckLayer(layer)) {
+    supported = deckOverlay;
+  } else if (!scene && isArcgisPluginLayer(layer)) {
+    supported = false;
+  } else {
     try {
-      compileArcgisLayer(layer, { probe: true });
+      compileArcgisLayer(layer, { probe: true, deckOverlay, scene });
     } catch {
       supported = false;
     }
   }
-  supportedLayerCache.set(layer, supported);
+  cache.set(layer, supported);
   return supported;
 }
 
@@ -2024,7 +2050,9 @@ function tileTemplateToken(template: string | undefined): string | undefined {
   }
 }
 
-const ARCGIS_SERVICE = /\/(FeatureServer|MapServer|ImageServer)(?:\/\d+)?\/?(?:\?|$)/i;
+const ARCGIS_SERVICE =
+  /\/(FeatureServer|MapServer|ImageServer|SceneServer)(?:\/(?:layers\/)?\d+)?\/?(?:\?|$)/i;
+const ARCGIS_SCENE_SERVER = /\/SceneServer(?:\/(?:layers\/)?\d+)?\/?(?:\?|$)/i;
 
 const zarrSignatures = new WeakMap<GeoLibreLayer["source"], string>();
 const zarrManifestIds = new WeakMap<object, number>();
@@ -2077,6 +2105,30 @@ export function compileArcgisLayer(
     effect: arcgisRasterEffect(style),
     blendMode: arcgisBlendMode(style),
   };
+  // Native 3D SceneView layers (I3S SceneLayer, OGC 3D Tiles IntegratedMesh3DTilesLayer,
+  // and PointCloudLayer) render directly inside SceneView without needing deck.gl.
+  if (options.scene === true) {
+    const rawUrl =
+      typeof layer.source.url === "string"
+        ? layer.source.url
+        : typeof layer.sourcePath === "string"
+          ? layer.sourcePath
+          : undefined;
+    if (layer.type === "3d-tiles" && rawUrl) {
+      if (layer.metadata.sourceKind === "arcgis-i3s" || ARCGIS_SCENE_SERVER.test(rawUrl)) {
+        const isPointCloud = /point\s*cloud/i.test(String(layer.metadata.arcgisLayerType ?? ""));
+        return { ...base, kind: isPointCloud ? "point-cloud-layer" : "scene-layer", url: rawUrl };
+      }
+      return { ...base, kind: "integrated-mesh-3d-tiles", url: rawUrl };
+    }
+    if (layer.type === "lidar" && rawUrl && ARCGIS_SCENE_SERVER.test(rawUrl)) {
+      return { ...base, kind: "point-cloud-layer", url: rawUrl };
+    }
+    if (layer.type === "arcgis" && rawUrl && ARCGIS_SCENE_SERVER.test(rawUrl)) {
+      const isPointCloud = /point\s*cloud/i.test(String(layer.metadata.arcgisLayerType ?? ""));
+      return { ...base, kind: isPointCloud ? "point-cloud-layer" : "scene-layer", url: rawUrl };
+    }
+  }
   if (isArcgisExternalDeckLayer(layer)) {
     if (options.deckOverlay === false)
       throw new Error("deck.gl layers require a flat ArcGIS map or local scene");
@@ -2143,6 +2195,8 @@ export function compileArcgisLayer(
     const serviceUrl = url ?? (typeof layer.sourcePath === "string" ? layer.sourcePath : undefined);
     if (!serviceUrl || !ARCGIS_SERVICE.test(serviceUrl))
       throw new Error("ArcGIS layer has no service URL the ArcGIS renderer can load");
+    if (ARCGIS_SCENE_SERVER.test(serviceUrl))
+      throw new Error("ArcGIS SceneServer layers require a 3D SceneView");
     // A FeatureServer, or one MapServer sublayer (`MapServer/2`): a feature
     // layer the SDK's FeatureLayer loads and queries directly. A MapImageLayer
     // pointed at a sublayer would request `/export` from it and fail.

@@ -29,13 +29,18 @@ m.save_project("counties.geolibre.json")   # a project the app opens
 m.to_html("counties.html", title="Counties")  # a page anyone opens
 ```
 
-`save_project()` and `to_project()` **strip credentials by default**. Pass
-`keep_credentials=True` only for a trusted local file you are not sharing.
+`save_project()`, `to_project()`, and `to_html()` **strip credentials by default**
+(including map style/terrain URL parameters) and drop inline GeoJSON from layers
+marked `capabilities.export: false`. Pass `keep_credentials=True` to
+`save_project()` or `to_project()` only for a trusted local file you are not
+sharing.
 
 ## Adding data
 
 ```python
 m.add_geojson(data, name="GeoJSON", **style)          # URL, path, or a dict
+m.add_sql_query_layer(data, sql, name="SQL query", **style)  # result snapshot; SQL runs on app Refresh
+m.add_zarr(url, variable, icechunk_branch="main", selector={"time": 0})  # public HTTP(S) Icechunk; omit branch for plain Zarr
 m.add_gdf(gdf, name="GeoDataFrame", column=None)      # GeoPandas
 m.add_data(data, column=None, name="Data")            # dispatches on the format
 m.add_vector(data, name="Vector", render_mode="geojson", data_format=None)
@@ -52,6 +57,10 @@ m.add_raster(source, name="Raster", bands=None, colormap=None, rescale=None,
 m.add_tile_layer(url, name, tile_size=256, attribution=None)
 m.add_ee_layer(ee_object, vis_params=None, name="Earth Engine", shown=True,
                opacity=1.0)
+m.add_planetary_computer(collection, item=None, name=None, datetime=None,
+                         bbox=None, preset=None, assets=None, expression=None,
+                         rescale=None, colormap=None, max_cloud_cover=None,
+                         visible=True, opacity=1.0)   # Sentinel-2, Landsat, NAIP, DEMs
 m.add_pmtiles(url, name, tile_type="vector", source_layers=None)
 m.add_vector_tiles(url, name, source_layers=None)
 m.add_wms(endpoint, layers, name, version="1.1.1", crs=None, bounds=None)
@@ -60,6 +69,10 @@ m.add_wms(endpoint, layers, name, version="1.1.1", crs=None, bounds=None)
 # drawn only by the desktop app (blank on the web)
 m.add_wmts(endpoint, name, bounds=None)
 m.add_wfs(endpoint, type_name, max_features=1000)
+m.add_arcgis_layer(url, name="ArcGIS Layer", service="map", tiled=False)
+# tiled=True validates a public Web Mercator image cache; sublayers and rendering rules need tiled=False
+# Public metadata reads: 2 MiB limit, 30-second socket inactivity timeout; elapsed time is checked between reads; raw LERC caches are refused.
+m.add_arcgis_vector_tile_layer(url, name=None)    # VectorTileServer with its own style, read once and stored
 m.add_lidar(url, name=None)                          # LAS/LAZ/COPC/EPT point cloud by URL
 m.add_icesat2(path, bbox=None, fields=None)          # ICESat-2 ATL06/ATL08 footprints (geolibre[spaceborne])
 m.add_gedi(path, bbox=None, fields=None)             # GEDI L2A/L2B/L4A shots (geolibre[spaceborne])
@@ -76,6 +89,16 @@ m.add_video(...)
 Every `add_*` returns the new layer's **id** and accepts style keyword
 arguments inline (`m.add_geojson(url, name="Roads", strokeColor="#ef4444",
 strokeWidth=3)`).
+
+`add_planetary_computer` adds Microsoft Planetary Computer imagery by
+collection id, with no credentials and no network access while authoring. With
+`item` it draws one STAC item; without it, a mosaic of every item matching
+`datetime` (`"2024-06-01/2024-08-31"` or a `(start, end)` pair) and
+`max_cloud_cover`. Pick a `preset` (`"true-color"`, `"false-color"`, `"ndvi"`,
+...; see `add_planetary_computer_layer` in [mcp-tools.md](mcp-tools.md)) or
+give `assets` / `expression` with `rescale=(min, max)` and `colormap`. The app's
+Planetary Computer panel builds the layer when the project opens (MapLibre
+renderer only) and can restyle it.
 
 `add_ee_layer` accepts an authenticated Earth Engine Image, ImageCollection,
 FeatureCollection, Feature, or Geometry. Initialize the Earth Engine Python API
@@ -315,6 +338,7 @@ m.get_features(layer)
 m.get_selected_features(); m.get_drawn_features(); m.user_rois
 m.on_click(fn); m.on_selection_change(fn); m.on_layer_change(fn)
 m.to_image()                                    # a PNG of the rendered map
+m.to_html("light.html", mode="maplibre")        # a lightweight page, without the app
 m.list_algorithms(); m.run_algorithm(...)       # client-side processing
 m.list_whitebox_tools(); m.run_whitebox_tool(...)
 m.run_model_builder(...)

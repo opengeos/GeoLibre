@@ -154,8 +154,9 @@ export function legendRowKey(entryId: string, index: number): string {
  */
 export function formatLegendNumber(value: number, locale?: string): string {
   const abs = Math.abs(value);
+  const roundedThousands = Math.round(abs / 100) / 10;
   const one = { minimumFractionDigits: 1, maximumFractionDigits: 1 } as const;
-  if (abs >= 1_000_000) return `${(value / 1_000_000).toLocaleString(locale, one)}M`;
+  if (roundedThousands >= 1_000) return `${(value / 1_000_000).toLocaleString(locale, one)}M`;
   if (abs >= 10_000) return `${(value / 1_000).toLocaleString(locale, one)}K`;
   if (Number.isInteger(value)) return value.toLocaleString(locale);
   return value.toLocaleString(locale, { maximumFractionDigits: 2 });
@@ -564,6 +565,23 @@ function sampleColors(anchors: readonly string[], count: number): string[] {
   return out;
 }
 
+/**
+ * Layer types whose pixels come pre-rendered from a tile or map server, so
+ * they have no value scale for the legend to show.
+ */
+const SERVER_RENDERED_RASTER_TYPES = new Set<GeoLibreLayer["type"]>([
+  "wms",
+  "wmts",
+  "xyz",
+  "arcgis",
+  "mbtiles",
+]);
+
+/** Whether a `metadata.rasterState` value is a usable record. */
+function isRasterStateRecord(raw: unknown): raw is Record<string, unknown> {
+  return Boolean(raw) && typeof raw === "object" && !Array.isArray(raw);
+}
+
 /** Reads `metadata.rasterState` fields the legend needs, defensively. */
 function readRasterRenderState(layer: GeoLibreLayer): {
   mode: "single" | "rgb" | "index";
@@ -571,12 +589,7 @@ function readRasterRenderState(layer: GeoLibreLayer): {
   reversed: boolean;
   rescale: [number, number] | null;
 } {
-  const raw =
-    layer.metadata.rasterState &&
-    typeof layer.metadata.rasterState === "object" &&
-    !Array.isArray(layer.metadata.rasterState)
-      ? (layer.metadata.rasterState as Record<string, unknown>)
-      : {};
+  const raw = isRasterStateRecord(layer.metadata.rasterState) ? layer.metadata.rasterState : {};
   const first = Array.isArray(raw.rescale) ? raw.rescale[0] : null;
   const rescale =
     Array.isArray(first) &&
@@ -599,8 +612,18 @@ function rasterParts(
   locale: string | undefined,
   resolve: (name: string) => readonly string[] | null,
 ): { rows: RawRow[]; gradient: AutoLegendGradient | null; fieldLabel?: string } {
-  const state = readRasterRenderState(layer);
   const symbology = savedRasterSymbology(layer);
+  // Tile and map-service imagery (WMS, WMTS, XYZ tiles, imagery basemaps) is
+  // drawn by its server, so a value ramp would be meaningless for it: a plain
+  // heading row, unless the raster control's state or symbology was saved on it.
+  if (
+    SERVER_RENDERED_RASTER_TYPES.has(layer.type) &&
+    !isRasterStateRecord(layer.metadata.rasterState) &&
+    !symbology
+  ) {
+    return { rows: [], gradient: null };
+  }
+  const state = readRasterRenderState(layer);
 
   if (symbology?.classified) {
     // Class labels: prefer the Raster Attribute Table's names (land-cover

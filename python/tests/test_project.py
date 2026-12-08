@@ -69,6 +69,136 @@ def test_geojson_layer_with_source_url():
     assert layer["sourcePath"] == "https://e/x.geojson"
 
 
+def test_planetary_computer_item_layer_shape():
+    layer = project.planetary_computer_layer(
+        "sentinel-2-l2a",
+        "S2A_MSIL2A_20240906T190921_R056_T10TET_20240907T023150",
+        preset="ndvi",
+        rescale=(0, 0.8),
+    )
+    assert layer["type"] == "raster"
+    assert layer["name"] == "S2A_MSIL2A_20240906T190921_R056_T10TET_20240907T023150"
+    source_id = f"{layer['id']}-source"
+    assert layer["source"] == {
+        "collectionId": "sentinel-2-l2a",
+        "sourceId": source_id,
+        "type": "raster",
+    }
+    metadata = layer["metadata"]
+    # The exact keys the app's Planetary Computer panel restores a layer from
+    # (packages/plugins/src/plugins/maplibre-planetary-computer.ts).
+    assert metadata["sourceKind"] == "planetary-computer-raster"
+    assert metadata["externalNativeLayer"] is True
+    assert metadata["planetaryComputerLayerType"] == "item"
+    assert metadata["stacCollectionId"] == "sentinel-2-l2a"
+    assert metadata["stacItemId"] == layer["name"]
+    assert metadata["nativeLayerIds"] == [layer["id"]]
+    assert metadata["sourceIds"] == [source_id]
+    assert metadata["presetName"] == "ndvi"
+    # Only the override is written; the app merges it over the preset.
+    assert metadata["renderParams"] == {"rescale": "0,0.8"}
+    assert "stacSearchParams" not in metadata
+
+
+def test_planetary_computer_mosaic_layer_shape():
+    layer = project.planetary_computer_layer(
+        "sentinel-2-l2a",
+        datetime="2024-06-01/2024-08-31",
+        max_cloud_cover=10,
+        bbox=[-123.5, 46.8, -121.0, 48.5],
+    )
+    metadata = layer["metadata"]
+    assert layer["name"] == "sentinel-2-l2a (2024-06-01 to 2024-08-31)"
+    assert metadata["planetaryComputerLayerType"] == "mosaic"
+    assert "stacItemId" not in metadata
+    assert metadata["bounds"] == [-123.5, 46.8, -121.0, 48.5]
+    assert metadata["stacSearchParams"] == {
+        "collections": ["sentinel-2-l2a"],
+        "datetime": "2024-06-01T00:00:00Z/2024-08-31T23:59:59Z",
+        "query": {"eo:cloud_cover": {"lte": 10.0}},
+        "sortby": [{"field": "properties.eo:cloud_cover", "direction": "asc"}],
+    }
+    # No render option: the app applies the collection's default preset.
+    assert metadata["renderParams"] == {}
+    assert "presetName" not in metadata
+
+
+def test_planetary_computer_stretch_without_bands_is_a_partial_override():
+    # No assets, expression, or preset: the app draws the collection's default
+    # preset and applies these over it, so no band selection is written here.
+    layer = project.planetary_computer_layer("cop-dem-glo-30", rescale=(0, 3000))
+    assert layer["metadata"]["renderParams"] == {"rescale": "0,3000"}
+    assert layer["metadata"]["assets"] == []
+    assert "presetName" not in layer["metadata"]
+    colored = project.planetary_computer_layer("cop-dem-glo-30", colormap="viridis")
+    assert colored["metadata"]["renderParams"] == {"colormap_name": "viridis"}
+
+
+def test_planetary_computer_render_options():
+    layer = project.planetary_computer_layer(
+        "sentinel-2-l2a",
+        "item-1",
+        expression="(B08-B04)/(B08+B04)",
+        rescale=[-1, 1],
+        colormap="rdylgn",
+    )
+    assert layer["metadata"]["renderParams"] == {
+        "expression": "(B08-B04)/(B08+B04)",
+        # Asset-level band math needs this flag, or the Data API answers 500.
+        "asset_as_band": True,
+        "rescale": "-1,1",
+        "colormap_name": "rdylgn",
+    }
+    naip = project.planetary_computer_layer(
+        "naip", "item-2", expression="(image_b4-image_b1)/(image_b4+image_b1)"
+    )
+    # Bands of one asset are addressed directly, without the flag.
+    assert "asset_as_band" not in naip["metadata"]["renderParams"]
+    bands = project.planetary_computer_layer(
+        "sentinel-2-l2a", "item-3", assets=["B08", "B04", "B03"]
+    )
+    assert bands["metadata"]["assets"] == ["B08", "B04", "B03"]
+    assert bands["metadata"]["renderParams"] == {"assets": ["B08", "B04", "B03"]}
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2024-06-01/2024-08-31", "2024-06-01T00:00:00Z/2024-08-31T23:59:59Z"),
+        (("2024-06-01", "2024-08-31"), "2024-06-01T00:00:00Z/2024-08-31T23:59:59Z"),
+        ("2024-06-01", "2024-06-01T00:00:00Z/2024-06-01T23:59:59Z"),
+        ("../2020-12-31", "../2020-12-31T23:59:59Z"),
+        ("2024-06-01T10:00:00Z/2024-06-02T10:00:00Z", "2024-06-01T10:00:00Z/2024-06-02T10:00:00Z"),
+    ],
+)
+def test_planetary_computer_datetime_is_normalized(value, expected):
+    layer = project.planetary_computer_layer("naip", datetime=value)
+    assert layer["metadata"]["stacSearchParams"]["datetime"] == expected
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"collection": " "}, "collection is required"),
+        ({"collection": "naip", "item": "x", "datetime": "2024-01-01/2024-02-01"}, "mosaic"),
+        ({"collection": "naip", "item": "x", "max_cloud_cover": 10}, "mosaic"),
+        ({"collection": "naip", "assets": ["image"], "expression": "image_b1"}, "not both"),
+        ({"collection": "naip", "rescale": [1]}, "rescale"),
+        ({"collection": "naip", "bbox": [0, 0, 1]}, "bbox"),
+        ({"collection": "naip", "bbox": [5, 0, 1, 1]}, "bbox"),
+        ({"collection": "naip", "max_cloud_cover": 120}, "between 0 and 100"),
+        ({"collection": "naip", "datetime": "a/b/c"}, "datetime"),
+        ({"collection": "naip", "datetime": "2024-06/2024-08"}, "YYYY-MM-DD"),
+        ({"collection": "naip", "datetime": "2024"}, "YYYY-MM-DD"),
+    ],
+)
+def test_planetary_computer_rejects_inconsistent_options(kwargs, message):
+    collection = kwargs.pop("collection")
+    item = kwargs.pop("item", None)
+    with pytest.raises(ValueError, match=message):
+        project.planetary_computer_layer(collection, item, **kwargs)
+
+
 def test_tile_layer_shape():
     layer = project.tile_layer("OSM", "https://t/{z}/{x}/{y}.png")
     assert layer["type"] == "xyz"
@@ -1063,7 +1193,7 @@ def test_decode_point_label_node_rejects_an_overlong_varint():
 def test_point_cloud_annotations_cap_the_decoded_entry_count(monkeypatch):
     from geolibre import project as p
 
-    monkeypatch.setattr(p, "MAX_POINT_LABEL_EDITS", 3)
+    monkeypatch.setattr(p.scene, "MAX_POINT_LABEL_EDITS", 3)
     node = _encode_node({0: 6, 1: 6})
     project = {
         "plugins": {
@@ -1290,7 +1420,7 @@ def test_point_cloud_annotations_charge_the_inflated_size(monkeypatch):
     from geolibre import project as p
 
     # Long varints: these two edits inflate to 11 bytes, not 2 per edit.
-    monkeypatch.setattr(p, "MAX_POINT_LABEL_BYTES", 12)
+    monkeypatch.setattr(p.scene, "MAX_POINT_LABEL_BYTES", 12)
     far = _encode_node({2**28: 6, 2**29: 6})
     near = _encode_node({0: 6})
     project = {
@@ -1310,15 +1440,15 @@ def test_point_cloud_annotations_charge_the_inflated_size(monkeypatch):
 def test_point_cloud_annotations_charge_rejected_nodes_to_the_budget(monkeypatch):
     from geolibre import project as p
 
-    monkeypatch.setattr(p, "MAX_POINT_LABEL_BYTES", 10)
-    monkeypatch.setattr(p, "MAX_POINT_LABEL_NODE_BYTES", 6)
+    monkeypatch.setattr(p.scene, "MAX_POINT_LABEL_BYTES", 10)
+    monkeypatch.setattr(p.scene, "MAX_POINT_LABEL_NODE_BYTES", 6)
     calls = []
 
     def reject(text, limit, wide=False):
         calls.append(limit)
         raise ValueError("too large")
 
-    monkeypatch.setattr(p, "_decode_point_label_node_sized", reject)
+    monkeypatch.setattr(p.scene, "_decode_point_label_node_sized", reject)
     nodes = {str(i): "x" for i in range(50)}
     project = {
         "plugins": {
@@ -1343,3 +1473,47 @@ def test_apply_point_labels_rejects_a_negative_index():
     with pytest.raises(ValueError):
         p.apply_point_labels(classification, {"file": {-1: 6}})
     assert classification == [1] * 3
+
+
+def test_redact_credentials_covers_map_prefs_and_no_export_layers():
+    raw = {
+        "preferences": {
+            "map": {
+                "mapboxStyleUrl": "https://api.mapbox.com/styles/v1/x?access_token=pk.secret",
+                "terrainSource": "https://user:pass@dem.example.com/dem.tif?api_key=abc",
+            }
+        },
+        "layers": [
+            {
+                "id": "private-layer",
+                "type": "geojson",
+                "capabilities": {"export": False},
+                "geojson": {"type": "FeatureCollection", "features": []},
+                "metadata": {"embeddedGeoJSON": {"type": "FeatureCollection", "features": []}},
+                "source": {"type": "geojson", "url": "https://example.com/data.geojson?token=xyz"},
+            }
+        ],
+    }
+    redacted = project.redact_credentials(raw)
+    assert "pk.secret" not in redacted["preferences"]["map"]["mapboxStyleUrl"]
+    assert "pass" not in redacted["preferences"]["map"]["terrainSource"]
+    assert "api_key" not in redacted["preferences"]["map"]["terrainSource"]
+    layer = redacted["layers"][0]
+    assert "geojson" not in layer
+    assert "embeddedGeoJSON" not in layer["metadata"]
+    assert "token" not in layer["source"]["url"]
+
+
+def test_assert_public_url_rejects_bad_schemes_and_special_ips(monkeypatch):
+    with pytest.raises(ValueError, match="non-HTTP"):
+        project._assert_public_url("ftp://user:secret@example.com/data.geojson")
+
+    for addr in ("64:ff9b::169.254.169.254", "224.0.0.1", "::ffff:169.254.169.254"):
+        monkeypatch.setattr(
+            project.fetch.socket,
+            "getaddrinfo",
+            lambda _host, _port, _addr=addr: [(0, 0, 0, "", (_addr, 0))],
+        )
+        with pytest.raises(ValueError, match="non-public address") as exc:
+            project._assert_public_url("https://example.com/a.geojson?token=supersecret")
+        assert "supersecret" not in str(exc.value)

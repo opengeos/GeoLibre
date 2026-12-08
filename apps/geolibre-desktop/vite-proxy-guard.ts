@@ -362,6 +362,8 @@ export async function fetchWithGuard(
   init: RequestInit = {},
   options: {
     timeoutMs?: number;
+    /** Callers implementing method-aware redirect handling can request one hop. */
+    followRedirects?: boolean;
     /** Test-only fetch substitute. Still resolves+validates the hostname. */
     fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
     /** Test-only DNS override used with `fetchImpl`. */
@@ -393,7 +395,7 @@ export async function fetchWithGuard(
         dispatcher: guardedDispatcher,
       })) as unknown as Response;
     }
-    if (!REDIRECT_STATUSES.has(response.status)) {
+    if (!REDIRECT_STATUSES.has(response.status) || options.followRedirects === false) {
       return response;
     }
     const location = response.headers.get("location");
@@ -403,6 +405,12 @@ export async function fetchWithGuard(
     current = next;
   }
   throw new Error("Too many proxy redirects");
+}
+
+export class ProxyBodyLimitError extends Error {
+  constructor() {
+    super("Upstream response exceeds size limit");
+  }
 }
 
 /**
@@ -416,7 +424,7 @@ export async function readBodyWithLimit(
 ): Promise<Buffer> {
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) {
-    throw new Error("Upstream response exceeds size limit");
+    throw new ProxyBodyLimitError();
   }
 
   if (!response.body) {
@@ -433,11 +441,11 @@ export async function readBodyWithLimit(
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel().catch(() => undefined);
-      throw new Error("Upstream response exceeds size limit");
+      throw new ProxyBodyLimitError();
     }
     chunks.push(value);
   }
-  return Buffer.concat(chunks.map((c) => Buffer.from(c)));
+  return Buffer.concat(chunks, total);
 }
 
 /**
@@ -921,6 +929,7 @@ export async function proxyBinaryRequestGuarded(
   req: IncomingMessage,
   res: ServerResponse,
   proxyPath: string,
+  options: { forwardAccept?: boolean; discardErrorBody?: boolean; maxBodyBytes?: number } = {},
 ): Promise<void> {
   const requestUrl = new URL(req.url ?? "", `http://localhost${proxyPath}`);
   const target = requestUrl.searchParams.get("url");
@@ -942,6 +951,8 @@ export async function proxyBinaryRequestGuarded(
   const headers = new Headers();
   const range = req.headers.range;
   if (range) headers.set("range", range);
+  const accept = req.headers.accept;
+  if (options.forwardAccept && accept) headers.set("accept", accept);
 
   let response: Response;
   try {
@@ -957,9 +968,19 @@ export async function proxyBinaryRequestGuarded(
   }
 
   const contentType = response.headers.get("content-type") ?? "application/octet-stream";
+  if (options.discardErrorBody && !response.ok) {
+    await response.body?.cancel().catch(() => {});
+    res.statusCode = response.status;
+    res.setHeader("access-control-allow-origin", "*");
+    res.setHeader("cache-control", "no-store");
+    res.setHeader("content-type", contentType);
+    res.setHeader("content-length", "0");
+    res.end();
+    return;
+  }
   let body: Buffer;
   try {
-    body = await readBodyWithLimit(response);
+    body = await readBodyWithLimit(response, options.maxBodyBytes);
   } catch (err) {
     console.warn("[vite-proxy-guard] upstream body rejected:", err);
     res.statusCode = 502;
@@ -972,6 +993,10 @@ export async function proxyBinaryRequestGuarded(
   res.setHeader("access-control-allow-origin", "*");
   res.setHeader("cache-control", "public, max-age=3600");
   res.setHeader("content-type", contentType);
+  if (options.forwardAccept) {
+    res.setHeader("x-geolibre-final-url", response.url || target);
+    res.setHeader("vary", "Accept");
+  }
   for (const header of ["accept-ranges", "content-range"]) {
     const value = response.headers.get(header);
     if (value) res.setHeader(header, value);

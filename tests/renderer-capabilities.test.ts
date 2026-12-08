@@ -50,7 +50,7 @@ const REPLACED_CHECKS: Array<{
   {
     flag: "measureTool",
     read: (c) => c.measureTool,
-    old: (r) => r !== "arcgis",
+    old: () => true,
   },
   {
     flag: "controlLayerPanels",
@@ -140,6 +140,30 @@ describe("rendererCapabilities", () => {
             `${renderer}.${key}`,
           );
         }
+      }
+    }
+  });
+});
+
+describe("edgeLengthLabels", () => {
+  it("is offered on the 2D engines, which draw the labels as a symbol layer", () => {
+    for (const renderer of RENDERERS) {
+      for (const capabilities of variants(renderer)) {
+        assert.equal(
+          capabilities.edgeLengthLabels,
+          renderer === "maplibre" || renderer === "mapbox",
+          renderer,
+        );
+      }
+    }
+  });
+});
+
+describe("featureCompare", () => {
+  it("is offered on the engines whose hover tooltip draws the comparison", () => {
+    for (const renderer of RENDERERS) {
+      for (const capabilities of variants(renderer)) {
+        assert.equal(capabilities.featureCompare, renderer !== "cesium", renderer);
       }
     }
   });

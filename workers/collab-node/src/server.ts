@@ -2,43 +2,43 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import { randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
-  CHAT_HISTORY_LIMIT,
-  MAX_CHAT_STORAGE_BYTES,
-  MAX_CHAT_TEXT_LENGTH,
   MAX_COMMENTS_PER_SESSION,
   MAX_REPLIES_PER_COMMENT,
   MAX_SNAPSHOT_BYTES,
   MIN_COMMENT_INTERVAL_MS,
-  MIN_CHAT_INTERVAL_MS,
+  appendBoundedChatHistory,
   authorizeHostAction,
   authorizeSnapshot,
+  RELAY_SNAPSHOT_ORIGIN,
+  resolveJoin,
+  shouldLogDocUpdate,
+  shouldResyncRejectedSnapshot,
   clearParticipantOverrides,
-  diffLockedLayers,
   getParticipantKey,
+  isAllowedOrigin,
   isIdentityConfigured,
   normalizeMode,
   participantCanEdit,
+  prepareChatMessage,
   preserveStoredComments,
   sanitizeCursor,
-  sanitizeDisplayName,
-  sanitizeColor,
   sanitizeView,
   setParticipantOverride,
+  timingSafeEqual,
   toWireParticipant,
   validateComment,
   validateReply,
-  verifyIdentityToken,
   isBoundedId,
   type ClientMessage,
-  type CollabChatMessage,
   type CollabInvite,
   type CollaborationMode,
-  type CollaborationRole,
-  type ParticipantIdentity,
   type PresenceEntry,
   type ServerMessage,
+  type SessionLogEntry,
   type SessionParticipant,
+  CRDT_FEATURE,
 } from "@geolibre/collab-core";
+import { docUpdateMessages, MAX_DOC_BYTES, RelayDoc } from "@geolibre/collab-core/crdt-relay";
 import { WebSocket, WebSocketServer } from "ws";
 import { SessionStore, type StoredSession } from "./store.js";
 
@@ -53,56 +53,7 @@ const ENCODER = new TextEncoder();
 const MAX_RATE_LIMIT_KEYS = 10_000;
 const SWEEP_INTERVAL_MS = 60_000;
 
-function isAllowedOrigin(
-  originHeader: string | undefined,
-  envAllowed = process.env.ALLOWED_ORIGINS,
-): boolean {
-  if (!originHeader) return true;
-  const allowedList = envAllowed
-    ? envAllowed
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean)
-    : [
-        "https://geolibre.app",
-        "https://web.geolibre.app",
-        "https://viewer.geolibre.app",
-        "https://studio.geolibre.app",
-        "https://collab.geolibre.app",
-        "http://localhost",
-        "http://127.0.0.1",
-        "tauri://localhost",
-      ];
-
-  try {
-    const originUrl = new URL(originHeader);
-    const host = originUrl.hostname;
-    if (!envAllowed) {
-      if (host === "localhost" || host === "127.0.0.1" || host.endsWith(".localhost")) return true;
-      const previewSuffix = ".geolibre-preview.pages.dev";
-      const previewLabel = host.endsWith(previewSuffix) ? host.slice(0, -previewSuffix.length) : "";
-      if (
-        originUrl.protocol === "https:" &&
-        !originUrl.port &&
-        previewLabel &&
-        !previewLabel.includes(".")
-      ) {
-        return true;
-      }
-    }
-    return allowedList.some((allowed) => {
-      if (allowed === "*") return true;
-      try {
-        const allowedUrl = new URL(allowed);
-        return originUrl.origin === allowedUrl.origin;
-      } catch {
-        return originHeader === allowed || host === allowed;
-      }
-    });
-  } catch {
-    return false;
-  }
-}
+const MAX_PENDING_FRAMES = 64;
 
 interface Peer {
   socket: WebSocket;
@@ -115,12 +66,26 @@ interface Peer {
    * overtake it and be rejected with "Send a join message first".
    */
   queue?: Promise<void>;
+  /** Number of frames currently queued or running for this peer. */
+  pendingFrames: number;
+  /** Set when a `join` frame is currently awaiting async verification on this socket. */
+  joining?: boolean;
+  /** Set when the relay closes this peer due to frame-queue overflow. */
+  overflowClosed?: boolean;
 }
 
 interface LiveSession {
   peers: Set<Peer>;
   presence: Map<string, PresenceEntry>;
   cleanup?: NodeJS.Timeout;
+  /** The session's op-level document, opened on first use (`relayDocument`). */
+  doc?: RelayDoc;
+  /** Revision counter, mirrored from storage while the document is open. */
+  rev: number;
+  /** When each origin's last document change was logged. */
+  lastLogged: Map<string, number>;
+  /** Set while the relay writes the comment list (see fanOutDocUpdate). */
+  commentWrite?: boolean;
 }
 
 export interface RelayOptions {
@@ -128,8 +93,16 @@ export interface RelayOptions {
   host?: string;
   dbPath?: string;
   maxSnapshotBytes?: number;
+  /** Ceiling on a session's op-level document; `COLLAB_MAX_DOC_BYTES`. */
+  maxDocBytes?: number;
   idleTtlMs?: number;
   trustProxy?: boolean;
+  /**
+   * Number of trusted reverse-proxy hops in front of the relay when
+   * `trustProxy` is enabled (defaults to `1`, or `TRUST_PROXY_HOPS`).
+   * The client IP is read that many entries from the right of `X-Forwarded-For`.
+   */
+  trustProxyHops?: number;
   /**
    * HMAC-SHA256 secret shared with this deployment's identity issuer, normally
    * from `COLLAB_IDENTITY_SECRET`. Unset disables identity: `identityToken` is
@@ -153,18 +126,45 @@ function randomToken(): string {
   return randomBytes(24).toString("hex");
 }
 
-function send(peer: Peer, message: ServerMessage): void {
-  if (peer.socket.readyState === WebSocket.OPEN) peer.socket.send(JSON.stringify(message));
+function sendRaw(peer: Peer, payload: string): void {
+  if (peer.socket.readyState === WebSocket.OPEN) peer.socket.send(payload);
 }
 
-function json(response: import("node:http").ServerResponse, status: number, body: unknown): void {
+function send(peer: Peer, message: ServerMessage): void {
+  sendRaw(peer, JSON.stringify(message));
+}
+
+/** CORS headers for every HTTP response; matches the Worker's `CORS_HEADERS`. */
+const CORS_HEADERS = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
+  "access-control-allow-headers": "Content-Type, Authorization",
+  "access-control-max-age": "86400",
+} as const;
+
+function json(
+  response: import("node:http").ServerResponse,
+  status: number,
+  body: unknown,
+  headers: Record<string, string> = {},
+): void {
   response.writeHead(status, {
     "content-type": "application/json",
-    "access-control-allow-origin": "*",
-    "access-control-allow-methods": "GET, POST, OPTIONS",
-    "access-control-allow-headers": "Content-Type",
+    ...CORS_HEADERS,
+    ...headers,
   });
   response.end(JSON.stringify(body));
+}
+
+/**
+ * Read the bearer token from an `Authorization` header.
+ *
+ * @param header - The raw header value, if any.
+ * @returns The trimmed token, or `""` when the header is missing or not a
+ *   bearer credential.
+ */
+function bearerToken(header: string | undefined): string {
+  return header?.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : "";
 }
 
 export function createRelay(options: RelayOptions = {}): {
@@ -175,10 +175,16 @@ export function createRelay(options: RelayOptions = {}): {
   const dbPath = options.dbPath ?? process.env.COLLAB_DB_PATH ?? "./data/collab.sqlite";
   const maxSnapshotBytes =
     options.maxSnapshotBytes ?? positive(process.env.COLLAB_MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_BYTES);
+  const maxDocBytes =
+    options.maxDocBytes ?? positive(process.env.COLLAB_MAX_DOC_BYTES, MAX_DOC_BYTES);
   const idleTtlMs =
     options.idleTtlMs ?? positive(process.env.COLLAB_IDLE_TTL_MS, DEFAULT_IDLE_TTL_MS);
   const trustProxy =
     options.trustProxy ?? (process.env.TRUST_PROXY === "true" || process.env.TRUST_PROXY === "1");
+  const trustProxyHops = Math.max(
+    1,
+    Math.floor(options.trustProxyHops ?? positive(process.env.TRUST_PROXY_HOPS, 1)),
+  );
   const identitySecret = options.identitySecret ?? process.env.COLLAB_IDENTITY_SECRET;
   const identitySupported = isIdentityConfigured(identitySecret);
   const store = new SessionStore(dbPath);
@@ -235,7 +241,7 @@ export function createRelay(options: RelayOptions = {}): {
   function live(id: string): LiveSession {
     let session = sessions.get(id);
     if (!session) {
-      session = { peers: new Set(), presence: new Map() };
+      session = { peers: new Set(), presence: new Map(), rev: 0, lastLogged: new Map() };
       sessions.set(id, session);
     }
     if (session.cleanup) {
@@ -245,12 +251,93 @@ export function createRelay(options: RelayOptions = {}): {
     return session;
   }
 
+  function tooLarge(): ServerMessage {
+    return {
+      type: "error",
+      code: "too-large",
+      message: "Project is too large to sync live. Share it via URL instead.",
+    };
+  }
+
+  /**
+   * The session document, opened (and, for a session that predates op-level
+   * sync, migrated from its stored snapshot) on first use.
+   */
+  function relayDocument(id: string, session: LiveSession, persisted: StoredSession): RelayDoc {
+    if (session.doc) return session.doc;
+    session.rev = persisted.rev ?? 0;
+    session.doc = new RelayDoc({
+      storage: store.docStorage(id),
+      maxDocBytes,
+      legacySnapshot: () => persisted.snapshot,
+      onMigrated: () => store.clearSnapshot(id),
+      onUpdate: (update, origin) => fanOutDocUpdate(id, session, update, origin),
+    });
+    return session.doc;
+  }
+
+  /**
+   * Send one accepted document change to every other peer: as `doc-update`
+   * frames to op-level clients, and as a whole `snapshot` to clients still on
+   * the snapshot protocol.
+   */
+  function fanOutDocUpdate(
+    id: string,
+    session: LiveSession,
+    update: Uint8Array,
+    origin: string,
+  ): void {
+    session.rev += 1;
+    const rev = session.rev;
+    store.saveRev(id, rev);
+    if (shouldLogDocUpdate(session.lastLogged, origin, Date.now())) {
+      appendLog(id, { type: "snapshot", ts: Date.now(), rev, origin });
+    }
+    // Built on first use: a session may have no op-level (or no snapshot) peer.
+    let frames: string[] | undefined;
+    let snapshotPayload: string | null | undefined;
+    for (const peer of session.peers) {
+      const participant = peer.participant;
+      if (!participant || participant.clientId === origin) continue;
+      // Snapshot-protocol peers get the comment-mutation instead of a whole
+      // project for a comment (which could overwrite their unsent edits).
+      if (!participant.crdt && (session.commentWrite || participant.snapshotWithheld)) continue;
+      if (participant.crdt) {
+        frames ??= docUpdateMessages(update, origin, rev, () => randomUUID()).map((m) =>
+          JSON.stringify(m),
+        );
+        for (const frame of frames) sendRaw(peer, frame);
+        continue;
+      }
+      if (snapshotPayload === undefined) {
+        const payload = JSON.stringify({
+          type: "snapshot",
+          project: session.doc!.materialize(),
+          origin,
+          rev,
+        } satisfies ServerMessage);
+        snapshotPayload = ENCODER.encode(payload).length > maxSnapshotBytes ? null : payload;
+      }
+      if (snapshotPayload) {
+        sendRaw(peer, snapshotPayload);
+      } else if (!participant.snapshotWithheld) {
+        // This peer no longer holds the session's project; refuse its
+        // snapshots from now on.
+        participant.snapshotWithheld = true;
+        send(peer, tooLarge());
+      }
+    }
+  }
+
   function participants(session: LiveSession): SessionParticipant[] {
     return [...session.peers].flatMap((peer) => (peer.participant ? [peer.participant] : []));
   }
 
   function broadcast(session: LiveSession, message: ServerMessage, except?: Peer): void {
-    for (const peer of session.peers) if (peer !== except) send(peer, message);
+    const payload = JSON.stringify(message);
+    for (const peer of session.peers) {
+      if (peer !== except && peer.participant) sendRaw(peer, payload);
+    }
   }
 
   function broadcastParticipants(session: LiveSession, except?: Peer): void {
@@ -264,11 +351,37 @@ export function createRelay(options: RelayOptions = {}): {
     );
   }
 
+  /**
+   * Record an event in the host-only session log, as the Worker does.
+   *
+   * Best-effort: a persistence failure must not abort the caller, which still
+   * has to broadcast or tear down the peer after logging.
+   *
+   * @param id - The session code.
+   * @param entry - The event to record.
+   */
+  function appendLog(id: string, entry: SessionLogEntry): void {
+    try {
+      store.appendSessionLog(id, entry);
+    } catch {
+      // The state change the entry describes has already been applied.
+    }
+  }
+
   function closePeer(id: string, session: LiveSession, peer: Peer): void {
     if (!session.peers.delete(peer)) return;
-    if (peer.participant) session.presence.delete(peer.participant.clientId);
+    if (peer.participant) {
+      session.presence.delete(peer.participant.clientId);
+      session.lastLogged.delete(peer.participant.clientId);
+      session.doc?.forget(peer.participant.clientId);
+      appendLog(id, { type: "leave", ts: Date.now(), clientId: peer.participant.clientId });
+    }
     broadcastParticipants(session);
     if (session.peers.size === 0) {
+      session.doc?.project.destroy();
+      session.doc = undefined;
+      session.presence.clear();
+      session.lastLogged.clear();
       session.cleanup = setTimeout(() => {
         if (session.peers.size !== 0) return;
         sessions.delete(id);
@@ -284,6 +397,7 @@ export function createRelay(options: RelayOptions = {}): {
     peer: Peer,
     raw: WebSocket.RawData,
   ): Promise<void> {
+    if (!session.peers.has(peer)) return;
     const text = raw.toString();
     let message: ClientMessage;
     try {
@@ -298,6 +412,7 @@ export function createRelay(options: RelayOptions = {}): {
     }
 
     if (message.type === "presence" && peer.participant) {
+      if (!session.peers.has(peer) || peer.overflowClosed) return;
       const cursor = sanitizeCursor(message.cursor);
       const view = sanitizeView(message.view);
       const clientId = peer.participant.clientId;
@@ -313,91 +428,59 @@ export function createRelay(options: RelayOptions = {}): {
     }
 
     if (message.type === "join") {
-      if (peer.participant) return;
-      let role: CollaborationRole =
-        message.hostToken && persisted.hostToken && message.hostToken === persisted.hostToken
-          ? "host"
-          : "guest";
-
-      let inviteToken: string | undefined = undefined;
-      let matchedInvite: CollabInvite | undefined = undefined;
-      if (role === "guest" && message.inviteToken && typeof message.inviteToken === "string") {
-        const invites = store.getInvites(id);
-        const inv = invites.find((i) => i.token === message.inviteToken && !i.revoked);
-        if (inv && (!inv.maxUses || inv.useCount < inv.maxUses)) {
-          inviteToken = inv.token;
-          matchedInvite = inv;
-        }
+      if (peer.participant || peer.joining) return;
+      peer.joining = true;
+      let joined;
+      try {
+        joined = await resolveJoin({
+          message,
+          storedHostToken: persisted.hostToken,
+          requireIdentity: persisted.requireIdentity,
+          identitySecret,
+          generateClientId: () => randomUUID(),
+          getInvites: () => store.getInvites(id),
+          isBlockedKey: (key) => store.isBlockedKey(id, key),
+          claimInvite: (token) => {
+            if (!store.atomicClaimInvite(id, token)) return null;
+            return store.getInvites(id).find((i) => i.token === token) ?? null;
+          },
+          getDurableOverride: (key) => store.getDurableOverride(id, key),
+          isStillConnected: () => session.peers.has(peer) && !peer.overflowClosed,
+        });
+      } finally {
+        peer.joining = false;
       }
-
-      // Signature-checked against the configured issuer secret, so `identity`
-      // is only ever non-null for a credential this deployment actually minted.
-      // With no secret configured it is null for every token, making every
-      // joiner anonymous rather than trusting self-reported claims.
-      const identity: ParticipantIdentity | null = await verifyIdentityToken(
-        message.identityToken,
-        identitySecret,
-      );
-
-      if (persisted.requireIdentity && !identity && role !== "host") {
+      if (joined.status === "aborted") return;
+      if (joined.status === "error") {
         send(peer, {
           type: "error",
-          code: "identity-required",
-          message: "Sign-in required to join this session.",
+          code: joined.code,
+          message: joined.message,
         });
         return;
       }
 
-      const socketClientId = randomUUID();
-      const joiningParticipant: SessionParticipant = {
-        clientId: socketClientId,
-        displayName: identity ? identity.username : sanitizeDisplayName(message.displayName),
-        color: sanitizeColor(message.color),
-        role,
-        identity,
-        inviteToken,
-      };
-      const participantKey = getParticipantKey(joiningParticipant);
-
-      if (store.isBlockedKey(id, participantKey)) {
-        send(peer, {
-          type: "error",
-          code: "forbidden",
-          message: "You have been blocked from this session by the host.",
-        });
-        return;
-      }
-
-      const durableOverride = store.getDurableOverride(id, participantKey);
-      let initialOverride: boolean | undefined = undefined;
-      if (durableOverride !== undefined) {
-        initialOverride = durableOverride;
-      } else if (matchedInvite) {
-        initialOverride = matchedInvite.role === "co-edit";
-      }
-
-      if (matchedInvite) {
-        // Use an atomic SQL UPDATE to close the TOCTOU window: the initial
-        // maxUses check (line 312) happened before `await verifyIdentityToken`,
-        // and another join could have consumed the invite in the meantime.
-        if (!store.atomicClaimInvite(id, matchedInvite.token)) {
-          // Invite was consumed or revoked between the initial check and now.
-          matchedInvite = undefined;
-          inviteToken = undefined;
-        }
-      }
-
-      peer.participant = {
-        clientId: socketClientId,
-        displayName: identity ? identity.username : sanitizeDisplayName(message.displayName),
-        color: sanitizeColor(message.color),
-        role,
-        ...(initialOverride !== undefined ? { editOverride: initialOverride } : {}),
-        identity,
-        inviteToken,
-      };
-
+      peer.participant = joined.participant;
+      const { role } = joined;
+      appendLog(id, {
+        type: "join",
+        ts: Date.now(),
+        clientId: peer.participant.clientId,
+        identity: joined.identity,
+      });
       const welcomeInvites = role === "host" ? store.getInvites(id) : undefined;
+      const doc = relayDocument(id, session, persisted);
+      // An op-level client fetches the project with `doc-sync`; a snapshot
+      // client gets it inline, unless it outgrew what one frame may carry.
+      let snapshot: unknown = null;
+      let snapshotTooLarge = false;
+      if (!peer.participant.crdt && !doc.project.isEmpty()) {
+        snapshot = doc.materialize();
+        if (ENCODER.encode(JSON.stringify(snapshot)).length > maxSnapshotBytes) {
+          snapshot = null;
+          snapshotTooLarge = true;
+        }
+      }
 
       send(peer, {
         type: "welcome",
@@ -405,15 +488,20 @@ export function createRelay(options: RelayOptions = {}): {
         role,
         mode: persisted.mode,
         participants: participants(session).map(toWireParticipant),
-        snapshot: persisted.snapshot,
+        snapshot,
         presence: Object.fromEntries(session.presence),
         chat: persisted.chat,
-        rev: persisted.rev,
+        rev: session.rev,
         requireIdentity: persisted.requireIdentity,
         identitySupported,
         lockedLayerIds: persisted.lockedLayerIds,
         ...(welcomeInvites ? { invites: welcomeInvites } : {}),
+        features: [CRDT_FEATURE],
       });
+      if (snapshotTooLarge) {
+        peer.participant.snapshotWithheld = true;
+        send(peer, tooLarge());
+      }
       broadcastParticipants(session, peer);
       return;
     }
@@ -428,13 +516,26 @@ export function createRelay(options: RelayOptions = {}): {
       return;
     }
 
+    const doc = relayDocument(id, session, persisted);
+
     if (message.type === "snapshot") {
+      // A whole-project snapshot from a client on the snapshot protocol: checked
+      // as before, then written into the document as the differences from it,
+      // so op-level peers receive it as an ordinary update.
+      // A snapshot client that was not sent the project (it outgrew the frame
+      // cap) would delete everything its own project lacks.
+      if (participant.snapshotWithheld) {
+        send(peer, tooLarge());
+        return;
+      }
+      const stored = doc.project.isEmpty() ? null : doc.materialize();
+      const byteLength = ENCODER.encode(text).length;
       const authorization = authorizeSnapshot(
         participant,
         persisted.mode,
-        ENCODER.encode(text).length,
+        byteLength,
         maxSnapshotBytes,
-        persisted.snapshot,
+        stored,
         message.project,
         persisted.lockedLayerIds,
       );
@@ -444,17 +545,68 @@ export function createRelay(options: RelayOptions = {}): {
           code: authorization.code,
           message: authorization.message,
         });
+        if (shouldResyncRejectedSnapshot(authorization) && stored) {
+          send(peer, {
+            type: "snapshot",
+            project: stored,
+            origin: RELAY_SNAPSHOT_ORIGIN,
+            rev: session.rev,
+          });
+        }
         return;
       }
-      const project = preserveStoredComments(message.project ?? null, persisted.snapshot);
-      const nextRev = (persisted.rev ?? 0) + 1;
-      store.saveSnapshot(id, project, nextRev);
-      persisted.rev = nextRev;
-      broadcast(
-        session,
-        { type: "snapshot", project, origin: participant.clientId, rev: nextRev },
-        peer,
-      );
+      const project = preserveStoredComments(message.project ?? null, stored);
+      if (!project || typeof project !== "object" || Array.isArray(project)) {
+        send(peer, { type: "error", code: "bad-message", message: "A project must be an object." });
+        return;
+      }
+      if (doc.byteSize + byteLength > maxDocBytes) {
+        send(peer, tooLarge());
+        return;
+      }
+      // Fans out through `fanOutDocUpdate`, which also advances `rev`.
+      doc.writeSnapshot(project as Record<string, unknown>, participant.clientId);
+      return;
+    }
+
+    if (message.type === "doc-sync") {
+      doc.forget(participant.clientId);
+      const frames = doc.framesFor(message.stateVector, () => randomUUID());
+      if (!frames) {
+        send(peer, { type: "error", code: "bad-message", message: "Malformed state vector." });
+        return;
+      }
+      for (const frame of frames) {
+        send(peer, {
+          type: "doc-update",
+          ...frame,
+          origin: RELAY_SNAPSHOT_ORIGIN,
+          rev: session.rev,
+        });
+      }
+      send(peer, { type: "doc-synced", stateVector: doc.stateVector(), rev: session.rev });
+      return;
+    }
+
+    if (message.type === "doc-update") {
+      const result = doc.receive(participant.clientId, message, {
+        canEdit: participantCanEdit(participant, persisted.mode),
+        isHost: participant.role === "host",
+        lockedLayerIds: persisted.lockedLayerIds,
+      });
+      if (result.status === "error") {
+        const text =
+          result.code === "forbidden" && participant.editOverride === false
+            ? "The host has set you to view-only."
+            : result.message;
+        send(peer, { type: "error", code: result.code, message: text });
+      } else if (result.status === "reverted") {
+        send(peer, {
+          type: "error",
+          code: "layer-locked",
+          message: `Layer "${result.layerName}" is locked by the host and cannot be modified.`,
+        });
+      }
       return;
     }
 
@@ -468,6 +620,7 @@ export function createRelay(options: RelayOptions = {}): {
       }
       const mode = normalizeMode(message.mode);
       store.saveMode(id, mode);
+      appendLog(id, { type: "set-mode", ts: Date.now(), mode });
       const list = participants(session);
       if (clearParticipantOverrides(list)) broadcastParticipants(session);
       // Also clear persisted durable overrides so disconnected participants
@@ -498,6 +651,13 @@ export function createRelay(options: RelayOptions = {}): {
         if (targetPeer?.participant) {
           const targetKey = getParticipantKey(targetPeer.participant);
           store.saveDurableOverride(id, targetKey, targetPeer.participant.editOverride);
+          appendLog(id, {
+            type: "set-participant-mode",
+            ts: Date.now(),
+            clientId: message.clientId,
+            // The normalized value actually applied, not the raw client input.
+            canEdit: targetPeer.participant.editOverride === true,
+          });
         }
         broadcastParticipants(session);
       }
@@ -633,32 +793,17 @@ export function createRelay(options: RelayOptions = {}): {
     }
 
     if (message.type === "chat") {
-      const chatText =
-        typeof message.text === "string" ? message.text.trim().slice(0, MAX_CHAT_TEXT_LENGTH) : "";
-      if (!chatText) return;
-      const now = Date.now();
-      if (
-        participant.lastChatTs !== undefined &&
-        now - participant.lastChatTs < MIN_CHAT_INTERVAL_MS
-      )
-        return;
-      participant.lastChatTs = now;
-      const chatMessage: CollabChatMessage = {
-        id: randomUUID(),
-        clientId: participant.clientId,
-        displayName: participant.displayName,
-        color: participant.color,
-        text: chatText,
-        coordinate: sanitizeCursor(message.coordinate),
-        ts: now,
-      };
-      let chat = [...persisted.chat, chatMessage].slice(-CHAT_HISTORY_LIMIT);
-      while (
-        chat.length > 1 &&
-        ENCODER.encode(JSON.stringify(chat)).length > MAX_CHAT_STORAGE_BYTES
-      )
-        chat = chat.slice(1);
-      store.saveChat(id, chat);
+      const prepared = prepareChatMessage({
+        participant,
+        message,
+        now: Date.now(),
+        generateId: () => randomUUID(),
+      });
+      if (!prepared) return;
+      participant.lastChatTs = prepared.nextLastChatTs;
+      const { chatMessage } = prepared;
+      const { history } = appendBoundedChatHistory(persisted.chat, chatMessage);
+      store.saveChat(id, history);
       broadcast(session, { type: "chat", message: chatMessage });
       return;
     }
@@ -729,19 +874,15 @@ export function createRelay(options: RelayOptions = {}): {
       )
         return;
       participant.lastCommentTs = now;
-      const project =
-        persisted.snapshot &&
-        typeof persisted.snapshot === "object" &&
-        !Array.isArray(persisted.snapshot)
-          ? { ...(persisted.snapshot as Record<string, unknown>) }
-          : {};
+      const project: Record<string, unknown> = {};
+      const storedComments = doc.project.fields.get("comments");
       // Non-object entries are filtered out, not just checked for array-ness.
-      // Snapshot content is opaque and unvalidated, so a client can plant `null`
-      // into project.comments with an ordinary snapshot frame; every `.id` read
-      // below would then throw and leave commenting permanently broken for that
+      // Project content is opaque and unvalidated, so a client can plant `null`
+      // into project.comments with an ordinary edit; every `.id` read below
+      // would then throw and leave commenting permanently broken for that
       // session. The Worker tolerates the same corrupt data, so this is parity
       // as well as robustness.
-      const comments = (Array.isArray(project.comments) ? project.comments : []).filter(
+      const comments = (Array.isArray(storedComments) ? storedComments : []).filter(
         (entry): entry is Record<string, unknown> => !!entry && typeof entry === "object",
       );
       if (sanitized.type === "add") {
@@ -795,12 +936,16 @@ export function createRelay(options: RelayOptions = {}): {
       } else {
         project.comments = comments.filter((comment) => comment.id !== sanitized.commentId);
       }
-      // The Worker bounds the mutated project the same way before persisting it
+      // The Worker bounds the document the same way before persisting it
       // (workers/collab/src/session.ts). Without this the per-comment caps still
-      // permit a worst case orders of magnitude past the snapshot ceiling, so
-      // the Node relay would store and broadcast a project the Worker would have
-      // refused.
-      if (ENCODER.encode(JSON.stringify(project)).length > maxSnapshotBytes) {
+      // permit a worst case orders of magnitude past the document ceiling.
+      const grows = sanitized.type === "add" || sanitized.type === "reply";
+      // byteSize already counts the stored list; charge only the growth.
+      const added = grows
+        ? ENCODER.encode(JSON.stringify(project.comments)).length -
+          ENCODER.encode(JSON.stringify(comments)).length
+        : 0;
+      if (grows && doc.byteSize + added > maxDocBytes) {
         send(peer, {
           type: "error",
           code: "bad-message",
@@ -808,13 +953,27 @@ export function createRelay(options: RelayOptions = {}): {
         });
         return;
       }
-      store.saveProjectState(id, project);
+      session.commentWrite = true;
+      try {
+        doc.setField("comments", project.comments);
+      } finally {
+        session.commentWrite = false;
+      }
       broadcast(session, { type: "comment-mutation", action: sanitized }, peer);
     }
   }
 
+  function parseRequestUrl(rawUrl: string | undefined): URL | null {
+    try {
+      return new URL(rawUrl ?? "/", "http://localhost");
+    } catch {
+      return null;
+    }
+  }
+
   const server = createServer((request, response) => {
-    const url = new URL(request.url ?? "/", "http://localhost");
+    const url = parseRequestUrl(request.url);
+    if (!url) return json(response, 400, { error: "Bad request URL" });
     if (request.method === "OPTIONS") return json(response, 204, null);
     if ((url.pathname === "/" || url.pathname === "/health") && request.method === "GET")
       // `identitySupported` lets the client hide the "require a signed-in
@@ -822,14 +981,26 @@ export function createRelay(options: RelayOptions = {}): {
       return json(response, 200, { ok: true, service: "geolibre-collab", identitySupported });
     if (url.pathname === "/sessions" && request.method === "POST") {
       const origin = request.headers["origin"] ?? request.headers["referer"];
-      if (!isAllowedOrigin(origin)) {
+      if (!isAllowedOrigin(origin, process.env.ALLOWED_ORIGINS)) {
         return json(response, 403, { error: "Forbidden origin" });
       }
 
       const rawXff = trustProxy
         ? (request.headers["x-forwarded-for"] as string | undefined)
         : undefined;
-      const clientIp = rawXff?.split(",")[0].trim() || request.socket.remoteAddress || "unknown";
+      // Read the entry `trustProxyHops` from the right: the one appended by the
+      // nearest trusted proxy. When fewer entries are present, fall back to the
+      // socket address rather than trusting a leftmost, client-spoofable value.
+      const xffParts = rawXff
+        ?.split(",")
+        .map((part) => part.trim())
+        .filter(Boolean);
+      const clientIp =
+        (xffParts && xffParts.length >= trustProxyHops
+          ? xffParts[xffParts.length - trustProxyHops]
+          : undefined) ||
+        request.socket.remoteAddress ||
+        "unknown";
       if (!checkRateLimit(clientIp, 10, 60_000)) {
         return json(response, 429, { error: "Too many session creation requests" });
       }
@@ -905,6 +1076,27 @@ export function createRelay(options: RelayOptions = {}): {
       });
       return;
     }
+    // Host-only session log: GET downloads it, DELETE clears it (the session
+    // and its snapshot are untouched). The host token is a bearer credential, so
+    // it travels in the Authorization header rather than the query string. An
+    // unknown session answers 403 like a wrong token, as on the Worker, so the
+    // endpoint does not reveal which session codes exist.
+    const logMatch = url.pathname.match(/^\/sessions\/([^/]+)\/log$/);
+    if (logMatch && (request.method === "GET" || request.method === "DELETE")) {
+      const sessionId = logMatch[1];
+      const hostToken = store.getHostToken(sessionId) ?? "";
+      const clientToken = bearerToken(request.headers.authorization);
+      if (!hostToken || !clientToken || !timingSafeEqual(hostToken, clientToken)) {
+        return json(response, 403, { error: "Forbidden" });
+      }
+      if (request.method === "DELETE") {
+        store.clearSessionLog(sessionId);
+        response.writeHead(204, CORS_HEADERS);
+        response.end();
+        return;
+      }
+      return json(response, 200, store.getSessionLog(sessionId), { "cache-control": "no-store" });
+    }
     json(response, 404, { error: "Not found" });
   });
 
@@ -914,7 +1106,12 @@ export function createRelay(options: RelayOptions = {}): {
     // path, so it takes whatever port scanners and stray health checks send,
     // and the reject branch below writes to the socket and destroys it.
     socket.on("error", () => socket.destroy());
-    const url = new URL(request.url ?? "/", "http://localhost");
+    const url = parseRequestUrl(request.url);
+    if (!url) {
+      socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     const match = url.pathname.match(/^\/sessions\/([^/]+)\/ws$/);
     if (request.method !== "GET" || !match || !store.get(match[1])) {
       socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
@@ -924,7 +1121,7 @@ export function createRelay(options: RelayOptions = {}): {
     const id = match[1];
     wss.handleUpgrade(request, socket, head, (websocket: WebSocket) => {
       const session = live(id);
-      const peer: Peer = { socket: websocket };
+      const peer: Peer = { socket: websocket, pendingFrames: 0 };
       session.peers.add(peer);
       alive.add(websocket);
       websocket.on("pong", () => alive.add(websocket));
@@ -937,17 +1134,34 @@ export function createRelay(options: RelayOptions = {}): {
           });
           return;
         }
+        if (peer.pendingFrames >= MAX_PENDING_FRAMES) {
+          peer.overflowClosed = true;
+          send(peer, {
+            type: "error",
+            code: "bad-message",
+            message: "Too many queued messages; reconnecting.",
+          });
+          peer.socket.close(1008, "Too many queued messages");
+          return;
+        }
+        peer.pendingFrames += 1;
         // Defence in depth: a throw (or rejection) here would otherwise be an
         // uncaught exception that stops the whole relay. No single session's
         // frame should be able to do that to the others.
         peer.queue = (peer.queue ?? Promise.resolve())
-          .then(() => handleMessage(id, session, peer, raw))
+          .then(() => {
+            if (peer.overflowClosed) return;
+            return handleMessage(id, session, peer, raw);
+          })
           .catch(() => {
             send(peer, {
               type: "error",
               code: "bad-message",
               message: "Could not handle message.",
             });
+          })
+          .finally(() => {
+            peer.pendingFrames = Math.max(0, peer.pendingFrames - 1);
           });
       });
       websocket.on("close", () => closePeer(id, session, peer));

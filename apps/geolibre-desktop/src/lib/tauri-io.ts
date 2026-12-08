@@ -39,6 +39,7 @@ export {
   readLocalFileBytes,
   readLocalFileText,
   writeLocalGeojsonFile,
+  writeNewTextFileToPath,
   writeTextFileToPath,
   type LocalDirectoryEntry,
 } from "./file-io/local-fs";
@@ -74,6 +75,7 @@ export {
 } from "./file-io/vector-loader";
 export {
   browserSaveFallsBackToDownload,
+  FileTooLargeError,
   openLocalDataFileWithFallback,
   openLocalDataFilesWithFallback,
   pickLocalPathWithFallback,

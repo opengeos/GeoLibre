@@ -1,4 +1,9 @@
-import { encodePolyline, type GeoLibreLayer } from "@geolibre/core";
+import {
+  encodePolyline,
+  materializeLayerGeoJson,
+  resolveLayerGeoArrow,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import { geojsonToCsv } from "./vector-csv";
 export { formatAttributeValue } from "./vector-csv";
 import type { FeatureCollection, Geometry } from "geojson";
@@ -235,6 +240,10 @@ export function layerSupportsPolylineExport(layer: GeoLibreLayer): boolean {
 
   const features = layer.geojson?.features;
   if (!features || features.length === 0) {
+    const batch = resolveLayerGeoArrow(layer);
+    if (batch) {
+      return batch.geometryType === "LineString" || batch.geometryType === "MultiLineString";
+    }
     return rawType === "line" || rawType === "linestring" || rawType === "multilinestring";
   }
 
@@ -366,7 +375,8 @@ export async function resolveLayerGeojson(
   layer: GeoLibreLayer,
   map: MapLibreMap | undefined,
 ): Promise<FeatureCollection | null> {
-  if (layer.geojson) return layer.geojson;
+  const local = materializeLayerGeoJson(layer);
+  if (local) return local;
 
   const sourceId = geojsonVectorSourceId(layer);
   if (!sourceId || !map) return null;

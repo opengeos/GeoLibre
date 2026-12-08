@@ -21,6 +21,8 @@ export interface LasExportCloud {
   instances?: Uint32Array;
   /** The source file's WKT, if it had one. */
   wkt?: string;
+  /** Metres per source vertical unit applied during decoding, when known. */
+  verticalScale?: number;
 }
 
 /** WGS 84 as WKT1, written when the source CRS is unknown or unparseable. */
@@ -88,9 +90,14 @@ export interface ExportCrs {
  * Chooses the output CRS: the source's own when proj4 can parse it, else WGS 84.
  *
  * @param wkt - The source WKT, if any.
+ * @param verticalScale - Metres per source vertical unit from the decoder, overriding WKT scanning.
  * @returns The CRS to write.
  */
-export function resolveExportCrs(wkt: string | undefined): ExportCrs {
+export function resolveExportCrs(wkt: string | undefined, verticalScale?: number): ExportCrs {
+  const explicitZFactor =
+    typeof verticalScale === "number" && Number.isFinite(verticalScale) && verticalScale > 0
+      ? verticalScale
+      : undefined;
   if (wkt && wkt.trim()) {
     try {
       const converter = proj4("EPSG:4326", extractProjcsFromWkt(wkt));
@@ -103,7 +110,7 @@ export function resolveExportCrs(wkt: string | undefined): ExportCrs {
           // covers a COMPD_CS/COMPOUNDCRS wrapper.
           geographic: !/PROJ(CS|CRS)\[/i.test(wkt) && /GEOG(CS|CRS)\[|GEODCRS\[/i.test(wkt),
           forward: (lng, lat) => converter.forward([lng, lat]) as [number, number],
-          zFactor: verticalUnitFactor(wkt),
+          zFactor: explicitZFactor ?? verticalUnitFactor(wkt),
         };
       }
     } catch {
@@ -189,7 +196,7 @@ export interface WriteLasOptions {
  */
 export function writeLas(cloud: LasExportCloud, options: WriteLasOptions = {}): ArrayBuffer {
   const count = Math.min(cloud.pointCount, Math.floor(cloud.positions.length / 3));
-  const crs = options.crs ?? resolveExportCrs(cloud.wkt);
+  const crs = options.crs ?? resolveExportCrs(cloud.wkt, cloud.verticalScale);
   const hasRgb = Boolean(cloud.hasRGB && cloud.colors && cloud.colors.length >= count * 4);
   const format = hasRgb ? 7 : 6;
   const standardLength = hasRgb ? 36 : 30;
@@ -471,7 +478,7 @@ export function writeLaz(
  */
 export function writeNpy(cloud: LasExportCloud, options: { crs?: ExportCrs } = {}): Uint8Array {
   const count = Math.min(cloud.pointCount, Math.floor(cloud.positions.length / 3));
-  const crs = options.crs ?? resolveExportCrs(cloud.wkt);
+  const crs = options.crs ?? resolveExportCrs(cloud.wkt, cloud.verticalScale);
   const hasRgb = Boolean(cloud.hasRGB && cloud.colors && cloud.colors.length >= count * 4);
   const withInstances = hasInstances(cloud, count);
   const fields: [string, string, number][] = [
@@ -571,6 +578,7 @@ export function subsetCloud(cloud: LasExportCloud, indices: ArrayLike<number>): 
     extraAttributes,
     instances,
     wkt: cloud.wkt,
+    ...(cloud.verticalScale !== undefined ? { verticalScale: cloud.verticalScale } : {}),
   };
 }
 

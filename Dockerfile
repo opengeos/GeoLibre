@@ -133,16 +133,20 @@ ARG TARGETARCH
 # the slim base image does not ship. openssl provides `openssl passwd` used by
 # entrypoint.sh to hash the optional Basic Auth password.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends nginx libexpat1 openssl \
+  && apt-get install -y --no-install-recommends nginx libexpat1 openssl ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
   && rm -f /etc/nginx/sites-enabled/default
 
 # Install the sidecar package plus the core conversion stack. duckdb and
 # rio-cogeo (rasterio) publish linux/arm64 wheels, so Vector->GeoParquet,
-# CSV->GeoParquet and Raster->COG work on both architectures.
+# CSV->GeoParquet and Raster->COG work on both architectures. Pre-bake DuckDB's
+# spatial extension so air-gapped containers load it offline without internet access.
 COPY backend/geolibre_server /opt/geolibre_server
+ENV DUCKDB_EXTENSION_DIRECTORY=/opt/duckdb_extensions
 RUN pip install --no-cache-dir /opt/geolibre_server \
-  && pip install --no-cache-dir "duckdb>=1.1.0" "rio-cogeo>=5.0.0"
+  && pip install --no-cache-dir "duckdb>=1.1.0" "rio-cogeo>=5.0.0" \
+  && mkdir -p "$DUCKDB_EXTENSION_DIRECTORY" \
+  && python -c "import os, duckdb; conn = duckdb.connect(); conn.execute(\"SET extension_directory='\" + os.environ['DUCKDB_EXTENSION_DIRECTORY'] + \"'\"); conn.execute('INSTALL spatial'); conn.execute('LOAD spatial')"
 
 # freestiler (PMTiles) and whitebox-workflows publish no linux/arm64 wheels, so
 # they are installed on amd64 only. On arm64 those tools report unavailable
@@ -161,7 +165,8 @@ RUN if [ "$TARGETARCH" = "amd64" ]; then \
 # outputs); override GEOLIBRE_CONVERSION_ROOTS to widen or disable.
 ENV GEOLIBRE_CONVERSION_PYTHON=/usr/local/bin/python \
     WBW_EXTERNAL_PYTHON=/usr/local/bin/python \
-    GEOLIBRE_CONVERSION_ROOTS=/data
+    GEOLIBRE_CONVERSION_ROOTS=/data \
+    GEOLIBRE_DISABLE_SHUTDOWN=1
 RUN mkdir -p /data
 
 # For the same reason, the sidecar's PostGIS endpoints refuse every destination
@@ -185,12 +190,15 @@ COPY docker/nginx.conf /etc/nginx/nginx.conf.template
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY docker/deployment_policy.py /usr/local/lib/geolibre/deployment_policy.py
 COPY docker/sidecar_policy.py /usr/local/lib/geolibre/sidecar_policy.py
+COPY docker/credential_broker.py /usr/local/lib/geolibre/credential_broker.py
 RUN chmod +x /usr/local/bin/entrypoint.sh \
   # Default auth snippet (disabled). entrypoint.sh rewrites it at start based
   # on GEOLIBRE_AUTH_USER/GEOLIBRE_AUTH_PASSWORD; baking a valid default keeps
   # `nginx -t` and non-entrypoint invocations working.
   && printf '# Basic Auth disabled (GEOLIBRE_AUTH_USER/GEOLIBRE_AUTH_PASSWORD not set).\n' > /etc/nginx/geolibre-auth.conf \
   && printf '# AI proxy disabled (GEOLIBRE_AI_URL not set).\n' > /etc/nginx/geolibre-ai-proxy.conf \
+  && printf '# Credential broker http zones disabled.\n' > /etc/nginx/geolibre-broker-http.conf \
+  && printf '# Credential broker proxy disabled.\n' > /etc/nginx/geolibre-broker-proxy.conf \
   && printf '# Sidecar guards generated at boot.\n' > /etc/nginx/geolibre-sidecar-guards.conf \
   && printf '# Sidecar off switch generated at boot.\n' > /etc/nginx/geolibre-sidecar-off.conf
 COPY --from=build /app/apps/geolibre-desktop/dist /usr/share/nginx/html

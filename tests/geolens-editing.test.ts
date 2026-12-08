@@ -208,6 +208,32 @@ describe("saveLayerEdits", () => {
     });
   });
 
+  it("reports the message of an object detail when a write is refused", async () => {
+    const layer = addEditedLayer([
+      { type: "Feature", id: 1, geometry: point(5, 5), properties: { name: "a" } },
+      { type: "Feature", id: 2, geometry: point(1, 1), properties: { name: "b" } },
+    ]);
+    const { fetchImpl } = stubServer([
+      {
+        ok: false,
+        status: 409,
+        body: {
+          detail: {
+            code: "feature_ids_repeat",
+            message: "Edits are refused because this view's feature ids repeat",
+          },
+        },
+      },
+    ]);
+
+    const outcome = await saveLayerEdits(CLIENT, layer, 10_000, fetchImpl, () => {});
+
+    assert.equal(outcome.written, 0);
+    assert.equal(outcome.errors.length, 1);
+    assert.match(outcome.errors[0], /feature ids repeat/);
+    assert.doesNotMatch(outcome.errors[0], /HTTP 409/);
+  });
+
   it("does not re-send a change that was already saved", async () => {
     const layer = addEditedLayer([
       { type: "Feature", id: 1, geometry: point(5, 5), properties: { name: "a" } },

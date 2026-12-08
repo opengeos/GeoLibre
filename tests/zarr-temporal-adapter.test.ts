@@ -12,7 +12,47 @@ import {
   getTemporalLayerAdapter,
 } from "../packages/plugins/src/plugins/temporal-layers.ts";
 import { __resetZarrTimeAttributeCacheForTests } from "../packages/plugins/src/plugins/zarr-time-axis.ts";
+import { restoreArcgisZarrLayers } from "../packages/plugins/src/plugins/components/zarr";
+import { geojsonLayer } from "./helpers/layer-fixtures";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
+import {
+  getZarrStore,
+  resolveZarrStore,
+  shareRepositoryOpen,
+  repositoryKey,
+  __resetIcechunkRepositoriesForTests,
+} from "../packages/map/src/zarr-source";
+
+/** Small CF grid whose time axis is read through the real Zarrita path. */
+function nativeTimeReader() {
+  const bytes = new Map<string, Uint8Array>();
+  for (const [name, shape, dimensions] of [
+    ["air", [2, 2, 2], ["time", "lat", "lon"]],
+    ["time", [2], ["time"]],
+  ] as const) {
+    bytes.set(
+      `/${name}/.zarray`,
+      new TextEncoder().encode(
+        JSON.stringify({
+          zarr_format: 2,
+          shape,
+          chunks: shape,
+          dtype: "<f8",
+          fill_value: null,
+          order: "C",
+          filters: null,
+          compressor: null,
+        }),
+      ),
+    );
+    bytes.set(
+      `/${name}/.zattrs`,
+      new TextEncoder().encode(JSON.stringify({ _ARRAY_DIMENSIONS: dimensions })),
+    );
+  }
+  bytes.set("/time/0", new Uint8Array(new Float64Array([0, 1]).buffer));
+  return { get: async (key: string) => bytes.get(key) };
+}
 
 // A Zarr cube's time is an internal dimension, so `addZarrLayer` registers a
 // temporal adapter that the Time Slider drives through `setSelector`
@@ -45,9 +85,13 @@ class ZarrLayerControlStub {
     colormap: string[];
     clim: [number, number];
     opacity: number;
+    selector?: Record<string, number | string>;
   }[] = [];
   private instances = new Map<string, unknown>();
   private counter = 0;
+  // The panel state the plugin writes its selector error into.
+  _state: { error: string | null; status: string | null } = { error: null, status: null };
+  _render() {}
 
   constructor() {
     controlInstance = this;
@@ -69,7 +113,11 @@ class ZarrLayerControlStub {
     return this.layers.find((layer) => layer.variable === variable)?.id;
   }
 
-  async addLayer(url?: string, variable?: string) {
+  async addLayer(
+    url?: string,
+    variable?: string,
+    options?: { selector?: Record<string, number | string> },
+  ) {
     // Real asynchrony wide enough that two adds fired together are both parked
     // here at once if the plugin does not serialize them -- which is when their
     // `layeradd` events cross and each add latches onto the other's layer.
@@ -87,6 +135,8 @@ class ZarrLayerControlStub {
       colormap: ["#000000"],
       clim: [0, 1],
       opacity: 1,
+      // Reported back on the event, as the real control does.
+      ...(options?.selector ? { selector: options.selector } : {}),
     });
     // Mirrors the renderer: the loaded coordinates hang off the layer instance,
     // and the raw (undecoded) values are what the adapter has to work from.
@@ -112,6 +162,8 @@ class ZarrLayerControlStub {
     if (!id) return;
     this.layers = this.layers.filter((layer) => layer.id !== id);
     this.instances.delete(id);
+    // The real panel re-renders on removal and clears its message.
+    this._state = { error: null, status: null };
     this.emit("layerremove", { layerId: id, state: { layers: this.layers } });
   }
 
@@ -176,6 +228,150 @@ afterEach(() => {
   useAppStore.setState({ layers: [] });
   __resetTemporalLayersForTests();
   __resetZarrTimeAttributeCacheForTests();
+  __resetIcechunkRepositoriesForTests();
+});
+
+it("does not apply an old time axis to a replacement project reusing its layer id", async () => {
+  const previousRenderer = useAppStore.getState().primaryRenderer;
+  useAppStore.setState({ primaryRenderer: "arcgis" });
+  let reportRequested!: () => void;
+  const requested = new Promise<void>((resolve) => {
+    reportRequested = resolve;
+  });
+  let finish!: (attributes: { units: string }) => void;
+  const attributes = new Promise<{ units: string }>((resolve) => {
+    finish = resolve;
+  });
+  try {
+    const id = await addZarrRasterLayer(
+      { ...app, getMapRenderer: () => "arcgis" },
+      {
+        url: "https://example.org/native-a#icechunk=main",
+        variable: "air",
+        store: nativeTimeReader(),
+        readTimeAttributes: () => {
+          reportRequested();
+          return attributes;
+        },
+      },
+    );
+    await requested;
+    const layer = useAppStore.getState().layers.find((item) => item.id === id)!;
+    useAppStore.getState().newProject({
+      layers: [
+        {
+          ...layer,
+          source: {
+            ...layer.source,
+            url: "https://example.org/native-b#icechunk=main",
+            selector: { time: "2020-01-02" },
+          },
+        },
+      ],
+    });
+    useAppStore.setState({ primaryRenderer: "arcgis" });
+    finish({ units: "days since 2020-01-01" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(useAppStore.getState().layers[0].source.selector, { time: "2020-01-02" });
+    assert.equal(getTemporalLayerAdapter(id), undefined);
+  } finally {
+    useAppStore.setState({ primaryRenderer: previousRenderer });
+  }
+});
+
+for (const variable of ["air", "non_temporal"]) {
+  it(`removes a completed native time adapter on same-ID project replacement (${variable})`, async () => {
+    const previousRenderer = useAppStore.getState().primaryRenderer;
+    useAppStore.setState({ primaryRenderer: "arcgis" });
+    try {
+      const id = await addZarrRasterLayer(
+        { ...app, getMapRenderer: () => "arcgis" },
+        {
+          url: "https://example.org/completed#icechunk=main",
+          variable: "air",
+          store: nativeTimeReader(),
+          readTimeAttributes: async () => ({ units: "days since 2020-01-01" }),
+        },
+      );
+      const adapter = await waitForAdapter(id);
+      assert.ok(adapter);
+      useAppStore.getState().updateLayer(id, { name: "Renamed cube" });
+      assert.equal(getTemporalLayerAdapter(id), adapter, "renaming preserves the current adapter");
+      const layer = useAppStore.getState().layers.find((item) => item.id === id)!;
+      useAppStore.getState().newProject({
+        layers: [{ ...layer, source: { ...layer.source, variable } }],
+      });
+      assert.equal(
+        getTemporalLayerAdapter(id),
+        undefined,
+        "the old time axis cannot bind to the replacement",
+      );
+    } finally {
+      useAppStore.setState({ primaryRenderer: previousRenderer });
+    }
+  });
+}
+
+it("drops a session reader before reopening a different source with the same layer id", async () => {
+  const previousRenderer = useAppStore.getState().primaryRenderer;
+  useAppStore.setState({ primaryRenderer: "arcgis" });
+  const originalReader = nativeTimeReader();
+  const replacementReader = nativeTimeReader();
+  try {
+    const id = await addZarrRasterLayer(
+      { ...app, getMapRenderer: () => "arcgis" },
+      {
+        url: "https://example.org/native-a#icechunk=main",
+        variable: "air",
+        store: originalReader,
+        readTimeAttributes: async () => ({ units: "days since 2020-01-01" }),
+      },
+    );
+    assert.equal(getZarrStore(id), originalReader);
+    const layer = useAppStore.getState().layers.find((item) => item.id === id)!;
+    const replacement = {
+      ...layer,
+      source: { ...layer.source, url: "https://example.org/native-b#icechunk=main" },
+    };
+    await shareRepositoryOpen(
+      repositoryKey("https://example.org/native-b", "main"),
+      async () => replacementReader,
+    );
+    useAppStore.getState().newProject({ layers: [replacement] });
+    assert.equal(getZarrStore(id), undefined);
+    assert.equal(await resolveZarrStore(replacement), replacementReader);
+  } finally {
+    useAppStore.setState({ primaryRenderer: previousRenderer });
+  }
+});
+
+it("restores a native time axis from a saved repository URL with surrounding whitespace", async () => {
+  const previousRenderer = useAppStore.getState().primaryRenderer;
+  const url = "https://example.org/whitespace";
+  const backing = nativeTimeReader();
+  const reader = {
+    get: async (key: string) =>
+      key === "/time/.zattrs"
+        ? new TextEncoder().encode(
+            JSON.stringify({ _ARRAY_DIMENSIONS: ["time"], units: "days since 2020-01-01" }),
+          )
+        : backing.get(key),
+  };
+  await shareRepositoryOpen(repositoryKey(url, "main"), async () => reader);
+  const layer = geojsonLayer({
+    id: "whitespace-time",
+    type: "zarr",
+    source: { url: " https://example.org/whitespace#icechunk=main ", variable: "air" },
+  });
+  useAppStore.setState({ primaryRenderer: "arcgis", layers: [layer] });
+  try {
+    restoreArcgisZarrLayers();
+    const adapter = await waitForAdapter(layer.id);
+    assert.ok(adapter, "native rendering and temporal metadata use the same normalized repository");
+    assert.deepEqual(adapter.getTimeValues(), [Date.UTC(2020, 0, 1), Date.UTC(2020, 0, 2)]);
+  } finally {
+    useAppStore.setState({ primaryRenderer: previousRenderer });
+  }
 });
 
 // Run before a MapLibre control can install its own removal subscription.
@@ -381,6 +577,70 @@ describe("a Zarr layer's temporal adapter", () => {
     }
   });
 
+  it("drops a Zarr panel add whose selector value matches nothing (#3492)", async () => {
+    const restoreFetch = installFetchStub({ units: "days since 2020-01-01" });
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+      // The first add creates the control; the second goes through the
+      // control's own `layeradd`, the path the Zarr panel's Add Layer takes.
+      await addZarrRasterLayer(app, { url: STORE_URL, variable: "t2m" });
+      await controlInstance!.addLayer(STORE_URL, "sst", { selector: { time: "1900-01-01" } });
+      const id = controlInstance!.idForVariable("sst");
+      assert.ok(id);
+      for (let i = 0; i < 40 && controlInstance!.getLayersMap().has(id); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(
+        useAppStore.getState().layers.some((layer) => layer.id === id),
+        false,
+        "an unmatched selector must not leave an empty layer row",
+      );
+      assert.equal(controlInstance!.getLayersMap().has(id), false);
+      assert.equal(getTemporalLayerAdapter(id), undefined);
+      // The error is written after the removal, so the panel still shows it.
+      assert.match(controlInstance!._state.error ?? "", /1900-01-01/);
+    } finally {
+      console.warn = originalWarn;
+      restoreFetch();
+    }
+  });
+
+  it("keeps a programmatic add whose selector value matches nothing", async () => {
+    const restoreFetch = installFetchStub({ units: "days since 2020-01-01" });
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+      // STAC and dynamical keep using the id they are given, so the layer stays.
+      const id = await addZarrRasterLayer(app, {
+        url: STORE_URL,
+        variable: "t2m",
+        selector: { time: "1900-01-01" },
+      });
+      assert.ok(await waitForAdapter(id));
+      assert.ok(useAppStore.getState().layers.some((layer) => layer.id === id));
+    } finally {
+      console.warn = originalWarn;
+      restoreFetch();
+    }
+  });
+
+  it("keeps a just-added layer whose selector date is on the axis", async () => {
+    const restoreFetch = installFetchStub({ units: "days since 2020-01-01" });
+    try {
+      const id = await addZarrRasterLayer(app, {
+        url: STORE_URL,
+        variable: "t2m",
+        selector: { time: "2020-01-03" },
+      });
+      assert.ok(await waitForAdapter(id));
+      assert.ok(useAppStore.getState().layers.some((layer) => layer.id === id));
+      assert.deepEqual(selectorCalls.at(-1)?.selector, { time: 2 });
+    } finally {
+      restoreFetch();
+    }
+  });
+
   it("drops the adapter when the layer is removed", async () => {
     const restoreFetch = installFetchStub({ units: "days since 2020-01-01" });
     try {
@@ -395,4 +655,37 @@ describe("a Zarr layer's temporal adapter", () => {
       restoreFetch();
     }
   });
+});
+
+it("binds an Icechunk repository a plugin added to the Time Slider (#3831)", async () => {
+  const previousRenderer = useAppStore.getState().primaryRenderer;
+  useAppStore.setState({ primaryRenderer: "arcgis" });
+  const base = nativeTimeReader();
+  // The CF units live only in the repository, so binding proves they were read through it.
+  const reader = {
+    get: async (key: string) =>
+      key === "/time/.zattrs"
+        ? new TextEncoder().encode(
+            JSON.stringify({ _ARRAY_DIMENSIONS: ["time"], units: "days since 2020-01-01" }),
+          )
+        : base.get(key),
+  };
+  await shareRepositoryOpen(
+    repositoryKey("https://example.org/plugin-repo", "main"),
+    async () => reader,
+  );
+  try {
+    const id = await addZarrRasterLayer(
+      { ...app, getMapRenderer: () => "arcgis" },
+      { url: "https://example.org/plugin-repo", variable: "air", icechunk: {} },
+    );
+    assert.equal(getZarrStore(id), reader, "the repository reader backs the layer");
+    assert.equal(
+      useAppStore.getState().layers.find((layer) => layer.id === id)?.source.url,
+      "https://example.org/plugin-repo#icechunk=main",
+    );
+    assert.ok(await waitForAdapter(id), "expected the Time Slider to bind the repository's axis");
+  } finally {
+    useAppStore.setState({ primaryRenderer: previousRenderer });
+  }
 });

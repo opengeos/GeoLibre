@@ -5,11 +5,10 @@ import {
   DIRECTIONS_PLUGIN_ID,
   EFFECTS_PLUGIN_ID,
   GRATICULE_PLUGIN_ID,
-  isPluginEngineSupported,
-  openRightPanel,
   PRECIPITATION_PLUGIN_ID,
   REVERSE_GEOCODE_PLUGIN_ID,
-} from "@geolibre/plugins";
+} from "@geolibre/plugins/plugin-ids";
+import { isPluginEngineSupported, openRightPanel } from "@geolibre/plugins/runtime";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { openSettingsSection } from "../../components/layout/SettingsDialog";
 import { EARTH_ENGINE_AVAILABLE } from "../../components/layout/toolbar/ProcessingMenu";
@@ -24,6 +23,7 @@ import {
   filterCommandsByCapabilities,
   filterCommandsByPrivileges,
 } from "../../lib/deployment-gates";
+import { useDesktopSettingsStore } from "../useDesktopSettings";
 import { useGlobalShortcuts } from "../useGlobalShortcuts";
 
 // Atmospheric Effects, Directions, Reverse Geocode, Gridlines, Clouds,
@@ -55,13 +55,16 @@ type HookSuppliedContext =
   | "setGeocodeOpen"
   | "setModelBuilderOpen"
   | "setBatchToolsOpen"
+  | "setOgcProcessesOpen"
   | "setSegmentationOpen"
   | "setObjectDetectionOpen"
   | "setSegmentEverythingOpen"
   | "setConversionOpen"
   | "setVectorToolOpen"
   | "setRasterToolOpen"
-  | "setStyleManagerOpen";
+  | "setStyleManagerOpen"
+  | "setPerFeatureExportOpen"
+  | "uiProfileLocked";
 
 export interface UseToolbarCommandsOptions extends Omit<
   ToolbarCommandContext,
@@ -105,7 +108,9 @@ export function useToolbarCommands(options: UseToolbarCommandsOptions): Command[
   const setGeocodeOpen = useAppStore((s) => s.setGeocodeOpen);
   const setModelBuilderOpen = useAppStore((s) => s.setModelBuilderOpen);
   const setBatchToolsOpen = useAppStore((s) => s.setBatchToolsOpen);
+  const setOgcProcessesOpen = useAppStore((s) => s.setOgcProcessesOpen);
   const setStyleManagerOpen = useAppStore((s) => s.setStyleManagerOpen);
+  const setPerFeatureExportOpen = useAppStore((s) => s.setPerFeatureExportOpen);
   const setRasterToolOpen = useAppStore((s) => s.setRasterToolOpen);
   const setSegmentationOpen = useAppStore((s) => s.setSegmentationOpen);
   const setObjectDetectionOpen = useAppStore((s) => s.setObjectDetectionOpen);
@@ -114,9 +119,11 @@ export function useToolbarCommands(options: UseToolbarCommandsOptions): Command[
   const setPythonConsoleOpen = useAppStore((s) => s.setPythonConsoleOpen);
   const setAssistantOpen = useAppStore((s) => s.setAssistantOpen);
   const setCollaborateDialogOpen = useAppStore((s) => s.setCollaborateDialogOpen);
+  const uiProfileLocked = useDesktopSettingsStore((s) => s.desktopSettings.uiProfile.locked);
 
   const context: ToolbarCommandContext = {
     ...options,
+    uiProfileLocked,
     paletteExcludedPluginIds: PALETTE_EXCLUDED_PLUGIN_IDS,
     effectsPluginId: EFFECTS_PLUGIN_ID,
     isPluginEngineSupported,
@@ -131,6 +138,7 @@ export function useToolbarCommands(options: UseToolbarCommandsOptions): Command[
     setGeocodeOpen,
     setModelBuilderOpen,
     setBatchToolsOpen,
+    setOgcProcessesOpen,
     setSegmentationOpen,
     setObjectDetectionOpen,
     setSegmentEverythingOpen,
@@ -138,6 +146,7 @@ export function useToolbarCommands(options: UseToolbarCommandsOptions): Command[
     setVectorToolOpen,
     setRasterToolOpen,
     setStyleManagerOpen,
+    setPerFeatureExportOpen,
   };
 
   // Most of the context is handlers rebuilt on every toolbar render, so building
@@ -183,6 +192,7 @@ export function useToolbarCommands(options: UseToolbarCommandsOptions): Command[
       nativeMapInstance,
       primaryRenderer,
       pluginKey,
+      uiProfileLocked,
     ],
   );
 

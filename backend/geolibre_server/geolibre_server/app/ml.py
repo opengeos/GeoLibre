@@ -371,7 +371,12 @@ async def _forward_get(path: str):
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.get(f"{base}{path}")
     except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"samgeo-api error: {exc}")
+        logger.warning(
+            "samgeo-api GET %s failed: %s",
+            path,
+            str(exc).replace(base, _redact_url(base)),
+        )
+        raise HTTPException(status_code=502, detail=f"samgeo-api error: {type(exc).__name__}")
     return Response(
         content=resp.content,
         status_code=resp.status_code,
@@ -447,7 +452,12 @@ async def _forward_segment(request: Request, path: str) -> Response:
             async with httpx.AsyncClient(timeout=_PROXY_TIMEOUT_SECS) as client:
                 resp = await client.post(f"{base}{path}", content=_body_iter(), headers=headers)
         except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail=f"samgeo-api error: {exc}")
+            logger.warning(
+                "samgeo-api POST %s failed: %s",
+                path,
+                str(exc).replace(base, _redact_url(base)),
+            )
+            raise HTTPException(status_code=502, detail=f"samgeo-api error: {type(exc).__name__}")
         return Response(
             content=resp.content,
             status_code=resp.status_code,

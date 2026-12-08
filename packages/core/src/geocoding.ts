@@ -134,6 +134,12 @@ export interface ForwardRequestOptions {
   magicKey?: string;
   /** Ask for each candidate's own attributes (see {@link GeocodeMatch.attributes}). */
   attributes?: boolean;
+  /**
+   * Published input field values (`{ Address, City, Postal, ... }`) for a
+   * multi-field ArcGIS GeocodeServer locator. When non-empty entries match
+   * published `addressFields`, they are sent instead of the single search string.
+   */
+  structuredFields?: Record<string, string>;
 }
 
 /** Per-request options passed to a provider's reverse URL builder. */
@@ -160,6 +166,60 @@ export interface GeocodeMatch {
    * Empty values are left out.
    */
   attributes?: Record<string, string | number | boolean>;
+  /**
+   * The extent of the matched place as `[west, south, east, north]` in degrees,
+   * when the service reports one (Nominatim `boundingbox`, a GeoJSON feature's
+   * `bbox`, an ArcGIS candidate's `extent`, Google's `viewport`). A country or
+   * state carries a large box and a street address a tiny one, so a caller can
+   * frame the place instead of guessing a zoom. `west` greater than `east`
+   * means the box crosses the antimeridian.
+   */
+  bbox?: GeocodeBbox;
+}
+
+/** A `[west, south, east, north]` extent in degrees. */
+export type GeocodeBbox = [number, number, number, number];
+
+/**
+ * Whether a raw coordinate is a number or a numeric-looking string
+ * (Nominatim's form). `Number()` would also turn `null`, `true`, a blank string
+ * or a one-element array into a coordinate, so those are rejected first.
+ */
+function isCoordinateValue(value: unknown): value is number | string {
+  return typeof value === "number" || (typeof value === "string" && value.trim() !== "");
+}
+
+/**
+ * Validate a west/south/east/north extent: every edge finite and on Earth,
+ * south not above north. Returns null otherwise, so a malformed box falls back
+ * to the match's point instead of sending the camera somewhere odd.
+ *
+ * @param west - Western longitude.
+ * @param south - Southern latitude.
+ * @param east - Eastern longitude.
+ * @param north - Northern latitude.
+ * @returns The extent, or null when it is not a usable one.
+ */
+export function normalizeGeocodeBbox(
+  west: unknown,
+  south: unknown,
+  east: unknown,
+  north: unknown,
+): GeocodeBbox | null {
+  if (![west, south, east, north].every(isCoordinateValue)) return null;
+  const box = [Number(west), Number(south), Number(east), Number(north)] as GeocodeBbox;
+  if (!box.every(Number.isFinite)) return null;
+  const [w, s, e, n] = box;
+  if (w < -180 || w > 180 || e < -180 || e > 180) return null;
+  if (s < -90 || n > 90 || s > n) return null;
+  return box;
+}
+
+/** A GeoJSON feature's own `bbox` member (`[west, south, east, north]`), or null. */
+function geojsonFeatureBbox(feature: Record<string, unknown>): GeocodeBbox | null {
+  const bbox = feature.bbox;
+  if (!Array.isArray(bbox) || bbox.length !== 4) return null;
+  return normalizeGeocodeBbox(bbox[0], bbox[1], bbox[2], bbox[3]);
 }
 
 /** A partial-text suggestion from a locator's `suggest` operation. */
@@ -222,6 +282,8 @@ export interface NominatimForwardResult {
   lon: string;
   display_name?: string;
   importance?: number | string;
+  /** `[south, north, west, east]` as strings. */
+  boundingbox?: unknown;
   [key: string]: unknown;
 }
 
@@ -240,10 +302,12 @@ export interface NominatimReverseResult {
 export interface GeocodeRequest {
   /** Zero-based index among the parsed data rows. */
   index: number;
-  /** The composed address string sent to the geocoder. */
+  /** The composed address string sent to the geocoder (or logged for structured requests). */
   address: string;
   /** The original CSV row, copied onto the output feature's properties. */
   row: Record<string, string>;
+  /** Non-empty `{ locatorField: value }` pairs for structured multi-field geocoding. */
+  structuredFields?: Record<string, string>;
 }
 
 /** A reverse-geocode result resolved to a display string plus address parts. */
@@ -330,11 +394,15 @@ function nominatimForwardResultToMatch(result: NominatimForwardResult): GeocodeM
   const lat = Number(result.lat);
   const lon = Number(result.lon);
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const box = Array.isArray(result.boundingbox) ? result.boundingbox : null;
+  // Nominatim orders its box south, north, west, east.
+  const bbox = box?.length === 4 ? normalizeGeocodeBbox(box[2], box[0], box[3], box[1]) : null;
   return {
     lat,
     lon,
     displayName: result.display_name ?? "",
     score: coerceScore(result.importance),
+    ...(bbox ? { bbox } : {}),
   };
 }
 
@@ -519,11 +587,13 @@ const peliasProvider: GeocodingProvider = {
         const coords = pointCoords(feature);
         if (!coords) return null;
         const props = (feature.properties as Record<string, unknown>) ?? {};
+        const bbox = geojsonFeatureBbox(feature);
         return {
           lon: coords[0],
           lat: coords[1],
           displayName: readString(props, "label") ?? "",
           score: coerceScore(props.confidence as number | undefined),
+          ...(bbox ? { bbox } : {}),
         } satisfies GeocodeMatch;
       })
       .filter((m): m is GeocodeMatch => m !== null),
@@ -634,6 +704,31 @@ function arcgisCandidatePosition(
 }
 
 /**
+ * A candidate's `extent` (`xmin`/`ymin`/`xmax`/`ymax`, in the response's
+ * spatial reference) as a west/south/east/north box in degrees, or null when it
+ * is missing, malformed, or in a spatial reference that cannot be unprojected.
+ *
+ * @param extent - The candidate's `extent` member.
+ * @param wkid - The response's spatial reference, or null when it reports none.
+ * @returns The extent in degrees, or null.
+ */
+function arcgisCandidateExtent(extent: unknown, wkid: number | null): GeocodeBbox | null {
+  if (!extent || typeof extent !== "object") return null;
+  const e = extent as { xmin?: unknown; ymin?: unknown; xmax?: unknown; ymax?: unknown };
+  // Checked before `Number()`, which reads a null extent as a box at 0, 0.
+  if (![e.xmin, e.ymin, e.xmax, e.ymax].every(isCoordinateValue)) return null;
+  try {
+    const sw = arcgisCandidatePosition(Number(e.xmin), Number(e.ymin), wkid);
+    const ne = arcgisCandidatePosition(Number(e.xmax), Number(e.ymax), wkid);
+    if (!sw || !ne) return null;
+    return normalizeGeocodeBbox(sw.lon, sw.lat, ne.lon, ne.lat);
+  } catch {
+    // The candidate's own position already reports an unsupported reference.
+    return null;
+  }
+}
+
+/**
  * A candidate's attributes worth keeping: plain values that are not empty.
  * The shape and the location fields the match already carries are dropped.
  */
@@ -676,11 +771,13 @@ function parseArcGISCandidates(data: unknown): GeocodeMatch[] {
       const position = arcgisCandidatePosition(Number(location?.x), Number(location?.y), wkid);
       if (!position) return null;
       const attributes = candidateAttributes(candidate.attributes);
+      const bbox = arcgisCandidateExtent(candidate.extent, wkid);
       return {
         ...position,
         displayName: readString(candidate, "address") ?? "",
         score: coerceScore(candidate.score as number | undefined),
         ...(attributes ? { attributes } : {}),
+        ...(bbox ? { bbox } : {}),
       } satisfies GeocodeMatch;
     })
     .filter((m): m is GeocodeMatch => m !== null);
@@ -837,6 +934,82 @@ export function parseArcGISLocatorInfo(data: unknown): ArcGISLocatorCapabilities
 }
 
 /**
+ * ArcGIS REST `findAddressCandidates` protocol parameter names that a
+ * structured input map must never overwrite.
+ */
+const RESERVED_ARCGIS_QUERY_PARAMS = new Set([
+  "f",
+  "outsr",
+  "outfields",
+  "magickey",
+  "maxlocations",
+  "token",
+]);
+
+/**
+ * Published multi-field input names of a locator, deduplicated in published
+ * order. Returns an empty array when the locator publishes zero or one
+ * structured field (a single-field locator already works directly in one box).
+ *
+ * @param locator - The locator, if one is selected.
+ * @returns The published structured input field names, or `[]`.
+ */
+export function arcgisLocatorStructuredFields(locator: GeocodingLocator | undefined): string[] {
+  const fields = locator?.addressFields;
+  if (!fields || fields.length <= 1) return [];
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const raw of fields) {
+    const field = raw.trim();
+    if (!field || seen.has(field)) continue;
+    if (RESERVED_ARCGIS_QUERY_PARAMS.has(field.toLowerCase())) continue;
+    seen.add(field);
+    unique.push(field);
+  }
+  return unique.length > 1 ? unique : [];
+}
+
+/**
+ * Whether `locator` needs a field-by-field structured form for forward search:
+ * it publishes multiple `addressFields`, has no `singleLineField`, and the user
+ * has not chosen a specific published `searchField` for single-box search.
+ *
+ * @param locator - The locator, if one is selected.
+ * @returns True when single-line search has no published field to target.
+ */
+export function arcgisLocatorRequiresStructuredInput(
+  locator: GeocodingLocator | undefined,
+): boolean {
+  if (!locator) return false;
+  if (locator.singleLineField) return false;
+  const fields = arcgisLocatorStructuredFields(locator);
+  if (fields.length <= 1) return false;
+  if (locator.searchField && fields.includes(locator.searchField)) return false;
+  return true;
+}
+
+/**
+ * Keep only trimmed, non-empty values whose keys are published `addressFields`
+ * of `locator` and not reserved ArcGIS query parameters.
+ */
+export function sanitizeArcGISStructuredFields(
+  locator: GeocodingLocator,
+  values: Readonly<Record<string, string>> | undefined,
+): Record<string, string> {
+  if (!values || !locator.addressFields?.length) return {};
+  const allowed = new Set(locator.addressFields.map((field) => field.trim()).filter(Boolean));
+  const kept: Record<string, string> = {};
+  for (const [rawKey, rawValue] of Object.entries(values)) {
+    const key = rawKey.trim();
+    if (!key || !allowed.has(key) || RESERVED_ARCGIS_QUERY_PARAMS.has(key.toLowerCase())) continue;
+    const value = typeof rawValue === "string" ? rawValue.trim() : "";
+    if (!value) continue;
+    kept[key] = value;
+  }
+  return kept;
+}
+
+/**
  * The input field a single search string is sent in: the published field the
  * user chose for it, else the locator's single-line field, else its only
  * structured field (an asset ID locator often publishes just one), else
@@ -877,7 +1050,19 @@ const arcgisLocatorProvider: GeocodingProvider = {
   buildForwardUrl: (config, query, options) => {
     const locator = requireLocator(config);
     const url = new URL(config.forwardEndpoint || `${locator.url}/findAddressCandidates`);
-    url.searchParams.set(arcgisLocatorInputField(locator), query);
+    const structured = sanitizeArcGISStructuredFields(locator, options.structuredFields);
+    const structuredEntries = Object.entries(structured);
+    if (structuredEntries.length > 0) {
+      for (const [field, value] of structuredEntries) {
+        url.searchParams.set(field, value);
+      }
+    } else if (arcgisLocatorRequiresStructuredInput(locator)) {
+      throw new GeocoderUnsupportedError(
+        "This locator uses structured input fields. Use the structured search form or choose a search field in Settings → Geocoding.",
+      );
+    } else {
+      url.searchParams.set(arcgisLocatorInputField(locator), query);
+    }
     url.searchParams.set("f", "json");
     // Locators often work in a projected system; ask for WGS 84 and check the
     // spatial reference the response reports (see arcgisCandidatePosition).
@@ -885,7 +1070,9 @@ const arcgisLocatorProvider: GeocodingProvider = {
     // The candidate's own fields (parcel or asset IDs, address type, ...),
     // only when wanted: a locator can return dozens of them.
     if (options.attributes) url.searchParams.set("outFields", "*");
-    if (options.magicKey) url.searchParams.set("magicKey", options.magicKey);
+    if (options.magicKey && structuredEntries.length === 0) {
+      url.searchParams.set("magicKey", options.magicKey);
+    }
     if (options.limit) url.searchParams.set("maxLocations", String(options.limit));
     return url.toString();
   },
@@ -932,11 +1119,13 @@ const mapboxProvider: GeocodingProvider = {
         }
         coords ??= pointCoords(feature);
         if (!coords) return null;
+        const bbox = geojsonFeatureBbox(feature);
         return {
           lon: coords[0],
           lat: coords[1],
           displayName: readString(feature, "place_name") ?? "",
           score: coerceScore(feature.relevance as number | undefined),
+          ...(bbox ? { bbox } : {}),
         } satisfies GeocodeMatch;
       })
       .filter((m): m is GeocodeMatch => m !== null),
@@ -1024,16 +1213,28 @@ function parseGoogleResults(data: unknown): GeocodeMatch[] {
       : [];
   return results
     .map((result): GeocodeMatch | null => {
-      const geometry = result.geometry as { location?: unknown } | undefined;
+      const geometry = result.geometry as { location?: unknown; viewport?: unknown } | undefined;
       const location = geometry?.location as { lat?: unknown; lng?: unknown } | undefined;
       const lat = Number(location?.lat);
       const lon = Number(location?.lng);
       if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+      // The recommended viewport for the result, which Google always returns.
+      type Corner = { lat?: unknown; lng?: unknown } | undefined;
+      const viewport = geometry?.viewport as { northeast?: Corner; southwest?: Corner } | undefined;
+      const bbox = viewport
+        ? normalizeGeocodeBbox(
+            viewport.southwest?.lng,
+            viewport.southwest?.lat,
+            viewport.northeast?.lng,
+            viewport.northeast?.lat,
+          )
+        : null;
       return {
         lat,
         lon,
         displayName: readString(result, "formatted_address") ?? "",
         score: null,
+        ...(bbox ? { bbox } : {}),
       };
     })
     .filter((m): m is GeocodeMatch => m !== null);
@@ -1450,6 +1651,70 @@ export function csvRowsToGeocodeRequests(
   return requests;
 }
 
+/** Normalize a column or locator field name for automatic matching. */
+function normalizeFieldMatchKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+/**
+ * Auto-map CSV columns to published ArcGIS locator `addressFields` by exact
+ * case- and punctuation-insensitive name match. Unmatched fields are omitted.
+ *
+ * @param locatorFields - Published `addressFields` of the locator.
+ * @param csvColumns - Column headers from the loaded CSV.
+ * @returns A mapping of `{ [locatorField]: csvColumn }`.
+ */
+export function matchCsvColumnsToLocatorFields(
+  locatorFields: readonly string[],
+  csvColumns: readonly string[],
+): Record<string, string> {
+  const byNormalized = new Map<string, string>();
+  for (const column of csvColumns) {
+    const key = normalizeFieldMatchKey(column);
+    if (key && !byNormalized.has(key)) byNormalized.set(key, column);
+  }
+  const mapping: Record<string, string> = {};
+  for (const field of locatorFields) {
+    const matched = byNormalized.get(normalizeFieldMatchKey(field));
+    if (matched) mapping[field] = matched;
+  }
+  return mapping;
+}
+
+/**
+ * Build structured geocoding requests from parsed CSV rows using a
+ * `{ locatorField: csvColumn }` mapping. Rows where every mapped column is
+ * blank are skipped.
+ *
+ * @param rows - Parsed CSV rows.
+ * @param locatorFields - Ordered published `addressFields` of the locator.
+ * @param columnByField - Which CSV column feeds each locator field.
+ * @returns One request per non-empty row, carrying `structuredFields` and a
+ *   human-readable `address` summary for progress logging.
+ */
+export function csvRowsToStructuredGeocodeRequests(
+  rows: Record<string, string>[],
+  locatorFields: readonly string[],
+  columnByField: Readonly<Record<string, string>>,
+): GeocodeRequest[] {
+  const requests: GeocodeRequest[] = [];
+  rows.forEach((row, index) => {
+    const structuredFields: Record<string, string> = {};
+    const parts: string[] = [];
+    for (const field of locatorFields) {
+      const column = Object.hasOwn(columnByField, field) ? columnByField[field] : "";
+      if (!column) continue;
+      const value = (Object.hasOwn(row, column) ? row[column] : "").trim();
+      if (!value) continue;
+      structuredFields[field] = value;
+      parts.push(value);
+    }
+    if (parts.length === 0) return;
+    requests.push({ index, address: parts.join(", "), row, structuredFields });
+  });
+  return requests;
+}
+
 /**
  * The fetch implementation used by {@link geocodeForward}/{@link geocodeReverse}.
  * Null means "use the global browser `fetch`" (the default for the web and
@@ -1697,6 +1962,8 @@ export async function geocodeForward(
     magicKey?: string;
     /** Ask for each candidate's own attributes, where the provider supports it. */
     attributes?: boolean;
+    /** Structured field values for an ArcGIS GeocodeServer locator. */
+    structuredFields?: Record<string, string>;
   } = {},
 ): Promise<GeocodeMatch[]> {
   const config = options.config ?? getGeocoderConfig();
@@ -1707,6 +1974,7 @@ export async function geocodeForward(
       limit: options.limit,
       magicKey: options.magicKey,
       attributes: options.attributes,
+      structuredFields: options.structuredFields,
     }),
     config,
   );

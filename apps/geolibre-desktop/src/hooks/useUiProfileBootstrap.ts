@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo } from "react";
 import { create } from "zustand";
-import { loadAdminProfile } from "../lib/admin-profile";
 import { shouldSuppressOnboarding } from "../lib/onboarding-suppression";
 import { presetHiddenSets, toggleablePluginIds } from "../lib/ui-profile";
+import { reconcileUiProfileForActivePolicy } from "../lib/ui-profile-reconcile";
 import { usePluginRegistry } from "./usePlugins";
 import { useDesktopSettingsStore } from "./useDesktopSettings";
 
 // Whether the one-time admin-profile check has finished. Kept in its own store
-// so any live component instance observes the result — robust to React 18
-// StrictMode mounting effects twice in development.
+// so any live component instance observes the result (robust to React 18
+// StrictMode mounting effects twice in development).
 interface BootstrapState {
   adminChecked: boolean;
   markChecked: () => void;
@@ -27,7 +27,7 @@ let bootstrapStarted = false;
  * Bootstrap the customizable UI profile (issue #500) on startup:
  *
  * 1. Look for an admin config file. If present, apply it to the stored profile
- *    (and skip onboarding — an admin-managed deployment is pre-configured). If
+ *    (and skip onboarding: an admin-managed deployment is pre-configured). If
  *    absent, release any lock a previously-applied file left behind.
  * 2. Otherwise, show the first-launch onboarding wizard when it has not yet been
  *    completed.
@@ -59,23 +59,7 @@ export function useUiProfileBootstrap(): {
     const pluginIds = toggleablePluginIds(plugins);
     void (async () => {
       try {
-        const patch = await loadAdminProfile(pluginIds);
-        // Re-read the latest store state after the await so a concurrent update
-        // is not clobbered.
-        const current = useDesktopSettingsStore.getState().desktopSettings;
-        if (patch) {
-          useDesktopSettingsStore.getState().setDesktopSettings({
-            ...current,
-            uiProfile: { ...current.uiProfile, ...patch },
-          });
-        } else if (current.uiProfile.locked) {
-          // The admin file is gone — release a lock a previous deployment left
-          // behind so the machine is not stuck locked forever (docs/ui-profiles.md).
-          useDesktopSettingsStore.getState().setDesktopSettings({
-            ...current,
-            uiProfile: { ...current.uiProfile, locked: false },
-          });
-        }
+        await reconcileUiProfileForActivePolicy(pluginIds);
       } finally {
         // Always unblock onboarding, even if the admin check threw unexpectedly,
         // so a failed profile read can never strand the user on a blank screen.

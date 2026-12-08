@@ -1,4 +1,4 @@
-import { useAppStore, type GeoLibreLayer } from "@geolibre/core";
+import { useAppStore, useLayerSummaries, type GeoLibreLayer } from "@geolibre/core";
 import {
   applyPredictions,
   classifyByRules,
@@ -21,6 +21,7 @@ import { useCallback, useMemo, useRef, useState, type ReactElement } from "react
 import { useTranslation } from "react-i18next";
 import type { FeatureCollection } from "geojson";
 import { obiaErrorMessage } from "../../../lib/obia/obia-errors";
+import { uniqueLayerName } from "../../../lib/unique-layer-name";
 import { parseRuleset, rulesetFields } from "../../../lib/obia/obia-ruleset-run";
 import {
   DEFAULT_OBIA_NATIVE_PARAMS,
@@ -52,7 +53,7 @@ import {
 } from "./ObiaFields";
 
 /** Raster layers the workbench can read in the browser (GeoTIFF/COG). */
-function isImageLayer(layer: GeoLibreLayer): boolean {
+function isImageLayer(layer: Pick<GeoLibreLayer, "type">): boolean {
   return layer.type === "raster" || layer.type === "cog";
 }
 
@@ -65,7 +66,7 @@ function isImageLayer(layer: GeoLibreLayer): boolean {
  */
 export function ObiaBatchStep(): ReactElement | null {
   const { t } = useTranslation();
-  const layers = useAppStore((s) => s.layers);
+  const layerSummaries = useLayerSummaries();
   const addGeoJsonLayer = useAppStore((s) => s.addGeoJsonLayer);
   const updateLayer = useAppStore((s) => s.updateLayer);
   const segmentation = useObiaSession((s) => s.segmentation);
@@ -83,9 +84,13 @@ export function ObiaBatchStep(): ReactElement | null {
   const runningRef = useRef(false);
   const progress = useObiaRun();
 
+  // The checklist lists the other images by name; the run reads them whole.
   const targets = useMemo(
-    () => layers.filter((layer) => isImageLayer(layer) && layer.id !== segmentation?.sourceLayerId),
-    [layers, segmentation?.sourceLayerId],
+    () =>
+      layerSummaries.filter(
+        (layer) => isImageLayer(layer) && layer.id !== segmentation?.sourceLayerId,
+      ),
+    [layerSummaries, segmentation?.sourceLayerId],
   );
 
   const handleRun = useCallback(async () => {
@@ -97,7 +102,14 @@ export function ObiaBatchStep(): ReactElement | null {
       setError(t("obia.measure.error.layersMissing"));
       return;
     }
-    const chosen = targets.filter((layer) => selected.includes(layer.id));
+    const chosen = useAppStore
+      .getState()
+      .layers.filter(
+        (layer) =>
+          isImageLayer(layer) &&
+          layer.id !== segmentation.sourceLayerId &&
+          selected.includes(layer.id),
+      );
     if (!chosen.length) return;
     runningRef.current = true;
     setRunning(true);
@@ -228,7 +240,10 @@ export function ObiaBatchStep(): ReactElement | null {
         // layer and its batch record are added together or not at all.
         if (stale()) throw new Error(t("obia.batch.error.changed"));
         const objectsLayerId = addGeoJsonLayer(
-          t("obia.layerName", { name: target.name }),
+          uniqueLayerName(
+            t("obia.layerName", { name: target.name }),
+            useAppStore.getState().layers,
+          ),
           applyPredictions(segmented.objects, result.predictions),
         );
         const added = useAppStore.getState().layers.find((layer) => layer.id === objectsLayerId);
@@ -278,7 +293,6 @@ export function ObiaBatchStep(): ReactElement | null {
     features,
     classification,
     classes,
-    targets,
     selected,
     addGeoJsonLayer,
     updateLayer,

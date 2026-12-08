@@ -16,11 +16,23 @@ export interface NodeRange {
 export interface LabelledCloud {
   classifications?: Uint8Array;
   nodeRanges?: readonly NodeRange[];
+  /**
+   * Original 0-based point index within each point's source node (or file)
+   * when filtered points (such as noise classes 7 and 18) were omitted from
+   * the loaded buffer. Strictly increasing within each node range.
+   */
+  sourceOffsets?: Uint32Array;
 }
 
 /** Node ranges alone, enough to key per-point values other than the class. */
 export interface RangedCloud {
   nodeRanges?: readonly NodeRange[];
+  /**
+   * Original 0-based point index within each point's source node (or file)
+   * when filtered points (such as noise classes 7 and 18) were omitted from
+   * the loaded buffer. Strictly increasing within each node range.
+   */
+  sourceOffsets?: Uint32Array;
 }
 
 /** Serialised labels for one source: node key -> base64(deflate(edits)). */
@@ -265,6 +277,47 @@ function decodeSources(
   return out;
 }
 
+/**
+ * Maps a loaded buffer index to its original 0-based point index within `range`.
+ * Uses `sourceOffsets` when present (e.g. Cesium clouds that omit noise points),
+ * otherwise falls back to the contiguous node-relative offset `index - range.start`.
+ */
+function sourceOffsetForIndex(
+  range: NodeRange,
+  index: number,
+  sourceOffsets?: Uint32Array,
+): number {
+  if (sourceOffsets && index >= 0 && index < sourceOffsets.length) {
+    return sourceOffsets[index];
+  }
+  return index - range.start;
+}
+
+/**
+ * Maps a saved 0-based source node offset back to its buffer index within
+ * `range`, or -1 when that point is not present in the loaded buffer.
+ */
+function bufferIndexForOffset(
+  range: NodeRange,
+  offset: number,
+  sourceOffsets?: Uint32Array,
+): number {
+  if (!sourceOffsets) {
+    return offset >= 0 && offset < range.count ? range.start + offset : -1;
+  }
+  const end = Math.min(range.start + range.count, sourceOffsets.length);
+  let lo = range.start;
+  let hi = end - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const candidate = sourceOffsets[mid];
+    if (candidate < offset) lo = mid + 1;
+    else if (candidate > offset) hi = mid - 1;
+    else return mid;
+  }
+  return -1;
+}
+
 /** Point class edits for every labelled source, keyed by stable point identity. */
 export class PointLabelStore {
   private sources = new Map<string, NodeEdits>();
@@ -293,6 +346,7 @@ export class PointLabelStore {
     const ranges = cloud.nodeRanges;
     const classes = cloud.classifications;
     if (!ranges || !classes) return 0;
+    const sourceOffsets = cloud.sourceOffsets;
     let nodes = this.sources.get(source);
     if (!nodes) {
       nodes = new Map();
@@ -301,6 +355,7 @@ export class PointLabelStore {
     let recorded = 0;
     for (let i = 0; i < indices.length; i++) {
       const index = indices[i];
+      if (index < 0 || index >= classes.length) continue;
       const range = rangeForIndex(ranges, index);
       if (!range) continue;
       let edits = nodes.get(range.key);
@@ -308,7 +363,7 @@ export class PointLabelStore {
         edits = new Map();
         nodes.set(range.key, edits);
       }
-      edits.set(index - range.start, classes[index]);
+      edits.set(sourceOffsetForIndex(range, index, sourceOffsets), classes[index]);
       recorded++;
     }
     if (nodes.size === 0) this.sources.delete(source);
@@ -327,13 +382,14 @@ export class PointLabelStore {
     const ranges = cloud.nodeRanges;
     const classes = cloud.classifications;
     if (!nodes || !ranges || !classes) return 0;
+    const sourceOffsets = cloud.sourceOffsets;
     let changed = 0;
     for (const range of ranges) {
       const edits: Map<number, number> | undefined = nodes.get(range.key);
       if (!edits) continue;
       for (const [offset, code] of edits.entries() as Iterable<[number, number]>) {
-        if (offset >= range.count) continue;
-        const index = range.start + offset;
+        const index = bufferIndexForOffset(range, offset, sourceOffsets);
+        if (index < 0 || index >= classes.length) continue;
         if (classes[index] !== code) {
           classes[index] = code;
           changed++;
@@ -360,20 +416,22 @@ export class PointLabelStore {
   ): number {
     const ranges = cloud.nodeRanges;
     if (!ranges) return 0;
+    const sourceOffsets = cloud.sourceOffsets;
     const nodes: NodeEdits = this.instanceSources.get(source) ?? new Map();
     let recorded = 0;
     for (let i = 0; i < indices.length; i++) {
       const index = indices[i];
       const range = rangeForIndex(ranges, index);
-      if (!range || index >= instances.length) continue;
+      if (!range || index < 0 || index >= instances.length) continue;
       let edits = nodes.get(range.key);
       if (!edits) {
         edits = new Map();
         nodes.set(range.key, edits);
       }
+      const offset = sourceOffsetForIndex(range, index, sourceOffsets);
       const id = instances[index];
-      if (id === 0) edits.delete(index - range.start);
-      else edits.set(index - range.start, id);
+      if (id === 0) edits.delete(offset);
+      else edits.set(offset, id);
       if (edits.size === 0) nodes.delete(range.key);
       recorded++;
     }
@@ -395,13 +453,14 @@ export class PointLabelStore {
     const nodes = this.instanceSources.get(source);
     const ranges = cloud.nodeRanges;
     if (!nodes || !ranges) return 0;
+    const sourceOffsets = cloud.sourceOffsets;
     let applied = 0;
     for (const range of ranges) {
       const edits = nodes.get(range.key);
       if (!edits) continue;
       for (const [offset, id] of edits) {
-        const index = range.start + offset;
-        if (offset >= range.count || index >= instances.length) continue;
+        const index = bufferIndexForOffset(range, offset, sourceOffsets);
+        if (index < 0 || index >= instances.length) continue;
         instances[index] = id;
         applied++;
       }

@@ -74,12 +74,24 @@ function presenceGuard(field: string): unknown[] {
   return ["has", field];
 }
 
+function blankValue(field: string): unknown[] {
+  // A blank is what the profile leaves out of the value list and the Dashboard
+  // charts group as "(blank)": `get` reads a missing property as `null`, so
+  // the `null` test covers both a missing and a null value, and tile sources
+  // (which drop null properties) land there too.
+  return ["any", ["==", ["get", field], null], ["==", ["get", field], ""]];
+}
+
 function compileCategorical(filter: LayerQuickFilter): unknown[] | null {
   const values = filter.values ?? [];
-  if (values.length === 0) return null;
+  const includeBlank = filter.includeBlank === true;
+  if (values.length === 0 && !includeBlank) return null;
+  const blank = blankValue(filter.field);
+  if (values.length === 0) return blank;
   // `in` keeps the values at their original type, so a numeric code and its
   // string spelling never collapse into one another the way `match` labels do.
-  return ["in", ["get", filter.field], ["literal", values]];
+  const chosen = ["in", ["get", filter.field], ["literal", values]];
+  return includeBlank ? ["any", chosen, blank] : chosen;
 }
 
 function compileRange(filter: LayerQuickFilter): unknown[] | null {
@@ -95,7 +107,12 @@ function compileRange(filter: LayerQuickFilter): unknown[] | null {
   const min = first !== null && second !== null ? Math.min(first, second) : first;
   const max = first !== null && second !== null ? Math.max(first, second) : second;
   const value = ["to-number", ["get", filter.field]];
-  const clauses: unknown[] = [presenceGuard(filter.field)];
+  // `to-number` reads a missing, null or empty-string value as 0, which a range
+  // that includes 0 would keep. `to-string` turns all three into "", so this
+  // one test drops every blank while keeping a real 0 (or "0"). ArcGIS's
+  // `filterToSql` translates this exact shape to `IS NOT NULL`, since SQL has
+  // no null-to-"" coercion and comparing a numeric column with '' is an error.
+  const clauses: unknown[] = [["!=", ["to-string", ["get", filter.field]], ""]];
   if (min !== null) clauses.push([">=", value, min]);
   if (max !== null) clauses.push(["<=", value, max]);
   return ["all", ...clauses];
@@ -235,6 +252,7 @@ export function clearQuickFilterValues(
   return (filters ?? []).map((filter) => ({
     ...filter,
     values: filter.kind === "categorical" ? [] : filter.values,
+    includeBlank: filter.kind === "categorical" ? undefined : filter.includeBlank,
     min: filter.kind === "range" ? null : filter.min,
     max: filter.kind === "range" ? null : filter.max,
     start: filter.kind === "date" ? null : filter.start,

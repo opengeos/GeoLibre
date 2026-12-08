@@ -1,7 +1,12 @@
+import { DIRECTIONS_PLUGIN_ID } from "../plugin-ids";
+import { provideDirectionsRuntime } from "../map-mode-state";
+export { DIRECTIONS_PLUGIN_ID } from "../plugin-ids";
+import { builtInPluginProperties } from "../builtin-plugin-metadata";
 import type MapLibreGlDirections from "@maplibre/maplibre-gl-directions";
 import type { MapLibreGlDirectionsRoutingData } from "@maplibre/maplibre-gl-directions";
 import type { IControl, Map as MapLibreMap } from "maplibre-gl";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
+import { getControlMap } from "./style-map";
 
 /**
  * Interactive routing via `@maplibre/maplibre-gl-directions`.
@@ -19,7 +24,6 @@ import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
  * The heavy routing library is lazy-imported on activate so it stays out of the
  * main bundle.
  */
-export const DIRECTIONS_PLUGIN_ID = "maplibre-gl-directions";
 
 let directions: MapLibreGlDirections | null = null;
 // The map the current instance is bound to, so restoreDirections can detect a
@@ -289,7 +293,7 @@ function handleDirectionsWaypointChange(): void {
 }
 
 function attach(app: GeoLibreAppAPI): void {
-  const map = app.getMap?.();
+  const map = getControlMap(app);
   if (!map) return;
   const token = ++loadToken;
   void import("@maplibre/maplibre-gl-directions")
@@ -299,7 +303,7 @@ function attach(app: GeoLibreAppAPI): void {
       // every attach() bumps loadToken first, so a surviving token implies
       // directions is still null — but it guards against ever double-creating.
       if (token !== loadToken || directions) return;
-      const currentMap = app.getMap?.();
+      const currentMap = getControlMap(app);
       if (!currentMap) return;
       directions = new DirectionsClass(currentMap);
       // `interactive` is an instance setter, not a constructor config option in
@@ -366,17 +370,26 @@ export function restoreDirections(app: GeoLibreAppAPI, active: boolean): void {
     teardown(app);
     return;
   }
-  const map = app.getMap?.();
+  const map = getControlMap(app);
   if (directions && directionsMap === map) return; // already bound to this map
   teardown(app);
   attach(app);
 }
 
 export const maplibreDirectionsPlugin: GeoLibrePlugin = {
-  id: DIRECTIONS_PLUGIN_ID,
-  name: "Directions",
-  version: "1.0.0",
-  engines: ["maplibre"],
+  ...builtInPluginProperties("maplibre-gl-directions"),
+
   activate: (app: GeoLibreAppAPI) => attach(app),
   deactivate: (app: GeoLibreAppAPI) => teardown(app),
 };
+
+provideDirectionsRuntime({
+  getDirectionsWaypointCount,
+  getDirectionsRouteMetrics,
+  isDirectionsRouteLoading,
+  isDirectionsRemovalInFlight,
+  removeLastDirectionsWaypoint,
+  clearDirectionsWaypoints,
+  subscribeDirectionsState,
+  restoreDirections,
+});

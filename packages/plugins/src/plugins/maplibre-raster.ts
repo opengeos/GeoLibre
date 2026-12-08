@@ -48,6 +48,7 @@ import {
 } from "./raster-symbology-texture";
 import { disposeAllPaletteLegends, disposePaletteLegend } from "./raster-palette";
 import { isNonTiledRasterError } from "./non-tiled-raster-error";
+import { needsOverviewsToDrawZoomedOut, readRasterPyramidShape } from "./overviewless-raster";
 import { readableStacLayerHref } from "./stac-signing";
 import { configureMapboxRasterEngine } from "./raster-mapbox-compat";
 import { focusPanel, restorePanelFocus } from "./panel-focus";
@@ -138,26 +139,18 @@ const SAMPLE_RASTER_DATASETS: RasterSampleDataset[] = [
 export type RasterControlInternals = {
   _layerManager?: RasterLayerManagerInternals;
   _panel?: HTMLElement;
-  _inspector?: { _onClick?: (event: unknown) => void };
 };
 
 /**
- * Keep the pixel inspector from reading a click that a drawing map tool
- * (Measure, the Geo Editor) owns, the way the host's Identify handlers stand
- * down (GeoLibre#3237). The inspector binds its click handler through the
- * `_onClick` instance property on both enable and disable, so wrapping it once,
- * after onAdd creates the inspector, keeps on/off symmetric.
+ * The pixel inspector's click filter: `true` inspects the click, `false`
+ * ignores it (maplibre-gl-raster's `InspectorClickFilter` contract). A click a
+ * drawing map tool (Measure, the Geo Editor) has claimed is ignored, the way
+ * the host's Identify handlers stand down (GeoLibre#3237).
  *
- * @param control - The mounted raster control.
+ * @returns Whether the inspector should read this click.
  */
-function guardRasterInspectorClicks(control: RasterControl): void {
-  const inspector = (control as unknown as RasterControlInternals)._inspector;
-  const onClick = inspector?._onClick;
-  if (!inspector || typeof onClick !== "function") return;
-  inspector._onClick = (event: unknown) => {
-    if (isMapClickClaimed()) return;
-    onClick.call(inspector, event);
-  };
+export function rasterInspectorClickFilter(): boolean {
+  return !isMapClickClaimed();
 }
 
 type RasterControlConstructor = typeof RasterControl;
@@ -296,6 +289,61 @@ const NON_TILED_FETCH_TIMEOUT_MS = 60_000;
  */
 export function setNonTiledRasterHandler(handler: NonTiledRasterHandler | null): void {
   nonTiledRasterHandler = handler;
+}
+
+/**
+ * Details of a tiled GeoTIFF with no overviews that is too large for the WASM
+ * tiler to draw zoomed out, so it stays blank until the user zooms well in.
+ * Passed to a host handler registered via {@link setOverviewlessRasterHandler},
+ * which explains the blank map and can offer to convert the file to a COG.
+ * Unlike {@link NonTiledRasterRequest} the layer has loaded fine, so the host
+ * should leave it in place unless a conversion replaces it.
+ */
+export interface OverviewlessRasterRequest extends NonTiledRasterRequest {
+  /** Full-resolution width in pixels. */
+  width: number;
+  /** Full-resolution height in pixels. */
+  height: number;
+  /** Samples per pixel. */
+  bands: number;
+}
+
+type OverviewlessRasterHandler = (request: OverviewlessRasterRequest) => void | Promise<void>;
+
+let overviewlessRasterHandler: OverviewlessRasterHandler | null = null;
+
+/**
+ * Register (or clear, with `null`) a handler invoked when a local raster file
+ * added to the WASM tiler engine is a tiled GeoTIFF with no overviews, too
+ * large to draw at its full extent. Only one handler is active at a time.
+ *
+ * @param handler - The handler, or `null` to unregister.
+ */
+export function setOverviewlessRasterHandler(handler: OverviewlessRasterHandler | null): void {
+  overviewlessRasterHandler = handler;
+}
+
+/**
+ * Build the whole-file reader handed to the non-tiled and overview-less host
+ * handlers: a local file from its blob URL, a remote URL fetched whole.
+ *
+ * @param bytesUrl - The raster's blob URL or remote URL.
+ * @param bytesAreRemote - Whether the read is a network download.
+ * @returns A function resolving to a fresh copy of the file's bytes.
+ */
+function rasterBytesReader(bytesUrl: string, bytesAreRemote: boolean): () => Promise<Uint8Array> {
+  return async () => {
+    // Only bound the remote download; a local blob URL resolves from memory
+    // in microseconds, so a timeout timer there is pure overhead.
+    const response = await fetch(
+      bytesUrl,
+      bytesAreRemote ? { signal: AbortSignal.timeout(NON_TILED_FETCH_TIMEOUT_MS) } : undefined,
+    );
+    if (!response.ok) {
+      throw new Error(`Failed to read raster bytes: ${response.status}`);
+    }
+    return new Uint8Array(await response.arrayBuffer());
+  };
 }
 
 /**
@@ -461,6 +509,22 @@ export async function addRasterToMap(
      * project's "Zoom to newly added layers" map preference.
      */
     zoomTo?: boolean;
+    /**
+     * Id for the new layer, so a caller can find (and dispose of) exactly the
+     * raster this call added. Generated when omitted.
+     */
+    id?: string;
+    /**
+     * Checked before the raster is added to the map and the store, and again
+     * once its header has loaded. An add aborted before that point adds
+     * nothing; one aborted while the header loads has already listed the
+     * raster, which is then removed again (or, when another project has
+     * opened, left to that project's restore to prune). Either way the call
+     * rejects with the signal's reason. A project import passes one so a
+     * raster still loading when another project opens never lands in that
+     * project.
+     */
+    signal?: AbortSignal;
   } = {},
 ): Promise<string> {
   // The ArcGIS view and the Cesium globe draw `cog` records natively and have
@@ -477,6 +541,9 @@ export async function addRasterToMap(
   if (!control) {
     throw new Error("The raster control could not be initialized.");
   }
+  // Last point a cancelled add can stop: from here the engine switch and the
+  // control's raster (which the store sync turns into a layer) touch the map.
+  options.signal?.throwIfAborted();
   // For File-backed rasters the control retains the original bytes behind a
   // blob URL (source.objectUrl), which the store sync surfaces as
   // metadata.localBytesUrl so in-browser tools (the WASM Whitebox runner) can
@@ -488,7 +555,10 @@ export async function addRasterToMap(
   }
   // Named here rather than by the control, so a failure below removes exactly
   // this add's raster and never one a concurrent add created.
-  const rasterId = `raster-${crypto.randomUUID().slice(0, 8)}`;
+  const rasterId = options.id ?? `raster-${crypto.randomUUID().slice(0, 8)}`;
+  // The project this raster joins; a failure below cleans up only while it is
+  // still open.
+  const loadCount = useAppStore.getState().projectLoadCount;
   let id: string;
   try {
     id = await addRasterSource(control, readable, { ...options, id: rasterId });
@@ -498,6 +568,10 @@ export async function addRasterToMap(
     // panel as an empty layer. A striped GeoTIFF is the exception: the
     // non-tiled conversion offer (see the control's "error" handler) owns that
     // raster, and reads its bytes, until it dismisses it.
+    // Once another project has opened, it may hold a raster with the same id;
+    // leave clean-up to the project switch rather than remove that one. A
+    // cancellation without a switch (an unmounted caller) still cleans up.
+    if (useAppStore.getState().projectLoadCount !== loadCount) throw error;
     const failed = control.getRaster(rasterId);
     if (failed && !isNonTiledRasterError(failed.error)) control.removeRaster(rasterId);
     // A bucket whose CORS rules block this origin fails as "Failed to fetch";
@@ -505,6 +579,15 @@ export async function addRasterToMap(
     throw typeof source === "string"
       ? await explainS3ReadError(source, error, app.translate)
       : error;
+  }
+  // Cancelled while the header loaded. The raster is already in the control
+  // (and, through the rasteradd sync, the store), so an add that rejects must
+  // take it back out, as the failure path above does. Once another project
+  // has opened, it may hold a raster with the same id, and its restore prunes
+  // control rasters the project lacks, so leave this one to that clean-up.
+  if (options.signal?.aborted) {
+    if (useAppStore.getState().projectLoadCount === loadCount) control.removeRaster(id);
+    options.signal.throwIfAborted();
   }
   applyRgbBandDefaults(control, id, options.defaults?.rgbBands);
   if (options.localPath) {
@@ -1036,10 +1119,10 @@ async function ensureRasterControl(app: GeoLibreAppAPI): Promise<RasterControl |
     }
     rasterControlMounted = true;
     rasterHostApp = app;
-    // Before the first await: setRasterPixelInspect can enable the inspector
-    // as soon as the control is mounted, and an enable that binds the
-    // unwrapped handler would leave it attached after disable().
-    guardRasterInspectorClicks(rasterControl);
+    // Keep the pixel inspector from reading a click that a drawing map tool
+    // (Measure, the Geo Editor) owns, the way the host's Identify handlers
+    // stand down (GeoLibre#3237).
+    rasterControl.setInspectorClickFilter(rasterInspectorClickFilter);
     // The control mounts hidden: project restore must not surface a map
     // button the user never asked for. openRasterLayerPanel shows it.
     await patchTauriRasterOverlayFactory(rasterControl);
@@ -1238,6 +1321,50 @@ function createRasterControl(
     disposePaletteLegend(event.layerId);
     rememberLocalRasterPath(event.layerId, undefined);
   });
+  // A tiled GeoTIFF with no overviews loads fine but the WASM tiler can only
+  // read it at full resolution, and refuses a read that large, so it stays
+  // blank until the user zooms well in. Read a local file's directories
+  // (headers only, from memory) and tell the host, which explains the blank
+  // map and can offer to convert. Remote URLs are left alone: probing them
+  // would add header requests to every remote add, with no timeout, and the
+  // Tauri build reads remote headers through its own commands.
+  control.on("rasteradd", (event) => {
+    if (!event.layerId || !overviewlessRasterHandler) return;
+    if (control.getEngine() !== "cog-tiler-wasm") return;
+    const layerId = event.layerId;
+    const info = control.getRaster(layerId);
+    if (!info || info.memberUrls || info.source.kind !== "file") return;
+    const bytesUrl = info.source.objectUrl;
+    void (async () => {
+      const { fromBlob } = await import("geotiff");
+      const tiff = await fromBlob(await (await fetch(bytesUrl)).blob());
+      const shape = await readRasterPyramidShape(tiff);
+      if (!needsOverviewsToDrawZoomedOut(shape)) return;
+      // The layer may have been removed, or its project replaced by one that
+      // reuses the id, while the header was read. The blob URL is unique to
+      // this raster, so a match means it is still the same one.
+      const handler = overviewlessRasterHandler;
+      const current = control.getRaster(layerId);
+      if (!handler || current?.source.kind !== "file" || current.source.objectUrl !== bytesUrl) {
+        return;
+      }
+      if (!useAppStore.getState().layers.some((layer) => layer.id === layerId)) return;
+      await handler({
+        layerId,
+        name: info.name,
+        bytesAreRemote: false,
+        readBytes: rasterBytesReader(bytesUrl, false),
+        dismiss: () => control.removeRaster(layerId),
+        width: shape.width,
+        height: shape.height,
+        bands: shape.bands,
+      });
+    })().catch((error: unknown) =>
+      // A header the probe cannot parse is not worth a notice: the layer's own
+      // load reports real failures.
+      console.debug("[GeoLibre] Overview check skipped for raster", error),
+    );
+  });
   // A striped (non-tiled) GeoTIFF cannot be streamed as tiles, so the upstream
   // fails the layer with a "not tiled" error. Offer the registered host handler
   // a chance to convert it to a COG instead of leaving the user with a blank,
@@ -1248,6 +1375,11 @@ function createRasterControl(
     if (nonTiledInFlight.has(layerId)) return;
     const info = control.getRaster(layerId);
     if (!info || !isNonTiledRasterError(info.error)) return;
+    // The rasteradd sync puts every control raster in the store as it is
+    // added, so one the store lacks belongs to a project that has since been
+    // replaced and is waiting for the restore to prune it. Converting it would
+    // add the result to the replacement project.
+    if (!useAppStore.getState().layers.some((layer) => layer.id === layerId)) return;
     // Re-read the original bytes so the host can convert them to a COG: a local
     // file from its blob URL, a remote URL by fetching it whole. In the browser
     // the remote fetch needs the server to allow CORS, which it normally has
@@ -1281,20 +1413,7 @@ function createRasterControl(
           layerId,
           name: info.name,
           bytesAreRemote,
-          readBytes: async () => {
-            // Only bound the remote download; a local blob URL resolves from
-            // memory in microseconds, so a timeout timer there is pure overhead.
-            const response = await fetch(
-              bytesUrl,
-              bytesAreRemote
-                ? { signal: AbortSignal.timeout(NON_TILED_FETCH_TIMEOUT_MS) }
-                : undefined,
-            );
-            if (!response.ok) {
-              throw new Error(`Failed to read raster bytes: ${response.status}`);
-            }
-            return new Uint8Array(await response.arrayBuffer());
-          },
+          readBytes: rasterBytesReader(bytesUrl, bytesAreRemote),
           dismiss: () => {
             // removeRaster emits 'rasterremove', which syncs the removal into
             // the store and revokes any retained blob URL.

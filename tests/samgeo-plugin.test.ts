@@ -9,8 +9,8 @@ import {
   sanitizeSamGeoState,
 } from "../packages/plugins/src/plugins/maplibre-samgeo";
 
-test("SamGeo declares its MapLibre-only renderer support", () => {
-  assert.deepEqual(maplibreSamGeoPlugin.engines, ["maplibre"]);
+test("SamGeo declares its supported renderers", () => {
+  assert.deepEqual(maplibreSamGeoPlugin.engines, ["maplibre", "mapbox", "arcgis", "cesium"]);
 });
 
 test("sanitizeSamGeoState keeps only well-typed, in-range fields", () => {

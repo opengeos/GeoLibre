@@ -1,5 +1,7 @@
 import type { MapCanvasRasterIdentify } from "@geolibre/map";
-import { readRasterPixel } from "@geolibre/plugins";
+import { isPlanetaryComputerLayer } from "@geolibre/core";
+import { identifyPlanetaryComputerLayer } from "@geolibre/plugins/maplibre-planetary-computer";
+import { readRasterPixel } from "@geolibre/plugins/maplibre-raster";
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -8,9 +10,12 @@ import {
   NETCDF_IMAGE_SOURCE_KIND,
 } from "../lib/netcdf-image-symbology";
 import {
+  planetaryComputerIdentifyProperties,
+  wrapLongitude,
   rasterIdentifyProperties,
   rasterPixelIdentifyProperties,
 } from "../lib/global-raster-identify";
+import { readZarrIdentifyRows } from "../lib/zarr-identify";
 import { netcdfIdentifyRows } from "./useNetcdfIdentify";
 
 /**
@@ -19,6 +24,9 @@ import { netcdfIdentifyRows } from "./useNetcdfIdentify";
  * COGs read through the raster control's public pixel API. NetCDF image layers
  * read their retained in-memory grids, matching the dedicated per-layer
  * inspector without adding a profile marker for a broad all-layer query.
+ * Planetary Computer layers are drawn from rendered tiles, so their source
+ * values are read from the Planetary Computer Data API. Zarr cubes read the
+ * slice on screen through the renderer's own point query.
  *
  * @returns Stable raster identify callback for `MapCanvas`.
  */
@@ -35,6 +43,37 @@ export function useGlobalRasterIdentify(): MapCanvasRasterIdentify {
         return {
           title: t("map.identifyAll.pixel"),
           properties: rasterIdentifyProperties(netcdfIdentifyRows(state, pixel, t)),
+        };
+      }
+
+      if (layer.type === "zarr") {
+        const rows = await readZarrIdentifyRows(
+          layer,
+          lngLat,
+          { nodata: t("map.identifyAll.nodata"), coordinates: t("map.identifyAll.coordinates") },
+          signal,
+        );
+        if (!rows || signal.aborted) return null;
+        return {
+          title: t("map.identifyAll.pixel"),
+          properties: rasterIdentifyProperties(rows),
+        };
+      }
+
+      if (isPlanetaryComputerLayer(layer)) {
+        // A click on a repeated world copy reports a longitude beyond ±180;
+        // the layer's bounds and the Data API both use the wrapped value.
+        const wrapped: [number, number] = [wrapLongitude(lngLat[0]), lngLat[1]];
+        const reading = await identifyPlanetaryComputerLayer(layer, wrapped, { signal });
+        if (!reading || signal.aborted) return null;
+        return {
+          title: t("map.identifyAll.pixel"),
+          properties: planetaryComputerIdentifyProperties(reading, {
+            item: t("map.identifyAll.stacItem"),
+            nodata: t("map.identifyAll.nodata"),
+            coordinates: t("map.identifyAll.coordinates"),
+            lngLat: wrapped,
+          }),
         };
       }
 

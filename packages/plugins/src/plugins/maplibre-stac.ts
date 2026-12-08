@@ -1,3 +1,13 @@
+import { consumeStacCatalogRequest, provideStacCatalogRuntime } from "../stac-catalog-request";
+export { cancelStacCatalogRequest, requestStacCatalogUrl } from "../stac-catalog-request";
+import { STAC_PLUGIN_ID } from "../plugin-ids";
+export { STAC_PLUGIN_ID } from "../plugin-ids";
+import { PORTOLAN_PLUGIN_ID } from "../plugin-ids";
+export { PORTOLAN_PLUGIN_ID } from "../plugin-ids";
+import { PLANET_OPEN_DATA_PLUGIN_ID } from "../plugin-ids";
+export { PLANET_OPEN_DATA_PLUGIN_ID } from "../plugin-ids";
+import { defineBuiltInPlugin, builtInPluginMetadata } from "../builtin-plugin-metadata";
+import { updateGeoJsonSourceData } from "@geolibre/map/geojson-source-data";
 import { DEFAULT_LAYER_STYLE, useAppStore } from "@geolibre/core";
 import {
   fillLayerId,
@@ -84,9 +94,21 @@ import {
   type StacRenderSpec,
 } from "./stac-render";
 import { pointCloudsOf } from "./stac-pointclouds";
+import {
+  canDownloadToFolder,
+  clampParallelDownloads,
+  defaultParallelDownloads,
+  isDownloadableHref,
+  MAX_PARALLEL_DOWNLOADS,
+  MIN_PARALLEL_DOWNLOADS,
+  pickDownloadTarget,
+  planDownloads,
+  runDownloads,
+} from "./stac-downloads";
 import { el, setDisabled } from "../panel-dom";
 import { addVectorLayersFromUrl } from "./maplibre-vector";
-import { addLidarLayerFromUrl, addZarrRasterLayer } from "./maplibre-components";
+import { addLidarLayerFromUrl } from "./components/lidar";
+import { addZarrRasterLayer } from "./components/zarr";
 import {
   icechunkLayerUrl,
   icechunkTimeAttributesReader,
@@ -101,9 +123,6 @@ import {
   type StacAssetAccess,
 } from "./stac-signing";
 
-export const STAC_PLUGIN_ID = "geolibre-stac-catalogs";
-export const PLANET_OPEN_DATA_PLUGIN_ID = "geolibre-planet-open-data";
-export const PORTOLAN_PLUGIN_ID = "geolibre-portolan";
 export const PLANET_DISASTER_DATA_CATALOG_URL =
   "https://data.source.coop/planet/disasterdata/catalog.json";
 // The footprints layer is a normal store layer, so it is saved into the project
@@ -271,6 +290,23 @@ export interface StacLabels {
   pointCloudsFailed: (names: string) => string;
   pointCloudsSkipped: (count: number) => string;
   pointCloudsGroup: (count: number) => string;
+  selectAll: string;
+  selectResult: (title: string) => string;
+  selectedCount: (count: number) => string;
+  bulkAdd: string;
+  bulkAddHint: string;
+  bulkAddProgress: (done: number, total: number) => string;
+  bulkAdded: (count: number) => string;
+  bulkFailed: (names: string) => string;
+  bulkSkipped: (count: number) => string;
+  downloadAsset: string;
+  downloadToFolder: string;
+  downloadUnsupported: string;
+  parallelDownloads: string;
+  downloadProgress: (done: number, total: number, percent: number) => string;
+  downloadDone: (count: number, folder: string) => string;
+  downloadCancelled: (count: number) => string;
+  cancelDownload: string;
   sortLabel: string;
   sortDefault: string;
   sortNewest: string;
@@ -319,6 +355,7 @@ export interface StacLabels {
   add: string;
   download: string;
   addUnsupported: string;
+  addIcebergUnsupported: string;
   addFailed: string;
   addNoSourceLayers: string;
   cogUnsupported: string;
@@ -326,6 +363,7 @@ export interface StacLabels {
   formatGeoJson: string;
   formatPmtiles: string;
   formatParquet: string;
+  formatIceberg: string;
   formatZarr: string;
   formatPointCloud: string;
   formatUnknown: string;
@@ -418,6 +456,27 @@ let labels: StacLabels = {
   pointCloudsFailed: (names) => `Could not load: ${names}.`,
   pointCloudsSkipped: (count) => `${count} more were left out to keep the set small.`,
   pointCloudsGroup: (count) => `STAC point clouds (${count})`,
+  selectAll: "Select all",
+  selectResult: (title) => `Select ${title}`,
+  selectedCount: (count) => `${count} selected`,
+  bulkAdd: "Add selected",
+  bulkAddHint: "Add one asset of every selected item to the map",
+  bulkAddProgress: (done, total) => `Adding ${done} of ${total}…`,
+  bulkAdded: (count) => `Added ${count} ${count === 1 ? "asset" : "assets"} to the map.`,
+  bulkFailed: (names) => `Failed: ${names}.`,
+  bulkSkipped: (count) =>
+    `Skipped ${count} selected ${count === 1 ? "item" : "items"} without a usable asset.`,
+  downloadAsset: "Asset to download",
+  downloadToFolder: "Download to folder…",
+  downloadUnsupported: "Downloading to a folder needs the desktop app, Chrome or Edge.",
+  parallelDownloads: "Parallel downloads",
+  downloadProgress: (done, total, percent) =>
+    `Downloading: ${done} of ${total} file(s), ${percent}%`,
+  downloadDone: (count, folder) =>
+    `Downloaded ${count} ${count === 1 ? "file" : "files"} to ${folder}.`,
+  downloadCancelled: (count) =>
+    `Download cancelled. ${count} ${count === 1 ? "file was" : "files were"} saved.`,
+  cancelDownload: "Cancel download",
   sortLabel: "Sort by date",
   sortDefault: "Server default",
   sortNewest: "Newest first",
@@ -473,7 +532,8 @@ let labels: StacLabels = {
   add: "Add",
   download: "Download",
   addUnsupported:
-    "Only GeoTIFF/COG, GeoJSON, GeoParquet, PMTiles, Zarr, and COPC/LAZ/EPT point cloud assets can be added to the map",
+    "Only GeoTIFF/COG, GeoJSON, GeoParquet, Iceberg, PMTiles, Zarr, and COPC/LAZ/EPT point cloud assets can be added to the map",
+  addIcebergUnsupported: "This GeoLibre host cannot add Iceberg tables",
   addFailed: "Could not add asset",
   addNoSourceLayers: "This archive lists no layers to draw",
   cogUnsupported: "This GeoLibre host cannot visualize remote GeoTIFF assets",
@@ -481,6 +541,7 @@ let labels: StacLabels = {
   formatGeoJson: "GeoJSON",
   formatPmtiles: "PMTiles",
   formatParquet: "Parquet",
+  formatIceberg: "Iceberg",
   formatZarr: "Zarr",
   formatPointCloud: "Point cloud",
   formatUnknown: "Unknown format",
@@ -517,9 +578,6 @@ let unregisterPanel: (() => void) | null = null;
 let disposePanel: (() => void) | null = null;
 let panelContainer: HTMLElement | null = null;
 let initialCatalogUrl = "";
-// A catalog asked for from outside the panel (the `?stac=` deep link), taking the place of the
-// plugin's own preset on its next activation.
-let requestedCatalogUrl = "";
 // Which createStacPlugin() instance owns the shared state above, since they all share it.
 let activePluginId: string | null = null;
 interface CatalogBrowserOptions {
@@ -698,7 +756,7 @@ function showDrawGeometry(map: StacMap, geometry: Geometry): void {
   };
   const source = map.getSource(DRAW_SOURCE) as GeoJSONSource | undefined;
   if (source) {
-    source.setData(data);
+    updateGeoJsonSourceData(source, data);
     return;
   }
   map.addSource(DRAW_SOURCE, { type: "geojson", data });
@@ -982,7 +1040,7 @@ function showSelectionHighlight(geometry: Geometry | null): void {
   };
   const source = map.getSource(SELECT_SOURCE) as GeoJSONSource | undefined;
   if (source) {
-    source.setData(data);
+    updateGeoJsonSourceData(source, data);
     return;
   }
   map.addSource(SELECT_SOURCE, { type: "geojson", data });
@@ -1025,6 +1083,8 @@ function assetFormatLabel(asset: StacAsset): string {
       return labels.formatPmtiles;
     case "parquet":
       return labels.formatParquet;
+    case "iceberg":
+      return labels.formatIceberg;
     case "zarr":
       return labels.formatZarr;
     case "pointcloud":
@@ -1034,9 +1094,20 @@ function assetFormatLabel(asset: StacAsset): string {
   }
 }
 
+/**
+ * {@link canAddAsset}, narrowed to what this host can do: an Iceberg table is read by the host's
+ * own reader, so a host without `addIcebergLayer` is offered the asset as not addable rather than
+ * a button that always fails.
+ */
+function canAdd(item: StacItem, key: string, asset: StacAsset): boolean {
+  if (!canAddAsset(item, key, asset)) return false;
+  return assetFormat(asset) !== "iceberg" || Boolean(appRef?.addIcebergLayer);
+}
+
 /** The Add button's tooltip: what it would add, or why it will not. */
 function addReason(item: StacItem, key: string, asset: StacAsset): string {
-  if (canAddAsset(item, key, asset)) return asset.href;
+  if (canAdd(item, key, asset)) return asset.href;
+  if (assetFormat(asset) === "iceberg") return labels.addIcebergUnsupported;
   if (!isVisualizableAsset(asset)) return labels.addUnsupported;
   if (requiresTarget(asset) && !zarrStoreTakesKeys(zarrStorePath(asset.href).url)) {
     return labels.zarrProblem("unsupported-url");
@@ -1045,7 +1116,7 @@ function addReason(item: StacItem, key: string, asset: StacAsset): string {
 }
 
 function assetOptionLabel(item: StacItem, key: string, asset: StacAsset): string {
-  const addability = canAddAsset(item, key, asset) ? "" : ` (${labels.notAddable})`;
+  const addability = canAdd(item, key, asset) ? "" : ` (${labels.notAddable})`;
   return `${assetLabel(key, asset)} — ${assetFormatLabel(asset)}${addability}`;
 }
 
@@ -1159,6 +1230,13 @@ async function visualizeAsset(
         throw new Error(labels.addFailed);
       }
       for (const layerId of layerIds) rememberAssetAccess(layerId, access);
+      return;
+    }
+    case "iceberg": {
+      if (!appRef?.addIcebergLayer) throw new Error(labels.addIcebergUnsupported);
+      // Unsigned: DuckDB's iceberg extension resolves the table's data files itself, and a
+      // signature on the metadata URL would not carry over to them.
+      await appRef.addIcebergLayer(asset.href, { name, signal });
       return;
     }
     case "zarr": {
@@ -1855,6 +1933,14 @@ function buildPanel(container: HTMLElement): () => void {
   let chosenArea: MergedArea | undefined;
   let selectedItemId: string | null = null;
   const cardsByItemId = new Map<string, HTMLElement>();
+  /** The results ticked for a bulk action, by {@link resultKey}. Kept across re-sorts and pages. */
+  const checked = new Set<string>();
+  /** Item ids repeat across collections, so a tick is held by both. */
+  const resultKey = (item: StacItem): string => JSON.stringify([item.collection ?? "", item.id]);
+  const checkboxes = new Map<string, HTMLInputElement>();
+  /** Set while a bulk add or download runs. */
+  let bulkBusy = false;
+  let downloadAbort: AbortController | null = null;
 
   const setStatus = (message: string, error = false): void => {
     status.textContent = message;
@@ -1901,6 +1987,234 @@ function buildPanel(container: HTMLElement): () => void {
     applySelection(scrollIntoView);
   };
 
+  // The selection bar: pinned above the results, inside the list so it scrolls with the pane.
+  const selectionBar = el("div");
+  selectionBar.style.cssText =
+    "position:sticky;top:0;z-index:1;display:flex;flex-direction:column;gap:4px;padding:6px;" +
+    "border:1px solid hsl(var(--border));border-radius:6px;background:hsl(var(--background));";
+  const selectAllRow = el("label");
+  selectAllRow.style.cssText = "display:flex;gap:6px;align-items:center;cursor:pointer;";
+  const selectAll = el("input");
+  selectAll.type = "checkbox";
+  const selectedText = el("span");
+  selectedText.style.cssText = `${style.label}margin-inline-start:auto;`;
+  selectAllRow.append(selectAll, el("span", labels.selectAll), selectedText);
+  const addRow = el("div");
+  addRow.style.cssText = style.row;
+  const bulkAddSelect = el("select");
+  bulkAddSelect.style.cssText = `${style.input}flex:1 1 0;min-width:0;width:auto;`;
+  bulkAddSelect.title = labels.bulkAddHint;
+  bulkAddSelect.setAttribute("aria-label", labels.bulkAddHint);
+  addRow.append(bulkAddSelect);
+  const downloadRow = el("div");
+  downloadRow.style.cssText = `${style.row}flex-wrap:wrap;align-items:center;`;
+  const bulkDownloadSelect = el("select");
+  bulkDownloadSelect.style.cssText = `${style.input}flex:1 1 100%;min-width:0;`;
+  bulkDownloadSelect.setAttribute("aria-label", labels.downloadAsset);
+  const parallelWrap = el("label");
+  parallelWrap.style.cssText = "display:flex;gap:4px;align-items:center;margin-inline-end:auto;";
+  const parallelCaption = el("span", labels.parallelDownloads);
+  parallelCaption.style.cssText = style.label;
+  const parallelInput = el("input");
+  parallelInput.type = "number";
+  parallelInput.min = String(MIN_PARALLEL_DOWNLOADS);
+  parallelInput.max = String(MAX_PARALLEL_DOWNLOADS);
+  parallelInput.value = String(defaultParallelDownloads(globalThis.navigator?.hardwareConcurrency));
+  parallelInput.style.cssText = `${style.input}width:56px;`;
+  parallelWrap.append(parallelCaption, parallelInput);
+  const bulkDownloadButton = el("button", labels.downloadToFolder);
+  bulkDownloadButton.type = "button";
+  bulkDownloadButton.style.cssText = style.button;
+  downloadRow.append(bulkDownloadSelect, parallelWrap, bulkDownloadButton);
+  const progressRow = el("div");
+  progressRow.style.cssText = `${style.row}align-items:center;display:none;`;
+  const progressText = el("span");
+  progressText.style.cssText = `${style.label}flex:1 1 0;`;
+  progressText.setAttribute("role", "status");
+  const cancelDownloadButton = el("button", labels.cancelDownload);
+  cancelDownloadButton.type = "button";
+  cancelDownloadButton.style.cssText = style.button;
+  cancelDownloadButton.addEventListener("click", () => downloadAbort?.abort());
+  progressRow.append(progressText, cancelDownloadButton);
+  selectionBar.append(selectAllRow, addRow, downloadRow, progressRow);
+
+  /** The ticked results, in the order the list shows them. */
+  const checkedItems = (): StacItem[] => allItems.filter((item) => checked.has(resultKey(item)));
+
+  /** Fills a bulk menu with each asset key and how many of the ticked items have it. */
+  const fillAssetMenu = (
+    select: HTMLSelectElement,
+    placeholder: string | undefined,
+    items: StacItem[],
+    usable: (item: StacItem, key: string, asset: StacAsset) => boolean,
+  ): void => {
+    const previous = select.value;
+    const counts = new Map<string, number>();
+    for (const item of items) {
+      for (const [key, asset] of Object.entries(item.assets ?? {})) {
+        if (asset?.href && usable(item, key, asset)) counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+    select.innerHTML = "";
+    if (placeholder) {
+      const option = el("option", placeholder);
+      option.value = "";
+      select.append(option);
+    }
+    for (const [key, count] of counts) {
+      const option = el("option", `${key} (${count})`);
+      option.value = key;
+      select.append(option);
+    }
+    if (counts.has(previous)) select.value = previous;
+  };
+
+  /** Brings the selection bar into step with what is ticked. */
+  const updateSelectionBar = (): void => {
+    const items = checkedItems();
+    // A running download keeps the bar, which holds its Cancel button.
+    // Its inline `display:flex` would override the `hidden` attribute, so set display itself.
+    selectionBar.style.display = allItems.length || downloadAbort ? "flex" : "none";
+    selectAll.checked = items.length > 0 && items.length === allItems.length;
+    selectAll.indeterminate = items.length > 0 && items.length < allItems.length;
+    selectedText.textContent = items.length ? labels.selectedCount(items.length) : "";
+    addRow.style.display = items.length ? "flex" : "none";
+    downloadRow.style.display = items.length ? "flex" : "none";
+    progressRow.style.display = downloadAbort ? "flex" : "none";
+    fillAssetMenu(bulkAddSelect, labels.bulkAdd, items, canAdd);
+    fillAssetMenu(bulkDownloadSelect, undefined, items, (_item, _key, asset) =>
+      isDownloadableHref(asset.href),
+    );
+    const supported = canDownloadToFolder(appRef);
+    bulkDownloadButton.title = supported ? "" : labels.downloadUnsupported;
+    setDisabled(bulkDownloadButton, bulkBusy || !supported || !bulkDownloadSelect.value);
+    bulkAddSelect.disabled = bulkBusy;
+  };
+
+  /** Ticks or unticks every result. */
+  const setAllChecked = (value: boolean): void => {
+    for (const item of allItems) {
+      if (value) checked.add(resultKey(item));
+      else checked.delete(resultKey(item));
+    }
+    for (const [key, box] of checkboxes) box.checked = checked.has(key);
+    updateSelectionBar();
+  };
+  selectAll.addEventListener("change", () => setAllChecked(selectAll.checked));
+
+  /** Up to five names, so one bad bucket does not fill the panel. */
+  const nameList = (names: string[]): string =>
+    names.length > 5 ? `${names.slice(0, 5).join(", ")}, …` : names.join(", ");
+
+  // Adding runs one at a time: each reader opens its own file and moves the camera.
+  bulkAddSelect.addEventListener("change", async () => {
+    const key = bulkAddSelect.value;
+    bulkAddSelect.value = "";
+    if (!key || bulkBusy) return;
+    const using = connection;
+    if (!using) {
+      setStatus(labels.addFailed, true);
+      return;
+    }
+    const items = checkedItems();
+    const usable = items.filter((item) => {
+      const asset = item.assets?.[key];
+      return Boolean(asset?.href) && canAdd(item, key, asset as StacAsset);
+    });
+    bulkBusy = true;
+    updateSelectionBar();
+    const failed: string[] = [];
+    let added = 0;
+    for (const [index, item] of usable.entries()) {
+      if (disposed) break;
+      setStatus(labels.bulkAddProgress(index + 1, usable.length));
+      try {
+        const asset = (item.assets as Record<string, StacAsset>)[key];
+        await visualizeAsset(using, item, key, asset, cogOptions(), controller.signal);
+        added += 1;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : labels.addFailed;
+        failed.push(`${itemTitle(item)} (${reason})`);
+      }
+    }
+    bulkBusy = false;
+    if (disposed) return;
+    updateSelectionBar();
+    const notes = [
+      labels.bulkAdded(added),
+      items.length > usable.length ? labels.bulkSkipped(items.length - usable.length) : "",
+      failed.length ? labels.bulkFailed(nameList(failed)) : "",
+    ];
+    setStatus(notes.filter(Boolean).join(" "), failed.length > 0);
+  });
+
+  bulkDownloadSelect.addEventListener("change", () =>
+    setDisabled(bulkDownloadButton, bulkBusy || !canDownloadToFolder(appRef)),
+  );
+  bulkDownloadButton.addEventListener("click", async () => {
+    const key = bulkDownloadSelect.value;
+    const using = connection;
+    if (!key || bulkBusy) return;
+    if (!using) {
+      setStatus(labels.addFailed, true);
+      return;
+    }
+    // Planned before the picker opens, so ticks changed while it is open do not shift the set.
+    const { jobs, missing } = planDownloads(checkedItems(), key);
+    if (!jobs.length) {
+      setStatus(labels.bulkSkipped(missing.length), true);
+      return;
+    }
+    bulkBusy = true;
+    updateSelectionBar();
+    const abort = new AbortController();
+    const abandon = (): void => abort.abort();
+    try {
+      // First await in the handler: the browser only opens a picker straight from a click.
+      const folder = await pickDownloadTarget(appRef);
+      if (!folder || disposed) return;
+      downloadAbort = abort;
+      controller.signal.addEventListener("abort", abandon, { once: true });
+      updateSelectionBar();
+      const outcome = await runDownloads(
+        jobs,
+        async (job, onProgress, signal) => {
+          // Signed as each file starts, so a token cannot expire while the file waits its turn.
+          const url = await readableHref(using, job.item, job.href, signal);
+          await folder.save(url, job.fileName, onProgress, signal);
+        },
+        {
+          parallel: clampParallelDownloads(Number(parallelInput.value)),
+          signal: abort.signal,
+          onProgress: ({ done, total, percent }) => {
+            progressText.textContent = labels.downloadProgress(done, total, percent);
+          },
+        },
+      );
+      if (disposed) return;
+      const notes = [
+        outcome.cancelled
+          ? labels.downloadCancelled(outcome.completed.length)
+          : labels.downloadDone(outcome.completed.length, folder.label),
+        missing.length ? labels.bulkSkipped(missing.length) : "",
+        outcome.failed.length
+          ? labels.bulkFailed(
+              nameList(outcome.failed.map(({ job, error }) => `${job.fileName} (${error})`)),
+            )
+          : "",
+      ];
+      setStatus(notes.filter(Boolean).join(" "), outcome.failed.length > 0);
+    } catch (error) {
+      if (!disposed) setStatus(error instanceof Error ? error.message : labels.addFailed, true);
+    } finally {
+      controller.signal.removeEventListener("abort", abandon);
+      downloadAbort = null;
+      bulkBusy = false;
+      progressText.textContent = "";
+      if (!disposed) updateSelectionBar();
+    }
+  });
+
   const clearSearchResults = (announce = true): void => {
     // Invalidate a response that may still be in flight before clearing the UI.
     searchGeneration += 1;
@@ -1910,7 +2224,11 @@ function buildPanel(container: HTMLElement): () => void {
     searchCursor = undefined;
     updateMosaicMenu();
     results.innerHTML = "";
+    results.append(selectionBar);
     cardsByItemId.clear();
+    checkboxes.clear();
+    checked.clear();
+    updateSelectionBar();
     selectItem(null, false);
     removeFootprints();
     loadMore.hidden = true;
@@ -1984,7 +2302,10 @@ function buildPanel(container: HTMLElement): () => void {
   const renderItems = (): void => {
     updateMosaicMenu();
     results.innerHTML = "";
+    results.append(selectionBar);
     cardsByItemId.clear();
+    checkboxes.clear();
+    updateSelectionBar();
     for (const item of allItems) {
       const card = el("div");
       card.style.cssText = style.card;
@@ -1994,11 +2315,24 @@ function buildPanel(container: HTMLElement): () => void {
       // so the map highlight and the list stay in step in both directions.
       card.addEventListener("click", (event) => {
         const target = event.target as HTMLElement;
-        if (target.closest("button, select")) return;
+        if (target.closest("button, select, input")) return;
         selectItem(item.id, false);
       });
       const title = el("div", itemTitle(item));
       title.style.cssText = "font-weight:600;word-break:break-word;";
+      const heading = el("div");
+      heading.style.cssText = "display:flex;gap:6px;align-items:flex-start;";
+      const tick = el("input");
+      tick.type = "checkbox";
+      tick.checked = checked.has(resultKey(item));
+      tick.setAttribute("aria-label", labels.selectResult(itemTitle(item)));
+      tick.addEventListener("change", () => {
+        if (tick.checked) checked.add(resultKey(item));
+        else checked.delete(resultKey(item));
+        updateSelectionBar();
+      });
+      checkboxes.set(resultKey(item), tick);
+      heading.append(tick, title);
       const date = String(item.properties.datetime ?? item.properties.start_datetime ?? "");
       const subtitle = el("div", [item.collection, date.slice(0, 10)].filter(Boolean).join(" · "));
       subtitle.style.cssText = style.label;
@@ -2043,7 +2377,7 @@ function buildPanel(container: HTMLElement): () => void {
         const addEntries = new Map<string, { key: string; asset: StacAsset; target?: string }>();
         const addSelect = menu(labels.addAsset, labels.addAssetHint);
         for (const [key, asset] of assets) {
-          const addable = canAddAsset(item, key, asset);
+          const addable = canAdd(item, key, asset);
           const targets = addable ? assetTargets(item, key, asset) : [];
           const choices =
             targets.length > 1
@@ -2161,7 +2495,7 @@ function buildPanel(container: HTMLElement): () => void {
         if (renderSelect) actions.append(renderSelect);
         actions.append(downloadSelect);
       }
-      card.append(title, subtitle, actions);
+      card.append(heading, subtitle, actions);
       results.append(card);
     }
   };
@@ -2300,7 +2634,10 @@ function buildPanel(container: HTMLElement): () => void {
       nextPage = response.next;
       searchCursor = response.cursor;
       // A fresh search invalidates the selection; "Load more" keeps it.
-      if (!append) selectedItemId = null;
+      if (!append) {
+        selectedItemId = null;
+        checked.clear();
+      }
       renderItems();
       showFootprints(allItems);
       applySelection(false);
@@ -2689,31 +3026,14 @@ function mountPanel(container: HTMLElement): void {
   disposePanel = buildPanel(container);
 }
 
-/** Drop a {@link requestStacCatalogUrl} request no activation took up. */
-export function cancelStacCatalogRequest(): void {
-  requestedCatalogUrl = "";
-}
-
-/**
- * Open the STAC Catalogs browser on a catalog, API, or API collection URL and connect to it.
- *
- * Takes effect on the STAC Catalogs plugin's next activation, or at once when it is already active.
- *
- * Args:
- *   url: The STAC URL to connect to.
- */
-export function requestStacCatalogUrl(url: string): void {
-  // Only the STAC Catalogs browser takes the request in place. A sibling's (Planet, Portolan) state
-  // is left for the activation that replaces it, which reads the request.
-  if (activePluginId !== STAC_PLUGIN_ID) {
-    requestedCatalogUrl = url;
-    return;
-  }
+// The lightweight request queue also accepts links before this module loads.
+provideStacCatalogRuntime((url) => {
+  if (activePluginId !== STAC_PLUGIN_ID) return false;
   initialCatalogUrl = url;
   if (panelContainer) mountPanel(panelContainer);
-  // Active with its panel closed: opening the panel mounts it on the requested catalog.
   else appRef?.openRightPanel?.(STAC_PLUGIN_ID);
-}
+  return true;
+});
 
 /**
  * Factory creating a STAC catalog browser plugin instance with optional preset catalog URL.
@@ -2739,8 +3059,8 @@ function createStacPlugin(
     exclusiveGroup: "stac-catalog-browser",
     activate(app) {
       // The `?stac=` request is for the STAC Catalogs browser, never a sibling preset.
-      initialCatalogUrl = (id === STAC_PLUGIN_ID && requestedCatalogUrl) || presetCatalogUrl;
-      if (id === STAC_PLUGIN_ID) requestedCatalogUrl = "";
+      initialCatalogUrl =
+        (id === STAC_PLUGIN_ID && consumeStacCatalogRequest()) || presetCatalogUrl;
       activePluginId = id;
       browserOptions = options;
       appRef = app;
@@ -2784,42 +3104,53 @@ function createStacPlugin(
   };
 }
 
-export const maplibreStacCatalogsPlugin = createStacPlugin(STAC_PLUGIN_ID, "STAC Catalogs");
+export const maplibreStacCatalogsPlugin = defineBuiltInPlugin(
+  "geolibre-stac-catalogs",
+  createStacPlugin(STAC_PLUGIN_ID, builtInPluginMetadata("geolibre-stac-catalogs").name),
+);
 
 /** STAC Catalogs browser pinned to Planet's continuously updated disaster releases. */
-export const maplibrePlanetOpenDataPlugin = createStacPlugin(
-  PLANET_OPEN_DATA_PLUGIN_ID,
-  "Planet Open Data",
-  PLANET_DISASTER_DATA_CATALOG_URL,
+export const maplibrePlanetOpenDataPlugin = defineBuiltInPlugin(
+  "geolibre-planet-open-data",
+  createStacPlugin(
+    PLANET_OPEN_DATA_PLUGIN_ID,
+    builtInPluginMetadata("geolibre-planet-open-data").name,
+    PLANET_DISASTER_DATA_CATALOG_URL,
+  ),
 );
 
 /** Browse registered Portolan catalogs or connect directly to a publisher's URL. */
-export const maplibrePortolanPlugin = createStacPlugin(
-  PORTOLAN_PLUGIN_ID,
-  "Portolan",
-  PORTOLAN_REGISTRY_URL,
-  {
-    loadIndex: loadPortolanIndex,
-    indexFromConnection: (connection) => portolanIndexFromDocument(connection.root),
-    indexLabels: (app) => ({
-      indexLoading:
-        app.translate?.("stacPlugin.portolanIndexLoading", "Loading Portolan Registry…") ??
-        "Loading Portolan Registry…",
-      indexUnavailable:
+export const maplibrePortolanPlugin = defineBuiltInPlugin(
+  "geolibre-portolan",
+  createStacPlugin(
+    PORTOLAN_PLUGIN_ID,
+    builtInPluginMetadata("geolibre-portolan").name,
+    PORTOLAN_REGISTRY_URL,
+    {
+      loadIndex: loadPortolanIndex,
+      indexFromConnection: (connection) => portolanIndexFromDocument(connection.root),
+      indexLabels: (app) => ({
+        indexLoading:
+          app.translate?.("stacPlugin.portolanIndexLoading", "Loading Portolan Registry…") ??
+          "Loading Portolan Registry…",
+        indexUnavailable:
+          app.translate?.(
+            "stacPlugin.portolanIndexUnavailable",
+            "Portolan Registry unavailable: enter a URL",
+          ) ?? "Portolan Registry unavailable: enter a URL",
+        indexLoadFailed:
+          app.translate?.(
+            "stacPlugin.portolanIndexLoadFailed",
+            "Could not load Portolan Registry",
+          ) ?? "Could not load Portolan Registry",
+      }),
+      catalogSearchLabel: (app) =>
         app.translate?.(
-          "stacPlugin.portolanIndexUnavailable",
-          "Portolan Registry unavailable: enter a URL",
-        ) ?? "Portolan Registry unavailable: enter a URL",
-      indexLoadFailed:
-        app.translate?.("stacPlugin.portolanIndexLoadFailed", "Could not load Portolan Registry") ??
-        "Could not load Portolan Registry",
-    }),
-    catalogSearchLabel: (app) =>
-      app.translate?.(
-        "stacPlugin.portolanCatalogSearch",
-        "Find a public catalog from Portolan Registry",
-      ) ?? "Find a public catalog from Portolan Registry",
-  },
+          "stacPlugin.portolanCatalogSearch",
+          "Find a public catalog from Portolan Registry",
+        ) ?? "Find a public catalog from Portolan Registry",
+    },
+  ),
 );
 
 export default maplibreStacCatalogsPlugin;

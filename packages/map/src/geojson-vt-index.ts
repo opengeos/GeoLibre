@@ -11,11 +11,8 @@
 
 import { GeoJSONVT, Supercluster, type GeoJSONVTTile } from "@maplibre/geojson-vt";
 import { fromGeojsonVt } from "@maplibre/vt-pbf";
-import {
-  geoArrowToFeatureCollection,
-  isGeoArrowBatch,
-  type GeoArrowBatch,
-} from "@geolibre/core/worker-safe";
+import { getGeoArrowFeatureProperties, type GeoArrowBatch } from "@geolibre/core/worker-safe";
+import { GeoArrowTileIndex } from "./geoarrow-tile-index";
 
 /**
  * The single source-layer name carried by every generated tile. Render layers
@@ -38,10 +35,10 @@ export interface GeoJsonVtSourceOptions {
   clusterMaxZoom: number;
 }
 
-/** A built tile index: `GeoJSONVT`, or `Supercluster` for clustered points. */
-export interface TileIndex {
-  getTile(z: number, x: number, y: number): GeoJSONVTTile | null;
-}
+/** A built tile index: `GeoArrowTileIndex`, `GeoJSONVT`, or `Supercluster`. */
+export type TileIndex =
+  | { getTile(z: number, x: number, y: number): GeoJSONVTTile | null; encodeTile?: undefined }
+  | { encodeTile(z: number, x: number, y: number): ArrayBuffer; getTile?: undefined };
 
 /**
  * Build the tile index for one layer's features.
@@ -80,12 +77,12 @@ export function buildTileIndex(
 }
 
 /**
- * Build the tile index directly from a {@link GeoArrowBatch}.
+ * Build the tile index directly from a {@link GeoArrowBatch} without
+ * reconstructing a GeoJSON FeatureCollection.
  *
- * Runs inside the Web Worker (or inline when workers are unavailable).
- * For clustered point layers, loads points into Supercluster.
- * For unclustered vector layers, indexes directly with GeoJSONVT without
- * requiring the main thread to deserialize or clone feature objects.
+ * Unclustered layers use {@link GeoArrowTileIndex} (flat Mercator projection,
+ * packed Hilbert R-tree, and direct columnar MVT v2 encoding). Clustered point
+ * layers stream finite point coordinates straight into `Supercluster`.
  *
  * @param batch The columnar GeoArrow batch.
  * @param options Clustering configuration.
@@ -95,8 +92,41 @@ export function buildTileIndexFromBinary(
   batch: GeoArrowBatch,
   options: GeoJsonVtSourceOptions,
 ): TileIndex {
-  const geojson = geoArrowToFeatureCollection(batch);
-  return buildTileIndex(geojson as GeoJSON.FeatureCollection, options);
+  if (!options.cluster) {
+    return new GeoArrowTileIndex(batch, {
+      maxZoom: TILE_MAX_ZOOM,
+      extent: TILE_EXTENT,
+      buffer: 64,
+      tolerance: 3,
+      layerName: TILE_SOURCE_LAYER,
+    });
+  }
+  const cluster = new Supercluster({
+    radius: options.clusterRadius,
+    maxZoom: options.clusterMaxZoom,
+    extent: TILE_EXTENT,
+    minPoints: 2,
+  });
+  if (batch.geometryType === "Point" && batch.featureCount > 0) {
+    const { coordinates, coordDimensions: dim, featureCount, featureIds } = batch;
+    const points: Array<GeoJSON.Feature<GeoJSON.Point>> = [];
+    for (let i = 0; i < featureCount; i++) {
+      const o = i * dim;
+      const lng = coordinates[o];
+      const lat = coordinates[o + 1];
+      if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
+      points.push({
+        type: "Feature",
+        id: featureIds ? featureIds[i] : undefined,
+        properties: getGeoArrowFeatureProperties(batch, i),
+        geometry: { type: "Point", coordinates: [lng, lat] },
+      });
+    }
+    cluster.load(points);
+  } else {
+    cluster.load([]);
+  }
+  return cluster;
 }
 
 /**
@@ -109,6 +139,14 @@ export function buildTileIndexFromBinary(
  * @returns The encoded tile, or an empty buffer when the tile holds nothing.
  */
 export function encodeTile(index: TileIndex, z: number, x: number, y: number): ArrayBuffer {
+  if (typeof index.encodeTile === "function") {
+    try {
+      return index.encodeTile(z, x, y);
+    } catch (err) {
+      console.warn("[GeoLibre] geoarrow tile encode failed", err);
+      return new ArrayBuffer(0);
+    }
+  }
   const tile = index.getTile(z, x, y);
   if (!tile) return new ArrayBuffer(0);
   try {

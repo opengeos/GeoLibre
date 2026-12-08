@@ -184,6 +184,18 @@ async function owningSystemHost(root: string): Promise<string | null> {
 }
 
 /**
+ * Whether `owningHost` (from a server's `rest/info` `owningSystemUrl`) matches
+ * `portalHost`. ArcGIS Online organization portals (`*.maps.arcgis.com`) share
+ * the ArcGIS Online platform, so ArcGIS Online-hosted servers report
+ * `www.arcgis.com` as their `owningSystemUrl` (matching `arcgis-oauth.ts`).
+ */
+function owningSystemMatchesPortal(owningHost: string | null, portalHost: string): boolean {
+  if (!owningHost) return false;
+  if (owningHost === portalHost) return true;
+  return owningHost === "www.arcgis.com" && /^[a-z0-9-]+\.maps\.arcgis\.com$/i.test(portalHost);
+}
+
+/**
  * Whether the locator at `locatorUrl` is on `portal`'s host or on a server that
  * reports being federated with it. This is the server's own claim; see
  * {@link resolveLocatorToken} for what else a token needs.
@@ -209,7 +221,7 @@ export async function locatorAcceptsPortalToken(
   let federated = federation.get(key);
   if (!federated) {
     federated = owningSystemHost(root).then(
-      (host) => host === portalHost,
+      (host) => owningSystemMatchesPortal(host, portalHost),
       () => {
         // Unreachable is not "not federated": let a later request ask again.
         federation.delete(key);

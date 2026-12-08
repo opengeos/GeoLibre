@@ -77,9 +77,9 @@ plugin registry and blocklist above.
 | `ai.geolibre.app` | AI proxy used by studio.geolibre.app. Forwards chat to Cloudflare AI Gateway (`api.cloudflare.com`), web search to Tavily (`api.tavily.com`), and the System One fast path to `api.typesafe.ai`. | `workers/ai-proxy` | Docker: `ai.enabled` plus `GEOLIBRE_AI_URL=/ai` and `GEOLIBRE_AI_PROXY_URL`, so the browser only talks to the same-origin `/ai` route. |
 | `plugins.geolibre.app` | Plugin registry, blocklist, and registry plugin files. | geolibre-plugins repository | `plugins.registryUrl`. |
 | `languages.geolibre.app` | Optional Whitebox tool translation packs, downloaded on request from Settings. | `apps/geolibre-desktop/src/lib/language-pack.ts` | `VITE_LANGUAGE_PACK_BASE_URL`; removed by `GEOLIBRE_NO_EXTERNAL_CDN=1`. |
-| `assets.geolibre.app` | Starter project thumbnails and files shown in the New Project dialog. | `apps/geolibre-desktop/src/lib/starter-projects.json` | Fetched only when that dialog is opened. |
+| `assets.geolibre.app` | Starter project thumbnails and files shown in the New Project dialog, and the sample workflows (and their vector sample data) in Model Builder's **Samples** menu. | `apps/geolibre-desktop/src/lib/starter-projects.json`, `apps/geolibre-desktop/src/lib/sample-models.json` | Fetched only when that dialog is opened or a sample is picked. |
 | `datasets.geolibre.app` | A public GeoLens catalog offered as a sample server in the GeoLens plugin. | `packages/plugins/src/plugins/maplibre-geolens.ts` | `geolens.url` in `deployment.json`. |
-| `web.geolibre.app` | The app URL that a standalone HTML export from the Python package (`render_project_html`) loads by default. | `python/src/geolibre/geolibre.py` | Pass `app_url=` to load the app from your own host. |
+| `web.geolibre.app` | The app URL that a standalone HTML export from the Python package (`render_project_html`) loads by default. | `python/src/geolibre/_html_export.py` | Pass `app_url=` to load the app from your own host. |
 
 ### The `tiles.geolibre.app` relay
 
@@ -90,7 +90,7 @@ so and skips the relay; the table notes those cases.
 
 | Route | Upstream | Used by | Desktop |
 | --- | --- | --- | --- |
-| `/opm/...`, `/wms/...` | `s3-eu-west-1.amazonaws.com/whereonmars.cartodb.net`, `s3.us-east-2.amazonaws.com/opmmarstiles`, `s3.amazonaws.com/opmbuilder`, `planetarymaps.usgs.gov` | Mars, Moon, and other planetary basemaps (`packages/core/src/ellipsoids.ts`) | Relay |
+| `/opm/...` | `s3-eu-west-1.amazonaws.com/whereonmars.cartodb.net`, `s3.us-east-2.amazonaws.com/opmmarstiles`, `s3.amazonaws.com/opmbuilder` | Mars and Moon planetary basemaps (`packages/core/src/ellipsoids.ts`) | Relay |
 | `/overpass` (POST) | `z.overpass-api.de` (run by FOSSGIS e.V.), then `overpass.private.coffee` (run by Private.coffee, an Austrian non-profit association) on a 429, 5xx or network error. No other instance is tried; when both fail the relay answers 502 with an "Overpass is busy" message. Each instance that is tried sees the query and its area of interest, and the `x-overpass-upstream` response header names the one that answered. | OSM Downloader plugin, God's Eye View road layers | Relay |
 | `/oam/meta` | `api.openaerialmap.org` | OpenAerialMap search | Direct |
 | `/source-coop/...` | `source.coop` (API and feed) | Source Cooperative and Natural Earth plugins | Direct |
@@ -109,7 +109,10 @@ so and skips the relay; the table notes those cases.
 
 | Feature | Hosts | Builds | Route |
 | --- | --- | --- | --- |
+| OGC API Processes | `demo.pygeoapi.io` is the prefilled demo endpoint, contacted only after Retrieve processes or Run. Users can enter another server; advertised execution/result links may name other hosts. Inputs are sent only by the explicit Run action. | All | Direct (same-origin development proxy during local development) |
 | Basemap picker and Basemaps plugin | CARTO (`basemaps.cartocdn.com`), Esri (`server.arcgisonline.com`, `services.arcgisonline.com`), EOX (`tiles.maps.eox.at`), USGS (`basemap.nationalmap.gov`), NASA GIBS, OpenStreetMap, Protomaps, Mapbox, MapTiler, Stadia, TomTom, HERE, Amazon Location, Tianditu, Google, swisstopo, BKG, Waymarked Trails, OpenRailwayMap. OpenFreeMap is the default basemap (see above). Opening the Basemaps panel loads a thumbnail per visible row, which contacts many of these hosts before the user picks one. Keyed providers receive the key the user or build supplies. | All | Direct |
+| Print Layout overview map | OpenFreeMap styles, tiles, and glyphs (default hosts above), or `tile.openstreetmap.org` when the OpenStreetMap overview basemap is selected. Enabling the overview loads a separate basemap for the print preview and export. | All | Direct |
+| Other planetary basemaps | USGS Astrogeology WMS (`planetarymaps.usgs.gov`) for Mercury, Venus, the Galilean moons, Titan, Pluto, and Charon, reprojected to Web Mercator in the app. Only when the user selects one of those bodies. | All | Direct |
 | Regional basemaps (China) | Amap (`webst01.is.autonavi.com`, `wprd01.is.autonavi.com`) and Tencent (`rt0.map.gtimg.com`). Only when the user selects one, or opens a project that selected one. | All | Direct |
 | Place search and reverse geocoding | Nominatim (`nominatim.openstreetmap.org`) by default; Pelias (`api.geocode.earth`), ArcGIS (`geocode.arcgis.com`), Mapbox, Google (`maps.googleapis.com`), and CartoCiudad (`www.cartociudad.es`) when configured. The query text or clicked point is sent. Reverse geocoding asks for consent first. | All | Direct |
 | Routing, isochrones, drive and walk time | `valhalla1.openstreetmap.de` (FOSSGIS Valhalla), or `VITE_ROUTING_ENDPOINT`. The Directions plugin uses `router.project-osrm.org` and asks for consent first. | All | Direct |
@@ -117,6 +120,7 @@ so and skips the relay; the table notes those cases.
 | 3D terrain | `s3.amazonaws.com/elevation-tiles-prod` (Terrarium and GeoTIFF tiles); ArcGIS renderer uses `elevation3d.arcgis.com`. | All | Direct |
 | Place info cards | `<lang>.wikipedia.org` (geosearch and page summary) after a one-time consent notice. | All | Direct |
 | Administrative boundaries | `www.geoboundaries.org`, `media.githubusercontent.com` | All | Direct |
+| Model Builder samples | `assets.geolibre.app` (the sample `.model.json` files and vector sample data) and `data.source.coop` (the sample DEM). Only when the user picks a sample. | All | Direct |
 | Add Data menus | Starter services and prefilled examples point at public hosts such as `tile.openstreetmap.org`, `ahocevar.com`, `earthquake.usgs.gov`, `*.nationalmap.gov`, `wms.gebco.net`, `api.pdok.nl`, `csw.open.canada.ca`, `sdi.eea.europa.eu`, `www.mrlc.gov`, and `data.source.coop`. Nothing is fetched until the user connects. Full list: `apps/geolibre-desktop/src/components/layout/add-data/constants.ts` and `service-library.ts`. | All | Direct |
 | AI assistant | The provider the user configures: Google Gemini (`generativelanguage.googleapis.com`), Anthropic (`api.anthropic.com`), OpenAI (`api.openai.com`), OpenRouter (`openrouter.ai`), Vercel AI Gateway (`ai-gateway.vercel.sh`), Amazon Bedrock (`bedrock-runtime.<region>.amazonaws.com`), a local Ollama, or any OpenAI-compatible URL. Web search uses `api.duckduckgo.com` or Tavily (`api.tavily.com`) when enabled. Or the operator's `/ai` proxy (see `ai.geolibre.app` above). | All | Direct, or the operator's proxy |
 | Cesium renderer (3D globe) | Cesium ion (`api.cesium.com`, `assets.ion.cesium.com`) when a token is set; `tile.openstreetmap.org` as the keyless fallback imagery. Google Photorealistic 3D Tiles use `tile.googleapis.com` with a Google Maps key. | All | Direct |
@@ -126,12 +130,12 @@ so and skips the relay; the table notes those cases.
 | Sign-in gate (Clerk or Auth0) | Only when an operator configures one (`GEOLIBRE_CLERK_PUBLISHABLE_KEY`, or `GEOLIBRE_AUTH0_DOMAIN` and client ID). Clerk: the Frontend API host encoded in the publishable key, plus `challenges.cloudflare.com` and `*.protect.clerk.com` for bot protection. Auth0: the operator's tenant domain (for example `<tenant>.us.auth0.com`). Default builds configure neither. | Web | Direct |
 | Earth Engine | `accounts.google.com`, `earthengine.googleapis.com`, `www.googleapis.com`, `storage.googleapis.com`, `raw.githubusercontent.com` (dataset catalogs) | All | Direct |
 | Cloud storage (S3 browser) | The user's S3 endpoint; on desktop, AWS STS (`sts.<region>.amazonaws.com`) and the instance or container metadata endpoints (`169.254.169.254`, `169.254.170.2`) only when the chosen AWS profile needs them. | All (STS desktop only) | Direct |
-| SQL workspace engines | PGlite and PostGIS, CereusDB (Sedona), and `gdal3.js` load from `cdn.jsdelivr.net` on first use by default; DuckDB-WASM does too in the `lite:build` variant. | All | Direct |
+| SQL workspace engines | PGlite and PostGIS, CereusDB (Sedona), and `gdal3.js` load from `cdn.jsdelivr.net` on first use by default, except the PostGIS extension bundle (`postgis.tar.gz`), which comes from `unpkg.com` with `cdn.jsdelivr.net` as the fallback; DuckDB-WASM does too in the `lite:build` variant. | All | Direct |
 | Python console and Python vector engine | Pyodide from `cdn.jsdelivr.net`, or `VITE_PYODIDE_INDEX_URL`. | All | Direct |
-| Object detection, Segment Everything | Model weights from `cdn.jsdelivr.net` and `huggingface.co`; ONNX Runtime from `cdn.jsdelivr.net`. | All | Direct |
+| Object detection, Segment Everything | Model weights from `raw.githubusercontent.com` and `huggingface.co`; ONNX Runtime from `cdn.jsdelivr.net`. | All | Direct |
 | 3D Tiles | Draco and KTX2 decoders from `unpkg.com` | All | Direct |
 | Story map HTML export | The exported page loads MapLibre from `unpkg.com` and fonts from `demotiles.maplibre.org`. | All | Direct (from the exported page) |
-| Python sidecar and Notebook panel | First use downloads `uv` from `astral.sh` (unless `uv` is installed), a Python build through `uv` (from GitHub), and packages from PyPI (`pypi.org`, `files.pythonhosted.org`). Applies to the sidecar itself and to the Whitebox, conversion, point cloud, and OBIA runtimes. | Desktop (and a self-run sidecar) | Direct, from the native process |
+| Python sidecar and Notebook panel | First use downloads `uv` (unless `uv` is installed): the desktop app (to start the sidecar) and the sidecar's managed runtimes download a pinned uv release archive from `github.com` (the sidecar honors `GEOLIBRE_UV_DOWNLOAD_BASE_URL` for a mirror) and verify its SHA-256 before extracting it. `uv` then downloads a Python build (from GitHub) and packages from PyPI (`pypi.org`, `files.pythonhosted.org`). Applies to the sidecar itself and to the Whitebox, conversion, point cloud, and OBIA runtimes. | Desktop (and a self-run sidecar) | Direct, from the native process |
 | Project sharing, Gallery, Collaboration | See [GeoLibre-operated hosts](#geolibre-operated-hosts). | All | Direct to the GeoLibre host |
 
 ## Opt-in: built-in plugins
@@ -198,12 +202,22 @@ host the CSP allows, and GeoLibre does not track which. On the desktop,
 `app.nativeFetch` sends a plugin's requests through the native HTTP client,
 which the webview CSP does not govern. It can reach loopback and private LAN
 addresses; it refuses only link-local addresses (including the
-`169.254.169.254` cloud metadata address), unspecified, multicast, and the
-limited broadcast address `255.255.255.255`. Other metadata endpoints, such as
-AWS's IPv6 `fd00:ec2::254`, and subnet-directed broadcasts are not blocked.
+`169.254.169.254` cloud metadata address), AWS's IPv6 metadata address
+`fd00:ec2::254`, unspecified, multicast, and the limited broadcast address
+`255.255.255.255`. Subnet-directed broadcasts are not blocked.
 Review a plugin before
 allowing it, and use `plugins.allowed` to limit which ones load (see
 [Plugin API](plugin-api.md)).
+
+Desktop OGC API Processes uses the native `ogc_process_http` command for GET,
+POST and DELETE. Mutating requests can reach loopback and private/LAN services
+under the same native destination policy; they are not restricted to the host
+entered in the dialog, and webview CSP does not constrain this native transport.
+The built-in UI sends execution inputs only after Run and sends DELETE only
+after Dismiss. Those UI actions are not an authorization boundary for other
+trusted JavaScript running in the webview. POST and DELETE never follow redirects.
+The development proxy reports a redirected mutation as HTTP 502, while the
+native transport exposes the upstream 3xx status. Both refuse to resend it.
 
 ## Differences between builds
 
@@ -225,6 +239,20 @@ allowing it, and use `plugins.allowed` to limit which ones load (see
   GeoJSON URLs passed to it.
 
 ## Restricting network access
+
+Native desktop HTTP retains system proxy support, including enterprise proxy
+deployments. For direct connections, GeoLibre's guarded DNS resolver checks
+destination addresses when connecting, and redirect URLs are checked again.
+A configured proxy resolves the destination itself, so GeoLibre cannot verify
+the address that proxy ultimately contacts. The proxy is therefore a trusted
+network component and must enforce the same destination-address policy on
+initial requests, redirects, and DNS resolution changes: block link-local and
+cloud-metadata addresses, unspecified addresses, multicast, and the limited
+broadcast address `255.255.255.255`. Subnet-directed broadcasts are not blocked
+by this policy. Loopback and private/LAN services are intentionally supported by
+GeoLibre. An untrusted proxy or one without the required filtering invalidates
+the DNS-rebinding protection for proxied requests. This is an operator
+deployment requirement, not a guarantee enforced by the desktop resolver.
 
 - **[`deployment.json`](deployment-policy.md)** turns off or redirects the
   GeoLibre-operated services: `sharing.shareUrl: "off"`, `sharing.collabUrl`,

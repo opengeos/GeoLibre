@@ -1,4 +1,11 @@
-import { useAppStore } from "@geolibre/core";
+import {
+  createLayerSliceSelector,
+  extractSqlParameterIds,
+  interpolateSqlParameters,
+  useAppStore,
+  useLayerSlices,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import { Button, Input, ScrollArea, Select, cn } from "@geolibre/ui";
 import {
   AlertCircle,
@@ -11,6 +18,7 @@ import {
   Loader2,
   MapPlus,
   Play,
+  Sparkles,
   X,
 } from "lucide-react";
 import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -27,12 +35,21 @@ import {
 import { runPostgisQuery } from "../../lib/pglite-workspace";
 import { runSedonaQuery } from "../../lib/sedona-workspace";
 import { sqlQueryLayerMetadata } from "../../lib/sql-query-layer";
+import { requestAssistantPrompt } from "../../lib/assistant-prompt-request";
+import {
+  assistantRunsEngine,
+  buildSqlExplainPrompt,
+  buildSqlFixPrompt,
+  sqlEngineName,
+  type SqlPromptText,
+} from "../../lib/sql-assistant-prompts";
 import {
   consumePendingSqlWorkspaceQuery,
   SQL_WORKSPACE_PREFILL_EVENT,
 } from "../../lib/sql-workspace-prefill";
 import { saveBinaryFileWithFallback } from "../../lib/tauri-io";
 import { useSqlCompletion } from "../../lib/useSqlCompletion";
+import { useAssistantOffered } from "../../hooks/useAssistantOffered";
 import { PANEL_RESIZE_END_EVENT, PANEL_RESIZE_START_EVENT } from "../../lib/panel-resize";
 
 const CSV_MIME_TYPE = "text/csv";
@@ -50,6 +67,40 @@ const MAX_EDITOR_FRACTION = 0.8;
 type SqlEngine = "duckdb" | "postgis" | "sedona";
 
 const ENGINE_STORAGE_KEY = "geolibre.sqlWorkspace.engine";
+
+interface SqlSourceLayerRef {
+  id: string;
+  name: string;
+  geojson: unknown;
+  datasetId: unknown;
+}
+
+function snapshotSqlSourceRefs(layersList: readonly GeoLibreLayer[]): SqlSourceLayerRef[] {
+  return layersList.map((l) => ({
+    id: l.id,
+    name: l.name,
+    geojson: l.geojson,
+    datasetId: l.datasetId,
+  }));
+}
+
+function sqlSourceRefsDiffer(
+  a: readonly SqlSourceLayerRef[],
+  b: readonly SqlSourceLayerRef[],
+): boolean {
+  if (a.length !== b.length) return true;
+  for (let i = 0; i < a.length; i++) {
+    if (
+      a[i].id !== b[i].id ||
+      a[i].name !== b[i].name ||
+      a[i].geojson !== b[i].geojson ||
+      a[i].datasetId !== b[i].datasetId
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Load the last-used engine from localStorage, defaulting to DuckDB. */
 function loadEngine(): SqlEngine {
@@ -241,17 +292,53 @@ function formatCell(value: unknown): string {
 }
 
 /**
+ * The fields the table and column previews read (the table name comes from
+ * the layer name, the columns from its features), so restyling a layer does
+ * not rescan every layer's columns.
+ */
+const selectSqlTableSources = () =>
+  createLayerSliceSelector((layer) =>
+    layer.geojson ? { id: layer.id, name: layer.name, geojson: layer.geojson } : null,
+  );
+
+/** The query engines and file save the workspace drives; tests substitute their own. */
+export interface SqlWorkspaceServices {
+  runSqlQuery: typeof runSqlQuery;
+  runPostgisQuery: typeof runPostgisQuery;
+  runSedonaQuery: typeof runSedonaQuery;
+  exportBinaryVectorLayer: typeof exportBinaryVectorLayer;
+  saveBinaryFile: typeof saveBinaryFileWithFallback;
+}
+
+const DEFAULT_SQL_SERVICES: SqlWorkspaceServices = {
+  runSqlQuery,
+  runPostgisQuery,
+  runSedonaQuery,
+  exportBinaryVectorLayer,
+  saveBinaryFile: saveBinaryFileWithFallback,
+};
+
+/**
  * The in-app SQL Workspace: a bottom-docked, resizable panel (à la the Python
  * Console) that runs DuckDB / PostGIS / Apache Sedona SQL against loaded layers,
  * local files, and URLs. Results render beside the editor so a query gives
  * immediate feedback, and the editor autocompletes layer tables, columns, SQL
  * keywords, and spatial functions. Rendered only while open.
  */
-export function SqlWorkspacePanel() {
+export function SqlWorkspacePanel({
+  services = DEFAULT_SQL_SERVICES,
+}: {
+  /** Replaces the DuckDB, PGlite and Sedona engines and the file save; tests only. */
+  services?: SqlWorkspaceServices;
+}) {
   const setSqlWorkspaceOpen = useAppStore((s) => s.setSqlWorkspaceOpen);
-  const layers = useAppStore((s) => s.layers);
+  const tableSources = useLayerSlices(useMemo(selectSqlTableSources, []));
   const addGeoJsonLayer = useAppStore((s) => s.addGeoJsonLayer);
   const updateLayer = useAppStore((s) => s.updateLayer);
+  const setAssistantOpen = useAppStore((s) => s.setAssistantOpen);
+  // Fix and Explain are shortcuts into the assistant, so they are only shown
+  // where the assistant itself is offered.
+  const assistantOffered = useAssistantOffered();
 
   const { t } = useTranslation();
 
@@ -285,16 +372,38 @@ export function SqlWorkspacePanel() {
   // even if the editor has been modified since. Set together with setResult.
   const [lastRun, setLastRun] = useState<{
     sql: string;
+    interpolatedSql: string;
+    sourceLayerRefs: SqlSourceLayerRef[];
+    engine: SqlEngine;
+  } | null>(null);
+  const [autoUpdateQueryLayer, setAutoUpdateQueryLayer] = useState(false);
+  const [addingQueryLayer, setAddingQueryLayer] = useState(false);
+  const addingQueryLayerRef = useRef(false);
+  const autoUpdateTouchedRef = useRef(false);
+  const previewTokenRef = useRef(0);
+  // The statement (and engine) behind the query error on screen, captured at
+  // run time for the same reason as `lastRun`: "Fix" must send the SQL that
+  // actually failed, not whatever the editor holds by the time it is clicked.
+  // Only runQuery sets it; an export that fails clears it, since a query may
+  // have run and failed while the export was in flight.
+  const [failedRun, setFailedRun] = useState<{
+    sql: string;
     engine: SqlEngine;
   } | null>(null);
 
   // A single pass over the layers supplies both the columns (for autocomplete)
   // and the table names; deriving `tables` from it avoids walking the layers a
   // second time via previewLayerTables. The Sedona engine registers the geometry
-  // column as `geometry`; DuckDB and PGlite use `geom`.
+  // column as `geometry`; DuckDB and PGlite use `geom`. Only DuckDB renames a
+  // property that repeats another ignoring case (`name` next to `NAME`).
   const tableColumns = useMemo(
-    () => previewLayerColumns(layers, engine === "sedona" ? "geometry" : "geom"),
-    [layers, engine],
+    () =>
+      previewLayerColumns(
+        tableSources,
+        engine === "sedona" ? "geometry" : "geom",
+        engine === "duckdb",
+      ),
+    [tableSources, engine],
   );
   const tables = useMemo(() => tableColumns.map((table) => table.tableName), [tableColumns]);
   const sampleQueries =
@@ -349,9 +458,12 @@ export function SqlWorkspacePanel() {
       if (inProgress && inProgress !== pending.trim() && inProgress !== SAMPLE_QUERY) {
         setHistory((current) => saveQueryToHistory(current, inProgress));
       }
+      previewTokenRef.current += 1;
+      autoUpdateTouchedRef.current = false;
       setEngine("duckdb");
       setSql(pending);
       setResult(null);
+      setLastRun(null);
       setError(null);
       setNotice(null);
       editorRef.current?.focus();
@@ -384,34 +496,100 @@ export function SqlWorkspacePanel() {
     if (!trimmed || runningRef.current) return;
     completion.close();
     setHistory((current) => saveQueryToHistory(current, trimmed));
+    const runToken = ++previewTokenRef.current;
     runningRef.current = true;
     setRunning(true);
     setError(null);
+    setFailedRun(null);
     setNotice(null);
     // Clear the previous result so a long-running query does not leave stale
     // rows on screen while the spinner runs.
     setResult(null);
     try {
+      // The query reads every layer as it is now, not a render-time snapshot.
+      const state = useAppStore.getState();
+      const layers = state.layers;
+      const sourceLayerRefs = snapshotSqlSourceRefs(layers);
+      const effectiveSql =
+        engine === "duckdb" && state.appParameters.length > 0
+          ? interpolateSqlParameters(
+              trimmed,
+              new Map(state.appParameters.map((p) => [p.id, p] as const)),
+            )
+          : trimmed;
       const queryResult =
         engine === "postgis"
-          ? await runPostgisQuery(trimmed, layers)
+          ? await services.runPostgisQuery(trimmed, layers)
           : engine === "sedona"
-            ? await runSedonaQuery(trimmed, layers)
-            : await runSqlQuery(trimmed, layers);
+            ? await services.runSedonaQuery(trimmed, layers)
+            : await services.runSqlQuery(effectiveSql, layers);
+      if (previewTokenRef.current !== runToken) return;
       setResult(queryResult);
-      setLastRun({ sql: trimmed, engine });
+      setLastRun({ sql: trimmed, interpolatedSql: effectiveSql, sourceLayerRefs, engine });
+      if (engine === "duckdb" && !autoUpdateTouchedRef.current) {
+        setAutoUpdateQueryLayer(extractSqlParameterIds(trimmed).length > 0);
+      }
     } catch (err) {
+      if (previewTokenRef.current !== runToken) return;
       setResult(null);
       setError(describeQueryError(err));
+      setFailedRun({ sql: trimmed, engine });
     } finally {
       runningRef.current = false;
       setRunning(false);
     }
   };
 
+  // The catalog strings a prompt is built from. PostGIS and Sedona queries get
+  // a note that they do not run on DuckDB, the only engine the assistant's own
+  // SQL tool can run, so it keeps the dialect instead of rewriting it.
+  const assistantPromptText = (kind: "fix" | "explain", forEngine: SqlEngine): SqlPromptText => {
+    const name = sqlEngineName(forEngine);
+    return {
+      instruction: t(
+        kind === "fix" ? "toolbar.sqlWorkspace.fixPrompt" : "toolbar.sqlWorkspace.explainPrompt",
+        { engine: name },
+      ),
+      engineNote: assistantRunsEngine(forEngine)
+        ? undefined
+        : t("toolbar.sqlWorkspace.promptEngineNote", { engine: name }),
+      queryLabel: t("toolbar.sqlWorkspace.promptQuery"),
+      errorLabel: t("toolbar.sqlWorkspace.promptError"),
+      truncated: t("toolbar.sqlWorkspace.promptTruncated"),
+    };
+  };
+
+  // Hand a drafted prompt to the assistant and open it. The prompt lands in the
+  // composer rather than being sent, so the user reads it (and spends their
+  // provider credits) on their own Send.
+  const askAssistant = (prompt: string | null) => {
+    if (!prompt) return;
+    completion.close();
+    requestAssistantPrompt(prompt);
+    setAssistantOpen(true);
+  };
+
+  const handleFixWithAssistant = () => {
+    if (!failedRun || !error) return;
+    askAssistant(
+      buildSqlFixPrompt(
+        { sql: failedRun.sql, error },
+        assistantPromptText("fix", failedRun.engine),
+      ),
+    );
+  };
+
+  const handleExplainWithAssistant = () => {
+    askAssistant(buildSqlExplainPrompt({ sql }, assistantPromptText("explain", engine)));
+  };
+
   const clearWorkspace = () => {
+    previewTokenRef.current += 1;
+    autoUpdateTouchedRef.current = false;
     setSql("");
     setResult(null);
+    setLastRun(null);
+    setAutoUpdateQueryLayer(false);
     setError(null);
     setNotice(null);
     setLayerName("");
@@ -436,26 +614,127 @@ export function SqlWorkspacePanel() {
   const canAddAsQueryLayer = !!result?.geojson && lastRun?.engine === "duckdb";
 
   // Like handleAddAsLayer, but the executed SQL is stored on the layer so it
-  // can be re-run later (Refresh / auto-refresh in the Layers panel).
-  const handleAddAsQueryLayer = () => {
-    if (!result?.geojson || lastRun?.engine !== "duckdb") return;
+  // can be re-run later (Refresh / auto-refresh in the Layers panel, or
+  // reactively when auto-update is enabled).
+  const handleAddAsQueryLayer = async () => {
+    if (addingQueryLayerRef.current || !result?.geojson || lastRun?.engine !== "duckdb") return;
+    addingQueryLayerRef.current = true;
+    setAddingQueryLayer(true);
     setError(null);
-    const featureCount = result.geojson.features.length;
+    const ownedToken = previewTokenRef.current;
     const name = layerName.trim() || `SQL query ${new Date().toLocaleTimeString()}`;
-    addGeoJsonLayer(name, result.geojson, undefined, null, {
-      metadata: sqlQueryLayerMetadata(lastRun.sql),
-    });
+    const parameterIds = extractSqlParameterIds(lastRun.sql);
+    let layerGeoJson = result.geojson;
 
-    setNotice(
-      t("toolbar.sqlWorkspace.addedAsQueryLayer", {
-        count: featureCount,
-        name,
-      }),
-    );
+    try {
+      // If parameters or source layers changed since the preview ran and
+      // auto-update is enabled, re-execute against live inputs (re-verifying
+      // after the async query completes) so the newly inserted layer never seeds
+      // its live fingerprint against stale rows.
+      if (autoUpdateQueryLayer) {
+        let previewInterpolated = lastRun.interpolatedSql;
+        let previewSources = lastRun.sourceLayerRefs;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const state = useAppStore.getState();
+          let liveInterpolated: string;
+          try {
+            liveInterpolated =
+              state.appParameters.length > 0
+                ? interpolateSqlParameters(
+                    lastRun.sql,
+                    new Map(state.appParameters.map((p) => [p.id, p] as const)),
+                  )
+                : lastRun.sql;
+          } catch (err) {
+            if (previewTokenRef.current === ownedToken) {
+              setError(describeQueryError(err));
+            }
+            return;
+          }
+          const liveSources = snapshotSqlSourceRefs(state.layers);
+          if (
+            liveInterpolated === previewInterpolated &&
+            !sqlSourceRefsDiffer(liveSources, previewSources)
+          ) {
+            break;
+          }
+          try {
+            const fresh = await services.runSqlQuery(liveInterpolated, state.layers);
+            if (previewTokenRef.current !== ownedToken) return;
+            if (!fresh.geojson) {
+              setError(t("appControls.errors.sqlNoGeometry", { layer: name }));
+              return;
+            }
+            layerGeoJson = fresh.geojson;
+            previewInterpolated = liveInterpolated;
+            previewSources = liveSources;
+            setResult(fresh);
+            setLastRun({
+              ...lastRun,
+              interpolatedSql: liveInterpolated,
+              sourceLayerRefs: liveSources,
+            });
+          } catch (err) {
+            if (previewTokenRef.current === ownedToken) {
+              setError(describeQueryError(err));
+            }
+            return;
+          }
+        }
+
+        // Final check: do not commit rows if inputs changed again while awaiting.
+        if (previewTokenRef.current !== ownedToken) return;
+        const finalState = useAppStore.getState();
+        let finalInterpolated: string;
+        try {
+          finalInterpolated =
+            finalState.appParameters.length > 0
+              ? interpolateSqlParameters(
+                  lastRun.sql,
+                  new Map(finalState.appParameters.map((p) => [p.id, p] as const)),
+                )
+              : lastRun.sql;
+        } catch (err) {
+          if (previewTokenRef.current === ownedToken) {
+            setError(describeQueryError(err));
+          }
+          return;
+        }
+        if (
+          finalInterpolated !== previewInterpolated ||
+          sqlSourceRefsDiffer(snapshotSqlSourceRefs(finalState.layers), previewSources)
+        ) {
+          setError(t("appControls.errors.sqlInputsChanged"));
+          return;
+        }
+      }
+
+      const featureCount = layerGeoJson.features.length;
+      addGeoJsonLayer(name, layerGeoJson, undefined, null, {
+        metadata: sqlQueryLayerMetadata(lastRun.sql),
+        derivation: {
+          kind: "sql-query",
+          engine: "duckdb",
+          sql: lastRun.sql,
+          ...(parameterIds.length > 0 ? { parameterIds } : {}),
+          autoUpdate: autoUpdateQueryLayer,
+        },
+      });
+
+      setNotice(
+        t("toolbar.sqlWorkspace.addedAsQueryLayer", {
+          count: featureCount,
+          name,
+        }),
+      );
+    } finally {
+      addingQueryLayerRef.current = false;
+      setAddingQueryLayer(false);
+    }
   };
 
   const saveBinary = async (payload: BinaryVectorExportResult, label: string) => {
-    const savedName = await saveBinaryFileWithFallback(payload.data, {
+    const savedName = await services.saveBinaryFile(payload.data, {
       defaultName: `sql-result.${payload.extension}`,
       filters: [{ name: label, extensions: [payload.extension] }],
       browserTypes: [
@@ -486,6 +765,9 @@ export function SqlWorkspacePanel() {
         "CSV",
       );
     } catch (err) {
+      // A query can run and fail while the export is in flight; the export
+      // error replaces it, so drop its context or Fix would send that query.
+      setFailedRun(null);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       exportingRef.current = false;
@@ -500,10 +782,17 @@ export function SqlWorkspacePanel() {
     setNotice(null);
     setExporting(true);
     try {
-      const exported = await exportBinaryVectorLayer(result.geojson, "geoparquet", "SQL result");
+      const exported = await services.exportBinaryVectorLayer(
+        result.geojson,
+        "geoparquet",
+        "SQL result",
+      );
       // exportBinaryVectorLayer already sets the GeoParquet mimeType.
       await saveBinary(exported, "GeoParquet");
     } catch (err) {
+      // A query can run and fail while the export is in flight; the export
+      // error replaces it, so drop its context or Fix would send that query.
+      setFailedRun(null);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       exportingRef.current = false;
@@ -643,9 +932,10 @@ export function SqlWorkspacePanel() {
     <section
       ref={sectionRef}
       aria-label={t("toolbar.sqlWorkspace.title")}
-      className="relative flex shrink-0 flex-col border-t bg-card"
+      className="geolibre-bottom-panel relative flex shrink-0 flex-col border-t bg-card"
       // Collapsed: drop the fixed height so the panel hugs its header.
       style={collapsed ? undefined : { height }}
+      data-collapsed={collapsed || undefined}
     >
       {collapsed ? null : (
         <div
@@ -835,7 +1125,7 @@ export function SqlWorkspacePanel() {
             />
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
               onClick={() => void runQuery()}
@@ -858,6 +1148,18 @@ export function SqlWorkspacePanel() {
               <Eraser className="h-4 w-4" />
               {t("toolbar.sqlWorkspace.clear")}
             </Button>
+            {assistantOffered ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleExplainWithAssistant}
+                disabled={!sql.trim()}
+                title={t("toolbar.sqlWorkspace.explainHint")}
+              >
+                <Sparkles className="h-4 w-4" />
+                {t("toolbar.sqlWorkspace.explain")}
+              </Button>
+            ) : null}
             {result ? (
               <span className="text-xs text-muted-foreground">
                 {t("toolbar.sqlWorkspace.rowsCount", { count: result.rowCount })} ·{" "}
@@ -900,16 +1202,30 @@ export function SqlWorkspacePanel() {
               {t("toolbar.sqlWorkspace.addAsLayer")}
             </Button>
             {canAddAsQueryLayer ? (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleAddAsQueryLayer}
-                disabled={exporting}
-                title={t("toolbar.sqlWorkspace.addAsQueryLayerHint")}
-              >
-                <DatabaseZap className="h-4 w-4" />
-                {t("toolbar.sqlWorkspace.addAsQueryLayer")}
-              </Button>
+              <>
+                <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={autoUpdateQueryLayer}
+                    onChange={(e) => {
+                      autoUpdateTouchedRef.current = true;
+                      setAutoUpdateQueryLayer(e.target.checked);
+                    }}
+                    className="h-3.5 w-3.5 accent-primary"
+                  />
+                  <span>{t("toolbar.sqlWorkspace.autoUpdateQueryLayer")}</span>
+                </label>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleAddAsQueryLayer()}
+                  disabled={exporting || running || addingQueryLayer}
+                  title={t("toolbar.sqlWorkspace.addAsQueryLayerHint")}
+                >
+                  <DatabaseZap className="h-4 w-4" />
+                  {t("toolbar.sqlWorkspace.addAsQueryLayer")}
+                </Button>
+              </>
             ) : null}
             <Button
               variant="outline"
@@ -937,6 +1253,18 @@ export function SqlWorkspacePanel() {
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span className="whitespace-pre-wrap font-mono">{error}</span>
               </p>
+              {assistantOffered && failedRun ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="mt-2"
+                  onClick={handleFixWithAssistant}
+                  title={t("toolbar.sqlWorkspace.fixHint")}
+                >
+                  <Sparkles className="h-4 w-4" />
+                  {t("toolbar.sqlWorkspace.fix")}
+                </Button>
+              ) : null}
             </div>
           ) : null}
 

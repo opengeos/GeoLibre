@@ -72,8 +72,15 @@ on:
 #     but cancel-in-progress has already killed the first. Per-name keeps the
 #     review isolated from every other label, while remove-and-re-add of
 #     `claude-review` still supersedes its own older run, which is what we want.)
+#   - a bot push or label on PR N         -> claude-review-pull_request_target-N-bot-<run id>
+#     (unique per run. pre-commit.ci pushes an auto-format commit seconds after
+#     a PR opens; in the shared `push` slot that run, which the job's `if:` then
+#     skips for its Bot sender, cancelled the in-flight review first, so the PR
+#     got no review at all. A bot-sent event is never reviewed, so it must not
+#     supersede anything. Checked before the label term so a bot label can't
+#     cancel a human-requested `claude-review` run in the same label slot.)
 concurrency:
-  group: claude-review-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event.comment.id || (github.event.action == 'labeled' && format('label-{0}', github.event.label.name)) || 'push' }}
+  group: claude-review-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event.comment.id || (github.event.sender.type == 'Bot' && format('bot-{0}', github.run_id)) || (github.event.action == 'labeled' && format('label-{0}', github.event.label.name)) || 'push' }}
   cancel-in-progress: true
 
 jobs:
@@ -173,16 +180,24 @@ jobs:
         id: pr
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
-          if [ "${{ github.event_name }}" = "issue_comment" ]; then
-            number="${{ github.event.issue.number }}"
+          if [ "$EVENT_NAME" = "issue_comment" ]; then
+            number="$ISSUE_NUMBER"
             sha="$(gh pr view "$number" --repo "${{ github.repository }}" --json headRefOid --jq .headRefOid)"
+            base="$(gh pr view "$number" --repo "${{ github.repository }}" --json baseRefName --jq .baseRefName)"
           else
-            number="${{ github.event.pull_request.number }}"
-            sha="${{ github.event.pull_request.head.sha }}"
+            number="$PR_NUMBER"
+            sha="$HEAD_SHA"
+            base="$BASE_REF"
           fi
           echo "number=$number" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
 
       - name: Checkout PR head for review context (read-only; never executed)
         uses: actions/checkout@v7
@@ -220,6 +235,45 @@ jobs:
           # checkout. Do not add a build, install, or test step here — put it in
           # ci.yml, which runs under `pull_request` and gets no secrets.
           allow-unsafe-pr-checkout: true
+
+      # Match claude-autofix.yml's checkout boundary checks: refuse symlinks
+      # escaping the checkout or entering .git, delete PR-supplied instruction
+      # files (CLAUDE.md, AGENTS.md, .claude/, .mcp.json), and load the root
+      # CLAUDE.md from the trusted base branch instead.
+      - name: Harden PR checkout context
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE: ${{ steps.pr.outputs.base }}
+        run: |
+          set -euo pipefail
+          root="$(realpath .)"
+          find . -path ./.git -prune -o -type l -print0 > "$RUNNER_TEMP/links.z"
+          while IFS= read -r -d '' l; do
+            t="$(realpath -m -- "$l")" || { echo "::error::$(printf %q "$l") cannot be resolved; aborting review."; exit 1; }
+            case "$t" in
+              "$root" | "$root/.git" | "$root/.git/"*)
+                echo "::error::$(printf %q "$l") links outside the checkout or into .git ($(printf %q "$t")); aborting review."
+                exit 1
+                ;;
+              "$root"/*) continue ;;
+            esac
+            echo "::error::$(printf %q "$l") links outside the checkout or into .git ($(printf %q "$t")); aborting review."
+            exit 1
+          done < "$RUNNER_TEMP/links.z"
+          find . -path ./.git -prune -o -name .claude -prune -print0 \
+            -o \( -iname AGENTS.md -o -iname CLAUDE.md -o -name CLAUDE.local.md -o -path ./.mcp.json \) -print0 \
+            | xargs -0 -r rm -rf
+          base_md="$RUNNER_TEMP/base-CLAUDE.md"
+          if gh api -X GET "repos/$GITHUB_REPOSITORY/contents/CLAUDE.md" -f ref="$BASE" \
+            -H "Accept: application/vnd.github.raw" > "$base_md" 2>"$RUNNER_TEMP/claude-md.err"; then
+            mv "$base_md" CLAUDE.md
+          elif grep -q 'HTTP 404' "$RUNNER_TEMP/claude-md.err"; then
+            rm -f CLAUDE.md
+          else
+            echo "::error::Could not load CLAUDE.md from $BASE; aborting review."
+            cat "$RUNNER_TEMP/claude-md.err"
+            exit 1
+          fi
 
       # Claude cannot fetch the diff itself (no token in its subprocesses — see
       # the header). Stage it on disk instead. This runs AFTER the checkout and
@@ -332,7 +386,7 @@ jobs:
         # does not strand us on an old version. When it bumps, re-read the
         # action's release notes for changes to the scrub, MCP wiring, or the
         # `execution_file` contract that the summary step below parses.
-        uses: anthropics/claude-code-action@d535f5172dec02b204866b393d6b20b9b2aaf98d # v1 (Claude Code 2.1.220)
+        uses: anthropics/claude-code-action@55f40d5a5f8e26ab89392273c9ba4aa91db07a19 # v1 (Claude Code 2.1.220)
         with:
           # Use the workflow's GITHUB_TOKEN for GitHub API calls instead of the
           # default OIDC -> Claude GitHub App token exchange. That exchange
@@ -352,6 +406,12 @@ jobs:
           # and posts comments with the minimal-scope GITHUB_TOKEN, never runs the
           # PR's code, and restricts tools via claude_args below.
           allowed_non_write_users: "*"
+          # claude-code-action 1.0.288 and later skip every pull request from a fork
+          # ("Skipped, because allow_fork_prs is not true") unless this is set, and
+          # the check still passes, so nothing shows the review is missing. Fork PRs
+          # are the ones this pull_request_target workflow exists for; the job's `if:`
+          # above decides which are eligible.
+          allow_fork_prs: "true"
           prompt: |
             Perform a thorough code review of pull request ${{ github.repository }}/pull/${{ steps.pr.outputs.number }}.
 
@@ -389,6 +449,7 @@ jobs:
           # inline-comment MCP server and the final message. See the header.
           claude_args: |
             --model claude-haiku-5-5
+            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(/${{ runner.temp }}/**),Read(~/.claude/**),Read(~/.npmrc),Read(~/.docker/**),Read(~/.git-credentials),Read(~/.gitconfig),Read(~/.bash_history),Read(~/.netrc),Read(~/.pypirc),Read(~/.ssh/**),Read(~/.config/**),Read(.git/**),Grep(//proc/**),Grep(//sys/**),Grep(/${{ runner.temp }}/**),Grep(~/.claude/**),Grep(~/.npmrc),Grep(~/.docker/**),Grep(~/.git-credentials),Grep(~/.gitconfig),Grep(~/.bash_history),Grep(~/.netrc),Grep(~/.pypirc),Grep(~/.ssh/**),Grep(~/.config/**),Grep(.git/**),Glob(//proc/**),Glob(//sys/**),Glob(/${{ runner.temp }}/**),Glob(~/.claude/**),Glob(~/.ssh/**),Glob(~/.config/**),Glob(.git/**)"
             --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment"
           # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
           # or https://code.claude.com/docs/en/cli-reference for available options
@@ -401,6 +462,7 @@ jobs:
         if: ${{ steps.claude-review.outputs.execution_file != '' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLAUDE_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           PR_NUMBER: ${{ steps.pr.outputs.number }}
           REPO: ${{ github.repository }}
           EXECUTION_FILE: ${{ steps.claude-review.outputs.execution_file }}
@@ -437,6 +499,16 @@ jobs:
             head -c 65000 "$summary_file" > "$trimmed_file"
             printf '\n\n_[summary truncated]_\n' >> "$trimmed_file"
             mv "$trimmed_file" "$summary_file"
+          fi
+
+          # Best-effort output check: refuse to post if a raw token appears verbatim.
+          if [ -z "$CLAUDE_TOKEN" ] || [ -z "$GH_TOKEN" ]; then
+            echo "::error::Required workflow token missing; skipping comment."
+            exit 1
+          fi
+          if grep -qaF -- "$CLAUDE_TOKEN" "$summary_file" || grep -qaF -- "$GH_TOKEN" "$summary_file"; then
+            echo "::error::Review summary matched a workflow token; skipping comment."
+            exit 1
           fi
 
           gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "$summary_file"

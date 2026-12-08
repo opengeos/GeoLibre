@@ -16,6 +16,7 @@ import {
   fillExtrusionPaint,
   fillPaint,
   heatmapPaint,
+  heatmapWeightMax,
   linePaint,
 } from "./style-mapper";
 
@@ -141,6 +142,15 @@ const LINE_FILTER = [
   false,
 ] as unknown as ExpressionSpecification;
 
+/** True lines only, for an extruded layer whose polygons draw their own walls. */
+const TRUE_LINE_FILTER = [
+  "match",
+  ["geometry-type"],
+  ["LineString", "MultiLineString"],
+  true,
+  false,
+] as unknown as ExpressionSpecification;
+
 const POINT_FILTER = [
   "match",
   ["geometry-type"],
@@ -204,20 +214,23 @@ function buildLabelLayer(
   }
 
   // Labels at the default 0/24 inherit the layer's own zoom window, so
-  // intersect the label range with the style range (tighter bound on each end),
-  // matching the live map's intersectZoomRange behavior.
+  // intersect the raw label range with the normalized style range (tighter
+  // bound on each end), matching the live map's intersectZoomRange behavior.
   const labelMin = clampZoom(labels.minZoom, MIN_LAYER_ZOOM);
   const labelMax = clampZoom(labels.maxZoom, MAX_LAYER_ZOOM);
-  const styleMin = clampZoom(styleValue(style, "minZoom"), MIN_LAYER_ZOOM);
-  const styleMax = clampZoom(styleValue(style, "maxZoom"), MAX_LAYER_ZOOM);
+  const rawStyleMin = clampZoom(styleValue(style, "minZoom"), MIN_LAYER_ZOOM);
+  const rawStyleMax = clampZoom(styleValue(style, "maxZoom"), MAX_LAYER_ZOOM);
+  const styleMin = Math.min(rawStyleMin, rawStyleMax);
+  const styleMax = Math.max(rawStyleMin, rawStyleMax);
   const intersectedMin = Math.max(labelMin, styleMin);
   const intersectedMax = Math.min(labelMax, styleMax);
-  // Swap if the two ranges do not overlap so the spec never gets min > max.
-  const zoomMin = Math.min(intersectedMin, intersectedMax);
-  const zoomMax = Math.max(intersectedMin, intersectedMax);
+  // Collapse disjoint ranges into an empty half-open interval [z, z) rather
+  // than swapping bounds into the excluded gap.
+  const zoomMin = Math.min(MAX_LAYER_ZOOM, intersectedMin);
+  const zoomMax = intersectedMin > intersectedMax ? zoomMin : intersectedMax;
   const range: { minzoom?: number; maxzoom?: number } = {};
   if (zoomMin > MIN_LAYER_ZOOM) range.minzoom = zoomMin;
-  if (zoomMax < MAX_LAYER_ZOOM) range.maxzoom = zoomMax;
+  if (zoomMax < MAX_LAYER_ZOOM || zoomMax === zoomMin) range.maxzoom = zoomMax;
 
   return {
     id: `${idBase}-label`,
@@ -361,19 +374,22 @@ export function buildMapboxStyle(
     }
   }
 
-  if (!style.extrusionEnabled && (profile.hasLine || profile.hasPolygon)) {
+  // Extrusion only applies to polygons, so as on the live map
+  // (gl-style-compiler) an extruded layer still draws its true lines and its
+  // points; only the polygon outlines give way to the extrusion's walls.
+  if (profile.hasLine || (!style.extrusionEnabled && profile.hasPolygon)) {
     layers.push({
       id: `${idBase}-line`,
       type: "line",
       source: sourceKey,
       ...zoom,
-      filter: withRuleVisibility(LINE_FILTER),
+      filter: withRuleVisibility(style.extrusionEnabled ? TRUE_LINE_FILTER : LINE_FILTER),
       paint: withoutLayerOpacity(linePaint(style, opacity)),
       layout: { visibility },
     } as LayerSpecification);
   }
 
-  if (!style.extrusionEnabled && profile.hasPoint) {
+  if (profile.hasPoint) {
     if (style.markerEnabled) {
       warnings.push(
         "Custom marker symbol is not exported (it relies on a generated " +
@@ -388,7 +404,7 @@ export function buildMapboxStyle(
         source: sourceKey,
         ...zoom,
         filter: withRuleVisibility(POINT_FILTER),
-        paint: heatmapPaint(style, opacity),
+        paint: heatmapPaint(style, opacity, heatmapWeightMax(style, geojson ?? undefined)),
         layout: { visibility },
       } as LayerSpecification);
     } else if (effectiveRenderer === "cluster") {

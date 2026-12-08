@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   authorizeHostAction,
@@ -13,6 +14,7 @@ import {
   sanitizeDisplayName,
   sanitizeView,
   setParticipantOverride,
+  shouldResyncRejectedSnapshot,
   toWireParticipant,
   type SessionParticipant,
 } from "../packages/collab-core/src/index";
@@ -56,6 +58,31 @@ describe("collaboration relay conformance", () => {
       code: "forbidden",
       message: "The host has set you to view-only.",
     });
+  });
+
+  it("resyncs a sender refused for a locked layer only (#3477)", () => {
+    const stored = { layers: [{ id: "a", name: "A", opacity: 1 }] };
+    const inbound = { layers: [{ id: "a", name: "A", opacity: 0 }] };
+    const locked = authorizeSnapshot(
+      participant("guest"),
+      "co-edit",
+      20,
+      MAX_SNAPSHOT_BYTES,
+      stored,
+      inbound,
+      ["a"],
+    );
+    assert.equal(locked.ok, false);
+    assert.equal(shouldResyncRejectedSnapshot(locked), true);
+    assert.equal(
+      shouldResyncRejectedSnapshot(authorizeSnapshot(participant("guest"), "view-only", 20)),
+      false,
+    );
+    assert.equal(
+      shouldResyncRejectedSnapshot(authorizeSnapshot(participant("guest"), "co-edit", 20, 10)),
+      false,
+    );
+    assert.equal(shouldResyncRejectedSnapshot({ ok: true }), false);
   });
 
   it("gates set-mode and set-participant-mode to the host", () => {
@@ -166,5 +193,20 @@ describe("collaboration relay conformance", () => {
       lat: 42,
     });
     assert.equal(sanitizeCursor({ lng: Number.NaN, lat: 42 }), null);
+  });
+});
+
+describe("COLLAB_MAX_SNAPSHOT_BYTES default", () => {
+  it("matches MAX_SNAPSHOT_BYTES in docker-compose.yml and the collab-node README", () => {
+    const compose = readFileSync(new URL("../docker-compose.yml", import.meta.url), "utf8");
+    const composeDefault = compose.match(/\$\{COLLAB_MAX_SNAPSHOT_BYTES:-(\d+)\}/);
+    assert.ok(composeDefault, "docker-compose.yml sets COLLAB_MAX_SNAPSHOT_BYTES");
+    assert.equal(Number(composeDefault[1]), MAX_SNAPSHOT_BYTES);
+
+    const readme = readFileSync(
+      new URL("../workers/collab-node/README.md", import.meta.url),
+      "utf8",
+    );
+    assert.match(readme, new RegExp(`\\(default\\s+\`${MAX_SNAPSHOT_BYTES}\``));
   });
 });

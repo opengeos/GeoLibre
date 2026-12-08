@@ -34,6 +34,7 @@ export function projectChanged(a: AppState, b: AppState): boolean {
     a.basemapVisible !== b.basemapVisible ||
     a.basemapOpacity !== b.basemapOpacity ||
     a.blankBackgroundColor !== b.blankBackgroundColor ||
+    a.basemapLabelLanguage !== b.basemapLabelLanguage ||
     a.layers !== b.layers ||
     a.layerGroups !== b.layerGroups ||
     a.preferences !== b.preferences ||

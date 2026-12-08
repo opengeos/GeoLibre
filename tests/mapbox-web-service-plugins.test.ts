@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { parseHTML } from "linkedom";
-import { useAppStore } from "@geolibre/core";
+import { DEFAULT_LAYER_STYLE, DRAPE_AS_VECTOR_TILES, useAppStore } from "@geolibre/core";
+import { builtInPluginMetadata } from "../packages/plugins/src/builtin-plugin-metadata";
 import type {
   GeoLibreAppAPI,
   GeoLibreFloatingPanelRegistration,
@@ -34,7 +34,11 @@ import {
   maplibreSourceCoopPlugin,
 } from "../packages/plugins/src/plugins/maplibre-source-coop";
 import { maplibreStreetViewPlugin } from "../packages/plugins/src/plugins/maplibre-streetview";
-import { maplibreOvertureMapsPlugin } from "../packages/plugins/src/plugins/maplibre-overture-maps";
+import {
+  maplibreOvertureMapsPlugin,
+  overtureStylePaint,
+} from "../packages/plugins/src/plugins/maplibre-overture-maps";
+import { THEMES } from "maplibre-gl-overture-maps";
 import { isMapboxPluginLayer } from "../packages/map/src/mapbox-layers";
 
 // The Web Services and service-browser plugins used to reach the primary map
@@ -387,12 +391,12 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
     // Its four engine-specific tools (the marker, both projection tools, and
     // the script runner) take the engine from `mapEngine`. The module pulls the
     // Earth Engine client in at import time, which needs a browser window, so
-    // its declaration is read off the source rather than imported.
-    const geoagent = readFileSync(
-      new URL("../packages/plugins/src/plugins/maplibre-geoagent.ts", import.meta.url),
-      "utf8",
-    );
-    assert.match(geoagent, /engines:\s*\["maplibre",\s*"mapbox"\]/);
+    // read its capabilities from the implementation-free catalog.
+    assert.deepEqual(builtInPluginMetadata("maplibre-gl-geoagent").engines, [
+      "maplibre",
+      "mapbox",
+      "cesium",
+    ]);
   });
 
   it("resolves the shared map to the Mapbox map when MapLibre is absent", () => {
@@ -540,7 +544,7 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
       }
     }
     const map = fakeMapboxMap(document);
-    const { app, controls } = mapboxOnlyHost(map, document);
+    const { app, controls, containers } = mapboxOnlyHost(map, document);
     (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({
       Popup: FakePopup,
     });
@@ -563,7 +567,44 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
     for (const layer of stored) {
       assert.equal(isMapboxPluginLayer(layer), true, `${layer.id} is plugin-owned on Mapbox`);
       assert.doesNotMatch(layer.sourcePath ?? "", /^pmtiles:\/\//, layer.id);
+      // What the globe drape draws the row from (cesium-drape.ts).
+      assert.equal(layer.metadata.drapeAsVectorTiles, true, layer.id);
+      assert.equal(layer.source.sourceLayer, layer.metadata.overtureSourceLayer, layer.id);
+      assert.equal(layer.style.fillColor, THEMES.buildings.color, layer.id);
+      assert.equal(layer.style.fillOpacity, 0.3, `${layer.id} keeps the x-ray fill`);
     }
+    // A recolour in the control reaches the row's style without dropping a
+    // Style panel setting such as 3D extrusion.
+    useAppStore.getState().updateLayer("overture-maps-buildings-building", {
+      style: { ...stored[0].style, extrusionEnabled: true },
+    });
+    // Through the control's own panel inputs: applyProjectState is a project
+    // restore, which keeps the rows' saved paint.
+    const panel = containers.get("overture-maps-panel")!;
+    const colour = panel.querySelector('input[aria-label="Building color"]') as HTMLInputElement;
+    colour.value = "#1e88e5";
+    colour.dispatchEvent(new window.Event("input"));
+    const width = panel.querySelector('input[aria-label="Building width"]') as HTMLInputElement;
+    width.value = "2";
+    width.dispatchEvent(new window.Event("input"));
+    const recoloured = useAppStore
+      .getState()
+      .layers.find((layer) => layer.id === "overture-maps-buildings-building")!;
+    assert.equal(recoloured.style.fillColor, "#1e88e5");
+    assert.equal(recoloured.style.strokeColor, "#1e88e5");
+    assert.equal(recoloured.style.strokeWidth, 2);
+    assert.equal(recoloured.style.extrusionEnabled, true);
+    // A Style panel paint edit sticks: ordinary store changes (this edit, a
+    // later opacity change) do not snap the row back to the control's paint.
+    useAppStore.getState().updateLayer("overture-maps-buildings-building", {
+      style: { ...recoloured.style, fillColor: "#123456", strokeWidth: 4 },
+    });
+    useAppStore.getState().updateLayer("overture-maps-buildings-building", { opacity: 0.5 });
+    const edited = useAppStore
+      .getState()
+      .layers.find((layer) => layer.id === "overture-maps-buildings-building")!;
+    assert.equal(edited.style.fillColor, "#123456");
+    assert.equal(edited.style.strokeWidth, 4);
     // A click on a rendered feature opens mapbox-gl's popup, not MapLibre's.
     map.queryRenderedFeatures = () =>
       [{ sourceLayer: "building", properties: { height: 10 } }] as never;
@@ -583,6 +624,218 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
       useAppStore.getState().layers.filter((layer) => layer.id.startsWith("overture-maps-")).length,
       0,
     );
+  });
+
+  it("keeps the Style panel paint a restored Overture row was saved with", async () => {
+    // A project row that already carries its own paint (the drape flag) is not
+    // overwritten by the control's colour when the plugin attaches.
+    useAppStore.setState({
+      layers: [
+        {
+          id: "overture-maps-buildings-building",
+          name: "Overture Building",
+          type: "vector-tiles",
+          source: {
+            type: "vector",
+            sourceId: "overture-buildings",
+            sourceLayer: "building",
+          },
+          visible: true,
+          opacity: 0.8,
+          style: {
+            ...DEFAULT_LAYER_STYLE,
+            fillColor: "#abcdef",
+            strokeWidth: 3,
+          },
+          metadata: {
+            customLayerType: "overture-maps",
+            externalNativeLayer: true,
+            sourceKind: "overture-maps",
+            overtureTheme: "buildings",
+            overtureSourceLayer: "building",
+            [DRAPE_AS_VECTOR_TILES]: true,
+          },
+        },
+      ],
+    });
+    const map = fakeMapboxMap(document);
+    const { app } = mapboxOnlyHost(map, document);
+    (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({
+      Popup: class {},
+    });
+    assert.notEqual(maplibreOvertureMapsPlugin.activate(app), false);
+    const deadline = Date.now() + 5000;
+    while (!map.getSource("overture-buildings") && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.ok(map.getSource("overture-buildings"), "the control applied its release");
+    const row = useAppStore
+      .getState()
+      .layers.find((layer) => layer.id === "overture-maps-buildings-building")!;
+    assert.equal(row.style.fillColor, "#abcdef");
+    assert.equal(row.style.strokeWidth, 3);
+    assert.ok(row.source.url, "the row was still adopted (its archive URL filled in)");
+    maplibreOvertureMapsPlugin.deactivate(app);
+  });
+
+  it("keeps a project's row paint when the project loads into an active Overture", async () => {
+    const map = fakeMapboxMap(document);
+    const { app, containers } = mapboxOnlyHost(map, document);
+    (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({
+      Popup: class {},
+    });
+    assert.notEqual(maplibreOvertureMapsPlugin.activate(app), false);
+    const deadline = Date.now() + 5000;
+    while (!map.getSource("overture-buildings") && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const id = "overture-maps-buildings-building";
+    const row = () => useAppStore.getState().layers.find((layer) => layer.id === id)!;
+    // The project load: the store's rows are replaced with the project's (a
+    // custom paint), then its saved control settings (another colour and
+    // size) are applied to the live control.
+    const saved = {
+      ...row(),
+      style: { ...row().style, fillColor: "#abcdef", strokeWidth: 3 },
+    };
+    useAppStore.setState({
+      layers: useAppStore.getState().layers.map((layer) => (layer.id === id ? saved : layer)),
+    });
+    assert.equal(
+      maplibreOvertureMapsPlugin.applyProjectState?.(app, {
+        themes: {
+          buildings: { layers: { building: { color: "#00aa00", size: 5 } } },
+        },
+      }),
+      true,
+    );
+    assert.equal(row().style.fillColor, "#abcdef", "the project's paint is kept");
+    assert.equal(row().style.strokeWidth, 3);
+    // A later recolour in the control's own panel is a control edit and lands.
+    const input = containers
+      .get("overture-maps-panel")
+      ?.querySelector('input[aria-label="Building color"]') as HTMLInputElement | null;
+    assert.ok(input, "the panel's Building colour input");
+    input.value = "#ff00ff";
+    input.dispatchEvent(new window.Event("input"));
+    assert.equal(row().style.fillColor, "#ff00ff");
+    assert.equal(row().style.strokeColor, "#ff00ff");
+    maplibreOvertureMapsPlugin.deactivate(app);
+  });
+
+  it("fills a legacy row a project loads into an active Overture with the saved paint", async () => {
+    const map = fakeMapboxMap(document);
+    const { app } = mapboxOnlyHost(map, document);
+    (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({
+      Popup: class {},
+    });
+    assert.notEqual(maplibreOvertureMapsPlugin.activate(app), false);
+    const deadline = Date.now() + 5000;
+    while (!map.getSource("overture-buildings") && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const id = "overture-maps-buildings-building";
+    const row = () => useAppStore.getState().layers.find((layer) => layer.id === id)!;
+    // The control already recorded this source layer. The project brings a
+    // legacy row (no drape flag, default style) and other control settings.
+    const legacyMetadata = { ...row().metadata };
+    delete legacyMetadata[DRAPE_AS_VECTOR_TILES];
+    const legacy = {
+      ...row(),
+      style: { ...DEFAULT_LAYER_STYLE },
+      metadata: legacyMetadata,
+    };
+    useAppStore.setState({
+      layers: useAppStore.getState().layers.map((layer) => (layer.id === id ? legacy : layer)),
+    });
+    assert.equal(
+      maplibreOvertureMapsPlugin.applyProjectState?.(app, {
+        themes: {
+          buildings: { layers: { building: { color: "#00aa00", size: 5 } } },
+        },
+      }),
+      true,
+    );
+    assert.equal(row().style.fillColor, "#00aa00", "the saved control colour");
+    assert.equal(row().style.strokeWidth, 5, "the saved control size");
+    assert.equal(row().metadata[DRAPE_AS_VECTOR_TILES], true);
+    useAppStore.getState().updateLayer(id, { style: { ...row().style, fillColor: "#13579b" } });
+    useAppStore.getState().updateLayer(id, { opacity: 0.4 });
+    assert.equal(row().style.fillColor, "#13579b", "a later Style panel edit persists");
+    maplibreOvertureMapsPlugin.deactivate(app);
+  });
+
+  it("fills a legacy restored Overture row with the control's paint once", async () => {
+    // A row saved before the rows carried paint has only the default style
+    // (no drape flag), so it adopts the control's colour on restore.
+    useAppStore.setState({
+      layers: [
+        {
+          id: "overture-maps-buildings-building",
+          name: "Overture Building",
+          type: "vector-tiles",
+          source: { type: "vector", sourceId: "overture-buildings" },
+          visible: true,
+          opacity: 0.8,
+          style: { ...DEFAULT_LAYER_STYLE },
+          metadata: {
+            customLayerType: "overture-maps",
+            externalNativeLayer: true,
+            sourceKind: "overture-maps",
+            overtureTheme: "buildings",
+            overtureSourceLayer: "building",
+          },
+        },
+      ],
+    });
+    const map = fakeMapboxMap(document);
+    const { app } = mapboxOnlyHost(map, document);
+    (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({
+      Popup: class {},
+    });
+    assert.notEqual(maplibreOvertureMapsPlugin.activate(app), false);
+    const deadline = Date.now() + 5000;
+    while (!map.getSource("overture-buildings") && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const row = () =>
+      useAppStore
+        .getState()
+        .layers.find((layer) => layer.id === "overture-maps-buildings-building")!;
+    // The control's current colour (an earlier test may have recoloured it).
+    const state = maplibreOvertureMapsPlugin.getProjectState?.() as {
+      themes: Record<string, { layers: Record<string, { color: string }> }>;
+    };
+    const controlColor = state.themes.buildings.layers.building.color;
+    assert.notEqual(controlColor, DEFAULT_LAYER_STYLE.fillColor);
+    assert.equal(row().style.fillColor, controlColor);
+    assert.equal(row().style.fillOpacity, 0.3);
+    assert.equal(row().metadata[DRAPE_AS_VECTOR_TILES], true, "now marked as carrying paint");
+    // Once filled, a later Style panel edit sticks.
+    useAppStore.getState().updateLayer("overture-maps-buildings-building", {
+      style: { ...row().style, fillColor: "#654321" },
+    });
+    assert.equal(row().style.fillColor, "#654321");
+    maplibreOvertureMapsPlugin.deactivate(app);
+  });
+
+  it("describes the Overture control's paint per geometry as GeoLibre style keys", () => {
+    assert.deepEqual(overtureStylePaint({ geometry: "polygon" }, "#ff0000", 0.8), {
+      fillColor: "#ff0000",
+      fillOpacity: 0.3,
+      strokeColor: "#ff0000",
+      strokeWidth: 0.8,
+      strokeOpacity: 1,
+    });
+    assert.equal(overtureStylePaint({ geometry: "line" }, "#00ff00", 1).fillOpacity, 0);
+    assert.deepEqual(overtureStylePaint({ geometry: "point" }, "#0000ff", 3), {
+      fillColor: "#0000ff",
+      fillOpacity: 1,
+      circleRadius: 3,
+      strokeColor: "#ffffff",
+      strokeWidth: 0.5,
+      strokeOpacity: 1,
+    });
   });
 
   it("refuses Overture Maps on a Mapbox host that hides the mapbox-gl namespace", () => {

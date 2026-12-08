@@ -31,8 +31,66 @@ export type EnvRecord = Record<string, string | undefined> | undefined;
  */
 export const INVALID_OVERPASS_URL = "invalid";
 
+let basePolicy: DeploymentPolicy | null = null;
+let groupPolicy: DeploymentPolicy | null = null;
 let activePolicy: DeploymentPolicy | null = null;
 let policyOverlay: Record<string, string> = {};
+let policyRevision = 0;
+const policyListeners = new Set<() => void>();
+
+function notifyPolicyListeners(): void {
+  policyRevision += 1;
+  for (const listener of policyListeners) {
+    listener();
+  }
+}
+
+function sanitizeRemoteGroupPolicy(
+  policy: DeploymentPolicy,
+  base: DeploymentPolicy | null,
+): DeploymentPolicy {
+  let next: DeploymentPolicy = policy;
+  if (next.plugins?.fileAccess !== undefined) {
+    console.warn(
+      "[deployment-policy] ignoring 'plugins.fileAccess' in group deployment policy; only machine-wide deployment.json is honoured",
+    );
+    const { fileAccess: _ignored, ...restPlugins } = next.plugins;
+    next = { ...next, plugins: restPlugins };
+  }
+  // Remote group policies may disable sharing ("off"), but must never redirect
+  // sharing.shareUrl to a different host (which could exfiltrate member
+  // credentials). Preserve the base deployment's shareUrl when set.
+  if (next.sharing?.shareUrl !== undefined && next.sharing.shareUrl !== "off") {
+    console.warn(
+      "[deployment-policy] ignoring 'sharing.shareUrl' redirect in group deployment policy; only 'off' is honoured",
+    );
+    const { shareUrl: _ignoredShareUrl, ...restSharing } = next.sharing;
+    next = {
+      ...next,
+      sharing:
+        base?.sharing?.shareUrl !== undefined
+          ? { ...restSharing, shareUrl: base.sharing.shareUrl }
+          : Object.keys(restSharing).length > 0
+            ? restSharing
+            : undefined,
+    };
+  } else if (next.sharing?.shareUrl === undefined && base?.sharing?.shareUrl !== undefined) {
+    next = {
+      ...next,
+      sharing: {
+        ...next.sharing,
+        shareUrl: base.sharing.shareUrl,
+      },
+    };
+  }
+  return next;
+}
+
+function recomputeActivePolicy(): void {
+  activePolicy = groupPolicy ? sanitizeRemoteGroupPolicy(groupPolicy, basePolicy) : basePolicy;
+  policyOverlay = policyEnvOverlay(activePolicy);
+  notifyPolicyListeners();
+}
 
 /**
  * The `VITE_*` keys a policy contributes to the deployment env. A key appears
@@ -69,15 +127,75 @@ export function policyEnvOverlay(policy: DeploymentPolicy | null): Record<string
   return out;
 }
 
-/** The active deployment policy, or null when none was loaded. */
+/** The active deployment policy (group policy when signed in and matched, else base policy). */
 export function getDeploymentPolicy(): DeploymentPolicy | null {
   return activePolicy;
 }
 
-/** Install (or with null, clear) the active deployment policy. */
+/** The base startup deployment.json policy, independent of any active group policy. */
+export function getBaseDeploymentPolicy(): DeploymentPolicy | null {
+  return basePolicy;
+}
+
+/** The active group deployment policy from the projects server, or null when on base policy. */
+export function getGroupDeploymentPolicy(): DeploymentPolicy | null {
+  return groupPolicy;
+}
+
+/** Monotonic revision incremented whenever the active deployment policy changes. */
+export function getDeploymentPolicyRevision(): number {
+  return policyRevision;
+}
+
+/** Subscribe to changes in the active deployment policy. */
+export function subscribeDeploymentPolicy(listener: () => void): () => void {
+  policyListeners.add(listener);
+  return () => {
+    policyListeners.delete(listener);
+  };
+}
+
+/** Install (or with null, clear) the base deployment policy and clear any group policy. */
 export function setDeploymentPolicy(policy: DeploymentPolicy | null): void {
-  activePolicy = policy;
-  policyOverlay = policyEnvOverlay(policy);
+  basePolicy = policy;
+  groupPolicy = null;
+  recomputeActivePolicy();
+}
+
+/**
+ * Install a validated group deployment policy for the signed-in identity, or
+ * pass null to restore the base deployment policy cleanly.
+ */
+export function setGroupDeploymentPolicy(policy: DeploymentPolicy | null): void {
+  if (policy === null && groupPolicy === null) return;
+  groupPolicy = policy;
+  recomputeActivePolicy();
+}
+
+/** The deployment env on `window` overlaid only with the base startup policy (never a group policy). */
+export function readBaseDeploymentEnv(): EnvRecord {
+  const windowEnv =
+    typeof window === "undefined"
+      ? undefined
+      : (window as unknown as { __GEOLIBRE_DEPLOYMENT_ENV__?: EnvRecord })
+          .__GEOLIBRE_DEPLOYMENT_ENV__;
+  const baseOverlay = policyEnvOverlay(basePolicy);
+  if (Object.keys(baseOverlay).length === 0) return windowEnv;
+  return { ...windowEnv, ...baseOverlay };
+}
+
+/**
+ * Read one `VITE_*` variable from the base startup policy, runtime env, and
+ * build env, bypassing any active group policy overlay.
+ */
+export function readBaseDeploymentEnvValue(
+  key: string,
+  buildEnv: EnvRecord = getBuildEnvironment() as EnvRecord,
+): string | undefined {
+  // Pass `{}` when no base env exists so readDeploymentEnvValue does not fall
+  // back to its default `readDeploymentEnv()` parameter (which includes the
+  // active group policy overlay).
+  return readDeploymentEnvValue(key, readBaseDeploymentEnv() ?? {}, buildEnv);
 }
 
 /** The deployment env on `window` with the policy overlaid; undefined if neither exists. */

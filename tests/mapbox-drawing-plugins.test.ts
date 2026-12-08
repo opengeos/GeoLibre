@@ -31,7 +31,9 @@ import {
   maplibreSunPlugin,
   openSunPanel,
   reattachSun,
+  setSunSettings,
 } from "../packages/plugins/src/plugins/maplibre-sun";
+import { DEFAULT_SUN_SETTINGS } from "../packages/plugins/src/builtin-plugin-defaults";
 import { getStyleMap } from "../packages/plugins/src/plugins/style-map";
 import { registerRightPanel } from "../packages/plugins/src/right-panel-registry";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
@@ -56,7 +58,10 @@ function makeMapboxMap(canvasContainer: HTMLElement, controlContainer: HTMLEleme
   const calls: string[] = [];
   let styleLoaded = true;
   let removed = false;
-  let light: Record<string, unknown> = { anchor: "viewport", position: [1.15, 210, 30] };
+  let light: Record<string, unknown> = {
+    anchor: "viewport",
+    position: [1.15, 210, 30],
+  };
   const canvas = canvasContainer.ownerDocument.createElement("canvas");
   canvas.className = "mapboxgl-canvas";
   canvasContainer.appendChild(canvas);
@@ -96,7 +101,10 @@ function makeMapboxMap(canvasContainer: HTMLElement, controlContainer: HTMLEleme
     },
     isStyleLoaded: () => styleLoaded,
     loaded: () => styleLoaded,
-    getStyle: () => ({ layers: [...layers], sources: Object.fromEntries(sources) }),
+    getStyle: () => ({
+      layers: [...layers],
+      sources: Object.fromEntries(sources),
+    }),
     getCanvas: () => (removed ? undefined : canvas),
     getCanvasContainer: () => canvasContainer,
     getContainer: () => mapRoot,
@@ -130,7 +138,11 @@ function makeMapboxMap(canvasContainer: HTMLElement, controlContainer: HTMLEleme
         setTiles: (tiles: string[]) => {
           record.tiles = tiles;
         },
-        serialize: () => ({ ...source, tiles: record.tiles, data: record.data }),
+        serialize: () => ({
+          ...source,
+          tiles: record.tiles,
+          data: record.data,
+        }),
       } as Record<string, unknown>;
       sources.set(id, record);
     },
@@ -144,7 +156,10 @@ function makeMapboxMap(canvasContainer: HTMLElement, controlContainer: HTMLEleme
     },
     addLayer: (layer: Record<string, unknown>) => {
       assertLive();
-      layers.push({ ...layer, layout: { ...((layer.layout as object) ?? {}) } });
+      layers.push({
+        ...layer,
+        layout: { ...((layer.layout as object) ?? {}) },
+      });
     },
     removeLayer: (id: string) => {
       assertLive();
@@ -308,7 +323,7 @@ describe("drawing and environment plugins on a Mapbox-only host", () => {
       maplibreDimensionsPlugin,
       maplibreRouteAnimationPlugin,
     ]) {
-      assert.deepEqual(plugin.engines, ["maplibre", "mapbox"], plugin.id);
+      assert.deepEqual(plugin.engines, ["maplibre", "mapbox", "cesium"], plugin.id);
     }
     for (const plugin of [maplibreEffectsPlugin, maplibreSunPlugin]) {
       assert.deepEqual(plugin.engines, ["maplibre", "cesium", "mapbox"], plugin.id);
@@ -345,7 +360,12 @@ describe("drawing and environment plugins on a Mapbox-only host", () => {
         features: [
           {
             type: "Feature",
-            properties: { annotationId: "pin-1", __annotation: "pin", title: "Pin", visible: true },
+            properties: {
+              annotationId: "pin-1",
+              __annotation: "pin",
+              title: "Pin",
+              visible: true,
+            },
             geometry: { type: "Point", coordinates: [10, 20] },
           },
         ],
@@ -381,9 +401,10 @@ describe("drawing and environment plugins on a Mapbox-only host", () => {
   it("createAnnotationMarker takes the projected path for a non-MapLibre map", () => {
     const map = makeMapboxMap(canvasContainer, controlContainer);
     const element = document.createElement("div");
-    const marker = createAnnotationMarker(map as never, { element, anchor: "center" }).setLngLat([
-      0, 0,
-    ]);
+    const marker = createAnnotationMarker(map as never, {
+      element,
+      anchor: "center",
+    }).setLngLat([0, 0]);
     assert.equal(element.parentElement, canvasContainer);
     assert.equal(element.style.transform, "translate(-50%, -50%) translate(500px, 300px)");
     marker.remove();
@@ -441,7 +462,11 @@ describe("drawing and environment plugins on a Mapbox-only host", () => {
     assert.equal(map.getSource("geolibre-route-anim-marker-source"), undefined);
     map.setStyleLoaded(true);
     // mapbox-gl reports a source's own completion; no later `styledata` comes.
-    map.fire("sourcedata", { sourceId: "x", sourceDataType: "content", isSourceLoaded: true });
+    map.fire("sourcedata", {
+      sourceId: "x",
+      sourceDataType: "content",
+      isSourceLoaded: true,
+    });
     assert.ok(map.getSource("geolibre-route-anim-marker-source"));
     closeRouteAnimationPanel();
   });
@@ -506,17 +531,33 @@ describe("drawing and environment plugins on a Mapbox-only host", () => {
   it("shades the night side and lights the Mapbox map from the sun", () => {
     const map = makeMapboxMap(canvasContainer, controlContainer);
     const { app, cesiumReads } = makeApp(map);
-    openSunPanel(app);
-    assert.equal(map.getSource("geolibre-sun-night-source")?.type, "canvas");
-    assert.equal(map.getLayer("geolibre-sun-night-layer")?.type, "raster");
-    assert.ok(
-      map.calls.some((call) => call.startsWith("setLight:map")),
-      "setLight drives the flat light",
-    );
-    assert.equal(cesiumReads(), 0);
-    // Reattaching to the same map is a no-op; to a removed one it must not throw.
-    reattachSun(app);
-    map.remove();
-    assert.doesNotThrow(() => closeSunPanel());
+    // Just after sunrise in New York. The light follows the shared ephemeris
+    // (issue #3698), refraction included: NREL SPA puts the sun at azimuth
+    // 61.528°, apparent elevation 3.458° (3.242° geometric). Distinct, nonzero
+    // coordinates also catch a swapped or dropped center.
+    map.getCenter = () => ({ lng: -74.0, lat: 40.7 });
+    setSunSettings({
+      dateMs: Date.parse("2026-06-21T09:50:00Z"),
+      playing: false,
+    });
+    try {
+      openSunPanel(app);
+      assert.equal(map.getSource("geolibre-sun-night-source")?.type, "canvas");
+      assert.equal(map.getLayer("geolibre-sun-night-layer")?.type, "raster");
+      assert.ok(
+        map.calls.some((call) => call.startsWith("setLight:map")),
+        "setLight drives the flat light",
+      );
+      const [, lightAzimuth, lightPolar] = map.getLight().position as number[];
+      assert.ok(Math.abs(lightAzimuth - 61.528) <= 0.1, `light azimuth ${lightAzimuth}`);
+      assert.ok(Math.abs(lightPolar - (90 - 3.458)) <= 0.05, `light polar ${lightPolar}`);
+      assert.equal(cesiumReads(), 0);
+      // Reattaching to the same map is a no-op; to a removed one it must not throw.
+      reattachSun(app);
+      map.remove();
+      assert.doesNotThrow(() => closeSunPanel());
+    } finally {
+      setSunSettings(DEFAULT_SUN_SETTINGS);
+    }
   });
 });

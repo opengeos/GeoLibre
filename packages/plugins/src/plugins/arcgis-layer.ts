@@ -6,6 +6,7 @@ import {
   type GeoLibreLayer,
   shouldZoomToNewLayers,
   useAppStore,
+  ARCGIS_IMAGE_SERVICE_SOURCE_KIND,
 } from "@geolibre/core";
 import type { HostedLayer, VectorTileLayer } from "@esri/maplibre-arcgis";
 import type { Feature, FeatureCollection, MultiPolygon, Position } from "geojson";
@@ -41,7 +42,7 @@ import {
   isArcGISQuantizedFeatureSet,
   type ArcGISRecordIdentity,
 } from "./arcgis-quantized";
-import { getGeometryEditTargetLayerId } from "./maplibre-geo-editor";
+import { getGeometryEditTargetLayerId } from "../geo-editor-state";
 import { LocalizedError, localizedMessage } from "../localized-error";
 
 let arcGISFetchOverride: typeof globalThis.fetch | null = null;
@@ -88,13 +89,44 @@ export function parseArcGISLayerType(
 }
 
 /**
+ * The layer type an ArcGIS REST URL names by its service segment, so a deep
+ * link to a `…/MapServer` or `…/ImageServer` opens the form on the matching
+ * type instead of the Feature Service default, which would refuse it.
+ *
+ * @param url - An ArcGIS REST service or layer URL.
+ * @returns The layer type, or null when the URL names no known service type.
+ */
+export function arcgisLayerTypeFromUrl(url: string): ArcGISLayerType | null {
+  let path: string;
+  try {
+    path = new URL(url).pathname;
+  } catch {
+    return null;
+  }
+  const service = path.match(/\/(FeatureServer|MapServer|ImageServer|VectorTileServer)(?:\/|$)/i);
+  switch (service?.[1].toLowerCase()) {
+    case "featureserver":
+      return "feature";
+    case "mapserver":
+      return "map-service";
+    case "imageserver":
+      return "image-service";
+    case "vectortileserver":
+      return "vector-tile";
+    default:
+      return null;
+  }
+}
+
+/**
  * `metadata.sourceKind` for the two image-producing service types. A MapServer
  * or ImageServer renders as ordinary raster tiles, so the layer these produce is
  * a plain `raster` layer rather than an `arcgis` one; the source kind is what
  * marks where it came from.
  */
 export const ARCGIS_MAP_SERVICE_SOURCE_KIND = "arcgis-map-service";
-export const ARCGIS_IMAGE_SERVICE_SOURCE_KIND = "arcgis-image-service";
+// Shared with `@geolibre/map`'s Identify, so it lives in core.
+export { ARCGIS_IMAGE_SERVICE_SOURCE_KIND };
 export const ARCGIS_MAP_SERVICE_URL_ERROR = "Enter an ArcGIS MapServer URL.";
 export const ARCGIS_IMAGE_SERVICE_URL_ERROR = "Enter an ArcGIS ImageServer URL.";
 // Catalog namespace for the errors this module raises for the UI.
@@ -215,6 +247,14 @@ export interface ArcGISLayerOptions {
   tokenProvider?: () => Promise<string | undefined>;
   url?: string;
   /**
+   * Checked before the layer is added to the map and the store; once aborted,
+   * the add rejects with the signal's reason and adds nothing. A project
+   * import passes one so a service still loading when another project opens
+   * never lands in that project. It belongs to the add alone and is not kept
+   * with the layer.
+   */
+  signal?: AbortSignal;
+  /**
    * Whether to fit the map to the layer once its bounds are known. Defaults to
    * the project's "Zoom to newly added layers" map preference (on unless the
    * user turned it off), which is what an interactive Add Data flow wants.
@@ -264,6 +304,10 @@ interface ArcGISServiceInfo {
  * has a Web Mercator tile cache that can be consumed as XYZ tiles.
  */
 interface ArcGISImageProducingServiceInfo extends ArcGISServiceInfo {
+  /** An ImageServer's band names, in band order (`Red`, `NearInfrared`...). */
+  bandNames?: string[];
+  /** Comma-separated operations; an ImageServer without `Image` has no `/exportImage`. */
+  capabilities?: string;
   copyrightText?: string;
   layers?: Array<{
     defaultVisibility?: boolean;
@@ -272,8 +316,18 @@ interface ArcGISImageProducingServiceInfo extends ArcGISServiceInfo {
     subLayerIds?: number[] | null;
   }>;
   mapName?: string;
+  /**
+   * The scale range an ImageServer's tile cache was built for. The cache's
+   * `tileInfo.lods` can list levels outside it, which answer 404. Zero means
+   * unbounded.
+   */
+  maxScale?: number;
+  minScale?: number;
   name?: string;
+  /** An ImageServer's native pixel size, in its `spatialReference` units. */
+  pixelSizeX?: number;
   singleFusedMapCache?: boolean;
+  spatialReference?: { latestWkid?: number; wkid?: number; wkt?: string };
   tileInfo?: ArcGISTileInfo;
 }
 
@@ -297,7 +351,7 @@ interface ArcGISTileInfo {
   cols?: number;
   /** The cache's tile encoding: `PNG`, `JPEG`, `MIXED`, or `LERC`/`LERC2D` raw data. */
   format?: string;
-  lods?: Array<{ level?: number; resolution?: number }>;
+  lods?: Array<{ level?: number; resolution?: number; scale?: number }>;
   origin?: { x?: number; y?: number };
   rows?: number;
   spatialReference?: {
@@ -402,6 +456,9 @@ export async function addArcGISLayer(
 
   const arcgis = await import("@esri/maplibre-arcgis");
   const hostedLayer = await createArcGISHostedLayer(arcgis, options, input);
+  // Before the id is chosen: no await may sit between choosing an id that is
+  // free in the store and inserting the layer under it.
+  const bounds = await resolveArcGISLayerBounds(input, options, hostedLayer);
   const id = createArcGISLayerId();
   const sourceIds = prefixArcGISSourceIds(hostedLayer, id);
   // Snapshot the SDK style once it carries the prefixed source ids: the getters
@@ -409,8 +466,8 @@ export async function addArcGISLayer(
   // map and the store without assuming a stable order between reads.
   const { sources, layers: styleLayers } = snapshotArcGISStyle(hostedLayer, id);
   const nativeLayerIds = styleLayers.map((spec) => spec.id);
-  const bounds = await resolveArcGISLayerBounds(input, options, hostedLayer);
 
+  options.signal?.throwIfAborted();
   if (map) addArcGISRuntimeLayerToMap(sources, styleLayers, map);
   ensureArcGISStoreCleanup();
   arcgisLayerInstances.set(id, hostedLayer);
@@ -639,6 +696,7 @@ async function addArcGISFeatureLayerAsGeoJson(
       );
   // Add the layer before downloading features. Large services must not hold the
   // Add Data dialog open while hundreds of thousands of records are fetched.
+  options.signal?.throwIfAborted();
   const id = store.addGeoJsonLayer(name, initialData, refreshUrl, options.beforeLayerId ?? null);
   // A viewport-loaded layer only ever holds the features in view, so Zoom to
   // layer needs the service's extent stored on the layer to frame the data.
@@ -668,7 +726,7 @@ async function addArcGISFeatureLayerAsGeoJson(
     },
   });
 
-  arcgisEditOptions.set(id, { ...options, onProgress: undefined });
+  arcgisEditOptions.set(id, { ...options, onProgress: undefined, signal: undefined });
   ensureArcGISFeatureLoaderCleanup();
   const zoomTo = options.zoomTo ?? shouldZoomToNewLayers();
   if (bounds && zoomTo) app.fitBounds?.(bounds);
@@ -715,7 +773,7 @@ function startArcGISViewportLoader(
   // The Add Data dialog's progress callback belongs to the initial download. It
   // is unmounted well before the first viewport query lands, so carrying it for
   // the layer's lifetime would keep that closure alive to no purpose.
-  const queryOptions: ArcGISLayerOptions = { ...options, onProgress: undefined };
+  const queryOptions: ArcGISLayerOptions = { ...options, onProgress: undefined, signal: undefined };
   const maxFeatures = positiveInteger(options.maxFeatures);
   const loader: ArcGISViewportLoader = {
     abort: null,
@@ -949,7 +1007,8 @@ export function restoreArcGISViewportLayers(app: GeoLibreAppAPI): void {
 }
 
 /**
- * Tear down viewport loaders for layers that have left the store.
+ * Tear down viewport loaders for layers that have left the store, and every
+ * loader when another project is opened.
  *
  * One shared subscription for every loader, matching
  * {@link ensureArcGISStoreCleanup}: a subscription per layer would run a linear
@@ -959,6 +1018,17 @@ export function restoreArcGISViewportLayers(app: GeoLibreAppAPI): void {
 function ensureArcGISFeatureLoaderCleanup(): void {
   arcgisFeatureLoaderUnsubscribe ??= useAppStore.subscribe((state, previous) => {
     if (arcgisFeatureLoaders.size === 0 && arcgisEditOptions.size === 0) return;
+    // Another project replaced this one. It may hold a layer with the same
+    // `arcgis-layer-N` id, which the id check below would keep bound to the old
+    // project's service; drop every loader and let the replacement's restore
+    // bind its own (it runs from an effect, after this notification). A
+    // collaboration snapshot refreshes the open project without bumping the
+    // count, so its loaders stay.
+    if (state.projectLoadCount !== previous.projectLoadCount) {
+      for (const layerId of [...arcgisFeatureLoaders.keys()]) stopArcGISViewportLoader(layerId);
+      arcgisEditOptions.clear();
+      return;
+    }
     for (const layer of previous.layers) {
       if (!state.layers.some((current) => current.id === layer.id)) {
         stopArcGISViewportLoader(layer.id);
@@ -1297,35 +1367,49 @@ async function addArcGISMapServiceSublayerGroup(
 
   const layerIds: string[] = [];
   let bounds: [number, number, number, number] | undefined;
-  // `addLayer` stacks each new layer above the previous one, so walk the list
-  // bottom-up to leave sublayer 0 on top, as the service itself draws it.
-  for (const child of [...children].reverse()) {
-    const id = await addArcGISImageServiceLayer(
-      app,
-      {
-        ...options,
-        name: child.name,
-        splitSublayers: false,
-        sublayers: child.sublayers,
-        zoomTo: false,
-      },
-      input,
-      service,
-      child.visible,
-    );
-    layerIds.push(id);
-    const layerBounds = useAppStore.getState().layers.find((layer) => layer.id === id)
-      ?.source.bounds;
-    if (isGeoBounds(layerBounds)) {
-      bounds = bounds
-        ? [
-            Math.min(bounds[0], layerBounds[0]),
-            Math.min(bounds[1], layerBounds[1]),
-            Math.max(bounds[2], layerBounds[2]),
-            Math.max(bounds[3], layerBounds[3]),
-          ]
-        : layerBounds;
+  // The project the children join; a cancelled add takes them back out only
+  // while that project is still open.
+  const loadCount = useAppStore.getState().projectLoadCount;
+  try {
+    // `addLayer` stacks each new layer above the previous one, so walk the list
+    // bottom-up to leave sublayer 0 on top, as the service itself draws it.
+    for (const child of [...children].reverse()) {
+      const id = await addArcGISImageServiceLayer(
+        app,
+        {
+          ...options,
+          name: child.name,
+          splitSublayers: false,
+          sublayers: child.sublayers,
+          zoomTo: false,
+        },
+        input,
+        service,
+        child.visible,
+      );
+      layerIds.push(id);
+      const layerBounds = useAppStore.getState().layers.find((layer) => layer.id === id)
+        ?.source.bounds;
+      if (isGeoBounds(layerBounds)) {
+        bounds = bounds
+          ? [
+              Math.min(bounds[0], layerBounds[0]),
+              Math.min(bounds[1], layerBounds[1]),
+              Math.max(bounds[2], layerBounds[2]),
+              Math.max(bounds[3], layerBounds[3]),
+            ]
+          : layerBounds;
+      }
     }
+    options.signal?.throwIfAborted();
+  } catch (error) {
+    // A cancelled add adds nothing, so the children placed before the
+    // cancellation go too. Once another project has opened, the store is that
+    // project's, and these children left with the old one.
+    if (options.signal?.aborted && useAppStore.getState().projectLoadCount === loadCount) {
+      for (const id of layerIds) useAppStore.getState().removeLayer(id);
+    }
+    throw error;
   }
 
   // `mapName` is usually the generic "Layers", so the URL's service folder
@@ -1364,9 +1448,20 @@ async function addArcGISImageServiceLayer(
       : undefined;
   const token = options.token?.trim() || undefined;
 
+  const bounds =
+    arcgisExtentToBounds(info.fullExtent ?? info.initialExtent ?? info.extent) ??
+    (options.layerType === "map-service"
+      ? await resolveArcGISMapServiceBounds(serviceUrl, info, options, sublayers)
+      : undefined);
+
   // Sublayers and rendering rules are dynamic-only, so the cache is only an
   // option when neither was asked for.
-  const tileScheme = sublayers || renderingRule ? null : arcgisTileScheme(info);
+  const tileScheme =
+    sublayers || renderingRule
+      ? null
+      : options.layerType === "image-service"
+        ? arcgisImageServiceTileScheme(info, bounds)
+        : arcgisTileScheme(info);
   const tiles = tileScheme
     ? arcgisCachedTileUrl(serviceUrl, token)
     : arcgisExportTileUrl(serviceUrl, {
@@ -1375,12 +1470,10 @@ async function addArcGISImageServiceLayer(
         sublayers,
         token,
       });
-
-  const bounds =
-    arcgisExtentToBounds(info.fullExtent ?? info.initialExtent ?? info.extent) ??
-    (options.layerType === "map-service"
-      ? await resolveArcGISMapServiceBounds(serviceUrl, info, options, sublayers)
-      : undefined);
+  const bandNames =
+    options.layerType === "image-service" && Array.isArray(info.bandNames)
+      ? info.bandNames.filter((name): name is string => typeof name === "string")
+      : [];
   const attribution = info.copyrightText?.trim() || undefined;
   const id = createArcGISLayerId();
   const layer: GeoLibreLayer = {
@@ -1407,8 +1500,15 @@ async function addArcGISImageServiceLayer(
       // neither MapLibre template above can draw it. The ArcGIS renderer's
       // ImageryTileLayer decodes and symbolizes those tiles client-side.
       // A rendering rule needs `/exportImage`, which that layer does not apply.
+      // When the cache was passed over for `/exportImage` (the service can
+      // export and the cache stops short of the source rasters), the ArcGIS
+      // renderer must not read the cache either: an explicit `false` also
+      // overrides its hosted-tiled-imagery host detection.
       ...(options.layerType === "image-service" && !renderingRule && isArcGISRawTileCache(info)
-        ? { arcgisRawTiles: true }
+        ? // Only a cache passed over for `/exportImage` turns the flag off; one
+          // rejected for its scheme (a TilesOnly service in another CRS, say)
+          // is still the SDK's to draw.
+          { arcgisRawTiles: tileScheme !== null || arcgisTileScheme(info) === null }
         : {}),
       ...(bounds ? { bounds } : {}),
       // The token has to travel in the tile URL for the tiles to render at all,
@@ -1420,6 +1520,8 @@ async function addArcGISImageServiceLayer(
       ...(options.sourceType === "portal-item" ? { itemId: input } : {}),
       ...(options.portalUrl?.trim() ? { portalUrl: options.portalUrl.trim() } : {}),
       ...(renderingRule ? { arcgisRenderingRule: renderingRule } : {}),
+      // Labels for the Identify popup's pixel values, one per band.
+      ...(bandNames.length > 0 ? { arcgisBandNames: bandNames } : {}),
       ...(sublayers ? { arcgisSublayers: sublayers } : {}),
       sourceKind:
         options.layerType === "image-service"
@@ -1429,6 +1531,7 @@ async function addArcGISImageServiceLayer(
     sourcePath: serviceUrl,
   };
 
+  options.signal?.throwIfAborted();
   useAppStore.getState().addLayer(layer, options.beforeLayerId ?? null);
   if (bounds && (options.zoomTo ?? shouldZoomToNewLayers())) app.fitBounds?.(bounds);
   return id;
@@ -1765,6 +1868,156 @@ function arcgisTileScheme(info: ArcGISImageProducingServiceInfo): ArcGISTileSche
     minzoom: Math.min(...levels.map((lod) => lod.level)),
     tileSize,
   };
+}
+
+/** Map scale per metre of ground resolution at the 96 DPI ArcGIS assumes. */
+const ARCGIS_SCALE_PER_RESOLUTION = 96 / 0.0254;
+/** Metres per degree of latitude, for a pixel size in a geographic CRS. */
+const METERS_PER_DEGREE = 111_320;
+/**
+ * How much coarser than the source pixels the cache's finest level may be and
+ * still count as drawing them: one zoom level of slack, since a cache is built
+ * to the nearest level rather than to the exact native resolution.
+ */
+const ARCGIS_CACHE_NATIVE_SLACK = 2;
+
+/**
+ * Read an ImageServer's tile cache as an XYZ scheme, when MapLibre should use
+ * it rather than `/exportImage`.
+ *
+ * On top of {@link arcgisTileScheme}'s checks, an image service's cache is:
+ *
+ * - **Clipped to `minScale`/`maxScale`**, the scales it was actually built for.
+ *   Its `tileInfo.lods` often list the whole Web Mercator ladder, and a level
+ *   outside the range answers 404.
+ * - **Passed over for `/exportImage`** when the service can export (it has the
+ *   `Image` capability and is not `TilesOnly`) and the cache stops short of the
+ *   source rasters' resolution, or holds raw LERC values MapLibre cannot draw.
+ *   A cache built only for small scales holds the mosaic's overviews, so
+ *   overzooming its finest level would show those overviews where the service
+ *   would draw the source rasters, as ArcGIS clients do by going dynamic.
+ *
+ * @param info - The service's `?f=json` description.
+ * @param bounds - The service's WGS84 bounds, to judge ground resolution at its latitude.
+ * @returns The tile size and zoom range, or null to draw through `/exportImage`.
+ */
+function arcgisImageServiceTileScheme(
+  info: ArcGISImageProducingServiceInfo,
+  bounds: [number, number, number, number] | undefined,
+): ArcGISTileScheme | null {
+  const scheme = arcgisTileScheme(info);
+  if (!scheme) return null;
+
+  const capabilities = (info.capabilities ?? "")
+    .split(",")
+    .map((capability) => capability.trim().toLowerCase());
+  // Without the capability list, assume the export is there: it is for every
+  // ImageServer but a hosted tiled imagery layer, which advertises `TilesOnly`.
+  const canExport =
+    !capabilities.includes("tilesonly") &&
+    (info.capabilities === undefined || capabilities.includes("image"));
+
+  // The cache's levels within its built scale range; one percent of slack, as
+  // services round the scales they advertise.
+  const minScale = typeof info.minScale === "number" && info.minScale > 0 ? info.minScale : null;
+  const maxScale = typeof info.maxScale === "number" && info.maxScale > 0 ? info.maxScale : null;
+  const level0Resolution = WEB_MERCATOR_LEVEL0_RESOLUTION * (256 / scheme.tileSize);
+  const levels: number[] = [];
+  for (let level = scheme.minzoom; level <= scheme.maxzoom; level += 1) {
+    const lod = info.tileInfo?.lods?.find((candidate) => candidate.level === level);
+    if (!lod) continue;
+    const scale =
+      typeof lod.scale === "number" && lod.scale > 0
+        ? lod.scale
+        : (level0Resolution / 2 ** level) * ARCGIS_SCALE_PER_RESOLUTION;
+    if (minScale !== null && scale > minScale * 1.01) continue;
+    if (maxScale !== null && scale < maxScale * 0.99) continue;
+    levels.push(level);
+  }
+  // A scale range that excludes every level is one the cache cannot serve.
+  if (levels.length === 0) return canExport ? null : scheme;
+  const clipped = { ...scheme, minzoom: Math.min(...levels), maxzoom: Math.max(...levels) };
+  if (!canExport) return clipped;
+  if (isArcGISRawTileCache(info)) return null;
+
+  const nativeResolution = arcgisNativeWebMercatorResolution(info, bounds);
+  if (nativeResolution === null) return clipped;
+  const finestCacheResolution = level0Resolution / 2 ** clipped.maxzoom;
+  return finestCacheResolution <= nativeResolution * ARCGIS_CACHE_NATIVE_SLACK ? clipped : null;
+}
+
+/**
+ * A WKT string with its first `name[...]` node removed, brackets balanced.
+ *
+ * @param wkt - The WKT text.
+ * @param name - The node keyword, such as `GEOGCS`.
+ * @returns The WKT without that node, or unchanged when it has none.
+ */
+function withoutWktNode(wkt: string, name: string): string {
+  const start = wkt.search(new RegExp(`\\b${name}\\s*\\[`, "i"));
+  if (start < 0) return wkt;
+  let depth = 0;
+  for (let index = wkt.indexOf("[", start); index < wkt.length; index += 1) {
+    if (wkt[index] === "[") depth += 1;
+    else if (wkt[index] === "]" && --depth === 0) return wkt.slice(0, start) + wkt.slice(index + 1);
+  }
+  return wkt;
+}
+
+/**
+ * Metres per unit of a service's spatial reference, for its native pixel size.
+ *
+ * A geographic CRS (by WKID, or a `GEOGCS` WKT) measures in degrees; a
+ * projected WKT in the linear `UNIT` it closes with (`Foot_US`, 0.3048...). A
+ * bare projected WKID carries no unit, so it is read as metres: for a foot-based
+ * one that overstates the pixel size and errs toward keeping the cache.
+ *
+ * @param spatialReference - The service's `spatialReference`.
+ * @returns The ground length of one unit, in metres.
+ */
+function arcgisMetersPerUnit(
+  spatialReference: ArcGISImageProducingServiceInfo["spatialReference"],
+): number {
+  const wkid = spatialReference?.latestWkid ?? spatialReference?.wkid;
+  if (typeof wkid === "number" && isGeographicWkid(wkid)) return METERS_PER_DEGREE;
+  const wkt = spatialReference?.wkt?.trim() ?? "";
+  // WKT2 (PROJCRS/GEOGCRS, LENGTHUNIT) is not parsed: read as metres.
+  if (/^GEOGC(S|RS)\b/i.test(wkt)) return METERS_PER_DEGREE;
+  if (/^PROJCRS\b/i.test(wkt)) return 1;
+  // The linear unit is PROJCS's own UNIT: the first one left once the nested
+  // GEOGCS (whose UNIT is angular) is cut out. Trailing AXIS or AUTHORITY
+  // clauses after it do not matter.
+  const unit = /\bUNIT\[\s*"[^"]*"\s*,\s*([0-9.eE+-]+)/i.exec(withoutWktNode(wkt, "GEOGCS"));
+  const metersPerUnit = unit ? Number(unit[1]) : Number.NaN;
+  return Number.isFinite(metersPerUnit) && metersPerUnit > 0 ? metersPerUnit : 1;
+}
+
+/**
+ * An ImageServer's native pixel size as a Web Mercator resolution at the
+ * service's latitude, comparable with a cache level's resolution.
+ *
+ * @param info - The service's `?f=json` description.
+ * @param bounds - The service's WGS84 bounds, for the latitude.
+ * @returns The resolution in Web Mercator metres, or null when the service does not say.
+ */
+function arcgisNativeWebMercatorResolution(
+  info: ArcGISImageProducingServiceInfo,
+  bounds: [number, number, number, number] | undefined,
+): number | null {
+  const pixelSize = info.pixelSizeX;
+  if (typeof pixelSize !== "number" || !Number.isFinite(pixelSize) || pixelSize <= 0) return null;
+  const wkid = info.spatialReference?.latestWkid ?? info.spatialReference?.wkid;
+  // A Web Mercator pixel size is already in the cache's units.
+  if (wkid === 3857 || wkid === 102100 || wkid === 102113) return pixelSize;
+  const groundMeters = pixelSize * arcgisMetersPerUnit(info.spatialReference);
+  // A Web Mercator metre shrinks on the ground by cos(latitude), on both axes
+  // for a projected pixel. For a geographic one (a square of degrees) only the
+  // y axis is stretched by 1/cos: x is a degree of longitude, 111 320 Web
+  // Mercator metres at any latitude. Dividing by cos gives the larger, y-axis
+  // value, the coarser of the two, which is the side the cache must match.
+  const latitude = bounds ? (bounds[1] + bounds[3]) / 2 : 0;
+  const cosine = Math.cos((Math.max(-85, Math.min(85, latitude)) * Math.PI) / 180);
+  return groundMeters / cosine;
 }
 
 /**
@@ -2925,8 +3178,16 @@ function sanitizeIdPart(value: string): string {
 }
 
 function createArcGISLayerId(): string {
-  arcgisLayerSequence += 1;
-  return `arcgis-layer-${arcgisLayerSequence}`;
+  // Skip ids already in the store: a loaded project can hold a layer whose id
+  // happens to read `arcgis-layer-<n>` (an imported ArcGIS Pro layer is named
+  // after its title), and two layers sharing an id corrupt the layer list.
+  const taken = new Set(useAppStore.getState().layers.map((layer) => layer.id));
+  let id: string;
+  do {
+    arcgisLayerSequence += 1;
+    id = `arcgis-layer-${arcgisLayerSequence}`;
+  } while (taken.has(id));
+  return id;
 }
 
 // Credentials belong to the live connection, never to project metadata.
@@ -3351,4 +3612,119 @@ export async function saveArcGISLayerEdits(
   } finally {
     arcgisSavingLayers.delete(layerId);
   }
+}
+
+/** One entry of an `applyEdits` result list. */
+export interface ArcGISEditResultEntry {
+  success?: boolean;
+  objectId?: number;
+  globalId?: string;
+  error?: { description?: string; code?: number };
+}
+
+/** The parsed `applyEdits` response. */
+export interface ArcGISApplyEditsResponse {
+  addResults?: ArcGISEditResultEntry[];
+  updateResults?: ArcGISEditResultEntry[];
+  deleteResults?: ArcGISEditResultEntry[];
+  error?: ArcGISErrorEnvelope;
+}
+
+/** An `applyEdits` request the service refused as a whole (nothing applied). */
+export class ArcGISEditsRejectedError extends Error {
+  override readonly name = "ArcGISEditsRejectedError";
+}
+
+/**
+ * What the offline edit outbox (#3530) needs to sync one feature layer: its
+ * fresh metadata, and query and `applyEdits` calls bound to the layer's live
+ * connection. Credentials stay inside the connection, never in the outbox.
+ */
+export interface ArcGISOutboxSession {
+  layerUrl: string;
+  info: ArcGISEditInfo;
+  /** Query features on the same path the layer was loaded with (GeoJSON, paged). */
+  query(params: Record<string, string>): Promise<Feature[]>;
+  /**
+   * Send one `applyEdits` request with `rollbackOnFailure=false`. Throws
+   * {@link ArcGISEditsRejectedError} when the service answers with an error
+   * envelope; any other throw means the outcome is unknown.
+   */
+  applyEdits(edits: {
+    adds?: unknown[];
+    updates?: unknown[];
+    deletes?: number[];
+  }): Promise<ArcGISApplyEditsResponse>;
+}
+
+/**
+ * Open an outbox session for an ArcGIS feature layer in the current project.
+ *
+ * @param layerId - The store layer.
+ * @returns The session, or undefined when the layer is not an open, writable
+ *   ArcGIS feature layer (the outbox then waits for it).
+ */
+export async function openArcGISOutboxSession(
+  layerId: string,
+): Promise<ArcGISOutboxSession | undefined> {
+  const layer = useAppStore.getState().layers.find((l) => l.id === layerId);
+  const queryUrl = layer?.source.arcgisQueryUrl;
+  if (!layer || !isArcGISWritableLayer(layer) || typeof queryUrl !== "string") return undefined;
+  const layerUrl = trimTrailingSlash(queryUrl).replace(/\/query$/i, "");
+  if (!/^https:/i.test(layerUrl)) {
+    throw new LocalizedError(`${ERROR_KEY}.writesRequireHttps`, "ArcGIS writes require HTTPS.");
+  }
+  const options = await withFreshArcGISToken(
+    arcgisEditOptions.get(layerId) ?? { layerType: "feature", sourceType: "url" },
+  );
+  const fetched = await fetchArcGISFeatureLayerInfo(layerUrl, options, undefined, undefined, {
+    fresh: true,
+  });
+  const generalized =
+    (layer.metadata.arcgisEditInfo as ArcGISEditInfo | undefined)?.geometryGeneralized === true;
+  const info: ArcGISFeatureLayerInfo = generalized
+    ? { ...fetched, geometryGeneralized: true }
+    : fetched;
+  return {
+    layerUrl,
+    info,
+    async query(params) {
+      const collection = await fetchArcGISFeaturePages(
+        queryUrl,
+        { ...options, maxFeatures: undefined },
+        info,
+        { params },
+      );
+      return collection.features;
+    },
+    async applyEdits(edits) {
+      const body = new URLSearchParams({
+        f: "json",
+        rollbackOnFailure: "false",
+        returnEditResults: "true",
+      });
+      if (options.token?.trim()) body.set("token", options.token.trim());
+      if (edits.adds?.length) body.set("adds", JSON.stringify(edits.adds));
+      if (edits.updates?.length) body.set("updates", JSON.stringify(edits.updates));
+      if (edits.deletes?.length) body.set("deletes", edits.deletes.join(","));
+      const http = await arcGISFetch(`${layerUrl}/applyEdits`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: body.toString(),
+        redirect: "error",
+      });
+      // A 4xx is a definite refusal (nothing applied); a 5xx may follow a write.
+      if (!http.ok && http.status < 500 && http.status !== 408 && http.status !== 429) {
+        throw new ArcGISEditsRejectedError(`ArcGIS refused the edits (HTTP ${http.status}).`);
+      }
+      if (!http.ok) throw new Error(`HTTP ${http.status}`);
+      const response = (await http.json()) as ArcGISApplyEditsResponse;
+      if (response.error) {
+        throw new ArcGISEditsRejectedError(
+          arcgisErrorMessage(response.error, "ArcGIS rejected the edits."),
+        );
+      }
+      return response;
+    },
+  };
 }

@@ -33,6 +33,7 @@ file contents do not change.
 | `basemapVisible`  | boolean | Whether the Background layer is visible                                                                      |
 | `basemapOpacity`  | number  | Background layer opacity from `0` to `1`                                                                     |
 | `blankBackgroundColor` | string \| null | Optional custom colour for the Blank background; `null` uses the theme default                       |
+| `basemapLabelLanguage` | string | Optional language of the basemap's place labels: `"style"` keeps the style's labels, or a BCP-47 tag such as `"it"`; omitted when it follows the interface language (`"auto"`) |
 | `layers`          | array   | Layer definitions (see below)                                                                                |
 | `selectedLayerId` | string \| null | Optional layer selected in the Layers panel when the project was saved; `null` restores no active layer    |
 | `layerGroups`     | array   | Optional Layers-panel folders (`id`, `name`, `parentId`, `collapsed`, `visible`, `opacity`); omitted when empty |
@@ -46,6 +47,7 @@ file contents do not change.
 | `processingHistory` | array | Optional record of processing tool runs (Processing History)                                                 |
 | `obia`            | object  | Optional Object-Based Analysis workbench state: settings, classes, and run provenance (see [Object-Based Analysis](user-guide/obia.md#saving-and-provenance)); omitted until the workbench is used |
 | `widgets`         | array   | Optional Dashboard panel chart widgets (see below); omitted when there are none                              |
+| `appParameters`   | array   | Optional project-level reactive controls (`number`, `select`, `boolean`, `date-range`, `aoi`) driving derived layers in both authoring and `layout=viewer` modes; omitted when empty |
 | `dashboardColumns`| number  | Optional Dashboard widget-grid column count (1-6, default 2); omitted when default                          |
 | `mapLayout`       | object  | Optional multi-map grid (`rows`, `cols`, `syncView`); omitted for a single map                               |
 | `secondaryMapViews` | array | Optional panes past the primary one, each with its own camera and layer visibility; omitted for a single map |
@@ -57,6 +59,36 @@ file contents do not change.
 | `comments`        | array   | Optional review comments anchored to map points or features, with replies                                    |
 | `interaction`     | object  | Optional startup Identify target and control visibility (see below); omitted by default                      |
 | `metadata`        | object  | Free-form project metadata                                                                                   |
+
+`basemapLabelLanguage` applies to vector basemaps drawn by MapLibre. Symbol
+layers whose label reads an OpenStreetMap name field (`name`, `name_en`,
+`name:latin`…) show the name in the chosen language (`name:<lang>` or
+`name_<lang>`) where the feature has one, and keep the style's label otherwise.
+
+Native offline basemaps can use `geolibre://offline-basemap/pkg-<id>/<flavor>`
+instead of a remote style URL. The native package catalog restores these
+addresses before rendering the project. They identify a package on this device;
+exporting a project does not bundle the archive or make that identity portable.
+See [Native offline basemap packages](native-offline-packages.md).
+
+The map's 3D look is part of the project. `mapView.pitch` and `mapView.bearing`
+hold the camera tilt and rotation, and `preferences.map` holds the terrain:
+`terrainEnabled` (3D terrain on or off), `terrainExaggeration` (vertical
+exaggeration; omitted for the default of 1) and `terrainSource` (the HTTP(S) URL
+of a Cloud Optimized GeoTIFF DEM; omitted for the built-in global terrain). A DEM
+opened from a local file has no URL, so it is not saved. Like other URLs in a project,
+`terrainSource` passes through [credential redaction](#credential-redaction), so
+a presigned or keyed DEM URL loses its signature and needs re-signing to load
+again. `terrainFillOutside` says whether that DEM is surrounded by the global
+terrain instead of a flat 0 m plain; omitted, it is on for a URL DEM and off for
+a local file. `terrainIonAssetId`
+picks a Cesium Ion terrain asset for the globe.
+
+GeoEditor form settings are stored in optional `preferences.map.geoEditor`.
+`showAfterDraw` controls automatic opening of feature properties, and `fields`
+lists each property's `name`, optional `label`, input `type` (`string`, `number`,
+`boolean`, `color`, `date`, or `textarea`), and `geometry` (`all`, `polygon`,
+`line`, or `point`). Missing settings retain the default polygon height form.
 
 ## Plugin state
 
@@ -143,7 +175,8 @@ carries no `printLayout` key.
 - Page: `paperSize` (`a4`, `a3`, `letter`, `legal`, `tabloid`, `fullhd`, `hd`,
   `uhd4k`, `square`, `custom`), `orientation`, `customWidth` / `customHeight` /
   `customUnit` for `custom`, `pageMargin`, `pageBackground`, `panelTheme`
-  (`light` or `dark`), and the page/map frame colours.
+  (`light` or `dark`), `exportDpi` (`72`, `150` or `300`; the resolution PNG
+  and PDF exports render a paper page at), and the page/map frame colours.
 - Elements: the `show*` toggles for legend, scale bar, north arrow, footer,
   date, attribution, colorbar, custom legend and info block, with their
   per-element settings.
@@ -151,6 +184,31 @@ carries no `printLayout` key.
   whose layer is missing from the project opens cleared rather than blank.
 - Atlas: `atlasEnabled` plus the coverage layer, extent mode, sorting, filter
   and filename pattern for the map series.
+- Overview map: `showInset`, `insetBasemap` (`positron`, `liberty`, `bright`,
+  `dark`, `fiord` or `osm`), `insetZoomOffset` (zoom levels out from the main
+  frame's extent, `-12` to `0`), `insetExtentColor`, and `insetBox` (see
+  below; `null` keeps the automatic lower-left corner).
+- Coordinate grid: `showGrid`, `gridType` (`dms`, `decimal`, `utm` or `mgrs`),
+  `gridInterval` (degrees, or meters for UTM/MGRS; `0` is automatic),
+  `gridFontSize` (points) and `gridLines`.
+- Arrangement: `mapFrameBox` and `insetBox` place the map frames as
+  `{ "x", "y", "w", "h" }` fractions of the page width and height;
+  `elementOffsets` moves the `title`, `legend`, `scaleBar`, `northArrow` and
+  `footer` from their automatic positions as `{ "dx", "dy", "scale" }` (page
+  fractions plus a uniform scale). A missing or `null` value keeps the
+  automatic layout, so a project saved before these fields opens unchanged.
+
+```json
+{
+  "showGrid": true,
+  "gridType": "utm",
+  "gridInterval": 0,
+  "showInset": true,
+  "insetBox": { "x": 0.72, "y": 0.62, "w": 0.22, "h": 0.25 },
+  "mapFrameBox": { "x": 0.05, "y": 0.12, "w": 0.9, "h": 0.8 },
+  "elementOffsets": { "legend": { "dx": 0.02, "dy": 0.04, "scale": 1.2 } }
+}
+```
 
 Unknown or malformed values fall back to the default for that field, so a
 hand-edited file never leaves the composer in an unusable state. Per-session
@@ -195,8 +253,10 @@ enter/exit. The section is omitted entirely when the project has no chapters.
 
 `alignment` is one of `left`, `center`, `right`, `full`; `mapAnimation` is
 `flyTo`, `easeTo`, or `jumpTo`. Layer opacity changes reference project layer
-ids. Build and present story maps from **Project → Story Map**, or export a
-self-contained HTML page for static hosting.
+ids, and their `opacity` replaces the layer's own `opacity` while the chapter
+is active; the layer's style (such as `fillOpacity`) still applies. Build and
+present story maps from **Project → Story Map**, or export a self-contained
+HTML page for static hosting.
 
 `durationSeconds` is an optional chapter dwell time for in-app autoplay. The
 countdown starts after the camera reaches the chapter view. Omitted or invalid
@@ -352,6 +412,56 @@ off in the app does not edit it.
 }
 ```
 
+A `geojson` layer renders from its inline `geojson` FeatureCollection. A layer
+may instead reference its data by URL and leave `geojson` out:
+
+```json
+{
+  "id": "fields",
+  "name": "Field boundaries",
+  "type": "geojson",
+  "source": { "type": "geojson", "data": "https://example.com/fields.geojson" },
+  "visible": true,
+  "opacity": 1,
+  "style": { "fillColor": "#3b82f6" }
+}
+```
+
+When the project opens, GeoLibre fetches `source.data` (or, failing that,
+`source.url`) and draws the result. The reference must be an absolute
+http(s) URL or a root-relative path (`/data/fields.geojson`, resolved against
+the page the app is served from; the desktop app accepts absolute URLs only,
+since a leading `/` is a filesystem path there), and the server must allow
+CORS for a cross-origin URL. Opening such a project contacts every host it
+names, as tile and service layers already do. A layer whose data cannot be
+fetched, or whose reference is in neither form, stays in the project, empty,
+with a warning. Saving the project keeps the URL reference rather than
+embedding the downloaded features, unless they were edited in the app, in
+which case the edited features are embedded. Autosave, Project History and
+collaboration snapshots keep the reference the same way, and fetch the data
+again when they are restored. Share and the standalone HTML export, which must work on
+their own, embed the downloaded features. When a layer has both an inline
+`geojson` and a URL, the inline copy is drawn and the URL is not fetched.
+
+A layer can carry an optional `beforeId`: the id of a style layer to draw it
+below, intended for basemap style layers such as `"highway_minor"` to keep
+roads and labels above your data. When placing a GeoLibre layer, GeoLibre first
+looks for the lowest style layer in the map belonging to any GeoLibre layer
+above it in project order; if one exists, the layer is anchored directly
+beneath it and its own `beforeId` is ignored. Only when no layer above it has a
+style layer in the map (for example, the topmost layer, or a lower layer when
+every layer above it is an empty GeoJSON layer or deck.gl-only layer) does
+GeoLibre consult that layer's `beforeId`. In that case, if `beforeId` names an
+existing style layer in the current map style (other than the layer's own style
+layers), the layer is inserted beneath it; otherwise it is placed without an
+anchor at the top of the style (above the basemap). To slide the whole GeoLibre
+stack under a basemap layer reliably, set `beforeId` to a basemap layer id on
+the topmost layer that creates a style layer (or set the same basemap id on
+every layer; pointing `beforeId` at another GeoLibre layer's style layer is
+accepted by the low-level lookup in hand-authored projects, though the UI uses
+layer reordering for that and referencing a lower GeoLibre layer breaks project
+order).
+
 A layer can define an optional `capabilities` set (`query`, `create`, `update`,
 `delete`, `export`) to explicitly declare allowed user and session actions. Each
 flag gates only the actions it names: `query` the identify/attribute-table and
@@ -371,11 +481,27 @@ opened. For that class of layer the flag hides the copy in the file, not the
 data itself.
 
 `capabilities` describes the layer, and the app enforces it in the UI; it is not
-an access-control mechanism. The PostGIS sidecar refuses writes that contradict
-the capabilities the client sends with a save, which keeps an in-app edit from
-contradicting the layer's own configuration, but the sidecar has no independent
-record of a table's capabilities and cannot tell one caller from another. Use
-database grants for restrictions that must hold against an untrusted client.
+an access-control mechanism on its own. For PostGIS tables served through the
+sidecar, `capabilities.view` can reference a server-stored **saved view
+definition** (see [Server API: Saved view definitions](server-api.md#saved-view-definitions-sidecar-postgis)).
+When loaded through a saved view, the sidecar enforces the view's attribute
+predicate, spatial filter, field allowlist, own-features-only rule, caller
+authorization (`allowed_roles` / `allowed_users`), and capability limits on both
+reads and writes, and returns non-authoritative display metadata in
+`layer.savedView` (`name`, `label`, `filterSummary`, `ownFeaturesOnly`,
+`fields`, `capabilities`, `enforcedServerSide: true`) so the UI can describe the
+active restriction honestly. Editing `layer.savedView` or widening
+`layer.capabilities` in the project file never widens enforcement for that saved
+view, and `savedView` is stripped from client-resident layers (local files,
+embedded GeoJSON, COG, PMTiles, Martin vector tiles) where a runtime view
+predicate cannot be enforced. Because `capabilities.view` is supplied in the
+request, preventing a recipient from removing the view or switching to a broader
+view on the same table requires server-side enforcement: enable
+`require_view` / `require_view_for_tables` (or `GEOLIBRE_POSTGIS_REQUIRE_VIEW=1`),
+restrict broader views with `allowed_roles` / `allowed_users` alongside caller
+authentication, and use database roles/grants whenever a user holds a direct
+libpq DSN (the sidecar accepts the connection string from the client and holds
+no database credentials of its own).
 
 For WFS GetFeature and GeoJSON URL layers, `metadata.refresh` can persist an
 optional auto-refresh interval. `intervalMs` can be any positive interval in
@@ -394,7 +520,14 @@ Manual refresh uses the same saved source URL without requiring this metadata.
 Reloadable layers also persist a top-level `connection` record, which is the
 primary source of truth for the refresh cadence and carries the durable
 synchronization status shown in the Layers panel. `metadata.refresh` is kept as
-a legacy fallback for projects saved before `connection` existed:
+a legacy fallback for projects saved before `connection` existed.
+
+Reactive derived layers may also persist a `derivation` record (`vector-tool`,
+`sql-query`, or `model-graph`, with optional `autoUpdate`). `vector-tool` and
+`model-graph` derivations use `parameterBindings` to bind tool inputs to
+`appParameters` controls, while `sql-query` derivations interpolate `{{id}}`
+placeholders directly in `sql` (with optional `parameterIds` for dependency
+tracking):
 
 ```json
 {
@@ -502,9 +635,11 @@ compiled output, so a saved filter can always be reopened and changed:
 ```
 
 `kind` picks the control and the comparison: `categorical` (checkboxes over
-`values`), `range` (inclusive numeric `min`/`max`, either side `null` for an
-open bound), `date` (inclusive `YYYY-MM-DD` `start`/`end`), and `text`
-(case-insensitive `contains` / `startsWith` / `equals` against `text`).
+`values`, plus `includeBlank: true` to keep features whose value is missing,
+`null`, or empty, the ones the Dashboard charts group as "(blank)"),
+`range` (inclusive numeric `min`/`max`, either side `null` for an open bound),
+`date` (inclusive `YYYY-MM-DD` `start`/`end`), and `text` (case-insensitive
+`contains` / `startsWith` / `equals` against `text`).
 `dateKind` says how the field stores its timestamps — `iso` (the default,
 comparing the leading `YYYY-MM-DD` of ISO text), `epochMs`, or `epochS` — and
 `enabled: false` mutes a control without discarding what it was answered with.
@@ -689,6 +824,32 @@ export time, since STAC requires a `datetime`. Exporting a vector layer to
 GeoParquet writes the block as JSON into the file's Parquet key-value metadata
 under `geolibre:metadata`, beside the `geo` key.
 
+### Planetary Computer layers
+
+A layer drawn by the Planetary Computer panel is a `raster` layer with no tile
+URL. Its `metadata` describes what to draw, and the panel rebuilds the layer
+from it when the project opens (MapLibre renderer only):
+
+| Key | Meaning |
+| --- | --- |
+| `sourceKind` | `"planetary-computer-raster"`. With `externalNativeLayer: true`, marks the layer as the panel's. |
+| `planetaryComputerLayerType` | `"item"` for one STAC item, `"mosaic"` for many composited. (`"collection"`, written by older versions, is read as a mosaic with no search filter.) |
+| `stacCollectionId` | The STAC collection id, e.g. `sentinel-2-l2a`. Required. |
+| `stacItemId` | The STAC item id. Required for an `item` layer. |
+| `stacSearchParams` | Mosaic only. The STAC search selecting its items: `datetime` (RFC 3339 range), `query` (e.g. `{"eo:cloud_cover": {"lte": 10}}`), `sortby`, `filter`. The search is registered again on every open, because a registered search id expires and is never saved. |
+| `presetName` | A render preset of the collection (`true-color`, `ndvi`, ...). |
+| `renderParams` | Data API render parameters: `assets`, `expression`, `asset_as_band`, `rescale` (`"min,max"`), `colormap_name`, and so on. Parameters that select bands (`assets` or `expression` here, or a nonempty top-level `assets`) are a complete render and are used as saved: a `presetName` beside them is only a label, and its own expression or colormap is not applied. Without a band selection, the parameters are applied over the named preset's, or over the collection's default preset when none is named, so a lone `rescale` overrides just the stretch. With no parameters at all, the named or default preset is used. |
+| `assets` | The asset names rendered (empty for an expression). |
+| `bounds` | `[west, south, east, north]`, used by zoom-to-layer and to bound a mosaic's tile requests. |
+| `stacDatetime` | Item layers written by the app: the item's acquisition datetime. Informational. |
+| `identifiable` | `true`: Identify reads the layer's pixel values through the Data API. |
+| `tileType` | `"raster"`. |
+| `sourceId`, `sourceIds`, `nativeLayerIds` | The MapLibre source and layer ids the panel creates: `nativeLayerIds` is `[<layer id>]` and `sourceId` is `<layer id>-source`. |
+
+The Python API (`Map.add_planetary_computer`) and the MCP server
+(`add_planetary_computer_layer`) write this shape without contacting the
+service.
+
 ## Layer types
 
 | Type             | Status                                                                                             |
@@ -713,6 +874,7 @@ under `geolibre:metadata`, beside the `geo` key.
 | `video`          | Supported for georeferenced video overlays                                                         |
 | `image`          | Supported for georeferenced image overlays (KML ground overlays, the Georeferencer, NetCDF grids)  |
 | `3d-tiles`       | Supported through the `maplibre-gl-3d-tiles` package; with `source.ionAssetId` and `metadata.sourceKind: "cesium-ion"`, a Cesium Ion tileset the 3D globe loads with the app's Ion token (3D only) |
+| `streaming`      | Live WebSocket, Server-Sent Events (SSE), MQTT, or OGC SensorThings API point and trail layers (`streaming` config block) |
 
 ## API
 

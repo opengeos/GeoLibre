@@ -16,7 +16,7 @@ import {
 
 function fakeT(catalog: Record<string, string> = {}): TFunction {
   const translate = ((key: string, options?: { defaultValue?: string }) =>
-    catalog[key] ?? options?.defaultValue ?? key) as TFunction;
+    catalog[key] ?? options?.defaultValue ?? key) as unknown as TFunction;
   return translate;
 }
 
@@ -25,6 +25,8 @@ describe("toolGroupKey", () => {
     assert.equal(toolGroupKey("Geometry"), "geometry");
     assert.equal(toolGroupKey("Raster to Vector"), "rasterToVector");
     assert.equal(toolGroupKey("Data quality"), "dataQuality");
+    // A leading token is lower-cased whole, so "3D Terrain" keys as 3dTerrain.
+    assert.equal(toolGroupKey("3D Terrain"), "3dTerrain");
   });
 
   it("drops punctuation that JSON nesting cannot carry", () => {

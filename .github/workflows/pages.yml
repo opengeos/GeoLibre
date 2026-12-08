@@ -6,21 +6,35 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  # Rebuild once the Android release build has attached its APKs, so the
+  # F-Droid repository under /fdroid/repo picks up the new version right away
+  # instead of on the next push to main (the build job skips other runs).
+  workflow_run:
+    workflows: [Android]
+    types: [completed]
 
 permissions:
   contents: read
   pages: write
   id-token: write
 
-concurrency:
-  group: pages-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build:
     name: Build website and demo
+    # From the Android workflow, rebuild only after a successful release build;
+    # manual Android runs attach no release assets.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'release')
+    # Job-level, so a run whose build is skipped (a manual Android run) never
+    # joins the group and cannot cancel a real rebuild. Push and
+    # release-triggered builds share one group: the newer run cancels the
+    # older, so the newest build is the one that deploys last.
+    concurrency:
+      group: pages-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -160,6 +174,76 @@ jobs:
           test -f site/demo/index.html
           test -f site/demo/jupyterlite/lab/index.html
 
+      - name: Download release APKs for the F-Droid repository
+        # Self-hosted F-Droid repository at geolibre.app/fdroid/repo, serving
+        # the signed APKs of the latest release (see packaging/fdroid-repo).
+        # Skipped on pull requests and wherever the signing secrets are absent
+        # (forks), so the rest of the site still builds and deploys. Otherwise
+        # GitHub API errors, or no release with both APKs, fail the step instead
+        # of skipping: a skip publishes the site without /fdroid/repo, and a
+        # half-read release list could fall back to an older release.
+        id: fdroid_apks
+        # Only main publishes the repository, so a manual run on another
+        # branch never hands the index key to a modified copy of these steps.
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_SIGNING_KEY: ${{ secrets.FDROID_REPO_KEYSTORE != '' && secrets.FDROID_REPO_KEYSTORE_PASSWORD != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$HAS_SIGNING_KEY" != "true" ]; then
+            echo "::notice::F-Droid repository signing secrets are not set; skipping /fdroid/repo."
+            exit 0
+          fi
+          # The newest published release that carries both APKs (a release
+          # whose Android build is still running has none yet). Captured into
+          # variables so a failed gh call stops the step under set -e.
+          # Newest first by publication date (gh lists by creation date).
+          candidates=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 10 --json tagName,publishedAt --jq 'sort_by(.publishedAt) | reverse | .[].tagName')
+          tag=""
+          while IFS= read -r candidate; do
+            [ -n "$candidate" ] || continue
+            assets=$(gh release view "$candidate" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            if grep -qx 'geolibre-android-arm64.apk' <<<"$assets" && grep -qx 'geolibre-android-arm.apk' <<<"$assets"; then
+              tag="$candidate"
+              break
+            fi
+          done <<<"$candidates"
+          if [ -z "$tag" ]; then
+            # Fail rather than skip: the Pages artifact replaces the whole
+            # site, so a skip would take /fdroid/repo offline. A failure keeps
+            # the previous deploy live.
+            echo "::error::None of the last 10 releases has both Android APKs."
+            exit 1
+          fi
+          echo "Publishing the APKs of $tag."
+          apk_dir="$RUNNER_TEMP/fdroid-apks"
+          mkdir -p "$apk_dir"
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -D "$apk_dir" \
+            -p geolibre-android-arm64.apk -p geolibre-android-arm.apk
+          test -f "$apk_dir/geolibre-android-arm64.apk"
+          test -f "$apk_dir/geolibre-android-arm.apk"
+          # The release date becomes the "added" date in the index.
+          published=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json publishedAt --jq .publishedAt)
+          touch -d "$published" "$apk_dir"/*.apk
+          echo "dir=$apk_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Install fdroidserver
+        # Its own step, so package build scripts never see the signing key.
+        if: steps.fdroid_apks.outputs.dir != ''
+        run: python -m pip install fdroidserver==2.4.6
+
+      - name: Add F-Droid repository to site
+        # Only this step sees the index signing key.
+        if: steps.fdroid_apks.outputs.dir != ''
+        env:
+          FDROID_REPO_KEYSTORE: ${{ secrets.FDROID_REPO_KEYSTORE }}
+          FDROID_REPO_KEYSTORE_PASSWORD: ${{ secrets.FDROID_REPO_KEYSTORE_PASSWORD }}
+          APK_DIR: ${{ steps.fdroid_apks.outputs.dir }}
+        shell: bash
+        run: scripts/build-fdroid-repo.sh "$APK_DIR" site/fdroid/repo
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:
@@ -167,8 +251,14 @@ jobs:
 
   deploy:
     name: Deploy to GitHub Pages
-    if: github.event_name != 'pull_request'
+    # Only main deploys: a manual run on another branch skips the F-Droid
+    # steps, and deploying its site would take /fdroid/repo offline.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
+    # Deploys run one at a time and in order; never cancel one in flight.
+    concurrency:
+      group: pages-deploy-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:

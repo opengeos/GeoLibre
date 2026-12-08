@@ -22,6 +22,8 @@ interface AiSectionProps {
   /** Whether the user is creating a new profile (transient — no id yet). */
   isCreatingProfile: boolean;
   setIsCreatingProfile: (creating: boolean) => void;
+  /** Jump to Settings → Startup (desktop only, when Startup is visible). */
+  onOpenStartupSettings?: () => void;
 }
 
 /**
@@ -39,6 +41,7 @@ export function AiSection({
   setEditingProfileId,
   isCreatingProfile,
   setIsCreatingProfile,
+  onOpenStartupSettings,
 }: AiSectionProps) {
   const {
     draftPreferences,
@@ -204,6 +207,7 @@ export function AiSection({
         getProviderField={getProviderField}
         setProviderField={setProviderField}
         osFieldEnvName={osFieldEnvName}
+        onOpenStartupSettings={onOpenStartupSettings}
       />
     </div>
   );

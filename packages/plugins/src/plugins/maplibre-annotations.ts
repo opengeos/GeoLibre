@@ -1,4 +1,11 @@
-import { DEFAULT_LAYER_STYLE, type GeoLibreLayer, useAppStore } from "@geolibre/core";
+import { builtInPluginProperties } from "../builtin-plugin-metadata";
+import { updateGeoJsonSourceData } from "@geolibre/map/geojson-source-data";
+import {
+  DEFAULT_LAYER_STYLE,
+  isSafePopupUrl,
+  type GeoLibreLayer,
+  useAppStore,
+} from "@geolibre/core";
 import type { Feature, FeatureCollection, Position } from "geojson";
 // A value (not type-only) namespace import: main added runtime use of
 // `maplibregl.LngLat`/`maplibregl.Marker` here, and v6 has no default export.
@@ -6,7 +13,7 @@ import * as maplibregl from "maplibre-gl";
 import type { GeoLibreAppAPI, GeoLibreMapControlPosition, GeoLibrePlugin } from "../types";
 import { ANNOTATIONS_PLUGIN_ID } from "../plugin-ids";
 import { type AnnotationMarker, createAnnotationMarker } from "./annotation-marker";
-import { getStyleMap } from "./style-map";
+import { getControlMap } from "./style-map";
 
 /**
  * Annotation layer plugin: lightweight cartographic decoration (free text,
@@ -45,6 +52,17 @@ const ELLIPSE_SEGMENTS = 72;
 // time so the head matches the shaft at the zoom it was drawn.
 const ARROWHEAD_LENGTH_PX = 16;
 const ARROWHEAD_HALF_WIDTH_PX = 8;
+/** Sentinel threshold below which a projected point is treated as off-screen (e.g. Cesium horizon occlusion). */
+const OFF_SCREEN_THRESHOLD_PX = -1e5;
+
+function isValidProjectedPoint(point: { x: number; y: number }): boolean {
+  return (
+    Number.isFinite(point.x) &&
+    Number.isFinite(point.y) &&
+    point.x > OFF_SCREEN_THRESHOLD_PX &&
+    point.y > OFF_SCREEN_THRESHOLD_PX
+  );
+}
 
 type AnnotationTool =
   | "text"
@@ -85,14 +103,12 @@ let finishTextInput: ((save: boolean) => void) | null = null;
 export { ANNOTATIONS_PLUGIN_ID };
 
 export const maplibreAnnotationsPlugin: GeoLibrePlugin = {
-  id: ANNOTATIONS_PLUGIN_ID,
-  name: "Annotations",
-  version: "0.1.0",
-  // Elements live in a store GeoJSON layer both 2D engines draw; the draw
-  // preview and the pin/sticky/image markers go through the style API and
-  // `project`, which mapbox-gl shares (see annotation-marker.ts for the one
-  // MapLibre-specific class this avoids).
-  engines: ["maplibre", "mapbox"],
+  ...builtInPluginProperties("maplibre-gl-annotations"),
+
+  // Elements live in a store GeoJSON layer every engine draws; the draw
+  // preview and the pin/sticky/image markers go through the control map facade
+  // (`getControlMap`) and `project` (see annotation-marker.ts).
+
   activate: (app: GeoLibreAppAPI) => {
     appApi = app;
     pluginActive = true;
@@ -106,7 +122,7 @@ export const maplibreAnnotationsPlugin: GeoLibrePlugin = {
       return false;
     }
 
-    const map = getStyleMap(app);
+    const map = getControlMap(app);
     if (map) bindMap(map);
     rediscoverAnnotationLayer();
 
@@ -202,7 +218,7 @@ const WIDTH_VALUES = [2, 3, 5] as const;
  * User-facing strings the toolbar cannot translate itself. Defaults are
  * English; the desktop shell pushes translated values via
  * {@link setAnnotationLabels}, mirroring the other framework-agnostic plugins
- * (e.g. {@link setBasemapControlLabels}) since this package has no direct
+ * (e.g. `setBasemapControlLabels`) since this package has no direct
  * access to react-i18next.
  */
 export interface AnnotationLabels {
@@ -514,8 +530,14 @@ function setActiveTool(tool: AnnotationTool | null): void {
 let activePopupContainer: HTMLElement | null = null;
 let activePopupAnnotationId: string | null = null;
 let activePopupLngLat: maplibregl.LngLat | null = null;
+let activePopupMap: maplibregl.Map | null = null;
 
 function closeElementPopup(): void {
+  if (activePopupMap) {
+    activePopupMap.off("move", repositionElementPopup);
+    activePopupMap.off("render", repositionElementPopup);
+    activePopupMap = null;
+  }
   if (activePopupContainer) {
     activePopupContainer.remove();
     activePopupContainer = null;
@@ -527,27 +549,40 @@ function closeElementPopup(): void {
 function computePopupPosition(
   map: maplibregl.Map,
   lngLat: maplibregl.LngLat,
-): { left: number; top: number } {
+): { left: number; top: number } | null {
   const point = map.project(lngLat);
-  const canvasRect = map.getCanvasContainer().getBoundingClientRect();
+  if (!isValidProjectedPoint(point)) return null;
+
+  const container = map.getCanvasContainer();
+  const canvasRect = container.getBoundingClientRect();
+  const width = container.clientWidth || canvasRect.width;
+  const height = container.clientHeight || canvasRect.height;
+
+  if (width > 0 && (point.x < 0 || point.x > width)) return null;
+  if (height > 0 && (point.y < 0 || point.y > height)) return null;
 
   const boxWidth = 200;
   let left = point.x - boxWidth / 2;
   let top = point.y + 12;
 
   if (left < 10) left = 10;
-  if (left + boxWidth > canvasRect.width - 10) left = canvasRect.width - boxWidth - 10;
-  if (top + 180 > canvasRect.height - 10) top = Math.max(10, point.y - 190);
+  if (width > 0 && left + boxWidth > width - 10) left = Math.max(10, width - boxWidth - 10);
+  if (height > 0 && top + 180 > height - 10) top = Math.max(10, point.y - 190);
 
   return { left, top };
 }
 
 function repositionElementPopup(): void {
-  if (!boundMap || !activePopupContainer || !activePopupLngLat) return;
-  const { left, top } = computePopupPosition(boundMap, activePopupLngLat);
-
-  activePopupContainer.style.left = `${left}px`;
-  activePopupContainer.style.top = `${top}px`;
+  const map = activePopupMap ?? boundMap;
+  if (!map || !activePopupContainer || !activePopupLngLat) return;
+  const pos = computePopupPosition(map, activePopupLngLat);
+  if (!pos) {
+    activePopupContainer.style.display = "none";
+    return;
+  }
+  activePopupContainer.style.display = "";
+  activePopupContainer.style.left = `${pos.left}px`;
+  activePopupContainer.style.top = `${pos.top}px`;
 }
 
 function showElementPopup(map: maplibregl.Map, lngLat: maplibregl.LngLat, feature: Feature): void {
@@ -559,16 +594,17 @@ function showElementPopup(map: maplibregl.Map, lngLat: maplibregl.LngLat, featur
   activePopupLngLat = lngLat;
   const title = String(props.title || props.text || "Element");
   const description = props.description ? String(props.description) : "";
-  const imageUrl = props.imageUrl ? String(props.imageUrl) : "";
+  const rawImageUrl = typeof props.imageUrl === "string" ? props.imageUrl.trim() : "";
+  const imageUrl = isSafePopupUrl(rawImageUrl, true) ? rawImageUrl : "";
 
-  const { left, top } = computePopupPosition(map, lngLat);
+  const pos = computePopupPosition(map, lngLat);
 
   const container = document.createElement("div");
   container.className = "geolibre-element-popup-card";
   container.style.cssText = `
     position: absolute;
-    left: ${left}px;
-    top: ${top}px;
+    left: ${pos ? pos.left : 0}px;
+    top: ${pos ? pos.top : 0}px;
     width: 200px;
     padding: 10px;
     z-index: 60;
@@ -576,6 +612,9 @@ function showElementPopup(map: maplibregl.Map, lngLat: maplibregl.LngLat, featur
     font-size: 12px;
     box-sizing: border-box;
   `;
+  if (!pos) {
+    container.style.display = "none";
+  }
 
   const stopProp = (e: Event) => e.stopPropagation();
   container.addEventListener("mousedown", stopProp);
@@ -638,6 +677,9 @@ function showElementPopup(map: maplibregl.Map, lngLat: maplibregl.LngLat, featur
 
   map.getCanvasContainer().appendChild(container);
   activePopupContainer = container;
+  activePopupMap = map;
+  map.on("move", repositionElementPopup);
+  map.on("render", repositionElementPopup);
 }
 
 const activeImageMarkers = new Map<string, AnnotationMarker>();
@@ -980,9 +1022,9 @@ function syncPlacedImageMarkers(): void {
         showElementPopup(map, new maplibregl.LngLat(coords[0], coords[1]), f);
       };
 
-      const marker = createAnnotationMarker(map, { element: container }).setLngLat(
-        coords as [number, number],
-      );
+      const marker = createAnnotationMarker(map, {
+        element: container,
+      }).setLngLat(coords as [number, number]);
 
       activeImageMarkers.set(id, marker);
     } else {
@@ -1041,7 +1083,6 @@ function bindMap(map: maplibregl.Map): void {
   map.on("mousedown", handleMouseDown);
   map.on("mousemove", handleMouseMove);
   map.on("mouseup", handleMouseUp);
-  map.on("move", repositionElementPopup);
   window.addEventListener("mouseup", handleWindowMouseUp);
   map.getCanvas().addEventListener("keydown", handleKeyDown, { capture: true });
   elementMarkerUnsub = useAppStore.subscribe((state, previous) => {
@@ -1072,7 +1113,6 @@ function unbindMap(): void {
   map.off("mousedown", handleMouseDown);
   map.off("mousemove", handleMouseMove);
   map.off("mouseup", handleMouseUp);
-  map.off("move", repositionElementPopup);
   window.removeEventListener("mouseup", handleWindowMouseUp);
   const canvas = liveCanvas(map);
   canvas?.removeEventListener("keydown", handleKeyDown, {
@@ -1526,6 +1566,7 @@ function movedEnoughForFreehand(map: maplibregl.Map, lngLat: maplibregl.LngLat):
   if (!last) return true;
   const a = map.project(lngLat);
   const b = map.project({ lng: last[0], lat: last[1] });
+  if (!isValidProjectedPoint(a) || !isValidProjectedPoint(b)) return false;
   return Math.hypot(a.x - b.x, a.y - b.y) >= FREEHAND_MIN_PIXELS;
 }
 
@@ -1770,6 +1811,20 @@ function textFeature(lngLat: maplibregl.LngLat, text: string): Feature {
   };
 }
 
+type GlobePickableMap = maplibregl.Map & {
+  pickLngLat?: (point: { x: number; y: number }) => [number, number] | null;
+};
+
+function unprojectChecked(map: maplibregl.Map, x: number, y: number): Position | null {
+  const pickLngLat = (map as GlobePickableMap).pickLngLat;
+  if (typeof pickLngLat === "function") {
+    const picked = pickLngLat.call(map, { x, y });
+    return picked && Number.isFinite(picked[0]) && Number.isFinite(picked[1]) ? picked : null;
+  }
+  const pos = toPos(map.unproject([x, y]));
+  return Number.isFinite(pos[0]) && Number.isFinite(pos[1]) ? pos : null;
+}
+
 /**
  * Build the two features of an arrow: the shaft (a line) and a filled triangle
  * arrowhead at the end. The head is sized in screen pixels at the current zoom
@@ -1777,17 +1832,18 @@ function textFeature(lngLat: maplibregl.LngLat, text: string): Feature {
  * array for a zero-length arrow. Used for both the live preview and the
  * committed arrow; the caller stamps a shared `annotationId` (see buildArrow).
  */
-function arrowFeatures(
+export function arrowFeatures(
   map: maplibregl.Map,
   start: maplibregl.LngLat,
   end: maplibregl.LngLat,
 ): Feature[] {
   const startPx = map.project(start);
   const endPx = map.project(end);
+  if (!isValidProjectedPoint(startPx) || !isValidProjectedPoint(endPx)) return [];
   const dx = endPx.x - startPx.x;
   const dy = endPx.y - startPx.y;
   const length = Math.hypot(dx, dy);
-  if (length < 2) return [];
+  if (!Number.isFinite(length) || length < 2) return [];
 
   const shaft = lineFeature([toPos(start), toPos(end)]);
 
@@ -1804,8 +1860,11 @@ function arrowFeatures(
   const baseY = endPx.y - uy * headLength;
 
   const tip = toPos(end);
-  const left = toPos(map.unproject([baseX + px * headHalfWidth, baseY + py * headHalfWidth]));
-  const right = toPos(map.unproject([baseX - px * headHalfWidth, baseY - py * headHalfWidth]));
+  const left = unprojectChecked(map, baseX + px * headHalfWidth, baseY + py * headHalfWidth);
+  const right = unprojectChecked(map, baseX - px * headHalfWidth, baseY - py * headHalfWidth);
+  if (!left || !right) {
+    return [shaft];
+  }
   const head: Feature = {
     type: "Feature",
     geometry: {
@@ -1927,7 +1986,7 @@ function setPreview(map: maplibregl.Map, data: FeatureCollection): void {
     // The preview paint is data-driven (below), so the regenerated features —
     // which carry the current color/width — update the appearance on their own;
     // no per-property repaint is needed when color/width changes mid-draw.
-    existing.setData(data);
+    updateGeoJsonSourceData(existing, data);
     return;
   }
   map.addSource(PREVIEW_SOURCE_ID, { type: "geojson", data });

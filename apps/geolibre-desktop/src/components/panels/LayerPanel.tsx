@@ -14,9 +14,11 @@ import { useTranslation } from "react-i18next";
 import {
   BLANK_BASEMAP,
   DEFAULT_BASEMAP,
+  getLayerFeatureCount,
   getPlanetaryBasemapById,
   getPlanetaryBasemapByStyleUrl,
   PLANET_SWITCHER_OPTIONS,
+  normalizeArcgisWkid,
   useAppStore,
   layerGroupDepth,
   layerGroupMoveability,
@@ -24,15 +26,27 @@ import {
   layerPanelGroupHeaders,
 } from "@geolibre/core";
 import type { EllipsoidId, GeoLibreLayer, LayerGroup } from "@geolibre/core";
-import { getTemporalLayersVersion, subscribeTemporalLayers } from "@geolibre/plugins";
-import { rendererCapabilities, type MapEngine } from "@geolibre/map";
+import { BASEMAP_CONTROL_PLUGIN_ID } from "@geolibre/plugins/plugin-ids";
+import {
+  getTemporalLayersVersion,
+  subscribeTemporalLayers,
+} from "@geolibre/plugins/temporal-layers";
+import { arcgisSceneMode, rendererCapabilities, type MapEngine } from "@geolibre/map";
 import { getIsMobileViewport } from "../../hooks/useIsMobileViewport";
+import { useSideSheet } from "../../hooks/useSideSheet";
 import type { ThemeMode } from "../../hooks/useThemeMode";
 import { usePluginRegistry } from "../../hooks/usePlugins";
 import { useDesktopSettingsStore } from "../../hooks/useDesktopSettings";
+import { useLayoutOptions } from "../../hooks/useLayoutOptions";
+import { entryMenuOffered } from "../../lib/deployment-gates";
 import { isMobile } from "../../lib/is-mobile";
 import { masHidesDataSource } from "../../lib/mas-build";
-import { activeInterfaceProfile, isDataSourceVisible } from "../../lib/ui-profile";
+import {
+  activeInterfaceProfile,
+  isDataSourceVisible,
+  isMenuVisible,
+  isPluginVisible,
+} from "../../lib/ui-profile";
 import { Button, ScrollArea, Separator } from "@geolibre/ui";
 import { Layers, PanelLeftOpen } from "lucide-react";
 import { PasteStyleDialog } from "./PasteStyleDialog";
@@ -40,8 +54,13 @@ import { participantCanEditLayer } from "../../lib/collab-protocol";
 import type { CollaborationApi } from "../../hooks/useCollaboration";
 import { BasemapPickerDialog } from "./BasemapPickerDialog";
 import { LayerPanelPlaceSearch } from "./LayerPanelPlaceSearch";
+import { AppControlsPanel } from "./AppControlsPanel";
 import { useMapCapabilities } from "../../hooks/useMapCapabilities";
-import { ADD_DATA_DIALOG_SOURCES, BACKGROUND_SELECTION_ID } from "./layer-panel/layer-panel-utils";
+import {
+  ADD_DATA_DIALOG_SOURCES,
+  BACKGROUND_SELECTION_ID,
+  emptyLayersHintKey,
+} from "./layer-panel/layer-panel-utils";
 import { BackgroundAppearanceDialog, BackgroundLayerRow } from "./layer-panel/BackgroundLayerRow";
 import { BindTimeSliderDialog } from "./layer-panel/BindTimeSliderDialog";
 import type { LayerActionsMenuShared } from "./layer-panel/LayerActionsMenu";
@@ -138,6 +157,26 @@ export function LayerPanel({
     (s) => activeInterfaceProfile(s.desktopSettings.uiProfile) === "beginner",
   );
   const uiProfile = useDesktopSettingsStore((s) => s.desktopSettings.uiProfile);
+  // The empty-panel hint names the Add data and Plugins menus, so it follows
+  // the same gate TopToolbar applies before rendering them.
+  const deploymentCapabilities = useAppStore((s) => s.deploymentCapabilities);
+  const { viewer } = useLayoutOptions();
+  const emptyHintKey = emptyLayersHintKey({
+    beginner: isBeginnerProfile,
+    canAddData: entryMenuOffered("addData", {
+      viewer,
+      capabilities: deploymentCapabilities,
+      menuVisible: isMenuVisible(uiProfile, "addData"),
+    }),
+    // The hint names Plugins → Basemaps, so the profile must also list that plugin.
+    canAddBasemaps:
+      entryMenuOffered("plugins", {
+        viewer,
+        capabilities: deploymentCapabilities,
+        menuVisible: isMenuVisible(uiProfile, "plugins"),
+      }) && isPluginVisible(uiProfile, BASEMAP_CONTROL_PLUGIN_ID),
+  });
+
   const compactLayerList = useDesktopSettingsStore(
     (s) => s.desktopSettings.layout.compactLayerList,
   );
@@ -172,6 +211,14 @@ export function LayerPanel({
   // rather than only reported by the map's error banner once it is visible.
   // eslint-disable-next-line local/no-renderer-kind-checks -- selects the engine's layer support table
   const mapboxPrimary = useAppStore((s) => s.primaryRenderer === "mapbox");
+  const arcgisScene = useAppStore(
+    (s) =>
+      arcgisSceneMode(
+        s.preferences.map.projection,
+        s.preferences.map.terrainEnabled,
+        normalizeArcgisWkid(s.preferences.map.arcgisWkid) !== undefined,
+      ) !== "2d",
+  );
   // Same for the ArcGIS view's support table.
   // eslint-disable-next-line local/no-renderer-kind-checks -- selects the engine's layer support table
   const arcgisPrimary = useAppStore((s) => s.primaryRenderer === "arcgis");
@@ -184,7 +231,7 @@ export function LayerPanel({
   const selectedFeatureCount = useAppStore((s) => s.selectedFeatureIds.length);
   // Select by Location needs a second layer to compare against (see EditMenu).
   const hasTwoSelectableLayers = useAppStore(
-    (s) => s.layers.filter((layer) => (layer.geojson?.features?.length ?? 0) > 0).length >= 2,
+    (s) => s.layers.filter((layer) => getLayerFeatureCount(layer) > 0).length >= 2,
   );
   const identifyLayerId = useAppStore((s) => s.identifyLayerId);
   const basemapVisible = useAppStore((s) => s.basemapVisible);
@@ -292,6 +339,8 @@ export function LayerPanel({
     setLayersPanelCollapsed(isCollapsed);
     return () => setLayersPanelCollapsed(false);
   }, [isCollapsed]);
+  // On a narrow viewport, fold back to the rail when Style opens after us.
+  useSideSheet("layers", isCollapsed, setIsCollapsed);
   const prevAutoCollapse = useRef<boolean | null>(null);
   const collapsedBeforeAuto = useRef(internalCollapsed);
   useEffect(() => {
@@ -571,9 +620,7 @@ export function LayerPanel({
         // targets.
       >
         {layers.length === 0 && (
-          <p className="px-4 pb-2 pt-6 text-xs text-muted-foreground">
-            {isBeginnerProfile ? t("layers.emptyBeginner") : t("layers.empty")}
-          </p>
+          <p className="px-4 pb-2 pt-6 text-xs text-muted-foreground">{t(emptyHintKey)}</p>
         )}
         {/* Rows, group headers and the Background card are listitems carrying
             their nesting depth as aria-level. */}
@@ -621,6 +668,7 @@ export function LayerPanel({
                     cesiumPrimary={cesiumPrimary}
                     mapboxPrimary={mapboxPrimary}
                     arcgisPrimary={arcgisPrimary}
+                    arcgisScene={arcgisScene}
                     deckOverlay={capabilities.deckOverlay}
                     canEditLayer={canEditLayer}
                     onOpenMetadata={metadata.openMetadata}
@@ -645,6 +693,11 @@ export function LayerPanel({
           />
         </div>
       </ScrollArea>
+      <AppControlsPanel
+        mapControllerRef={mapControllerRef}
+        editable
+        className="max-h-[min(22rem,42vh)] overflow-y-auto"
+      />
       <Separator />
       <LayerPanelPlaceSearch mapControllerRef={mapControllerRef} />
       <BasemapPickerDialog open={basemapPickerOpen} onOpenChange={setBasemapPickerOpen} />

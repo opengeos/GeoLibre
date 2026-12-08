@@ -2,19 +2,10 @@ import type { App } from "@modelcontextprotocol/ext-apps";
 import type { AddProtocolAction, RequestTransformFunction } from "maplibre-gl";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { z } from "zod";
-import { createInstance } from "i18next";
 import { createElement, Map as MapIcon } from "lucide";
-import { mcpPreview } from "../../geolibre-desktop/src/i18n/locales/en.json";
+import { onPreviewLocaleChange, previewI18n } from "./preview-i18n";
 
-const consentI18n = createInstance();
-void consentI18n.init({
-  lng: "en",
-  fallbackLng: "en",
-  initAsync: false,
-  resources: { en: { translation: { mcpPreview } } },
-  interpolation: { escapeValue: false },
-});
-const t = consentI18n.getFixedT("en", "translation", "mcpPreview.networkConsent");
+const t = previewI18n.getFixedT(null, "translation", "mcpPreview.networkConsent");
 
 const PREFIX = "geolibre-preview://";
 const MAX_BYTES = 4 * 1024 * 1024;
@@ -27,15 +18,55 @@ const resourceSchema = z.object({
   mimeType: z.string().min(1),
   cacheControl: z.string().optional(),
   expires: z.string().optional(),
+  rangeStart: z.number().int().nonnegative().optional(),
+  totalSize: z.number().int().nonnegative().optional(),
 });
+
+/** Bytes one {@link NetworkConsent.fetchRange} call returns. */
+export interface PreviewRange {
+  data: ArrayBuffer;
+  /** The resource's full size, when the server reported it. */
+  totalSize?: number;
+  cacheControl?: string;
+  expires?: string;
+}
 
 export type PreviewToolTransport = App["callServerTool"];
 
 export interface NetworkConsent {
   transformRequest: RequestTransformFunction;
   load: AddProtocolAction;
+  /**
+   * Read `length` bytes at `offset` through the same consent and grant path as
+   * {@link load}. A read larger than the server's 4 MiB response cap is split
+   * into several requests. Used for PMTiles archives and Cloud Optimized
+   * GeoTIFFs, which are read by HTTP range rather than whole.
+   */
+  fetchRange(
+    url: string,
+    offset: number,
+    length: number,
+    signal?: AbortSignal,
+  ): Promise<PreviewRange>;
+  /**
+   * Fetch and parse a bounded JSON resource (up to 4 MiB) through the same
+   * consent, origin-grant, and Python server fetch path as {@link load}.
+   * Used for remote GeoJSON layers and public ArcGIS REST queries/metadata.
+   */
+  fetchJson(url: string, signal?: AbortSignal): Promise<unknown>;
+  /** Origins currently declined by the user in this preview session. */
+  getBlockedOrigins(): string[];
+  /**
+   * Open the consent dialog to let the user review and optionally allow
+   * previously blocked origins in this session. Returns true if blocked
+   * origins were allowed.
+   */
+  reviewBlockedOrigins(): Promise<boolean>;
   dispose(): Promise<void>;
 }
+
+/** The largest single range the Python server returns (its response cap). */
+export const MAX_RANGE_BYTES = MAX_BYTES;
 
 export async function closeMapPreview(
   previewId: string,
@@ -125,6 +156,7 @@ export function createNetworkConsent(
   callServerTool: PreviewToolTransport,
   onUnsupported: (message: string) => void,
   initialOrigins: readonly string[],
+  onStateChange?: () => void,
 ): NetworkConsent {
   if (!previewId)
     throw new Error(
@@ -152,9 +184,32 @@ export function createNetworkConsent(
   const lifecycle = new AbortController();
   let disposal: Promise<void> | undefined;
   let previousFocus: HTMLElement | null = null;
+  let reviewing: { promise: Promise<boolean>; resolve: (allowed: boolean) => void } | null = null;
+
+  function getBlockedOrigins(): string[] {
+    const blocked: string[] = [];
+    for (const origin of origins) {
+      if (decisions.get(origin) === false) blocked.push(origin);
+    }
+    return blocked;
+  }
 
   function decideAll(allowed: boolean): void {
     if (lifecycle.signal.aborted) return;
+    if (reviewing && pending.size === 0) {
+      const activeReview = reviewing;
+      reviewing = null;
+      if (allowed) {
+        // Flip only blocked origins currently displayed in this session.
+        for (const origin of origins) {
+          if (decisions.get(origin) === false) decisions.set(origin, true);
+        }
+      }
+      showPrompt();
+      onStateChange?.();
+      activeReview.resolve(allowed);
+      return;
+    }
     // Consent covers the displayed project origins, even if their requests have
     // not started yet. Never approve an origin discovered after this decision.
     for (const origin of origins) {
@@ -162,17 +217,28 @@ export function createNetworkConsent(
     }
     for (const [origin, entry] of pending) entry.resolve(decisions.get(origin) === true);
     pending.clear();
+    // If a blocked-origins review was interrupted by a new pending origin,
+    // cancel the stale review cleanly without silently unblocking earlier blocks.
+    let interruptedReview: { resolve: (allowed: boolean) => void } | null = null;
+    if (reviewing) {
+      interruptedReview = reviewing;
+      reviewing = null;
+    }
     showPrompt();
+    onStateChange?.();
+    interruptedReview?.resolve(false);
   }
 
   function showPrompt(): void {
+    const isReviewMode = reviewing !== null && pending.size === 0;
+    const shouldShow = pending.size > 0 || isReviewMode;
     const wasOpen = !panel.hidden && panel.childElementCount > 0;
     const focusedAction = (document.activeElement as HTMLElement | null)?.dataset.consentAction;
-    if (!wasOpen && pending.size) {
+    if (!wasOpen && shouldShow) {
       previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     }
     panel.replaceChildren();
-    panel.hidden = pending.size === 0;
+    panel.hidden = !shouldShow;
     if (panel.hidden) {
       if (wasOpen) previousFocus?.focus();
       return;
@@ -191,19 +257,20 @@ export function createNetworkConsent(
     label.textContent = t("previewLabel");
     const title = document.createElement("h2");
     title.id = "consent-title";
-    title.textContent = t("title");
+    title.textContent = t(isReviewMode ? "reviewTitle" : "title");
     heading.append(label, title);
     header.append(mark, heading);
     const description = document.createElement("p");
     description.id = "consent-description";
     description.className = "consent-description";
-    description.textContent = t("description");
+    description.textContent = t(isReviewMode ? "reviewDescription" : "description");
+    const visibleOrigins = isReviewMode ? getBlockedOrigins() : [...origins];
     const count = document.createElement("p");
     count.className = "consent-count";
-    count.textContent = t("servers", { count: origins.size });
+    count.textContent = t("servers", { count: visibleOrigins.length });
     const list = document.createElement("ul");
     list.className = "consent-origins";
-    for (const origin of origins) {
+    for (const origin of visibleOrigins) {
       const item = document.createElement("li");
       const address = document.createElement("code");
       address.dir = "ltr";
@@ -231,18 +298,36 @@ export function createNetworkConsent(
     const block = document.createElement("button");
     block.type = "button";
     block.dataset.consentAction = "block";
-    block.textContent = t("blockAll");
+    block.textContent = t(isReviewMode ? "keepBlocked" : "blockAll");
     block.addEventListener("click", () => decideAll(false));
     const allow = document.createElement("button");
     allow.type = "button";
     allow.dataset.consentAction = "allow";
     allow.className = "consent-allow";
-    allow.textContent = t("allowAll");
+    allow.textContent = t(isReviewMode ? "allowBlocked" : "allowAll");
     allow.addEventListener("click", () => decideAll(true));
     actions.append(block, allow);
     card.append(header, description, count, list, privacy, scope, actions);
     panel.append(card);
     (focusedAction === "allow" ? allow : block).focus();
+  }
+
+  const unsubscribeLocale = onPreviewLocaleChange(() => {
+    if (!panel.hidden) showPrompt();
+  });
+
+  function reviewBlockedOrigins(): Promise<boolean> {
+    if (lifecycle.signal.aborted || pending.size > 0 || getBlockedOrigins().length === 0) {
+      return Promise.resolve(false);
+    }
+    if (reviewing) return reviewing.promise;
+    let resolve!: (allowed: boolean) => void;
+    const promise = new Promise<boolean>((done) => {
+      resolve = done;
+    });
+    reviewing = { promise, resolve };
+    showPrompt();
+    return promise;
   }
 
   function onKeyDown(event: KeyboardEvent): void {
@@ -297,7 +382,7 @@ export function createNetworkConsent(
     signal.throwIfAborted();
     if (!allowed)
       throw new Error(
-        `Fetching from ${origin} was declined. Reopen the preview to change this choice.`,
+        `Fetching from ${origin} was declined. Review blocked connections or reopen the preview to change this choice.`,
       );
   }
 
@@ -377,43 +462,119 @@ export function createNetworkConsent(
     throw new Error(`This preview cannot fetch ${url.protocol} resources.`);
   };
 
+  /** One consented `fetch_map_resource` call, optionally for a byte range. */
+  async function fetchResource(
+    url: URL,
+    signal: AbortSignal,
+    range?: { offset: number; length: number },
+  ): Promise<{ bytes: ArrayBuffer; resource: z.infer<typeof resourceSchema> }> {
+    await approve(url.origin, signal);
+    const grant = await getGrant(url.origin, signal);
+    signal.throwIfAborted();
+    const result = await abortable(
+      callServerTool(
+        {
+          name: "fetch_map_resource",
+          arguments: { preview_id: previewId, grant, url: url.href, ...range },
+        },
+        { signal },
+      ),
+      signal,
+    );
+    signal.throwIfAborted();
+    const parsed = resourceSchema.safeParse(toolPayload(result));
+    if (!parsed.success)
+      throw new Error(
+        "The server returned invalid resource data. Reopen the preview or update the GeoLibre MCP server.",
+      );
+    if (range && parsed.data.rangeStart !== range.offset) throw new Error(t("unexpectedByteRange"));
+    return { bytes: decodeResource(parsed.data.data), resource: parsed.data };
+  }
+
+  function remoteUrl(value: string): URL {
+    const url = parseUrl(value);
+    if (url.protocol !== "http:" && url.protocol !== "https:")
+      throw new Error(`This preview cannot fetch ${url.protocol} resources.`);
+    return url;
+  }
+
+  const fetchRange: NetworkConsent["fetchRange"] = async (value, offset, length, outer) => {
+    const signal = outer ? AbortSignal.any([outer, lifecycle.signal]) : lifecycle.signal;
+    signal.throwIfAborted();
+    const url = remoteUrl(value);
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 1)
+      throw new Error(t("invalidByteRange"));
+    try {
+      const chunks: Uint8Array[] = [];
+      let received = 0;
+      let totalSize: number | undefined;
+      let headers: { cacheControl?: string; expires?: string } = {};
+      while (received < length) {
+        const want = Math.min(MAX_RANGE_BYTES, length - received);
+        const { bytes, resource } = await fetchResource(url, signal, {
+          offset: offset + received,
+          length: want,
+        });
+        totalSize = resource.totalSize ?? totalSize;
+        headers = {
+          cacheControl: resource.cacheControl,
+          expires: resource.expires,
+        };
+        if (bytes.byteLength > want) throw new Error(t("excessRangeBytes"));
+        chunks.push(new Uint8Array(bytes));
+        received += bytes.byteLength;
+        // A server may return a partial chunk before EOF. Keep filling the
+        // requested range until it reports EOF or the known resource ends.
+        if (bytes.byteLength === 0 || (totalSize !== undefined && offset + received >= totalSize))
+          break;
+      }
+      const data = new Uint8Array(received);
+      let position = 0;
+      for (const chunk of chunks) {
+        data.set(chunk, position);
+        position += chunk.byteLength;
+      }
+      return { data: data.buffer, totalSize, ...headers };
+    } catch (error) {
+      signal.throwIfAborted();
+      throw new Error(`Could not fetch from ${url.origin}: ${safeReason(error)}`);
+    }
+  };
+
+  const fetchJson: NetworkConsent["fetchJson"] = async (value, outer) => {
+    const signal = outer ? AbortSignal.any([outer, lifecycle.signal]) : lifecycle.signal;
+    signal.throwIfAborted();
+    const url = remoteUrl(value);
+    try {
+      const { bytes } = await fetchResource(url, signal);
+      signal.throwIfAborted();
+      try {
+        return JSON.parse(new TextDecoder().decode(bytes));
+      } catch {
+        throw new Error(t("invalidJsonResource"));
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      throw new Error(`Could not fetch from ${url.origin}: ${safeReason(error)}`);
+    }
+  };
+
   const load: AddProtocolAction = async (request, controller) => {
     const signal = AbortSignal.any([controller.signal, lifecycle.signal]);
     signal.throwIfAborted();
     if (!request.url.startsWith(PREFIX))
       throw new Error("The preview resource protocol is invalid.");
-    const url = parseUrl(request.url.slice(PREFIX.length));
-    if (url.protocol !== "http:" && url.protocol !== "https:")
-      throw new Error(`This preview cannot fetch ${url.protocol} resources.`);
+    const url = remoteUrl(request.url.slice(PREFIX.length));
     if ((request.method && request.method !== "GET") || request.body != null)
       throw new Error(`The preview supports only public GET resources from ${url.origin}.`);
     try {
-      await approve(url.origin, signal);
-      const grant = await getGrant(url.origin, signal);
-      signal.throwIfAborted();
-      const result = await abortable(
-        callServerTool(
-          {
-            name: "fetch_map_resource",
-            arguments: { preview_id: previewId, grant, url: url.href },
-          },
-          { signal },
-        ),
-        signal,
-      );
-      signal.throwIfAborted();
-      const parsed = resourceSchema.safeParse(toolPayload(result));
-      if (!parsed.success)
-        throw new Error(
-          "The server returned invalid resource data. Reopen the preview or update the GeoLibre MCP server.",
-        );
-      const bytes = decodeResource(parsed.data.data);
+      const { bytes, resource } = await fetchResource(url, signal);
       let data = request.type === "string" ? new TextDecoder().decode(bytes) : bytes;
       if (request.type === "json") {
         try {
           data = JSON.parse(new TextDecoder().decode(bytes));
         } catch {
-          throw new Error("The server resource is not valid JSON. Check the public resource URL.");
+          throw new Error(t("invalidJsonResource"));
         }
       }
       // MapLibre video sources assign <source src> directly and bypass request
@@ -449,7 +610,11 @@ export function createNetworkConsent(
             );
         }
       }
-      return { data, cacheControl: parsed.data.cacheControl, expires: parsed.data.expires };
+      return {
+        data,
+        cacheControl: resource.cacheControl,
+        expires: resource.expires,
+      };
     } catch (error) {
       signal.throwIfAborted();
       throw new Error(`Could not fetch from ${url.origin}: ${safeReason(error)}`);
@@ -459,9 +624,19 @@ export function createNetworkConsent(
   return {
     transformRequest,
     load,
+    fetchRange,
+    fetchJson,
+    getBlockedOrigins,
+    reviewBlockedOrigins,
     dispose(): Promise<void> {
       if (disposal) return disposal;
       lifecycle.abort(new DOMException("Preview closed", "AbortError"));
+      unsubscribeLocale();
+      if (reviewing) {
+        const activeReview = reviewing;
+        reviewing = null;
+        activeReview.resolve(false);
+      }
       for (const entry of pending.values()) entry.resolve(false);
       pending.clear();
       decisions.clear();

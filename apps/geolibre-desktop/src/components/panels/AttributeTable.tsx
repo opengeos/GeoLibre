@@ -3,44 +3,56 @@ import {
   isReadOnlyAttributeLayer,
   isVectorControlAttributeSource,
 } from "../../lib/attribute-table-source";
-import type { TFunction } from "i18next";
+import {
+  filterAttributeRowsByColumns,
+  hasActiveColumnFilter,
+  matchesColumnFilter,
+  sortAttributeRows,
+  toggleMultiSort,
+  type ColumnFilterSpec,
+  type SortSpec,
+} from "../../lib/attribute-table-ops";
+import { AttributeBulkEditDialog, ColumnFilterBar } from "./AttributeBulkEditDialog";
 import { useTranslation } from "react-i18next";
 import {
-  attributeLinkUrl,
-  coerceAttributeFormValue,
-  currentEditorIdentity,
   editorTrackingFieldNames,
   ensureEditorTrackingFields,
+  getGeoArrowFeature,
+  getGeoArrowFeatureProperties,
+  hasLayerVectorData,
   isDuckDBQueryLayer,
-  mergeAttributeFormConfigs,
-  stampFeaturePropertiesEditorTracking,
+  resolveLayerGeoArrow,
   useAppStore,
-  validateAttributeFormValues,
-  excludeHiddenFieldsFromGeojson,
   resolveLayerCapabilities,
-  type AttributeFormConfig,
-  type AttributeFormFieldConfig,
-  type AttributeFormFieldError,
-  type EditorTrackingStampOptions,
+  type AttributeTableDrafts as AttributeDrafts,
+  type AttributeTableDraftTarget,
+  type GeoArrowBatch,
   type GeoLibreLayer,
   useLayer,
 } from "@geolibre/core";
 import {
-  arcGISAttachmentObjectId,
-  arcGISAttachmentSupport,
-  arcGISAttributeConstraints,
-  blocksArcGISEdit,
-  type ArcGISContingencyCheck,
-  arcGISLayerHasPendingEdits,
-  arcGISRelatedParentObjectId,
-  arcGISRelationships,
-  getDuckDBLayerRows,
-  getVectorLayerGeoJSON,
+  SKETCHES_SOURCE_KIND,
   getGeometryEditTargetLayerId,
   subscribeGeometryEdit,
-  updateDuckDBLayerRows,
-  type DuckDBAttributeRow,
-} from "@geolibre/plugins";
+} from "@geolibre/plugins/geo-editor-state";
+import {
+  stripEditorProperties,
+  isInternalEditorProperty,
+} from "@geolibre/plugins/geo-editor-view-import";
+import {
+  arcGISAttachmentObjectId,
+  arcGISAttachmentSupport,
+} from "@geolibre/plugins/arcgis-attachments";
+import {
+  arcGISAttributeConstraints,
+  arcGISLayerHasPendingEdits,
+} from "@geolibre/plugins/arcgis-layer";
+import {
+  arcGISRelatedParentObjectId,
+  arcGISRelationships,
+} from "@geolibre/plugins/arcgis-related-records";
+import { getDuckDBLayerRows } from "@geolibre/plugins/maplibre-duckdb";
+import { getVectorLayerGeoJSON } from "@geolibre/plugins/maplibre-vector";
 import type { MapEngine } from "@geolibre/map";
 import type { GeoJSONSource } from "maplibre-gl";
 import {
@@ -56,17 +68,12 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
   Input,
-  Label,
-  ScrollArea,
   Select,
-  Textarea,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
 } from "@geolibre/ui";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Feature, FeatureCollection } from "geojson";
@@ -80,7 +87,9 @@ import {
   Columns3,
   Download,
   EyeOff,
+  Filter,
   LayoutDashboard,
+  LayoutList,
   MoreHorizontal,
   MousePointerSquareDashed,
   Network,
@@ -89,6 +98,7 @@ import {
   PanelBottomClose,
   PanelBottomOpen,
   Plus,
+  Replace,
   RefreshCw,
   RotateCcw,
   Save,
@@ -102,7 +112,6 @@ import {
 } from "lucide-react";
 import {
   type MouseEvent as ReactMouseEvent,
-  type ReactNode,
   type RefObject,
   useEffect,
   useMemo,
@@ -115,454 +124,123 @@ import { isRefreshableLayer } from "../../lib/layer-refresh";
 import { isLocalFileLayer } from "../../lib/local-file-watch";
 import type { LayerRefreshStatus } from "./layer-panel/layer-panel-utils";
 import {
-  addColumn,
-  calculateField,
-  deleteColumn,
   getColumnSettings,
   hiddenColumns,
-  moveColumn,
-  showAllColumns,
-  toggleColumnHidden,
-  renameColumn,
   visibleColumns,
-  type ColumnMoveDirection,
   type NewColumnType,
-  inferColumnTypes,
+  attributeValuesMatchQuery,
+  numericColumnSet,
 } from "../../lib/attribute-columns";
-import {
-  coerceComputedValue,
-  compileExpression,
-  EXPRESSION_HELPERS,
-  fieldReference,
-  type CalcOutputType,
-} from "../../lib/attribute-expression";
-import { attributeFormErrorMessage } from "../../lib/attribute-form-messages";
+import { type CalcOutputType } from "../../lib/attribute-expression";
+import { useResolvedAttributeForm } from "../../hooks/useResolvedAttributeForm";
 import { coerceNumericStringRows, pickAnalysisRows } from "../../lib/attribute-charts";
 import { computeRowSelection } from "../../lib/attribute-selection";
-import { registerPendingAttributeDrafts } from "../../lib/attribute-draft-commit";
 import { RESERVED_PROPERTY_KEYS } from "../../lib/field-collection";
-import {
-  AREA_UNITS,
-  detectGeometryFamilies,
-  DISTANCE_UNITS,
-  UNIT_SYMBOLS,
-  type GeometryMetric,
-} from "../../lib/geometry-measure";
+import { type GeometryMetric } from "../../lib/geometry-measure";
 import { AttributeChartDialog } from "./AttributeChartDialog";
 import { AttributeStatsDialog } from "./AttributeStatsDialog";
 import { ColumnExplorerDialog } from "./ColumnExplorerDialog";
 import { ArcGISAttachmentsDialog } from "./ArcGISAttachmentsDialog";
 import { ArcGISRelatedRecordsDialog } from "./ArcGISRelatedRecordsDialog";
+import { geojsonVectorSourceId, layerSupportsPolylineExport } from "../../lib/vector-export";
 import {
-  exportVectorLayer,
-  formatAttributeValue,
-  geojsonVectorSourceId,
-  kmlExportErrorMessage,
-  layerSupportsPolylineExport,
-  sanitizeExportFileName,
-  shapefileFieldWarnings,
-  type VectorExportFormat,
-} from "../../lib/vector-export";
-import { PANEL_RESIZE_END_EVENT, PANEL_RESIZE_START_EVENT } from "../../lib/panel-resize";
-import { openExternalLink } from "../../lib/open-external";
+  type AttributeTableRow,
+  isInvalidObjectDraft,
+  draftTargetJson,
+  getAttributeDraftRow,
+  hasDraftEdits,
+  makeRowFormResolver,
+  computeFormDraftErrors,
+  type ContingencyContext,
+  contingencyNotices,
+  duckDBRowsToAttributeRows,
+} from "./attribute-table/attribute-drafts";
+import { FieldCalculatorDialog } from "./attribute-table/FieldCalculatorDialog";
+import { AddFieldDialog } from "./attribute-table/AddFieldDialog";
+import {
+  type SortDirection,
+  type SortKey,
+  VERTICAL_SCROLLBAR_GUTTER,
+} from "./attribute-table/table-layout";
+import { AttributeTableGrid } from "./attribute-table/AttributeTableGrid";
+import { useFieldCalculator } from "./attribute-table/useFieldCalculator";
+import { useColumnManagement } from "./attribute-table/useColumnManagement";
+import { useAttributeEditing } from "./attribute-table/useAttributeEditing";
+import {
+  type ColumnWidths,
+  DEFAULT_FEATURE_ID_COLUMN_WIDTH,
+  DEFAULT_ATTRIBUTE_COLUMN_WIDTH,
+  ESTIMATED_ROW_HEIGHT,
+  ATTRIBUTE_TABLE_CHROME_HEIGHT,
+  DEFAULT_TABLE_HEIGHT,
+} from "./attribute-table/table-sizes";
+import { useTableResize } from "./attribute-table/useTableResize";
 
-type SortDirection = "asc" | "desc";
-type SortKey = "__featureId" | string;
-type ColumnWidths = Record<string, number>;
-type AttributeDrafts = Record<string, Record<string, string>>;
-type AttributeTableRow = {
-  featureId: string;
-  properties: Record<string, unknown>;
-};
+const EMPTY_DRAFTS: AttributeDrafts = {};
+
+/**
+ * Lazy `ReadonlyMap` over a columnar {@link GeoArrowBatch} that materializes a
+ * full GeoJSON `Feature` (including geometry) only for rows actually requested
+ * via `.get(featureId)`, avoiding O(N) geometry reconstruction while browsing
+ * or editing single rows in large dataset-backed layers.
+ */
+function createLazyGeoArrowFeatureMap(
+  batch: GeoArrowBatch,
+  rows: readonly { featureId: string }[],
+): ReadonlyMap<string, Feature> {
+  const indexById = new Map<string, number>();
+  for (let i = 0; i < rows.length; i++) {
+    indexById.set(rows[i].featureId, i);
+  }
+  const cache = new Map<string, Feature>();
+  const getFeature = (featureId: string): Feature | undefined => {
+    const cached = cache.get(featureId);
+    if (cached) return cached;
+    const index = indexById.get(featureId);
+    if (index === undefined) return undefined;
+    const feature = getGeoArrowFeature(batch, index) as Feature | null;
+    if (!feature) return undefined;
+    cache.set(featureId, feature);
+    return feature;
+  };
+  return {
+    get size() {
+      return indexById.size;
+    },
+    has(featureId: string) {
+      return indexById.has(featureId);
+    },
+    get: getFeature,
+    forEach(callbackfn, thisArg) {
+      for (const featureId of indexById.keys()) {
+        const feature = getFeature(featureId);
+        if (feature) callbackfn.call(thisArg, feature, featureId, this);
+      }
+    },
+    *entries(): MapIterator<[string, Feature]> {
+      for (const featureId of indexById.keys()) {
+        const feature = getFeature(featureId);
+        if (feature) yield [featureId, feature];
+      }
+    },
+    keys() {
+      return indexById.keys();
+    },
+    *values(): MapIterator<Feature> {
+      for (const featureId of indexById.keys()) {
+        const feature = getFeature(featureId);
+        if (feature) yield feature;
+      }
+    },
+    [Symbol.iterator]() {
+      return this.entries();
+    },
+  };
+}
 
 /** Reserved inline-image property keys (photo thumbnail + full-resolution) that
  * hold data URLs, so they are hidden from the attribute table's columns. */
 const RESERVED_IMAGE_KEYS = new Set<string>(RESERVED_PROPERTY_KEYS);
-
-const DEFAULT_FEATURE_ID_COLUMN_WIDTH = 72;
-const DEFAULT_ATTRIBUTE_COLUMN_WIDTH = 160;
-const MIN_FEATURE_ID_COLUMN_WIDTH = 48;
-const MAX_FEATURE_ID_COLUMN_WIDTH = 180;
-const MIN_ATTRIBUTE_COLUMN_WIDTH = 72;
-const MAX_ATTRIBUTE_COLUMN_WIDTH = 520;
-// Estimated row height used to size the virtualizer before real rows are
-// measured. View-mode rows are ~37px; edit-mode rows (with an Input) are taller
-// and are corrected by measureElement once rendered.
-const ESTIMATED_ROW_HEIGHT = 37;
-/** Sticky header plus horizontal scrollbar: the table's non-row height, in px. */
-const ATTRIBUTE_TABLE_CHROME_HEIGHT = 58;
-// Tall enough to keep a few rows visible when the toolbar wraps on laptop widths.
-const DEFAULT_TABLE_HEIGHT = 240;
-const MIN_TABLE_HEIGHT = 96;
-const MAX_TABLE_HEIGHT = 520;
-
-function compareAttributeValues(a: unknown, b: unknown): number {
-  if (a == null && b == null) return 0;
-  if (a == null) return -1;
-  if (b == null) return 1;
-
-  if (typeof a === "number" && typeof b === "number") return a - b;
-
-  const aNumber = Number(a);
-  const bNumber = Number(b);
-  if (Number.isFinite(aNumber) && Number.isFinite(bNumber)) {
-    return aNumber - bNumber;
-  }
-
-  return String(a).localeCompare(String(b), undefined, {
-    numeric: true,
-    sensitivity: "base",
-  });
-}
-
-function parseAttributeDraft(draft: string, previousValue: unknown, columnType?: string): unknown {
-  if (draft.trim() === "") return null;
-
-  // An empty cell carries no type of its own, so fall back to what the rest of
-  // the column holds; only a column with no values anywhere keeps the raw string.
-  if (previousValue == null) {
-    if (columnType === "number") {
-      const nextValue = Number(draft);
-      return Number.isFinite(nextValue) ? nextValue : draft;
-    }
-    if (columnType === "boolean") {
-      const normalized = draft.trim().toLowerCase();
-      if (normalized === "true") return true;
-      if (normalized === "false") return false;
-      return draft;
-    }
-    return draft;
-  }
-
-  if (typeof previousValue === "number") {
-    const nextValue = Number(draft);
-    return Number.isFinite(nextValue) ? nextValue : draft;
-  }
-
-  if (typeof previousValue === "boolean") {
-    const normalized = draft.trim().toLowerCase();
-    if (normalized === "true") return true;
-    if (normalized === "false") return false;
-    return draft;
-  }
-
-  if (typeof previousValue === "object") {
-    try {
-      return JSON.parse(draft);
-    } catch {
-      return draft;
-    }
-  }
-
-  return draft;
-}
-
-function isInvalidObjectDraft(draft: string, previousValue: unknown): boolean {
-  if (typeof previousValue !== "object" || previousValue == null) return false;
-  if (draft.trim() === "") return false;
-  try {
-    JSON.parse(draft);
-    return false;
-  } catch {
-    return true;
-  }
-}
-
-function hasDraftEdits(drafts: AttributeDrafts): boolean {
-  return Object.values(drafts).some((columns) => Object.keys(columns).length > 0);
-}
-
-/**
- * The effective Attribute Form for one record: the layer's designer config
- * merged with the constraints its data service publishes for that record
- * (ArcGIS domains, which can depend on the record's type/subtype).
- */
-interface RowForm {
-  form?: AttributeFormConfig;
-  fields: Map<string, AttributeFormFieldConfig>;
-  /** Service-published constraints, enforced even on fields the form hides. */
-  serviceForm?: AttributeFormConfig;
-  /** Field whose value selects the record's service constraints. */
-  selectorField?: string;
-}
-
-type RowFormResolver = (properties: Record<string, unknown>) => RowForm;
-
-const EMPTY_ROW_FORM: RowForm = { fields: new Map() };
-
-function toRowForm(
-  form: AttributeFormConfig | undefined,
-  serviceForm?: AttributeFormConfig,
-  selectorField?: string,
-): RowForm {
-  if (!form?.fields.length) return EMPTY_ROW_FORM;
-  return {
-    form,
-    fields: new Map(form.fields.map((entry) => [entry.field, entry])),
-    serviceForm,
-    selectorField,
-  };
-}
-
-/**
- * The options of a coded-value cell. When field groups govern the field, the
- * values that fit the rest of the row come first and the others follow in a
- * second group: nothing is hidden, so a row is never stuck without a way to
- * correct another field first.
- */
-function valueMapOptions(
-  valueMap: NonNullable<AttributeFormFieldConfig["valueMap"]>,
-  fits: ((value: unknown) => boolean) | undefined,
-  t: TFunction,
-): ReactNode {
-  const option = (entry: (typeof valueMap)[number]) => (
-    <option key={entry.value} value={entry.value}>
-      {entry.label ?? entry.value}
-    </option>
-  );
-  if (!fits) return valueMap.map(option);
-  const fitting = valueMap.filter((entry) => fits(entry.value));
-  if (fitting.length === valueMap.length) return valueMap.map(option);
-  const others = valueMap.filter((entry) => !fits(entry.value));
-  return (
-    <>
-      {fitting.length ? (
-        <optgroup label={t("contingentValues.fitting")}>{fitting.map(option)}</optgroup>
-      ) : null}
-      <optgroup label={t("contingentValues.others")}>{others.map(option)}</optgroup>
-    </>
-  );
-}
-
-/**
- * Build the per-record form resolver. Without service constraints every row
- * shares the designer form. Otherwise rows are merged once per distinct
- * service form, which the ArcGIS adapter memoizes per type/subtype value.
- */
-function makeRowFormResolver(
-  attributeForm: AttributeFormConfig | undefined,
-  constraints: ReturnType<typeof arcGISAttributeConstraints>,
-): RowFormResolver {
-  const plain = toRowForm(attributeForm);
-  if (!constraints) return () => plain;
-  const merged = new Map<AttributeFormConfig | undefined, RowForm>();
-  return (properties) => {
-    const service = constraints.formFor(properties);
-    let rowForm = merged.get(service);
-    if (!rowForm) {
-      rowForm = service
-        ? toRowForm(
-            mergeAttributeFormConfigs(attributeForm, service),
-            service,
-            constraints.subtypeField,
-          )
-        : plain;
-      merged.set(service, rowForm);
-    }
-    return rowForm;
-  };
-}
-
-/**
- * Apply one row's drafts to its properties. Coercion depends on the row's
- * form, which can depend on a drafted type/subtype, so a row whose drafts
- * select different constraints is coerced again under them.
- */
-function draftCandidate(
-  properties: Record<string, unknown>,
-  rowDrafts: Record<string, string>,
-  formForRow: RowFormResolver,
-  columnTypes?: ReturnType<typeof inferColumnTypes>,
-): { candidate: Record<string, unknown>; rowForm: RowForm } {
-  const coerce = (rowForm: RowForm) => {
-    const candidate = { ...properties };
-    for (const [column, draft] of Object.entries(rowDrafts)) {
-      const previousValue = properties[column];
-      // Skip drafts that are invalid JSON for an object-typed cell so we never
-      // persist or export a type-corrupted value; the existing value is kept.
-      if (isInvalidObjectDraft(draft, previousValue)) continue;
-      // A column with an Attribute Form widget coerces by widget type (a
-      // number widget stores a number even into a previously-null cell);
-      // unconfigured columns keep the previous-value type inference.
-      const config = rowForm.fields.get(column);
-      candidate[column] = config
-        ? coerceAttributeFormValue(config, draft)
-        : parseAttributeDraft(draft, previousValue, columnTypes?.get(column));
-    }
-    return candidate;
-  };
-  let rowForm = formForRow(properties);
-  let candidate = coerce(rowForm);
-  const next = formForRow(candidate);
-  if (next !== rowForm) {
-    rowForm = next;
-    candidate = coerce(rowForm);
-  }
-  return { candidate, rowForm };
-}
-
-function applyDraftsToFeatures(
-  features: Feature[],
-  drafts: AttributeDrafts,
-  formForRow: RowFormResolver,
-  tracking?: EditorTrackingStampOptions,
-): Feature[] {
-  // Derived from the whole collection, so an edit to an empty cell adopts the
-  // column's type rather than the cell's (absent) one.
-  const columnTypes = inferColumnTypes(features.map((feature) => feature.properties));
-  return features.map((feature, index) => {
-    const featureId = String(feature.id ?? index);
-    const rowDrafts = drafts[featureId];
-    if (!rowDrafts) return feature;
-
-    let properties = draftCandidate(
-      feature.properties ?? {},
-      rowDrafts,
-      formForRow,
-      columnTypes,
-    ).candidate;
-
-    // Only the rows that carried a draft reach here, so this stamps exactly the
-    // features the user edited. Passed only on save — the export preview runs
-    // the same transform and must not record an edit that never happened.
-    if (tracking) {
-      properties = stampFeaturePropertiesEditorTracking(properties, "update", tracking);
-    }
-
-    return { ...feature, properties };
-  });
-}
-
-/**
- * Validate drafted rows against the layer's Attribute Form config. Only edits
- * that introduce (or keep, on an edited field) a violation are reported —
- * pre-existing violations on untouched fields never block an unrelated edit.
- * Iterates the drafts (few rows), not the whole table; `featureById` is the
- * memoized feature index so no per-keystroke full scan happens here. Returns
- * featureId → field → error for every blocking violation.
- */
-function computeFormDraftErrors(
-  formForRow: RowFormResolver,
-  drafts: AttributeDrafts,
-  featureById: Map<string, Feature> | null,
-  contingencies?: ContingencyContext,
-): Record<string, Record<string, AttributeFormFieldError>> {
-  const result: Record<string, Record<string, AttributeFormFieldError>> = {};
-  if (!featureById || !hasDraftEdits(drafts)) {
-    return result;
-  }
-
-  for (const [featureId, rowDrafts] of Object.entries(drafts)) {
-    if (Object.keys(rowDrafts).length === 0) continue;
-    const feature = featureById.get(featureId);
-    if (!feature) continue;
-    const properties = (feature.properties ?? {}) as Record<string, unknown>;
-
-    const { candidate, rowForm } = draftCandidate(properties, rowDrafts, formForRow);
-    // A restrictive field group the draft changed must hold an active
-    // combination; the error marks every field of the group, since any of
-    // them can be the one to correct.
-    const groupErrors: Record<string, AttributeFormFieldError> = {};
-    for (const check of contingencies?.checks(candidate, properties) ?? [])
-      if (blocksArcGISEdit(check))
-        for (const field of check.fields)
-          groupErrors[field] ??= { code: "constraint", message: contingencies!.message(check) };
-    if (Object.keys(groupErrors).length) result[featureId] = groupErrors;
-    const validation = validateAttributeFormValues(rowForm.form, candidate, {
-      feature,
-      serviceForm: rowForm.serviceForm,
-    });
-    if (validation.ok) continue;
-
-    const baselineForm = formForRow(properties);
-    const baseline = validateAttributeFormValues(baselineForm.form, properties, {
-      feature,
-      serviceForm: baselineForm.serviceForm,
-    });
-    // A changed type/subtype revalidates every field whose service domain it
-    // governs, even untouched ones: their values are kept but must fit.
-    const selectorChanged =
-      rowForm.selectorField !== undefined &&
-      candidate[rowForm.selectorField] !== properties[rowForm.selectorField];
-    const serviceFields = new Set(rowForm.serviceForm?.fields.map((entry) => entry.field));
-    const rowErrors: Record<string, AttributeFormFieldError> = {};
-    for (const [field, error] of Object.entries(validation.errors)) {
-      if (
-        rowDrafts[field] !== undefined ||
-        !baseline.errors[field] ||
-        (selectorChanged && serviceFields.has(field))
-      ) {
-        rowErrors[field] = error;
-      }
-    }
-    if (Object.keys(rowErrors).length > 0)
-      result[featureId] = { ...result[featureId], ...rowErrors };
-  }
-  return result;
-}
-
-/** The layer's contingent values, as the draft validation consumes them. */
-interface ContingencyContext {
-  checks: NonNullable<ReturnType<typeof arcGISAttributeConstraints>>["contingencyChecks"];
-  message: (check: ArcGISContingencyCheck) => string;
-}
-
-/**
- * Field groups the drafts leave outside their combinations without blocking
- * the save: advisory groups the drafts changed, and existing combinations of
- * the drafted rows that the drafts did not touch.
- */
-function contingencyNotices(
-  drafts: AttributeDrafts,
-  featureById: Map<string, Feature> | null,
-  formForRow: RowFormResolver,
-  checks: ContingencyContext["checks"],
-): Array<{ featureId: string; check: ArcGISContingencyCheck }> {
-  const notices: Array<{ featureId: string; check: ArcGISContingencyCheck }> = [];
-  if (!featureById) return notices;
-  for (const [featureId, rowDrafts] of Object.entries(drafts)) {
-    const feature = featureById.get(featureId);
-    if (!feature || Object.keys(rowDrafts).length === 0) continue;
-    const properties = (feature.properties ?? {}) as Record<string, unknown>;
-    const { candidate } = draftCandidate(properties, rowDrafts, formForRow);
-    for (const check of checks(candidate, properties))
-      if (check.status !== "ok" && !blocksArcGISEdit(check)) notices.push({ featureId, check });
-  }
-  return notices;
-}
-
-function duckDBRowsToAttributeRows(rows: DuckDBAttributeRow[]): AttributeTableRow[] {
-  return rows.map((row) => ({
-    featureId: row.featureId,
-    properties: row.properties,
-  }));
-}
-
-function applyDraftsToDuckDBRows(
-  rows: AttributeTableRow[],
-  drafts: AttributeDrafts,
-): Record<string, Record<string, unknown>> {
-  const rowById = new Map(rows.map((row) => [row.featureId, row]));
-  const updates: Record<string, Record<string, unknown>> = {};
-  // Same column-level inference as the GeoJSON path, over the query's rows.
-  const columnTypes = inferColumnTypes(rows.map((row) => row.properties));
-
-  for (const [featureId, rowDrafts] of Object.entries(drafts)) {
-    const row = rowById.get(featureId);
-    if (!row) continue;
-
-    const properties: Record<string, unknown> = {};
-    for (const [column, draft] of Object.entries(rowDrafts)) {
-      const previousValue = row.properties[column];
-      if (isInvalidObjectDraft(draft, previousValue)) continue;
-      properties[column] = parseAttributeDraft(draft, previousValue, columnTypes.get(column));
-    }
-
-    if (Object.keys(properties).length > 0) updates[featureId] = properties;
-  }
-
-  return updates;
-}
 
 interface AttributeTableProps {
   mapControllerRef: RefObject<MapEngine | null>;
@@ -575,10 +253,16 @@ interface AttributeTableProps {
     handleRefreshLayer: (layer: GeoLibreLayer) => Promise<void> | void;
     refreshStatuses: Record<string, LayerRefreshStatus>;
   };
+  /** Whether the phone mobile shell is active (propagated from DesktopShell). */
+  mobileShell?: boolean;
 }
 
-export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProps) {
-  const { t } = useTranslation();
+export function AttributeTable({
+  mapControllerRef,
+  refresh,
+  mobileShell = false,
+}: AttributeTableProps) {
+  const { t, i18n } = useTranslation();
   // Column order is visual: in a right-to-left layout the first column renders
   // rightmost, so the move-left/right actions and their guards swap.
   const isRtl = document.documentElement.dir === "rtl";
@@ -593,19 +277,24 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
   const selectedFeatureIds = useAppStore((s) => s.selectedFeatureIds);
   const selectFeature = useAppStore((s) => s.selectFeature);
   const selectFeatures = useAppStore((s) => s.selectFeatures);
+  const [cardViewOverride, setCardViewOverride] = useState<boolean | null>(null);
+  const useCardView = mobileShell && (cardViewOverride ?? true);
   const attributeTableOpen = useAppStore((s) => s.ui.attributeTableOpen);
   const setAttributeTableOpen = useAppStore((s) => s.setAttributeTableOpen);
   const setDashboardOpen = useAppStore((s) => s.setDashboardOpen);
   const updateLayer = useAppStore((s) => s.updateLayer);
   const zoomToSelectedFeature = useAppStore((s) => s.ui.zoomToSelectedFeature);
   const setZoomToSelectedFeature = useAppStore((s) => s.setZoomToSelectedFeature);
-  const [sort, setSort] = useState<{
-    key: SortKey;
-    direction: SortDirection;
-  }>({
-    key: "__featureId",
-    direction: "asc",
-  });
+  const [sortSpecs, setSortSpecs] = useState<SortSpec[]>([
+    { key: "__featureId", direction: "asc" },
+  ]);
+  const sort = sortSpecs[0] ?? {
+    key: "__featureId" as SortKey,
+    direction: "asc" as SortDirection,
+  };
+  const [columnFilters, setColumnFilters] = useState<Record<string, ColumnFilterSpec>>({});
+  const [columnFilterBarOpen, setColumnFilterBarOpen] = useState(false);
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
   const [columnWidths, setColumnWidths] = useState<ColumnWidths>({});
   // "all" shows every feature; "selected" restricts the table to the current
   // multi-selection (the Show All / Show Selected dropdown).
@@ -614,8 +303,28 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
   // Collapsed shows only the toolbar header, hiding the table body, while the
   // panel stays open. Distinct from closing the panel entirely (the X button).
   const [collapsed, setCollapsed] = useState(false);
-  const [isEditing, setIsEditing] = useState(false);
-  const [drafts, setDrafts] = useState<AttributeDrafts>({});
+  const [editingLayerId, setEditingLayerId] = useState<string | null>(null);
+  const draftSession = useAppStore((s) =>
+    selectedLayerId ? s.ui.attributeTableDrafts[selectedLayerId] : undefined,
+  );
+  const drafts = draftSession?.values ?? EMPTY_DRAFTS;
+  const setAttributeTableDrafts = useAppStore((s) => s.setAttributeTableDrafts);
+  // A layer with drafts reopens in edit mode, even after the panel remounts.
+  const isEditing =
+    (editingLayerId !== null && editingLayerId === selectedLayerId) || hasDraftEdits(drafts);
+  const setIsEditing = (editing: boolean) => setEditingLayerId(editing ? selectedLayerId : null);
+  const setDrafts = (next: AttributeDrafts | ((current: AttributeDrafts) => AttributeDrafts)) => {
+    if (!selectedLayerId) return;
+    const current =
+      useAppStore.getState().ui.attributeTableDrafts[selectedLayerId]?.values ?? EMPTY_DRAFTS;
+    setAttributeTableDrafts(
+      selectedLayerId,
+      typeof next === "function" ? next(current) : next,
+      // The table's own row map, so the store need not rebuild it (and DuckDB
+      // rows, which have no geojson, are snapshotted too).
+      currentFeatures,
+    );
+  };
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportWarning, setExportWarning] = useState<string | null>(null);
   const deferTableResize = isTauri();
@@ -691,26 +400,49 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
     () => new Set([...derivedColumns, ...trackingColumns]),
     [derivedColumns, trackingColumns],
   );
+  const geoArrowBatch = useMemo(
+    () =>
+      !layer?.geojson
+        ? resolveLayerGeoArrow({ datasetId: layer?.datasetId, geoarrow: layer?.geoarrow })
+        : undefined,
+    [layer?.geojson, layer?.datasetId, layer?.geoarrow],
+  );
   const features = useMemo(() => layer?.geojson?.features ?? [], [layer?.geojson]);
   const isDuckDBLayer = isDuckDBQueryLayer(layer);
   const duckdbRows = layer && isDuckDBLayer ? getDuckDBLayerRows(layer.id) : [];
   // Memoized so the analysis adapters below (and everything else keyed on these
   // rows) only rebuild when the layer's features actually change, not on every
-  // render caused by scrolling, filtering or selection. The DuckDB branch stays
-  // unmemoized because `getDuckDBLayerRows` reads a mutable store and returns a
-  // fresh array each call; delimited-text layers — the ones that pay for the
-  // numeric-string adapter below — are geojson-backed and take this path.
-  const geojsonRows: AttributeTableRow[] = useMemo(
-    () =>
-      features.map((feature, index) => ({
+  // render caused by scrolling, filtering or selection. For out-of-store
+  // GeoArrow datasets (`datasetId` without inline `geojson`), rows are read
+  // directly from columnar buffers without materializing geometry objects.
+  const geojsonRows: AttributeTableRow[] = useMemo(() => {
+    if (layer?.geojson) {
+      return features.map((feature, index) => ({
         featureId: String(feature.id ?? index),
-        properties: (feature.properties ?? {}) as Record<string, unknown>,
-      })),
-    [features],
+        properties:
+          layer?.metadata.sourceKind === SKETCHES_SOURCE_KIND
+            ? stripEditorProperties(feature.properties)
+            : ((feature.properties ?? {}) as Record<string, unknown>),
+      }));
+    }
+    if (geoArrowBatch) {
+      const rows: AttributeTableRow[] = new Array(geoArrowBatch.featureCount);
+      const isSketches = layer?.metadata.sourceKind === SKETCHES_SOURCE_KIND;
+      for (let i = 0; i < geoArrowBatch.featureCount; i++) {
+        const rawProps = getGeoArrowFeatureProperties(geoArrowBatch, i);
+        rows[i] = {
+          featureId: String(geoArrowBatch.featureIds ? (geoArrowBatch.featureIds[i] ?? i) : i),
+          properties: isSketches ? stripEditorProperties(rawProps) : rawProps,
+        };
+      }
+      return rows;
+    }
+    return [];
+  }, [features, geoArrowBatch, layer?.geojson, layer?.metadata.sourceKind]);
+  const attributeRows: AttributeTableRow[] = useMemo(
+    () => (isDuckDBLayer ? duckDBRowsToAttributeRows(duckdbRows) : geojsonRows),
+    [duckdbRows, geojsonRows, isDuckDBLayer],
   );
-  const attributeRows: AttributeTableRow[] = isDuckDBLayer
-    ? duckDBRowsToAttributeRows(duckdbRows)
-    : geojsonRows;
   const layerCaps = resolveLayerCapabilities(layer);
   // ArcGIS service attachments of the one selected record, keyed by its object
   // ID; a feature not yet saved to the service has none to show.
@@ -736,11 +468,14 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
   useEffect(() => {
     if (relatedParent === undefined) setRelatedOpen(false);
   }, [relatedParent]);
-  const hasAttributeSource = Boolean((layer?.geojson || isDuckDBLayer) && layerCaps.query);
+  const hasVectorData = hasLayerVectorData(layer);
+  const hasAttributeSource = Boolean((hasVectorData || isDuckDBLayer) && layerCaps.query);
   // Add Vector Layer layers are read-only here (see isReadOnlyAttributeLayer).
   const isReadOnlyVectorLayer = isReadOnlyAttributeLayer(layer);
   // While this layer's geometry is being edited in place, attribute edits would
   // race the editor's geometry write-back, so the inline editor is disabled.
+  // Drafts stay in the session when geometry editing finishes. Stable-ID rows
+  // can resume saving; changed positional targets still need reconciliation.
   const geometryEditLayerId = useSyncExternalStore(
     subscribeGeometryEdit,
     getGeometryEditTargetLayerId,
@@ -751,7 +486,7 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
   // table, not rendered tiles, so off-screen rows and original geometry remain
   // available. GeoJSON-mode imports keep their existing map-source fallback.
   useEffect(() => {
-    if (!attributeTableOpen || !layer || layer.geojson || !layerCaps.query) {
+    if (!attributeTableOpen || !layer || hasVectorData || !layerCaps.query) {
       setLoadingVectorGeojson(false);
       return;
     }
@@ -795,10 +530,68 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
     return () => {
       cancelled = true;
     };
-  }, [attributeTableOpen, layer, layerCaps.query, mapControllerRef, updateLayer]);
+  }, [attributeTableOpen, hasVectorData, layer, layerCaps.query, mapControllerRef, updateLayer]);
   const hasEdits = hasDraftEdits(drafts);
+  // Never partially save missing targets or apply a positional draft to a
+  // different feature after refresh/undo/sync. Keep the drafts for recovery.
+  const rowIds = useMemo(() => new Set(attributeRows.map((row) => row.featureId)), [attributeRows]);
+  // DuckDB rows are keyed by rendered row index, so a re-query can put another
+  // source row at a drafted index. Compare id-less snapshots of their
+  // properties, which the positional check below treats like GeoJSON rows.
+  const currentFeatures: ReadonlyMap<string, AttributeTableDraftTarget> = useMemo(() => {
+    if (isDuckDBLayer) {
+      return new Map(
+        attributeRows.map((row) => [
+          row.featureId,
+          { type: "Feature", geometry: null, properties: row.properties },
+        ]),
+      );
+    }
+    if (layer?.geojson) {
+      return new Map(features.map((feature, index) => [String(feature.id ?? index), feature]));
+    }
+    if (geoArrowBatch && (isEditing || hasEdits)) {
+      // Materialize full geometry on demand per edited featureId so draft
+      // reconciliation keeps geometry identity without O(N) upfront work.
+      return createLazyGeoArrowFeatureMap(geoArrowBatch, attributeRows);
+    }
+    return new Map(
+      attributeRows.map((row) => [
+        row.featureId,
+        { type: "Feature", geometry: null, properties: row.properties },
+      ]),
+    );
+  }, [attributeRows, features, geoArrowBatch, hasEdits, isDuckDBLayer, isEditing, layer?.geojson]);
+  const draftTargets = draftSession?.targets;
+  const unsafeTargetIds = useMemo(
+    () =>
+      new Set(
+        Object.entries(draftTargets ?? {})
+          .filter(([featureId, original]) => {
+            const current = currentFeatures.get(featureId);
+            if (!current) return true;
+            // IDs follow reorders. Without IDs, even a geometry-only change cannot
+            // be distinguished from a different row occupying the same position.
+            return (
+              (original.id == null || current.id == null) &&
+              original !== current &&
+              draftTargetJson(original) !== draftTargetJson(current)
+            );
+          })
+          .map(([featureId]) => featureId),
+      ),
+    [currentFeatures, draftTargets],
+  );
+  const hasUnsafeDraftTargets = Object.entries(drafts).some(
+    ([featureId, row]) =>
+      Object.keys(row).length > 0 &&
+      (!rowIds.has(featureId) ||
+        !draftTargets ||
+        !Object.hasOwn(draftTargets, featureId) ||
+        unsafeTargetIds.has(featureId)),
+  );
   const hasInvalidDrafts = attributeRows.some((row) => {
-    const rowDrafts = drafts[row.featureId];
+    const rowDrafts = getAttributeDraftRow(drafts, row.featureId);
     if (!rowDrafts) return false;
     return Object.entries(rowDrafts).some(([column, draft]) =>
       isInvalidObjectDraft(draft, row.properties[column]),
@@ -807,7 +600,8 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
   // Attribute Form designer config: per-column edit widgets plus constraint
   // validation of drafted rows. DuckDB layers keep the plain text editor —
   // the designer is only offered for store-backed geojson layers.
-  const attributeForm = isDuckDBLayer ? undefined : layer?.attributeForm;
+  // Relation dropdowns are filled live from the layers they reference.
+  const attributeForm = useResolvedAttributeForm(isDuckDBLayer ? undefined : layer?.attributeForm);
   // Constraints the layer's data service publishes (ArcGIS coded-value and
   // range domains, per type/subtype), merged per record with the designer
   // config. Derived from metadata the layer already holds.
@@ -824,25 +618,34 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
   const domainNotice = serviceConstraints?.diagnostics
     .map((diagnostic) =>
       diagnostic.code === "unresolvedDomain"
-        ? t("attributeTable.serviceDomains.unresolvedDomain", { field: diagnostic.field })
+        ? t("attributeTable.serviceDomains.unresolvedDomain", {
+            field: diagnostic.field,
+          })
         : diagnostic.code === "subtypeFieldMissing"
-          ? t("attributeTable.serviceDomains.subtypeFieldMissing", { field: diagnostic.field })
-          : t("attributeTable.serviceDomains.subtypeConflict", { field: diagnostic.field }),
+          ? t("attributeTable.serviceDomains.subtypeFieldMissing", {
+              field: diagnostic.field,
+            })
+          : t("attributeTable.serviceDomains.subtypeConflict", {
+              field: diagnostic.field,
+            }),
     )
     .join(" ");
   const hasRowForms = Boolean(attributeForm?.fields.length || serviceConstraints);
   // Feature index for validation, rebuilt only when the layer data (not a
   // draft keystroke) changes; null when no form config is active.
-  const formFeatureIndex = useMemo(() => {
+  const formFeatureIndex: ReadonlyMap<string, Feature> | null = useMemo(() => {
     if (!hasRowForms) return null;
-    const geojsonFeatures = layer?.geojson?.features ?? [];
-    return new Map(
-      geojsonFeatures.map((feature, index): [string, Feature] => [
-        String(feature.id ?? index),
-        feature,
-      ]),
-    );
-  }, [hasRowForms, layer?.geojson]);
+    if (layer?.geojson) {
+      return new Map(
+        layer.geojson.features.map((feature, index): [string, Feature] => [
+          String(feature.id ?? index),
+          feature,
+        ]),
+      );
+    }
+    if (!geoArrowBatch) return new Map<string, Feature>();
+    return createLazyGeoArrowFeatureMap(geoArrowBatch, attributeRows);
+  }, [attributeRows, geoArrowBatch, hasRowForms, layer?.geojson]);
   const contingencyContext = useMemo((): ContingencyContext | undefined => {
     if (!serviceConstraints) return undefined;
     return {
@@ -882,7 +685,11 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
               : check.status === "retired"
                 ? "contingentValues.existingRetired"
                 : "contingentValues.existing",
-            { row: featureId, fields: check.fields.join(", "), group: check.group },
+            {
+              row: featureId,
+              fields: check.fields.join(", "),
+              group: check.group,
+            },
           ),
         );
     return lines.join(" ");
@@ -890,8 +697,9 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
   const hasFormErrors = Object.keys(formDraftErrors).length > 0;
 
   useEffect(() => {
-    setIsEditing(false);
-    setDrafts({});
+    setEditingLayerId(null);
+    // Drafts belong to the layer in the store, so selection and geometry-edit
+    // changes must not discard them. Only reset the transient column UI here.
     // Clear column-management state too, so a rename input or pending delete
     // started on the previous layer cannot apply to a same-named column on the
     // newly selected layer. Suppress the rename Input's onBlur first: clearing
@@ -909,6 +717,8 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
     setCalcExpression("");
     setCalcError(null);
     setCalcSelectedOnly(false);
+    setColumnFilters({});
+    setBulkEditOpen(false);
   }, [selectedLayerId, hasLayer, isGeometryEditing]);
 
   // If the selected feature is cleared while the calculator is open, drop the
@@ -936,14 +746,15 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
 
   const filtered = useMemo(() => {
     const filterLower = attributeFilter.toLowerCase();
-    return attributeRows.filter(({ properties, featureId }) => {
+    const base = attributeRows.filter(({ properties, featureId }) => {
       // "Show Selected Features" restricts the table to the current selection.
       if (featureView === "selected" && !selectedIdSet.has(featureId)) return false;
       if (!filterLower) return true;
-      const props = JSON.stringify(properties).toLowerCase();
-      return featureId.includes(filterLower) || props.includes(filterLower);
+      if (featureId.toLowerCase().includes(filterLower)) return true;
+      return attributeValuesMatchQuery(properties, filterLower);
     });
-  }, [attributeFilter, attributeRows, featureView, selectedIdSet]);
+    return filterAttributeRowsByColumns(base, columnFilters);
+  }, [attributeFilter, attributeRows, columnFilters, featureView, selectedIdSet]);
 
   // Identify's Edit attributes action asks for edit mode on its layer (#2932).
   // Declared after the layer-change reset above so, when the request arrives
@@ -993,14 +804,31 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
   useEffect(() => {
     if (attributeTableEditLayerId === null) return;
     if (layer?.id === attributeTableEditLayerId && canEnterEditMode) {
-      // Clear the search only when it hides the requested row; a filter that
-      // already shows it is the user's to keep.
+      // Clear only filters that hide the requested row; filters that already
+      // admit it are the user's to keep.
       if (
-        attributeFilter &&
         selectedFeatureId !== null &&
         !filtered.some((row) => row.featureId === selectedFeatureId)
       ) {
-        setAttributeFilter("");
+        const targetRow = attributeRows.find((row) => row.featureId === selectedFeatureId);
+        if (attributeFilter) {
+          const filterLower = attributeFilter.toLowerCase();
+          const admittedBySearch =
+            targetRow !== undefined &&
+            (targetRow.featureId.toLowerCase().includes(filterLower) ||
+              attributeValuesMatchQuery(targetRow.properties, filterLower));
+          if (!admittedBySearch) setAttributeFilter("");
+        }
+        if (targetRow && Object.keys(columnFilters).length > 0) {
+          setColumnFilters((prev) => {
+            const next: Record<string, ColumnFilterSpec> = {};
+            for (const [col, spec] of Object.entries(prev)) {
+              const val = col === "__featureId" ? targetRow.featureId : targetRow.properties[col];
+              if (matchesColumnFilter(val, spec)) next[col] = spec;
+            }
+            return next;
+          });
+        }
       }
       // A collapsed table would enter edit mode with the row out of sight.
       setCollapsed(false);
@@ -1029,17 +857,12 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
     if (!adaptAnalysisRows || selectedIdSet.size === 0) return [];
     return pickAnalysisRows(analysisRows, attributeRows, selectedIdSet);
   }, [adaptAnalysisRows, analysisRows, attributeRows, selectedIdSet]);
-  const sorted = [...filtered].sort((a, b) => {
-    const aValue = sort.key === "__featureId" ? a.featureId : a.properties[sort.key];
-    const bValue = sort.key === "__featureId" ? b.featureId : b.properties[sort.key];
-    const result = compareAttributeValues(aValue, bValue);
-    return sort.direction === "asc" ? result : -result;
-  });
+  const sorted = useMemo(() => sortAttributeRows(filtered, sortSpecs), [filtered, sortSpecs]);
 
   // Row selection with keyboard modifiers (plain / Ctrl-toggle / Shift-range /
   // Shift+Ctrl merge). The branching lives in the pure `computeRowSelection`
   // helper so it can be unit-tested; here we just feed it the current state.
-  const handleRowClick = (featureId: string, event: ReactMouseEvent<HTMLTableRowElement>) => {
+  const handleRowClick = (featureId: string, event: ReactMouseEvent<HTMLElement>) => {
     const additive = event.ctrlKey || event.metaKey;
     const range = event.shiftKey;
     const { ids, anchor } = computeRowSelection({
@@ -1079,8 +902,8 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
     // mounted.
     overscan: 8,
     // Row offsets are measured from the top of the scroll area, but the sticky
-    // header (2.75rem) sits above the first row and the horizontal scrollbar
-    // (0.875rem) overlays the bottom; the vertical scrollbar's 3.625rem inset
+    // header (1.875rem) sits above the first row and the horizontal scrollbar
+    // (0.875rem) overlays the bottom; the vertical scrollbar's 2.75rem inset
     // below is the same sum. Without this, scrolling the selected row into view
     // from below parked it under the horizontal scrollbar.
     scrollPaddingEnd: ATTRIBUTE_TABLE_CHROME_HEIGHT,
@@ -1105,9 +928,11 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
   // different position for the selected row). Also when edit mode toggles or the
   // table expands: edit-mode inputs make every row taller (and a collapsed table
   // has no viewport), so a row placed before that change slides out of view.
+  const isCardViewActive = useCardView && !isEditing;
+
   useEffect(() => {
     // `""` is a valid feature id; only `null` means no selection.
-    if (!attributeTableOpen || selectedFeatureId === null) return;
+    if (!attributeTableOpen || selectedFeatureId === null || isCardViewActive) return;
     const index = sorted.findIndex((row) => row.featureId === selectedFeatureId);
     if (index >= 0) rowVirtualizer.scrollToIndex(index, { align: "auto" });
     // `sorted`/`rowVirtualizer` are rebuilt every render and so are intentionally
@@ -1118,29 +943,53 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
     selectedFeatureId,
     selectedLayerId,
     attributeTableOpen,
-    sort,
+    sortSpecs,
     sorted.length,
     attributeFilter,
+    columnFilters,
     isEditing,
     collapsed,
+    isCardViewActive,
   ]);
 
-  const propKeys = new Set<string>();
-  for (const row of attributeRows) {
-    for (const k of Object.keys(row.properties)) {
-      // The inline photo/full-resolution image keys are multi-KB-to-MB data
-      // URLs (the map popup and Identify render them as thumbnails instead); a
-      // table cell would dump the raw base64 as text and jank on large photos.
-      if (!RESERVED_IMAGE_KEYS.has(k)) propKeys.add(k);
+  const discoveredColumns = useMemo(() => {
+    const propKeys = new Set<string>();
+    for (const row of attributeRows) {
+      for (const k of Object.keys(row.properties)) {
+        // The inline photo/full-resolution image keys are multi-KB-to-MB data
+        // URLs (the map popup and Identify render them as thumbnails instead); a
+        // table cell would dump the raw base64 as text and jank on large photos.
+        if (!RESERVED_IMAGE_KEYS.has(k)) propKeys.add(k);
+      }
     }
-  }
-  // Tracking columns are listed even before any feature carries one, so a layer
-  // that just turned tracking on shows what it is about to maintain (and the
-  // Field Calculator's "new field" name check sees them as taken).
-  const discoveredColumns = ensureEditorTrackingFields(Array.from(propKeys), layer?.editorTracking);
+    // Tracking columns are listed even before any feature carries one, so a layer
+    // that just turned tracking on shows what it is about to maintain (and the
+    // Field Calculator's "new field" name check sees them as taken).
+    return ensureEditorTrackingFields(Array.from(propKeys), layer?.editorTracking);
+  }, [attributeRows, layer?.editorTracking]);
+  // Displayed columns omit engine metadata and large inline photos; mutation
+  // validation still needs every stored key to avoid overwriting hidden data.
+  const mutationColumns = useMemo(
+    () =>
+      ensureEditorTrackingFields(
+        Array.from(new Set(features.flatMap((feature) => Object.keys(feature.properties ?? {})))),
+        layer?.editorTracking,
+      ),
+    [features, layer?.editorTracking],
+  );
+  const isReservedFieldName = (name: string) =>
+    layer?.metadata.sourceKind === SKETCHES_SOURCE_KIND && isInternalEditorProperty(name);
   const columnSettings = getColumnSettings(layer);
   // Columns rendered in the table, honoring saved order and hidden state.
   const columns = visibleColumns(discoveredColumns, columnSettings);
+  // Number columns read like QGIS: right-aligned, with display-only rounding.
+  // A column's type comes from its first non-null value, as for editing. Keyed
+  // on the column names, not the array, which is rebuilt every render.
+  const columnsKey = columns.join("\u0000");
+  const numericColumns = useMemo(
+    () => numericColumnSet(attributeRows, columnsKey ? columnsKey.split("\u0000") : []),
+    [attributeRows, columnsKey],
+  );
   const hiddenCols = hiddenColumns(discoveredColumns, columnSettings);
   const hiddenColSet = new Set(hiddenCols);
   const tableColumns = ["__featureId", ...columns];
@@ -1148,607 +997,197 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
   // only for in-store, editable GeoJSON layers — not DuckDB query results or
   // Add Vector Layer layers (whose geojson is not persisted).
   const canManageColumns =
-    Boolean(layer?.geojson) && !isDuckDBLayer && !isReadOnlyVectorLayer && layerCaps.update;
+    hasVectorData && !isDuckDBLayer && !isReadOnlyVectorLayer && layerCaps.update;
 
   const columnWidth = (key: SortKey) =>
     columnWidths[key] ??
     (key === "__featureId" ? DEFAULT_FEATURE_ID_COLUMN_WIDTH : DEFAULT_ATTRIBUTE_COLUMN_WIDTH);
-  const tableWidth = tableColumns.reduce((width, column) => width + columnWidth(column), 0);
+  const columnsWidth = tableColumns.reduce((width, column) => width + columnWidth(column), 0);
+  const tableWidth = `calc(${columnsWidth}px + ${VERTICAL_SCROLLBAR_GUTTER})`;
+  const { startColumnResize, startTableResize } = useTableResize({
+    columnWidth,
+    setColumnWidths,
+    tableHeight,
+    deferTableResize,
+    tableResizeGuideRef,
+    tableSectionRef,
+    setTableHeight,
+  });
 
-  const columnWidthLimits = (key: SortKey) =>
-    key === "__featureId"
-      ? {
-          max: MAX_FEATURE_ID_COLUMN_WIDTH,
-          min: MIN_FEATURE_ID_COLUMN_WIDTH,
-        }
-      : {
-          max: MAX_ATTRIBUTE_COLUMN_WIDTH,
-          min: MIN_ATTRIBUTE_COLUMN_WIDTH,
-        };
-
-  const startColumnResize = (key: SortKey, event: ReactMouseEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-
-    const startX = event.clientX;
-    const startWidth = columnWidth(key);
-    const { min, max } = columnWidthLimits(key);
-    // The handle sits at the column's logical inline-end (`-end-2`) — the right
-    // edge in LTR, the left edge in RTL. clientX still increases to the right in
-    // both, so invert the delta under RTL: dragging the (left-side) RTL handle
-    // outward lowers clientX but should widen the column.
-    const directionSign = getComputedStyle(event.currentTarget).direction === "rtl" ? -1 : 1;
-
-    const onMouseMove = (moveEvent: MouseEvent) => {
-      const nextWidth = Math.min(
-        max,
-        Math.max(min, startWidth + directionSign * (moveEvent.clientX - startX)),
-      );
-      setColumnWidths((current) => ({ ...current, [key]: nextWidth }));
-    };
-
-    const onMouseUp = () => {
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", onMouseUp);
-    };
-
-    window.addEventListener("mousemove", onMouseMove);
-    window.addEventListener("mouseup", onMouseUp);
-  };
-
-  const startTableResize = (event: ReactMouseEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-
-    const startY = event.clientY;
-    const startHeight = tableHeight;
-    let nextHeight = startHeight;
-    let resizeFrame: number | null = null;
-    const previousCursor = document.body.style.cursor;
-    const previousUserSelect = document.body.style.userSelect;
-    document.body.style.cursor = "row-resize";
-    document.body.style.userSelect = "none";
-    window.dispatchEvent(new Event(PANEL_RESIZE_START_EVENT));
-
-    const onMouseMove = (moveEvent: MouseEvent) => {
-      const availableHeight = Math.max(MIN_TABLE_HEIGHT, window.innerHeight - 180);
-      const maxHeight = Math.min(MAX_TABLE_HEIGHT, availableHeight);
-      nextHeight = Math.min(
-        maxHeight,
-        Math.max(MIN_TABLE_HEIGHT, startHeight + startY - moveEvent.clientY),
-      );
-      if (resizeFrame !== null) return;
-      resizeFrame = window.requestAnimationFrame(() => {
-        resizeFrame = null;
-        if (deferTableResize) {
-          if (tableResizeGuideRef.current) {
-            tableResizeGuideRef.current.style.top = `${startY + startHeight - nextHeight}px`;
-            tableResizeGuideRef.current.classList.remove("hidden");
-          }
-          return;
-        }
-        if (tableSectionRef.current) {
-          tableSectionRef.current.style.height = `${nextHeight}px`;
-        }
-      });
-    };
-
-    const onMouseUp = () => {
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", onMouseUp);
-      if (resizeFrame !== null) {
-        window.cancelAnimationFrame(resizeFrame);
-        resizeFrame = null;
-      }
-      if (tableSectionRef.current) {
-        tableSectionRef.current.style.height = `${nextHeight}px`;
-      }
-      tableResizeGuideRef.current?.classList.add("hidden");
-      setTableHeight(nextHeight);
-      window.dispatchEvent(new Event(PANEL_RESIZE_END_EVENT));
-      document.body.style.cursor = previousCursor;
-      document.body.style.userSelect = previousUserSelect;
-    };
-
-    window.addEventListener("mousemove", onMouseMove);
-    window.addEventListener("mouseup", onMouseUp);
-  };
-
-  const toggleSort = (key: SortKey) => {
-    setSort((current) => ({
-      key,
-      direction: current.key === key && current.direction === "asc" ? "desc" : "asc",
-    }));
+  const toggleSort = (key: SortKey, additive = false) => {
+    setSortSpecs((current) => toggleMultiSort(current, key, additive));
   };
 
   const renderSortIcon = (key: SortKey) => {
-    if (sort.key !== key) return null;
-    return sort.direction === "asc" ? (
-      <ArrowUp className="h-3.5 w-3.5" />
-    ) : (
-      <ArrowDown className="h-3.5 w-3.5" />
+    const idx = sortSpecs.findIndex((spec) => spec.key === key);
+    if (idx === -1) return null;
+    const spec = sortSpecs[idx];
+    return (
+      <span className="inline-flex items-center gap-0.5">
+        {spec.direction === "asc" ? (
+          <ArrowUp className="h-3.5 w-3.5" />
+        ) : (
+          <ArrowDown className="h-3.5 w-3.5" />
+        )}
+        {sortSpecs.length > 1 ? (
+          <span className="text-[10px] font-semibold tabular-nums text-primary">{idx + 1}</span>
+        ) : null}
+      </span>
     );
   };
 
-  // Localize an Attribute Form validation error for a cell tooltip.
-  const formErrorText = (error: AttributeFormFieldError): string =>
-    attributeFormErrorMessage(t, error);
-
-  const updateCellDraft = (
-    featureId: string,
-    column: string,
-    value: string,
-    previousValue: unknown,
-  ) => {
-    setDrafts((current) => {
+  const handleColumnFilterChange = (column: string, spec: ColumnFilterSpec | null) => {
+    setColumnFilters((current) => {
       const next = { ...current };
-      const row = { ...(next[featureId] ?? {}) };
-
-      if (value === formatAttributeValue(previousValue)) {
-        delete row[column];
+      if (!spec || !hasActiveColumnFilter(spec)) {
+        delete next[column];
       } else {
-        row[column] = value;
+        next[column] = spec;
       }
-
-      if (Object.keys(row).length === 0) {
-        delete next[featureId];
-      } else {
-        next[featureId] = row;
-      }
-
       return next;
     });
   };
 
-  const cancelEditing = () => {
-    setIsEditing(false);
-    setDrafts({});
-  };
-
-  const toggleEditing = () => {
-    if (isEditing && !hasEdits) {
-      setIsEditing(false);
-      return;
-    }
-
-    if (!isEditing) {
-      setIsEditing(true);
-    }
-  };
-
-  /** Apply the drafts to the layer; returns whether they were committed. */
-  const saveDrafts = (): boolean => {
-    // Re-read the capability here rather than trusting the disabled state:
-    // edit mode (and the dialogs below) can be open across a project reload or
-    // a collaborator's change that revokes the capability, and the commit would
-    // otherwise still run.
-    if (!layer || !layerCaps.update || !hasEdits || hasInvalidDrafts || hasFormErrors) return false;
-
-    if (isDuckDBLayer) {
-      updateDuckDBLayerRows(layer.id, applyDraftsToDuckDBRows(attributeRows, drafts));
-      setIsEditing(false);
-      setDrafts({});
-      return true;
-    }
-
-    if (!layer.geojson) return false;
-
-    const geojson = {
-      ...layer.geojson,
-      features: applyDraftsToFeatures(
-        layer.geojson.features,
-        drafts,
-        formForRow,
-        editorTrackingFieldNames(layer.editorTracking)
-          ? {
-              config: layer.editorTracking,
-              userIdentity: currentEditorIdentity(),
-              // One timestamp for the save, so rows edited together agree.
-              timestamp: new Date().toISOString(),
-            }
-          : undefined,
-      ),
-    };
-
-    updateLayer(layer.id, { geojson });
-    setIsEditing(false);
-    setDrafts({});
-    return true;
-  };
-
-  // Offer unsaved drafts to the Layers panel's write-back action, which reads
-  // the layer from the store: without this, Save edits to source/ArcGIS/PostGIS
-  // silently writes the pre-edit values the table no longer shows (#2438, #2439).
-  // Re-registered every render so the committer always sees the latest drafts.
-  const pendingDraftsLayerId = isEditing && hasEdits ? (layer?.id ?? null) : null;
-  useEffect(() => {
-    if (!pendingDraftsLayerId) return;
-    return registerPendingAttributeDrafts(pendingDraftsLayerId, saveDrafts);
-  });
-
-  const geojsonWithDrafts = () => {
-    if (!layer?.geojson) return null;
-
-    return {
-      ...layer.geojson,
-      features: applyDraftsToFeatures(layer.geojson.features, drafts, formForRow),
-    };
-  };
-
-  const exportLayer = async (format: VectorExportFormat, precision?: number) => {
-    if (!layer?.geojson) return;
-
-    try {
-      setExportError(null);
-      setExportWarning(null);
-      let exportGeojson = geojsonWithDrafts();
-      if (!exportGeojson) return;
-      if (layer.fieldVisibility) {
-        exportGeojson = excludeHiddenFieldsFromGeojson(exportGeojson, layer.fieldVisibility);
-      }
-
-      const baseName = sanitizeExportFileName(layer.name);
-      const polylinePrecision =
-        precision ??
-        (typeof layer.metadata?.polylinePrecision === "number"
-          ? layer.metadata.polylinePrecision
-          : 5);
-      const savedPath = await exportVectorLayer(
-        exportGeojson,
-        format,
-        baseName,
-        layer.name,
-        polylinePrecision,
-      );
-      // Surface Shapefile field-name limitations (10-char truncation and any
-      // resulting collisions) only when a file was actually written; a null
-      // path means the user cancelled the save dialog.
-      if (savedPath !== null && format === "shapefile") {
-        const warnings = shapefileFieldWarnings(exportGeojson);
-        setExportWarning(warnings.length > 0 ? warnings.join(" ") : null);
-      }
-    } catch (error) {
-      console.error("Failed to export attribute table", error);
-      setExportError(
-        kmlExportErrorMessage(error, t) ??
-          (error instanceof Error ? error.message : t("attributeTable.exportFailed")),
-      );
-    }
-  };
-
-  const beginColumnRename = (col: string) => {
-    suppressColumnBlurRef.current = false;
-    setEditingColumn(col);
-    setEditingColumnName(col);
-  };
-
-  const cancelColumnRename = () => {
-    suppressColumnBlurRef.current = true;
-    setEditingColumn(null);
-    setEditingColumnName("");
-  };
-
-  const commitColumnRename = () => {
-    if (suppressColumnBlurRef.current || !editingColumn || !layer || !canManageColumns) {
-      suppressColumnBlurRef.current = false;
-      return;
-    }
-    suppressColumnBlurRef.current = true;
-    const oldKey = editingColumn;
-    // Normalize the key here so the view-state updates below use exactly what
-    // renameColumn writes. (renameColumn also trims defensively for other
-    // callers; passing the already-trimmed value keeps the two in agreement.)
-    const newKey = editingColumnName.trim();
-    const patch = renameColumn(layer, discoveredColumns, oldKey, newKey);
-    if (patch) {
-      updateLayer(layer.id, patch);
-      // Keep view state pointing at the renamed column.
-      setColumnWidths((current) => {
-        if (!(oldKey in current)) return current;
-        const { [oldKey]: width, ...rest } = current;
-        return { ...rest, [newKey]: width };
-      });
-      setSort((current) => (current.key === oldKey ? { ...current, key: newKey } : current));
-    }
-    // Always close the editor when committing, even on a no-op (empty,
-    // unchanged, or a name that collides with an existing — possibly hidden —
-    // column); the original name is kept. This matches the layer-rename UX in
-    // LayerPanel. Use Escape to cancel.
-    setEditingColumn(null);
-    setEditingColumnName("");
-  };
-
-  const handleToggleHidden = (col: string) => {
-    if (!layer) return;
-    updateLayer(layer.id, toggleColumnHidden(layer, col));
-  };
-
-  const handleToggleExcluded = (col: string) => {
-    if (!layer) return;
-    const current = layer.fieldVisibility || {};
-    const isExcluded = current[col] === "excluded";
-    const next = { ...current };
-    if (isExcluded) {
-      delete next[col];
-    } else {
-      next[col] = "excluded";
-    }
-    updateLayer(layer.id, { fieldVisibility: next });
-  };
-
-  const handleShowAllColumns = () => {
-    if (!layer) return;
-    updateLayer(layer.id, showAllColumns(layer));
-  };
-
-  const handleMoveColumn = (col: string, direction: ColumnMoveDirection) => {
-    if (!layer) return;
-    const patch = moveColumn(layer, discoveredColumns, col, direction);
-    if (patch) updateLayer(layer.id, patch);
-  };
-
-  const confirmDeleteColumn = () => {
-    if (!layer || !canManageColumns || !layerCaps.delete || !columnPendingDelete) return;
-    const patch = deleteColumn(layer, columnPendingDelete);
-    if (patch) updateLayer(layer.id, patch);
-    // Drop a sort that pointed at the deleted column, which would otherwise
-    // leave sort.key referencing an absent field (every row compares equal).
-    setSort((current) =>
-      current.key === columnPendingDelete ? { key: "__featureId", direction: "asc" } : current,
-    );
-    // Drop the deleted column's width so columnWidths doesn't accumulate stale
-    // entries across a session (mirrors the migration in commitColumnRename).
-    setColumnWidths((current) => {
-      if (!(columnPendingDelete in current)) return current;
-      const { [columnPendingDelete]: _removed, ...rest } = current;
-      return rest;
-    });
-    setColumnPendingDelete(null);
-  };
-
-  const newColumnNameTrimmed = newColumnName.trim();
-  const newColumnCollides =
-    newColumnNameTrimmed !== "" && discoveredColumns.includes(newColumnNameTrimmed);
-  // A field is only discoverable through feature property keys, so a new column
-  // cannot be added to a layer with no features (see addColumn).
-  const canAddColumn = features.length > 0;
-  const canSubmitNewColumn = newColumnNameTrimmed !== "" && !newColumnCollides && canAddColumn;
-
-  const openAddColumn = () => {
-    setNewColumnName("");
-    setNewColumnType("text");
-    setNewColumnDefault("");
-    setAddingColumn(true);
-  };
-
-  const changeNewColumnType = (type: NewColumnType) => {
-    setNewColumnType(type);
-    // Reset the default to blank ("no default" → null) for every type so a value
-    // typed for one type does not carry over to an incompatible one, and so the
-    // user must explicitly choose a value rather than silently persisting one.
-    setNewColumnDefault("");
-  };
-
-  const confirmAddColumn = () => {
-    if (!layer || !canManageColumns || !canSubmitNewColumn) return;
-    const patch = addColumn(
-      layer,
-      discoveredColumns,
-      newColumnName,
-      newColumnType,
-      newColumnDefault,
-    );
-    if (patch) updateLayer(layer.id, patch);
-    setAddingColumn(false);
-  };
-
-  // The Field Calculator must not target a derived column (joined or virtual)
-  // either: the calculated value would be overwritten by the re-derivation in
-  // the same store update.
-  const calculatorTargetColumns = discoveredColumns.filter((col) => !readOnlyColumns.has(col));
-
-  const openCalculator = () => {
-    const hasColumns = calculatorTargetColumns.length > 0;
-    setCalcMode(hasColumns ? "update" : "create");
-    setCalcTargetField(hasColumns ? calculatorTargetColumns[0] : "");
-    setCalcNewName("");
-    setCalcOutputType("auto");
-    setCalcExpression("");
-    setCalcSelectedOnly(false);
-    setCalcError(null);
-    // Seed the geometry measurement to a metric that suits the layer; the
-    // effective-metric fallback still corrects any mismatch on render.
-    const families = detectGeometryFamilies(features);
-    const lineOnly = families.has("line") && !families.has("polygon");
-    setCalcGeomMetric(lineOnly ? "length" : "area");
-    setCalcGeomUnit(lineOnly ? "meters" : "square-meters");
-    setCalcOpen(true);
-  };
-
-  // Insert a field reference (or function call) into the expression at the
-  // caret, then restore focus so chips can be clicked without losing position.
-  // `caretOffset` overrides where the caret lands relative to the inserted text
-  // (default: at its end) — function chips use it to land inside the parens.
-  const insertExpressionSnippet = (snippet: string, caretOffset?: number) => {
-    const el = calcExpressionRef.current;
-    if (!el) {
-      setCalcExpression((current) => current + snippet);
-      return;
-    }
-    const start = el.selectionStart ?? el.value.length;
-    const end = el.selectionEnd ?? el.value.length;
-    const next = el.value.slice(0, start) + snippet + el.value.slice(end);
-    // Write the DOM value and caret synchronously, then sync React state. Doing
-    // this in a deferred rAF let a rapid second chip click read a stale caret
-    // (still 0) and splice at the wrong offset.
-    el.value = next;
-    const caret = start + (caretOffset ?? snippet.length);
-    el.focus();
-    el.setSelectionRange(caret, caret);
-    setCalcExpression(next);
-  };
-
-  // Geometry family drives which measurements the calculator offers: a polygon
-  // layer gets Area/Perimeter, a line layer gets Length, a mixed layer gets all
-  // three, and point/geometry-less layers get none (the row is hidden).
-  const calcGeometryFamilies = useMemo(
-    () => detectGeometryFamilies(features),
-    // Recompute when the layer or its feature count changes, and each time the
-    // dialog opens, so a geometry-type edit made while it was closed is picked
-    // up. The families are otherwise stable across renders (and the calc dialog
-    // is modal, so geometry cannot be edited while it is open). eslint can't see
-    // that the array identity of `features` alone is not a meaningful dep.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [layer?.id, features.length, calcOpen],
+  const activeColumnFilterCount = Object.keys(columnFilters).length;
+  const editableBulkColumns = useMemo(
+    () => columns.filter((col) => !readOnlyColumns.has(col)),
+    [columns, readOnlyColumns],
   );
-  const calcAvailableMetrics = useMemo<GeometryMetric[]>(() => {
-    // Offer only metrics the layer's geometry actually supports, so a mixed
-    // point+line layer gets Length but not a no-op Area.
-    const metrics: GeometryMetric[] = [];
-    if (calcGeometryFamilies.has("polygon")) metrics.push("area", "perimeter");
-    if (calcGeometryFamilies.has("line")) metrics.push("length");
-    return metrics;
-  }, [calcGeometryFamilies]);
-  // Fall back to the first available metric/unit when the current selection is
-  // not valid for this layer (e.g. an "area" choice carried over to a line layer).
-  const calcEffectiveMetric = calcAvailableMetrics.includes(calcGeomMetric)
-    ? calcGeomMetric
-    : (calcAvailableMetrics[0] ?? "length");
-  const calcGeomUnitOptions = calcEffectiveMetric === "area" ? AREA_UNITS : DISTANCE_UNITS;
-  const calcEffectiveUnit = (calcGeomUnitOptions as readonly string[]).includes(calcGeomUnit)
-    ? calcGeomUnit
-    : calcGeomUnitOptions[0];
-
-  const insertGeometrySnippet = () => {
-    const snippet = `$${calcEffectiveMetric}(${JSON.stringify(calcEffectiveUnit)})`;
-    insertExpressionSnippet(snippet);
-  };
-
-  const calcNewNameTrimmed = calcNewName.trim();
-  const calcNameCollides =
-    calcMode === "create" &&
-    calcNewNameTrimmed !== "" &&
-    discoveredColumns.includes(calcNewNameTrimmed);
-  const calcHasTarget =
-    calcMode === "create" ? calcNewNameTrimmed !== "" && !calcNameCollides : calcTargetField !== "";
-  const calcHasSelection = selectedFeatureIds.length > 0;
-
-  // Live preview of the expression against a sample feature: the selected row
-  // when present (and a single feature is targeted), else the first row. A
-  // syntax error blocks submission; a runtime error on the sample does not,
-  // since other features may still evaluate cleanly.
-  const calcSampleRow =
-    (calcSelectedOnly && calcHasSelection
-      ? attributeRows.find((row) => row.featureId === selectedFeatureId)
-      : undefined) ?? attributeRows[0];
-  const calcSampleIndex = calcSampleRow ? attributeRows.indexOf(calcSampleRow) : -1;
-  // Stable string keys so the memo skips recompiling the expression on renders
-  // that don't change the inputs (discoveredColumns / the sample row are rebuilt
-  // with fresh identities every render, so they can't be deps directly).
-  // Only serialize while the dialog is open — these exist solely as stable memo
-  // deps, and the memo short-circuits to "empty" when closed anyway.
-  const calcColumnsKey = calcOpen ? JSON.stringify(discoveredColumns) : "";
-  const calcSampleKey = calcOpen && calcSampleRow ? JSON.stringify(calcSampleRow.properties) : "";
-  // The preview feeds the sample feature's geometry to $length/$perimeter/$area,
-  // so key on the geometry too — a geometry change (not just a property change)
-  // must recompute the preview. Only one feature is serialized, and only while
-  // the dialog is open.
-  const calcSampleGeomKey =
-    calcOpen && calcSampleRow ? JSON.stringify(features[calcSampleIndex]?.geometry ?? null) : "";
-  const calcPreview = useMemo<
-    | { kind: "empty" }
-    | { kind: "ok"; value: unknown }
-    | { kind: "syntax"; message: string }
-    | { kind: "runtime"; message: string }
-  >(() => {
-    if (!calcOpen || calcExpression.trim() === "") return { kind: "empty" };
-    try {
-      const compiled = compileExpression(calcExpression, discoveredColumns);
-      if (!calcSampleRow) return { kind: "ok", value: null };
-      try {
-        // attributeRows map 1:1 to geojson features by index, so the sample
-        // row's geometry drives the $length/$perimeter/$area helpers in the
-        // preview (undefined for DuckDB layers, which the helpers treat as 0).
-        const raw = compiled.evaluate(
-          calcSampleRow.properties,
-          calcSampleIndex,
-          features[calcSampleIndex]?.geometry,
-        );
-        return { kind: "ok", value: coerceComputedValue(raw, calcOutputType) };
-      } catch (error) {
-        return {
-          kind: "runtime",
-          message: error instanceof Error ? error.message : t("attributeTable.evaluationFailed"),
-        };
-      }
-    } catch (error) {
-      return {
-        kind: "syntax",
-        message: error instanceof Error ? error.message : t("attributeTable.invalidExpression"),
-      };
-    }
-    // Keyed on the stable strings above rather than the rebuilt arrays/objects.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
+  const {
+    handleBulkFill,
+    handleFindReplace,
+    formErrorText,
+    updateCellDraft,
+    cancelEditing,
+    toggleEditing,
+    saveDrafts,
+    exportLayer,
+  } = useAttributeEditing({
+    canEnterEditMode,
+    readOnlyColumns,
+    selectedIdSet,
+    filtered,
+    attributeRows,
+    drafts,
+    setIsEditing,
+    setDrafts,
+    t,
+    isEditing,
+    hasEdits,
+    layer,
+    hasUnsafeDraftTargets,
+    hasInvalidDrafts,
+    hasFormErrors,
+    isDuckDBLayer,
+    formForRow,
+    updateLayer,
+    setExportError,
+    setExportWarning,
+  });
+  const {
+    beginColumnRename,
+    cancelColumnRename,
+    commitColumnRename,
+    handleToggleHidden,
+    handleToggleExcluded,
+    handleShowAllColumns,
+    handleMoveColumn,
+    confirmDeleteColumn,
+    newColumnNameTrimmed,
+    newColumnCollides,
+    newColumnReserved,
+    canAddColumn,
+    canSubmitNewColumn,
+    openAddColumn,
+    changeNewColumnType,
+    confirmAddColumn,
+  } = useColumnManagement({
+    suppressColumnBlurRef,
+    setEditingColumn,
+    setEditingColumnName,
+    editingColumn,
+    layer,
+    canManageColumns,
+    editingColumnName,
+    isReservedFieldName,
+    mutationColumns,
+    updateLayer,
+    setColumnWidths,
+    setSortSpecs,
+    setColumnFilters,
+    discoveredColumns,
+    layerCaps,
+    columnPendingDelete,
+    setColumnPendingDelete,
+    newColumnName,
+    features,
+    setNewColumnName,
+    setNewColumnType,
+    setNewColumnDefault,
+    setAddingColumn,
+    newColumnType,
+    newColumnDefault,
+  });
+  const {
+    calculatorTargetColumns,
+    openCalculator,
+    insertExpressionSnippet,
+    calcAvailableMetrics,
+    calcEffectiveMetric,
+    calcGeomUnitOptions,
+    calcEffectiveUnit,
+    insertGeometrySnippet,
+    calcNewNameTrimmed,
+    calcNameCollides,
+    calcNameReserved,
+    calcHasSelection,
+    calcPreview,
+    calcCanSubmit,
+    confirmCalculate,
+  } = useFieldCalculator({
+    discoveredColumns,
+    readOnlyColumns,
+    setCalcMode,
+    setCalcTargetField,
+    setCalcNewName,
+    setCalcOutputType,
+    setCalcExpression,
+    setCalcSelectedOnly,
+    setCalcError,
+    features,
+    setCalcGeomMetric,
+    setCalcGeomUnit,
+    setCalcOpen,
+    calcExpressionRef,
+    layer,
     calcOpen,
+    calcGeomMetric,
+    calcGeomUnit,
+    calcNewName,
+    calcMode,
+    mutationColumns,
+    isReservedFieldName,
+    calcTargetField,
+    selectedFeatureIds,
+    calcSelectedOnly,
+    attributeRows,
+    selectedFeatureId,
     calcExpression,
     calcOutputType,
-    calcColumnsKey,
-    calcSampleKey,
-    calcSampleGeomKey,
-    calcSampleIndex,
-  ]);
-  const calcCanSubmit =
-    features.length > 0 &&
-    calcHasTarget &&
-    calcExpression.trim() !== "" &&
-    calcPreview.kind !== "syntax";
+    t,
+    canManageColumns,
+    updateLayer,
+  });
 
-  const confirmCalculate = () => {
-    if (!layer || !canManageColumns || !calcCanSubmit) return;
-    const targetName = calcMode === "create" ? calcNewNameTrimmed : calcTargetField;
-    const scope =
-      calcSelectedOnly && selectedFeatureIds.length > 0 ? new Set(selectedFeatureIds) : undefined;
-    const result = calculateField(
-      layer,
-      discoveredColumns,
-      targetName,
-      calcMode === "create",
-      calcExpression,
-      calcOutputType,
-      scope,
-    );
-    if (!result) {
-      setCalcError(t("attributeTable.calcCouldNotApply"));
-      return;
-    }
-    if ("error" in result) {
-      setCalcError(result.error);
-      return;
-    }
-    updateLayer(layer.id, result.patch);
-    if (result.errors > 0) {
-      // The calculation was applied, but some rows threw and were written as
-      // null. Keep the dialog open and report it rather than showing a silent
-      // success over a column of nulls.
-      setCalcError(
-        t("attributeTable.calcAppliedWithErrors", {
-          errors: result.errors,
-          evaluated: result.evaluated,
-        }),
-      );
-      return;
-    }
-    setCalcError(null);
-    setCalcOpen(false);
-  };
-
-  const sortableHeader = (key: SortKey, label: string) => (
-    <div className="relative flex h-full min-h-10 items-center">
+  const sortableHeader = (key: SortKey, label: string, numeric = false) => (
+    <div className="relative flex h-full min-h-7 items-center">
       <button
         type="button"
-        className="flex h-full min-w-0 flex-1 items-center gap-1 pe-3 text-start font-medium"
-        onClick={() => toggleSort(key)}
+        className={`flex h-full min-w-0 flex-1 items-center gap-1 pe-3 font-medium ${
+          numeric ? "justify-end text-end" : "text-start"
+        }`}
+        title={t("attributeTable.multiSortHint")}
+        onClick={(event) => toggleSort(key, event.shiftKey)}
       >
         <span className="truncate">{label}</span>
         {renderSortIcon(key)}
@@ -1766,7 +1205,7 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
   const attributeColumnHeader = (col: string, index: number) => {
     if (editingColumn === col) {
       return (
-        <div className="relative flex h-full min-h-10 items-center">
+        <div className="relative flex h-full min-h-7 items-center">
           <Input
             autoFocus
             className="h-7 min-w-0 flex-1 px-2 text-xs"
@@ -1800,15 +1239,22 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
 
     // Read-only / non-manageable layers (DuckDB, Add Vector Layer) keep the
     // plain sortable header with no management affordances.
-    if (!canManageColumns || isEditing) return sortableHeader(col, col);
+    const numeric = numericColumns.has(col);
+    if (!canManageColumns || isEditing) return sortableHeader(col, col, numeric);
 
     return (
-      <div className="relative flex h-full min-h-10 items-center">
+      <div className="relative flex h-full min-h-7 items-center">
         <button
           type="button"
-          className="flex h-full min-w-0 flex-1 items-center gap-1 pe-1 text-start font-medium"
-          onClick={() => toggleSort(col)}
-          title={virtualFieldColumns.has(col) ? t("attributeTable.virtualColumnTitle") : undefined}
+          className={`flex h-full min-w-0 flex-1 items-center gap-1 pe-1 font-medium ${
+            numeric ? "justify-end text-end" : "text-start"
+          }`}
+          onClick={(event) => toggleSort(col, event.shiftKey)}
+          title={
+            virtualFieldColumns.has(col)
+              ? t("attributeTable.virtualColumnTitle")
+              : t("attributeTable.multiSortHint")
+          }
         >
           {/* Virtual (expression-computed) columns get a function glyph and
               italics so their read-only, derived nature is visible at a
@@ -1903,7 +1349,7 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
       ref={tableSectionRef}
       aria-label={t("attributeTable.title")}
       data-collapsed={collapsed || undefined}
-      className="geolibre-attribute-table-panel @container relative flex shrink-0 flex-col border-t bg-card"
+      className="geolibre-attribute-table-panel geolibre-bottom-panel @container relative flex shrink-0 flex-col border-t bg-card"
       style={{ height: collapsed ? undefined : tableHeight }}
     >
       {!collapsed ? (
@@ -1923,11 +1369,11 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
         <TableProperties className="h-4 w-4 text-muted-foreground" />
         <span className="text-sm font-semibold">{t("attributeTable.title")}</span>
         {layer ? (
-          <span className="min-w-0 max-w-full truncate text-xs text-muted-foreground md:max-w-56">
+          <span className="min-w-0 max-w-56 flex-[1_1_6rem] truncate text-xs text-muted-foreground">
             {t("attributeTable.selectedLayerName", { name: layer.name })}
           </span>
         ) : (
-          <span className="min-w-0 max-w-full truncate text-xs text-muted-foreground md:max-w-56">
+          <span className="min-w-0 max-w-56 flex-[1_1_6rem] truncate text-xs text-muted-foreground">
             {t("attributeTable.noLayerSelected")}
           </span>
         )}
@@ -1970,10 +1416,16 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
             {contingencyNotice}
           </span>
         ) : null}
+        {/* One line at laptop widths: the table's own actions (edit, save,
+            the feature view, selection, search and, in the phone shell, the
+            card-view toggle) stay in the bar, and the field tools, analysis
+            dialogs, refresh, export and the zoom toggle sit in the overflow
+            menu, so the toolbar no longer wraps over the rows. Narrower
+            panels still wrap rather than clip Close. */}
         <Button
           variant={isEditing ? "secondary" : "outline"}
           size="sm"
-          className="ms-auto h-7 px-2"
+          className="h-7 px-2"
           title={
             !layerCaps.update
               ? t("attributeTable.editTitleCapabilityDisabled")
@@ -2005,232 +1457,30 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
           size="sm"
           className="h-7 px-2"
           title={
-            hasInvalidDrafts
-              ? t("attributeTable.saveTitleInvalid")
-              : hasFormErrors
-                ? t("attributeTable.saveTitleFormErrors")
-                : isDuckDBLayer
-                  ? t("attributeTable.saveTitleDuckdb")
-                  : t("attributeTable.saveEdits")
+            hasUnsafeDraftTargets
+              ? t("layers.pendingTableDraftsBlocked")
+              : hasInvalidDrafts
+                ? t("attributeTable.saveTitleInvalid")
+                : hasFormErrors
+                  ? t("attributeTable.saveTitleFormErrors")
+                  : isDuckDBLayer
+                    ? t("attributeTable.saveTitleDuckdb")
+                    : t("attributeTable.saveEdits")
           }
           aria-label={t("attributeTable.saveEdits")}
           disabled={
-            !isEditing || !layerCaps.update || !hasEdits || hasInvalidDrafts || hasFormErrors
+            !isEditing ||
+            !canEnterEditMode ||
+            !hasEdits ||
+            hasUnsafeDraftTargets ||
+            hasInvalidDrafts ||
+            hasFormErrors
           }
           onClick={saveDrafts}
         >
           <Save className="h-3.5 w-3.5" />
           <span className="hidden @[112rem]:inline">{t("common.save")}</span>
         </Button>
-        {canManageColumns && !isEditing ? (
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 px-2"
-            title={t("attributeTable.addFieldTitle")}
-            aria-label={t("attributeTable.addField")}
-            onClick={openAddColumn}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span className="hidden @[112rem]:inline">{t("attributeTable.addField")}</span>
-          </Button>
-        ) : null}
-        {canManageColumns && !isEditing ? (
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 px-2"
-            title={t("attributeTable.fieldCalculatorTitle")}
-            aria-label={t("attributeTable.fieldCalculatorTitle")}
-            onClick={openCalculator}
-          >
-            <Calculator className="h-3.5 w-3.5" />
-            <span className="hidden @[112rem]:inline">{t("attributeTable.buttons.calculate")}</span>
-          </Button>
-        ) : null}
-        {canManageColumns && !isEditing ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-7 px-2"
-                title={t("attributeTable.manageFieldsTitle")}
-                aria-label={t("attributeTable.manageFields")}
-              >
-                <Columns3 className="h-3.5 w-3.5" />
-                <span className="hidden @[112rem]:inline">
-                  {t("attributeTable.buttons.fields")}
-                </span>
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="max-h-72 overflow-y-auto">
-              <DropdownMenuLabel>{t("attributeTable.showFields")}</DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              {discoveredColumns.length === 0 ? (
-                <DropdownMenuItem disabled>{t("attributeTable.noFields")}</DropdownMenuItem>
-              ) : (
-                discoveredColumns.map((col) => (
-                  <DropdownMenuCheckboxItem
-                    key={col}
-                    checked={!hiddenColSet.has(col)}
-                    // Keep the menu open so several fields can be toggled at once.
-                    onSelect={(event: Event) => event.preventDefault()}
-                    onCheckedChange={() => handleToggleHidden(col)}
-                  >
-                    <span className="truncate">{col}</span>
-                  </DropdownMenuCheckboxItem>
-                ))
-              )}
-              {hiddenCols.length > 0 ? (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={handleShowAllColumns}>
-                    {t("attributeTable.showAllFields")}
-                  </DropdownMenuItem>
-                </>
-              ) : null}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
-        {!isEditing ? (
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 px-2"
-            title={
-              hasAttributeSource
-                ? t("attributeTable.columnExplorerTitle")
-                : t("attributeTable.columnExplorerTitleDisabled")
-            }
-            aria-label={t("attributeTable.columnExplorerTitle")}
-            disabled={!hasAttributeSource}
-            onClick={() => setExplorerOpen(true)}
-          >
-            <Telescope className="h-3.5 w-3.5" />
-            <span className="hidden @[112rem]:inline">{t("attributeTable.buttons.explore")}</span>
-          </Button>
-        ) : null}
-        {!isEditing ? (
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 px-2"
-            title={
-              hasAttributeSource
-                ? t("attributeTable.statisticsTitle")
-                : t("attributeTable.statisticsTitleDisabled")
-            }
-            aria-label={t("attributeTable.statistics")}
-            disabled={!hasAttributeSource}
-            onClick={() => setStatsOpen(true)}
-          >
-            <Sigma className="h-3.5 w-3.5" />
-            <span className="hidden @[112rem]:inline">
-              {t("attributeTable.buttons.statistics")}
-            </span>
-          </Button>
-        ) : null}
-        {!isEditing ? (
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 px-2"
-            title={
-              hasAttributeSource
-                ? t("attributeTable.chartsTitle")
-                : t("attributeTable.chartsTitleDisabled")
-            }
-            aria-label={t("attributeTable.charts")}
-            disabled={!hasAttributeSource}
-            onClick={() => setChartOpen(true)}
-          >
-            <ChartColumn className="h-3.5 w-3.5" />
-            <span className="hidden @[112rem]:inline">{t("attributeTable.charts")}</span>
-          </Button>
-        ) : null}
-        {!isEditing ? (
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 px-2"
-            title={t("attributeTable.dashboardTitle")}
-            aria-label={t("attributeTable.dashboard")}
-            onClick={() => setDashboardOpen(true)}
-          >
-            <LayoutDashboard className="h-3.5 w-3.5" />
-            <span className="hidden @[112rem]:inline">{t("attributeTable.dashboard")}</span>
-          </Button>
-        ) : null}
-        {!isEditing && canRefreshLayer && layer ? (
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 px-2"
-            title={
-              refreshBlockedByEdits
-                ? t("attributeTable.refreshTitlePendingEdits")
-                : isLocalFileRefresh
-                  ? t("attributeTable.refreshTitleLocalFile")
-                  : t("attributeTable.refreshTitle")
-            }
-            aria-label={t("attributeTable.refresh")}
-            aria-busy={isRefreshingLayer}
-            disabled={isRefreshingLayer || refreshBlockedByEdits}
-            onClick={() => void refreshLayerRows(layer)}
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${isRefreshingLayer ? "animate-spin" : ""}`} />
-            <span className="hidden @[112rem]:inline">{t("attributeTable.buttons.refresh")}</span>
-          </Button>
-        ) : null}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-7 px-2"
-              title={
-                !layerCaps.export
-                  ? t("attributeTable.exportTitleCapabilityDisabled")
-                  : layer?.geojson
-                    ? t("attributeTable.exportSelectedLayer")
-                    : t("attributeTable.exportTitleDisabled")
-              }
-              aria-label={t("attributeTable.exportSelectedLayer")}
-              disabled={!layer?.geojson || !layerCaps.export}
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span className="hidden @[112rem]:inline">{t("attributeTable.buttons.export")}</span>
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => void exportLayer("geojson")}>
-              GeoJSON
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => void exportLayer("geoparquet")}>
-              GeoParquet
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => void exportLayer("geopackage")}>
-              GeoPackage
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => void exportLayer("kml")}>KML</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => void exportLayer("kmz")}>KMZ</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => void exportLayer("shapefile")}>
-              Shapefile (zipped)
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => void exportLayer("csv")}>CSV</DropdownMenuItem>
-            {layer && layerSupportsPolylineExport(layer) && (
-              <>
-                <DropdownMenuItem onSelect={() => void exportLayer("polyline", 5)}>
-                  {t("layers.exportPolyline", { precision: 5 })}
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void exportLayer("polyline", 6)}>
-                  {t("layers.exportPolyline", { precision: 6 })}
-                </DropdownMenuItem>
-              </>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
         {isEditing ? (
           <Button
             variant="ghost"
@@ -2243,26 +1493,11 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
             <RotateCcw className="h-4 w-4" />
           </Button>
         ) : null}
-        <Input
-          className="h-7 min-w-36 flex-1 text-xs md:max-w-xs"
-          placeholder={t("attributeTable.searchPlaceholder")}
-          aria-label={t("attributeTable.searchAria")}
-          value={attributeFilter}
-          onChange={(e) => setAttributeFilter(e.target.value)}
-        />
-        <label className="flex items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground">
-          <input
-            type="checkbox"
-            checked={zoomToSelectedFeature}
-            onChange={(event) => setZoomToSelectedFeature(event.target.checked)}
-          />
-          {t("attributeTable.zoomToSelection")}
-        </label>
-        {/* A native <select> (not the @geolibre/ui Select, which hardcodes h-9
-            and w-full) so it matches the h-7 toolbar and self-sizes to its
-            content instead of clipping the longest label. */}
-        <select
-          className="h-7 shrink-0 rounded-md border border-input bg-background px-2 text-xs shadow-xs transition-colors focus-visible:border-ring focus-visible:outline-none"
+        {/* Compact so it matches the h-7 toolbar. As a flex item the wrapper
+            sizes to the longest label rather than clipping it. */}
+        <Select
+          compact
+          className="shrink-0"
           aria-label={t("attributeTable.featureViewAria")}
           value={featureView}
           onChange={(event) => setFeatureView(event.target.value as "all" | "selected")}
@@ -2275,7 +1510,7 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
               count: selectedFeatureIds.length,
             })}
           </option>
-        </select>
+        </Select>
         <Button
           variant="outline"
           size="icon"
@@ -2321,6 +1556,264 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
             <Network className="h-3.5 w-3.5" />
           </Button>
         ) : null}
+        {mobileShell && hasAttributeSource && !isEditing ? (
+          <Button
+            variant={useCardView ? "secondary" : "ghost"}
+            size="icon"
+            data-testid="attribute-table-view-toggle"
+            className="h-7 w-7"
+            title={
+              useCardView
+                ? t("mobileShell.attributeCards.switchToTable")
+                : t("mobileShell.attributeCards.switchToCards")
+            }
+            aria-label={
+              useCardView
+                ? t("mobileShell.attributeCards.switchToTable")
+                : t("mobileShell.attributeCards.switchToCards")
+            }
+            aria-pressed={useCardView}
+            onClick={() => setCardViewOverride(!useCardView)}
+          >
+            {useCardView ? (
+              <TableProperties className="h-4 w-4" />
+            ) : (
+              <LayoutList className="h-4 w-4" />
+            )}
+          </Button>
+        ) : null}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-7 w-7"
+              title={t("attributeTable.moreActions")}
+              aria-label={t("attributeTable.moreActions")}
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-52">
+            {canManageColumns && !isEditing ? (
+              <>
+                <DropdownMenuItem
+                  className="gap-2"
+                  title={t("attributeTable.addFieldTitle")}
+                  onSelect={openAddColumn}
+                >
+                  <Plus className="h-4 w-4" />
+                  {t("attributeTable.addField")}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  className="gap-2"
+                  title={t("attributeTable.fieldCalculatorTitle")}
+                  onSelect={openCalculator}
+                >
+                  <Calculator className="h-4 w-4" />
+                  {t("attributeTable.fieldCalculator")}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  className="gap-2"
+                  disabled={!canEnterEditMode || editableBulkColumns.length === 0}
+                  onSelect={() => setBulkEditOpen(true)}
+                >
+                  <Replace className="h-4 w-4" />
+                  {t("attributeTable.bulkEdit.title")}
+                </DropdownMenuItem>
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger title={t("attributeTable.manageFieldsTitle")}>
+                    <Columns3 className="h-4 w-4" />
+                    {t("attributeTable.manageFields")}
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="max-h-72 overflow-y-auto">
+                    <DropdownMenuLabel>{t("attributeTable.showFields")}</DropdownMenuLabel>
+                    <DropdownMenuSeparator />
+                    {discoveredColumns.length === 0 ? (
+                      <DropdownMenuItem disabled>{t("attributeTable.noFields")}</DropdownMenuItem>
+                    ) : (
+                      discoveredColumns.map((col) => (
+                        <DropdownMenuCheckboxItem
+                          key={col}
+                          checked={!hiddenColSet.has(col)}
+                          // Keep the menu open so several fields can be toggled at once.
+                          onSelect={(event: Event) => event.preventDefault()}
+                          onCheckedChange={() => handleToggleHidden(col)}
+                        >
+                          <span className="truncate">{col}</span>
+                        </DropdownMenuCheckboxItem>
+                      ))
+                    )}
+                    {hiddenCols.length > 0 ? (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem onSelect={handleShowAllColumns}>
+                          {t("attributeTable.showAllFields")}
+                        </DropdownMenuItem>
+                      </>
+                    ) : null}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+                <DropdownMenuSeparator />
+              </>
+            ) : null}
+            {!isEditing ? (
+              <>
+                <DropdownMenuItem
+                  className="gap-2"
+                  title={
+                    hasAttributeSource
+                      ? t("attributeTable.columnExplorerTitle")
+                      : t("attributeTable.columnExplorerTitleDisabled")
+                  }
+                  disabled={!hasAttributeSource}
+                  onSelect={() => setExplorerOpen(true)}
+                >
+                  <Telescope className="h-4 w-4" />
+                  {t("attributeTable.columnExplorer")}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  className="gap-2"
+                  title={
+                    hasAttributeSource
+                      ? t("attributeTable.statisticsTitle")
+                      : t("attributeTable.statisticsTitleDisabled")
+                  }
+                  disabled={!hasAttributeSource}
+                  onSelect={() => setStatsOpen(true)}
+                >
+                  <Sigma className="h-4 w-4" />
+                  {t("attributeTable.statistics")}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  className="gap-2"
+                  title={
+                    hasAttributeSource
+                      ? t("attributeTable.chartsTitle")
+                      : t("attributeTable.chartsTitleDisabled")
+                  }
+                  disabled={!hasAttributeSource}
+                  onSelect={() => setChartOpen(true)}
+                >
+                  <ChartColumn className="h-4 w-4" />
+                  {t("attributeTable.charts")}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  className="gap-2"
+                  title={t("attributeTable.dashboardTitle")}
+                  onSelect={() => setDashboardOpen(true)}
+                >
+                  <LayoutDashboard className="h-4 w-4" />
+                  {t("attributeTable.dashboard")}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+              </>
+            ) : null}
+            {!isEditing && canRefreshLayer && layer ? (
+              <DropdownMenuItem
+                className="gap-2"
+                title={
+                  refreshBlockedByEdits
+                    ? t("attributeTable.refreshTitlePendingEdits")
+                    : isLocalFileRefresh
+                      ? t("attributeTable.refreshTitleLocalFile")
+                      : t("attributeTable.refreshTitle")
+                }
+                aria-busy={isRefreshingLayer}
+                disabled={isRefreshingLayer || refreshBlockedByEdits}
+                onSelect={() => void refreshLayerRows(layer)}
+              >
+                <RefreshCw className={`h-4 w-4 ${isRefreshingLayer ? "animate-spin" : ""}`} />
+                {t("attributeTable.refresh")}
+              </DropdownMenuItem>
+            ) : null}
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger
+                title={
+                  !layerCaps.export
+                    ? t("attributeTable.exportTitleCapabilityDisabled")
+                    : hasVectorData
+                      ? t("attributeTable.exportSelectedLayer")
+                      : t("attributeTable.exportTitleDisabled")
+                }
+                disabled={!hasVectorData || !layerCaps.export}
+              >
+                <Download className="h-4 w-4" />
+                {t("attributeTable.buttons.export")}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                <DropdownMenuItem onSelect={() => void exportLayer("geojson")}>
+                  GeoJSON
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void exportLayer("geoparquet")}>
+                  GeoParquet
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void exportLayer("geopackage")}>
+                  GeoPackage
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void exportLayer("kml")}>KML</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void exportLayer("kmz")}>KMZ</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void exportLayer("shapefile")}>
+                  Shapefile (zipped)
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void exportLayer("csv")}>CSV</DropdownMenuItem>
+                {layer && layerSupportsPolylineExport(layer) && (
+                  <>
+                    <DropdownMenuItem onSelect={() => void exportLayer("polyline", 5)}>
+                      {t("layers.exportPolyline", { precision: 5 })}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => void exportLayer("polyline", 6)}>
+                      {t("layers.exportPolyline", { precision: 6 })}
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSeparator />
+            <DropdownMenuCheckboxItem
+              checked={zoomToSelectedFeature}
+              onCheckedChange={(checked) => setZoomToSelectedFeature(checked === true)}
+            >
+              {t("attributeTable.zoomToSelection")}
+            </DropdownMenuCheckboxItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Button
+          variant={columnFilterBarOpen || activeColumnFilterCount > 0 ? "secondary" : "outline"}
+          size="sm"
+          className="ms-auto h-7 gap-1 px-2"
+          title={t("attributeTable.columnFilter.toggle")}
+          aria-label={t("attributeTable.columnFilter.toggle")}
+          aria-pressed={columnFilterBarOpen}
+          disabled={!hasAttributeSource || columns.length === 0}
+          onClick={() => setColumnFilterBarOpen((open) => !open)}
+        >
+          <Filter className="h-3.5 w-3.5" />
+          {activeColumnFilterCount > 0 ? (
+            <span className="text-[11px] font-semibold tabular-nums">
+              {activeColumnFilterCount}
+            </span>
+          ) : null}
+        </Button>
+        {canEnterEditMode && editableBulkColumns.length > 0 ? (
+          <Button
+            variant="outline"
+            size="icon"
+            className="h-7 w-7"
+            title={t("attributeTable.bulkEdit.title")}
+            aria-label={t("attributeTable.bulkEdit.title")}
+            onClick={() => setBulkEditOpen(true)}
+          >
+            <Replace className="h-3.5 w-3.5" />
+          </Button>
+        ) : null}
+        <Input
+          className="h-7 w-[180px] min-w-28 shrink text-xs"
+          placeholder={t("attributeTable.searchPlaceholder")}
+          aria-label={t("attributeTable.searchAria")}
+          value={attributeFilter}
+          onChange={(e) => setAttributeFilter(e.target.value)}
+        />
         <Button
           variant="ghost"
           size="icon"
@@ -2347,228 +1840,60 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
         </Button>
       </div>
       {/*
-        Vertical scrollbar height reserves 3.625rem: 2.75rem for the sticky
-        header (top-11) plus 0.875rem for the horizontal scrollbar (h-3.5),
-        so the two scrollbars do not overlap.
+        Vertical scrollbar height reserves 2.75rem: 1.875rem for the sticky
+        header row (30px) plus 0.875rem for the
+        horizontal scrollbar (h-3.5), so the two scrollbars do not overlap.
       */}
+      {!collapsed && columnFilterBarOpen && hasAttributeSource ? (
+        <ColumnFilterBar
+          columns={columns}
+          numericColumns={numericColumns}
+          filters={columnFilters}
+          onChangeFilter={handleColumnFilterChange}
+          onClearAll={() => setColumnFilters({})}
+        />
+      ) : null}
       {!collapsed ? (
-        <ScrollArea
-          type="always"
-          viewportRef={scrollViewportRef}
-          className="flex-1 [&_[data-orientation=vertical]]:!top-11 [&_[data-orientation=vertical]]:!h-[calc(100%-3.625rem)]"
-        >
-          {!hasAttributeSource ? (
-            <p className="p-4 text-xs text-muted-foreground">
-              {loadingVectorGeojson
-                ? t("attributeTable.loadingAttributes")
-                : t("attributeTable.requiresVectorLayer")}
-            </p>
-          ) : (
-            // mb-3.5 reserves room for the horizontal scrollbar, which overlays
-            // the viewport and would otherwise cover the last row even at full
-            // scroll.
-            <table
-              data-testid="attribute-table"
-              className="mb-3.5 table-fixed caption-bottom text-sm"
-              style={{ minWidth: "100%", width: tableWidth }}
-            >
-              <colgroup>
-                {tableColumns.map((col) => (
-                  <col key={col} style={{ width: columnWidth(col) }} />
-                ))}
-              </colgroup>
-              <TableHeader className="sticky top-0 z-10 bg-card shadow-xs">
-                <TableRow>
-                  <TableHead className="bg-card">{sortableHeader("__featureId", "#")}</TableHead>
-                  {columns.map((col, index) => (
-                    <TableHead key={col} className="bg-card">
-                      {attributeColumnHeader(col, index)}
-                    </TableHead>
-                  ))}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {paddingTop > 0 ? (
-                  <tr aria-hidden="true">
-                    <td colSpan={tableColumns.length} style={{ height: paddingTop }} />
-                  </tr>
-                ) : null}
-                {virtualRows.map((virtualRow) => {
-                  const { featureId, properties } = sorted[virtualRow.index];
-                  const selected = selectedIdSet.has(featureId);
-                  const rowDrafts = drafts[featureId];
-                  // Follows a drafted type/subtype, so dependent dropdowns
-                  // and bounds update as soon as the selector changes.
-                  const drafted = rowDrafts
-                    ? draftCandidate(properties, rowDrafts, formForRow)
-                    : undefined;
-                  const rowForm = drafted?.rowForm ?? formForRow(properties);
-                  const rowCandidate = drafted?.candidate ?? properties;
-                  return (
-                    <TableRow
-                      key={featureId}
-                      data-index={virtualRow.index}
-                      ref={rowVirtualizer.measureElement}
-                      data-state={selected ? "selected" : undefined}
-                      // The shared row's selected tint (bg-muted) nearly
-                      // vanishes in the dark theme and behind edit-mode
-                      // inputs, so selection here uses the primary color.
-                      className="cursor-pointer select-none data-[state=selected]:bg-primary/20 data-[state=selected]:hover:bg-primary/25 [&[data-state=selected]_input]:border-primary/70"
-                      // Shift-click would otherwise select the page text between
-                      // rows; suppress that so range picks stay clean.
-                      onMouseDown={(event) => {
-                        if (event.shiftKey) event.preventDefault();
-                      }}
-                      onClick={(event) => {
-                        handleRowClick(featureId, event);
-                      }}
-                    >
-                      <TableCell>{featureId}</TableCell>
-                      {columns.map((col) => {
-                        const value = properties[col];
-                        const draft = drafts[featureId]?.[col];
-                        const changed = draft !== undefined;
-                        const formError = formDraftErrors[featureId]?.[col];
-                        const invalid =
-                          (draft !== undefined && isInvalidObjectDraft(draft, value)) ||
-                          formError !== undefined;
-                        const inputClassName = invalid
-                          ? "h-7 min-w-0 border-destructive bg-destructive/10 px-2 text-xs"
-                          : changed
-                            ? "h-7 min-w-0 border-primary/60 bg-primary/10 px-2 text-xs"
-                            : "h-7 min-w-0 px-2 text-xs";
-                        const config = rowForm.fields.get(col);
-                        // Service coded values read as their published names;
-                        // the stored code stays in the tooltip.
-                        const codeLabel =
-                          config?.widget === "valueMap" &&
-                          rowForm.serviceForm?.fields.some((entry) => entry.field === col) &&
-                          value != null
-                            ? config.valueMap?.find((entry) => entry.value === String(value))?.label
-                            : undefined;
-                        const current = draft ?? formatAttributeValue(value);
-                        const isEditableCell = isEditing && !readOnlyColumns.has(col);
-                        const linkUrl = isEditableCell ? null : attributeLinkUrl(value);
-                        const invalidTitle = invalid
-                          ? formError
-                            ? formErrorText(formError)
-                            : t("attributeTable.invalidJson")
-                          : undefined;
-                        const cellAria = t("attributeTable.editCellAria", {
-                          col,
-                          featureId,
-                        });
-                        const commitDraft = (next: string) =>
-                          updateCellDraft(featureId, col, next, value);
-                        return (
-                          <TableCell
-                            key={col}
-                            data-state={changed ? "edited" : undefined}
-                            className="data-[state=edited]:bg-primary/10 data-[state=edited]:shadow-[inset_3px_0_0_hsl(var(--primary))]"
-                            title={
-                              virtualFieldColumns.has(col)
-                                ? t("attributeTable.virtualColumnTitle")
-                                : joinDerivedColumns.has(col)
-                                  ? t("attributeTable.joinedColumnTitle")
-                                  : trackingColumns.has(col)
-                                    ? t("attributeTable.trackingColumnTitle")
-                                    : undefined
-                            }
-                          >
-                            {isEditableCell ? (
-                              config?.widget === "valueMap" && config.valueMap?.length ? (
-                                <Select
-                                  className={inputClassName}
-                                  aria-invalid={invalid || undefined}
-                                  title={invalidTitle}
-                                  aria-label={cellAria}
-                                  value={current}
-                                  onClick={(event) => event.stopPropagation()}
-                                  onChange={(event) => commitDraft(event.target.value)}
-                                >
-                                  <option value="">—</option>
-                                  {/* Keep an out-of-map current value listed so
-                                      the select shows it instead of silently
-                                      snapping to the first entry. */}
-                                  {current !== "" &&
-                                    !config.valueMap.some((entry) => entry.value === current) && (
-                                      <option value={current}>{current}</option>
-                                    )}
-                                  {valueMapOptions(
-                                    config.valueMap,
-                                    serviceConstraints?.contingentChoices(rowCandidate, col),
-                                    t,
-                                  )}
-                                </Select>
-                              ) : config?.widget === "checkbox" ? (
-                                <input
-                                  type="checkbox"
-                                  className="h-4 w-4"
-                                  aria-invalid={invalid || undefined}
-                                  title={invalidTitle}
-                                  aria-label={cellAria}
-                                  checked={current === "true"}
-                                  onClick={(event) => event.stopPropagation()}
-                                  onChange={(event) =>
-                                    commitDraft(event.target.checked ? "true" : "false")
-                                  }
-                                />
-                              ) : (
-                                <Input
-                                  className={inputClassName}
-                                  type={
-                                    config?.widget === "number" || config?.widget === "range"
-                                      ? "number"
-                                      : config?.widget === "date"
-                                        ? "date"
-                                        : "text"
-                                  }
-                                  min={config?.min}
-                                  max={config?.max}
-                                  step={config?.step}
-                                  aria-invalid={invalid || undefined}
-                                  title={invalidTitle}
-                                  aria-label={cellAria}
-                                  value={current}
-                                  onClick={(event) => event.stopPropagation()}
-                                  onChange={(event) => commitDraft(event.target.value)}
-                                />
-                              )
-                            ) : linkUrl ? (
-                              <a
-                                href={linkUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title={linkUrl}
-                                className="inline-block max-w-full truncate align-bottom text-primary underline underline-offset-2"
-                                onClick={(event) => {
-                                  event.preventDefault();
-                                  event.stopPropagation();
-                                  void openExternalLink(linkUrl);
-                                }}
-                              >
-                                {linkUrl}
-                              </a>
-                            ) : codeLabel ? (
-                              <span title={formatAttributeValue(value)}>{codeLabel}</span>
-                            ) : (
-                              formatAttributeValue(value)
-                            )}
-                          </TableCell>
-                        );
-                      })}
-                    </TableRow>
-                  );
-                })}
-                {paddingBottom > 0 ? (
-                  <tr aria-hidden="true">
-                    <td colSpan={tableColumns.length} style={{ height: paddingBottom }} />
-                  </tr>
-                ) : null}
-              </TableBody>
-            </table>
-          )}
-        </ScrollArea>
+        <AttributeTableGrid
+          scrollViewportRef={scrollViewportRef}
+          hasAttributeSource={hasAttributeSource}
+          loadingVectorGeojson={loadingVectorGeojson}
+          t={t}
+          isCardViewActive={isCardViewActive}
+          sorted={sorted}
+          columns={columns}
+          selectedIdSet={selectedIdSet}
+          selectedFeatureId={selectedFeatureId}
+          sort={sort}
+          setSortSpecs={setSortSpecs}
+          handleRowClick={handleRowClick}
+          selectFeature={selectFeature}
+          layer={layer}
+          mapControllerRef={mapControllerRef}
+          tableWidth={tableWidth}
+          tableColumns={tableColumns}
+          columnWidth={columnWidth}
+          sortableHeader={sortableHeader}
+          attributeColumnHeader={attributeColumnHeader}
+          paddingTop={paddingTop}
+          virtualRows={virtualRows}
+          drafts={drafts}
+          formForRow={formForRow}
+          rowVirtualizer={rowVirtualizer}
+          formDraftErrors={formDraftErrors}
+          i18n={i18n}
+          numericColumns={numericColumns}
+          isEditing={isEditing}
+          canEnterEditMode={canEnterEditMode}
+          readOnlyColumns={readOnlyColumns}
+          formErrorText={formErrorText}
+          updateCellDraft={updateCellDraft}
+          virtualFieldColumns={virtualFieldColumns}
+          joinDerivedColumns={joinDerivedColumns}
+          trackingColumns={trackingColumns}
+          serviceConstraints={serviceConstraints}
+          paddingBottom={paddingBottom}
+        />
       ) : null}
       {/*
         Status bar: how many features the layer has, how many the table is
@@ -2582,11 +1907,19 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
           data-testid="attribute-table-status"
           className="flex shrink-0 items-center gap-3 border-t bg-card px-3 py-1 text-[11px] text-muted-foreground"
         >
-          <span>{t("attributeTable.statusFeatures", { count: attributeRows.length })}</span>
+          <span>
+            {t("attributeTable.statusFeatures", {
+              count: attributeRows.length,
+            })}
+          </span>
           {filtered.length !== attributeRows.length ? (
             <span>{t("attributeTable.statusShown", { count: filtered.length })}</span>
           ) : null}
-          <span>{t("attributeTable.statusSelected", { count: selectedFeatureIds.length })}</span>
+          <span>
+            {t("attributeTable.statusSelected", {
+              count: selectedFeatureIds.length,
+            })}
+          </span>
         </div>
       ) : null}
       <Dialog
@@ -2619,298 +1952,64 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
           </div>
         </DialogContent>
       </Dialog>
-      <Dialog open={addingColumn} onOpenChange={(open: boolean) => setAddingColumn(open)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("attributeTable.addField")}</DialogTitle>
-            <DialogDescription>
-              {t("attributeTable.addFieldDescription", {
-                layer: layer?.name ?? "",
-              })}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-3 py-1">
-            <div className="grid gap-1.5">
-              <Label htmlFor="new-field-name">{t("attributeTable.fieldName")}</Label>
-              <Input
-                id="new-field-name"
-                autoFocus
-                value={newColumnName}
-                placeholder={t("attributeTable.newFieldPlaceholder")}
-                aria-invalid={newColumnCollides || undefined}
-                onChange={(event) => setNewColumnName(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && canSubmitNewColumn) {
-                    event.preventDefault();
-                    confirmAddColumn();
-                  }
-                }}
-              />
-              {newColumnCollides ? (
-                <span className="text-xs text-destructive">
-                  {t("attributeTable.fieldExists", {
-                    name: newColumnNameTrimmed,
-                  })}
-                </span>
-              ) : null}
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="new-field-type">{t("attributeTable.fieldType")}</Label>
-              <Select
-                id="new-field-type"
-                value={newColumnType}
-                onChange={(event) => changeNewColumnType(event.target.value as NewColumnType)}
-              >
-                <option value="text">{t("attributeTable.typeText")}</option>
-                <option value="number">{t("attributeTable.typeNumber")}</option>
-                <option value="boolean">{t("attributeTable.typeBoolean")}</option>
-              </Select>
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="new-field-default">{t("attributeTable.defaultValue")}</Label>
-              {newColumnType === "boolean" ? (
-                <Select
-                  id="new-field-default"
-                  value={newColumnDefault}
-                  onChange={(event) => setNewColumnDefault(event.target.value)}
-                >
-                  <option value="">{t("attributeTable.noDefault")}</option>
-                  <option value="false">false</option>
-                  <option value="true">true</option>
-                </Select>
-              ) : (
-                <Input
-                  id="new-field-default"
-                  type={newColumnType === "number" ? "number" : "text"}
-                  value={newColumnDefault}
-                  placeholder={t("attributeTable.defaultValuePlaceholder")}
-                  onChange={(event) => setNewColumnDefault(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && canSubmitNewColumn) {
-                      event.preventDefault();
-                      confirmAddColumn();
-                    }
-                  }}
-                />
-              )}
-            </div>
-            {!canAddColumn ? (
-              <span className="text-xs text-destructive">
-                {t("attributeTable.noFeaturesForField")}
-              </span>
-            ) : null}
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setAddingColumn(false)}>
-              {t("common.cancel")}
-            </Button>
-            <Button disabled={!canManageColumns || !canSubmitNewColumn} onClick={confirmAddColumn}>
-              {t("attributeTable.addField")}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
-      <Dialog
-        open={calcOpen}
-        onOpenChange={(open: boolean) => {
-          setCalcOpen(open);
-          if (!open) setCalcError(null);
-        }}
-      >
-        <DialogContent className="sm:max-w-xl">
-          <DialogHeader>
-            <DialogTitle>{t("attributeTable.fieldCalculator")}</DialogTitle>
-            <DialogDescription>
-              {t("attributeTable.calcDescription", {
-                layer: layer?.name ?? "",
-              })}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-3 py-1">
-            <div className="grid gap-1.5">
-              <Label htmlFor="calc-target">{t("attributeTable.targetField")}</Label>
-              <div className="flex gap-2">
-                <Select
-                  id="calc-target-mode"
-                  className="w-40 shrink-0"
-                  value={calcMode}
-                  onChange={(event) => setCalcMode(event.target.value as "update" | "create")}
-                >
-                  <option value="update" disabled={discoveredColumns.length === 0}>
-                    {t("attributeTable.updateField")}
-                  </option>
-                  <option value="create">{t("attributeTable.createField")}</option>
-                </Select>
-                {calcMode === "create" ? (
-                  <Input
-                    id="calc-target"
-                    className="flex-1"
-                    value={calcNewName}
-                    placeholder={t("attributeTable.newFieldNamePlaceholder")}
-                    aria-invalid={calcNameCollides || undefined}
-                    onChange={(event) => setCalcNewName(event.target.value)}
-                  />
-                ) : (
-                  <Select
-                    id="calc-target"
-                    className="flex-1"
-                    value={calcTargetField}
-                    onChange={(event) => setCalcTargetField(event.target.value)}
-                  >
-                    {calculatorTargetColumns.map((col) => (
-                      <option key={col} value={col}>
-                        {col}
-                      </option>
-                    ))}
-                  </Select>
-                )}
-              </div>
-              {calcNameCollides ? (
-                <span className="text-xs text-destructive">
-                  {t("attributeTable.fieldExists", {
-                    name: calcNewNameTrimmed,
-                  })}
-                </span>
-              ) : null}
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="calc-output-type">{t("attributeTable.outputType")}</Label>
-              <Select
-                id="calc-output-type"
-                value={calcOutputType}
-                onChange={(event) => setCalcOutputType(event.target.value as CalcOutputType)}
-              >
-                <option value="auto">{t("attributeTable.outputAuto")}</option>
-                <option value="text">{t("attributeTable.typeText")}</option>
-                <option value="number">{t("attributeTable.typeNumber")}</option>
-                <option value="boolean">{t("attributeTable.typeBoolean")}</option>
-              </Select>
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="calc-expression">{t("attributeTable.expression")}</Label>
-              <Textarea
-                id="calc-expression"
-                ref={calcExpressionRef}
-                className="min-h-20 font-mono text-xs"
-                value={calcExpression}
-                placeholder={t("attributeTable.calcExpressionPlaceholder")}
-                onChange={(event) => setCalcExpression(event.target.value)}
-              />
-              {discoveredColumns.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1">
-                  <span className="text-xs text-muted-foreground">
-                    {t("attributeTable.fieldsLabel")}
-                  </span>
-                  {discoveredColumns.map((col) => (
-                    <button
-                      key={col}
-                      type="button"
-                      className="rounded border border-input bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] hover:bg-muted"
-                      title={t("attributeTable.insertField", { name: col })}
-                      onClick={() => insertExpressionSnippet(fieldReference(col))}
-                    >
-                      {col}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="text-xs text-muted-foreground">
-                  {t("attributeTable.functionsLabel")}
-                </span>
-                {Object.keys(EXPRESSION_HELPERS).map((fn) => (
-                  <button
-                    key={fn}
-                    type="button"
-                    className="rounded border border-input bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] hover:bg-muted"
-                    title={t("attributeTable.insertFunction", { name: fn })}
-                    onClick={() =>
-                      // Land the caret between the parens so the user can type
-                      // the argument straight away.
-                      insertExpressionSnippet(`${fn}()`, fn.length + 1)
-                    }
-                  >
-                    {fn}
-                  </button>
-                ))}
-              </div>
-              {calcAvailableMetrics.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-muted-foreground">
-                    {t("attributeTable.geomMeasureLabel")}
-                  </span>
-                  <Select
-                    id="calc-geom-metric"
-                    className="h-7 w-28 py-0 text-xs"
-                    value={calcEffectiveMetric}
-                    onChange={(event) => setCalcGeomMetric(event.target.value as GeometryMetric)}
-                  >
-                    {calcAvailableMetrics.map((metric) => (
-                      <option key={metric} value={metric}>
-                        {t(`attributeTable.geomMetric.${metric}`)}
-                      </option>
-                    ))}
-                  </Select>
-                  <Select
-                    id="calc-geom-unit"
-                    className="h-7 w-20 py-0 text-xs"
-                    value={calcEffectiveUnit}
-                    onChange={(event) => setCalcGeomUnit(event.target.value)}
-                  >
-                    {calcGeomUnitOptions.map((unit) => (
-                      <option key={unit} value={unit}>
-                        {UNIT_SYMBOLS[unit]}
-                      </option>
-                    ))}
-                  </Select>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="h-7 px-2 text-xs"
-                    onClick={insertGeometrySnippet}
-                  >
-                    {t("attributeTable.geomInsert")}
-                  </Button>
-                </div>
-              ) : null}
-            </div>
-            {calcPreview.kind === "syntax" ? (
-              <span className="text-xs text-destructive">{calcPreview.message}</span>
-            ) : calcPreview.kind === "runtime" ? (
-              <span className="text-xs text-amber-600 dark:text-amber-500">
-                {t("attributeTable.sampleRowErrored", {
-                  message: calcPreview.message,
-                })}
-              </span>
-            ) : calcPreview.kind === "ok" ? (
-              <span className="truncate text-xs text-muted-foreground">
-                {t("attributeTable.preview")}{" "}
-                <span className="font-mono text-foreground">
-                  {formatAttributeValue(calcPreview.value)}
-                </span>
-              </span>
-            ) : null}
-            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <input
-                type="checkbox"
-                checked={calcSelectedOnly}
-                disabled={!calcHasSelection}
-                onChange={(event) => setCalcSelectedOnly(event.target.checked)}
-              />
-              {t("attributeTable.onlySelectedFeature")}
-            </label>
-            {calcError ? <span className="text-xs text-destructive">{calcError}</span> : null}
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setCalcOpen(false)}>
-              {t("common.cancel")}
-            </Button>
-            <Button disabled={!canManageColumns || !calcCanSubmit} onClick={confirmCalculate}>
-              {t("attributeTable.buttons.calculate")}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <AddFieldDialog
+        addingColumn={addingColumn}
+        setAddingColumn={setAddingColumn}
+        t={t}
+        layer={layer}
+        newColumnName={newColumnName}
+        newColumnCollides={newColumnCollides}
+        newColumnReserved={newColumnReserved}
+        setNewColumnName={setNewColumnName}
+        canSubmitNewColumn={canSubmitNewColumn}
+        confirmAddColumn={confirmAddColumn}
+        newColumnNameTrimmed={newColumnNameTrimmed}
+        newColumnType={newColumnType}
+        changeNewColumnType={changeNewColumnType}
+        newColumnDefault={newColumnDefault}
+        setNewColumnDefault={setNewColumnDefault}
+        canAddColumn={canAddColumn}
+        canManageColumns={canManageColumns}
+      />
+      <FieldCalculatorDialog
+        calcOpen={calcOpen}
+        setCalcOpen={setCalcOpen}
+        setCalcError={setCalcError}
+        t={t}
+        layer={layer}
+        calcMode={calcMode}
+        setCalcMode={setCalcMode}
+        discoveredColumns={discoveredColumns}
+        calcNewName={calcNewName}
+        calcNameCollides={calcNameCollides}
+        calcNameReserved={calcNameReserved}
+        setCalcNewName={setCalcNewName}
+        calcTargetField={calcTargetField}
+        setCalcTargetField={setCalcTargetField}
+        calculatorTargetColumns={calculatorTargetColumns}
+        calcNewNameTrimmed={calcNewNameTrimmed}
+        calcOutputType={calcOutputType}
+        setCalcOutputType={setCalcOutputType}
+        calcExpressionRef={calcExpressionRef}
+        calcExpression={calcExpression}
+        setCalcExpression={setCalcExpression}
+        insertExpressionSnippet={insertExpressionSnippet}
+        calcAvailableMetrics={calcAvailableMetrics}
+        calcEffectiveMetric={calcEffectiveMetric}
+        setCalcGeomMetric={setCalcGeomMetric}
+        calcEffectiveUnit={calcEffectiveUnit}
+        setCalcGeomUnit={setCalcGeomUnit}
+        calcGeomUnitOptions={calcGeomUnitOptions}
+        insertGeometrySnippet={insertGeometrySnippet}
+        calcPreview={calcPreview}
+        calcSelectedOnly={calcSelectedOnly}
+        calcHasSelection={calcHasSelection}
+        setCalcSelectedOnly={setCalcSelectedOnly}
+        calcError={calcError}
+        canManageColumns={canManageColumns}
+        calcCanSubmit={calcCanSubmit}
+        confirmCalculate={confirmCalculate}
+      />
       {layer && attachmentSupport && attachmentObjectId !== undefined ? (
         <ArcGISAttachmentsDialog
           open={attachmentsOpen}
@@ -2954,6 +2053,16 @@ export function AttributeTable({ mapControllerRef, refresh }: AttributeTableProp
         filteredRows={analysisFilteredRows}
         columns={discoveredColumns}
         layerName={layer?.name ?? ""}
+      />
+      <AttributeBulkEditDialog
+        open={bulkEditOpen && canEnterEditMode}
+        onOpenChange={setBulkEditOpen}
+        canEdit={canEnterEditMode}
+        editableColumns={editableBulkColumns}
+        selectedCount={selectedIdSet.size}
+        filteredCount={filtered.length}
+        onBulkFill={handleBulkFill}
+        onFindReplace={handleFindReplace}
       />
     </section>
   );

@@ -31,8 +31,8 @@ function mapboxGl() {
 }
 
 describe("maplibreSwipePlugin engines", () => {
-  it("declares both 2D engines", () => {
-    assert.deepEqual(plugin.engines, ["maplibre", "mapbox"]);
+  it("declares both 2D engines and Cesium", () => {
+    assert.deepEqual(plugin.engines, ["maplibre", "mapbox", "cesium"]);
   });
 });
 

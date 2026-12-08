@@ -14,7 +14,7 @@ export {
   type ColorRampOption,
 } from "./components/color-ramp-select";
 export { Textarea } from "./components/textarea";
-export { Select } from "./components/select";
+export { Select, type SelectProps } from "./components/select";
 export { Label } from "./components/label";
 export { Slider } from "./components/slider";
 export { RangeSlider, type RangeSliderProps } from "./components/range-slider";
@@ -46,6 +46,24 @@ export {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "./components/dropdown-menu";
+export {
+  BottomSheet,
+  type BottomSheetProps,
+  type BottomSheetDetent,
+} from "./components/bottom-sheet";
+export {
+  BOTTOM_SHEET_DETENT_ORDER,
+  BOTTOM_SHEET_DETENT_RATIOS,
+  BOTTOM_SHEET_DISMISS_RATIO,
+  BOTTOM_SHEET_FLICK_VELOCITY_PX_PER_MS,
+  BOTTOM_SHEET_VELOCITY_STALE_MS,
+  clampSheetHeight,
+  detentToHeightPx,
+  resolveNextDetent,
+  resolveReleaseVelocity,
+  sortDetents,
+  stepDetent,
+} from "./lib/bottom-sheet-snap";
 export {
   ErrorBoundary,
   type ErrorBoundaryProps,

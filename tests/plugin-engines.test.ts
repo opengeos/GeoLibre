@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { BUILT_IN_PLUGIN_METADATA } from "../packages/plugins/src/builtin-plugin-metadata";
 import { isPluginEngineSupported, type GeoLibrePlugin } from "../packages/plugins/src/types";
 
 /** The identity fields plus the optional engine list the check reads. */
@@ -20,14 +21,33 @@ import {
   maplibreSourceCoopPlugin,
 } from "../packages/plugins/src/plugins/maplibre-source-coop";
 import { osmBasemapPlugin } from "../packages/plugins/src/plugins/osm-basemap";
+import { maplibreSentinel2ExplorerPlugin } from "../packages/plugins/src/plugins/maplibre-sentinel2-explorer";
 import { maplibreFieldsOfTheWorldPlugin } from "../packages/plugins/src/plugins/maplibre-fields-of-the-world";
 import { maplibreOpenAerialMapPlugin } from "../packages/plugins/src/plugins/maplibre-openaerialmap";
 import { maplibreSatelliteEmbeddingsPlugin } from "../packages/plugins/src/plugins/maplibre-satellite-embeddings";
 import { maplibreVantorPlugin } from "../packages/plugins/src/plugins/maplibre-vantor";
 import { maplibreEarthaccessPlugin } from "../packages/plugins/src/plugins/maplibre-earthaccess";
 import { maplibreUsgsDemPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-dem";
+import { maplibreUsgsLidarPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-lidar";
 import { maplibreUsgsNldiPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-nldi";
+import { maplibreDynamicalPlugin } from "../packages/plugins/src/plugins/maplibre-dynamical";
+import { maplibreTimelapsePlugin } from "../packages/plugins/src/plugins/maplibre-timelapse";
 import { cartoLightPlugin } from "../packages/plugins/src/plugins/carto-light";
+import { maplibreOvertureMapsPlugin } from "../packages/plugins/src/plugins/maplibre-overture-maps";
+import { maplibreLayerControlPlugin } from "../packages/plugins/src/plugins/layer-control";
+import { maplibreGeoEditorPlugin } from "../packages/plugins/src/plugins/maplibre-geo-editor";
+import { maplibreAnnotationsPlugin } from "../packages/plugins/src/plugins/maplibre-annotations";
+import { maplibreDimensionsPlugin } from "../packages/plugins/src/plugins/maplibre-dimensions";
+import { maplibreMapillaryPlugin } from "../packages/plugins/src/plugins/maplibre-mapillary";
+import { maplibreTimeSliderPlugin } from "../packages/plugins/src/plugins/maplibre-time-slider";
+import { maplibreGeoAgentPlugin } from "../packages/plugins/src/plugins/maplibre-geoagent";
+import { maplibreSwipePlugin } from "../packages/plugins/src/plugins/maplibre-swipe";
+import { maplibreRouteAnimationPlugin } from "../packages/plugins/src/plugins/maplibre-route-animation";
+import { maplibreSamGeoPlugin } from "../packages/plugins/src/plugins/maplibre-samgeo";
+import { pointCloudAnnotationPlugin } from "../packages/plugins/src/plugins/point-cloud-annotation";
+import { maplibreDirectionsPlugin } from "../packages/plugins/src/plugins/maplibre-directions";
+import { maplibreDeckGlVizPlugin } from "../packages/plugins/src/plugins/maplibre-deckgl-viz";
+import { maplibreComponentsPlugin } from "../packages/plugins/src/plugins/maplibre-components";
 import {
   isExternalPluginManifest,
   isPluginEngineList,
@@ -57,7 +77,10 @@ describe("isPluginEngineSupported", () => {
   });
 
   it("supports multiple engines declaration", () => {
-    const multi = { id: "test", engines: ["maplibre" as const, "cesium" as const] };
+    const multi = {
+      id: "test",
+      engines: ["maplibre" as const, "cesium" as const],
+    };
     assert.equal(isPluginEngineSupported(multi, "maplibre"), true);
     assert.equal(isPluginEngineSupported(multi, "cesium"), true);
   });
@@ -109,13 +132,13 @@ describe("Tier 1 built-in plugin engine support audit", () => {
     }
   });
 
-  // Mapbox shares the basemap control (its style picker lives there), but the
-  // control still has no Cesium counterpart.
-  it("declares support for MapLibre and Mapbox but not Cesium on BasemapControl plugin", () => {
-    assert.deepEqual(maplibreBasemapControlPlugin.engines, ["maplibre", "mapbox"]);
+  // Basemaps runs on MapLibre, Mapbox, and Cesium (raster and translated
+  // styles on the globe, stacked beneath user data layers).
+  it("declares support for MapLibre, Mapbox, and Cesium on BasemapControl plugin", () => {
+    assert.deepEqual(maplibreBasemapControlPlugin.engines, ["maplibre", "mapbox", "cesium"]);
     assert.equal(isPluginEngineSupported(maplibreBasemapControlPlugin, "maplibre"), true);
     assert.equal(isPluginEngineSupported(maplibreBasemapControlPlugin, "mapbox"), true);
-    assert.equal(isPluginEngineSupported(maplibreBasemapControlPlugin, "cesium"), false);
+    assert.equal(isPluginEngineSupported(maplibreBasemapControlPlugin, "cesium"), true);
   });
 
   // The STAC plugins come out of the same createStacPlugin factory, so they
@@ -160,8 +183,81 @@ describe("Tier 1 built-in plugin engine support audit", () => {
     assert.deepEqual(maplibreUsgsNldiPlugin.engines, ["maplibre", "mapbox", "arcgis", "cesium"]);
   });
 
+  // The explorer's grid and outlines are GeoJSON overlays the globe's control
+  // map draws (only the cells in view), and its scenes are COG store layers.
+  // Composites are a MapLibre protocol and stay hidden off MapLibre.
+  it("declares Cesium on the Sentinel-2 explorer", () => {
+    assert.deepEqual(maplibreSentinel2ExplorerPlugin.engines, ["maplibre", "mapbox", "cesium"]);
+  });
+
+  // Overture's control paints PMTiles layers the globe's control facade only
+  // records; its Layers-panel rows carry their style and source layer, so the
+  // globe drapes them (`drapeAsVectorTiles`). Not ArcGIS: nothing there draws
+  // a control-rendered vector tile row.
+  it("declares Cesium on Overture Maps", () => {
+    assert.deepEqual(maplibreOvertureMapsPlugin.engines, ["maplibre", "cesium", "mapbox"]);
+  });
+
+  // Dynamical's layers are store `zarr` records zarr-cesium draws on the globe,
+  // and its point marker is a GeoJSON overlay the control map records.
+  it("declares the globe on Dynamical", () => {
+    assert.deepEqual(maplibreDynamicalPlugin.engines, ["maplibre", "mapbox", "cesium"]);
+  });
+
+  // USGS LiDAR's clouds are store `lidar` rows the globe decodes from their
+  // COPC/EPT URLs; its deck.gl overlay stays on the 2D engines.
+  it("declares the globe on USGS LiDAR", () => {
+    assert.deepEqual(maplibreUsgsLidarPlugin.engines, ["maplibre", "mapbox", "cesium"]);
+  });
+
+  // Timelapse animates native raster layers on a style map; on the globe and
+  // ArcGIS its store layer carries the active year's tile template instead.
+  it("declares every engine on Timelapse", () => {
+    assert.deepEqual(maplibreTimelapsePlugin.engines, ["maplibre", "mapbox", "arcgis", "cesium"]);
+  });
+
+  // Remaining built-in plugins ported to the Cesium globe (#3739-#3753).
+  it("declares Cesium on Layer Control, GeoEditor, Annotations, Dimensions, and Mapillary", () => {
+    assert.deepEqual(maplibreLayerControlPlugin.engines, [
+      "maplibre",
+      "mapbox",
+      "arcgis",
+      "cesium",
+    ]);
+    assert.deepEqual(maplibreGeoEditorPlugin.engines, ["maplibre", "mapbox", "cesium"]);
+    assert.deepEqual(maplibreAnnotationsPlugin.engines, ["maplibre", "mapbox", "cesium"]);
+    assert.deepEqual(maplibreDimensionsPlugin.engines, ["maplibre", "mapbox", "cesium"]);
+    assert.deepEqual(maplibreMapillaryPlugin.engines, ["maplibre", "mapbox", "cesium"]);
+  });
+
+  it("declares Cesium on Time Slider, GeoAgent, Layer Swipe, and Route Animation", () => {
+    assert.deepEqual(maplibreTimeSliderPlugin.engines, ["maplibre", "mapbox", "cesium"]);
+    assert.deepEqual(maplibreGeoAgentPlugin.engines, ["maplibre", "mapbox", "cesium"]);
+    assert.deepEqual(maplibreSwipePlugin.engines, ["maplibre", "mapbox", "cesium"]);
+    assert.deepEqual(maplibreRouteAnimationPlugin.engines, ["maplibre", "mapbox", "cesium"]);
+  });
+
+  it("declares Cesium on SamGeo, Point Cloud Annotation, Directions, Deck.gl Layer, and Components", () => {
+    assert.deepEqual(maplibreSamGeoPlugin.engines, ["maplibre", "mapbox", "arcgis", "cesium"]);
+    assert.deepEqual(pointCloudAnnotationPlugin.engines, ["maplibre", "cesium"]);
+    assert.deepEqual(maplibreDirectionsPlugin.engines, ["maplibre", "cesium"]);
+    assert.deepEqual(maplibreDeckGlVizPlugin.engines, ["maplibre", "mapbox", "arcgis", "cesium"]);
+    assert.deepEqual(maplibreComponentsPlugin.engines, ["maplibre", "cesium"]);
+  });
+
+  it("declares Cesium support on every built-in plugin in the catalog (#2262)", () => {
+    const missing = BUILT_IN_PLUGIN_METADATA.filter(
+      (meta) => !isPluginEngineSupported(meta, "cesium"),
+    ).map((meta) => meta.id);
+    assert.deepEqual(missing, []);
+  });
+
   it("defaults MapLibre-only plugins without explicit engines to maplibre", () => {
-    const defaultPlugin: PluginStub = { id: "plain-plugin", name: "Plain", version: "1.0.0" };
+    const defaultPlugin: PluginStub = {
+      id: "plain-plugin",
+      name: "Plain",
+      version: "1.0.0",
+    };
     assert.equal(isPluginEngineSupported(defaultPlugin, "maplibre"), true);
     assert.equal(isPluginEngineSupported(defaultPlugin, "cesium"), false);
   });
@@ -183,7 +279,10 @@ describe("isExternalPluginManifest engines validation", () => {
     assert.equal(isExternalPluginManifest({ ...baseManifest, engines: ["maplibre"] }), true);
     assert.equal(isExternalPluginManifest({ ...baseManifest, engines: ["cesium"] }), true);
     assert.equal(
-      isExternalPluginManifest({ ...baseManifest, engines: ["maplibre", "cesium"] }),
+      isExternalPluginManifest({
+        ...baseManifest,
+        engines: ["maplibre", "cesium"],
+      }),
       true,
     );
   });
@@ -199,7 +298,10 @@ describe("isExternalPluginManifest engines validation", () => {
 
   it("rejects manifests with invalid engines", () => {
     assert.equal(
-      isExternalPluginManifest({ ...baseManifest, engines: "maplibre" as unknown }),
+      isExternalPluginManifest({
+        ...baseManifest,
+        engines: "maplibre" as unknown,
+      }),
       false,
     );
     assert.equal(
@@ -210,7 +312,10 @@ describe("isExternalPluginManifest engines validation", () => {
       false,
     );
     assert.equal(
-      isExternalPluginManifest({ ...baseManifest, engines: [123 as unknown as "maplibre"] }),
+      isExternalPluginManifest({
+        ...baseManifest,
+        engines: [123 as unknown as "maplibre"],
+      }),
       false,
     );
   });

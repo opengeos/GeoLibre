@@ -36,7 +36,12 @@ switches between **Portrait** and **Landscape** (not for custom sizes), and
 **Margin** is **Normal**, **Narrow**, or **None (borderless)**. **Page
 background** colours the page around the map: the title block, the footer row
 and the margins. On a dark colour the title and the footer switch to light text,
-so a dark map can sit on a dark page.
+so a dark map can sit on a dark page. **Export resolution** sets the DPI that
+PNG and PDF exports render a paper page at: **72 DPI**, **150 DPI** (the
+default), or **300 DPI**. Screen sizes always export at their exact pixel size.
+On the largest papers 300 DPI is lowered slightly (A3 to about 294, Tabloid
+to about 299), so the page stays within the largest canvas every browser
+engine can draw.
 
 ## Map frame, scale, and extent
 
@@ -75,12 +80,77 @@ Tick the elements to place on the page under **Map elements**:
 | **Custom legend** | Hand-made legend entries. See [Custom legend](#custom-legend). |
 | **Attribute table** | A table of a layer's records. See [Data blocks](#data-blocks). |
 | **Chart** | A bar, pie, or line chart. See [Data blocks](#data-blocks). |
+| **Overview map (inset)** | A second map frame locating the main map. See [Overview map](#overview-map). |
+| **Coordinate grid** | Ticks and labels around the map frame. See [Coordinate grid](#coordinate-grid). |
 
-Blocks snap to the page corners through their **Position** setting; there is no
-free placement by dragging. The composer has no free text boxes, image or logo
-elements, inset maps, or layout grid. A coordinate grid on the map itself
-(**Controls → Gridlines**) is captured with the map, and the map is fitted so
-its edge labels are not cropped.
+Colorbar, custom legend and data blocks snap to the page corners through their
+**Position** setting. The title, legend, scale bar, north arrow, footer, the map
+frame and the overview map can also be placed by hand: see
+[Arranging elements](#arranging-elements). The composer has no free text boxes
+or image and logo elements. The gridlines plugin (**Controls → Gridlines**) is a
+separate, on-map grid: it is captured with the map, and the map is fitted so its
+edge labels are not cropped.
+
+### Overview map
+
+**Overview map (inset)** adds a small locator map, by default in the lower-left
+corner of the main frame. It has its own **Basemap** (Positron, Liberty, Bright,
+Dark, Fiord or OpenStreetMap) and a **Zoom out (levels)** setting: how many zoom
+levels it sits out from the main map, so the main map's extent reads as a
+rectangle in its surroundings. **Extent color** sets that rectangle's color.
+When the main extent is too small to read as a box at the inset's zoom, a ring
+marks the spot instead.
+
+The overview map renders on its own hidden map, so it never moves your map or
+changes its basemap. The extent rectangle is drawn from the captured map's
+georeference, so the overview needs a flat 2D view (rotated is fine). A globe or
+tilted capture cannot render the overview. Recapture in 2D or turn the overview
+off before exporting. Export waits until the matching overview basemap has
+loaded; a failed load shows a retry button.
+
+### Coordinate grid
+
+**Coordinate grid** draws ticks and labels around the outside of the map frame:
+
+- **Coordinates**: **Latitude/longitude (DMS)** (`45°30′N`),
+  **Latitude/longitude (decimal)** (`45.5°N`), **UTM** (`345000mE`, with the
+  zone, such as `33N`, below the frame), or **MGRS** (two-digit kilometre
+  values inside the 100 km square, with the grid zone and square, such as
+  `33U VP`, below the frame). UTM and MGRS use the zone of the frame's centre.
+- **Interval**: degrees for latitude/longitude, meters for UTM and MGRS. `0`
+  picks a readable interval for the map's extent. Positive MGRS intervals round
+  up to whole kilometers, matching the labels' precision.
+- **Label size (pt)**: the label size in points on the printed page.
+- **Draw grid lines across the map**: adds lines across the map as well as the
+  border ticks.
+
+Left and right labels read bottom to top, and a label that would overlap its
+neighbour is skipped. The grid is drawn from the captured map's georeference,
+so like the overview rectangle it needs a 2D, untilted view. It is drawn by the
+layout itself, so it is as sharp in PNG, PDF and SVG exports as in the preview.
+MGRS is limited to one 100 km square; a frame crossing square boundaries shows
+a notice instead of an ambiguous grid. The automatic frame reserves a label
+band. When a frame placed by hand leaves too little outside space, ticks and
+labels move inside that edge.
+
+### Arranging elements
+
+Click **Arrange** above the preview to show a dashed handle around every
+movable element: the map frame, the overview map, the title, the legend, the
+scale bar, the north arrow and the footer. Drag an element to move it, or drag
+its corner handle to resize it. The map frame and overview map resize freely;
+the other elements scale in proportion. A focused handle also moves with the
+arrow keys (`Shift` for bigger steps, `Alt` to resize). **Reset layout** puts
+everything back in its automatic place, and **Done** hides the handles.
+
+Automatic placement does not avoid every furniture collision. If an info block
+moves navigation to the left, or a tall legend overlaps the overview map, use
+**Arrange** to move the overview or the navigation elements clear of each other.
+
+Positions are stored as fractions of the page, so the arrangement lands in the
+same place at every export resolution and is saved with the project. Moving
+the map frame changes its shape on the page, and the scale, the atlas fit and
+the GeoPDF georeference follow it.
 
 ### Legend editor
 
@@ -165,12 +235,13 @@ The default page file name is `{atlas.pagenumber}-{atlas.name}`.
 | Button | Output |
 | --- | --- |
 | **Export PNG** | A raster image of the page. In an atlas it becomes **Export PNG ZIP**: one PNG per page in a ZIP file. |
-| **Export PDF** | A PDF page of the chosen size. In an atlas it becomes **Export PDF (N pages)**: one multi-page PDF. |
+| **Export PDF** | A georeferenced PDF (GeoPDF) page of the chosen size. In an atlas it becomes **Export PDF (N pages)**: one multi-page PDF, each page georeferenced to its own map. |
 | **Export SVG** | An SVG of the page. Not available in an atlas. |
 | **Copy to Clipboard** | The page as a PNG on the clipboard. |
 
-The file is named after the title. Paper pages render at 150 DPI; screen
-presets and pixel custom sizes render at their exact pixel size. An atlas export
+The file is named after the title. Paper pages render at the **Export
+resolution** (150 DPI by default); screen presets and pixel custom sizes render
+at their exact pixel size. An atlas export
 reports its progress page by page, and the dialog stays open until it finishes.
 
 !!! note "What is vector and what is raster"
@@ -178,8 +249,28 @@ reports its progress page by page, and the dialog stays open until it finishes.
     editor such as Inkscape or Illustrator: the title, legend, scale bar, north
     arrow, tables, charts, and borders are written as editable text and paths.
     The map itself, and any image-based marker icons, stay embedded as images.
-    The **PDF** is a 150 DPI image of the whole page placed on a PDF page, not
-    vector content.
+    The **PDF** is an image of the whole page, at the export resolution, placed
+    on a PDF page, not vector content.
+
+## GeoPDF
+
+A PDF export carries the map frame's coordinates in the ISO 32000 geospatial
+format, so GIS and mobile mapping apps (QGIS and other GDAL-based tools, or
+Avenza Maps) open it in the right place, and a GPS-enabled app can show your
+position on the printed map in the field. The georeference covers the map frame
+only, not the title, legend, or margins, and it is written in the map's CRS:
+Web Mercator on the default map, or the map's own CRS when it uses one with an
+EPSG code.
+
+The georeference is exact only while the screen is a flat view of that CRS, so
+some views export as a plain PDF instead. Hover **Export PDF** to see which you
+will get. To get a GeoPDF:
+
+- Remove any tilt (pitch); a rotated (bearing) map is fine.
+- On a globe, zoom in until the globe flattens to Mercator (around zoom 12), or
+  switch the map projection to Mercator.
+- Use a custom CRS that has an EPSG code.
+- Use an Earth map. Moon and Mars projects export plain PDFs.
 
 !!! tip "Getting a sharper map"
     The map is captured from the on-screen map, so its detail is limited by the

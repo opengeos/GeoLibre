@@ -1,3 +1,5 @@
+import { fileOutputTargetExtension } from "./output-format";
+export { fileOutputTargetExtension, outputTextFormatHint } from "./output-format";
 // Run the OSS geospatial tools entirely in the browser via WebAssembly - a
 // drop-in alternative to the Python sidecar. `geolibre-wasm/tools` is a superset
 // of `whitebox-wasm/tools`: the same `wbtools_oss` engine (compiled to a WASI
@@ -221,9 +223,83 @@ function manifestToWhiteboxTool(manifest: ToolManifest): WhiteboxTool {
  * {@link mergeWasmToolManifests} to reconcile these against the catalog.
  */
 export async function listWasmToolManifests(): Promise<WhiteboxTool[]> {
-  const { listManifests } = await loadToolsModule();
-  const manifests = await listManifests();
+  const manifests = (await fetchPrebuiltToolManifests()) ?? (await listRunnerManifests());
   return manifests.map(manifestToWhiteboxTool);
+}
+
+/** Ask the WASM runner itself; downloads and compiles the ~24 MB runner. */
+async function listRunnerManifests(): Promise<ToolManifest[]> {
+  const { listManifests } = await loadToolsModule();
+  return listManifests();
+}
+
+/**
+ * File the build writes the runner's manifests to, next to index.html
+ * (`vite-plugins/wasm-tool-manifests.ts`).
+ */
+export const PREBUILT_TOOL_MANIFESTS_FILE = "whitebox-wasm-manifests.json";
+
+/** The installed geolibre-wasm version, injected by vite.config.ts. */
+declare const __GEOLIBRE_WASM_VERSION__: string | undefined;
+let prebuiltManifestsPromise: Promise<ToolManifest[] | null> | null = null;
+
+/**
+ * Load the build-time copy of the WASM runner's tool manifests.
+ *
+ * Listing them from the runner means downloading and compiling the whole
+ * `geolibre-cli.wasm` first, which held the Processing dialog's tool list on
+ * "Loading…" for ~30 s on a slow link (issue #3472). The build writes the same
+ * manifests to {@link PREBUILT_TOOL_MANIFESTS_FILE}, so the list shows as soon
+ * as that small file arrives and the runner downloads only when a tool runs.
+ *
+ * @param baseUrl Document base to resolve the file against (defaults to
+ *   `document.baseURI`; none outside a browser).
+ * @param fetchImpl The fetch implementation (injectable for tests).
+ * @returns The manifests, or null when the file is absent or malformed (an SPA
+ *   fallback answers a missing file with index.html), so the caller can ask the
+ *   runner instead.
+ */
+export function fetchPrebuiltToolManifests(
+  baseUrl: string | undefined = typeof document !== "undefined" ? document.baseURI : undefined,
+  fetchImpl: typeof fetch = (...args) => fetch(...args),
+): Promise<ToolManifest[] | null> {
+  prebuiltManifestsPromise ??= (async () => {
+    if (!baseUrl) return null;
+    try {
+      const url = new URL(PREBUILT_TOOL_MANIFESTS_FILE, baseUrl);
+      // The file name is not content-hashed; key it by the runner version so a
+      // deploy that bumps geolibre-wasm cannot be answered from a stale cache.
+      if (typeof __GEOLIBRE_WASM_VERSION__ === "string") {
+        url.searchParams.set("v", __GEOLIBRE_WASM_VERSION__);
+      }
+      const response = await fetchImpl(url.href, {
+        headers: { accept: "application/json" },
+      });
+      if (!response.ok) return null;
+      const data: unknown = await response.json();
+      if (!Array.isArray(data) || data.length === 0) return null;
+      // Shape-check what the conversion relies on, so a malformed file falls
+      // back to the runner instead of throwing in manifestToWhiteboxTool.
+      const usable = (item: ToolManifest | null) =>
+        typeof item?.id === "string" &&
+        (item.params == null || Array.isArray(item.params)) &&
+        (item.source == null || typeof item.source === "string");
+      if (!data.every((item) => usable(item as ToolManifest | null))) return null;
+      return data as ToolManifest[];
+    } catch {
+      return null;
+    }
+  })().then((result) => {
+    // Retry on a later call after a miss (a transient network error).
+    if (!result) prebuiltManifestsPromise = null;
+    return result;
+  });
+  return prebuiltManifestsPromise;
+}
+
+/** Forget the memoized prebuilt manifests (tests only). */
+export function resetPrebuiltToolManifestsCache(): void {
+  prebuiltManifestsPromise = null;
 }
 
 /**
@@ -287,10 +363,64 @@ function shouldPreferCatalogKind(
   return wasmKind.endsWith("_in") && /\b(expression|statement)\b/i.test(param.name);
 }
 
+/** Typed dataset output kinds the catalog may supply for a generic WASM output. */
+const CATALOG_DATASET_OUTPUT_KINDS = new Set(["raster_out", "vector_out", "lidar_out"]);
+/**
+ * Name words marking an output that names several files rather than one
+ * dataset. `dir` is deliberately absent: hydrology tools use it for flow
+ * *direction* (`flow_dir_output_path` is one raster), matching
+ * `FOLDER_NAME_WORDS` in the desktop app's `whitebox-param-kind.ts`.
+ */
+const MULTI_FILE_OUTPUT_WORDS = new Set([
+  "prefix",
+  "folder",
+  "folders",
+  "directory",
+  "directories",
+]);
+
+/**
+ * Whether the catalog's typed dataset kind should replace a generic WASM
+ * `file_out` for an output they both declare.
+ *
+ * geolibre-wasm's manifests describe many single-dataset outputs only as
+ * `data_kind: "file"` (`slope`, `wetness_index`, the edge-detection filters and
+ * many more), while the catalog snapshot types the same-named param as
+ * `raster_out`/`vector_out`/`lidar_out`. Left generic, the runner writes the
+ * result to an opaque `.dat` file and hands back raw bytes, so the Processing
+ * dialog offers a download instead of adding a layer, and Model Builder drops
+ * the tool from its palette entirely because it has no typed output port.
+ *
+ * Two shapes stay generic because the output is not one dataset:
+ * - a prefix/directory output (`output_prefix`, `output_directory`) that the
+ *   tool expands into several files;
+ * - a tool whose return type is a list (`principal_component_analysis`), whose
+ *   single `output` is a report with the component rasters written beside it.
+ *
+ * @param param - The WASM manifest param.
+ * @param wasmKind - The kind derived from the WASM manifest param.
+ * @param catalogKind - The kind the catalog declares for the same-named param.
+ * @param returnType - The tool's declared return type, if any.
+ * @returns `true` when the catalog kind should replace the WASM kind.
+ */
+function shouldTypeGenericOutput(
+  param: WhiteboxToolParameter,
+  wasmKind: string,
+  catalogKind: string | undefined,
+  returnType: string | undefined,
+): boolean {
+  if (wasmKind !== "file_out" || !catalogKind) return false;
+  if (!CATALOG_DATASET_OUTPUT_KINDS.has(catalogKind)) return false;
+  if (/^\s*list\[/i.test(returnType ?? "")) return false;
+  return !identifierWords(param.name ?? "").some((word) => MULTI_FILE_OUTPUT_WORDS.has(word));
+}
+
 /**
  * Reconcile one tool's WASM manifest params against the catalog's. The WASM
  * params win (names and set), but a same-named catalog param corrects a WASM
- * kind that mislabels a scalar as a dataset/bool (see {@link shouldPreferCatalogKind}).
+ * kind that mislabels a scalar as a dataset/bool (see {@link shouldPreferCatalogKind})
+ * or leaves a single-dataset output as a generic file (see
+ * {@link shouldTypeGenericOutput}).
  *
  * A manifest that declares **no** params is a metadata gap, not a parameterless
  * tool, so the catalog's params are kept instead. geolibre-wasm ships 138 such
@@ -307,6 +437,7 @@ function shouldPreferCatalogKind(
 function reconcileToolParams(
   catalogParams: WhiteboxToolParameter[] | undefined,
   wasmParams: WhiteboxToolParameter[] | undefined,
+  returnType?: string,
 ): WhiteboxToolParameter[] {
   if (!wasmParams?.length) return catalogParams ?? [];
   const catalogByName = new Map((catalogParams ?? []).map((param) => [param.name, param] as const));
@@ -325,7 +456,10 @@ function reconcileToolParams(
       !isDataset && param.default === undefined && catalogParam.default != null
         ? { ...param, default: catalogParam.default }
         : param;
-    if (shouldPreferCatalogKind(param, wasmKind, catalogKind)) {
+    if (
+      shouldPreferCatalogKind(param, wasmKind, catalogKind) ||
+      shouldTypeGenericOutput(param, wasmKind, catalogKind, returnType)
+    ) {
       return { ...merged, kind: catalogKind as WhiteboxToolParameter["kind"] };
     }
     return merged;
@@ -353,7 +487,7 @@ export function mergeWasmToolManifests(
     // (GeoLibre#1073).
     return {
       ...tool,
-      params: reconcileToolParams(tool.params, wasm.params),
+      params: reconcileToolParams(tool.params, wasm.params, wasm.return_type ?? tool.return_type),
       source: wasm.source ?? tool.source,
     };
   });
@@ -396,29 +530,6 @@ function paramKind(p: WhiteboxToolParameter): string {
   if (role === "input") return datasetParameterKind(dataKind, "in");
   if (role === "output") return datasetParameterKind(dataKind, "out");
   return dataKind;
-}
-
-/**
- * Extension (without the dot) the WASM runner should give a `file_out` file so
- * the tool's own format check passes. Whitebox tools infer a table/report
- * format from the output path's extension, so we honor the extension of the
- * user-chosen output path; when none is present we sniff the intended text
- * format from the parameter's name/description (e.g. an "Output JSON report
- * path."), default a `table` output to CSV, and fall back to an opaque `.dat`.
- *
- * @param param - The output parameter (carries `data_kind`/`schema`).
- * @param requested - The user-chosen output path, if any.
- * @returns A lowercase extension without a leading dot (e.g. `csv`, `json`, `dat`).
- */
-export function fileOutputTargetExtension(
-  param: WhiteboxToolParameter,
-  requested: unknown,
-): string {
-  if (typeof requested === "string") {
-    const match = requested.match(/\.([A-Za-z0-9]+)$/);
-    if (match) return match[1].toLowerCase();
-  }
-  return outputTextFormatHint(param) ?? "dat";
 }
 
 /** A point cloud file extension the WASM runner reads and writes. */
@@ -466,47 +577,6 @@ export function lidarBytesExtension(bytes: Uint8Array): LidarFileExtension {
     return "copc.laz";
   }
   return (bytes[104] & 0xc0) !== 0 ? "laz" : "las";
-}
-
-/**
- * The text/tabular output format a `file_out` parameter declares through its
- * name, description, or `table` data kind, as a bare extension (`csv`/`html`/
- * `json`/...), or `null` when nothing recognizable is found. Shared by the
- * WASM runner's {@link fileOutputTargetExtension} and the dialog's
- * default-name and download-naming code so the two hint lists cannot drift
- * apart.
- *
- * @param param - The output parameter.
- * @returns A bare extension, or `null` if no text format is implied.
- */
-export function outputTextFormatHint(param: WhiteboxToolParameter): string | null {
-  // An explicit "<ext> recommended" in the description is the tool author's
-  // own guidance and wins over every heuristic below. `excel_to_table`'s
-  // output is `data_kind: "table"` but its writer is the generic vector
-  // format dispatch (same as GeoParquet/GPKG tools), which has no CSV driver
-  // -- defaulting a blank path to ".csv" made the tool reject its own default,
-  // the same failure mode as #1074.
-  // The capture must start with a letter so a decimal in the prose ("a
-  // tolerance of 0.5 recommended") cannot be mistaken for an extension.
-  const recommended = (param.description ?? "").match(/\.([a-z][a-z0-9]*)\s+recommended/i);
-  if (recommended) return recommended[1].toLowerCase();
-  // Split the name into words first: `_` is a word character, so `\bcsv\b`
-  // alone never matches inside `output_csv`.
-  const nameWords = identifierWords(param.name ?? "").join(" ");
-  const hint = `${nameWords} ${param.description ?? ""} ${param.type ?? ""}`;
-  if (/\bcsv\b/i.test(hint)) return "csv";
-  if (/\bhtml\b/i.test(hint)) return "html";
-  if (/\bjson\b/i.test(hint)) return "json";
-  const schema =
-    param.schema && typeof param.schema === "object"
-      ? (param.schema as Record<string, unknown>)
-      : {};
-  const dataset =
-    schema.dataset && typeof schema.dataset === "object"
-      ? (schema.dataset as Record<string, unknown>)
-      : {};
-  const dataKind = String(param.data_kind ?? dataset.kind ?? param.type ?? "").toLowerCase();
-  return dataKind === "table" ? "csv" : null;
 }
 
 function isFeatureCollection(value: unknown): value is FeatureCollection {

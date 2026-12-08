@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, before, beforeEach, describe, it } from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 
 // diagnostics.ts reads localStorage at import time, so the window stub must
 // be installed before the module is loaded; hence the dynamic import below.
@@ -29,6 +30,23 @@ let setCaptureNetworkInfo: DiagnosticsModule["setCaptureNetworkInfo"];
 let installDiagnosticsCapture: DiagnosticsModule["installDiagnosticsCapture"];
 let EXPECTED_STATUS_HEADER: DiagnosticsModule["EXPECTED_STATUS_HEADER"];
 let OPTIONAL_RESOURCE_HEADER: DiagnosticsModule["OPTIONAL_RESOURCE_HEADER"];
+
+it("isolates rejected promises returned by diagnostic observers", async () => {
+  const { subscribeDiagnostics } = await import("../apps/geolibre-desktop/src/lib/diagnostics");
+  const stop = subscribeDiagnostics(async () => {
+    throw new Error("observer failed");
+  });
+  try {
+    appendDiagnostic({ category: "network", level: "error", message: "Recorded outcome" });
+    await nextTurn();
+    assert.equal(
+      getDiagnosticsSnapshot().records.some((record) => record.message === "Recorded outcome"),
+      true,
+    );
+  } finally {
+    stop();
+  }
+});
 
 before(async () => {
   ({
@@ -116,6 +134,23 @@ describe("diagnostics network info capture", () => {
     for (const secret of ["ASIAKEY", "SESSIONTOKEN", "SIGNATURE"]) {
       assert.ok(!record.url?.includes(secret), secret);
     }
+  });
+
+  it("redacts signed GCS parameters from URLs and embedded error text", () => {
+    const url =
+      "https://storage.googleapis.com/bucket/data.json?X-Goog-Credential=GCS_ACCOUNT&X-Goog-Signature=GCS_SIGNATURE&safe=visible";
+    appendDiagnostic({
+      category: "network",
+      level: "error",
+      url,
+      message: `GET ${url}`,
+      detail: `Failed (${url})`,
+    });
+    const [record] = getDiagnosticsSnapshot().records;
+    const serialized = JSON.stringify(record);
+    assert.doesNotMatch(serialized, /GCS_ACCOUNT|GCS_SIGNATURE/);
+    assert.match(serialized, /REDACTED/);
+    assert.ok(record.url?.includes("safe=visible"));
   });
 
   it("removes OAuth secrets from callback URLs and embedded diagnostic text", () => {
@@ -386,6 +421,36 @@ describe("diagnostics startup transient suppression", () => {
     // Echoed to the console for contributors, but not recorded in the panel.
     assert.deepEqual(echoed, [message]);
     assert.equal(getDiagnosticsSnapshot().totalCount, 0);
+  });
+
+  it("records a missing style image as info, listed but not counted as a warning", () => {
+    const echoed: unknown[][] = [];
+    console.warn = (...args: unknown[]) => {
+      echoed.push(args);
+    };
+    install();
+    // MapLibre 6 wording, then the one older MapLibre and Mapbox GL use.
+    const messages = [
+      'Image "office" could not be loaded. Please make sure you have added the image before it is needed with map.addImage(), resolved it with map.setMissingStyleImageResolver(), or included it in a "sprite" property in your style.',
+      'Image "toll_booth" could not be loaded. Please make sure you have added the image with map.addImage() or a "sprite" property in your style. You can provide missing images by listening for the "styleimagemissing" map event.',
+      // A data-driven image name can contain a line break.
+      'Image "line\nbreak" could not be loaded. Please make sure you have added the image before it is needed with map.addImage().',
+    ];
+    for (const message of messages) console.warn(message);
+    console.warn("a normal warning");
+    assert.deepEqual(echoed, [...messages.map((message) => [message]), ["a normal warning"]]);
+    const snapshot = getDiagnosticsSnapshot();
+    assert.equal(snapshot.totalCount, 4);
+    assert.equal(snapshot.warningCount, 1);
+    assert.deepEqual(
+      snapshot.records.map((record) => [record.category, record.level]),
+      [
+        ["console", "warning"],
+        ["console", "info"],
+        ["console", "info"],
+        ["console", "info"],
+      ],
+    );
   });
 
   it("passes every completed response to network observers, logged or not", async () => {

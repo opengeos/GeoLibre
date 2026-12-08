@@ -1,7 +1,15 @@
 import { useAppStore, type DeploymentCapability } from "@geolibre/core";
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { arePanelsHidden, isDrawRequested, isMapOnly, normalizedParam } from "../lib/layout-params";
+import {
+  arePanelsHidden,
+  chromeToggle,
+  isDrawRequested,
+  isMapOnly,
+  isToolbarHidden,
+  isViewerLayoutParams,
+  normalizedParam,
+} from "../lib/layout-params";
 import { useDesktopSettingsStore, type DesktopLayoutSettings } from "./useDesktopSettings";
 
 export interface LayoutOptions {
@@ -41,7 +49,6 @@ export interface LayoutOptions {
 
 const COMPACT_LAYOUT_VALUES = new Set(["compact", "embed", "iframe"]);
 const ICON_TOOLBAR_VALUES = new Set(["icon", "icons", "icon-only"]);
-const HIDDEN_TOOLBAR_VALUES = new Set(["hidden", "hide", "none", "off"]);
 
 export function useLayoutOptions(): LayoutOptions {
   // Shallow equality keeps unrelated desktop-settings updates (which always
@@ -64,7 +71,7 @@ export function useLayoutOptions(): LayoutOptions {
  *   True for a viewer launch.
  */
 export function isViewerLayout(search: string): boolean {
-  return normalizedParam(new URLSearchParams(search).get("layout")) === "viewer";
+  return isViewerLayoutParams(new URLSearchParams(search));
 }
 
 export function layoutOptionsFromLocation(
@@ -103,8 +110,18 @@ export function layoutOptionsFromLocation(
   const toolbarLabels =
     !compact && !ICON_TOOLBAR_VALUES.has(toolbar) ? layoutSettings.toolbarLabels : false;
   const showProjectInfo = compact ? false : layoutSettings.showProjectInfo;
-  const layerPanelVisible = panelsHidden ? false : viewer ? true : layoutSettings.layerPanelVisible;
-  const stylePanelVisible = panelsHidden || viewer ? false : layoutSettings.stylePanelVisible;
+  // `?layerPanel=` / `?stylePanel=` override the persisted settings toggle for
+  // this page, in either direction; `maponly`/`panels=hidden` and the viewer's
+  // fixed chrome still win.
+  const layerPanelVisible = panelsHidden
+    ? false
+    : viewer
+      ? true
+      : (chromeToggle(params, "layerPanel") ?? layoutSettings.layerPanelVisible);
+  const stylePanelVisible =
+    panelsHidden || viewer
+      ? false
+      : (chromeToggle(params, "stylePanel") ?? layoutSettings.stylePanelVisible);
   // The attribute table is hidden by default and opened on demand from a
   // vector layer's context menu, so it has no persisted settings toggle; it
   // only needs to be unmounted when the embed chrome is hidden.
@@ -118,10 +135,10 @@ export function layoutOptionsFromLocation(
     panelsHidden,
     panelsCollapsed,
     showProjectInfo,
-    statusBarVisible: !mapOnly,
+    statusBarVisible: !mapOnly && chromeToggle(params, "statusBar") !== false,
     stylePanelVisible,
     toolbarLabels,
-    toolbarVisible: !mapOnly && !HIDDEN_TOOLBAR_VALUES.has(toolbar),
+    toolbarVisible: !isToolbarHidden(params),
     viewer,
     viewerDrawing: viewer && isDrawRequested(params) && capabilities.has("project:edit"),
   };

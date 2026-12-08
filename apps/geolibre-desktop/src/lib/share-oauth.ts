@@ -932,7 +932,10 @@ async function refreshAccessToken(
 export async function signOutOfShare(baseUrl?: string): Promise<void> {
   if (!supportsShareOAuth()) return;
   sessionGeneration += 1;
-  const issuer = resolveShareIssuer(baseUrl);
+  const issuer =
+    baseUrl === undefined
+      ? (useShareOAuthStore.getState().issuer ?? resolveShareIssuer())
+      : resolveShareIssuer(baseUrl);
   if (!issuer) return;
   const session = readSession(issuer);
   const deleted = clearStoredSession(issuer);

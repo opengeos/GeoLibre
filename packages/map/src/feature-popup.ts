@@ -1,5 +1,6 @@
 import {
   stringifyPopupValue,
+  inlineImageList,
   isInlineImageValue,
   isSafePopupUrl,
   resolvePopupTitle,
@@ -14,6 +15,7 @@ import {
   documentLocale,
 } from "@geolibre/core";
 import type { Feature } from "geojson";
+import { createCompareTooltipElement, type HoverCompareOptions } from "./compare-tooltip";
 
 /**
  * The author's popup design for a layer, plus what the renderer needs to apply
@@ -195,6 +197,23 @@ function renderPopupValue(cell: HTMLElement, row: PopupRow): void {
       cell.appendChild(image);
       return;
     }
+    // A list of inline images (Field collection's `geolibre_photos`) draws as
+    // a wrapping row of thumbnails, never as the array's JSON (#3477).
+    const imageList = inlineImageList(row.value);
+    if (imageList) {
+      const gallery = document.createElement("div");
+      gallery.className = "geolibre-popup-inline-image-list flex flex-wrap gap-1";
+      imageList.forEach((source, index) => {
+        const image = document.createElement("img");
+        image.src = source;
+        image.alt = `${row.field} ${index + 1}`;
+        image.loading = "lazy";
+        image.className = "geolibre-popup-inline-image rounded";
+        gallery.appendChild(image);
+      });
+      cell.appendChild(gallery);
+      return;
+    }
   }
 
   cell.textContent = row.text;
@@ -367,17 +386,33 @@ export function createIdentifyPopupRows(
   return rows;
 }
 
+/** Options for {@link createHoverTooltipElement}. */
+export interface HoverTooltipOptions extends IdentifyPopupOptions {
+  /**
+   * A feature of this layer is pinned for comparison: the tip shows how the
+   * hovered feature differs from it instead of the hover fields.
+   */
+  compare?: HoverCompareOptions | null;
+}
+
 /**
  * The hover tooltip's content: the layer's popup title over the fields the
  * author flagged for hover. Kept deliberately small — this follows the pointer,
  * so it shows the one or two fields that name the feature, never the table.
+ * With a pinned feature it is the comparison instead.
  */
 export function createHoverTooltipElement(
   layerName: string,
   properties: Record<string, unknown>,
-  options: IdentifyPopupOptions = {},
+  options: HoverTooltipOptions = {},
 ): HTMLElement | null {
-  const { popup, fieldVisibility, feature, zoom } = options;
+  const { popup, fieldVisibility, feature, zoom, compare } = options;
+  if (compare) {
+    const title =
+      resolveConfiguredPopupTitle(properties, popup, { feature, zoom, fieldVisibility }) ??
+      layerName;
+    return createCompareTooltipElement(title, properties, compare, options);
+  }
   const rows = resolvePopupRows(properties, {
     popup,
     fieldVisibility,

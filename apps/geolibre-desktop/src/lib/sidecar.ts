@@ -26,6 +26,7 @@ const STALE_SIDECAR_MARKER = "does not accept this session's token";
 
 export async function startGeoLibreSidecar(): Promise<SidecarServerInfo> {
   assertSidecarAllowed();
+  const generation = stopGeneration;
   let info: SidecarServerInfo;
   try {
     info = await invoke<SidecarServerInfo>("start_geolibre_sidecar");
@@ -41,10 +42,13 @@ export async function startGeoLibreSidecar(): Promise<SidecarServerInfo> {
   }
   // Hand the per-launch token to the sidecar client so all subsequent requests
   // (which resolve the base URL themselves) are authenticated.
-  setSidecarAuthToken(info.token);
+  if (generation === stopGeneration) {
+    setSidecarAuthToken(info.token);
+  }
   return info;
 }
 
+let stopGeneration = 0;
 /**
  * `catch` handler for a best-effort start whose follow-up status request
  * reports a missing runtime better than the start error does. A stale sidecar
@@ -60,6 +64,7 @@ export async function stopGeoLibreSidecar(): Promise<void> {
   // started); a silent no-op keeps callers' cleanup paths from throwing.
   if (IS_MAS_BUILD) return;
   assertSidecarAllowed();
+  stopGeneration += 1;
   await invoke("stop_geolibre_sidecar");
   setSidecarAuthToken(null);
 }

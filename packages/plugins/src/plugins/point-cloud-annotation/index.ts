@@ -1,15 +1,29 @@
+import { POINT_CLOUD_ANNOTATION_PLUGIN_ID } from "../../plugin-ids";
+export { POINT_CLOUD_ANNOTATION_PLUGIN_ID } from "../../plugin-ids";
+import { builtInPluginProperties } from "../../builtin-plugin-metadata";
 // Point Cloud Annotation: select LiDAR points on the map with a box or lasso
 // and assign ASPRS classes, then export the edited cloud as LAS 1.4 or a
 // Segments.ai segmentation label. First slice of opengeos/GeoLibre#2749.
 
 import { useAppStore } from "@geolibre/core";
+import type { CesiumPointCloudBridge, CesiumSceneHandle } from "@geolibre/map";
 import { COORDINATE_SYSTEM } from "@deck.gl/core";
 import { PointCloudLayer } from "@deck.gl/layers";
 import type { LidarControl } from "maplibre-gl-components";
 import type { ColorScheme, LidarControlEventHandler, PointCloudData } from "maplibre-gl-lidar";
-import type { Map as MapLibreMap } from "maplibre-gl";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../../types";
+import { getControlMap } from "../style-map";
 import { getLidarControl, openLidarLayerPanel } from "../components/lidar";
+import {
+  CesiumCuboidOverlay,
+  CesiumSelectionHighlight,
+  CesiumVectorOverlay,
+  buildCesiumClassStyles,
+  createCesiumOffsetProjector,
+  getCesiumGlobe,
+  getCesiumPointCloudBridge,
+  hasCesiumTilesetPointCloud,
+} from "./cesium-backend";
 import {
   CUSTOM_CLASS_MAX,
   CUSTOM_CLASS_MIN,
@@ -22,8 +36,15 @@ import {
   setCustomClasses,
   toHexColor,
 } from "./classes";
-import { CuboidSection, encodeCuboids, loadCuboids } from "./cuboid-panel";
-import { VectorSection, encodeVectors, loadVectors } from "./vectors-panel";
+import { CuboidSection, encodeCuboids, loadCuboids, type CuboidObject } from "./cuboid-panel";
+import {
+  VectorSection,
+  encodeVectors,
+  loadVectors,
+  type VectorKind,
+  type VectorObject,
+  type Vertex,
+} from "./vectors-panel";
 import { LabelHistory } from "./history";
 import { PointLabelStore, type LabelledCloud, type RangedCloud } from "./label-store";
 import {
@@ -67,7 +88,6 @@ import {
 } from "./selection";
 import { createPluginTranslator } from "../../plugin-i18n";
 
-export const POINT_CLOUD_ANNOTATION_PLUGIN_ID = "geolibre-point-cloud-annotation";
 const PANEL_ID = POINT_CLOUD_ANNOTATION_PLUGIN_ID;
 const SELECTION_LAYER_ID = "pointcloud-annotation-selection";
 const OVERLAY_CLASS = "geolibre-pc-annotation-overlay";
@@ -80,7 +100,12 @@ const OVERLAY_CLASS = "geolibre-pc-annotation-overlay";
  */
 export type PointCloudAnnotationFileSaver = (
   bytes: Uint8Array,
-  options: { defaultName: string; extension: string; mimeType: string; description: string },
+  options: {
+    defaultName: string;
+    extension: string;
+    mimeType: string;
+    description: string;
+  },
 ) => Promise<string | null>;
 
 let fileSaver: PointCloudAnnotationFileSaver | null = null;
@@ -197,6 +222,7 @@ interface Session {
   /** The cloud's source URL, which keys its saved labels; null for a local file. */
   source: string | null;
   wkt: string | undefined;
+  verticalScale?: number;
   resumeStreaming: (() => void) | null;
   previousColorScheme: ColorScheme | null;
   selection: Uint32Array;
@@ -306,7 +332,9 @@ function swatch(color: [number, number, number]): HTMLElement {
   return el(
     "span",
     undefined,
-    `display:inline-block;width:12px;height:12px;border-radius:2px;flex:none;border:1px solid hsl(var(--border));background:rgb(${color.join(",")});`,
+    `display:inline-block;width:12px;height:12px;border-radius:2px;flex:none;border:1px solid hsl(var(--border));background:rgb(${color.join(
+      ",",
+    )});`,
   );
 }
 
@@ -326,7 +354,27 @@ function downloadBytes(bytes: Uint8Array, name: string, mimeType: string): void 
 
 /** Builds the panel and its map interaction; returns the teardown. */
 function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
-  const map = app.getMap?.() as MapLibreMap | null | undefined;
+  const map = getControlMap(app);
+  const cesiumGlobe = (): CesiumSceneHandle | null => getCesiumGlobe(app);
+  const cesiumBridge = (): CesiumPointCloudBridge | null => getCesiumPointCloudBridge(app);
+  const isCesium = (): boolean => Boolean(cesiumGlobe());
+  let boundCesiumBridge: CesiumPointCloudBridge | null = null;
+  let unsubscribeCesiumBridge: (() => void) | null = null;
+  let cesiumHighlight: CesiumSelectionHighlight | null = null;
+  let cesiumCuboids: CesiumCuboidOverlay | null = null;
+  let cesiumVectors: CesiumVectorOverlay | null = null;
+  const ensureCesiumOverlays = () => {
+    const globe = cesiumGlobe();
+    if (!globe) return null;
+    cesiumHighlight ??= new CesiumSelectionHighlight(globe);
+    cesiumCuboids ??= new CesiumCuboidOverlay(globe);
+    cesiumVectors ??= new CesiumVectorOverlay(globe);
+    return {
+      highlight: cesiumHighlight,
+      cuboids: cesiumCuboids,
+      vectors: cesiumVectors,
+    };
+  };
   let session: Session | null = null;
   let tool: Tool = "box";
   let mode: SelectionMode = "replace";
@@ -556,6 +604,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
               cloudName: session.cloudName,
               source: session.source,
               wkt: session.wkt,
+              verticalScale: session.verticalScale,
             }
           : null,
       data: () => activeData(),
@@ -570,7 +619,10 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       targetClass: () => targetClass,
       className: (code) => className(app, code),
       protectedClasses: () =>
-        new Set([...(control()?.getHiddenClassifications() ?? []), ...lockedClasses]),
+        new Set([
+          ...(isCesium() ? [] : (control()?.getHiddenClassifications() ?? [])),
+          ...lockedClasses,
+        ]),
       assignClass: (indices, code) => assignPoints(indices, code),
       setStatus: (text) => setStatus(text),
       changed: () => markChanged(),
@@ -582,6 +634,25 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
           });
         else downloadBytes(new TextEncoder().encode(text), name, "application/json");
       },
+      ...(isCesium()
+        ? {
+            createProjector: (origin: readonly [number, number, number]) => {
+              const globe = cesiumGlobe();
+              return globe ? createCesiumOffsetProjector(globe, origin, 0) : null;
+            },
+            zOffset: () => (session ? (cesiumBridge()?.getRenderZOffset(session.cloudId) ?? 0) : 0),
+            renderCuboids: (
+              objects: readonly CuboidObject[],
+              selectedId: number | null,
+              zOffset: number,
+            ) => {
+              ensureCesiumOverlays()?.cuboids.update(objects, selectedId, zOffset);
+            },
+            clearCuboids: () => {
+              cesiumCuboids?.clear();
+            },
+          }
+        : {}),
     },
     button,
   );
@@ -597,6 +668,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
               cloudName: session.cloudName,
               source: session.source,
               wkt: session.wkt,
+              verticalScale: session.verticalScale,
             }
           : null,
       data: () => activeData(),
@@ -604,7 +676,10 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       targetClass: () => targetClass,
       className: (code) => className(app, code),
       protectedClasses: () =>
-        new Set([...(control()?.getHiddenClassifications() ?? []), ...lockedClasses]),
+        new Set([
+          ...(isCesium() ? [] : (control()?.getHiddenClassifications() ?? [])),
+          ...lockedClasses,
+        ]),
       activateTool: () => setTool("vector"),
       lockCamera: () => lockCamera(),
       unlockCamera: () => unlockCamera(),
@@ -618,6 +693,27 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
           });
         else downloadBytes(new TextEncoder().encode(text), name, "application/json");
       },
+      ...(isCesium()
+        ? {
+            createProjector: (origin: readonly [number, number, number]) => {
+              const globe = cesiumGlobe();
+              return globe ? createCesiumOffsetProjector(globe, origin, 0) : null;
+            },
+            zOffset: () => (session ? (cesiumBridge()?.getRenderZOffset(session.cloudId) ?? 0) : 0),
+            elevationRange: () =>
+              session ? (cesiumBridge()?.getRenderElevationRange(session.cloudId) ?? null) : null,
+            renderVectors: (
+              objects: readonly VectorObject[],
+              draft: { kind: VectorKind; points: Vertex[] } | null,
+              zOffset: number,
+            ) => {
+              ensureCesiumOverlays()?.vectors.update(objects, draft, zOffset);
+            },
+            clearVectors: () => {
+              cesiumVectors?.clear();
+            },
+          }
+        : {}),
     },
     button,
   );
@@ -639,16 +735,25 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     status.textContent = text;
   };
 
-  const control = (): LidarControl | null => getLidarControl();
+  const control = (): LidarControl | null => (isCesium() ? null : getLidarControl());
 
   const activeData = (): PointCloudData | null => {
+    if (!session) return null;
+    if (isCesium()) {
+      return (cesiumBridge()?.getCloudData(session.cloudId) ??
+        null) as unknown as PointCloudData | null;
+    }
     const ctl = control();
-    return session && ctl ? getCloudData(ctl, session.cloudId) : null;
+    return ctl ? getCloudData(ctl, session.cloudId) : null;
   };
 
   const liveClassifications = (cloudId: string): Uint8Array | undefined => {
-    const ctl = control();
-    const data = ctl ? getCloudData(ctl, cloudId) : null;
+    const data = isCesium()
+      ? ((cesiumBridge()?.getCloudData(cloudId) ?? null) as unknown as PointCloudData | null)
+      : (() => {
+          const ctl = control();
+          return ctl ? getCloudData(ctl, cloudId) : null;
+        })();
     if (!data) return undefined;
     // A cloud loaded without classifications gets a shadow array, grown when
     // late streamed nodes raise pointCount so their points stay editable.
@@ -687,14 +792,28 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   };
 
   // --- Selection highlight, drawn into the LiDAR overlay's own canvas so it
-  // shares the point cloud's camera (a MapLibre layer cannot draw over it).
+  // shares the point cloud's camera (a MapLibre layer cannot draw over it), or
+  // via a Cesium PointPrimitiveCollection on the globe.
   const removeHighlight = () => {
+    if (isCesium()) {
+      cesiumHighlight?.clear();
+      return;
+    }
     control()?.getDeckOverlay()?.removeLayer(SELECTION_LAYER_ID);
   };
 
   const renderHighlight = () => {
-    const ctl = control();
     const data = activeData();
+    if (isCesium()) {
+      if (!data || !session || session.selection.length === 0) {
+        removeHighlight();
+        return;
+      }
+      const zOffset = cesiumBridge()?.getRenderZOffset(session.cloudId) ?? 0;
+      ensureCesiumOverlays()?.highlight.update(data, session.selection, zOffset);
+      return;
+    }
+    const ctl = control();
     const overlay = ctl?.getDeckOverlay();
     if (!ctl || !data || !overlay || !session || session.selection.length === 0) {
       removeHighlight();
@@ -790,8 +909,15 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
 
   const onCustomClassesChanged = () => {
     markChanged();
-    applyClassStyles(control());
-    startLabelSync();
+    if (isCesium()) {
+      const bridge = cesiumBridge();
+      if (bridge && session) {
+        bridge.refreshPointColors(session.cloudId, buildCesiumClassStyles());
+      }
+    } else {
+      applyClassStyles(control());
+      startLabelSync();
+    }
     renderLabels();
     // Boxes, their side views and vectors draw in their class colour.
     cuboids.render();
@@ -882,19 +1008,26 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
 
   // The Z range, class filter and protected classes every selection applies:
   // only points the renderer draws, and never locked or hidden ones.
-  const selectionFilters = (ctl: LidarControl): SelectionFilters => {
+  const selectionFilters = (ctl: LidarControl | null): SelectionFilters => {
     // Blank or unparseable means "no bound" rather than a NaN that would
     // silently disable the filter.
     const readZ = (input: HTMLInputElement) => {
       const value = input.value.trim() === "" ? Number.NaN : Number(input.value);
       return Number.isFinite(value) ? value : null;
     };
-    const range = getRenderElevationRange(ctl);
+    const range = isCesium()
+      ? session
+        ? (cesiumBridge()?.getRenderElevationRange(session.cloudId) ?? null)
+        : null
+      : ctl
+        ? getRenderElevationRange(ctl)
+        : null;
+    const hidden = isCesium() ? [] : (ctl?.getHiddenClassifications() ?? []);
     return {
       minZ: Math.max(readZ(minZ) ?? -Infinity, range?.[0] ?? -Infinity),
       maxZ: Math.min(readZ(maxZ) ?? Infinity, range?.[1] ?? Infinity),
       onlyClasses: onlyClass === null ? null : new Set([onlyClass]),
-      skipClasses: new Set([...ctl.getHiddenClassifications(), ...lockedClasses]),
+      skipClasses: new Set([...hidden, ...lockedClasses]),
     };
   };
 
@@ -936,11 +1069,14 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
 
   // The filters (Z range, only class) plus hidden and locked classes, as a
   // screen selection applies them.
-  const liftPolygons = (): { polygons: Uint32Array[]; layerName: string } | null => {
+  const liftPolygons = (): {
+    polygons: Uint32Array[];
+    layerName: string;
+  } | null => {
     const ctl = control();
     const data = activeData();
     const layer = polygonLayers().find((entry) => entry.id === liftLayerSelect.value);
-    if (!ctl || !data || !session || !layer) return null;
+    if ((!isCesium() && !ctl) || !data || !session || !layer) return null;
     const polygons = selectPointsInPolygons(
       {
         positions: data.positions,
@@ -1124,6 +1260,51 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   };
 
   const renderCloudOptions = () => {
+    if (isCesium()) {
+      const bridge = cesiumBridge();
+      const clouds = bridge?.listClouds() ?? [];
+      const previous = cloudSelect.value;
+      cloudSelect.replaceChildren();
+      for (const cloud of clouds) {
+        cloudSelect.append(
+          new Option(`${cloud.name} (${numberFormat.format(cloud.pointCount)})`, cloud.id),
+        );
+      }
+      if (clouds.some((cloud) => cloud.id === previous)) cloudSelect.value = previous;
+      cloudSelect.disabled = clouds.length === 0 || session !== null;
+      startButton.disabled = clouds.length === 0 && session === null;
+      openLidarButton.hidden = true;
+      fullDetailButton.disabled = true;
+      fullDetailButton.hidden = true;
+      fullDetailButton.title = tr(
+        app,
+        "fullDetailCesiumHint",
+        "Full detail region loading is only available on the 2D MapLibre map.",
+      );
+      releaseDetailButton.hidden = true;
+      if (!session) {
+        if (clouds.length === 0) {
+          hint.textContent = hasCesiumTilesetPointCloud(useAppStore.getState().layers)
+            ? tr(
+                app,
+                "cesiumTilesetOnly",
+                "3D Tiles point clouds are read-only on the globe. Load a COPC (.copc.laz), EPT (ept.json), or LAS/LAZ layer to annotate points.",
+              )
+            : tr(
+                app,
+                "noCloudsCesium",
+                "Load a COPC, EPT, or LAS/LAZ LiDAR point cloud first (Add data → LiDAR layer), then start an annotation session here.",
+              );
+        } else {
+          hint.textContent = tr(
+            app,
+            "hint",
+            "Zoom to the area you want to label, then start a session. Streaming pauses while you annotate so edited points stay loaded.",
+          );
+        }
+      }
+      return;
+    }
     const ctl = control();
     const clouds = ctl?.getPointClouds() ?? [];
     const previous = cloudSelect.value;
@@ -1137,6 +1318,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     cloudSelect.disabled = clouds.length === 0 || session !== null;
     startButton.disabled = clouds.length === 0 && session === null;
     openLidarButton.hidden = clouds.length > 0 || session !== null;
+    fullDetailButton.hidden = false;
     const activeCloud = session?.cloudId ?? cloudSelect.value;
     // Only a streamed COPC can; stay disabled while a load runs, whatever
     // re-renders meanwhile.
@@ -1364,9 +1546,40 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   };
 
   const runSelection = (shape: SelectionShape, combine: SelectionMode) => {
-    const ctl = control();
     const data = activeData();
-    if (!ctl || !data || !session) return;
+    if (!data || !session) return;
+    if (isCesium()) {
+      const globe = cesiumGlobe();
+      const bridge = cesiumBridge();
+      if (!globe || !bridge) {
+        setStatus(tr(app, "noViewport", "The point cloud view is not ready yet; try again."));
+        return;
+      }
+      const started = performance.now();
+      const picked = selectPointsInShape(
+        {
+          positions: data.positions,
+          classifications: liveClassifications(session.cloudId),
+          pointCount: data.pointCount,
+          zOffset: bridge.getRenderZOffset(session.cloudId),
+        },
+        createCesiumOffsetProjector(globe, data.coordinateOrigin, 0),
+        shape,
+        selectionFilters(null),
+      );
+      session.selection = combineSelection(session.selection, picked, combine);
+      renderSelection();
+      renderHighlight();
+      setStatus(
+        tr(app, "selectionDone", "Selected {{picked}} points in {{ms}} ms.", {
+          picked: numberFormat.format(picked.length),
+          ms: Math.round(performance.now() - started),
+        }),
+      );
+      return;
+    }
+    const ctl = control();
+    if (!ctl) return;
     const viewport = getOverlayViewport(ctl);
     if (!viewport) {
       setStatus(tr(app, "noViewport", "The point cloud view is not ready yet; try again."));
@@ -1396,7 +1609,10 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   };
 
   // A polygon in progress: its vertices and the pointer, for the rubber band.
-  let polygon: { points: [number, number][]; cursor: [number, number] | null } | null = null;
+  let polygon: {
+    points: [number, number][];
+    cursor: [number, number] | null;
+  } | null = null;
 
   const drawPolygon = () => {
     if (!svgPath) return;
@@ -1414,7 +1630,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   const lockCamera = () => {
     if (!map || lockedCameraHandlers.length > 0) return;
     for (const handler of [map.scrollZoom, map.dragRotate, map.touchZoomRotate, map.keyboard]) {
-      if (handler.isEnabled()) {
+      if (handler?.isEnabled?.()) {
         handler.disable();
         lockedCameraHandlers.push(handler);
       }
@@ -1484,7 +1700,11 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       : event.altKey
         ? "subtract"
         : null;
-    drawing = { points: [localPoint(event)], pointerId: event.pointerId, modifiers };
+    drawing = {
+      points: [localPoint(event)],
+      pointerId: event.pointerId,
+      modifiers,
+    };
     map.getCanvasContainer().setPointerCapture?.(event.pointerId);
     drawShape();
   };
@@ -1562,29 +1782,31 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     if (!map) return;
     const drawingTool = session !== null && tool !== "pan";
     if (drawingTool) {
-      if (map.dragPan.isEnabled()) {
+      if (map.dragPan?.isEnabled?.()) {
         dragPanWasEnabled = true;
         map.dragPan.disable();
       }
       // Shift+drag adds to the selection, so box zoom must not claim it.
-      if (map.boxZoom.isEnabled()) {
+      if (map.boxZoom?.isEnabled?.()) {
         boxZoomWasEnabled = true;
         map.boxZoom.disable();
       }
       // A double-click closes a polygon; it must not also zoom the map.
-      if (map.doubleClickZoom.isEnabled()) {
+      if (map.doubleClickZoom?.isEnabled?.()) {
         doubleClickZoomWasEnabled = true;
         map.doubleClickZoom.disable();
       }
-      map.getCanvas().style.cursor = "crosshair";
+      const canvas = map.getCanvas?.();
+      if (canvas) canvas.style.cursor = "crosshair";
     } else {
-      if (dragPanWasEnabled) map.dragPan.enable();
-      if (boxZoomWasEnabled) map.boxZoom.enable();
-      if (doubleClickZoomWasEnabled) map.doubleClickZoom.enable();
+      if (dragPanWasEnabled) map.dragPan?.enable();
+      if (boxZoomWasEnabled) map.boxZoom?.enable();
+      if (doubleClickZoomWasEnabled) map.doubleClickZoom?.enable();
       dragPanWasEnabled = false;
       boxZoomWasEnabled = false;
       doubleClickZoomWasEnabled = false;
-      map.getCanvas().style.cursor = "";
+      const canvas = map.getCanvas?.();
+      if (canvas) canvas.style.cursor = "";
     }
   };
 
@@ -1611,8 +1833,18 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
 
   // --- Session lifecycle.
   const refreshAfterEdit = (cloudId: string) => {
-    const ctl = control();
-    if (ctl && session?.cloudId === cloudId) refreshCloudColors(ctl);
+    if (isCesium()) {
+      const bridge = cesiumBridge();
+      if (bridge && session?.cloudId === cloudId) {
+        const styles = buildCesiumClassStyles();
+        const snap = bridge.getCloudData(cloudId);
+        if (snap?.applyClassifications) snap.applyClassifications(styles);
+        else bridge.refreshPointColors(cloudId, styles);
+      }
+    } else {
+      const ctl = control();
+      if (ctl && session?.cloudId === cloudId) refreshCloudColors(ctl);
+    }
     renderSummary();
     renderObjects();
     renderSelection();
@@ -1624,13 +1856,14 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   const runPrelabel = async () => {
     const ctl = control();
     const tool = PRELABEL_TOOLS.find((entry) => entry.id === prelabelSelect.value);
-    if (!session || !ctl || !tool || !prelabelRunner) return;
+    if (!session || (!isCesium() && !ctl) || !tool || !prelabelRunner) return;
     // The tool gets plain LAS; object ids are the annotator's own.
     const exported = exportCloudData();
     const cloud = exported ? { ...exported, instances: undefined } : null;
     const classes = liveClassifications(session.cloudId);
     if (!cloud || !classes) return;
-    const cloudId = session.cloudId;
+    const activeSession = session;
+    const cloudId = activeSession.cloudId;
     const started = performance.now();
     prelabelButton.disabled = true;
     setStatus(
@@ -1650,6 +1883,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       const results = snapshot.slice();
       const owned = new Uint8Array(cloud.pointCount);
       for (const [n, tile] of tiles.entries()) {
+        if (session !== activeSession) break;
         if (tiles.length > 1) {
           setStatus(
             tr(app, "prelabelTile", "Running {{tool}}: tile {{n}} of {{total}}…", {
@@ -1664,6 +1898,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
           tool.parameters,
           new Uint8Array(writeLas(subsetCloud(cloud, tile.input))),
         );
+        if (session !== activeSession) break;
         const tileClasses = readLasClassifications(output);
         if (tileClasses.length !== tile.input.length) {
           throw new Error(
@@ -1676,13 +1911,16 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         });
         for (const i of tile.core) owned[i] = 0;
       }
-      if (!session || session.cloudId !== cloudId) {
+      if (session !== activeSession) {
         setStatus(tr(app, "prelabelCancelled", "Pre-label cancelled: the session changed."));
         return;
       }
       const merged = mergePrelabels(snapshot, results, cloud.pointCount, {
         onlyUnclassified: prelabelOnlyUnclassified.checked,
-        protectedClasses: new Set([...ctl.getHiddenClassifications(), ...lockedClasses]),
+        protectedClasses: new Set([
+          ...(isCesium() ? [] : (ctl?.getHiddenClassifications() ?? [])),
+          ...lockedClasses,
+        ]),
       });
       const { indices, codes } = keepUntouched(merged, snapshot, classes);
       const changed = session.history.assignEach(cloudId, classes, indices, codes);
@@ -1712,7 +1950,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     const ids = instances ? sessionInstances(session.cloudId) : undefined;
     if (ids) recorded += labelStore.recordInstances(session.source, data, ids, indices);
     if (recorded > 0) {
-      startLabelSync();
+      startLabelSync(app);
       markChanged();
     }
   };
@@ -1780,7 +2018,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
 
   const applyClass = () => {
     const ctl = control();
-    if (!session || !ctl || session.selection.length === 0) return;
+    if (!session || (!isCesium() && !ctl) || session.selection.length === 0) return;
     const classes = liveClassifications(session.cloudId);
     if (!classes) return;
     const changed = session.history.assign(
@@ -1818,9 +2056,13 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     unbindMapInteraction();
     applyToolToMap();
     ended.resumeStreaming?.();
-    const ctl = control();
-    if (ctl && ended.previousColorScheme && ended.previousColorScheme !== "classification") {
-      ctl.setColorScheme(ended.previousColorScheme);
+    if (isCesium()) {
+      cesiumBridge()?.setColorScheme(ended.cloudId, "default");
+    } else {
+      const ctl = control();
+      if (ctl && ended.previousColorScheme && ended.previousColorScheme !== "classification") {
+        ctl.setColorScheme(ended.previousColorScheme);
+      }
     }
     renderLabels();
     renderSessionVisibility();
@@ -1828,6 +2070,59 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   };
 
   const startSession = () => {
+    if (isCesium()) {
+      const bridge = cesiumBridge();
+      const cloudId = cloudSelect.value;
+      const info = bridge?.listClouds().find((cloud) => cloud.id === cloudId);
+      const data = bridge && info ? bridge.getCloudData(info.id) : null;
+      if (!bridge || !info || !data) {
+        setStatus(tr(app, "cloudMissing", "That point cloud is no longer loaded."));
+        renderCloudOptions();
+        return;
+      }
+      liveClassifications(info.id);
+      const stillLoading = bridge.isStreamingLoading(info.id);
+      session = {
+        cloudId: info.id,
+        cloudName: info.name,
+        source: isPersistentSource(info.source) ? info.source : null,
+        wkt: info.wkt ?? data.wkt,
+        verticalScale: data.verticalScale,
+        resumeStreaming: bridge.pauseStreaming(info.id),
+        previousColorScheme: "elevation",
+        selection: new Uint32Array(0),
+        history: new LabelHistory(),
+        instances: new Uint32Array(0),
+      };
+      if (session.source && !labelStore.isEmpty) {
+        const applied = labelStore.apply(session.source, data as unknown as LabelledCloud);
+        if (applied > 0) data.applyClassifications(buildCesiumClassStyles());
+      }
+      bridge.setColorScheme(info.id, "classification", buildCesiumClassStyles());
+      checkFullFile();
+      bindMapInteraction();
+      setTool(tool === "pan" ? "box" : tool);
+      renderLabels();
+      renderSessionVisibility();
+      cuboids.render();
+      vectors.render();
+      hint.textContent = tr(
+        app,
+        "sessionHint",
+        "Annotating {{name}}: {{count}} points loaded. Streaming is paused; export before finishing the session.",
+        { name: info.name, count: numberFormat.format(data.pointCount) },
+      );
+      setStatus(
+        stillLoading
+          ? tr(
+              app,
+              "stillLoading",
+              "Some point cloud nodes were still loading; they will join the session as they arrive.",
+            )
+          : "",
+      );
+      return;
+    }
     const ctl = control();
     const cloudId = cloudSelect.value;
     const info = ctl?.getPointClouds().find((cloud) => cloud.id === cloudId);
@@ -1898,6 +2193,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         return ids?.subarray(0, count).some((id) => id !== 0) ? ids.subarray(0, count) : undefined;
       })(),
       wkt: session.wkt,
+      ...(session.verticalScale !== undefined ? { verticalScale: session.verticalScale } : {}),
     };
   };
 
@@ -1966,7 +2262,10 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     const name = `${safeFileStem(session.cloudName)}-segments-label.json`;
     const text = JSON.stringify(label);
     if (app.exportTextFile) {
-      app.exportTextFile(name, text, { description: "JSON", extensions: ["json"] });
+      app.exportTextFile(name, text, {
+        description: "JSON",
+        extensions: ["json"],
+      });
     } else {
       downloadBytes(new TextEncoder().encode(text), name, "application/json");
     }
@@ -2025,7 +2324,47 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     renderCloudOptions();
   };
 
+  const onCesiumBridgeChange = () => {
+    if (disposed) return;
+    const bridge = cesiumBridge();
+    if (
+      session &&
+      (!bridge || !bridge.listClouds().some((cloud) => cloud.id === session!.cloudId))
+    ) {
+      endSession(tr(app, "cloudUnloaded", "The point cloud was removed, so the session ended."));
+      return;
+    }
+    renderCloudOptions();
+    if (session) {
+      const data = activeData();
+      if (data) {
+        hint.textContent = tr(
+          app,
+          "sessionHint",
+          "Annotating {{name}}: {{count}} points loaded. Streaming is paused; export before finishing the session.",
+          {
+            name: session.cloudName,
+            count: numberFormat.format(data.pointCount),
+          },
+        );
+      }
+      renderSummary();
+      renderObjects();
+    }
+  };
+
   const bindControl = () => {
+    if (isCesium()) {
+      const bridge = cesiumBridge();
+      if (bridge === boundCesiumBridge) return;
+      unsubscribeCesiumBridge?.();
+      unsubscribeCesiumBridge = null;
+      boundCesiumBridge = bridge;
+      if (bridge) {
+        unsubscribeCesiumBridge = bridge.subscribe(onCesiumBridgeChange);
+      }
+      return;
+    }
     const ctl = control();
     if (ctl === boundControl) return;
     boundControl?.off("load", onControlChange);
@@ -2062,7 +2401,10 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
           app,
           "sessionHint",
           "Annotating {{name}}: {{count}} points loaded. Streaming is paused; export before finishing the session.",
-          { name: session.cloudName, count: numberFormat.format(data.pointCount) },
+          {
+            name: session.cloudName,
+            count: numberFormat.format(data.pointCount),
+          },
         );
       }
       setStatus(
@@ -2122,7 +2464,12 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     fullFileWrite.disabled = true;
     setStatus(tr(app, "fullFileWriting", "Writing {{name}}…", { name: outputPath }));
     try {
-      const result = await labelWriter.write({ inputPath, outputPath, labels, instances });
+      const result = await labelWriter.write({
+        inputPath,
+        outputPath,
+        labels,
+        instances,
+      });
       setStatus(
         tr(
           app,
@@ -2215,9 +2562,12 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   exportSegmentsButton.addEventListener("click", exportSegments);
   // Capture phase: a box nudge must win over the map's own arrow-key panning.
   document.addEventListener("keydown", onKeyDown, true);
-  // Keep the polygon-layer list current as layers are added, renamed or removed.
+  // Keep the polygon-layer list (and Cesium 3D Tiles hints) current as layers change.
   const unsubscribeLayers = useAppStore.subscribe((state, previous) => {
-    if (state.layers !== previous.layers) renderLiftLayers();
+    if (state.layers !== previous.layers) {
+      renderLiftLayers();
+      if (!session && isCesium()) renderCloudOptions();
+    }
   });
   const unsubscribeLocale = app.onLocaleChange?.(() => {
     renderLabels();
@@ -2227,7 +2577,10 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         app,
         "sessionHint",
         "Annotating {{name}}: {{count}} points loaded. Streaming is paused; export before finishing the session.",
-        { name: session.cloudName, count: numberFormat.format(data?.pointCount ?? 0) },
+        {
+          name: session.cloudName,
+          count: numberFormat.format(data?.pointCount ?? 0),
+        },
       );
     }
   });
@@ -2255,6 +2608,15 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     endSession();
     cuboids.destroy();
     vectors.clear();
+    unsubscribeCesiumBridge?.();
+    unsubscribeCesiumBridge = null;
+    boundCesiumBridge = null;
+    cesiumHighlight?.dispose();
+    cesiumHighlight = null;
+    cesiumCuboids?.dispose();
+    cesiumCuboids = null;
+    cesiumVectors?.dispose();
+    cesiumVectors = null;
     document.removeEventListener("keydown", onKeyDown, true);
     boundControl?.off("load", onControlChange);
     boundControl?.off("unload", onControlChange);
@@ -2276,10 +2638,42 @@ function isPersistentSource(source: string | undefined): source is string {
 }
 
 let labelSyncControl: LidarControl | null = null;
+let labelSyncApp: GeoLibreAppAPI | null = null;
+let labelSyncCesiumBridge: CesiumPointCloudBridge | null = null;
+let unsubscribeCesiumLabelSync: (() => void) | null = null;
 /** Called after stored labels changed loaded points (the open panel re-renders). */
 const labelAppliedListeners = new Set<() => void>();
 let labelSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let labelSyncPoll: ReturnType<typeof setInterval> | null = null;
+
+function detachCesiumLabelSync(): void {
+  unsubscribeCesiumLabelSync?.();
+  unsubscribeCesiumLabelSync = null;
+  labelSyncCesiumBridge = null;
+}
+
+/**
+ * Writes saved labels into every loaded Cesium point cloud they belong to,
+ * recolouring when anything changed.
+ */
+function applyStoredLabelsToCesium(bridge: CesiumPointCloudBridge): void {
+  if (labelStore.isEmpty) return;
+  let changed = 0;
+  const styles = buildCesiumClassStyles();
+  for (const info of bridge.listClouds()) {
+    if (!isPersistentSource(info.source)) continue;
+    const data = bridge.getCloudData(info.id);
+    if (!data) continue;
+    const delta = labelStore.apply(info.source, data as unknown as LabelledCloud);
+    if (delta > 0) {
+      data.applyClassifications(styles);
+      changed += delta;
+    }
+  }
+  if (changed > 0) {
+    for (const listener of labelAppliedListeners) listener();
+  }
+}
 
 /**
  * Writes saved labels into every loaded cloud they belong to, recolouring
@@ -2310,22 +2704,44 @@ const onLabelSyncEvent: LidarControlEventHandler = () => {
   }, 300);
 };
 
-/** Keeps saved labels applied to the LiDAR control, whenever it exists. */
-function startLabelSync(): void {
-  const bind = () => {
+/** Keeps saved labels applied to the LiDAR control or Cesium bridge, whenever either exists. */
+function startLabelSync(app?: GeoLibreAppAPI): void {
+  if (app) labelSyncApp = app;
+  const bind = (forceReplay = false) => {
+    const bridge =
+      labelSyncApp && !labelStore.isEmpty ? getCesiumPointCloudBridge(labelSyncApp) : null;
+    if (bridge !== labelSyncCesiumBridge) {
+      detachCesiumLabelSync();
+      labelSyncCesiumBridge = bridge;
+      if (bridge) {
+        unsubscribeCesiumLabelSync = bridge.subscribe(() => {
+          if (!labelStore.isEmpty) applyStoredLabelsToCesium(bridge);
+        });
+        applyStoredLabelsToCesium(bridge);
+      }
+    } else if (forceReplay && bridge && !labelStore.isEmpty) {
+      applyStoredLabelsToCesium(bridge);
+    }
+
     const ctl = getLidarControl();
-    if (ctl === labelSyncControl) return;
-    labelSyncControl?.off("load", onLabelSyncEvent);
-    labelSyncControl?.off("streamingprogress", onLabelSyncEvent);
-    labelSyncControl = ctl;
-    applyClassStyles(ctl);
-    ctl?.on("load", onLabelSyncEvent);
-    ctl?.on("streamingprogress", onLabelSyncEvent);
-    onLabelSyncEvent({} as Parameters<LidarControlEventHandler>[0]);
+    if (ctl !== labelSyncControl) {
+      labelSyncControl?.off("load", onLabelSyncEvent);
+      labelSyncControl?.off("streamingprogress", onLabelSyncEvent);
+      labelSyncControl = ctl;
+      applyClassStyles(ctl);
+      ctl?.on("load", onLabelSyncEvent);
+      ctl?.on("streamingprogress", onLabelSyncEvent);
+      onLabelSyncEvent({} as Parameters<LidarControlEventHandler>[0]);
+    } else if (forceReplay && ctl && !labelStore.isEmpty) {
+      onLabelSyncEvent({} as Parameters<LidarControlEventHandler>[0]);
+    }
   };
-  bind();
-  // The control mounts lazily (and is rebuilt on a renderer swap).
-  labelSyncPoll ??= setInterval(bind, 2000);
+  bind(true);
+  // The control and Cesium scene mount lazily (and are rebuilt on renderer swaps).
+  if (!labelSyncPoll) {
+    labelSyncPoll = setInterval(() => bind(false), 2000);
+    (labelSyncPoll as unknown as { unref?: () => void }).unref?.();
+  }
 }
 
 function stopLabelSync(): void {
@@ -2333,6 +2749,8 @@ function stopLabelSync(): void {
   labelSyncPoll = null;
   if (labelSyncTimer) clearTimeout(labelSyncTimer);
   labelSyncTimer = null;
+  detachCesiumLabelSync();
+  labelSyncApp = null;
   labelSyncControl?.off("load", onLabelSyncEvent);
   labelSyncControl?.off("streamingprogress", onLabelSyncEvent);
   labelSyncControl = null;
@@ -2343,14 +2761,13 @@ let disposePanel: (() => void) | null = null;
 
 /** Label LiDAR points with ASPRS classes and export them (issue #2749). */
 export const pointCloudAnnotationPlugin: GeoLibrePlugin = {
-  id: POINT_CLOUD_ANNOTATION_PLUGIN_ID,
-  name: "Point Cloud Annotation",
-  version: "0.1.0",
+  ...builtInPluginProperties("geolibre-point-cloud-annotation"),
+
   // Edits the maplibre-gl-lidar overlay, which only the MapLibre engine hosts
   // with the camera the selection projects through.
-  engines: ["maplibre"],
+
   // Labels are project data: opening a project without them must clear them.
-  clearsStateOnProjectLoad: true,
+
   activate: (app) => {
     unregisterPanel =
       app.registerRightPanel?.({
@@ -2404,7 +2821,7 @@ export const pointCloudAnnotationPlugin: GeoLibrePlugin = {
       customClasses,
     };
   },
-  applyProjectState: (_app, state) => {
+  applyProjectState: (app, state) => {
     labelStore.load(state);
     loadCuboids((state as { cuboids?: unknown } | undefined)?.cuboids);
     loadVectors((state as { vectors?: unknown } | undefined)?.vectors);
@@ -2423,8 +2840,11 @@ export const pointCloudAnnotationPlugin: GeoLibrePlugin = {
       }),
     );
     applyClassStyles(getLidarControl());
-    if (labelStore.isEmpty && getCustomClasses().length === 0) stopLabelSync();
-    else startLabelSync();
+    if (labelStore.isEmpty && getCustomClasses().length === 0) {
+      stopLabelSync();
+    } else {
+      startLabelSync(app);
+    }
   },
 };
 

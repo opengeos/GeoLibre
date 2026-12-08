@@ -8,6 +8,7 @@
 import { migrateMapboxTokenSettings } from "../../../lib/mapbox-token-settings";
 import {
   DEFAULT_PROJECT_PREFERENCES,
+  normalizeGeoEditorSettings,
   normalizeGeocodingLocator,
   normalizeGeocodingProviderId,
   type MapPreferences,
@@ -266,13 +267,19 @@ export function roundCoordinate(value: number): number {
 export function normalizePreferences(preferences: ProjectPreferences): ProjectPreferences {
   const minZoom = clamp(preferences.map.minZoom, 0, 24);
   const maxZoom = Math.max(minZoom, clamp(preferences.map.maxZoom, 0, 24));
+  const relationField = preferences.map.offscreenFeatureRelationField?.trim() || undefined;
   return {
     map: {
       ...preferences.map,
+      ...(preferences.map.geoEditor !== undefined
+        ? { geoEditor: normalizeGeoEditorSettings(preferences.map.geoEditor) }
+        : {}),
       bounds: normalizeBounds(preferences.map.bounds),
       minZoom,
       maxZoom,
       maxPitch: clamp(preferences.map.maxPitch, 0, 85),
+      offscreenFeatureArrows: Boolean(preferences.map.offscreenFeatureArrows),
+      offscreenFeatureRelationField: relationField,
     },
     environmentVariables: preferences.environmentVariables
       .map((variable) => ({

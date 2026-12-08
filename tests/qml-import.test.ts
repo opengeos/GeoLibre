@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DEFAULT_LAYER_STYLE, type LayerStyle } from "@geolibre/core";
 import { applyQmlImport, parseQml } from "../packages/map/src/qml-import";
+import { fillPaint } from "../packages/map/src/style-mapper";
 
 /** Wrap renderer/labeling XML in a minimal <qgis> document. */
 function qgis(body: string): string {
@@ -14,6 +15,7 @@ function fillSymbol(name: string, color: string, outline = "30,64,175,255", widt
     <Option name="color" type="QString" value="${color}"/>
     <Option name="outline_color" type="QString" value="${outline}"/>
     <Option name="outline_width" type="QString" value="${width}"/>
+    <Option name="outline_width_unit" type="QString" value="Pixel"/>
   </Option></layer></symbol>`;
 }
 
@@ -45,6 +47,19 @@ describe("parseQml", () => {
     assert.ok(Math.abs((result.style.fillOpacity ?? 0) - 0.4) < 0.01);
     assert.equal(result.style.strokeColor, "#004488");
     assert.equal(result.style.strokeWidth, 3);
+  });
+
+  // QGIS draws a solid outline of width 0 as a 1px cosmetic pen, which GeoLibre's fill hairline
+  // reproduces, so the import must keep it.
+  it("keeps a zero-width QGIS outline as a 1px hairline", () => {
+    const result = parseQml(
+      qgis(
+        `<renderer-v2 type="singleSymbol"><symbols>${fillSymbol("0", "255,136,0,255", "0,0,0,255", "0")}</symbols></renderer-v2>`,
+      ),
+    );
+    const style = { ...structuredClone(DEFAULT_LAYER_STYLE), ...result.style } as LayerStyle;
+    assert.equal(style.strokeWidth, 0);
+    assert.equal(fillPaint(style, 1)["fill-outline-color"], "#000000");
   });
 
   // QGIS writes the Layer Styling panel's opacity slider onto <symbol alpha=…>, not into the
@@ -108,12 +123,28 @@ describe("parseQml", () => {
           <Option name="name" type="QString" value="circle"/>
           <Option name="color" type="QString" value="18,52,86,255"/>
           <Option name="size" type="QString" value="20"/>
+          <Option name="size_unit" type="QString" value="Pixel"/>
         </Option></layer></symbol>
       </symbols></renderer-v2>`),
     );
     assert.equal(result.style.fillColor, "#123456");
     assert.equal(result.style.circleRadius, 10);
     assert.notEqual(result.style.markerEnabled, true);
+  });
+
+  // QGIS's default unit is millimetres, so a single-symbol QML with no size_unit converts too.
+  it("reads a unitless SimpleMarker size as millimetres", () => {
+    const result = parseQml(
+      qgis(`<renderer-v2 type="singleSymbol"><symbols>
+        <symbol type="marker" name="0"><layer class="SimpleMarker"><Option type="Map">
+          <Option name="name" type="QString" value="circle"/>
+          <Option name="size" type="QString" value="4"/>
+          <Option name="outline_width" type="QString" value="0.5"/>
+        </Option></layer></symbol>
+      </symbols></renderer-v2>`),
+    );
+    assert.equal(result.style.circleRadius, 7.56);
+    assert.equal(result.style.strokeWidth, 1.89);
   });
 
   it("recovers a diamond shape marker", () => {
@@ -123,6 +154,7 @@ describe("parseQml", () => {
           <Option name="name" type="QString" value="diamond"/>
           <Option name="color" type="QString" value="255,136,0,255"/>
           <Option name="size" type="QString" value="18"/>
+          <Option name="size_unit" type="QString" value="Pixel"/>
         </Option></layer></symbol>
       </symbols></renderer-v2>`),
     );
@@ -150,6 +182,47 @@ describe("parseQml", () => {
       { value: "lake", color: "#0000ff" },
     ]);
     assert.equal(result.style.fillColor, "#cccccc");
+  });
+
+  // QGIS defaults marker sizes and outline widths to millimetres; the classified path once copied
+  // them as pixels, drawing a 4.2 mm categorized marker at a 2.1 px radius (#3450).
+  it("converts categorized marker sizes and widths by their unit", () => {
+    const marker = (name: string, size: string, sizeUnit: string | null, width = "0.4") =>
+      `<symbol type="marker" name="${name}"><layer class="SimpleMarker"><Option type="Map">
+        <Option name="name" type="QString" value="circle"/>
+        <Option name="color" type="QString" value="255,0,0,255"/>
+        <Option name="size" type="QString" value="${size}"/>
+        ${sizeUnit === null ? "" : `<Option name="size_unit" type="QString" value="${sizeUnit}"/>`}
+        <Option name="outline_width" type="QString" value="${width}"/>
+        <Option name="outline_width_unit" type="QString" value="MM"/>
+      </Option></layer></symbol>`;
+    const parse = (symbols: string) =>
+      parseQml(
+        qgis(`<renderer-v2 type="categorizedSymbol" attr="kind">
+          <categories>
+            <category value="a" symbol="0" label="A" render="true"/>
+            <category value="b" symbol="1" label="B" render="true"/>
+          </categories>
+          <symbols>${symbols}</symbols>
+        </renderer-v2>`),
+      );
+
+    // An explicit MM size and one with no unit (QGIS's default) both read as millimetres.
+    const mm = parse(`${marker("0", "4.2", "MM")}${marker("1", "4.2", null)}`);
+    assert.equal(mm.style.vectorStyleMode, "categorized");
+    assert.equal(mm.style.circleRadius, 7.94);
+    assert.equal(mm.style.strokeWidth, 1.51);
+
+    const px = parse(`${marker("0", "8", "Pixel")}${marker("1", "8", "Pixel")}`);
+    assert.equal(px.style.circleRadius, 4);
+
+    // Points and inches are fixed physical sizes: 6 pt = 1/12 in = 8 px at 96 dpi.
+    const pt = parse(`${marker("0", "6", "Point")}${marker("1", "6", "Point")}`);
+    assert.equal(pt.style.circleRadius, 4);
+
+    // Map units have no fixed pixel size, so the layer keeps its own.
+    const mapUnits = parse(`${marker("0", "50", "MapUnit")}${marker("1", "50", "MapUnit")}`);
+    assert.equal(mapUnits.style.circleRadius, undefined);
   });
 
   it("classifies a graduatedSymbol renderer", () => {
@@ -232,6 +305,7 @@ describe("parseQml", () => {
         <symbol type="line" name="0"><layer class="SimpleLine"><Option type="Map">
           <Option name="line_color" type="QString" value="230,57,70,255"/>
           <Option name="line_width" type="QString" value="3"/>
+          <Option name="line_width_unit" type="QString" value="Pixel"/>
         </Option></layer></symbol>
       </symbols></renderer-v2>`),
     );

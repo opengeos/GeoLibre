@@ -106,6 +106,22 @@ GeoLibre registers 72 built-in plugins.
 | **Components** | Controls (Search, Legend, Measure, …) | `components` | The component panels; each is toggled from the Controls menu rather than as one plugin. See [Components](map-controls.md#component-tools). |
 <!-- plugin-reference:end -->
 
+### GeoEditor Delete Ring
+
+To remove a hole from a polygon, pick **Delete Ring** in the GeoEditor toolbar and click inside the hole (or on its edge). The tool stays active so several holes can be removed in a row, works on polygons and multipolygons, and each removal can be undone. Clicking the polygon's filled area does nothing.
+
+### GeoEditor snapping, COGO and trace
+
+**Snapping tolerance.** **Settings → Geo editor → Snapping tolerance (px)** sets how close, in screen pixels, the pointer must be to a vertex or a segment before it snaps (default 18). A vertex in range always wins over a segment. The value is saved with the project and applies immediately to the GeoEditor's drawing tools and to COGO and trace picking.
+
+**COGO and trace** builds a line or polygon from survey-style input. Open it from the command palette (**COGO and trace digitizing**) or right-click the map → **Quick analysis → Start a COGO traverse here**.
+
+- **Pick start** places the first vertex; **Add points** adds vertices by clicking. Clicks snap to vertices and edges of visible vector layers within the snapping tolerance.
+- **Bearing** and **Distance** add a leg from the last vertex. A bearing is an azimuth in degrees (`135.5`, `135°30'`, `135 30 00`) or a quadrant bearing (`S44°30'E`, `N 12 30 W`). Distances can be entered in metres, kilometres, feet, US survey feet, or miles, and legs follow the great circle.
+- **Trace** follows an existing feature: click its edge where the trace should start, then click the same edge where it should end. On a ring the shorter way round is traced; tick **Trace the long way round a ring** for the other way.
+- The panel shows the vertex count, the total length, the last leg as a quadrant bearing, and for a polygon the length of the closing edge (a quick misclosure check). **Undo last step** removes a whole leg or trace.
+- **Add to editor** hands the shape to the GeoEditor as a new sketch, where it stays editable; **Save as layer** adds it as a new layer.
+
 ### God's Eye View
 
 God's Eye View is inspired by the MIT-licensed
@@ -123,13 +139,17 @@ Ontario 511, DriveBC, Live Traffic NSW, and Caltrans under each provider's
 public-data terms.
 
 Some layers have options under their own row, saved with the project.
-**Radio Stations** has a **Category** filter (News, Talk, Weather / Emergency,
-Public Safety, Aviation / Marine, Traffic / Transit, Music, or Other), matched
-from each station's Radio Browser tags. **Public CCTV Cameras** has **Snapshots
-on map**: by default, snapshots appear only once you zoom in past street level;
-**Always** shows them at any zoom, and **Off** keeps plain markers, with the
-snapshot still in each camera's popup. Either way, cameras load only for a view
-less than 5° across.
+**Live Flights** and **Military Flights** have a **3D models** option: **Off
+(markers only)** is the default; **Nearest** renders 3D aircraft models oriented
+along their track for the flights closest to the map center (keeping plain
+markers for the rest); and **All** renders 3D aircraft models across the
+snapshot up to a per-feed safety cap. **Radio Stations** has a **Category**
+filter (News, Talk, Weather / Emergency, Public Safety, Aviation / Marine,
+Traffic / Transit, Music, or Other), matched from each station's Radio Browser
+tags. **Public CCTV Cameras** has **Snapshots on map**: by default, snapshots
+appear only once you zoom in past street level; **Always** shows them at any
+zoom, and **Off** keeps plain markers, with the snapshot still in each camera's
+popup. Either way, cameras load only for a view less than 5° across.
 
 Two layers use a key of your own, entered under **API keys** at the bottom of
 the panel. **Live AIS Vessels** streams ship positions from

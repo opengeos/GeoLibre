@@ -1,6 +1,10 @@
+import { SWIPE_PLUGIN_ID } from "../plugin-ids";
+export { SWIPE_PLUGIN_ID } from "../plugin-ids";
+import { builtInPluginProperties } from "../builtin-plugin-metadata";
 import { useAppStore } from "@geolibre/core";
 import * as maplibregl from "maplibre-gl";
 import type { Map as MapLibreMap, TransformConstrainFunction } from "maplibre-gl";
+import { provideSwipeLoadState } from "../swipe-load-state";
 import {
   SwipeControl,
   type CreateSwipeComparisonMap,
@@ -11,7 +15,7 @@ import {
 } from "maplibre-gl-swipe";
 import { pluginDisplayTitle } from "../plugin-i18n";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
-import { getStyleMap } from "./style-map";
+import { getStyleMap, isCesiumHost } from "./style-map";
 import { resolveSwipeSideIds, type SwipeStyleLayer } from "./swipe-layer-ids";
 import { INTERNAL_HELPER_LAYER_PATTERNS } from "./internal-layers";
 import {
@@ -19,18 +23,24 @@ import {
   getSwipeMaplibreRasters,
   subscribeSwipeCogChanges,
   type SwipeCogRasterSnapshot,
-} from "./maplibre-components";
+} from "./components/cog";
 import { SwipeCogMirror } from "./swipe-cog-mirror";
 import { getRasterMainVisibility, setRasterMainVisibility } from "./maplibre-raster";
 import { setTransientRasterVisibility } from "./raster-layer-sync";
 import { SwipeRasterMirror } from "./swipe-raster-mirror";
 import { resolveDocumentTheme } from "./components/shared";
+import {
+  activateCesiumSwipe,
+  applyCesiumSwipeState,
+  deactivateCesiumSwipe,
+  getCesiumSwipeState,
+  isCesiumSwipeActive,
+} from "./cesium-swipe";
 
 /**
  * Plugin id for the Layer Swipe control. Exported so the app can coordinate it
  * with split view (the two comparison modes are mutually exclusive — see #844).
  */
-export const SWIPE_PLUGIN_ID = "maplibre-gl-swipe";
 
 const PANEL_ID = "layer-swipe-panel";
 // The control's own toolbar button is hidden (the dock owns opening and
@@ -125,7 +135,9 @@ function startThemeSync(): void {
     lastTheme = next;
     swipeControl?.setTheme(next);
   });
-  themeObserver.observe(document.documentElement, { attributeFilter: ["class"] });
+  themeObserver.observe(document.documentElement, {
+    attributeFilter: ["class"],
+  });
 }
 
 function stopThemeSync(): void {
@@ -402,15 +414,19 @@ function resolveSwipeProjectLayerIds(map: MapLibreMap): void {
 }
 
 export const maplibreSwipePlugin: GeoLibrePlugin = {
-  id: SWIPE_PLUGIN_ID,
-  name: "Layer Swipe",
-  version: "0.10.0",
+  ...builtInPluginProperties("maplibre-gl-swipe"),
+
   // Both 2D engines: the control drives both maps only through the Style Spec
   // surface they share, and the one MapLibre object it built itself — the
   // clipped comparison map — now comes from `createMap`. The deck.gl raster
-  // provider stays MapLibre-only (supportsRasterProvider).
-  engines: ["maplibre", "mapbox"],
+  // provider stays MapLibre-only (supportsRasterProvider). On Cesium, swipe
+  // delegates to the native SplitDirection controller in `./cesium-swipe`.
+
   activate: (app: GeoLibreAppAPI) => {
+    if (isCesiumHost(app)) {
+      if (!activateCesiumSwipe(app, savedSwipeState, PANEL_ID)) return false;
+      return;
+    }
     if (!app.registerRightPanel || !app.openRightPanel) return false;
     const control = new SwipeControl(getSwipeControlOptions(app, savedSwipeState ?? undefined));
     if (!mountSwipeControl(app, control)) return false;
@@ -458,18 +474,27 @@ export const maplibreSwipePlugin: GeoLibrePlugin = {
     }
   },
   deactivate: (app: GeoLibreAppAPI) => {
+    if (isCesiumSwipeActive()) {
+      savedSwipeState = deactivateCesiumSwipe();
+      return;
+    }
     teardownSwipe(app);
   },
-  getProjectState: () => swipeControl?.getState() ?? savedSwipeState ?? undefined,
+  getProjectState: () =>
+    getCesiumSwipeState() ?? swipeControl?.getState() ?? savedSwipeState ?? undefined,
   applyProjectState: (app: GeoLibreAppAPI, state: unknown) => {
     const nextState = normalizeSwipeProjectState(state);
-    const currentState = swipeControl?.getState() ?? savedSwipeState;
+    const currentState = getCesiumSwipeState() ?? swipeControl?.getState() ?? savedSwipeState;
     if (areSwipeStatesEqual(currentState, nextState)) return false;
 
     savedSwipeState = nextState;
     // A different project (or a reset) brings its own sides, so nothing carries
     // over from the last one's expansion.
     contributedStyleLayerIds.clear();
+    if (isCesiumSwipeActive()) {
+      applyCesiumSwipeState(savedSwipeState);
+      return true;
+    }
     if (!swipeControl) return true;
 
     app.removeMapControl(swipeControl);
@@ -518,7 +543,10 @@ function teardownSwipe(app: GeoLibreAppAPI): void {
  * fills the viewport height, so below that zoom the pane drifts off the main
  * map (#2736).
  */
-const followHostCamera: TransformConstrainFunction = (center, zoom) => ({ center, zoom });
+const followHostCamera: TransformConstrainFunction = (center, zoom) => ({
+  center,
+  zoom,
+});
 
 /**
  * Build the swipe's comparison map with the host's own engine.
@@ -753,3 +781,5 @@ function areSwipeStatesEqual(
 ): boolean {
   return JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
 }
+
+provideSwipeLoadState(getSwipeRasterLoadState);

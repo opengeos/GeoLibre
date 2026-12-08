@@ -1,6 +1,6 @@
 [package]
 name = "geolibre-desktop"
-version = "3.7.0"
+version = "3.13.0"
 description = "GeoLibre Desktop — lightweight cloud-native desktop GIS"
 authors = ["GeoLibre Contributors"]
 edition = "2021"
@@ -10,12 +10,20 @@ name = "geolibre_desktop_lib"
 crate-type = ["lib", "cdylib", "staticlib"]
 
 [features]
-default = []
+default = ["desktop-updater", "desktop-ble"]
+desktop-updater = ["dep:tauri-plugin-updater"]
+# Native Bluetooth LE GNSS receiver scanning and streaming on desktop
+# (GeoLibre#3827). Compiled out of the Mac App Store (`mas`) build via
+# `--no-default-features --features mas` so no Bluetooth sandbox entitlement is
+# needed there.
+desktop-ble = ["dep:btleplug", "dep:futures-util", "dep:uuid"]
 native-duckdb = ["dep:duckdb"]
 # Mac App Store build: compiles out every command that downloads or spawns
-# external code (sidecar, Jupyter, Martin, uv, external plugin installs), which
-# the App Sandbox and App Store guideline 2.5.2 forbid. Mutually exclusive with
-# native-duckdb (see the compile_error! in src/lib.rs).
+# external code (sidecar, Jupyter, Martin, uv, external plugin installs, and the
+# signed desktop auto-updater), which the App Sandbox and App Store guidelines
+# forbid. Built with `--no-default-features --features mas` via
+# scripts/tauri-build.mjs so `tauri-plugin-updater` is not even linked. Mutually
+# exclusive with native-duckdb (see the compile_error! in src/lib.rs).
 mas = []
 
 # Optimize the release binary for size. The frontend assets dominate the binary,
@@ -46,6 +54,10 @@ tauri-plugin-fs = { version = "2", features = ["watch"] }
 # (the frontend only invokes it on mobile). This is a patched 2.3.2 release;
 # see vendor/tauri-plugin-geolocation/GEOLIBRE_PATCH.md before upgrading.
 tauri-plugin-geolocation = { path = "vendor/tauri-plugin-geolocation" }
+# Bluetooth GNSS receivers on Android (GeoLibre#3397): the WebView has no Web
+# Serial or Web Bluetooth, so a small in-repo plugin opens the receiver's Serial
+# Port Profile socket natively. Its commands live in Kotlin; desktop is inert.
+tauri-plugin-gnss-bluetooth = { path = "plugins/tauri-plugin-gnss-bluetooth" }
 tauri-plugin-http = "2"
 tauri-plugin-opener = "2"
 # Persists the fs scope the folder picker grants, so Browser-panel pinned
@@ -71,15 +83,18 @@ base64 = "0.23"
 flate2 = "1"
 tar = "0.4"
 zip = { version = "9", default-features = false, features = ["deflate"] }
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled", "hooks", "limits"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.11"
 sha2 = "0.11"
+# RS256 checks of the ChatGPT sign-in's id token (chatgpt_auth.rs); already in
+# the tree through rustls.
+ring = "0.17"
 hmac = "0.13"
 # Pinned to 1.x on purpose: this must match the bincode version
 # `tauri-plugin-persisted-scope` uses to write its scope file, which
-# `PersistedScopeState` in src/lib.rs reads and rewrites. Dependabot is told to
+# `PersistedScopeState` in src/image_scope.rs reads and rewrites. Dependabot is told to
 # skip major bumps in .github/dependabot.yml; see docs/maintenance.md.
 bincode = "1"
 # OS CSPRNG for the per-launch Jupyter token (already an indirect dep).
@@ -90,7 +105,7 @@ tauri-plugin-deep-link = "2"
 # openssl-sys cannot cross-compile for the Android NDK, and ring avoids the
 # aws-lc-rs C/CMake build. tokio, rustls and webpki-roots are already
 # indirect deps; the PostgreSQL client and pool crates are new.
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "time", "net", "io-util", "macros"] }
 tokio-postgres = "0.7"
 deadpool-postgres = "0.14"
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
@@ -100,6 +115,7 @@ rustls = { version = "0.23", default-features = false, features = [
   "tls12",
   "logging",
 ] }
+rustls-native-certs = "0.8"
 webpki-roots = "1"
 
 # native-tls backs only the desktop mTLS PKCS#12 path (issue #1220). It pulls in
@@ -129,6 +145,7 @@ windows-sys = { version = "0.61", features = [
   "Wdk_System_Threading",
   "Win32_Foundation",
   "Win32_NetworkManagement_IpHelper",
+  "Win32_System_JobObjects",
   "Win32_System_Threading",
 ] }
 # Reading the OAuth callback scheme's registered handler (#3042). Already an
@@ -136,7 +153,9 @@ windows-sys = { version = "0.61", features = [
 windows-registry = "0.100"
 
 # OS credential store for tokens and API keys saved in Settings (issue #1667).
-# Desktop only: mobile keeps the webview's localStorage path. Pinned to 3.6.3:
+# Desktop uses macOS Keychain, Windows Credential Manager, and Linux Secret
+# Service; iOS uses Keychain via apple-native; Android uses the encrypted vault
+# backed by ring AES-256-GCM in app-private storage. Pinned to 3.6.3:
 # 4.x moved to the keyring-core store API and needs Rust 1.88. `vendored`
 # builds libdbus from source, so Linux builds need no libdbus-1-dev.
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
@@ -147,3 +166,19 @@ keyring = { version = "=3.6.3", features = [
   "crypto-rust",
   "vendored",
 ] }
+# Signed desktop auto-updater for non-Store builds (excluded when built with
+# `--no-default-features --features mas`).
+tauri-plugin-updater = { version = "2", optional = true }
+# Bluetooth LE GNSS receivers in the desktop app (GeoLibre#3827). Optional so
+# the Mac App Store build (`--no-default-features --features mas`) does not link
+# CoreBluetooth. On Linux btleplug 0.11 shares dbus 0.9 with keyring's vendored
+# build, so no system libdbus-1-dev package is required.
+btleplug = { version = "0.11", optional = true }
+futures-util = { version = "0.3", optional = true }
+uuid = { version = "1", optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+keyring = { version = "=3.6.3", features = ["apple-native"] }

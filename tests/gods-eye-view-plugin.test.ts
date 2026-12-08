@@ -1105,10 +1105,276 @@ describe("God's Eye View feed options", () => {
         "music",
         "other",
       ]);
-      assert.deepEqual(options("flights"), []);
+      assert.deepEqual(options("flights"), ["off", "proximity", "all"]);
+      assert.deepEqual(options("militaryFlights"), ["off", "proximity", "all"]);
+      assert.deepEqual(options("earthquakes"), []);
     } finally {
       godsEyeViewPlugin.deactivate?.(globe.app);
       net.restore();
+    }
+  });
+
+  it("switches flight 3D model modes with caching, proximity pan updates, and state persistence", async () => {
+    const originalFetch = globalThis.fetch;
+    let openSkyCalls = 0;
+    let militaryCalls = 0;
+    const nowSec = Date.now() / 1000;
+    // 45 commercial flights along lon 0..44 (exceeds AIRCRAFT_MODEL_PROXIMITY_LIMIT = 40).
+    const openSkyStates = Array.from({ length: 45 }, (_, index) => [
+      (0x500000 + index).toString(16),
+      `FLT${index}`,
+      "US",
+      null,
+      nowSec,
+      index,
+      0,
+      10_000,
+      false,
+      200,
+      90,
+      0,
+      null,
+      10_000,
+    ]);
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("opensky/states")) {
+        openSkyCalls += 1;
+        return new Response(JSON.stringify({ time: nowSec, states: openSkyStates }), {
+          status: 200,
+        });
+      }
+      if (url.includes("adsb-lol/military")) {
+        militaryCalls += 1;
+        return new Response(
+          JSON.stringify({
+            now: Date.now(),
+            ac: [
+              {
+                hex: "ae5555",
+                flight: "MIL5",
+                lon: 0,
+                lat: 0,
+                alt_baro: 20_000,
+                gs: 300,
+                track: 180,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("adsbdb/aircraft")) {
+        return new Response(JSON.stringify({ response: { aircraft: null } }), { status: 200 });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    }) as typeof fetch;
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    const globe = makeGlobe();
+    try {
+      useAppStore.setState({ layers: [] });
+      globe.setViewBounds([-1, -1, 1, 1]);
+      // Hand-edited project: invalid models choice normalizes to default (omitted), valid persists.
+      godsEyeViewPlugin.applyProjectState?.(globe.app, {
+        earthquakes: false,
+        satellites: false,
+        flights: true,
+        militaryFlights: true,
+        options: {
+          flights: { models: "invalid" },
+          militaryFlights: { models: "all" },
+        },
+      });
+      assert.deepEqual((godsEyeViewPlugin.getProjectState?.() as { options?: unknown }).options, {
+        militaryFlights: { models: "all" },
+      });
+
+      godsEyeViewPlugin.activate?.(globe.app);
+      for (let i = 0; i < 8; i++) await flush();
+
+      const czmlPackets = (flag: string) => {
+        const layer = useAppStore.getState().layers.find((l) => l.metadata?.[flag] === true);
+        return (layer?.source?.czmlData as Array<Record<string, unknown>> | undefined) ?? [];
+      };
+
+      // Flights default to "off" (points only); militaryFlights restored as "all" (3D models).
+      assert.equal(openSkyCalls, 1);
+      assert.equal(militaryCalls, 1);
+      assert.equal(
+        czmlPackets(GODS_EYE_VIEW_FLIGHTS_FLAG)
+          .slice(1)
+          .filter((packet) => "model" in packet).length,
+        0,
+      );
+      assert.equal(
+        czmlPackets(GODS_EYE_VIEW_MILITARY_FLIGHTS_FLAG)
+          .slice(1)
+          .filter((packet) => "model" in packet).length,
+        1,
+      );
+
+      // Panning while flights models === "off" does not re-refresh flights.
+      globe.setViewBounds([43, -1, 45, 1]);
+      globe.fireMoveEnd();
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      assert.equal(openSkyCalls, 1);
+
+      // Switch flights to "proximity" around lon=44: uses cached observations (no new OpenSky fetch)
+      // and promotes the 40 nearest flights (including #44, excluding #0).
+      choose(globe.panel, "gods-eye-view-option-flights-models", "proximity");
+      for (let i = 0; i < 8; i++) await flush();
+      assert.equal(openSkyCalls, 1, "switching to proximity reuses cached observations");
+      const nearEast = czmlPackets(GODS_EYE_VIEW_FLIGHTS_FLAG).slice(1);
+      assert.equal(nearEast.filter((packet) => "model" in packet).length, 40);
+      assert.ok("model" in (nearEast.find((p) => p.id === "opensky-50002c") ?? {}));
+      assert.ok("point" in (nearEast.find((p) => p.id === "opensky-500000") ?? {}));
+
+      // Pan back to lon=0 in proximity mode: smoothly promotes flight #0 without re-fetching OpenSky.
+      globe.setViewBounds([-1, -1, 1, 1]);
+      globe.fireMoveEnd();
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      for (let i = 0; i < 6; i++) await flush();
+      assert.equal(openSkyCalls, 1, "proximity pan reuses cached observations");
+      const nearOrigin = czmlPackets(GODS_EYE_VIEW_FLIGHTS_FLAG).slice(1);
+      assert.ok("model" in (nearOrigin.find((p) => p.id === "opensky-500000") ?? {}));
+      assert.ok("point" in (nearOrigin.find((p) => p.id === "opensky-50002c") ?? {}));
+
+      // Switch flights to "all": all 45 flights get 3D models (still cached), persisted in project state.
+      const initialUpdatedAt = useAppStore
+        .getState()
+        .layers.find((l) => l.metadata?.[GODS_EYE_VIEW_FLIGHTS_FLAG] === true)?.metadata?.updatedAt;
+      choose(globe.panel, "gods-eye-view-option-flights-models", "all");
+      for (let i = 0; i < 8; i++) await flush();
+      assert.equal(openSkyCalls, 1);
+      assert.equal(
+        czmlPackets(GODS_EYE_VIEW_FLIGHTS_FLAG)
+          .slice(1)
+          .filter((packet) => "model" in packet).length,
+        45,
+      );
+      const afterCachedSwitchUpdatedAt = useAppStore
+        .getState()
+        .layers.find((l) => l.metadata?.[GODS_EYE_VIEW_FLIGHTS_FLAG] === true)?.metadata?.updatedAt;
+      assert.equal(
+        afterCachedSwitchUpdatedAt,
+        initialUpdatedAt,
+        "cached model-mode redraw does not advance upstream snapshot timestamp",
+      );
+
+      // Panning in "all" mode with <= 250 flights should not trigger an extra refresh or redraw.
+      globe.setViewBounds([20, -1, 22, 1]);
+      globe.fireMoveEnd();
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      assert.equal(openSkyCalls, 1);
+
+      assert.deepEqual((godsEyeViewPlugin.getProjectState?.() as { options?: unknown }).options, {
+        flights: { models: "all" },
+        militaryFlights: { models: "all" },
+      });
+
+      // Reset both back to default "off": options object disappears from saved state.
+      choose(globe.panel, "gods-eye-view-option-flights-models", "off");
+      choose(globe.panel, "gods-eye-view-option-militaryFlights-models", "off");
+      for (let i = 0; i < 8; i++) await flush();
+      assert.equal(
+        "options" in ((godsEyeViewPlugin.getProjectState?.() ?? {}) as Record<string, unknown>),
+        false,
+      );
+    } finally {
+      godsEyeViewPlugin.deactivate?.(globe.app);
+      godsEyeViewPlugin.applyProjectState?.(globe.app, {});
+      useAppStore.setState({ layers: [] });
+      globalThis.fetch = originalFetch;
+      console.warn = originalWarn;
+    }
+  });
+
+  it("updates proximity 3D models on sub-degree pans that change the nearest-40 set", async () => {
+    const originalFetch = globalThis.fetch;
+    let openSkyCalls = 0;
+    const nowSec = Date.now() / 1000;
+    // 39 stationary aircraft at lon=0.2, aircraft A at lon=0, aircraft B at lon=0.4.
+    const openSkyStates = [
+      ...Array.from({ length: 39 }, (_, index) => [
+        (0x600000 + index).toString(16),
+        `MID${index}`,
+        "US",
+        null,
+        nowSec,
+        0.2,
+        0,
+        10_000,
+        false,
+        0,
+        90,
+        0,
+        null,
+        10_000,
+      ]),
+      ["6000aa", "WESTA", "US", null, nowSec, 0, 0, 10_000, false, 0, 90, 0, null, 10_000],
+      ["6000bb", "EASTB", "US", null, nowSec, 0.4, 0, 10_000, false, 0, 90, 0, null, 10_000],
+    ];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("opensky/states")) {
+        openSkyCalls += 1;
+        return new Response(JSON.stringify({ time: nowSec, states: openSkyStates }), {
+          status: 200,
+        });
+      }
+      if (url.includes("adsbdb/aircraft")) {
+        return new Response(JSON.stringify({ response: { aircraft: null } }), { status: 200 });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    }) as typeof fetch;
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    const globe = makeGlobe();
+    try {
+      useAppStore.setState({ layers: [] });
+      // Center at lon=0 -> A (0.0) is in nearest 40, B (0.4) is excluded.
+      globe.setViewBounds([-1, -1, 1, 1]);
+      godsEyeViewPlugin.applyProjectState?.(globe.app, {
+        earthquakes: false,
+        satellites: false,
+        flights: true,
+        options: { flights: { models: "proximity" } },
+      });
+      godsEyeViewPlugin.activate?.(globe.app);
+      for (let i = 0; i < 8; i++) await flush();
+
+      const packets = () => {
+        const layer = useAppStore
+          .getState()
+          .layers.find((l) => l.metadata?.[GODS_EYE_VIEW_FLIGHTS_FLAG] === true);
+        return ((layer?.source?.czmlData as Array<Record<string, unknown>>) ?? []).slice(1);
+      };
+      assert.equal(openSkyCalls, 1);
+      assert.ok("model" in (packets().find((p) => p.id === "opensky-6000aa") ?? {}));
+      assert.ok("point" in (packets().find((p) => p.id === "opensky-6000bb") ?? {}));
+
+      // Pan center by 0.4 deg to lon=0.4 (still rounds to 0 under whole-degree buckets).
+      globe.setViewBounds([-0.6, -1, 1.4, 1]);
+      globe.fireMoveEnd();
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      for (let i = 0; i < 6; i++) await flush();
+
+      assert.equal(openSkyCalls, 1, "sub-degree proximity pan reuses cached observations");
+      assert.ok(
+        "model" in (packets().find((p) => p.id === "opensky-6000bb") ?? {}),
+        "aircraft B promoted to 3D model after sub-degree pan",
+      );
+      assert.ok(
+        "point" in (packets().find((p) => p.id === "opensky-6000aa") ?? {}),
+        "aircraft A demoted to point after sub-degree pan",
+      );
+    } finally {
+      godsEyeViewPlugin.deactivate?.(globe.app);
+      godsEyeViewPlugin.applyProjectState?.(globe.app, {});
+      useAppStore.setState({ layers: [] });
+      globalThis.fetch = originalFetch;
+      console.warn = originalWarn;
     }
   });
 });

@@ -52,10 +52,17 @@ import {
   styleLayerLabel,
 } from "./layer-labels";
 import { mapboxSourceId } from "./style-layer-ids";
+import { unregisterAllGeoJsonVtSourcesForOwner } from "./geojson-vt-protocol";
 import { ensureGeneratedImageHandler } from "./generated-images";
 import { installSelectionDragGuard } from "./selection-drag-guard";
 import { hasZoomDependentClusterFilter } from "./cluster-input";
 import { resolveTextFontFromStyleLayers } from "./text-font";
+import {
+  EDGE_LENGTH_LAYER_ID,
+  EDGE_LENGTH_SOURCE_ID,
+  edgeLengthLayer,
+  edgeLengthLines,
+} from "./edge-lengths";
 import { getLayerBounds } from "./geojson-loader";
 import { loadedVectorTileFeatureBounds } from "./loaded-feature-bounds";
 import { captureEngineImage } from "./map-capture";
@@ -71,6 +78,8 @@ import { arcgisOpacity } from "./vector-style";
 import { LayerControlHost, normalizeLayerBounds } from "./layer-control-host";
 import { ResetBearingControl } from "./reset-bearing-control";
 import { MapboxGlobeControl } from "./mapbox-globe-control";
+import { registerCogDemSource, type CogDemSourceRegistration } from "./cog-dem-source";
+import { registerMapboxCogDem, type RegisteredMapboxCogDem } from "./mapbox-cog-terrain";
 
 export const MAPBOX_CAPABILITIES: MapEngineCapabilities = Object.freeze({
   styleSpec: true,
@@ -86,15 +95,17 @@ export const MAPBOX_CAPABILITIES: MapEngineCapabilities = Object.freeze({
   domControls: true,
   screenOverlays: true,
   flatProjection: true,
-  // mapbox-gl has no `raster-dem` source a COG can back, so the terrain
-  // source controls stay hidden here (#2475).
-  terrainSource: false,
+  // Custom COG DEMs are served to mapbox-gl's `raster-dem` source as Terrarium
+  // PNG tiles via the async `transformRequest` hook in `mapbox-cog-terrain.ts`.
+  terrainSource: true,
   ionTerrain: false,
   nativeZarr: false,
   nativeDataSources: false,
   // The engine is published after the initial style loads.
   deferredEngineReady: true,
   measureTool: true,
+  edgeLengthLabels: true,
+  featureCompare: true,
   controlLayerPanels: true,
   supportedLayerKinds: MAPBOX_SUPPORTED_LAYER_KINDS,
 });
@@ -115,6 +126,7 @@ const HIGHLIGHT_LAYER_IDS = [
 function isOverlayLayerId(id: string): boolean {
   return (
     HIGHLIGHT_LAYER_IDS.includes(id) ||
+    id === EDGE_LENGTH_LAYER_ID ||
     id.startsWith("geolibre-mapbox-extent-") ||
     id.startsWith("geolibre-search-")
   );
@@ -207,7 +219,28 @@ export class MapboxEngine implements MapEngine {
   private blankColor: string | null = null;
   private terrain = false;
   private exaggeration = 1;
+  private cogDemRegistration: CogDemSourceRegistration | null = null;
+  private cogDemTileBinding: RegisteredMapboxCogDem | null = null;
+  private cogDemUrl: string | null = null;
+  private cogDemGeneration = 0;
+  private terrainSourcePending = false;
+  private terrainRestorePending = false;
+  private retiredCogDems: Array<{
+    registration: CogDemSourceRegistration | null;
+    binding: RegisteredMapboxCogDem | null;
+  }> = [];
+  private openCogDem: typeof registerCogDemSource = registerCogDemSource;
   private preferences: MapPreferences | null = null;
+  /** Whether the sides of highlighted polygons are labeled with their lengths. */
+  private edgeLengthsEnabled = false;
+  /** The features the highlight shows now, so the side labels can be redrawn. */
+  private highlightedFeatures: Feature[] = [];
+  /**
+   * A label update arrived while the map was loading (as it is right after
+   * the highlight adds its source), so it is retried when the map is idle.
+   */
+  private edgeLengthsPending = false;
+  private featureHighlightPending = false;
   private pluginControls = new Map<maplibregl.IControl, mapboxgl.IControl>();
   private controlVisibility: Record<BuiltInMapControl, boolean>;
   /** See the constructor option of the same name. */
@@ -237,7 +270,7 @@ export class MapboxEngine implements MapEngine {
     getLayers: () => this.layers,
     getNativeLayerIds: (layer) => this.nativeLayerIds(layer),
     getSourceIds: (layer) => this.getLayerSourceIds(layer),
-    excludedLayerIds: [BLANK_BACKGROUND_LAYER_ID, ...HIGHLIGHT_LAYER_IDS],
+    excludedLayerIds: [BLANK_BACKGROUND_LAYER_ID, ...HIGHLIGHT_LAYER_IDS, EDGE_LENGTH_LAYER_ID],
     // Never hand the control a URL: `mapbox://` styles are not fetchable, and
     // the engine already holds the loaded style's own layers (see styleLoaded),
     // which is a better basemap answer than a second fetch would give.
@@ -267,8 +300,11 @@ export class MapboxEngine implements MapEngine {
   private syncPending = false;
   private basemapPending = false;
   private flushLayers = () => {
+    if (this.terrainSourcePending || this.terrainRestorePending) this.reconcileTerrainSource();
     if (this.syncPending) this.syncLayers(this.layers);
     if (this.basemapPending) this.applyBasemap();
+    if (this.featureHighlightPending) this.syncFeatureHighlight();
+    if (this.edgeLengthsPending) this.syncEdgeLengths();
   };
   /**
    * A clustered layer's authored filters are applied to its data before
@@ -458,8 +494,14 @@ export class MapboxEngine implements MapEngine {
     if (this.preferences) this.applyMapPreferences(this.preferences);
     this.applyBasemap();
     this.setBlankBackgroundColor(this.blankColor);
+    // A fresh style dropped any previous native terrain source, so pending
+    // source swaps are already superseded and retired COG DEM bindings can be released.
+    this.terrainSourcePending = false;
+    this.terrainRestorePending = false;
+    this.releaseRetiredCogDems();
     this.setTerrainEnabled(this.terrain);
     this.syncLayers(this.layers);
+    this.syncFeatureHighlight();
     if (this.layerControlVisible) this.layerControlHost.add();
   };
   // Plugins can add native style layers directly (outside the layer store);
@@ -484,6 +526,16 @@ export class MapboxEngine implements MapEngine {
     // Leave no stale names behind for whichever engine mounts next — but only
     // for the pane that owns the bridge; see `ownsLayerLabels`.
     if (this.ownsLayerLabels) clearLayerLabels();
+    this.cogDemGeneration++;
+    this.terrainSourcePending = false;
+    this.terrainRestorePending = false;
+    this.releaseRetiredCogDems();
+    this.cogDemTileBinding?.unregister();
+    this.cogDemTileBinding = null;
+    this.cogDemRegistration?.dispose();
+    this.cogDemRegistration = null;
+    this.cogDemUrl = null;
+    unregisterAllGeoJsonVtSourcesForOwner(this.map);
     this.map.remove();
     this.pluginControls.clear();
     this.builtInControls.clear();
@@ -735,6 +787,8 @@ export class MapboxEngine implements MapEngine {
     this.globeControl?.update();
     this.scaleControl?.setUnit(p.scaleUnit);
     this.setTerrainEnabled(p.terrainEnabled);
+    // The side labels are in the scale bar's unit system.
+    if (this.edgeLengthsEnabled && this.highlightedFeatures.length > 0) this.syncEdgeLengths();
   }
   syncLayers(layers: GeoLibreLayer[]): void {
     this.layers = layers;
@@ -1573,28 +1627,56 @@ export class MapboxEngine implements MapEngine {
     featureId: string | string[] | null,
     options?: { fit?: boolean },
   ): void {
-    this.clearFeatureHighlight();
-    if (!layer?.geojson || featureId === null || !this.map?.isStyleLoaded()) return;
+    // Adding the highlight source starts asynchronous loading. Preserve the
+    // readiness of this request rather than testing again after the write.
+    const fit = options?.fit && this.map?.isStyleLoaded();
     const ids = new Set(Array.isArray(featureId) ? featureId : [featureId]);
+    this.highlightedFeatures =
+      layer?.geojson && featureId !== null
+        ? layer.geojson.features.filter((f, i) => ids.has(String(f.id ?? i)))
+        : [];
+    this.syncFeatureHighlight();
+    if (fit && layer && this.highlightedFeatures.length > 0) {
+      this.fitLayer({
+        ...layer,
+        geojson: { type: "FeatureCollection", features: this.highlightedFeatures },
+      });
+    }
+  }
+  /** Rebuild the latest selection once source/style loading permits writes. */
+  private syncFeatureHighlight(): void {
+    const map = this.map;
+    if (!map) return;
+    if (!map.isStyleLoaded()) {
+      this.featureHighlightPending = true;
+      return;
+    }
+    this.featureHighlightPending = false;
+    for (const id of HIGHLIGHT_LAYER_IDS) if (map.getLayer(id)) map.removeLayer(id);
+    if (map.getSource(HIGHLIGHT_SOURCE_ID)) map.removeSource(HIGHLIGHT_SOURCE_ID);
+    if (this.highlightedFeatures.length === 0) {
+      this.syncEdgeLengths();
+      return;
+    }
     const data: FeatureCollection = {
       type: "FeatureCollection",
-      features: layer.geojson.features.filter((f, i) => ids.has(String(f.id ?? i))),
+      features: this.highlightedFeatures,
     };
-    this.map.addSource(HIGHLIGHT_SOURCE_ID, { type: "geojson", data });
-    this.map.addLayer({
+    map.addSource(HIGHLIGHT_SOURCE_ID, { type: "geojson", data });
+    map.addLayer({
       id: HIGHLIGHT_LAYER_IDS[0],
       type: "fill",
       source: HIGHLIGHT_SOURCE_ID,
       filter: ["==", ["geometry-type"], "Polygon"],
       paint: { "fill-color": "#facc15", "fill-opacity": 0.25 },
     });
-    this.map.addLayer({
+    map.addLayer({
       id: HIGHLIGHT_LAYER_IDS[1],
       type: "line",
       source: HIGHLIGHT_SOURCE_ID,
       paint: { "line-color": "#facc15", "line-width": 4 },
     });
-    this.map.addLayer({
+    map.addLayer({
       id: HIGHLIGHT_LAYER_IDS[2],
       type: "circle",
       source: HIGHLIGHT_SOURCE_ID,
@@ -1605,11 +1687,38 @@ export class MapboxEngine implements MapEngine {
         "circle-opacity": 0.6,
       },
     });
-    if (options?.fit) this.fitLayer({ ...layer, geojson: data });
+    this.syncEdgeLengths();
   }
   clearFeatureHighlight(): void {
-    for (const id of HIGHLIGHT_LAYER_IDS) if (this.map?.getLayer(id)) this.map.removeLayer(id);
-    if (this.map?.getSource(HIGHLIGHT_SOURCE_ID)) this.map.removeSource(HIGHLIGHT_SOURCE_ID);
+    this.highlightedFeatures = [];
+    this.syncFeatureHighlight();
+  }
+  setEdgeLengthLabels(enabled: boolean): void {
+    if (enabled === this.edgeLengthsEnabled) return;
+    this.edgeLengthsEnabled = enabled;
+    this.syncEdgeLengths();
+  }
+  /** Redraw the side labels of the highlighted polygons; see `edge-lengths.ts`. */
+  private syncEdgeLengths(): void {
+    const map = this.map;
+    if (!map) return;
+    // `isStyleLoaded()` is false while any source is loading, including the
+    // highlight source added just before this call: retry on idle with the
+    // latest selection and setting rather than dropping the update.
+    if (!map.isStyleLoaded()) {
+      this.edgeLengthsPending = true;
+      return;
+    }
+    this.edgeLengthsPending = false;
+    if (map.getLayer(EDGE_LENGTH_LAYER_ID)) map.removeLayer(EDGE_LENGTH_LAYER_ID);
+    if (map.getSource(EDGE_LENGTH_SOURCE_ID)) map.removeSource(EDGE_LENGTH_SOURCE_ID);
+    if (!this.edgeLengthsEnabled || this.highlightedFeatures.length === 0) return;
+    const data = edgeLengthLines(this.highlightedFeatures, {
+      unit: this.preferences?.scaleUnit ?? "metric",
+    });
+    if (data.features.length === 0) return;
+    map.addSource(EDGE_LENGTH_SOURCE_ID, { type: "geojson", data });
+    map.addLayer(edgeLengthLayer(this.textFont) as Parameters<typeof map.addLayer>[0]);
   }
   startManualPlacement(lngLat: [number, number], options: ManualPlacementOptions): () => void {
     if (!this.map) return () => {};
@@ -1933,13 +2042,25 @@ export class MapboxEngine implements MapEngine {
     this.terrain = enabled;
     const map = this.map;
     if (!map?.isStyleLoaded()) return false;
-    if (enabled && !map.getSource("geolibre-mapbox-dem"))
-      map.addSource("geolibre-mapbox-dem", {
-        type: "raster-dem",
-        url: "mapbox://mapbox.mapbox-terrain-dem-v1",
-        tileSize: 512,
-        maxzoom: 14,
-      });
+    if (enabled && !map.getSource("geolibre-mapbox-dem")) {
+      if (this.cogDemRegistration && this.cogDemTileBinding) {
+        map.addSource("geolibre-mapbox-dem", {
+          type: "raster-dem",
+          tiles: [this.cogDemTileBinding.tileUrlTemplate],
+          encoding: "terrarium",
+          tileSize: 256,
+          maxzoom: 16,
+          ...(this.cogDemRegistration.bounds ? { bounds: this.cogDemRegistration.bounds } : {}),
+        });
+      } else {
+        map.addSource("geolibre-mapbox-dem", {
+          type: "raster-dem",
+          url: "mapbox://mapbox.mapbox-terrain-dem-v1",
+          tileSize: 512,
+          maxzoom: 14,
+        });
+      }
+    }
     map.setTerrain(
       enabled ? { source: "geolibre-mapbox-dem", exaggeration: this.exaggeration } : null,
     );
@@ -1952,14 +2073,71 @@ export class MapboxEngine implements MapEngine {
     this.exaggeration = Math.max(0, Math.min(10, value));
     this.setTerrainEnabled(this.terrain);
   }
-  getTerrainCogSource(): null {
-    return null;
+  getTerrainCogSource(): string | null {
+    return this.cogDemUrl;
   }
   hasCustomTerrainSource(): boolean {
-    return false;
+    return this.cogDemRegistration !== null;
   }
-  async setTerrainCogSource(source: string | Blob | null): Promise<boolean> {
-    return source === null;
+  async setTerrainCogSource(source: string | Blob | null, band = 1): Promise<boolean> {
+    const normalized = typeof source === "string" ? source.trim() || null : source;
+    const generation = ++this.cogDemGeneration;
+    let registration: CogDemSourceRegistration | null = null;
+    try {
+      registration = normalized ? await this.openCogDem(normalized, band) : null;
+    } catch (error) {
+      if (generation === this.cogDemGeneration) throw error;
+      return false;
+    }
+    if (generation !== this.cogDemGeneration || !this.map) {
+      registration?.dispose();
+      return false;
+    }
+
+    const previousReg = this.cogDemRegistration;
+    const previousBinding = this.cogDemTileBinding;
+    const nextBinding = registration ? registerMapboxCogDem(registration) : null;
+
+    this.cogDemRegistration = registration;
+    this.cogDemTileBinding = nextBinding;
+    this.cogDemUrl = typeof normalized === "string" ? normalized : null;
+    if (previousReg || previousBinding) {
+      this.retiredCogDems.push({ registration: previousReg, binding: previousBinding });
+    }
+    this.terrainSourcePending = true;
+    this.reconcileTerrainSource();
+    return true;
+  }
+
+  private reconcileTerrainSource(): void {
+    const map = this.map;
+    if (!map || !map.isStyleLoaded()) return;
+    if (this.terrainSourcePending) {
+      this.terrainSourcePending = false;
+      // Always detach native terrain before removing the source, even when
+      // `this.terrain` was flipped to false while the style was still loading.
+      map.setTerrain(null);
+      if (map.getSource("geolibre-mapbox-dem")) map.removeSource("geolibre-mapbox-dem");
+      this.releaseRetiredCogDems();
+      if (this.terrain) {
+        this.terrainRestorePending = true;
+      }
+    }
+    if (this.terrainRestorePending) {
+      if (!this.terrain) {
+        this.terrainRestorePending = false;
+      } else if (this.setTerrainEnabled(true)) {
+        this.terrainRestorePending = false;
+      }
+    }
+  }
+
+  private releaseRetiredCogDems(): void {
+    const retired = this.retiredCogDems.splice(0);
+    for (const item of retired) {
+      item.binding?.unregister();
+      item.registration?.dispose();
+    }
   }
 }
 

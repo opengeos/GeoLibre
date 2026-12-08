@@ -7,6 +7,7 @@ without the SDK, matching ``test_mcp_server.py``.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import threading
@@ -18,6 +19,25 @@ import pytest
 from geolibre.mcp.live import DESKTOP_PORT, LiveError, discover, require
 
 
+def test_timeout_policy_matches_the_backend_protocol():
+    """Catch drift between independently installed relay and client packages."""
+    from geolibre.mcp import live
+
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "backend/geolibre_server/geolibre_server/relay_protocol.py"
+    )
+    if not path.exists():
+        pytest.skip("monorepo sources not available")
+    spec = importlib.util.spec_from_file_location("relay_timeout_policy", path)
+    protocol = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(protocol)
+    assert live.METHOD_TIMEOUT_SECONDS == protocol.METHOD_RESULT_TIMEOUT_SECONDS
+    assert live.DEFAULT_TIMEOUT_SECONDS == protocol.DEFAULT_RESULT_TIMEOUT_SECONDS
+    assert live.MIN_TIMEOUT_SECONDS == protocol.MIN_RESULT_TIMEOUT_SECONDS
+    assert live.MAX_TIMEOUT_SECONDS == protocol.MAX_RESULT_TIMEOUT_SECONDS
+
+
 class _RelayServer:
     """A loopback stand-in for the desktop Jupyter relay."""
 
@@ -25,6 +45,7 @@ class _RelayServer:
         self.paths: list[str] = []
         self.authorization: str | None = None
         self.body: dict = {}
+        self.bodies: list[dict] = []
         self.response: dict = {"delivered": 1, "ok": True, "value": "layer-1"}
         self.status_code = 200
         self.redirect_to: str | None = None
@@ -38,6 +59,7 @@ class _RelayServer:
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length) if length else b""
                 server.body = json.loads(raw.decode("utf-8")) if raw else {}
+                server.bodies.append(server.body)
                 self._handle()
 
             def _handle(self) -> None:
@@ -67,6 +89,12 @@ class _RelayServer:
         self._httpd.shutdown()
         self._thread.join(timeout=5)
         self._httpd.server_close()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_sidecar_relay(tmp_path, monkeypatch):
+    """Keep a sidecar relay running on this machine out of discovery."""
+    monkeypatch.setenv("GEOLIBRE_LIVE_RELAY_FILE", str(tmp_path / "no-sidecar-relay.json"))
 
 
 @pytest.fixture
@@ -247,6 +275,175 @@ def test_live_run_algorithm_reports_a_slow_run(relay_server, monkeypatch, tmp_pa
     relay_server.response = {"message": "GeoLibre did not return a result in time."}
     with pytest.raises(ToolError, match="may still be running"):
         asyncio.run(server.call_tool("live_run_algorithm", {"algorithm_id": "buffer"}))
+
+
+def test_live_list_plugins_returns_the_app_listing(relay_server, monkeypatch, tmp_path):
+    import asyncio
+
+    server = _live_server(tmp_path)
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    plugins = [
+        {"id": "rndt", "name": "RNDT", "active": True, "tools": [{"name": "search"}]},
+        {"id": "other", "name": "Other", "active": False, "tools": []},
+    ]
+    relay_server.response = {"delivered": 1, "ok": True, "value": plugins}
+    result = asyncio.run(server.call_tool("live_list_plugins", {}))
+    assert result.structured_content == {"result": plugins}
+    assert relay_server.body["method"] == "listPlugins"
+
+
+def test_live_set_plugin_active_waits_for_activation(relay_server, monkeypatch, tmp_path):
+    """Activation gets its own wait: the 5 s default is too short for a lazy plugin."""
+    import asyncio
+
+    server = _live_server(tmp_path)
+    from geolibre.mcp.server import PLUGIN_ACTIVATION_TIMEOUT_SECONDS
+
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    relay_server.response = {"delivered": 1, "ok": True, "value": True}
+    result = asyncio.run(
+        server.call_tool("live_set_plugin_active", {"plugin_id": "rndt", "active": True})
+    )
+    assert result.structured_content == {"result": True}
+    assert relay_server.body["method"] == "setPluginActive"
+    assert relay_server.body["params"] == {"pluginId": "rndt", "active": True}
+    assert relay_server.body["timeoutSeconds"] == PLUGIN_ACTIVATION_TIMEOUT_SECONDS
+    assert PLUGIN_ACTIVATION_TIMEOUT_SECONDS > 5
+
+
+def test_live_set_plugin_active_reports_a_slow_activation(relay_server, monkeypatch, tmp_path):
+    """A timed-out activation may still finish in the app, and the error says so."""
+    import asyncio
+
+    server = _live_server(tmp_path)
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    relay_server.status_code = 504
+    relay_server.response = {"message": "GeoLibre did not return a result in time."}
+    with pytest.raises(ToolError, match="may still be running"):
+        asyncio.run(
+            server.call_tool("live_set_plugin_active", {"plugin_id": "rndt", "active": True})
+        )
+
+
+def test_live_call_plugin_tool_sends_the_call(relay_server, monkeypatch, tmp_path):
+    import asyncio
+
+    server = _live_server(tmp_path)
+    from geolibre.mcp.server import PLUGIN_TOOL_TIMEOUT_SECONDS
+
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    relay_server.response = {"delivered": 1, "ok": True, "value": [{"id": "r1"}, {"id": "r2"}]}
+    result = asyncio.run(
+        server.call_tool(
+            "live_call_plugin_tool",
+            {"plugin_id": "rndt", "tool": "search", "arguments": {"text": "alberi"}},
+        )
+    )
+    # One structured result, whatever the tool returned: a list stays one list.
+    assert result.structured_content == {
+        "pluginId": "rndt",
+        "tool": "search",
+        "result": [{"id": "r1"}, {"id": "r2"}],
+    }
+    assert [body["method"] for body in relay_server.bodies] == ["callPluginTool"]
+    params = relay_server.body["params"]
+    assert params["pluginId"] == "rndt"
+    assert params["tool"] == "search"
+    assert params["arguments"] == {"text": "alberi"}
+    assert isinstance(params["token"], str) and params["token"]
+    assert relay_server.body["timeoutSeconds"] == PLUGIN_TOOL_TIMEOUT_SECONDS
+
+
+def test_live_call_plugin_tool_cancels_in_the_app_on_a_relay_error(
+    relay_server, monkeypatch, tmp_path
+):
+    """A timed-out call may still be running in the app, so its token is cancelled."""
+    import asyncio
+
+    server = _live_server(tmp_path)
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    relay_server.status_code = 504
+    relay_server.response = {"message": "GeoLibre did not return a result in time."}
+    with pytest.raises(ToolError, match="in time"):
+        asyncio.run(
+            server.call_tool(
+                "live_call_plugin_tool",
+                {"plugin_id": "rndt", "tool": "search"},
+            )
+        )
+    call, cancel = relay_server.bodies
+    assert call["params"]["arguments"] == {}
+    assert call["method"] == "callPluginTool"
+    assert cancel["method"] == "cancelPluginTool"
+    assert cancel["params"] == {"token": call["params"]["token"]}
+
+
+def test_live_call_plugin_tool_cancels_after_an_error_reply(relay_server, monkeypatch, tmp_path):
+    """The relay returns the first window's answer, so another may still be running."""
+    import asyncio
+
+    server = _live_server(tmp_path)
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    relay_server.response = {"delivered": 2, "ok": False, "error": "Inactive plugin"}
+    with pytest.raises(ToolError, match="Inactive plugin"):
+        asyncio.run(
+            server.call_tool(
+                "live_call_plugin_tool",
+                {"plugin_id": "rndt", "tool": "search"},
+            )
+        )
+    call, cancel = relay_server.bodies
+    assert cancel["method"] == "cancelPluginTool"
+    assert cancel["params"] == {"token": call["params"]["token"]}
+
+
+def test_live_call_plugin_tool_forwards_cancellation(monkeypatch, tmp_path):
+    """Cancelling the MCP call sends cancelPluginTool with the running call's token."""
+    import asyncio
+
+    from geolibre.mcp import live
+
+    server = _live_server(tmp_path)
+    started = threading.Event()
+    stopped = threading.Event()
+    calls: list[tuple[str, dict]] = []
+
+    class FakeRelay:
+        def call(self, method, params=None, **kwargs):
+            calls.append((method, params))
+            if method == "callPluginTool":
+                started.set()
+                stopped.wait(5)
+                return None
+            stopped.set()
+            return True
+
+    monkeypatch.setattr(live, "require", lambda: FakeRelay())
+
+    async def run() -> None:
+        job = asyncio.create_task(
+            server.call_tool(
+                "live_call_plugin_tool",
+                {"plugin_id": "rndt", "tool": "search", "arguments": {}},
+            )
+        )
+        assert await asyncio.to_thread(started.wait, 5)
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+
+    asyncio.run(run())
+    assert stopped.is_set()
+    (call_method, call_params), (cancel_method, cancel_params) = calls
+    assert call_method == "callPluginTool"
+    assert cancel_method == "cancelPluginTool"
+    assert cancel_params == {"token": call_params["token"]}
 
 
 def test_live_get_layer_returns_matching_layer_or_raises(relay_server, monkeypatch, tmp_path):
@@ -548,3 +745,313 @@ def test_live_to_image_returns_data_url_or_writes_workspace_png(
     relay_server.response = {"delivered": 1, "ok": True, "value": "data:image/jpeg;base64,AAAA"}
     with pytest.raises(ToolError, match="unexpected image data URL"):
         asyncio.run(server.call_tool("live_to_image", {}))
+
+
+def _sidecar_file(path: Path, **overrides: object) -> Path:
+    payload = {
+        "kind": "sidecar",
+        "url": "http://127.0.0.1:8765/relay",
+        "token": "relay-secret",
+        "pid": os.getpid(),
+    }
+    payload.update(overrides)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def test_discover_prefers_the_sidecar_relay(tmp_path, monkeypatch):
+    monkeypatch.delenv("GEOLIBRE_RELAY_URL", raising=False)
+    monkeypatch.setattr("geolibre.mcp.live.runtime_directories", lambda: [tmp_path])
+    _connection_file(tmp_path)
+    sidecar = _sidecar_file(tmp_path / "live-relay.json")
+    monkeypatch.setenv("GEOLIBRE_LIVE_RELAY_FILE", str(sidecar))
+    relay = discover()
+    assert relay is not None
+    assert relay.token == "relay-secret"
+    assert relay.redacted_url == "http://127.0.0.1:8765/relay"
+    assert "relay-secret" not in relay.redacted_url
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"pid": 2**22},
+        {"pid": None},
+        {"url": "http://example.com:8765/relay"},
+        {"url": "http://127.0.0.1:invalid/relay"},
+        {"url": "http://[broken/relay"},
+        {"token": ""},
+    ],
+)
+def test_discover_ignores_an_unusable_sidecar_file(tmp_path, monkeypatch, overrides):
+    monkeypatch.delenv("GEOLIBRE_RELAY_URL", raising=False)
+    monkeypatch.setattr("geolibre.mcp.live.runtime_directories", lambda: [tmp_path])
+    sidecar = _sidecar_file(tmp_path / "live-relay.json", **overrides)
+    monkeypatch.setenv("GEOLIBRE_LIVE_RELAY_FILE", str(sidecar))
+    assert discover() is None
+
+
+def test_malformed_sidecar_url_falls_back_to_jupyter(tmp_path, monkeypatch):
+    """Keep a corrupt discovery file from masking a valid notebook relay."""
+    monkeypatch.delenv("GEOLIBRE_RELAY_URL", raising=False)
+    monkeypatch.setattr("geolibre.mcp.live.runtime_directories", lambda: [tmp_path])
+    _connection_file(tmp_path)
+    sidecar = _sidecar_file(tmp_path / "live-relay.json", url="http://127.0.0.1:no/relay")
+    monkeypatch.setenv("GEOLIBRE_LIVE_RELAY_FILE", str(sidecar))
+    assert discover().token == "secret"
+
+
+def test_sidecar_relay_receives_the_command(relay_server, tmp_path, monkeypatch):
+    monkeypatch.delenv("GEOLIBRE_RELAY_URL", raising=False)
+    sidecar = _sidecar_file(
+        tmp_path / "live-relay.json", url=f"http://127.0.0.1:{relay_server.port}/relay"
+    )
+    monkeypatch.setenv("GEOLIBRE_LIVE_RELAY_FILE", str(sidecar))
+    assert require().call("getView") == "layer-1"
+    assert relay_server.paths == ["/relay/command"]
+    assert relay_server.authorization == "token relay-secret"
+
+
+@pytest.mark.parametrize(
+    ("method", "expected"),
+    [
+        ("getView", 5.0),
+        ("runAlgorithm", 1800.0),
+        ("runWhiteboxTool", 1800.0),
+        ("runModelBuilder", 3600.0),
+    ],
+)
+def test_command_sends_a_per_method_timeout(relay_server, monkeypatch, method, expected):
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    require().call(method)
+    assert relay_server.body["timeoutSeconds"] == expected
+
+
+def test_command_timeout_override_is_clamped_and_validated(relay_server, monkeypatch):
+    from geolibre.mcp.live import MAX_TIMEOUT_SECONDS, command_timeout_seconds
+
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    require().call("runAlgorithm", timeout=90)
+    assert relay_server.body["timeoutSeconds"] == 90.0
+    assert command_timeout_seconds("runAlgorithm", 10**9) == MAX_TIMEOUT_SECONDS
+    assert command_timeout_seconds("runAlgorithm", 10**400) == MAX_TIMEOUT_SECONDS
+    for bad in (0, -1, float("inf"), True):
+        with pytest.raises(LiveError, match="positive"):
+            command_timeout_seconds("runAlgorithm", bad)
+
+
+def test_live_run_tools_forward_timeout_seconds(relay_server, monkeypatch, tmp_path):
+    import asyncio
+
+    server = _live_server(tmp_path)
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    relay_server.response = {"delivered": 1, "ok": True, "value": {"resultLayerIds": []}}
+    asyncio.run(
+        server.call_tool("live_run_algorithm", {"algorithm_id": "buffer", "timeout_seconds": 120})
+    )
+    assert relay_server.body["timeoutSeconds"] == 120.0
+    asyncio.run(server.call_tool("live_run_whitebox_tool", {"tool_id": "slope"}))
+    assert relay_server.body["timeoutSeconds"] == 1800.0
+    asyncio.run(
+        server.call_tool(
+            "live_run_model_builder",
+            {"graph": {"nodes": [], "edges": []}, "timeout_seconds": 7200},
+        )
+    )
+    assert relay_server.body["timeoutSeconds"] == 7200.0
+
+
+def test_timeout_policy_matches_the_desktop_relay():
+    """Keep the Rust desktop relay's per-method budgets in step with the client."""
+    from geolibre.mcp import live
+
+    path = Path(__file__).resolve().parents[2] / "apps/geolibre-desktop/src-tauri/src/live_relay.rs"
+    if not path.exists():
+        pytest.skip("monorepo sources not available")
+    import re
+
+    source = path.read_text(encoding="utf-8")
+    table = source.split("METHOD_RESULT_TIMEOUT_SECONDS: &[(&str, f64)] = &[", 1)[1]
+    table = table.split("];", 1)[0]
+
+    def product(expression: str) -> float:
+        value = 1.0
+        for factor in expression.split("*"):
+            value *= float(factor)
+        return value
+
+    parsed = {
+        name: product(expression)
+        for name, expression in re.findall(r'\("(\w+)",\s*([0-9.*\s]+)\)', table)
+    }
+    assert parsed == live.METHOD_TIMEOUT_SECONDS
+
+    def constant(name: str) -> float:
+        match = re.search(rf"const {name}: f64 = ([0-9.*\s]+);", source)
+        assert match, name
+        return product(match.group(1))
+
+    assert constant("DEFAULT_RESULT_TIMEOUT_SECONDS") == live.DEFAULT_TIMEOUT_SECONDS
+    assert constant("MIN_RESULT_TIMEOUT_SECONDS") == live.MIN_TIMEOUT_SECONDS
+    assert constant("MAX_RESULT_TIMEOUT_SECONDS") == live.MAX_TIMEOUT_SECONDS
+
+
+unix_only = pytest.mark.skipif(os.name == "nt", reason="Unix sockets")
+
+
+class _UnixRelayServer:
+    """A Unix-socket stand-in for the Mac App Store desktop relay."""
+
+    def __init__(self, path: Path) -> None:
+        import socketserver
+
+        self.path = path
+        self.requests: list[tuple[str, str | None, dict]] = []
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802 - stdlib handler name
+                server.requests.append((self.path, self.headers.get("Authorization"), {}))
+                self._reply({"listeners": 1})
+
+            def do_POST(self) -> None:  # noqa: N802 - stdlib handler name
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                server.requests.append((self.path, self.headers.get("Authorization"), body))
+                self._reply({"delivered": 1, "ok": True, "value": body["method"]})
+
+            def _reply(self, payload: dict) -> None:
+                encoded = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            def address_string(self) -> str:
+                return "unix"
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+            daemon_threads = True
+
+        self._server = Server(str(path), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._thread.join(timeout=5)
+        self._server.server_close()
+
+
+def _unix_discovery(directory: Path, socket_path: Path, **overrides: object) -> Path:
+    payload = {
+        "kind": "desktop",
+        "transport": "unix",
+        "socket": str(socket_path),
+        "token": "unix-secret",
+        "pid": os.getpid(),
+    }
+    payload.update(overrides)
+    path = directory / "live-relay.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def short_dir():
+    """A short temporary directory, since socket paths are capped near 104 bytes."""
+    import shutil
+    import tempfile
+
+    directory = Path(tempfile.mkdtemp(prefix="glr", dir="/tmp" if os.name != "nt" else None))
+    yield directory
+    shutil.rmtree(directory, ignore_errors=True)
+
+
+@unix_only
+def test_unix_socket_relay_is_discovered_and_driven(short_dir, monkeypatch):
+    """Reach the Mac App Store relay's socket with the advertised token."""
+    monkeypatch.delenv("GEOLIBRE_RELAY_URL", raising=False)
+    socket_path = short_dir / "live-relay.sock"
+    server = _UnixRelayServer(socket_path)
+    try:
+        discovery = _unix_discovery(short_dir, socket_path)
+        monkeypatch.setenv("GEOLIBRE_LIVE_RELAY_FILE", str(discovery))
+        relay = require()
+        assert relay.redacted_url == f"unix:{socket_path}"
+        assert relay.listeners() == 1
+        assert relay.call("runAlgorithm", {"id": "buffer"}) == "runAlgorithm"
+        path, authorization, body = server.requests[-1]
+        assert path == "/relay/command"
+        assert authorization == "token unix-secret"
+        assert body["timeoutSeconds"] == 1800.0
+    finally:
+        server.close()
+
+
+@unix_only
+@pytest.mark.parametrize("case", ["elsewhere", "missing", "not_socket", "relative", "absent"])
+def test_unix_socket_must_sit_beside_its_discovery_file(short_dir, monkeypatch, case):
+    """Refuse a socket the owner-only discovery directory did not create."""
+    monkeypatch.delenv("GEOLIBRE_RELAY_URL", raising=False)
+    monkeypatch.setattr("geolibre.mcp.live.runtime_directories", lambda: [])
+    (short_dir / "sub").mkdir()
+    socket_path = short_dir / "live-relay.sock"
+    if case == "elsewhere":
+        socket_path = short_dir / "sub" / "live-relay.sock"
+    server = _UnixRelayServer(socket_path) if case not in {"missing", "not_socket"} else None
+    if case == "not_socket":
+        socket_path.write_text("", encoding="utf-8")
+    try:
+        overrides: dict[str, object] = {}
+        if case == "relative":
+            overrides["socket"] = "live-relay.sock"
+        elif case == "absent":
+            overrides["socket"] = None
+        discovery = _unix_discovery(short_dir, socket_path, **overrides)
+        monkeypatch.setenv("GEOLIBRE_LIVE_RELAY_FILE", str(discovery))
+        assert discover() is None
+    finally:
+        if server:
+            server.close()
+
+
+@unix_only
+def test_relative_discovery_override_finds_the_socket(short_dir, monkeypatch):
+    """Accept a relative discovery path naming the socket's directory."""
+    monkeypatch.delenv("GEOLIBRE_RELAY_URL", raising=False)
+    socket_path = short_dir / "live-relay.sock"
+    server = _UnixRelayServer(socket_path)
+    try:
+        _unix_discovery(short_dir, socket_path)
+        monkeypatch.chdir(short_dir.parent)
+        monkeypatch.setenv("GEOLIBRE_LIVE_RELAY_FILE", f"{short_dir.name}/live-relay.json")
+        assert require().listeners() == 1
+    finally:
+        server.close()
+
+
+def test_mac_app_store_container_is_searched(tmp_path, monkeypatch):
+    """Look in the sandbox container's home when no override is set."""
+    from geolibre.mcp import live
+
+    monkeypatch.delenv("GEOLIBRE_LIVE_RELAY_FILE", raising=False)
+    monkeypatch.setattr(live.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(live.sys, "platform", "darwin")
+    # Without the store build's container, it is never looked at.
+    assert live.discovery_files() == [tmp_path / ".geolibre" / "runtime" / "live-relay.json"]
+    (tmp_path / "Library/Containers/org.geolibre.desktop").mkdir(parents=True)
+    files = live.discovery_files()
+    assert files[0] == tmp_path / ".geolibre" / "runtime" / "live-relay.json"
+    assert files[1] == (
+        tmp_path / "Library/Containers/org.geolibre.desktop/Data/.geolibre/runtime/live-relay.json"
+    )
+    monkeypatch.setattr(live.sys, "platform", "linux")
+    assert live.discovery_files() == files[:1]
+    monkeypatch.setattr(live.sys, "platform", "darwin")
+    monkeypatch.setenv("GEOLIBRE_LIVE_RELAY_FILE", str(tmp_path / "x.json"))
+    assert live.discovery_files() == [tmp_path / "x.json"]

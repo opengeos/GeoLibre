@@ -52,6 +52,17 @@ export function parseRelayMessage(data: unknown): RelayCommand | null {
   } catch {
     return null;
   }
+  return parseRelayCommand(payload);
+}
+
+/**
+ * Validate an already-decoded command envelope, such as the payload of the
+ * desktop relay's Tauri event.
+ *
+ * @param payload - The decoded envelope.
+ * @returns The command, or null when it is not a well-formed command.
+ */
+export function parseRelayCommand(payload: unknown): RelayCommand | null {
   if (!payload || typeof payload !== "object") return null;
   const message = payload as {
     type?: unknown;

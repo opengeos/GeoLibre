@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 import type { Feature, FeatureCollection } from "geojson";
 import {
   GEO_EDITOR_PLUGIN_ID,
+  geomanCommittedLayerPaint,
+  geomanDisplayLayerPaint,
   getGeoEditorOptions,
   hasMassingFeatures,
   installGeomanActionPatches,
@@ -14,6 +16,7 @@ import {
   withoutSupersededSketchCopies,
 } from "../packages/plugins/src/plugins/maplibre-geo-editor";
 import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "../packages/core/src";
+import { circlePaint, fillPaint, linePaint } from "../packages/map/src/style-mapper";
 import { NULL_GEOMETRY } from "./helpers/null-geometry";
 
 const polygon = (properties: Record<string, unknown>) => ({
@@ -163,6 +166,129 @@ describe("maplibreGeoEditorPlugin", () => {
     );
   });
 
+  it("paints Geoman's committed layers the way the store layer draws", () => {
+    const styles = [
+      { ...DEFAULT_LAYER_STYLE },
+      {
+        ...DEFAULT_LAYER_STYLE,
+        fillColor: "#ff5a36",
+        fillOpacity: 0.22,
+        strokeColor: "#ff3b1f",
+        strokeWidth: 2.5,
+        strokeOpacity: 0.6,
+        strokeDash: [2, 1],
+        strokeBlur: 1.5,
+        circleRadius: 9,
+      },
+      // Per-feature simplestyle turns every channel into an expression.
+      { ...DEFAULT_LAYER_STYLE, simpleStyleEnabled: true, fillOpacity: 0.3 },
+    ];
+    // The blend-mode keys belong to the store layer's own compositing pass, and
+    // the fill hairline is the fill layer's own edge: Geoman draws polygon
+    // outlines on a separate line layer.
+    const withoutStoreOnlyKeys = (paint: Record<string, unknown>) =>
+      Object.fromEntries(
+        Object.entries(paint).filter(
+          ([key]) => !key.endsWith("-layer-opacity") && key !== "fill-outline-color",
+        ),
+      );
+    const set = (paint: Record<string, unknown> | null) =>
+      Object.fromEntries(Object.entries(paint ?? {}).filter(([, value]) => value !== null));
+
+    for (const style of styles) {
+      for (const opacity of [1, 0.5]) {
+        assert.deepEqual(
+          geomanCommittedLayerPaint("fill", style, opacity),
+          withoutStoreOnlyKeys(fillPaint(style, opacity)),
+        );
+        assert.deepEqual(
+          set(geomanCommittedLayerPaint("line", style, opacity)),
+          withoutStoreOnlyKeys(linePaint(style, opacity)),
+        );
+        assert.deepEqual(
+          geomanCommittedLayerPaint("circle", style, opacity),
+          circlePaint(style, opacity),
+        );
+      }
+    }
+  });
+
+  it("resets a dash and blur the style no longer sets, and leaves symbols to Geoman", () => {
+    const line = geomanCommittedLayerPaint("line", { ...DEFAULT_LAYER_STYLE }, 1);
+    assert.equal(line?.["line-dasharray"], null);
+    assert.equal(line?.["line-blur"], null);
+    assert.equal(geomanCommittedLayerPaint("symbol", { ...DEFAULT_LAYER_STYLE }, 1), null);
+    assert.equal(geomanCommittedLayerPaint("fill-extrusion", { ...DEFAULT_LAYER_STYLE }, 1), null);
+  });
+
+  it("restyles committed layers only, and fades the drawing aids", () => {
+    const store = {
+      style: { ...DEFAULT_LAYER_STYLE, fillColor: "#22cc66", fillOpacity: 0.4, strokeWidth: 4 },
+      opacity: 0.5,
+    };
+    const layer = (id: string, type: string) =>
+      ({ id, type, source: id.split("-")[0] }) as unknown as Parameters<
+        typeof geomanDisplayLayerPaint
+      >[0];
+
+    // Committed features take the whole look.
+    assert.deepEqual(
+      geomanDisplayLayerPaint(layer("gm_main-polygon__fill-layer-0", "fill"), store),
+      geomanCommittedLayerPaint("fill", store.style, store.opacity),
+    );
+    assert.equal(
+      geomanDisplayLayerPaint(layer("gm_main-line__line-layer-0", "line"), store)["line-width"],
+      4,
+    );
+    assert.deepEqual(
+      geomanDisplayLayerPaint(layer("gm_main-circle_marker__circle-layer-0", "circle"), store),
+      geomanCommittedLayerPaint("circle", store.style, store.opacity),
+    );
+    // A committed symbol has no store paint to take, so it only fades.
+    assert.deepEqual(
+      geomanDisplayLayerPaint(layer("gm_main-marker__symbol-layer-0", "symbol"), store),
+      { "icon-opacity": 0.5, "text-opacity": 0.5 },
+    );
+
+    // The shape being drawn keeps Geoman's colour and width; its fill takes the
+    // style's opacity so it does not cover what is traced.
+    assert.deepEqual(
+      geomanDisplayLayerPaint(layer("gm_temporary-polygon__fill-layer-0", "fill"), store),
+      { "fill-opacity": 0.2 },
+    );
+    assert.deepEqual(
+      geomanDisplayLayerPaint(layer("gm_temporary-polygon__line-layer-0", "line"), store),
+      { "line-opacity": 0.5 },
+    );
+    // A shape in progress has no properties for a data-driven opacity to
+    // read, so its fill takes the flat value.
+    assert.deepEqual(
+      geomanDisplayLayerPaint(layer("gm_temporary-polygon__fill-layer-0", "fill"), {
+        style: { ...store.style, simpleStyleEnabled: true },
+        opacity: 0.5,
+      }),
+      { "fill-opacity": 0.2 },
+    );
+    // Vertex handles and snap guides stay Geoman's, on any source.
+    assert.deepEqual(
+      geomanDisplayLayerPaint(layer("gm_temporary-vertex_marker__circle-layer-0", "circle"), store),
+      { "circle-opacity": 0.5, "circle-stroke-opacity": 0.5 },
+    );
+    assert.deepEqual(
+      geomanDisplayLayerPaint(layer("gm_main-snap_guide__line-layer-0", "line"), store),
+      { "line-opacity": 0.5 },
+    );
+  });
+
+  it("keeps a translucent fill translucent while a tool is armed", () => {
+    const paint = geomanCommittedLayerPaint(
+      "fill",
+      { ...DEFAULT_LAYER_STYLE, fillOpacity: 0.2 },
+      0.5,
+    );
+    assert.equal(paint?.["fill-opacity"], 0.1);
+  });
+
   it("keeps a manual 2D switch when the last massing feature is removed", () => {
     const layer = sketchesLayer();
     layer.id = "2d-then-emptied";
@@ -256,6 +382,12 @@ describe("maplibreGeoEditorPlugin", () => {
       withoutSupersededSketchCopies(collection(older, callbackCopy), collection(older)).features,
       [older, callbackCopy],
     );
+  });
+});
+
+describe("geo-editor edit tools", () => {
+  it("offers Delete Ring for removing polygon holes (#3756)", () => {
+    assert.ok(getGeoEditorOptions(null).editModes?.includes("delete_ring"));
   });
 });
 

@@ -6,6 +6,8 @@ import { unregisterKmlSuperOverlay } from "../kml-super-overlay";
 
 export interface LoadedVectorLayer {
   data: FeatureCollection;
+  /** Optional out-of-store GeoArrow dataset handle registered during binary load. */
+  datasetId?: string;
   name?: string;
   path: string;
   /** Enclosing KML Folder names, reconstructed as nested layer groups. */

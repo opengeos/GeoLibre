@@ -148,3 +148,11 @@ def test_sync_slot_still_filled_without_future(m):
 
     m._on_custom_msg(None, _result("abc", value=43), None)
     assert slot["value"] == 42
+
+
+def test_to_html_async_returns_the_lightweight_page(m):
+    sent = _capture_send(m, reply={"value": {"html": "<!DOCTYPE html>", "skippedLayers": []}})
+
+    assert asyncio.run(m.to_html_async(title="Padova")) == "<!DOCTYPE html>"
+    assert sent[0]["method"] == "toLightweightHtml"
+    assert sent[0]["params"] == {"title": "Padova"}

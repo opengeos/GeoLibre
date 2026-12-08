@@ -245,6 +245,40 @@ describe("geometry handling", () => {
     assert.equal(layerById(doc, "my-layer-line"), undefined);
   });
 
+  it("keeps true lines and points under extrusion, as the live map does", () => {
+    const extruded = layer({ style: style({ extrusionEnabled: true }) });
+    const line: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: {},
+          geometry: {
+            type: "LineString",
+            coordinates: [
+              [0, 0],
+              [1, 1],
+            ],
+          },
+        },
+      ],
+    };
+    const lineDoc = buildMapboxStyle(extruded, {
+      ...line,
+      features: [...line.features, ...polygons().features],
+    }).style;
+    const lineLayer = layerById(lineDoc, "my-layer-line") as { filter?: unknown };
+    assert.ok(lineLayer, "the line is still drawn");
+    assert.deepEqual(
+      lineLayer.filter,
+      ["match", ["geometry-type"], ["LineString", "MultiLineString"], true, false],
+      "but not the extruded polygons' outlines",
+    );
+    assert.ok(layerById(lineDoc, "my-layer-fill-extrusion"));
+    const pointDoc = buildMapboxStyle(extruded, points()).style;
+    assert.ok(layerById(pointDoc, "my-layer-circle"), "points are still drawn");
+  });
+
   it("without data emits fill, line, and circle as a safe superset and warns", () => {
     const { style: doc, warnings } = buildMapboxStyle(layer(), null);
     assert.ok(layerById(doc, "my-layer-fill"));
@@ -439,6 +473,31 @@ describe("labels", () => {
     };
     assert.equal(label.maxzoom, 10);
     assert.equal(label.minzoom, undefined);
+  });
+
+  it("collapses disjoint label and layer zoom ranges to an empty interval instead of the gap", () => {
+    const { style: doc } = buildMapboxStyle(
+      layer({
+        style: style({
+          minZoom: 0,
+          maxZoom: 8,
+          labels: {
+            ...DEFAULT_LAYER_STYLE.labels,
+            enabled: true,
+            field: "category",
+            minZoom: 12,
+            maxZoom: 24,
+          },
+        }),
+      }),
+      points(),
+    );
+    const label = layerById(doc, "my-layer-label") as {
+      maxzoom?: number;
+      minzoom?: number;
+    };
+    assert.equal(label.minzoom, 12);
+    assert.equal(label.maxzoom, 12);
   });
 
   it("suppresses labels on extruded layers, matching the live map", () => {
@@ -637,5 +696,56 @@ describe("switched-off else rule (#1312)", () => {
       true,
       false,
     ]);
+  });
+
+  it("normalizes reversed style zoom bounds before intersecting with label zoom range", () => {
+    const labels = {
+      ...DEFAULT_LAYER_STYLE.labels,
+      enabled: true,
+      field: "name",
+      minZoom: 0,
+      maxZoom: 24,
+    };
+    const { style: doc } = buildMapboxStyle(
+      layer({ style: style({ minZoom: 12, maxZoom: 4, labels }) }),
+      points(),
+    );
+    const labelLayer = layerById(doc, "my-layer-label") as { minzoom?: number; maxzoom?: number };
+    assert.equal(labelLayer.minzoom, 4);
+    assert.equal(labelLayer.maxzoom, 12);
+  });
+
+  it("emits empty [24, 24) when label and style zoom ranges are disjoint at MAX_LAYER_ZOOM", () => {
+    const labels = {
+      ...DEFAULT_LAYER_STYLE.labels,
+      enabled: true,
+      field: "name",
+      minZoom: 24,
+      maxZoom: 24,
+    };
+    const { style: doc } = buildMapboxStyle(
+      layer({ style: style({ minZoom: 0, maxZoom: 10, labels }) }),
+      points(),
+    );
+    const labelLayer = layerById(doc, "my-layer-label") as { minzoom?: number; maxzoom?: number };
+    assert.equal(labelLayer.minzoom, 24);
+    assert.equal(labelLayer.maxzoom, 24);
+  });
+
+  it("collapses reversed label zoom bounds to an empty range matching the live map", () => {
+    const labels = {
+      ...DEFAULT_LAYER_STYLE.labels,
+      enabled: true,
+      field: "name",
+      minZoom: 12,
+      maxZoom: 4,
+    };
+    const { style: doc } = buildMapboxStyle(
+      layer({ style: style({ minZoom: 0, maxZoom: 24, labels }) }),
+      points(),
+    );
+    const labelLayer = layerById(doc, "my-layer-label") as { minzoom?: number; maxzoom?: number };
+    assert.equal(labelLayer.minzoom, 12);
+    assert.equal(labelLayer.maxzoom, 12);
   });
 });

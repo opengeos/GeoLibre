@@ -1,6 +1,6 @@
 import { cn } from "@geolibre/ui";
 import { Bug, CircleAlert, CircleCheck, Info, TriangleAlert, X } from "lucide-react";
-import { useEffect, useRef, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import {
   dismissNotification,
@@ -32,10 +32,42 @@ const KIND_ICON_CLASS: Record<NotificationKind, string> = {
   error: "text-destructive dark:text-red-400",
 };
 
+/**
+ * A toast's details. When they are too long and scroll, they take keyboard
+ * focus: WebKit does not give it to a scroll container by itself.
+ */
+function NotificationDescription({ text, titleId }: { text: string; titleId: string }) {
+  const ref = useRef<HTMLParagraphElement>(null);
+  const [scrolls, setScrolls] = useState(false);
+  // The toast's width follows the window's, so what fits is measured again.
+  useLayoutEffect(() => {
+    const measure = () => {
+      const node = ref.current;
+      if (node) setScrolls(node.scrollHeight > node.clientHeight);
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [text]);
+  return (
+    <p
+      ref={ref}
+      tabIndex={scrolls ? 0 : undefined}
+      // A paragraph can't carry a name, so a focusable one is a group.
+      role={scrolls ? "group" : undefined}
+      aria-labelledby={scrolls ? titleId : undefined}
+      className="mt-0.5 max-h-40 overflow-y-auto break-words rounded-sm text-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {text}
+    </p>
+  );
+}
+
 function NotificationToast({ notification }: { notification: AppNotification }) {
   const { t } = useTranslation();
   const Icon = KIND_ICON[notification.kind];
   const close = () => dismissNotification(notification.id);
+  const titleId = useId();
   return (
     <div
       data-testid="notification"
@@ -52,7 +84,7 @@ function NotificationToast({ notification }: { notification: AppNotification }) 
         className={cn("mt-0.5 h-4 w-4 shrink-0", KIND_ICON_CLASS[notification.kind])}
       />
       <div className="min-w-0 flex-1">
-        <p className="break-words font-medium">
+        <p id={titleId} className="break-words font-medium">
           {notification.message}
           {notification.count > 1 ? (
             <span className="ms-1.5 rounded bg-muted px-1 py-0.5 text-xs font-normal text-muted-foreground">
@@ -61,9 +93,7 @@ function NotificationToast({ notification }: { notification: AppNotification }) 
           ) : null}
         </p>
         {notification.description ? (
-          <p className="mt-0.5 break-words text-xs text-muted-foreground">
-            {notification.description}
-          </p>
+          <NotificationDescription text={notification.description} titleId={titleId} />
         ) : null}
         {notification.action || notification.diagnostic ? (
           <div className="mt-2 flex flex-wrap gap-2">

@@ -157,6 +157,39 @@ test("bufferGeometry widens a point or line into a polygon and leaves polygons a
   assert.equal(bufferGeometry(unchanged, 0), unchanged);
 });
 
+test("bufferGeometry splits antimeridian-crossing points and lines cleanly", () => {
+  const assertCleanSplit = (geometry: Geometry) => {
+    assert.equal(geometry.type, "MultiPolygon");
+    for (const poly of geometry.coordinates) {
+      for (const ring of poly) {
+        for (let i = 0; i < ring.length; i += 1) {
+          const [lon] = ring[i];
+          assert.ok(lon >= -180 && lon <= 180, `longitude ${lon} out of range`);
+          if (i > 0) {
+            assert.ok(
+              Math.abs(lon - ring[i - 1][0]) <= 180,
+              `ring jumps from ${ring[i - 1][0]} to ${lon}`,
+            );
+          }
+        }
+      }
+    }
+  };
+  assertCleanSplit(bufferGeometry({ type: "Point", coordinates: [179.99, 0] }, 10));
+  assertCleanSplit(
+    bufferGeometry(
+      {
+        type: "LineString",
+        coordinates: [
+          [179, 0],
+          [-179, 0],
+        ],
+      },
+      10,
+    ),
+  );
+});
+
 /** The area inside a polygon's outer ring (shoelace), in square degrees. */
 function ringArea(geometry: Geometry): number {
   assert.equal(geometry.type, "Polygon");

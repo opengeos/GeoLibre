@@ -406,7 +406,7 @@ Browses the open weather data catalog of [dynamical.org](https://dynamical.org/c
 - Pick a **Dataset**: the list loads the whole catalog when the panel opens, with the map-ready datasets first and the regional ones (see below) after them. The card below shows its summary, domain, resolution, and time range, a **Documentation** link to the dataset's page, and **Zoom to extent**.
 - Pick a **Variable**, then a slice: **Forecast run** starts on the newest run and **Lead time** on the analysis hour, and the panel shows the valid time they add up to. An analysis has a single **Time** slider instead, and an ensemble adds an **Ensemble member** slider.
 - **Colormap**, **Min**, and **Max** start from the variable: fixed ranges for temperature (-30 to 40 °C), percentages, wind components, precipitation rate, and sea-level pressure; for anything else leave them empty and the panel reads one chunk of the chosen slice to set a range.
-- **Add to map** adds the layer, named after the dataset, variable, and slice. Moving the sliders afterward re-slices that layer in place, so you can step through a forecast; stepping lead times is quick, since each chunk already holds a run's lead times. Add the variable again to keep a slice side by side. Unlike the other panels' layers, a Dynamical layer is not restored when a saved project is reopened (true of every Zarr layer on the MapLibre renderer); add it again from the panel.
+- **Add to map** adds the layer, named after the dataset, variable, and slice. Moving the sliders afterward re-slices that layer in place, so you can step through a forecast; stepping lead times is quick, since each chunk already holds a run's lead times. Add the variable again to keep a slice side by side. Saved public Icechunk layers reopen on their recorded branch with their variable, slice and style. A branch is resolved once per browser session, so a fresh page load sees its latest snapshot. Local folder readers and private repository credentials are not included in project files.
 - **Time series at a point** charts the chosen variable at one grid cell: click **Pick a point on the map**, then click the map. A forecast is charted across its lead times (for the run the slider names), an analysis across time, and an ensemble as its mean over the range of its members. The series reads whole chunks around the chosen step, so the card says which steps it covers: a whole run for most forecasts and ensembles, weeks to months for an analysis, and about a day of steps for a virtual dataset, which reads one GRIB2 message per step. Hover the chart (or focus it and use the arrow keys) to read values; click a step, or press Enter, to show it on the map. **Show values** lists the numbers and **Download CSV** saves them. The point stays picked when you change the variable, dataset or run, and the chart follows. Steps the archive has no data for yet, such as a run still being published, are left as gaps.
 - Projected grids are placed from the archive's own CRS: HRRR's Lambert conformal conic grid and HRDPS's rotated-pole grid.
 - The low-latency *virtual* datasets (marked "virtual") do not copy the data: each chunk points at one message in the producer's own GRIB2 files on NOAA's and ECMWF's open-data buckets, which GeoLibre decodes in the browser. They carry many more variables than the copied archives, including pressure levels, and a new run appears as soon as the producer publishes it.
@@ -437,6 +437,27 @@ Connects to a self-hosted [GeoLens](https://getgeolens.com) catalog — an open-
 - A dataset loaded as GeoJSON can be edited and written back to GeoLens feature by feature, when the server allows it.
 
 The API key is kept in memory for the session only. A saved project records just the server URL and dataset id, so public datasets restore automatically while private ones stay blank until the recipient reconnects with their own key. See [Self-Hosting & Private Data](../self-hosting.md) for the deployment guide.
+
+### Publish a map to GeoLens
+
+The plugin also goes the other way: **Publish…** in the panel turns the open project into a GeoLens map, so you can share it through your organization's GeoLens instead of exporting each layer and rebuilding the map there. It needs a connection with an API key whose account can upload, and a GeoLens server that accepts published maps (publish contract 2).
+
+- The section lists every layer and what will happen to it: **publishes**, **with losses** (each loss is named), **not publishable** or **external**. Pick the map name and its visibility. The default, **Keep current**, leaves what was published before at its current level and makes new datasets and maps private.
+- **Dry run** asks the server what publishing would do without changing anything: it uploads each changed layer so the server can check it, then cancels those uploads. **Publish** uploads each publishable layer as a GeoLens dataset, saves the map with the layer order, visibility, opacity, view and one level of folders, and links to the result.
+- The project remembers the server, the map and which dataset each layer became (identifiers only, never the key). Save the project afterwards: publishing again then updates the same datasets and map instead of creating copies. GeoLens doesn't re-import an unchanged layer, and within one session GeoLibre doesn't upload it again either.
+- A layer added from this server as GeoJSON is published as its GeoLens dataset, so the map shows the whole dataset as it is on the server; save edits to GeoLens first.
+- Whatever doesn't carry over is listed in the panel and written at the top of the map's notes in GeoLens.
+
+| GeoLibre layer | Result |
+| --- | --- |
+| Vector layers with features in the project (GeoJSON files and URLs, FlatGeobuf, GeoParquet, FeatureServer, DuckDB results with geometry) | Uploaded as a vector dataset. Fields marked *excluded* are left out. |
+| COG from an http(s) URL | Imported by URL as a raster dataset, with its colormap |
+| COG from a local file | Not publishable: the server can't fetch it |
+| A layer added from the same GeoLens server | Placed on the map from its existing dataset, nothing is uploaded |
+| Vector tiles, PMTiles, MBTiles, XYZ, WMS, WMTS, ArcGIS services | External: not published |
+| 3D Tiles, point clouds, Zarr, splats, video, images, deck.gl layers | Not publishable |
+
+Single, categorized and graduated styles, proportional size, heatmaps, clusters, arrow line decorations, polygon outlines, field labels, popups, layer filters and zoom ranges convert directly. Rule-based styles become categories when every rule is a plain equality test on the same field, with no per-rule zoom range or symbol override; any other rules are published as a color expression. Fill patterns, custom markers, diagrams, geometry generators, extrusion and label options GeoLens lacks (rotation, letter case, number format, data-defined overrides) are reported. GeoLens offers its own short list of basemaps; an OpenFreeMap or OpenStreetMap basemap is matched to it, and any other basemap, or a hidden one, is reported and replaced by the server's default. Styling, filters and labels that read a field marked *excluded* are left out and reported, so neither the field nor its values leave the project.
 
 ## Related pages
 

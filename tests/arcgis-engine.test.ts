@@ -81,6 +81,7 @@ function makeSdk() {
       }
       minScale: number;
       maxScale: number;
+      renderer: unknown;
       loaded = true;
       loadStatus = "loaded" as const;
       loadError = null;
@@ -94,6 +95,7 @@ function makeSdk() {
         this.visible = (props.visible as boolean) ?? true;
         this.minScale = (props.minScale as number) ?? 0;
         this.maxScale = (props.maxScale as number) ?? 0;
+        this.renderer = props.renderer;
         if (Array.isArray(props.graphics)) this.graphics.addMany(props.graphics);
         created.push(this as unknown as FakeLayer);
       }
@@ -1115,18 +1117,34 @@ describe("ArcgisEngine layer sync", () => {
     );
     assert.equal(created.length, 3);
   });
-  it("applies visibility and opacity in place, rebuilds on a style change, removes on drop", () => {
+  it("applies visibility, opacity and simple style changes in place, rebuilds on structural changes, removes on drop", () => {
     const { engine, layers, created } = makeEngine();
     engine.syncLayers([SQUARE]);
     const before = [...layers.items];
     engine.syncLayers([{ ...SQUARE, visible: false, opacity: 0.4 }]);
     assert.equal(created.length, 2);
     assert.ok(before.every((l) => l.visible === false && l.opacity === 0.4));
+    // Simple single-symbol style edits update the native renderer in place without rebuilding.
     engine.syncLayers([{ ...SQUARE, style: { ...DEFAULT_LAYER_STYLE, fillColor: "#ff0000" } }]);
+    assert.equal(created.length, 2);
+    assert.ok(before.every((l) => !l.destroyed));
+    const updatedSymbol = (before[0].renderer as { symbol: { color: number[] } }).symbol;
+    assert.deepEqual(updatedSymbol.color.slice(0, 3), [255, 0, 0]);
+    // Adding labels requires rebuilding the native GeoJSONLayer.
+    engine.syncLayers([
+      {
+        ...SQUARE,
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          fillColor: "#ff0000",
+          labels: { ...DEFAULT_LAYER_STYLE.labels, enabled: true, field: "name" },
+        },
+      },
+    ]);
     assert.equal(created.length, 4);
     assert.ok(before.every((l) => l.destroyed));
     const rebuilt = layers.items[0];
-    const symbol = (rebuilt.props.renderer as { symbol: { color: number[] } }).symbol;
+    const symbol = (rebuilt.renderer as { symbol: { color: number[] } }).symbol;
     assert.deepEqual(symbol.color.slice(0, 3), [255, 0, 0]);
     engine.syncLayers([]);
     assert.equal(layers.length, 0);
@@ -1330,7 +1348,7 @@ describe("ArcgisEngine layer sync", () => {
       Object.assign(globalThis, previous);
     }
   });
-  it("reuses a GeoJSON plan across opacity, visibility and name changes", () => {
+  it("reuses a GeoJSON plan across opacity, visibility, name and simple style changes", () => {
     const { engine, created } = makeEngine();
     engine.syncLayers([SQUARE]);
     const count = created.length;
@@ -1340,8 +1358,22 @@ describe("ArcgisEngine layer sync", () => {
     assert.equal(native.opacity, 0.4);
     assert.equal(native.visible, false);
     assert.equal(native.title, "Renamed");
-    // A re-style still rebuilds.
+    // Simple fill color updates the renderer in place without rebuilding.
     engine.syncLayers([{ ...SQUARE, style: { ...DEFAULT_LAYER_STYLE, fillColor: "#00ff00" } }]);
+    assert.equal(created.length, count);
+    const updatedSymbol = (native.renderer as { symbol: { color: number[] } }).symbol;
+    assert.deepEqual(updatedSymbol.color.slice(0, 3), [0, 255, 0]);
+    // Structural changes (such as enabling labels) still rebuild.
+    engine.syncLayers([
+      {
+        ...SQUARE,
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          fillColor: "#00ff00",
+          labels: { ...DEFAULT_LAYER_STYLE.labels, enabled: true, field: "name" },
+        },
+      },
+    ]);
     assert.ok(created.length > count);
   });
   it("recompiles zoom-dependent layers when the integer zoom changes", () => {
@@ -1350,11 +1382,121 @@ describe("ArcgisEngine layer sync", () => {
       { ...SQUARE, style: { ...DEFAULT_LAYER_STYLE, strokeWidthUnit: "meters", strokeWidth: 100 } },
     ]);
     const count = created.length;
+    const polygonLayer = created[0];
+    const widthAtZoom5 = (polygonLayer.renderer as { symbol: { outline?: { width?: unknown } } })
+      .symbol.outline?.width;
     fireWatchers();
     assert.equal(created.length, count);
+    assert.equal(
+      (polygonLayer.renderer as { symbol: { outline?: { width?: unknown } } }).symbol.outline
+        ?.width,
+      widthAtZoom5,
+    );
     rawView.zoom = 9;
     fireWatchers();
-    assert.ok(created.length > count);
+    // Zoom-dependent stroke width updates the renderer in place without recreating the layer.
+    assert.equal(created.length, count);
+    const widthAtZoom9 = (polygonLayer.renderer as { symbol: { outline?: { width?: unknown } } })
+      .symbol.outline?.width;
+    assert.notEqual(widthAtZoom9, widthAtZoom5);
+  });
+  it("rebuilds when a rule-based filter switches to a different equal-count feature subset", () => {
+    const { engine, created } = makeEngine();
+    const twoPolygons = geojsonLayer({
+      id: "rule-polys",
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            id: "a",
+            properties: { kind: "A" },
+            geometry: {
+              type: "Polygon",
+              coordinates: [
+                [
+                  [0, 0],
+                  [1, 0],
+                  [1, 1],
+                  [0, 1],
+                  [0, 0],
+                ],
+              ],
+            },
+          },
+          {
+            type: "Feature",
+            id: "b",
+            properties: { kind: "B" },
+            geometry: {
+              type: "Polygon",
+              coordinates: [
+                [
+                  [2, 2],
+                  [3, 2],
+                  [3, 3],
+                  [2, 3],
+                  [2, 2],
+                ],
+              ],
+            },
+          },
+        ],
+      },
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        vectorStyleMode: "rule-based",
+        vectorRules: [
+          {
+            id: "r1",
+            label: "Only A",
+            enabled: true,
+            isElse: false,
+            filter: JSON.stringify(["==", ["get", "kind"], "A"]),
+            color: "#ff0000",
+          },
+          {
+            id: "else",
+            label: "Else",
+            enabled: false,
+            isElse: true,
+            filter: "",
+            color: "#cccccc",
+          },
+        ],
+      },
+    });
+    engine.syncLayers([twoPolygons]);
+    const count = created.length;
+    const firstNative = created[count - 1];
+    engine.syncLayers([
+      {
+        ...twoPolygons,
+        style: {
+          ...twoPolygons.style,
+          vectorRules: [
+            {
+              id: "r1",
+              label: "Only B",
+              enabled: true,
+              isElse: false,
+              filter: JSON.stringify(["==", ["get", "kind"], "B"]),
+              color: "#0000ff",
+            },
+            {
+              id: "else",
+              label: "Else",
+              enabled: false,
+              isElse: true,
+              filter: "",
+              color: "#cccccc",
+            },
+          ],
+        },
+      },
+    ]);
+    assert.ok(created.length > count, "expected equal-count rule change to rebuild native layer");
+    assert.equal(firstNative.destroyed, true);
   });
 });
 
@@ -1387,6 +1529,48 @@ describe("ArcgisEngine basemap", () => {
     engine.setBasemap(undefined, "arcgis/streets");
     assert.notEqual(map.basemap as unknown, "arcgis/streets");
     assert.ok(map.basemap);
+  });
+});
+
+describe("ArcgisEngine partial layer construction (#3697)", () => {
+  it("destroys the parts already built when a later part fails to construct", () => {
+    const fake = makeEngine();
+    const layerClasses = fake.sdk.layers as unknown as Record<string, unknown>;
+    const Real = layerClasses.GeoJSONLayer as new (props: Record<string, unknown>) => FakeLayer;
+    let built = 0;
+    layerClasses.GeoJSONLayer = function (props: Record<string, unknown>) {
+      if (++built === 2) throw new Error("second part failed");
+      return new Real(props);
+    };
+    // SQUARE is mixed geometry: a polygon part and a point part.
+    fake.engine.syncLayers([SQUARE]);
+    const parts = fake.created.filter((l) => l.kind === "geojson");
+    assert.equal(parts.length, 1);
+    assert.equal(parts[0].destroyed, true, "the first part is not stranded");
+    assert.equal(fake.layers.items.length, 0);
+    // The failure is reported on the layer rather than thrown out of the sync.
+    assert.match(String(fake.engine["errors"].get("layer:layer-a")), /second part failed/);
+  });
+
+  it("destroys every part when map.add fails part way", () => {
+    const fake = makeEngine();
+    const map = fake.map as unknown as { add: (layer: FakeLayer) => void };
+    const realAdd = map.add;
+    let adds = 0;
+    map.add = (layer) => {
+      if (++adds === 1) return realAdd(layer);
+      throw new Error("add failed");
+    };
+    // An inverted-fill mask plus the polygon and point parts: three layers, so
+    // one is still unadded when the second add throws.
+    fake.engine.syncLayers([{ ...SQUARE, style: { ...SQUARE.style, invertedFillEnabled: true } }]);
+    const parts = fake.created.filter((l) => l.kind === "geojson");
+    assert.equal(parts.length, 3);
+    assert.ok(
+      parts.every((part) => part.destroyed),
+      "no part is left undestroyed",
+    );
+    assert.equal(fake.layers.items.length, 0);
   });
 });
 
@@ -1602,6 +1786,101 @@ describe("ArcgisEngine picking and highlight", () => {
     };
     assert.equal((await engine.getLayerGeoJson("fs"))?.features.length, 1);
     assert.equal(calls, 2);
+  });
+  describe("synchronous identify cache (#3697)", () => {
+    const SERVICE = {
+      ...geojsonLayer({ id: "fs", name: "Service", geojson: undefined }),
+      type: "arcgis" as const,
+      source: { type: "geojson", url: "https://h/rest/services/X/FeatureServer/0" },
+    };
+    /** A service hit at (0.5, 0.5); its features are only reachable by hit test. */
+    function serviceHit(fake: ReturnType<typeof makeEngine>) {
+      const service = fake.layers.items.find((l) => l.kind === "feature")!;
+      fake.setHitResults([
+        {
+          type: "graphic",
+          graphic: {
+            attributes: { OBJECTID: 7 },
+            layer: service,
+            geometry: { type: "point", x: 0.5, y: 0.5, spatialReference: { wkid: 4326 } },
+          },
+        },
+      ]);
+    }
+
+    it("does not answer an unscoped lookup from a layer-scoped hit", async () => {
+      const fake = makeEngine();
+      fake.engine.syncLayers([SQUARE, SERVICE]);
+      serviceHit(fake);
+      await fake.engine.identifyFeaturesAt({ x: 0.5, y: 0.5 }, "fs");
+      // The square under the same point is found from the store's geometry.
+      const ids = fake.engine.identifyFeatures([0.5, 0.5]).map((f) => f.layerId);
+      assert.ok(ids.includes("layer-a"), `expected the square, got ${JSON.stringify(ids)}`);
+      // The scoped lookup it was taken for is still served from the cache.
+      assert.equal(fake.engine.identifyFeatures([0.5, 0.5], "fs")[0]?.featureId, "7");
+    });
+
+    it("drops the cached hit when a sync hides a layer, but not on an opacity change", async () => {
+      const fake = makeEngine();
+      fake.engine.syncLayers([SERVICE]);
+      serviceHit(fake);
+      await fake.engine.identifyFeaturesAt({ x: 0.5, y: 0.5 });
+      fake.engine.syncLayers([{ ...SERVICE, opacity: 0.4 }]);
+      assert.equal(fake.engine.identifyFeatures([0.5, 0.5]).length, 1);
+      fake.engine.syncLayers([{ ...SERVICE, opacity: 0.4, visible: false }]);
+      assert.deepEqual(fake.engine.identifyFeatures([0.5, 0.5]), []);
+    });
+
+    it("does not let a hit test that spans a layer change repopulate the cache", async () => {
+      const fake = makeEngine();
+      fake.engine.syncLayers([SERVICE]);
+      serviceHit(fake);
+      const pending = fake.engine.identifyFeaturesAt({ x: 0.5, y: 0.5 });
+      fake.engine.syncLayers([{ ...SERVICE, visible: false }]);
+      // The caller still gets the answer it asked for...
+      assert.equal((await pending).length, 1);
+      // ...but later synchronous lookups do not reuse it.
+      assert.deepEqual(fake.engine.identifyFeatures([0.5, 0.5]), []);
+    });
+  });
+  it("drops rows repeated across overlapping service pages by object id (#3697)", async () => {
+    const { engine, layers } = makeEngine();
+    engine.syncLayers([
+      {
+        ...geojsonLayer({ id: "fs", name: "Service", geojson: undefined }),
+        type: "arcgis",
+        source: { type: "geojson", url: "https://h/rest/services/X/FeatureServer/0" },
+      },
+    ]);
+    const service = layers.items[0] as (typeof layers.items)[0] & {
+      queryFeatures?: unknown;
+      objectIdField?: string;
+    };
+    service.objectIdField = "OBJECTID";
+    const point = { type: "point" as const, x: 3, y: 4, spatialReference: { wkid: 4326 } };
+    const starts: unknown[] = [];
+    // No ORDER BY support: each later page overlaps the one before it, and
+    // the second even repeats the first page's first row.
+    const pages: Record<string, number[]> = { first: [1, 2], 2: [1, 3], 4: [3, 4] };
+    service.queryFeatures = async (query: { start?: number; num?: number }) => {
+      starts.push(query.start === undefined ? undefined : [query.start, query.num]);
+      const oids = pages[query.start === undefined ? "first" : String(query.start)];
+      return {
+        exceededTransferLimit: query.start !== 4,
+        features: oids.map((oid) => ({
+          attributes: { OBJECTID: oid },
+          geometry: point,
+          layer: null,
+        })),
+      };
+    };
+    const collection = await engine.getLayerGeoJson("fs");
+    assert.deepEqual(
+      collection?.features.map((f) => f.id),
+      [1, 2, 3, 4],
+    );
+    // The next offset counts the rows the service sent, not the kept ones.
+    assert.deepEqual(starts, [undefined, [2, 2], [4, 2]]);
   });
   it("keeps synchronous control results when a native hit test outlives the engine", async () => {
     const { setArcgisControlPicker } = await import("../packages/map/src/arcgis-control-adapters");

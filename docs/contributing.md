@@ -39,7 +39,7 @@ before you invest time in a pull request.
   (`rust-toolchain.toml` selects the stable channel CI uses)
 - Linux only: `webkit2gtk` and `libayatana-appindicator` (see the
   [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/))
-- **Python** 3.10 or newer for [pre-commit](https://pre-commit.com/) (the
+- **Python** 3.11 or newer for [pre-commit](https://pre-commit.com/) (the
   commit hooks below) and, if you work on the backend, the conversion sidecar
   and its tests
 
@@ -154,12 +154,13 @@ checks, `typecheck:fast`, the
 [test type check](maintenance.md#test-type-check-ratchet), and the frontend
 unit tests. It needs only Node.
 
-`npm run ci` runs the complete gate that mirrors continuous integration, in this
-order:
+`npm run ci` runs the main local checks in this order. The additional Rust
+library tests and desktop launch checks run in CI; commands to run them locally
+are listed below.
 
 | Step               | Command                          | Covers                                                                                                                 |
 | ------------------ | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Lint               | `npm run lint`                   | ESLint over `apps/`, `packages/`, `workers/` and `tests/`                                                              |
+| Lint               | `npm run lint`                   | ESLint syntax + typed Oxlint (see [lint ratchet](maintenance.md#lint-warning-ratchet))                                 |
 | Shared deps check  | `npm run check:shared-deps`      | Dependencies declared by both the app and `packages/plugins` carry the same range (see [Shared dependency ranges](maintenance.md#shared-dependency-ranges)) |
 | i18n catalog check | `npm run i18n:tools:check`       | The processing-tool strings in `en.json` match the tool registries (regenerate with `npm run i18n:tools`)              |
 | Gallery check      | `npm run gallery:check`          | `docs/gallery.md` and the `docs/demos.md` teaser match `scripts/demo-gallery.json` (regenerate with `npm run gallery`) |
@@ -183,6 +184,21 @@ to run the script, but no `npm install`). CI runs lint, `ci:frontend`,
 type check" job, so if
 you add a step to `npm run ci`, add it to one of those groups and CI picks it
 up.
+
+The Rust CI job additionally runs `cargo test --lib`, builds the desktop binary
+with `tauri/custom-protocol`, and checks that it stays alive at launch. After
+`npm run build`, reproduce these checks locally with:
+
+```bash
+cargo test --manifest-path apps/geolibre-desktop/src-tauri/Cargo.toml --lib
+cargo build --manifest-path apps/geolibre-desktop/src-tauri/Cargo.toml --features tauri/custom-protocol
+scripts/desktop-launch-smoke.sh apps/geolibre-desktop/src-tauri/target/debug/geolibre-desktop
+```
+
+On Linux without a display, prefix the smoke command with `xvfb-run -a`.
+The smoke check uses a temporary profile and stops its child on completion or
+interruption. Its debug build checks startup; release-only updater configuration
+checks still run in the guard compiled into the shipped build.
 
 On a pull request, lint and "Build and test" always run. The other jobs (E2E
 core, backend, Rust, containers, and the database and OIDC integration jobs)

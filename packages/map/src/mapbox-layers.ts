@@ -1,5 +1,6 @@
 import {
   DEFAULT_LAYER_STYLE,
+  DRAPE_AS_VECTOR_TILES,
   isAdoptedVectorAwaitingFeatures,
   type GeoLibreLayer,
 } from "@geolibre/core";
@@ -136,7 +137,10 @@ function isMapboxKindPluginLayer(layer: GeoLibreLayer): boolean {
     // Layers panel; their `source.url` names the archive for the record, and
     // compiling it would draw every theme twice.
     case "vector-tiles":
-      return external && sourceKind === "overture-maps";
+      return (
+        external &&
+        (sourceKind === "overture-maps" || layer.metadata[DRAPE_AS_VECTOR_TILES] === true)
+      );
     case "3d-tiles":
       return (
         external &&

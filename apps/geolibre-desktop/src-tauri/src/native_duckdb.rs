@@ -41,6 +41,44 @@ struct NativeVectorOptions {
     extension: String,
     layer: Option<String>,
     override_source_crs: Option<String>,
+    bbox: Option<[f64; 4]>,
+}
+
+/// Binary IPC export format supported by [`load_native_vector_file_binary`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeBinaryFormat {
+    FlatGeobuf,
+    GeoJson,
+}
+
+impl NativeBinaryFormat {
+    fn parse(raw: Option<&str>) -> Result<Self, String> {
+        match raw.map(str::trim).filter(|v| !v.is_empty()) {
+            None | Some("flatgeobuf") | Some("fgb") => Ok(Self::FlatGeobuf),
+            Some("geojson") | Some("json") => Ok(Self::GeoJson),
+            Some(other) => Err(format!(
+                "Unsupported native vector binary format \"{other}\". Expected \"flatgeobuf\" or \"geojson\"."
+            )),
+        }
+    }
+}
+
+fn validate_bbox(bbox: Option<[f64; 4]>) -> Result<Option<[f64; 4]>, String> {
+    let Some([min_x, min_y, max_x, max_y]) = bbox else {
+        return Ok(None);
+    };
+    if ![min_x, min_y, max_x, max_y]
+        .iter()
+        .all(|coord| coord.is_finite())
+    {
+        return Err("Spatial bbox filter must contain finite coordinates.".to_string());
+    }
+    if min_x > max_x || min_y > max_y {
+        return Err(
+            "Spatial bbox filter must satisfy min_x <= max_x and min_y <= max_y.".to_string(),
+        );
+    }
+    Ok(Some([min_x, min_y, max_x, max_y]))
 }
 
 #[derive(Debug)]
@@ -72,8 +110,10 @@ struct DescribedColumn {
 pub async fn count_native_vector_file_features(
     path: String,
     layer: Option<String>,
+    override_source_crs: Option<String>,
+    bbox: Option<[f64; 4]>,
 ) -> Result<usize, String> {
-    let options = native_options(path, layer, None)?;
+    let options = native_options_with_bbox(path, layer, override_source_crs, bbox)?;
     tauri::async_runtime::spawn_blocking(move || {
         count_native_vector_file_features_blocking(options)
     })
@@ -86,11 +126,32 @@ pub async fn load_native_vector_file(
     path: String,
     layer: Option<String>,
     override_source_crs: Option<String>,
+    bbox: Option<[f64; 4]>,
 ) -> Result<serde_json::Value, String> {
-    let options = native_options(path, layer, override_source_crs)?;
+    let options = native_options_with_bbox(path, layer, override_source_crs, bbox)?;
     tauri::async_runtime::spawn_blocking(move || load_native_vector_file_blocking(options))
         .await
         .map_err(|error| format!("Native DuckDB load task failed: {error}"))?
+}
+
+/// Stream a native DuckDB vector query directly as raw IPC bytes (FlatGeobuf
+/// or UTF-8 GeoJSON) with optional WGS84 spatial bounding-box pushdown.
+#[tauri::command]
+pub async fn load_native_vector_file_binary(
+    path: String,
+    layer: Option<String>,
+    override_source_crs: Option<String>,
+    bbox: Option<[f64; 4]>,
+    format: Option<String>,
+) -> Result<tauri::ipc::Response, String> {
+    let options = native_options_with_bbox(path, layer, override_source_crs, bbox)?;
+    let binary_format = NativeBinaryFormat::parse(format.as_deref())?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        load_native_vector_file_binary_blocking(options, binary_format)
+    })
+    .await
+    .map_err(|error| format!("Native DuckDB binary load task failed: {error}"))??;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 fn native_options(
@@ -98,9 +159,24 @@ fn native_options(
     layer: Option<String>,
     override_source_crs: Option<String>,
 ) -> Result<NativeVectorOptions, String> {
-    if !crate::is_allowed_local_vector_path(&path) {
+    native_options_with_bbox(path, layer, override_source_crs, None)
+}
+
+fn native_options_with_bbox(
+    path: String,
+    layer: Option<String>,
+    override_source_crs: Option<String>,
+    bbox: Option<[f64; 4]>,
+) -> Result<NativeVectorOptions, String> {
+    let bbox = validate_bbox(bbox)?;
+    if !crate::local_files::is_allowed_local_vector_path(&path) {
         return Err(format!(
             "Refusing to read \"{path}\": not an absolute local vector file path"
+        ));
+    }
+    if path.to_ascii_lowercase().starts_with("/vsi") {
+        return Err(format!(
+            "Refusing to read \"{path}\": virtual filesystem paths are not allowed"
         ));
     }
     if has_duckdb_glob_metacharacter(&path) {
@@ -108,11 +184,37 @@ fn native_options(
             "Refusing to read \"{path}\": glob paths are not allowed"
         ));
     }
+    let canonical = std::fs::canonicalize(&path)
+        .map_err(|error| format!("Could not resolve vector file \"{path}\": {error}"))?;
+    let resolved = canonical
+        .to_str()
+        .ok_or_else(|| format!("Refusing to read \"{path}\": resolved path is not valid UTF-8"))?;
+    if crate::local_files::is_unc_resolved_path(resolved) {
+        return Err(format!(
+            "Refusing to read \"{path}\": resolves to a network path"
+        ));
+    }
+    if !crate::local_files::has_allowed_local_vector_extension(resolved) {
+        return Err(format!(
+            "Refusing to read \"{path}\": resolves to a non-vector file"
+        ));
+    }
+    if !canonical.is_file() {
+        return Err(format!("Refusing to read \"{path}\": not a regular file"));
+    }
+    let canonical_path = crate::local_files::canonical_local_path_string(&canonical)
+        .map_err(|error| format!("Refusing to read \"{path}\": {error}"))?;
+    if has_duckdb_glob_metacharacter(&canonical_path) {
+        return Err(format!(
+            "Refusing to read \"{path}\": glob paths are not allowed"
+        ));
+    }
     Ok(NativeVectorOptions {
-        extension: vector_extension(&path),
-        path,
+        extension: vector_extension(&canonical_path),
+        path: canonical_path,
         layer: blank_to_none(layer),
         override_source_crs: blank_to_none(override_source_crs),
+        bbox,
     })
 }
 
@@ -145,9 +247,14 @@ fn vector_extension(path: &str) -> String {
 }
 
 fn has_duckdb_glob_metacharacter(path: &str) -> bool {
+    // DuckDB's `read_parquet` always expands `[...]` as a glob pattern even
+    // when a literal file with that exact name exists on disk, whereas GDAL's
+    // `ST_Read` opens literal paths. Reject bracket globs unconditionally for
+    // parquet/geoparquet so `read_parquet` can never expand to sibling files.
     path.contains('*')
         || path.contains('?')
-        || (has_duckdb_bracket_glob(path) && !Path::new(path).is_file())
+        || (has_duckdb_bracket_glob(path)
+            && (is_parquet_extension(&vector_extension(path)) || !Path::new(path).is_file()))
 }
 
 fn has_duckdb_bracket_glob(path: &str) -> bool {
@@ -167,57 +274,41 @@ fn has_duckdb_bracket_glob(path: &str) -> bool {
     false
 }
 
-fn count_native_vector_file_features_blocking(
-    options: NativeVectorOptions,
-) -> Result<usize, String> {
-    let conn = open_native_duckdb()?;
-    let sql = source_sql(&options);
-    let count_sql = format!(
-        "SELECT count(*) AS {} FROM ({sql}) AS data",
-        quote_identifier(FEATURE_COUNT_COLUMN)
-    );
-    conn.query_row(&count_sql, [], |row| row.get::<_, i64>(0))
-        .map(|count| count.max(0) as usize)
-        .map_err(|error| format!("Could not count vector features with native DuckDB: {error}"))
+struct PreparedVectorQuery {
+    sql: String,
+    geometry_column: String,
+    property_columns: Vec<String>,
+    geometry_wgs84_sql: String,
+    source_is_wgs84: bool,
+    bbox_where_clause: String,
 }
 
-fn load_native_vector_file_blocking(
-    options: NativeVectorOptions,
-) -> Result<serde_json::Value, String> {
-    let conn = open_native_duckdb()?;
-    let sql = source_sql(&options);
-    let columns = describe_source_columns(&conn, &sql)?;
-    // A GeoParquet's own `geo` block names the geometry column, which beats
-    // guessing from column names when a file carries several binary columns.
-    // The document is read once here and reused for the CRS below.
+fn prepare_vector_query(
+    conn: &Connection,
+    options: &NativeVectorOptions,
+) -> Result<PreparedVectorQuery, String> {
+    let sql = source_sql(options);
+    let columns = describe_source_columns(conn, &sql)?;
     let is_parquet = is_parquet_extension(&options.extension);
     let geo_metadata = if is_parquet {
-        read_geoparquet_metadata_json(&conn, &options.path)
+        read_geoparquet_metadata_json(conn, &options.path)
             .as_deref()
             .and_then(parse_geoparquet_metadata)
     } else {
         None
     };
     let detected = detect_geometry_column(
-        &conn,
+        conn,
         &sql,
         &columns,
         geo_metadata
             .as_ref()
             .and_then(|metadata| metadata.primary_column.as_deref()),
-        // A Parquet table of lon/lat columns with no geometry at all is a very
-        // common publishing shape; every other format either carries geometry
-        // or has its own importer.
         is_parquet,
     )?;
     let property_columns: Vec<String> = columns
         .iter()
         .filter(|column| column.name != detected.column)
-        // A *second* geometry column is not an attribute, and the DuckDB client
-        // has no reader for the spatial extension's type: selecting one fails
-        // the whole query rather than yielding a value. Drop it the way binary
-        // values are dropped in `row_to_feature`. This is the ordinary shape of
-        // a file that declares a `primary_column`, so it must load.
         .filter(|column| {
             !column
                 .column_type
@@ -228,10 +319,57 @@ fn load_native_vector_file_blocking(
         .collect();
     let source_crs = match options.override_source_crs.clone() {
         Some(crs) => Some(crs),
-        None => read_source_crs(&conn, &options, geo_metadata.as_ref(), &detected.column),
+        None => read_source_crs(conn, options, geo_metadata.as_ref(), &detected.column),
     };
-    let geometry_json_sql = geometry_geojson_sql(&geometry_expr(&detected), source_crs.as_deref());
-    let mut select_columns: Vec<String> = property_columns
+    let geom_expr = geometry_expr(&detected);
+    let geom_wgs84 = geometry_wgs84_sql(&geom_expr, source_crs.as_deref());
+    let source_is_wgs84 = geom_wgs84 == geom_expr;
+    let bbox_where_clause = match options.bbox {
+        Some(bbox) => format!(" WHERE {}", bbox_filter_sql(&geom_wgs84, bbox)),
+        None => String::new(),
+    };
+    Ok(PreparedVectorQuery {
+        sql,
+        geometry_column: detected.column,
+        property_columns,
+        geometry_wgs84_sql: geom_wgs84,
+        source_is_wgs84,
+        bbox_where_clause,
+    })
+}
+
+fn count_native_vector_file_features_blocking(
+    options: NativeVectorOptions,
+) -> Result<usize, String> {
+    let conn = open_native_duckdb()?;
+    let count_sql = if options.bbox.is_some() {
+        let prepared = prepare_vector_query(&conn, &options)?;
+        format!(
+            "SELECT count(*) AS {} FROM ({}) AS data{}",
+            quote_identifier(FEATURE_COUNT_COLUMN),
+            prepared.sql,
+            prepared.bbox_where_clause
+        )
+    } else {
+        let sql = source_sql(&options);
+        format!(
+            "SELECT count(*) AS {} FROM ({sql}) AS data",
+            quote_identifier(FEATURE_COUNT_COLUMN)
+        )
+    };
+    conn.query_row(&count_sql, [], |row| row.get::<_, i64>(0))
+        .map(|count| count.max(0) as usize)
+        .map_err(|error| format!("Could not count vector features with native DuckDB: {error}"))
+}
+
+fn load_native_vector_file_blocking(
+    options: NativeVectorOptions,
+) -> Result<serde_json::Value, String> {
+    let conn = open_native_duckdb()?;
+    let prepared = prepare_vector_query(&conn, &options)?;
+    let geometry_json_sql = format!("ST_AsGeoJSON({})", prepared.geometry_wgs84_sql);
+    let mut select_columns: Vec<String> = prepared
+        .property_columns
         .iter()
         .map(|column| quote_identifier(column))
         .collect();
@@ -239,12 +377,17 @@ fn load_native_vector_file_blocking(
         "{geometry_json_sql} AS {}",
         quote_identifier(GEOMETRY_JSON_COLUMN)
     ));
-    let load_sql = format!("SELECT {} FROM ({sql}) AS data", select_columns.join(", "));
+    let load_sql = format!(
+        "SELECT {} FROM ({}) AS data{}",
+        select_columns.join(", "),
+        prepared.sql,
+        prepared.bbox_where_clause
+    );
 
     let mut stmt = conn
         .prepare(&load_sql)
         .map_err(|error| format!("Could not prepare native DuckDB vector query: {error}"))?;
-    let mut column_names = property_columns;
+    let mut column_names = prepared.property_columns;
     column_names.push(GEOMETRY_JSON_COLUMN.to_string());
     let mut rows = stmt
         .query([])
@@ -262,6 +405,532 @@ fn load_native_vector_file_blocking(
     }))
 }
 
+struct TempDirGuard(std::path::PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Create a private per-export temporary directory with owner-only (`0700`)
+/// permissions on Unix and a cryptographically random suffix so other local
+/// users cannot pre-create symlinks or read exported FlatGeobuf data.
+fn create_private_export_dir() -> Result<std::path::PathBuf, String> {
+    use ring::rand::{SecureRandom, SystemRandom};
+
+    let rng = SystemRandom::new();
+    let base = std::env::temp_dir();
+    for _ in 0..8 {
+        let mut bytes = [0u8; 16];
+        rng.fill(&mut bytes)
+            .map_err(|_| "Could not generate random temporary export directory name".to_string())?;
+        let mut hex = String::with_capacity(32);
+        for b in bytes {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{b:02x}");
+        }
+        let dir = base.join(format!("geolibre-native-duckdb-{hex}"));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!(
+                    "Could not create private temporary export directory: {error}"
+                ));
+            }
+        }
+    }
+    Err("Could not allocate a unique temporary export directory".to_string())
+}
+
+fn load_native_vector_file_binary_blocking(
+    options: NativeVectorOptions,
+    format: NativeBinaryFormat,
+) -> Result<Vec<u8>, String> {
+    match format {
+        NativeBinaryFormat::GeoJson => {
+            let fc = load_native_vector_file_blocking(options)?;
+            serde_json::to_vec(&fc)
+                .map_err(|error| format!("Could not serialize GeoJSON bytes: {error}"))
+        }
+        NativeBinaryFormat::FlatGeobuf => {
+            let conn = open_native_duckdb()?;
+            let prepared = prepare_vector_query(&conn, &options)?;
+            let mut select_columns: Vec<String> = prepared
+                .property_columns
+                .iter()
+                .map(|column| quote_identifier(column))
+                .collect();
+            let geom_alias = export_geometry_alias(&prepared.property_columns);
+            select_columns.push(format!(
+                "{} AS {}",
+                prepared.geometry_wgs84_sql,
+                quote_identifier(&geom_alias)
+            ));
+            let select_sql = format!(
+                "SELECT {} FROM ({}) AS data{}",
+                select_columns.join(", "),
+                prepared.sql,
+                prepared.bbox_where_clause
+            );
+
+            let temp_dir = create_private_export_dir()?;
+            let _guard = TempDirGuard(temp_dir.clone());
+            let temp_path = temp_dir.join("export.fgb");
+            let temp_path_str = temp_path
+                .to_str()
+                .ok_or_else(|| "Temporary FlatGeobuf path is not valid UTF-8".to_string())?;
+            // Disable FlatGeobuf's spatial index so features with NULL geometry
+            // export cleanly (GDAL rejects NULL geometries when SPATIAL_INDEX=YES),
+            // and opt into [lon, lat] axis order as required by DuckDB >= 2.0.
+            let copy_sql = format!(
+                "SET geometry_always_xy = true; COPY ({select_sql}) TO {} WITH (FORMAT GDAL, DRIVER 'FlatGeobuf', SRS 'EPSG:4326', LAYER_CREATION_OPTIONS 'SPATIAL_INDEX=NO')",
+                quote_sql_string(&sql_source_path(temp_path_str))
+            );
+            conn.execute_batch(&copy_sql).map_err(|error| {
+                format!("Could not export FlatGeobuf stream from native DuckDB: {error}")
+            })?;
+            let bytes = match std::fs::read(&temp_path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(error) => {
+                    return Err(format!("Could not read exported FlatGeobuf bytes: {error}"));
+                }
+            };
+            if bytes.is_empty() {
+                // GDAL's FlatGeobuf driver writes a 0-byte file for 0-feature exports
+                // when SPATIAL_INDEX=NO. Re-export the 0-row schema without that LCO
+                // so callers always receive a valid FlatGeobuf header with 0 features.
+                let empty_path = temp_dir.join("empty.fgb");
+                let empty_path_str = empty_path
+                    .to_str()
+                    .ok_or_else(|| "Temporary FlatGeobuf path is not valid UTF-8".to_string())?;
+                let empty_copy_sql = format!(
+                    "SET geometry_always_xy = true; COPY (SELECT * FROM ({select_sql}) AS _empty LIMIT 0) TO {} WITH (FORMAT GDAL, DRIVER 'FlatGeobuf', SRS 'EPSG:4326')",
+                    quote_sql_string(&sql_source_path(empty_path_str))
+                );
+                conn.execute_batch(&empty_copy_sql).map_err(|error| {
+                    format!("Could not export empty FlatGeobuf stream from native DuckDB: {error}")
+                })?;
+                return std::fs::read(&empty_path).map_err(|error| {
+                    format!("Could not read exported empty FlatGeobuf bytes: {error}")
+                });
+            }
+            Ok(bytes)
+        }
+    }
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified_ns: u128,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct TileQueryCacheKey {
+    path: String,
+    layer: Option<String>,
+    override_source_crs: Option<String>,
+    stamps: Vec<(String, FileStamp)>,
+}
+
+#[derive(Clone, Debug)]
+struct GeoParquetCoveringPaths {
+    xmin: Vec<String>,
+    ymin: Vec<String>,
+    xmax: Vec<String>,
+    ymax: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+struct CachedTileQuery {
+    sql: String,
+    geometry_wgs84_sql: String,
+    property_columns: Vec<String>,
+    resolved_layer_name: String,
+    parquet_covering: Option<GeoParquetCoveringPaths>,
+    source_is_wgs84: bool,
+}
+
+thread_local! {
+    static THREAD_TILE_DUCKDB_CONN: std::cell::RefCell<Option<Connection>> = const { std::cell::RefCell::new(None) };
+}
+static TILE_QUERY_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<TileQueryCacheKey, CachedTileQuery>>,
+> = std::sync::OnceLock::new();
+
+fn with_thread_tile_duckdb<T, F>(f: F) -> Result<T, String>
+where
+    F: FnOnce(&Connection) -> Result<T, String>,
+{
+    THREAD_TILE_DUCKDB_CONN.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if guard.is_none() {
+            *guard = Some(open_native_duckdb()?);
+        }
+        let conn = guard.as_ref().expect("initialized above");
+        f(conn)
+    })
+}
+
+fn collect_source_file_stamps(path: &str) -> Vec<(String, FileStamp)> {
+    let mut stamps = Vec::new();
+    let base = Path::new(path);
+    let mut candidates = vec![base.to_path_buf()];
+    if base
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("shp"))
+    {
+        for ext in ["dbf", "shx", "prj", "cpg", "DBF", "SHX", "PRJ"] {
+            candidates.push(base.with_extension(ext));
+        }
+    }
+    for candidate in candidates {
+        if let Ok(meta) = std::fs::metadata(&candidate) {
+            let modified_ns = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            stamps.push((
+                candidate.to_string_lossy().into_owned(),
+                FileStamp {
+                    len: meta.len(),
+                    modified_ns,
+                },
+            ));
+        }
+    }
+    stamps
+}
+
+fn extract_declared_geoparquet_covering(
+    conn: &Connection,
+    path: &str,
+    geometry_column: &str,
+) -> Option<GeoParquetCoveringPaths> {
+    let raw_json = read_geoparquet_metadata_json(conn, path)?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw_json).ok()?;
+    let columns = parsed.get("columns")?.as_object()?;
+    let col_meta = columns.get(geometry_column).or_else(|| {
+        columns
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(geometry_column))
+            .map(|(_, v)| v)
+    })?;
+    let bbox = col_meta.get("covering")?.get("bbox")?;
+    let parse_path = |key: &str| -> Option<Vec<String>> {
+        let arr = bbox.get(key)?.as_array()?;
+        if arr.is_empty() {
+            return None;
+        }
+        arr.iter().map(|v| v.as_str().map(str::to_string)).collect()
+    };
+    Some(GeoParquetCoveringPaths {
+        xmin: parse_path("xmin")?,
+        ymin: parse_path("ymin")?,
+        xmax: parse_path("xmax")?,
+        ymax: parse_path("ymax")?,
+    })
+}
+
+fn quote_struct_path(path: &[String]) -> String {
+    path.iter()
+        .map(|part| quote_identifier(part))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn resolve_duckdb_selected_layer_name(
+    conn: &Connection,
+    path: &str,
+    extension: &str,
+    requested_layer: &Option<String>,
+) -> String {
+    if let Some(explicit) = requested_layer.as_deref().filter(|s| !s.trim().is_empty()) {
+        return explicit.to_string();
+    }
+    if !is_parquet_extension(extension) {
+        let sql = format!(
+            "SELECT layers[1].name FROM ST_Read_Meta({}) LIMIT 1",
+            quote_sql_string(path)
+        );
+        if let Ok(name) = conn.query_row(&sql, [], |row| row.get::<_, String>(0)) {
+            if !name.trim().is_empty() {
+                return name;
+            }
+        }
+    }
+    Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| "layer".to_string())
+}
+
+fn get_or_prepare_tile_query(
+    conn: &Connection,
+    path: &str,
+    layer: &Option<String>,
+    override_source_crs: &Option<String>,
+) -> Result<CachedTileQuery, String> {
+    let key = TileQueryCacheKey {
+        path: path.to_string(),
+        layer: layer.clone(),
+        override_source_crs: override_source_crs.clone(),
+        stamps: collect_source_file_stamps(path),
+    };
+    let cache_lock =
+        TILE_QUERY_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    {
+        let cache = cache_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(hit) = cache.get(&key) {
+            return Ok(hit.clone());
+        }
+    }
+
+    let options = native_options_with_bbox(
+        path.to_string(),
+        layer.clone(),
+        override_source_crs.clone(),
+        None,
+    )?;
+    let prepared = prepare_vector_query(conn, &options)?;
+    let source_is_wgs84 = prepared.source_is_wgs84;
+    let parquet_covering = if is_parquet_extension(&options.extension) && source_is_wgs84 {
+        extract_declared_geoparquet_covering(conn, &options.path, &prepared.geometry_column)
+    } else {
+        None
+    };
+    let resolved_layer_name =
+        resolve_duckdb_selected_layer_name(conn, &options.path, &options.extension, layer);
+
+    let entry = CachedTileQuery {
+        sql: prepared.sql,
+        geometry_wgs84_sql: prepared.geometry_wgs84_sql,
+        property_columns: prepared.property_columns,
+        resolved_layer_name,
+        parquet_covering,
+        source_is_wgs84,
+    };
+
+    {
+        let mut cache = cache_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, entry.clone());
+    }
+    Ok(entry)
+}
+
+/// Query TileJSON metadata (bounds, count, geometry type, fields) for a local
+/// GeoParquet/GeoPackage/vector file directly via native DuckDB Spatial.
+pub(crate) fn read_native_vector_tile_metadata(
+    path: String,
+    layer: Option<String>,
+    override_source_crs: Option<String>,
+) -> Result<crate::local_vector_tiles::NativeVectorTileMetadata, String> {
+    with_thread_tile_duckdb(|conn| {
+        let prepared = get_or_prepare_tile_query(conn, &path, &layer, &override_source_crs)?;
+        let meta_sql = format!(
+            "SELECT count(*), \
+             MIN(ST_XMin({geom})), MIN(ST_YMin({geom})), \
+             MAX(ST_XMax({geom})), MAX(ST_YMax({geom})), \
+             ANY_VALUE(ST_GeometryType({geom})) \
+             FROM ({sql}) AS data",
+            geom = prepared.geometry_wgs84_sql,
+            sql = prepared.sql,
+        );
+        let (feature_count, bounds, geometry_type) = conn
+            .query_row(&meta_sql, [], |row| {
+                let count: i64 = row.get(0)?;
+                let min_x: Option<f64> = row.get(1)?;
+                let min_y: Option<f64> = row.get(2)?;
+                let max_x: Option<f64> = row.get(3)?;
+                let max_y: Option<f64> = row.get(4)?;
+                let gtype: Option<String> = row.get(5)?;
+                let bounds = match (min_x, min_y, max_x, max_y) {
+                    (Some(w), Some(s), Some(e), Some(n))
+                        if w.is_finite() && s.is_finite() && e.is_finite() && n.is_finite() =>
+                    {
+                        Some([w, s, e, n])
+                    }
+                    _ => None,
+                };
+                Ok((count.max(0) as usize, bounds, gtype))
+            })
+            .map_err(|error| format!("Could not read native DuckDB tile metadata: {error}"))?;
+
+        Ok(crate::local_vector_tiles::NativeVectorTileMetadata {
+            layer_name: prepared.resolved_layer_name,
+            bounds,
+            feature_count,
+            geometry_type,
+            fields: prepared.property_columns,
+            minzoom: crate::local_vector_tiles::recommended_minzoom_for_feature_count(
+                feature_count,
+            ),
+            maxzoom: 16,
+            backend: "rust-native-duckdb".to_string(),
+        })
+    })
+}
+
+/// Stream WKB geometries and typed attributes within a tile bounding box from
+/// native DuckDB Spatial directly into the Rust MVT v2 encoder (zero GeoJSON).
+pub(crate) fn query_native_vector_tile_features(
+    path: String,
+    layer: Option<String>,
+    override_source_crs: Option<String>,
+    bbox: [f64; 4],
+    max_features: usize,
+) -> Result<(String, Vec<crate::local_vector_tiles::NativeTileFeature>), String> {
+    use crate::local_vector_tiles::{NativeTileFeature, NativeTileValue};
+
+    with_thread_tile_duckdb(|conn| {
+        let prepared = get_or_prepare_tile_query(conn, &path, &layer, &override_source_crs)?;
+        let geom_alias = quote_identifier("__geolibre_tile_geom");
+        let wkb_col = quote_identifier("__geolibre_tile_wkb");
+        let prop_idents: Vec<String> = prepared
+            .property_columns
+            .iter()
+            .map(|column| quote_identifier(column))
+            .collect();
+        let mut inner_cols = prop_idents.clone();
+        inner_cols.push(format!("{} AS {geom_alias}", prepared.geometry_wgs84_sql));
+
+        let [west, south, east, north] = bbox;
+        let covering_where = if let Some(ref cov) = prepared.parquet_covering {
+            if prepared.source_is_wgs84 {
+                let xmin = quote_struct_path(&cov.xmin);
+                let ymin = quote_struct_path(&cov.ymin);
+                let xmax = quote_struct_path(&cov.xmax);
+                let ymax = quote_struct_path(&cov.ymax);
+                format!(
+                    " WHERE {xmax} >= {west} AND {xmin} <= {east} \
+                     AND {ymax} >= {south} AND {ymin} <= {north}"
+                )
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+
+        let mut outer_cols = prop_idents;
+        outer_cols.push(format!("ST_AsWKB({geom_alias}) AS {wkb_col}"));
+
+        // Compute `geometry_wgs84_sql` once per candidate row in the inner
+        // projection after GeoParquet covering-bbox row-group pruning so
+        // `ST_Transform` never evaluates multiple times per row.
+        let query_sql = format!(
+            "SELECT {} FROM (SELECT {} FROM ({}) AS data{}) AS projected \
+             WHERE ST_Intersects({geom_alias}, ST_MakeEnvelope({}, {}, {}, {})) \
+             ORDER BY ST_XMin({geom_alias}), ST_YMin({geom_alias}) \
+             LIMIT {}",
+            outer_cols.join(", "),
+            inner_cols.join(", "),
+            prepared.sql,
+            covering_where,
+            west,
+            south,
+            east,
+            north,
+            max_features.max(1)
+        );
+
+        let mut stmt = conn
+            .prepare(&query_sql)
+            .map_err(|error| format!("Could not prepare native DuckDB tile query: {error}"))?;
+        let mut rows = stmt
+            .query([])
+            .map_err(|error| format!("Could not execute native DuckDB tile query: {error}"))?;
+
+        let wkb_idx = prepared.property_columns.len();
+        let mut features = Vec::new();
+        while let Some(row) = rows
+            .next()
+            .map_err(|error| format!("Could not iterate native DuckDB tile rows: {error}"))?
+        {
+            let wkb: Vec<u8> = match row.get(wkb_idx) {
+                Ok(bytes) => bytes,
+                Err(_) => continue,
+            };
+            let mut properties = Vec::with_capacity(prepared.property_columns.len());
+            for (idx, col_name) in prepared.property_columns.iter().enumerate() {
+                if let Ok(val) = row.get_ref(idx) {
+                    match val {
+                        ValueRef::Null => {}
+                        ValueRef::Boolean(b) => {
+                            properties.push((col_name.clone(), NativeTileValue::Bool(b)));
+                        }
+                        ValueRef::TinyInt(i) => {
+                            properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
+                        }
+                        ValueRef::SmallInt(i) => {
+                            properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
+                        }
+                        ValueRef::Int(i) => {
+                            properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
+                        }
+                        ValueRef::BigInt(i) => {
+                            properties.push((col_name.clone(), NativeTileValue::Int(i)));
+                        }
+                        ValueRef::Float(f) if f.is_finite() => {
+                            properties
+                                .push((col_name.clone(), NativeTileValue::Double(f64::from(f))));
+                        }
+                        ValueRef::Double(f) if f.is_finite() => {
+                            properties.push((col_name.clone(), NativeTileValue::Double(f)));
+                        }
+                        ValueRef::Text(bytes) => {
+                            let text = String::from_utf8_lossy(bytes).into_owned();
+                            properties.push((col_name.clone(), NativeTileValue::String(text)));
+                        }
+                        other => {
+                            let json_val = duckdb_value_to_json(&other.to_owned());
+                            if let Some(s) = json_val.as_str() {
+                                properties.push((
+                                    col_name.clone(),
+                                    NativeTileValue::String(s.to_string()),
+                                ));
+                            } else if let Some(n) = json_val.as_i64() {
+                                properties.push((col_name.clone(), NativeTileValue::Int(n)));
+                            } else if let Some(f) = json_val.as_f64() {
+                                properties.push((col_name.clone(), NativeTileValue::Double(f)));
+                            } else if let Some(b) = json_val.as_bool() {
+                                properties.push((col_name.clone(), NativeTileValue::Bool(b)));
+                            }
+                        }
+                    }
+                }
+            }
+            features.push(NativeTileFeature {
+                id: None,
+                wkb,
+                properties,
+            });
+        }
+
+        Ok((prepared.resolved_layer_name, features))
+    })
+}
+
 fn open_native_duckdb() -> Result<Connection, String> {
     let conn = Connection::open_in_memory()
         .map_err(|error| format!("Could not open native DuckDB: {error}"))?;
@@ -273,7 +942,7 @@ fn ensure_spatial_extension(conn: &Connection) -> Result<(), String> {
     if let Some(path) = trusted_spatial_extension_path()? {
         conn.execute_batch(&format!(
             "LOAD {}",
-            quote_sql_string(&path.replace('\\', "/"))
+            quote_sql_string(&sql_source_path(&path))
         ))
         .map_err(|error| {
             format!("Could not load DuckDB spatial extension from \"{path}\": {error}")
@@ -283,6 +952,17 @@ fn ensure_spatial_extension(conn: &Connection) -> Result<(), String> {
 
     conn.execute_batch("LOAD spatial;")
         .map_err(|error| format!("Could not load DuckDB spatial extension: {error}"))
+}
+
+fn sql_source_path(path: &str) -> String {
+    #[cfg(windows)]
+    {
+        path.replace('\\', "/")
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_string()
+    }
 }
 
 fn trusted_spatial_extension_path() -> Result<Option<String>, String> {
@@ -310,7 +990,7 @@ fn is_parquet_extension(extension: &str) -> bool {
 }
 
 fn source_sql(options: &NativeVectorOptions) -> String {
-    let quoted_path = quote_sql_string(&options.path.replace('\\', "/"));
+    let quoted_path = quote_sql_string(&sql_source_path(&options.path));
     if is_parquet_extension(&options.extension) {
         return format!("SELECT * FROM read_parquet({quoted_path})");
     }
@@ -597,6 +1277,34 @@ fn has_valid_base64_wkb_values(
     Ok(sample_count > 0 && sample_count == valid_count)
 }
 
+fn source_crs_meta_sql(source_path_literal: &str, layer_name: Option<&str>) -> String {
+    match layer_name.filter(|name| !name.trim().is_empty()) {
+        Some(name) => format!(
+            "SELECT l.geometry_fields[1].crs.auth_name AS auth_name, \
+             l.geometry_fields[1].crs.auth_code AS auth_code \
+             FROM (SELECT UNNEST(layers) AS l FROM ST_Read_Meta({source_path_literal})) \
+             WHERE l.name = {} \
+             LIMIT 1",
+            quote_sql_string(name)
+        ),
+        None => format!(
+            "SELECT layers[1].geometry_fields[1].crs.auth_name AS auth_name, \
+             layers[1].geometry_fields[1].crs.auth_code AS auth_code \
+             FROM ST_Read_Meta({source_path_literal})"
+        ),
+    }
+}
+
+fn parse_auth_crs(auth_name: Option<String>, auth_code: Option<String>) -> Option<String> {
+    let auth_name = auth_name?.trim().to_ascii_uppercase();
+    let auth_code = auth_code?.trim().to_string();
+    if auth_name.is_empty() || auth_code.is_empty() {
+        None
+    } else {
+        Some(format!("{auth_name}:{auth_code}"))
+    }
+}
+
 fn read_source_crs(
     conn: &Connection,
     options: &NativeVectorOptions,
@@ -606,28 +1314,38 @@ fn read_source_crs(
     if is_parquet_extension(&options.extension) {
         return read_parquet_source_crs(conn, options, geo_metadata, geometry_column);
     }
-    let meta_sql = format!(
-        "SELECT layers[1].geometry_fields[1].crs.auth_name AS auth_name, \
-         layers[1].geometry_fields[1].crs.auth_code AS auth_code \
-         FROM ST_Read_Meta({})",
-        quote_sql_string(&options.path.replace('\\', "/"))
-    );
-    let auth_crs = conn
-        .query_row(&meta_sql, [], |row| {
+    let source_path = quote_sql_string(&sql_source_path(&options.path));
+    let query_raw = |sql: &str| {
+        conn.query_row(sql, [], |row| {
             let auth_name: Option<String> = row.get(0)?;
             let auth_code: Option<String> = row.get(1)?;
             Ok((auth_name, auth_code))
         })
-        .ok()
-        .and_then(|(auth_name, auth_code)| {
-            let auth_name = auth_name?.trim().to_ascii_uppercase();
-            let auth_code = auth_code?.trim().to_string();
-            if auth_name.is_empty() || auth_code.is_empty() {
-                None
-            } else {
-                Some(format!("{auth_name}:{auth_code}"))
+    };
+    let explicit_layer = options
+        .layer
+        .as_deref()
+        .filter(|name| !name.trim().is_empty());
+    let auth_crs = if let Some(layer_name) = explicit_layer {
+        let named_sql = source_crs_meta_sql(&source_path, Some(layer_name));
+        match query_raw(&named_sql) {
+            // Layer matched in ST_Read_Meta: honor its CRS even when NULL
+            // rather than borrowing another layer's CRS.
+            Ok((auth_name, auth_code)) => parse_auth_crs(auth_name, auth_code),
+            // Named layer not found in ST_Read_Meta: fall back to the first
+            // layer's CRS for backwards compatibility; real query errors return None.
+            Err(duckdb::Error::QueryReturnedNoRows) => {
+                query_raw(&source_crs_meta_sql(&source_path, None))
+                    .ok()
+                    .and_then(|(a, c)| parse_auth_crs(a, c))
             }
-        });
+            Err(_) => None,
+        }
+    } else {
+        query_raw(&source_crs_meta_sql(&source_path, None))
+            .ok()
+            .and_then(|(a, c)| parse_auth_crs(a, c))
+    };
     if auth_crs.is_some() {
         return auth_crs;
     }
@@ -677,12 +1395,44 @@ fn read_prj_sidecar_crs(shp_path: &str) -> Option<String> {
     None
 }
 
-/// The trimmed contents of a file, or `None` when it cannot be read or is empty.
+/// Maximum size of a shapefile `.prj` WKT sidecar read into memory (64 KiB).
+const MAX_PRJ_SIDECAR_BYTES: u64 = 64 * 1024;
+
+fn export_geometry_alias(property_columns: &[String]) -> String {
+    if !property_columns
+        .iter()
+        .any(|col| col.eq_ignore_ascii_case("geom"))
+    {
+        return "geom".to_string();
+    }
+    let mut candidate = "__geolibre_export_geom".to_string();
+    let mut index = 2usize;
+    while property_columns
+        .iter()
+        .any(|col| col.eq_ignore_ascii_case(&candidate))
+    {
+        candidate = format!("__geolibre_export_geom_{index}");
+        index += 1;
+    }
+    candidate
+}
+
+/// The trimmed contents of a bounded regular local file, or `None` when it
+/// cannot be safely read or is empty.
 fn read_nonempty_trimmed(path: &Path) -> Option<String> {
+    let canonical = std::fs::canonicalize(path).ok()?;
+    let resolved = canonical.to_string_lossy();
+    if crate::local_files::is_unc_resolved_path(&resolved) {
+        return None;
+    }
+    let meta = std::fs::metadata(&canonical).ok()?;
+    if !meta.is_file() || meta.len() > MAX_PRJ_SIDECAR_BYTES {
+        return None;
+    }
     // Decode lossily rather than with `read_to_string` so a `.prj` carrying a
     // stray non-UTF-8 byte still yields its WKT instead of silently reverting to
     // the pre-fix "no reprojection" behavior.
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = std::fs::read(&canonical).ok()?;
     let trimmed = String::from_utf8_lossy(&bytes).trim().to_string();
     if trimmed.is_empty() {
         None
@@ -742,7 +1492,7 @@ struct GeoParquetMetadata {
 fn read_geoparquet_metadata_json(conn: &Connection, path: &str) -> Option<String> {
     let metadata_sql = format!(
         "SELECT decode(value) FROM parquet_kv_metadata({}) WHERE key = encode('geo') LIMIT 1",
-        quote_sql_string(&path.replace('\\', "/"))
+        quote_sql_string(&sql_source_path(path))
     );
     conn.query_row(&metadata_sql, [], |row| row.get(0)).ok()
 }
@@ -913,7 +1663,7 @@ fn read_native_geometry_logical_type(
 ) -> Option<Option<String>> {
     let schema_sql = format!(
         "SELECT name, logical_type FROM parquet_schema({}) WHERE logical_type IS NOT NULL",
-        quote_sql_string(&path.replace('\\', "/"))
+        quote_sql_string(&sql_source_path(path))
     );
     // `parquet_schema` is available in every DuckDB build the app ships, but a
     // file it cannot parse must still load through the CRS84 assumption.
@@ -1149,15 +1899,27 @@ fn geometry_expr(detected: &DetectedGeometry) -> String {
     }
 }
 
-fn geometry_geojson_sql(geometry_expression: &str, source_crs: Option<&str>) -> String {
+fn geometry_wgs84_sql(geometry_expression: &str, source_crs: Option<&str>) -> String {
     match source_crs {
         Some(source_crs) => format!(
-            "ST_AsGeoJSON(ST_Transform({geometry_expression}, {}, {}, true))",
+            "ST_Transform({geometry_expression}, {}, {}, true)",
             quote_sql_string(source_crs),
             quote_sql_string(TARGET_CRS)
         ),
-        None => format!("ST_AsGeoJSON({geometry_expression})"),
+        None => geometry_expression.to_string(),
     }
+}
+
+/// Build a WGS84 bounding-box intersection filter over `geometry_wgs84_expression`.
+///
+/// Assumes `geometry_wgs84_expression` is in WGS84 (via `ST_Transform` when
+/// source CRS metadata is known, or native WGS84 coordinates for unlabeled
+/// formats such as GeoJSON).
+fn bbox_filter_sql(geometry_wgs84_expression: &str, bbox: [f64; 4]) -> String {
+    let [min_x, min_y, max_x, max_y] = bbox;
+    format!(
+        "ST_Intersects({geometry_wgs84_expression}, ST_MakeEnvelope({min_x:?}, {min_y:?}, {max_x:?}, {max_y:?}))"
+    )
 }
 
 fn row_to_feature(row: &Row<'_>, column_names: &[String]) -> Result<serde_json::Value, String> {
@@ -1586,16 +2348,135 @@ mod tests {
     }
 
     #[test]
-    fn native_options_allows_literal_brackets_in_existing_paths() {
+    fn native_options_allows_literal_brackets_in_existing_non_parquet_paths() {
         let path = format!(
-            "{}/geolibre-native-duckdb-[literal]-{}.parquet",
+            "{}/geolibre-native-duckdb-[literal]-{}.geojson",
             std::env::temp_dir().display(),
             std::process::id()
         );
         std::fs::write(&path, []).expect("create literal bracket file");
+        let expected = crate::local_files::canonical_local_path_string(
+            &std::fs::canonicalize(&path).expect("canonicalize literal bracket file"),
+        )
+        .expect("utf-8 canonical path");
         let options = native_options(path.clone(), None, None).expect("native options");
-        assert_eq!(options.path, path);
+        assert_eq!(options.path, expected);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn load_native_vector_file_rejects_existing_bracket_parquet_paths() {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "geolibre-native-bracket-{suffix}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let sibling = dir.join("batch1.parquet");
+        let literal = dir.join("batch[12].parquet");
+        create_declared_primary_column_parquet(&sibling.to_string_lossy());
+        create_declared_primary_column_parquet(&literal.to_string_lossy());
+
+        let direct_err = tauri::async_runtime::block_on(load_native_vector_file(
+            literal.to_string_lossy().into_owned(),
+            None,
+            None,
+            None,
+        ))
+        .expect_err("bracket parquet path must be rejected before read_parquet");
+        assert!(direct_err.contains("glob paths are not allowed"));
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("alias.parquet");
+            std::os::unix::fs::symlink(&literal, &link).expect("create bracket symlink");
+            let link_err = tauri::async_runtime::block_on(load_native_vector_file(
+                link.to_string_lossy().into_owned(),
+                None,
+                None,
+                None,
+            ))
+            .expect_err("symlink to bracket parquet path must be rejected");
+            assert!(link_err.contains("glob paths are not allowed"));
+
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt;
+            let non_utf8 = dir.join(OsString::from_vec(b"roads-\xff.parquet".to_vec()));
+            std::fs::write(&non_utf8, []).expect("write non-utf8 parquet");
+            let non_utf8_link = dir.join("non-utf8-alias.parquet");
+            std::os::unix::fs::symlink(&non_utf8, &non_utf8_link).expect("create non-utf8 symlink");
+            let utf8_err = native_options(non_utf8_link.to_string_lossy().into_owned(), None, None)
+                .expect_err("symlink to non-utf8 canonical path must be rejected");
+            assert!(utf8_err.contains("not valid UTF-8"));
+
+            // On Unix, a literal backslash in a filename must not be rewritten to `/`.
+            let backslash_file = dir.join(r"a\b.parquet");
+            let slash_dir = dir.join("a");
+            std::fs::create_dir_all(&slash_dir).expect("create slash subdir");
+            let slash_file = slash_dir.join("b.parquet");
+            create_declared_primary_column_parquet(&backslash_file.to_string_lossy());
+            create_lon_lat_columns_parquet(&slash_file.to_string_lossy());
+            let backslash_link = dir.join("backslash-alias.parquet");
+            std::os::unix::fs::symlink(&backslash_file, &backslash_link)
+                .expect("create backslash symlink");
+            let collection = tauri::async_runtime::block_on(load_native_vector_file(
+                backslash_link.to_string_lossy().into_owned(),
+                None,
+                None,
+                None,
+            ))
+            .expect("load literal backslash file on unix");
+            let features = collection["features"].as_array().expect("features array");
+            assert_eq!(features.len(), 1);
+            assert_eq!(features[0]["geometry"]["coordinates"][0], 3.0);
+            assert_eq!(features[0]["geometry"]["coordinates"][1], 4.0);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_options_rejects_gdal_vsi_paths_and_non_vector_symlinks() {
+        let err = native_options(
+            "/vsicurl/http://169.254.169.254/latest/meta-data/x.geojson".to_string(),
+            None,
+            None,
+        )
+        .expect_err("vsicurl path must be rejected");
+        assert!(err.contains("virtual filesystem paths are not allowed"));
+
+        #[cfg(unix)]
+        {
+            let suffix = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system time")
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "geolibre-native-symlink-{suffix}-{}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let secret = dir.join("secret.txt");
+            std::fs::write(&secret, b"top-secret").expect("write secret");
+            let link = dir.join("alias.geojson");
+            std::os::unix::fs::symlink(&secret, &link).expect("create symlink");
+            let err = native_options(link.to_string_lossy().into_owned(), None, None)
+                .expect_err("symlink to non-vector file must be rejected");
+            assert!(err.contains("resolves to a non-vector file"));
+
+            let wildcard_target = dir.join("batch*.parquet");
+            std::fs::write(&wildcard_target, []).expect("write wildcard file");
+            let wildcard_link = dir.join("alias.parquet");
+            std::os::unix::fs::symlink(&wildcard_target, &wildcard_link)
+                .expect("create wildcard symlink");
+            let err = native_options(wildcard_link.to_string_lossy().into_owned(), None, None)
+                .expect_err("symlink to wildcard target must be rejected");
+            assert!(err.contains("glob paths are not allowed"));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
@@ -2005,5 +2886,179 @@ mod tests {
         assert_eq!(features[1]["geometry"]["coordinates"][0], 100.0);
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn source_crs_meta_sql_targets_named_layer_without_falling_back_to_first() {
+        let named = source_crs_meta_sql("'/tmp/multi.gpkg'", Some("parcels"));
+        assert!(named.contains("UNNEST(layers) AS l"));
+        assert!(named.contains("WHERE l.name = 'parcels'"));
+        assert!(!named.contains("layers[1]"));
+
+        let default_layer = source_crs_meta_sql("'/tmp/multi.gpkg'", None);
+        assert!(default_layer.contains("layers[1].geometry_fields[1].crs.auth_name"));
+
+        // Exercise the exact UNNEST subquery pattern directly in DuckDB.
+        let conn = Connection::open_in_memory().expect("open duckdb");
+        conn.execute_batch(
+            "CREATE TABLE fake_meta AS SELECT [\
+                {'name': 'roads', 'geometry_fields': [{'crs': {'auth_name': 'EPSG', 'auth_code': '4326'}}]}, \
+                {'name': 'parcels', 'geometry_fields': [{'crs': {'auth_name': 'EPSG', 'auth_code': '32618'}}]}, \
+                {'name': 'local', 'geometry_fields': [{'crs': {'auth_name': NULL, 'auth_code': NULL}}]}\
+            ] AS layers;",
+        )
+        .expect("seed fake_meta");
+        let query_layer = |layer: Option<&str>| -> Option<String> {
+            let sql = source_crs_meta_sql("'/tmp/multi.gpkg'", layer)
+                .replace("ST_Read_Meta('/tmp/multi.gpkg')", "fake_meta");
+            conn.query_row(&sql, [], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                ))
+            })
+            .ok()
+            .and_then(|(a, c)| parse_auth_crs(a, c))
+        };
+        assert_eq!(query_layer(Some("parcels")).as_deref(), Some("EPSG:32618"));
+        assert_eq!(query_layer(Some("local")), None);
+        assert_eq!(query_layer(None).as_deref(), Some("EPSG:4326"));
+    }
+
+    #[test]
+    fn validate_bbox_and_bbox_filter_sql_guard_bounds() {
+        assert_eq!(
+            validate_bbox(Some([-10.0, 20.0, 30.0, 40.0])).unwrap(),
+            Some([-10.0, 20.0, 30.0, 40.0])
+        );
+        assert!(validate_bbox(Some([10.0, 0.0, 5.0, 1.0])).is_err());
+        assert!(validate_bbox(Some([0.0, f64::NAN, 1.0, 1.0])).is_err());
+        assert!(validate_bbox(Some([0.0, 0.0, f64::INFINITY, 1.0])).is_err());
+        assert_eq!(validate_bbox(None).unwrap(), None);
+
+        let sql = bbox_filter_sql("geom", [-122.5, 37.5, -122.0, 38.0]);
+        assert!(sql.contains("ST_Intersects(geom, ST_MakeEnvelope(-122.5, 37.5, -122.0, 38.0))"));
+        assert_eq!(
+            NativeBinaryFormat::parse(Some("flatgeobuf")).unwrap(),
+            NativeBinaryFormat::FlatGeobuf
+        );
+        assert_eq!(
+            NativeBinaryFormat::parse(Some("geojson")).unwrap(),
+            NativeBinaryFormat::GeoJson
+        );
+        assert!(NativeBinaryFormat::parse(Some("xml")).is_err());
+
+        let private_dir = create_private_export_dir().expect("create private export dir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&private_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+        let _ = std::fs::remove_dir_all(&private_dir);
+    }
+
+    #[test]
+    fn flatgeobuf_binary_export_preserves_null_geometries() {
+        if std::env::var_os("GEOLIBRE_SKIP_DUCKDB_SPATIAL_TESTS").is_some() {
+            return;
+        }
+        let conn = open_native_duckdb()
+            .expect("open native DuckDB with spatial extension (set GEOLIBRE_SKIP_DUCKDB_SPATIAL_TESTS=1 to opt out)");
+        let export_dir = create_private_export_dir().unwrap();
+        let _guard = TempDirGuard(export_dir.clone());
+        let src_path = export_dir.join("null_geom.geojson");
+        std::fs::write(
+            &src_path,
+            r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"with-geom"},"geometry":{"type":"Point","coordinates":[-122.4,37.7]}},{"type":"Feature","properties":{"name":"null-geom"},"geometry":null}]}"#,
+        )
+        .unwrap();
+        drop(conn);
+
+        let options = NativeVectorOptions {
+            path: src_path.to_string_lossy().into_owned(),
+            extension: "geojson".to_string(),
+            layer: None,
+            override_source_crs: None,
+            bbox: None,
+        };
+        let bytes =
+            load_native_vector_file_binary_blocking(options, NativeBinaryFormat::FlatGeobuf)
+                .expect(
+                    "FlatGeobuf export should succeed with NULL geometry when SPATIAL_INDEX=NO",
+                );
+        assert!(
+            bytes.starts_with(b"fgb"),
+            "exported payload must be FlatGeobuf"
+        );
+    }
+
+    #[test]
+    fn flatgeobuf_binary_export_handles_empty_bbox_result() {
+        if std::env::var_os("GEOLIBRE_SKIP_DUCKDB_SPATIAL_TESTS").is_some() {
+            return;
+        }
+        let conn = open_native_duckdb()
+            .expect("open native DuckDB with spatial extension (set GEOLIBRE_SKIP_DUCKDB_SPATIAL_TESTS=1 to opt out)");
+        let export_dir = create_private_export_dir().unwrap();
+        let _guard = TempDirGuard(export_dir.clone());
+        let src_path = export_dir.join("single_point.geojson");
+        std::fs::write(
+            &src_path,
+            r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"sf"},"geometry":{"type":"Point","coordinates":[-122.4,37.7]}}]}"#,
+        )
+        .unwrap();
+        drop(conn);
+
+        // Bbox disjoint from the single feature produces zero rows.
+        let options = NativeVectorOptions {
+            path: src_path.to_string_lossy().into_owned(),
+            extension: "geojson".to_string(),
+            layer: None,
+            override_source_crs: None,
+            bbox: Some([10.0, 10.0, 20.0, 20.0]),
+        };
+        let bytes =
+            load_native_vector_file_binary_blocking(options, NativeBinaryFormat::FlatGeobuf)
+                .expect("FlatGeobuf export should succeed cleanly when bbox matches zero features");
+        assert!(
+            bytes.starts_with(b"fgb"),
+            "empty bbox export must return a valid FlatGeobuf document"
+        );
+        let roundtrip_path = export_dir.join("empty_roundtrip.fgb");
+        std::fs::write(&roundtrip_path, &bytes).unwrap();
+        let decoded = load_native_vector_file_blocking(NativeVectorOptions {
+            path: roundtrip_path.to_string_lossy().into_owned(),
+            extension: "fgb".to_string(),
+            layer: None,
+            override_source_crs: None,
+            bbox: None,
+        })
+        .expect("exported empty FlatGeobuf must decode cleanly");
+        assert_eq!(
+            decoded["features"].as_array().map(|f| f.len()),
+            Some(0),
+            "empty bbox FlatGeobuf must contain zero features"
+        );
+    }
+
+    #[test]
+    fn export_geometry_alias_avoids_colliding_with_property_columns() {
+        assert_eq!(
+            export_geometry_alias(&["id".to_string(), "name".to_string()]),
+            "geom"
+        );
+        assert_eq!(
+            export_geometry_alias(&["id".to_string(), "GEOM".to_string()]),
+            "__geolibre_export_geom"
+        );
+        assert_eq!(
+            export_geometry_alias(&["geom".to_string(), "__geolibre_export_geom".to_string(),]),
+            "__geolibre_export_geom_2"
+        );
     }
 }

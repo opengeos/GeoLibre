@@ -1,5 +1,6 @@
 import { type GeoLibreLayer, useAppStore, useLayer } from "@geolibre/core";
-import { getPaletteLegend, savedRasterSymbology } from "@geolibre/plugins";
+import { getPaletteLegend } from "@geolibre/plugins/raster-palette";
+import { savedRasterSymbology } from "@geolibre/plugins/raster-symbology";
 import { type RasterData, readRasterData } from "@geolibre/processing";
 import { Button, Input, Select } from "@geolibre/ui";
 import { FileDown, ListChecks, Paintbrush, RefreshCw, Table2, X } from "lucide-react";
@@ -523,7 +524,10 @@ export function RasterAttributeTable() {
   function startResize(event: React.MouseEvent) {
     event.preventDefault();
     const startY = event.clientY;
-    const startHeight = sectionRef.current?.offsetHeight ?? panelHeight;
+    // Start from the stored preferred height, not the rendered one: a short
+    // window can shrink the panel below it (see `.geolibre-bottom-panel`), and
+    // starting from the rendered height would write that smaller size back.
+    const startHeight = panelHeight;
     const maxHeight = Math.round(window.innerHeight * 0.6);
     let nextHeight = startHeight;
     window.dispatchEvent(new Event(PANEL_RESIZE_START_EVENT));
@@ -565,7 +569,7 @@ export function RasterAttributeTable() {
       ref={sectionRef}
       aria-label={t("rasterAttributeTable.title")}
       data-testid="raster-attribute-table"
-      className="relative flex shrink-0 flex-col border-t bg-card"
+      className="geolibre-bottom-panel relative flex shrink-0 flex-col border-t bg-card"
       style={{ height: panelHeight }}
     >
       <div

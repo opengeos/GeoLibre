@@ -1,0 +1,80 @@
+# Reference F-Droid metadata recipe for submission to gitlab.com/fdroid/fdroiddata
+# (as metadata/org.geolibre.app.yml).
+#
+# Targets the first release tag after v3.12.0 that ships the GMS-free
+# geolocation plugin and disabled DependencyInfoBlock (expected v3.13.0).
+# Confirm versionName, versionCode (major * 1_000_000 + minor * 1_000 + patch),
+# and commit match the published tag before opening the fdroiddata Merge Request.
+# See packaging/fdroid/README.md for submission and verification steps.
+
+Categories:
+  - Navigation
+  - Science & Education
+License: MIT
+AuthorName: Qiusheng Wu
+AuthorWebSite: https://geolibre.app
+WebSite: https://geolibre.app
+SourceCode: https://github.com/opengeos/GeoLibre
+IssueTracker: https://github.com/opengeos/GeoLibre/issues
+Changelog: https://github.com/opengeos/GeoLibre/releases
+Donate: https://github.com/sponsors/giswqs
+
+AutoName: GeoLibre
+
+RepoType: git
+Repo: https://github.com/opengeos/GeoLibre.git
+
+Builds:
+  - versionName: 3.13.0
+    versionCode: 3013000
+    commit: v3.13.0
+    sudo:
+      - apt-get update
+      - apt-get install -y build-essential libssl-dev pkg-config rustup
+      - echo "deb https://deb.debian.org/debian forky main" > /etc/apt/sources.list.d/forky.list
+      - apt-get update
+      - apt-get install -y -t forky npm
+    output: apps/geolibre-desktop/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk
+    rm:
+      - packages/plugins/src/plugins/point-cloud-annotation/laz-encoder/laz_encoder_bg.wasm
+    prebuild:
+      # Install only build toolchains here so the source tree remains clean
+      # (no node_modules/*.wasm or generated gradle-wrapper.jar) during fdroid scanner.
+      - rustup set profile minimal
+      - rustup default stable
+      - rustup target add aarch64-linux-android wasm32-unknown-unknown
+      - export PATH="$HOME/.cargo/bin:$PATH"
+      - cargo install wasm-pack --version 0.13.1 --locked
+    build:
+      - export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+      - export NDK_HOME="$$NDK$$"
+      - export PATH="$HOME/.cargo/bin:$PATH"
+      - npm ci
+      - pushd apps/geolibre-desktop
+      - npx tauri android init
+      - node ../../scripts/pin-android-sdk.mjs 36
+      - popd
+      - cp -r apps/geolibre-desktop/src-tauri/icons/android/. apps/geolibre-desktop/src-tauri/gen/android/app/src/main/res/
+      - cp apps/geolibre-desktop/src-tauri/android/MainActivity.kt
+        apps/geolibre-desktop/src-tauri/gen/android/app/src/main/java/org/geolibre/app/MainActivity.kt
+      # Build laz-encoder WASM without Android-specific RUSTFLAGS (wasm-ld rejects -z max-page-size).
+      - pushd packages/plugins/src/plugins/point-cloud-annotation/laz-encoder/crate
+      - wasm-pack build --target web --release --out-dir ../pkg-build
+      - cp ../pkg-build/laz_encoder.js ../pkg-build/laz_encoder.d.ts ../pkg-build/laz_encoder_bg.wasm
+        ..
+      - rm -rf ../pkg-build target
+      - popd
+      - export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
+      - pushd apps/geolibre-desktop
+      - npx tauri android build --apk --split-per-abi --target aarch64
+      - popd
+    ndk: 27.3.13750724
+
+# Tauri computes the Android versionCode at build time, so it is also committed
+# in tauri.android.conf.json (kept equal to the formula by a test) where
+# checkupdates can read it from each new tag.
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^v[0-9]+\.[0-9]+\.[0-9]+$
+UpdateCheckData: apps/geolibre-desktop/src-tauri/tauri.android.conf.json|"versionCode":\s*(\d+)|apps/geolibre-desktop/src-tauri/tauri.conf.json|"version":\s*"(\d+\.\d+\.\d+)"
+CurrentVersion: 3.13.0
+CurrentVersionCode: 3013000

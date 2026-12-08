@@ -186,6 +186,68 @@ def test_hillshade_writes_single_band_raster(tmp_path: Path) -> None:
 
 
 @requires_rasterio
+@pytest.mark.parametrize("downslope", ["N", "NE", "E", "SE", "S", "SW", "W", "NW"])
+def test_hillshade_lights_the_slope_facing_the_sun(tmp_path: Path, downslope: str) -> None:
+    """A plane is shaded by the angle between its normal and the sun.
+
+    Under the default NW sun (azimuth 315, altitude 45) a 45-degree plane
+    facing NW points straight at the sun and must render 255, the SE-facing
+    one 0, and the rest follow Lambert's cosine law. Aspect and azimuth must
+    share one angle convention, or the light is mirrored about the NE-SW axis.
+    """
+    import math
+
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    compass = {"N": 0, "NE": 45, "E": 90, "SE": 135, "S": 180, "SW": 225, "W": 270, "NW": 315}
+    bearing = math.radians(compass[downslope])
+    # Elevation falls by 1 m per metre (a 45-degree slope) towards `downslope`.
+    dz_de, dz_dn = -math.sin(bearing), -math.cos(bearing)
+    rows = cols = 5
+    row, col = np.mgrid[0:rows, 0:cols].astype("float64")
+    # Row index grows southwards, so northing is -row on 1 m cells.
+    elevation = 100.0 + dz_de * col + dz_dn * -row
+    src = tmp_path / "plane.tif"
+    with rasterio.open(
+        src,
+        "w",
+        driver="GTiff",
+        height=rows,
+        width=cols,
+        count=1,
+        dtype="float64",
+        crs="EPSG:32633",
+        transform=from_origin(500000, 4100000, 1, 1),
+    ) as dst:
+        dst.write(elevation, 1)
+    out = tmp_path / "hillshade.tif"
+    _run_script(
+        _RASTER_TOOL_SCRIPTS["hillshade"],
+        {"input_path": str(src), "output_path": str(out), "azimuth": 315, "altitude": 45},
+    )
+    with rasterio.open(out) as ds:
+        shaded = ds.read(1)
+
+    azimuth, altitude = math.radians(315), math.radians(45)
+    normal = np.array([-dz_de, -dz_dn, 1.0]) / math.sqrt(dz_de**2 + dz_dn**2 + 1.0)
+    sun = np.array(
+        [
+            math.sin(azimuth) * math.cos(altitude),
+            math.cos(azimuth) * math.cos(altitude),
+            math.sin(altitude),
+        ]
+    )
+    expected = float(np.clip(255.0 * normal @ sun, 0, 255))
+    assert abs(int(shaded[2, 2]) - expected) <= 1, (downslope, int(shaded[2, 2]), expected)
+    if downslope == "NW":
+        assert shaded[2, 2] >= 254
+    if downslope == "SE":
+        assert shaded[2, 2] == 0
+
+
+@requires_rasterio
 def test_slope_writes_raster(tmp_path: Path) -> None:
     import rasterio
 
@@ -341,6 +403,146 @@ def test_interpolate_kriging_recovers_trend(tmp_path: Path) -> None:
         # The centre of the grid should approximate z = x + 2y ~= 5 + 10 = 15.
         centre = data[data.shape[0] // 2, data.shape[1] // 2]
         assert abs(centre - 15.0) < 5.0
+
+
+@requires_rasterio
+def test_interpolate_kriging_linear_variogram_picks_smallest_tied_range(
+    tmp_path: Path,
+) -> None:
+    """Once every bin sits below the range, a linear model's SSE is flat in the
+    range, so the fit must keep the smallest such range deterministically
+    (the browser engine reproduces this choice) instead of whichever
+    floating-point noise favours."""
+    import re
+
+    import numpy as np
+
+    # These two empirical bins fit a line through zero exactly. Their
+    # centre ratio is 23/13, so solve 2*q**2 / (1 + (q-1)**2) = 23/13.
+    q = (-46 + np.sqrt(2668)) / 6
+    src = tmp_path / "points.geojson"
+    src.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {"z": value},
+                        "geometry": {"type": "Point", "coordinates": [x, 0]},
+                    }
+                    for x, value in enumerate([0.0, 1.0, q])
+                ],
+            }
+        )
+    )
+    out = tmp_path / "kriging-linear.tif"
+    stdout = _run_script(
+        _RASTER_TOOL_SCRIPTS["interpolate"],
+        {
+            "input_path": str(src),
+            "output_path": str(out),
+            "field": "z",
+            "method": "kriging",
+            "resolution": 0.5,
+            "variogram_model": "linear",
+        },
+    )
+    match = re.search(r"Variogram \(linear\): range=([0-9.eE+-]+)", stdout)
+    assert match, stdout
+    picked = float(match.group(1))
+    # The sweep's ranges and the bin centres, as the worker computes them.
+    fc = json.loads(src.read_text())
+    pts = np.array([f["geometry"]["coordinates"] for f in fc["features"]], dtype="float64")
+    diff = pts[:, None, :] - pts[None, :, :]
+    dist = np.sqrt((diff * diff).sum(axis=2))
+    hmax = float(dist[np.triu_indices(len(pts), k=1)].max())
+    edges = np.linspace(0.0, hmax, 13)
+    top_centre = float(0.5 * (edges[-2] + edges[-1]))
+    first_flat = next(r for r in np.linspace(hmax * 0.1, hmax * 1.5, 25) if r >= top_centre)
+    assert picked == float(f"{first_flat:.4g}") == 1.95
+
+
+@requires_rasterio
+@pytest.mark.parametrize("method", ["idw", "kriging"])
+def test_interpolate_zero_span_uses_one_column(tmp_path: Path, method: str) -> None:
+    """Keep a zero-span axis at one pixel despite projected-coordinate rounding.
+
+    Args:
+        tmp_path: Isolated input and output directory.
+        method: Interpolation method under test.
+    """
+    import rasterio
+
+    src = tmp_path / "points.geojson"
+    src.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "crs": {"type": "name", "properties": {"name": "EPSG:32617"}},
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {"z": 7},
+                        "geometry": {"type": "Point", "coordinates": [500000, 4100000 + y]},
+                    }
+                    for y in range(3)
+                ],
+            }
+        )
+    )
+    out = tmp_path / "one-column.tif"
+    _run_script(
+        _RASTER_TOOL_SCRIPTS["interpolate"],
+        {
+            "input_path": str(src),
+            "output_path": str(out),
+            "field": "z",
+            "method": method,
+            "resolution": 0.2,
+            "variogram_model": "linear",
+        },
+    )
+    with rasterio.open(out) as image:
+        assert image.shape == (10, 1)
+        assert abs(float(image.read(1).mean()) - 7) < 1e-5
+
+
+@requires_rasterio
+def test_parity_fixture_preserves_valid_values_near_nodata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use raster masks to retain valid stored values near a finite sentinel.
+
+    Args:
+        tmp_path: Isolated fixture raster directory.
+        monkeypatch: Simulate the optional projection dependency being absent.
+    """
+    import runpy
+
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    src = tmp_path / "near-nodata.tif"
+    values = np.array([[-9999.05, -9999]], dtype="float32")
+    with rasterio.open(
+        src,
+        "w",
+        driver="GTiff",
+        width=2,
+        height=1,
+        count=1,
+        dtype="float32",
+        nodata=-9999,
+        crs="EPSG:4326",
+        transform=from_origin(0, 1, 1, 1),
+    ) as image:
+        image.write(values, 1)
+    generator = Path(__file__).resolve().parents[3] / "scripts/gen-raster-parity-fixtures.py"
+    monkeypatch.setitem(sys.modules, "pyproj", None)
+    record = runpy.run_path(str(generator))["read_output"](src)
+    assert record["bands"] == [[float(values[0, 0]), None]]
 
 
 @requires_rasterio
@@ -1225,3 +1427,48 @@ def test_raster_calculator_allows_ordinary_exponents(tmp_path: Path) -> None:
     with rasterio.open(out) as ds:
         result = ds.read(1).astype("float64")
     assert np.allclose(result, (a**2) ** 0.5 * 0.25, atol=1e-4)
+
+
+@requires_rasterio
+def test_raster_calculator_preserves_round_decimals_and_caps_huge_ints(tmp_path: Path) -> None:
+    """``round(A, 2)`` keeps integer ``decimals`` while oversized integer literals fail cleanly."""
+    import numpy as np
+    import rasterio
+
+    src = _write_dem(tmp_path / "dem.tif")
+    with rasterio.open(src) as ds:
+        a = ds.read(1).astype("float64")
+
+    for expression in ("round(A / 3, 2)", "round(A / 3, decimals=2)", "round(A, -1)"):
+        out = tmp_path / f"round_{abs(hash(expression))}.tif"
+        _run_script(
+            _RASTER_TOOL_SCRIPTS["raster-calc"],
+            {"input_path": str(src), "output_path": str(out), "expression": expression},
+        )
+        with rasterio.open(out) as ds:
+            result = ds.read(1).astype("float64")
+        expected = np.round(a, -1) if "-1" in expression else np.round(a / 3.0, 2)
+        assert np.allclose(result, expected, atol=1e-4), expression
+
+    out_huge = tmp_path / "huge.tif"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _RASTER_TOOL_SCRIPTS["raster-calc"],
+            json.dumps(
+                {
+                    "input_path": str(src),
+                    "output_path": str(out_huge),
+                    "expression": f"{'9' * 400} + A",
+                }
+            ),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert completed.returncode != 0
+    assert "Numeric literal is too large" in (completed.stdout + completed.stderr)
+    assert not out_huge.exists()

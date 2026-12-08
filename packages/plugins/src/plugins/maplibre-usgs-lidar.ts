@@ -1,4 +1,5 @@
 /// <reference path="../maplibre-gl-usgs-lidar.d.ts" />
+import { builtInPluginProperties } from "../builtin-plugin-metadata";
 import {
   DEFAULT_LAYER_STYLE,
   type GeoLibreLayer,
@@ -116,6 +117,43 @@ const USGS_LIDAR_OPTIONS = {
   },
 } satisfies UsgsLidarControlOptions;
 
+/**
+ * Whether the plugin runs on the Cesium globe, where the deck.gl overlay the
+ * control renders through has no map to attach to and the store rows are drawn
+ * by the globe's own point-cloud renderer instead.
+ *
+ * @param app - The host app API.
+ * @returns True on the globe.
+ */
+function onGlobe(app: GeoLibreAppAPI): boolean {
+  // This runs synchronously in `activate`, before the dynamic `@geolibre/map`
+  // import on the globe path can resolve, so `rendererCapabilities` (a value
+  // export of that root, which this package only type-imports statically) is
+  // not available here; the kind is read directly.
+  // eslint-disable-next-line local/no-renderer-kind-checks -- runs before the lazy map import that would carry the capability lookup
+  return app.getMapRenderer?.() === "cesium";
+}
+
+/**
+ * The check for which store rows the active map draws itself, for
+ * {@link bindUsgsLidarLayerSync}'s `drawsRow`: the globe's own
+ * `isCesiumSupportedLayerType`, fetched lazily with the map package's heavy
+ * root entry, or `undefined` off the globe, where the control's overlay draws.
+ *
+ * @param app - The host app API.
+ * @param importMap - Loads `@geolibre/map` (injectable for tests).
+ * @returns The row check, or `undefined` off the globe.
+ */
+export async function loadDrawsRow(
+  app: GeoLibreAppAPI,
+  importMap: () => Promise<{
+    isCesiumSupportedLayerType: (layer: GeoLibreLayer) => boolean;
+  }> = () => import("@geolibre/map"),
+): Promise<((layer: GeoLibreLayer) => boolean) | undefined> {
+  if (!onGlobe(app)) return undefined;
+  return (await importMap()).isCesiumSupportedLayerType;
+}
+
 let usgsLidarControl: UsgsLidarControl | null = null;
 let stopLayerSync: (() => void) | null = null;
 let unregisterPanel: (() => void) | null = null;
@@ -127,13 +165,15 @@ let pluginActive = false;
  * panel in GeoLibre's dockable side panel (listed under Plugins > Web Services).
  */
 export const maplibreUsgsLidarPlugin: GeoLibrePlugin = {
-  id: "maplibre-gl-usgs-lidar",
-  name: "USGS LiDAR",
-  version: "0.12.0",
+  ...builtInPluginProperties("maplibre-gl-usgs-lidar"),
+
   // The point clouds stream through a deck.gl overlay (`lidar-url` layers are
   // plugin-owned on Mapbox) and the 3DEP coverage index is a raster tile
-  // layer the engine adopts under its native ids.
-  engines: ["maplibre", "mapbox"],
+  // layer the engine adopts under its native ids. On the Cesium globe the
+  // control runs on the host's facade map: its search footprints become
+  // ground-clamped entities, and each loaded cloud's store row (a COPC or EPT
+  // URL) is decoded and drawn by the globe's own point-cloud renderer.
+
   activate: (app: GeoLibreAppAPI) => {
     if (!getControlMap(app) || !app.registerRightPanel || !app.openRightPanel) return false;
     pluginActive = true;
@@ -141,7 +181,9 @@ export const maplibreUsgsLidarPlugin: GeoLibrePlugin = {
     // Apply the side effects up front: the plugin manager marks the plugin
     // active as soon as activate returns, so deactivate is always reachable to
     // undo them, and the control below loads asynchronously.
-    forceMercatorProjection();
+    // The globe draws the clouds itself (see bindUsgsLidarLayerSync), and
+    // Mercator there would morph it into its 2D scene mode.
+    if (!onGlobe(app)) forceMercatorProjection();
     addDepIndexLayer();
 
     unregisterPanel = app.registerRightPanel({
@@ -155,20 +197,27 @@ export const maplibreUsgsLidarPlugin: GeoLibrePlugin = {
         let disposed = false;
         // Defer the heavy deck.gl/loaders.gl dependency tree until the user
         // first enables the viewer, so it stays out of the startup bundle.
-        void import("maplibre-gl-usgs-lidar")
-          .then(({ UsgsLidarControl: UsgsLidarControlClass, UsgsLidarLayerAdapter }) => {
-            if (disposed || !pluginActive) return;
-            const control = new UsgsLidarControlClass(USGS_LIDAR_OPTIONS);
-            const mounted = mountMapControlInPanel(app, control, container, () =>
-              app.closeRightPanel?.(PANEL_ID),
-            );
-            if (!mounted) return;
-            usgsLidarControl = control;
-            unmount = mounted;
-            // List each loaded point cloud in the Layers panel.
-            stopLayerSync = bindUsgsLidarLayerSync(control, new UsgsLidarLayerAdapter(control));
-            control.expand();
-          })
+        // On the globe, also load the check for which rows it draws itself.
+        void Promise.all([import("maplibre-gl-usgs-lidar"), loadDrawsRow(app)])
+          .then(
+            ([{ UsgsLidarControl: UsgsLidarControlClass, UsgsLidarLayerAdapter }, drawsRow]) => {
+              if (disposed || !pluginActive) return;
+              const control = new UsgsLidarControlClass(USGS_LIDAR_OPTIONS);
+              const mounted = mountMapControlInPanel(app, control, container, () =>
+                app.closeRightPanel?.(PANEL_ID),
+              );
+              if (!mounted) return;
+              usgsLidarControl = control;
+              unmount = mounted;
+              // List each loaded point cloud in the Layers panel.
+              // On the globe the rows are what draws: it decodes each row's
+              // COPC/EPT URL as a point cloud of its own.
+              stopLayerSync = bindUsgsLidarLayerSync(control, new UsgsLidarLayerAdapter(control), {
+                drawsRow,
+              });
+              control.expand();
+            },
+          )
           .catch((error: unknown) => {
             console.error("[maplibre-usgs-lidar] failed to load control:", error);
             // Closing the panel deactivates the plugin, which restores the

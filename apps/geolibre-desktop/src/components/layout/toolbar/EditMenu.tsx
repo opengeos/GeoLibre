@@ -10,6 +10,7 @@ import type { MapEngine } from "@geolibre/map";
 import {
   Button,
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -21,7 +22,10 @@ import {
   FilePlus2,
   Locate,
   Pencil,
+  Pin,
+  PinOff,
   Redo2,
+  Ruler,
   Shuffle,
   SquareDashed,
   SquareFunction,
@@ -32,10 +36,12 @@ import { useTranslation } from "react-i18next";
 import { useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 import { useDesktopSettingsStore } from "../../../hooks/useDesktopSettings";
+import { useMapCapabilities } from "../../../hooks/useMapCapabilities";
 import {
   clearFeatureSelection,
   exportSelectionAsLayer,
   invertLayerSelection,
+  pinSelectedFeature,
   zoomToSelection,
 } from "../../../lib/selection-actions";
 import { editMenuItemCapability } from "../../../lib/deployment-gates";
@@ -87,6 +93,15 @@ export function EditMenu({ chrome, mapControllerRef }: EditMenuProps) {
   });
   const selectionCount = useAppStore((s) => s.selectedFeatureIds.length);
   const hasSelection = activeLayerSelectable && selectionCount > 0;
+  const showEdgeLengths = useAppStore((s) => s.ui.showEdgeLengths);
+  const setShowEdgeLengths = useAppStore((s) => s.setShowEdgeLengths);
+  const capabilities = useMapCapabilities(mapControllerRef);
+  const edgeLengthsSupported = capabilities.edgeLengthLabels;
+  const compareSupported = capabilities.featureCompare;
+  const comparing = useAppStore((s) => s.comparePin !== null);
+  const setComparePin = useAppStore((s) => s.setComparePin);
+  // A comparison is with one feature, so pinning needs exactly one selected.
+  const canPin = activeLayerSelectable && selectionCount === 1;
   const uiProfile = useDesktopSettingsStore((s) => s.desktopSettings.uiProfile);
   const deploymentCapabilities = useAppStore((s) => s.deploymentCapabilities);
   // Same dual gate as ProjectMenu: the deployment's capability first (not on
@@ -180,6 +195,38 @@ export function EditMenu({ chrome, mapControllerRef }: EditMenuProps) {
             <span className="whitespace-nowrap">{t("toolbar.item.clearSelection")}</span>
           </DropdownMenuItem>
         )}
+        {show("edit.showEdgeLengths") && (
+          <DropdownMenuCheckboxItem
+            checked={showEdgeLengths && edgeLengthsSupported}
+            disabled={!edgeLengthsSupported}
+            title={edgeLengthsSupported ? undefined : t("toolbar.item.showEdgeLengthsUnsupported")}
+            onCheckedChange={(checked) => setShowEdgeLengths(checked === true)}
+          >
+            <Ruler className={iconClass} />
+            <span className="whitespace-nowrap">{t("toolbar.item.showEdgeLengths")}</span>
+          </DropdownMenuCheckboxItem>
+        )}
+        {/* An active pin can always be cleared, even with the item hidden. */}
+        {(comparing || show("edit.pinToCompare")) &&
+          (comparing ? (
+            <DropdownMenuItem onSelect={() => setComparePin(null)}>
+              <PinOff className={iconClass} />
+              <span className="whitespace-nowrap">{t("toolbar.item.stopComparing")}</span>
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem
+              disabled={!compareSupported || !canPin}
+              title={
+                compareSupported
+                  ? t("toolbar.item.pinToCompareHint")
+                  : t("toolbar.item.pinToCompareUnsupported")
+              }
+              onSelect={pinSelectedFeature}
+            >
+              <Pin className={iconClass} />
+              <span className="whitespace-nowrap">{t("toolbar.item.pinToCompare")}</span>
+            </DropdownMenuItem>
+          ))}
         {show("edit.exportSelection") && (
           <DropdownMenuItem disabled={!hasSelection} onSelect={handleExportSelection}>
             <FilePlus2 className={iconClass} />

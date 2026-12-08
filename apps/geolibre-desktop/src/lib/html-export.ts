@@ -1,13 +1,23 @@
 // Standalone "Export as interactive HTML" builder; the in-app counterpart of the
 // Python widget's `Map.to_html()`. See `docs/python.md` and `embedHost.ts`.
 
-import { getBuildEnvironment, redactCredentials, type GeoLibreProject } from "@geolibre/core";
+import {
+  excludeHiddenFieldsFromProject,
+  getBuildEnvironment,
+  redactCredentials,
+  type GeoLibreProject,
+} from "@geolibre/core";
 import {
   encodeInlineProjectFragment,
   INLINE_PROJECT_FRAGMENT_KEY,
   INLINE_VIEWER_FRAGMENT_KEY,
 } from "./inline-project-fragment";
-import { arePanelsHidden, HIDDEN_PANEL_VALUES, normalizedParam } from "./layout-params";
+import {
+  arePanelsHidden,
+  CHROME_TOGGLE_PARAMS,
+  HIDDEN_PANEL_VALUES,
+  normalizedParam,
+} from "./layout-params";
 
 // Hosted viewer used as the default embed target (matches Python's default).
 export const DEFAULT_VIEWER_BASE_URL = "https://web.geolibre.app/";
@@ -86,7 +96,14 @@ function withViewerFlags(
 
 // Query params that pick the app's chrome (see useLayoutOptions); an export
 // carries the exporting app's values so it opens looking the same (#2764).
-const CHROME_PARAMS = ["layout", "maponly", "toolbar", "panels", "hidePanels"] as const;
+const CHROME_PARAMS = [
+  "layout",
+  "maponly",
+  "toolbar",
+  "panels",
+  "hidePanels",
+  ...CHROME_TOGGLE_PARAMS,
+] as const;
 
 export interface ViewerChromeState {
   /** The theme the exporting app is showing. */
@@ -97,7 +114,8 @@ export interface ViewerChromeState {
 
 /**
  * The viewer query params that reproduce the exporting app's chrome: its own
- * layout params (`layout`, `maponly`, `toolbar`, `panels`, `hidePanels`), the
+ * layout params (`layout`, `maponly`, `toolbar`, `panels`, `hidePanels`,
+ * `layerPanel`, `stylePanel`, `statusBar`), the
  * current theme, and `panels=collapsed` while the Layers panel is collapsed.
  *
  * Args:
@@ -163,9 +181,12 @@ export function buildProjectHtml(options: BuildProjectHtmlOptions): string {
     throw new Error(`Invalid CSS height value: ${height}`);
   }
   const iframeSrc = withViewerFlags(appUrl, options.viewerParams);
+  // The page is egress like Share: drop fields the author marked "excluded"
+  // and redact credentials before the project is inlined anywhere.
+  const egressProject = redactCredentials(excludeHiddenFieldsFromProject(project));
   // Escape "<" so a property value can't break out of the JSON <script> block.
-  const projectJson = JSON.stringify(redactCredentials(project)).replace(/</g, "\\u003c");
-  const inlineProject = encodeInlineProjectFragment(redactCredentials(project));
+  const projectJson = JSON.stringify(egressProject).replace(/</g, "\\u003c");
+  const inlineProject = encodeInlineProjectFragment(egressProject);
   const viewerFragment = new URL(iframeSrc).hash;
   const inlineViewerFragment = viewerFragment
     ? `&${INLINE_VIEWER_FRAGMENT_KEY}=${encodeURIComponent(viewerFragment)}`
@@ -195,7 +216,7 @@ export function buildProjectHtml(options: BuildProjectHtmlOptions): string {
 </style>
 </head>
 <body>
-<iframe id="geolibre-frame" data-src="${escapeHtml(iframeSrc)}" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" allow="fullscreen" allowfullscreen></iframe>
+<iframe id="geolibre-frame" data-src="${escapeHtml(iframeSrc)}" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" allow="fullscreen"></iframe>
 <script type="application/json" id="geolibre-project">${projectJson}</script>
 <script>
 (function () {

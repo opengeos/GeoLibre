@@ -1,4 +1,5 @@
 import { isHeaderReferenceOnly } from "./header-references";
+import projectConstants from "./project-constants.json";
 import type { GeoLibreProject, LayerConnection } from "./types";
 
 /**
@@ -47,33 +48,10 @@ export const PROJECT_CREDENTIAL_FIELDS = {
  * custom HTML panel the user authored by hand (`ComponentHtmlGuiEntryState`),
  * so it can carry anything, including a URL with a token in it. It is dropped
  * like any unknown blob. Mirrored by `PUBLISHABLE_PLUGIN_SETTINGS` in
- * `python/src/geolibre/project.py`; the two must agree.
+ * `python/src/geolibre/project/credentials.py`; the two must agree.
  */
-export const PUBLISHABLE_PLUGIN_SETTINGS: Readonly<Record<string, readonly string[] | null>> = {
-  "maplibre-gl-swipe": null,
-  "maplibre-gl-components": ["legend", "colorbar"],
-  // This is the source of truth for dock-owned temporal layers. Dropping it
-  // leaves only their external-native store mirrors in a shared project; those
-  // mirrors contain a MapLibre source id, not enough information to recreate
-  // the COG/mosaic/tiles for a recipient. The retained blob is still passed
-  // through redactConfigurationValue below, including every source URL.
-  "maplibre-gl-time-slider": null,
-  // Feed toggles (one boolean per feed) plus a numeric clock speed — no URLs,
-  // no keys, nothing user-authored. Listed as a whole blob rather than by key
-  // because the feed set grows with every new feed; an enumerated list would
-  // silently start counting each new toggle as a credential, which is the bug
-  // this entry fixes. Still swept by redactConfigurationValue below.
-  "gods-eye-view": null,
-  // Point class edits keyed by (node key, index): compressed numbers, no
-  // user text. Source URLs are values, so the sweep below still scrubs a
-  // credentialed one.
-  "geolibre-point-cloud-annotation": null,
-  // The server URL, the map's publish key and a layer-id-to-dataset-key map.
-  // The sub-keys are listed rather than the blob, so a key a later change stores
-  // here is dropped instead of published. Publish keys are identifiers, not
-  // credentials.
-  "maplibre-gl-geolens": ["serverUrl", "mapKey", "layerKeys"],
-};
+export const PUBLISHABLE_PLUGIN_SETTINGS: Readonly<Record<string, readonly string[] | null>> =
+  projectConstants.PUBLISHABLE_PLUGIN_SETTINGS;
 
 export interface CredentialRedactionResult {
   project: GeoLibreProject;
@@ -216,7 +194,9 @@ function isCredentialParam(name: string): boolean {
   }
   const lowered = decoded.toLowerCase();
   return (
-    URL_CREDENTIAL_PARAMS.has(normalizeCredentialName(lowered)) || lowered.startsWith("x-amz-")
+    URL_CREDENTIAL_PARAMS.has(normalizeCredentialName(lowered)) ||
+    lowered.startsWith("x-amz-") ||
+    lowered.startsWith("x-goog-")
   );
 }
 
@@ -267,6 +247,17 @@ export function redactUrlCredentials(value: string): string {
   const keptQuery = query === undefined ? undefined : redactParameterString(query);
   const keptFragment =
     fragment === undefined || !fragment.includes("=") ? fragment : redactParameterString(fragment);
+  // Nothing was a credential: hand the value back untouched. Reassembling it
+  // would still drop an empty query or fragment, so plain text that merely
+  // ends in "?" (a form label such as "Position locked?") would come back
+  // changed and be reported, and saved, as a stripped credential.
+  if (
+    base === (queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex)) &&
+    keptQuery === query &&
+    keptFragment === fragment
+  ) {
+    return value;
+  }
   return base + (keptQuery ? `?${keptQuery}` : "") + (keptFragment ? `#${keptFragment}` : "");
 }
 
@@ -320,7 +311,7 @@ function redactConfigurationValue(
     ) {
       // `Bearer ${TOKEN}` names a variable instead of carrying a secret, so it
       // survives; any other header value is dropped. Mirrors `_redact_config`
-      // in python/src/geolibre/project.py.
+      // in python/src/geolibre/project/credentials.py.
       const kept: Record<string, string> = {};
       const removed: Record<string, unknown> = {};
       for (const [name, headerValue] of Object.entries(nested)) {
@@ -332,6 +323,9 @@ function redactConfigurationValue(
       }
       if (Object.keys(removed).length > 0) recordRedaction(accumulator, nestedPath, removed);
       if (Object.keys(kept).length > 0) result[key] = kept;
+      continue;
+    }
+    if (key === "__proto__") {
       continue;
     }
     if (isCredentialFieldName(key)) {
@@ -359,7 +353,7 @@ function countLeafValues(value: unknown): number {
  * keyed by plugin id. `null` keeps the whole blob. Populated at runtime by the
  * host from the curated plugin registry, never from the project file itself,
  * so a project cannot vouch for its own state. The Python mirror in
- * `python/src/geolibre/project.py` only knows the static built-in list, so a
+ * `python/src/geolibre/project/credentials.py` only knows the static built-in list, so a
  * project redacted there still drops these plugins' state.
  */
 const registryPublishableSettings = new Map<string, readonly string[] | null>();
@@ -450,6 +444,13 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
   if (redactedMapboxStyleUrl !== mapboxStyleUrl) {
     recordRedaction(accumulator, "preferences.map.mapboxStyleUrl", mapboxStyleUrl);
   }
+  // The terrain DEM is a URL too, and a signed or keyed one would leak with it.
+  const terrainSource = project.preferences?.map?.terrainSource;
+  const redactedTerrainSource =
+    typeof terrainSource === "string" ? redactUrlCredentials(terrainSource) : terrainSource;
+  if (redactedTerrainSource !== terrainSource) {
+    recordRedaction(accumulator, "preferences.map.terrainSource", terrainSource);
+  }
   const preferences = project.preferences
     ? {
         ...project.preferences,
@@ -459,8 +460,14 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
           (variable) => variable.secret === false,
         ),
         geocoding,
-        ...(redactedMapboxStyleUrl !== mapboxStyleUrl
-          ? { map: { ...project.preferences.map, mapboxStyleUrl: redactedMapboxStyleUrl } }
+        ...(redactedMapboxStyleUrl !== mapboxStyleUrl || redactedTerrainSource !== terrainSource
+          ? {
+              map: {
+                ...project.preferences.map,
+                mapboxStyleUrl: redactedMapboxStyleUrl,
+                terrainSource: redactedTerrainSource,
+              },
+            }
           : {}),
       }
     : project.preferences;
@@ -535,6 +542,15 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
               `layers[${index}].connection`,
               accumulator,
             ) as LayerConnection,
+          }
+        : {}),
+      ...(layer.streaming
+        ? {
+            streaming: redactConfigurationValue(
+              layer.streaming,
+              `layers[${index}].streaming`,
+              accumulator,
+            ) as typeof layer.streaming,
           }
         : {}),
     };

@@ -1,5 +1,5 @@
 import { type NetworkToolKind, useAppCapability, useAppStore } from "@geolibre/core";
-import { isEarthEngineAvailable } from "@geolibre/plugins";
+import { isEarthEngineAvailable } from "@geolibre/plugins/earth-engine-auth";
 import {
   Button,
   DropdownMenu,
@@ -26,8 +26,15 @@ import { WHITEBOX_MENU_CATALOG } from "../../../lib/whitebox-menu-catalog";
 import { DOWNLOAD_GLOBAL_DEM_TOOL_ID } from "../../../lib/global-dem";
 import { openObiaWorkbench } from "../../../lib/obia/obia-panel";
 import { CapabilityNotice, capabilityNoticeId, useCapabilityReason } from "./CapabilityNotice";
-import type { ToolbarChrome } from "./constants";
+import {
+  RASTER_3D_TERRAIN_TOOLS,
+  RASTER_CHANGE_TOOLS,
+  RASTER_SAR_TOOLS,
+  VECTOR_JOIN_TOOL_COMMANDS,
+  type ToolbarChrome,
+} from "./constants";
 import { useMapCapabilities } from "../../../hooks/useMapCapabilities";
+import { PlanetaryComputerMenuItem } from "./PlanetaryComputerMenuItem";
 import { PluginMenuContributions } from "./PluginMenuContributions";
 import type { Command } from "../../../lib/commands";
 import { ProcessingMenuSearch } from "./ProcessingMenuSearch";
@@ -84,6 +91,7 @@ export function ProcessingMenu({
   const setStatisticsToolOpen = useAppStore((s) => s.setStatisticsToolOpen);
   const setGeocodeOpen = useAppStore((s) => s.setGeocodeOpen);
   const setBatchToolsOpen = useAppStore((s) => s.setBatchToolsOpen);
+  const setOgcProcessesOpen = useAppStore((s) => s.setOgcProcessesOpen);
   const setModelBuilderOpen = useAppStore((s) => s.setModelBuilderOpen);
   const setRasterToolOpen = useAppStore((s) => s.setRasterToolOpen);
   const setSegmentationOpen = useAppStore((s) => s.setSegmentationOpen);
@@ -166,6 +174,7 @@ export function ProcessingMenu({
   const showGeolibreActions =
     show("processing.geocode") ||
     show("processing.batchTools") ||
+    show("processing.ogcProcesses") ||
     (!mobile && show("processing.segmentation")) ||
     show("processing.objectDetection") ||
     show("processing.segmentEverything");
@@ -423,12 +432,11 @@ export function ProcessingMenu({
                     <DropdownMenuLabel className="text-xs text-muted-foreground">
                       {t("toolbar.item.subGroupJoin")}
                     </DropdownMenuLabel>
-                    <DropdownMenuItem onSelect={() => setVectorToolOpen("spatial-join")}>
-                      {t("toolbar.vectorTool.spatialJoin")}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => setVectorToolOpen("attribute-join")}>
-                      {t("toolbar.vectorTool.attributeJoin")}
-                    </DropdownMenuItem>
+                    {VECTOR_JOIN_TOOL_COMMANDS.map(({ kind, titleKey }) => (
+                      <DropdownMenuItem key={kind} onSelect={() => setVectorToolOpen(kind)}>
+                        {t(titleKey)}
+                      </DropdownMenuItem>
+                    ))}
                     <DropdownMenuSeparator />
                     <DropdownMenuLabel className="text-xs text-muted-foreground">
                       {t("toolbar.item.subGroupSelect")}
@@ -464,6 +472,21 @@ export function ProcessingMenu({
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuLabel className="text-xs text-muted-foreground">
+                      {t("toolbar.item.subGroupLinearReferencing")}
+                    </DropdownMenuLabel>
+                    <DropdownMenuItem onSelect={() => setVectorToolOpen("create-routes")}>
+                      {t("toolbar.vectorTool.createRoutes")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() => setVectorToolOpen("locate-features-along-routes")}
+                    >
+                      {t("toolbar.vectorTool.locateFeaturesAlongRoutes")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setVectorToolOpen("dynamic-segmentation")}>
+                      {t("toolbar.vectorTool.dynamicSegmentation")}
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuLabel className="text-xs text-muted-foreground">
                       {t("toolbar.item.subGroupDataQuality")}
                     </DropdownMenuLabel>
                     <DropdownMenuItem onSelect={() => setVectorToolOpen("check-validity")}>
@@ -477,6 +500,12 @@ export function ProcessingMenu({
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => setVectorToolOpen("fix-topology")}>
                       {t("toolbar.vectorTool.fixTopology")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setVectorToolOpen("fix-polygon-overlaps")}>
+                      {t("toolbar.vectorTool.fixPolygonOverlaps")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setVectorToolOpen("fill-polygon-gaps")}>
+                      {t("toolbar.vectorTool.fillPolygonGaps")}
                     </DropdownMenuItem>
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
@@ -493,6 +522,16 @@ export function ProcessingMenu({
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => onOpenNetworkTool("sequential-route")}>
                       {t("toolbar.networkTool.sequentialRoute")}
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onSelect={() => onOpenNetworkTool("local-shortest-path")}>
+                      {t("toolbar.networkTool.localShortestPath")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => onOpenNetworkTool("local-closest-facility")}>
+                      {t("toolbar.networkTool.localClosestFacility")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => onOpenNetworkTool("local-service-area")}>
+                      {t("toolbar.networkTool.localServiceArea")}
                     </DropdownMenuItem>
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
@@ -523,6 +562,22 @@ export function ProcessingMenu({
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => setStatisticsToolOpen("composite-score")}>
                       {t("toolbar.statisticsTool.compositeScore")}
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onSelect={() => setStatisticsToolOpen("ols-regression")}>
+                      {t("toolbar.statisticsTool.olsRegression")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setStatisticsToolOpen("gwr")}>
+                      {t("toolbar.statisticsTool.gwr")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setStatisticsToolOpen("dbscan")}>
+                      {t("toolbar.statisticsTool.dbscan")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setStatisticsToolOpen("hdbscan")}>
+                      {t("toolbar.statisticsTool.hdbscan")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setStatisticsToolOpen("kriging-diagnostics")}>
+                      {t("toolbar.statisticsTool.krigingDiagnostics")}
                     </DropdownMenuItem>
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
@@ -698,6 +753,35 @@ export function ProcessingMenu({
                         </DropdownMenuItem>
                       </>
                     )}
+                    <DropdownMenuSeparator />
+                    {/* Browser-only tools: no sidecar gate, the submenu
+                            trigger already carries the processing gate. */}
+                    <DropdownMenuLabel className="text-xs text-muted-foreground">
+                      {t("toolbar.item.subGroup3dTerrain")}
+                    </DropdownMenuLabel>
+                    {RASTER_3D_TERRAIN_TOOLS.map(({ kind, titleKey }) => (
+                      <DropdownMenuItem key={kind} onSelect={() => setRasterToolOpen(kind)}>
+                        {t(titleKey)}
+                      </DropdownMenuItem>
+                    ))}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuLabel className="text-xs text-muted-foreground">
+                      {t("toolbar.item.subGroupChangeDetection")}
+                    </DropdownMenuLabel>
+                    {RASTER_CHANGE_TOOLS.map(({ kind, titleKey }) => (
+                      <DropdownMenuItem key={kind} onSelect={() => setRasterToolOpen(kind)}>
+                        {t(titleKey)}
+                      </DropdownMenuItem>
+                    ))}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuLabel className="text-xs text-muted-foreground">
+                      {t("toolbar.item.subGroupSar")}
+                    </DropdownMenuLabel>
+                    {RASTER_SAR_TOOLS.map(({ kind, titleKey }) => (
+                      <DropdownMenuItem key={kind} onSelect={() => setRasterToolOpen(kind)}>
+                        {t(titleKey)}
+                      </DropdownMenuItem>
+                    ))}
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
               )}
@@ -721,6 +805,15 @@ export function ProcessingMenu({
               {show("processing.geocode") && (
                 <DropdownMenuItem onSelect={() => setGeocodeOpen(true)}>
                   {t("toolbar.item.geocode")}
+                </DropdownMenuItem>
+              )}
+              {show("processing.ogcProcesses") && (
+                <DropdownMenuItem
+                  onSelect={() => setOgcProcessesOpen(true)}
+                  disabled={processingDenied}
+                  aria-describedby={processingDeniedBy}
+                >
+                  {t("toolbar.item.ogcProcesses")}
                 </DropdownMenuItem>
               )}
               {show("processing.batchTools") && (
@@ -840,13 +933,12 @@ export function ProcessingMenu({
           </DropdownMenuItem>
         )}
         {!trimmedQuery && show("processing.planetaryComputer") && (
-          <DropdownMenuItem
+          <PlanetaryComputerMenuItem
             onSelect={onOpenPlanetaryComputer}
-            disabled={!addRemoteCap.granted}
-            aria-describedby={addRemoteDeniedBy}
-          >
-            {t("toolbar.command.planetaryComputer")}
-          </DropdownMenuItem>
+            allowed={addRemoteCap.granted}
+            deniedBy={addRemoteDeniedBy}
+            nativeMap={capabilities.nativeMapInstance}
+          />
         )}
         {!trimmedQuery && showEarthEngine && (
           <DropdownMenuItem

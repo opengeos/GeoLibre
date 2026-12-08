@@ -1,8 +1,12 @@
+import { normalizeGeoEditorSettings } from "./geo-editor-settings";
 import { normalizeArcgisWkid } from "./arcgis-projection";
 import { normalizeMapCrs } from "./map-crs";
 import { normalizeCesiumBasemap } from "./cesium-imagery";
 import { parseCesiumIonAssetId } from "./cesium-ion";
 import { redactUrlCredentials } from "./credentials";
+import { isFetchedGeoJson } from "./remote-geojson";
+import { materializeLayerGeoJson } from "./vector-dataset-store";
+import { normalizeAppParameters, normalizeLayerDerivation } from "./reactive-dataflow";
 import { normalizeStoryChapterDurationSeconds } from "./storymap-duration";
 import { v4 as uuidv4 } from "uuid";
 import {
@@ -18,6 +22,7 @@ import {
   MAX_MAP_GRID_DIM,
   MIN_DASHBOARD_COLUMNS,
   PROJECT_VERSION,
+  type AppParameter,
   type DashboardWidget,
   type ProjectBookmark,
   type ProjectBookmarkGroup,
@@ -69,6 +74,7 @@ import {
 import { DEFAULT_LAYER_GROUP_OPACITY, normalizeGroupContiguity } from "./layer-groups";
 import { normalizeStyleLibraryEntries } from "./style-library";
 import { normalizeLayerCapabilities } from "./capabilities";
+import { normalizeSavedViewMetadata, supportsServerSavedViews } from "./saved-views";
 import { withRasterSourceDefaults } from "./raster-source-defaults";
 import { validateMapExpression } from "./expressions";
 import { normalizeLayerDescriptiveMetadata } from "./layer-descriptive-metadata";
@@ -80,7 +86,12 @@ import {
   type PrintLayoutConfig,
 } from "./print-layout-config";
 import { getEllipsoid } from "./ellipsoids";
+import { scrubSecondaryPaneLayerVisibility, scrubStorymapLayerRefs } from "./store/layer-removal";
 import { normalizeGeocodingLocator } from "./geocoding";
+import {
+  DEFAULT_BASEMAP_LABEL_LANGUAGE,
+  normalizeBasemapLabelLanguage,
+} from "./basemap-label-language";
 import {
   scrubWidgetsForRemovedLayers,
   scrubCommentsForRemovedLayers,
@@ -386,37 +397,68 @@ function* serializeProjectWithLayerCacheSteps(
   cache: ProjectLayerSerializationCache,
 ): Generator<void, string, void> {
   if (layerSources.length !== project.layers.length) return serializeProject(project);
-  const layers = project.layers.map(portableLayer);
   // Presets are keyed by layer object, so a record listed twice would get one
   // index's text in both places. The store never does that; bypass if it does.
-  if (new Set(layers).size !== layers.length) return serializeProject(project);
+  if (new Set(project.layers).size !== project.layers.length) return serializeProject(project);
+  const layers: GeoLibreLayer[] = new Array(project.layers.length);
   const presets = new Map<object, string>();
-  for (let index = 0; index < layers.length; index += 1) {
-    const layer = layers[index];
+  for (let index = 0; index < project.layers.length; index += 1) {
+    const rawLayer = project.layers[index];
     const source = layerSources[index];
     const cached = cache.get(source);
     // The layer is serialized under its array index as the key (a `toJSON`
     // hook would see it), so text is reused only at the index it was built for.
+    // Check the cache BEFORE calling `portableLayer` so cache hits on
+    // out-of-store dataset-backed layers never materialize GeoJSON.
     let text = cached?.index === index ? cached.text : undefined;
-    if (text === undefined) {
+    if (text !== undefined) {
+      layers[index] = rawLayer;
+      presets.set(rawLayer, text);
+    } else {
+      const portable = portableLayer(rawLayer);
+      layers[index] = portable;
       // Depth 2: the root object is depth 0 and its `layers` array depth 1.
-      text = serializeProjectValue(layer, 2, String(index), new Set()) ?? "null";
+      text = serializeProjectValue(portable, 2, String(index), new Set()) ?? "null";
       cache.set(source, { index, text });
+      presets.set(portable, text);
       yield;
     }
-    presets.set(layer, text);
   }
   return serializeProjectValue({ ...project, layers }, 0, "", new Set(), presets) ?? "null";
 }
 
+function clampOpacity(value: unknown, fallback = 1): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.min(1, Math.max(0, value))
+    : fallback;
+}
+
 export function parseProject(json: string): GeoLibreProject {
-  const data = JSON.parse(json) as Partial<GeoLibreProject>;
-  if (!data.version || !data.name || !data.mapView) {
+  const parsed: unknown = JSON.parse(json);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Invalid GeoLibre project: expected a JSON object");
+  }
+  const data = parsed as Partial<GeoLibreProject>;
+  if (
+    typeof data.version !== "string" ||
+    !data.version ||
+    typeof data.name !== "string" ||
+    !data.name ||
+    !data.mapView ||
+    typeof data.mapView !== "object" ||
+    Array.isArray(data.mapView)
+  ) {
     throw new Error("Invalid GeoLibre project: missing required fields");
   }
   const layerGroups = normalizeLayerGroups(data.layerGroups);
   const validGroupIds = new Set(layerGroups.map((g) => g.id));
-  const layers = (data.layers ?? [])
+  const rawLayers = Array.isArray(data.layers)
+    ? data.layers.filter(
+        (item): item is GeoLibreLayer =>
+          Boolean(item) && typeof item === "object" && !Array.isArray(item),
+      )
+    : [];
+  const layers = rawLayers
     .map(normalizeLayer)
     .map((layer) =>
       layer.groupId && !validGroupIds.has(layer.groupId) ? { ...layer, groupId: undefined } : layer,
@@ -430,8 +472,9 @@ export function parseProject(json: string): GeoLibreProject {
         : undefined;
   const basemapStyleUrl = data.basemapStyleUrl ?? DEFAULT_BASEMAP;
   const basemapVisible = data.basemapVisible ?? true;
-  const basemapOpacity = data.basemapOpacity ?? 1;
+  const basemapOpacity = clampOpacity(data.basemapOpacity, 1);
   const blankBackgroundColor = normalizeBlankBackgroundColor(data.blankBackgroundColor);
+  const basemapLabelLanguage = normalizeBasemapLabelLanguage(data.basemapLabelLanguage);
   // Secondary panes already go through normalizeMapViewState; the primary
   // camera must too so a hand-edited project cannot store an out-of-range
   // view that MapLibre would silently clamp, leaving saved state wrong.
@@ -452,6 +495,7 @@ export function parseProject(json: string): GeoLibreProject {
     basemapVisible,
     basemapOpacity,
     blankBackgroundColor,
+    ...(basemapLabelLanguage !== DEFAULT_BASEMAP_LABEL_LANGUAGE ? { basemapLabelLanguage } : {}),
     layers,
     ...(selectedLayerId !== undefined ? { selectedLayerId } : {}),
     ...(layerGroups.length > 0 ? { layerGroups } : {}),
@@ -465,6 +509,7 @@ export function parseProject(json: string): GeoLibreProject {
     processingHistory: normalizeProcessingHistory(data.processingHistory) ?? undefined,
     obia: normalizeObiaWorkbench(data.obia) ?? undefined,
     widgets: normalizeWidgets(data.widgets) ?? undefined,
+    appParameters: normalizeAppParameters(data.appParameters) ?? undefined,
     ...bookmarkFields(data.bookmarks, data.bookmarkGroups),
     ...(data.dashboardColumns === undefined
       ? {}
@@ -569,7 +614,8 @@ export function normalizeLegendConfig(legend: unknown): LegendConfig | undefined
       // no-op overrides (matches what the UI mutations store).
       if (override.hidden === true) normalized.hidden = true;
       if (normalized.label !== undefined || normalized.hidden !== undefined) {
-        overrides[key.trim()] = normalized;
+        const trimmedKey = key.trim();
+        if (isSafeRecordKey(trimmedKey)) overrides[trimmedKey] = normalized;
       }
     }
   }
@@ -610,7 +656,9 @@ export function normalizeLegendConfig(legend: unknown): LegendConfig | undefined
         });
       }
       if (items.length === 0) continue;
-      customEntries[key.trim()] = {
+      const trimmedKey = key.trim();
+      if (!isSafeRecordKey(trimmedKey)) continue;
+      customEntries[trimmedKey] = {
         ...(typeof entry.title === "string" && entry.title.trim() !== ""
           ? { title: entry.title }
           : {}),
@@ -1270,6 +1318,12 @@ const INDICATOR_AGGREGATIONS: readonly IndicatorAggregation[] = [
 /** Bookmarks kept per project, as the panel's own default limit allows. */
 export const MAX_PROJECT_BOOKMARKS = 500;
 
+const SAFE_BOOKMARK_ID_RE = /^[^"'<>\\\r\n]+$/;
+
+function isSafeRecordKey(key: string): boolean {
+  return key.length > 0 && key !== "__proto__" && key !== "constructor" && key !== "prototype";
+}
+
 /**
  * Coerce an untrusted `bookmarkGroups` array into valid folders: drops entries
  * without a string id and de-duplicates by id. A missing name becomes
@@ -1286,7 +1340,7 @@ export function normalizeBookmarkGroups(value: unknown): ProjectBookmarkGroup[] 
     if (!raw || typeof raw !== "object") continue;
     const entry = raw as Record<string, unknown>;
     const id = typeof entry.id === "string" ? entry.id.trim() : "";
-    if (!id || seen.has(id)) continue;
+    if (!id || !SAFE_BOOKMARK_ID_RE.test(id) || seen.has(id)) continue;
     seen.add(id);
     groups.push({
       id,
@@ -1325,7 +1379,15 @@ export function normalizeBookmarks(
     const lng = finite(entry.lng);
     const lat = finite(entry.lat);
     const zoom = finite(entry.zoom);
-    if (!id || seen.has(id) || lng === null || lat === null || zoom === null) continue;
+    if (
+      !id ||
+      !SAFE_BOOKMARK_ID_RE.test(id) ||
+      seen.has(id) ||
+      lng === null ||
+      lat === null ||
+      zoom === null
+    )
+      continue;
     if (lng < -180 || lng > 180 || lat < -90 || lat > 90 || zoom < 0 || zoom > 24) continue;
     seen.add(id);
     const pitch = Math.min(85, Math.max(0, finite(entry.pitch) ?? 0));
@@ -1522,8 +1584,10 @@ export function normalizeProjectInteraction(value: unknown): ProjectInteraction 
       if (!shown || typeof shown !== "object" || Array.isArray(shown)) continue;
       const setting = shown as Record<string, unknown>;
       if (typeof setting.visible !== "boolean") continue;
+      if (!isSafeRecordKey(name)) continue;
       const kept: ProjectControlSetting = { visible: setting.visible };
       for (const [option, value] of Object.entries(setting)) {
+        if (!isSafeRecordKey(option)) continue;
         if (
           typeof value === "string" ||
           typeof value === "boolean" ||
@@ -1552,6 +1616,13 @@ function normalizeProjectPreferences(preferences: unknown): ProjectPreferences {
   return {
     map: {
       ...DEFAULT_PROJECT_PREFERENCES.map,
+      ...((map as Partial<ProjectPreferences["map"]>).geoEditor !== undefined
+        ? {
+            geoEditor: normalizeGeoEditorSettings(
+              (map as Partial<ProjectPreferences["map"]>).geoEditor,
+            ),
+          }
+        : {}),
       bounds: normalizeBounds((map as Partial<ProjectPreferences["map"]>).bounds),
       minZoom: normalizeNumber(
         (map as Partial<ProjectPreferences["map"]>).minZoom,
@@ -1609,6 +1680,20 @@ function normalizeProjectPreferences(preferences: unknown): ProjectPreferences {
       terrainIonAssetId:
         parseCesiumIonAssetId((map as Partial<ProjectPreferences["map"]>).terrainIonAssetId) ??
         undefined,
+      // Absent in projects written before the terrain look was saved; they
+      // keep opening with the default exaggeration and global terrain.
+      terrainExaggeration: normalizeTerrainExaggeration(
+        (map as Partial<ProjectPreferences["map"]>).terrainExaggeration,
+      ),
+      terrainSource: normalizeTerrainSource(
+        (map as Partial<ProjectPreferences["map"]>).terrainSource,
+      ),
+      // Absent in projects written before #3470: the default for the source
+      // applies (fill around a URL DEM, not around a local file).
+      terrainFillOutside:
+        typeof (map as Partial<ProjectPreferences["map"]>).terrainFillOutside === "boolean"
+          ? (map as Partial<ProjectPreferences["map"]>).terrainFillOutside
+          : undefined,
       // Kept as a free string here; the app coerces an unknown notation to
       // decimal degrees when it renders, so a hand-edited project cannot break
       // the readout.
@@ -1626,6 +1711,15 @@ function normalizeProjectPreferences(preferences: unknown): ProjectPreferences {
         (map as Partial<ProjectPreferences["map"]>).zoomToNewLayers,
         DEFAULT_PROJECT_PREFERENCES.map.zoomToNewLayers,
       ),
+      // Older projects omit this field and keep off-screen feature arrows off (#3456).
+      offscreenFeatureArrows: normalizeBoolean(
+        (map as Partial<ProjectPreferences["map"]>).offscreenFeatureArrows,
+        DEFAULT_PROJECT_PREFERENCES.map.offscreenFeatureArrows,
+      ),
+      offscreenFeatureRelationField:
+        normalizeString(
+          (map as Partial<ProjectPreferences["map"]>).offscreenFeatureRelationField,
+        ).trim() || undefined,
     },
     environmentVariables: Array.isArray(candidate.environmentVariables)
       ? candidate.environmentVariables
@@ -1735,6 +1829,36 @@ function normalizeBounds(bounds: unknown): ProjectPreferences["map"]["bounds"] {
   return DEFAULT_PROJECT_PREFERENCES.map.bounds;
 }
 
+/**
+ * Keep a saved terrain exaggeration only when it is a finite, non-negative
+ * number; anything else falls back to the renderer default.
+ *
+ * Args:
+ *   value: The raw `terrainExaggeration` from a project file.
+ *
+ * Returns:
+ *   The exaggeration, or `undefined` for the default.
+ */
+function normalizeTerrainExaggeration(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * Keep a saved terrain DEM only when it is an HTTP(S) URL, the one kind of
+ * source a project can reopen on another device.
+ *
+ * Args:
+ *   value: The raw `terrainSource` from a project file.
+ *
+ * Returns:
+ *   The trimmed URL, or `undefined` for the built-in global terrain.
+ */
+function normalizeTerrainSource(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : undefined;
+}
+
 function normalizeNumber(value: unknown, fallback: number): number {
   return Number.isFinite(value) ? Number(value) : fallback;
 }
@@ -1789,20 +1913,22 @@ function normalizeProjectPlugins(plugins: unknown): ProjectPluginState | null {
 
   if (candidate.mapControlPositions && typeof candidate.mapControlPositions === "object") {
     for (const [pluginId, position] of Object.entries(candidate.mapControlPositions)) {
+      const trimmedId = typeof pluginId === "string" ? pluginId.trim() : "";
       if (
-        typeof pluginId === "string" &&
-        pluginId.trim() &&
+        trimmedId.length > 0 &&
+        trimmedId !== "__proto__" &&
         PROJECT_PLUGIN_CONTROL_POSITIONS.has(position as ProjectPluginControlPosition)
       ) {
-        mapControlPositions[pluginId.trim()] = position as ProjectPluginControlPosition;
+        mapControlPositions[trimmedId] = position as ProjectPluginControlPosition;
       }
     }
   }
 
   if (candidate.settings && typeof candidate.settings === "object") {
     for (const [pluginId, value] of Object.entries(candidate.settings)) {
-      if (typeof pluginId === "string" && pluginId.trim() && isJsonCompatible(value)) {
-        settings[pluginId.trim()] = value;
+      const trimmedId = typeof pluginId === "string" ? pluginId.trim() : "";
+      if (trimmedId.length > 0 && trimmedId !== "__proto__" && isJsonCompatible(value)) {
+        settings[trimmedId] = value;
       }
     }
   }
@@ -1894,9 +2020,16 @@ function withoutZarrHeaders(layer: GeoLibreLayer): GeoLibreLayer {
 }
 
 function withoutRuntimeGeoArrow(layer: GeoLibreLayer): GeoLibreLayer {
-  if (layer.geoarrow === undefined) return layer;
-  const { geoarrow: _geoarrow, ...rest } = layer;
-  return rest;
+  if (layer.geoarrow === undefined && layer.datasetId === undefined) return layer;
+  const skipMaterialize =
+    layer.geojson !== undefined ||
+    layer.metadata.localFileReloadable === true ||
+    layer.metadata.transientGeojson === true ||
+    (layer.metadata.externalNativeLayer === true &&
+      (hasRestorableSourceUrl(layer) || layer.metadata.sourceKind === "maplibre-gl-vector"));
+  const materialized = skipMaterialize ? layer.geojson : materializeLayerGeoJson(layer);
+  const { geoarrow: _geoarrow, datasetId: _datasetId, ...rest } = layer;
+  return materialized && rest.geojson === undefined ? { ...rest, geojson: materialized } : rest;
 }
 
 /**
@@ -1980,33 +2113,56 @@ function normalizeLayer(layer: GeoLibreLayer): GeoLibreLayer {
   // back out on the next save.
   const {
     capabilities: rawCapabilities,
+    savedView: rawSavedView,
     filterExpression: rawFilterExpression,
     descriptiveMetadata: rawDescriptiveMetadata,
+    derivation: rawDerivation,
     geoarrow: _rawGeoarrow,
+    datasetId: _rawDatasetId,
     ...rest
   } = layer;
   const capabilities = normalizeLayerCapabilities(rawCapabilities);
+  const savedView = supportsServerSavedViews(layer)
+    ? normalizeSavedViewMetadata(rawSavedView)
+    : undefined;
   // Same split for the user-authored catalog metadata: a block that cleans to
   // nothing (every field blank) is dropped rather than round-tripped.
   const descriptiveMetadata = normalizeLayerDescriptiveMetadata(rawDescriptiveMetadata);
+  const derivation = normalizeLayerDerivation(rawDerivation);
   const filterExpression =
     Array.isArray(rawFilterExpression) &&
     rawFilterExpression.length > 0 &&
     validateMapExpression(JSON.stringify(rawFilterExpression), { expectedType: "boolean" }).ok
       ? rawFilterExpression
       : undefined;
+  const rawStyle: Partial<LayerStyle> =
+    layer.style && typeof layer.style === "object" && !Array.isArray(layer.style)
+      ? layer.style
+      : {};
+  const rawLabels =
+    rawStyle.labels && typeof rawStyle.labels === "object" && !Array.isArray(rawStyle.labels)
+      ? rawStyle.labels
+      : undefined;
+
   // Batches are runtime caches. A hydrated batch cannot be verified against
-  // the saved GeoJSON, so always discard it to avoid rendering stale data.
+  // the saved GeoJSON, so the `geoarrow` batch split off above is always
+  // discarded to avoid rendering stale data.
   return {
     ...rest,
-    style: { ...DEFAULT_LAYER_STYLE, ...layer.style },
+    style: {
+      ...DEFAULT_LAYER_STYLE,
+      ...rawStyle,
+      labels: { ...DEFAULT_LAYER_STYLE.labels, ...rawLabels },
+    },
     visible: layer.visible ?? true,
-    opacity: layer.opacity ?? 1,
+    opacity: clampOpacity(layer.opacity, 1),
     metadata: layer.metadata ?? {},
     source: layer.source ?? {},
     ...(capabilities ? { capabilities } : {}),
+    ...(savedView ? { savedView } : {}),
     ...(filterExpression ? { filterExpression } : {}),
     ...(descriptiveMetadata ? { descriptiveMetadata } : {}),
+    ...(derivation ? { derivation } : {}),
   };
 }
 
@@ -2111,6 +2267,7 @@ export function projectFromStore(state: {
   basemapVisible: boolean;
   basemapOpacity: number;
   blankBackgroundColor?: string | null;
+  basemapLabelLanguage?: string;
   layers: GeoLibreLayer[];
   selectedLayerId?: string | null;
   layerGroups?: LayerGroup[];
@@ -2123,6 +2280,7 @@ export function projectFromStore(state: {
   processingHistory?: ProcessingRun[] | null;
   obia?: Record<string, unknown> | null;
   widgets?: DashboardWidget[] | null;
+  appParameters?: AppParameter[] | null;
   bookmarks?: ProjectBookmark[] | null;
   bookmarkGroups?: ProjectBookmarkGroup[] | null;
   dashboardColumns?: number;
@@ -2152,6 +2310,7 @@ export function projectFromStore(state: {
   const processingHistory = normalizeProcessingHistory(state.processingHistory);
   const obia = normalizeObiaWorkbench(state.obia);
   const widgets = normalizeWidgets(state.widgets);
+  const appParameters = normalizeAppParameters(state.appParameters);
   const comments = normalizeProjectComments(state.comments);
   const interaction = normalizeProjectInteraction(state.interaction);
   // Persist a non-default column count only; a default-layout dashboard (or a
@@ -2189,6 +2348,9 @@ export function projectFromStore(state: {
     basemapVisible: state.basemapVisible,
     basemapOpacity: state.basemapOpacity,
     ...(state.blankBackgroundColor ? { blankBackgroundColor: state.blankBackgroundColor } : {}),
+    ...(state.basemapLabelLanguage && state.basemapLabelLanguage !== DEFAULT_BASEMAP_LABEL_LANGUAGE
+      ? { basemapLabelLanguage: state.basemapLabelLanguage }
+      : {}),
     layers: layers.map(prepareLayerForSave),
     ...(selectedLayerId !== undefined ? { selectedLayerId } : {}),
     ...(layerGroups.length > 0 ? { layerGroups } : {}),
@@ -2202,6 +2364,7 @@ export function projectFromStore(state: {
     ...(processingHistory ? { processingHistory } : {}),
     ...(obia ? { obia } : {}),
     ...(widgets ? { widgets } : {}),
+    ...(appParameters ? { appParameters } : {}),
     ...bookmarkFields(state.bookmarks, state.bookmarkGroups),
     ...(dashboardColumns !== DEFAULT_DASHBOARD_COLUMNS ? { dashboardColumns } : {}),
     ...(persistGrid
@@ -2423,6 +2586,22 @@ function prepareLayerForSave(layer: GeoLibreLayer): GeoLibreLayer {
     layer = rest;
   }
 
+  // A plain GeoJSON layer whose features were fetched from its `source.data` /
+  // `source.url` on restore saves the reference it was opened with, not the
+  // fetched copy, so the file stays as small as the one that was opened and
+  // the next open fetches current data. An edit replaces the collection, so
+  // edited features are no longer "fetched" and are embedded like any other.
+  // Unless the reference carries a credential: Save redacts it from the URL
+  // (redactProjectCredentials), so the reopened file could not fetch the data
+  // again and would come back empty. Keep the features, as WFS does above.
+  const referenceCarriesCredentials = [layer.source.data, layer.source.url].some(
+    (value) => typeof value === "string" && redactUrlCredentials(value) !== value,
+  );
+  if (layer.geojson && isFetchedGeoJson(layer.geojson) && !referenceCarriesCredentials) {
+    const { geojson: _geojson, ...rest } = layer;
+    layer = rest;
+  }
+
   if (layer.type === "wms") {
     const tiles = layer.source.tiles;
     if (!Array.isArray(tiles)) return layer;
@@ -2523,6 +2702,7 @@ export function applyProjectToStore(project: GeoLibreProject): {
   basemapVisible: boolean;
   basemapOpacity: number;
   blankBackgroundColor: string | null;
+  basemapLabelLanguage: string;
   layers: GeoLibreLayer[];
   layerGroups: LayerGroup[];
   preferences: ProjectPreferences;
@@ -2534,6 +2714,7 @@ export function applyProjectToStore(project: GeoLibreProject): {
   processingHistory: ProcessingRun[];
   obiaWorkbench: Record<string, unknown> | null;
   widgets: DashboardWidget[];
+  appParameters: AppParameter[];
   bookmarks: ProjectBookmark[];
   bookmarkGroups: ProjectBookmarkGroup[];
   dashboardColumns: number;
@@ -2564,12 +2745,13 @@ export function applyProjectToStore(project: GeoLibreProject): {
   );
   const basemapStyleUrl = project.basemapStyleUrl;
   const basemapVisible = project.basemapVisible ?? true;
-  const basemapOpacity = project.basemapOpacity ?? 1;
+  const basemapOpacity = clampOpacity(project.basemapOpacity, 1);
   const blankBackgroundColor = normalizeBlankBackgroundColor(project.blankBackgroundColor);
+  const basemapLabelLanguage = normalizeBasemapLabelLanguage(project.basemapLabelLanguage);
   // Reconcile the (possibly hand-edited or programmatic) grid so the store's
   // invariant `secondaryMapViews.length === rows * cols - 1` always holds.
   const mapView = normalizeMapViewState(project.mapView);
-  const { mapLayout, secondaryMapViews } = resolveMapGrid(
+  const { mapLayout, secondaryMapViews: rawSecondaryMapViews } = resolveMapGrid(
     normalizeMapLayout(project.mapLayout),
     normalizeSecondaryMapViews(project.secondaryMapViews),
     { mapView },
@@ -2583,6 +2765,7 @@ export function applyProjectToStore(project: GeoLibreProject): {
   const legend = normalizeLegendConfig(project.legend) ?? {
     ...DEFAULT_LEGEND_CONFIG,
   };
+  const rawStorymap = normalizeStoryMap(project.storymap);
 
   const allReferencedIds = new Set<string>();
   for (const w of widgets) allReferencedIds.add(w.layerId);
@@ -2599,6 +2782,17 @@ export function applyProjectToStore(project: GeoLibreProject): {
       if (!key.startsWith("custom:")) allReferencedIds.add(key);
     }
   }
+  for (const pane of rawSecondaryMapViews) {
+    for (const id of Object.keys(pane.layerVisibility)) {
+      allReferencedIds.add(id);
+    }
+  }
+  if (rawStorymap) {
+    for (const chapter of rawStorymap.chapters) {
+      for (const change of chapter.onChapterEnter) allReferencedIds.add(change.layerId);
+      for (const change of chapter.onChapterExit) allReferencedIds.add(change.layerId);
+    }
+  }
 
   const orphanIds = new Set([...allReferencedIds].filter((id) => !existingLayerIds.has(id)));
 
@@ -2608,6 +2802,12 @@ export function applyProjectToStore(project: GeoLibreProject): {
     orphanIds.size > 0 ? scrubCommentsForRemovedLayers(comments, orphanIds) : comments;
   const scrubbedLegend =
     orphanIds.size > 0 ? scrubLegendForRemovedLayers(legend, orphanIds) : legend;
+  const secondaryMapViews =
+    orphanIds.size > 0
+      ? scrubSecondaryPaneLayerVisibility(rawSecondaryMapViews, orphanIds)
+      : rawSecondaryMapViews;
+  const storymap =
+    orphanIds.size > 0 ? scrubStorymapLayerRefs(rawStorymap, orphanIds) : rawStorymap;
   const bookmarkGroups = normalizeBookmarkGroups(project.bookmarkGroups);
   // The composer's data/atlas blocks name a layer directly rather than through
   // `allReferencedIds`, so they are scrubbed against the surviving layer set.
@@ -2623,17 +2823,19 @@ export function applyProjectToStore(project: GeoLibreProject): {
     basemapVisible,
     basemapOpacity,
     blankBackgroundColor,
+    basemapLabelLanguage,
     layers: normalizedLayers,
     layerGroups,
     preferences: normalizeProjectPreferences(project.preferences),
     projectPlugins: normalizeProjectPlugins(project.plugins),
     legend: scrubbedLegend,
     printLayout,
-    storymap: normalizeStoryMap(project.storymap),
+    storymap,
     models: normalizeModels(project.models) ?? [],
     processingHistory: normalizeProcessingHistory(project.processingHistory) ?? [],
     obiaWorkbench: normalizeObiaWorkbench(project.obia),
     widgets: scrubbedWidgets,
+    appParameters: normalizeAppParameters(project.appParameters) ?? [],
     bookmarkGroups,
     bookmarks: normalizeBookmarks(project.bookmarks, bookmarkGroups),
     dashboardColumns: normalizeDashboardColumns(project.dashboardColumns),

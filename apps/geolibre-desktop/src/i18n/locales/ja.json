@@ -1,16 +1,255 @@
 {
+  "fileDialogs": {
+    "dataImportError": "選択したファイルをインポートできませんでした。",
+    "importedDataCopies_other": "{{count}} 個のファイルを GeoLibre にインポートしました。",
+    "importedDataCopiesDescription": "これらはローカルコピーです。編集したデータは新しいファイルにエクスポートしてください。元のドキュメントは変更されません。",
+    "shareClosed": "{{fileName}} の共有シートを閉じました。",
+    "shareClosedDescription": "共有先が表示されなかった場合は、代わりにファイルを直接ダウンロードできます。",
+    "downloadInstead": "代わりにダウンロード"
+  },
   "mcpPreview": {
+    "content": {
+      "pmtilesUnreadable": "このプレビューで読み取れるアーカイブレイヤーではありません",
+      "layer": "レイヤー「{{name}}」({{kind}}): {{reason}}。",
+      "cogPreview": "レイヤー「{{name}}」({{kind}}): ダウンサンプリングされたプレビュー画像として表示されています。識別は使用できません。",
+      "arcgisAuthRequired": "このプレビューではサポートされていない ArcGIS 認証が必要です",
+      "arcgisPortalUnsupported": "ArcGIS ポータルアイテムはこのプレビューではサポートされていません",
+      "arcgisRawTilesUnsupported": "未加工のタイル化 ArcGIS 画像キャッシュには ArcGIS レンダラーが必要です",
+      "arcgisFeatureLayerIdRequired": "ArcGIS FeatureServer の URL は特定のレイヤーを指す必要があります (例: /FeatureServer/0)",
+      "arcgisUnsupportedService": "この ArcGIS サービスタイプはこのプレビューではサポートされていません",
+      "arcgisInvalidStyle": "ArcGIS ベクタータイルスタイルに、サポートされていないソースまたは非公開のソースが含まれています",
+      "remoteGeoJsonCredentials": "認証情報やトークンが埋め込まれたリモート GeoJSON の URL は、このプレビューではサポートされていません",
+      "desktopLocalSource": "デスクトップのローカルソースが必要です",
+      "missingTileSourceUrl": "タイルソースの URL がありません",
+      "graticuleFallback": "有効な経緯線網 ({{gridType}}) は、このプレビューでは地理座標の緯度経度グリッドとして表示されます。",
+      "graticuleLabelsUnavailable": "現在の地図スタイルにテキストグリフがないため、経緯線網のラベルは非表示です。",
+      "graticuleSpacingCoarsened": "プレビューの線数上限に収めるため、経緯線網の間隔を {{requested}}° から {{effective}}° に広げました。",
+      "unrenderedPlugins": "有効なプラグインの一部がこのプレビューに読み込まれていません: {{plugins}}。",
+      "unrenderedControls": "設定済みの地図コントロールの一部がこのプレビューに表示されていません: {{controls}}。"
+    },
+    "remoteGeoJson": {
+      "noPublicUrl": "この GeoJSON レイヤーには公開 HTTP(S) URL がありません。",
+      "invalidJson": "リモート GeoJSON の応答は、有効な GeoJSON の FeatureCollection、Feature、または Geometry ではありません。",
+      "tooManyFeatures": "リモート GeoJSON レイヤーのフィーチャが {{limit}} 件を超えています。GeoLibre でプロジェクトを開いて表示してください。",
+      "elevationUnsupported": "リモート GeoJSON レイヤーは、deck.gl レンダラーが必要な 3D 標高座標を使用しています。"
+    },
+    "arcgis": {
+      "noPublicUrl": "この ArcGIS レイヤーには公開 HTTP(S) サービス URL がありません。",
+      "serviceError": "ArcGIS サービスがエラーを返しました: {{message}}。",
+      "authError": "ArcGIS サービスには認証が必要ですが、このプレビューではサポートされていません。",
+      "invalidMetadata": "ArcGIS サービスのメタデータが無効か、読み取れません。",
+      "invalidStyle": "ArcGIS ベクタータイルスタイルをこのプレビューでレンダリングできませんでした。",
+      "truncatedFeatures": "レイヤー「{{name}}」: ArcGIS FeatureServer の最初の {{count}} 件のフィーチャを表示しています。"
+    },
+    "cog": {
+      "byteRangesOnly": "COG プレビューはバイト範囲のみを読み取ります。",
+      "byteBudget": "COG プレビューは {{limit}} MiB を要求した時点で停止しました。GeoLibre でプロジェクトを開いて表示してください。",
+      "noPublicUrl": "この COG レイヤーには公開 URL がありません。",
+      "affineUnsupported": "このプレビューでは、回転、歪み、または反転した COG を配置できません。GeoLibre で開いてください。",
+      "noCrs": "この COG には座標参照系が宣言されていないため、プレビューで配置できません。",
+      "unsupportedCrs": "この COG は EPSG:{{crs}} を使用しています。このプレビューは EPSG:4326 と EPSG:3857 のラスターのみ配置できます。",
+      "overviewTooLarge": "プレビューできるほど小さいオーバービューがこの COG にありません。オーバービューを追加するか、GeoLibre で開いてください。",
+      "noMatchingMask": "このプレビューレベルに一致する透明度マスクが COG にありません。",
+      "maskTooLarge": "COG の透明度マスクが大きすぎて、このプレビューではデコードできません。マスクのオーバービューを追加するか、GeoLibre で開いてください。"
+    },
+    "pmtiles": {
+      "unsupportedTiles": "この PMTiles のタイル形式はプレビューでサポートされていません。",
+      "metadataTooLarge": "PMTiles のメタデータがこのプレビューには大きすぎます。GeoLibre でプロジェクトを開いてください。",
+      "missingLayers": "この PMTiles アーカイブにはベクターのソースレイヤー名が宣言されていません。プロジェクトで指定するか、GeoLibre で開いてください。",
+      "tooManyLayers": "この PMTiles アーカイブが宣言しているソースレイヤーが多すぎてプレビューできません。GeoLibre で開いてください。",
+      "invalidLayer": "この PMTiles アーカイブに無効なソースレイヤー名が宣言されています。",
+      "conflictingLayers": "このプレビューでは PMTiles のソースレイヤー名が競合しています。GeoLibre で開いてください。",
+      "blockTooLarge": "PMTiles のデータブロックがこのプレビューには大きすぎます。GeoLibre でプロジェクトを開いてください。",
+      "invalidDirectory": "この PMTiles アーカイブのディレクトリが無効です。",
+      "directoryTooLarge": "PMTiles のディレクトリがこのプレビューには大きすぎます。GeoLibre でプロジェクトを開いてください。",
+      "unsupportedCompression": "この PMTiles の圧縮方式はプレビューでサポートされていません。",
+      "archiveUnavailable": "同意済みの PMTiles アーカイブは利用できなくなりました。"
+    },
+    "render": {
+      "canvasFailed": "プレビューで COG 画像用のキャンバスを作成できませんでした。",
+      "encodeFailed": "プレビューで COG 画像をエンコードできませんでした。",
+      "imageUnavailable": "COG プレビュー画像は利用できなくなりました。",
+      "unknownColormap": "レイヤー「{{name}}」: カラーマップ「{{colormap}}」はこのプレビューでは利用できないため、グレースケールで表示しています。",
+      "registrationFailed": "レイヤー「{{name}}」を登録できませんでした。他のレイヤーは引き続き表示されます。"
+    },
     "networkConsent": {
       "previewLabel": "GeoLibre 地図プレビュー",
       "title": "地図の接続を許可しますか？",
       "description": "接続する前に、この地図が必要とする外部サーバーを確認してください。",
+      "reviewTitle": "ブロックされた接続を確認しますか？",
+      "reviewDescription": "これらの外部サーバーは、このプレビューで先にブロックされました。不足している地図データを再読み込みするには許可してください。",
       "servers_other": "{{count}} 件のサーバー",
       "privacy": "リクエストは GeoLibre Python サーバーから送信されます。これらのサーバーにはそのマシンの IP アドレスが見えますが、ブラウザーの IP アドレスとは異なる場合があります。",
       "scope": "公開サーバーのみです。承認はこのプレビューにのみ適用されます。",
       "allowed": "許可",
       "blocked": "ブロック",
       "allowAll": "すべて許可",
-      "blockAll": "すべてブロック"
+      "allowBlocked": "ブロックを許可",
+      "blockAll": "すべてブロック",
+      "keepBlocked": "ブロックを維持",
+      "invalidByteRange": "プレビューのバイト範囲が無効です。",
+      "unexpectedByteRange": "サーバーが異なるバイト範囲を返しました。PMTiles または COG レイヤーをプレビューするには、GeoLibre MCP サーバーを更新してください。",
+      "excessRangeBytes": "サーバーがプレビューの要求より多くのバイトを返しました。",
+      "invalidJsonResource": "サーバーのリソースが有効な JSON ではありません。公開リソースの URL を確認してください。"
+    },
+    "toolbar": {
+      "landmark": "地図の検査ツール",
+      "mapLandmark": "インタラクティブマップ",
+      "previewLandmark": "GeoLibre マッププレビュー",
+      "layers": "レイヤー",
+      "layersCount": "レイヤー ({{count}})",
+      "legend": "凡例",
+      "bookmarks": "ブックマーク",
+      "bookmarksCount": "ブックマーク ({{count}})",
+      "resetView": "表示をリセット",
+      "saveView": "表示を保存",
+      "saveLayers": "レイヤーを保存",
+      "saveChanges": "変更を保存",
+      "saving": "保存中…",
+      "notices": "通知",
+      "connections": "接続"
+    },
+    "bookmarks": {
+      "title": "ブックマーク",
+      "close": "ブックマークを閉じる",
+      "empty": "このプロジェクトには保存されたブックマークがありません。",
+      "jumpTo": "ブックマーク {{name}} に移動",
+      "untitled": "無題のブックマーク",
+      "zoomLabel": "z{{zoom}}",
+      "announcedJumped": "地図の表示をブックマーク「{{name}}」に移動しました。"
+    },
+    "controls": {
+      "coordinatesRegion": "ポインターの座標",
+      "coordinatesFormat": "{{lng}}, {{lat}}"
+    },
+    "layers": {
+      "title": "レイヤー",
+      "readOnlyHint": "読み取り専用プレビュー",
+      "explicitSaveHint": "保存するまではプレビューのみ",
+      "close": "レイヤーパネルを閉じる",
+      "empty": "このプロジェクトにはレイヤーがありません。",
+      "toggleVisibility": "{{name}} の表示を切り替え",
+      "zoomToLayer": "{{name}} にズーム",
+      "noBounds": "{{name}} の範囲を取得できません",
+      "unsupported": "未描画",
+      "unsupportedReason": "未描画: {{reason}}",
+      "saveVisibility": "表示設定を保存",
+      "editStyle": "{{name}} のスタイルを編集",
+      "unsavedStyleBadge": "編集済み",
+      "styleTitle": "スタイル",
+      "opacity": "不透明度",
+      "fillColor": "塗りつぶしの色",
+      "fillOpacity": "塗りつぶしの不透明度",
+      "strokeColor": "線の色",
+      "strokeWidth": "線の幅",
+      "strokeOpacity": "線の不透明度",
+      "circleRadius": "ポイントの半径",
+      "applyStyle": "スタイルを適用",
+      "applyingStyle": "適用中…",
+      "resetStyle": "リセット",
+      "announcedShown": "レイヤー「{{name}}」を表示しました。",
+      "announcedHidden": "レイヤー「{{name}}」を非表示にしました。",
+      "announcedZoomed": "レイヤー「{{name}}」にズームしました。",
+      "announcedResetView": "地図の表示を保存済みのカメラにリセットしました。",
+      "announcedStyleApplied": "レイヤー「{{name}}」のスタイル変更を保存しました。",
+      "announcedStyleReset": "レイヤー「{{name}}」のローカルなスタイル変更をリセットしました。",
+      "types": {
+        "geojson": "GeoJSON",
+        "raster": "ラスター",
+        "xyz": "XYZ タイル",
+        "wms": "WMS",
+        "wmts": "WMTS",
+        "vector-tiles": "ベクタータイル",
+        "image": "画像",
+        "pmtiles": "PMTiles",
+        "cog": "COG",
+        "mbtiles": "MBTiles",
+        "video": "動画",
+        "lidar": "LiDAR",
+        "3d-tiles": "3D Tiles",
+        "zarr": "Zarr",
+        "arcgis": "ArcGIS",
+        "gaussian-splat": "ガウシアンスプラット",
+        "vector-file": "ベクターファイル",
+        "duckdb-query": "DuckDB",
+        "deckgl-viz": "deck.gl",
+        "other": "レイヤー"
+      }
+    },
+    "legend": {
+      "title": "凡例",
+      "close": "凡例パネルを閉じる",
+      "collapse": "凡例を折りたたむ",
+      "expand": "凡例を展開",
+      "empty": "表示中のレイヤーに凡例項目がありません。",
+      "low": "低",
+      "high": "高",
+      "other": "その他",
+      "colorbarAria": "カラーバー {{label}}、{{min}} から {{max}}",
+      "colorbarDefaultLabel": "連続スケール"
+    },
+    "feature": {
+      "regionLabel": "フィーチャのプロパティ",
+      "close": "フィーチャのポップアップを閉じる",
+      "pager": "{{current}} / {{total}}",
+      "previous": "前のフィーチャ",
+      "next": "次のフィーチャ",
+      "noAttributes": "属性なし",
+      "emptyValue": "null",
+      "emptyString": "(空)",
+      "trueValue": "true",
+      "falseValue": "false",
+      "coordinates": "座標",
+      "fieldColumn": "フィールド",
+      "valueColumn": "値",
+      "idLabel": "ID",
+      "shareWithAi": "AI と共有",
+      "sharedWithAi": "共有済み",
+      "askAi": "AI に質問",
+      "askAiPrompt": "レイヤー「{{layer}}」で選択されたフィーチャ「{{title}}」について教えてください。",
+      "shareUnsupported": "このホストは、マッププレビューからのコンテキスト更新を受け付けません。",
+      "hostRejectedMessage": "ホストがメッセージを拒否しました。",
+      "shareFailed": "フィーチャのコンテキストを共有できませんでした: {{message}}",
+      "announcedShared": "{{layer}} のフィーチャ「{{title}}」を AI と共有しました。",
+      "announcedAsked": "{{layer}} のフィーチャ「{{title}}」を AI に送信しました。",
+      "announced": "{{layer}} のフィーチャ {{current}} / {{total}} を表示中: {{title}}。"
+    },
+    "status": {
+      "regionLabel": "プレビューのステータスと通知",
+      "loadingProject": "プロジェクトを読み込み中…",
+      "loadingResources": "地図リソースを読み込み中…",
+      "blockedSummary_other": "外部接続をブロックしました ({{count}} 台のサーバー)。",
+      "reviewConnections": "接続を確認",
+      "retry": "再試行",
+      "retrying": "失敗した地図リソースを再試行中…",
+      "failuresSummary_other": "{{count}} 件の読み込み失敗",
+      "failureCount_other": "{{count}} 件の失敗",
+      "notesSummary_other": "{{count}} 件のプレビュー通知",
+      "showDetails": "詳細を表示",
+      "hideDetails": "詳細を非表示",
+      "dismiss": "通知を閉じる",
+      "dismissNotice": "閉じる",
+      "reloadProject": "プロジェクトを再読み込み",
+      "staleProjectSummary": "プロジェクトがディスク上で変更されました。保存する前に再読み込みしてください。",
+      "savedCamera": "地図の表示をプロジェクトに保存しました。",
+      "savedVisibility": "レイヤーの表示設定をプロジェクトに保存しました。",
+      "savedCameraAndVisibility": "地図の表示とレイヤーの表示設定をプロジェクトに保存しました。",
+      "savedStyle": "「{{name}}」のスタイル変更を保存しました。",
+      "saveFailed": "変更を保存できませんでした: {{message}}",
+      "writeRequestFailed": "書き込みリクエストに失敗しました。",
+      "unexpectedSaveResponse": "サーバーが予期しない保存応答を返しました。",
+      "announcedAllowed": "ブロックされた接続を許可しました。地図リソースを再読み込みしています。",
+      "announcedKeptBlocked": "外部接続はブロックされたままです。"
+    },
+    "errors": {
+      "getMapPreviewFailed": "get_map_preview に失敗しました",
+      "invalidPreviewSession": "サーバーが無効なプレビューセッションを返しました。プレビューを開き直すか、GeoLibre MCP サーバーを更新してください。",
+      "loadPreviewFailed": "プレビューを読み込めませんでした: {{message}}",
+      "showMapFailed": "show_map に失敗しました",
+      "invalidProjectSummary": "ツールが無効なプロジェクトサマリーを返しました。",
+      "missingProjectPath": "ツールの結果にプロジェクトパスが含まれていませんでした。",
+      "noServerTools": "このホストはプレビューからサーバーツールを呼び出せないため、地図データを読み込めません。サーバーツールに対応したホストでこのビューを開き直してください。",
+      "hostConnectFailed": "プレビューホストに接続できませんでした: {{message}}"
     }
   },
   "projectHistory": {
@@ -74,7 +313,8 @@
       "restoreLayer": "このレイヤーを復元",
       "restoreLayerAria": "このスナップショットからレイヤー {{name}} を復元",
       "layerRestored": "「{{name}}」を復元しました。元に戻すには「元に戻す」を使用してください。",
-      "restoreLayerError": "スナップショットからこのレイヤーを復元できませんでした。"
+      "restoreLayerError": "スナップショットからこのレイヤーを復元できませんでした。",
+      "restoreLayerRedrawError": "「{{name}}」を復元しましたが、地図に描画できませんでした。"
     }
   },
   "browser": {
@@ -145,6 +385,12 @@
     "noChangelog": "リリースノートは利用できません。詳細はダウンロードページをご覧ください。",
     "stepsTitle": "更新方法",
     "download": "アップデートをダウンロード",
+    "installSigned": "アップデートをダウンロードしてインストール",
+    "installingSigned": "アップデートをインストール中…",
+    "installSignedError": "署名付きアップデートを自動的にインストールできませんでした。",
+    "noSignedUpdateAvailable": "現在、利用可能な署名付きアップデートはありません。",
+    "confirmInstall": "GeoLibre は署名付きアップデートをダウンロードし、完了後に自動的に再起動します。続行しますか？",
+    "confirmInstallDirty": "未保存のプロジェクトの変更があり、アップデートをインストールするために GeoLibre を再起動すると失われます。それでも続行しますか？",
     "steps": {
       "download": "ダウンロードページからお使いのプラットフォーム用インストーラーをダウンロードしてください。",
       "install": "インストーラーを実行します。ローカルのプロジェクト、設定、APIキーはそのまま保持されます。",
@@ -253,7 +499,13 @@
     "policySideloadDisabled": "デプロイポリシーにより、プラグインのサイドロードは無効になっています。",
     "policyBlocked": "プラグイン「{{pluginId}}」はデプロイポリシーによってブロックされています。",
     "policyBlocklisted": "プラグイン「{{pluginId}}」はプラグインレジストリによってブロックされました: {{reason}}",
-    "policyNotAllowed": "プラグイン「{{pluginId}}」はデプロイポリシーで許可されていません。"
+    "policyNotAllowed": "プラグイン「{{pluginId}}」はデプロイポリシーで許可されていません。",
+    "reloadArchiveAria": "{{name}} を再読み込み",
+    "capabilitiesAdvisory": "プラグイン自身による宣言であり、強制されません。",
+    "reloadedArchive": "プラグイン「{{id}}」を再読み込みしました。",
+    "reloadNotFound": "プラグイン「{{pluginId}}」をアーカイブから再読み込みできませんでした。",
+    "reloadConflict": "別のソースが同じ ID を提供しているため、プラグイン「{{pluginId}}」を再読み込みできませんでした。",
+    "reloadReactivateFailed": "プラグイン「{{pluginId}}」は再読み込みされましたが、再度有効化できませんでした。"
   },
   "viewState": {
     "panelTitle": "情報"
@@ -269,13 +521,18 @@
     "partialData": "一部のサンプルに地形データがありませんでした",
     "heading": "方位",
     "finalHeading": "最終方位",
-    "bodyNote": "計測対象: {{body}}（球体近似）"
+    "bodyNote": "計測対象: {{body}}"
   },
   "statusBar": {
+    "coords": "座標",
     "elevation": "標高",
     "elevationLong": "標高",
     "cameraAltitude": "視点高度",
     "cameraAltitudeLong": "海面からのカメラ高度",
+    "zoom": "ズーム",
+    "bearing": "方位",
+    "pitch": "傾き",
+    "bbox": "範囲",
     "coordinateFormat": {
       "dd": "十進度",
       "dms": "度分秒",
@@ -289,6 +546,77 @@
     "autosavePaused": "自動保存一時停止中",
     "autosaveUnavailable": "自動保存オフ",
     "autosaveUnavailableDetail": "自動保存はオフです。このブラウザーがローカルストレージ (IndexedDB) をブロックしているため（一部のプライベートウィンドウで発生します）、プロジェクト履歴とクラッシュ復旧は保持されません。作業内容を残すには、プロジェクトをディスクに保存してください。"
+  },
+  "editOutbox": {
+    "status_other": "同期待ちの編集 {{count}} 件",
+    "statusReview_other": "確認が必要な編集 {{count}} 件",
+    "statusOffline": "オフライン",
+    "statusUnreadable": "キュー内の編集を読み取れません",
+    "title": "保留中の編集",
+    "description": "リモートソースに保存された編集は、ソースに反映されるまでここで待機します。再読み込みや再起動後も保持され、接続が回復すると自動的に同期されます。",
+    "notDurable": "このブラウザーはセッション間でデータを保持していないため、ページを閉じるか再読み込みするとキュー内の編集は失われます。",
+    "storageUnreadable": "以前のセッションでキューに入れられた編集を、このデバイスのストレージから読み取れませんでした ({{error}})。編集は保存されたままですが、ストレージが再び読み取れるようになるまで同期できません。新しい編集はこのセッションでのみ保持されます。",
+    "errors": {
+      "postgisNoConnection": "このテーブルに使用できる PostgreSQL 接続がありません。データを追加 > PostgreSQL で再接続してから、もう一度同期してください。",
+      "arcgisLayerClosed": "キュー内の編集を同期するには、この ArcGIS レイヤーを含むプロジェクトを開いてください。開くと自動的に同期されます。",
+      "arcgisTargetMismatch": "このレイヤーはキュー内の編集とは異なる ArcGIS サービスを指しているため、編集は送信されませんでした。編集を破棄するか、レイヤーを元のサービスに戻してください。",
+      "geolensNotConnected": "キュー内の編集を同期するには、GeoLens パネルで API キーを使ってこの GeoLens サーバーに接続してください。",
+      "geopackageUnreachable": "GeoPackage に接続できません (ドライブまたはネットワーク共有は接続されていますか？)。復旧すると編集が同期されます。",
+      "geopackageNoRowIds": "GeoPackage の行 ID を読み取れなかったため、編集を行に安全に対応付けられません。",
+      "geopackageEmpty": "保存すると GeoPackage レイヤーのフィーチャがなくなってしまうため、保存できません。"
+    },
+    "offlineNotice": "オフラインです。キュー内の編集は、接続が回復すると自動的に同期されます。",
+    "empty": "同期待ちの編集はありません。",
+    "counts": "新規 {{inserted}} 件、変更 {{updated}} 件、削除 {{deleted}} 件",
+    "backend": {
+      "postgis": "PostGIS",
+      "arcgis": "ArcGIS",
+      "geolens": "GeoLens",
+      "geopackage": "GeoPackage"
+    },
+    "entryStatus": {
+      "pending": "同期待ち",
+      "syncing": "同期中…",
+      "conflict": "確認が必要",
+      "error": "失敗"
+    },
+    "nextRetry": "次の再試行: {{time}}",
+    "lastError": "直前のエラー: {{error}}",
+    "syncNow": "今すぐ同期",
+    "review_other": "競合 {{count}} 件を確認",
+    "discard": "破棄",
+    "discardConfirm": "キュー内の編集を破棄しますか？ソースの現在のデータは変更されません。",
+    "conflictsTitle": "競合を確認: {{target}}",
+    "conflictsDescription": "これらのフィーチャは、読み込んだ後にソース側でも変更されています。それぞれについて、保持するバージョンを選択してください。後で決めるフィーチャはキューに残ります。",
+    "conflictReason": {
+      "remoteChanged": "ソースで変更済み",
+      "remoteDeleted": "ソースで削除済み"
+    },
+    "feature": "フィーチャ {{key}}",
+    "mineDeleted": "このフィーチャを削除しました。",
+    "theirsDeleted": "ソースにこのフィーチャはもうありません。自分の変更を保持すると、再び追加されます。",
+    "attribute": "属性",
+    "mine": "自分",
+    "theirs": "ソース",
+    "geometryDiffers": "形状または位置が異なります。",
+    "keepMine": "自分を保持",
+    "keepMineDelete": "それでも削除",
+    "keepTheirs": "ソースを保持",
+    "skip": "後で決める",
+    "allMine": "すべて自分を保持",
+    "allTheirs": "すべてソースを保持",
+    "apply_other": "{{count}} 件の選択を適用して同期",
+    "back": "戻る",
+    "save": {
+      "synced": "{{target}} に同期しました: 挿入 {{inserted}} 件、更新 {{updated}} 件、削除 {{deleted}} 件。",
+      "conflicts_other": "{{count}} 件のフィーチャがソース側でも変更されています。ステータスバーの「保留中の編集」で確認してください。",
+      "queued_other": "{{target}} に接続できないため、{{count}} 件の編集をキューに入れました。接続が回復すると自動的に同期されます。{{error}}",
+      "failed": "{{target}} に同期できませんでした。編集はステータスバーの「保留中の編集」にキューされたままです。{{error}}",
+      "busy": "{{target}} への同期はすでに実行中です。完了してからもう一度お試しください。",
+      "noChanges": "{{target}} に保存する変更はありません。",
+      "layerGone": "レイヤーがプロジェクトに存在しなくなったため、何も保存されませんでした。",
+      "reloaded": "前回の同期でレイヤーを更新できなかったため、テーブルからレイヤーを再読み込みしました。内容を確認して、もう一度保存してください。"
+    }
   },
   "fileNamePrompt": {
     "title": "名前を付けて保存",
@@ -352,6 +680,10 @@
     "description": "OpenFreeMap または Protomaps の背景、空白の背景、MapLibre スタイル URL のいずれかを選択します。",
     "descriptionNoProtomaps": "OpenFreeMap の背景、空白の背景、MapLibre スタイル URL のいずれかを選択します。",
     "applyCustom": "適用",
+    "labelLanguage": "ラベルの言語",
+    "labelLanguageAuto": "インターフェースの言語",
+    "labelLanguageStyle": "ベースマップスタイルのまま",
+    "labelLanguageHint": "ベクターベースマップ上の地名です。この言語の名前がない場所は、ベースマップ本来のラベルのままになります。",
     "invalidUrl": "有効なHTTPまたはHTTPSのスタイルURLを入力してください。",
     "sectionMoon": "月",
     "sectionMars": "火星",
@@ -451,9 +783,17 @@
         "label": "GPXレイヤーを追加",
         "description": "GPXのウェイポイント、ルート、トラックを1つ以上のベクターレイヤーとして追加します。"
       },
+      "geopdf": {
+        "label": "GeoPDF レイヤーを追加",
+        "description": "ジオリファレンスされた PDF (GeoPDF) の地図フレームを画像レイヤーとして追加し、含める PDF レイヤーを選択します。"
+      },
       "landxml": {
         "label": "LandXMLレイヤーを追加",
         "description": "LandXMLのTINサーフェス、平面線形、縦断メタデータ、測量点を、元のCRSから再投影してインポートします。"
+      },
+      "cityjson": {
+        "label": "CityJSONレイヤーを追加",
+        "description": "CityJSON 1.1または2.0の都市モデルを、3Dサーフェスとして、または高さまで押し出したオブジェクトのフットプリントとしてインポートします。"
       },
       "indoorgml": {
         "label": "IndoorGMLレイヤーを追加",
@@ -528,8 +868,12 @@
         "description": "元のスタイル、オーバーレイ、ネットワークリンクを保持して KML または KMZ を地球儀に読み込みます。"
       },
       "wcs": {
-        "description": "WCS 1.0.0サービスから数値GeoTIFFのサブセットを読み込みます。",
+        "description": "WCS 1.0.0 / 2.0.1サービスから数値GeoTIFFのサブセットを読み込みます。",
         "label": "WCSレイヤー"
+      },
+      "ogcCoverages": {
+        "label": "OGC API - Coverages を追加",
+        "description": "カバレッジコレクションを検出し、GeoTIFF または CoverageJSON の数値サブセットをインポートします。"
       }
     },
     "shared": {
@@ -827,6 +1171,22 @@
       "urlPlaceholder": "https://example.com/route.gpx",
       "layerTypes": "レイヤータイプ"
     },
+    "geopdf": {
+      "defaultName": "GeoPDF",
+      "file": "PDF ファイル",
+      "chooseFile": "PDF を選択…",
+      "noFile": "ファイルが選択されていません",
+      "reading": "PDF を読み込み中…",
+      "skipped": "一度に開ける PDF は 1 つだけです。開かなかったファイル: {{names}}",
+      "hint": "Avenza Maps、USGS、QGIS、ArcGIS、または GeoLibre の印刷レイアウトで作成されたジオリファレンス済み PDF 地図です。追加されるのは地図フレームのみで、余白や凡例は含まれません。",
+      "page": "ページ",
+      "pageOption": "ページ {{page}} / {{total}}",
+      "layers": "含める PDF レイヤー",
+      "errorNoFile": "先に PDF ファイルを選択してください。",
+      "errorNotGeoreferenced": "この PDF には GeoLibre が読み取れるジオリファレンスがありません。サポートされている座標系の地理空間 PDF (ISO 32000) の座標が必要です。",
+      "errorRender": "PDF の地図フレームを地図上にレンダリングできませんでした。",
+      "errorRead": "PDF を読み込めませんでした: {{message}}"
+    },
     "landxml": {
       "defaultName": "LandXML",
       "errorFileMissing": "LandXMLファイルのデータがありません。",
@@ -850,6 +1210,71 @@
       "crsPresetLabel": "一般的な座標系...",
       "crsHelp": "座標がすでにWGS84の経度・緯度である場合のみ空欄にしてください。LandXMLの座標は北距、東距、標高の順に読み取られます。",
       "detectedCoordinateSystem": "LandXMLの座標系: {{value}}"
+    },
+    "cityjson": {
+      "defaultName": "CityJSON",
+      "url": "CityJSONのURL",
+      "file": "CityJSONファイル",
+      "urlPlaceholder": "https://example.com/model.city.json",
+      "summary_other": "{{count}} 件の都市オブジェクト。",
+      "reading": "モデルを読み込み中…",
+      "progress": "モデルを構築中: {{total}} 件中 {{done}} 件のオブジェクト。",
+      "stop": "停止",
+      "display": "表示方法",
+      "displaySurfaces": "3Dサーフェス",
+      "displayFootprints": "押し出したフットプリント",
+      "lod": "詳細度",
+      "lodHighest": "各オブジェクトの最高レベル",
+      "lodValue": "LoD {{lod}}",
+      "materials": "ファイルのマテリアルの色を使用",
+      "lodHelp": "このレベルを持たないオブジェクトは、これより下で最も近いレベル、またはその最低レベルで描画されます。",
+      "crs": "元のCRS",
+      "crsHelp": "空欄のままにすると、ファイルで指定された座標系を使用します。指定がない場合や誤っている場合はEPSGコードを入力してください。",
+      "layer": {
+        "lines": "{{name}}（ライン）",
+        "points": "{{name}}（ポイント）",
+        "terrain": "{{name}} 地形",
+        "water": "{{name}} 水域",
+        "vegetation": "{{name}} 植生",
+        "transport": "{{name}} 交通",
+        "bridge": "{{name}} 橋梁",
+        "tunnel": "{{name}} トンネル",
+        "furniture": "{{name}} 都市設備",
+        "installation": "{{name}} 建物付属物",
+        "opening": "{{name}} ドアと窓",
+        "ground": "{{name}} 地面",
+        "wall": "{{name}} 壁面",
+        "roof": "{{name}} 屋根",
+        "other": "{{name}} その他のサーフェス",
+        "volumes": "{{name}} ボリューム",
+        "flat": "{{name}} サーフェス"
+      },
+      "warning": {
+        "title": "{{name}} に関する注意事項",
+        "titleMany_other": "{{count}} 件の都市モデルに関する注意事項",
+        "instances_other": "{{count}} 件のジオメトリインスタンスを配置できませんでした。",
+        "invalidGeometries_other": "{{count}} 件のジオメトリを読み込めませんでした。",
+        "hulls_other": "{{count}} 件のフットプリントは、点の外形線のみです。",
+        "textures": "ファイルのテクスチャはまだ表示されません。",
+        "invalidObjects_other": "{{count}} 件の都市オブジェクトを読み込めませんでした。",
+        "terrain_other": "{{count}} 件の地形オブジェクトは3Dサーフェスとしてのみ描画されます。",
+        "partials_other": "{{count}} 件のフットプリントが不完全です。",
+        "assumedCrs": "ファイルに座標系の指定がないため、経度・緯度とみなしました。"
+      },
+      "error": {
+        "invalidJson": "このファイルは有効なJSONではありません。",
+        "notCityJson": "このファイルはCityJSONドキュメントではありません。",
+        "version": "CityJSON 1.1と2.0のみサポートしています。",
+        "transform": "このCityJSONファイルには有効なtransformがありません。",
+        "fileMissing": "CityJSONファイルのデータがありません。",
+        "read": "このCityJSONファイルを読み込めませんでした。",
+        "chooseFile": "CityJSONファイルを選択してください。",
+        "url": "CityJSONのURLを入力してください。",
+        "tooLarge": "このCityJSONファイルは200 MBを超えています。",
+        "missingCrs": "このCityJSONファイルには座標系の指定がなく、座標も経度・緯度ではありません。CRSを入力してください。",
+        "unknownCrs": "サポートされていない座標系: {{crs}}",
+        "nothingToDraw": "このCityJSONファイルには描画できるサーフェスやソリッドがありません。"
+      }
     },
     "indoorgml": {
       "defaultName": "IndoorGML",
@@ -919,7 +1344,7 @@
       "crsPresetLabel": "一般的な座標系...",
       "crsHelp": "図面がすでに経度・緯度(WGS84)の場合は空欄のままにしてください。それ以外の場合は、図面の座標系のEPSGコードを入力して再投影します。",
       "elevation3d": "Z値を3Dで描画",
-      "elevation3dHelp": "等高線、3Dポリライン、測量点を地図上に平面で描くのではなく、座標のZ値の高さに描画します。図面に標高が含まれない場合は無視されます。3Dでは識別とフィーチャのハイライトは使用できません。スタイルパネルからいつでも2Dに戻せます。",
+      "elevation3dHelp": "等高線、3Dポリライン、測量点を地図上に平面で描かず、座標のZ値の高さに描画します。図面に標高が含まれない場合は無視されます。MapLibreレンダラーでは識別とフィーチャのハイライトが3Dで機能します。スタイルパネルからいつでも2Dに戻せます。",
       "readError": "このCADファイルを読み込めませんでした。",
       "errorNoLayers": "このCADファイルにはレイヤーが見つかりませんでした。",
       "errorChooseFile": "先にCAD(DXF/DWG)ファイルを選択してください。",
@@ -1120,7 +1545,14 @@
       "geometryColumn": "ジオメトリ列",
       "tableReadOnly": "{{table}} (読み取り専用: 主キーなし)",
       "errorSelectTable": "読み込むテーブルを選択してください。",
-      "errorRuntimeMissing": "処理サーバーにPostGISランタイム(psycopg)がインストールされていません。編集可能なレイヤーを読み込むには、geolibre-serverの'postgis'エクストラをインストールしてください。"
+      "errorRuntimeMissing": "処理サーバーにPostGISランタイム(psycopg)がインストールされていません。編集可能なレイヤーを読み込むには、geolibre-serverの'postgis'エクストラをインストールしてください。",
+      "savedView": "保存済みビュー (サーバーで強制)",
+      "savedViewNone": "なし (テーブル全体)",
+      "savedViewRequiredUnavailable": "このテーブルにはサーバーで構成された保存済みビューが必要ですが、構成されていません。",
+      "savedViewEnforcedHint": "このフィルターはサーバーに保存され、このビューを使用する読み取りと書き込みで強制されます。",
+      "savedViewDiscoveryPending": "選択したテーブルのサーバー構成の保存済みビューを確認中…",
+      "savedViewDiscoveryError": "このテーブルのサーバー構成の保存済みビューを読み込めませんでした。",
+      "savedViewRetry": "保存済みビューの検索を再試行"
     },
     "iceberg": {
       "defaultName": "Iceberg レイヤー",
@@ -1478,14 +1910,29 @@
       "hint": "指定したピクセル数でGeoTIFFをダウンロードします。値はリサンプリングされる場合があります。ダウンロードしたデータを保持するにはラスターを保存してください。",
       "errors": {
         "xml": "サービスが無効なXMLを返しました。",
-        "version": "このデータソースにはWCS 1.0.0が必要です。サービスが未対応の応答を返しました。",
+        "version": "このデータソースにはWCS 1.0.0 / 2.0.1が必要です。サービスが未対応の応答を返しました。",
         "empty": "一致するカバレッジはありません。",
         "format": "カバレッジはGeoTIFF出力を提供していません。",
         "size": "1〜4096ピクセルの寸法を選択してください。ダウンロードは128 MBまでです。",
         "metadata": "サービスが GeoLibre で読み込める量を超えるメタデータを返しました。メタデータの応答は 32 MB までです。",
         "response": "サービスが有効なGeoTIFFを返しませんでした。",
         "bounds": "有効な範囲を入力してください: 西/東は−180〜180、南/北は−90〜90で、西<東かつ南<北とします。",
-        "url": "WCSサービスのURLを入力してください。"
+        "url": "WCSサービスのURLを入力してください。",
+        "grid": "このカバレッジには、対応する2次元の正規格子とWCSのスケーリング機能が必要です。",
+        "crs": "このリクエストCRSは利用できません。WCS CRS拡張がない場合、ネイティブCRSがEPSG:4326またはEPSG:3857の場合のみ対応します。"
+      }
+    },
+    "ogcCoverages": {
+      "subset": "追加の軸サブセット (任意)",
+      "parameter": "CoverageJSON フィールド (任意)",
+      "hint": "CRS84 のバウンディングボックスを入力します。すべての数値 CoverageJSON レンジをインポートするにはフィールドを空のままにするか、カンマ区切りで名前を入力します。追加の軸は 1 つの値にスライスする必要があります。ダウンロードは 128 MiB と 800 万サンプルまでに制限されます。レイヤーはスナップショットです。データを保持するには GeoTIFF をエクスポートしてください。",
+      "errors": {
+        "response": "サービスがサポートされているカバレッジドキュメントまたは GeoTIFF を返しませんでした。",
+        "grid": "CRS84、EPSG:4326、または EPSG:3857 の数値で規則的な 2 次元グリッドを選択してください。他の軸は 1 つの値にスライスしてください。",
+        "empty": "GeoTIFF または CoverageJSON のカバレッジコレクションが公開されていません。",
+        "size": "カバレッジがダウンロード上限の 128 MiB、またはデコード後 800 万サンプルを超えています。",
+        "metadata": "サービスカタログが大きすぎて安全に取得できません。",
+        "bbox": "CRS84 で有効な西、南、東、北の座標を入力してください。日付変更線をまたぐ範囲は別々のリクエストに分割してください。"
       }
     }
   },
@@ -1646,7 +2093,8 @@
     "geom": {
       "point": "点",
       "line": "線",
-      "polygon": "ポリゴン"
+      "polygon": "ポリゴン",
+      "none": "テーブル"
     },
     "fields": "フォーム項目",
     "addField": "項目を追加",
@@ -1684,14 +2132,21 @@
     "save": {
       "point": "点を保存",
       "line": "線を保存",
-      "polygon": "ポリゴンを保存"
+      "polygon": "ポリゴンを保存",
+      "none": "レコードを保存"
     },
     "saved": {
       "point_other": "{{count}} 件の点を {{layer}} に保存しました。",
       "line_other": "{{count}} 件の線を {{layer}} に保存しました。",
-      "polygon_other": "{{count}} 件のポリゴンを {{layer}} に保存しました。"
+      "polygon_other": "{{count}} 件のポリゴンを {{layer}} に保存しました。",
+      "none_other": "{{count}} 件のレコードを {{layer}} に保存しました。"
     },
+    "captureRecordDescription": "フォームに入力してレコードを保存します。このレイヤーのレコードには位置がありません。",
+    "relatedPrompt": "保存したレコードに関連付けるレコードを追加:",
+    "addRelated": "{{layer}} に追加",
+    "addRelatedVia": "{{layer}} に追加 ({{field}})",
     "layerGone": "調査レイヤーが利用できなくなりました。",
+    "layerLoading": "このレイヤーはフィーチャを読み込み中です。しばらくしてからもう一度お試しください。",
     "noGeolocation": "このデバイスでは位置情報を利用できません。",
     "geolocationDenied": "位置情報を取得できませんでした。位置情報の許可を確認して、もう一度お試しください。",
     "photoTooLarge": "その写真は大きすぎます(最大 {{max}})。より小さい画像を選択してください。",
@@ -1723,6 +2178,7 @@
     "trackExported": "トラックをエクスポートしました。",
     "exportCancelled": "エクスポートをキャンセルしました。",
     "exportFailed": "トラックをエクスポートできませんでした。再試行してください。",
+    "checkpointQuotaWarning": "GPS トラックのチェックポイントをブラウザーストレージに保存できませんでした。測位データが失われないよう、トラックをエクスポートしてください。",
     "capture": "デジタイズ",
     "capturePoint": "ポイントを取得",
     "captureLayerName": "GPSポイント",
@@ -1762,6 +2218,63 @@
     "nmeaSerialUnsupported": "ここでは Web Serial を利用できないため、シリアルレシーバーを開けません。",
     "nmeaBluetoothUnsupported": "ここでは Web Bluetooth を利用できないため、Bluetooth Low Energy レシーバーを開けません。",
     "nmeaBluetoothHint": "ほとんどの Bluetooth GPS レシーバーはクラシック Bluetooth を使用します。システム設定でペアリングすると、ここにシリアルポートとして表示されます。「Bluetooth 接続」は Bluetooth Low Energy のレシーバーにのみ使用してください。",
+    "nmeaPairedDevice": "ペアリング済みのレシーバー",
+    "nmeaLoadingDevices": "ペアリング済みのデバイスを読み込み中…",
+    "nmeaNoPairedDevices": "ペアリング済みのデバイスはありません",
+    "nmeaDeviceBleOnly": "{{name}}（Bluetooth LE、非対応）",
+    "nmeaDeviceBle": "{{name}}（Bluetooth LE）",
+    "nmeaRefreshDevices": "ペアリング済みのデバイスを更新",
+    "nmeaConnectReceiver": "レシーバーに接続",
+    "nmeaAndroidBluetoothHint": "まず Android の Bluetooth 設定で GPS レシーバーをペアリングし、ここで選択してください。GeoLibre はクラシック Bluetooth（Serial Port Profile）経由で NMEA ストリームを読み取ります。レシーバーが報告する RTK 測位ステータスも含まれます。",
+    "nmeaBleTitle": "Bluetooth LEレシーバー",
+    "nmeaBleScan": "BLEレシーバーをスキャン",
+    "nmeaBleScanning": "BLEレシーバーをスキャン中…",
+    "nmeaBleNoDevices": "近くにBLE NMEAレシーバーが見つかりません。レシーバーの電源が入っていて、アドバタイズしていることを確認してください。",
+    "nmeaBleConnect": "接続",
+    "nmeaBleRssi": "{{rssi}} dBm",
+    "nmeaBleHint": "Nordic UART、u-blox SPS、HM-10のシリアルサービスを公開している近くのBluetooth Low Energyレシーバーをスキャンします。",
+    "nmeaBluetoothOff": "Bluetooth がオフになっています。Android の設定でオンにして、もう一度お試しください。",
+    "nmeaBluetoothPermissionDenied": "Bluetooth レシーバーに接続するには、GeoLibre に「付近のデバイス」の権限が必要です。Android のアプリ設定で許可して、もう一度お試しください。",
+    "nmeaBluetoothConnectFailed": "レシーバーに接続できませんでした。電源が入っていること、通信範囲内にあること、他のアプリに接続されていないことを確認してください。",
+    "nmeaBluetoothBusy": "前回の接続処理がまだ実行中です。数秒待ってからもう一度お試しください。",
+    "nmeaBluetoothNotPaired": "そのレシーバーはペアリングが解除されています。Android の Bluetooth 設定でもう一度ペアリングしてから、一覧を更新してください。",
+    "nmeaBluetoothNotFound": "そのBluetooth LEレシーバーは利用できなくなりました。もう一度スキャンして一覧から選択してください。",
+    "nmeaTcpTitle": "TCP（ネットワーク）",
+    "nmeaTcpHost": "ホスト",
+    "nmeaTcpPort": "ポート",
+    "nmeaTcpGpsd": "gpsdプロトコル（?WATCH）",
+    "nmeaTcpConnect": "TCPで接続",
+    "nmeaTcpHint": "ローカルのレシーバー中継アプリ（127.0.0.1）、gpsd（ポート2947）、RTKLIB str2str/RTKNAVI、またはネットワークGNSSレシーバーに接続します。",
+    "nmeaTcpUnsupported": "ブラウザーは生のTCPソケットを開けないため、TCP（ネットワーク）レシーバーはGeoLibreのデスクトップ版およびモバイル版アプリでのみ利用できます。",
+    "nmeaTcpTimeout": "TCPサーバーへの接続または読み取りがタイムアウトしました。ホストとポートに到達でき、NMEAを送信していることを確認してください。",
+    "tcpNeedsHost": "TCPホストまたはIPアドレスを入力してください。",
+    "tcpBadPort": "1～65535のポートを入力してください。",
+    "tcpBadHost": "ホストを確認してください。IPv6アドレスは [::1] のように角かっこで囲み、ポートは数値で指定します。",
+    "tcpBadCharacters": "TCPホストに空白や制御文字を含めることはできません。",
+    "ntripTitle": "RTK 補正データ（NTRIP）",
+    "ntripHost": "キャスターのホスト",
+    "ntripPort": "ポート",
+    "ntripMountpoint": "マウントポイント",
+    "ntripUsername": "ユーザー名",
+    "ntripPassword": "パスワード",
+    "ntripTls": "TLS を使用",
+    "ntripStart": "補正を開始",
+    "ntripStop": "補正を停止",
+    "ntripConnecting": "キャスターに接続中…",
+    "ntripWaiting": "接続しました。補正データを待機中です。ネットワーク型キャスターは、レシーバーが測位を報告すると配信を開始します。",
+    "ntripReceiving": "補正データを受信中 · {{size}}",
+    "ntripRetrying": "キャスターとの接続が切れました（{{message}}）。再試行中…",
+    "ntripAuthFailed": "キャスターがユーザー名またはパスワードを拒否しました。",
+    "ntripMountpointMissing": "キャスターに「{{mountpoint}}」という名前のマウントポイントはありません。",
+    "ntripNeedsHost": "キャスターのホストを入力してください。",
+    "ntripNeedsMountpoint": "マウントポイントを入力してください。",
+    "ntripBadPort": "1 から 65535 までのポートを入力してください。",
+    "ntripBadHost": "キャスターのホストを確認してください。IPv6 アドレスは [2001:db8::1] のように角括弧で囲み、ポートは数値で指定します。",
+    "ntripBadCharacters": "キャスターのホストとマウントポイントに、スペースや制御文字は使用できません。",
+    "ntripTlsFailed": "キャスターとの安全な（TLS）接続を確立できませんでした。ホストとポート、およびキャスターがそのポートで TLS に対応しているかを確認してください。",
+    "ntripStartFailed": "補正を開始できませんでした: {{message}}",
+    "ntripCleartextHint": "TLS を使用しない場合、パスワードは暗号化されずにキャスターへ送信されます。ほとんどの NTRIP キャスターはこの方式を必要とします。キャスターが TLS に対応している場合は TLS を使用してください。",
+    "ntripHint": "GeoLibre はキャスターから RTCM 補正データを取得し、同じ Bluetooth 接続でレシーバーに送信します。ネットワーク型（VRS）キャスターには、レシーバーの位置もあわせて送信します。パスワードを含む設定はこのデバイスに保存され、レシーバーが再接続すると補正は自動的に再開されます。",
     "fixQuality": {
       "invalid": "測位なし",
       "gps": "GPS 測位",
@@ -1883,7 +2396,10 @@
     "lockLayer": "ゲスト向けにレイヤーをロック",
     "unlockLayer": "ゲスト向けにレイヤーのロックを解除",
     "layerLocked": "ロック中",
-    "layerLockedHint": "このレイヤーはホストによってロックされており、編集できません"
+    "layerLockedHint": "このレイヤーはホストによってロックされており、編集できません",
+    "viewOnlyHint": "このセッションでは閲覧のみのため、このレイヤーを変更できません",
+    "layerLockedRejected": "ホストがレイヤーをロックしているため、その変更は共有されませんでした。地図はセッションのバージョンにリセットされました。",
+    "viewOnlyLocalChange": "このセッションでは閲覧のみのため、変更は自分の画面にのみ反映され、共有されません。"
   },
   "share": {
     "title": "プロジェクトを共有",
@@ -1987,6 +2503,8 @@
     "readinessPluginLabel": "プラグイン",
     "readinessReasonCredentialStripped": "共有時に削除される認証情報を使用しています。",
     "readinessReasonAuthRequired": "サービスが認証情報のないリクエストを拒否しました。",
+    "readinessReasonBrokerCapReached": "このブローカー経由の認証情報は、月間リクエスト上限に達しました。",
+    "readinessReasonBrokerUnavailable": "このブローカー経由の認証情報は、期限切れ、失効済み、またはこのオリジンからは許可されていません。",
     "readinessReasonCors": "ブラウザはこのホストを取得できません。クロスオリジンヘッダーを送信していないか、到達できません。",
     "readinessReasonNotFound": "サービスが「見つかりません」と応答したため、リンクの期限が切れたか移動した可能性があります。",
     "readinessReasonLocalFile": "お使いのマシン上のファイルを参照しています。",
@@ -1994,6 +2512,9 @@
     "readinessReasonNoSource": "受信者が開けるソースがありません。",
     "readinessReasonUnchecked": "確認できませんでした。",
     "readinessAdviceCredential": "サービスを公開するか、受信者に自分の認証情報を用意するよう伝えてください。",
+    "readinessAdviceBrokerCapReached": "設定 > 環境で月間上限がより高い認証情報を登録するか、共有サーバーで上限を更新するか、来月のリセットまでお待ちください。",
+    "readinessAdviceBrokerUnavailable": "設定 > 環境で代わりのブローカー認証情報を登録するか、共有サーバーで許可するオリジンを更新してください。",
+    "readinessManageBroker": "認証情報ブローカーを設定",
     "readinessAdviceCors": "デスクトップアプリでは読み込めますが、ブラウザのビューアーでは読み込めません。",
     "readinessAdviceNotFound": "共有する前にこのレイヤーのソースを更新するか置き換えてください。",
     "readinessAdviceLocal": "ホスティングされたソースに変換してください。そうしない場合、受信者には空のレイヤーが表示されます。"
@@ -2030,6 +2551,17 @@
     "resizeDialog": "ギャラリーのサイズを変更",
     "scopeFeatured": "注目",
     "scopeAll": "すべてのプロジェクト",
+    "scopeCollections": "コレクション",
+    "loadingCollections": "コレクションを読み込み中…",
+    "collectionsSearchPlaceholder": "タイトル、作成者、説明でコレクションを絞り込む",
+    "noCollectionMatches": "絞り込み条件に一致するコレクションがありません。",
+    "emptyCollections": "表示できる公開コレクションはまだありません。",
+    "emptyCollection": "このコレクションには公開プロジェクトがありません。",
+    "untitledCollection": "無題のコレクション",
+    "openCollection": "このコレクションのプロジェクトを表示",
+    "openCollectionOnWeb": "Webでコレクションを表示",
+    "backToCollections": "すべてのコレクション",
+    "collectionProjects_other": "{{count}} 件のプロジェクト",
     "scopeMine": "自分のプロジェクト",
     "scopeOrganizations": "組織",
     "scopeGroups": "グループ",
@@ -2093,6 +2625,12 @@
     "exportPng": "PNGをエクスポート",
     "exportSvg": "SVGをエクスポート",
     "exportPdf": "PDFをエクスポート",
+    "geoPdf": {
+      "georeferenced": "この PDF はジオリファレンス済み (GeoPDF) です。GIS やモバイル地図アプリが地図の座標を読み取れます。",
+      "notGeoreferenced": "このビューはジオリファレンスできないため、PDF に地図座標が含まれません。傾きを解除し、地図が地球儀の場合はズームインするかメルカトル図法に切り替えてください。カスタム CRS には EPSG コードが必要です。",
+      "atlas": "各ページは、そのビューが可能な場合 (傾きがなく、地球儀上で十分に平坦な場合) にジオリファレンスされます (GeoPDF)。",
+      "otherBody": "月、火星、その他の天体の地図は通常の PDF としてエクスポートされます。GeoPDF リーダーは座標を地球のものとして扱うためです。"
+    },
     "titleLabel": "タイトル",
     "titlePlaceholder": "地図タイトル",
     "subtitleLabel": "サブタイトル",
@@ -2136,7 +2674,9 @@
       "colorbar": "カラーバー",
       "customLegend": "カスタム凡例",
       "dataTable": "属性テーブル",
-      "dataChart": "チャート"
+      "dataChart": "チャート",
+      "inset": "概況図 (インセット)",
+      "grid": "座標グリッド"
     },
     "dataBlocks": {
       "layer": "レイヤー",
@@ -2204,6 +2744,9 @@
     "footerTextLabel": "フッターテキスト",
     "footerPlaceholder": "任意のフッターテキスト",
     "margin": "余白",
+    "exportDpi": "エクスポート解像度",
+    "exportDpiOption": "{{dpi}} DPI",
+    "exportDpiPixelPage": "画面サイズは正確なピクセルサイズでエクスポートされます。",
     "marginOption": {
       "normal": "標準",
       "narrow": "狭い",
@@ -2306,15 +2849,98 @@
       "exporting": "{{total}}ページ中{{current}}ページ目をエクスポートしています...",
       "tokensHint": "トークン {atlas.name}、{atlas.pagenumber}、{atlas.total}、{atlas.attr:FIELD} は、タイトル、サブタイトル、フッター、ページファイル名でページごとに置き換えられます。",
       "alongLineHint": "ページは各ラインに沿って順に作成されます。km_start、km_end、segment、segments は {atlas.attr:FIELD} トークンとして利用できます。"
+    },
+    "inset": {
+      "heading": "概況図",
+      "basemap": "ベースマップ",
+      "basemapOption": {
+        "positron": "Positron",
+        "liberty": "Liberty",
+        "bright": "Bright",
+        "dark": "Dark",
+        "fiord": "Fiord",
+        "osm": "OpenStreetMap"
+      },
+      "zoomOffset": "ズームアウト (レベル)",
+      "extentColor": "範囲の色",
+      "needsGeoref": "概況図には平面の 2D キャプチャが必要です。2D で再キャプチャするか、エクスポートするには概況図をオフにしてください。",
+      "needsLocation": "このキャプチャには地図の位置情報がありません。地図を再キャプチャするか、エクスポートするには概況図をオフにしてください。",
+      "loading": "概況図を読み込み中…",
+      "failed": "概況図を読み込めませんでした。接続を確認して再試行してください。",
+      "retry": "概況図を再試行",
+      "waitForMap": "概況図の読み込みが完了するまで待つか、エクスポートする前にオフにしてください。"
+    },
+    "grid": {
+      "heading": "座標グリッド",
+      "type": "座標",
+      "typeOption": {
+        "dms": "緯度経度 (度分秒)",
+        "decimal": "緯度経度 (10 進度)",
+        "utm": "UTM",
+        "mgrs": "MGRS"
+      },
+      "intervalDegrees": "間隔 (度、0 = 自動)",
+      "intervalMeters": "間隔 (メートル、0 = 自動)",
+      "mgrsSingleSquare": "MGRS グリッドには 100 km 四方の 1 つのグリッドが必要です。",
+      "mgrsPrecision": "MGRS ラベルはキロメートル精度を使用します。正の固定間隔は、キロメートル単位に切り上げられます。",
+      "denseInterval": "指定された間隔はこのグリッドには小さすぎます。間隔 {{interval}} を使用します。",
+      "fontSize": "ラベルサイズ (pt)",
+      "lines": "地図全体にグリッド線を描画",
+      "needsGeoref": "グリッドには平面の 2D キャプチャが必要です。地球儀や傾いたビューでは描画されません。"
+    },
+    "arrange": {
+      "toggle": "配置",
+      "done": "完了",
+      "reset": "レイアウトをリセット",
+      "hint": "要素をドラッグして移動し、角のハンドルをドラッグしてサイズを変更します。矢印キーでフォーカス中の要素を微調整し、Alt キーを押しながら矢印キーでサイズを変更します。",
+      "resizeHandle": "{{name}} のサイズを変更",
+      "element": {
+        "map": "地図フレーム",
+        "inset": "概況図",
+        "title": "タイトル",
+        "legend": "凡例",
+        "scaleBar": "縮尺バー",
+        "northArrow": "方位記号",
+        "footer": "フッター"
+      }
     }
   },
   "kml": {
     "importFailed": "KML/KMZ をインポートできませんでした。",
-    "timeOverlayGroup": "時間オーバーレイアニメーション"
+    "timeOverlayGroup": "時間オーバーレイアニメーション",
+    "dataUrlStyleUnsupported": "KML ドキュメントにはスタイルを適用できません。",
+    "dataUrlNoImporter": "{{name}} を地図に追加できませんでした: 利用可能な KML インポーターがありません。"
   },
   "map": {
+    "dataUrl3dTilesStyleUnsupported": "3D Tiles タイルセットにはスタイルを適用できません。",
     "boundsRestricted": "表示範囲を固定中",
     "boundsRestrictedTooltip": "地図の表示範囲が制限されています。設定で変更できます。",
+    "offscreenArrows": {
+      "regionLabel": "画面外フィーチャの矢印",
+      "countBadge": "{{count}}",
+      "selectedAria_other": "{{direction}}にある画面外の選択済みフィーチャ {{count}} 件に移動",
+      "relatedAria_other": "{{direction}}にある画面外の関連フィーチャ {{count}} 件に移動",
+      "mixedAria_other": "{{direction}}にある画面外のフィーチャ {{count}} 件 (選択済み {{selected, number}} 件、関連 {{related, number}} 件) に移動",
+      "direction": {
+        "n": "北",
+        "ne": "北東",
+        "e": "東",
+        "se": "南東",
+        "s": "南",
+        "sw": "南西",
+        "w": "西",
+        "nw": "北西"
+      }
+    },
+    "compare": {
+      "comparedWith": "{{title}} と比較",
+      "comparedWithPinned": "固定したフィーチャと比較",
+      "pinnedValue": "固定: {{value}}",
+      "noValue": "(なし)",
+      "identical": "すべてのフィールドが固定したフィーチャと同じです",
+      "moreDifferences_other": "ほか {{count}} 件の相違",
+      "sameFields_other": "同じフィールド {{count}} 件"
+    },
     "directionsMode": {
       "title": "経路案内モードが有効です",
       "hint": "地図をクリックして経由地を追加します。経由地をドラッグして移動、クリックして削除できます。経路は自動的に更新されます。",
@@ -2356,6 +2982,8 @@
       "error": "このレイヤーを識別できませんでした。",
       "noData": "この場所にはデータがありません。",
       "pixelReadFailed": "ピクセル値を読み取れませんでした。",
+      "pixelValue": "値",
+      "pixelBand": "バンド {{index}}",
       "wmsFailed": "WMS GetFeatureInfoリクエストが失敗しました。",
       "wmsNotQueryable": "このWMSレイヤーはフィーチャ情報を提供しません。",
       "editGeometry": "ジオメトリを編集",
@@ -2369,7 +2997,8 @@
       "nodata": "データなし",
       "coordinates": "経度、緯度",
       "row": "行",
-      "column": "列"
+      "column": "列",
+      "stacItem": "アイテム"
     }
   },
   "terrainSettings": {
@@ -2388,6 +3017,8 @@
     "sourcePlaceholder": "https://example.com/dem.tif",
     "localSourceLabel": "ローカル COG DEM",
     "localSourceDescription": "ファイルはこのデバイスに保持され、地形タイルが必要になるたびに小さな範囲で読み取られます。",
+    "fillOutside": "DEM の範囲外を全球地形で埋める",
+    "fillOutsideDescription": "平坦な平面の代わりに全球地形で DEM の周囲を囲み、データのない欠損部分も埋めます。URL から読み込んだ DEM では既定でオン、ローカルファイルでは既定でオフです（オフの場合、ネットワークから何も読み込みません）。",
     "useCog": "COG DEM を使用",
     "ionAssetLabel": "Cesium Ion 地形アセット",
     "ionAssetDescription": "地球儀上で Cesium Ion の quantized-mesh 地形アセットを使用します。アセットは設定済みの Ion アカウントで利用可能である必要があります。",
@@ -2444,6 +3075,16 @@
   },
   "basemapExtract": {
     "title": "オフラインベースマップを抽出",
+    "source": "ソース",
+    "remotePmtiles": "リモート PMTiles アーカイブ",
+    "localMbtiles": "ローカル MBTiles ファイル",
+    "chooseMbtiles": "MBTiles ファイルを選択…",
+    "mbtilesHint": "ローカルのアーカイブを選択し、エリアとズーム範囲を指定します。元のファイルは変更されません。",
+    "mbtilesRenderingHint": "ラスターパッケージはベースマップ画像になります。その他のベクタースキーマはレイヤーとして追加されます。",
+    "mbtilesProgress": "コピー済みタイル: {{count}} · {{size}}",
+    "inspectingMbtiles": "MBTiles メタデータを読み込み中…",
+    "successMbtiles": "{{count}} 枚のタイルをこのデバイス上のパッケージに保存しました。",
+    "addPackageToMap": "パッケージを地図に追加",
     "url": "ベースマップURL",
     "urlPlaceholder": "https://data.source.coop/…/planet.pmtiles",
     "useView": "地図の表示範囲を使用",
@@ -2460,6 +3101,10 @@
     "maxZoom": "最大ズーム",
     "zoomHint": "ズームレベルは整数で、最小 ≤ 最大（0〜30）である必要があります。アーカイブの最大レベルを超えるレベルは無視されます。",
     "errorNoSourceLayers": "このベクターアーカイブにはレイヤーのメタデータがないため、描画できません。別のアーカイブをお試しください。",
+    "errorPackageZoom": "このパッケージにはズーム {{zoom}} が必要です。地図設定でプロジェクトの最大ズームを上げるか、より低いズームレベルのタイルを含むアーカイブを選択してください。地図は最大ズームレベル 24 までサポートします。",
+    "errorSavedPackageZoom": "「{{name}}」をこのデバイスに保存しましたが、表示にはズーム {{zoom}} が必要です。地図設定でプロジェクトの最大ズームを上げてから、保存済みベースマップから適用してください。再度抽出する必要はありません。地図は最大ズームレベル 24 までサポートします。",
+    "errorPackageZoomUnsupported": "このパッケージにはズーム {{zoom}} が必要ですが、地図がサポートする最大値 24 を超えています。ズーム 24 以下のタイルを含むアーカイブを選択してください。",
+    "errorSavedPackageZoomUnsupported": "「{{name}}」をこのデバイスに保存しましたが、この地図はズーム {{zoom}} から始まるタイルを表示できません。サポートされる最大値は 24 です。ズーム 24 以下のタイルを含むアーカイブを選択してください。この抽出を繰り返さないでください。",
     "savedTitle": "保存済みベースマップ",
     "openFile": "ファイルを開く…",
     "savedEmpty": "保存済みのベースマップはまだありません。上で抽出するか、.pmtiles ファイルを開いてください。",
@@ -2493,7 +3138,16 @@
     "successAddedSaveFailed": "地図に追加しましたが、ディスクへの保存に失敗しました: {{error}}",
     "successBasemapSaved": "{{path}} に保存し、ベースマップに設定しました。",
     "successBasemapApplied": "ベースマップに設定しました（ファイルは保存されていません）。",
-    "successBasemapSaveFailed": "ベースマップに設定しましたが、ディスクへの保存に失敗しました: {{error}}"
+    "successBasemapSaveFailed": "ベースマップに設定しましたが、ディスクへの保存に失敗しました: {{error}}",
+    "errorNativePackages": "保存済みのオフラインパッケージを読み込めませんでした。オフラインベースマップを開いて再試行してください。",
+    "errorPackageInUse": "削除する前に、このパッケージを使用しているレイヤーを削除してください。",
+    "successCached": "オフライン用にこのデバイスへ保存し、地図に追加しました。",
+    "successCachedApplied": "このデバイスに保存されたパッケージを使用しています。",
+    "confirmDeletePackage": "このデバイスからパッケージを削除しますか？これを使用している保存済みプロジェクトはオフラインマップを失います。",
+    "exportPackage": "パッケージをエクスポート…",
+    "unavailablePackage": "利用できないオフラインパッケージ",
+    "errorUnavailablePackage": "アーカイブまたはそのメタデータが破損しているか、見つかりません。",
+    "unavailablePackages_other": "{{count}} 件のオフラインパッケージが利用できません。オフラインベースマップを開いて確認してください。"
   },
   "rasterSubset": {
     "title": "サブセットを抽出",
@@ -2609,7 +3263,64 @@
     "viewshedLayerName": "可視領域 ({{radius}})",
     "viewshedToolName": "可視領域",
     "viewshedNoResult": "ここでは可視領域を計算できませんでした。",
-    "lineOfSightHere": "ここから見通し線"
+    "viewshedCurvature": "可視領域: 地球の曲率と屈折",
+    "viewshedCurvatureOn": "オン。タップしてオフにします。",
+    "viewshedCurvatureOff": "オフ。タップしてオンにします。",
+    "lineOfSightHere": "ここから見通し線",
+    "cogoHere": "ここから COGO トラバースを開始"
+  },
+  "cogo": {
+    "title": "COGO とトレース",
+    "close": "COGO とトレースを閉じる",
+    "tolerance": "スナップ許容値: {{pixels}} px。",
+    "geometry": "ジオメトリ",
+    "polygon": "ポリゴン",
+    "line": "ライン",
+    "pickStart": "始点を指定",
+    "pickPoint": "ポイントを追加",
+    "trace": "トレース",
+    "longWay": "リングを遠回りでトレース",
+    "bearing": "方位角",
+    "bearingPlaceholder": "N45°30'E または 135.5",
+    "bearingHelp": "方位角を度 (135.5、135°30') または象限方位 (S44°30'E) で入力します。各区間は最後の頂点から始まります。",
+    "distance": "距離",
+    "unit": "距離の単位",
+    "units": {
+      "meters": "m",
+      "kilometers": "km",
+      "feet": "ft",
+      "usSurveyFeet": "US survey ft",
+      "miles": "mi"
+    },
+    "addLeg": "区間を追加",
+    "vertices": "頂点",
+    "length": "長さ",
+    "lastLeg": "最後の区間",
+    "closing": "閉合辺",
+    "meters": "{{value}} m",
+    "addToEditor": "エディターに追加",
+    "saveLayer": "レイヤーとして保存",
+    "undo": "直前の操作を元に戻す",
+    "clear": "クリア",
+    "layerName": "COGO フィーチャ",
+    "hint": {
+      "start": "地図をクリックして最初の頂点を配置します。",
+      "point": "地図をクリックして頂点を追加します。",
+      "traceFrom": "トレースを開始するフィーチャの辺をクリックします。",
+      "traceTo": "トレースを終了する同じ辺をクリックします。",
+      "idle": "方位と距離で区間を追加するか、ポイントを追加するか、フィーチャをトレースします。"
+    },
+    "status": {
+      "needStart": "先に始点の頂点を配置してください。",
+      "badBearing": "135.5 や S44°30'E のような方位角を入力してください。",
+      "badDistance": "0 より大きい距離を入力してください。",
+      "nothingToTrace": "スナップ許容値の範囲内にラインまたはポリゴンの辺がありません。",
+      "sameBoundary": "トレースを開始したものと同じフィーチャの辺をクリックしてください。",
+      "tooFewVertices": "先に頂点を追加してください。ラインには 2 点、ポリゴンには 3 点が必要です。",
+      "editorUnavailable": "ジオエディターが利用できないか、レイヤーの編集中です。代わりにレイヤーとして保存してください。",
+      "addedToEditor": "ジオエディターに追加しました。",
+      "savedLayer": "新しいレイヤーとして保存しました。"
+    }
   },
   "lineOfSight": {
     "title": "見通し線",
@@ -2617,6 +3328,9 @@
     "observerHeight": "観測者の高さ (m)",
     "targetHeight": "目標の高さ (m)",
     "curvature": "地球の曲率と大気差",
+    "refractionCoefficient": "屈折係数",
+    "earthRadius": "地球の半径 (km)",
+    "usingValue": "{{value, number}} を使用します (許容範囲)。",
     "pickObserver": "地図をクリックして観測者を配置します。",
     "pickTarget": "地図をクリックして目標を配置します。",
     "pickAgain": "地図をクリックして新しい線を開始します。",
@@ -2788,7 +3502,8 @@
       "environment": "環境変数",
       "cloudStorage": "クラウドストレージ",
       "updates": "アップデート",
-      "startup": "起動"
+      "startup": "起動",
+      "geoEditor": "GeoEditor"
     },
     "cloudStorage": {
       "title": "S3 接続",
@@ -2928,6 +3643,8 @@
       "globeByDefaultHint": "起動時のプロジェクトもプロジェクトリンクも指定されていない場合の、無題のワークスペースに使用されます。",
       "openS3Browser": "起動時に S3 ブラウザーを開く",
       "openS3BrowserHint": "GeoLibre を起動するたびに S3 ブラウザーパネルを表示します。プロジェクトを開いても開いたままになります。",
+      "allowLiveMcp": "AI エージェントによる地図の操作を許可",
+      "allowLiveMcpHint": "GeoLibre MCP サーバーのライブツールがこの地図を制御できるようにします。GeoLibre 自身が接続を待ち受けるため、Jupyter ノートブックや処理サーバーは不要です。ユーザーフォルダーを読み取れる、このコンピューター上のプログラムのみが接続できます。",
       "defaultView": "既定の地図表示",
       "defaultViewHint": "無題のワークスペースの中心とズームを設定します。",
       "longitude": "中心の経度",
@@ -2970,6 +3687,11 @@
       "renderWorldCopies": "世界地図の複製を描画",
       "zoomToNewLayers": "新しく追加したレイヤーにズーム",
       "zoomToNewLayersHint": "データの追加やツールの実行後に、地図をレイヤーの範囲に合わせます。現在の表示を維持するにはオフにします。",
+      "offscreenFeatureArrows": "画面外フィーチャへの矢印を表示",
+      "offscreenFeatureArrowsHint": "現在の表示範囲外にある選択済みフィーチャを指す、件数付きの方向矢印を地図の端に表示します。矢印をクリックすると、それらのフィーチャに移動します。",
+      "offscreenFeatureRelationField": "関連フィーチャのフィールド (任意)",
+      "offscreenFeatureRelationFieldPlaceholder": "例: owner_id",
+      "offscreenFeatureRelationFieldHint": "現在の選択とこのフィールドの値が同じ、同一レイヤー内の未選択フィーチャにも矢印を表示します。",
       "ellipsoid": "天体",
       "ellipsoidHint": "距離・面積・縮尺の計測に使用する半径を設定します。「データを追加」から対応する惑星のベースマップを選択してください。",
       "scaleUnit": "スケールバーの単位",
@@ -3050,6 +3772,13 @@
       "compactLayerList": "コンパクトなレイヤーパネル（選択したレイヤーにのみレイヤーコントロールを表示）",
       "bottomPanelsUnderMap": "下部パネルをマップの下に配置",
       "showAttributePanel": "属性パネルを表示",
+      "touchUi": "タッチインターフェース",
+      "touchUiDescription": "スマートフォンやタブレットで、より大きなタッチターゲットとモバイル用のボトムシートレイアウトを使用します。",
+      "touchUiMode": {
+        "auto": "自動",
+        "touch": "タッチ",
+        "desktop": "デスクトップ"
+      },
       "urlParamsNote": "共有ビューアーのリンクにURLレイアウトパラメータが含まれる場合は、引き続き適用されます。"
     },
     "appearance": {
@@ -3154,6 +3883,42 @@
       "tokenStorageNote": "このデバイスにローカルで保存され、アップロードの認証のために{{shareHost}}にのみ送信されます。Webビルドでは他のサイトデータと同じブラウザストレージを共有するため、端末が侵害された場合は{{shareHost}}でトークンを失効させてください。",
       "tokenStorageNoteKeychain": "システムのキーチェーンに保存され、アップロードの認証のために {{shareHost}} にのみ送信されます。マシンが侵害された場合は {{shareHost}} で取り消してください。",
       "tokenUnavailable": "このデプロイにはプロジェクト共有サーバーが設定されていないため、APIトークンは必要ありません。",
+      "broker": {
+        "title": "認証情報ブローカー",
+        "description": "{{shareHost}} にアップストリームの API キーを登録すると、共有または埋め込みの地図が、閲覧者に秘密情報を公開せずに不透明な /broker URL を参照できるようになります。",
+        "addButton": "認証情報を登録",
+        "registerButton": "認証情報を保存",
+        "loading": "ブローカーの認証情報を読み込み中…",
+        "empty": "ブローカー経由の認証情報はまだ登録されていません。",
+        "signInRequired": "ブローカー経由の認証情報を管理するには、サインインするか、上で共有トークンを設定してください。",
+        "unsupported": "{{shareHost}} は認証情報ブローカー API を公開していません。",
+        "containerRoutesTitle": "セルフホストのコンテナーブローカールート",
+        "nameLabel": "ラベル",
+        "namePlaceholder": "Mapbox Satellite",
+        "upstreamLabel": "アップストリーム HTTPS ベース URL",
+        "authTypeLabel": "認証情報の挿入タイプ",
+        "authTypeHeader": "HTTP ヘッダー",
+        "authTypeQuery": "クエリパラメーター",
+        "authNameLabel": "ヘッダーまたはパラメーター名",
+        "authPrefixLabel": "値のプレフィックス",
+        "secretLabel": "認証情報のシークレット",
+        "secretPlaceholder": "サーバーに暗号化して保存され、再表示されません",
+        "originsLabel": "許可するオリジン (カンマ区切り)",
+        "rateLimitLabel": "1 分あたりのリクエスト数",
+        "monthlyCapLabel": "月間リクエスト上限",
+        "copyUrl": "URL をコピー",
+        "revoke": "失効",
+        "loadError": "ブローカーの認証情報を読み込めませんでした。",
+        "createError": "ブローカーの認証情報を登録できませんでした。",
+        "revokeError": "ブローカーの認証情報を失効できませんでした。",
+        "usageSummary": "{{month}}: {{used}} / {{cap}} リクエスト (制限 {{rate}}/分)",
+        "status": {
+          "active": "有効",
+          "cap_reached": "上限到達",
+          "expired": "期限切れ",
+          "revoked": "失効済み"
+        }
+      },
       "tokenHostInvalid": "このデプロイのプロジェクト共有サーバーのアドレスが無効なため、このトークンは使用できません。",
       "tokenPlaceholder": "glb_…",
       "cesiumTokenTitle": "Cesium Ionトークン",
@@ -3240,7 +4005,9 @@
         "errorService": "サービスがエラーを返しました: {{detail}}",
         "errorNetwork": "サービスに接続できませんでした。オフラインであるか、このアプリからのリクエストを許可していない可能性があります（CORS）。",
         "searchField": "検索フィールド",
+        "searchFieldStructured": "すべての構造化フィールド (フォーム)",
         "searchFieldHint": "検索ボックス、「住所をジオコーディング」、住所インポートが入力する公開入力です。地番や資産 ID などの構造化フィールドを選ぶと、そのフィールドで検索できます。候補は単一行フィールドでのみ表示されます。",
+        "searchFieldStructuredHint": "このロケーターには単一行フィールドがありません。レイヤーパネルの構造化検索フォーム、または住所のジオコーディングで列を対応付けるか、単一ボックス検索用に公開済みフィールドを 1 つここで選択してください。",
         "approvalsTitle": "ポータルのサインインの受信を許可されたサーバー",
         "approvalsDescription": "サインイン中にロケーターをチェックし、設定を保存したときにこのデバイスで承認されます。取り消すと、ロケーターを再度チェックして保存するまでサインインは送信されません。",
         "approvalEntry": "{{portalHost}} のサインイン → {{locatorHost}}",
@@ -3282,7 +4049,9 @@
       "profileCount_other": "{{count}} 件のプロファイル",
       "noProfiles": "プロファイルがまだありません。下で追加してAIアシスタントを設定してください。",
       "setDefault": "既定に設定",
+      "keepDefault": "既定のままにする",
       "defaultProfile": "既定",
+      "proxyIsDefault": "既定のプロファイルがないため、アシスタントはデプロイプロキシで起動します。プロファイルを既定に設定すると、そのプロファイルで起動します。",
       "edit": "編集",
       "deleteProfile": "プロファイルを削除",
       "backToProfiles": "← プロファイル一覧に戻る",
@@ -3303,6 +4072,7 @@
         "openaiKey": "sk-…",
         "openrouterKey": "sk-or-…",
         "vercelKey": "AI Gateway キー",
+        "trustedrouterKey": "sk-tr-v1-…",
         "ollamaBaseUrl": "http://localhost:11434",
         "awsAccessKey": "AKIA…",
         "awsSecretKey": "wJalrXUtnFEMI…",
@@ -3311,6 +4081,59 @@
         "customBaseUrl": "https://api.example.com/v1",
         "customModel": "model-id",
         "customApiKey": "sk-… (必要な場合)"
+      },
+      "chatgpt": {
+        "account": "ChatGPT アカウント",
+        "intro": "API キーの代わりに ChatGPT プランを使用します。ブラウザーで OpenAI のサインインページが開き、GeoLibre によるプランの使用を許可できます。",
+        "continue": "ChatGPT で続行",
+        "waiting": "ブラウザーでのサインイン完了を待っています…",
+        "openAgain": "ブラウザーをもう一度開く",
+        "signedInAs": "{{email}} としてサインイン中",
+        "usingPlan": "ChatGPT プランを使用しています。",
+        "planDeclined": "GeoLibre には ChatGPT プランの使用が許可されていません。もう一度サインインして許可してください。",
+        "signInAgain": "もう一度サインイン",
+        "notRemembered": "システムのキーチェーンを利用できないため、このサインインは GeoLibre を閉じるまでしか保持されません。",
+        "signOut": "サインアウト",
+        "useAnotherAccount": "別のアカウントを使用",
+        "usage": "使用状況と接続済みアプリ",
+        "revokeUnconfirmed": "ここではサインアウトしましたが、OpenAI はセッションの終了を確認しませんでした。確実にするには、ChatGPT の設定で GeoLibre の接続を解除してください。",
+        "desktopOnly": "ChatGPT でのサインインは GeoLibre デスクトップアプリで利用できます。"
+      },
+      "anthropic": {
+        "planTitle": "Claude ProまたはMaxプランをご利用ですか？",
+        "planDesktop": "Anthropicはサードパーティ製アプリでのClaudeプランによるサインインを許可していないため、アプリ内アシスタントにはAnthropic APIキーが必要です。代わりにClaudeプランで開いている地図を操作するには、設定 → 起動で「AI エージェントによる地図の操作を許可」をオンにし、Claude DesktopまたはClaude CodeからGeoLibre MCPサーバーに接続してください。",
+        "planWeb": "Anthropicはサードパーティ製アプリでのClaudeプランによるサインインを許可していないため、アプリ内アシスタントにはAnthropic APIキーが必要です。GeoLibreデスクトップアプリでは、GeoLibre MCPサーバーを使ってClaude DesktopまたはClaude CodeからClaudeプランで開いている地図を操作できます。",
+        "openStartupSettings": "起動設定を開く",
+        "mcpDocs": "MCPセットアップガイド"
+      }
+    },
+    "geoEditor": {
+      "title": "GeoEditor",
+      "description": "追加のフィールドを選択し、フィールドのラベルとタイプをカスタマイズします。既存のレイヤー属性は自動的に含まれます。これらの設定はプロジェクトとともに保存されます。",
+      "showAfterDraw": "作図後にフィーチャのプロパティを開く",
+      "snapTolerance": "スナップ許容値 (px)",
+      "snapToleranceHelp": "頂点またはセグメントにスナップするために、ポインターが画面上のピクセル単位でどれだけ近づく必要があるかを指定します。エディターの作図ツール、COGO、トレースで使用されます。",
+      "field": "フィールド {{number}}",
+      "name": "プロパティ名",
+      "label": "表示ラベル",
+      "type": "フィールドタイプ",
+      "geometry": "ジオメトリ",
+      "remove": "フィールドを削除",
+      "add": "フィールドを追加",
+      "namesHelp": "引用符、バックスラッシュ、制御文字を含まない一意のプロパティ名を使用してください。無効な名前、重複する名前、予約済みの名前は、保存時に除外されます。",
+      "types": {
+        "string": "テキスト",
+        "number": "数値",
+        "boolean": "チェックボックス",
+        "color": "色",
+        "date": "日付",
+        "textarea": "複数行テキスト"
+      },
+      "geometries": {
+        "all": "すべてのジオメトリ",
+        "polygon": "ポリゴン",
+        "line": "ライン",
+        "point": "ポイント"
       }
     }
   },
@@ -3364,7 +4187,11 @@
         "cctvPreviews": "地図上のスナップショット",
         "cctvPreviewsAuto": "ズームイン時",
         "cctvPreviewsAlways": "常に表示",
-        "cctvPreviewsOff": "オフ（マーカーのみ）"
+        "cctvPreviewsOff": "オフ（マーカーのみ）",
+        "flightModels": "3D モデル",
+        "flightModelsOff": "オフ (マーカーのみ)",
+        "flightModelsProximity": "最寄り",
+        "flightModelsAll": "すべて"
       },
       "loading": "更新中…",
       "updateFailed": "更新に失敗しました",
@@ -3612,6 +4439,9 @@
       "projectOpenUrl": "URLからプロジェクトを開く",
       "projectSave": "プロジェクトを保存",
       "projectSaveAs": "プロジェクトに名前を付けて保存…",
+      "projectSaveLayerEdits": "レイヤーの編集をソースファイルに保存…",
+      "projectExportGeojsonZip": "レイヤーを GeoJSON ZIP としてエクスポート…",
+      "projectExportFeatureImages": "フィーチャ画像をエクスポート…",
       "projectShare": "プロジェクトを共有…",
       "projectCollaborate": "共同編集…",
       "projectPrint": "印刷…",
@@ -3647,6 +4477,7 @@
       "objectDetection": "物体検出",
       "segmentEverything": "すべてをセグメント化",
       "lineOfSight": "見通し線",
+      "cogoTrace": "COGO とトレースによるデジタイズ",
       "toggleControl": "{{name}}コントロールの表示切替",
       "toggleAtmosphereEffects": "大気効果の表示切替",
       "toggleDirections": "経路案内の表示切替",
@@ -3672,6 +4503,7 @@
       "switchToDark": "ダークモードに切り替え",
       "colorVisionPreviewMode": "色覚プレビュー: {{mode}}",
       "colorVisionPreviewOff": "色覚プレビューをオフにする",
+      "toggleOffscreenFeatureArrows": "画面外フィーチャの矢印を切り替え",
       "keyboardShortcuts": "キーボードショートカット",
       "website": "ウェブサイト",
       "githubRepository": "GitHubリポジトリ",
@@ -3681,13 +4513,16 @@
       "about": "このアプリについて",
       "togglePlugin": "{{name}}の表示切替",
       "managePlugins": "プラグインを管理",
-      "styleManager": "スタイルマネージャー…"
+      "styleManager": "スタイルマネージャー…",
+      "ogcProcesses": "OGC API - Processes…"
     },
     "layerType": {
       "delimitedText": "区切りテキストレイヤー",
       "photos": "位置情報付き写真",
       "gpx": "GPXレイヤー",
+      "geopdf": "GeoPDF レイヤー",
       "landxml": "LandXMLレイヤー",
+      "cityjson": "CityJSONレイヤー",
       "indoorgml": "IndoorGMLレイヤー",
       "polyline": "エンコードポリライン",
       "mbtiles": "MBTilesレイヤー",
@@ -3709,7 +4544,8 @@
       "postgres": "PostgreSQLレイヤー",
       "mssql": "SQL Serverレイヤー",
       "iceberg": "Apache Iceberg レイヤー",
-      "wcs": "WCSレイヤー"
+      "wcs": "WCSレイヤー",
+      "ogcCoverages": "OGC API - Coverages"
     },
     "conversion": {
       "vectorToVector": "ベクターからベクターへ",
@@ -3720,6 +4556,7 @@
       "readFeatures": "{{name}}から{{features}}件のフィーチャを読み込みました",
       "savedFile": "{{name}}を保存しました",
       "cancelled": "変換をキャンセルしました。",
+      "errorCancel": "変換をキャンセルできませんでした。",
       "saveCanceled": "変換は完了しましたが、保存はキャンセルされました。",
       "vectorToGeoparquet": "ベクターからGeoParquetへ",
       "vectorToFlatgeobuf": "ベクターからFlatGeobufへ",
@@ -3804,6 +4641,7 @@
       "difference": "差分",
       "union": "統合",
       "spatialJoin": "空間結合",
+      "summarizeWithin": "範囲内で集計",
       "attributeJoin": "属性結合",
       "selectByValue": "値で選択",
       "selectByLocation": "位置で選択",
@@ -3824,15 +4662,23 @@
       "detectStops": "停止を検出",
       "spaceTimeProximity": "時空間近接",
       "mergeLayers": "レイヤーをマージ",
+      "createRoutes": "ルートを作成",
+      "locateFeaturesAlongRoutes": "ルートに沿ってフィーチャを特定",
+      "dynamicSegmentation": "ダイナミックセグメンテーション",
       "checkValidity": "有効性をチェック",
       "fixGeometries": "ジオメトリを修復",
       "checkTopologyRules": "トポロジールールをチェック",
-      "fixTopology": "トポロジーを修復"
+      "fixTopology": "トポロジーを修復",
+      "fixPolygonOverlaps": "ポリゴンの重なりを修正",
+      "fillPolygonGaps": "ポリゴンの隙間を埋める"
     },
     "networkTool": {
       "isochrone": "到達圏 / サービスエリア",
       "odMatrix": "OD費用行列",
-      "sequentialRoute": "順序付きルート（経路案内）"
+      "sequentialRoute": "順序付きルート（経路案内）",
+      "localShortestPath": "最短経路 (ローカルネットワーク)",
+      "localClosestFacility": "最寄り施設 (ローカルネットワーク)",
+      "localServiceArea": "サービスエリア (ローカルネットワーク)"
     },
     "statisticsTool": {
       "globalMoransI": "大域モランのI統計量",
@@ -3841,7 +4687,12 @@
       "averageNearestNeighbor": "平均最近隣距離",
       "kernelDensity": "カーネル密度（ヒートマップ）",
       "emergingHotSpot": "新興ホットスポット（時空間キューブ）",
-      "compositeScore": "総合スコア（適合度指数）"
+      "compositeScore": "総合スコア（適合度指数）",
+      "olsRegression": "最小二乗法 (OLS)",
+      "gwr": "地理的加重回帰 (GWR)",
+      "dbscan": "DBSCAN クラスタリング",
+      "hdbscan": "HDBSCAN クラスタリング",
+      "krigingDiagnostics": "クリギングのバリオグラムと交差検証"
     },
     "rasterTool": {
       "downloadGlobalDem": "全球DEMをダウンロード",
@@ -3862,6 +4713,20 @@
       "reclassify": "再分類",
       "mosaic": "モザイク / 統合",
       "focal": "フォーカル統計",
+      "changeDifference": "バンド差分",
+      "ndviChange": "NDVI 変化",
+      "transitionMatrix": "遷移行列",
+      "sarDb": "リニア / dB 変換",
+      "speckleFilter": "スペックルフィルター",
+      "sarRgb": "デュアル偏波 RGB 合成",
+      "floodMap": "洪水マッピング (SAR しきい値)",
+      "cutFill": "切土・盛土の体積",
+      "inputExistingSurface": "既存の地表面",
+      "buildingShadows": "建物の影と日照時間",
+      "inputBuildings": "建物フットプリント (GeoJSON)",
+      "inputBefore": "変化前のラスター",
+      "inputVv": "VV ラスター",
+      "inputPostEvent": "イベント後のラスター",
       "inputRaster": "入力ラスター",
       "inputRasterA": "入力ラスターA",
       "inputRaster1": "最初のラスター",
@@ -3869,11 +4734,21 @@
       "engine": "エンジン",
       "engineClient": "クライアント（ブラウザ）",
       "engineSidecar": "サイドカー（rasterio/GDAL）",
+      "processingRestricted": "現在のアプリケーション権限では、ラスター処理を利用できません。",
+      "sidecarRestricted": "現在のアプリケーション権限では、サイドカーの実行を利用できません。ブラウザーエンジンを選択してください。",
+      "clientMemoryLimit": "デコードされた入力と出力がブラウザーのメモリ上限を超えています。このツールを実行する前に、ラスターをトリミングするかダウンサンプリングしてください。",
+      "vectorMemoryLimit": "ブラウザーでは GeoJSON 入力は {{limit}} MiB までに制限されています。より小さいファイルを使用するか、サイドカーエンジンを使用してください。",
       "clientHint": "ブラウザ内で計算し、結果を地図に追加します。大きなラスターや地理座標系の地形データの場合は、サイドカーの使用を推奨します。",
       "switchToClientHint": "または、エンジンをクライアントに切り替えるとブラウザでこのツールを実行できます。",
       "chooseGeoTiff": "GeoTIFFを選択",
+      "chooseGeoJson": "GeoJSON ファイルを選択",
       "downloadGeoTiff": "GeoTIFFをダウンロード",
+      "downloadGeoJson": "GeoJSON をダウンロード",
       "chooseInputRaster": "入力ラスターを選択してください。",
+      "chooseInputPoints": "入力ポイントレイヤー (GeoJSON) を選択してください。",
+      "chooseInputGeoJson": "入力 GeoJSON ファイルを選択してください。",
+      "invalidGeoJson": "「{{name}}」は有効な GeoJSON ではありません。",
+      "clientOnlyHint": "このツールはブラウザー内で実行され、結果が地図に追加されます。",
       "useAddedLayer": "地図上のレイヤーを使用",
       "useAddedLayerPlaceholder": "レイヤーを選択…",
       "loadingLayer": "レイヤーを読み込み中…",
@@ -3881,8 +4756,12 @@
       "runningInBrowser": "「{{tool}}」をブラウザで実行中...",
       "loadedRaster": "ラスターを読み込みました: {{width}}×{{height}}、{{bands}}バンド。",
       "computedInBrowser": "「{{tool}}」をブラウザで計算しました。",
+      "readingInputs": "入力を読み込み中…",
+      "computingInBackground": "バックグラウンドで計算中です。実行中も地図を操作できます。",
+      "progressSunPositions": "太陽位置 {{done}} / {{total}}",
+      "cancelled": "キャンセルしました。",
       "addedToMap": "「{{name}}」を地図に追加しました。",
-      "largeRasterWarning": "大きなラスターです（{{mp}} Mピクセル）。計算中はブラウザの応答が遅くなる場合があります。",
+      "combinedInputsTooLarge": "ラスター演算の入力の合計が大きすぎて、ブラウザー内エンジンでは処理できません。代わりにサイドカー (rasterio/GDAL) エンジンを使用してください。",
       "mapAddFailed": "地図への追加に失敗しました（結果はダウンロード可能です）: {{message}}",
       "mapAddError": "結果を地図に追加できませんでした。",
       "runError": "ラスターツールを実行できませんでした。",
@@ -3935,6 +4814,7 @@
       "shareHostUnavailable": "利用できません: このデプロイの共有サーバーのアドレスが無効です。",
       "capabilityDenied": "現在のロールでは利用できません。",
       "exportHtmlEllipsis": "HTML としてエクスポート...",
+      "exportLightweightHtmlEllipsis": "軽量HTMLとしてエクスポート…",
       "htmlFile": "HTML",
       "collaborateEllipsis": "共同編集...",
       "printEllipsis": "印刷...",
@@ -3945,6 +4825,12 @@
       "selectByExpressionEllipsis": "式で選択...",
       "selectByLocationEllipsis": "空間検索で選択...",
       "zoomToSelection": "選択範囲にズーム",
+      "showEdgeLengths": "辺の長さを表示",
+      "showEdgeLengthsUnsupported": "辺の長さは MapLibre と Mapbox の地図でのみ表示されます。",
+      "pinToCompare": "フィーチャを固定して比較",
+      "pinToCompareHint": "フィーチャを 1 つ選択して固定し、同じレイヤー上の他のフィーチャにホバーして比較します。",
+      "pinToCompareUnsupported": "フィーチャの比較は、MapLibre、Mapbox、ArcGIS の地図で利用できます。",
+      "stopComparing": "比較を終了",
       "invertSelection": "選択を反転",
       "clearSelection": "選択を解除",
       "exportSelection": "選択フィーチャをレイヤーとしてエクスポート",
@@ -3964,6 +4850,7 @@
       "splitViewGrid3x3": "3 × 3 グリッド",
       "splitViewSync": "ビューを同期",
       "colorVisionPreview": "色覚プレビュー",
+      "offscreenFeatureArrows": "画面外フィーチャの矢印",
       "cvdOff": "オフ",
       "cvdProtanopia": "1型色覚（P型）",
       "cvdDeuteranopia": "2型色覚（D型）",
@@ -4027,12 +4914,16 @@
       "subGroupMovement": "移動と時間",
       "subGroupDataManagement": "データ管理",
       "subGroupDataQuality": "データ品質",
+      "subGroupLinearReferencing": "リニアリファレンス",
       "subGroupTerrain": "地形",
       "subGroupReproject": "再投影",
       "subGroupClip": "クリップ",
       "subGroupRasterToVector": "ラスターからベクターへ",
       "subGroupVectorToRaster": "ベクターからラスターへ",
       "subGroupAnalysis": "解析",
+      "subGroup3dTerrain": "3D 地形解析",
+      "subGroupChangeDetection": "変化検出",
+      "subGroupSar": "SAR",
       "mapControls": "マップコントロール",
       "fieldCollection": "フィールド調査...",
       "gpsTracking": "GPSトラッキング...",
@@ -4096,22 +4987,60 @@
       "importArcgisProjectEllipsis": "ArcGIS Pro プロジェクトをインポート…",
       "importLayerStylesEllipsis": "レイヤースタイルをインポート…",
       "arcgisImportComplete": "ArcGIS Pro プロジェクトをインポートしました",
+      "arcgisChooseMapTitle": "インポートする地図を選択",
+      "arcgisChooseMapDescription": "{{fileName}} には複数の地図が含まれています。GeoLibre のプロジェクトは 1 つの地図を保持するため、インポートする地図を選択してください。3D シーンは一覧に表示されません。",
+      "arcgisUnnamedMap": "地図 {{number}}",
+      "arcgisImportReadingGdb_other": "ファイルジオデータベースのレイヤー {{count}} 件を読み込み中…",
+      "arcgisImportReadingFiles_other": "ローカルデータのレイヤー {{count}} 件を読み込み中…",
       "arcgisImportWarnings_other": "プロジェクトをインポートしましたが、{{count}} 個のレイヤーを読み込めませんでした。",
       "arcgisUnknownLayerType": "不明",
+      "arcgisImportSymbologyOnly": "プロジェクトをインポートしましたが、一部は ArcGIS Pro と完全には同じように表示されません。",
+      "arcgisSymbologyIssue": {
+        "renderer": "レイヤーのシンボロジーはインポートされなかったため、単一シンボルまたはデフォルトスタイルを使用します。レンダラータイプ ({{layerType}}) はサポートされていません。",
+        "multiple-fields": "レイヤーのシンボロジーはインポートされなかったため、単一シンボルまたはデフォルトスタイルを使用します。個別値は、ちょうど 1 つのフィールドでのみサポートされ、複数のフィールドやフィールドなしではサポートされません。",
+        "expression": "レイヤーのシンボロジーはインポートされなかったため、単一シンボルまたはデフォルトスタイルを使用します。Arcade 式によるシンボロジーはサポートされていません。",
+        "normalization": "レイヤーのシンボロジーはインポートされなかったため、単一シンボルまたはデフォルトスタイルを使用します。正規化された階級区分はサポートされていません。",
+        "graduated-symbols": "レイヤーのシンボロジーはインポートされなかったため、単一シンボルまたはデフォルトスタイルを使用します。段階シンボル (サイズで描き分けるクラス) はサポートされていません。",
+        "exclusion": "レイヤーのシンボロジーはインポートされなかったため、単一シンボルまたはデフォルトスタイルを使用します。値を除外する階級区分はサポートされていません。",
+        "symbol": "レイヤーのシンボロジーはインポートされなかったため、単一シンボルまたはデフォルトスタイルを使用します。シンボルの 1 つ ({{layerType}}) に、GeoLibre が描画できる単色がありません。",
+        "no-classes": "レイヤーのシンボロジーはインポートされなかったため、単一シンボルまたはデフォルトスタイルを使用します。レンダラーに使用可能なクラスがないか、分類するフィールドがありません。",
+        "visual-variables": "レイヤーのシンボロジーはインポートされましたが、ビジュアル変数 (サイズ、色、回転、透明度) による変化は表示されません。",
+        "symbol-layers": "レイヤーのシンボロジーはインポートされましたが、シンボルの一部 ({{layerType}}。ハッチングやライン沿いのマーカーなど) は描画されません。",
+        "color": "レイヤーのシンボロジーはインポートされましたが、塗りつぶしまたは枠線の色 ({{layerType}}) を読み取れなかったため、その塗りつぶしまたは枠線は描画されません。",
+        "transparency": "レイヤーのシンボロジーはインポートされましたが、クラスごとに異なる枠線やラインの透明度は保持されません。すべての枠線とラインにレイヤー共通の 1 つの透明度が使用されます。",
+        "effects": "レイヤーのシンボロジーはインポートされましたが、シンボルの幾何学的効果 ({{layerType}}。破線やオフセットなど) は描画されません。ラインは実線で元の位置に描画されます。",
+        "marker-shape": "レイヤーのシンボロジーはインポートされましたが、ポイントマーカー ({{layerType}}) は元の形状ではなく円で描画されます。",
+        "alternate-symbols": "レイヤーのシンボロジーはインポートされましたが、他の地図縮尺用の代替シンボルは反映されません。各クラスはすべての縮尺でメインのシンボルを描画します。"
+      },
+      "arcgisRepairHeading": "移動したデータを指定",
+      "arcgisRepairDescription": "これらのレイヤーは、プロジェクトが保存したフォルダーから読み込めませんでした。各フォルダーの現在の場所を選択すると、そのレイヤーが読み込まれます。選択したフォルダーのみが読み取られます。このレポートを閉じるまでに場所を指定しなかったレイヤーは、プロジェクトから除外されます。",
+      "arcgisRepairLocateFolder": "フォルダーを指定…",
+      "arcgisRepairLocateFolderFor": "フォルダー {{folder}} を指定…",
+      "arcgisRepairAllRestored": "修復対象に挙がったすべてのレイヤーを読み込みました。",
+      "arcgisRepairRestored_other": "選択したフォルダーから {{count}} 件のレイヤーを読み込みました。",
+      "arcgisRepairStillMissing_other": "このフォルダーの {{count}} 件のレイヤーは、まだ読み込めませんでした。",
+      "arcgisRepairNoneFound": "{{folder}} から、想定されるファイルを 1 つも読み込めませんでした。何も変更されていません。",
+      "arcgisRepairNetworkFolder": "ローカルドライブまたはマップされたドライブ上のフォルダーを選択してください。保存済みプロジェクトはネットワーク共有からレイヤーを再度開けないため、何も変更されていません。",
       "importWarningLayerCount_other": "{{count}} 個のレイヤー",
       "showLayerNames": "レイヤー名を表示",
       "hideLayerNames": "レイヤー名を隠す",
       "arcgisImportReason": {
         "layer-type": "{{layerType}} のレイヤータイプはサポートされていません。",
         "missing-source": "このレイヤーには読み取り可能なローカルデータソースがありません。",
+        "data-not-found": "プロジェクトが保存した場所で、レイヤーのデータファイルが見つからないか、読み取れませんでした。",
         "format": "このレイヤーのデータ形式はサポートされていません。",
         "file-geodatabase": "ファイルジオデータベース（.gdb）のソースはプロジェクトから読み込まれません。GeoLibre Desktop では、データ追加 → ファイルジオデータベース（GDB）から追加してください。",
         "file-geodatabase-raster": "ファイルジオデータベース（.gdb）に保存されたラスターデータセットはサポートされていません。ラスターを GeoTIFF にエクスポートし、ラスターレイヤーとして追加してください。",
+        "file-geodatabase-read": "ファイルジオデータベース (.gdb) からフィーチャクラスを読み取れませんでした。ジオデータベースが移動したか、GeoLibre の処理サーバーの起動に失敗した、またはビジー状態の可能性があります。ジオデータベースがプロジェクトに記載されたパスにあることを確認してから、プロジェクトをもう一度インポートしてください。",
+        "file-geodatabase-crs": "フィーチャクラスの座標系を検出できませんでした。データを追加 → ファイルジオデータベース (GDB) から追加し、ソースの CRS を入力してください。",
         "network-path": "ネットワーク共有のパスはセキュリティ上の理由から読み込まれません。",
         "service": "プロジェクト内の ArcGIS サービスレイヤーはまだサポートされていません。",
+        "service-unavailable": "ArcGIS フィーチャサービスを読み込めませんでした。オフラインであるか、GeoLibre にはないサインインが必要な可能性があります。",
         "browser-local-file": "ローカルファイルが参照されていますが、ブラウザーでは ArcGIS Pro のデータパスを開き直せません。GeoLibre Desktop で読み込んでください。",
         "map-extent": "保存された地図範囲は GeoLibre が変換できない座標系を使用しているため、地図は既定のビューで開きました。",
-        "nesting": "グループの入れ子が深すぎるか、プロジェクトがそのグループを含むグループを参照し返しています。"
+        "nesting": "グループの入れ子が深すぎるか、プロジェクトがそのグループを含むグループを参照し返しています。",
+        "symbology": "レイヤーのシンボロジーはサポートされていないため、単一シンボルまたはデフォルトスタイルを使用します。",
+        "symbology-partial": "レイヤーのクラスはインポートされましたが、シンボロジーの一部は表示されません。"
       },
       "qgisImportComplete": "QGIS プロジェクトをインポートしました",
       "qgisImportWarnings_other": "プロジェクトをインポートしましたが、{{count}} 個のレイヤーを読み込めませんでした。",
@@ -4122,9 +5051,28 @@
         "missing-source": "このレイヤーには読み取り可能なデータソースがありません。",
         "format": "このレイヤーのファイル形式はサポートされていません。",
         "remote-file": "リモートの QGIS ファイルソースはまだサポートされていません。",
+        "remote-unreadable": "リモートファイルをダウンロードまたは読み取れませんでした。",
+        "wmts": "WMTS レイヤーはまだインポートできません。代わりに「データ追加」メニューからサービスを追加してください。",
         "network-path": "ネットワーク共有のパスはセキュリティ上の理由から読み込まれません。",
         "browser-local-file": "ローカルファイルが参照されていますが、ブラウザーでは QGIS のデータパスを開き直せません。GeoLibre Desktop で読み込んでください。",
-        "browser-local-raster": "ラスターはローカルパスで参照されています。GeoLibre Desktop で読み込んでください。"
+        "browser-local-raster": "ラスターはローカルパスで参照されています。GeoLibre Desktop で読み込んでください。",
+        "no-geometry": "ジオメトリのないテーブルは GeoPackage からのみ読み込めます。"
+      },
+      "qgisImportNotes": "プロジェクトをインポートしました。一部の設定は引き継げませんでした。",
+      "qgisImportFormNotes": "一部のフォーム設定は引き継げませんでした。",
+      "qgisImportStyleNotes": "一部のシンボロジーは引き継げませんでした。",
+      "qgisStyleNoteReason": {
+        "renderer-unreadable": "レイヤーのレンダラーを読み取れなかったため、既定のスタイルを使用しました。",
+        "expression-label": "QGIS の式で作成されたラベルはインポートされませんでした。"
+      },
+      "qgisFormNoteFieldCount_other": "{{count}} 個のフィールド",
+      "qgisFormNoteReason": {
+        "default": "既定値にサポートされていない式が使われているため、フィールドは空の状態で始まります。",
+        "constraint": "制約の式はサポートされていないため、除外されました。",
+        "relation": "ドロップダウンのリンク先テーブルを読み取れなかったため、フィールドは通常のテキストボックスになります。",
+        "relation-empty": "ドロップダウンのリンク先テーブルに一覧表示できる値がないため、フィールドは通常のテキストボックスになります。",
+        "relation-too-large": "ドロップダウンのリンク先テーブルの行数が多すぎて一覧にできないため、フィールドは通常のテキストボックスになります。",
+        "relation-multi": "ドロップダウンは複数選択を許可していますが、これはサポートされていないため、フィールドは通常のテキストボックスになります。"
       },
       "openProjectFromUrlDesc": "`.geolibre.json` プロジェクトを読み込み、最近使用したプロジェクトに追加します。",
       "projectUrl": "プロジェクト URL",
@@ -4145,7 +5093,8 @@
       "saveProjectAsTitle": "名前を付けてプロジェクトを保存",
       "saveProjectAsDesc": "ファイル名を入力してください。「保存」をクリックすると、プロジェクトがブラウザのダウンロードフォルダにダウンロードされます。",
       "embedVectorTitle": "ローカルのベクターデータを埋め込みますか?",
-      "embedEditedGeometryDesc": "このプロジェクトには編集済みのジオメトリが含まれています。変更を保持するにはベクターデータ（約 {{size}}）を埋め込んでください。埋め込まない場合、参照レイヤーは元のジオメトリで再度開かれ、ローカルデータは利用できなくなる場合があります。",
+      "embedEditedVectorTitle": "編集済みのベクターデータを埋め込みますか?",
+      "embedEditedFeaturesDesc": "このプロジェクトには編集済みのフィーチャ（ジオメトリまたは属性値。計算フィールドを含む）が含まれています。保持するにはベクターデータ（約 {{size}}）を埋め込んでください。埋め込まない場合、URL やファイルから再読み込みされるレイヤーは元のデータで開かれ、ローカルデータは利用できなくなる可能性があります。",
       "embedVectorDesc": "このプロジェクトには、お使いのコンピューターから読み込まれたローカルのベクターレイヤーが {{count}} 個あります。プロジェクトを再度開いたときにブラウザがこれらを再読み込みすることはできないため、復元するにはデータをプロジェクトファイルに埋め込む必要があります。埋め込むとファイルサイズが約 {{size}} 増加します。",
       "embedVectorDescDesktop": "このプロジェクトには、お使いのコンピューターから読み込まれたローカルのベクターレイヤーが {{count}} 個あります。データを埋め込んでプロジェクトを自己完結型にする（約 {{size}} 増加）か、プロジェクトを再度開いたときにディスクから再読み込みされるファイル参照として保存できます。参照はファイルサイズを小さく保ちますが、元のファイルが後で移動または削除されると読み込めなくなります。",
       "embedVectorDescMas": "このプロジェクトには、お使いのコンピューターから読み込まれたローカルベクターレイヤーが {{count}} 個あります。Mac App Store のサンドボックスでは GeoLibre の終了後もこれらのファイルへのアクセスを保持できないため、復元するにはデータをプロジェクトファイルに埋め込む必要があります。埋め込むとファイルサイズが約 {{size}} 増加します。",
@@ -4153,12 +5102,32 @@
       "embedVectorEmbedButton": "データを埋め込む",
       "embedVectorReferenceButton": "ファイル参照を保存",
       "embedVectorSkipButton": "データなしで保存",
+      "embedVectorOverwriteSourcesButton": "編集をソースに保存",
+      "embedVectorSaveCopiesButton": "外部コピーを保存…",
+      "embedVectorExportCopiesZipButton": "コピーをエクスポート (ZIP)…",
+      "saveLayerEditsEllipsis": "レイヤーの編集をソースファイルに保存…",
+      "exportGeojsonZipEllipsis": "レイヤーを GeoJSON ZIP としてエクスポート…",
+      "exportFeatureImagesEllipsis": "フィーチャ画像をエクスポート…",
+      "exportGeojsonZipAsTitle": "レイヤーを GeoJSON ZIP としてエクスポート",
+      "exportGeojsonZipAsDesc": "ファイル名を入力してください。「保存」をクリックすると、ZIP アーカイブがブラウザーのダウンロードフォルダーにダウンロードされます。",
+      "exportGeojsonZipFileName": "ファイル名",
+      "exportGeojsonZipFileNamePlaceholder": "my-map-geojson.zip",
+      "geojsonZipFile": "GeoJSON ZIP アーカイブ",
+      "geojsonZipExported_other": "{{count}} 件のレイヤーを GeoJSON ZIP にエクスポートしました。",
+      "geojsonZipSkipped_other": "{{count}} 件のレイヤーをエクスポートできませんでした: {{names}}",
+      "geojsonZipBlockedDrafts_other": "{{count}} 件のレイヤーは、保存できなかった未保存の属性編集があるためスキップされました: {{names}}",
+      "saveCopiesWritten_other": "{{count}} 件の GeoJSON コピーを選択したフォルダーに保存しました。",
+      "saveLayerEditsSuccess_other": "{{count}} 件のレイヤーの編集をそれぞれのソースに保存しました。",
+      "saveLayerEditsWarnings_other": "{{count}} 件のレイヤーが警告付きで保存されました: {{details}}",
       "saveProjectFileName": "ファイル名",
       "saveProjectFileNamePlaceholder": "my-project.geolibre.json",
       "exportHtmlAsTitle": "インタラクティブ HTML としてエクスポート",
       "exportHtmlAsDesc": "ファイル名を入力してください。「保存」をクリックすると、HTML ページがブラウザのダウンロードフォルダにダウンロードされます。",
       "exportHtmlFileName": "ファイル名",
       "exportHtmlFileNamePlaceholder": "my-map.html",
+      "exportLightweightHtmlAsTitle": "軽量HTMLとしてエクスポート",
+      "lightweightHtmlSkipped": "軽量ページでは描画できないレイヤーが省略されます: {{names}}。残すには「HTML としてエクスポート」を使用してください。",
+      "lightweightHtmlUnclustered": "軽量ページではクラスター化されたレイヤーを個別のポイントとして描画します: {{names}}。クラスターを残すには「HTML としてエクスポート」を使用してください。",
       "exportLayerStylesEllipsis": "レイヤースタイルをエクスポート…",
       "exportLayerStylesAsTitle": "レイヤースタイルをエクスポート",
       "exportLayerStylesAsDesc": "ファイル名を入力してください。「保存」をクリックすると、スタイルファイルがブラウザのダウンロードフォルダにダウンロードされます。",
@@ -4216,10 +5185,12 @@
       "loadingVtpk": "タイルパッケージを開いています…",
       "loadingVtpkDesc": "パッケージのディレクトリとスタイルを読み込んでいます",
       "projectName": "プロジェクト名",
+      "untitledProject": "無題のプロジェクト",
       "storymapEllipsis": "ストーリーマップ...",
       "pointerElevationNoticeTitle": "標高は公開サービスを利用します",
       "pointerElevationNoticeDesc": "3D地形が有効な場合、標高は地図自体から求められ、何も送信されません。3D地形がない場合は公開のOpen-Meteo APIに問い合わせ、ポインター位置の座標が端末外に送信されます。",
-      "batchTools": "バッチツール"
+      "batchTools": "バッチツール",
+      "ogcProcesses": "OGC API - Processes"
     },
     "plugin": {
       "maplibre-gl-annotations": "注釈",
@@ -4306,6 +5277,7 @@
       "importing": "データをインポートしています…",
       "parsing": "{{name}} を解析しています…",
       "largeOsmPbfConfirm": "{{name}} は約 {{sizeMb}} MB です。解析に多くのメモリを使用する場合があります。続行しますか？",
+      "addedCityJsonLayers_other": "{{count}} 件のCityJSONレイヤーを追加しました。",
       "addedOsmPbfLayers_other": "{{name}} から {{count}} 件のレイヤーを追加しました。",
       "osmPbfNoFeatures": "{{name}} にフィーチャーが見つかりませんでした。",
       "couldNotParse": "{{name}} を解析できませんでした: {{message}}",
@@ -4316,6 +5288,26 @@
     "windowClose": {
       "savePromptTitle": "閉じる前に変更を保存しますか?",
       "savePromptDescription": "現在のプロジェクトには未保存の変更があります。GeoLibre を閉じる前に保存しますか?"
+    },
+    "saveLayerEdits": {
+      "title": "レイヤーの編集をソースファイルに保存",
+      "description": "ソースファイルまたはサービスに書き戻すレイヤーを選択します。元のデータを変更せずに、外部コピーを保存することもできます。",
+      "emptyDesktop": "このプロジェクトには、書き込み可能なソース (ローカルの GeoJSON または GeoPackage ファイル、PostGIS または SQL Server のテーブル、書き込み可能な ArcGIS フィーチャサービス) を持つレイヤーがありません。",
+      "emptyWeb": "ローカルのソースファイルを直接上書きする機能は、デスクトップアプリで利用できます。代わりに、ベクターレイヤーを GeoJSON ZIP アーカイブとしてエクスポートできます。",
+      "selectAll": "すべて選択",
+      "selectEditedOnly": "編集済みを選択 ({{count}})",
+      "selectedCount": "{{total}} 件中 {{selected}} 件を選択",
+      "layerListLabel": "書き込み可能なレイヤー",
+      "editedBadge": "編集済み",
+      "savingLayer": "レイヤーを保存中…",
+      "savingButton": "保存中…",
+      "saveButton_other": "{{count}} 件のレイヤーを保存",
+      "saveCopiesToFolder": "コピーをフォルダーに保存…",
+      "exportZip": "ZIP をエクスポート…",
+      "disabledGeometryEdit": "ソースファイルに保存する前に、ジオメトリの編集を完了してください。",
+      "disabledMssqlRefresh": "編集を再度保存する前に、この SQL Server レイヤーを更新してください。",
+      "disabledPostgisRefresh": "新しく挿入したフィーチャの重複を避けるため、編集を再度保存する前にこの PostGIS レイヤーを再読み込みしてください。",
+      "disabledReadOnly": "現在のセッションでは、このレイヤーを編集する権限がありません。"
     },
     "remoteSave": {
       "signInTitle": "サインインしてプロジェクトを保存",
@@ -4332,6 +5324,7 @@
       "couldNotOpenProject": "プロジェクトを開けませんでした。",
       "multipleProjectDrop": "他のファイルを含めず、GeoLibre プロジェクトを一度に1つだけドロップしてください。",
       "projectDropNotAllowed": "このデプロイではプロジェクトを切り替えられません。",
+      "sandboxHiddenDrop_other": "Flatpak サンドボックスは、ドロップされた {{count}} 個のファイル（{{names}}）を読み取れません。代わりに「データを追加」メニューから開くか、ファイルのあるフォルダーへの読み取りアクセスをアプリに許可して再起動してください: flatpak override --user --filesystem=/path/to/folder:ro app.geolibre.GeoLibre",
       "couldNotImportQgisProject": "QGIS プロジェクトをインポートできませんでした。",
       "couldNotImportArcgisProject": "ArcGIS Pro プロジェクトをインポートできませんでした。",
       "invalidProjectUrl": "有効な HTTP または HTTPS のプロジェクト URL を入力してください。",
@@ -4346,6 +5339,10 @@
       "couldNotImportLayerStyles": "レイヤースタイルをインポートできませんでした。",
       "noLayerStylesToExport": "このプロジェクトにはエクスポートできるスタイルを持つレイヤーがありません。",
       "couldNotExportLayers": "レイヤーをエクスポートできませんでした。",
+      "couldNotExportGeojsonZip": "レイヤーを GeoJSON ZIP としてエクスポートできませんでした。",
+      "noGeojsonLayersToExport": "このプロジェクトには、エクスポートできる GeoJSON レイヤーがありません。",
+      "couldNotSaveLayerCopies": "編集したレイヤーの外部コピーを保存できませんでした。",
+      "saveLayerEditsFailed_other": "{{count}} 件のレイヤーをそれぞれのソースに保存できませんでした: {{details}}",
       "noLayersToExport": "このプロジェクトにはエクスポートするレイヤーがありません。",
       "noReferencedLayersToExport": "このプロジェクトのレイヤーはどれもエクスポートできません。レイヤーファイルには、URL またはファイルパスからデータを読み込むレイヤーのみを含めることができます。",
       "osmPbfNoFeatures": "この OSM PBF ファイルにはポイント、ライン、ポリゴンのいずれのフィーチャも見つかりませんでした。",
@@ -4391,6 +5388,16 @@
       "run": "実行",
       "runHint": "実行 (Ctrl/Cmd+Enter)",
       "clear": "クリア",
+      "explain": "説明",
+      "explainHint": "このクエリの内容を AI アシスタントに質問します",
+      "fix": "修正",
+      "fixHint": "修正したクエリを AI アシスタントに依頼します",
+      "explainPrompt": "SQL ワークスペースのこの {{engine}} クエリが何をするのか、順を追って説明してください。実行したり、地図を変更したりしないでください。",
+      "fixPrompt": "SQL ワークスペースで、この {{engine}} クエリが失敗しました。何が問題かを説明し、貼り戻せる修正済みのクエリを返してください。地図には何も追加しないでください。",
+      "promptEngineNote": "これは DuckDB ではなく {{engine}} で実行されるため、{{engine}} の構文に従ってください。",
+      "promptQuery": "クエリ:",
+      "promptError": "エラー:",
+      "promptTruncated": "(ここで切り詰められています)",
       "completions": "補完候補",
       "placeholder": "ここに SQL を入力 · Ctrl/Cmd+Enter で実行 · Tab または Ctrl+Space でオートコンプリート",
       "resultsPlaceholder": "クエリを実行すると、ここに結果が表示されます。",
@@ -4414,6 +5421,7 @@
       "addedAsLayer_other": "{{count}} 件のフィーチャを「{{name}}」としてマップに追加しました。",
       "addAsQueryLayer": "クエリレイヤーとして追加",
       "addAsQueryLayerHint": "結果をライブレイヤーとして追加します。更新するとこのSQLが再実行されます",
+      "autoUpdateQueryLayer": "自動更新",
       "addedAsQueryLayer_other": "{{count}}件のフィーチャをクエリレイヤー「{{name}}」として地図に追加しました。レイヤーパネルから更新するとSQLが再実行されます。",
       "savedAs": "{{label}} を {{name}} として保存しました。",
       "noRows": "ステートメントを実行しました。行は返されませんでした。",
@@ -4525,6 +5533,12 @@
     "apiKeyRequired": "{{provider}}にはAPIキーが必要です。結果を取得するには設定でAPIキーを追加してください。",
     "corsNote": "GoogleはGeocoding APIへのブラウザからのリクエストを公式にはサポートしていません。同一オリジンのプロキシを経由しない場合、リクエストがブロックされることがあります。",
     "addressColumn": "住所列",
+    "locator": "ロケーター",
+    "noLocatorConfigured": "組織のロケーターが設定されていません。設定 → ジオコーディングで追加してください。",
+    "useStructuredFields": "CSV の列をロケーターの公開フィールドに対応付ける",
+    "structuredFieldsHint": "このロケーターは構造化された入力フィールドを使用します。送信したい公開フィールドをそれぞれ対応付けてください。",
+    "unmappedField": "未対応",
+    "mapAtLeastOneField": "ロケーターのフィールドを少なくとも 1 つ CSV の列に対応付けてください。",
     "keepLocatorAttributes": "ロケーターの結果フィールド（地番や資産 ID など）を geocode_attr_* 列として追加",
     "run": "ジオコーディングを開始",
     "cancel": "キャンセル",
@@ -4804,6 +5818,22 @@
     "includeNeighbors": "選択したタイルの隣接タイルを含める",
     "includeParent": "選択したタイルの親タイルを含める"
   },
+  "planetaryComputer": {
+    "stacBrowser": "STAC カタログで参照",
+    "stacBrowserTitle": "このコレクションを STAC カタログパネルで開き、点群、GeoParquet、Zarr など、ラスタータイラーでは描画できないアセットを追加します",
+    "timeSlider": "タイムスライダーでアニメーション",
+    "timeSliderTitle": "タイムスライダーでこれらの結果を日付順にたどり、ピクセルの時間変化をグラフ化します",
+    "colorbar": "カラーバーを表示",
+    "colorbarTitle": "このレイヤーのカラーマップと値の範囲を示すカラーバーを地図に追加します",
+    "clipToMap": "クリップを地図に追加",
+    "clipToMapTitle": "このシーンを描画したボックス（または地図の表示範囲）でクリップし、元のバンド値を解析用のラスターレイヤーとして追加します",
+    "clipLayerName": "{{item}} クリップ",
+    "clipOutsideItem": "クリップ範囲がこのシーンと重なっていません。シーンのフットプリント内にボックスを描画するか、地図をその上に移動してください。",
+    "clipUnavailable": "このシーンは、この地図にクリップとして追加できません。",
+    "timeSeriesLayerName": "{{collection}} 時系列",
+    "timeSliderNeedsDates": "時系列には、日付の異なる結果が 2 件以上必要です。",
+    "timeSliderUnavailable": "この地図ではタイムスライダーを利用できません。"
+  },
   "timelapse": {
     "title": "タイムラプス",
     "provider": "画像ソース",
@@ -4820,7 +5850,8 @@
     "recording": "録画中",
     "recordingFailed": "録画に失敗しました。",
     "recordingUnsupported": "このブラウザはキャンバス録画に対応していません。",
-    "loadingTiles": "タイルを読み込み中…"
+    "loadingTiles": "タイルを読み込み中…",
+    "recordingNeedsMap": "録画には 2D マップが必要です。録画するにはレンダリングエンジンを切り替えてください。"
   },
   "mapillary": {
     "title": "Mapillary",
@@ -5009,6 +6040,39 @@
     "drawHint": "地図上でクリックしてドラッグすると検索範囲を描画できます。",
     "drawnBbox": "描画した範囲: {{bbox}}",
     "drawnBboxCleared": "描画した範囲をクリアしました。",
+    "areaLabel": "検索範囲",
+    "drawPoint": "点",
+    "drawLine": "線",
+    "drawPolygon": "ポリゴン",
+    "useSelection": "選択したフィーチャ",
+    "loadAreaFile": "ファイルから…",
+    "clearArea": "図形をクリア",
+    "drawPointHint": "地図をクリックして検索地点を配置します。Escキーでキャンセルします。",
+    "drawShapeHint": "クリックして頂点を追加し、ダブルクリックまたは Enter キーで完了します。Escキーでキャンセルします。",
+    "areaCleared": "検索図形をクリアしました。",
+    "noSelection": "先に地図上でフィーチャを選択してください。レイヤーのメニューを開いて「フィーチャを選択」を選び、もう一度お試しください。",
+    "areaFileFailed": "そのファイルから検索図形を読み取れませんでした。",
+    "areaTooLarge": "この図形には {{positions}} 個の頂点があります。{{max}} 個以下に単純化してください。",
+    "areaSet": "検索範囲: {{description}}。",
+    "areaIgnored": "次元の低い図形 {{count}} 個を除外しました。",
+    "addAsset": "アセット",
+    "addAssetHint": "このアイテムのアセットを地図に追加",
+    "addRendering": "バンド",
+    "addRenderingHint": "このアイテムのバンドの組み合わせまたは指数を地図に追加",
+    "groupCombinations": "バンドの組み合わせ",
+    "groupIndices": "指数",
+    "renderNeedsMapLibre": "バンドレンダリングには MapLibre レンダラーが必要です。",
+    "renderMissingBand": "このアイテムに {{name}} というバンドはありません。",
+    "sortLabel": "日付で並べ替え",
+    "sortDefault": "サーバーの既定",
+    "sortNewest": "新しい順",
+    "sortOldest": "古い順",
+    "bufferLabel": "点と線のバッファ距離",
+    "bufferHint": "検索の前に、点または線を両側にこのメートル数だけ広げてポリゴンにします。ポリゴンは変更されません。",
+    "bufferDistance": "{{meters}} m",
+    "cloudLabel": "最大雲量",
+    "cloudHint": "雲量がこの値以下のシーンを残します。雲量を報告しないシーン（レーダー、標高、航空写真）は残されます。",
+    "sortHint": "これまでに読み込んだ結果を撮影日で並べ替えます。「さらに読み込む」で、より前や後に入るシーンが追加されることがあります。",
     "mapNotReady": "地図の描画準備ができていません。",
     "startDate": "開始日",
     "endDate": "終了日",
@@ -5052,6 +6116,7 @@
     "adding": "{{asset}} を追加しています…",
     "added": "{{asset}} を地図に追加しました。",
     "addUnsupported": "地図に追加できるのは GeoTIFF/COG、GeoJSON、GeoParquet、PMTiles のアセットのみです",
+    "addIcebergUnsupported": "このGeoLibreホストではIcebergテーブルを追加できません",
     "addFailed": "アセットを追加できませんでした",
     "addNoSourceLayers": "このアーカイブには描画できるレイヤーがありません",
     "addNoTarget": "このアセットには描画できるものがありません",
@@ -5067,6 +6132,7 @@
     "formatGeoJson": "GeoJSON",
     "formatPmtiles": "PMTiles",
     "formatParquet": "Parquet",
+    "formatIceberg": "Iceberg",
     "formatZarr": "Zarr",
     "formatPointCloud": "ポイントクラウド",
     "formatUnknown": "不明な形式",
@@ -5105,6 +6171,12 @@
     "portalTitle": "このアイテムを Earthdata GIS ポータルで開く",
     "cog": "COG",
     "cogTitle": "このサービスを Cloud Optimized GeoTIFF としてダウンロード",
+    "rasterFunction": "関数",
+    "rasterFunctionTitle": "サービスが適用するラスター関数（処理テンプレート）。ピクセル値はこれに従います",
+    "rasterFunctionDefault": "サービスの既定",
+    "rasterFunctionLoading": "関数を読み込み中…",
+    "rasterFunctionNone": "公開されている関数はありません",
+    "rasterFunctionError": "ラスター関数を読み込めませんでした: {{message}}",
     "cogHeading": "COGとしてダウンロード",
     "cogAreaView": "現在の表示範囲",
     "cogAreaExtent": "全範囲",
@@ -5488,7 +6560,12 @@
       "emptyBar": "グループ化する行がありません。",
       "emptyPie": "チャート化する正の値がありません。",
       "pieCaptionCount_other": "件数 ・ {{count}}カテゴリ",
-      "pieCaptionSum_other": "合計 ・ {{count}}カテゴリ"
+      "pieCaptionSum_other": "合計 ・ {{count}}カテゴリ",
+      "underflowLabel": "< {{value}}",
+      "overflowLabel": "> {{value}}",
+      "underflowTitle_other": "{{value}} 未満: {{formattedCount}} 個の値",
+      "overflowTitle_other": "{{value}} 超: {{formattedCount}} 個の値",
+      "outliersCaption": "両端のバーは、第 1〜第 99 パーセンタイルの外側の値を表します"
     },
     "editor": {
       "addTitle": "ウィジェットを追加",
@@ -5536,6 +6613,7 @@
     "setupTitle": "AIアシスタントを設定",
     "setupStatus": "アシスタントが処理を行うにはAIプロバイダーが必要です。以下のいずれかのプロバイダーの認証情報を追加して保存すると、パネルはすぐにチャットモードに切り替わります。",
     "setupProviders": "いずれかのプロバイダーの認証情報を追加してください",
+    "setupSignIn": "設定 → AIプロバイダー でサインインしてください",
     "setupOpenSettings": "設定 → AIプロバイダーを開く",
     "thinking": "処理中…",
     "toolError": "失敗しました",
@@ -5746,9 +6824,14 @@
     "heading": "ネットワーク",
     "run": "実行",
     "outputPlaceholder": "ここに出力結果が表示されます。",
-    "endpointNotice": "ポイントの座標はルーティングサーバー ({{endpoint}}) に送信されます。既定では共有の公開Valhallaサーバー(FOSSGIS)が使用されますが、リクエスト数に制限があります。頻繁に使用する場合は、上部の「ルーティングサーバー (Valhalla)」欄に独自のサーバーURLを入力してください。"
+    "endpointNotice": "ポイントの座標はルーティングサーバー ({{endpoint}}) に送信されます。既定では共有の公開Valhallaサーバー(FOSSGIS)が使用されますが、リクエスト数に制限があります。頻繁に使用する場合は、上部の「ルーティングサーバー (Valhalla)」欄に独自のサーバーURLを入力してください。",
+    "localNotice": "このツールは、選択したラインレイヤーに対してブラウザー内で実行されます。ルーティングサーバーには何も送信されません。",
+    "consentRequired": "このツールはポイントの座標をルーティングサーバーに送信します。先に処理メニューから開き、ルーティングに関する通知を確認して同意してください。",
+    "styleFailed": "「{{name}}」にスタイルを適用できませんでした: {{reason}}",
+    "cancelled": "キャンセルしました。地図には何も追加されませんでした。"
   },
   "statistics": {
+    "cancelled": "キャンセルしました",
     "title": "空間統計",
     "description": "空間的自己相関、ホットスポット分析、密度測定などを行います。すべてのツールはGeoJSONレイヤー上でクライアント側で実行されます。",
     "heading": "空間統計",
@@ -5821,6 +6904,7 @@
       "outputPlaceholder": "ここに出力が表示されます。"
     },
     "modelBuilder": {
+      "minimapAriaLabel": "モデルキャンバスのミニマップ",
       "title": "モデルビルダー",
       "description": "ツールをキャンバスにドラッグし、つなげて処理モデルを作成します。",
       "modelName": "モデル名",
@@ -5978,7 +7062,26 @@
           "falseResult": "False の結果",
           "activeOutput": "アクティブな出力"
         }
-      }
+      },
+      "samples": {
+        "menu": "サンプル",
+        "menuHint": "サンプルワークフローを読み込む",
+        "heading": "サンプルワークフロー",
+        "loadingLog": "サンプル「{{name}}」を読み込んでいます…",
+        "dataAddedLog": "サンプルデータ「{{name}}」を地図に追加しました。",
+        "dataFailed": "サンプルデータ「{{name}}」を追加できませんでした",
+        "loadedLog": "サンプル「{{name}}」を読み込みました。",
+        "loadFailed": "サンプルを読み込めませんでした",
+        "rasterUnsupported": "サンプルデータ「{{name}}」はラスターのため、このビルドでは地図に追加できません。",
+        "dataUnusable": "GeoJSON FeatureCollection ではありません",
+        "dataTooLarge": "{{size}} MB を超えています"
+      },
+      "undo": "元に戻す",
+      "redo": "やり直し",
+      "duplicateSelected": "選択したノードを複製",
+      "zoomIn": "ズームイン",
+      "zoomOut": "ズームアウト",
+      "resetZoom": "ズームを 100% にリセット"
     },
     "parameterField": {
       "selectLayer": "レイヤーを選択...",
@@ -6063,6 +7166,7 @@
       "stopServer": "サーバーを停止",
       "loadingTools": "読み込み中…",
       "lockedPrefix": "[ロック中] ",
+      "lockedFallback": "このツールはロックされています。",
       "missingRequiredParameter": "必須パラメーターがありません: {{label}}",
       "sidecarCannotReadBrowserFiles": "サイドカーは {{label}} 用にブラウザーで選択されたファイルを読み取れません。ローカルで実行する (WASM) か、サイドカーがアクセスできるファイルパスを入力してください。",
       "selectedLayersMissing": "{{label}} 用に選択したレイヤーが 1 つ以上存在しません。",
@@ -6070,13 +7174,16 @@
       "layerNotFetchable": "レイヤー「{{layer}}」は {{label}} 用に取得できません。",
       "layerMissingPath": "レイヤー「{{layer}}」には {{label}} 用のファイルパスがありません。",
       "importOutputFailed": "Whitebox の出力をインポートできませんでした。",
+      "backgroundImportFailed": "{{tool}} の出力をインポートできませんでした: {{message}}",
       "showingSnapshotOnly": "GitHub カタログのみを表示しています。",
+      "sidecarStopped": "GeoLibre サイドカーが停止しています。",
       "liveCatalogEmpty": "最新のカタログが空です。GitHub カタログのみを表示しています。",
       "jobStatus": {
         "pending": "待機中",
         "running": "実行中",
         "succeeded": "成功",
-        "failed": "失敗"
+        "failed": "失敗",
+        "cancelled": "キャンセルしました"
       },
       "categoryGeneral": "一般",
       "categoryAll": "すべて（{{total}}）",
@@ -6084,6 +7191,7 @@
       "errorLoadLive": "最新のカタログを読み込めませんでした。",
       "errorConnect": "サイドカーに接続できませんでした。",
       "errorPoll": "ジョブを取得できませんでした。",
+      "errorCancel": "ジョブをキャンセルできませんでした。",
       "errorStartTool": "Whitebox ツールを開始できませんでした。",
       "errorStartSidecar": "GeoLibre サイドカーを起動できませんでした。",
       "errorStopSidecar": "GeoLibre サイドカーを停止できませんでした。",
@@ -6138,7 +7246,12 @@
       "cancel": "キャンセル",
       "cancelled": "キャンセルしました。地図には何も追加されませんでした。",
       "outputPlaceholder": "ここに出力が表示されます。",
-      "resolutionRange": "解像度（0-{{max}}）"
+      "resolutionRange": "解像度（0-{{max}}）",
+      "keepLinked": "リンクを維持（入力やコントロールが変わると自動更新）",
+      "bindParameter": "{{name}} をコントロールにバインド",
+      "bindNone": "固定値",
+      "linkedSourceChanged": "「{{tool}}」の実行中にソースレイヤーが変更されました。最新のリンクレイヤーを作成するには再実行してください。",
+      "aoiClearedPassthrough": "対象範囲パラメーターがクリアされています。「{{layer}}」を「{{tool}}」でそのまま通過させます。"
     },
     "toolMeta": {
       "vector": {
@@ -6302,6 +7415,26 @@
                 "inner": "内部結合（一致したフィーチャのみ保持）",
                 "left": "左結合（すべての入力フィーチャを保持）"
               }
+            }
+          }
+        },
+        "summarize-within": {
+          "name": "範囲内で集計",
+          "description": "各ポリゴンと交差する別レイヤーのフィーチャを数え、数値フィールドを要約し、各ポリゴンをどれだけ覆っているかを測定します",
+          "params": {
+            "layer": {
+              "label": "ポリゴンレイヤー"
+            },
+            "overlay": {
+              "label": "集計するレイヤー"
+            },
+            "field": {
+              "label": "数値フィールド",
+              "description": "任意。各ポリゴンについて、このフィールドの合計、平均、最小、最大を追加します。"
+            },
+            "min_overlap_pct": {
+              "label": "次より小さい重なりを無視 (%)",
+              "description": "集計するレイヤーがポリゴンの場合、ポリゴンのこの割合未満しか覆わないもの（共有境界に沿ったスリバーなど）をスキップします。"
             }
           }
         },
@@ -6999,6 +8132,90 @@
             }
           }
         },
+        "create-routes": {
+          "name": "ルートを作成",
+          "description": "ラインの長さ、または開始/終了メジャーフィールドから、ラインに M (メジャー) 値を追加し、リニアリファレンスのルートとして使えるようにします",
+          "params": {
+            "layer": {
+              "label": "ラインレイヤー"
+            },
+            "routeIdField": {
+              "label": "ルート ID フィールド",
+              "description": "route_id にコピーされます。空のままにすると、フィーチャ ID またはインデックスを使用します。"
+            },
+            "measureSource": {
+              "label": "メジャーの取得元",
+              "options": {
+                "length": "ラインの長さ",
+                "fields": "開始・終了フィールド"
+              }
+            },
+            "unit": {
+              "label": "メジャーの単位",
+              "options": {
+                "meters": "メートル",
+                "kilometers": "キロメートル",
+                "feet": "フィート",
+                "miles": "マイル"
+              }
+            },
+            "fromField": {
+              "label": "開始メジャーフィールド"
+            },
+            "toField": {
+              "label": "終了メジャーフィールド"
+            }
+          }
+        },
+        "locate-features-along-routes": {
+          "name": "ルートに沿ってフィーチャを特定",
+          "description": "各ポイントのルートとメジャーを求めます。検索半径内で最も近いルート、または半径内のすべてのルートを対象にできます",
+          "params": {
+            "layer": {
+              "label": "ポイントレイヤー"
+            },
+            "routes": {
+              "label": "ルートレイヤー"
+            },
+            "routeIdField": {
+              "label": "ルート ID フィールド",
+              "description": "空のままにすると、ルートフィーチャの ID またはインデックスを使用します。"
+            },
+            "radius": {
+              "label": "検索半径 (m)"
+            },
+            "allRoutes": {
+              "label": "半径内のすべてのルートを出力",
+              "description": "オフの場合は、最も近いルートのみを出力します。"
+            }
+          }
+        },
+        "dynamic-segmentation": {
+          "name": "ダイナミックセグメンテーション",
+          "description": "ルート ID とメジャーを持つイベントテーブルをフィーチャに変換します。ラインイベント (開始・終了メジャー) はルートセグメントに、ポイントイベント (1 つのメジャー) はポイントになります",
+          "params": {
+            "routes": {
+              "label": "ルートレイヤー"
+            },
+            "routeIdField": {
+              "label": "ルート ID フィールド",
+              "description": "空のままにすると、ルートフィーチャの ID またはインデックスを使用します。"
+            },
+            "layer": {
+              "label": "イベントテーブル"
+            },
+            "eventRouteField": {
+              "label": "イベントのルート ID フィールド"
+            },
+            "fromField": {
+              "label": "開始 (またはポイント) メジャーフィールド"
+            },
+            "toField": {
+              "label": "終了メジャーフィールド",
+              "description": "ポイントイベントの場合は空のままにします。"
+            }
+          }
+        },
         "check-validity": {
           "name": "有効性チェック",
           "description": "無効なジオメトリ（GEOS のルール: 自己交差するリング、シェルの外側にある穴など）を持つフィーチャを見つけて地図上にマークします",
@@ -7071,6 +8288,48 @@
             "dryRun": {
               "label": "プレビューのみ（ドライラン）",
               "description": "修復済みレイヤーを作成せずに、適用される修復内容を報告します。"
+            }
+          }
+        },
+        "fix-polygon-overlaps": {
+          "name": "ポリゴンの重なりを修正",
+          "description": "ポリゴン間の重なりを解消します。重なった各領域は 1 つのポリゴン (最大、最小、最初、または属性の優先度による) が保持し、他のポリゴンからは切り取られます",
+          "params": {
+            "layer": {
+              "label": "入力レイヤー"
+            },
+            "rule": {
+              "label": "重なりの帰属先",
+              "options": {
+                "largest": "最大のポリゴン",
+                "smallest": "最小のポリゴン",
+                "attribute": "属性の優先度",
+                "first": "レイヤー内の最初のフィーチャ"
+              }
+            },
+            "priorityField": {
+              "label": "優先度フィールド",
+              "description": "値のないフィーチャは最下位になります。"
+            },
+            "priorityOrder": {
+              "label": "優先度の順序",
+              "options": {
+                "high": "最大値を優先",
+                "low": "最小値を優先"
+              }
+            }
+          }
+        },
+        "fill-polygon-gaps": {
+          "name": "ポリゴンの隙間を埋める",
+          "description": "ポリゴンレイヤーに囲まれた隙間を埋めます。最大面積以下の各隙間は、最も長い境界を共有する隣接ポリゴンに統合されます",
+          "params": {
+            "layer": {
+              "label": "入力レイヤー"
+            },
+            "maxArea": {
+              "label": "隙間の最大面積 (m²)",
+              "description": "これより大きい隙間は埋められません。デフォルトの 0 では、面積の制限なしに囲まれたすべての隙間を埋めます。単一のポリゴン内の穴は埋められません。"
             }
           }
         }
@@ -7151,6 +8410,292 @@
             },
             "endpoint": {
               "label": "ルーティングサーバー（Valhalla）"
+            }
+          }
+        },
+        "local-shortest-path": {
+          "name": "最短経路 (ローカルネットワーク)",
+          "description": "ルーティングサーバーを使わず、独自のラインレイヤー (道路、トレイル、パイプなど) 上で、経由地を順に通るルートを求めます。エッジのコストは、長さ、コストフィールド、または速度フィールドから求めた移動時間で、一方通行のラインも考慮されます。",
+          "params": {
+            "network": {
+              "label": "ネットワークライン"
+            },
+            "costMode": {
+              "label": "エッジコスト",
+              "options": {
+                "length": "長さ (メートル)",
+                "field": "コストフィールド (フィーチャごとの合計)",
+                "speed": "速度フィールド (km/h、コストは分)"
+              }
+            },
+            "costField": {
+              "label": "コストまたは速度フィールド",
+              "description": "コストフィールドの場合は、フィーチャ全体を通過するコスト (長さに応じて配分されます)。速度フィールドの場合は km/h。値がないか無効なフィーチャは、ネットワークから除外されます。"
+            },
+            "directionField": {
+              "label": "一方通行フィールド (任意)",
+              "description": "yes、true、1、FT: デジタイズ方向のみ通行可。-1、reverse、TF: 逆方向のみ通行可。N または closed: 通行不可。それ以外: 双方向。"
+            },
+            "snapTolerance": {
+              "label": "スナップ許容値 (m)",
+              "description": "他のラインとの距離がこの値より近いライン端は、そのラインに接続されます。頂点を共有するラインは常に接続され、交差するだけのラインは接続されません。"
+            },
+            "turns": {
+              "label": "ターンルール",
+              "description": "ターンテーブル、左折または右折ごとのコスト、Uターン制限を使って、ターンを禁止またはコストを課します。コストはエッジコストの単位です。",
+              "options": {
+                "none": "なし (ターンは無料)",
+                "rules": "ターン制限とコスト"
+              }
+            },
+            "turnTable": {
+              "label": "ターンテーブル (任意)",
+              "description": "ネットワークライン間の 1 回のターンにつき 1 行で、ラインの ID フィールドで対応付けられます。この行は、2 本のラインが交わる場所すべてに適用されます。"
+            },
+            "networkIdField": {
+              "label": "ネットワークラインの ID フィールド",
+              "description": "ターンテーブルの from フィールドと to フィールドが参照するネットワーク属性です。"
+            },
+            "turnFromField": {
+              "label": "ターン元ラインのフィールド"
+            },
+            "turnToField": {
+              "label": "ターン先ラインのフィールド"
+            },
+            "turnCostField": {
+              "label": "ターンコストのフィールド (任意)",
+              "description": "ターンに加算されるコストです。このフィールドがない場合はすべての行がそのターンを禁止し、ある場合は空、負、または数値以外の値がそのターンを禁止します。"
+            },
+            "leftTurnCost": {
+              "label": "左折コスト",
+              "description": "3 本以上のラインが交わる交差点で、経路が 30 度を超えて左に曲がるときに加算されます。"
+            },
+            "rightTurnCost": {
+              "label": "右折コスト",
+              "description": "3 本以上のラインが交わる交差点で、経路が 30 度を超えて右に曲がるときに加算されます。"
+            },
+            "uturns": {
+              "label": "Uターン",
+              "options": {
+                "allow": "どこでも許可",
+                "junctions": "交差点と行き止まり",
+                "dead-ends": "行き止まりのみ",
+                "never": "不可"
+              }
+            },
+            "uturnCost": {
+              "label": "Uターンコスト",
+              "description": "Uターンが許可されている場合に、Uターンごとに加算されます。"
+            },
+            "stops": {
+              "label": "経由地"
+            },
+            "order_field": {
+              "label": "並べ替えフィールド (任意)",
+              "description": "このフィールド (数値またはタイムスタンプ) の順に経由地を訪問します。空のままにすると、レイヤーのフィーチャ順を使用します。"
+            },
+            "algorithm": {
+              "label": "探索アルゴリズム",
+              "options": {
+                "astar": "A* (ハーバーサインヒューリスティック)",
+                "dijkstra": "Dijkstra"
+              }
+            }
+          }
+        },
+        "local-closest-facility": {
+          "name": "最寄り施設 (ローカルネットワーク)",
+          "description": "各インシデントについて、独自のラインレイヤー上のネットワークコストで最も近い施設を見つけ、そこへのルートを描画します。",
+          "params": {
+            "network": {
+              "label": "ネットワークライン"
+            },
+            "costMode": {
+              "label": "エッジコスト",
+              "options": {
+                "length": "長さ (メートル)",
+                "field": "コストフィールド (フィーチャごとの合計)",
+                "speed": "速度フィールド (km/h、コストは分)"
+              }
+            },
+            "costField": {
+              "label": "コストまたは速度フィールド",
+              "description": "コストフィールドの場合は、フィーチャ全体を通過するコスト (長さに応じて配分されます)。速度フィールドの場合は km/h。値がないか無効なフィーチャは、ネットワークから除外されます。"
+            },
+            "directionField": {
+              "label": "一方通行フィールド (任意)",
+              "description": "yes、true、1、FT: デジタイズ方向のみ通行可。-1、reverse、TF: 逆方向のみ通行可。N または closed: 通行不可。それ以外: 双方向。"
+            },
+            "snapTolerance": {
+              "label": "スナップ許容値 (m)",
+              "description": "他のラインとの距離がこの値より近いライン端は、そのラインに接続されます。頂点を共有するラインは常に接続され、交差するだけのラインは接続されません。"
+            },
+            "turns": {
+              "label": "ターンルール",
+              "description": "ターンテーブル、左折または右折ごとのコスト、Uターン制限を使って、ターンを禁止またはコストを課します。コストはエッジコストの単位です。",
+              "options": {
+                "none": "なし (ターンは無料)",
+                "rules": "ターン制限とコスト"
+              }
+            },
+            "turnTable": {
+              "label": "ターンテーブル (任意)",
+              "description": "ネットワークライン間の 1 回のターンにつき 1 行で、ラインの ID フィールドで対応付けられます。この行は、2 本のラインが交わる場所すべてに適用されます。"
+            },
+            "networkIdField": {
+              "label": "ネットワークラインの ID フィールド",
+              "description": "ターンテーブルの from フィールドと to フィールドが参照するネットワーク属性です。"
+            },
+            "turnFromField": {
+              "label": "ターン元ラインのフィールド"
+            },
+            "turnToField": {
+              "label": "ターン先ラインのフィールド"
+            },
+            "turnCostField": {
+              "label": "ターンコストのフィールド (任意)",
+              "description": "ターンに加算されるコストです。このフィールドがない場合はすべての行がそのターンを禁止し、ある場合は空、負、または数値以外の値がそのターンを禁止します。"
+            },
+            "leftTurnCost": {
+              "label": "左折コスト",
+              "description": "3 本以上のラインが交わる交差点で、経路が 30 度を超えて左に曲がるときに加算されます。"
+            },
+            "rightTurnCost": {
+              "label": "右折コスト",
+              "description": "3 本以上のラインが交わる交差点で、経路が 30 度を超えて右に曲がるときに加算されます。"
+            },
+            "uturns": {
+              "label": "Uターン",
+              "options": {
+                "allow": "どこでも許可",
+                "junctions": "交差点と行き止まり",
+                "dead-ends": "行き止まりのみ",
+                "never": "不可"
+              }
+            },
+            "uturnCost": {
+              "label": "Uターンコスト",
+              "description": "Uターンが許可されている場合に、Uターンごとに加算されます。"
+            },
+            "incidents": {
+              "label": "インシデント"
+            },
+            "facilities": {
+              "label": "施設"
+            },
+            "count": {
+              "label": "インシデントごとに見つける施設数"
+            },
+            "maxCost": {
+              "label": "最大コスト (0 = 無制限)"
+            },
+            "travelDirection": {
+              "label": "移動方向",
+              "options": {
+                "to": "インシデントから施設へ",
+                "from": "施設からインシデントへ"
+              }
+            }
+          }
+        },
+        "local-service-area": {
+          "name": "サービスエリア (ローカルネットワーク)",
+          "description": "独自のラインネットワークのうち、施設からコスト区切り内で到達できる部分を、ライン (および任意でバッファーしたポリゴン) として出力します。",
+          "params": {
+            "network": {
+              "label": "ネットワークライン"
+            },
+            "costMode": {
+              "label": "エッジコスト",
+              "options": {
+                "length": "長さ (メートル)",
+                "field": "コストフィールド (フィーチャごとの合計)",
+                "speed": "速度フィールド (km/h、コストは分)"
+              }
+            },
+            "costField": {
+              "label": "コストまたは速度フィールド",
+              "description": "コストフィールドの場合は、フィーチャ全体を通過するコスト (長さに応じて配分されます)。速度フィールドの場合は km/h。値がないか無効なフィーチャは、ネットワークから除外されます。"
+            },
+            "directionField": {
+              "label": "一方通行フィールド (任意)",
+              "description": "yes、true、1、FT: デジタイズ方向のみ通行可。-1、reverse、TF: 逆方向のみ通行可。N または closed: 通行不可。それ以外: 双方向。"
+            },
+            "snapTolerance": {
+              "label": "スナップ許容値 (m)",
+              "description": "他のラインとの距離がこの値より近いライン端は、そのラインに接続されます。頂点を共有するラインは常に接続され、交差するだけのラインは接続されません。"
+            },
+            "turns": {
+              "label": "ターンルール",
+              "description": "ターンテーブル、左折または右折ごとのコスト、Uターン制限を使って、ターンを禁止またはコストを課します。コストはエッジコストの単位です。",
+              "options": {
+                "none": "なし (ターンは無料)",
+                "rules": "ターン制限とコスト"
+              }
+            },
+            "turnTable": {
+              "label": "ターンテーブル (任意)",
+              "description": "ネットワークライン間の 1 回のターンにつき 1 行で、ラインの ID フィールドで対応付けられます。この行は、2 本のラインが交わる場所すべてに適用されます。"
+            },
+            "networkIdField": {
+              "label": "ネットワークラインの ID フィールド",
+              "description": "ターンテーブルの from フィールドと to フィールドが参照するネットワーク属性です。"
+            },
+            "turnFromField": {
+              "label": "ターン元ラインのフィールド"
+            },
+            "turnToField": {
+              "label": "ターン先ラインのフィールド"
+            },
+            "turnCostField": {
+              "label": "ターンコストのフィールド (任意)",
+              "description": "ターンに加算されるコストです。このフィールドがない場合はすべての行がそのターンを禁止し、ある場合は空、負、または数値以外の値がそのターンを禁止します。"
+            },
+            "leftTurnCost": {
+              "label": "左折コスト",
+              "description": "3 本以上のラインが交わる交差点で、経路が 30 度を超えて左に曲がるときに加算されます。"
+            },
+            "rightTurnCost": {
+              "label": "右折コスト",
+              "description": "3 本以上のラインが交わる交差点で、経路が 30 度を超えて右に曲がるときに加算されます。"
+            },
+            "uturns": {
+              "label": "Uターン",
+              "options": {
+                "allow": "どこでも許可",
+                "junctions": "交差点と行き止まり",
+                "dead-ends": "行き止まりのみ",
+                "never": "不可"
+              }
+            },
+            "uturnCost": {
+              "label": "Uターンコスト",
+              "description": "Uターンが許可されている場合に、Uターンごとに加算されます。"
+            },
+            "facilities": {
+              "label": "施設"
+            },
+            "breaks": {
+              "label": "コスト区切り",
+              "description": "エッジコストの単位 (メートル、フィールドの単位、または分) で、カンマ区切りのコストを指定します。"
+            },
+            "overlap": {
+              "label": "重なるエリア",
+              "options": {
+                "merge": "統合 (区切りごとに 1 エリア)",
+                "separate": "施設ごとに個別のエリア"
+              }
+            },
+            "travelDirection": {
+              "label": "移動方向",
+              "options": {
+                "from": "施設から離れる方向",
+                "to": "施設に向かう方向"
+              }
+            },
+            "polygonWidth": {
+              "label": "ポリゴンのトリム幅 (m、0 = ラインのみ)",
+              "description": "到達可能なラインをこの距離でバッファーして、ポリゴンも出力します。"
             }
           }
         }
@@ -7352,6 +8897,117 @@
             "keepComponents": {
               "label": "正規化した成分を残す",
               "description": "各フィールドの正規化値を個別の列として書き出し、スコアを鵜呑みにせず検証できるようにします。"
+            }
+          }
+        },
+        "ols-regression": {
+          "name": "最小二乗法 (OLS)",
+          "description": "1 つのフィールドを 1 つ以上の説明フィールドで回帰するグローバル線形回帰です。係数、標準誤差、t 値と p 値、R²、AICc、フィーチャごとの予測値と残差を出力します。",
+          "params": {
+            "layer": {
+              "label": "レイヤー"
+            },
+            "dependent": {
+              "label": "従属変数"
+            },
+            "explanatory": {
+              "label": "説明フィールド",
+              "description": "カンマ区切りの数値フィールド (例: income, age, density)。"
+            }
+          }
+        },
+        "gwr": {
+          "name": "地理的加重回帰 (GWR)",
+          "description": "係数が空間的に変化する局所回帰です。バイスクエアまたはガウスカーネルと、固定 (メートル) または適応 (最近傍) のバンド幅を使用し、0 のままにすると AICc で選択されます。局所係数、t 値、予測値、残差、局所 R² を各フィーチャに書き込みます。",
+          "params": {
+            "layer": {
+              "label": "レイヤー"
+            },
+            "dependent": {
+              "label": "従属変数"
+            },
+            "explanatory": {
+              "label": "説明フィールド",
+              "description": "カンマ区切りの数値フィールド (例: income, age, density)。"
+            },
+            "kernel": {
+              "label": "カーネル",
+              "options": {
+                "bisquare": "バイスクエア",
+                "gaussian": "ガウス"
+              }
+            },
+            "bandwidthType": {
+              "label": "バンド幅のタイプ",
+              "options": {
+                "adaptive": "適応 (最近傍)",
+                "fixed": "固定距離 (メートル)"
+              }
+            },
+            "bandwidth": {
+              "label": "バンド幅 (0 = AICc で最適化)",
+              "description": "適応カーネルの場合は近傍数 (フィーチャ自身を含む)、固定カーネルの場合はメートル単位の距離です。"
+            }
+          }
+        },
+        "dbscan": {
+          "name": "DBSCAN クラスタリング",
+          "description": "密度ベースのクラスターを作成します。検索距離内に最小数以上の近傍を持つポイントがクラスターの核となり、孤立したポイントはノイズ (-1) とされます。",
+          "params": {
+            "layer": {
+              "label": "レイヤー"
+            },
+            "eps": {
+              "label": "検索距離 (m)"
+            },
+            "minPoints": {
+              "label": "最小ポイント数",
+              "description": "コアポイントに必要な、検索距離内の近傍数 (ポイント自身を含む)。"
+            }
+          }
+        },
+        "hdbscan": {
+          "name": "HDBSCAN クラスタリング",
+          "description": "密度の変化に適応する階層的な密度ベースのクラスターを作成します。調整が必要な検索距離はなく、最小クラスターサイズを設定します。各フィーチャのクラスター (ノイズは -1) と所属確率を書き込みます。",
+          "params": {
+            "layer": {
+              "label": "レイヤー"
+            },
+            "minClusterSize": {
+              "label": "最小クラスターサイズ"
+            },
+            "minSamples": {
+              "label": "最小サンプル数 (0 = クラスターサイズ)",
+              "description": "値を大きくするとクラスタリングが保守的になり、より多くのポイントがノイズとされます。"
+            }
+          }
+        },
+        "kriging-diagnostics": {
+          "name": "クリギングのバリオグラムと交差検証",
+          "description": "補間 (IDW / クリギング) ラスターツールと同じ方法でポイントフィールドにセミバリオグラムを当てはめ、通常クリギングを1つ抜き交差検証します。ポイントごとの予測値、誤差、標準化誤差に加え、RMSE と RMSSE を出力します。すべてのモデルを比較して選択できます。",
+          "params": {
+            "layer": {
+              "label": "ポイントレイヤー"
+            },
+            "field": {
+              "label": "値フィールド"
+            },
+            "model": {
+              "label": "バリオグラムモデル",
+              "options": {
+                "compare": "すべて比較 (RMSE 最小を採用)",
+                "spherical": "球状",
+                "exponential": "指数",
+                "gaussian": "ガウス",
+                "linear": "線形"
+              }
+            },
+            "lags": {
+              "label": "ラグのビン数"
+            },
+            "maxLag": {
+              "label": "最大ラグ (m、0 = 全範囲)",
+              "description": "これより離れたペアはセミバリオグラムから除外されます。範囲の半分がよく使われます。"
             }
           }
         }
@@ -7697,26 +9353,427 @@
               "description": "ピクセル単位の奇数の近傍サイズ（3 = 3×3）。上限は 25 です。"
             }
           }
+        },
+        "change-difference": {
+          "name": "バンド差分",
+          "description": "2 時点の 1 つのバンドをピクセルごとに比較します。差分、変化率、比、対数比 (dB) を求められ、しきい値で減少 / 変化なし / 増加のクラスに分類することもできます。",
+          "params": {
+            "after_path": {
+              "label": "変化後のラスター",
+              "description": "後の時点の画像です。変化前のラスターと同じピクセルグリッドである必要があります (必要に応じて先に再投影またはリサンプリングしてください)。"
+            },
+            "band": {
+              "label": "バンド"
+            },
+            "mode": {
+              "label": "変化の指標",
+              "options": {
+                "difference": "差分 (後 - 前)",
+                "percent": "変化率",
+                "ratio": "比 (後 / 前)",
+                "log-ratio": "対数比 (dB)"
+              }
+            },
+            "output": {
+              "label": "出力",
+              "options": {
+                "continuous": "連続的な変化",
+                "classified": "クラス (-1 減少、0 なし、1 増加)"
+              }
+            },
+            "threshold": {
+              "label": "変化のしきい値",
+              "description": "増加または減少とみなす最小の変化量で、指標の単位で指定します (比は 1 と比較されます)。"
+            }
+          }
+        },
+        "ndvi-change": {
+          "name": "NDVI 変化",
+          "description": "マルチバンド画像の 2 時点について NDVI とその差分 (後 - 前) を計算し、しきい値で植生の減少 / 安定 / 増加に分類することもできます。",
+          "params": {
+            "after_path": {
+              "label": "変化後のラスター",
+              "description": "後の時点の画像です。変化前のラスターと同じピクセルグリッドである必要があります (必要に応じて先に再投影またはリサンプリングしてください)。"
+            },
+            "sensor": {
+              "label": "センサー / バンド構成",
+              "description": "赤 / NIR バンド番号のプリセットです。手動で設定するには「カスタム」を選択します。",
+              "options": {
+                "sentinel2": "Sentinel-2 (B2、B3、B4、B8、B11、B12)",
+                "landsat89": "Landsat 8/9 (B1–B7)",
+                "naip": "NAIP (R、G、B、NIR)",
+                "custom": "カスタム (下でバンド番号を設定)"
+              }
+            },
+            "red": {
+              "label": "赤バンド番号"
+            },
+            "nir": {
+              "label": "NIR バンド番号"
+            },
+            "output": {
+              "label": "出力",
+              "options": {
+                "difference": "NDVI 差分",
+                "classified": "クラス (-1 減少、0 安定、1 増加)"
+              }
+            },
+            "threshold": {
+              "label": "NDVI 変化のしきい値",
+              "description": "減少または増加とみなす NDVI 差分の最小値。"
+            }
+          }
+        },
+        "transition-matrix": {
+          "name": "遷移行列",
+          "description": "2 つのカテゴリ (土地被覆) ラスターをクロス集計します。変化前後のクラスの遷移行列をログに記録し、各ピクセルの遷移を「変化前 x 10^n + 変化後」でコード化したラスターを書き込みます。",
+          "params": {
+            "after_path": {
+              "label": "変化後のラスター",
+              "description": "後の時点の画像です。変化前のラスターと同じピクセルグリッドである必要があります (必要に応じて先に再投影またはリサンプリングしてください)。"
+            },
+            "band": {
+              "label": "バンド"
+            }
+          }
+        },
+        "sar-db": {
+          "name": "リニア / dB 変換",
+          "description": "SAR の後方散乱を、リニア単位とデシベルの間で変換します (電力は 10 log10、振幅は 20 log10)。リニア単位から dB に変換する際、0 以下の値には dB 値がないため NoData になります。",
+          "params": {
+            "direction": {
+              "label": "方向",
+              "options": {
+                "to-db": "リニアから dB へ",
+                "to-linear": "dB からリニアへ"
+              }
+            },
+            "quantity": {
+              "label": "物理量",
+              "options": {
+                "power": "電力 / 強度 (10 log10)",
+                "amplitude": "振幅 (20 log10)"
+              }
+            }
+          }
+        },
+        "speckle-filter": {
+          "name": "スペックルフィルター",
+          "description": "Lee フィルター、またはエッジを保存する改良 Lee フィルターで SAR のスペックルを低減します。フィルター処理はリニア電力で実行され、dB の入力は変換されて元に戻されます。",
+          "params": {
+            "method": {
+              "label": "フィルター",
+              "options": {
+                "refined-lee": "改良 Lee (7x7、エッジ整列)",
+                "lee": "Lee"
+              }
+            },
+            "size": {
+              "label": "ウィンドウサイズ",
+              "description": "ピクセル単位の奇数のウィンドウサイズ。"
+            },
+            "enl": {
+              "label": "等価ルック数",
+              "description": "スペックルの強さ (ノイズ分散 = 1 / ENL)。Sentinel-1 IW GRD 高解像度ではおよそ 4.4 です。"
+            },
+            "units": {
+              "label": "入力の単位",
+              "options": {
+                "linear": "リニア電力 (sigma0 / gamma0)",
+                "db": "デシベル (dB)"
+              }
+            }
+          }
+        },
+        "sar-rgb": {
+          "name": "デュアル偏波 RGB 合成",
+          "description": "Sentinel-1 のフォールスカラー合成を作成します。赤 = VV、緑 = VH、青 = VV/VH 比で、それぞれ dB 範囲でストレッチされます。VH は 2 つ目のラスター、または入力の別のバンドから取得します。",
+          "params": {
+            "vh_path": {
+              "label": "VH ラスター (任意)",
+              "description": "同じグリッド上の別の VH 画像です。空のままにすると、入力のバンドから VH を読み取ります。"
+            },
+            "units": {
+              "label": "入力の単位",
+              "options": {
+                "linear": "リニア電力 (sigma0 / gamma0)",
+                "db": "デシベル (dB)"
+              }
+            },
+            "vv_band": {
+              "label": "VV バンド"
+            },
+            "vh_band": {
+              "label": "VH バンド",
+              "description": "空欄の場合、別の VH ラスターではバンド 1、スタックされた入力ではバンド 2 を使用します。バンド番号を入力すると上書きされます。"
+            },
+            "vv_min": {
+              "label": "VV 最小 (dB)"
+            },
+            "vv_max": {
+              "label": "VV 最大 (dB)"
+            },
+            "vh_min": {
+              "label": "VH 最小 (dB)"
+            },
+            "vh_max": {
+              "label": "VH 最大 (dB)"
+            },
+            "ratio_min": {
+              "label": "VV/VH 最小 (dB)"
+            },
+            "ratio_max": {
+              "label": "VV/VH 最大 (dB)"
+            }
+          }
+        },
+        "flood-map": {
+          "name": "洪水マッピング (SAR しきい値)",
+          "description": "VV の後方散乱を dB のしきい値で判定して、開水面をマッピングします。イベント前の画像がある場合は、後方散乱の低下を使って、新たな浸水と恒久的な水域を区別します。",
+          "params": {
+            "pre_path": {
+              "label": "イベント前のラスター (任意)",
+              "description": "同じグリッド上の洪水前の画像です。出力: 0 は恒久的な水域でも新たな浸水でもない、1 は恒久的な水域、2 は新たな浸水。指定しない場合: 0 は水域でない、1 は水域。"
+            },
+            "units": {
+              "label": "入力の単位",
+              "options": {
+                "linear": "リニア電力 (sigma0 / gamma0)",
+                "db": "デシベル (dB)"
+              }
+            },
+            "band": {
+              "label": "VV バンド"
+            },
+            "threshold_db": {
+              "label": "水域のしきい値 (dB)",
+              "description": "これより小さい VV 後方散乱は水域とみなされます。一般的な値は -15〜-20 dB です。"
+            },
+            "change_db": {
+              "label": "最小低下量 (dB)",
+              "description": "イベント前の画像がある場合に、新たな浸水とみなすためにピクセルがどれだけ暗くなる必要があるか。"
+            }
+          }
+        },
+        "cut-fill": {
+          "name": "切土・盛土の体積",
+          "description": "既存の地表面を、基準面または同じグリッド上の 2 つ目の地表面と比較します。境界ポリゴン内に限定することもできます。切土、盛土、正味の体積 (m³) とそれらの面積を報告し、差分ラスター (既存 - 基準、正 = 切土、負 = 盛土) を書き込みます。",
+          "params": {
+            "reference": {
+              "label": "基準",
+              "options": {
+                "plane": "固定標高の平面",
+                "surface": "2 つ目の地表面 (設計または後の測量)"
+              }
+            },
+            "plane_elevation": {
+              "label": "平面の標高",
+              "description": "基準面の標高で、ラスターの標高単位で指定します。"
+            },
+            "surface_path": {
+              "label": "基準の地表面",
+              "description": "既存の地表面と同じピクセルグリッド上の設計面または後の測量です (必要に応じて先に再投影またはリサンプリングしてください)。"
+            },
+            "boundary_path": {
+              "label": "境界ポリゴン (任意)",
+              "description": "中心がこれらのポリゴン内にあるセルのみが集計され、出力もそれらの範囲に切り取られます。"
+            },
+            "band": {
+              "label": "バンド"
+            },
+            "z_units": {
+              "label": "標高の単位",
+              "description": "体積は常に立方メートル、面積は常に平方メートルで報告されます。",
+              "options": {
+                "m": "メートル",
+                "ft": "フィート",
+                "us-ft": "US サーベイフィート"
+              }
+            }
+          }
+        },
+        "building-shadows": {
+          "name": "建物の影と日照時間",
+          "description": "押し出した建物フットプリント (高さまたは階数の属性) から、指定した日時の影を投影するか、1 日全体をシミュレートします。地上と屋根の、直射日光の時間、または晴天時の直達日射量 (kWh/m²) を求めます。",
+          "params": {
+            "mode": {
+              "label": "出力",
+              "options": {
+                "shadow": "指定日時の影",
+                "sun-hours": "1 日の直射日光の時間",
+                "insolation": "1 日の晴天時直達日射量 (kWh/m²)"
+              }
+            },
+            "date": {
+              "label": "日付 (YYYY-MM-DD)"
+            },
+            "time": {
+              "label": "現地時刻 (HH:MM)"
+            },
+            "utc_offset": {
+              "label": "UTC オフセット (時間)",
+              "description": "現地時刻から UTC を引いた値です。例: 米国東部夏時間は -4、CEST は 2。"
+            },
+            "step_minutes": {
+              "label": "時間ステップ (分)",
+              "description": "1 日の中で太陽位置をサンプリングする間隔。"
+            },
+            "height_field": {
+              "label": "高さ属性",
+              "description": "メートル単位の建物の高さ。"
+            },
+            "levels_field": {
+              "label": "階数属性",
+              "description": "建物に高さがない場合に使用します。階数に 1 階の高さを掛けた値になります。"
+            },
+            "level_height": {
+              "label": "1 階の高さ (m)"
+            },
+            "default_height": {
+              "label": "デフォルトの高さ (m)",
+              "description": "建物にどちらの属性もない場合に使用します。"
+            },
+            "cell_size": {
+              "label": "セルサイズ (m)"
+            },
+            "margin": {
+              "label": "地面の余白 (m)",
+              "description": "建物の影が落ちる余地を確保するために、建物の周囲に加える開けた地面。"
+            }
+          }
         }
       }
     },
     "toolGroup": {
+      "3dTerrain": "3D 地形",
       "analysis": "解析",
+      "changeDetection": "変化検出",
       "clip": "クリップ",
       "dataManagement": "データ管理",
       "dataQuality": "データ品質",
+      "densityClustering": "密度クラスタリング",
       "dggs": "DGGS",
       "geometry": "ジオメトリ",
+      "geostatistics": "地球統計学",
       "join": "結合",
+      "linearReferencing": "リニアリファレンス",
+      "localNetwork": "ローカルネットワーク",
       "movementTime": "移動と時間",
       "network": "ネットワーク",
       "overlay": "オーバーレイ",
       "rasterToVector": "ラスターからベクター",
       "reproject": "再投影",
+      "sar": "SAR",
       "select": "選択",
+      "spatialRegression": "空間回帰",
       "spatialStatistics": "空間統計",
       "terrain": "地形",
       "vectorToRaster": "ベクターからラスター"
+    },
+    "ogcProcesses": {
+      "title": "OGC API - Processes",
+      "loadFailed": "Processes ダイアログを読み込めませんでした。接続を確認し、アプリを再読み込みしてもう一度お試しください。",
+      "reloadApp": "アプリを再読み込み",
+      "description": "リモートプロセスの実行、ジョブの監視、結果のインポートを行います。",
+      "serviceUrl": "サービス URL",
+      "retrieve": "プロセスを取得",
+      "process": "プロセス",
+      "inputs": "入力",
+      "sendNotice": "入力と選択したレイヤーデータは、上に表示された実行エンドポイントに送信されます。実行の入力は 1 MiB までに制限されます。",
+      "executionDestination": "実行エンドポイント: {{url}}",
+      "syncNotice": "同期実行は 120 秒後に待機を停止します。このダイアログを閉じたり停止したりしても、リモートの処理はキャンセルされません。再試行すると新しい実行が開始されます。回復可能なジョブ URL が必要な場合は、利用可能であれば非同期実行を使用してください。",
+      "jsonMode": "すべての入力を JSON として編集",
+      "inputsJson": "入力 JSON",
+      "executionMode": "実行モード",
+      "synchronous": "同期",
+      "asynchronous": "非同期",
+      "job": "ジョブ",
+      "jobUrl": "ジョブステータス URL",
+      "jobNotice": "このダイアログを閉じたり監視を停止したりしても、リモートジョブは破棄されません。停止または削除するには「ジョブを破棄」を使用してください。",
+      "progress": "ジョブの進行状況",
+      "resume": "監視を再開",
+      "dismiss": "ジョブを破棄",
+      "results": "結果",
+      "outputBytes_other": "{{count}} バイト",
+      "outputWarnings": {
+        "invalidReference": "サービスはこの実行を完了しましたが、使用できない出力リンクを返しました。このエントリをメタデータとしてダウンロードしてください。他の出力は引き続き利用できます。",
+        "invalidDocument": "サービスはこの実行を完了しましたが、読み取れない結果ドキュメントを返しました。元のレスポンスをダウンロードしてください。プロセスを再試行すると新しい実行が開始されます。"
+      },
+      "layerName": "OGC: {{id}}",
+      "download": "ダウンロード",
+      "addToMap": "地図に追加",
+      "stopWaiting": "待機を停止",
+      "run": "プロセスを実行",
+      "notSet": "未設定",
+      "true": "True",
+      "false": "False",
+      "layerInput": "{{name}} のレイヤー入力",
+      "insertLayer": "レイヤーデータを挿入",
+      "features": "GeoJSON フィーチャ",
+      "geometries": "GeoJSON ジオメトリ",
+      "schema": "入力スキーマ",
+      "resultFile": "プロセスの結果",
+      "phase": {
+        "idle": "準備完了",
+        "discovering": "プロセスを取得中…",
+        "describing": "プロセスの説明を読み込み中…",
+        "executing": "実行を送信中…",
+        "awaiting": "送信結果を待機中…",
+        "monitoring": "ジョブを監視中…",
+        "dismissing": "ジョブを破棄中…",
+        "output": "結果を読み込み中…"
+      },
+      "status": {
+        "accepted": "受理済み",
+        "running": "実行中",
+        "successful": "成功",
+        "failed": "失敗",
+        "dismissed": "破棄済み"
+      },
+      "errors": {
+        "invalidDocument": "サービスが無効な OGC プロセスドキュメントを返しました。",
+        "invalidUrl": "OGC プロセスのリンクは、ユーザー情報を含まない HTTP(S) URL である必要があります。",
+        "responseLimit": "OGC プロセスのレスポンス上限が無効です。",
+        "inputLimit": "OGC プロセスの入力が 1 MiB を超えています。",
+        "inputOccurrences": "入力 {{name}} は {{minimum}} 〜 {{maximum}} 個まで指定できますが、今回の選択は {{count}} 個です。",
+        "inputDepth": "OGC プロセスの入力が、JSON のネスト上限 ({{depth}} 階層) を超えています。",
+        "inputUnicode": "OGC プロセスの入力に無効な Unicode 文字が含まれています。",
+        "invalidBase64": "サービスが無効な base64 エンコードの出力を返しました。",
+        "responseInterrupted": "ダウンロードが完了する前にサービスのレスポンスが中断されました。もう一度結果をダウンロードしてください。",
+        "inputObject": "プロセスの入力は JSON オブジェクトである必要があります。",
+        "inputsJsonSyntax": "入力には有効な JSON を指定してください。",
+        "inputRepresentation": "スキーマのフィールドで表現できない参照入力や修飾付き入力には、JSON モードを使用してください。",
+        "executionUncertain": "実行のレスポンスが中断されました。サービスがまだ実行中か、すでに処理を完了している可能性があります。再試行すると新しい実行が送信されます。再試行する前にサービスを確認するか、可能であれば非同期実行を使用して回復可能なジョブ URL を取得してください。{{detail}}",
+        "requestBody": "リクエストボディを持てるのは、OGC プロセスの実行 POST のみです。",
+        "requestTimeout": "OGC プロセスのリクエストが 120 秒後にタイムアウトしました。",
+        "redirectLimit": "OGC プロセスサービスがリダイレクトを返しすぎました。",
+        "monitoringTimeout": "30 分後に監視が一時停止しました。保持されているジョブ URL で監視を再開してください。",
+        "submissionPending": "前回の送信の結果をまだ待っています。別の実行を開始する前に、そのジョブ URL を待ってください。",
+        "responseTooLarge": "OGC プロセスのレスポンスがダウンロード上限を超えています。",
+        "rasterUnreadable": "プロセスの結果は読み取り可能な GeoTIFF ではありません。",
+        "rasterPrecision": "ラスター変換で数値精度が保持されませんでした。代わりに元の結果をダウンロードしてください。",
+        "geodataOnly": "地図に追加できるのは、GeoJSON と GeoTIFF の結果のみです。",
+        "invalidGeometry": "プロセスの結果に、無効な GeoJSON ジオメトリまたは座標が含まれています。",
+        "missingInput": "プロセスの入力がありません: {{name}}",
+        "inputNumber": "プロセスの入力 {{name}} は数値である必要があります。",
+        "inputInteger": "プロセスの入力 {{name}} は整数である必要があります。",
+        "inputBoolean": "プロセスの入力 {{name}} はブール値である必要があります。",
+        "inputJson": "プロセスの入力 {{name}} は有効な JSON である必要があります。",
+        "unknownInputs": "公開されているスキーマにない入力には、JSON モードを使用してください。",
+        "noIdentifier": "このプロセスには識別子がありません。",
+        "catalogCycle": "OGC プロセスカタログのページネーションが循環しています。",
+        "noService": "このサービスは OGC API Processes を公開していません。",
+        "catalogLimit": "OGC プロセスカタログが 5,000 件のプロセスを超えています。",
+        "noProcesses": "OGC プロセスが見つかりませんでした。",
+        "pageLimit": "OGC プロセスカタログが 50 ページを超えています。",
+        "unknownJobStatus": "サービスが不明な OGC ジョブステータスを返しました。",
+        "noStatusUrl": "サービスはジョブを受け付けましたが、ステータス URL を返しませんでした。まだ実行中の可能性があります。別の実行を開始する前に、サービスを確認してください。",
+        "resultTooLarge": "OGC プロセスの結果がダウンロード上限を超えています。",
+        "jobFailed": "OGC プロセスのジョブが正常に完了しませんでした。",
+        "http": "OGC プロセス HTTP {{status}}{{detail}}"
+      },
+      "completeResponse": "完全な JSON レスポンス",
+      "featureCollection": "GeoJSON FeatureCollection"
     }
   },
   "segmentation": {
@@ -8206,6 +10263,7 @@
     "refreshTitle": "ソースからフィーチャを再読み込みして、他で行われた変更を反映します",
     "refreshTitleLocalFile": "ディスク上のファイルからフィーチャを再読み込み",
     "refreshTitlePendingEdits": "更新する前に編集を保存または破棄してください",
+    "discardDraftsConfirm_other": "属性テーブルの {{count}} 件のレイヤー ({{layers}}) に未保存の編集があります。これらはプロジェクトとともに保存されず、失われます。続行しますか？",
     "title": "属性テーブル",
     "resize": "属性テーブルのサイズを変更",
     "editValues": "属性値を編集",
@@ -8235,6 +10293,7 @@
     "charts": "グラフ",
     "dashboardTitle": "ダッシュボードを開いてグラフウィジェットを作成",
     "dashboard": "ダッシュボード",
+    "moreActions": "その他のテーブル操作",
     "exportSelectedLayer": "選択したレイヤーをエクスポート",
     "exportTitleDisabled": "エクスポートにはGeoJSONベースのレイヤーが必要です",
     "exportTitleCapabilityDisabled": "このレイヤーではエクスポートが無効になっています",
@@ -8298,6 +10357,7 @@
     "loadingAttributes": "レイヤー属性を読み込み中…",
     "requiresVectorLayer": "属性テーブルにはベクターまたはDuckDBクエリレイヤーが必要です。",
     "invalidJson": "無効なJSON",
+    "nullValue": "NULL",
     "editCellAria": "フィーチャ{{featureId}}の{{col}}を編集",
     "resizeColumn": "{{name}}列のサイズを変更",
     "renameFieldAria": "フィールド{{name}}の名前を変更",
@@ -8351,7 +10411,40 @@
     "calcCouldNotApply": "この計算をレイヤーに適用できませんでした。",
     "calcAppliedWithErrors": "適用しましたが、{{evaluated}}件中{{errors}}件のフィーチャでエラーが発生し、nullとして書き込まれました。",
     "exportFailed": "選択したレイヤーをエクスポートできませんでした。",
-    "saveTitleFormErrors": "保存する前に属性フォームの違反を修正してください"
+    "saveTitleFormErrors": "保存する前に属性フォームの違反を修正してください",
+    "fieldReserved": "このフィールド名は GeoEditor 用に予約されています。",
+    "multiSortHint": "クリックで並べ替え、Shift+クリックで二次ソートを追加",
+    "columnFilter": {
+      "toggle": "列ごとのフィルター",
+      "column": "フィルターの列",
+      "mode": "フィルターモード",
+      "contains": "含む",
+      "equals": "等しい",
+      "range": "数値範囲",
+      "isNull": "空である",
+      "notNull": "空でない",
+      "valuePlaceholder": "フィルター値…",
+      "min": "最小",
+      "max": "最大",
+      "clearAll": "フィルターをクリア"
+    },
+    "bulkEdit": {
+      "title": "検索と置換 / 一括入力",
+      "description": "属性編集のドラフトキューを通じて、1 つの列の複数の行を更新します。",
+      "findReplace": "検索と置換",
+      "bulkFill": "一括入力",
+      "column": "列",
+      "scope": "対象の行",
+      "scopeSelected": "選択した行 ({{count}})",
+      "scopeFiltered": "フィルター済みの行 ({{count}})",
+      "find": "検索するテキスト",
+      "replaceWith": "置換後のテキスト",
+      "matchCase": "大文字と小文字を区別",
+      "wholeCell": "セル全体に一致",
+      "fillValue": "入力する値",
+      "apply": "ドラフトに適用",
+      "updatedCount": "ドラフト内の {{count}} 個のセルを更新しました。確定するには「保存」をクリックしてください。"
+    }
   },
   "styleManager": {
     "title": "スタイルマネージャー",
@@ -8396,6 +10489,11 @@
     "noLayer": "スタイルを保存または適用するベクターレイヤーを選択してください。"
   },
   "style": {
+    "graduatedHistogram": {
+      "ariaLabel": "属性値の分布ヒストグラム",
+      "sampleCount": "n = {{count}}",
+      "binSummary": "{{min}} 〜 {{max}}: {{count}}"
+    },
     "i3sBuilding": {
       "heading": "建物",
       "overview": "概要",
@@ -8468,6 +10566,16 @@
       "saturation": "彩度",
       "contrast": "コントラスト",
       "hueRotate": "色相回転",
+      "stacRendering": {
+        "title": "バンドレンダリング",
+        "brightness": "明るさ",
+        "gamma": "ガンマ",
+        "ramp": "カラーランプ",
+        "min": "下限値",
+        "max": "上限値",
+        "reset": "レンダリングをリセット",
+        "resetHint": "既定のストレッチ、カラーランプ、値の範囲に戻します"
+      },
       "footerDeck": "変更はラスターレイヤーの不透明度にリアルタイムで反映されます。",
       "footerMaplibre": "変更はMapLibreのラスターペイントプロパティにリアルタイムで反映されます。",
       "valueAria": "{{label}}の値",
@@ -8530,6 +10638,12 @@
       "placement": "配置",
       "placementPoint": "重心 / ポイント",
       "placementLine": "ライン / ポリゴンの辺に沿う",
+      "lineGap": "各ラベルの下でラインを途切れさせる",
+      "lineGapHint": "等高線の値のように、ラインの切れ目にテキストを配置するため、ハローなしでも読みやすくなります。きれいな切れ目にするには、ハローの幅を 0 に設定してください。",
+      "lineGapPadding": "切れ目の余白 (px)",
+      "onePerPolygon": "ポリゴンごとに 1 つのラベル",
+      "onePerPolygonHint": "QGIS と同様に、各ポリゴンの最大の部分の内側に 1 つのラベルを配置します。オフにすると、すべての部分にラベルを付け、大きなポリゴンではラベルを繰り返します。フィルターまたはラベル式がジオメトリタイプ、包含 (within)、距離を判定している間は、効果がありません。",
+      "lineSpacing": "ラベルの間隔 (px)",
       "textSize": "文字サイズ",
       "haloWidth": "縁取りの幅",
       "textColor": "文字色",
@@ -8597,7 +10711,7 @@
       "verticalScaleTooltip": "各座標のZ値に乗算します。1で実際の標高を表示し、大きい値ほど起伏が強調されます。",
       "offset": "標高オフセット (m)",
       "offsetTooltip": "すべてのフィーチャに加算される一定の高さ(メートル)です。例えば3D建物や地形の上にトラックを持ち上げる場合に使用します。",
-      "footer": "deck.glにより座標のZ値で3D表示されます。変更はリアルタイムに反映されます。このモードではフィーチャ情報の取得とハイライト表示は利用できません。"
+      "footer": "deck.glにより座標のZ値で3D描画されます。変更はすぐに反映されます。識別とフィーチャのハイライトはMapLibreレンダラーで機能します。"
     },
     "diagrams": {
       "heading": "ダイアグラム",
@@ -8942,7 +11056,8 @@
         "range": "範囲",
         "checkbox": "チェックボックス",
         "date": "日付",
-        "valueMap": "値マップ"
+        "valueMap": "値マップ",
+        "attachment": "写真"
       },
       "alias": "別名",
       "required": "必須",
@@ -8959,6 +11074,11 @@
       "constraintPlaceholder": "[\">\", [\"get\", \"population\"], 0]",
       "constraintDescription": "制約の説明",
       "constraintDescriptionPlaceholder": "制約を満たさない場合に表示されます",
+      "defaultTag": "既定",
+      "defaultValue": "既定値",
+      "defaultValuePlaceholder": "now()",
+      "defaultValueHelp": "フィーチャの取得時にフィールドへ自動入力します。QGIS の式の構文を使用します（例: uuid()、now()、\"site\" || '-' || format_date(now(), 'yyyyMMdd')、@position_horizontal_accuracy）。",
+      "defaultValueInvalid": "サポートされていません: {{detail}}",
       "visibilityExpression": "表示式",
       "visibilityPlaceholder": "[\"==\", [\"get\", \"type\"], \"school\"]",
       "invalidExpression": "無効な式",
@@ -9043,6 +11163,16 @@
       "blankName": "フィールド名は空にできません。",
       "duplicateName": "トラッキング フィールドにはそれぞれ異なる名前が必要です。",
       "columnTaken": "「{{name}}」は既に属性フィールドです。トラッキングはその値を上書きします。"
+    },
+    "savedView": {
+      "heading": "保存済みビュー",
+      "serverEnforcedBadge": "サーバーで強制",
+      "filterLabel": "サーバーフィルター",
+      "allowedFieldsLabel": "許可されたフィールド",
+      "ownFeaturesActive": "自分のフィーチャのみ: 行は認証済みアカウント ({{column}}) に限定されます。",
+      "ownFeaturesExempt": "自分のフィーチャのビュー ({{column}}): お客様のロールは対象外で、このビューのすべての行にアクセスできます。",
+      "enforcedNotice": "このフィルターはサーバーに保存され、このビューを使用するリクエストで強制されます。フィルターなしのアクセスがブロックされるかどうかは、サーバー側の必須ビューと呼び出し元の認可ルール (およびデータベースの認証情報の制御) によって決まります。",
+      "unfilteredNotice": "この PostGIS レイヤーには、サーバーで強制される保存済みビューが適用されていません。保存済みビューはサーバーで設定され、サーバーを経由するリクエスト単位のレイヤーにのみ適用されます。"
     }
   },
   "quickFilters": {
@@ -9072,6 +11202,8 @@
     },
     "searchValues": "値を検索",
     "noValues": "このフィールドには選択できる値がありません。",
+    "blankValue": "(空白)",
+    "loadingValues": "値を読み込み中…",
     "noMatchingValues": "検索に一致する値はありません。",
     "selectAll": "すべて選択",
     "selectNone": "選択解除",
@@ -9080,6 +11212,9 @@
     "rangeMin": "最小値",
     "rangeMax": "最大値",
     "rangeSeparator": "〜",
+    "belowTypical_other": "{{value}} を下回る値が {{formattedCount}} 個",
+    "aboveTypical_other": "{{value}} を上回る値が {{formattedCount}} 個",
+    "outliersHint": "スライダーは第 1〜第 99 パーセンタイルの範囲です。ハンドルが端にある間は、その外側の値も含まれます。",
     "dateFrom": "開始",
     "dateTo": "終了",
     "textOperator": "一致方法",
@@ -9088,6 +11223,7 @@
     "noFields": "このレイヤーには絞り込みに使える属性がありません。",
     "noTileFeatures": "フィーチャがまだ読み込まれていません。データの位置まで移動または拡大してから、このセクションを開き直してください。",
     "viewportSampleHint": "値は現在読み込まれているタイルから取得されるため、地図を移動・拡大すると一覧が増えていきます。",
+    "partialSampleHint": "件数と範囲は、{{total}} 件中の最初の {{inspected}} 件のフィーチャに基づいています。",
     "layerFilteredHint": "クイックフィルターがこのレイヤーの一部のフィーチャを非表示にしています。"
   },
   "floorPicker": {
@@ -9123,6 +11259,7 @@
     "moveDown": "下に移動",
     "zoomToLayer": "レイヤーにズーム",
     "zoomToLayerUnknownExtent": "「{{name}}」の範囲が不明です。データがある場所まで地図を移動してから、もう一度「レイヤーにズーム」を試してください。",
+    "zoomToLayerOutsideMapCrs": "「{{name}}」は、この地図の座標参照系で表示できる範囲の外にあります。表示するには、設定 → 地図で別の座標参照系を選択してください。",
     "layerActions": "レイヤー操作",
     "exportSketchesAsLayer": "スケッチを新しいレイヤーとしてエクスポート",
     "exportSketchesKeep": "スケッチに地物を残す",
@@ -9146,6 +11283,7 @@
     "selectFeaturesRadius": "半径でフィーチャを選択",
     "selectFeaturesModifiers": "Shiftで追加、Altで削除、Shift+Altで交差します。Escキーでキャンセルします。",
     "exportGeoTiff": "GeoTIFF (COG)",
+    "exportShapefileZipped": "Shapefile (ZIP 圧縮)",
     "exportLas": "LAS",
     "exportLaz": "LAZ（圧縮）",
     "exportCopc": "COPC（クラウド最適化）",
@@ -9160,7 +11298,7 @@
     "exportStyleDataNotReady": "レイヤーデータの準備がまだ完了していません。しばらくしてから再試行してください。",
     "exportStyleNeedsFeatures": "スタイルのエクスポートにはフィーチャを含むベクターレイヤーが必要です。",
     "exportStyleError": "このレイヤーのスタイルをエクスポートできませんでした。",
-    "importStyle": "スタイルをインポート (GeoLibre URL / Mapbox GL / SLD / QML)…",
+    "importStyle": "スタイルをインポート (GeoLibre URL / Mapbox GL / SLD / QML / LYRX)…",
     "importStyleFromText": "テキストからスタイルをインポート…",
     "importStyleFromTextDescription": "GeoLibre、Mapbox GL、SLD、またはQMLのスタイルを貼り付けてください。形式はテキストから判別されます。",
     "importStyleFromTextPlaceholder": "{ \"version\": 8, \"layers\": [ … ] }",
@@ -9211,6 +11349,9 @@
     "exportLidarSuccess": "点群をエクスポートしました。",
     "exportLidarError": "この点群をエクスポートできませんでした。",
     "saveEditsToSource": "編集内容を元ファイルに保存",
+    "saveEditsToImportedCopy": "編集をインポートしたコピーに保存",
+    "importedCopyDestination": "GeoLibre のコピー: {{name}}",
+    "saveEditsImportedCopySuccess": "GeoLibre 内のインポートしたコピーに {{count}} 件のフィーチャを保存しました。元のドキュメントは変更されていません。",
     "saveEditsSuccess": "{{count}}件のフィーチャを元ファイルに保存しました。",
     "saveEditsNoFeatures": "このレイヤーには保存するフィーチャがありません。",
     "saveEditsError": "編集内容を元ファイルに保存できませんでした。",
@@ -9242,6 +11383,13 @@
     "searchPlacesGoToH3Cell": "H3 セル {{cell}} へ移動 (解像度 {{resolution}})",
     "searchPlacesGroup": "場所",
     "searchFeaturesPartial": "（一部）",
+    "searchStructuredToggle": "構造化ロケーターのフィールド",
+    "searchStructuredTitle": "構造化検索 ({{name}})",
+    "searchStructuredSubmit": "検索",
+    "searchStructuredClear": "クリア",
+    "searchStructuredClose": "構造化検索を閉じる",
+    "searchStructuredNotice": "このロケーターは構造化フィールドを使用します。",
+    "searchStructuredOpen": "フィールド検索を開く",
     "background": "背景",
     "typeBackground": "背景",
     "backgroundCannotReorder": "背景は並べ替えできません",
@@ -9287,6 +11435,9 @@
     "hiddenByGroup": "グループが非表示のため隠れています",
     "empty": "データレイヤーがありません。ツールバーからデータを追加してください。",
     "emptyBeginner": "レイヤーがまだありません。プラグイン → ベースマップからベースマップを追加するか、データを追加メニューから独自のデータを追加してください。",
+    "emptyBeginnerBasemapsOnly": "レイヤーはまだありません。プラグイン → ベースマップ からベースマップを追加してください。",
+    "emptyBeginnerDataOnly": "レイヤーはまだありません。「データ追加」メニューから独自のデータを追加してください。",
+    "emptyNoAdd": "データレイヤーがありません。",
     "hideAllLayers": "すべてのレイヤーを非表示",
     "showAllLayers": "すべてのレイヤーを表示",
     "compactView": "コンパクト表示",
@@ -9297,6 +11448,8 @@
     "showLayer": "レイヤーを表示",
     "editingGeometry": "ジオメトリを編集中",
     "arcgisEditsUnsent": "編集内容はまだ ArcGIS サービスに送信されていません。送信するには レイヤー操作 → ArcGIS サービスに編集を保存 を選択してください。",
+    "savedViewBadge": "サーバーで強制される保存済みビュー: {{name}}",
+    "savedViewBadgeWithSummary": "サーバーで強制される保存済みビュー: {{name}} ({{summary}})",
     "rename": "名前を変更",
     "materializeToEditable": "編集可能なレイヤーに変換",
     "finishEditingGeometry": "ジオメトリ編集を終了",
@@ -9377,6 +11530,7 @@
     "removeLayerConfirmTitle": "レイヤーを削除しますか?",
     "removeLayerConfirmBody": "{{name}}をプロジェクトと地図から削除します。",
     "thisLayerFallback": "このレイヤー",
+    "removeLayerDependents_other": "{{names}} はこのレイヤーから計算されているため、更新されなくなります。",
     "refreshingAuto": "自動更新中...",
     "refreshing": "更新中...",
     "refreshVectorControlError": "このレイヤーを更新できませんでした。ベクターレイヤーの追加パネルを開き直してください。",
@@ -9392,6 +11546,7 @@
     "export3dModelNoSolids": "エクスポートする押し出しポリゴンがありません。押し出しの基準面より高いポリゴンをレイヤーに含めてください。",
     "export3dModelSkipped_other": "3D モデルをエクスポートしました。基準面より高さがない、または面積のない {{count}} 件のフィーチャーは除外されました。",
     "exportPolyline": "エンコードポリライン（精度 {{precision}}）",
+    "exportFeatureImages": "フィーチャ画像をエクスポート…",
     "refreshIntervals": {
       "off": "オフ",
       "s15": "15秒",
@@ -9592,6 +11747,10 @@
     "cogConvertRemoteConfirm": "「{{name}}」は通常の(ストライプ形式の)GeoTIFFであり、直接表示できません。表示するにはファイル全体をダウンロードし、ブラウザ内でCloud-Optimized GeoTIFFに変換する必要があります。大きなファイルの場合、処理に時間がかかりメモリを多く消費する可能性があります。続行しますか?",
     "cogConvertLargeConfirm": "「{{name}}」は{{width}}×{{height}}の大きなGeoTIFFで、Cloud-Optimized GeoTIFFではありません。ブラウザ内での変換は時間がかかりメモリを多く消費する可能性があります。それでも変換して読み込みますか?",
     "cogConvertTooLarge": "「{{name}}」はブラウザーで安全に変換するには大きすぎます。gdal_translateまたはrio cogeoでCloud-Optimized GeoTIFFに変換してから、結果を読み込んでください。",
+    "overviewlessNotice": "「{{name}}」にはオーバービューがないため、ズームインしたときにのみ表示されます。",
+    "overviewlessConvertHint": "すべてのズームレベルで表示するには、Cloud-Optimized GeoTIFF に変換してください。",
+    "overviewlessGdalHint": "すべてのズームレベルで表示するには、gdaladdo でオーバービューを追加するか、gdal_translate -of COG で Cloud-Optimized GeoTIFF に変換してから、結果を読み込んでください。",
+    "overviewlessConvertAction": "COG に変換",
     "cogConvertFailed": "「{{name}}」をCloud-Optimized GeoTIFFに変換できませんでした。gdal_translateまたはrio cogeoで変換してから、その結果を読み込んでみてください。",
     "rasterDownloadFailed": "「{{name}}」をダウンロードできませんでした。サーバーの応答が遅い、到達できない、クロスオリジンリクエストをブロックしている、またはファイルが大きすぎてメモリに保持できない可能性があります。URLを確認して再試行してください。",
     "rasterNotGeotiff": "「{{name}}」はGeoTIFFを返しませんでした。サーバーがエラーページやログインページを返した可能性があります。URLを確認して再試行してください。",
@@ -9600,6 +11759,9 @@
     "localRasterNotSavedDescDesktop": "プロジェクトが参照できるディスク上のファイルがありません（ツールの出力など）: {{names}}。プロジェクトに残すには、それぞれを GeoTIFF ファイルとして保存し、そのファイルを追加してください。",
     "localRasterNotRestored_other": "{{count}} 個のローカルラスターレイヤーを復元できませんでした",
     "localRasterNotRestoredDesc": "ローカルファイルから読み込まれました: {{names}}。プロジェクトがラスターデータを保持していないか、ファイルを読み込めませんでした。ファイルを再度追加してください。"
+  },
+  "zarrPanel": {
+    "selectorUnmatched": "セレクターの値が見つかりません（{{values}}）。座標値、時間軸上の日付、またはインデックスを使用してください。"
   },
   "attributeForm": {
     "error": {
@@ -9667,10 +11829,17 @@
   },
   "commandPalette": {
     "title": "コマンドパレット",
-    "searchAria": "コマンドを検索",
-    "searchPlaceholder": "コマンドを検索…",
+    "searchAllAria": "コマンド、レイヤー、フィーチャ、場所を検索",
+    "searchPlaceholderAll": "コマンド、レイヤー、フィーチャ、場所を検索…",
     "listAria": "コマンド",
-    "noMatches": "一致するコマンドがありません"
+    "noMatches": "一致するコマンドがありません",
+    "layersGroup": "レイヤー",
+    "featuresGroup": "{{layer}} のフィーチャ",
+    "featuresGroupPartial": "{{layer}} のフィーチャ (一部)",
+    "placesGroup": "場所",
+    "searchPlace": "「{{query}}」の場所を検索",
+    "placeClosestMatch": "最も近い一致: {{name}}",
+    "placeNotFound": "「{{query}}」に一致する場所が見つかりません"
   },
   "shortcuts": {
     "title": "キーボードショートカット",
@@ -9709,6 +11878,10 @@
     "emptyNetworkError": "ネットワークエラーの診断情報は記録されていません。"
   },
   "notifications": {
+    "nativeDocumentCopiesFailed": "インポートしたファイルの一部を復元できませんでした。新しいワークスペースを開くか、該当のファイルをもう一度インポートしてください。詳細は診断情報で確認できます。",
+    "nativeDocumentCopiesInitFailed": "インポートしたファイルへのアクセスを復元できませんでした。GeoLibre を再起動して再試行してください。それまでは空のワークスペースを使用できます。詳細は診断情報で確認できます。",
+    "liveMcpEnableRetry": "ライブ MCP アクセスを有効にできませんでした。自動的に再試行しています。",
+    "liveMcpDisableRetry": "ライブ MCP アクセスはまだ取り消されていません。このウィンドウは切断されており、GeoLibre が再試行しています。",
     "regionLabel": "通知",
     "dismiss": "通知を閉じる",
     "reportIssue": "問題を報告",
@@ -9719,7 +11892,12 @@
     "layerLoadFailedHint": "URL、ネットワーク接続、必要な API キーを確認してください。詳細は診断パネルにあります。",
     "fileReadFailed": "「{{name}}」を読み込めなかったため、スキップしました。",
     "libraryLayerRestoreFailed": "マイデータから「{{name}}」を追加できませんでした。",
+    "tableLayerTruncated": "{{layer}} は長すぎるため全体を読み込めません。最初の {{count}} 行のみを表示しています。",
     "localLayersDropped_other": "{{count}} 個のレイヤーを削除しました: ファイルを読み込めませんでした ({{path}})。",
+    "remoteGeoJsonFetchFailed": "レイヤー「{{layer}}」にデータがありません: {{error}}",
+    "remoteGeoJsonNotFetchable": "{{reference}} は、http(s) の URL でも「/」で始まるパスでもありません。",
+    "remoteGeoJsonNotFetchableDesktop": "{{reference}} は http(s) の URL ではありません。",
+    "remoteGeoJsonTimedOut": "{{url}} のダウンロードが {{seconds}} 秒以内に完了しませんでした。",
     "pluginActivateFailed": "リンクからプラグイン「{{id}}」を起動できませんでした。",
     "pluginMenuActionFailed": "メニュー操作「{{name}}」が失敗しました。",
     "recordingOverlaysSkipped": "マップのパネルをキャプチャできなかったため、録画にはマップのみが表示されます。",
@@ -9729,6 +11907,12 @@
     "layerTilesMissingHint": "これまでのタイルリクエストはすべて「見つかりません」で返されました。レイヤーのURLテンプレートを確認してください。",
     "layerRateLimited": "レイヤー「{{name}}」のサーバーがリクエストを制限しています",
     "layerRateLimitedHint": "サーバーが HTTP 429（リクエスト過多）を返したため、一部のタイルが欠けている可能性があります。しばらくしてから移動またはズームすると再度読み込まれます。",
+    "layerBrokerCapReached": "レイヤー「{{name}}」が認証情報ブローカーのリクエスト上限に達しました",
+    "layerBrokerCapReachedHint": "地図の作成者の月間ブローカークォータが使い切られているため、上限が引き上げられるか来月リセットされるまで、このレイヤーは読み込めません。",
+    "layerBrokerUnavailable": "レイヤー「{{name}}」は認証情報ブローカー経由で認証できませんでした",
+    "layerBrokerRevokedHint": "このレイヤーのブローカー経由の認証情報は、地図の作成者によって失効されました。",
+    "layerBrokerExpiredHint": "このレイヤーのブローカー経由の認証情報は期限切れです。",
+    "layerBrokerOriginDeniedHint": "このサイトのオリジンは、ブローカー経由の認証情報の許可リストに含まれていません。",
     "projectHistoryLoadFailed": "プロジェクト履歴を読み込めませんでした。",
     "projectRecoveryUnavailable": "前回のセッションの未保存の作業を確認できませんでした。",
     "autosaveFailed": "自動保存に失敗しました。変更を残すにはプロジェクトを保存してください。",
@@ -9745,7 +11929,10 @@
     "panelRenderFailed": "パネル「{{name}}」を開けませんでした。",
     "sharedSettingsFailed": "リンクから共有設定を読み込めなかったため、ご自身の設定を使用しています。",
     "sharedLanguageFailed": "共有設定が指定する言語に切り替えられませんでした。",
-    "languageCatalogFailed": "{{language}}の翻訳を読み込めなかったため、GeoLibreは英語で表示されています。"
+    "languageCatalogFailed": "{{language}}の翻訳を読み込めなかったため、GeoLibreは英語で表示されています。",
+    "dataUrlLoadFailed": "データURLを読み込めませんでした。",
+    "groupPolicyLoadFailed": "グループのデプロイポリシーを読み込めませんでした。デフォルトのデプロイ設定を使用します。",
+    "groupPolicyInvalid": "グループのデプロイポリシーが無効なため、無視されました。デフォルトのデプロイ設定を使用します。"
   },
   "shell": {
     "workspaceTitle": "GeoLibre マップワークスペース",
@@ -10149,6 +12336,10 @@
       "showing": "{{total}} 件中 {{shown}} 件のアイテムを表示しています。"
     },
     "3d-tiles": {
+      "usePanel": "Google フォトリアリスティックと I3S のタイルは、「3D Tiles を追加」パネルから開いてください。",
+      "controlUnavailable": "3D Tiles コントロールを地図に追加できませんでした。",
+      "extentUnavailable": "一括フレーミングのために 3D Tiles の範囲を読み取れませんでした。",
+      "styleTimeout": "3D Tiles 用の地図スタイルの読み込みが完了しませんでした。",
       "arcgisSourceUnsupported": "この ArcGIS ビューでは 3D Tiles の tileset.json URL を使用してください。Google Photorealistic と I3S のタイルには別のレンダラーが必要です。",
       "globeGoogleKeyRequired": "Google Photorealistic 3D Tiles を地球儀上で読み込むには、設定で Google Maps API キーを指定する必要があります。",
       "headersHint": "1 行に 1 つ、Name: Value の形式で入力します。${NAME} を使うと 設定 → 環境変数 の環境変数を挿入できます。その値はレイヤーと一緒に保存されません。",
@@ -10157,7 +12348,11 @@
       "hideKey": "キーを非表示",
       "showKeyAria": "Google Maps API キーを表示",
       "hideKeyAria": "Google Maps API キーを非表示",
-      "toggleLayerAria": "{{name}}の表示切替"
+      "toggleLayerAria": "{{name}}の表示切替",
+      "extentHttp": "3D Tiles の範囲を読み取れませんでした (HTTP {{status}})。",
+      "extentTooLarge": "3D Tiles の範囲マニフェストが、プレビューの上限 4 MiB を超えています。",
+      "extentEmpty": "3D Tiles の範囲マニフェストが空です。",
+      "extentNoVolume": "3D Tiles のマニフェストに、使用可能なルートのバウンディングボリュームがありません。"
     },
     "geolibre-osm-downloader": {
       "title": "OSMダウンローダー",
@@ -10251,6 +12446,7 @@
       "overviewNote": "1/{{factor}} のオーバービューから描画しています。10 mの詳細を得るには、より狭い範囲を検索してください。",
       "downloadTooLarge": "切り抜きのサイズは {{size}} になりますが、上限は {{limit}} です。より小さなボックスを描画してください。",
       "downloadingBands": "バンドを読み込み中 {{done}} / {{total}}…",
+      "saveCancelled": "保存をキャンセルしました。",
       "downloaded": "{{name}} を保存しました（{{size}}）。",
       "loadingPoints": "{{tile}} のエンベディングを読み込み中…",
       "pointsTooMany": "この範囲には {{rows}} 行のエンベディングが必要です。ズームインするか、より小さなボックスを描画してください。",
@@ -10352,6 +12548,7 @@
       "to": "終了",
       "colorBy": "タイルの色分け基準",
       "showGrid": "タイルグリッドを表示",
+      "globeZoomIn": "地球儀上にタイルグリッドを描画するには、ズームインしてください。",
       "timeSlider": "タイムスライダー",
       "timeSliderTitle": "選択したタイルのシーンを時系列順に 1 レイヤーずつ切り替えます",
       "timeSliderEmpty": "このタイルにはフィルターに一致するシーンがありません。",
@@ -10596,6 +12793,9 @@
       "groupRegional": "地域単位: ズームイン時に描画",
       "groupUnsupported": "ブラウザーでは利用不可",
       "regionalHint": "このデータセットは各チャンクに長い時系列を格納しているため、ズーム {{zoom}} 以上で地域単位に描画されます。追加時に必要に応じて地図がズームインされます。",
+      "globeProjected": "3D 地球儀では、このデータセットの投影グリッドを配置できません。レイヤーとして追加するには 2D マップに切り替えてください。ポイントの時系列はここでも使用できます。",
+      "globeWrapped": "3D 地球儀では、このデータセットの 0〜360 度の経度を描画できません。レイヤーとして追加するには 2D マップに切り替えてください。ポイントの時系列はここでも使用できます。",
+      "globeRegional": "このデータセットは一度に 1 つの地域を描画しますが、3D 地球儀ではこれを制限できません。レイヤーとして追加するには 2D マップに切り替えてください。ポイントの時系列はここでも使用できます。",
       "docs": "ドキュメント",
       "zoom": "範囲にズーム",
       "validTime": "対象時刻 {{time}}",
@@ -10922,6 +13122,31 @@
       "startedAll": "{{count}} 件のダウンロードを開始しました。ブラウザーで複数ファイルのダウンロードの許可を求められた場合は、許可してください。",
       "atl03NeedsToken": "ATL03 のフォトンを読み込むには、Earthdata Login トークンを追加してください。",
       "openAtl03Title": "地図表示範囲内のこのグラニュールのフォトンを読み込みます"
+    },
+    "maplibre-gl-swipe": {
+      "dividerLabel": "レイヤースワイプの分割線",
+      "active": "有効",
+      "resetPosition": "50% にリセット",
+      "cesiumNote": "Cesium は、画像と 3D Tiles レイヤーの垂直 (左右) 分割をサポートしています。ベクターの GeoJSON レイヤーは地球全体に表示されたままです。",
+      "layerColumn": "レイヤー",
+      "leftColumn": "左",
+      "rightColumn": "右",
+      "emptyState": "スワイプできる画像または 3D Tiles レイヤーがありません。比較するには、ラスター、COG、WMS/WMTS、Zarr、PMTiles、画像、または 3D Tiles レイヤーを追加してください。",
+      "hiddenLayer": "{{name}} (非表示)",
+      "showOnLeft": "{{name}} を左に表示",
+      "showOnRight": "{{name}} を右に表示"
+    },
+    "maplibre-gl-time-slider": {
+      "histogramAria": "時間ごとのフィーチャ数の分布",
+      "enableWindow": "時間ウィンドウでフィルター",
+      "disableWindow": "時間ウィンドウモードを終了",
+      "windowSelectionAria": "選択した時間ウィンドウ: {{start}} 〜 {{end}} ({{count}} 件のフィーチャ)",
+      "windowStartHandleAria": "時間ウィンドウの開始を調整",
+      "windowEndHandleAria": "時間ウィンドウの終了を調整",
+      "windowRangeLabel": "{{start}} 〜 {{end}}",
+      "windowFeatureCount_other": "{{count}} 件のフィーチャ",
+      "fullRange": "全範囲",
+      "resetWindow": "単一ステップにリセット"
     }
   },
   "arcgisService": {
@@ -11070,5 +13295,272 @@
     "updated": "リレーションシップレコード {{id}} を保存しました。",
     "unchanged": "変更がないため、何も送信されませんでした。",
     "deleted": "リレーションシップレコード {{id}} を削除しました。"
+  },
+  "mobileShell": {
+    "topBarLabel": "モバイルツールバー",
+    "bottomNavLabel": "ワークスペースナビゲーション",
+    "resizeSheet": "パネルのサイズを変更",
+    "openMenu": "メニューを開く",
+    "searchCommands": "コマンドを検索",
+    "addData": "データを追加",
+    "tabs": {
+      "layers": "レイヤー",
+      "style": "スタイル",
+      "add": "追加",
+      "field": "現地",
+      "more": "その他"
+    },
+    "sheet": {
+      "addTitle": "データとベースマップを追加",
+      "fieldTitle": "現地調査と GPS のツール",
+      "moreTitle": "メニュー",
+      "pluginTitle": "パネル",
+      "bottomPanelTitle": "ワークスペースパネル",
+      "floatingTitle": "ツールパネル"
+    },
+    "add": {
+      "localVector": "ローカルのベクターファイル…",
+      "localRaster": "ローカルのラスターファイル…",
+      "delimitedText": "CSV / 区切りテキスト…",
+      "xyz": "XYZ タイル URL…",
+      "wms": "WMS / WMTS サービス…",
+      "geoParquet": "GeoParquet ファイル…",
+      "basemaps": "ベースマップ",
+      "gallery": "プロジェクトギャラリー…",
+      "allSources": "すべてのデータソース…"
+    },
+    "field": {
+      "crosshairCapture": "地図中心の十字線でキャプチャ",
+      "fieldCollection": "現地データ収集…",
+      "gpsTracking": "GPS トラッキング…",
+      "geoEditor": "ジオメトリを描画して編集",
+      "measure": "距離と面積を計測",
+      "offlineBasemap": "オフラインベースマップ…",
+      "addComment": "地図コメントを追加",
+      "keepScreenAwake": "画面をスリープさせない"
+    },
+    "more": {
+      "project": "プロジェクト",
+      "tools": "ツールとパネル",
+      "app": "アプリ",
+      "newProject": "新規プロジェクト…",
+      "openFile": "プロジェクトファイルを開く…",
+      "openUrl": "URL からプロジェクトを開く…",
+      "save": "プロジェクトを保存",
+      "share": "プロジェクトを共有…",
+      "commandPalette": "すべてのコマンドを検索…",
+      "processing": "処理ツール…",
+      "managePlugins": "プラグインを管理…",
+      "settings": "設定…",
+      "diagnostics": "診断情報",
+      "about": "GeoLibre について",
+      "switchToDesktopUi": "デスクトップレイアウトに切り替え",
+      "switchToTouchUi": "タッチレイアウト"
+    },
+    "status": {
+      "gpsLabel": "GPS",
+      "diagnosticsLabel": "診断情報を開く ({{count}})"
+    },
+    "menu": {
+      "searchPlaceholder": "ツールとコマンドを検索…",
+      "clearSearch": "検索をクリア",
+      "noResults": "一致する操作が見つかりません。",
+      "backTo": "{{title}} に戻る"
+    },
+    "layerActions": {
+      "quickActions": "クイック操作",
+      "organize": "整理とエクスポート",
+      "manage": "レイヤー情報"
+    },
+    "selectionBar": {
+      "label": "選択の操作",
+      "undo": "元に戻す",
+      "finish": "完了"
+    },
+    "crosshair": {
+      "layerName": "現地キャプチャ",
+      "dropPoint": "ポイントを置く",
+      "useGps": "GPS を使用",
+      "done": "完了",
+      "pointCaptured": "{{coords}} のポイントをキャプチャしました。"
+    },
+    "attributeCards": {
+      "empty": "現在のフィルターに一致するフィーチャがありません。",
+      "featureIdOption": "#ID",
+      "zoomToFeature": "フィーチャにズーム",
+      "switchToCards": "カード表示",
+      "switchToTable": "テーブル表示",
+      "sortBy": "並べ替え",
+      "sortAscending": "昇順で並べ替え",
+      "sortDescending": "降順で並べ替え"
+    }
+  },
+  "perFeatureExport": {
+    "title": "フィーチャ画像をエクスポート",
+    "description": "ベクターレイヤーの各フィーチャについて、切り抜いた地図画像、任意のジオメトリマスク、バウンディングボックスのメタデータを ZIP アーカイブとして保存します。",
+    "layerLabel": "ベクターレイヤー",
+    "layerPlaceholder": "ベクターレイヤーを選択",
+    "noLayers": "フィーチャ画像をエクスポートするには、GeoJSON ベクターレイヤーを追加してください。",
+    "scopeLabel": "エクスポートするフィーチャ",
+    "scopeAll": "すべてのフィーチャ ({{count}})",
+    "scopeSelected": "選択したフィーチャ ({{count}})",
+    "filenameFieldLabel": "ファイル名に使う属性フィールド",
+    "filenameFieldDefault": "デフォルト (feature_0001)",
+    "imageSizeLabel": "画像サイズ (px)",
+    "widthLabel": "幅",
+    "heightLabel": "高さ",
+    "paddingLabel": "バウンディングボックスの余白 (%)",
+    "maxFeaturesLabel": "最大フィーチャ数 (任意)",
+    "maxFeaturesPlaceholder": "すべて",
+    "includeMask": "マスク PNG を含める (<name>_mask.png)",
+    "maskModeLabel": "マスクのスタイル",
+    "maskModeBinary": "2 値マスク (黒地に白)",
+    "maskModeCutout": "RGBA 切り抜き (外側は透明)",
+    "includeBboxJson": "バウンディングボックスのメタデータを含める (<name>_bbox.json)",
+    "summary_other": "{{count}} 件のフィーチャ ({{width}} × {{height}} px) を ZIP アーカイブにエクスポートする準備ができました。",
+    "skippedNote_other": "ジオメトリがないか空の {{count}} 件のフィーチャはスキップされます。",
+    "largeWarning": "{{count}} 件のフィーチャをエクスポートすると、時間がかかり、ブラウザーのメモリを大量に使用する可能性があります。一部を選択するか、最大フィーチャ数を設定することを検討してください。",
+    "progress": "エクスポート中 {{current}} / {{total}}…",
+    "packaging": "ZIP アーカイブを作成中…",
+    "exportButton": "ZIP をエクスポート",
+    "success_other": "{{count}} 件のフィーチャ画像を {{filename}} にエクスポートしました。",
+    "cancelled": "エクスポートをキャンセルしました。地図の表示を元に戻しました。",
+    "errors": {
+      "noLayer": "エクスポートするベクターレイヤーを選択してください。",
+      "noFeatures": "選択したレイヤーに、エクスポートできる有効なフィーチャがありません。",
+      "mapNotReady": "フィーチャごとの画像エクスポートには、2D マップビューが必要です。",
+      "invalidSize": "画像の幅と高さは {{min}} 〜 {{max}} ピクセルの範囲で入力してください。",
+      "invalidPadding": "余白は 0 〜 {{max}} のパーセンテージで入力してください。",
+      "invalidMaxFeatures": "最大フィーチャ数には正の整数を入力するか、空欄のままにしてください。",
+      "exportFailed": "フィーチャ画像をエクスポートできませんでした。"
+    }
+  },
+  "appControls": {
+    "title": "アプリコントロール",
+    "updating": "リンクされたレイヤーを更新中…",
+    "liveBadge_other": "{{count}} 件ライブ",
+    "liveLayersHint_other": "{{count}} 件のリアクティブレイヤーは、入力やコントロールが変わると自動で更新されます。",
+    "resetDefaults": "コントロールを既定値にリセット",
+    "addParameter": "パラメーターコントロールを追加",
+    "removeParameter": "パラメーターを削除",
+    "enabled": "有効",
+    "disabled": "無効",
+    "captureAoiView": "現在の地図ビューを使用",
+    "updateAoiView": "地図ビューから更新",
+    "clearAoi": "クリア",
+    "labelPlaceholder": "例: バッファー半径",
+    "idPlaceholder": "例: buffer_km",
+    "typeLabel": "コントロールの種類",
+    "optionsPlaceholder": "例: km, miles",
+    "fields": {
+      "label": "ラベル",
+      "id": "ID（任意）",
+      "options": "オプション（カンマ区切り）",
+      "min": "最小",
+      "max": "最大",
+      "step": "ステップ",
+      "unit": "単位",
+      "default": "既定値"
+    },
+    "startDateLabel": "開始日",
+    "endDateLabel": "終了日",
+    "dateStartLabel": "{{label}}（開始）",
+    "dateEndLabel": "{{label}}（終了）",
+    "create": "作成",
+    "emptyHint": "スライダー、ドロップダウン、トグル、日付範囲、対象範囲のコントロールを追加して、リアクティブな地図アプリを作成します。",
+    "types": {
+      "number": "数値スライダー",
+      "select": "ドロップダウン",
+      "boolean": "トグル",
+      "dateRange": "日付範囲",
+      "aoi": "対象範囲"
+    },
+    "errorLabelRequired": "パラメーターのラベルを入力してください。",
+    "errorInvalidId": "IDは英字またはアンダースコアで始め、英字、数字、アンダースコア、ハイフンのみを使用してください。",
+    "errorDuplicateId": "パラメーター「{{id}}」は既に存在します。",
+    "errorInvalidRange": "最大値は最小値以上にしてください。",
+    "errorOptionsRequired": "オプションを1つ以上入力してください。",
+    "errorDatesRequired": "開始日と終了日の両方を入力してください。",
+    "errorDateOrder": "終了日は開始日以降にしてください。",
+    "errors": {
+      "noDerivation": "レイヤー「{{layer}}」にはリアクティブな派生定義がありません。",
+      "unknownTool": "不明なベクターツール「{{tool}}」です。",
+      "sqlNoGeometry": "「{{layer}}」のSQL派生はジオメトリ列を返しませんでした。",
+      "sqlRemoteDisallowed": "「{{layer}}」のリアクティブSQL派生は、外部ファイルやリモートURLに自動でアクセスできません。",
+      "sqlInputsChanged": "クエリの更新中にパラメーターまたはソースレイヤーが変更されました。もう一度「クエリレイヤーとして追加」をクリックしてください。",
+      "modelNotFound": "リアクティブレイヤー「{{layer}}」のモデル「{{model}}」が見つかりません。",
+      "modelUnsupportedProvider": "リアクティブなモデル実行はベクターツールのみサポートしています（指定: {{provider}}）。",
+      "modelMissingOutput": "モデル「{{model}}」は出力「{{output}}」を生成しませんでした。",
+      "modelFailed": "{{message}}",
+      "unsupportedDerivation": "サポートされていないレイヤー派生の種類です。",
+      "upstreamFailed": "上流レイヤー「{{upstream}}」が失敗したためスキップしました。",
+      "missingInputLayer": "「{{layer}}」の入力レイヤーがプロジェクトにありません。",
+      "circularDependency": "リアクティブな依存関係の循環が検出されました。",
+      "blockedByCycle": "上流のリアクティブな依存関係が循環しているためブロックされました。"
+    }
+  },
+  "workspaceModes": {
+    "switcherAriaLabel": "ワークスペースモードを切り替え",
+    "switcherTitle": "ワークスペースモードを切り替え",
+    "switcherDefault": "ワークスペース",
+    "menuHeading": "ワークスペースモード",
+    "commandGroup": "ワークスペース",
+    "switchCommand": "ワークスペースを切り替え: {{mode}}",
+    "explorer": {
+      "label": "エクスプローラー",
+      "description": "必要なファイルとWebレイヤーのコントロールだけを備えたシンプルな地図キャンバス。"
+    },
+    "analyst": {
+      "label": "アナリスト",
+      "description": "SQL、空間処理、クラウドテーブル、属性ワークフロー。"
+    },
+    "cartographer": {
+      "label": "地図製作者",
+      "description": "シンボロジー、ラベル、印刷レイアウト、ストーリーマップ。"
+    },
+    "threeDRemoteSensing": {
+      "label": "3Dとリモートセンシング",
+      "description": "COG、Zarr、STAC、LiDAR、3Dタイル、地形解析。"
+    },
+    "field": {
+      "label": "フィールド調査",
+      "description": "GPSトラック、ジオタグ付き写真、オフラインタイル、コンパクトなパネル。"
+    },
+    "developer": {
+      "label": "開発者",
+      "description": "診断、プラグイン、すべてのデータソースを含むフルツールセット。"
+    }
+  },
+  "smartDropCard": {
+    "ariaLabel": "自動地図作成の概要とクイックスタイルコントロール",
+    "summaryLine": "{{features}} · {{fields}} · {{geometry}}",
+    "featureCount_other": "{{count}} 件のフィーチャ",
+    "fieldCount_other": "{{count}} 個のフィールド",
+    "dismiss": "概要を閉じる",
+    "opacity": "不透明度",
+    "pointSize": "ポイントサイズ",
+    "strokeWidth": "線の幅",
+    "colorRamp": "カラーランプ",
+    "labels": "ラベル",
+    "reset": "リセット",
+    "modes": {
+      "single": "単一",
+      "categorized": "分類",
+      "graduated": "段階分け",
+      "heatmap": "ヒートマップ"
+    },
+    "geometry": {
+      "point": "ポイント",
+      "line": "ライン",
+      "polygon": "ポリゴン",
+      "mixed": "混在ジオメトリ"
+    },
+    "ramps": {
+      "viridis": "Viridis",
+      "plasma": "Plasma",
+      "blues": "ブルー系",
+      "rdbu": "RdBu",
+      "spectral": "スペクトル"
+    }
   }
 }

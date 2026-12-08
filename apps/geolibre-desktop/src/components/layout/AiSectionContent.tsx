@@ -5,10 +5,12 @@ import {
   configForProvider,
   defaultModelFor,
   getApiKey,
+  hasManagedAssistantProxy,
   type AssistantProfile,
   type AssistantProviderId,
 } from "../../lib/assistant/provider";
 import {
+  MCP_DOCS_URL,
   PROVIDER_DOCS_URL,
   PROVIDER_FIELDS,
   type ProviderField,
@@ -20,6 +22,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Info,
   Plus,
   RefreshCw,
   Star,
@@ -29,6 +32,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { DraftDesktopSettings as SettingsDraft } from "./settings/settings-draft";
 import {
   DEFAULT_OLLAMA_BASE_URL,
   discoverOllamaModels,
@@ -39,24 +43,26 @@ import { classifyFetchFailure } from "../../lib/fetch-error";
 import { credentialStorageLocation } from "../../lib/credential-store";
 import { bedrockAuthFromConfig, hasModelPicker } from "../../lib/assistant/model-discovery";
 import { ProviderModelPicker } from "../ProviderModelPicker";
+import { ChatGptAccount } from "../ChatGptAccount";
+import { isChatGptSignInAvailable } from "../../lib/assistant/chatgpt";
+import { isDesktopRuntime } from "../../lib/is-mobile";
+import { effectiveDefaultProfileId } from "../../lib/assistant/profiles";
 
-// ── Locally-defined types to avoid circular import with SettingsDialog ──
-
-export interface DraftDesktopSettings {
-  layout: unknown;
-  shareToken: string;
-  cesiumIonToken: string;
-  aiProfiles: AssistantProfile[];
-  defaultAiProfileId: string | null;
-  uiProfile: unknown;
-  updates: unknown;
+/**
+ * The providers a profile can choose. "ChatGPT (sign in)" needs the desktop
+ * app; a profile that already uses it keeps it listed.
+ */
+function selectableProviders(current: AssistantProviderId): AssistantProviderId[] {
+  return ASSISTANT_PROVIDER_IDS.filter(
+    (id) => id !== "chatgpt" || current === "chatgpt" || isChatGptSignInAvailable(),
+  );
 }
 
 interface AiSectionContentProps {
-  draftDesktopSettings: DraftDesktopSettings;
+  draftDesktopSettings: SettingsDraft;
   /** The draft project Environment variables (enabled rows only). */
   draftEnv: Record<string, string>;
-  setDraftDesktopSettings: React.Dispatch<React.SetStateAction<any>>;
+  setDraftDesktopSettings: React.Dispatch<React.SetStateAction<SettingsDraft>>;
   editingProfileId: string | null;
   setEditingProfileId: (id: string | null) => void;
   isCreatingProfile: boolean;
@@ -70,6 +76,45 @@ interface AiSectionContentProps {
   getProviderField: (field: ProviderField) => string;
   setProviderField: (field: ProviderField, value: string) => void;
   osFieldEnvName: (field: ProviderField) => string | null;
+  onOpenStartupSettings?: () => void;
+}
+
+/**
+ * Note shown on Anthropic profiles explaining why a Claude Pro/Max plan cannot
+ * sign in directly and pointing subscribers to GeoLibre's Live MCP workflow.
+ */
+function AnthropicPlanNote({ onOpenStartupSettings }: { onOpenStartupSettings?: () => void }) {
+  const { t } = useTranslation();
+  const desktop = isDesktopRuntime();
+  return (
+    <div className="flex items-start gap-2 rounded-md border border-sky-500/40 bg-sky-500/10 p-3 text-xs text-sky-700 dark:text-sky-300">
+      <Info className="mt-0.5 h-4 w-4 shrink-0" />
+      <div className="space-y-1.5">
+        <p className="font-medium text-foreground">{t("settings.ai.anthropic.planTitle")}</p>
+        <p>{t(desktop ? "settings.ai.anthropic.planDesktop" : "settings.ai.anthropic.planWeb")}</p>
+        <div className="flex flex-wrap items-center gap-3 pt-0.5">
+          {desktop && onOpenStartupSettings ? (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 font-medium text-primary underline"
+              onClick={onOpenStartupSettings}
+            >
+              {t("settings.ai.anthropic.openStartupSettings")}
+            </button>
+          ) : null}
+          <a
+            className="inline-flex items-center gap-1 text-primary underline"
+            href={MCP_DOCS_URL}
+            target="_blank"
+            rel="noreferrer noopener"
+          >
+            <ExternalLink className="h-3 w-3" />
+            {t("settings.ai.anthropic.mcpDocs")}
+          </a>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -272,6 +317,7 @@ export function AiSectionContent({
   getProviderField,
   setProviderField,
   osFieldEnvName,
+  onOpenStartupSettings,
 }: AiSectionContentProps) {
   const { t } = useTranslation();
 
@@ -332,9 +378,9 @@ export function AiSectionContent({
 
   /** Delete a profile by id. */
   const deleteProfile = (id: string) => {
-    setDraftDesktopSettings((current: any) => ({
+    setDraftDesktopSettings((current) => ({
       ...current,
-      aiProfiles: current.aiProfiles.filter((p: any) => p.id !== id),
+      aiProfiles: current.aiProfiles.filter((p) => p.id !== id),
       // Clear default if the deleted profile was the default.
       defaultAiProfileId: current.defaultAiProfileId === id ? null : current.defaultAiProfileId,
     }));
@@ -345,7 +391,7 @@ export function AiSectionContent({
 
   /** Set a profile as the default. */
   const setAsDefault = (id: string) => {
-    setDraftDesktopSettings((current: any) => ({
+    setDraftDesktopSettings((current) => ({
       ...current,
       defaultAiProfileId: id,
     }));
@@ -367,7 +413,7 @@ export function AiSectionContent({
           : defaultModelFor(newProfileProvider, modelEnv)),
       fieldValues: { ...newProfileFieldValues },
     };
-    setDraftDesktopSettings((current: any) => ({
+    setDraftDesktopSettings((current) => ({
       ...current,
       aiProfiles: [...current.aiProfiles, profile],
     }));
@@ -375,7 +421,16 @@ export function AiSectionContent({
     setEditingProfileId(null);
   };
 
-  const isDefault = (profileId: string) => defaultAiProfileId === profileId;
+  // The badge marks the profile the assistant actually starts on. Without a
+  // saved default that is the first profile (or the deployment proxy), so
+  // comparing against the saved id alone left every row unmarked.
+  const proxyConfigured = hasManagedAssistantProxy();
+  const defaultProfileId = effectiveDefaultProfileId(
+    draftDesktopSettings.aiProfiles,
+    defaultAiProfileId,
+    proxyConfigured,
+  );
+  const isDefault = (profileId: string) => defaultProfileId === profileId;
 
   return (
     <div className="space-y-5">
@@ -399,6 +454,7 @@ export function AiSectionContent({
           getProviderField={getProviderField}
           setProviderField={setProviderField}
           osFieldEnvName={osFieldEnvName}
+          onOpenStartupSettings={onOpenStartupSettings}
         />
       ) : isCreatingProfile ? (
         // ── New profile form (includes credential fields) ──
@@ -422,8 +478,11 @@ export function AiSectionContent({
 
           {/* Provider selector */}
           <div className="space-y-1.5">
-            <Label className="text-xs">{t("settings.ai.providerLabel")}</Label>
+            <Label className="text-xs" htmlFor="new-profile-provider">
+              {t("settings.ai.providerLabel")}
+            </Label>
             <Select
+              id="new-profile-provider"
               value={newProfileProvider}
               onChange={(e) => {
                 const provider = e.target.value as AssistantProviderId;
@@ -433,7 +492,7 @@ export function AiSectionContent({
                 ollamaDiscovery.reset();
               }}
             >
-              {ASSISTANT_PROVIDER_IDS.map((id) => (
+              {selectableProviders(newProfileProvider).map((id) => (
                 <option key={id} value={id}>
                   {PROVIDER_LABELS[id]}
                 </option>
@@ -504,17 +563,21 @@ export function AiSectionContent({
             </div>
           ) : null}
 
-          {/* Secrets note */}
-          <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
-            <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>
-              {t(
-                credentialStorageLocation() === "keychain"
-                  ? "settings.ai.secretsNoteKeychain"
-                  : "settings.ai.secretsNote",
-              )}
-            </span>
-          </div>
+          {/* ChatGPT sign-in instead of a key; otherwise the secrets note */}
+          {newProfileProvider === "chatgpt" ? (
+            <ChatGptAccount />
+          ) : (
+            <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+              <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                {t(
+                  credentialStorageLocation() === "keychain"
+                    ? "settings.ai.secretsNoteKeychain"
+                    : "settings.ai.secretsNote",
+                )}
+              </span>
+            </div>
+          )}
 
           {/* Credential fields for the selected provider */}
           <div className="space-y-4">
@@ -565,6 +628,10 @@ export function AiSectionContent({
             </div>
           ) : null}
 
+          {newProfileProvider === "anthropic" ? (
+            <AnthropicPlanNote onOpenStartupSettings={onOpenStartupSettings} />
+          ) : null}
+
           <div>
             <Button size="sm" onClick={commitNewProfile}>
               {t("settings.ai.saveProfile")}
@@ -583,6 +650,10 @@ export function AiSectionContent({
               {t("settings.ai.addProfile")}
             </Button>
           </div>
+
+          {draftDesktopSettings.aiProfiles.length > 0 && defaultProfileId === null ? (
+            <p className="text-xs text-muted-foreground">{t("settings.ai.proxyIsDefault")}</p>
+          ) : null}
 
           {draftDesktopSettings.aiProfiles.length === 0 ? (
             <div className="rounded-md border border-dashed p-4 text-center text-xs text-muted-foreground">
@@ -617,14 +688,22 @@ export function AiSectionContent({
                       <p className="truncate text-xs text-muted-foreground">{profile.modelId}</p>
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
-                      {!isDefaultProfile ? (
+                      {/* Hidden on the saved default. An implicit default (the
+                          first profile, with none saved) still needs it, since
+                          a profile picked in the panel or a deployment proxy
+                          overrides it until a default is saved; there it reads
+                          "Keep as default" so it does not contradict the
+                          Default badge beside it (#3492). */}
+                      {defaultAiProfileId !== profile.id ? (
                         <Button
                           size="sm"
                           variant="ghost"
                           className="h-7 px-2 text-xs"
                           onClick={() => setAsDefault(profile.id)}
                         >
-                          {t("settings.ai.setDefault")}
+                          {isDefaultProfile
+                            ? t("settings.ai.keepDefault")
+                            : t("settings.ai.setDefault")}
                         </Button>
                       ) : null}
                       <Button
@@ -660,7 +739,7 @@ export function AiSectionContent({
 
 interface ProfileEditorProps {
   profile: AssistantProfile;
-  setDraftDesktopSettings: React.Dispatch<React.SetStateAction<any>>;
+  setDraftDesktopSettings: React.Dispatch<React.SetStateAction<SettingsDraft>>;
   onBack: () => void;
   onDelete: () => void;
   scopedOsEnv: Record<string, string>;
@@ -670,6 +749,7 @@ interface ProfileEditorProps {
   getProviderField: (field: ProviderField) => string;
   setProviderField: (field: ProviderField, value: string) => void;
   osFieldEnvName: (field: ProviderField) => string | null;
+  onOpenStartupSettings?: () => void;
 }
 
 function ProfileEditor({
@@ -684,14 +764,15 @@ function ProfileEditor({
   getProviderField,
   setProviderField,
   osFieldEnvName,
+  onOpenStartupSettings,
 }: ProfileEditorProps) {
   const { t } = useTranslation();
   const ollamaDiscovery = useOllamaModels();
 
   const updateName = (name: string) => {
-    setDraftDesktopSettings((current: any) => ({
+    setDraftDesktopSettings((current) => ({
       ...current,
-      aiProfiles: current.aiProfiles.map((p: any) => (p.id === profile.id ? { ...p, name } : p)),
+      aiProfiles: current.aiProfiles.map((p) => (p.id === profile.id ? { ...p, name } : p)),
     }));
   };
 
@@ -702,9 +783,9 @@ function ProfileEditor({
     // An OS-supplied value wins: the field surfaces that on its own.
     const seedBaseUrl =
       provider === "ollama" && !scopedOsEnv.OLLAMA_BASE_URL && !scopedOsEnv.OLLAMA_HOST;
-    setDraftDesktopSettings((current: any) => ({
+    setDraftDesktopSettings((current) => ({
       ...current,
-      aiProfiles: current.aiProfiles.map((p: any) =>
+      aiProfiles: current.aiProfiles.map((p) =>
         p.id === profile.id
           ? {
               ...p,
@@ -724,9 +805,9 @@ function ProfileEditor({
   };
 
   const updateModel = (modelId: string) => {
-    setDraftDesktopSettings((current: any) => ({
+    setDraftDesktopSettings((current) => ({
       ...current,
-      aiProfiles: current.aiProfiles.map((p: any) => (p.id === profile.id ? { ...p, modelId } : p)),
+      aiProfiles: current.aiProfiles.map((p) => (p.id === profile.id ? { ...p, modelId } : p)),
     }));
   };
 
@@ -785,12 +866,15 @@ function ProfileEditor({
 
       {/* Provider selector */}
       <div className="space-y-1.5">
-        <Label className="text-xs">{t("settings.ai.providerLabel")}</Label>
+        <Label className="text-xs" htmlFor="settings-ai-profile-provider">
+          {t("settings.ai.providerLabel")}
+        </Label>
         <Select
+          id="settings-ai-profile-provider"
           value={profile.provider}
           onChange={(e) => updateProvider(e.target.value as AssistantProviderId)}
         >
-          {ASSISTANT_PROVIDER_IDS.map((id) => (
+          {selectableProviders(profile.provider).map((id) => (
             <option key={id} value={id}>
               {PROVIDER_LABELS[id]}
             </option>
@@ -843,17 +927,21 @@ function ProfileEditor({
         </div>
       ) : null}
 
-      {/* Secrets note */}
-      <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
-        <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
-        <span>
-          {t(
-            credentialStorageLocation() === "keychain"
-              ? "settings.ai.secretsNoteKeychain"
-              : "settings.ai.secretsNote",
-          )}
-        </span>
-      </div>
+      {/* ChatGPT sign-in instead of a key; otherwise the secrets note */}
+      {profile.provider === "chatgpt" ? (
+        <ChatGptAccount />
+      ) : (
+        <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            {t(
+              credentialStorageLocation() === "keychain"
+                ? "settings.ai.secretsNoteKeychain"
+                : "settings.ai.secretsNote",
+            )}
+          </span>
+        </div>
+      )}
 
       {/* OS env note */}
       {hasOsEnvNote ? (
@@ -936,6 +1024,10 @@ function ProfileEditor({
           <ExternalLink className="h-3 w-3" />
           {t("settings.ai.getCredentials", { provider: PROVIDER_LABELS[profile.provider] })}
         </a>
+      ) : null}
+
+      {profile.provider === "anthropic" ? (
+        <AnthropicPlanNote onOpenStartupSettings={onOpenStartupSettings} />
       ) : null}
 
       {/* Footer — save and delete */}

@@ -129,8 +129,10 @@ export const ADD_DATA_KIND_COMMANDS: Array<{
   { kind: "delimited-text", titleKey: "toolbar.layerType.delimitedText" },
   { kind: "cad", titleKey: "toolbar.item.cadLayer" },
   { kind: "gpx", titleKey: "toolbar.layerType.gpx" },
+  { kind: "geopdf", titleKey: "toolbar.layerType.geopdf" },
   { kind: "landxml", titleKey: "toolbar.layerType.landxml" },
   { kind: "indoorgml", titleKey: "toolbar.layerType.indoorgml" },
+  { kind: "cityjson", titleKey: "toolbar.layerType.cityjson" },
   { kind: "mbtiles", titleKey: "toolbar.layerType.mbtiles" },
   { kind: "xyz", titleKey: "toolbar.layerType.xyz" },
   { kind: "wms", titleKey: "toolbar.layerType.wms" },
@@ -190,6 +192,7 @@ export const VECTOR_TOOL_COMMANDS: Array<{
   { kind: "difference", titleKey: "toolbar.vectorTool.difference" },
   { kind: "union", titleKey: "toolbar.vectorTool.union" },
   { kind: "spatial-join", titleKey: "toolbar.vectorTool.spatialJoin" },
+  { kind: "summarize-within", titleKey: "toolbar.vectorTool.summarizeWithin" },
   { kind: "attribute-join", titleKey: "toolbar.vectorTool.attributeJoin" },
   { kind: "select-by-value", titleKey: "toolbar.vectorTool.selectByValue" },
   {
@@ -210,7 +213,32 @@ export const VECTOR_TOOL_COMMANDS: Array<{
   { kind: "dggs-grid", titleKey: "toolbar.vectorTool.dggsGenerator" },
   { kind: "dggs-bin", titleKey: "toolbar.vectorTool.dggsBinning" },
   { kind: "dggs-compact", titleKey: "toolbar.vectorTool.dggsCompact" },
+  { kind: "create-routes", titleKey: "toolbar.vectorTool.createRoutes" },
+  {
+    kind: "locate-features-along-routes",
+    titleKey: "toolbar.vectorTool.locateFeaturesAlongRoutes",
+  },
+  { kind: "dynamic-segmentation", titleKey: "toolbar.vectorTool.dynamicSegmentation" },
+  { kind: "fix-polygon-overlaps", titleKey: "toolbar.vectorTool.fixPolygonOverlaps" },
+  { kind: "fill-polygon-gaps", titleKey: "toolbar.vectorTool.fillPolygonGaps" },
 ];
+
+/**
+ * Tool ids in the registry's Join group. Kept static so this table doesn't pull
+ * in the tool registry. When you add a tool with `group: "Join"`, add its id
+ * here too; "matches the registry's Join group" in
+ * tests/toolbar-commands.test.ts fails until you do.
+ */
+const VECTOR_JOIN_KINDS: ReadonlySet<VectorToolKind> = new Set<VectorToolKind>([
+  "spatial-join",
+  "summarize-within",
+  "attribute-join",
+]);
+
+/** The Processing menu's Join group, in command-list order. */
+export const VECTOR_JOIN_TOOL_COMMANDS = VECTOR_TOOL_COMMANDS.filter(({ kind }) =>
+  VECTOR_JOIN_KINDS.has(kind),
+);
 
 export const RASTER_TOOL_COMMANDS: Array<{
   kind: RasterToolKind;
@@ -232,7 +260,54 @@ export const RASTER_TOOL_COMMANDS: Array<{
   { kind: "reclassify", titleKey: "toolbar.rasterTool.reclassify" },
   { kind: "mosaic", titleKey: "toolbar.rasterTool.mosaic" },
   { kind: "focal", titleKey: "toolbar.rasterTool.focal" },
+  {
+    kind: "change-difference",
+    titleKey: "toolbar.rasterTool.changeDifference",
+  },
+  { kind: "ndvi-change", titleKey: "toolbar.rasterTool.ndviChange" },
+  {
+    kind: "transition-matrix",
+    titleKey: "toolbar.rasterTool.transitionMatrix",
+  },
+  { kind: "sar-db", titleKey: "toolbar.rasterTool.sarDb" },
+  { kind: "speckle-filter", titleKey: "toolbar.rasterTool.speckleFilter" },
+  { kind: "sar-rgb", titleKey: "toolbar.rasterTool.sarRgb" },
+  { kind: "flood-map", titleKey: "toolbar.rasterTool.floodMap" },
+  { kind: "cut-fill", titleKey: "toolbar.rasterTool.cutFill" },
+  { kind: "building-shadows", titleKey: "toolbar.rasterTool.buildingShadows" },
 ];
+
+const RASTER_CHANGE_KINDS: ReadonlySet<RasterToolKind> = new Set<RasterToolKind>([
+  "change-difference",
+  "ndvi-change",
+  "transition-matrix",
+]);
+const RASTER_SAR_KINDS: ReadonlySet<RasterToolKind> = new Set<RasterToolKind>([
+  "sar-db",
+  "speckle-filter",
+  "sar-rgb",
+  "flood-map",
+]);
+
+/** The Raster submenu's Change detection group, in command-list order. */
+export const RASTER_CHANGE_TOOLS = RASTER_TOOL_COMMANDS.filter(({ kind }) =>
+  RASTER_CHANGE_KINDS.has(kind),
+);
+
+const RASTER_3D_TERRAIN_KINDS: ReadonlySet<RasterToolKind> = new Set<RasterToolKind>([
+  "cut-fill",
+  "building-shadows",
+]);
+
+/** The Raster submenu's browser-only 3D terrain analysis group, in command-list order. */
+export const RASTER_3D_TERRAIN_TOOLS = RASTER_TOOL_COMMANDS.filter(({ kind }) =>
+  RASTER_3D_TERRAIN_KINDS.has(kind),
+);
+
+/** The Raster submenu's SAR group, in command-list order. */
+export const RASTER_SAR_TOOLS = RASTER_TOOL_COMMANDS.filter(({ kind }) =>
+  RASTER_SAR_KINDS.has(kind),
+);
 
 // Re-exported so existing toolbar imports keep working; the shared helper
 // guards the URL scheme and logs opener failures instead of rejecting.

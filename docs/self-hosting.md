@@ -73,9 +73,10 @@ flowchart LR
   L -.reads.-> S
 ```
 
-One hostname, one login, three paths. GeoLibre at `/gis` reads the catalog at
-`/api`, the tiles at `/api/tiles/...`, and any saved projects at `/projects/...`,
-all with the visitor's own session.
+One hostname, one login, three paths. GeoLibre at `/gis` reads saved projects
+at `/projects/...` with the visitor's SSO session. It reads the catalog at `/api`
+and the tiles at `/api/tiles/...` anonymously for public datasets, and with the
+visitor's GeoLens API key for private ones.
 
 ## 1. Host the data with GeoLens
 
@@ -113,11 +114,10 @@ Then set at least these in its `.env` before exposing it (see the
 | `JWT_SECRET_KEY` | Signing secret for sessions. |
 
 Upload your datasets and keep them private: GeoLens uses role-based access
-control with per-dataset permissions. The GeoLibre plugin can then read them two
-ways, and which one applies depends on how your deployment authorizes API
-requests. On a same-origin deployment the plugin's calls carry the visitor's
-GeoLens session automatically. Otherwise, create a per-user API key and paste it
-into the plugin panel.
+control with per-dataset permissions. The GeoLibre plugin reads private datasets
+with a per-user GeoLens API key pasted into the plugin panel. Hosting both on one
+origin removes the need for CORS, but it does not sign the plugin in: GeoLens
+authorizes API requests with a bearer token or an API key, never with a cookie.
 
 ## 2. Host the GeoLibre web build next to it
 
@@ -163,6 +163,11 @@ generated final policy; build-only grants do not configure its guards.
 | `GEOLIBRE_AUTH0_DOMAIN` / `GEOLIBRE_AUTH0_CLIENT_ID` | unset, or both, if you use Auth0 instead of Clerk | The same sign-in gate backed by Auth0 Universal Login. Both are required together, and the container refuses to start if Clerk is configured as well — pick one provider. |
 | `GEOLIBRE_CONVERSION_ROOTS` | `/data` (the image default) | Confines every sidecar read and write to the mounted directory. |
 | `GEOLIBRE_POSTGIS_HOSTS` | unset unless needed | The sidecar's PostGIS endpoints refuse every destination until this names the allowed databases, so a caller cannot aim them at hosts only the container can reach. |
+| `GEOLIBRE_SAVED_VIEWS_FILE` / `GEOLIBRE_SAVED_VIEWS` | unset unless needed | Path to a server-side JSON file (or inline JSON) defining named PostGIS saved views with parameterized attribute predicates, WGS84 spatial filters, field allowlists, capability limits, caller authorization (`allowed_roles` / `allowed_users`), and own-features-only rules (set one, never both). |
+| `GEOLIBRE_POSTGIS_REQUIRE_VIEW` | unset (`0`), or `1` | When `1`, blocks direct unfiltered `/postgis/read` and `/postgis/write` requests with HTTP 403 unless a server-configured saved view is referenced. Per-table enforcement can also be set via `require_view_for_tables` inside the saved views JSON. |
+| `GEOLIBRE_IDENTITY_JWT_SECRET` | unset unless needed | Enables HS256 JWT verification on `X-GeoLibre-Identity-Token` for caller identity and roles on saved views (optional `GEOLIBRE_IDENTITY_JWT_ISSUER` and `GEOLIBRE_IDENTITY_JWT_AUDIENCE`). When set, unsigned `X-GeoLibre-User` / `X-GeoLibre-Roles` headers are ignored. |
+| `GEOLIBRE_TRUSTED_USER_HEADER` / `GEOLIBRE_TRUSTED_ROLES_HEADER` | unset (headers stripped) | In Docker behind an authenticating gateway (when JWT mode is not used), names hyphenated proxy headers (no underscores; nginx ignores underscored headers by default) to forward as `X-GeoLibre-User` and `X-GeoLibre-Roles`, and enables `GEOLIBRE_TRUST_IDENTITY_HEADERS=1` on the sidecar. Unset by default so nginx strips untrusted client-supplied values and the sidecar ignores unsigned identity headers (fail closed). **Security requirements:** clients must not be able to reach nginx directly without passing through the authenticating gateway, header mode is only safe when the sidecar is reachable solely through that stripping proxy, and when `GEOLIBRE_TRUSTED_ROLES_HEADER` is set the gateway must unconditionally overwrite that header on every request (sending an empty value when the user has no roles) so clients cannot smuggle roles. |
+| `GEOLIBRE_ROW_HASH_SECRET` | unset (uses ephemeral process key) | HMAC key used to sign optimistic-concurrency row tokens on saved views that define a `fields` allowlist, preventing offline guessing of hidden low-entropy columns. **Required** (set to the same stable value on every process) for multi-worker or multi-replica deployments and whenever optimistic-concurrency or offline-outbox saves must survive sidecar restarts. |
 | `GEOLIBRE_MSSQL_HOSTS` | unset unless needed | Enables SQL Server endpoints only for the listed hosts/IPs and optional ports. Requires a derived image with the `mssql` extra and separately installed ODBC Driver 18; named instances require a host-only entry. |
 | `GEOLIBRE_DB_MAX_FEATURES` | unset (1,000,000) | The most features an editable PostGIS or SQL Server layer may load and save back. Each such layer travels whole as one GeoJSON response and is diffed whole on save, so raise it only as far as the sidecar's and the browser's memory allow (reading a 1.2M-point table produces about 190 MB of GeoJSON and peaks near 2 GB of sidecar memory). On a shared deployment, where several people can read at once, consider lowering it. |
 | `GEOLIBRE_MSSQL_ALLOW_MANAGED_IDENTITY` | unset unless needed | Managed identity authentication is disabled, because it signs in as the container's own Azure identity for every caller sharing the sidecar. Set to `1` only when the sidecar is single-tenant and its identity should back database access. `GEOLIBRE_MSSQL_DESKTOP_AUTH=1`, which also enables Windows and interactive Entra sign-in, implies this opt-in, so never set it on a shared sidecar. |
@@ -206,7 +211,7 @@ capabilities. If the final grant contains neither `processing:run` nor
 `data:add`, uvicorn is not started and all `/sidecar/` requests return that JSON
 403 response. `GEOLIBRE_DISABLE_SIDECAR=1` does the same regardless of the grant.
 
-When uvicorn runs, `/health`, `/algorithms`, `/shutdown`, `/run`, `/docs`,
+When uvicorn runs, `/health`, `/token-check`, `/shutdown`, `/docs`,
 `/redoc`, and `/openapi.json` remain unguarded by capability grants. This is a
 route-family policy, not per-method authorization. Guards use nginx's normalized
 URI, including duplicate-slash merging and percent-decoded prefixes.
@@ -222,6 +227,12 @@ do not enable AI. `GEOLIBRE_AI_MODEL` overrides policy only when
 `GEOLIBRE_AI_URL` is set. Keep proxy credentials, sidecar token, trusted
 proxies, Basic Auth and CSP private; only public policy belongs in the generated
 file.
+
+Container route enforcement is configured once at container boot from the
+mounted `deployment.json` and `GEOLIBRE_*` environment variables.
+[Group-specific deployment policies](deployment-policy.md#group-specific-deployment-policies)
+served by a projects server customize the client experience after sign-in, but
+never loosen or alter the container's startup-configured nginx route guards.
 
 !!! warning "Container guards are not general authorization"
     These restrictions apply only to the bundled container's nginx routes.
@@ -279,13 +290,14 @@ anyone the SSO layer has not admitted.
 !!! important "Two layers of authentication, not one"
     The forward-auth layer decides who reaches the origin. It does not, by
     itself, tell GeoLens who the visitor is: GeoLens applies its own accounts and
-    per-dataset permissions, and the GeoLibre plugin sends only what the browser
-    attaches (a same-origin cookie) plus an `X-Api-Key` header if you gave it a
-    key. So the visitor needs a GeoLens identity too. Either configure GeoLens to
-    consume your provider (it supports OAuth 2.0 / OIDC, so point it at the same
-    identity provider and a visitor who signs in gets a GeoLens session cookie on
-    this origin), or have each user paste a per-user API key into the plugin
-    panel. If neither is true, the app loads and public datasets appear while
+    per-dataset permissions, and it authorizes API requests with a bearer token
+    or an API key, never with a cookie. The GeoLibre plugin identifies the
+    visitor to GeoLens only through the `X-Api-Key` header, so signing in to
+    GeoLens in the same browser does not sign the plugin in. Each user who needs
+    private datasets creates a per-user API key in GeoLens and pastes it into
+    the plugin panel. GeoLens supports OAuth 2.0 / OIDC, so you can point it at
+    the same identity provider and users sign in there with the account they
+    already have. Without a key, the app loads and public datasets appear while
     private ones stay invisible, which is a confusing failure worth ruling out
     first. `/projects` and other static files behind the proxy are unaffected:
     they are gated by the forward-auth layer alone.
@@ -376,9 +388,9 @@ In the panel:
    plugin appends `/api/...` itself. A trailing slash is trimmed for you, and a
    bare hostname is read as `https://`.
 2. Leave **API key** empty for public datasets, or paste a GeoLens API key to
-   see and read private ones. On a same-origin deployment the request also
-   carries the visitor's GeoLens session cookie, so if your deployment authorizes
-   API requests by session, private datasets are visible with no key at all.
+   see and read private ones. The key is the only way the plugin reads private
+   datasets, on a same-origin deployment too: GeoLens does not authorize API
+   requests by cookie.
 3. Search the catalog and add a dataset. Vector datasets can be added as **vector
    tiles** (fast, scale to large tables) or as **GeoJSON** through OGC API
    Features (full attributes, editable, subject to a feature limit you can set in
@@ -490,11 +502,9 @@ against a private, authenticated, same-origin host:
   every range request.
 - **OGC services.** WMS, WMTS, and OGC API Features endpoints on your own server
   are added from the Add Data menu.
-- **PostGIS.** On the desktop app, **Add Data → PostgreSQL/PostGIS** serves tiles
-  straight out of a database through a local [Martin](https://martin.maplibre.org/)
-  tile server, which is the closest analogue to pointing QGIS at a database. This
-  is desktop only, and not available in the sandboxed Mac App Store build (see
-  [Downloads](downloads.md#what-the-store-build-leaves-out)).
+- **PostGIS and saved view definitions.** On the desktop app, **Add Data → PostgreSQL/PostGIS** serves read-only vector tiles through a local [Martin](https://martin.maplibre.org/) tile server and loads editable tables through the Python sidecar's `/postgis` endpoints. For sidecar-backed PostGIS tables, operators can configure server-enforced **saved view definitions** (`GEOLIBRE_SAVED_VIEWS_FILE` or `GEOLIBRE_SAVED_VIEWS`) that enforce structured parameterized attribute predicates, WGS84 bounding-box or GeoJSON clip-polygon spatial filters (`ST_Intersects`), column allowlists, server capability restrictions, and **own-features-only** row scoping keyed on an editor-tracking creator column (with configurable exempt roles such as `supervisor` or `admin`). Both reads (`/postgis/read`) and writes (`/postgis/write`) enforce the view predicate on the server, and writes that target rows outside the view or would move a row outside the view are rolled back with HTTP 403. See [Server API: Saved view definitions](server-api.md#saved-view-definitions-sidecar-postgis) for the full schema and API.
+  - **Security boundary:** Saved view definitions apply only to server-backed per-request layers (such as PostGIS tables served through the sidecar). Local files, embedded GeoJSON, DuckDB/SQL query layers, and files range-read directly by the browser (COG, PMTiles, MBTiles, Zarr) already live in or stream straight to the client and cannot be subset securely by a runtime filter; publish a physically derived subset for those formats instead. To prevent clients from omitting a view or switching to a broader saved view on the same table, enable `require_view` / `require_view_for_tables` (or `GEOLIBRE_POSTGIS_REQUIRE_VIEW=1`) and bind privileged views with `allowed_roles` / `allowed_users` plus caller authentication. Because the sidecar currently receives the libpq DSN from the client and does not hold database credentials itself, saved views are not a security boundary against a user who holds a direct DSN; enforce PostgreSQL roles and grants as well.
+  - **Martin vector tiles:** Martin serves tiles directly from PostgreSQL tables, views, or tile functions rather than running sidecar runtime predicates per request. To publish a filtered tile layer in Martin, create a dedicated PostgreSQL `VIEW` or `ST_AsMVT` SQL function in the database and expose that view/function through Martin.
 - **MBTiles and local files.** The desktop app reads local MBTiles, rasters, and
   vector files with no server at all, which is the simplest possible private
   workflow: download from the community server, analyze offline.
@@ -503,6 +513,21 @@ against a private, authenticated, same-origin host:
   leave `GEOLIBRE_POSTGIS_HOSTS` and `GEOLIBRE_MSSQL_HOSTS` unset unless you need
   those endpoints; SQL Server also requires a derived image with pyodbc and
   ODBC Driver 18 installed.
+- **Self-hosted credential broker.** To share or embed maps backed by keyed
+  upstream services without exposing API keys to browsers (and without depending
+  on `share.geolibre.app`), set `GEOLIBRE_CREDENTIAL_BROKER` (a JSON array of
+  route objects) or `GEOLIBRE_CREDENTIAL_BROKER_FILE` (path to a mounted JSON
+  file) on the web container. Each entry binds an `id` at `/broker/<id>` and
+  `/broker/<id>/` to an exact public HTTPS `upstreamBaseUrl`, injects a `header`
+  or `query` credential from `credentialEnv` (recommended) or inline
+  `credential`, and enforces a required `allowedOrigins` allowlist,
+  `allowedMethods`, path-traversal checks, verified upstream TLS, blocked
+  upstream redirects, and `rateLimitPerMinute` directly in nginx. Prefer
+  `header` auth over `query` auth on container routes whenever the upstream
+  supports it, because nginx error logs can record upstream query URLs on
+  upstream failures. Secrets stay
+  server-side; only the non-secret `/broker/<id>` route list is exposed to the
+  app in `geolibre-runtime-config.js`.
 
 ## Reducing outbound requests
 

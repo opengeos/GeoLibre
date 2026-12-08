@@ -4,7 +4,7 @@
       "step": 0,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
           "addSource",
@@ -167,7 +167,7 @@
       "step": 1,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -327,7 +327,7 @@
       "step": 2,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -487,7 +487,7 @@
       "step": 3,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -624,7 +624,7 @@
       "step": 4,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -745,6 +745,59 @@
         ["getLayer", "layer-poly-cluster"],
         ["getLayer", "layer-poly-cluster-count"],
         ["getLayer", "layer-poly-text"],
+        ["getSource", "source-poly-label"],
+        [
+          "addSource",
+          "source-poly-label",
+          {
+            "type": "geojson",
+            "data": {
+              "type": "FeatureCollection",
+              "features": [
+                {
+                  "type": "Feature",
+                  "properties": {
+                    "name": "A",
+                    "kind": "a",
+                    "pop": 10,
+                    "__geolibre_label_area": 0.9999619230641713
+                  },
+                  "geometry": {
+                    "type": "Point",
+                    "coordinates": [0.5, 0.5000190396762169]
+                  }
+                },
+                {
+                  "type": "Feature",
+                  "properties": {
+                    "name": "B",
+                    "kind": "b",
+                    "pop": 20,
+                    "__geolibre_label_area": 0.9999619230641713
+                  },
+                  "geometry": {
+                    "type": "Point",
+                    "coordinates": [2.5, 0.5000190396762169]
+                  }
+                },
+                {
+                  "type": "Feature",
+                  "properties": {
+                    "name": "C",
+                    "kind": "a",
+                    "pop": 30,
+                    "__geolibre_label_area": 0.9999619230641713
+                  },
+                  "geometry": {
+                    "type": "Point",
+                    "coordinates": [4.5, 0.5000190396762169]
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        ["getSource", "source-poly-label"],
         ["getLayer", "layer-poly-label"],
         ["getStyle"],
         ["once", "style.load", "[function]"],
@@ -755,7 +808,7 @@
           {
             "id": "layer-poly-label",
             "type": "symbol",
-            "source": "source-poly",
+            "source": "source-poly-label",
             "minzoom": 0,
             "maxzoom": 24,
             "filter": [
@@ -778,6 +831,7 @@
               "text-rotate": 0,
               "text-max-width": 10,
               "text-transform": "none",
+              "symbol-sort-key": ["-", ["coalesce", ["get", "__geolibre_label_area"], 0]],
               "visibility": "visible"
             },
             "paint": {
@@ -789,7 +843,6 @@
           },
           "anchor-layer"
         ],
-        ["getSource", "source-poly-label"],
         ["getLayer", "layer-poly-generator-fill"],
         ["getLayer", "layer-poly-generator-line"],
         ["getLayer", "layer-poly-generator-circle"],
@@ -800,7 +853,7 @@
       "step": 5,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -920,6 +973,56 @@
         ["getLayer", "layer-poly-cluster"],
         ["getLayer", "layer-poly-cluster-count"],
         ["getLayer", "layer-poly-text"],
+        ["getSource", "source-poly-label"],
+        ["getSource", "source-poly-label"],
+        [
+          "source.setData",
+          "source-poly-label",
+          {
+            "type": "FeatureCollection",
+            "features": [
+              {
+                "type": "Feature",
+                "properties": {
+                  "name": "A",
+                  "kind": "a",
+                  "pop": 10,
+                  "__geolibre_label_area": 0.9999619230641713
+                },
+                "geometry": {
+                  "type": "Point",
+                  "coordinates": [0.5, 0.5000190396762169]
+                }
+              },
+              {
+                "type": "Feature",
+                "properties": {
+                  "name": "B",
+                  "kind": "b",
+                  "pop": 20,
+                  "__geolibre_label_area": 0.9999619230641713
+                },
+                "geometry": {
+                  "type": "Point",
+                  "coordinates": [2.5, 0.5000190396762169]
+                }
+              },
+              {
+                "type": "Feature",
+                "properties": {
+                  "name": "C",
+                  "kind": "a",
+                  "pop": 30,
+                  "__geolibre_label_area": 0.9999619230641713
+                },
+                "geometry": {
+                  "type": "Point",
+                  "coordinates": [4.5, 0.5000190396762169]
+                }
+              }
+            ]
+          }
+        ],
         ["getLayer", "layer-poly-label"],
         ["getLayer", "layer-poly-label"],
         ["getPaintProperty", "layer-poly-label", "text-color"],
@@ -939,14 +1042,12 @@
         ["getLayoutProperty", "layer-poly-label", "text-max-width"],
         ["getLayoutProperty", "layer-poly-label", "text-transform"],
         ["getLayoutProperty", "layer-poly-label", "symbol-sort-key"],
-        ["setLayoutProperty", "layer-poly-label", "symbol-sort-key", null],
         ["getLayoutProperty", "layer-poly-label", "visibility"],
         ["getFilter", "layer-poly-label"],
         ["getLayer", "layer-poly-label"],
         ["getLayer", "layer-poly-label"],
         ["getLayer", "anchor-layer"],
         ["moveLayer", "layer-poly-label", "anchor-layer"],
-        ["getSource", "source-poly-label"],
         ["getLayer", "layer-poly-generator-fill"],
         ["getLayer", "layer-poly-generator-line"],
         ["getLayer", "layer-poly-generator-circle"],
@@ -957,7 +1058,7 @@
       "step": 6,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -1079,36 +1180,51 @@
         ["getLayer", "layer-poly-text"],
         ["getLayer", "layer-poly-label"],
         ["getLayer", "layer-poly-label"],
-        ["getPaintProperty", "layer-poly-label", "text-color"],
-        ["getPaintProperty", "layer-poly-label", "text-halo-color"],
-        ["getPaintProperty", "layer-poly-label", "text-halo-width"],
-        ["getPaintProperty", "layer-poly-label", "text-opacity"],
-        ["getLayoutProperty", "layer-poly-label", "text-field"],
-        [
-          "setLayoutProperty",
-          "layer-poly-label",
-          "text-field",
-          ["to-string", ["coalesce", ["get", "name"], ""]]
-        ],
-        ["getLayoutProperty", "layer-poly-label", "text-font"],
-        ["getLayoutProperty", "layer-poly-label", "text-size"],
-        ["getLayoutProperty", "layer-poly-label", "symbol-placement"],
-        ["setLayoutProperty", "layer-poly-label", "symbol-placement", "line"],
-        ["getLayoutProperty", "layer-poly-label", "text-allow-overlap"],
-        ["getLayoutProperty", "layer-poly-label", "text-ignore-placement"],
-        ["getLayoutProperty", "layer-poly-label", "text-anchor"],
-        ["getLayoutProperty", "layer-poly-label", "text-offset"],
-        ["getLayoutProperty", "layer-poly-label", "text-rotate"],
-        ["getLayoutProperty", "layer-poly-label", "text-max-width"],
-        ["getLayoutProperty", "layer-poly-label", "text-transform"],
-        ["getLayoutProperty", "layer-poly-label", "symbol-sort-key"],
-        ["getLayoutProperty", "layer-poly-label", "visibility"],
-        ["getFilter", "layer-poly-label"],
-        ["getLayer", "layer-poly-label"],
+        ["removeLayer", "layer-poly-label"],
         ["getLayer", "layer-poly-label"],
         ["getLayer", "anchor-layer"],
-        ["moveLayer", "layer-poly-label", "anchor-layer"],
+        [
+          "addLayer",
+          {
+            "id": "layer-poly-label",
+            "type": "symbol",
+            "source": "source-poly",
+            "minzoom": 0,
+            "maxzoom": 24,
+            "filter": [
+              "!",
+              [
+                "any",
+                ["==", ["get", "__gm_shape"], "text_marker"],
+                ["==", ["get", "shape"], "text_marker"]
+              ]
+            ],
+            "layout": {
+              "text-field": ["to-string", ["coalesce", ["get", "name"], ""]],
+              "text-font": ["Noto Sans Regular"],
+              "text-size": 13,
+              "symbol-placement": "line",
+              "symbol-spacing": 250,
+              "text-allow-overlap": false,
+              "text-ignore-placement": false,
+              "text-anchor": "center",
+              "text-offset": [0, 0],
+              "text-rotate": 0,
+              "text-max-width": 10,
+              "text-transform": "none",
+              "visibility": "visible"
+            },
+            "paint": {
+              "text-color": "#111827",
+              "text-halo-color": "#ffffff",
+              "text-halo-width": 1.5,
+              "text-opacity": 0.8
+            }
+          },
+          "anchor-layer"
+        ],
         ["getSource", "source-poly-label"],
+        ["removeSource", "source-poly-label"],
         ["getLayer", "layer-poly-generator-fill"],
         ["getLayer", "layer-poly-generator-line"],
         ["getLayer", "layer-poly-generator-circle"],
@@ -1119,7 +1235,7 @@
       "step": 7,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -1252,7 +1368,7 @@
       "step": 8,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -1372,6 +1488,59 @@
         ["getLayer", "layer-poly-cluster"],
         ["getLayer", "layer-poly-cluster-count"],
         ["getLayer", "layer-poly-text"],
+        ["getSource", "source-poly-label"],
+        [
+          "addSource",
+          "source-poly-label",
+          {
+            "type": "geojson",
+            "data": {
+              "type": "FeatureCollection",
+              "features": [
+                {
+                  "type": "Feature",
+                  "properties": {
+                    "name": "A",
+                    "kind": "a",
+                    "pop": 10,
+                    "__geolibre_label_area": 0.9999619230641713
+                  },
+                  "geometry": {
+                    "type": "Point",
+                    "coordinates": [0.5, 0.5000190396762169]
+                  }
+                },
+                {
+                  "type": "Feature",
+                  "properties": {
+                    "name": "B",
+                    "kind": "b",
+                    "pop": 20,
+                    "__geolibre_label_area": 0.9999619230641713
+                  },
+                  "geometry": {
+                    "type": "Point",
+                    "coordinates": [2.5, 0.5000190396762169]
+                  }
+                },
+                {
+                  "type": "Feature",
+                  "properties": {
+                    "name": "C",
+                    "kind": "a",
+                    "pop": 30,
+                    "__geolibre_label_area": 0.9999619230641713
+                  },
+                  "geometry": {
+                    "type": "Point",
+                    "coordinates": [4.5, 0.5000190396762169]
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        ["getSource", "source-poly-label"],
         ["getLayer", "layer-poly-label"],
         ["getLayer", "layer-poly-label"],
         ["getLayer", "anchor-layer"],
@@ -1380,7 +1549,7 @@
           {
             "id": "layer-poly-label",
             "type": "symbol",
-            "source": "source-poly",
+            "source": "source-poly-label",
             "minzoom": 0,
             "maxzoom": 24,
             "filter": [
@@ -1403,6 +1572,7 @@
               "text-rotate": 0,
               "text-max-width": 10,
               "text-transform": "none",
+              "symbol-sort-key": ["-", ["coalesce", ["get", "__geolibre_label_area"], 0]],
               "visibility": "visible"
             },
             "paint": {
@@ -1414,7 +1584,6 @@
           },
           "anchor-layer"
         ],
-        ["getSource", "source-poly-label"],
         ["getLayer", "layer-poly-generator-fill"],
         ["getLayer", "layer-poly-generator-line"],
         ["getLayer", "layer-poly-generator-circle"],
@@ -1425,7 +1594,7 @@
       "step": 9,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -1545,6 +1714,56 @@
         ["getLayer", "layer-poly-cluster"],
         ["getLayer", "layer-poly-cluster-count"],
         ["getLayer", "layer-poly-text"],
+        ["getSource", "source-poly-label"],
+        ["getSource", "source-poly-label"],
+        [
+          "source.setData",
+          "source-poly-label",
+          {
+            "type": "FeatureCollection",
+            "features": [
+              {
+                "type": "Feature",
+                "properties": {
+                  "name": "A",
+                  "kind": "a",
+                  "pop": 10,
+                  "__geolibre_label_area": 0.9999619230641713
+                },
+                "geometry": {
+                  "type": "Point",
+                  "coordinates": [0.5, 0.5000190396762169]
+                }
+              },
+              {
+                "type": "Feature",
+                "properties": {
+                  "name": "B",
+                  "kind": "b",
+                  "pop": 20,
+                  "__geolibre_label_area": 0.9999619230641713
+                },
+                "geometry": {
+                  "type": "Point",
+                  "coordinates": [2.5, 0.5000190396762169]
+                }
+              },
+              {
+                "type": "Feature",
+                "properties": {
+                  "name": "C",
+                  "kind": "a",
+                  "pop": 30,
+                  "__geolibre_label_area": 0.9999619230641713
+                },
+                "geometry": {
+                  "type": "Point",
+                  "coordinates": [4.5, 0.5000190396762169]
+                }
+              }
+            ]
+          }
+        ],
         ["getLayer", "layer-poly-label"],
         ["getLayer", "layer-poly-label"],
         ["getPaintProperty", "layer-poly-label", "text-color"],
@@ -1587,7 +1806,6 @@
         ["getLayer", "layer-poly-label"],
         ["getLayer", "anchor-layer"],
         ["moveLayer", "layer-poly-label", "anchor-layer"],
-        ["getSource", "source-poly-label"],
         ["getLayer", "layer-poly-generator-fill"],
         ["getLayer", "layer-poly-generator-line"],
         ["getLayer", "layer-poly-generator-circle"],
@@ -1598,7 +1816,7 @@
       "step": 10,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -1741,6 +1959,7 @@
             }
           }
         ],
+        ["getSource", "source-poly-inverted"],
         ["getLayer", "layer-poly-inverted-fill"],
         ["getLayer", "anchor-layer"],
         [
@@ -1789,6 +2008,7 @@
         ["getLayer", "layer-poly-label"],
         ["removeLayer", "layer-poly-label"],
         ["getSource", "source-poly-label"],
+        ["removeSource", "source-poly-label"],
         ["getLayer", "layer-poly-generator-fill"],
         ["getLayer", "layer-poly-generator-line"],
         ["getLayer", "layer-poly-generator-circle"],
@@ -1799,7 +2019,7 @@
       "step": 11,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -1980,7 +2200,7 @@
       "step": 12,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -2152,6 +2372,7 @@
             }
           }
         ],
+        ["getSource", "source-poly-generator"],
         ["getLayer", "layer-poly-generator-fill"],
         ["getLayer", "layer-poly-generator-line"],
         ["getLayer", "layer-poly-generator-circle"],
@@ -2188,7 +2409,7 @@
       "step": 13,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -2438,7 +2659,7 @@
       "step": 14,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -2573,7 +2794,7 @@
       "step": 15,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -2720,7 +2941,7 @@
       "step": 16,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -2870,7 +3091,7 @@
       "step": 17,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -3008,7 +3229,7 @@
       "step": 18,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -3166,7 +3387,7 @@
       "step": 19,
       "calls": [
         ["getSource", "source-poly"],
-        ["getStyle"],
+        ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         ["getSource", "source-poly"],
         [
@@ -3316,7 +3537,7 @@
       "step": 0,
       "calls": [
         ["getSource", "source-line"],
-        ["getStyle"],
+        ["getSource", "source-line"],
         ["getSource", "source-line"],
         [
           "addSource",
@@ -3413,7 +3634,7 @@
       "step": 1,
       "calls": [
         ["getSource", "source-line"],
-        ["getStyle"],
+        ["getSource", "source-line"],
         ["getSource", "source-line"],
         ["getSource", "source-line"],
         [
@@ -3501,7 +3722,7 @@
       "step": 2,
       "calls": [
         ["getSource", "source-line"],
-        ["getStyle"],
+        ["getSource", "source-line"],
         ["getSource", "source-line"],
         ["getSource", "source-line"],
         [
@@ -3628,6 +3849,7 @@
               "text-font": ["Noto Sans Regular"],
               "text-size": 13,
               "symbol-placement": "line",
+              "symbol-spacing": 250,
               "text-allow-overlap": false,
               "text-ignore-placement": false,
               "text-anchor": "center",
@@ -3657,7 +3879,7 @@
       "step": 3,
       "calls": [
         ["getSource", "source-line"],
-        ["getStyle"],
+        ["getSource", "source-line"],
         ["getSource", "source-line"],
         ["getSource", "source-line"],
         [
@@ -3745,51 +3967,51 @@
                     "type": "Polygon",
                     "coordinates": [
                       [
-                        [1, 0.9872820930039682],
-                        [1.9936408105001182, -0.006358394662809746],
-                        [1.9950035723566237, -0.007476852186967809],
-                        [1.9965583438939662, -0.00830797821175175],
-                        [1.9982453760126129, -0.008819833205631563],
-                        [1.9999998369868028, -0.008992747069256714],
-                        [2.0017543039159746, -0.008820075015969805],
-                        [2.003441353741864, -0.008308452897454358],
-                        [2.004996154260827, -0.007477542167001891],
-                        [2.006358955562792, -0.006359274285101149],
-                        [2.007477386156112, -0.0049966236068990895],
-                        [2.008308465544181, -0.0034419559095527543],
-                        [2.0088202559163366, -0.0017550160235525053],
-                        [2.008993089483579, -6.318994059045591e-7],
-                        [2.0088203242959484, 0.0017537766630129695],
-                        [2.0083085994968184, 0.003440788889112402],
-                        [2.007477580203681, 0.004995573947107408],
-                        [2.0063592018165, 0.006358382344815391],
-                        [1.0063598517039576, 1.0063593529419324],
-                        [1.0049968854304459, 1.0074776919030155],
-                        [1.003441906033679, 1.0083086901668616],
-                        [1.001754665940434, 1.0088204153551503],
-                        [1, 1.0089932036372455],
-                        [0.998245334059566, 1.0088204153551503],
-                        [0.996558093966321, 1.0083086901668616],
-                        [0.9950031145695541, 1.0074776919030155],
-                        [0.9936401482960424, 1.0063593529419324],
-                        [-0.006359201816500361, 0.006358382344815391],
-                        [-0.0074775802036810635, 0.004995573947107408],
-                        [-0.008308599496818682, 0.003440788889112402],
-                        [-0.008820324295948338, 0.0017537766630129695],
-                        [-0.008993089483578826, -6.318994059045591e-7],
-                        [-0.00882025591633654, -0.0017550160235525053],
-                        [-0.008308465544180545, -0.0034419559095527543],
-                        [-0.007477386156112134, -0.0049966236068990895],
-                        [-0.006358955562791839, -0.006359274285101149],
-                        [-0.00499615426082683, -0.007477542167001891],
-                        [-0.0034413537418638827, -0.008308452897454358],
-                        [-0.0017543039159744983, -0.008820075015969805],
-                        [1.6301319729384802e-7, -0.008992747069256714],
-                        [0.0017546239873871359, -0.008819833205631563],
-                        [0.003441656106033702, -0.00830797821175175],
-                        [0.004996427643376077, -0.007476852186967809],
-                        [0.0063591894998818715, -0.006358394662809746],
-                        [1, 0.9872820930039682]
+                        [0.9936686318339764, 1.0064164743451185],
+                        [0.9950275339303949, 1.007532281006149],
+                        [0.9965758855097125, 1.008361111280639],
+                        [0.9982546949179599, 1.008871387012482],
+                        [1, 1.009043666859258],
+                        [1.00174530508204, 1.008871387012482],
+                        [1.0034241144902876, 1.008361111280639],
+                        [1.004972466069605, 1.007532281006149],
+                        [1.0063313681660235, 1.0064164743451185],
+                        [2.006330729855832, 0.006415516910842351],
+                        [2.0074524233552316, 0.005048841656177254],
+                        [2.0082877245225896, 0.003488142697660264],
+                        [2.0088045334086706, 0.0017933967959440212],
+                        [2.0089829895183655, 0.000029731983374361515],
+                        [2.0088162350104346, -0.001735075254019799],
+                        [2.008310678220991, -0.0034332045636826657],
+                        [2.007485747386699, -0.004999397993939427],
+                        [2.0063731440331365, -0.006373467789026662],
+                        [2.005015624719331, -0.007502609343445264],
+                        [2.0034653579526536, -0.008343430434268075],
+                        [2.0017819194128474, -0.008863618752000748],
+                        [2.000030002522876, -0.009043183648845335],
+                        [1.998276932343383, -0.00887522438390927],
+                        [1.9965900783265234, -0.008366195339653848],
+                        [1.9950342653530013, -0.007535658013640922],
+                        [1.9936692825437887, -0.006415529311854641],
+                        [1, 0.9872534573388843],
+                        [0.006330717456211277, -0.006415529311854641],
+                        [0.004965734646998787, -0.007535658013640922],
+                        [0.003409921673476757, -0.008366195339653848],
+                        [0.0017230676566170056, -0.00887522438390927],
+                        [-0.00003000252287566063, -0.009043183648845335],
+                        [-0.0017819194128474436, -0.008863618752000748],
+                        [-0.0034653579526533473, -0.008343430434268075],
+                        [-0.0050156247193311465, -0.007502609343445264],
+                        [-0.006373144033136269, -0.006373467789026662],
+                        [-0.007485747386699382, -0.004999397993939427],
+                        [-0.008310678220991186, -0.0034332045636826657],
+                        [-0.008816235010434825, -0.001735075254019799],
+                        [-0.008982989518365514, 0.000029731983374361515],
+                        [-0.0088045334086706, 0.0017933967959440212],
+                        [-0.008287724522589857, 0.003488142697660264],
+                        [-0.00745242335523133, 0.005048841656177254],
+                        [-0.00633072985583194, 0.006415516910842351],
+                        [0.9936686318339764, 1.0064164743451185]
                       ]
                     ]
                   }
@@ -3804,41 +4026,41 @@
                     "type": "Polygon",
                     "coordinates": [
                       [
-                        [1.999994527042658, 1.9910072540441315],
-                        [2.0017501787311325, 1.9911789790981784],
-                        [2.0034385728262136, 1.991689689092511],
-                        [2.0049948263000834, 1.9925197578790894],
-                        [2.006359133965198, 1.9936372867316259],
-                        [2.0074790666383517, 1.9949993301425035],
-                        [2.008311585904339, 1.9965535461187673],
-                        [2.0088246980622526, 1.998240207568707],
-                        [2.008998683693746, 1.9999944974957138],
-                        [2.008826855591454, 2.001748999809352],
-                        [2.008315815902333, 2.003436290043831],
-                        [2.0074852025801175, 2.004991526430833],
-                        [2.006366934864741, 2.006354941755084],
-                        [2.005003986760786, 2.007474140228647],
-                        [2.0034487356314865, 2.0083061111081766],
-                        [2.001760949361455, 2.008818881661258],
-                        [2.000005489440929, 2.0089927459458514],
-                        [-0.000005489440928674082, 2.0089927459458514],
-                        [-0.0017609493614551954, 2.008818881661258],
-                        [-0.0034487356314863537, 2.0083061111081766],
-                        [-0.005003986760785689, 2.007474140228647],
-                        [-0.006366934864741089, 2.006354941755084],
-                        [-0.007485202580117575, 2.004991526430833],
-                        [-0.00831581590233275, 2.003436290043831],
-                        [-0.008826855591453908, 2.001748999809352],
-                        [-0.008998683693746103, 1.9999944974957138],
-                        [-0.00882469806225233, 1.998240207568707],
-                        [-0.008311585904338904, 1.9965535461187673],
-                        [-0.007479066638351726, 1.9949993301425035],
-                        [-0.00635913396519758, 1.9936372867316259],
-                        [-0.004994826300083512, 1.9925197578790894],
-                        [-0.0034385728262132684, 1.991689689092511],
-                        [-0.0017501787311323786, 1.9911789790981784],
-                        [0.0000054729573420505175, 1.9910072540441315],
-                        [1.999994527042658, 1.9910072540441315]
+                        [2.000005483329497, 2.009043120320105],
+                        [2.001758974188707, 2.008868282106921],
+                        [2.0034448673033873, 2.0083526392046096],
+                        [2.0049983739386814, 2.007516007934856],
+                        [2.0063597932519466, 2.0063905401201776],
+                        [2.007476806631794, 2.0050194874230804],
+                        [2.008306488277384, 2.0034555391225655],
+                        [2.0088169547519112, 2.0017587972195328],
+                        [2.008988590128376, 1.9999944666981324],
+                        [2.0088147996639183, 1.998230349712998],
+                        [2.0083022630631744, 1.9965342400026036],
+                        [2.0074706776236466, 1.9949713176580333],
+                        [2.0063520011577687, 1.9936016443579123],
+                        [2.0049892238041176, 1.9924778553156413],
+                        [2.003434715936556, 1.9916431366232867],
+                        [2.001748215660661, 1.9911295657087176],
+                        [1.9999945332274298, 1.9909568786700214],
+                        [0.00000546677257018402, 1.9909568786700214],
+                        [-0.0017482156606611898, 1.9911295657087176],
+                        [-0.0034347159365561986, 1.9916431366232867],
+                        [-0.004989223804117593, 1.9924778553156413],
+                        [-0.006352001157768905, 1.9936016443579123],
+                        [-0.0074706776236468375, 1.9949713176580333],
+                        [-0.008302263063174609, 1.9965342400026036],
+                        [-0.008814799663918294, 1.998230349712998],
+                        [-0.008988590128375717, 1.9999944666981324],
+                        [-0.008816954751911243, 2.0017587972195328],
+                        [-0.008306488277383783, 2.0034555391225655],
+                        [-0.00747680663179362, 2.0050194874230804],
+                        [-0.006359793251946355, 2.0063905401201776],
+                        [-0.004998373938681189, 2.007516007934856],
+                        [-0.0034448673033873334, 2.0083526392046096],
+                        [-0.0017589741887069632, 2.008868282106921],
+                        [-0.000005483329497346645, 2.009043120320105],
+                        [2.000005483329497, 2.009043120320105]
                       ]
                     ]
                   }
@@ -3847,6 +4069,7 @@
             }
           }
         ],
+        ["getSource", "source-line-generator"],
         ["getLayer", "layer-line-generator-fill"],
         ["getLayer", "anchor-layer"],
         [
@@ -3903,7 +4126,7 @@
       "step": 4,
       "calls": [
         ["getSource", "source-line"],
-        ["getStyle"],
+        ["getSource", "source-line"],
         ["getSource", "source-line"],
         ["getSource", "source-line"],
         [
@@ -3985,7 +4208,7 @@
       "step": 0,
       "calls": [
         ["getSource", "source-pts"],
-        ["getStyle"],
+        ["getSource", "source-pts"],
         ["getSource", "source-pts"],
         [
           "addSource",
@@ -4145,7 +4368,7 @@
       "step": 1,
       "calls": [
         ["getSource", "source-pts"],
-        ["getStyle"],
+        ["getSource", "source-pts"],
         ["getSource", "source-pts"],
         ["getSource", "source-pts"],
         [
@@ -4262,7 +4485,7 @@
       "step": 2,
       "calls": [
         ["getSource", "source-pts"],
-        ["getStyle"],
+        ["getSource", "source-pts"],
         ["getSource", "source-pts"],
         ["getSource", "source-pts"],
         [
@@ -4397,7 +4620,7 @@
       "step": 3,
       "calls": [
         ["getSource", "source-pts"],
-        ["getStyle"],
+        ["getSource", "source-pts"],
         ["getSource", "source-pts"],
         ["getSource", "source-pts"],
         [
@@ -4550,10 +4773,11 @@
       "calls": [
         ["getZoom"],
         ["getSource", "source-pts"],
-        ["getStyle"],
+        ["getSource", "source-pts"],
         ["getLayer", "layer-pts-fill"],
         ["getLayer", "layer-pts-extrusion"],
         ["getLayer", "layer-pts-line"],
+        ["getLayer", "layer-pts-line-decoration"],
         ["getLayer", "layer-pts-circle"],
         ["getLayer", "layer-pts-heatmap"],
         ["removeLayer", "layer-pts-heatmap"],
@@ -4776,10 +5000,11 @@
       "step": 5,
       "calls": [
         ["getSource", "source-pts"],
-        ["getStyle"],
+        ["getSource", "source-pts"],
         ["getLayer", "layer-pts-fill"],
         ["getLayer", "layer-pts-extrusion"],
         ["getLayer", "layer-pts-line"],
+        ["getLayer", "layer-pts-line-decoration"],
         ["getLayer", "layer-pts-circle"],
         ["removeLayer", "layer-pts-circle"],
         ["getLayer", "layer-pts-heatmap"],
@@ -4969,6 +5194,7 @@
             }
           }
         ],
+        ["getSource", "source-pts-label"],
         ["getLayer", "layer-pts-label"],
         ["getLayer", "layer-pts-label"],
         ["getLayer", "anchor-layer"],
@@ -5013,7 +5239,7 @@
       "step": 6,
       "calls": [
         ["getSource", "source-pts"],
-        ["getStyle"],
+        ["getSource", "source-pts"],
         ["getSource", "source-pts"],
         ["getSource", "source-pts"],
         [
@@ -5163,6 +5389,7 @@
         ["getLayoutProperty", "layer-pts-label", "symbol-sort-key"],
         ["setLayoutProperty", "layer-pts-label", "symbol-sort-key", null],
         ["getLayoutProperty", "layer-pts-label", "visibility"],
+        ["getFilter", "layer-pts-label"],
         ["getLayer", "layer-pts-label"],
         ["getLayer", "layer-pts-label"],
         ["getLayer", "anchor-layer"],
@@ -5177,7 +5404,7 @@
       "step": 7,
       "calls": [
         ["getSource", "source-pts"],
-        ["getStyle"],
+        ["getSource", "source-pts"],
         ["getSource", "source-pts"],
         ["getSource", "source-pts"],
         [
@@ -5332,7 +5559,7 @@
       "step": 8,
       "calls": [
         ["getSource", "source-pts"],
-        ["getStyle"],
+        ["getSource", "source-pts"],
         ["getSource", "source-pts"],
         ["getSource", "source-pts"],
         [
@@ -5454,39 +5681,71 @@
                     "type": "Polygon",
                     "coordinates": [
                       [
-                        [0.00899320363724538, 0],
-                        [0.008820401753835968, 0.0017544869866168628],
-                        [0.008308636782149503, 0.0034415500237973333],
-                        [0.007477575560572262, 0.0049963562261538105],
-                        [0.0063591553025992295, 0.006359155263431984],
-                        [0.0049963562687038296, 0.007477575532141253],
-                        [0.0034415500599831506, 0.008308636767160848],
-                        [0.0017544870074067264, 0.008820401749700607],
-                        [5.112044454506218e-19, 0.00899320363724538],
-                        [-0.0017544870074067255, 0.008820401749700607],
-                        [-0.0034415500599831493, 0.008308636767160846],
-                        [-0.004996356268703827, 0.007477575532141253],
-                        [-0.006359155302599229, 0.0063591552634319854],
-                        [-0.007477575560572266, 0.0049963562261538105],
-                        [-0.008308636782149503, 0.0034415500237973346],
-                        [-0.008820401753835968, 0.0017544869866168665],
-                        [-0.00899320363724538, 1.0224088783068224e-18],
-                        [-0.008820401753835968, -0.0017544869866168637],
-                        [-0.008308636782149504, -0.0034415500237973324],
-                        [-0.007477575560572268, -0.004996356226153809],
-                        [-0.006359155302599231, -0.006359155263431984],
-                        [-0.004996356268703829, -0.007477575532141251],
-                        [-0.003441550059983154, -0.008308636767160845],
-                        [-0.0017544870074067294, -0.008820401749700607],
-                        [-1.533613336351865e-18, -0.00899320363724538],
-                        [0.0017544870074067264, -0.008820401749700607],
-                        [0.003441550059983152, -0.008308636767160845],
-                        [0.004996356268703824, -0.007477575532141257],
-                        [0.006359155302599227, -0.006359155263431986],
-                        [0.007477575560572262, -0.0049963562261538105],
-                        [0.008308636782149501, -0.0034415500237973376],
-                        [0.008820401753835968, -0.0017544869866168667],
-                        [0.00899320363724538, 0]
+                        [0, 0.009043694769749644],
+                        [-0.0008805029598309243, 0.009000146907190646],
+                        [-0.0017525261944154596, 0.008869922709265874],
+                        [-0.0026076716429322523, 0.008654276306276803],
+                        [-0.0034377037869339176, 0.008355284491106282],
+                        [-0.004234628962918208, 0.007975826718555852],
+                        [-0.004990772345695742, 0.007519557374606838],
+                        [-0.005698851861160755, 0.006990870582668508],
+                        [-0.0063520483166437745, 0.006394857885749924],
+                        [-0.0069440710734527105, 0.005737259212100823],
+                        [-0.007469218629140935, 0.0050244075965506195],
+                        [-0.007922433526063852, 0.004263168189910488],
+                        [-0.008299351057426964, 0.003460872143812222],
+                        [-0.008596341301762537, 0.0026252460077095478],
+                        [-0.008810544081022918, 0.0017643373179874106],
+                        [-0.008939896505627936, 0.0008864370957964348],
+                        [-0.008983152841195214, 0],
+                        [-0.008939896505627936, -0.0008864370957964348],
+                        [-0.008810544081022918, -0.0017643373179874106],
+                        [-0.008596341301762537, -0.0026252460077095478],
+                        [-0.008299351057426964, -0.003460872143812222],
+                        [-0.007922433526063852, -0.004263168189910488],
+                        [-0.007469218629140935, -0.0050244075965506195],
+                        [-0.0069440710734527105, -0.005737259212100823],
+                        [-0.0063520483166437745, -0.006394857885749924],
+                        [-0.005698851861160755, -0.006990870582668508],
+                        [-0.004990772345695742, -0.007519557374606838],
+                        [-0.004234628962918208, -0.007975826718555852],
+                        [-0.0034377037869339176, -0.008355284491106282],
+                        [-0.0026076716429322523, -0.008654276306276803],
+                        [-0.0017525261944154596, -0.008869922709265874],
+                        [-0.0008805029598309243, -0.009000146907190646],
+                        [0, -0.009043694769749644],
+                        [0.0008805029598309243, -0.009000146907190646],
+                        [0.0017525261944154596, -0.008869922709265874],
+                        [0.0026076716429322523, -0.008654276306276803],
+                        [0.0034377037869339176, -0.008355284491106282],
+                        [0.004234628962918208, -0.007975826718555852],
+                        [0.004990772345695742, -0.007519557374606838],
+                        [0.005698851861160755, -0.006990870582668508],
+                        [0.0063520483166437745, -0.006394857885749924],
+                        [0.0069440710734527105, -0.005737259212100823],
+                        [0.007469218629140935, -0.0050244075965506195],
+                        [0.007922433526063852, -0.004263168189910488],
+                        [0.008299351057426964, -0.003460872143812222],
+                        [0.008596341301762537, -0.0026252460077095478],
+                        [0.008810544081022918, -0.0017643373179874106],
+                        [0.008939896505627936, -0.0008864370957964348],
+                        [0.008983152841195214, 0],
+                        [0.008939896505627936, 0.0008864370957964348],
+                        [0.008810544081022918, 0.0017643373179874106],
+                        [0.008596341301762537, 0.0026252460077095478],
+                        [0.008299351057426964, 0.003460872143812222],
+                        [0.007922433526063852, 0.004263168189910488],
+                        [0.007469218629140935, 0.0050244075965506195],
+                        [0.0069440710734527105, 0.005737259212100823],
+                        [0.0063520483166437745, 0.006394857885749924],
+                        [0.005698851861160755, 0.006990870582668508],
+                        [0.004990772345695742, 0.007519557374606838],
+                        [0.004234628962918208, 0.007975826718555852],
+                        [0.0034377037869339176, 0.008355284491106282],
+                        [0.0026076716429322523, 0.008654276306276803],
+                        [0.0017525261944154596, 0.008869922709265874],
+                        [0.0008805029598309243, 0.009000146907190646],
+                        [0, 0.009043694769749644]
                       ]
                     ]
                   }
@@ -5502,39 +5761,71 @@
                     "type": "Polygon",
                     "coordinates": [
                       [
-                        [0.00899320363724538, 0],
-                        [0.008820401753835968, 0.0017544869866168628],
-                        [0.008308636782149503, 0.0034415500237973333],
-                        [0.007477575560572262, 0.0049963562261538105],
-                        [0.0063591553025992295, 0.006359155263431984],
-                        [0.0049963562687038296, 0.007477575532141253],
-                        [0.0034415500599831506, 0.008308636767160848],
-                        [0.0017544870074067264, 0.008820401749700607],
-                        [5.112044454506218e-19, 0.00899320363724538],
-                        [-0.0017544870074067255, 0.008820401749700607],
-                        [-0.0034415500599831493, 0.008308636767160846],
-                        [-0.004996356268703827, 0.007477575532141253],
-                        [-0.006359155302599229, 0.0063591552634319854],
-                        [-0.007477575560572266, 0.0049963562261538105],
-                        [-0.008308636782149503, 0.0034415500237973346],
-                        [-0.008820401753835968, 0.0017544869866168665],
-                        [-0.00899320363724538, 1.0224088783068224e-18],
-                        [-0.008820401753835968, -0.0017544869866168637],
-                        [-0.008308636782149504, -0.0034415500237973324],
-                        [-0.007477575560572268, -0.004996356226153809],
-                        [-0.006359155302599231, -0.006359155263431984],
-                        [-0.004996356268703829, -0.007477575532141251],
-                        [-0.003441550059983154, -0.008308636767160845],
-                        [-0.0017544870074067294, -0.008820401749700607],
-                        [-1.533613336351865e-18, -0.00899320363724538],
-                        [0.0017544870074067264, -0.008820401749700607],
-                        [0.003441550059983152, -0.008308636767160845],
-                        [0.004996356268703824, -0.007477575532141257],
-                        [0.006359155302599227, -0.006359155263431986],
-                        [0.007477575560572262, -0.0049963562261538105],
-                        [0.008308636782149501, -0.0034415500237973376],
-                        [0.008820401753835968, -0.0017544869866168667],
-                        [0.00899320363724538, 0]
+                        [0, 0.009043694769749644],
+                        [-0.0008805029598309243, 0.009000146907190646],
+                        [-0.0017525261944154596, 0.008869922709265874],
+                        [-0.0026076716429322523, 0.008654276306276803],
+                        [-0.0034377037869339176, 0.008355284491106282],
+                        [-0.004234628962918208, 0.007975826718555852],
+                        [-0.004990772345695742, 0.007519557374606838],
+                        [-0.005698851861160755, 0.006990870582668508],
+                        [-0.0063520483166437745, 0.006394857885749924],
+                        [-0.0069440710734527105, 0.005737259212100823],
+                        [-0.007469218629140935, 0.0050244075965506195],
+                        [-0.007922433526063852, 0.004263168189910488],
+                        [-0.008299351057426964, 0.003460872143812222],
+                        [-0.008596341301762537, 0.0026252460077095478],
+                        [-0.008810544081022918, 0.0017643373179874106],
+                        [-0.008939896505627936, 0.0008864370957964348],
+                        [-0.008983152841195214, 0],
+                        [-0.008939896505627936, -0.0008864370957964348],
+                        [-0.008810544081022918, -0.0017643373179874106],
+                        [-0.008596341301762537, -0.0026252460077095478],
+                        [-0.008299351057426964, -0.003460872143812222],
+                        [-0.007922433526063852, -0.004263168189910488],
+                        [-0.007469218629140935, -0.0050244075965506195],
+                        [-0.0069440710734527105, -0.005737259212100823],
+                        [-0.0063520483166437745, -0.006394857885749924],
+                        [-0.005698851861160755, -0.006990870582668508],
+                        [-0.004990772345695742, -0.007519557374606838],
+                        [-0.004234628962918208, -0.007975826718555852],
+                        [-0.0034377037869339176, -0.008355284491106282],
+                        [-0.0026076716429322523, -0.008654276306276803],
+                        [-0.0017525261944154596, -0.008869922709265874],
+                        [-0.0008805029598309243, -0.009000146907190646],
+                        [0, -0.009043694769749644],
+                        [0.0008805029598309243, -0.009000146907190646],
+                        [0.0017525261944154596, -0.008869922709265874],
+                        [0.0026076716429322523, -0.008654276306276803],
+                        [0.0034377037869339176, -0.008355284491106282],
+                        [0.004234628962918208, -0.007975826718555852],
+                        [0.004990772345695742, -0.007519557374606838],
+                        [0.005698851861160755, -0.006990870582668508],
+                        [0.0063520483166437745, -0.006394857885749924],
+                        [0.0069440710734527105, -0.005737259212100823],
+                        [0.007469218629140935, -0.0050244075965506195],
+                        [0.007922433526063852, -0.004263168189910488],
+                        [0.008299351057426964, -0.003460872143812222],
+                        [0.008596341301762537, -0.0026252460077095478],
+                        [0.008810544081022918, -0.0017643373179874106],
+                        [0.008939896505627936, -0.0008864370957964348],
+                        [0.008983152841195214, 0],
+                        [0.008939896505627936, 0.0008864370957964348],
+                        [0.008810544081022918, 0.0017643373179874106],
+                        [0.008596341301762537, 0.0026252460077095478],
+                        [0.008299351057426964, 0.003460872143812222],
+                        [0.007922433526063852, 0.004263168189910488],
+                        [0.007469218629140935, 0.0050244075965506195],
+                        [0.0069440710734527105, 0.005737259212100823],
+                        [0.0063520483166437745, 0.006394857885749924],
+                        [0.005698851861160755, 0.006990870582668508],
+                        [0.004990772345695742, 0.007519557374606838],
+                        [0.004234628962918208, 0.007975826718555852],
+                        [0.0034377037869339176, 0.008355284491106282],
+                        [0.0026076716429322523, 0.008654276306276803],
+                        [0.0017525261944154596, 0.008869922709265874],
+                        [0.0008805029598309243, 0.009000146907190646],
+                        [0, 0.009043694769749644]
                       ]
                     ]
                   }
@@ -5550,39 +5841,71 @@
                     "type": "Polygon",
                     "coordinates": [
                       [
-                        [1.0089945735543413, 0.9999999876803691],
-                        [1.0088217500635996, 1.0017544751358676],
-                        [1.008309911133151, 1.0034415395083236],
-                        [1.0074787259886235, 1.004996347709066],
-                        [1.0063601363018109, 1.0063591491036046],
-                        [1.0049971287374917, 1.0074775717295763],
-                        [1.0034420830172142, 1.0083086349629882],
-                        [1.00175475898023, 1.0088204012808113],
-                        [1, 1.008993203637245],
-                        [0.99824524101977, 1.0088204012808113],
-                        [0.996557916982786, 1.0083086349629882],
-                        [0.9950028712625083, 1.0074775717295763],
-                        [0.9936398636981891, 1.0063591491036046],
-                        [0.9925212740113766, 1.004996347709066],
-                        [0.9916900888668491, 1.0034415395083236],
-                        [0.9911782499364004, 1.0017544751358678],
-                        [0.9910054264456586, 0.9999999876803691],
-                        [0.9911782593668738, 0.9982455011626465],
-                        [0.9916901062920921, 0.9965584394607508],
-                        [0.9925212967785537, 0.9950036352567843],
-                        [0.9936398883412043, 0.9936408385767643],
-                        [0.9950028940296858, 0.992522420665311],
-                        [0.996557934408029, 0.9916913614286754],
-                        [0.9982452504502438, 0.9911795977814126],
-                        [1, 0.9910067963627547],
-                        [1.0017547495497563, 0.9911795977814126],
-                        [1.003442065591971, 0.9916913614286754],
-                        [1.0049971059703142, 0.992522420665311],
-                        [1.0063601116587957, 0.9936408385767643],
-                        [1.0074787032214463, 0.9950036352567843],
-                        [1.008309893707908, 0.9965584394607508],
-                        [1.0088217406331261, 0.9982455011626465],
-                        [1.0089945735543413, 0.9999999876803691]
+                        [1, 1.009043666859258],
+                        [0.9991193614142547, 1.0090001190134037],
+                        [0.9982472039289805, 1.0088698948687873],
+                        [0.9973919269643241, 1.0086542485651318],
+                        [0.9965617673665169, 1.0083552569104974],
+                        [0.9957647200801629, 1.0079757993798526],
+                        [0.9950084611504726, 1.007519530383306],
+                        [0.9943002737970491, 1.0069908440711053],
+                        [0.993646978271248, 1.0063948320143918],
+                        [0.9930548661726656, 1.0057372341693105],
+                        [0.9925296398573548, 1.0050243835967725],
+                        [0.9920763575213101, 1.0042631454702957],
+                        [0.9916993844880844, 1.003460850959368],
+                        [0.9914023511696256, 1.0026252266251152],
+                        [0.9911881181051577, 1.0017643200082818],
+                        [0.9910587484147105, 1.0008864221261886],
+                        [0.9910154879325304, 0.9999999876250982],
+                        [0.9910587532115743, 0.9991135533569822],
+                        [0.9911881275145445, 0.9982356561648587],
+                        [0.9914023648299384, 0.9973747506684748],
+                        [0.9916994018743647, 0.996539127842093],
+                        [0.9920763779654138, 0.9957368351685121],
+                        [0.9925296625736248, 0.9949755991382491],
+                        [0.9930548902881293, 0.9942627508402352],
+                        [0.9936470028591617, 0.9936051553605804],
+                        [0.994300297912513, 0.9930091456692934],
+                        [0.9950084838667428, 0.9924804616316172],
+                        [0.9957647405242661, 0.9920241947312844],
+                        [0.9965617847527976, 0.9916447390379862],
+                        [0.9973919406246372, 0.9913457488912235],
+                        [0.9982472133383677, 0.9911301037080177],
+                        [0.9991193662111189, 0.9909998802533708],
+                        [1, 0.9909563326404908],
+                        [1.0008806337888811, 0.9909998802533708],
+                        [1.0017527866616323, 0.9911301037080177],
+                        [1.0026080593753628, 0.9913457488912235],
+                        [1.0034382152472026, 0.9916447390379862],
+                        [1.004235259475734, 0.9920241947312844],
+                        [1.0049915161332572, 0.9924804616316172],
+                        [1.005699702087487, 0.9930091456692934],
+                        [1.0063529971408383, 0.9936051553605804],
+                        [1.0069451097118707, 0.9942627508402352],
+                        [1.0074703374263752, 0.9949755991382491],
+                        [1.0079236220345862, 0.9957368351685121],
+                        [1.0083005981256354, 0.996539127842093],
+                        [1.0085976351700616, 0.9973747506684748],
+                        [1.0088118724854553, 0.9982356561648587],
+                        [1.0089412467884258, 0.9991135533569822],
+                        [1.0089845120674696, 0.9999999876250982],
+                        [1.0089412515852896, 1.0008864221261886],
+                        [1.0088118818948424, 1.0017643200082818],
+                        [1.0085976488303743, 1.0026252266251152],
+                        [1.0083006155119156, 1.003460850959368],
+                        [1.00792364247869, 1.0042631454702957],
+                        [1.0074703601426451, 1.0050243835967725],
+                        [1.0069451338273343, 1.0057372341693105],
+                        [1.006353021728752, 1.0063948320143918],
+                        [1.0056997262029508, 1.0069908440711053],
+                        [1.0049915388495274, 1.007519530383306],
+                        [1.004235279919837, 1.0079757993798526],
+                        [1.0034382326334832, 1.0083552569104974],
+                        [1.002608073035676, 1.0086542485651318],
+                        [1.0017527960710195, 1.0088698948687873],
+                        [1.0008806385857452, 1.0090001190134037],
+                        [1, 1.009043666859258]
                       ]
                     ]
                   }
@@ -5598,39 +5921,71 @@
                     "type": "Polygon",
                     "coordinates": [
                       [
-                        [2.0089986853931605, 1.999999975353229],
-                        [2.0088257876170235, 2.0017544632778823],
-                        [2.008313718702819, 2.0034415289864183],
-                        [2.0074821562586687, 2.0049963391867602],
-                        [2.0063630561513177, 2.0063591429399983],
-                        [2.004999424553798, 2.0074775679246764],
-                        [2.003443665275807, 2.0083086331577067],
-                        [2.00175556588267, 2.0088204008116337],
-                        [2, 2.0089932036372455],
-                        [1.9982444341173302, 2.0088204008116337],
-                        [1.996556334724193, 2.0083086331577067],
-                        [1.995000575446202, 2.0074775679246764],
-                        [1.9936369438486823, 2.0063591429399983],
-                        [1.9925178437413313, 2.0049963391867602],
-                        [1.9916862812971814, 2.0034415289864183],
-                        [1.9911742123829768, 2.0017544632778823],
-                        [1.9910013146068397, 1.999999975353229],
-                        [1.9911742312582965, 1.9982454893046995],
-                        [1.9916863161742255, 1.9965584289389118],
-                        [1.9925178893103854, 1.9950036267345568],
-                        [1.9936369931722715, 1.9936408324132295],
-                        [1.9950006210152569, 1.9925224168604632],
-                        [1.9965563696012376, 1.9916913596234211],
-                        [1.9982444529926509, 1.9911795973122428],
-                        [2, 1.9910067963627545],
-                        [2.0017555470073494, 1.9911795973122428],
-                        [2.0034436303987624, 1.9916913596234211],
-                        [2.0049993789847433, 1.9925224168604632],
-                        [2.0063630068277285, 1.9936408324132295],
-                        [2.007482110689615, 1.9950036267345568],
-                        [2.0083136838257745, 1.9965584289389118],
-                        [2.0088257687417035, 1.9982454893046995],
-                        [2.0089986853931605, 1.999999975353229]
+                        [2, 2.009043583662214],
+                        [1.9991189591259175, 2.009000036099212],
+                        [1.998246403295741, 2.008869812803788],
+                        [1.997390735832416, 2.008654167917426],
+                        [1.9965601974041944, 2.008355178250684],
+                        [1.9957627866577583, 2.0079757232811093],
+                        [1.995006183182735, 2.0075194574206217],
+                        [1.994297673549655, 2.0069907748194704],
+                        [1.9936440811337812, 2.0063947670458293],
+                        [1.9930517004007346, 2.005737174048679],
+                        [1.9925262362868512, 2.005024328876324],
+                        [1.992072749258076, 2.0042630966830477],
+                        [1.991695606576495, 2.0034608086114014],
+                        [1.9913984402437632, 2.00262519118697],
+                        [1.9911841120263738, 2.0017642919056784],
+                        [1.99105468589942, 2.000886401730346],
+                        [1.99101140817415, 1.999999975242956],
+                        [1.9910546955003998, 1.9991135492216596],
+                        [1.9911841308593725, 1.9982356604266969],
+                        [1.9913984675850434, 1.9973747633870023],
+                        [1.9916956413753417, 1.9965391489792526],
+                        [1.9920727901771906, 1.9957368645834435],
+                        [1.9925262817537353, 1.9949756365839006],
+                        [1.9930517486681214, 1.9942627959620098],
+                        [1.9936441303467816, 1.9936052076971857],
+                        [1.994297721817043, 1.9930092046558716],
+                        [1.9950062286496197, 1.9924805266051857],
+                        [1.9957628275768742, 1.992024264938431],
+                        [1.9965602322030418, 1.991644813644694],
+                        [1.9973907631736951, 1.9913458269946334],
+                        [1.9982464221287415, 1.9911301843498697],
+                        [1.999118968726898, 1.990999962434813],
+                        [2, 1.9909564153379051],
+                        [2.000881031273102, 1.990999962434813],
+                        [2.0017535778712587, 1.9911301843498697],
+                        [2.002609236826305, 1.9913458269946334],
+                        [2.003439767796958, 1.991644813644694],
+                        [2.004237172423126, 1.992024264938431],
+                        [2.0049937713503803, 1.9924805266051857],
+                        [2.005702278182957, 1.9930092046558716],
+                        [2.0063558696532184, 1.9936052076971857],
+                        [2.006948251331879, 1.9942627959620098],
+                        [2.0074737182462647, 1.9949756365839006],
+                        [2.0079272098228094, 1.9957368645834435],
+                        [2.0083043586246583, 1.9965391489792526],
+                        [2.0086015324149566, 1.9973747633870023],
+                        [2.0088158691406277, 1.9982356604266969],
+                        [2.0089453044996, 1.9991135492216596],
+                        [2.00898859182585, 1.999999975242956],
+                        [2.00894531410058, 2.000886401730346],
+                        [2.0088158879736264, 2.0017642919056784],
+                        [2.008601559756237, 2.00262519118697],
+                        [2.0083043934235048, 2.0034608086114014],
+                        [2.007927250741924, 2.0042630966830477],
+                        [2.007473763713149, 2.005024328876324],
+                        [2.0069482995992654, 2.005737174048679],
+                        [2.006355918866219, 2.0063947670458293],
+                        [2.0057023264503453, 2.0069907748194704],
+                        [2.004993816817265, 2.0075194574206217],
+                        [2.004237213342242, 2.0079757232811093],
+                        [2.0034398025958056, 2.008355178250684],
+                        [2.002609264167584, 2.008654167917426],
+                        [2.0017535967042592, 2.008869812803788],
+                        [2.0008810408740825, 2.009000036099212],
+                        [2, 2.009043583662214]
                       ]
                     ]
                   }
@@ -5639,6 +5994,7 @@
             }
           }
         ],
+        ["getSource", "source-pts-generator"],
         ["getLayer", "layer-pts-generator-fill"],
         ["getLayer", "anchor-layer"],
         [
@@ -5695,7 +6051,7 @@
       "step": 9,
       "calls": [
         ["getSource", "source-pts"],
-        ["getStyle"],
+        ["getSource", "source-pts"],
         ["getSource", "source-pts"],
         ["getSource", "source-pts"],
         [
@@ -5811,7 +6167,7 @@
       "step": 0,
       "calls": [
         ["getSource", "source-kml"],
-        ["getStyle"],
+        ["getSource", "source-kml"],
         ["getSource", "source-kml"],
         [
           "addSource",
@@ -5930,7 +6286,7 @@
       "step": 1,
       "calls": [
         ["getSource", "source-kml"],
-        ["getStyle"],
+        ["getSource", "source-kml"],
         ["getSource", "source-kml"],
         ["getSource", "source-kml"],
         [
@@ -6014,7 +6370,7 @@
       "step": 0,
       "calls": [
         ["getSource", "source-mix"],
-        ["getStyle"],
+        ["getSource", "source-mix"],
         ["getSource", "source-mix"],
         [
           "addSource",
@@ -6266,7 +6622,7 @@
       "step": 1,
       "calls": [
         ["getSource", "source-mix"],
-        ["getStyle"],
+        ["getSource", "source-mix"],
         ["getSource", "source-mix"],
         ["getSource", "source-mix"],
         [
@@ -6497,6 +6853,124 @@
         ["getLayer", "anchor-layer"],
         ["moveLayer", "layer-mix-circle", "anchor-layer"],
         ["getLayer", "layer-mix-text"],
+        ["getSource", "source-mix-label"],
+        [
+          "addSource",
+          "source-mix-label",
+          {
+            "type": "geojson",
+            "data": {
+              "type": "FeatureCollection",
+              "features": [
+                {
+                  "type": "Feature",
+                  "properties": {
+                    "name": "A",
+                    "kind": "a",
+                    "pop": 10,
+                    "__geolibre_label_area": 0.9999619230641713
+                  },
+                  "geometry": {
+                    "type": "Point",
+                    "coordinates": [0.5, 0.5000190396762169]
+                  }
+                },
+                {
+                  "type": "Feature",
+                  "properties": {
+                    "name": "B",
+                    "kind": "b",
+                    "pop": 20,
+                    "__geolibre_label_area": 0.9999619230641713
+                  },
+                  "geometry": {
+                    "type": "Point",
+                    "coordinates": [2.5, 0.5000190396762169]
+                  }
+                },
+                {
+                  "type": "Feature",
+                  "properties": {
+                    "name": "C",
+                    "kind": "a",
+                    "pop": 30,
+                    "__geolibre_label_area": 0.9999619230641713
+                  },
+                  "geometry": {
+                    "type": "Point",
+                    "coordinates": [4.5, 0.5000190396762169]
+                  }
+                },
+                {
+                  "type": "Feature",
+                  "properties": {
+                    "name": "L1",
+                    "speed": 30
+                  },
+                  "geometry": {
+                    "type": "LineString",
+                    "coordinates": [
+                      [0, 0],
+                      [1, 1],
+                      [2, 0]
+                    ]
+                  }
+                },
+                {
+                  "type": "Feature",
+                  "properties": {
+                    "name": "L2",
+                    "speed": 60
+                  },
+                  "geometry": {
+                    "type": "LineString",
+                    "coordinates": [
+                      [0, 2],
+                      [2, 2]
+                    ]
+                  }
+                },
+                {
+                  "type": "Feature",
+                  "properties": {
+                    "name": "P1",
+                    "kind": "a",
+                    "pop": 1
+                  },
+                  "geometry": {
+                    "type": "Point",
+                    "coordinates": [0, 0]
+                  }
+                },
+                {
+                  "type": "Feature",
+                  "properties": {
+                    "name": "P1",
+                    "kind": "b",
+                    "pop": 2
+                  },
+                  "geometry": {
+                    "type": "Point",
+                    "coordinates": [0, 0]
+                  }
+                },
+                {
+                  "type": "Feature",
+                  "properties": {
+                    "name": "P2",
+                    "kind": "a",
+                    "pop": 3
+                  },
+                  "geometry": {
+                    "type": "Point",
+                    "coordinates": [1, 1]
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        ["getSource", "source-mix-label"],
         ["getLayer", "layer-mix-label"],
         ["getStyle"],
         ["once", "style.load", "[function]"],
@@ -6507,7 +6981,7 @@
           {
             "id": "layer-mix-label",
             "type": "symbol",
-            "source": "source-mix",
+            "source": "source-mix-label",
             "minzoom": 0,
             "maxzoom": 24,
             "filter": [
@@ -6541,7 +7015,6 @@
           },
           "anchor-layer"
         ],
-        ["getSource", "source-mix-label"],
         ["getLayer", "layer-mix-generator-fill"],
         ["getLayer", "layer-mix-generator-line"],
         ["getLayer", "layer-mix-generator-circle"],
@@ -6552,7 +7025,7 @@
       "step": 2,
       "calls": [
         ["getSource", "source-mix"],
-        ["getStyle"],
+        ["getSource", "source-mix"],
         ["getSource", "source-mix"],
         ["getSource", "source-mix"],
         [
@@ -6770,6 +7243,7 @@
         ["getLayer", "layer-mix-label"],
         ["removeLayer", "layer-mix-label"],
         ["getSource", "source-mix-label"],
+        ["removeSource", "source-mix-label"],
         ["getLayer", "layer-mix-generator-fill"],
         ["getLayer", "layer-mix-generator-line"],
         ["getLayer", "layer-mix-generator-circle"],
@@ -6780,7 +7254,7 @@
       "step": 3,
       "calls": [
         ["getSource", "source-mix"],
-        ["getStyle"],
+        ["getSource", "source-mix"],
         ["getSource", "source-mix"],
         ["getSource", "source-mix"],
         [
@@ -7012,7 +7486,7 @@
       "step": 4,
       "calls": [
         ["getSource", "source-mix"],
-        ["getStyle"],
+        ["getSource", "source-mix"],
         ["getSource", "source-mix"],
         ["getSource", "source-mix"],
         [
@@ -7369,6 +7843,7 @@
         ["getLayer", "layer-vt-fill"],
         ["getLayer", "layer-vt-extrusion"],
         ["getLayer", "layer-vt-line"],
+        ["getLayer", "layer-vt-line-decoration"],
         ["getLayer", "layer-vt-circle"],
         ["removeLayer", "layer-vt-circle"],
         ["getLayer", "layer-vt-heatmap"],

@@ -14,15 +14,12 @@ import {
 } from "@geolibre/core";
 import { polygonizeLabels } from "@geolibre/processing";
 import { datumShiftEpsgResolver } from "../packages/plugins/src/plugins/epsg-datum-resolver";
+import { metres } from "./helpers/metres";
 import { MONTE_MARIO_ITALY_1 } from "./helpers/monte-mario-prj";
 
 /** The British National Grid as the EPSG tables give it (no datum shift). */
 const bng = () =>
   (toProj4({ ProjectedCSTypeGeoKey: 27700 } as never).proj4 ?? "").replace(/\+axis=\w+\s*/g, "");
-
-/** Metres between two lon/lat points (small distances). */
-const metres = ([x1, y1]: number[], [x2, y2]: number[]) =>
-  Math.hypot((x1 - x2) * 111320 * Math.cos((y1 * Math.PI) / 180), (y1 - y2) * 111320);
 
 // PROJ (pyproj 3, best available OSGB36 to WGS84 transformation) for the
 // British National Grid point (292100, 329590).
@@ -70,6 +67,46 @@ describe("datum shifts", () => {
     }
   });
 
+  it("shifts the Israeli TM Grid (EPSG:2039 and 6991) to within 1 cm of PROJ", () => {
+    // PROJ 9.8.1 (pyproj 3.8.0, best available transformation): WGS84 lon/lat
+    // to grid E, N for five points from Haifa to Eilat. 2039 uses "Israel 1993
+    // to WGS 84 (2)", 6991 its inverse "WGS 84 to IG05/12 Intermediate CRS".
+    const points: [number[], Record<number, number[]>][] = [
+      [[34.7818, 32.0853], { 2039: [179556.0303, 665855.3894], 6991: [179556.0299, 665855.3891] }],
+      [[35.2137, 31.7683], { 2039: [220333.4649, 630626.134], 6991: [220333.4645, 630626.1338] }],
+      [[34.9896, 32.794], { 2039: [199331.9317, 744389.5783], 6991: [199331.9313, 744389.578] }],
+      [[34.7915, 31.253], { 2039: [180122.6225, 573563.3386], 6991: [180122.6221, 573563.3383] }],
+      [[34.9519, 29.5577], { 2039: [194982.1158, 385574.2845], 6991: [194982.1154, 385574.2843] }],
+    ];
+    for (const code of [2039, 6991]) {
+      const raw = (toProj4({ ProjectedCSTypeGeoKey: code } as never).proj4 ?? "").replace(
+        /\+axis=\w+\s*/g,
+        "",
+      );
+      assert.doesNotMatch(raw, /towgs84/, `EPSG:${code}`);
+      const shifted = withDatumShift(raw, code);
+      for (const [lonLat, grid] of points) {
+        const off = (definition: string) => {
+          const [e, n] = proj4("EPSG:4326", definition, lonLat);
+          return Math.hypot(e - grid[code][0], n - grid[code][1]);
+        };
+        // About 78 m off without the shift; within 1 cm of PROJ with it.
+        assert.ok(off(raw) > 70, `EPSG:${code} at ${lonLat}`);
+        assert.ok(off(shifted) < 0.01, `EPSG:${code} at ${lonLat}: ${off(shifted)} m`);
+      }
+    }
+    // The geographic CRSs and the datums carry the same shift.
+    for (const code of [4141, 6990]) assert.equal(datumShiftFor(code), datumShiftFor(2039));
+    for (const datum of [6141, 1144]) assert.equal(datumShiftFor(null, datum), datumShiftFor(2039));
+    // IG05 (EPSG:6984) is a different datum, and Palestine 1923 (28191) is left alone.
+    assert.equal(datumShiftFor(6984), null);
+    assert.equal(datumShiftFor(28191), null);
+    for (const name of ["IG05_Intermediate_Datum", "D_Palestine_1923"]) {
+      const wkt = `GEOGCS["x",DATUM["${name}",SPHEROID["a",1,2]]]`;
+      assert.equal(withWktDatumShift(wkt), wkt, name);
+    }
+  });
+
   it("adds the shift to a .prj's WKT by datum name, ESRI or OGC", () => {
     assert.ok(
       withWktDatumShift(MONTE_MARIO_ITALY_1).includes(
@@ -97,6 +134,23 @@ describe("datum shifts", () => {
     assert.equal(withWktDatumShift("not wkt"), "not wkt");
   });
 
+  it("shifts S-JTSK with EPSG:5239 in Czechia and stays close to EPSG:4836 in Slovakia", () => {
+    // PROJ 9.7.1 (pyproj 3.7) with each operation selected explicitly, for
+    // EPSG:5514 points in Prague (issue #3754) and Kosice.
+    const raw = (toProj4({ ProjectedCSTypeGeoKey: 5514 } as never).proj4 ?? "").replace(
+      /\+axis=\w+\s*/g,
+      "",
+    );
+    const shifted = withDatumShift(raw, 5514);
+    const prague = proj4(shifted, "EPSG:4326", [-736671.8, -1043435.909]);
+    // EPSG:5239 (Czechia, 1 m); EPSG:15965 lands about 10 m away.
+    assert.ok(metres(prague, [14.50703868, 50.091188892]) < 0.05);
+    assert.ok(metres(prague, [14.507110454, 50.091262795]) > 9);
+    // EPSG:4836 (Slovakia, 1 m); EPSG:15965 is about 10 m from it.
+    const kosice = proj4(shifted, "EPSG:4326", [-262783.267, -1239668.515]);
+    assert.ok(metres(kosice, [21.258114908, 48.719639602]) < 3);
+  });
+
   it("matches every listed datum name, with or without ESRI's D_ prefix, in any case", () => {
     // Each name's first Helmert parameter, to tell its shift from the others'.
     const names: [string, string][] = [
@@ -109,14 +163,18 @@ describe("datum shifts", () => {
       ["CH1903+", "674.374"],
       ["Belge_1972", "-106.8686"],
       ["Reseau_National_Belge_1972", "-106.8686"],
-      ["S_JTSK", "589"],
-      ["System_of_the_Unified_Trigonometrical_Cadastral_Network", "589"],
+      ["S_JTSK", "572.213"],
+      ["System_of_the_Unified_Trigonometrical_Cadastral_Network", "572.213"],
       ["Monte_Mario", "-104.1"],
       ["Hungarian_1972", "52.17"],
       ["Hungarian_Datum_1972", "52.17"],
       ["GGRS_1987", "-199.87"],
       ["Greek_Geodetic_Reference_System_1987", "-199.87"],
       ["Hong_Kong_1980", "-162.619"],
+      ["Israel", "23.772"],
+      ["Israel_1993", "23.772"],
+      ["IG05(2012)_Intermediate_Datum", "23.772"],
+      ["IG05_12_Intermediate_Datum", "23.772"],
     ];
     for (const [name, dx] of names) {
       for (const datum of [`D_${name}`, name.toLowerCase()]) {

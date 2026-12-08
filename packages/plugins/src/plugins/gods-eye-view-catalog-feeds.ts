@@ -14,6 +14,8 @@ export const SUBMARINE_CABLES_URL =
 export interface GodsEyeViewFeedPayload {
   packets: CzmlPacket[];
   attributes: FeatureCollection;
+  /** When the underlying upstream snapshot was fetched (preserves poll schedule across cached redraws). */
+  fetchedAt?: Date;
 }
 
 interface RadioBrowserStation {

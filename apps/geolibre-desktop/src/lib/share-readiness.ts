@@ -35,6 +35,7 @@ import {
   redactUrlCredentials,
   type GeoLibreLayer,
 } from "@geolibre/core";
+import { BROKER_STATUS_HEADER, parseBrokerResponseStatus } from "./credential-broker";
 import { classifyFetchFailure } from "./fetch-error";
 
 /** How a reference will behave for a recipient. */
@@ -59,6 +60,10 @@ export type ShareSourceReason =
   | "credential-stripped"
   /** The service itself answered 401/403 without the author's credentials. */
   | "auth-required"
+  /** A brokered credential has reached its monthly request cap. */
+  | "broker-cap-reached"
+  /** A brokered credential has expired, been revoked, or rejected this origin. */
+  | "broker-unavailable"
   | "cors"
   | "not-found"
   | "local-file"
@@ -330,11 +335,21 @@ function classifyReference(url: string): Classification | null {
   if (value === "") return null;
   // Inline payloads travel inside the project file; nothing to check.
   if (value.startsWith("data:")) return null;
+  // Same-origin credential broker routes (`/broker/<id>/...`) are server paths,
+  // not local filesystem files on POSIX.
+  if (/^\/broker\/[A-Za-z0-9_-]+(?:\/|$|[?#])/.test(value)) return null;
   // A blob URL is this session's copy of a file the recipient does not have.
   if (value.startsWith("blob:")) {
     return { status: "local", reason: "local-file", probeUrl: null };
   }
-  if (value.startsWith("file://") || isAbsoluteFilesystemPath(value)) {
+  // A UNC share (`//server/share`, or with backslashes) is not an absolute
+  // local path, but it is still a file on this machine's network, not one a
+  // recipient can open. A protocol-relative web URL (`//cdn.example.com/x.json`) reads the same and
+  // is flagged too, as it was when every leading `/` meant a local path: the two
+  // cannot be told apart, and probing a UNC host over HTTP could make Windows
+  // authenticate against it. It does not load on desktop either, where it
+  // resolves against the app's own scheme.
+  if (value.startsWith("file://") || /^[\\/]{2}/.test(value) || isAbsoluteFilesystemPath(value)) {
     return { status: "local", reason: "local-file", probeUrl: null };
   }
   if (!/^https?:\/\//i.test(value)) {
@@ -416,7 +431,7 @@ function layerReferences(layer: GeoLibreLayer): { field: string; url: string }[]
 /** Whether the layer's features travel inside the project file. */
 function carriesOwnData(layer: GeoLibreLayer, embeddedLayerIds?: ReadonlySet<string>): boolean {
   if (embeddedLayerIds?.has(layer.id)) return true;
-  if (layer.geojson) return true;
+  if (layer.geojson || layer.datasetId || layer.geoarrow) return true;
   const metadata = layer.metadata ?? {};
   if (metadata.embeddedGeoJSON) return true;
   const data = (layer.source ?? {}).data;
@@ -525,7 +540,18 @@ type ProbeOutcome = Pick<ShareSourceRef, "status" | "reason">;
 /** Statuses a HEAD may reject on while the resource itself is fine over GET. */
 const RETRY_WITH_RANGED_GET = new Set([400, 403, 405, 501]);
 
-function outcomeForStatus(status: number): ProbeOutcome {
+function outcomeForStatus(status: number, rawBrokerStatus?: string | null): ProbeOutcome {
+  const brokerStatus = parseBrokerResponseStatus(rawBrokerStatus);
+  if (brokerStatus === "cap-reached") {
+    return { status: "credentialed", reason: "broker-cap-reached" };
+  }
+  if (
+    brokerStatus === "expired" ||
+    brokerStatus === "revoked" ||
+    brokerStatus === "origin-denied"
+  ) {
+    return { status: "credentialed", reason: "broker-unavailable" };
+  }
   if (status === 401 || status === 403 || status === 407) {
     return { status: "credentialed", reason: "auth-required" };
   }
@@ -568,24 +594,27 @@ async function probeTarget(
 
   try {
     const head = await request("HEAD");
-    if (!RETRY_WITH_RANGED_GET.has(head.status)) return outcomeForStatus(head.status);
-    // Plenty of object stores and CDNs refuse HEAD while serving GET happily,
-    // so a one-byte ranged GET decides it rather than a false "needs a login".
+    const headBrokerRaw = head.headers?.get(BROKER_STATUS_HEADER) ?? null;
+    const headBroker = parseBrokerResponseStatus(headBrokerRaw);
+    const isTerminalBrokerStatus =
+      headBroker === "cap-reached" ||
+      headBroker === "expired" ||
+      headBroker === "revoked" ||
+      headBroker === "origin-denied";
+    if (isTerminalBrokerStatus || !RETRY_WITH_RANGED_GET.has(head.status)) {
+      return outcomeForStatus(head.status, headBrokerRaw);
+    }
+    // Plenty of object stores, CDNs, and GET-only broker routes refuse HEAD
+    // while serving GET happily, so a one-byte ranged GET decides it rather
+    // than a false "needs a login" or skipped probe.
     try {
       const ranged = await request("GET");
-      return outcomeForStatus(ranged.status);
+      return outcomeForStatus(ranged.status, ranged.headers?.get(BROKER_STATUS_HEADER) ?? null);
     } catch (error) {
       const failure = classifyFetchFailure(error);
       if (failure.kind === "abort") return { status: "unchecked", reason: "aborted" };
       if (failure.kind === "timeout") return { status: "unchecked", reason: "timeout" };
-      // The HEAD already proved the host answers and lets this origin read the
-      // response, so a rejection here is about the ranged request rather than
-      // the host. `Range` is CORS-safelisted only for a simple byte range, and
-      // an older webview may preflight it and get no matching
-      // `Access-Control-Allow-Headers` back, even though the plain GET a
-      // renderer issues would succeed. Fall back to what HEAD said instead of
-      // reporting a working host as unreachable.
-      return outcomeForStatus(head.status);
+      return outcomeForStatus(head.status, headBrokerRaw);
     }
   } catch (error) {
     const failure = classifyFetchFailure(error);

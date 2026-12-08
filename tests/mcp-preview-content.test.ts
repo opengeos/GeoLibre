@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DEFAULT_LAYER_STYLE, parseProject, type GeoLibreLayer } from "@geolibre/core";
 import {
+  classifyPreviewLayer,
   previewableLayers,
   previewOrigins,
   unsupportedContent,
@@ -33,6 +34,16 @@ function project(layers: GeoLibreLayer[]) {
 }
 
 describe("MCP preview omitted content", () => {
+  it("keeps URL-only remote PMTiles available for consent-backed discovery", () => {
+    const saved = project([
+      layer("pmtiles", {
+        source: { type: "vector", url: "pmtiles://https://tiles.example.com/data.pmtiles" },
+        metadata: { sourceKind: "pmtiles-url", externalNativeLayer: true },
+      }),
+    ]);
+    assert.deepEqual(unsupportedContent(saved), []);
+    assert.ok(previewOrigins(saved).includes("https://tiles.example.com"));
+  });
   it("keeps WMS sources while rejecting plugin archives, video, and desktop sources", () => {
     const saved = project([
       layer("wms", { sourcePath: "https://maps.example.com/wms" }),
@@ -161,4 +172,36 @@ describe("MCP preview omitted content", () => {
       false,
     );
   });
+});
+
+it("reports a missing COG URL before a desktop-only restriction", () => {
+  const saved = project([layer("cog", { source: { type: "raster" }, sourcePath: undefined })]);
+  const notice = unsupportedContent(saved).join("\n");
+  assert.match(notice, /missing a raster URL/);
+  assert.ok(!notice.includes("desktop-local"));
+});
+
+it("classifies hidden layers for inspector toggleability and does not warn about legends", () => {
+  const hiddenGeojson = layer("geojson", {
+    id: "hidden-parks",
+    visible: false,
+    geojson: { type: "FeatureCollection", features: [] },
+  });
+  const hiddenLidar = layer("lidar", { id: "hidden-lidar", visible: false });
+  assert.equal(classifyPreviewLayer(hiddenGeojson).kind, "native");
+  assert.equal(classifyPreviewLayer(hiddenLidar).kind, null);
+  assert.ok(classifyPreviewLayer(hiddenLidar).unsupportedReason);
+
+  const saved = project([hiddenGeojson]);
+  saved.legend = {
+    title: "Map Legend",
+    groupByLayer: true,
+    order: [],
+    overrides: {},
+    panelVisible: true,
+  };
+  assert.equal(
+    unsupportedContent(saved).some((notice) => notice.toLowerCase().includes("legend")),
+    false,
+  );
 });

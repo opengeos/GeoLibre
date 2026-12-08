@@ -100,10 +100,17 @@ export interface MapEngine {
   fitBounds(bounds: [number, number, number, number]): void;
   /**
    * Frame a layer's extent. Returns false, without moving the camera, when the
-   * layer's extent is unknown, so a caller can tell the user why nothing moved.
-   * An engine that hands the fit to an asynchronous loader returns true.
+   * layer's extent is unknown or lies wholly off the map CRS's grid
+   * ({@link isLayerOutsideMapCrs}), so a caller can tell the user why nothing
+   * moved. An engine that hands the fit to an asynchronous loader returns true.
    */
   fitLayer(layer: GeoLibreLayer): boolean;
+  /**
+   * Whether a layer's extent lies wholly outside the area the map's custom CRS
+   * can show, so {@link fitLayer} cannot frame it. Only MapLibre draws other
+   * CRSs, so the other engines leave it out.
+   */
+  isLayerOutsideMapCrs?(layer: GeoLibreLayer): boolean;
   /** The projection the map is currently drawing in. */
   readProjection(): MapProjection;
   /** Apply min/max zoom, max pitch, and bounds constraints from the project. */
@@ -162,6 +169,12 @@ export interface MapEngine {
     options?: { fit?: boolean },
   ): void;
   clearFeatureHighlight(): void;
+  /**
+   * Label each side of the highlighted polygons with its length (or stop), on
+   * engines with {@link MapEngineCapabilities.edgeLengthLabels}. The labels
+   * follow every later {@link highlightFeature} until switched off.
+   */
+  setEdgeLengthLabels?(enabled: boolean): void;
   /** Draw a temporary search marker or cell outline; dispose clears only this result. */
   showSearchResult(geometry: Point | Polygon): () => void;
   /**
@@ -234,7 +247,22 @@ export interface MapEngine {
   /** The COG URL currently backing terrain, or `null` for the default source. */
   getTerrainCogSource(): string | null;
   hasCustomTerrainSource(): boolean;
-  setTerrainCogSource(source: string | Blob | null, band?: number): Promise<boolean>;
+  /**
+   * `options.fillOutside` sets {@link MapEngine.setTerrainFillOutside} along
+   * with the new DEM, applied only once it has opened.
+   */
+  setTerrainCogSource(
+    source: string | Blob | null,
+    band?: number,
+    options?: { fillOutside?: boolean },
+  ): Promise<boolean>;
+  /**
+   * Whether a custom COG DEM is surrounded by the engine's global terrain.
+   * Optional: only engines that can composite the two implement it.
+   */
+  getTerrainFillOutside?(): boolean;
+  /** Fill outside a custom COG DEM (and its nodata) with the global terrain. */
+  setTerrainFillOutside?(fill: boolean): void;
   /** Cesium-only Ion terrain asset, or `null` when the normal global source is used. */
   getTerrainIonAssetId?(): number | null;
   /** Select or clear the Cesium-only Ion terrain source. */
@@ -365,6 +393,17 @@ export interface MapEngineCapabilities {
   /** The built-in measure control can draw its sketch on this engine. */
   readonly measureTool: boolean;
   /**
+   * {@link MapEngine.setEdgeLengthLabels} labels the sides of the selected
+   * polygons, so the "Show edge lengths" toggle is offered.
+   */
+  readonly edgeLengthLabels: boolean;
+  /**
+   * The hover tooltip compares a hovered feature with the one pinned for
+   * comparison (`comparePin` in the store), so "Pin feature to compare" is
+   * offered.
+   */
+  readonly featureCompare: boolean;
+  /**
    * The raster and PMTiles add-layer panels (`IControl`s the plugins mount on
    * the map) work here. Without it those formats, and Zarr, are added through
    * the Add Data dialog's forms instead.
@@ -415,6 +454,8 @@ export const MAPLIBRE_CAPABILITIES: MapEngineCapabilities = Object.freeze({
   nativeDataSources: false,
   deferredEngineReady: false,
   measureTool: true,
+  edgeLengthLabels: true,
+  featureCompare: true,
   controlLayerPanels: true,
   supportedLayerKinds: MAPLIBRE_SUPPORTED_LAYER_KINDS,
 });

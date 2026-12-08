@@ -1,4 +1,9 @@
 import {
+  getLayerFeatureCount,
+  getLayerSampleFeatures,
+  type VectorDataLayerLike,
+} from "@geolibre/core";
+import {
   chooseGraduatedProperty,
   getPropertyValues,
   isCategoricalProperty,
@@ -83,7 +88,7 @@ function isNearUniqueLabel(layer: ClassifiableLayer, property: string): boolean 
  * manual path keeps its existing behavior — this filter only narrows what the
  * panel volunteers.
  */
-function mappableProperties(layer: ClassifiableLayer, properties: string[]): string[] {
+export function mappableProperties(layer: ClassifiableLayer, properties: string[]): string[] {
   return properties.filter((property) => {
     const normalized = separateCamelCase(property);
     return (
@@ -121,26 +126,33 @@ export type SuggestableLayer = ClassifiableLayer & {
 const SUGGESTION_SAMPLE_SIZE = 500;
 
 /** A view of the layer over at most {@link SUGGESTION_SAMPLE_SIZE} features. */
-function sampleLayer(layer: SuggestableLayer): SuggestableLayer {
-  const features = layer.geojson?.features ?? [];
-  if (features.length <= SUGGESTION_SAMPLE_SIZE) return layer;
+function sampleLayer(layer: SuggestableLayer & VectorDataLayerLike): SuggestableLayer {
+  if (layer.geojson) {
+    const features = layer.geojson.features ?? [];
+    if (features.length <= SUGGESTION_SAMPLE_SIZE) return layer;
+    return {
+      ...layer,
+      geojson: { ...layer.geojson, features: features.slice(0, SUGGESTION_SAMPLE_SIZE) },
+    };
+  }
+  const sampled = getLayerSampleFeatures(layer, SUGGESTION_SAMPLE_SIZE);
   return {
     ...layer,
-    geojson: { ...layer.geojson, features: features.slice(0, SUGGESTION_SAMPLE_SIZE) },
+    geojson: { features: sampled },
   };
 }
 
 /**
  * Suggest up to three renderers for a layer, best first.
  *
- * @param layer - The layer to inspect; its GeoJSON supplies the values.
+ * @param layer - The layer to inspect; its GeoJSON or out-of-store GeoArrow dataset supplies values.
  * @param properties - Attribute names the symbology controls offer.
  * @param options - `supportsPointRenderer` gates the heatmap offer to layers
  *   where the heatmap/cluster renderers actually apply (point-only layers).
  * @returns Suggestions in display order; empty when nothing fits.
  */
 export function buildStyleSuggestions(
-  layer: SuggestableLayer,
+  layer: SuggestableLayer & VectorDataLayerLike,
   properties: string[],
   options: { supportsPointRenderer: boolean },
 ): StyleSuggestion[] {
@@ -161,7 +173,7 @@ export function buildStyleSuggestions(
 
   if (
     options.supportsPointRenderer &&
-    (layer.geojson?.features?.length ?? 0) >= HEATMAP_SUGGESTION_MIN_FEATURES
+    getLayerFeatureCount(layer) >= HEATMAP_SUGGESTION_MIN_FEATURES
   ) {
     suggestions.push({ kind: "heatmap" });
   }

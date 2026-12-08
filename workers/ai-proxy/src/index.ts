@@ -65,9 +65,9 @@ function jsonError(message: string, status: number, headers?: HeadersInit): Resp
   return Response.json({ error: { message, type: "geolibre_proxy_error" } }, { status, headers });
 }
 
-function parseList(value: string): Set<string> {
+function parseList(value: string | undefined): Set<string> {
   return new Set(
-    value
+    (value ?? "")
       .split(",")
       .map((item) => item.trim())
       .filter(Boolean),
@@ -283,11 +283,14 @@ export function parseMessagesSearchResponse(data: unknown, limit = 20): Messages
 
   const searched = new Map<string, { title: string; published_date?: string }>();
   const textParts: string[] = [];
+  let rawSearchHits = 0;
   for (const block of content) {
     if (block?.type === "web_search_tool_result" && Array.isArray(block.content)) {
       for (const hit of block.content as Record<string, unknown>[]) {
-        const url = typeof hit?.url === "string" ? hit.url : "";
+        const url = typeof hit?.url === "string" ? hit.url.trim() : "";
         if (!url) continue;
+        rawSearchHits += 1;
+        if (!/^https?:\/\//i.test(url)) continue;
         // page_age is absent for many pages and arrives as the string "None".
         const age =
           typeof hit.page_age === "string" && hit.page_age !== "None" ? hit.page_age : undefined;
@@ -311,19 +314,21 @@ export function parseMessagesSearchResponse(data: unknown, limit = 20): Messages
   // empty content array -- the search ran, the citations just never reach us.
   // Checking claimed URLs against that empty set would drop every result and
   // leave the client an answer with no sources at all, so grounding is enforced
-  // only when there is something to ground against. The residual trust boundary
-  // is real and worth naming: against a backend that *always* strips the hits,
-  // no URL is ever verified and an invented one would reach the client looking
-  // citable. That case is indistinguishable from a genuinely empty search, so
-  // the flag rides along on the payload and the route logs it -- an operator
-  // pointing SEARCH_MESSAGES_URL at such a backend can see it in the logs
-  // rather than infer it.
-  const grounded = searched.size > 0;
+  // whenever the search tool returned any raw result entries (even if every
+  // returned URL was subsequently discarded for using an unsafe scheme, in
+  // which case claimed citations are dropped rather than treated as ungrounded).
+  // The residual trust boundary is real and worth naming: against a backend
+  // that *always* strips the hits, no URL is ever verified and an invented one
+  // would reach the client looking citable. That case is indistinguishable from
+  // a genuinely empty search, so the flag rides along on the payload and the
+  // route logs it -- an operator pointing SEARCH_MESSAGES_URL at such a backend
+  // can see it in the logs rather than infer it.
+  const grounded = rawSearchHits > 0;
 
   const results = claimed
     .map((entry) => {
       const url = typeof entry?.url === "string" ? entry.url.trim() : "";
-      if (!url) return undefined;
+      if (!/^https?:\/\//i.test(url)) return undefined;
       // Only URLs the search actually returned may be cited: the model writes
       // the snippets, so without this an invented link reaches the client
       // looking exactly as citable as a real one.
@@ -424,6 +429,11 @@ async function proxyChat(request: Request, env: Env, origin: string | null): Pro
   }
   body.model = model;
   clampOutputTokens(body, positiveInteger(env.MAX_OUTPUT_TOKENS, 16_384));
+  // Clamp multi-choice generation count to 1 so callers cannot multiply output
+  // token usage beyond MAX_OUTPUT_TOKENS.
+  if (body.n !== undefined) {
+    body.n = 1;
+  }
 
   const endpoint =
     `https://api.cloudflare.com/client/v4/accounts/` +
@@ -455,9 +465,9 @@ async function proxyChat(request: Request, env: Env, origin: string | null): Pro
     clearTimeout(deadline);
   }
 
-  const headers = new Headers(upstream.headers);
-  for (const [name, value] of responseHeaders(origin)) headers.set(name, value);
-  headers.delete("set-cookie");
+  const headers = responseHeaders(origin);
+  const contentType = upstream.headers.get("content-type");
+  if (contentType) headers.set("Content-Type", contentType);
   headers.set("Cache-Control", "no-store");
 
   console.log(

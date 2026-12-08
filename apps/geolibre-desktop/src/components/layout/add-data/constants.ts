@@ -19,10 +19,13 @@ export type KindI18nKey =
   | "wfs"
   | "wmts"
   | "ogcFeatures"
+  | "ogcCoverages"
   | "ogcVectorTiles"
   | "gpx"
+  | "geopdf"
   | "landxml"
   | "indoorgml"
+  | "cityjson"
   | "georss"
   | "geoBoundaries"
   | "delimitedText"
@@ -57,10 +60,13 @@ export const KIND_I18N_KEY: Record<
   wfs: "wfs",
   wmts: "wmts",
   "ogc-features": "ogcFeatures",
+  "ogc-coverages": "ogcCoverages",
   "ogc-vector-tiles": "ogcVectorTiles",
   gpx: "gpx",
+  geopdf: "geopdf",
   landxml: "landxml",
   indoorgml: "indoorgml",
+  cityjson: "cityjson",
   georss: "georss",
   geoboundaries: "geoBoundaries",
   "delimited-text": "delimitedText",
@@ -208,6 +214,8 @@ export const DEFAULT_ARCGIS_URLS: Record<ArcGISLayerType, string> = {
 };
 // Keep in sync with GPX_PROXY_PATH in vite.config.ts (the dev proxy binds it there).
 export const GPX_PROXY_PATH = "/__geolibre_gpx_proxy";
+// Keep in sync with the dedicated content-negotiating route in vite.config.ts.
+export const OGC_COVERAGE_PROXY_PATH = "/__geolibre_coverage_proxy";
 // Keep in sync with WMS_PROXY_PATH in vite.config.ts (the dev proxy binds it
 // there). Used to fetch a WMS GetCapabilities document without tripping CORS.
 export const WMS_PROXY_PATH = "/__geolibre_wms_proxy";
@@ -335,7 +343,7 @@ export interface ZarrSample {
 export const ZARR_GLOBE_SAMPLES: readonly ZarrSample[] = [
   {
     label: "Sea surface temperature, monthly 1981-2023 (NOAA OISST)",
-    url: "https://data.source.coop/giswqs/opengeos/noaa-oisst-v2-monthly.zarr",
+    url: "https://data.source.coop/opengeos/data/zarr/noaa-oisst-v2-monthly.zarr",
     variable: "sst",
     clim: [-2, 32],
     colormap: "turbo",

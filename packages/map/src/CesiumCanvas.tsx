@@ -24,6 +24,8 @@ import type {
   CesiumWidgetControls,
   CesiumWidgetControlLabels,
 } from "./cesium-widget-controls";
+import "maplibre-gl-layer-control/style.css";
+import "./layer-control-overrides.css";
 
 // The Cesium 3D-globe view (see private/cesium-view-plan.md). M1 wired the
 // build, token, and split-pane mount; M2 synced the camera with the shared store
@@ -297,6 +299,8 @@ export const CesiumCanvas = memo(function CesiumCanvas({
       basemapVisibleRef.current,
       basemapOpacityRef.current,
     );
+    engineInstanceRef.current?.setBasemapVisible(basemapVisibleRef.current);
+    engineInstanceRef.current?.setBasemapOpacity(basemapOpacityRef.current);
   }
 
   // Replace the globe's base imagery with the current basemap.
@@ -437,7 +441,12 @@ export const CesiumCanvas = memo(function CesiumCanvas({
         if (viewId === undefined) {
           const host = new CesiumControlHost(viewer, container, Cesium, {
             identify: (lngLat, layerId) => engine.identifyFeatures(lngLat, layerId),
+            identifyBox: (box, layerId) => engine.identifyInScreenBox(box, layerId),
             fitBounds: (bounds) => engine.fitBounds(bounds),
+            setTerrain: (enabled, exaggeration) => {
+              engine.setTerrainEnabled(enabled);
+              if (exaggeration !== undefined) engine.setTerrainExaggeration(exaggeration);
+            },
           });
           controlHostRef.current = host;
           setPrimaryCesiumControlHost(host);
@@ -479,6 +488,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
               if (id) engine.registerBuiltInControl(id, control);
               else host.addControl(control, "top-right");
             }
+            engine.mountLayerControl();
           }
         }
 
@@ -602,7 +612,6 @@ export const CesiumCanvas = memo(function CesiumCanvas({
   useEffect(() => {
     if (!ready) return;
     applyBasemapLook();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, basemapVisible, basemapOpacity]);
 
   // Retranslate the Cesium toolbar tooltips when the UI language changes. The
@@ -626,7 +635,11 @@ export const CesiumCanvas = memo(function CesiumCanvas({
   // engine for fitting or highlights.
   useEffect(() => {
     if (!ready || !isPrimary) return;
-    const key = selectionFitKey({ selectedLayerId, selectedFeatureIds, selectedFeatureId });
+    const key = selectionFitKey({
+      selectedLayerId,
+      selectedFeatureIds,
+      selectedFeatureId,
+    });
     const restoring = consumePendingIdentifyRestore(key);
     previousSelectedFeatureKey.current = applySelectionHighlight(
       engineInstanceRef.current,
@@ -689,12 +702,12 @@ export const CesiumCanvas = memo(function CesiumCanvas({
 
   return (
     <div
-      className="relative h-full w-full"
+      className="relative h-full w-full overflow-hidden"
       data-testid="cesium-canvas"
       data-view-id={viewId}
       data-primary={isPrimary ? "true" : undefined}
     >
-      <div ref={containerRef} className="h-full w-full" />
+      <div ref={containerRef} className="relative h-full w-full overflow-hidden" />
       {error ? (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-destructive">
           {error}

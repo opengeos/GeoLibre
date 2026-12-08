@@ -13,6 +13,7 @@
  * object identity (memoized in a `WeakMap`), and layers whose `geojson`
  * reference is shared between the two projects are skipped outright.
  */
+import { DEFAULT_BASEMAP_LABEL_LANGUAGE } from "./basemap-label-language";
 import type { FeatureCollection } from "geojson";
 import type { GeoLibreLayer, GeoLibreProject, ProjectPluginState } from "./types";
 
@@ -144,6 +145,7 @@ const PROJECT_GROUPED_KEYS = new Set([
   "basemapVisible",
   "basemapOpacity",
   "blankBackgroundColor",
+  "basemapLabelLanguage",
   "primaryRenderer",
   "layers",
   "styles",
@@ -780,6 +782,7 @@ export function diffProjects(
       basemapVisible: before.basemapVisible,
       basemapOpacity: before.basemapOpacity,
       blankBackgroundColor: before.blankBackgroundColor ?? undefined,
+      basemapLabelLanguage: before.basemapLabelLanguage ?? DEFAULT_BASEMAP_LABEL_LANGUAGE,
       primaryRenderer: before.primaryRenderer,
     },
     {
@@ -787,6 +790,7 @@ export function diffProjects(
       basemapVisible: after.basemapVisible,
       basemapOpacity: after.basemapOpacity,
       blankBackgroundColor: after.blankBackgroundColor ?? undefined,
+      basemapLabelLanguage: after.basemapLabelLanguage ?? DEFAULT_BASEMAP_LABEL_LANGUAGE,
       primaryRenderer: after.primaryRenderer,
     },
     { depth: 0, maxLength: Math.max(maxLength, 160) },

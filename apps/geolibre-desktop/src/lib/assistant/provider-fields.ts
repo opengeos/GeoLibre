@@ -50,6 +50,8 @@ export const PROVIDER_FIELDS = {
       required: true,
     },
   ],
+  // Signed in under Settings → AI Providers instead of a key.
+  chatgpt: [],
   openrouter: [
     {
       envKey: "OPENROUTER_API_KEY",
@@ -124,6 +126,7 @@ export const PROVIDER_FIELDS = {
       required: false,
     },
   ],
+  webgpu: [],
   custom: [
     {
       envKey: "OPENAI_COMPATIBLE_BASE_URL",
@@ -164,3 +167,6 @@ export const PROVIDER_DOCS_URL: Partial<Record<AssistantProviderId, string>> = {
   ollama: "https://ollama.com/download",
   bedrock: "https://docs.aws.amazon.com/bedrock/latest/userguide/getting-started.html",
 };
+
+/** Setup documentation for driving the open desktop map through GeoLibre's MCP server. */
+export const MCP_DOCS_URL = "https://geolibre.app/mcp/";

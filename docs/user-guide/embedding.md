@@ -24,15 +24,18 @@ A chrome-free `maponly` embed shows only the map, as in this shared 3D Tiles pro
 | ------------ | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `url`        | `url=https://share.geolibre.app/you/project.geolibre.json` | Loads a `.geolibre.json` project from a public URL.                                                                                   |
 | `loading`    | `loading=true` | Exposes screenshot readiness on the document element. Accepts a bare flag, `true`, `1`, `yes`, or `on`; disabled by default. See below. |
-| `data`       | `data=https://assets.geolibre.app/data/places.geojson`     | Loads public GeoJSON, GeoParquet, PMTiles, a COG, or a ZIP/REST response containing multiple GeoJSON files.                           |
+| `data`       | `data=https://assets.geolibre.app/data/places.geojson`     | Loads public GeoJSON, GeoParquet, FlatGeobuf, GPX, KML/KMZ, PMTiles, a COG, a 3D Tiles `tileset.json`, or a ZIP/REST response containing multiple GeoJSON files.                        |
 | `style`      | `style=https://assets.geolibre.app/data/sample.style.json` | Applies a GeoLibre/MapLibre vector style or raster-style JSON to the data loaded by `data`.                                            |
-| `dataType`   | `dataType=lidar`                                           | Names the format of a `data` URL whose path has no file extension: `lidar` for a point cloud, or a name an installed plugin declares; pairs with `data` by position. See [Open remote data](#open-remote-data). |
+| `dataType`   | `dataType=lidar`                                           | Names the format of a `data` URL whose path has no file extension: `lidar` for a point cloud, `3d-tiles` for a 3D Tiles tileset, or a name an installed plugin declares; pairs with `data` by position. See [Open remote data](#open-remote-data). |
 | `stac`       | `stac=https://earth-search.aws.element84.com/v1/collections/naip` | Opens the STAC Catalogs browser connected to a STAC catalog, API, or API collection. A collection URL is searched on load, so its item footprints appear as a layer. See [Open a STAC catalog](#open-a-stac-catalog). |
 | `layout`     | `layout=viewer`                                            | `viewer` provides read-only chrome: Layers, View, Controls, basemaps, search/identify, Help, and any quick filters the project's layers carry, with authoring UI hidden. `compact` is the icon-only full-app layout; `embed` and `iframe` are aliases. |
 | `draw`       | `layout=viewer&draw`                                       | Lets the geometry editor run in `layout=viewer`, so a host page can offer drawing without the rest of the authoring chrome. The bare flag or `true`, `1`, `yes`, `on` enable it. It has no effect in other layouts and needs the `project:edit` [deployment capability](../deployment-capabilities.md). See [Drawing in a viewer embed](#drawing-in-a-viewer-embed). |
 | `toolbar`    | `toolbar=none`                                             | Hides the top toolbar while keeping panels and the status bar. Use `icons` for icon-only buttons; `icon` and `icon-only` are aliases. `hidden`, `hide`, and `off` are aliases for `none`. |
 | `panels`     | `panels=collapsed`                                         | Starts Layers and Style collapsed to their icon rails. Use `none` to hide all panels; `hidden`, `hide`, and `off` are aliases.         |
 | `hidePanels` | `hidePanels=true`                                          | Alternative way to hide those panels.                                                                                                 |
+| `layerPanel` | `layerPanel=hidden`                                        | Shows or hides only the Layers panel, overriding the viewer's saved setting for this page. `hidden`, `hide`, `none`, `off`, `false`, `0` hide it; `visible`, `show`, `on`, `true`, `1` show it. `maponly` and `panels=none` still hide it, and `layout=viewer` always shows it. |
+| `stylePanel` | `stylePanel=hidden`                                        | The same for the Style (symbology) panel. `layout=viewer` always hides it.                                                             |
+| `statusBar`  | `statusBar=hidden`                                         | Hides the bottom status bar while keeping the toolbar and panels. Accepts the same values.                                            |
 | `maponly`    | `maponly`                                                  | Hides all chrome (toolbar, panels, and status bar), leaving only the map. The bare flag or `true`, `1`, `yes`, `on` enable it.        |
 | `welcome`    | `welcome=0`                                                | Hides the first-launch welcome wizard. Accepts `0`, `false`, `off`, or `no`. A `url=` or `data=` deep link already suppresses it automatically. |
 | `theme`      | `theme=dark`                                               | Sets the initial color theme, overriding the OS preference. Accepts `dark` or `light`; the in-app toggle still works afterward.       |
@@ -260,7 +263,7 @@ stays fully read-only.
 
 ## Open remote data
 
-Use `data` to open public GeoJSON, GeoParquet, PMTiles, Cloud-Optimized GeoTIFF (COG), a LiDAR point cloud (LAS, LAZ, COPC, or an EPT `ept.json`), or a ZIP archive containing one or more `.geojson`/`.json` FeatureCollections. Each GeoJSON file in a ZIP becomes a separate layer. An optional `style` URL applies Mapbox/MapLibre style JSON to vector data:
+Use `data` to open public GeoJSON, GeoParquet, FlatGeobuf, GPX, KML/KMZ, PMTiles, Cloud-Optimized GeoTIFF (COG), a 3D Tiles tileset (a `tileset.json` URL, or `dataType=3d-tiles` for an endpoint named otherwise), a LiDAR point cloud (LAS, LAZ, COPC, or an EPT `ept.json`), or a ZIP archive containing one or more `.geojson`/`.json` FeatureCollections. Each GeoJSON file in a ZIP becomes a separate layer. An optional `style` URL applies Mapbox/MapLibre style JSON to vector data:
 
 ```text
 https://web.geolibre.app/?data=https://assets.geolibre.app/data/places.geojson&style=https://assets.geolibre.app/data/sample.style.json
@@ -351,7 +354,7 @@ For a ZIP containing files of the same geometry type, assign different styles by
 
 You do not need to author that JSON by hand. Open the vector layer's **Layer actions → Styles → Export GeoLibre URL style** menu. The downloaded `.geolibre.style.json` contains only symbology—not feature data—and its render-layer `source` is already set to the original GeoJSON filename stem. Built-in fill patterns, their colors, and custom SVG fill patterns are preserved using GeoLibre layer metadata (see [style interchange](styling.md#style-interchange-and-url-styles)); externally hosted SVGs remain external dependencies. Host the file on a CORS-enabled server and pass its URL as `style` alongside the corresponding `data` URL. For a multi-file ZIP, export each layer's GeoLibre URL style and combine their `layers` and `sources` into one style document; layers without `source` can be used for rules shared by every ZIP member.
 
-The same file can be applied interactively to an existing vector layer through **Layer actions → Styles → Import style from file (GeoLibre URL / Mapbox GL / SLD / QML)…**. Interactive import ignores the file's query-param `source` binding and applies its supported symbology to the layer you selected, so the data filename does not need to match.
+The same file can be applied interactively to an existing vector layer through **Layer actions → Styles → Import style from file (GeoLibre URL / Mapbox GL / SLD / QML / LYRX)…**. Interactive import ignores the file's query-param `source` binding and applies its supported symbology to the layer you selected, so the data filename does not need to match.
 
 ## Open a STAC catalog
 
@@ -601,9 +604,15 @@ source.
 storing it, and `addLayer` requires a source the map can actually read: a `url`
 or a non-empty `tiles`, or — for the two layer types drawn from inline features,
 `geojson` and `deckgl-viz` — an inline `geojson`. Both report the problem in the
-`ack` rather than reporting success and rendering nothing. `addLayer` also
+`ack` rather than reporting success and rendering nothing. A `geojson` layer
+whose source names its data by URL (`source.data` or `source.url`, an http(s)
+URL or a root-relative path) instead of carrying an inline `geojson` is
+fetched before the layer is added, so an unreachable URL, a reference in
+neither form, or a document that is not a GeoJSON FeatureCollection rejects
+the call. `addLayer` also
 refuses `javascript:`, `vbscript:`, `data:`, `file:`, and `blob:` URLs on a
-source; a custom map protocol such as `pmtiles://` is fine.
+source; a custom map protocol such as `pmtiles://` is fine. The spec has no
+`groupId`; a layer added this way lands outside any layer group.
 
 `addData` uses the same format detection, CORS requirements, safety limits, and
 optional Mapbox/MapLibre style import as the [`data` URL parameter](#open-remote-data).

@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-scan-le-devices"
+description = "Enables the scan_le_devices command without any pre-configured scope."
+commands.allow = ["scan_le_devices"]
+
+[[permission]]
+identifier = "deny-scan-le-devices"
+description = "Denies the scan_le_devices command without any pre-configured scope."
+commands.deny = ["scan_le_devices"]

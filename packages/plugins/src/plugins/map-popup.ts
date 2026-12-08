@@ -7,15 +7,20 @@ import * as maplibregl from "maplibre-gl";
 export interface MapPopup {
   setLngLat(lngLat: [number, number] | { lng: number; lat: number }): MapPopup;
   setText(text: string): MapPopup;
+  setHTML(html: string): MapPopup;
   setDOMContent(content: Node): MapPopup;
+  setMaxWidth(maxWidth: string): MapPopup;
   addTo(map: maplibregl.Map): MapPopup;
   isOpen(): boolean;
   remove(): MapPopup;
+  on(type: "close", listener: () => void): unknown;
 }
 
 export interface MapPopupOptions {
   /** Show an "×" button that closes the popup. Defaults to `false`. */
   closeButton?: boolean;
+  /** Close the popup when the map canvas is clicked. Defaults to `false`. */
+  closeOnClick?: boolean;
   /**
    * Accessible name of the close button. The plugins cannot call `t()`, so a
    * caller passes its translated label; defaults to MapLibre's English one.
@@ -25,6 +30,8 @@ export interface MapPopupOptions {
   className?: string;
   /** Pixels between the coordinate and the popup's tip. Defaults to 0. */
   offset?: number;
+  /** CSS max-width of the popup container. Defaults to `"240px"`. */
+  maxWidth?: string;
 }
 
 /**
@@ -49,9 +56,10 @@ export function createMapPopup(map: maplibregl.Map, options: MapPopupOptions = {
   if (map instanceof maplibregl.Map) {
     const popup = new maplibregl.Popup({
       closeButton: options.closeButton ?? false,
-      closeOnClick: false,
+      closeOnClick: options.closeOnClick ?? false,
       className: options.className,
       offset: options.offset,
+      ...(options.maxWidth !== undefined ? { maxWidth: options.maxWidth } : {}),
     });
     const label = options.closeButtonLabel;
     // MapLibre names the button from the map's locale; the caller's label wins.
@@ -83,11 +91,14 @@ class ProjectedPopup implements MapPopup {
   private readonly content: HTMLElement;
   private readonly body: HTMLElement;
   private readonly offset: number;
+  private readonly closeOnClick: boolean;
+  private readonly closeListeners = new Set<() => void>();
   private lngLat: [number, number] | null = null;
   private map: maplibregl.Map | null = null;
 
   constructor(options: MapPopupOptions) {
     this.offset = options.offset ?? 0;
+    this.closeOnClick = options.closeOnClick ?? false;
     const doc = globalThis.document;
     this.root = doc.createElement("div");
     this.root.classList.add(...classes(...POPUP_CLASSES));
@@ -104,7 +115,7 @@ class ProjectedPopup implements MapPopup {
       left: "0",
       willChange: "transform",
       pointerEvents: "none",
-      maxWidth: "240px",
+      maxWidth: options.maxWidth ?? "240px",
       font: "12px/20px 'Helvetica Neue', Arial, Helvetica, sans-serif",
     });
     const tip = doc.createElement("div");
@@ -138,9 +149,25 @@ class ProjectedPopup implements MapPopup {
     return this;
   }
 
+  setHTML(html: string): MapPopup {
+    this.body.innerHTML = html;
+    this.update();
+    return this;
+  }
+
   setDOMContent(content: Node): MapPopup {
     this.body.replaceChildren(content);
     this.update();
+    return this;
+  }
+
+  setMaxWidth(maxWidth: string): MapPopup {
+    this.root.style.maxWidth = maxWidth;
+    return this;
+  }
+
+  on(type: "close", listener: () => void): MapPopup {
+    if (type === "close") this.closeListeners.add(listener);
     return this;
   }
 
@@ -150,6 +177,7 @@ class ProjectedPopup implements MapPopup {
     this.map = map;
     map.getCanvasContainer().appendChild(this.root);
     for (const type of FOLLOW_EVENTS) map.on(type, this.update);
+    if (this.closeOnClick) map.on("click", this.handleMapClick);
     this.update();
     return this;
   }
@@ -163,9 +191,15 @@ class ProjectedPopup implements MapPopup {
     if (!map) return this;
     this.map = null;
     for (const type of FOLLOW_EVENTS) map.off(type, this.update);
+    if (this.closeOnClick) map.off("click", this.handleMapClick);
     this.root.remove();
+    for (const listener of [...this.closeListeners]) listener();
     return this;
   }
+
+  private readonly handleMapClick = (): void => {
+    this.remove();
+  };
 
   private readonly update = (): void => {
     const map = this.map;
@@ -179,10 +213,14 @@ class ProjectedPopup implements MapPopup {
     const visible =
       Number.isFinite(point.x) &&
       Number.isFinite(point.y) &&
+      point.x > -1e5 &&
+      point.y > -1e5 &&
       (!width || (point.x >= 0 && point.x <= width)) &&
       (!height || (point.y >= 0 && point.y <= height));
     this.root.style.display = visible ? "" : "none";
     if (!visible) return;
-    this.root.style.transform = `translate(-50%, -100%) translate(${point.x}px, ${point.y - this.offset}px)`;
+    this.root.style.transform = `translate(-50%, -100%) translate(${
+      point.x
+    }px, ${point.y - this.offset}px)`;
   };
 }

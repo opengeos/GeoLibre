@@ -193,10 +193,19 @@ export interface GeoLibreAppAPI {
     url: string,
     options: GeoLibreVectorTileLayerOptions
   ) => string;
+  addPMTilesLayer?: (
+    name: string,
+    url: string,
+    options?: GeoLibrePMTilesLayerOptions
+  ) => Promise<string>;
   setLayerRequestHeaders?: (
     layerId: string,
     headers: Record<string, string> | null
   ) => boolean;
+  setUrlRequestHeaders?: (
+    urlPrefix: string,
+    headers: Record<string, string> | null
+  ) => void;
   addWmsLayer?: (name: string, options: GeoLibreWmsLayerOptions) => string;
   addWfsLayer?: (name: string, options: GeoLibreWfsLayerOptions) => Promise<string>;
   // Native client-side COG (reads the GeoTIFF directly; band/rescale/colormap/
@@ -219,6 +228,12 @@ export interface GeoLibreAppAPI {
   addPointCloudLayer?: (
     source: string | File | ArrayBuffer | Uint8Array,
     options?: GeoLibrePointCloudLayerOptions
+  ) => Promise<string>;
+  // Apache Iceberg table (metadata JSON URL) through the host's Iceberg reader.
+  // Resolves with the new layer's id (see "Iceberg layers" below).
+  addIcebergLayer?: (
+    url: string,
+    options?: GeoLibreIcebergLayerOptions
   ) => Promise<string>;
   setZarrLayerSelector?: (
     layerId: string,
@@ -264,6 +279,17 @@ export interface GeoLibreAppAPI {
     content: string,
     options?: GeoLibreFileDialogOptions
   ) => void;
+  // Save binary plugin output (`Blob` or `Uint8Array`) through the host's
+  // native or browser file dialog. Resolves to the saved path/name, or null
+  // when the user cancels on desktop or in browsers with the File System Access
+  // picker (`showSaveFilePicker`); browsers using the download fallback cannot
+  // detect cancellation and resolve to the file name unless `promptName` is
+  // cancelled first.
+  saveBinaryFile?: (
+    filename: string,
+    data: Blob | Uint8Array,
+    options?: GeoLibreFileDialogOptions
+  ) => Promise<string | null>;
   // Convert WGS84 GeoJSON to GeoParquet with the host's established writer.
   // The filename is a base name without an extension.
   exportGeoParquetFile?: (
@@ -281,6 +307,7 @@ export interface GeoLibreAppAPI {
   // getMap()?.getBounds() — see "Reading the viewport" below.
   getViewBounds?: () => [number, number, number, number] | null;
   getMap?: () => import("maplibre-gl").Map | null;
+  registerMapProtocol?: (scheme: string, load: import("maplibre-gl").AddProtocolAction) => () => void;
   // The active primary renderer, including while its canvas is being replaced.
   getMapRenderer?: () => "maplibre" | "mapbox" | "cesium" | "arcgis";
   // The CRS the map is drawn in ({ id, code, wmsSrs? }), or null on the default
@@ -348,6 +375,8 @@ export interface GeoLibreAppAPI {
     position: GeoLibreMapControlPosition
   ) => boolean;
   getDeckGL?: () => Promise<GeoLibreDeckGL>;
+  // This plugin's layers on the shared interleaved deck.gl overlay (see below).
+  setDeckLayers?: (layers: import("@deck.gl/core").Layer[]) => void;
   getProj4?: () => Promise<typeof Proj4>;
   // The host's own maplibre-gl-lidar module (see "Point cloud layers" below).
   getMaplibreGlLidar?: () => Promise<typeof import("maplibre-gl-lidar")>;
@@ -537,15 +566,20 @@ Built-in plugins ship with GeoLibre itself. Most plugins do **not** need to be
 built in — see [External plugins](#external-plugins) to ship one without forking
 GeoLibre. To add one to this repository:
 
-1. Create a plugin file in `packages/plugins/src/plugins/`.
+1. Add its metadata to `packages/plugins/src/builtin-plugin-metadata.ts` with
+   an id, name, version, menu category, supported engines, and declared hooks.
+   Include a default control position if the plugin exposes position hooks.
+   This catalog is available before implementations are loaded.
+
+2. Create a plugin file in `packages/plugins/src/plugins/`. Reuse the catalog
+   metadata so the implementation and lazy registration share one definition.
 
    ```typescript
    import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
+   import { builtInPluginProperties } from "../builtin-plugin-metadata";
 
    export const myPlugin: GeoLibrePlugin = {
-     id: "my-plugin",
-     name: "My Plugin",
-     version: "0.1.0",
+     ...builtInPluginProperties("my-plugin"),
      activate: (app: GeoLibreAppAPI) => {
        app.setBasemap("https://example.com/style.json");
      },
@@ -561,26 +595,24 @@ GeoLibre. To add one to this repository:
    keeping what they last selected. Plugins that add controls, listeners, or
    layers must undo them in `deactivate()`.
 
-2. Export it from `packages/plugins/src/index.ts`.
+3. Export it from `packages/plugins/src/index.ts` for SDK consumers.
 
    ```typescript
    export { myPlugin } from "./plugins/my-plugin";
    ```
 
-3. Register it in `apps/geolibre-desktop/src/hooks/usePlugins.ts` by adding it
-   to the `BUILT_IN_PLUGINS` array, which is passed to `manager.registerAll`.
+4. Add a dynamic import to the module registry in
+   `packages/plugins/src/builtin-plugins.ts`, following its existing entries.
+   Add the plugin's export to both the load and peek selector tables. Plugins
+   exported from the same implementation file share one module loader.
+   `BUILT_IN_PLUGINS` derives registration descriptors from the catalog;
+   `usePlugins.ts` registers them through `manager.registerLazy`.
 
-   ```typescript
-   import { myPlugin } from "@geolibre/plugins";
-
-   const BUILT_IN_PLUGINS: GeoLibrePlugin[] = [
-     maplibreLayerControlPlugin,
-     maplibreGeoEditorPlugin,
-     // ...
-     myPlugin,
-   ];
-   manager.registerAll(BUILT_IN_PLUGINS);
-   ```
+5. Run `npm run plugins:docs` and the built-in contract tests. The contract
+   suite imports each implementation and checks its metadata, actual hooks,
+   and initial control position against the catalog. Host helpers that need
+   runtime state prepare the plugin through `manager.runPluginHelper` before
+   creating controls. Use specific package entrypoints for host imports.
 
 For a MapLibre control plugin, add the package dependency, then call
 `app.addMapControl(control, "top-left")` in `activate()` and
@@ -673,7 +705,21 @@ Map control plugins can optionally expose `getMapControlPosition()` and `setMapC
 
 Plugins with serializable runtime settings can expose `getProjectState()` and `applyProjectState()` so GeoLibre can save and restore those settings in the project file. A wrapper should use these hooks to adapt upstream control APIs such as `getState()` without requiring every upstream package to implement a GeoLibre-specific interface.
 
-Plugins that render with deck.gl should call `app.getDeckGL()` (returns a promise) to obtain GeoLibre's own deck.gl modules — `core`, `layers`, `aggregationLayers`, `geoLayers`, `meshLayers`, and `mapbox` (use `mapbox.MapboxOverlay` for interleaved MapLibre rendering). Render on the host's single deck.gl instance rather than bundling a second copy: deck.gl and luma.gl throw on a version mismatch and share global singletons, so a bundled copy fails to render. Call it with optional chaining (`app.getDeckGL?.()`) since a host variant may not ship deck.gl.
+Plugins that render with deck.gl should call `app.getDeckGL()` (returns a promise) to obtain GeoLibre's own deck.gl modules — `core`, `layers`, `aggregationLayers`, `geoLayers`, `meshLayers`, and `mapbox` (a `mapbox.MapboxOverlay` you create yourself must use `interleaved: false`; for interleaved rendering use `app.setDeckLayers`, below). Render on the host's single deck.gl instance rather than bundling a second copy: deck.gl and luma.gl throw on a version mismatch and share global singletons, so a bundled copy fails to render. Call it with optional chaining (`app.getDeckGL?.()`) since a host variant may not ship deck.gl.
+
+To draw deck.gl layers in the map's depth buffer alongside Google 3D Tiles, COG rasters and GeoLibre's own Deck.gl layers, hand them to the host's shared interleaved overlay with `app.setDeckLayers(layers)`:
+
+```ts
+const deck = await app.getDeckGL?.();
+if (deck) {
+  app.setDeckLayers?.([
+    new deck.layers.ArcLayer({ id: "my-arcs", data, getSourcePosition, getTargetPosition }),
+  ]);
+}
+// Animate by calling it again with updated layers; clear with app.setDeckLayers?.([]).
+```
+
+Each call replaces the plugin's previous list. Layers draw after the built-in producers, in the order given, are scoped to the calling plugin (one plugin cannot change another's), and are removed when the plugin deactivates. Do not create an interleaved `MapboxOverlay` of your own: deck.gl keeps one interleaved Deck per map, so a second overlay makes every other plugin's interleaved layers disappear (see #1149). Layer ids must be unique across the whole overlay (deck.gl matches layers by id alone), so prefix them with your plugin id; a layer whose id is already drawn by another plugin, by a built-in producer, or earlier in your own list is skipped with a warning. Where the renderer has no interleaved overlay (the ArcGIS 3D global view) the layers are kept but nothing is drawn.
 
 ### Shared projection library
 
@@ -921,6 +967,8 @@ if (subBasins) app.removeLayerGroup?.(subBasins);
 
 `moveLayerGroupToGroup` is the group-of-groups counterpart of `moveLayersToGroup`: the same reparenting the Layers panel's own "Move to group" menu performs. It is a no-op when either id is unknown, when the group is already in that parent, and when the move would make a group its own ancestor — the host refuses the cycle rather than corrupting the tree, so a plugin does not have to walk the parent chain itself.
 
+A call to `addLayerGroup` that names its layers reuses a folder of the same name that holds nothing but some of those layers (or nothing at all) instead of creating a second one. That is what happens when a saved project is reopened: the folder comes back with the plugin's layers in it, and the plugin, reactivated, asks for it again. A namesake that holds anything else, another layer or a subgroup, is a different folder and is left alone, and a call without layers always creates a new group. An empty folder of that name, even one the user made, is reused.
+
 `addLayerGroup` is the only source of group ids for folders a plugin creates. To address a folder it did not create — one the user made, or one another plugin made — read the tree first:
 
 ```typescript
@@ -946,7 +994,7 @@ app.setLayerVisibility?.(rasterLayerId, false);
 
 ## Layer styles
 
-`importLayerStyle` applies a style written in another format to a layer, like the Layers panel's "Import style": an OGC SLD, a QGIS QML or a Mapbox GL style JSON, detected from the content. The style is merged over the layer's current one, so fields it does not describe keep their values, and it is saved with the project. Like the Layers panel, it styles only GeoJSON and vector-tile layers; it accepts any such layer id, not only the plugin's own, and throws for an unknown one.
+`importLayerStyle` applies a style written in another format to a layer, like the Layers panel's "Import style": an OGC SLD, a QGIS QML, an ArcGIS Pro layer file (`.lyrx`) or a Mapbox GL style JSON, detected from the content. The style is merged over the layer's current one, so fields it does not describe keep their values, and it is saved with the project. A `.lyrx` symbol is the exception: it is a whole symbol, so it also switches off the layer's dash, blur, line decorations, fill pattern, inverted fill, icon marker, heat map or cluster renderer and proportional sizing, and resets outline transparency, widths and circle radius to GeoLibre's defaults where the file does not set them. Like the Layers panel, it styles only GeoJSON and vector-tile layers; it accepts any such layer id, not only the plugin's own, and throws for an unknown one.
 
 A plugin that adds features from a web service can dress them as the service does. A GeoServer, for example, returns a layer's SLD for WMS `GetStyles`:
 
@@ -963,6 +1011,28 @@ if (result && !result.ok)
 ```
 
 `result.warnings` lists what the style asked for that GeoLibre could not represent. On failure, `reason` is `invalid` when the text is not a style in any format read, `no-match` when it parsed but describes no symbology the layer can wear, `unsupported-layer` when the layer is not a vector layer; the layer is left untouched.
+
+### Custom MapLibre tile protocols
+
+Call `app.registerMapProtocol?.(scheme, load)` when a plugin needs to serve tile
+URLs from its own data. It registers on GeoLibre's MapLibre instance, so a
+packaged plugin can use URLs such as `my-plugin-tiles://tiles/{z}/{x}/{y}` without
+bundling another copy of MapLibre. Use a plugin-specific lowercase scheme.
+GeoLibre rejects browser URL schemes, its own schemes (`pmtiles`, `cog`,
+anything starting with `geolibre-`, and those of its built-in plugins) and
+schemes that are already registered.
+
+The loader receives MapLibre's request and abort controller and returns a
+promise resolving to `{ data: ArrayBuffer }` for binary tiles. Tie any fetching
+or worker request to the abort signal. Call the returned disposer when replacing
+the tile source or dropping the protocol. GeoLibre also disposes registrations
+on plugin deactivation or failed activation. Callers supporting older GeoLibre
+releases should feature-detect the method.
+
+The registry is shared by every renderer. MapLibre loads the scheme directly,
+and the Cesium globe and the ArcGIS renderer read raster tile layers through the
+same loader. Mapbox has no custom protocols, so a scheme registered there loads
+nothing (see [Supporting the Mapbox renderer](#supporting-the-mapbox-renderer)).
 
 ## Raster and tile layers
 
@@ -1129,9 +1199,40 @@ const layerId = app.addVectorTileLayer?.("Sites", "https://tiles.example.org/sit
 
 The URL must be absolute HTTP(S), and a template needs all three of `{z}`, `{x}` and `{y}`, written in lowercase (a URL with none is read as TileJSON). Other placeholders such as `{s}` or `{-y}` aren't recognized; for a TMS tileset, serve or rewrite an XYZ template. It throws when that isn't so, `name` is blank or not a string, `sourceLayers` is missing, empty or holds a blank name, `bounds` is not four numbers, the zoom range is out of bounds or inverted, or `opacity` is outside 0–1. The layer's `metadata.sourceKind` is `"plugin-vector-tiles"`; metadata keys GeoLibre uses to decide how a layer is drawn (`sourceKind`, `customLayerType`, `nativeLayerIds`, `sourceIds`, `sourceId`, `externalNativeLayer`, `externalDeckLayer`, `controlOwnsPaint`, `nativeFillExtrusion`) are dropped from `options.metadata`. With a TileJSON URL, MapLibre reads the zoom range from the TileJSON, so `minzoom` and `maxzoom` throw there; `bounds` is still kept as the extent **Zoom to layer** uses. `bounds` must lie within ±180° and ±90° with `west` ≤ `east` and `south` ≤ `north` (an extent can't cross the antimeridian). Tiles are drawn on MapLibre, Mapbox and the ArcGIS renderer, and draped on the Cesium globe, like other vector tile layers.
 
+### PMTiles layers
+
+`addPMTilesLayer` adds a layer that draws a remote [PMTiles](https://docs.protomaps.com/pmtiles/) archive, vector or raster, read with HTTP range requests. It resolves with the layer's id once it has read the archive's header and metadata. The layer is the kind **Add Data → PMTiles** adds: it appears in the Layers panel, takes the Style panel's controls, and persists with the project, and it is drawn on MapLibre, the Cesium globe and the ArcGIS renderer. GeoLibre reads the tile type, zoom range and extent from the archive, so a plugin passes only the URL. Add Data splits a vector archive into one layer per source layer; `addPMTilesLayer` adds one layer that draws every source layer it names, so the plugin has one id to style, hide or remove.
+
+```typescript
+export interface GeoLibrePMTilesLayerOptions {
+  sourceLayers?: string[]; // vector only; default: every layer in the archive's metadata
+  visible?: boolean; // default true
+  opacity?: number; // default 1
+  style?: Partial<LayerStyle>; // merged over the default style
+  beforeLayerId?: string; // insert beneath this layer
+  metadata?: Record<string, unknown>; // provenance merged into layer.metadata
+  headers?: Record<string, string>; // sent with the archive's range requests; see below
+}
+
+const layerId = await app.addPMTilesLayer?.(
+  "Project boundary",
+  "https://tiles.example.org/boundaries/site-42.pmtiles",
+  { sourceLayers: ["boundary"], style: { fillColor: "#0f766e", fillOpacity: 0.2 } },
+);
+if (layerId) app.fitLayer?.(layerId);
+```
+
+A relative URL, such as `tiles/site-42.pmtiles` for an archive on the app's own host, resolves against the page. The resolved URL must use HTTP(S), and GeoLibre accepts and strips a leading `pmtiles://` prefix. Use an absolute URL for remote archives in the desktop app. The project saves the absolute URL, including its query string. GeoLibre rejects URLs containing a username or password. Keep tokens and signatures out of the URL. Use HTTPS and pass HTTP credentials in `options.headers`, which GeoLibre holds in memory for the session. GeoLibre rejects nonempty `options.headers` for archives it signs for S3.
+
+For vector archives, `sourceLayers` defaults to all `vector_layers` in the archive metadata. Explicit names must match those metadata entries exactly, including spaces. If the metadata lists no source layers, supply the names explicitly. Omitting them in that case rejects the call. Omit `sourceLayers` for raster archives. If two names generate the same style-layer ID, such as `a/b` and `a_2Fb`, add them in separate calls.
+
+GeoLibre merges `style` over its defaults after discarding unknown fields and incorrectly typed values. Out-of-range fill opacity and negative circle radii use the defaults. The outline takes `fillColor` unless `strokeColor` is set. Use this option to style the layer as it is added. `importLayerStyle` supports other layer formats.
+
+The call also rejects a blank or non-string `name`, an unreadable archive, invalid options, or a project switch while it reads the archive. The layer's `metadata.sourceKind` is `"pmtiles-url"`. GeoLibre removes the same render-routing keys as `addVectorTileLayer`, plus `controlArchiveId`, from `options.metadata`. The ArcGIS renderer supports MVT vector archives. An MLT archive can be added to the project for use in a renderer that supports it.
+
 ### Authenticated tile requests
 
-A tile service that needs the signed-in user (an `Authorization` header, an API key header) can't take credentials in the tile URL without leaking them into the saved project. Pass `headers` to `addVectorTileLayer`, or call `setLayerRequestHeaders` for any tile layer (from `addVectorTileLayer`, `addTileLayer`, `addWmtsLayer` or Add Data), and GeoLibre adds them to the requests whose URL starts with the layer's tile template up to its first `{`, or with its TileJSON URL.
+A tile service that needs the signed-in user (an `Authorization` header, an API key header) can't take credentials in the tile URL without leaking them into the saved project. Pass `headers` to `addVectorTileLayer` or `addPMTilesLayer`, or call `setLayerRequestHeaders` for any tile layer (from `addVectorTileLayer`, `addPMTilesLayer`, `addTileLayer`, `addWmtsLayer` or Add Data), and GeoLibre adds them to the requests whose URL starts with the layer's tile template up to its first `{`, or with its TileJSON URL. MapLibre, Cesium and ArcGIS send the headers with PMTiles range requests through GeoLibre's shared reader. Archives that GeoLibre signs for S3 use their signed URLs. When layers share an archive URL, the most recently set layer headers apply to its shared range requests.
 
 ```typescript
 const layerId = app.addVectorTileLayer?.("Sites", tilesUrl, {
@@ -1146,13 +1247,70 @@ app.setLayerRequestHeaders?.(layerId, { Authorization: `Bearer ${newAccessToken}
 - **Session only, and tied to the layer.** Headers are held in memory, never written to the layer, a saved project or a share. They're dropped when the layer is removed, whichever way (the Layers panel, undo, `removeLayer`), when its tile URL changes to another host or path (a token in the query string after the placeholders can change), and when another project opens. A layer that comes back (redo, or a reopened project) needs them set again; `setLayerRequestHeaders(layerId, null)` stops sending them, for example when the plugin deactivates.
 - **Scoped to one host.** The tile template must have a fixed host and the start of a path before its first `{`: `https://tiles.example.org/{z}/{x}/{y}.pbf` works, but `https://{s}.tiles.example.org/...` or `https://{z}.example.org/...` doesn't, since its match would be `https://` and the headers would reach every server. Those throw rather than register.
 - **One transform for everyone.** GeoLibre builds its MapLibre maps with a single `transformRequest` that adds the registered headers, and GeoLens's private rasters use it too, so don't call `getMap().setTransformRequest`: it would replace GeoLibre's and stop every layer's headers.
-- **MapLibre only.** The Mapbox, ArcGIS and Cesium renderers request tiles without them, and so does the desktop app's native WMS route, which fetches WMS tiles outside MapLibre.
+- **MapLibre only, except PMTiles.** The Mapbox, ArcGIS and Cesium renderers request tiles without them, and so does the desktop app's native WMS route, which fetches WMS tiles outside MapLibre. A remote PMTiles archive is read through one shared reader on MapLibre, Cesium and ArcGIS, so its range requests carry them on all three. Mapbox reads a vector archive itself, without them, and an archive GeoLibre signs for S3 is read through its signed URL, also without them.
+- **A PMTiles layer read before its headers are set.** When a project is reopened, GeoLibre can draw a PMTiles layer before the plugin has set its headers. The first read then fails, and MapLibre doesn't read the archive again once `setLayerRequestHeaders` is called. Removing the layer drops its headers, so register the archive's URL with `setUrlRequestHeaders`, then remove the layer and add it again; GeoLibre doesn't keep the failed read, so the new layer reads the archive afresh. A token that expires mid-session needs only `setLayerRequestHeaders`: the next read carries the new one.
+- **One archive, several layers.** Add Data splits a vector archive into one layer per source layer, and they all read the same archive. Headers set on one of them go with every read of it, but they belong to that layer: removing it stops them for the others. For an archive drawn by several layers, set them for its URL with `setUrlRequestHeaders` instead.
 - **CORS.** A header turns a tile request into one the browser preflights, so the service must allow the app's origin and the header (for example `Access-Control-Allow-Headers: Authorization`).
-- `setLayerRequestHeaders` returns false when there is no such layer or it has no tile URL. It throws on a header name that isn't a valid token or that the browser sets itself (`Cookie`, `Host`, `Origin`, `Sec-*`, `Proxy-*` and the rest of the Fetch standard's forbidden names), a name given twice in different cases, a value with a line break or a character above U+00FF, or an unscoped tile URL.
+- `setLayerRequestHeaders` returns false when there is no such layer or it has no tile URL or remote archive (a PMTiles archive held in memory or read from disk has no server to send them to, and one GeoLibre signs for S3 is read without them). It throws on a header name that isn't a valid token or that the browser sets itself (`Cookie`, `Host`, `Origin`, `Sec-*`, `Proxy-*` and the rest of the Fetch standard's forbidden names), a name given twice in different cases, a value with a line break or a character above U+00FF, or an unscoped tile URL.
+
+#### A source the plugin draws itself
+
+A plugin that adds its own source with `getMap().addSource` and doesn't mirror it into the layer store (a transient preview, say, that shouldn't be saved with the project) has no layer for `setLayerRequestHeaders` to name. `setUrlRequestHeaders` attaches the headers to the URL instead:
+
+```typescript
+const map = app.getMap?.();
+app.setUrlRequestHeaders?.("https://tiles.example.org/preview/", {
+  Authorization: `Bearer ${accessToken}`,
+});
+map?.addSource("preview", {
+  type: "raster",
+  tiles: ["https://tiles.example.org/preview/{z}/{x}/{y}.png"],
+});
+
+// In deactivate(): stop sending them.
+app.setUrlRequestHeaders?.("https://tiles.example.org/preview/", null);
+```
+
+- Every tile and TileJSON request whose URL starts with the prefix carries the headers, whichever source asks, so set them before adding the source. So does every read of a remote PMTiles archive under the prefix, on every renderer but Mapbox. The prefix follows a layer's rule (a fixed host and the start of a path; a template is cut at its first `{`), and an unscoped one throws.
+- They belong to the plugin, not to a layer or the project: held in memory, never saved, and sent until the plugin clears them with `null`, so clear them in `deactivate`. Calling it again for the same prefix replaces them, which is how a refreshed token is put in.
+- Where a layer's own headers also match, the longer prefix wins, and on the same prefix the layer's do. The `MapLibre only` and `CORS` notes above apply here too.
+
+## Plugin assets
+
+A plugin can ship data files (a lookup table, a model, a sample dataset) inside
+its own bundle and read them back as raw bytes:
+
+```ts
+// readPluginAsset?: (pluginId: string, relativePath: string) => Promise<Uint8Array | null>
+const bytes = await app.readPluginAsset?.("my-plugin", "data/classes.json");
+if (bytes) {
+  const classes = JSON.parse(new TextDecoder().decode(bytes));
+}
+```
+
+- For a plugin installed from the desktop filesystem (a zip archive or a
+  development directory), the host reads the file out of that bundle. For a
+  URL-installed plugin it fetches the file relative to the plugin's own
+  base URL.
+- It resolves `null` when the plugin is unknown or built-in, `relativePath` is
+  absolute or escapes the plugin's bundle, the file does not exist or is larger
+  than 50 MB, a URL read takes longer than 30 seconds, or the build cannot read
+  bundles: the Mac App Store build always, and the web build for plugins
+  installed from a zip (those keep only their entry and style sources).
+- Pass your own plugin's id. All plugins share one JS context, so the host
+  cannot verify the caller; this is a convention, not a security boundary.
+- For a URL-installed plugin, `app.resolvePluginAssetUrl?.(pluginId, relativePath)`
+  returns the URL `readPluginAsset` fetches, for code that needs a URL rather
+  than bytes (a worker, a WebAssembly module). `relativePath` is a file path,
+  not a URL: pass the raw file name and the host percent-encodes each segment,
+  so `#`, `?`, `%` and spaces name the same file in both APIs. Do not
+  pre-encode: `"data/my%20file.json"` names a file literally called
+  `my%20file.json`, not `my file.json`. It returns
+  `null` for a plugin installed from the desktop filesystem.
 
 ## Zarr layers
 
-`addZarrLayer` renders a Zarr store (Zarr v2/v3 over HTTP) through **GeoLibre's own** `@carbonplan/zarr-layer` instance and mirrors the result into the Layers panel. It is the Zarr counterpart of `addCogLayer`. Stores that are not read from a URL — a kerchunk-backed cloud NetCDF, an Icechunk repository, a folder on disk — reach the same renderer through an internal `store` option that this API does not expose, so they are added by GeoLibre's own panels rather than by a plugin.
+`addZarrLayer` renders a Zarr store (Zarr v2/v3 over HTTP) through **GeoLibre's own** `@carbonplan/zarr-layer` instance and mirrors the result into the Layers panel. It is the Zarr counterpart of `addCogLayer`. An Icechunk repository over HTTP(S) is added through the `icechunk` option (see below). Other stores that are not read from a URL, such as a kerchunk-backed cloud NetCDF or a folder on disk, reach the same renderer through an internal `store` option that this API does not expose, so they are added by GeoLibre's own panels rather than by a plugin.
 
 Do not bundle `@carbonplan/zarr-layer` in a plugin: a second copy ships a duplicate numcodecs WASM payload, and adding the renderer's layer yourself with `getMap().addLayer()` produces a MapLibre **custom** layer, which has no paint properties for the Style panel to drive.
 
@@ -1168,7 +1326,8 @@ export interface GeoLibreZarrLayerOptions {
   proj4?: string; // for a CRS with no built-in
   bounds?: [number, number, number, number]; // [xMin, yMin, xMax, yMax] in the store's CRS
   spatialDimensions?: { lat?: string; lon?: string };
-  headers?: Record<string, string>; // authenticated stores
+  headers?: Record<string, string>; // authenticated stores (not with icechunk)
+  icechunk?: { branch?: string }; // read the URL as an Icechunk repository
   beforeLayerId?: string;
 }
 ```
@@ -1197,6 +1356,17 @@ if (layerId) {
 ```
 
 `addZarrLayer` is headless: it does not open the Zarr panel (the user can still open it from **Add Data → Zarr Layer** to tweak colormap and color limits). It resolves with the new layer's id once the layer is registered, and rejects when `variable` is missing or the store cannot be read. The layer supports visibility, opacity, ordering, and removal from the Layers panel like any other layer.
+
+With `icechunk` set, the URL names an Icechunk repository rather than a plain Zarr store. GeoLibre opens it on `branch` (default `"main"`) with its own reader and renders the variable as for any Zarr layer. The layer is recorded under `<repository>#icechunk=<branch>`, so it saves, restores, and binds to the Time Slider exactly like a repository added from the STAC Catalogs panel, and two branches of one repository are two layers. The repository must be public over HTTP(S): `headers` is rejected with `icechunk`, because the repository reader cannot send them. GeoLibre keeps one reader per repository and branch for the life of the page, so a later add of the same branch shows the snapshot read the first time, not commits made since, until the page reloads.
+
+```typescript
+await app.addZarrLayer?.("Precipitation", "https://example.org/stac/rasters/precip/precip.icechunk/", {
+  variable: "precip",
+  icechunk: { branch: "main" },
+  selector: { t: 0 },
+  clim: [0, 500],
+});
+```
 
 `selector` picks a slice by coordinate **value**, not by index: on a `month` axis of 1-12, December is `{ month: 12 }`. The panel's Selector (JSON) field means the same thing, and editing it now re-slices the layers already on the map.
 
@@ -1296,6 +1466,28 @@ const loader = new lidar.PointCloudLoader();
 
 Both members are typed optional for forward-compatibility; call them with optional chaining.
 
+## Iceberg layers
+
+`addIcebergLayer` adds an Apache Iceberg table as a vector layer, the same way **Add Data → Iceberg** does in table mode (and the STAC panel does for `application/vnd.apache.iceberg+json` assets). The host reads it with DuckDB's `iceberg` and `spatial` extensions and renders the geometry column as GeoJSON. `url` is the table's metadata JSON (an `http(s)` URL).
+
+```typescript
+export interface GeoLibreIcebergLayerOptions {
+  name?: string; // Layers panel name (default: the table name derived from the URL)
+  rowLimit?: number; // maximum rows read (default 5,000, clamped by the host)
+  zoomTo?: boolean; // fly to the layer once it loads (default: the project's zoom-to-new-layers preference)
+  signal?: AbortSignal; // abandon the load; no layer is added once it aborts
+}
+
+const id = await app.addIcebergLayer?.("https://example.com/warehouse/t/metadata/v3.metadata.json", {
+  name: "Parcels",
+  rowLimit: 20_000,
+});
+```
+
+The table is read **unsigned**: the host does not sign the metadata URL or the data files it points to. A catalog that protects its tables with a token (for example a signed-URL catalog such as Planetary Computer) is not supported yet.
+
+It resolves with the new layer's id, and rejects when the URL is not `http(s)`, the table cannot be read, it has no geometry column, or `signal` aborts. The layer is a snapshot capped at `rowLimit`, is saved with the project, and is never refreshed on a timer; reloading it is a manual action. The method is typed optional for forward-compatibility; call it with optional chaining.
+
 ## Driving a layer's own time dimension from the Time Slider
 
 The Time Slider understands three kinds of temporal layer. Two are built in: a **vector** layer filtered by a timestamp property, and a **raster time series** of dated sources the dock steps between. The third is for a layer that is _one store_ with time as an **internal dimension** — a Zarr data cube, or a plugin's own frame-based layer — where the timeline picks a slice rather than a source.
@@ -1337,6 +1529,30 @@ Call the returned function, or `app.unregisterTemporalLayer?.(layerId)`, to drop
 A bound cube shares the timeline with any vector bindings and dated overlays: the track spans the union of their extents, and the widest dataset sets the stepping granularity.
 
 **Closing the dock again.** A dock that a binding opened closes itself once the last temporal layer is gone, so it never lingers over a map with no timeline. Removing the bound layer is enough; if your plugin keeps the layer and only drops its binding, clear `layer.metadata.timeBinding` as well as unregistering the adapter. A dock the _user_ opened from the Plugins menu is left alone, and so is one that still has raster sources of its own or a KML `<TimeSpan>` overlay to drive.
+
+## Reading, following and setting the Time Slider
+
+A plugin that renders its own time-dependent content (a deck.gl animation, a chart) can share the Time Slider's clock instead of shipping a second time bar. The calls below work while the Time Slider dock is open; none of them opens it (use `app.activatePlugin?.("maplibre-gl-time-slider")` for that).
+
+```typescript
+// Where is the timeline? null while the dock is not open.
+const state = app.getTimelineState?.();
+// { time: Date, start: Date, end: Date, playing: boolean, granularity: "hour" | "day" | ... }
+
+// Follow it. Called once per change (marker, range, granularity or play state),
+// including every playback step; dock edits that leave those values alone do not
+// fire it. Does not fire for the current state, so read it first.
+const unsubscribe = app.onTimelineChange?.((s) => render(s.time));
+
+// Move it. Clamped to the range and snapped to the nearest step; returns false
+// when the dock is not open or the date is invalid.
+app.setTimelineTime?.(new Date("2026-03-01T08:30:00Z"));
+
+// Play or pause. Returns false when the dock is not open.
+app.setTimelinePlaying?.(true);
+```
+
+All dates are plain `Date` copies, and `granularity` is a string, so the dock control's own types are not part of the API. A subscription follows the dock across a project load, which replaces the control; whenever the dock opens or is replaced while you are subscribed, your listener is called once with its state. Closing the dock does not call it. A listener may move the timeline, but must not keep moving it on every call: after 1000 nested changes in one pass the rest are dropped with a warning. The subscription is dropped when your plugin deactivates (call the returned function earlier if you are done). After deactivation, `setTimelineTime` and `setTimelinePlaying` return false and change nothing. Typed optional for forward-compatibility; call everything with optional chaining. With a regular range, the Time Slider steps by second, minute, hour, day, month or year, so the marker lands on those steps. With an explicit date list, it steps between those dates, and the gaps can be irregular. Each step keeps its exact timestamp.
 
 ## Activating and deactivating other plugins
 
@@ -1920,6 +2136,8 @@ need them.
 
 Manifest paths must be relative zip paths with forward slashes, no leading slash, no backslashes, and no `..` segments. External plugins cannot set `activeByDefault` on the exported plugin object, and the manifest-level flag is honored only for bundled drop-ins (see "Bundled plugins" above); saved project state can still reactivate an external plugin by ID after the zip is loaded.
 
+The optional `capabilities` field accepts an array of self-declared capability labels (`"network"`, `"filesystem"`, `"sidecar"`, `"mapWrite"`, `"ui"`). Manage Plugins surfaces them as advisory badges on installed archive plugins; they are informational and are not enforced at runtime.
+
 The optional `style` CSS is injected globally into the host document, not scoped to the plugin. Plugin authors are responsible for scoping their selectors (for example with a plugin-specific class prefix) so broad rules do not restyle the rest of the app. Injected CSS can also issue network requests through `url()` references and `@import`, so a plugin stylesheet can load external fonts, images, or additional sheets; treat plugin CSS with the same trust expectations as plugin code.
 
 When using the template, update `geolibre-plugin/plugin.json` and `src/geolibre.ts` together so `id`, `name`, and `version` stay in sync. Run `npm run package:geolibre`, then either copy the generated zip into the desktop app data `plugins/` directory, add the template's `geolibre-plugin/` directory in Settings > Plugins for local development, or host the `geolibre-plugin/` directory and add its `plugin.json` URL.
@@ -2328,7 +2546,7 @@ only for the shared surface; a mapbox-gl map has none of MapLibre's extensions:
   MapLibre-only (Overture Maps instead asks `maplibre-gl-overture-maps` for
   plain `.pmtiles` URLs, which mapbox-gl 3.30+ reads through its own tile
   provider). `setTransformRequest` — Mapbox takes `transformRequest`
-  only at construction, so tile request headers (`setLayerRequestHeaders`,
+  only at construction, so tile request headers (`setLayerRequestHeaders`, `setUrlRequestHeaders`,
   GeoLens private rasters) are MapLibre-only. Custom `CustomLayerInterface` layers
   (`capabilities.customLayers` is false on Mapbox). The terrain camera helpers
   (`calculateCameraOptionsFromCameraLngLatAltRotation`,
@@ -2410,17 +2628,21 @@ over its canvas — so the scoped CSS in `index.css` keeps applying — and hand
   shapes MapLibre's globe projection answers with, so a control keeps running
   instead of throwing mid-render.
 - `setStyle(url)`, routed to the project basemap.
+- Style Spec mutations (`addSource`, `removeSource`, `addLayer`, `removeLayer`,
+  `setPaintProperty`, `setLayoutProperty`, `setFilter`, `getStyle`,
+  `queryRenderedFeatures`, `querySourceFeatures`, and layer-scoped pointer
+  events) are recorded into a shadow style, matching the ArcGIS control host.
+  Layers mirrored into the GeoLibre store draw through `CesiumLayerSync`; other
+  GeoJSON layers draw as ground-clamped globe entities (see "Plugin controls"
+  in [the Cesium renderer](cesium-renderer.md)).
 
-Everything that paints through the Mapbox Style Spec, including `addSource`,
-`removeSource`, `addLayer`, `removeLayer`,
-`setPaintProperty`, `setLayoutProperty`, `getStyle` — **throws**. That is the
-honest boundary: a control that draws its own map layers has no globe
-representation, and a silent no-op would leave it reporting success while
-nothing appears. `addMapControl` catches the throw and returns `false`, so a
-control that trips it fails to mount rather than taking plugin activation down
-with it. A plugin whose control needs those methods should keep the default
-`engines: ["maplibre"]` and, if the globe matters, add a Cesium branch through
-`app.getCesiumScene()`.
+Only `addLayer` with `type: "custom"` **throws**: a MapLibre custom layer
+expects MapLibre's own WebGL render pass, which does not exist on the globe, so
+a silent no-op would leave a control reporting success while nothing appears.
+`addMapControl` catches the throw and returns `false`, so a control that trips
+it fails to mount rather than taking plugin activation down with it. A plugin
+that needs custom WebGL or Cesium-native 3D geometry can add a globe branch
+through `app.getCesiumScene()`, or keep the default `engines: ["maplibre"]`.
 
 ### Updating the browser address
 
@@ -2450,3 +2672,52 @@ clears parameters only if that activation published them, preserving untouched
 inbound deep links for retries. Callbacks from an older activation cannot republish them.
 Desktop hosts accept the API but leave the address unchanged. Older hosts may
 omit it, so plugins should use optional chaining.
+
+## Sandboxed external plugin manifests (`runtime` and `permissions`)
+
+External plugins packaged as `.zip` archives or hosted manifests can run inside
+an isolated capability sandbox instead of legacy host-context `blob:` execution.
+Declare `runtime` (`"iframe"` or `"worker"`) and a `permissions` object in
+`plugin.json`:
+
+```json
+{
+  "id": "community-weather",
+  "name": "Community Weather",
+  "version": "1.0.0",
+  "entry": "index.js",
+  "runtime": "iframe",
+  "permissions": {
+    "capabilities": ["mapRead", "layersWrite", "ui", "network", "storage"],
+    "allowedHosts": ["api.open-meteo.com"],
+    "maxUiNodes": 120
+  }
+}
+```
+
+- `runtime`: `"iframe"` (default whenever `permissions` is declared; executes
+  in a `<iframe sandbox="allow-scripts">` srcdoc loading a `blob:` bootstrap
+  script under `script-src blob:; connect-src 'none'` CSP for strict network
+  and origin isolation), `"worker"` (Web Worker with ambient network/storage
+  globals locked down as best-effort isolation; prefer `"iframe"` for strict
+  CSP network isolation), or legacy `"host"` (cannot be combined with
+  `permissions`; legacy manifests without `runtime` or `permissions` continue
+  to run in `"host"` mode for backward compatibility). Sandboxed plugins use
+  classic `.js` entries and cannot inject host-document CSS.
+- `permissions.capabilities`: explicit allowlist of sandbox RPC capabilities:
+  `mapRead`, `mapWrite`, `layersRead`, `layersWrite` (removals are scoped to
+  layers created by the plugin), `ui` (declarative JSON UI trees only, no raw
+  HTML; host UI surfaces subscribe via `subscribeSandboxedPluginUi` and
+  dispatch events through `host.dispatchUiEvent`), `network` (HTTPS GET via
+  host proxy with `redirect: "error"`, `credentials: "omit"`, 2 MiB response
+  cap, concurrency cap, private/local IPv4/IPv6 blocking, and `allowedHosts`
+  enforcement), and `storage` (string key/value quota-bounded scoped storage).
+- `permissions.allowedHosts`: exact public hostnames permitted for
+  `network.fetch` (wildcards, paths, and private/loopback/IPv4-mapped IPv6
+  hosts are rejected; IDN hostnames are normalized to Punycode).
+- `permissions.maxUiNodes`: maximum declarative UI nodes (including `select`
+  options) accepted per `ui.render` call.
+- Lifecycle & integrity: `SandboxedPluginHost.waitForActivation()` resolves
+  with the guest's activation outcome (including top-level module load errors),
+  and `computePluginBundleHash` pins canonicalized `runtime` and `permissions`
+  so manifest permission changes invalidate existing pin approvals.

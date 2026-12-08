@@ -1,3 +1,6 @@
+import { SAMGEO_PLUGIN_ID } from "../plugin-ids";
+export { SAMGEO_PLUGIN_ID } from "../plugin-ids";
+import { builtInPluginProperties } from "../builtin-plugin-metadata";
 /**
  * Interactive SAM3 segmentation backed by segment-geospatial's REST API.
  *
@@ -13,8 +16,8 @@ import proj4 from "proj4";
 import type { Map as MapLibreMap } from "maplibre-gl";
 import { useAppStore, withGeoKeysDatumShift } from "@geolibre/core";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
+import { getControlMap, isCesiumHost } from "./style-map";
 
-export const SAMGEO_PLUGIN_ID = "maplibre-samgeo";
 const PANEL_ID = "samgeo-segmentation-panel";
 const PROMPT_SOURCE = "samgeo-prompt-source";
 const PROMPT_FILL = "samgeo-prompt-fill";
@@ -83,6 +86,7 @@ export interface SamGeoLabels {
   drawBox: string;
   dragBox: string;
   boxAdded: string;
+  boxCrossesAntimeridian: string;
   boxSummary: (box: string) => string;
   noBox: string;
   pointSummary: (foreground: number, background: number) => string;
@@ -141,6 +145,8 @@ const DEFAULT_LABELS: SamGeoLabels = {
   drawBox: "Draw box on map",
   dragBox: "Drag a rectangle on the map.",
   boxAdded: "Box added.",
+  boxCrossesAntimeridian:
+    "Boxes crossing the antimeridian (180° longitude) are not supported. Draw a box on one side of the antimeridian.",
   boxSummary: (box) => `Box: ${box}`,
   noBox: "No box drawn.",
   pointSummary: (foreground, background) => `${foreground} foreground, ${background} background`,
@@ -440,7 +446,7 @@ function updatePromptOverlay(map: MapLibreMap): void {
 }
 
 function beginPointDraw(label: 0 | 1, done: () => void): (() => void) | null {
-  const map = appRef?.getMap?.();
+  const map = getControlMap(appRef);
   if (!map) return null;
   const canvas = map.getCanvas();
   canvas.style.cursor = "crosshair";
@@ -461,37 +467,96 @@ function beginPointDraw(label: 0 | 1, done: () => void): (() => void) | null {
   return cleanup;
 }
 
-function beginBoxDraw(done: () => void, onProgress?: () => void): (() => void) | null {
-  const map = appRef?.getMap?.();
+type BoxDrawOutcome = "added" | "empty" | "antimeridian";
+
+/**
+ * Whether dragging between two longitudes crosses the antimeridian (+/-180 deg).
+ * On wrapped globe pointer input (Cesium, where longitudes wrap at +/-180), a
+ * span > 180 deg indicates crossing the antimeridian. On 2D unwrapped
+ * coordinates (`unproject()`), only classify a crossing when the ordered
+ * interval strictly contains an odd multiple of 180 deg so wide 2D drags such
+ * as -100 to +100 remain valid.
+ */
+/**
+ * On wrapped globe input, normalize an endpoint that lands on exact +/-180 deg
+ * to the same hemisphere sign as the other endpoint so a box ending on the
+ * antimeridian (e.g. 179 to -180) is treated as a 1-degree box ending at +180
+ * rather than an antimeridian crossing.
+ */
+function normalizeWrappedAntimeridianPair(startLng: number, endLng: number): [number, number] {
+  let a = startLng;
+  let b = endLng;
+  if (Math.abs(b) === 180 && a !== 0 && Math.abs(a) < 180) {
+    b = a > 0 ? 180 : -180;
+  } else if (Math.abs(a) === 180 && b !== 0 && Math.abs(b) < 180) {
+    a = b > 0 ? 180 : -180;
+  }
+  return [a, b];
+}
+
+function crossesAntimeridian(startLng: number, endLng: number, wrappedLongitudes = false): boolean {
+  if (!Number.isFinite(startLng) || !Number.isFinite(endLng)) return false;
+  const [a, b] = wrappedLongitudes
+    ? normalizeWrappedAntimeridianPair(startLng, endLng)
+    : [startLng, endLng];
+  if (wrappedLongitudes && Math.abs(b - a) > 180) return true;
+  const minLng = Math.min(a, b);
+  const maxLng = Math.max(a, b);
+  const firstCrossing = Math.floor((minLng + 180) / 360) * 360 + 180;
+  return firstCrossing < maxLng;
+}
+
+function beginBoxDraw(
+  done: (outcome: BoxDrawOutcome) => void,
+  onProgress?: (rejected?: "antimeridian") => void,
+): (() => void) | null {
+  const map = getControlMap(appRef);
   if (!map) return null;
+  const wrappedLongitudes = isCesiumHost(appRef) || appRef?.getCesiumControlMap?.() === map;
   const canvas = map.getCanvas();
   let start: [number, number] | null = null;
+  let crossedAntimeridian = false;
   canvas.style.cursor = "crosshair";
-  // Go through MapLibre's own pointer pipeline rather than raw canvas
+  // Go through the map's own pointer pipeline rather than raw canvas
   // listeners: it normalises mouse/pointer/touch across webviews (the Tauri
   // WebKit build included) and keeps the map's handlers from competing.
-  map.dragPan.disable();
-  map.boxZoom.disable();
-  map.dragRotate.disable();
+  const wasDragPanEnabled = map.dragPan ? (map.dragPan.isEnabled?.() ?? true) : false;
+  const wasBoxZoomEnabled = map.boxZoom ? (map.boxZoom.isEnabled?.() ?? true) : false;
+  const wasDragRotateEnabled = map.dragRotate ? (map.dragRotate.isEnabled?.() ?? true) : false;
+  if (wasDragPanEnabled) map.dragPan.disable();
+  if (wasBoxZoomEnabled) map.boxZoom.disable();
+  if (wasDragRotateEnabled) map.dragRotate.disable();
   type MapMouse = {
     lngLat: { lng: number; lat: number };
-    originalEvent: MouseEvent;
+    originalEvent?: MouseEvent;
   };
   const setBox = (end: [number, number]) => {
     if (!start) return;
+    const [startLng, endLng] = wrappedLongitudes
+      ? normalizeWrappedAntimeridianPair(start[0], end[0])
+      : [start[0], end[0]];
+    if (crossesAntimeridian(startLng, endLng, wrappedLongitudes)) {
+      crossedAntimeridian = true;
+      promptBox = null;
+      updatePromptOverlay(map);
+      onProgress?.("antimeridian");
+      return;
+    }
+    crossedAntimeridian = false;
     promptBox = [
-      Math.min(start[0], end[0]),
+      Math.min(startLng, endLng),
       Math.min(start[1], end[1]),
-      Math.max(start[0], end[0]),
+      Math.max(startLng, endLng),
       Math.max(start[1], end[1]),
     ];
     updatePromptOverlay(map);
     onProgress?.();
   };
   const onDown = (event: MapMouse) => {
-    if (event.originalEvent.button !== 0) return;
-    event.originalEvent.preventDefault();
+    if (event.originalEvent && event.originalEvent.button !== 0) return;
+    event.originalEvent?.preventDefault?.();
     start = [event.lngLat.lng, event.lngLat.lat];
+    crossedAntimeridian = false;
     map.on("mousemove", onMove);
     map.on("mouseup", onUp);
     window.addEventListener("mouseup", onWindowUp);
@@ -504,8 +569,13 @@ function beginBoxDraw(done: () => void, onProgress?: () => void): (() => void) |
       promptBox = null;
       updatePromptOverlay(map);
     }
+    const outcome: BoxDrawOutcome = crossedAntimeridian
+      ? "antimeridian"
+      : promptBox
+        ? "added"
+        : "empty";
     cleanup();
-    done();
+    done(outcome);
   };
   const onUp = (event: MapMouse) => {
     setBox([event.lngLat.lng, event.lngLat.lat]);
@@ -519,9 +589,9 @@ function beginBoxDraw(done: () => void, onProgress?: () => void): (() => void) |
     map.off("mouseup", onUp);
     window.removeEventListener("mouseup", onWindowUp);
     canvas.style.cursor = "";
-    map.dragPan.enable();
-    map.boxZoom.enable();
-    map.dragRotate.enable();
+    if (wasDragPanEnabled) map.dragPan.enable();
+    if (wasBoxZoomEnabled) map.boxZoom.enable();
+    if (wasDragRotateEnabled) map.dragRotate.enable();
   };
   map.on("mousedown", onDown);
   return cleanup;
@@ -871,11 +941,23 @@ function buildPanel(container: HTMLElement): () => void {
       draw.addEventListener("click", () => {
         cancelDrawing?.();
         status.textContent = labels.dragBox;
-        cancelDrawing = beginBoxDraw(() => {
-          cancelDrawing = null;
-          status.textContent = promptBox ? labels.boxAdded : labels.drawBoxFirst;
-          refreshSummary();
-        }, refreshSummary);
+        cancelDrawing = beginBoxDraw(
+          (outcome) => {
+            cancelDrawing = null;
+            status.textContent =
+              outcome === "added"
+                ? labels.boxAdded
+                : outcome === "antimeridian"
+                  ? labels.boxCrossesAntimeridian
+                  : labels.drawBoxFirst;
+            refreshSummary();
+          },
+          (rejected) => {
+            status.textContent =
+              rejected === "antimeridian" ? labels.boxCrossesAntimeridian : labels.dragBox;
+            refreshSummary();
+          },
+        );
       });
       dynamic.append(draw, drawSummary);
       dynamic.append(...sizeFields());
@@ -938,7 +1020,7 @@ function buildPanel(container: HTMLElement): () => void {
   });
   const clear = button(labels.clearPrompts);
   clear.addEventListener("click", () => {
-    clearPrompts(appRef?.getMap?.());
+    clearPrompts(getControlMap(appRef));
     refreshSummary();
     status.textContent = labels.promptsCleared;
   });
@@ -970,6 +1052,10 @@ function buildPanel(container: HTMLElement): () => void {
     }
     if (state.mode === "box" && !promptBox) {
       status.textContent = labels.drawBoxFirst;
+      return;
+    }
+    if (state.mode === "box" && promptBox && crossesAntimeridian(promptBox[0], promptBox[2])) {
+      status.textContent = labels.boxCrossesAntimeridian;
       return;
     }
     run.disabled = true;
@@ -1052,7 +1138,7 @@ function buildPanel(container: HTMLElement): () => void {
     // Only the active mode's prompts are sent, so drop the other mode's
     // geometry rather than leaving it painted on the map.
     clearPrompts();
-    const map = appRef?.getMap?.();
+    const map = getControlMap(appRef);
     if (map) updatePromptOverlay(map);
     refreshDynamic();
   });
@@ -1082,10 +1168,8 @@ function buildPanel(container: HTMLElement): () => void {
 }
 
 export const maplibreSamGeoPlugin: GeoLibrePlugin = {
-  id: SAMGEO_PLUGIN_ID,
-  name: "SamGeo",
-  version: "0.1.0",
-  engines: ["maplibre"],
+  ...builtInPluginProperties("maplibre-samgeo"),
+
   activate(app) {
     appRef = app;
     unregisterPanel =
@@ -1104,7 +1188,7 @@ export const maplibreSamGeoPlugin: GeoLibrePlugin = {
             if (panelContainer === container) panelContainer = null;
             // The overlay is not a store layer, so closing the panel (header
             // "X") must tear it down here too, not only in deactivate.
-            clearPrompts(appRef?.getMap?.());
+            clearPrompts(getControlMap(appRef));
           };
         },
       }) ?? null;
@@ -1115,7 +1199,7 @@ export const maplibreSamGeoPlugin: GeoLibrePlugin = {
     cancelDrawing = null;
     disposePanel?.();
     disposePanel = null;
-    clearPrompts(app.getMap?.());
+    clearPrompts(getControlMap(app));
     app.closeRightPanel?.(PANEL_ID);
     unregisterPanel?.();
     unregisterPanel = null;

@@ -1,9 +1,19 @@
-import { arcGISLayerHasPendingEdits } from "@geolibre/plugins";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { arcGISLayerHasPendingEdits } from "@geolibre/plugins/arcgis-layer";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useAppStore } from "@geolibre/core";
+import {
+  createLayerSliceSelector,
+  extractDerivationDependencies,
+  hasDisallowedAutomaticSqlAccess,
+  useAppStore,
+  useLayerIds,
+  useLayerSlices,
+} from "@geolibre/core";
 import type { GeoLibreLayer } from "@geolibre/core";
-import { reloadVectorControlLayer, replayVectorControlLayerById } from "@geolibre/plugins";
+import {
+  reloadVectorControlLayer,
+  replayVectorControlLayerById,
+} from "@geolibre/plugins/maplibre-vector";
 import {
   getLayerRefreshConfig,
   getRefreshFailureLayerPatch,
@@ -21,7 +31,12 @@ import {
   reloadLocalFileLayer,
   setLayerWatchConfig,
 } from "../../../lib/local-file-watch";
-import { isSqlQueryLayer, refreshSqlQueryLayer } from "../../../lib/sql-query-layer";
+import {
+  getSqlQueryLayerConfig,
+  isSqlQueryLayer,
+  refreshSqlQueryLayer,
+  resolveSqlQueryLayerSql,
+} from "../../../lib/sql-query-layer";
 import { isTauri } from "../../../lib/is-tauri";
 import {
   REFRESH_STATUS_DURATION_MS,
@@ -37,10 +52,45 @@ import {
 } from "../../../lib/mssql-writeback";
 
 interface UseLayerRefreshOptions {
-  /** The project's layers, in store order. */
-  layers: GeoLibreLayer[];
   /** Whether the panel is collapsed to its rail (pauses the sync clock). */
   isCollapsed: boolean;
+}
+
+// The hook is called by the app shell, so it subscribes only to the layer
+// fields each scheduler reads rather than to the whole `layers` array: an
+// opacity drag or a style edit must not re-render the shell. Each effect below
+// does the same work it would on any layer change, but now runs only when its
+// own slice changes, and reads the full, current layer record from the store
+// when it needs one.
+
+/** WFS GetFeature layers, for the hydration bootstrap. */
+const selectWfsLayers = () =>
+  createLayerSliceSelector((layer) =>
+    layer.type === "geojson" && layer.metadata.sourceKind === "wfs-getfeature"
+      ? { id: layer.id, url: layer.source.url as unknown, hasGeojson: Boolean(layer.geojson) }
+      : null,
+  );
+
+/** Layers with auto-refresh on, and their cadence. */
+const selectAutoRefreshLayers = () =>
+  createLayerSliceSelector((layer) => {
+    const config = getLayerRefreshConfig(layer);
+    if (!config.enabled || !isRefreshableLayer(layer) || !supportsAutoRefresh(layer)) return null;
+    return { id: layer.id, intervalMs: config.intervalMs };
+  });
+
+/** Local-file layers with watch mode on, and the path to watch. */
+const selectWatchedLayers = () =>
+  createLayerSliceSelector((layer) => {
+    if (!isLocalFileLayer(layer) || !getLayerWatchConfig(layer).enabled) return null;
+    const path = layer.sourcePath;
+    if (typeof path !== "string" || !path) return null;
+    return { id: layer.id, path };
+  });
+
+/** Read one layer's current record from the store. */
+function currentLayer(layerId: string): GeoLibreLayer | undefined {
+  return useAppStore.getState().layers.find((candidate) => candidate.id === layerId);
 }
 
 /**
@@ -50,10 +100,10 @@ interface UseLayerRefreshOptions {
  * the feedback row the layer actions write to (export, save, style copy), so
  * the setters are returned alongside the refresh handlers.
  *
- * @param options - The layers to schedule and the panel's collapse state.
+ * @param options - The panel's collapse state.
  * @returns The status map, its setters, and the refresh handlers.
  */
-export function useLayerRefresh({ layers, isCollapsed }: UseLayerRefreshOptions) {
+export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
   const { t } = useTranslation();
   const projectGeneration = useAppStore((s) => s.projectGeneration);
   const updateLayer = useAppStore((s) => s.updateLayer);
@@ -69,7 +119,13 @@ export function useLayerRefresh({ layers, isCollapsed }: UseLayerRefreshOptions)
   // until an unrelated re-render happened to recompute it. Tick once a minute
   // while the panel is open and at least one layer carries a sync timestamp.
   const [, setSyncClockTick] = useState(0);
-  const hasSyncTimestamps = layers.some((layer) => Boolean(layer.connection?.lastSyncedAt));
+  const hasSyncTimestamps = useAppStore((s) =>
+    s.layers.some((layer) => Boolean(layer.connection?.lastSyncedAt)),
+  );
+  const layerIds = useLayerIds();
+  const wfsLayers = useLayerSlices(useMemo(selectWfsLayers, []));
+  const autoRefreshLayers = useLayerSlices(useMemo(selectAutoRefreshLayers, []));
+  const watchedLayers = useLayerSlices(useMemo(selectWatchedLayers, []));
   useEffect(() => {
     if (isCollapsed || !hasSyncTimestamps) return;
     const timer = window.setInterval(
@@ -147,6 +203,81 @@ export function useLayerRefresh({ layers, isCollapsed }: UseLayerRefreshOptions)
         },
       }));
 
+      let sqlResolvedAtStart: string | null = null;
+      let sqlSourcesAtStart: Array<{
+        id: string;
+        name: string;
+        geojson: unknown;
+        datasetId: unknown;
+      }> | null = null;
+      const clearLayerRefreshStatus = () => {
+        setRefreshStatuses((current) => {
+          if (!(layer.id in current)) return current;
+          const next = { ...current };
+          delete next[layer.id];
+          return next;
+        });
+      };
+      const snapshotSqlSources = (
+        targetLayer: GeoLibreLayer,
+        allLayers: readonly GeoLibreLayer[],
+      ) => {
+        const config = getSqlQueryLayerConfig(targetLayer);
+        // Extract only the upstream layers referenced by the exact metadata SQL
+        // that refreshSqlQueryLayer executes (even when autoUpdate is false).
+        const probeLayer: GeoLibreLayer = config
+          ? {
+              ...targetLayer,
+              derivation: {
+                kind: "sql-query",
+                engine: config.engine,
+                sql: config.sql,
+                autoUpdate: true,
+              },
+            }
+          : targetLayer;
+        const referencedIds = new Set(
+          extractDerivationDependencies(probeLayer, allLayers).upstreamLayerIds,
+        );
+        return allLayers
+          .filter((candidate) => candidate.id !== targetLayer.id && referencedIds.has(candidate.id))
+          .map((candidate) => ({
+            id: candidate.id,
+            name: candidate.name,
+            geojson: candidate.geojson,
+            datasetId: candidate.datasetId,
+          }));
+      };
+      const isSqlRefreshSuperseded = (): boolean => {
+        if (sqlResolvedAtStart === null) return false;
+        const liveState = useAppStore.getState();
+        const liveLayer = liveState.layers.find((candidate) => candidate.id === layer.id);
+        if (!liveLayer) return true;
+        try {
+          const liveResolved = resolveSqlQueryLayerSql(liveLayer, liveState.appParameters);
+          if (liveResolved === null || liveResolved !== sqlResolvedAtStart) {
+            return true;
+          }
+        } catch {
+          return true;
+        }
+        if (sqlSourcesAtStart) {
+          const liveSources = snapshotSqlSources(liveLayer, liveState.layers);
+          if (liveSources.length !== sqlSourcesAtStart.length) return true;
+          for (let i = 0; i < liveSources.length; i++) {
+            if (
+              liveSources[i].id !== sqlSourcesAtStart[i].id ||
+              liveSources[i].name !== sqlSourcesAtStart[i].name ||
+              liveSources[i].geojson !== sqlSourcesAtStart[i].geojson ||
+              liveSources[i].datasetId !== sqlSourcesAtStart[i].datasetId
+            ) {
+              return true;
+            }
+          }
+        }
+        return false;
+      };
+
       try {
         if (mssqlRecoveryRefresh) {
           const connectionId =
@@ -207,13 +338,39 @@ export function useLayerRefresh({ layers, isCollapsed }: UseLayerRefreshOptions)
         if (isSqlQueryLayer(layer)) {
           // SQL query layers refresh by re-executing their stored DuckDB
           // statement against the current layers (the query layer itself is
-          // excluded so it cannot shadow a source table name).
+          // excluded so it cannot shadow a source table name). Resolve the SQL
+          // once from `metadata.sqlQuery` so policy checks and execution always
+          // inspect the exact same statement.
+          const state = useAppStore.getState();
+          sqlResolvedAtStart = resolveSqlQueryLayerSql(layer, state.appParameters);
+          if (sqlResolvedAtStart !== null) {
+            sqlSourcesAtStart = snapshotSqlSources(layer, state.layers);
+            // Apply the same local-only SQL policy to automatic interval /
+            // load-time refreshes as reactive derivations so shared projects
+            // cannot trigger unattended external reads in viewer mode.
+            if (automatic && hasDisallowedAutomaticSqlAccess(sqlResolvedAtStart)) {
+              throw new Error(t("appControls.errors.sqlRemoteDisallowed", { layer: layer.name }));
+            }
+          }
           const { geojson, featureCount } = await refreshSqlQueryLayer(
             layer,
-            useAppStore.getState().layers,
+            state.layers,
+            state.appParameters,
+            {
+              automatic,
+              resolvedSql: sqlResolvedAtStart ?? undefined,
+            },
           );
           const latest = getCurrentRequestLayer();
           if (!latest) return;
+
+          // Discard stale SQL refresh results only when the query's own
+          // resolved SQL inputs changed while in flight, and clear the
+          // in-progress status so "Refreshing..." never stays stuck.
+          if (isSqlRefreshSuperseded()) {
+            clearLayerRefreshStatus();
+            return;
+          }
 
           updateLayer(layer.id, {
             geojson,
@@ -403,6 +560,10 @@ export function useLayerRefresh({ layers, isCollapsed }: UseLayerRefreshOptions)
       } catch (error) {
         const latest = getCurrentRequestLayer();
         if (!latest) return;
+        if (isSqlRefreshSuperseded()) {
+          clearLayerRefreshStatus();
+          return;
+        }
         const message =
           error instanceof MssqlReconnectRequiredError
             ? t("layers.saveEditsMssqlNoConnection")
@@ -456,79 +617,75 @@ export function useLayerRefresh({ layers, isCollapsed }: UseLayerRefreshOptions)
         }
       }
     }
-    const currentIds = new Set(layers.map((layer) => layer.id));
+    // Only WFS layers are observed: a removed layer, or one that stopped being
+    // a WFS layer, is forgotten.
+    const wfsIds = new Set(wfsLayers.map((layer) => layer.id));
     for (const id of observedWfsSourceUrlsRef.current.keys()) {
-      if (!currentIds.has(id)) observedWfsSourceUrlsRef.current.delete(id);
+      if (!wfsIds.has(id)) observedWfsSourceUrlsRef.current.delete(id);
     }
-    for (const layer of layers) {
-      if (layer.type !== "geojson" || layer.metadata.sourceKind !== "wfs-getfeature") {
-        observedWfsSourceUrlsRef.current.delete(layer.id);
+    for (const { id, url, hasGeojson } of wfsLayers) {
+      const alreadyObserved = observedWfsSourceUrlsRef.current.has(id);
+      if (alreadyObserved && observedWfsSourceUrlsRef.current.get(id) === url) {
         continue;
       }
-      const alreadyObserved = observedWfsSourceUrlsRef.current.has(layer.id);
-      if (alreadyObserved && observedWfsSourceUrlsRef.current.get(layer.id) === layer.source.url) {
-        continue;
-      }
-      observedWfsSourceUrlsRef.current.set(layer.id, layer.source.url);
+      observedWfsSourceUrlsRef.current.set(id, url);
       // A hydrated layer present at first observation needs no bootstrap. Once
       // observed, a changed URL must refresh even if old features are still set.
-      if (layer.geojson && !alreadyObserved) continue;
-      if (typeof layer.source.url !== "string") continue;
+      if (hasGeojson && !alreadyObserved) continue;
+      if (typeof url !== "string") continue;
       let requestUrl: URL;
       try {
-        requestUrl = new URL(layer.source.url);
+        requestUrl = new URL(url);
       } catch {
         continue;
       }
       if (requestUrl.protocol !== "http:" && requestUrl.protocol !== "https:") continue;
-      void handleRefreshLayerRef.current(layer);
+      const layer = currentLayer(id);
+      if (layer) void handleRefreshLayerRef.current(layer);
     }
-  }, [layers, projectGeneration]);
+  }, [wfsLayers, projectGeneration]);
 
   // Drop the status notes (and their fade timers) of layers that were removed.
   useEffect(() => {
-    const layerIds = new Set(layers.map((layer) => layer.id));
+    const currentIds = new Set(layerIds);
     for (const id of refreshStatusTimersRef.current.keys()) {
-      if (!layerIds.has(id)) clearRefreshStatusTimer(id);
+      if (!currentIds.has(id)) clearRefreshStatusTimer(id);
     }
     setRefreshStatuses((current) => {
       let changed = false;
       const next = { ...current };
       for (const id of Object.keys(next)) {
-        if (!layerIds.has(id)) {
+        if (!currentIds.has(id)) {
           delete next[id];
           changed = true;
         }
       }
       return changed ? next : current;
     });
-  }, [clearRefreshStatusTimer, layers]);
+  }, [clearRefreshStatusTimer, layerIds]);
 
   useEffect(() => {
     const activeLayerIds = new Set<string>();
 
-    for (const layer of layers) {
-      const config = getLayerRefreshConfig(layer);
-      if (!config.enabled || !isRefreshableLayer(layer) || !supportsAutoRefresh(layer)) continue;
-
-      activeLayerIds.add(layer.id);
-      const existing = refreshTimersRef.current.get(layer.id);
-      if (existing?.intervalMs === config.intervalMs) continue;
+    for (const { id: layerId, intervalMs } of autoRefreshLayers) {
+      activeLayerIds.add(layerId);
+      const existing = refreshTimersRef.current.get(layerId);
+      if (existing?.intervalMs === intervalMs) continue;
 
       if (existing) window.clearInterval(existing.timer);
       const timer = window.setInterval(() => {
         if (document.hidden) return;
-        const latest = useAppStore.getState().layers.find((candidate) => candidate.id === layer.id);
+        const latest = currentLayer(layerId);
         if (!latest) return;
 
         const latestConfig = getLayerRefreshConfig(latest);
         if (!latestConfig.enabled || !isRefreshableLayer(latest)) return;
         if (!supportsAutoRefresh(latest)) return;
         void handleRefreshLayerRef.current(latest, true);
-      }, config.intervalMs);
+      }, intervalMs);
 
-      refreshTimersRef.current.set(layer.id, {
-        intervalMs: config.intervalMs,
+      refreshTimersRef.current.set(layerId, {
+        intervalMs,
         timer,
       });
     }
@@ -538,7 +695,7 @@ export function useLayerRefresh({ layers, isCollapsed }: UseLayerRefreshOptions)
       window.clearInterval(entry.timer);
       refreshTimersRef.current.delete(id);
     }
-  }, [layers]);
+  }, [autoRefreshLayers]);
 
   // Timers pause while the tab is hidden. On return, immediately catch up any
   // connection whose last successful sync is older than its configured cadence.
@@ -569,13 +726,8 @@ export function useLayerRefresh({ layers, isCollapsed }: UseLayerRefreshOptions)
     if (!isTauri()) return;
     const activeLayerIds = new Set<string>();
 
-    for (const layer of layers) {
-      if (!isLocalFileLayer(layer) || !getLayerWatchConfig(layer).enabled) {
-        continue;
-      }
-      const path = layer.sourcePath;
-      if (typeof path !== "string" || !path) continue;
-
+    for (const layer of watchedLayers) {
+      const { path } = layer;
       activeLayerIds.add(layer.id);
       const existing = watchUnsubsRef.current.get(layer.id);
       // Already watching this exact path (or a start is in flight for it).
@@ -608,9 +760,7 @@ export function useLayerRefresh({ layers, isCollapsed }: UseLayerRefreshOptions)
           watch(
             path,
             () => {
-              const latest = useAppStore
-                .getState()
-                .layers.find((candidate) => candidate.id === layer.id);
+              const latest = currentLayer(layer.id);
               if (!latest || !getLayerWatchConfig(latest).enabled) return;
               void handleRefreshLayerRef.current(latest, true);
             },
@@ -650,7 +800,7 @@ export function useLayerRefresh({ layers, isCollapsed }: UseLayerRefreshOptions)
       entry.unwatch();
       watchUnsubsRef.current.delete(id);
     }
-  }, [layers, scheduleStatusClear, t]);
+  }, [watchedLayers, scheduleStatusClear, t]);
 
   useEffect(() => {
     const watchers = watchUnsubsRef.current;

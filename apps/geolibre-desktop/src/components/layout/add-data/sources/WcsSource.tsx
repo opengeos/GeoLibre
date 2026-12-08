@@ -1,5 +1,5 @@
 import { useAppStore } from "@geolibre/core";
-import { addRasterToMap } from "@geolibre/plugins";
+import { addRasterToMap } from "@geolibre/plugins/maplibre-raster";
 import { Button, Input, Label, Select } from "@geolibre/ui";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -8,7 +8,10 @@ import { describeWcs, discoverWcs, downloadWcs } from "../../../../lib/wcs-fetch
 import {
   WCS_CRSES,
   WcsError,
+  downloadWithAxisRetry,
+  isWcsRefusal,
   wcsCoverageUrl,
+  withSubsettingCrsAxes,
   type WcsBounds,
   type WcsCoverage,
   type WcsCrs,
@@ -104,7 +107,12 @@ export function WcsSource({ initialUrl = "" }: { initialUrl?: string }) {
         crs: "EPSG:4326",
         format: "GeoTIFF",
       });
-      const described = await describeWcs(endpoint, coverage, request.signal);
+      const described = await describeWcs(
+        endpoint,
+        coverage,
+        request.signal,
+        coverages.find((item) => item.name === coverage),
+      );
       const description = crs === "auto" ? described : { ...described, crs };
       const url = wcsCoverageUrl(
         endpoint,
@@ -114,14 +122,19 @@ export function WcsSource({ initialUrl = "" }: { initialUrl?: string }) {
         Number(height),
         description,
       );
-      const file = await downloadWcs(url, coverage, request.signal).catch((error: unknown) => {
+      // Servers disagree on subset axis labels in a non-native CRS, so a
+      // refusal gets one retry with the CRS's own labels (GeoLibre#3727).
+      const crsAxes = withSubsettingCrsAxes(description);
+      const retryUrl =
+        crsAxes && wcsCoverageUrl(endpoint, coverage, area, Number(width), Number(height), crsAxes);
+      const file = await downloadWithAxisRetry(
+        (target) => downloadWcs(target, coverage, request.signal),
+        url,
+        retryUrl,
+        request.signal,
+      ).catch((error: unknown) => {
         // Point at the CRS choice when the server refused one it never listed.
-        // Only a refusal qualifies (an exception report or non-raster body, or
-        // an HTTP 4xx); size, timeout, and conversion failures keep their own
-        // message.
-        const refused =
-          (error instanceof WcsError && error.code === "response") ||
-          (error instanceof Error && /^WCS HTTP 4\d\d$/.test(error.message));
+        const refused = isWcsRefusal(error);
         const advertised = described.crses ?? [];
         if (!refused || !advertised.length || advertised.includes(description.crs)) throw error;
         throw new WcsMessageError(

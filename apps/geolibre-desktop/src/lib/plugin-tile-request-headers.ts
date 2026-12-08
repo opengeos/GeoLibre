@@ -1,4 +1,6 @@
-import { useAppStore, type GeoLibreLayer } from "@geolibre/core";
+import { isCredentialedS3Url, useAppStore, type GeoLibreLayer } from "@geolibre/core";
+import { stripPMTilesProtocol } from "@geolibre/map/pmtiles-layer";
+import { isHttpUrl } from "./file-io/paths";
 import {
   clearTileRequestHeaders,
   isScopedTileUrlPrefix,
@@ -7,6 +9,7 @@ import {
 } from "@geolibre/map/tile-request-headers";
 
 const LAYER_KEY_PREFIX = "plugin-layer:";
+const URL_KEY_PREFIX = "plugin-url:";
 // RFC 9110 token characters.
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const HEADER_VALUE_BREAK = /[\r\n\0]/;
@@ -93,17 +96,24 @@ export function validateRequestHeaders(method: string, headers: unknown): Record
 }
 
 /**
- * The URL prefixes a tile layer's requests start with: its tile templates and
- * its TileJSON URL.
+ * The URL prefixes a tile layer's requests start with: its tile templates, its
+ * TileJSON URL, or the URL its PMTiles archive is read from.
  *
  * @param layer - A store layer.
  * @returns The prefixes, empty when the layer has no tile endpoint.
  */
-export function layerTileUrlPrefixes(layer: Pick<GeoLibreLayer, "source">): string[] {
+export function layerTileUrlPrefixes(layer: Pick<GeoLibreLayer, "type" | "source">): string[] {
   const tiles = Array.isArray(layer.source.tiles) ? layer.source.tiles : [];
-  const urls = [...tiles, layer.source.url].filter(
-    (url): url is string => typeof url === "string" && url.length > 0,
-  );
+  const urls = [...tiles, layer.source.url]
+    .filter((url): url is string => typeof url === "string" && url.length > 0)
+    .flatMap((url) => {
+      const archiveUrl = stripPMTilesProtocol(url);
+      // An archive in memory, on disk or signed for S3 is read without these headers.
+      const isArchive = layer.type === "pmtiles" || archiveUrl !== url;
+      return !isArchive || (isHttpUrl(archiveUrl) && !isCredentialedS3Url(archiveUrl))
+        ? [archiveUrl]
+        : [];
+    });
   return [...new Set(urls.map(tileUrlPrefix))];
 }
 
@@ -156,7 +166,7 @@ function dropHeadersWithTheirLayers(): void {
  */
 export function registerLayerRequestHeaders(
   method: string,
-  layer: Pick<GeoLibreLayer, "id" | "source">,
+  layer: Pick<GeoLibreLayer, "id" | "type" | "source">,
   headers: Record<string, string> | null,
 ): boolean {
   const prefixes = layerTileUrlPrefixes(layer);
@@ -201,4 +211,39 @@ export function setPluginLayerRequestHeaders(
     headers === null ? null : validateRequestHeaders("setLayerRequestHeaders", headers);
   const layer = useAppStore.getState().layers.find((candidate) => candidate.id === layerId);
   return layer ? registerLayerRequestHeaders("setLayerRequestHeaders", layer, validated) : false;
+}
+
+/**
+ * The plugin API's `setUrlRequestHeaders`: send `headers` with every tile and
+ * TileJSON request whose URL starts with `urlPrefix`, replacing any set for
+ * that prefix before; null or `{}` stops sending them.
+ *
+ * For sources a plugin adds to the map itself (`getMap().addSource`) and
+ * doesn't mirror into the layer store: there is no layer to hang the headers
+ * on, so they belong to the URL, and stay until the plugin clears them. A
+ * layer's own headers win over these where both match: the longer prefix
+ * wins, and on the same prefix the layer's do.
+ *
+ * @param urlPrefix - The start of the URLs to match: a fixed host and the
+ *   start of a path. A tile template is cut at its first `{`.
+ * @param headers - The headers to send, or null to stop.
+ */
+export function setPluginUrlRequestHeaders(
+  urlPrefix: string,
+  headers: Record<string, string> | null,
+): void {
+  const prefix = tileUrlPrefix(urlPrefix);
+  // setTileRequestHeaders drops an empty prefix (from "" or a template that
+  // starts with "{") without an error, so refuse unscoped ones here.
+  if (headers !== null && !isScopedTileUrlPrefix(prefix)) {
+    throw new Error(
+      `setUrlRequestHeaders: "${urlPrefix}" needs a fixed host and path before its first placeholder; it could match other servers.`,
+    );
+  }
+  setTileRequestHeaders(
+    `${URL_KEY_PREFIX}${prefix}`,
+    [prefix],
+    headers === null ? {} : validateRequestHeaders("setUrlRequestHeaders", headers),
+    { fallback: true },
+  );
 }

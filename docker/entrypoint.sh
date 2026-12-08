@@ -116,6 +116,7 @@ token = os.environ["GEOLIBRE_AI_PROXY_TOKEN"]
 config = f"""
 location ^~ /ai/ {{
 {real_ip}
+    client_max_body_size 10m;
     proxy_pass {upstream}/;
     proxy_http_version 1.1;
     proxy_ssl_server_name on;
@@ -145,6 +146,12 @@ location ^~ /ai {
 EOF
 fi
 
+# Optional self-hosted credential broker routes (/broker/<id>/..., issue #1679).
+# Generates nginx rate-limit zones, origin guards, and reverse-proxy blocks with
+# credentials injected server-side. set -e stops boot on any invalid route.
+python /usr/local/lib/geolibre/credential_broker.py
+chmod 640 /etc/nginx/geolibre-broker-http.conf /etc/nginx/geolibre-broker-proxy.conf
+
 # Runtime config the app reads at load (index.html pulls it in before the
 # bundle). Written on every boot, after the optional blocks above have exported
 # their values, so toggling any of these env vars across restarts takes effect.
@@ -160,6 +167,7 @@ import sys
 # The env validators live next to the policy builder so GEOLIBRE_* variables and
 # the matching deployment.json fields cannot disagree about what is valid.
 sys.path.insert(0, "/usr/local/lib/geolibre")
+from credential_broker import load_broker_routes, public_route_manifest
 from deployment_policy import (
     builtin_services_hidden,
     normalize_collab_url,
@@ -182,6 +190,13 @@ browser_globals = {}
 if os.environ.get("GEOLIBRE_AI_URL"):
     deployment["VITE_GEOLIBRE_AI_URL"] = os.environ["GEOLIBRE_AI_URL"]
     deployment["VITE_GEOLIBRE_AI_MODEL"] = os.environ["GEOLIBRE_AI_MODEL"]
+
+# Publish non-secret broker route references (/broker/<id>) when configured.
+broker_manifest = public_route_manifest(load_broker_routes())
+if broker_manifest:
+    deployment["VITE_GEOLIBRE_BROKER_ROUTES"] = json.dumps(
+        broker_manifest, separators=(",", ":"), allow_nan=False
+    )
 
 # Optional deployment service catalog. Read the mounted file on every startup;
 # only the catalog fields are public, never the file path or other keys.
@@ -574,9 +589,41 @@ if auth0_domain:
         )
     auth0_frame_src = f" https://{auth0_host}"
 
+def _trusted_header_value(env_name, example, allow_underscores=True):
+    header = os.environ.get(env_name, "").strip()
+    if not header:
+        return "\"\""
+    pattern = r"[A-Za-z][A-Za-z0-9_-]{0,63}" if allow_underscores else r"[A-Za-z][A-Za-z0-9-]{0,63}"
+    if not re.fullmatch(pattern, header):
+        if not allow_underscores:
+            raise SystemExit(
+                f"ERROR: {env_name} must be a hyphenated HTTP header name without underscores "
+                f"(nginx ignores underscored headers by default; for example {example})."
+            )
+        raise SystemExit(
+            f"ERROR: {env_name} must be a valid HTTP header name "
+            f"(for example {example})."
+        )
+    return "$http_" + header.lower().replace("-", "_")
+
+if os.environ.get("GEOLIBRE_TRUSTED_ROLES_HEADER", "").strip() and not os.environ.get("GEOLIBRE_TRUSTED_USER_HEADER", "").strip():
+    raise SystemExit(
+        "ERROR: GEOLIBRE_TRUSTED_ROLES_HEADER requires GEOLIBRE_TRUSTED_USER_HEADER."
+    )
+
+tenant_header_value = _trusted_header_value("GEOLIBRE_TRUSTED_TENANT_HEADER", "X-Auth-Request-User")
+user_header_value = _trusted_header_value("GEOLIBRE_TRUSTED_USER_HEADER", "X-Auth-Request-User", allow_underscores=False)
+roles_header_value = _trusted_header_value("GEOLIBRE_TRUSTED_ROLES_HEADER", "X-Auth-Request-Groups", allow_underscores=False)
+
 src = open("/etc/nginx/nginx.conf.template").read()
 open("/etc/nginx/conf.d/default.conf", "w").write(
     src.replace("__GEOLIBRE_SIDECAR_TOKEN__", token).replace(
+        "__GEOLIBRE_TENANT_HEADER_VALUE__", tenant_header_value
+    ).replace(
+        "__GEOLIBRE_USER_HEADER_VALUE__", user_header_value
+    ).replace(
+        "__GEOLIBRE_ROLES_HEADER_VALUE__", roles_header_value
+    ).replace(
         "__GEOLIBRE_COLLAB_CONNECT_SRC__", collab_src
     ).replace(
         "__GEOLIBRE_CLERK_SCRIPT_SRC__", clerk_src
@@ -647,6 +694,9 @@ if [ "${GEOLIBRE_DISABLE_SIDECAR:-0}" = "1" ]; then
   echo "Sidecar disabled: GEOLIBRE_DISABLE_SIDECAR=1."
 elif [ "$SIDECAR_START" = "1" ]; then
   echo "Sidecar starting: deployment capabilities permit sidecar routes."
+  if [ -n "${GEOLIBRE_TRUSTED_USER_HEADER:-}" ] && [ -z "${GEOLIBRE_IDENTITY_JWT_SECRET:-}" ]; then
+    export GEOLIBRE_TRUST_IDENTITY_HEADERS=1
+  fi
   python -m uvicorn geolibre_server.app.main:app \
     --host 127.0.0.1 --port 8765 &
 else

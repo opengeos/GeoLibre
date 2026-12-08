@@ -4,6 +4,7 @@
 import type { CogLayerControlOptions, PrintTheme } from "maplibre-gl-components";
 
 const GUI_PANEL_VIEWPORT_MARGIN = 16;
+const MAP_CONTAINER_SELECTOR = ".maplibregl-map, .cesium-widget";
 // Poll interval / cap for re-measuring a just-expanded GUI panel while its
 // layout settles (see constrainGuiPanelToViewport).
 const GUI_PANEL_SETTLE_INTERVAL_MS = 100;
@@ -25,7 +26,7 @@ export function constrainGuiPanelToViewport(panelSelector: string): void {
     // Measuring against window.innerHeight would let a tall panel (e.g. a
     // many-class legend) run under the status bar. Fall back to the window if
     // the panel isn't inside a map for some reason.
-    const mapEl = panel.closest<HTMLElement>(".maplibregl-map");
+    const mapEl = panel.closest<HTMLElement>(MAP_CONTAINER_SELECTOR);
     const mapRect = mapEl?.getBoundingClientRect();
     const viewportBottom = mapRect ? mapRect.bottom : window.innerHeight;
     const viewportRight = mapRect ? mapRect.right : window.innerWidth;
@@ -58,7 +59,7 @@ export function constrainGuiPanelToViewport(panelSelector: string): void {
     const panel = document.querySelector<HTMLElement>(panelSelector);
     if (!panel) return;
     const rect = panel.getBoundingClientRect();
-    const mapRect = panel.closest<HTMLElement>(".maplibregl-map")?.getBoundingClientRect();
+    const mapRect = panel.closest<HTMLElement>(MAP_CONTAINER_SELECTOR)?.getBoundingClientRect();
     // apply() constrains width as well as height, so the settle key tracks both
     // axes: the panel's top-left corner and the map's bottom-right edge. A shift
     // on either axis re-caps.

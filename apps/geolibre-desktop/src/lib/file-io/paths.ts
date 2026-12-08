@@ -11,6 +11,17 @@ export function browserSafeFileName(path: string): string {
   return localFileName(path) || "project.geolibre";
 }
 
+/** Whether a mobile source uses the managed document-copy layout (display wording only). */
+export function isImportedDocumentCopyPath(path: string | undefined): boolean {
+  return (
+    typeof path === "string" &&
+    path.startsWith("/") &&
+    /\/(?:files|Library\/Application Support\/org\.geolibre\.app)\/picked-documents\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/data\/[^/]+$/i.test(
+      path,
+    )
+  );
+}
+
 /** Project extension handled as a workspace switch by drag-and-drop. */
 export function isGeoLibreProjectFileName(path: string): boolean {
   const name = browserSafeFileName(path).toLowerCase();
@@ -22,17 +33,20 @@ export function isGeoLibreProjectFileName(path: string): boolean {
  * limited to `.geolibre` / `.geolibre.json`, so a name such as
  * `map.geolibre_bis.json` would save fine and then refuse to reopen. A trailing
  * `.json` is replaced by `.geolibre.json`; any other name gets it appended.
+ * Android document URIs identify provider records, not filenames. Preserve
+ * them verbatim so the save picker's write grant remains valid.
  *
  * @param path - The path chosen in the save dialog.
- * @returns The path, ending in a recognized GeoLibre project extension.
+ * @returns The unchanged document URI or a path with a project extension.
  */
 export function ensureGeoLibreProjectExtension(path: string): string {
+  if (/^content:\/\//i.test(path)) return path;
   if (isGeoLibreProjectFileName(path)) return path;
   return `${path.replace(/\.json$/i, "")}.geolibre.json`;
 }
 
 export const SHAPEFILE_SIDECAR_EXTENSIONS = ["dbf", "shx", "prj", "cpg"];
-// SYNC: RESTORABLE_VECTOR_EXTENSIONS in src-tauri/src/lib.rs must list the same
+// SYNC: RESTORABLE_VECTOR_EXTENSIONS in src-tauri/src/local_files.rs must list the same
 // extensions, or a format added here would be rejected by the Rust restore
 // guard on every project reopen (the bug this PR fixes). Grep "SYNC:" to find
 // the partner list.

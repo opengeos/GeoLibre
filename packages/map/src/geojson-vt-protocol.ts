@@ -50,7 +50,11 @@ interface RegistryEntry {
   index: TileIndex | null;
   /** Settles once the worker has been sent everything it needs to build. */
   posted: Promise<void> | null;
+  /** Maps/owners currently referencing this layer's tile index. */
+  owners: Set<object>;
 }
+
+const DEFAULT_OWNER = {};
 
 // Keyed by layer id. Module-level rather than on the Zustand record because tile
 // indexes are large, non-serializable objects that must not enter app state or
@@ -169,8 +173,14 @@ export class TileWorkerHost {
   }
 
   /**
-   * Send geometry buffers once, then clone row properties and IDs in yielding
-   * chunks. The store owns the buffers, so they must not be detached.
+   * Send a {@link GeoArrowBatch} to the tiling worker.
+   *
+   * Columnar batches (`batch.columns` without row-oriented `batch.properties`)
+   * are posted in a single binary message via structured cloning (deliberately
+   * without a transfer list so typed arrays held in `VectorDatasetRegistry` or
+   * inline fallback storage are not detached on the main thread). Legacy batches
+   * carrying `batch.properties` send geometry buffers first and then clone row
+   * properties/IDs in yielding chunks.
    */
   async buildBinary(
     layerId: string,
@@ -180,21 +190,27 @@ export class TileWorkerHost {
     isCurrent: () => boolean,
   ): Promise<void> {
     if (!isCurrent()) return;
+    if (batch.columns && !batch.properties && !batch.featureIds) {
+      this.post({ type: "binary", layerId, generation, options, batch });
+      return;
+    }
     const { properties, featureIds, ...geometry } = batch;
     if (!this.post({ type: "binary-begin", layerId, generation, options, batch: geometry })) return;
-    for (let start = 0; start < batch.featureCount; start += TILE_WORKER_CHUNK_FEATURES) {
-      if (
-        !this.post({
-          type: "binary-properties",
-          layerId,
-          generation,
-          properties: properties?.slice(start, start + TILE_WORKER_CHUNK_FEATURES),
-          featureIds: featureIds?.slice(start, start + TILE_WORKER_CHUNK_FEATURES),
-        })
-      )
-        return;
-      await yieldToEventLoop();
-      if (!isCurrent()) return;
+    if (properties || featureIds) {
+      for (let start = 0; start < batch.featureCount; start += TILE_WORKER_CHUNK_FEATURES) {
+        if (
+          !this.post({
+            type: "binary-properties",
+            layerId,
+            generation,
+            properties: properties?.slice(start, start + TILE_WORKER_CHUNK_FEATURES),
+            featureIds: featureIds?.slice(start, start + TILE_WORKER_CHUNK_FEATURES),
+          })
+        )
+          return;
+        await yieldToEventLoop();
+        if (!isCurrent()) return;
+      }
     }
     this.post({ type: "build", layerId, generation });
   }
@@ -309,6 +325,7 @@ export function registerGeoJsonVtSource(
   layerId: string,
   data: GeoJSON.FeatureCollection | GeoArrowBatch,
   options: GeoJsonVtSourceOptions,
+  owner: object = DEFAULT_OWNER,
 ): boolean {
   const isBinary = isGeoArrowBatch(data);
   const existing = registry.get(layerId);
@@ -318,7 +335,13 @@ export function registerGeoJsonVtSource(
     existing.cluster === options.cluster &&
     existing.clusterRadius === options.clusterRadius &&
     existing.clusterMaxZoom === options.clusterMaxZoom;
-  if (unchanged) return false;
+  if (unchanged) {
+    existing.owners.add(owner);
+    return false;
+  }
+
+  const owners = existing ? new Set(existing.owners) : new Set<object>();
+  owners.add(owner);
 
   const worker = getTileWorker();
   if (!worker) {
@@ -330,6 +353,7 @@ export function registerGeoJsonVtSource(
       ...options,
       index,
       posted: null,
+      owners,
     });
     return true;
   }
@@ -338,6 +362,7 @@ export function registerGeoJsonVtSource(
     ...options,
     index: null,
     posted: null,
+    owners,
   };
   registry.set(layerId, entry);
   const generation = ++buildGeneration;
@@ -367,9 +392,15 @@ export function registerGeoJsonVtSource(
   return true;
 }
 
-/** Drop a layer's tile index. Safe to call when none is registered. */
-export function unregisterGeoJsonVtSource(layerId: string): void {
-  if (!registry.delete(layerId)) return;
+/** Drop a layer's tile index (or release one map's reference in split-pane mode). */
+export function unregisterGeoJsonVtSource(layerId: string, owner?: object): void {
+  const existing = registry.get(layerId);
+  if (!existing) return;
+  if (owner !== undefined) {
+    existing.owners.delete(owner);
+    if (existing.owners.size > 0) return;
+  }
+  registry.delete(layerId);
   if (!tileWorker) return;
   if (registry.size === 0) {
     // Nothing left to tile: free the worker and the copies it holds.
@@ -378,6 +409,17 @@ export function unregisterGeoJsonVtSource(layerId: string): void {
     host.terminate();
   } else {
     tileWorker.drop(layerId);
+  }
+}
+
+/** Release every GeoJSON-VT source owned by a map being destroyed. */
+export function unregisterAllGeoJsonVtSourcesForOwner(owner: object): void {
+  const ownedLayerIds: string[] = [];
+  for (const [layerId, entry] of registry) {
+    if (entry.owners.has(owner)) ownedLayerIds.push(layerId);
+  }
+  for (const layerId of ownedLayerIds) {
+    unregisterGeoJsonVtSource(layerId, owner);
   }
 }
 
@@ -420,15 +462,20 @@ async function geojsonVtProtocolHandler(
     // Wait for the layer's features to reach the worker, so the tile is cut
     // from this build rather than an earlier one.
     await entry.posted;
-    if (signal?.aborted) return empty;
+    if (signal?.aborted || registry.get(layerId) !== entry) return empty;
     const data = await worker.requestTile(layerId, z, x, y, signal);
+    // If the layer was removed or replaced while the tile was in flight (e.g.
+    // unregisterGeoJsonVtSource terminated the worker, or a new registration
+    // superseded this entry), discard stale worker data and do not fall back to
+    // building a synchronous index on the main thread for the stale entry.
+    if (registry.get(layerId) !== entry) return empty;
     if (data) return { data };
-    // The worker failed: tile this layer here from now on.
+    // The worker failed while the entry is still live: tile here from now on.
   }
 
   // MapLibre cancels tiles scrolled off-screen; skip the CPU-heavy encode when
-  // the request was already aborted (the result would be discarded anyway).
-  if (signal?.aborted) return empty;
+  // the request was already aborted or the entry is no longer active.
+  if (signal?.aborted || registry.get(layerId) !== entry) return empty;
   entry.index ??= entry.batchRef
     ? buildTileIndexFromBinary(entry.batchRef, entry)
     : entry.geojsonRef

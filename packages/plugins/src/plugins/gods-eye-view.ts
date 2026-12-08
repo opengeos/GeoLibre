@@ -1,3 +1,7 @@
+import { godsEyeViewRuntime } from "../builtin-plugin-panels";
+import { GODS_EYE_VIEW_PLUGIN_ID } from "../plugin-ids";
+export { GODS_EYE_VIEW_PLUGIN_ID } from "../plugin-ids";
+import { builtInPluginProperties } from "../builtin-plugin-metadata";
 import { createCzmlLayer, useAppStore } from "@geolibre/core";
 import type { CesiumSceneHandle } from "@geolibre/map";
 import type { GeoLibreAppAPI, GeoLibrePlugin, GeoLibrePluginCredentials } from "../types";
@@ -34,7 +38,15 @@ import {
   viewportQueryBounds,
 } from "./gods-eye-view-viewport-feeds";
 import { OVERPASS_REQUEST_TIMEOUT_MS } from "./osm-downloader-api";
-import { fetchMilitaryFlightsCzml, fetchOpenSkyCzml } from "./gods-eye-view-aircraft-feeds";
+import {
+  AIRCRAFT_MODEL_ALL_LIMIT,
+  AIRCRAFT_MODEL_PROXIMITY_LIMIT,
+  type AircraftModelMode,
+  fetchMilitaryFlightsCzml,
+  fetchOpenSkyCzml,
+  selectNearestAircraftIds,
+  viewportCenter,
+} from "./gods-eye-view-aircraft-feeds";
 import {
   CCTV_MAX_VIEW_SPAN_DEGREES,
   CCTV_PREVIEW_MODES,
@@ -57,8 +69,8 @@ import {
   AisStreamClient,
   vesselsToCzml,
 } from "./gods-eye-view-vessel-feeds";
+import { withSelectChevron } from "../panel-dom";
 
-export const GODS_EYE_VIEW_PLUGIN_ID = "gods-eye-view";
 export const GODS_EYE_VIEW_EARTHQUAKES_FLAG = "godsEyeViewEarthquakes";
 export const GODS_EYE_VIEW_SATELLITES_FLAG = "godsEyeViewSatellites";
 export const GODS_EYE_VIEW_DENSE_SATELLITES_FLAG = "godsEyeViewDenseSatellites";
@@ -176,6 +188,26 @@ const RADIO_CATEGORY_LABELS: Record<RadioCategory, readonly [key: string, fallba
   other: ["panel.godsEyeView.options.radioCategories.other", "Other"],
 };
 
+const AIRCRAFT_MODEL_OPTION: FeedOptionDescriptor = {
+  id: "models",
+  label: ["panel.godsEyeView.options.flightModels", "3D models"],
+  choices: [
+    {
+      value: "off" satisfies AircraftModelMode,
+      label: ["panel.godsEyeView.options.flightModelsOff", "Off (markers only)"],
+    },
+    {
+      value: "proximity" satisfies AircraftModelMode,
+      label: ["panel.godsEyeView.options.flightModelsProximity", "Nearest"],
+    },
+    {
+      value: "all" satisfies AircraftModelMode,
+      label: ["panel.godsEyeView.options.flightModelsAll", "All"],
+    },
+  ],
+  defaultValue: "off" satisfies AircraftModelMode,
+};
+
 /**
  * The complete contract for every feed.
  *
@@ -193,7 +225,15 @@ const FEED_DESCRIPTORS = {
     timeoutMs: 20_000,
     flag: GODS_EYE_VIEW_FLIGHTS_FLAG,
     defaultEnabled: false,
-    fetch: ({ signal, window, bounds }) => fetchOpenSkyCzml(window, { signal, bounds }),
+    options: [AIRCRAFT_MODEL_OPTION],
+    viewportKey: (bounds) => aircraftViewportKey("flights", bounds),
+    hasQueryableViewport: () => false,
+    fetch: ({ signal, window, bounds, options }) =>
+      fetchOpenSkyCzml(window, {
+        signal,
+        bounds,
+        modelMode: options.models as AircraftModelMode,
+      }),
   },
   militaryFlights: {
     group: "movement",
@@ -203,7 +243,15 @@ const FEED_DESCRIPTORS = {
     timeoutMs: 20_000,
     flag: GODS_EYE_VIEW_MILITARY_FLIGHTS_FLAG,
     defaultEnabled: false,
-    fetch: ({ signal, window, bounds }) => fetchMilitaryFlightsCzml(window, { signal, bounds }),
+    options: [AIRCRAFT_MODEL_OPTION],
+    viewportKey: (bounds) => aircraftViewportKey("militaryFlights", bounds),
+    hasQueryableViewport: () => false,
+    fetch: ({ signal, window, bounds, options }) =>
+      fetchMilitaryFlightsCzml(window, {
+        signal,
+        bounds,
+        modelMode: options.models as AircraftModelMode,
+      }),
   },
   satellites: {
     group: "movement",
@@ -629,6 +677,41 @@ function cctvPreviewMode(): CctvPreviewMode {
   return feedOptions("cctv").previews as CctvPreviewMode;
 }
 
+function aircraftModelMode(feed: "flights" | "militaryFlights"): AircraftModelMode {
+  return feedOptions(feed).models as AircraftModelMode;
+}
+
+function aircraftViewportKey(
+  feed: "flights" | "militaryFlights",
+  bounds: FeedFetchContext["bounds"],
+): string {
+  const mode = aircraftModelMode(feed);
+  if (mode === "off" || !bounds) return mode;
+  const features = ownedLayer(feed)?.geojson?.features;
+  if (!features) {
+    const [centerLon, centerLat] = viewportCenter(bounds);
+    return `${mode}:${Math.round(centerLon)},${Math.round(centerLat)}`;
+  }
+  const limit = mode === "proximity" ? AIRCRAFT_MODEL_PROXIMITY_LIMIT : AIRCRAFT_MODEL_ALL_LIMIT;
+  // When every aircraft in the snapshot fits within the mode's model cap,
+  // panning cannot change which entities receive 3D models.
+  if (features.length <= limit) return mode;
+  // Key directly on the sorted set of nearest aircraft IDs so sub-degree pans
+  // that change the selected 3D-model set always trigger a redraw, while pans
+  // that keep the exact same selection skip unnecessary rebuilds.
+  const points: Array<{ id: string; longitude: number; latitude: number }> = [];
+  for (const feature of features) {
+    if (feature.geometry.type !== "Point") continue;
+    const id = feature.id === undefined ? null : String(feature.id);
+    const [longitude, latitude] = feature.geometry.coordinates;
+    if (id && Number.isFinite(longitude) && Number.isFinite(latitude)) {
+      points.push({ id, longitude, latitude });
+    }
+  }
+  const selectedIds = selectNearestAircraftIds(points, mode, bounds).sort();
+  return `${mode}:${selectedIds.join(",")}`;
+}
+
 function feedName(feed: FeedId): string {
   const [key, fallback] = FEED_DESCRIPTORS[feed].label;
   return translate(key, fallback);
@@ -885,12 +968,12 @@ async function refreshFeed(feed: FeedId, force = true): Promise<void> {
       options,
     });
     if (generation !== state.generation || !state.enabled) return;
-    const updatedAt = new Date();
-    upsertLayer(feed, payload, updatedAt);
+    const snapshotAt = payload.fetchedAt ?? new Date();
+    upsertLayer(feed, payload, snapshotAt);
     if (descriptor.ownsClockWindow) applyFeedClockWindow(window);
-    state.lastUpdated = updatedAt;
+    state.lastUpdated = snapshotAt;
     state.retryAfter = 0;
-    state.lastViewportKey = viewportKey;
+    state.lastViewportKey = descriptor.viewportKey?.(bounds, zoom) ?? viewportKey;
     state.lastOptionsKey = optionsKey;
     if (feed === "satellites") syncDenseCatalog();
   } catch (error) {
@@ -1107,7 +1190,7 @@ function speedRow(): HTMLElement {
   label.htmlFor = "gods-eye-view-speed";
   label.textContent = translate("panel.godsEyeView.speed", "Speed");
   label.style.cssText = "font-weight:600";
-  const select = document.createElement("select");
+  const select = withSelectChevron(document.createElement("select"));
   select.id = "gods-eye-view-speed";
   select.disabled = !cesiumRef;
   for (const option of SPEED_OPTIONS) {
@@ -1138,7 +1221,7 @@ function optionRow(feed: FeedId, option: FeedOptionDescriptor): HTMLElement {
   label.htmlFor = id;
   label.textContent = translate(...option.label);
   label.style.cssText = "font-size:11px;color:hsl(var(--muted-foreground))";
-  const select = document.createElement("select");
+  const select = withSelectChevron(document.createElement("select"));
   select.id = id;
   select.disabled = !cesiumRef;
   const current = feedOptions(feed)[option.id];
@@ -1598,17 +1681,15 @@ function deactivate(): void {
 }
 
 export const godsEyeViewPlugin: GeoLibrePlugin = {
-  id: GODS_EYE_VIEW_PLUGIN_ID,
-  name: "God's Eye View",
-  version: "0.2.0",
-  activeByDefault: false,
+  ...builtInPluginProperties("gods-eye-view"),
+
   // Every 2D engine, not just MapLibre: `engines` decides whether the Plugins
   // menu entry can be toggled at all, so leaving Mapbox and ArcGIS out greyed
   // the panel out on those renderers and put the "switch to the 3D globe" note
   // behind the very door it was written to open. The feeds still render only on
   // the globe — `activate` handles having no primary Cesium scene — which is
   // the same split `flight-simulator.ts` declares.
-  engines: ["cesium", "maplibre", "mapbox", "arcgis"],
+
   activate,
   deactivate,
   // The host drops plugin settings that are not strictly JSON-compatible, so
@@ -1638,3 +1719,5 @@ export const godsEyeViewPlugin: GeoLibrePlugin = {
     return true;
   },
 };
+
+godsEyeViewRuntime.reattach = reattachGodsEyeView;

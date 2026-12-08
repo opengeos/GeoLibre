@@ -1,4 +1,4 @@
-import type { GeoLibreLayer } from "@geolibre/core";
+import { getLayerFieldNames, materializeLayerGeoJson, type GeoLibreLayer } from "@geolibre/core";
 import type { Feature, FeatureCollection, Geometry } from "geojson";
 import {
   DuckDBDataProtocol,
@@ -16,18 +16,35 @@ import {
   resetSqlDatabase,
   rowsFromResult,
 } from "./duckdb-vector-loader";
-import { GDAL_AUTO_FID_COLUMN, isAutoFidColumn, stripAutoFidColumn } from "./duckdb-geometry";
+import {
+  GDAL_AUTO_FID_COLUMN,
+  caseInsensitiveKeyRenames,
+  isAutoFidColumn,
+  prepareGeoJsonForStRead,
+} from "./duckdb-geometry";
 import { collectQueryDataSources } from "./sql-data-sources";
 import { maskSqlLiterals, resolveCloudUrls } from "./sql-cloud-urls";
 
 // Moved to sql-cloud-urls.ts (no DuckDB import, so node tests can load them);
 // re-exported so existing call sites keep one import path.
 export { maskSqlLiterals, resolveCloudUrls, rewriteCloudUrls } from "./sql-cloud-urls";
-import { assignTableNames, type SqlWorkspaceTable } from "./sql-table-names";
+import {
+  assignTableNames,
+  isLayerDataError,
+  withRegistrationFailures,
+  type SqlLayerRegistrationFailure,
+  type SqlWorkspaceTable,
+} from "./sql-table-names";
 
 // Table naming lives in sql-table-names.ts (no DuckDB import) so the assistant
 // can reuse it; re-exported here so existing call sites keep one import path.
-export { assignTableNames, previewLayerTables, type SqlWorkspaceTable } from "./sql-table-names";
+export {
+  assignTableNames,
+  previewLayerTables,
+  withRegistrationFailures,
+  type SqlLayerRegistrationFailure,
+  type SqlWorkspaceTable,
+} from "./sql-table-names";
 
 // Hidden column appended to the user's query so geometry can be returned as
 // GeoJSON for the "Add as layer" / export paths without disturbing the columns
@@ -64,6 +81,184 @@ const BARE_SOURCE_PATTERN =
 // any URL) means a URL inside an unrelated string literal is never rewritten.
 const REMOTE_READER_ARG_PATTERN =
   /\b(read_parquet|parquet_scan|read_csv_auto|read_csv|read_json_auto|read_json|read_ndjson_auto|read_ndjson)\s*\(\s*'(https?:\/\/[^']+)'/gi;
+
+// Broader guard for automatic/reactive queries (`allowExternalAccess: false`):
+// tokenizes SQL outside comments and string literals so plain string constants
+// like `SELECT 'from https://example.org'` are not false positives, while
+// remote URIs passed to reader functions (`ST_Read`, `read_*`, `parquet_scan`,
+// including array/nested arguments) or directly after `FROM`/`JOIN` are caught.
+const REMOTE_URI_SCHEME_RE = /(?:https?|s3|gs|az|abfss?|hf):\/\/|\/vsicurl\//i;
+const EXTERNAL_READER_FN_RE = /^(?:st_read|read_[a-z0-9_]+|parquet_scan)$/i;
+
+type SqlScanToken =
+  | { kind: "word"; value: string }
+  | { kind: "string"; value: string }
+  | { kind: "lparen" }
+  | { kind: "rparen" }
+  | { kind: "other"; value: string };
+
+function tokenizeSqlForExternalCheck(sql: string): SqlScanToken[] {
+  const tokens: SqlScanToken[] = [];
+  let i = 0;
+  const n = sql.length;
+  while (i < n) {
+    const ch = sql[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === "-" && sql[i + 1] === "-") {
+      i += 2;
+      while (i < n && sql[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && sql[i + 1] === "*") {
+      i += 2;
+      while (i + 1 < n && !(sql[i] === "*" && sql[i + 1] === "/")) i += 1;
+      i = i + 1 < n ? i + 2 : n;
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      let text = "";
+      while (i < n) {
+        if (sql[i] === "'" && sql[i + 1] === "'") {
+          text += "'";
+          i += 2;
+        } else if (sql[i] === "'") {
+          i += 1;
+          break;
+        } else {
+          text += sql[i];
+          i += 1;
+        }
+      }
+      tokens.push({ kind: "string", value: text });
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      let text = "";
+      while (i < n) {
+        if (sql[i] === '"' && sql[i + 1] === '"') {
+          text += '"';
+          i += 2;
+        } else if (sql[i] === '"') {
+          i += 1;
+          break;
+        } else {
+          text += sql[i];
+          i += 1;
+        }
+      }
+      tokens.push({ kind: "word", value: text });
+      continue;
+    }
+    if (ch === "(") {
+      tokens.push({ kind: "lparen" });
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      tokens.push({ kind: "rparen" });
+      i += 1;
+      continue;
+    }
+    if (/[A-Za-z0-9_/:.?&=%+-]/.test(ch)) {
+      let end = i + 1;
+      while (end < n && /[A-Za-z0-9_/:.?&=%+-]/.test(sql[end])) end += 1;
+      tokens.push({ kind: "word", value: sql.slice(i, end) });
+      i = end;
+      continue;
+    }
+    tokens.push({ kind: "other", value: ch });
+    i += 1;
+  }
+  return tokens;
+}
+
+const FROM_LIST_END_KEYWORDS = new Set([
+  "where",
+  "group",
+  "having",
+  "order",
+  "limit",
+  "offset",
+  "fetch",
+  "union",
+  "intersect",
+  "except",
+  "qualify",
+  "window",
+  "values",
+  "set",
+  "on",
+  "using",
+  "inner",
+  "left",
+  "right",
+  "full",
+  "cross",
+  "natural",
+  "join",
+  "semi",
+  "anti",
+  "returning",
+]);
+
+/** @internal Exported for tests. */
+export function statementHasExternalSource(sql: string): boolean {
+  const tokens = tokenizeSqlForExternalCheck(sql);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok.kind !== "word") continue;
+    const lower = tok.value.toLowerCase();
+    if (lower === "from" || lower === "join") {
+      // Inspect every relation in the FROM/JOIN list (including comma-joined
+      // relations like `FROM local_table, 'https://example.org/data.csv'`).
+      let depth = 0;
+      for (let j = i + 1; j < tokens.length; j += 1) {
+        const next = tokens[j];
+        if (next.kind === "lparen") {
+          depth += 1;
+          continue;
+        }
+        if (next.kind === "rparen") {
+          if (depth === 0) break;
+          depth -= 1;
+          continue;
+        }
+        if (depth > 0) continue;
+        if (next.kind === "other" && next.value === ";") break;
+        if (next.kind === "word" && FROM_LIST_END_KEYWORDS.has(next.value.toLowerCase())) break;
+        if (
+          (next.kind === "string" || next.kind === "word") &&
+          REMOTE_URI_SCHEME_RE.test(next.value)
+        ) {
+          return true;
+        }
+      }
+    }
+    // Check the unqualified function name so schema-qualified calls like
+    // `main.read_csv(...)` or `system.main.read_parquet(...)` are also caught.
+    const fnName = tok.value.split(".").pop() ?? tok.value;
+    if (EXTERNAL_READER_FN_RE.test(fnName) && tokens[i + 1]?.kind === "lparen") {
+      let depth = 1;
+      for (let j = i + 2; j < tokens.length && depth > 0; j += 1) {
+        const inner = tokens[j];
+        if (inner.kind === "lparen") depth += 1;
+        else if (inner.kind === "rparen") depth -= 1;
+        else if (
+          (inner.kind === "string" || inner.kind === "word") &&
+          REMOTE_URI_SCHEME_RE.test(inner.value)
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
 
 // Public sample dataset used both by the dialog's example queries and as the
 // pre-spatial HTTP warm-up read. A pre-spatial remote read_parquet is what
@@ -125,11 +320,18 @@ const COLUMN_SCAN_FEATURE_LIMIT = 50;
  * @param layers Current app layers; those without `geojson` are skipped.
  * @param geometryColumn The geometry column name the active engine registers
  *   (`geom` for DuckDB/PGlite, `geometry` for Sedona). Defaults to `geom`.
+ * @param renameCaseDuplicates Whether the engine renames property names that
+ *   repeat another ignoring case (`name` next to `NAME` becomes `name_1`), as
+ *   DuckDB registration does. Defaults to true; PGlite keeps them distinct.
+ *   The renames come from the scanned features only, so a clashing casing that
+ *   first appears past the scan limit can make a completion name differ from
+ *   the registered one; the query itself is unaffected.
  * @returns Table name and its column names, in the same naming as registration.
  */
 export function previewLayerColumns(
-  layers: GeoLibreLayer[],
+  layers: readonly Pick<GeoLibreLayer, "id" | "name" | "geojson">[],
   geometryColumn: string = DEFAULT_LAYER_GEOMETRY_COLUMN,
+  renameCaseDuplicates = true,
 ): SqlWorkspaceTableColumns[] {
   return assignTableNames(layers).map(({ layer, tableName }) => {
     const seen = new Set<string>();
@@ -137,13 +339,22 @@ export function previewLayerColumns(
     // property already provides it under different casing (e.g. "GEOM").
     const seenLower = new Set<string>();
     const columns: string[] = [];
-    const features = layer.geojson?.features ?? [];
-    for (const feature of features.slice(0, COLUMN_SCAN_FEATURE_LIMIT)) {
-      const properties = feature.properties;
-      if (!properties) continue;
-      for (const key of Object.keys(properties)) {
-        // Skip GDAL's synthetic FID: it is dropped from registered layers, so
-        // offering it as a completion would only mislead.
+    const features = layer.geojson?.features;
+    if (features) {
+      for (const feature of features.slice(0, COLUMN_SCAN_FEATURE_LIMIT)) {
+        const properties = feature.properties;
+        if (!properties) continue;
+        for (const key of Object.keys(properties)) {
+          // Skip GDAL's synthetic FID: it is dropped from registered layers, so
+          // offering it as a completion would only mislead.
+          if (isAutoFidColumn(key) || seen.has(key)) continue;
+          seen.add(key);
+          seenLower.add(key.toLowerCase());
+          columns.push(key);
+        }
+      }
+    } else {
+      for (const key of getLayerFieldNames(layer, COLUMN_SCAN_FEATURE_LIMIT)) {
         if (isAutoFidColumn(key) || seen.has(key)) continue;
         seen.add(key);
         seenLower.add(key.toLowerCase());
@@ -153,7 +364,9 @@ export function previewLayerColumns(
     if (!seenLower.has(geometryColumn.toLowerCase())) {
       columns.push(geometryColumn);
     }
-    return { tableName, columns };
+    if (!renameCaseDuplicates) return { tableName, columns };
+    const renames = caseInsensitiveKeyRenames(columns);
+    return { tableName, columns: columns.map((column) => renames.get(column) ?? column) };
   });
 }
 
@@ -176,6 +389,9 @@ export function previewLayerColumns(
  * @param filePrefix Per-run prefix applied to every registered VFS file name.
  * @param registeredFiles Optional accumulator; each created file name is pushed
  *   as it is registered so the caller can clean up even if a later layer throws.
+ * @param failures Optional accumulator for layers DuckDB could not load. A
+ *   layer that fails is skipped rather than failing every query, so one bad
+ *   layer cannot break queries that never touch it (issue #3514).
  * @returns The registered tables in registration order.
  */
 export async function registerLayerTables(
@@ -184,23 +400,37 @@ export async function registerLayerTables(
   layers: GeoLibreLayer[],
   filePrefix: string,
   registeredFiles?: string[],
+  failures?: SqlLayerRegistrationFailure[],
 ): Promise<SqlWorkspaceTable[]> {
   const registered: SqlWorkspaceTable[] = [];
 
   for (const { layer, tableName } of assignTableNames(layers)) {
-    // assignTableNames already filters out layers without geojson; this guard
-    // narrows the optional `layer.geojson` to FeatureCollection for the call
-    // below (TypeScript does not carry the filter's narrowing across functions).
-    if (!layer.geojson) continue;
+    const geojson = materializeLayerGeoJson(layer);
+    if (!geojson) continue;
     const fileName = `${filePrefix}__${tableName}.geojson`;
-    await db.registerFileText(fileName, JSON.stringify(stripAutoFidColumn(layer.geojson)));
+    // Drop GDAL's reserved OGC_FID and rename case-only duplicate property
+    // names (DuckDB columns are case-insensitive), either of which would make
+    // ST_Read fail with a duplicate-column binder error (issues #499, #3514).
+    await db.registerFileText(fileName, JSON.stringify(prepareGeoJsonForStRead(geojson)));
     // Track immediately after registration so a failure in the CREATE TABLE
     // below still leaves this file in the cleanup list.
     registeredFiles?.push(fileName);
-    await connection.query(
-      `CREATE OR REPLACE TEMP TABLE ${quoteIdentifier(tableName)} AS ` +
-        `SELECT * FROM ST_Read(${quoteSqlString(fileName)})`,
-    );
+    try {
+      await connection.query(
+        `CREATE OR REPLACE TEMP TABLE ${quoteIdentifier(tableName)} AS ` +
+          `SELECT * FROM ST_Read(${quoteSqlString(fileName)})`,
+      );
+    } catch (error) {
+      // Skip only errors about this layer's data; anything else (out of
+      // memory, a poisoned instance, an interrupt) must still fail the query.
+      if (!failures || !isLayerDataError(error)) throw error;
+      failures.push({
+        tableName,
+        layerName: layer.name,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      continue;
+    }
     registered.push({ tableName, layerName: layer.name });
   }
 
@@ -500,7 +730,24 @@ export function rowsToFeatureCollection(
  * @returns Columns, rows, row count, geometry column name, and GeoJSON result.
  * @throws Whatever DuckDB throws for invalid SQL (surfaced to the caller).
  */
-export async function runSqlQuery(sql: string, layers: GeoLibreLayer[]): Promise<SqlQueryResult> {
+export interface RunSqlQueryOptions {
+  /**
+   * When false (automatic reactive derivations and unattended scheduled SQL
+   * refreshes), skip cloud-URL resolution and bare file-path rewriting so
+   * queries cannot be rewritten into external file or network readers.
+   */
+  allowExternalAccess?: boolean;
+}
+
+export async function runSqlQuery(
+  sql: string,
+  layers: GeoLibreLayer[],
+  signal?: AbortSignal,
+  options?: RunSqlQueryOptions,
+): Promise<SqlQueryResult> {
+  if (signal?.aborted) {
+    throw new DOMException("Query aborted", "AbortError");
+  }
   // Strip a trailing semicolon and any trailing comment (literal-aware) so the
   // statement can be wrapped in the geometry-detection subquery `... FROM
   // (<sql>) AS ...` without the terminator or a line comment breaking it.
@@ -510,30 +757,48 @@ export async function runSqlQuery(sql: string, layers: GeoLibreLayer[]): Promise
       "Only a single SQL statement is supported. Remove any intermediate semicolons.",
     );
   }
-  // Translate cloud object-store URLs (s3://, gs://, az://) to their public
-  // HTTPS equivalents so they flow through the HTTP range reader pipeline.
-  const withCloudUrls = await resolveCloudUrls(cleaned);
-  // Wrap bare URLs/paths after FROM/JOIN in the matching reader so the
-  // convenient `SELECT * FROM https://…/x.parquet` form runs.
-  const rewritten = rewriteBareSources(withCloudUrls);
+  const allowExternalAccess = options?.allowExternalAccess ?? true;
+  let rewritten = cleaned;
+  let hasRemoteReader = false;
+  if (allowExternalAccess) {
+    // Translate cloud object-store URLs (s3://, gs://, az://) to their public
+    // HTTPS equivalents so they flow through the HTTP range reader pipeline.
+    const withCloudUrls = await resolveCloudUrls(cleaned);
+    if (signal?.aborted) {
+      throw new DOMException("Query aborted", "AbortError");
+    }
+    // Wrap bare URLs/paths after FROM/JOIN in the matching reader so the
+    // convenient `SELECT * FROM https://…/x.parquet` form runs.
+    rewritten = rewriteBareSources(withCloudUrls);
 
-  // Only a query that actually reads a remote source can hit the poisoned-
-  // instance path, so gate the recovery on a real remote reader call (not an
-  // http URL that merely appears in a string literal or WHERE clause).
-  const hasRemoteReader = statementHasRemoteReader(rewritten);
+    // Only a query that actually reads a remote source can hit the poisoned-
+    // instance path, so gate the recovery on a real remote reader call (not an
+    // http URL that merely appears in a string literal or WHERE clause).
+    hasRemoteReader = statementHasRemoteReader(rewritten);
+  } else if (statementHasExternalSource(rewritten)) {
+    throw new Error(
+      "External URL access is disabled for automatic SQL queries; run the query manually in the SQL Workspace to read remote sources.",
+    );
+  }
 
   // Run one attempt, ref-counting the instance so a poison recovery can defer
   // terminating it until no query is still using it.
   const attempt = async (db: AsyncDuckDB): Promise<SqlQueryResult> => {
+    if (signal?.aborted) {
+      throw new DOMException("Query aborted", "AbortError");
+    }
     acquireSqlDatabase(db);
     try {
-      return await runSqlStatementOnce(rewritten, layers, db);
+      return await runSqlStatementOnce(rewritten, layers, db, allowExternalAccess);
     } finally {
       await releaseSqlDatabase(db);
     }
   };
 
   const db = await getSqlDatabase();
+  if (signal?.aborted) {
+    throw new DOMException("Query aborted", "AbortError");
+  }
   try {
     return await attempt(db);
   } catch (error) {
@@ -589,6 +854,7 @@ async function runSqlStatementOnce(
   rewritten: string,
   layers: GeoLibreLayer[],
   db: AsyncDuckDB,
+  allowExternalAccess = true,
 ): Promise<SqlQueryResult> {
   const connection = await db.connect();
   // Per-run prefix so concurrent queries on the shared database do not register
@@ -599,25 +865,22 @@ async function runSqlStatementOnce(
   const registeredFiles: string[] = [];
 
   try {
-    // Register remote URLs as DuckDB file handles so they stream over HTTP
-    // range requests instead of the unreliable in-WASM httpfs path. Done before
-    // loading spatial so the handles can warm up the HTTP read path first.
-    const { statement, readerCalls } = await registerRemoteSources(
-      db,
-      filePrefix,
-      rewritten,
-      registeredFiles,
-    );
-    // Load spatial, warming up the HTTP read path first: duckdb-wasm breaks
-    // remote read_parquet if spatial is loaded before the first remote read. A
-    // single pre-spatial read_parquet initialises the path for all later remote
-    // reads. Warm up with the query's own remote readers (no extra request),
-    // and guarantee at least one read_parquet runs by falling back to a tiny
-    // default parquet when the query has none of its own.
-    const warmups = [...readerCalls];
-    // read_parquet and its alias parquet_scan both initialise the HTTP read
-    // path; only fall back to the default warmup when neither is present.
+    let statement = rewritten;
+    let readerCalls: string[] = [];
+    if (allowExternalAccess) {
+      // Register remote URLs as DuckDB file handles so they stream over HTTP
+      // range requests instead of the unreliable in-WASM httpfs path. Done before
+      // loading spatial so the handles can warm up the HTTP read path first.
+      const remote = await registerRemoteSources(db, filePrefix, rewritten, registeredFiles);
+      statement = remote.statement;
+      readerCalls = remote.readerCalls;
+    }
+    // Load spatial, warming up the HTTP read path first when external access is
+    // permitted: duckdb-wasm breaks remote read_parquet if spatial is loaded
+    // before the first remote read.
+    const warmups = allowExternalAccess ? [...readerCalls] : [];
     if (
+      allowExternalAccess &&
       !warmups.some((call) => call.startsWith("read_parquet") || call.startsWith("parquet_scan"))
     ) {
       warmups.push(`read_parquet(${quoteSqlString(SAMPLE_DATASET_URL)})`);
@@ -627,51 +890,57 @@ async function runSqlStatementOnce(
         await connection.query(`SELECT 1 FROM ${readerCall} LIMIT 0`);
       }
     });
-    await registerLayerTables(db, connection, layers, filePrefix, registeredFiles);
+    const failures: SqlLayerRegistrationFailure[] = [];
+    await registerLayerTables(db, connection, layers, filePrefix, registeredFiles, failures);
+    // A layer that could not be registered is reported only when the query
+    // fails, since a query that never names it should run normally.
+    try {
+      const described = await describeQuery(connection, statement);
+      const geometryColumn = described?.geometryColumn ?? null;
 
-    const described = await describeQuery(connection, statement);
-    const geometryColumn = described?.geometryColumn ?? null;
+      if (geometryColumn) {
+        const geomId = quoteIdentifier(geometryColumn);
+        const hiddenId = quoteIdentifier(GEOMETRY_JSON_COLUMN);
+        // Drop a user column that already uses the reserved hidden name from the
+        // wildcard so appending our own alias cannot raise a duplicate-column
+        // error. EXCLUDE only when present, since DuckDB rejects EXCLUDE of a
+        // missing column.
+        const excludeClause = described?.columnNames.includes(GEOMETRY_JSON_COLUMN)
+          ? ` EXCLUDE (${hiddenId})`
+          : "";
+        const result = await connection.query(
+          `SELECT *${excludeClause} REPLACE (ST_AsText(${geomId}) AS ${geomId}), ` +
+            `ST_AsGeoJSON(${geomId}) AS ${hiddenId} ` +
+            `FROM (${statement}) AS ${quoteIdentifier(SQL_SUBQUERY_ALIAS)}`,
+        );
+        const allColumns = columnNamesFromResult(result);
+        const columns = allColumns.filter((column) => column !== GEOMETRY_JSON_COLUMN);
+        const rawRows = rowsFromResult(result);
+        const geojson = rowsToFeatureCollection(rawRows, geometryColumn);
+        const rows = rawRows.map((row) => normalizeRow(row, columns));
+        return {
+          columns,
+          rows,
+          rowCount: rows.length,
+          geometryColumn,
+          geojson,
+          dataSources: await queryDataSources(connection, statement),
+        };
+      }
 
-    if (geometryColumn) {
-      const geomId = quoteIdentifier(geometryColumn);
-      const hiddenId = quoteIdentifier(GEOMETRY_JSON_COLUMN);
-      // Drop a user column that already uses the reserved hidden name from the
-      // wildcard so appending our own alias cannot raise a duplicate-column
-      // error. EXCLUDE only when present, since DuckDB rejects EXCLUDE of a
-      // missing column.
-      const excludeClause = described?.columnNames.includes(GEOMETRY_JSON_COLUMN)
-        ? ` EXCLUDE (${hiddenId})`
-        : "";
-      const result = await connection.query(
-        `SELECT *${excludeClause} REPLACE (ST_AsText(${geomId}) AS ${geomId}), ` +
-          `ST_AsGeoJSON(${geomId}) AS ${hiddenId} ` +
-          `FROM (${statement}) AS ${quoteIdentifier(SQL_SUBQUERY_ALIAS)}`,
-      );
-      const allColumns = columnNamesFromResult(result);
-      const columns = allColumns.filter((column) => column !== GEOMETRY_JSON_COLUMN);
-      const rawRows = rowsFromResult(result);
-      const geojson = rowsToFeatureCollection(rawRows, geometryColumn);
-      const rows = rawRows.map((row) => normalizeRow(row, columns));
+      const result = await connection.query(statement);
+      const columns = columnNamesFromResult(result);
+      const rows = rowsFromResult(result).map((row) => normalizeRow(row, columns));
       return {
         columns,
         rows,
         rowCount: rows.length,
-        geometryColumn,
-        geojson,
-        dataSources: await queryDataSources(connection, statement),
+        geometryColumn: null,
+        geojson: null,
       };
+    } catch (error) {
+      throw withRegistrationFailures(error, failures);
     }
-
-    const result = await connection.query(statement);
-    const columns = columnNamesFromResult(result);
-    const rows = rowsFromResult(result).map((row) => normalizeRow(row, columns));
-    return {
-      columns,
-      rows,
-      rowCount: rows.length,
-      geometryColumn: null,
-      geojson: null,
-    };
   } finally {
     await connection.close();
     // The table data is materialised by CREATE TABLE, so the registered GeoJSON

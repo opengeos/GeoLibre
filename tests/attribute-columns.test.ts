@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
+import {
+  DEFAULT_LAYER_STYLE,
+  excludeHiddenFieldsFromGeojson,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import {
   addColumn,
+  attributeValuesMatchQuery,
   deleteColumn,
   getColumnSettings,
   hiddenColumns,
@@ -198,6 +203,21 @@ describe("renameColumn (destructive)", () => {
     );
   });
 
+  it("moves an excluded field's flag to the new name so exports keep stripping it", () => {
+    const layer = makeLayer({ fieldVisibility: { pop: "excluded", area: "hidden" } });
+    const patch = renameColumn(layer, DISCOVERED, "pop", "Population");
+    assert.deepEqual(patch?.fieldVisibility, { Population: "excluded", area: "hidden" });
+    // The real egress filter drops the renamed field.
+    const stripped = excludeHiddenFieldsFromGeojson(patch!.geojson!, patch!.fieldVisibility);
+    assert.deepEqual(stripped.features[0].properties, { name: "A", area: 5 });
+  });
+
+  it("leaves fieldVisibility out of the patch when the field had no flag", () => {
+    const layer = makeLayer({ fieldVisibility: { area: "excluded" } });
+    const patch = renameColumn(layer, DISCOVERED, "pop", "Population");
+    assert.equal(Object.hasOwn(patch!, "fieldVisibility"), false);
+  });
+
   it("is a no-op for empty, unchanged, colliding, or absent names", () => {
     const layer = makeLayer();
     assert.equal(renameColumn(layer, DISCOVERED, "pop", "  "), null);
@@ -209,6 +229,11 @@ describe("renameColumn (destructive)", () => {
 });
 
 describe("deleteColumn (destructive)", () => {
+  it("drops the deleted field's visibility flag", () => {
+    const layer = makeLayer({ fieldVisibility: { pop: "excluded", area: "hidden" } });
+    assert.deepEqual(deleteColumn(layer, "pop")?.fieldVisibility, { area: "hidden" });
+  });
+
   it("removes the key from every feature", () => {
     const layer = makeLayer();
     const patch = deleteColumn(layer, "pop");
@@ -376,5 +401,26 @@ describe("rename/delete of a maintained editor tracking column", () => {
     });
     assert.ok(renameColumn(untracked, discovered, "created_by", "author"));
     assert.ok(deleteColumn(untracked, "edited_by"));
+  });
+});
+
+describe("attributeValuesMatchQuery", () => {
+  it("handles BigInt values without throwing and matches values rather than JSON keys", () => {
+    const props = {
+      object_id: 9007199254740993n,
+      nested: { secretKey: 1234567890123456789n, tags: ["Delta", 42n] },
+      recorded_at: new Date("2026-05-15T12:30:00.000Z"),
+      label: "River Basin",
+    };
+    assert.equal(attributeValuesMatchQuery(props, "9007199254740993"), true);
+    assert.equal(attributeValuesMatchQuery(props, "1234567890123456789"), true);
+    assert.equal(attributeValuesMatchQuery(props, "2026-05-15"), true);
+    assert.equal(attributeValuesMatchQuery(props, "delta"), true);
+    assert.equal(attributeValuesMatchQuery(props, "river"), true);
+    // Must not match top-level keys, nested keys, or JSON syntax punctuation.
+    assert.equal(attributeValuesMatchQuery(props, "object_id"), false);
+    assert.equal(attributeValuesMatchQuery(props, "secretkey"), false);
+    assert.equal(attributeValuesMatchQuery(props, "{"), false);
+    assert.equal(attributeValuesMatchQuery(props, '{"label"'), false);
   });
 });

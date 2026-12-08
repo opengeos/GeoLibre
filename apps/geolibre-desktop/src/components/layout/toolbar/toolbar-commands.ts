@@ -1,8 +1,9 @@
-import type { AppState } from "@geolibre/core";
+import { useAppStore, type AppState } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import type { GeoLibrePlugin } from "@geolibre/plugins";
 import type { TFunction } from "i18next";
 import {
+  Archive,
   ArrowLeft,
   ArrowRight,
   Bug,
@@ -18,6 +19,7 @@ import {
   FolderOpen,
   Globe,
   Grid2x2,
+  Images,
   Info,
   Keyboard,
   Layers,
@@ -32,6 +34,7 @@ import {
   Printer,
   RefreshCw,
   Save,
+  SaveAll,
   Shapes,
   Share2,
   Signpost,
@@ -49,11 +52,14 @@ import type { ProjectFileActions } from "../../../hooks/useProjectFileActions";
 import type { ThemeMode } from "../../../hooks/useThemeMode";
 import type { ToolbarPanels } from "../../../hooks/useToolbarPanels";
 import type { ViewportHistory } from "../../../hooks/useViewportHistory";
+import { useDesktopSettingsStore } from "../../../hooks/useDesktopSettings";
+import { WORKSPACE_MODES, applyWorkspaceMode } from "../../../lib/workspace-modes";
 import { IS_MAS_BUILD } from "../../../lib/build-flags";
 import type { Command } from "../../../lib/commands";
 import { resolveProjectStorage } from "../../../lib/project-storage";
 import { CVD_MODE_LABEL_KEYS, useCvdPreviewStore } from "../../../lib/cvd-preview-store";
 import { CVD_MODES } from "../../../lib/cvd-simulation";
+import { useCogoTool } from "../../../lib/cogo-store";
 import { useLineOfSightTool } from "../../../lib/line-of-sight-store";
 import { useNavigationTool } from "../../../lib/navigation/store";
 import { masHidesDataSource } from "../../../lib/mas-build";
@@ -97,6 +103,8 @@ export interface ToolbarCommandContext {
   collaboration: { enabled: boolean };
   capabilities: { nativeMapInstance: boolean };
   primaryRenderer: AppState["primaryRenderer"];
+  /** Whether the active UI profile is locked by an admin policy. */
+  uiProfileLocked?: boolean;
   plugins: ReadonlyArray<PluginRef>;
   /**
    * Plugins that get no "Toggle" command because the Controls and Add Data
@@ -115,7 +123,12 @@ export interface ToolbarCommandContext {
   mapControllerRef: RefObject<MapEngine | null>;
   projectFiles: Pick<
     ProjectFileActions,
-    "handleOpenFromFile" | "setProjectUrlDialogOpen" | "handleSave" | "handleSaveAs"
+    | "handleOpenFromFile"
+    | "setProjectUrlDialogOpen"
+    | "handleSave"
+    | "handleSaveAs"
+    | "setSaveLayerEditsDialogOpen"
+    | "handleExportGeojsonZip"
   >;
   addLayer: AddLayerHandlers;
   openAddDataKind: (kind: AddDataKind) => void;
@@ -154,6 +167,7 @@ export interface ToolbarCommandContext {
   setGeocodeOpen: AppState["setGeocodeOpen"];
   setModelBuilderOpen: AppState["setModelBuilderOpen"];
   setBatchToolsOpen: AppState["setBatchToolsOpen"];
+  setOgcProcessesOpen: AppState["setOgcProcessesOpen"];
   setSegmentationOpen: AppState["setSegmentationOpen"];
   setObjectDetectionOpen: AppState["setObjectDetectionOpen"];
   setSegmentEverythingOpen: AppState["setSegmentEverythingOpen"];
@@ -161,6 +175,7 @@ export interface ToolbarCommandContext {
   setVectorToolOpen: AppState["setVectorToolOpen"];
   setRasterToolOpen: AppState["setRasterToolOpen"];
   setStyleManagerOpen: AppState["setStyleManagerOpen"];
+  setPerFeatureExportOpen: AppState["setPerFeatureExportOpen"];
 }
 
 /**
@@ -226,6 +241,7 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
     setGeocodeOpen,
     setModelBuilderOpen,
     setBatchToolsOpen,
+    setOgcProcessesOpen,
     setSegmentationOpen,
     setObjectDetectionOpen,
     setSegmentEverythingOpen,
@@ -233,6 +249,7 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
     setVectorToolOpen,
     setRasterToolOpen,
     setStyleManagerOpen,
+    setPerFeatureExportOpen,
   } = context;
 
   // The command registry: the single source of truth shared by the command
@@ -299,6 +316,30 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
       icon: FilePen,
       shortcut: { key: "s", mod: true, shift: true },
       run: () => void projectFiles.handleSaveAs(),
+    },
+    {
+      id: "project.save-layer-edits",
+      title: t("toolbar.command.projectSaveLayerEdits"),
+      group: t("toolbar.commandGroup.project"),
+      keywords: "save edits source files layers overwrite batch all",
+      icon: SaveAll,
+      run: () => projectFiles.setSaveLayerEditsDialogOpen(true),
+    },
+    {
+      id: "project.export-geojson-zip",
+      title: t("toolbar.command.projectExportGeojsonZip"),
+      group: t("toolbar.commandGroup.project"),
+      keywords: "export layers geojson zip archive batch all",
+      icon: Archive,
+      run: () => void projectFiles.handleExportGeojsonZip(),
+    },
+    {
+      id: "project.export-feature-images",
+      title: t("toolbar.command.projectExportFeatureImages"),
+      group: t("toolbar.commandGroup.project"),
+      keywords: "export feature images chips crops mask bbox ml training dataset zip",
+      icon: Images,
+      run: () => setPerFeatureExportOpen(true),
     },
     // Only when the deployment has a usable share host; a command that always
     // failed would be worse than an absent one.
@@ -517,6 +558,14 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
       icon: Layers,
       run: () => setBatchToolsOpen(true),
     },
+    {
+      id: "proc.ogcProcesses",
+      title: t("toolbar.command.ogcProcesses"),
+      group: t("toolbar.commandGroup.processing"),
+      keywords: "ogc api processes remote execution jobs",
+      icon: Wrench,
+      run: () => setOgcProcessesOpen(true),
+    },
     // The Mac App Store build omits AI Segmentation: it is sidecar-only (the
     // App Sandbox forbids the sidecar) and has no client-side fallback.
     ...(IS_MAS_BUILD
@@ -562,6 +611,16 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
             icon: Eye,
             run: () => useLineOfSightTool.getState().openLineOfSight(),
           },
+          // Draws a transient MapLibre preview, so it shares the same gate.
+          {
+            id: "proc.cogoTrace",
+            title: t("toolbar.command.cogoTrace"),
+            group: t("toolbar.commandGroup.processing"),
+            keywords:
+              "cogo bearing distance azimuth traverse survey trace digitize snapping vertex coordinate geometry",
+            icon: Compass,
+            run: () => useCogoTool.getState().openCogo(),
+          },
         ]),
     ...CONVERSION_COMMANDS.map(({ kind, titleKey }) => ({
       id: `proc.conversion.${kind}`,
@@ -597,6 +656,8 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
       id: "proc.planetary-computer",
       title: t("toolbar.command.planetaryComputer"),
       group: t("toolbar.commandGroup.processing"),
+      // The panel's control draws its layers through the MapLibre style API.
+      disabledReason: capabilities.nativeMapInstance ? undefined : t("renderer.pluginUnsupported"),
       run: handleOpenPlanetaryComputer,
     },
     // Earth Engine sign-in needs the Rust loopback OAuth listener, which the
@@ -842,6 +903,23 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
       icon: EyeOff,
       run: () => useCvdPreviewStore.getState().setMode(null),
     },
+    {
+      id: "view.offscreen-feature-arrows",
+      title: t("toolbar.command.toggleOffscreenFeatureArrows"),
+      group: t("toolbar.commandGroup.view"),
+      keywords: "offscreen off-screen arrows indicators selection edge features jump",
+      icon: Compass,
+      run: () => {
+        const { preferences, setPreferences } = useAppStore.getState();
+        setPreferences({
+          ...preferences,
+          map: {
+            ...preferences.map,
+            offscreenFeatureArrows: !preferences.map.offscreenFeatureArrows,
+          },
+        });
+      },
+    },
     // Help
     {
       id: "help.shortcuts",
@@ -957,6 +1035,25 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
       icon: SlidersHorizontal,
       run: onSimplifyInterface,
     },
+    ...((
+      typeof context.uiProfileLocked === "boolean"
+        ? context.uiProfileLocked
+        : useDesktopSettingsStore.getState().desktopSettings.uiProfile.locked
+    )
+      ? []
+      : WORKSPACE_MODES.map((mode) => ({
+          id: `workspace.mode.${mode.id}`,
+          title: t("workspaceModes.switchCommand", { mode: t(mode.labelKey) }),
+          group: t("workspaceModes.commandGroup"),
+          keywords: `workspace mode persona preset ${mode.id} ${t(mode.labelKey).toLowerCase()}`,
+          icon: Layers,
+          run: () => {
+            applyWorkspaceMode(
+              mode.id,
+              plugins.map((plugin) => plugin.id),
+            );
+          },
+        }))),
   ];
   return commands;
 }

@@ -119,7 +119,7 @@ you pick the right tool for a given job, not to declare a winner.
 | **Data-defined everything** | Expression Builder wired into filters, labels, styling, field calculation, selection | Yes, pervasive | Attribute-driven symbology (Arcade) | Arcade | Attribute-driven styling per channel; custom **SQL** aggregation expressions in place of an expression language | — | — |
 | **Labeling** | Data-defined engine with placement, offset, rotation, wrap, dedup | Best-in-class placement engine | Maplex label engine | Basic | Basic | Basic | Basic |
 | **Print layout** | Print Layout composer with legend, scale, title block, atlas / map series, PNG, PDF, and editable SVG | Full print composer with atlas | Full layout view with map series | Basic print / export | Export to high-res image and PDF | Export to image and PDF | Image export |
-| **Style interchange** | Imports and exports **OGC SLD, QGIS QML, and Mapbox GL JSON** | QML, SLD | `.lyrx`, limited SLD | — | — | — | — |
+| **Style interchange** | Imports and exports **OGC SLD, QGIS QML, and Mapbox GL JSON**; imports single symbol, unique value and graduated colour ArcGIS Pro `.lyrx` | QML, SLD | `.lyrx`, limited SLD | — | — | — | — |
 | **Project import** | Reads **QGIS `.qgs`/`.qgz` and ArcGIS Pro `.aprx`/`.mapx`** | Reads its own | Reads its own (and `.mxd`) | — | — | — | — |
 | **Story maps** | Built-in story map builder with presenter view and standalone HTML export | Via plugins | — | ArcGIS StoryMaps (separate product) | Built-in skill for storymaps app development | Shareable maps, not chaptered stories | — |
 | **Dashboards** | Dashboard panel of chart and indicator widgets with cross-filtering | Via plugins | — | ArcGIS Dashboards (separate product) | **Core to CARTO Builder** — formula, category, pie, histogram, range, time series, and table widgets with cross-filtering | Dashboard components — statistics, bar, histogram, time series | Charts and filters in-map |
@@ -135,7 +135,7 @@ you pick the right tool for a given job, not to declare a winner.
 | **Real-time collaboration** | Yes (MVP) — hosted relay, optionally self-hosted — plus anchored review comments | No (Mergin Maps for sync) | No | Shared editing of hosted layers | Asynchronous plus real-time map-anchored comments | **Best-in-class** multiplayer editing and comments | — |
 | **Embedding** | `maponly` and `layout=viewer` URL modes, a versioned `postMessage` API, and the typed `@geolibre/embed` npm client | QGIS Server / QGIS2Web export | — | Embeddable web apps | Embeddable private maps with URL parameters and a `postMessage` API | Embeddable maps | Embeddable |
 | **Self-hosting** | Docker image, or serve the static build anywhere | QGIS Server | ArcGIS Enterprise (paid) | — | Yes — Docker on a single VM or Kubernetes, on any vendor cloud or on-premises | Single-tenant AWS VPC, Felt-maintained (Enterprise) | Static build |
-| **Standalone export** | Whole project to **one offline HTML file**, no server | Via qgis2web plugin | — | — | Data export to CSV, GeoJSON, GeoPackage, GeoParquet, KML, and Shapefile | — | HTML export |
+| **Standalone export** | Whole project to **one HTML file**, no server of your own (loads the hosted viewer) | Via qgis2web plugin | — | — | Data export to CSV, GeoJSON, GeoPackage, GeoParquet, KML, and Shapefile | — | HTML export |
 
 ## Google Earth and Google Earth Pro
 
@@ -182,7 +182,7 @@ planetary-scale raster analysis — and is out of scope here.
 | **Symbology** | Data-driven single, categorized, graduated, rule-based, expression, heatmap, cluster, proportional | KML styles set by hand | KML styles set by hand, plus style templates driven by a data column |
 | **Historical imagery** | Historical Imagery plugin over Esri World Imagery snapshots, plus Timelapse annual basemaps | A timeline of the capture dates available for a place, plus historical Street View on the web | Historical imagery slider |
 | **Photorealistic 3D and Street View** | Google Photorealistic 3D Tiles and Street View with your own API key; plus 3D Tiles, I3S, LiDAR, COPC, and Gaussian splats | Native, no key, best-in-class | 3D buildings and Street View |
-| **Presentation output** | Story maps, print layout with atlas, camera tour recorded to video, dashboards, one-file offline HTML export | Shareable Drive projects with a slide-style present mode | Movie Maker HD video and high-resolution image export |
+| **Presentation output** | Story maps, print layout with atlas, camera tour recorded to video, dashboards, one-file HTML export | Shareable Drive projects with a slide-style present mode | Movie Maker HD video and high-resolution image export |
 | **Project file** | `.geolibre` / `.geolibre.json` — open, documented, diffable, local | Hosted project in Drive; KML export | `.kmz` / `.kml` |
 | **Automation** | Python package, MCP server, Jupyter widget, TypeScript plugin API, embed API | — | — |
 

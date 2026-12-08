@@ -22,15 +22,14 @@ import {
  *
  * The control itself only speaks the shared style API (`getLayer`, `getStyle`,
  * paint/layout getters and setters, `moveLayer`, `fitBounds`, a `styledata`
- * listener) plus `IControl`, all of which Mapbox GL JS implements too, so the
- * same control can sit on either 2D engine. What used to pin it to MapLibre was
- * GeoLibre's glue around it — the store-backed layer adapter, the rebuild-on-
+ * listener) plus `IControl`, which MapLibre, Mapbox GL JS, and Cesium's
+ * `CesiumControlHost` facade all satisfy. What used to pin it to MapLibre was
+ * GeoLibre's glue around it (the store-backed layer adapter, the rebuild-on-
  * structural-change signature, the in-place state mirroring, and the style-
- * editor round trip — which lived inside `MapController`. This module holds
- * that glue once; `MapController` and `MapboxEngine` each supply a
- * {@link LayerControlHostAdapter} describing their own map, native layer ids,
- * and basemap, and the host does the rest. Cesium has no style document and
- * therefore no host.
+ * editor round trip), which lived inside `MapController`. This module holds
+ * that glue once; `MapController`, `MapboxEngine`, and `CesiumEngine` each
+ * supply a {@link LayerControlHostAdapter} describing their own map, native
+ * layer ids, and basemap, and the host does the rest.
  *
  * The host never owns visibility bookkeeping: whether the control *should* be
  * on the map stays with the engine's built-in-control record, which calls
@@ -85,40 +84,18 @@ export interface LayerControlHostAdapter {
   /** Style layer ids the engine treats as the basemap right now. */
   getBasemapLayerIds(): string[];
   getBasemapState(): { visible: boolean; opacity: number };
+  /**
+   * Whether to show the per-layer MapLibre style editor gear button and
+   * background style-layer legend button. Defaults to `true`; engines without
+   * a MapLibre style document (Cesium) pass `false`.
+   */
+  showStyleEditor?: boolean;
 }
 
 interface LayerControlConfig {
   excludeLayers?: string[];
   customLayerAdapters?: CustomLayerAdapter[];
 }
-
-/**
- * The upstream control's private state the host reaches into. It mirrors store
- * changes into an already-built panel in place (the control has no public
- * setter for that), and seeds `basemapLayerIds` when no fetchable style URL
- * exists — otherwise the control falls back to "whatever was on the map when
- * I mounted is basemap", which sweeps up GeoLibre's own layers and lets the
- * Background toggle hide them.
- */
-interface LayerControlInternalState {
-  panel?: HTMLElement;
-  basemapLayerIds?: Set<string> | null;
-  state?: {
-    /** False while the panel is open. */
-    collapsed?: boolean;
-    layerStates?: Record<string, { visible: boolean; opacity: number; name: string }>;
-  };
-  /** Rebuilds the panel's rows from `state.layerStates`; the control's own refresh path. */
-  buildLayerItems?: () => void;
-}
-
-/**
- * Member of the seeded basemap-id set that never matches a real layer, so the
- * set stays non-empty (the control only trusts a non-empty set) on a style
- * whose basemap has no root layers, such as Mapbox Standard, where the
- * basemap lives in style imports.
- */
-const BASEMAP_ID_SENTINEL = "geolibre:basemap";
 
 /**
  * Style layers that libraries add as plumbing, never as data, matched as the
@@ -177,34 +154,10 @@ export function layerControlReorderMove(
     return before.length === after.length && before.every((id, index) => after[index] === id);
   });
   if (layerId === undefined) return null;
-  return { layerId, storeIndex: nextOrder.length - 1 - nextOrder.indexOf(layerId) };
-}
-
-/**
- * Reorder the layer control's `layerStates` record to match a panel order. The
- * control sorts layers with no native layer on the map by this record's key
- * order, with Background kept first. Keys missing from `panelOrder` keep their
- * relative order after the listed ones.
- *
- * Exported for unit testing.
- *
- * @param states The control's layer states, keyed by layer id.
- * @param panelOrder Layer ids top to bottom.
- * @returns A new record with the same entries in panel order.
- */
-export function orderLayerStates<T>(
-  states: Record<string, T>,
-  panelOrder: readonly string[],
-): Record<string, T> {
-  const ordered: Record<string, T> = {};
-  if ("Background" in states) ordered.Background = states.Background;
-  for (const id of panelOrder) {
-    if (id in states) ordered[id] = states[id];
-  }
-  for (const [id, state] of Object.entries(states)) {
-    if (!(id in ordered)) ordered[id] = state;
-  }
-  return ordered;
+  return {
+    layerId,
+    storeIndex: nextOrder.length - 1 - nextOrder.indexOf(layerId),
+  };
 }
 
 /**
@@ -295,6 +248,11 @@ export class LayerControlHost {
     return this.position;
   }
 
+  /** Whether the host currently owns a mounted control. */
+  isMounted(): boolean {
+    return this.control !== null;
+  }
+
   /** Remember `position`, moving the control there if it is mounted. */
   setPosition(position: maplibregl.ControlPosition): void {
     this.position = position;
@@ -312,15 +270,22 @@ export class LayerControlHost {
     this.position = position;
     const map = this.adapter.getMap();
     if (!map || this.control) return false;
-    const config = this.createConfig(this.adapter.getLayers());
+    const layers = this.adapter.getLayers();
+    const config = this.createConfig(layers);
     this.signature = this.createSignature(config);
     const basemapStyleUrl = this.adapter.getBasemapStyleUrl();
     const collapsed = !this.mountExpanded;
     const control = new LayerControl({
-      // The control fetches this URL to introspect the basemap's layers; a
-      // basemap it cannot fetch is seeded below instead.
+      // The control fetches this URL to introspect the basemap's layers. With
+      // no fetchable URL, hand it the engine's basemap layer ids instead:
+      // otherwise the control falls back to "whatever was on the map when I
+      // mounted is basemap", which sweeps up GeoLibre's own layers and lets
+      // the Background toggle hide them. An empty list (a style whose basemap
+      // lives in imports, such as Mapbox Standard) is honoured as such.
       basemapStyleUrl: basemapStyleUrl ?? undefined,
+      basemapLayerIds: basemapStyleUrl === null ? this.adapter.getBasemapLayerIds() : undefined,
       collapsed,
+      showStyleEditor: this.adapter.showStyleEditor ?? true,
       panelWidth: 340,
       panelMinWidth: 240,
       panelMaxWidth: 450,
@@ -348,12 +313,6 @@ export class LayerControlHost {
         this.applyReorder(layerOrder);
       },
     });
-    if (basemapStyleUrl === null) {
-      (control as unknown as LayerControlInternalState).basemapLayerIds = new Set([
-        ...this.adapter.getBasemapLayerIds(),
-        BASEMAP_ID_SENTINEL,
-      ]);
-    }
     // The control reads the style in onAdd, and both engines' getStyle() throws
     // while a style is still loading. A mount requested in that window (a
     // control toggled on mid style swap) must not surface as an exception;
@@ -366,6 +325,17 @@ export class LayerControlHost {
       return false;
     }
     this.control = control;
+    // When no store layer has a native style layer on the map (always true on
+    // Cesium, and true on 2D engines when every layer is hidden or custom),
+    // LayerControl falls back to adapter insertion order (bottom-to-top) unless
+    // given the top-most-first panel order explicitly.
+    if (
+      basemapStyleUrl === null &&
+      layers.length > 0 &&
+      layers.every((layer) => this.adapter.getNativeLayerIds(layer).length === 0)
+    ) {
+      control.setLayerOrder(layers.map((layer) => layer.id).reverse());
+    }
     // Cleared only once mounted, so a mount that fails mid style load (and is
     // retried on style.load) still reopens the panel.
     this.mountExpanded = false;
@@ -410,16 +380,19 @@ export class LayerControlHost {
     // user enabled post-load), visibly reordering the stack on every
     // basemap/style change. Re-anchor it to its old sibling.
     const container = map.getContainer();
-    const previous = container.querySelector(LAYER_CONTROL_SELECTOR);
+    const root =
+      container.querySelector(LAYER_CONTROL_SELECTOR) || !container.parentElement
+        ? container
+        : container.parentElement;
+    const previous = root.querySelector(LAYER_CONTROL_SELECTOR);
     const anchor = previous?.nextElementSibling ?? null;
     const parent = previous?.parentElement ?? null;
 
-    this.mountExpanded =
-      (this.control as unknown as LayerControlInternalState).state?.collapsed === false;
+    this.mountExpanded = this.control?.isCollapsed() === false;
     this.remove();
     this.add();
 
-    restoreControlOrder(parent, anchor, container.querySelector(LAYER_CONTROL_SELECTOR));
+    restoreControlOrder(parent, anchor, root.querySelector(LAYER_CONTROL_SELECTOR));
   }
 
   /**
@@ -492,15 +465,10 @@ export class LayerControlHost {
     }
     // Nothing changes, so no layer sync will rebuild the control, but the
     // panel already shows the move: a drag moved the row, and a context-menu
-    // move rewrote the control's `layerStates` order, which is what it sorts
-    // layers by while none of their native layers is on the map (e.g. hidden
-    // Overture layers). Put that order back, then redraw the rows.
-    const control = this.control as unknown as LayerControlInternalState | null;
-    if (!control) return;
-    if (control.state?.layerStates) {
-      control.state.layerStates = orderLayerStates(control.state.layerStates, previousOrder);
-    }
-    control.buildLayerItems?.();
+    // move changed the order the control sorts layers by while none of their
+    // native layers is on the map (e.g. hidden Overture layers). Put that
+    // order back, which also redraws the rows.
+    this.control?.setLayerOrder(previousOrder);
   }
 
   /**
@@ -623,54 +591,26 @@ export class LayerControlHost {
 
   private syncBackgroundState(): void {
     if (!this.control) return;
-    const control = this.control as unknown as LayerControlInternalState;
     const { visible, opacity } = this.adapter.getBasemapState();
-
-    // Only touch the control's state once it has mounted (onAdd builds the
-    // panel). Seeding `Background` earlier would make the control skip its own
-    // layer detection, which is keyed on the state being empty at mount.
-    if (!control.panel || !control.state?.layerStates) return;
-
-    let backgroundState = control.state.layerStates.Background;
-    if (!backgroundState) {
-      // The control only creates a Background row when it finds basemap
-      // layers in the root style. A style whose basemap lives in imports
-      // (Mapbox Standard) has none, so a project with no layers would show an
-      // empty panel. GeoLibre always has a basemap to toggle (the store drives
-      // it through onBackgroundVisibilityChange), so add the row ourselves.
-      backgroundState = control.state.layerStates.Background = {
-        visible,
-        opacity,
-        name: "Background",
-      };
-      control.buildLayerItems?.();
-    }
-    backgroundState.visible = visible;
-    backgroundState.opacity = opacity;
-
-    const backgroundItem = this.getItem("Background");
-    if (!backgroundItem) return;
-
-    this.updateItem(backgroundItem, { name: "Background", visible, opacity });
+    // The control only creates a Background row when it finds basemap layers
+    // in the root style. A style whose basemap lives in imports (Mapbox
+    // Standard) has none, so a project with no layers would show an empty
+    // panel. GeoLibre always has a basemap to toggle (the store drives it
+    // through onBackgroundVisibilityChange), so setLayerState adds the row.
+    // It does nothing until the control has listed the map's layers.
+    this.control.setLayerState("Background", { visible, opacity });
   }
 
   private syncLayerStates(layers: GeoLibreLayer[]): void {
     if (!this.control) return;
-    const control = this.control as unknown as LayerControlInternalState;
     const ownState = this.ownLayerStates();
-
     for (const layer of layers) {
       const { visible, opacity } = ownState(layer);
-      const layerState = control.state?.layerStates?.[layer.id];
-      if (layerState) {
-        layerState.visible = visible;
-        layerState.opacity = opacity;
-        layerState.name = layer.name;
-      }
-
-      const layerItem = this.getItem(layer.id);
-      if (!layerItem) continue;
-      this.updateItem(layerItem, { name: layer.name, visible, opacity });
+      this.control.setLayerState(layer.id, {
+        name: layer.name,
+        visible,
+        opacity,
+      });
     }
   }
 
@@ -685,7 +625,10 @@ export class LayerControlHost {
    * values; the group row carries the group's. Ungrouped layers are never
    * folded, so they keep the engine's state (and any pane override in it).
    */
-  private ownLayerStates(): (layer: GeoLibreLayer) => { visible: boolean; opacity: number } {
+  private ownLayerStates(): (layer: GeoLibreLayer) => {
+    visible: boolean;
+    opacity: number;
+  } {
     // Index the store's layers once per layers array: the adapter keeps this
     // reader until the next structural rebuild, so it must follow the store.
     let indexed: GeoLibreLayer[] | null = null;
@@ -702,36 +645,6 @@ export class LayerControlHost {
       }
       return { visible: layer.visible, opacity: layer.opacity };
     };
-  }
-
-  private getItem(layerId: string): HTMLElement | null {
-    const control = this.control as unknown as LayerControlInternalState;
-    const items = control.panel?.querySelectorAll(".layer-control-item") ?? [];
-    return (
-      (Array.from(items).find((item) => (item as HTMLElement).dataset.layerId === layerId) as
-        | HTMLElement
-        | undefined) ?? null
-    );
-  }
-
-  private updateItem(
-    item: HTMLElement,
-    state: { name: string; visible: boolean; opacity: number },
-  ): void {
-    const checkbox = item.querySelector(".layer-control-checkbox") as HTMLInputElement | null;
-    if (checkbox) checkbox.checked = state.visible;
-
-    const opacity = item.querySelector(".layer-control-opacity") as HTMLInputElement | null;
-    if (opacity) {
-      opacity.value = String(state.opacity);
-      opacity.title = `Opacity: ${Math.round(state.opacity * 100)}%`;
-    }
-
-    const name = item.querySelector(".layer-control-name") as HTMLElement | null;
-    if (name) {
-      name.textContent = state.name;
-      name.title = state.name;
-    }
   }
 
   private createGeoLibreLayerAdapter(layers: GeoLibreLayer[]): CustomLayerAdapter {
@@ -843,7 +756,7 @@ export class LayerControlHost {
       this.symbolTypes.get(layer.id) ??
       (typeof layer.metadata.customLayerType === "string"
         ? layer.metadata.customLayerType
-        : "custom")
+        : inferLayerSymbolType(layer))
     );
   }
 
@@ -857,6 +770,40 @@ export class LayerControlHost {
       if (bounds) return bounds;
     }
     return null;
+  }
+}
+
+/** Fallback symbol type for layers without a native MapLibre style layer (e.g. Cesium). */
+function inferLayerSymbolType(layer: GeoLibreLayer): string {
+  switch (layer.type) {
+    case "cog":
+      return "cog";
+    case "zarr":
+      return "zarr";
+    case "raster":
+    case "wms":
+    case "wmts":
+    case "xyz":
+    case "image":
+    case "video":
+      return "raster";
+    default: {
+      const geomType = layer.geojson?.features?.find((feature) => feature?.geometry?.type)?.geometry
+        ?.type;
+      switch (geomType) {
+        case "Polygon":
+        case "MultiPolygon":
+          return "fill";
+        case "LineString":
+        case "MultiLineString":
+          return "line";
+        case "Point":
+        case "MultiPoint":
+          return "circle";
+        default:
+          return "custom";
+      }
+    }
   }
 }
 

@@ -99,8 +99,15 @@ The same **Quick analysis** submenu also appears in each vector layer's actions 
 - **Radius** is one of the three presets, from 2 km to 15 km. The underlying tool accepts anything from 100 m up to a 50 km ceiling.
 - **The result is an image overlay layer** named `Viewshed (5 km)` or similar, so it gets opacity, reordering, zoom-to, and removal like any other layer, and it is saved with the project.
 
+- **Earth curvature and refraction** are modelled by default. Each elevation is lowered by the apparent drop `d²(1 - k) / 2R` before its slope from the observer is compared, where `d` is the distance, `k` the refraction coefficient (default 0.13) and `R` the Earth radius (default 6,371 km). From a 1.8 m eye over flat ground that puts the horizon about 5.1 km away; at the 50 km ceiling the drop reaches roughly 170 m. Untick **Viewshed: Earth curvature and refraction** in the Quick analysis menu for the flat-Earth answer.
+- **The curvature settings are shared with Line of sight.** The [Line of sight](#line-of-sight-between-two-points) panel edits the same switch plus the **Refraction coefficient** and **Earth radius (km)**, so both tools always agree on what is over the horizon. The settings are remembered on this device and are not saved with a project; each viewshed layer records the values it was computed with in its metadata.
+
 !!! note "What the quick viewshed does not model"
-    Earth curvature and atmospheric refraction are ignored. Over a few kilometres that is immaterial, but at the 50 km ceiling the curvature drop alone reaches roughly 180 m — enough to matter for a radio line-of-sight study, if not for "what can I see from this overlook". The public terrain tiles are also a global, generalized elevation model rather than a survey-grade DEM. For a rigorous analysis against your own DEM and your own station points, use the **Viewshed** tool under [Processing → Whitebox Toolbox](processing.md#whitebox-toolbox), which this quick action deliberately does not replace.
+    The public terrain tiles are a global, generalized elevation model rather than a survey-grade DEM, and they know nothing about buildings or trees. For a rigorous analysis against your own DEM and your own station points, use the **Viewshed** tool under [Processing → Whitebox Toolbox](processing.md#whitebox-toolbox), which this quick action deliberately does not replace.
+
+### Line of sight between two points
+
+**Quick analysis → Line of sight from here** opens a panel that draws the sight line from the clicked observer to a second clicked target, split into visible and obstructed stretches, with the first obstruction, the highest point, and an elevation profile. **Observer height (m)** and **Target height (m)** set the eye and the target top above the ground. With **Earth curvature and refraction** ticked, the panel also shows the **Refraction coefficient** (default 0.13; 0 is no refraction, around 0.25 is common for microwave radio) and the **Earth radius (km)**. These are the same settings the viewshed uses.
 
 ## Camera, overlay, and recording tools
 
@@ -145,10 +152,12 @@ Comments are stored in the `.geolibre.json` file, so they travel with a shared o
 **Controls → GPS Tracking...** follows a live position on the map, records a track log, and can digitize new features straight from the feed. Pick one of two entries under **Position source**:
 
 - **This device** — the browser or OS geolocation API. This is the default and needs no extra hardware.
-- **NMEA receiver (serial or Bluetooth)** — an external GPS/GNSS receiver, for survey-grade or high-rate positions. Choose a baud rate and use **Connect serial** or **Connect Bluetooth**; the dialog then reports the device name and a running count of parsed sentences and fixes.
+- **NMEA receiver (serial, Bluetooth, or TCP)**: an external GPS/GNSS receiver, for survey-grade or high-rate positions. In a Chromium browser, choose a baud rate and use **Connect serial** or **Connect Bluetooth**; in the packaged desktop and mobile apps, connect natively over Bluetooth or **TCP (network)** (including `gpsd`). Once connected, the dialog reports the device name and a running count of parsed sentences and fixes.
 
-!!! note "NMEA needs a Chromium browser"
-    Reading a receiver uses the Web Serial and Web Bluetooth APIs, which Chromium browsers such as Chrome and Edge provide but Firefox and Safari do not. Most Bluetooth GPS receivers speak *classic* Bluetooth rather than Bluetooth Low Energy: pair those in your operating system's settings and they appear here as a serial port. Use **Connect Bluetooth** only for Bluetooth Low Energy receivers.
+!!! note "NMEA in browsers vs packaged apps"
+    In the web build, reading a receiver uses the Web Serial and Web Bluetooth APIs, which Chromium browsers such as Chrome and Edge provide but Firefox and Safari do not. Most Bluetooth GPS receivers speak *classic* Bluetooth rather than Bluetooth Low Energy: pair those in your operating system's settings and they appear here as a serial port. Use **Connect Bluetooth** only for Bluetooth Low Energy receivers. Raw TCP sockets are not available in browsers.
+
+In the Android app the receiver is read natively with no Chromium requirement: pick a paired receiver (classic SPP or paired BLE) from **Paired receiver**, press **Scan for BLE receivers** for unpaired BLE receivers (Nordic UART, u-blox SPS, HM-10), or connect over **TCP (network)**. Android Bluetooth receivers (both SPP and BLE) can also receive RTK corrections from an NTRIP caster; see [RTK corrections](field-collection.md#rtk-corrections-ntrip). Desktop builds (outside the Mac App Store) also support native BLE scanning, and all desktop and mobile apps support **TCP (network)** streams.
 
 Start GPS to follow your position, record a track log and save it as a layer or export it as GPX or GeoJSON, and capture points where you stand. **Controls → Field Collection...** is the related tool for capturing point, line, and polygon observations against a custom form. See [GPS Tracking & Field Collection](field-collection.md) for both.
 

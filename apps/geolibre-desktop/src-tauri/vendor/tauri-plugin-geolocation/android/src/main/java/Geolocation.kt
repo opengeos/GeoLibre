@@ -8,19 +8,18 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.location.Location
 import android.location.LocationManager
+import android.location.LocationRequest
+import android.os.Build
+import android.os.CancellationSignal as PlatformCancellationSignal
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.core.location.GnssStatusCompat
+import androidx.core.location.LocationListenerCompat
 import androidx.core.location.LocationManagerCompat
+import androidx.core.location.LocationRequestCompat
+import androidx.core.os.CancellationSignal as CompatCancellationSignal
 import app.tauri.Logger
-import com.google.android.gms.common.ConnectionResult
-import com.google.android.gms.common.GoogleApiAvailability
-import com.google.android.gms.location.FusedLocationProviderClient
-import com.google.android.gms.location.LocationCallback
-import com.google.android.gms.location.LocationRequest
-import com.google.android.gms.location.LocationResult
-import com.google.android.gms.location.LocationServices
-import com.google.android.gms.location.Priority
+import java.util.concurrent.atomic.AtomicBoolean
 
 
 public class Geolocation(private val context: Context) {
@@ -28,10 +27,11 @@ public class Geolocation(private val context: Context) {
         const val SATELLITE_STALENESS_NANOS = 3_000_000_000L
     }
 
-    private var fusedLocationClient: FusedLocationProviderClient? = null
-    private var locationCallback: LocationCallback? = null
     private val locationManager =
         context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+    private var locationListener: LocationListenerCompat? = null
+    private val pendingOneShotLock = Any()
+    private val pendingOneShotCancellations = mutableSetOf<() -> Unit>()
     private var gnssStatusCallback: GnssStatusCompat.Callback? = null
     private val satelliteListeners = mutableSetOf<(Int) -> Unit>()
     @Volatile var satellitesUsed: Int? = null
@@ -114,105 +114,222 @@ public class Geolocation(private val context: Context) {
 
 
     fun isLocationServicesEnabled(): Boolean {
-        val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        return LocationManagerCompat.isLocationEnabled(lm)
+        return LocationManagerCompat.isLocationEnabled(locationManager)
     }
 
-    @SuppressWarnings("MissingPermission")
-    fun sendLocation(enableHighAccuracy: Boolean, successCallback: (location: Location) -> Unit, errorCallback: (error: String) -> Unit) {
-        startGnssStatusUpdates()
-        val resultCode = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context);
-        if (resultCode == ConnectionResult.SUCCESS) {
-            val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+    private fun isProviderEnabledSafe(provider: String): Boolean {
+        return try {
+            locationManager.isProviderEnabled(provider)
+        } catch (_: Exception) {
+            Logger.error("isProviderEnabled failed for $provider")
+            false
+        }
+    }
 
-            if (this.isLocationServicesEnabled()) {
-                var networkEnabled = false
-
-                try {
-                    networkEnabled = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
-                } catch (_: Exception) {
-                    Logger.error("isProviderEnabled failed")
+    private fun getEnabledProviders(): List<String> {
+        return try {
+            locationManager.getProviders(true)
+        } catch (_: Exception) {
+            buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isProviderEnabledSafe(LocationManager.FUSED_PROVIDER)) {
+                    add(LocationManager.FUSED_PROVIDER)
                 }
-
-                val lowPrio = if (networkEnabled) Priority.PRIORITY_BALANCED_POWER_ACCURACY else Priority.PRIORITY_LOW_POWER
-                val prio = if (enableHighAccuracy) Priority.PRIORITY_HIGH_ACCURACY else lowPrio
-
-                Logger.error(prio.toString())
-
-                LocationServices
-                    .getFusedLocationProviderClient(context)
-                    .getCurrentLocation(prio, null)
-                    .addOnFailureListener { e -> e.message?.let { errorCallback(it) } }
-                    .addOnSuccessListener { location ->
-                        if (location == null) {
-                            errorCallback("Location unavailable.")
-                        } else {
-                            successCallback(location)
-                        }
-                    }
-            } else {
-                errorCallback("Location disabled.")
+                if (isProviderEnabledSafe(LocationManager.GPS_PROVIDER)) {
+                    add(LocationManager.GPS_PROVIDER)
+                }
+                if (isProviderEnabledSafe(LocationManager.NETWORK_PROVIDER)) {
+                    add(LocationManager.NETWORK_PROVIDER)
+                }
+                if (isProviderEnabledSafe(LocationManager.PASSIVE_PROVIDER)) {
+                    add(LocationManager.PASSIVE_PROVIDER)
+                }
             }
-        } else {
-            errorCallback("Google Play Services unavailable.")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun sendLocation(enableHighAccuracy: Boolean, successCallback: (location: Location) -> Unit, errorCallback: (error: String) -> Unit) {
+        if (!isLocationServicesEnabled()) {
+            errorCallback("Location disabled.")
+            return
+        }
+
+        startGnssStatusUpdates()
+        val enabledProviders = getEnabledProviders()
+        val provider = LocationProviderPolicy.selectProvider(
+            enabledProviders = enabledProviders,
+            enableHighAccuracy = enableHighAccuracy,
+            sdkInt = Build.VERSION.SDK_INT,
+        )
+        if (provider == null) {
+            errorCallback("Location unavailable.")
+            return
+        }
+
+        val executor = ContextCompat.getMainExecutor(context)
+        val settled = AtomicBoolean(false)
+        var cancel: (() -> Unit)? = null
+
+        val deliverResult: (Location?) -> Unit = { location ->
+            cancel?.let { handle ->
+                synchronized(pendingOneShotLock) {
+                    pendingOneShotCancellations.remove(handle)
+                }
+            }
+            if (settled.compareAndSet(false, true)) {
+                if (location == null) {
+                    errorCallback("Location unavailable.")
+                } else {
+                    successCallback(location)
+                }
+            }
+        }
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val networkEnabled = LocationManager.NETWORK_PROVIDER in enabledProviders
+                val quality = LocationProviderPolicy.qualityFor(enableHighAccuracy, networkEnabled)
+                val signal = PlatformCancellationSignal()
+                val handle: () -> Unit = {
+                    signal.cancel()
+                    if (settled.compareAndSet(false, true)) {
+                        errorCallback("Location request cancelled.")
+                    }
+                }
+                cancel = handle
+                synchronized(pendingOneShotLock) {
+                    pendingOneShotCancellations.add(handle)
+                }
+                val request = LocationRequest.Builder(0L)
+                    .setQuality(quality)
+                    .build()
+                locationManager.getCurrentLocation(provider, request, signal, executor, deliverResult)
+            } else {
+                val signal = CompatCancellationSignal()
+                val handle: () -> Unit = {
+                    signal.cancel()
+                    if (settled.compareAndSet(false, true)) {
+                        errorCallback("Location request cancelled.")
+                    }
+                }
+                cancel = handle
+                synchronized(pendingOneShotLock) {
+                    pendingOneShotCancellations.add(handle)
+                }
+                LocationManagerCompat.getCurrentLocation(
+                    locationManager,
+                    provider,
+                    signal,
+                    executor,
+                    deliverResult,
+                )
+            }
+        } catch (e: SecurityException) {
+            cancel?.let { handle ->
+                synchronized(pendingOneShotLock) {
+                    pendingOneShotCancellations.remove(handle)
+                }
+            }
+            if (settled.compareAndSet(false, true)) {
+                errorCallback(e.message ?: "Location permission denied.")
+            }
+        } catch (e: IllegalArgumentException) {
+            cancel?.let { handle ->
+                synchronized(pendingOneShotLock) {
+                    pendingOneShotCancellations.remove(handle)
+                }
+            }
+            if (settled.compareAndSet(false, true)) {
+                errorCallback(e.message ?: "Location unavailable.")
+            }
         }
     }
 
     @SuppressLint("MissingPermission")
     fun requestLocationUpdates(enableHighAccuracy: Boolean, timeout: Long, successCallback: (location: Location) -> Unit, errorCallback: (error: String) -> Unit) {
-        val resultCode = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context);
-        if (resultCode == ConnectionResult.SUCCESS) {
-            clearLocationUpdates()
-            startGnssStatusUpdates()
-            fusedLocationClient = LocationServices.getFusedLocationProviderClient(context)
+        clearLocationUpdates()
+        if (!isLocationServicesEnabled()) {
+            errorCallback("Location disabled.")
+            return
+        }
 
-            val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        startGnssStatusUpdates()
 
-            if (this.isLocationServicesEnabled()) {
-                var networkEnabled = false
+        val enabledProviders = getEnabledProviders()
+        val provider = LocationProviderPolicy.selectProvider(
+            enabledProviders = enabledProviders,
+            enableHighAccuracy = enableHighAccuracy,
+            sdkInt = Build.VERSION.SDK_INT,
+        )
+        if (provider == null) {
+            errorCallback("Location unavailable.")
+            return
+        }
 
-                try {
-                    networkEnabled = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
-                } catch (_: Exception) {
-                    Logger.error("isProviderEnabled failed")
-                }
+        val networkEnabled = LocationManager.NETWORK_PROVIDER in enabledProviders
+        val quality = LocationProviderPolicy.qualityFor(enableHighAccuracy, networkEnabled)
+        val interval = LocationProviderPolicy.sanitizeIntervalMillis(timeout)
 
-                val lowPrio = if (networkEnabled) Priority.PRIORITY_BALANCED_POWER_ACCURACY else Priority.PRIORITY_LOW_POWER
-                val prio = if (enableHighAccuracy) Priority.PRIORITY_HIGH_ACCURACY else lowPrio
-
-                val locationRequest = LocationRequest.Builder(timeout)
-                    .setMaxUpdateDelayMillis(timeout)
-                    .setMinUpdateIntervalMillis(timeout)
-                    .setPriority(prio)
-                    .build()
-
-                locationCallback =
-                    object : LocationCallback() {
-                        override fun onLocationResult(locationResult: LocationResult) {
-                            val lastLocation = locationResult.lastLocation
-                            if (lastLocation == null) {
-                                errorCallback("Location unavailable.")
-                            } else {
-                                successCallback(lastLocation)
-                            }
-                        }
-                    }
-
-                fusedLocationClient?.requestLocationUpdates(locationRequest, locationCallback!!, null)
-            } else {
-                errorCallback("Location disabled.")
+        val listener = object : LocationListenerCompat {
+            override fun onLocationChanged(location: Location) {
+                successCallback(location)
             }
-        } else {
-            errorCallback("Google Play Services not available.")
+        }
+
+        try {
+            val locationRequest = LocationRequestCompat.Builder(interval)
+                .setMinUpdateIntervalMillis(interval)
+                .setMaxUpdateDelayMillis(interval)
+                .setQuality(quality)
+                .build()
+
+            LocationManagerCompat.requestLocationUpdates(
+                locationManager,
+                provider,
+                locationRequest,
+                ContextCompat.getMainExecutor(context),
+                listener,
+            )
+            locationListener = listener
+        } catch (e: SecurityException) {
+            errorCallback(e.message ?: "Location permission denied.")
+        } catch (e: IllegalArgumentException) {
+            errorCallback(e.message ?: "Location unavailable.")
         }
     }
 
+    /**
+     * Stop continuous watch updates without disturbing in-flight one-shot
+     * `getCurrentPosition` calls.
+     */
     fun clearLocationUpdates() {
-        if (locationCallback != null) {
-            fusedLocationClient?.removeLocationUpdates(locationCallback!!)
-            locationCallback = null
+        locationListener?.let {
+            LocationManagerCompat.removeUpdates(locationManager, it)
+            locationListener = null
         }
-        stopGnssStatusUpdates()
+        val noPendingOneShots = synchronized(pendingOneShotLock) {
+            pendingOneShotCancellations.isEmpty()
+        }
+        if (noPendingOneShots) {
+            stopGnssStatusUpdates()
+        }
+    }
+
+    /**
+     * Cancel any in-flight one-shot location requests (used during activity
+     * pause). Each cancellation settles its error callback so callers never
+     * hang with an unresolved promise.
+     */
+    fun cancelPendingOneShots() {
+        val pending = synchronized(pendingOneShotLock) {
+            val copy = pendingOneShotCancellations.toList()
+            pendingOneShotCancellations.clear()
+            copy
+        }
+        pending.forEach { it() }
+        if (locationListener == null) {
+            stopGnssStatusUpdates()
+        }
     }
 
     fun stopGnssStatusUpdates() {
@@ -227,10 +344,9 @@ public class Geolocation(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun getLastLocation(maximumAge: Long): Location? {
         var lastLoc: Location? = null
-        val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
 
-        for (provider in lm.allProviders) {
-            val tmpLoc = lm.getLastKnownLocation(provider)
+        for (provider in locationManager.allProviders) {
+            val tmpLoc = locationManager.getLastKnownLocation(provider)
             if (tmpLoc != null) {
                 val locationAge = SystemClock.elapsedRealtimeNanos() - tmpLoc.elapsedRealtimeNanos
                 val maxAgeNano = maximumAge * 1000000L

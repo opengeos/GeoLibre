@@ -1,4 +1,4 @@
-import { useAppStore } from "@geolibre/core";
+import { materializeLayerGeoJson, useAppStore, withoutHistory } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import type * as GeoLibrePlugins from "@geolibre/plugins";
 import type {
@@ -34,10 +34,9 @@ export interface GeometryEditStartContext {
    * The GeoEditor functions, passed in so callers that keep `@geolibre/plugins`
    * lazily loaded (the plugin app API) don't import it.
    */
-  geoEditor: Pick<
-    typeof GeoLibrePlugins,
-    "isPluginEngineSupported" | "maplibreGeoEditorPlugin" | "startLayerGeometryEdit"
-  >;
+  geoEditor: Pick<typeof GeoLibrePlugins, "isPluginEngineSupported" | "startLayerGeometryEdit"> & {
+    maplibreGeoEditorPlugin: Parameters<typeof GeoLibrePlugins.isPluginEngineSupported>[0];
+  };
 }
 
 // Starts run one at a time: a second start would end the first session while
@@ -168,6 +167,15 @@ async function loadLayerGeojsonFromSource(
 ): Promise<void> {
   const layer = useAppStore.getState().layers.find((candidate) => candidate.id === layerId);
   if (!layer || layer.geojson) return;
+  const materialized = materializeLayerGeoJson(layer);
+  if (materialized) {
+    withoutHistory(() => {
+      useAppStore
+        .getState()
+        .updateLayer(layerId, { geojson: materialized, datasetId: undefined, geoarrow: undefined });
+    });
+    return;
+  }
   const sourceIds = layer.metadata.sourceIds;
   const sourceId = Array.isArray(sourceIds) ? sourceIds[0] : undefined;
   if (typeof sourceId !== "string") return;

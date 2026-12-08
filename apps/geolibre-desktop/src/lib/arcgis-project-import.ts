@@ -7,6 +7,7 @@ import {
   type LayerStyle,
   type MapViewState,
 } from "@geolibre/core";
+import { translateCimRenderer, type CimRendererIssueCode } from "@geolibre/map/style-import";
 import { strFromU8, unzipSync } from "fflate";
 
 export interface ArcgisProjectImportWarning {
@@ -14,22 +15,114 @@ export interface ArcgisProjectImportWarning {
   reason:
     | "layer-type"
     | "missing-source"
+    | "data-not-found"
     | "format"
     | "file-geodatabase"
     | "file-geodatabase-raster"
+    | "file-geodatabase-read"
+    | "file-geodatabase-crs"
     | "network-path"
     | "service"
+    | "service-unavailable"
     | "browser-local-file"
     | "map-extent"
-    | "nesting";
+    | "nesting"
+    | "symbology"
+    | "symbology-partial";
+  /**
+   * The layer's CIM type for an unsupported layer, or, on a `symbology` or
+   * `symbology-partial` warning, the CIM type the issue names (a renderer,
+   * symbol layer or effect type).
+   */
   layerType?: string;
+  /**
+   * For a `symbology` warning, what kept the renderer from being reproduced;
+   * for `symbology-partial`, what was left out of a reproduced one.
+   */
+  symbologyIssue?: CimRendererIssueCode;
+  /**
+   * Import id of the layer, raster or service the warning is about, when that
+   * item was imported (a note on a layer that still loads) or can still be
+   * loaded by locating its data folder (see {@link ArcgisWorkspaceRepairData}).
+   * Lets {@link dropArcgisImportLayers} take the note away with the layer, and
+   * a Locate folder take it away once the layer loads. Absent for warnings
+   * about layers that were never imported.
+   */
+  layerId?: string;
 }
 
 export interface ArcgisProjectImportResult {
   project: GeoLibreProject;
   rasters: ArcgisRasterImport[];
   services: ArcgisServiceImport[];
+  /**
+   * Feature classes read from a local File Geodatabase. Each is already in
+   * `project.layers` (in table-of-contents order, grouped and styled) as a
+   * GeoJSON layer with no features yet; the caller fills it through the
+   * desktop sidecar or drops it. Empty unless `readFileGeodatabase` was set.
+   */
+  fileGeodatabaseLayers: ArcgisFileGeodatabaseImport[];
+  /**
+   * Import ids of every layer, raster and service, bottom first as the store
+   * keeps them (ArcGIS Pro lists them top first). Rasters and services join
+   * the store only after the project loads, each on top, so the caller puts
+   * them back in this order once they have been added. Also lists the
+   * folder-backed layers in `repair.unresolvedLayers`, so a layer loaded later
+   * from a located folder goes back into its saved place.
+   */
+  layerOrder: string[];
   warnings: ArcgisProjectImportWarning[];
+  repair: ArcgisWorkspaceRepairData;
+}
+
+/**
+ * Where a folder-backed feature layer's data lived when the project was saved:
+ * a shapefile, delimited text or other single file inside a workspace folder.
+ * Kept so that, once the project has moved, the user can point at the folder's
+ * new location and the same file is read from there.
+ */
+export interface ArcgisFolderSource {
+  /** Workspace folder exactly as the project stored it (Windows, UNC, POSIX or relative). */
+  workspace: string;
+  /** The data file inside that folder, with `/` separators and no `..` segment. */
+  file: string;
+}
+
+/** What the desktop app needs to repair layers whose data folder has moved. */
+export interface ArcgisWorkspaceRepairData {
+  /**
+   * Folder reference of every folder-backed feature layer, by layer id. A
+   * `Map`, because ids come from layer names and `constructor` or `__proto__`
+   * is a valid one.
+   */
+  folderSources: Map<string, ArcgisFolderSource>;
+  /**
+   * Folder-backed layers that are not in `project.layers` because their saved
+   * location is never read (a network share). Each has a warning with its id.
+   */
+  unresolvedLayers: GeoLibreLayer[];
+}
+
+export interface ArcgisFileGeodatabaseImport {
+  /** Id of the placeholder layer in `project.layers`. */
+  id: string;
+  name: string;
+  /** Absolute path of the `.gdb` folder. */
+  gdbPath: string;
+  /** Feature class name inside the geodatabase. */
+  featureClass: string;
+}
+
+export interface ArcgisProjectImportOptions {
+  /**
+   * Keep File Geodatabase feature classes as layers for the caller to read,
+   * rather than reporting them as unsupported. Only the desktop build can read
+   * a geodatabase (through the Python sidecar's GDAL). The layers come back
+   * without features: the caller fills them, or drops them with a warning, by
+   * passing the result to `loadArcgisFileGeodatabaseLayers`
+   * (`arcgis-gdb-import.ts`) before loading the project.
+   */
+  readFileGeodatabase?: boolean;
 }
 
 export interface ArcgisRasterImport {
@@ -41,11 +134,38 @@ export interface ArcgisRasterImport {
   groupId?: string;
 }
 
-export interface ArcgisServiceImport {
+/**
+ * A service layer the ArcGIS plugin adds once the project has loaded: a portal
+ * vector tile item, or one numbered sublayer of a FeatureServer.
+ */
+export type ArcgisServiceImport = ArcgisVectorTileServiceImport | ArcgisFeatureServiceImport;
+
+export interface ArcgisVectorTileServiceImport {
+  kind: "vector-tile";
+  /** Import id; the service gets a new store id once the ArcGIS plugin adds it. */
+  id: string;
   name: string;
   itemId: string;
   visible: boolean;
   groupId?: string;
+}
+
+export interface ArcgisFeatureServiceImport {
+  kind: "feature";
+  /** Import id; the service gets a new store id once the ArcGIS plugin adds it. */
+  id: string;
+  name: string;
+  /**
+   * The sublayer URL (`…/FeatureServer/<n>`), rebuilt from scheme, host and
+   * path only, so no query string or user info from the project file reaches
+   * a request, a saved project or a log.
+   */
+  url: string;
+  visible: boolean;
+  opacity: number;
+  groupId?: string;
+  /** The CIM layer URI, kept on the store layer as its ArcGIS identity. */
+  arcgisLayerUri?: string;
 }
 
 type CimObject = Record<string, unknown>;
@@ -83,21 +203,65 @@ const SUPPORTED_VECTOR_EXTENSIONS = new Set([
   "zip",
 ]);
 
+/** A 2D map in an ArcGIS Pro project that the user can choose to import. */
+export interface ArcgisProjectMapChoice {
+  /** Position among the project's 2D maps, in project order. */
+  index: number;
+  /** The map's own name; empty when the CIM document does not give one. */
+  name: string;
+}
+
+/** An ArcGIS Pro project read once, listing its 2D maps for the caller to choose from. */
+export interface ArcgisProjectReader {
+  /** The project's 2D maps in project order. Scenes are left out. */
+  maps: ArcgisProjectMapChoice[];
+  /** Import one map by its {@link ArcgisProjectMapChoice.index}; the first by default. */
+  importMap(index?: number): ArcgisProjectImportResult;
+}
+
 /**
- * Convert an ArcGIS Pro project (.aprx) or map file (.mapx) from its documented
+ * Read an ArcGIS Pro project (.aprx) or map file (.mapx) from its documented
  * CIM JSON representation without executing scripts or requiring ArcPy.
  *
- * ArcGIS projects can contain several maps. GeoLibre imports the first 2D map
- * in project order because one GeoLibre project represents one map.
+ * An ArcGIS project can contain several maps, but one GeoLibre project
+ * represents one map, so the caller picks which 2D map to import.
+ */
+export function readArcgisProject(
+  data: ArrayBuffer | Uint8Array | string,
+  sourcePath: string,
+  options: ArcgisProjectImportOptions = {},
+): ArcgisProjectReader {
+  const files = readCimFiles(data, sourcePath);
+  const maps = findMaps(files);
+  if (maps.length === 0) throw new Error("This file does not contain an ArcGIS Pro map.");
+  return {
+    maps: maps.map((map, index) => ({ index, name: stringValue(map.name) })),
+    importMap: (index = 0) => {
+      const map = maps[index];
+      if (!map) throw new Error("This ArcGIS Pro project has no such map.");
+      return importMap(map, files, sourcePath, options);
+    },
+  };
+}
+
+/**
+ * Convert an ArcGIS Pro project or map file, importing its first 2D map in
+ * project order. Use {@link readArcgisProject} to import a different map.
  */
 export function importArcgisProject(
   data: ArrayBuffer | Uint8Array | string,
   sourcePath: string,
+  options: ArcgisProjectImportOptions = {},
 ): ArcgisProjectImportResult {
-  const files = readCimFiles(data, sourcePath);
-  const map = findMap(files);
-  if (!map) throw new Error("This file does not contain an ArcGIS Pro map.");
+  return readArcgisProject(data, sourcePath, options).importMap();
+}
 
+function importMap(
+  map: CimObject,
+  files: Map<string, CimObject>,
+  sourcePath: string,
+  options: ArcgisProjectImportOptions,
+): ArcgisProjectImportResult {
   const projectName = stringValue(map.name) || fileStem(sourcePath) || "Imported ArcGIS Project";
   const { view: mapView, extentRestored } = parseMapView(map);
   const project = createEmptyProject(projectName, { mapView });
@@ -106,48 +270,137 @@ export function importArcgisProject(
   // otherwise a project in an unsupported projection opens at a generic world
   // view with nothing to explain why.
   if (!extentRestored) warnings.push({ layerName: projectName, reason: "map-extent" });
-  const layers: GeoLibreLayer[] = [];
-  const rasters: ArcgisRasterImport[] = [];
-  const services: ArcgisServiceImport[] = [];
-  const groups: LayerGroup[] = [];
-  const usedIds = new Set<string>();
-
-  const definitions = resolveLayerList(map, files);
-  for (const definition of definitions) {
-    importLayer(
-      definition,
-      files,
-      sourcePath,
-      undefined,
-      layers,
-      rasters,
-      services,
-      groups,
-      warnings,
-      usedIds,
-      new Set(),
-    );
+  const context: ImportContext = {
+    files,
+    sourcePath,
+    readFileGeodatabase: options.readFileGeodatabase === true,
+    layers: [],
+    rasters: [],
+    services: [],
+    fileGeodatabaseLayers: [],
+    order: [],
+    groups: [],
+    warnings,
+    usedIds: new Set(),
+    repair: { folderSources: new Map(), unresolvedLayers: [] },
+  };
+  for (const definition of resolveLayerList(map, files)) {
+    importLayer(definition, context, undefined, new Set());
   }
 
-  project.layers = layers;
-  // Rasters and services are attached to their group after the project loads
-  // (they become store layers only once the raster control and ArcGIS plugin
-  // have added them), so a group holding nothing else must survive this prune.
-  // Dropping it would make the later moveLayerToGroup call a silent no-op and
-  // strand the raster or service at the top level.
-  project.layerGroups = groups.filter(
-    (group) =>
-      layers.some((layer) => layer.groupId === group.id) ||
-      rasters.some((raster) => raster.groupId === group.id) ||
-      services.some((service) => service.groupId === group.id) ||
-      groups.some((child) => child.parentId === group.id),
-  );
+  // CIM lists layers top first; the store keeps them bottom first (the layer
+  // panel reverses them), as the QGIS importer does.
+  project.layers = context.layers.reverse();
+  project.layerGroups = context.groups;
   project.metadata = {
     ...project.metadata,
     importedFrom: "arcgis-pro",
     arcgisProjectPath: sourcePath,
   };
-  return { project, rasters, services, warnings };
+  const result: ArcgisProjectImportResult = {
+    project,
+    rasters: context.rasters,
+    services: context.services,
+    fileGeodatabaseLayers: context.fileGeodatabaseLayers,
+    layerOrder: context.order.reverse(),
+    warnings,
+    repair: context.repair,
+  };
+  pruneArcgisImportGroups(result);
+  return result;
+}
+
+/**
+ * Drop groups an import result no longer needs. A group survives while it
+ * holds a layer, a raster or service still to be added, a layer waiting for
+ * its data folder to be located, or a surviving child group, so the ancestors
+ * of anything kept are kept too. Rasters, services and waiting layers count
+ * because they join their group only after the project loads; dropping that
+ * group would strand them at the top level.
+ *
+ * @param imported - The import result, updated in place.
+ */
+export function pruneArcgisImportGroups(imported: ArcgisProjectImportResult): void {
+  const usedGroupIds = new Set<string>(
+    [
+      ...imported.project.layers,
+      ...imported.repair.unresolvedLayers,
+      ...imported.rasters,
+      ...imported.services,
+    ].flatMap((item) => (item.groupId ? [item.groupId] : [])),
+  );
+  const groupById = new Map((imported.project.layerGroups ?? []).map((group) => [group.id, group]));
+  for (const id of [...usedGroupIds]) {
+    let parentId = groupById.get(id)?.parentId;
+    while (parentId && !usedGroupIds.has(parentId)) {
+      usedGroupIds.add(parentId);
+      parentId = groupById.get(parentId)?.parentId;
+    }
+  }
+  imported.project.layerGroups = imported.project.layerGroups?.filter((group) =>
+    usedGroupIds.has(group.id),
+  );
+}
+
+/**
+ * How many layers an import report says could not be loaded. Symbology notes
+ * describe a layer that did load, and the map-extent note a view, not a layer,
+ * so neither counts; a report with only those notes says instead that the
+ * project is not shown exactly as in ArcGIS Pro. A `nesting` warning, about a
+ * group that was not loaded, still counts, as it did before.
+ *
+ * @param warnings - The import warnings.
+ * @returns The number of warnings about an item (a layer, or a group) that
+ *   was not loaded.
+ */
+export function countArcgisUnloadedLayers(warnings: readonly ArcgisProjectImportWarning[]): number {
+  return warnings.filter((warning) => !warning.symbologyIssue && warning.reason !== "map-extent")
+    .length;
+}
+
+/**
+ * Remove imported layers, rasters and services the caller cannot load, along
+ * with the warnings tagged with their ids and any group left empty, so the
+ * import report never describes a layer the user will not see.
+ *
+ * @param imported - The import result, updated in place.
+ * @param ids - Import ids to drop.
+ */
+export function dropArcgisImportLayers(
+  imported: ArcgisProjectImportResult,
+  ids: ReadonlySet<string>,
+): void {
+  if (ids.size === 0) return;
+  const kept = <T extends { id: string }>(items: T[]) => items.filter((item) => !ids.has(item.id));
+  imported.project.layers = kept(imported.project.layers);
+  imported.rasters = kept(imported.rasters);
+  imported.services = kept(imported.services);
+  imported.fileGeodatabaseLayers = kept(imported.fileGeodatabaseLayers);
+  imported.layerOrder = imported.layerOrder.filter((id) => !ids.has(id));
+  imported.repair.unresolvedLayers = kept(imported.repair.unresolvedLayers);
+  imported.warnings = imported.warnings.filter(
+    (warning) => warning.layerId === undefined || !ids.has(warning.layerId),
+  );
+  pruneArcgisImportGroups(imported);
+}
+
+/** The state one {@link importMap} call builds up while walking the layer tree. */
+interface ImportContext {
+  files: Map<string, CimObject>;
+  sourcePath: string;
+  /** Keep File Geodatabase feature classes for the caller to read. */
+  readFileGeodatabase: boolean;
+  /** Layers, rasters and services in CIM (top-first) order. */
+  layers: GeoLibreLayer[];
+  rasters: ArcgisRasterImport[];
+  services: ArcgisServiceImport[];
+  fileGeodatabaseLayers: ArcgisFileGeodatabaseImport[];
+  /** Ids of layers, rasters and services in CIM (top-first) order. */
+  order: string[];
+  groups: LayerGroup[];
+  warnings: ArcgisProjectImportWarning[];
+  usedIds: Set<string>;
+  repair: ArcgisWorkspaceRepairData;
 }
 
 function readCimFiles(
@@ -209,31 +462,39 @@ function readCimFiles(
   return files;
 }
 
-function findMap(files: Map<string, CimObject>): CimObject | null {
+/**
+ * The project's 2D maps in project order: those its catalogue lists, or, when
+ * the catalogue names none that can be read, every map document in the file.
+ */
+function findMaps(files: Map<string, CimObject>): CimObject[] {
+  // CIM MapType "Map" is the only 2D map; Scene, Basemap, NetworkDiagram,
+  // ContainmentMap and LinkChart share the CIMMap type but are not maps a
+  // GeoLibre project can stand in for. Older documents omit the field.
+  const is2dMap = (map: CimObject | null): map is CimObject =>
+    map !== null && ["", "map"].includes(stringValue(map.mapType).toLowerCase());
   const project = files.get("gisproject.json");
-  const projectItems = arrayValue(project?.projectItems);
-  for (const item of projectItems) {
+  const listed: CimObject[] = [];
+  const seenPaths = new Set<string>();
+  for (const item of arrayValue(project?.projectItems)) {
     if (!isObject(item)) continue;
     const itemType = stringValue(item.itemType).toLowerCase();
     const type = stringValue(item.type).toLowerCase();
     if (itemType !== "map" && !type.includes("cimmapdocument")) continue;
     const path = cimPath(item.catalogPath ?? item.uRI ?? item.uri);
-    const candidate = path ? files.get(path) : undefined;
-    const map = unwrapMap(candidate);
-    if (map && stringValue(map.mapType).toLowerCase() !== "scene") return map;
+    if (!path || seenPaths.has(path)) continue;
+    seenPaths.add(path);
+    const map = unwrapMap(files.get(path));
+    if (is2dMap(map)) listed.push(map);
   }
-  for (const candidate of files.values()) {
-    const map = unwrapMap(candidate);
-    if (map && stringValue(map.mapType).toLowerCase() !== "scene") return map;
-  }
-  return null;
+  if (listed.length > 0) return listed;
+  return [...files.values()].map(unwrapMap).filter(is2dMap);
 }
 
 function unwrapMap(value: CimObject | undefined): CimObject | null {
   if (!value) return null;
-  if (stringValue(value.type).includes("CIMMap") && !stringValue(value.type).includes("Document")) {
-    return value;
-  }
+  // Exact match: layer and layout element types such as CIMMapImageLayer and
+  // CIMMapFrame also start with "CIMMap".
+  if (stringValue(value.type) === "CIMMap") return value;
   if (isObject(value.mapDefinition)) return value.mapDefinition;
   if (isObject(value.map)) return value.map;
   return null;
@@ -267,17 +528,12 @@ function unwrapLayer(value: CimObject | undefined): CimObject | null {
  */
 function importLayer(
   layer: CimObject,
-  files: Map<string, CimObject>,
-  sourcePath: string,
+  context: ImportContext,
   parentId: string | undefined,
-  layers: GeoLibreLayer[],
-  rasters: ArcgisRasterImport[],
-  services: ArcgisServiceImport[],
-  groups: LayerGroup[],
-  warnings: ArcgisProjectImportWarning[],
-  usedIds: Set<string>,
   ancestors: ReadonlySet<CimObject>,
 ): void {
+  const { files, sourcePath, layers, rasters, services, groups, warnings, usedIds, repair } =
+    context;
   const type = stringValue(layer.type);
   const name = stringValue(layer.name) || type || "ArcGIS layer";
   // Each item stores only its *own* ArcGIS toggle. `applyGroupEffects`
@@ -303,19 +559,7 @@ function importLayer(
     });
     const branch = new Set(ancestors).add(layer);
     for (const child of resolveLayerList(layer, files)) {
-      importLayer(
-        child,
-        files,
-        sourcePath,
-        id,
-        layers,
-        rasters,
-        services,
-        groups,
-        warnings,
-        usedIds,
-        branch,
-      );
+      importLayer(child, context, id, branch);
     }
     return;
   }
@@ -324,6 +568,7 @@ function importLayer(
     const connection = objectValue(layer.dataConnection);
     const resolvedRaster = resolveRasterSource(connection, sourcePath);
     if (resolvedRaster.path) {
+      context.order.push(id);
       rasters.push({
         id,
         name,
@@ -346,6 +591,7 @@ function importLayer(
     const serviceConnection = objectValue(layer.serviceConnection);
     const url = stringValue(serviceConnection?.url).replace(/\/+$/, "");
     if (url && stringValue(serviceConnection?.objectType).toLowerCase() === "mapserver") {
+      context.order.push(id);
       layers.push({
         id,
         name,
@@ -365,7 +611,10 @@ function importLayer(
   if (type.includes("CIMVectorTileLayer")) {
     const itemId = stringValue(layer.sourceURI);
     if (/^[a-f0-9]{32}$/i.test(itemId)) {
+      context.order.push(id);
       services.push({
+        kind: "vector-tile",
+        id,
         name,
         itemId,
         visible,
@@ -385,8 +634,50 @@ function importLayer(
   }
 
   const connection = objectValue(objectValue(layer.featureTable)?.dataConnection);
-  const resolved = resolveDataSource(connection, sourcePath);
-  if (!resolved.path) {
+  const serviceUrl = featureServiceSublayerUrl(connection);
+  if (serviceUrl) {
+    const arcgisLayerUri = stringValue(layer.uRI);
+    context.order.push(id);
+    services.push({
+      kind: "feature",
+      id,
+      name,
+      url: serviceUrl,
+      visible,
+      opacity: layerOpacity(layer),
+      ...(arcgisLayerUri ? { arcgisLayerUri } : {}),
+      ...(parentId ? { groupId: parentId } : {}),
+    });
+    return;
+  }
+  const resolved = resolveDataSource(connection, sourcePath, context.readFileGeodatabase);
+  if (resolved.fileGeodatabase) {
+    context.fileGeodatabaseLayers.push({ id, name, ...resolved.fileGeodatabase });
+    context.order.push(id);
+    layers.push({
+      id,
+      name,
+      type: "geojson",
+      source: { type: "geojson" },
+      visible,
+      opacity: layerOpacity(layer),
+      style: parseStyle(layer, id, name, warnings),
+      sourcePath: resolved.fileGeodatabase.gdbPath,
+      // The same shape the Add data → File geodatabase source saves, so the
+      // features are embedded on save (a .gdb cannot be re-read on reopen).
+      metadata: {
+        sourceKind: "gdb",
+        gdbLayer: resolved.fileGeodatabase.featureClass,
+        importedFrom: "arcgis-pro",
+        arcgisLayerUri: stringValue(layer.uRI),
+        arcgisDataset: stringValue(connection?.dataset),
+        arcgisWorkspaceFactory: stringValue(connection?.workspaceFactory),
+      },
+      ...(parentId ? { groupId: parentId } : {}),
+    });
+    return;
+  }
+  if (!resolved.path && !resolved.folder) {
     warnings.push({
       layerName: name,
       reason: resolved.reason ?? "format",
@@ -395,15 +686,16 @@ function importLayer(
     return;
   }
 
-  layers.push({
+  context.order.push(id);
+  const record: GeoLibreLayer = {
     id,
     name,
     type: "geojson",
     source: { type: "geojson" },
     visible,
     opacity: layerOpacity(layer),
-    style: parseStyle(layer),
-    sourcePath: resolved.path,
+    style: parseStyle(layer, id, name, warnings),
+    ...(resolved.path ? { sourcePath: resolved.path } : {}),
     metadata: {
       localFileReloadable: true,
       importedFrom: "arcgis-pro",
@@ -412,6 +704,21 @@ function importLayer(
       arcgisWorkspaceFactory: stringValue(connection?.workspaceFactory),
     },
     ...(parentId ? { groupId: parentId } : {}),
+  };
+  if (resolved.folder) repair.folderSources.set(id, resolved.folder);
+  if (resolved.path) {
+    layers.push(record);
+    return;
+  }
+  // A folder-backed layer whose saved location is never read (a network
+  // share): reported as before, but its record is kept so it can still be
+  // loaded from a folder the user picks.
+  repair.unresolvedLayers.push(record);
+  warnings.push({
+    layerName: name,
+    reason: resolved.reason ?? "format",
+    ...(type ? { layerType: type } : {}),
+    layerId: id,
   });
 }
 
@@ -467,28 +774,82 @@ function resolveRasterSource(
       : { reason: "missing-source" };
   }
   const path = resolveRelativePath(joinPath(workspace, dataset), projectPath);
+  if (isNetworkPath(path)) return { reason: "network-path" };
   if (["tif", "tiff"].includes(extension(path))) return { path };
   return looksLikeGeodatabase ? { reason: "file-geodatabase-raster" } : { reason: "format" };
+}
+
+/**
+ * The FeatureServer sublayer a feature layer reads, when its connection names
+ * one explicitly.
+ *
+ * ArcGIS Pro saves a hosted feature layer as a `CIMStandardDataConnection` with
+ * `workspaceFactory: "FeatureService"`, the service root in the connection
+ * string (`URL=https://…/FeatureServer`) and the sublayer number as the
+ * `dataset`. Only that shape is accepted: a connection without a numeric
+ * dataset is reported rather than guessed as sublayer 0.
+ *
+ * The URL is rebuilt from scheme, host and path, so a token or user info in the
+ * connection string never reaches a request, a saved project or a log.
+ *
+ * Plain `http:` is accepted, as Add Data accepts it on desktop, because ArcGIS
+ * Server on an intranet often has no certificate; such a layer loads
+ * anonymously, since a sign-in token is only ever sent over https. A browser
+ * deployment whose content security policy allows only https requests (as
+ * `docker/nginx.conf` does) cannot reach such a layer, so it is reported as
+ * unavailable there.
+ */
+function featureServiceSublayerUrl(connection: CimObject | undefined): string | null {
+  if (!connection || !isFeatureServiceFactory(connection)) return null;
+  const dataset = stringValue(connection.dataset).trim();
+  if (!/^\d+$/.test(dataset)) return null;
+  const match = stringValue(connection.workspaceConnectionString).match(
+    /(?:^|;)URL=(?:"([^"]+)"|([^;]+))/i,
+  );
+  let url: URL;
+  try {
+    url = new URL((match?.[1] ?? match?.[2] ?? "").trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  const path = url.pathname.replace(/\/+$/, "");
+  if (!/\/FeatureServer$/i.test(path)) return null;
+  return `${url.origin}${path}/${dataset.replace(/^0+(?=\d)/, "")}`;
+}
+
+function isFeatureServiceFactory(connection: CimObject): boolean {
+  return stringValue(connection.workspaceFactory).toLowerCase() === "featureservice";
 }
 
 function resolveDataSource(
   connection: CimObject | undefined,
   projectPath: string,
-): { path?: string; reason?: ArcgisProjectImportWarning["reason"] } {
+  readFileGeodatabase: boolean,
+): {
+  path?: string;
+  fileGeodatabase?: { gdbPath: string; featureClass: string };
+  reason?: ArcgisProjectImportWarning["reason"];
+  folder?: ArcgisFolderSource;
+} {
   if (!connection) return { reason: "missing-source" };
-  if (stringValue(connection.url)) return { reason: "service" };
+  if (stringValue(connection.url) || isFeatureServiceFactory(connection)) {
+    return { reason: "service" };
+  }
 
   const workspace = parseWorkspacePath(stringValue(connection.workspaceConnectionString));
   const dataset = stringValue(connection.dataset);
   if (!workspace && !dataset) return { reason: "missing-source" };
-  if (isNetworkPath(workspace)) return { reason: "network-path" };
-
   const workspaceFactory = stringValue(connection.workspaceFactory).toLowerCase();
+  const folder = folderSource(workspace, dataset, workspaceFactory);
+  if (isNetworkPath(workspace)) return { reason: "network-path", ...(folder ? { folder } : {}) };
+
   let path = workspace;
-  if (workspaceFactory.includes("shapefile") && dataset) {
-    path = joinPath(workspace, /\.[a-z0-9]+$/i.test(dataset) ? dataset : `${dataset}.shp`);
-  } else if (workspaceFactory.includes("text") && dataset) {
-    path = joinPath(workspace, dataset);
+  // The same file name `folderSource` offers for Locate, so a located layer
+  // reads the file the import would have.
+  const folderFile = folderDatasetFile(workspace, dataset, workspaceFactory);
+  if ((workspaceFactory.includes("shapefile") || workspaceFactory.includes("text")) && folderFile) {
+    path = joinPath(workspace, folderFile);
   } else if (workspaceFactory.includes("filegdb") || extension(workspace) === "gdb") {
     // Reported distinctly from a plain unsupported "format" because a File
     // Geodatabase backs whole projects at a time -- a .gdb-based project can
@@ -497,12 +858,35 @@ function resolveDataSource(
     // the desktop build can add those feature classes another way. The
     // workspace path is checked as well as the factory because not every
     // connection names one, and a .gdb workspace is a geodatabase either way.
-    return { reason: "file-geodatabase" };
+    // Without a geodatabase and a feature class to read, report it as the
+    // default path does, so Add Data → File geodatabase is still suggested.
+    if (!readFileGeodatabase || !workspace || !dataset) return { reason: "file-geodatabase" };
+    // A relative workspace in a project opened from a network share lives on
+    // that share too, but normalising drops the leading `//`; refuse it as the
+    // raw UNC workspace is refused above, rather than read a rooted local path.
+    if (!isAbsolutePath(workspace) && isNetworkPath(projectPath)) {
+      return { reason: "network-path" };
+    }
+    const gdbPath = resolveRelativePath(workspace, projectPath);
+    // The path comes from the project file and the desktop sidecar does not
+    // confine its reads, so only a local folder named `*.gdb` is handed to it,
+    // never a plain folder, a URL or a GDAL virtual path (`/vsicurl/`,
+    // `/vsizip/`). Any local geodatabase the project names is read, wherever it
+    // is, as with the project's other local files: ArcGIS Pro projects often
+    // use a shared geodatabase outside their own folder. Anything else stays
+    // listed as a geodatabase the import did not load.
+    if (!isLocalFileGeodatabasePath(gdbPath)) return { reason: "file-geodatabase" };
+    return {
+      fileGeodatabase: {
+        gdbPath,
+        featureClass: dataset,
+      },
+    };
   } else if (dataset && extension(workspace) === "gpkg") {
     path = workspace;
   } else if (!path && dataset) {
     path = dataset;
-  } else if (dataset && !extension(workspace)) {
+  } else if (folderFile && isFolderWorkspace(workspace)) {
     // A workspace with no extension is a containing folder, so the dataset
     // carries the file name -- the shape shapefile and delimited-text
     // connections use. Joining them generically lets the other file formats in
@@ -512,34 +896,133 @@ function resolveDataSource(
   }
 
   path = resolveRelativePath(path, projectPath);
+  // A relative path in a project opened from a network share lands on that
+  // share, which is never read either.
+  if (isNetworkPath(path)) return { reason: "network-path", ...(folder ? { folder } : {}) };
   // `reason` is omitted on success so a caller that reads it unconditionally
   // cannot mistake a supported layer for an unsupported format.
-  return SUPPORTED_VECTOR_EXTENSIONS.has(extension(path)) ? { path } : { reason: "format" };
+  return SUPPORTED_VECTOR_EXTENSIONS.has(extension(path))
+    ? { path, ...(folder ? { folder } : {}) }
+    : { reason: "format" };
 }
 
-function parseStyle(layer: CimObject): LayerStyle {
-  const style: LayerStyle = structuredClone(DEFAULT_LAYER_STYLE);
-  const renderer = objectValue(layer.renderer);
-  const symbol =
-    objectValue(objectValue(renderer?.symbol)?.symbol) ??
-    objectValue(objectValue(renderer?.defaultSymbol)?.symbol);
-  const symbolLayers = arrayValue(symbol?.symbolLayers).filter(isObject);
-  for (const symbolLayer of symbolLayers) {
-    const type = stringValue(symbolLayer.type);
-    const color = cimColor(objectValue(symbolLayer.color));
-    if (type === "CIMSolidFill" && color) {
-      style.fillColor = color.hex;
-      style.fillOpacity = color.opacity;
-    } else if (type === "CIMSolidStroke" && color) {
-      style.strokeColor = color.hex;
-      const width = numberValue(symbolLayer.width);
-      if (width !== null) style.strokeWidth = width * (96 / 72);
-    } else if (/Marker$/.test(type) && color) {
-      style.fillColor = color.hex;
-      style.fillOpacity = color.opacity;
-      const size = numberValue(symbolLayer.size);
-      if (size !== null) style.circleRadius = (size * 96) / 144;
-    }
+/**
+ * The file a connection names inside a folder workspace: the dataset, with
+ * `.shp` added for a shapefile dataset that has no extension. Geodatabases and
+ * GeoPackages are containers rather than folders, so they name none. Shared by
+ * {@link resolveDataSource} and {@link folderSource}, so the file an import
+ * reads and the one a Locate folder looks for cannot drift apart.
+ */
+function folderDatasetFile(
+  workspace: string,
+  dataset: string,
+  workspaceFactory: string,
+): string | undefined {
+  if (!dataset || workspaceFactory.includes("filegdb")) return undefined;
+  if (workspaceFactory.includes("shapefile")) {
+    return /\.[a-z0-9]+$/i.test(dataset) ? dataset : `${dataset}.shp`;
+  }
+  return workspaceFactory.includes("text") || isFolderWorkspace(workspace) ? dataset : undefined;
+}
+
+/** Workspace extensions that name a file or container rather than a folder. */
+const CONTAINER_EXTENSIONS = new Set(["gdb", "sde", "mdb", "accdb", "sqlite", "zip"]);
+
+/**
+ * Whether a workspace is treated as a plain folder: anything without a
+ * geodatabase, database or supported vector-file extension, so `Survey.2025`
+ * is a folder. Another extension (`.tif`, `.xlsx`) is treated as a folder too:
+ * its dataset is joined under it, and if no such file exists the layer is
+ * reported as not found and offered for Locate rather than as a format error.
+ */
+function isFolderWorkspace(workspace: string): boolean {
+  const ext = extension(workspace);
+  return !ext || !(CONTAINER_EXTENSIONS.has(ext) || SUPPORTED_VECTOR_EXTENSIONS.has(ext));
+}
+
+/**
+ * The folder reference of a connection whose data is one file inside a
+ * workspace folder (see {@link folderDatasetFile}).
+ */
+function folderSource(
+  workspace: string,
+  dataset: string,
+  workspaceFactory: string,
+): ArcgisFolderSource | undefined {
+  const file = workspace ? folderDatasetFile(workspace, dataset, workspaceFactory) : undefined;
+  if (!file) return undefined;
+  const segments = file
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter((part) => part && part !== ".");
+  // The dataset comes from an untrusted project, and a located folder is
+  // joined with it: a `..` would read outside the folder the user picked, and
+  // a drive (`C:`, `C:name`) would name another drive. A leading separator was
+  // dropped above, so `/etc/x.shp` can only mean `etc/x.shp` inside the folder.
+  // A Windows device name (`CON.shp`, `NUL`, `COM1.csv`) opens the device, not
+  // a file, whatever its extension, so it is never offered either.
+  if (
+    segments.length === 0 ||
+    segments.some(
+      (part) =>
+        part === ".." || part.includes(":") || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part),
+    )
+  ) {
+    return undefined;
+  }
+  const relative = segments.join("/");
+  return SUPPORTED_VECTOR_EXTENSIONS.has(extension(relative))
+    ? { workspace, file: relative }
+    : undefined;
+}
+
+/**
+ * Identify the workspace folder a layer was saved against, so layers that
+ * shared a folder are located together and layers in an unrelated folder of
+ * the same name are not. A relative workspace is resolved against the project
+ * file, as ArcGIS Pro does. Windows drive and UNC paths compare without case,
+ * as their file systems do; POSIX paths keep it.
+ *
+ * @param workspace - The workspace as the project stored it.
+ * @param projectPath - Path of the imported project file.
+ * @returns `key` to group by, and `label`, the folder as shown to the user.
+ */
+export function arcgisWorkspaceIdentity(
+  workspace: string,
+  projectPath: string,
+): { key: string; label: string } {
+  // Trailing separators are dropped, except the one a root needs (`/`, `E:/`).
+  const resolved = resolveRelativePath(workspace, projectPath)
+    .replace(/(.)\/+$/, "$1")
+    .replace(/^([A-Za-z]:)$/, "$1/");
+  if (isNetworkPath(resolved) || /^[A-Za-z]:/.test(resolved)) {
+    const label = resolved.replace(/\//g, "\\");
+    return { key: label.toLowerCase(), label };
+  }
+  return { key: resolved, label: resolved };
+}
+
+function parseStyle(
+  layer: CimObject,
+  id: string,
+  name: string,
+  warnings: ArcgisProjectImportWarning[],
+): LayerStyle {
+  const renderer = translateCimRenderer(layer.renderer);
+  const style: LayerStyle = {
+    ...structuredClone(DEFAULT_LAYER_STYLE),
+    ...renderer.style,
+  };
+  // The layer still loads when its renderer cannot be reproduced, but the user
+  // is told rather than shown a single colour that passes for the real map.
+  for (const issue of renderer.issues) {
+    warnings.push({
+      layerName: name,
+      layerId: id,
+      reason: renderer.translated ? "symbology-partial" : "symbology",
+      symbologyIssue: issue.code,
+      ...(issue.cimType ? { layerType: issue.cimType } : {}),
+    });
   }
 
   const labelClass = arrayValue(layer.labelClasses).find(isObject);
@@ -549,86 +1032,6 @@ function parseStyle(layer: CimObject): LayerStyle {
     style.labels = { ...style.labels, enabled: true, field };
   }
   return style;
-}
-
-/**
- * Convert a CIM color to hex plus opacity.
- *
- * Every CIMColor subclass stores its channels in a `values` array with alpha
- * last, but the channel meaning and scale differ per subclass, so the type has
- * to be read before `values` can be interpreted -- treating a CMYK or HSV
- * triple as RGB silently produces the wrong colour. Channels are per the CIM
- * spec (Esri/cim-spec docs/v3/CIMColor.md): RGB 0-255, CMYK/Gray/S/V 0-100,
- * hue 0-360, alpha 0-100. An unrecognized subclass returns null so the layer
- * keeps GeoLibre's default style rather than an invented colour.
- */
-function cimColor(color: CimObject | undefined): { hex: string; opacity: number } | null {
-  if (!color) return null;
-  const type = stringValue(color.type);
-  const values = arrayValue(color.values).map(Number);
-  if (values.some((value) => !Number.isFinite(value))) return null;
-
-  let rgb: [number, number, number] | null = null;
-  let alpha = 100;
-  if (type === "CIMRGBColor" && values.length >= 3) {
-    rgb = [values[0], values[1], values[2]];
-    alpha = values[3] ?? 100;
-  } else if (type === "CIMGrayColor" && values.length >= 1) {
-    const level = (values[0] / 100) * 255;
-    rgb = [level, level, level];
-    alpha = values[1] ?? 100;
-  } else if (type === "CIMCMYKColor" && values.length >= 4) {
-    const [c, m, y, k] = values;
-    rgb = [
-      255 * (1 - c / 100) * (1 - k / 100),
-      255 * (1 - m / 100) * (1 - k / 100),
-      255 * (1 - y / 100) * (1 - k / 100),
-    ];
-    alpha = values[4] ?? 100;
-  } else if (type === "CIMHSVColor" && values.length >= 3) {
-    rgb = hsvToRgb(values[0], values[1] / 100, values[2] / 100);
-    alpha = values[3] ?? 100;
-  }
-  if (!rgb) return null;
-
-  const hex = `#${rgb
-    .map((value) =>
-      Math.max(0, Math.min(255, Math.round(value)))
-        .toString(16)
-        .padStart(2, "0"),
-    )
-    .join("")}`;
-  return { hex, opacity: Math.max(0, Math.min(1, alpha / 100)) };
-}
-
-/**
- * Standard HSV to RGB conversion for {@link cimColor}.
- *
- * @param hue - Hue in degrees; wrapped into 0-360.
- * @param saturation - Saturation as a 0-1 fraction.
- * @param value - Value as a 0-1 fraction.
- * @returns Red, green, and blue channels on a 0-255 scale.
- */
-function hsvToRgb(hue: number, saturation: number, value: number): [number, number, number] {
-  const h = (((hue % 360) + 360) % 360) / 60;
-  const s = Math.max(0, Math.min(1, saturation));
-  const v = Math.max(0, Math.min(1, value));
-  const chroma = v * s;
-  const second = chroma * (1 - Math.abs((h % 2) - 1));
-  const [r, g, b] =
-    h < 1
-      ? [chroma, second, 0]
-      : h < 2
-        ? [second, chroma, 0]
-        : h < 3
-          ? [0, chroma, second]
-          : h < 4
-            ? [0, second, chroma]
-            : h < 5
-              ? [second, 0, chroma]
-              : [chroma, 0, second];
-  const match = v - chroma;
-  return [(r + match) * 255, (g + match) * 255, (b + match) * 255];
 }
 
 /**
@@ -704,7 +1107,22 @@ function parseWorkspacePath(connection: string): string {
   return (match?.[1] ?? match?.[2] ?? "").trim();
 }
 
+/**
+ * Resolve a path saved in the project against the project file, with Windows
+ * semantics where the project has them: a path rooted without a drive
+ * (`\\GISData`) is on the project file's drive, and a project opened from a
+ * UNC share resolves relative paths on that share rather than at the root.
+ */
 function resolveRelativePath(path: string, projectPath: string): string {
+  // A single leading separator is the root of the project's own drive or
+  // share when the project is on Windows, and the POSIX root otherwise.
+  if (/^[\\/](?![\\/])/.test(path)) {
+    const root =
+      projectPath.match(/^[A-Za-z]:/)?.[0] ??
+      projectPath.match(/^[\\/]{2}[^\\/]+[\\/][^\\/]+/)?.[0] ??
+      "";
+    return normalizePath(`${root}${path}`);
+  }
   if (!path || isAbsolutePath(path)) return normalizePath(path);
   const directory = projectPath.replace(/\\/g, "/").replace(/\/[^/]*$/, "");
   return normalizePath(directory ? `${directory}/${path}` : path);
@@ -716,29 +1134,53 @@ function joinPath(parent: string, child: string): string {
 
 function normalizePath(path: string): string {
   const windows = /^[A-Za-z]:/.test(path);
-  const absolute = path.startsWith("/");
-  const prefix = windows ? path.slice(0, 2) : absolute ? "/" : "";
+  // A UNC path keeps its `//server/share` root: `..` cannot climb above it.
+  const unc = isNetworkPath(path);
+  const absolute = /^[\\/]/.test(path);
+  const prefix = windows ? path.slice(0, 2) : unc ? "//" : absolute ? "/" : "";
   const parts = path
     .replace(/\\/g, "/")
-    .replace(/^[A-Za-z]:|^\//, "")
+    .replace(/^[A-Za-z]:|^\/+/, "")
     .split("/")
     .filter(Boolean);
   const normalized: string[] = [];
+  const root = unc ? Math.min(2, parts.length) : 0;
   for (const part of parts) {
     if (part === ".") continue;
-    if (part === ".." && normalized.length > 0) normalized.pop();
-    else normalized.push(part);
+    if (part === ".." && normalized.length > root) normalized.pop();
+    // `..` cannot climb above an absolute root; only a relative path keeps it.
+    else if (part !== ".." || !(windows || absolute)) normalized.push(part);
   }
   const separator = windows && normalized.length ? "/" : "";
   return `${prefix}${separator}${normalized.join("/")}`;
 }
 
 function isAbsolutePath(path: string): boolean {
-  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
+  return path.startsWith("/") || isNetworkPath(path) || /^[A-Za-z]:[\\/]/.test(path);
 }
 
+/** A UNC path: two leading separators of either kind (`\\\\server`, `//server`, `\\/server`). */
 function isNetworkPath(path: string): boolean {
-  return /^\\\\|^\/\//.test(path);
+  return /^[\\/]{2}/.test(path);
+}
+
+/**
+ * Whether a resolved geodatabase path is a plain local `.gdb` folder: absolute,
+ * its last segment ending in `.gdb`, with no URL scheme, query or fragment, and
+ * not one of GDAL's `/vsi*` virtual file systems.
+ */
+function isLocalFileGeodatabasePath(path: string): boolean {
+  // `resolveDataSource` refuses a UNC workspace, and a relative one in a
+  // project on a network share, as "network-path" first; `isAbsolutePath`
+  // accepts UNC paths, so refuse them here too rather than rely on that.
+  if (isNetworkPath(path) || !isAbsolutePath(path)) return false;
+  const normalised = path.replace(/\\/g, "/");
+  // A leading `/` in a project saved on Windows resolves to the project's
+  // drive root, so `/vsizip/...` arrives as `C:/vsizip/...`.
+  if (/^(?:[a-z]:)?\/vsi[a-z0-9_]*\//i.test(normalised)) return false;
+  const segments = normalised.split("/");
+  if (segments.some((segment) => /^[a-z][a-z0-9+.-]+:$/i.test(segment))) return false;
+  return /\.gdb$/i.test(segments[segments.length - 1] ?? "") && !/[?#]/.test(normalised);
 }
 
 function extension(path: string): string {

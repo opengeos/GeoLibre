@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@geolibre/core";
 import type { GeoLibreLayer } from "@geolibre/core";
@@ -11,6 +11,7 @@ import {
   DialogDescription,
 } from "@geolibre/ui";
 import { unregisterPostgisConnection } from "../../../lib/postgis-connections";
+import { findReactiveDependentLayers } from "../../../lib/reactive-executor";
 
 interface RemoveLayerDialogProps {
   /** The layer awaiting confirmation, or null when the dialog is closed. */
@@ -21,8 +22,19 @@ interface RemoveLayerDialogProps {
 
 /** Confirmation dialog shown before a layer is removed from the project. */
 export function RemoveLayerDialog({ layer, onClose }: RemoveLayerDialogProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const removeLayer = useAppStore((s) => s.removeLayer);
+  const layers = useAppStore((s) => s.layers);
+  const appParameters = useAppStore((s) => s.appParameters);
+  const models = useAppStore((s) => s.models);
+  // Live layers computed from this one stop updating once it is gone.
+  const dependentNames = useMemo(
+    () =>
+      layer
+        ? findReactiveDependentLayers(layer.id, layers, appParameters, models).map((l) => l.name)
+        : [],
+    [layer, layers, appParameters, models],
+  );
   const removeButtonRef = useRef<HTMLButtonElement>(null);
   const handleRemove = () => {
     if (!layer) return;
@@ -70,6 +82,17 @@ export function RemoveLayerDialog({ layer, onClose }: RemoveLayerDialogProps) {
             {t("layers.removeLayerConfirmBody", {
               name: layer?.name ?? t("layers.thisLayerFallback"),
             })}
+            {/* Inside the description so screen readers announce it with the dialog. */}
+            {dependentNames.length > 0 && (
+              <span className="mt-2 block text-destructive">
+                {t("layers.removeLayerDependents", {
+                  count: dependentNames.length,
+                  names: new Intl.ListFormat(i18n.language || undefined, {
+                    type: "conjunction",
+                  }).format(dependentNames),
+                })}
+              </span>
+            )}
           </DialogDescription>
         </DialogHeader>
         <div className="flex justify-end gap-2">

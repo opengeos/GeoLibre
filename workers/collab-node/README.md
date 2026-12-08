@@ -15,11 +15,21 @@ Configuration:
 - `HOST` — listen address (default `0.0.0.0`)
 - `COLLAB_DB_PATH` — SQLite file (default `./data/collab.sqlite`)
 - `COLLAB_MAX_SNAPSHOT_BYTES` — maximum UTF-8 snapshot frame size (default
-  `1000000`, matching the hosted Worker)
+  `10000000`, `MAX_SNAPSHOT_BYTES` from `@geolibre/collab-core`, matching the
+  hosted Worker and the root `docker-compose.yml`)
+- `COLLAB_MAX_DOC_BYTES` — maximum persisted size of a session's op-level
+  document (default `33554432`, 32 MiB, `MAX_DOC_BYTES` from
+  `@geolibre/collab-core/crdt-relay`). Op-level clients send it in chunks of
+  at most 512 KiB, so this bound is independent of the frame size; raise it on
+  a host with memory to spare. A session migrated from a stored snapshot keeps
+  that project even if it is larger; later growth is then refused
 - `COLLAB_IDLE_TTL_MS` — time after the last participant disconnects before the
   session and its persisted data are deleted (default two hours)
 
-Endpoints are `POST /sessions`, `GET /sessions/:id/ws`, and `GET /health`.
+Endpoints are `POST /sessions`, `GET /sessions/:id/ws`, `GET /health`, and the
+host-only `GET`/`DELETE /sessions/:id/log` (download or clear the bounded
+session log; send `Authorization: Bearer <hostToken>`), the same set the
+Worker serves.
 Persist the directory containing `COLLAB_DB_PATH`, and terminate TLS at the
 ingress so browsers can connect with `wss://`.
 

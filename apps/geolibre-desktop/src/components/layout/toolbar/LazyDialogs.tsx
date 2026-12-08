@@ -94,6 +94,11 @@ export const NewProjectDialog = lazy(() =>
     import("../NewProjectDialog").then((m) => m.NewProjectDialog),
   ),
 );
+export const PerFeatureExportDialog = lazy(() =>
+  loadLazyDialog("PerFeatureExportDialog", () =>
+    import("../PerFeatureExportDialog").then((m) => m.PerFeatureExportDialog),
+  ),
+);
 export const ProjectGalleryDialog = lazy(() =>
   loadLazyDialog("ProjectGalleryDialog", () =>
     import("../ProjectGalleryDialog").then((m) => m.ProjectGalleryDialog),

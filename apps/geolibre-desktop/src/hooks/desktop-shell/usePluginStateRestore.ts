@@ -1,38 +1,48 @@
+import { PluginOperationSupersededError } from "@geolibre/plugins/runtime";
 import { useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { setExternalDeckLayerOrderHandler } from "@geolibre/map";
+import { applyRasterLayerOrder, restoreRasterLayers } from "@geolibre/plugins/maplibre-raster";
 import {
-  applyRasterLayerOrder,
   applyStacSearchLayerOrder,
+  restoreArcgisZarrLayers,
+  restoreZarrLayers,
+  restoreLidarLayers,
+  restoreSplattingLayers,
+} from "@geolibre/plugins/component-helpers";
+import {
   DECK_VIZ_PLUGIN_ID,
   DIRECTIONS_PLUGIN_ID,
   EFFECTS_PLUGIN_ID,
-  reattachFlightSimulator,
-  reattachGodsEyeView,
-  reattachRouteAnimation,
-  reattachSun,
-  restoreArcGISViewportLayers,
-  restoreArcgisZarrLayers,
-  restoreDeckViz,
-  restoreDirections,
-  restoreEffects,
-  restoreLidarLayers,
-  restorePlanetaryComputerLayers,
-  restoreRasterLayers,
-  restoreReverseGeocode,
-  restoreSplattingLayers,
-  probeArcgisI3sLayers,
-  restoreThreeDTilesLayers,
-  restoreVectorLayers,
   REVERSE_GEOCODE_PLUGIN_ID,
-} from "@geolibre/plugins";
+} from "@geolibre/plugins/plugin-ids";
+import {
+  sunPanelStore,
+  routeAnimationPanelStore,
+  flightSimulatorPanelStore,
+  godsEyeViewRuntime,
+} from "../../lib/plugin-panel-stores";
+import { restoreArcGISViewportLayers } from "@geolibre/plugins/arcgis-layer";
+import { restoreDeckViz } from "@geolibre/plugins/deckgl-viz/overlay";
+import { restoreDirections, reverseGeocodeRuntime } from "@geolibre/plugins/map-mode-state";
+import { peekBuiltInPluginModule } from "@geolibre/plugins/builtin-plugins";
+import { restorePlanetaryComputerLayers } from "@geolibre/plugins/maplibre-planetary-computer";
+import { probeArcgisI3sLayers } from "@geolibre/plugins/arcgis-i3s-tiles";
+import { restoreThreeDTilesLayers } from "@geolibre/plugins/maplibre-3d-tiles";
+import { restoreVectorLayers } from "@geolibre/plugins/maplibre-vector";
 import i18next from "i18next";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { notify } from "../../lib/notify";
 import { startupActivationSettled } from "../../lib/settle-gate";
 import { restoreLocalFileLayers } from "../../lib/restore-local-layers";
+import { restoreRemoteGeoJsonLayers } from "../../lib/restore-remote-geojson-layers";
 import { hasReverseGeocodeConsent } from "../../lib/reverse-geocode-consent";
-import { createAppAPI, getPluginManager, markPluginActivationSettled } from "../usePlugins";
+import {
+  createAppAPI,
+  getPluginManager,
+  markPluginActivationSettled,
+  reportPluginError,
+} from "../usePlugins";
 
 /** Saved point clouds that could not be reloaded vanish from the map otherwise. */
 function notifyLidarRestoreFailed(error: unknown): void {
@@ -72,7 +82,13 @@ export function usePluginStateRestore({
   // `?url=` project, not the one for the empty project before it, since that
   // project's plugins are what a URL load's file handlers may come from.
   useEffect(() => {
-    if (startupActivationSettled({ projectUrlSettled, restoredGeneration, projectGeneration })) {
+    if (
+      startupActivationSettled({
+        projectUrlSettled,
+        restoredGeneration,
+        projectGeneration,
+      })
+    ) {
       markPluginActivationSettled();
     }
   }, [projectUrlSettled, restoredGeneration, projectGeneration]);
@@ -157,6 +173,11 @@ export function usePluginStateRestore({
     pluginManager.restoreProjectState(useAppStore.getState().projectPlugins, appAPI, {
       mapReplaced: restoredPluginEngine.current !== null && restoredPluginEngine.current !== engine,
     });
+    // This device's consent applies on every renderer, before a lazy activation
+    // can attach a map-click listener and before renderer-specific restores.
+    if (pluginManager.isActive(REVERSE_GEOCODE_PLUGIN_ID) && !hasReverseGeocodeConsent()) {
+      pluginManager.deactivate(REVERSE_GEOCODE_PLUGIN_ID, appAPI);
+    }
     restoredPluginEngine.current = engine;
     restoredPluginGeneration.current = projectGeneration;
     restoredPluginRenderer.current = useAppStore.getState().primaryRenderer;
@@ -181,31 +202,44 @@ export function usePluginStateRestore({
     // same way on both — a renderer swap rebuilds the engine, so the host
     // re-attaches them exactly as it does after a MapLibre re-init.
     //
-    // activeByDefault plugins are marked active without activate() being
-    // called, so the effects engine must be kicked explicitly to match the
-    // restored active state (idempotent).
-    restoreEffects(
-      appAPI,
-      pluginManager.isActive(EFFECTS_PLUGIN_ID),
-      useAppStore.getState().projectPlugins?.settings?.[EFFECTS_PLUGIN_ID],
-    );
+    // Missing appearance settings reset this project's look before preparation.
+    // The lazy proxy retains later previews while the implementation loads.
+    const effectsPlugin = pluginManager.list().find(({ id }) => id === EFFECTS_PLUGIN_ID);
+    if (useAppStore.getState().projectPlugins?.settings?.[EFFECTS_PLUGIN_ID] === undefined)
+      effectsPlugin?.applyProjectState?.(appAPI, undefined);
+    // Even an inactive effects plugin must turn off Cesium's default sky.
+    // Prepare the current project scope before reattaching either engine.
+    void pluginManager
+      .runPluginHelper(EFFECTS_PLUGIN_ID, appAPI, (_implementation, preparedApp) => {
+        const module = peekBuiltInPluginModule("effects");
+        if (!module) throw new Error("Prepared effects implementation is unavailable.");
+        module.restoreEffects(
+          preparedApp,
+          pluginManager.isActive(EFFECTS_PLUGIN_ID),
+          effectsPlugin?.getProjectState?.(),
+        );
+      })
+      .catch((error: unknown) => {
+        if (error instanceof PluginOperationSupersededError) return;
+        reportPluginError(EFFECTS_PLUGIN_ID, "restore", error);
+      });
     // The sun simulation reads/writes native map layers, so it must re-bind to
     // the (possibly new) map instance after a map re-init or basemap change.
     // Reattach only — it must NOT derive open/closed state here, which would
     // reset a locally-opened panel on an unrelated basemap swap or remote edit.
     // Project loads open/close it via the plugin's applyProjectState (invoked by
     // restoreProjectState above).
-    reattachSun(appAPI);
+    sunPanelStore.runtime.reattach(appAPI);
     // The flight simulator holds a reference to the live map (and suspends its
     // interaction handlers while flying), so rebind it after a map re-init too.
-    reattachFlightSimulator(appAPI);
+    flightSimulatorPanelStore.runtime.reattach(appAPI);
     // VectorControl has a Cesium bridge and must restore on either engine.
     restoreVectorLayers(appAPI);
     // Engines that host the deck.gl overlay without a MapLibre map restore these
     // here; MapLibre restores them on the native path below.
     if (engine.capabilities.deckOverlay && !engine.capabilities.nativeMapInstance) {
       restoreThreeDTilesLayers(appAPI);
-      void restoreLidarLayers(appAPI).catch(notifyLidarRestoreFailed);
+      void restoreLidarLayers(appAPI, { keepCamera: true }).catch(notifyLidarRestoreFailed);
     }
     // Same contract for the shared deck.gl overlay: re-attach it to the current
     // map and re-render any deckgl-viz layers a restored project carries. It
@@ -219,24 +253,31 @@ export function usePluginStateRestore({
     // binds to either 2D engine through getStyleMap, so it sits above the
     // native-map gate like the deck.gl overlay; on Cesium the plugin manager
     // has already deactivated it and this only detaches the engine.
-    reattachRouteAnimation(appAPI);
+    routeAnimationPanelStore.runtime.reattach(appAPI);
     // God's Eye View holds the Cesium handle it pushes its CZML feeds at, so it
     // has to rebind after a renderer swap too. It sits above the native-map gate
     // because the handle it wants is the globe's, which that gate excludes.
     // Reattach only — the per-feed toggles come from its applyProjectState.
-    reattachGodsEyeView(appAPI);
+    godsEyeViewRuntime.reattach(appAPI);
     // ArcGIS scene layers: read each one's layer document once, on any engine.
     // The 2D overlay probes as it mounts, but the globe draws scene layers
     // itself and has no other reader for the Building sublayer tree and base
     // elevation it uses (#3374).
     probeArcgisI3sLayers();
+    // Rebind the directions tool to the (possibly new) map or Cesium control
+    // facade after a re-init/swap, since restoreProjectState skips an
+    // already-active plugin.
+    restoreDirections(appAPI, pluginManager.isActive(DIRECTIONS_PLUGIN_ID));
     if (!engine.capabilities.nativeMapInstance) {
       // eslint-disable-next-line local/no-renderer-kind-checks -- the globe draws COGs from the record; the 2D engines restore through the raster plugin's own per-engine path
       if (engine.kind === "mapbox" || engine.kind === "arcgis") restoreRasterLayers(appAPI);
       // Both draw Zarr from the layer record, so only the Time Slider binding
-      // needs restoring (opengeos/GeoLibre#2261).
+      // needs restoring (opengeos/GeoLibre#2261). Mapbox hosts the MapLibre
+      // Zarr control, so its saved layers are re-added through it.
       if (engine.capabilities.nativeZarr) restoreArcgisZarrLayers();
+      else void restoreZarrLayers(appAPI);
       void restoreLocalFileLayers();
+      void restoreRemoteGeoJsonLayers();
       // Same cleanup as the native path: this branch also starts an async
       // handleUrlParameters above, so an older completion must not publish its
       // generation after a newer restore has started.
@@ -247,14 +288,19 @@ export function usePluginStateRestore({
     restoreThreeDTilesLayers(appAPI);
     restoreRasterLayers(appAPI);
     restorePlanetaryComputerLayers(appAPI);
+    // Re-draw saved Zarr layers. Like a COG or a point cloud, a `zarr` layer
+    // restores into the store as an inert record: the Zarr control draws it,
+    // not layer sync, so without this it shows in the panel and paints nothing.
+    void restoreZarrLayers(appAPI);
     // Re-bind saved ArcGIS feature layers to the viewport. Without this a
     // reopened project's layer stays frozen on the extent it was saved with.
     restoreArcGISViewportLayers(appAPI);
     // Re-stream saved LiDAR (COPC) point clouds. A `lidar-url` layer restores
     // into the store as inert metadata; the point cloud is loaded by the LiDAR
     // control, not the store, so without this the layer shows in the panel but
-    // renders nothing.
-    void restoreLidarLayers(appAPI).catch(notifyLidarRestoreFailed);
+    // renders nothing. `keepCamera` holds the project's saved view instead of
+    // flying to each cloud.
+    void restoreLidarLayers(appAPI, { keepCamera: true }).catch(notifyLidarRestoreFailed);
     // Same for saved Gaussian splats and 3D models (`splatting-url`): the
     // splatting control draws them, so reload them through it.
     void restoreSplattingLayers(appAPI).catch((error: unknown) => {
@@ -266,6 +312,8 @@ export function usePluginStateRestore({
     // Re-read drag-dropped / Add Data local-file GeoJSON layers from disk
     // (their data was saved as a path, not embedded).
     void restoreLocalFileLayers();
+    // Fetch plain GeoJSON layers that reference their data by URL (#3508).
+    void restoreRemoteGeoJsonLayers();
     // Let layer-sync push the store-derived beforeId into the control that owns
     // each deck.gl COG raster so it interleaves with vector layers instead of
     // always drawing on top. Two controls render such layers: the raster
@@ -275,18 +323,9 @@ export function usePluginStateRestore({
       if (applyStacSearchLayerOrder(layerId, beforeId)) return;
       applyRasterLayerOrder(layerId, beforeId);
     });
-    // Rebind the directions tool to the (possibly new) map instance after a
-    // map re-init, since restoreProjectState skips an already-active plugin.
-    restoreDirections(appAPI, pluginManager.isActive(DIRECTIONS_PLUGIN_ID));
-    // Reverse geocode sends clicked coordinates to a public geocoder. If a
-    // restored project marks it active but this device never acknowledged the
-    // privacy notice, deactivate it so no coordinates are sent without consent;
-    // the user must re-enable it (which shows the notice). This makes the
-    // consent gate cover every activation path, not just the toolbar toggle.
-    if (pluginManager.isActive(REVERSE_GEOCODE_PLUGIN_ID) && !hasReverseGeocodeConsent()) {
-      pluginManager.deactivate(REVERSE_GEOCODE_PLUGIN_ID, appAPI);
-    }
-    restoreReverseGeocode(appAPI, pluginManager.isActive(REVERSE_GEOCODE_PLUGIN_ID));
+    // Consent was checked before the renderer-specific branches above; rebind
+    // only a provider that has already loaded and survived that guard.
+    reverseGeocodeRuntime.restore(appAPI, pluginManager.isActive(REVERSE_GEOCODE_PLUGIN_ID));
     return () => {
       current = false;
     };

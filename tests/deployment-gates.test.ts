@@ -5,6 +5,7 @@ import {
   commandAppPrivileges,
   commandCapability,
   editMenuItemCapability,
+  entryMenuOffered,
   filterCommandsByCapabilities,
   filterCommandsByPrivileges,
   projectMenuItemCapability,
@@ -14,6 +15,17 @@ import {
   type DeploymentCapability,
 } from "../packages/core/src/deployment-capabilities";
 import { ROLE_PRIVILEGES } from "../packages/core/src/capabilities";
+import { RASTER_TOOLS } from "@geolibre/processing";
+
+it("keeps raster sidecar gates consistent with the client-only registry", () => {
+  for (const tool of RASTER_TOOLS) {
+    assert.equal(
+      commandAppPrivileges(`proc.raster.${tool.id}`)?.privileges.includes("processing:sidecar"),
+      !tool.clientOnly,
+      tool.id,
+    );
+  }
+});
 
 function command(id: string): Command {
   return { id, title: id, group: "Group", run: () => {} };
@@ -48,6 +60,9 @@ describe("commandCapability", () => {
       ["project.new", "project.new"],
       ["project.save", "project.save"],
       ["project.save-as", "project.saveAs"],
+      ["project.save-layer-edits", "project.saveLayerEdits"],
+      ["project.export-geojson-zip", "project.exportGeojsonZip"],
+      ["project.export-feature-images", "project.exportFeatureImages"],
       ["project.open-file", "project.openFrom"],
       ["project.open-url", "project.openFrom"],
       ["project.share", "project.share"],
@@ -116,6 +131,7 @@ describe("projectMenuItemCapability", () => {
       "project.history",
       "project.save",
       "project.saveAs",
+      "project.saveLayerEdits",
       "project.duplicate",
       "project.saveAsTemplate",
       "project.collaborate",
@@ -129,8 +145,11 @@ describe("projectMenuItemCapability", () => {
     for (const id of [
       "project.share",
       "project.exportHtml",
+      "project.exportLightweightHtml",
       "project.exportLayerStyles",
       "project.exportLayers",
+      "project.exportGeojsonZip",
+      "project.exportFeatureImages",
       "project.print",
       "project.printLayout",
       "project.offlineRegion",
@@ -183,6 +202,14 @@ describe("commandAppPrivileges", () => {
       privileges: ["project:save"],
       mode: "any",
     });
+    assert.deepEqual(commandAppPrivileges("project.save-layer-edits"), {
+      privileges: ["project:save"],
+      mode: "any",
+    });
+    assert.deepEqual(commandAppPrivileges("project.export-geojson-zip"), {
+      privileges: ["export:data"],
+      mode: "any",
+    });
     assert.deepEqual(commandAppPrivileges("project.share"), {
       privileges: ["project:share"],
       mode: "any",
@@ -209,10 +236,20 @@ describe("commandAppPrivileges", () => {
     // A sidecar tool is a processing tool first, which is how ProcessingMenu
     // gates the same three. `proc.conversion.*` and `proc.raster.*` must not
     // fall through to the generic `proc.` entry.
-    const sidecar = { privileges: ["processing:run", "processing:sidecar"], mode: "all" };
+    const sidecar = {
+      privileges: ["processing:run", "processing:sidecar"],
+      mode: "all",
+    };
     assert.deepEqual(commandAppPrivileges("proc.segmentation"), sidecar);
     assert.deepEqual(commandAppPrivileges("proc.conversion.vector-to-pmtiles"), sidecar);
     assert.deepEqual(commandAppPrivileges("proc.raster.hillshade"), sidecar);
+    // The browser-only raster tools (change detection, SAR) need no sidecar.
+    for (const kind of ["ndvi-change", "flood-map", "sar-db"]) {
+      assert.deepEqual(commandAppPrivileges(`proc.raster.${kind}`), {
+        privileges: ["processing:run"],
+        mode: "any",
+      });
+    }
     // Turf runs client-side, so the vector tools need only processing:run.
     assert.deepEqual(commandAppPrivileges("proc.vector.buffer"), {
       privileges: ["processing:run"],
@@ -326,6 +363,60 @@ describe("filterCommandsByPrivileges", () => {
     assert.deepEqual(
       filterCommandsByPrivileges(sidecarRegistry, ROLE_PRIVILEGES.publisher).map((c) => c.id),
       sidecarRegistry.map((c) => c.id),
+    );
+  });
+});
+
+describe("entryMenuOffered", () => {
+  const all = new Set<DeploymentCapability>(["data:add", "plugins:install"]);
+  it("offers a menu only when not in the viewer, visible, and granted", () => {
+    assert.equal(
+      entryMenuOffered("addData", {
+        viewer: false,
+        capabilities: all,
+        menuVisible: true,
+      }),
+      true,
+    );
+    assert.equal(
+      entryMenuOffered("plugins", {
+        viewer: false,
+        capabilities: all,
+        menuVisible: true,
+      }),
+      true,
+    );
+    assert.equal(
+      entryMenuOffered("addData", {
+        viewer: true,
+        capabilities: all,
+        menuVisible: true,
+      }),
+      false,
+    );
+    assert.equal(
+      entryMenuOffered("plugins", {
+        viewer: false,
+        capabilities: all,
+        menuVisible: false,
+      }),
+      false,
+    );
+    assert.equal(
+      entryMenuOffered("plugins", {
+        viewer: false,
+        capabilities: new Set(["data:add"]),
+        menuVisible: true,
+      }),
+      false,
+    );
+    assert.equal(
+      entryMenuOffered("addData", {
+        viewer: false,
+        capabilities: new Set(),
+        menuVisible: true,
+      }),
+      false,
     );
   });
 });

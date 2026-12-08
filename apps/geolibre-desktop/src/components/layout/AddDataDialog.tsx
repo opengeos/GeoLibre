@@ -11,6 +11,7 @@ import { CadSource } from "./add-data/sources/CadSource";
 import { CesiumIonSource } from "./add-data/sources/CesiumIonSource";
 import { CzmlSource } from "./add-data/sources/CzmlSource";
 import { KmlSource } from "./add-data/sources/KmlSource";
+import { CityJsonSource } from "./add-data/sources/CityJsonSource";
 import { IndoorGmlSource } from "./add-data/sources/IndoorGmlSource";
 import { LandXmlSource } from "./add-data/sources/LandXmlSource";
 import { DeckVizSource } from "./add-data/sources/DeckVizSource";
@@ -25,12 +26,14 @@ import { ZarrSource } from "./add-data/sources/ZarrSource";
 import { PmtilesSource } from "./add-data/sources/PmtilesSource";
 import { MbtilesSource } from "./add-data/sources/MbtilesSource";
 import { OgcFeaturesSource } from "./add-data/sources/OgcFeaturesSource";
+import { OgcCoveragesSource } from "./add-data/sources/OgcCoveragesSource";
 import { OgcVectorTilesSource } from "./add-data/sources/OgcVectorTilesSource";
 import { PhotosSource } from "./add-data/sources/PhotosSource";
 import { PolylineSource } from "./add-data/sources/PolylineSource";
 import { PostgresSource } from "./add-data/sources/PostgresSource";
 import { MssqlSource } from "./add-data/sources/MssqlSource";
 import { VideoSource } from "./add-data/sources/VideoSource";
+import { GeoPdfSource } from "./add-data/sources/GeoPdfSource";
 import { WfsSource } from "./add-data/sources/WfsSource";
 import { WcsSource } from "./add-data/sources/WcsSource";
 import { WmsSource } from "./add-data/sources/WmsSource";
@@ -114,6 +117,8 @@ function renderSource(
       return <WmtsSource initialUrl={initialUrl} />;
     case "ogc-features":
       return <OgcFeaturesSource initialUrl={initialUrl} />;
+    case "ogc-coverages":
+      return <OgcCoveragesSource initialUrl={initialUrl} />;
     case "ogc-vector-tiles":
       return (
         <OgcVectorTilesSource
@@ -124,8 +129,12 @@ function renderSource(
       );
     case "gpx":
       return <GpxSource />;
+    case "geopdf":
+      return <GeoPdfSource />;
     case "landxml":
       return <LandXmlSource />;
+    case "cityjson":
+      return <CityJsonSource />;
     case "indoorgml":
       return <IndoorGmlSource />;
     case "georss":
@@ -143,7 +152,7 @@ function renderSource(
     case "raster":
       return <RasterSource />;
     case "zarr":
-      return <ZarrSource />;
+      return <ZarrSource initialUrl={initialUrl} />;
     case "pmtiles":
       return <PmtilesSource initialUrl={initialUrl} />;
     case "mbtiles":

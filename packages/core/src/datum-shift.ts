@@ -89,7 +89,12 @@ const SHIFTS: DatumShift[] = [
     datums: [6156],
     names: ["S_JTSK", "System_of_the_Unified_Trigonometrical_Cadastral_Network"],
     crs: [4156, 5514],
-    towgs84: "589,76,480,0,0,0,0",
+    // EPSG:5239 (S-JTSK to WGS 84 (5), 1 m, Czechia), written in the position
+    // vector convention +towgs84 expects (its coordinate-frame rotations negated).
+    // The datum also covers Slovakia, where it stays within 3 m of Slovakia's own
+    // EPSG:4836. The Czechoslovakia-wide EPSG:15965 (589,76,480) is 3 to 15 m
+    // from the national operation at the points checked (10 m in Prague, 15 m in Cheb).
+    towgs84: "572.213,85.334,461.94,4.9732,1.529,5.2484,3.5378",
   },
   {
     datum: "Monte Mario",
@@ -119,6 +124,18 @@ const SHIFTS: DatumShift[] = [
     names: ["Hong_Kong_1980"],
     crs: [4611, 2326],
     towgs84: "-162.619,-276.959,-161.764,0.067753,-2.24365,-1.15883,-1.09425",
+  },
+  {
+    // The Israeli TM Grid on either datum. EPSG's "Israel 1993 to WGS 84 (2)"
+    // (EPSG:9676, coordinate frame, 0.5 m) and "WGS 84 to IG05/12 Intermediate
+    // CRS" (EPSG:9189, its exact inverse, 0.1 m) are the same 7 parameters,
+    // written here in proj4's position-vector signs. Not IG05 (6984), a
+    // different datum.
+    datum: "Israel 1993 / IG05/12 Intermediate",
+    datums: [6141, 1144],
+    names: ["Israel", "Israel_1993", "IG05(2012)_Intermediate_Datum", "IG05_12_Intermediate_Datum"],
+    crs: [4141, 2039, 6990, 6991],
+    towgs84: "23.772,17.49,17.859,-0.3132,-1.85274,1.67299,-5.4262",
   },
   {
     // A conterminous-US mean, so only the UTM zones over it (10 N to 19 N),
@@ -201,6 +218,16 @@ export function withDatumShift(
   const base = (crs != null ? REPLACED.get(crs) : undefined) ?? definition;
   const shift = datumShiftFor(crs, datum);
   return shift ? `${base.trim()} +towgs84=${shift}` : base;
+}
+
+/**
+ * Normalize a proj4 definition for GeoLibre's east-first `[x, y]` coordinate
+ * convention by stripping any `+axis=` override and injecting missing datum
+ * shift parameters for known EPSG codes.
+ */
+export function normalizeProj4Definition(raw: string, epsgCode?: number | null): string {
+  const cleaned = raw.replace(/\+axis=\w+\s*/g, "").trim();
+  return epsgCode != null ? withDatumShift(cleaned, epsgCode) : cleaned;
 }
 
 /**

@@ -16,6 +16,12 @@ import type {
   QuickFilterFieldProfile,
   QuickFilterValueCount,
 } from "../../lib/quick-filter-profile";
+import {
+  deselectShownValues,
+  selectShownValues,
+  selectedOptionCount,
+} from "../../lib/quick-filter-selection";
+import { formatRangeBound } from "../../lib/typical-range";
 
 /** Options above which the value list gets its own search box. */
 const SEARCH_THRESHOLD = 8;
@@ -27,6 +33,11 @@ export interface QuickFilterControlProps {
   filter: LayerQuickFilter;
   /** The field's profile, absent when the data has not been read yet. */
   profile?: QuickFilterFieldProfile;
+  /**
+   * The profile is still being computed. Lets the value list say so instead of
+   * claiming the field has no values.
+   */
+  loading?: boolean;
   /** Prefix for input ids, so two panels showing the same filter stay distinct. */
   idPrefix: string;
   onChange: (next: LayerQuickFilter) => void;
@@ -71,9 +82,10 @@ function parseBound(text: string): number | null {
 function CategoricalControl({
   filter,
   profile,
+  loading,
   idPrefix,
   onChange,
-}: Pick<QuickFilterControlProps, "filter" | "profile" | "idPrefix" | "onChange">) {
+}: Pick<QuickFilterControlProps, "filter" | "profile" | "loading" | "idPrefix" | "onChange">) {
   const { t } = useTranslation();
   const countFormatter = useCountFormatter();
   const [query, setQuery] = useState("");
@@ -91,11 +103,24 @@ function CategoricalControl({
     return [...listed, ...extras];
   }, [profile?.values, selected]);
 
+  const needle = query.trim().toLowerCase();
   const visible = useMemo(() => {
-    const needle = query.trim().toLowerCase();
     if (needle === "") return options;
     return options.filter((option) => valueLabel(option.value).toLowerCase().includes(needle));
-  }, [options, query]);
+  }, [options, needle]);
+
+  // Blank values (missing, null or "") are not in the profile's value list, so
+  // they get one option of their own, last, as the Dashboard charts' "(blank)"
+  // bar. It also stays while it is checked and the data no longer has blanks,
+  // like a saved value the profile stopped listing.
+  const includeBlank = filter.includeBlank === true;
+  const blankCount = profile?.blankCount ?? 0;
+  const blankLabel = t("quickFilters.blankValue");
+  const hasBlankOption = blankCount > 0 || includeBlank;
+  const blankVisible =
+    hasBlankOption && (needle === "" || blankLabel.toLowerCase().includes(needle));
+  const optionCount = options.length + (hasBlankOption ? 1 : 0);
+  const selectedCount = selectedOptionCount(filter);
 
   const toggle = (value: string | number | boolean, checked: boolean): void => {
     const next = new Set(selected);
@@ -104,13 +129,20 @@ function CategoricalControl({
     onChange({ ...filter, values: [...next] });
   };
 
-  if (options.length === 0) {
-    return <p className="text-xs text-muted-foreground">{t("quickFilters.noValues")}</p>;
+  if (optionCount === 0) {
+    return (
+      <p className="text-xs text-muted-foreground" aria-busy={loading || undefined}>
+        {loading ? t("quickFilters.loadingValues") : t("quickFilters.noValues")}
+      </p>
+    );
   }
 
   return (
     <div className="space-y-1.5">
-      {options.length > SEARCH_THRESHOLD && (
+      {/* Kept while a search is active even if the list shrinks below the
+          threshold (unchecking a "(blank)" the data no longer has), so the
+          search can always be cleared and never hides the values for good. */}
+      {(optionCount > SEARCH_THRESHOLD || query !== "") && (
         <Input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
@@ -123,7 +155,7 @@ function CategoricalControl({
         className="max-h-44 space-y-0.5 overflow-y-auto rounded-md border border-input p-1.5"
         data-testid="quick-filter-values"
       >
-        {visible.length === 0 && (
+        {visible.length === 0 && !blankVisible && (
           <p className="px-1 py-0.5 text-xs text-muted-foreground">
             {t("quickFilters.noMatchingValues")}
           </p>
@@ -141,7 +173,9 @@ function CategoricalControl({
                 checked={selected.has(option.value)}
                 onChange={(event) => toggle(option.value, event.target.checked)}
               />
-              <span className="min-w-0 flex-1 truncate">{valueLabel(option.value)}</span>
+              <span className="min-w-0 flex-1 truncate" title={valueLabel(option.value)}>
+                {valueLabel(option.value)}
+              </span>
               {option.count > 0 && (
                 <span className="shrink-0 tabular-nums text-muted-foreground">
                   {countFormatter.format(option.count)}
@@ -150,6 +184,26 @@ function CategoricalControl({
             </label>
           );
         })}
+        {blankVisible && (
+          <label className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-xs hover:bg-muted">
+            <input
+              type="checkbox"
+              id={`${idPrefix}-${filter.id}-blank`}
+              checked={includeBlank}
+              onChange={(event) =>
+                onChange({ ...filter, includeBlank: event.target.checked || undefined })
+              }
+            />
+            <span className="min-w-0 flex-1 truncate italic text-muted-foreground">
+              {blankLabel}
+            </span>
+            {blankCount > 0 && (
+              <span className="shrink-0 tabular-nums text-muted-foreground">
+                {countFormatter.format(blankCount)}
+              </span>
+            )}
+          </label>
+        )}
       </div>
       {/* Both buttons act on what the search box is showing and leave the rest
           of the selection alone: with a search active, "Select all" adds the
@@ -161,10 +215,13 @@ function CategoricalControl({
           type="button"
           className="text-primary hover:underline"
           onClick={() =>
-            onChange({
-              ...filter,
-              values: [...new Set([...selected, ...visible.map((option) => option.value)])],
-            })
+            onChange(
+              selectShownValues(
+                filter,
+                visible.map((option) => option.value),
+                blankVisible,
+              ),
+            )
           }
         >
           {t("quickFilters.selectAll")}
@@ -172,17 +229,22 @@ function CategoricalControl({
         <button
           type="button"
           className="text-primary hover:underline"
-          onClick={() => {
-            const shown = new Set(visible.map((option) => option.value));
-            onChange({ ...filter, values: [...selected].filter((value) => !shown.has(value)) });
-          }}
+          onClick={() =>
+            onChange(
+              deselectShownValues(
+                filter,
+                visible.map((option) => option.value),
+                blankVisible,
+              ),
+            )
+          }
         >
           {t("quickFilters.selectNone")}
         </button>
         <span className="ms-auto text-muted-foreground">
-          {selected.size === 0
+          {selectedCount === 0
             ? t("quickFilters.allValues")
-            : t("quickFilters.selectedCount", { count: selected.size })}
+            : t("quickFilters.selectedCount", { count: selectedCount })}
         </span>
       </div>
     </div>
@@ -195,40 +257,62 @@ function RangeControl({
   idPrefix,
   onChange,
 }: Pick<QuickFilterControlProps, "filter" | "profile" | "idPrefix" | "onChange">) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const countFormatter = useCountFormatter();
+  const typical = profile?.typical;
+  // The slider spans the 1st–99th percentile when a few outliers would
+  // otherwise squash every typical value into its first pixel (#3455), and the
+  // exact extent otherwise.
+  const domainMin = typical ? typical.min : profile?.min;
+  const domainMax = typical ? typical.max : profile?.max;
   // A degenerate extent (a constant column, or a single-feature layer) has no
   // slider to draw: Radix positions each thumb at `(value - min) / (max - min)`,
   // which is `0 / 0` when the ends coincide. The typed bounds below still work,
   // so the control stays usable.
   const bounds =
-    profile &&
-    Number.isFinite(profile.min ?? NaN) &&
-    Number.isFinite(profile.max ?? NaN) &&
-    (profile.min as number) < (profile.max as number)
-      ? { min: profile.min as number, max: profile.max as number }
+    Number.isFinite(domainMin ?? NaN) &&
+    Number.isFinite(domainMax ?? NaN) &&
+    (domainMin as number) < (domainMax as number)
+      ? { min: domainMin as number, max: domainMax as number }
       : null;
 
-  // Writing the full extent back as an explicit bound would keep the filter
-  // "on" (and so keep dropping features that have no value for the field), so
-  // dragging the handles back to the ends clears the filter instead.
-  const commit = (min: number | null, max: number | null): void => {
-    const atExtent =
-      bounds !== null && min !== null && max !== null && min <= bounds.min && max >= bounds.max;
-    onChange({
-      ...filter,
-      min: atExtent ? null : min,
-      max: atExtent ? null : max,
-    });
+  // Where each thumb is drawn. A saved bound outside the slider's domain (typed
+  // past either end, or saved before the data changed) is pinned to the nearer
+  // end without being rewritten.
+  const shownMin = bounds
+    ? Math.min(bounds.max, Math.max(bounds.min, filter.min ?? bounds.min))
+    : null;
+  const shownMax = bounds
+    ? Math.max(bounds.min, Math.min(bounds.max, filter.max ?? bounds.max))
+    : null;
+
+  // A handle at an end of the slider means "no bound on that side", so it
+  // saves `null` rather than the end value: writing the domain's end back as an
+  // explicit bound would exclude the outliers beyond a clipped domain, and keep
+  // the filter "on" (dropping features that have no value) for an exact one.
+  // "Moved" is read by comparing each value with where its thumb was drawn, so
+  // a thumb the drag did not move keeps its saved bound, even one pinned from
+  // outside the domain. The exception is both thumbs pinned to the same end
+  // (say a typed minimum past the slider's top): Radix sorts the pair, so the
+  // thumb that leaves the end reads as the lower one, and the saved range
+  // follows the drawn thumbs rather than an inverted one. A pinned bound that
+  // Home/End can't move is cleared from its typed box.
+  const commit = (nextMin: number, nextMax: number): void => {
+    if (!bounds) return;
+    const min =
+      nextMin === shownMin ? (filter.min ?? null) : nextMin <= bounds.min ? null : nextMin;
+    const max =
+      nextMax === shownMax ? (filter.max ?? null) : nextMax >= bounds.max ? null : nextMax;
+    onChange({ ...filter, min, max });
   };
 
-  const lower = filter.min ?? bounds?.min ?? null;
-  const upper = filter.max ?? bounds?.max ?? null;
+  const format = (value: number): string => formatRangeBound(value, i18n.language);
 
   return (
     <div className="space-y-2">
-      {bounds && lower !== null && upper !== null && (
+      {bounds && shownMin !== null && shownMax !== null && (
         <RangeSlider
-          value={[Math.max(bounds.min, lower), Math.min(bounds.max, upper)]}
+          value={[shownMin, shownMax]}
           min={bounds.min}
           max={bounds.max}
           step={sliderStep(bounds.min, bounds.max)}
@@ -237,14 +321,44 @@ function RangeControl({
           onValueChange={([nextMin, nextMax]) => commit(nextMin, nextMax)}
         />
       )}
+      {bounds && typical && (
+        <div
+          className="flex items-center gap-2 text-[11px] leading-tight text-muted-foreground"
+          title={t("quickFilters.outliersHint")}
+          data-testid="quick-filter-outliers"
+        >
+          {/* The tooltip is hover-only, so screen readers get it as text. */}
+          <span className="sr-only">{t("quickFilters.outliersHint")}</span>
+          {typical.below > 0 && (
+            <span className="tabular-nums">
+              {t("quickFilters.belowTypical", {
+                count: typical.below,
+                formattedCount: countFormatter.format(typical.below),
+                value: format(typical.min),
+              })}
+            </span>
+          )}
+          {typical.above > 0 && (
+            <span className="ms-auto tabular-nums">
+              {t("quickFilters.aboveTypical", {
+                count: typical.above,
+                formattedCount: countFormatter.format(typical.above),
+                value: format(typical.max),
+              })}
+            </span>
+          )}
+        </div>
+      )}
       <div className="flex items-center gap-2">
+        {/* The typed bounds take any value, including one beyond a clipped
+            slider's ends; their placeholders name the field's exact extent. */}
         <Input
           id={`${idPrefix}-${filter.id}-min`}
           type="number"
           inputMode="decimal"
           className="h-7 text-xs"
           value={filter.min ?? ""}
-          placeholder={bounds ? String(bounds.min) : t("quickFilters.rangeMin")}
+          placeholder={bounds ? String(profile?.min ?? bounds.min) : t("quickFilters.rangeMin")}
           aria-label={t("quickFilters.rangeMin")}
           onChange={(event) => onChange({ ...filter, min: parseBound(event.target.value) })}
         />
@@ -255,7 +369,7 @@ function RangeControl({
           inputMode="decimal"
           className="h-7 text-xs"
           value={filter.max ?? ""}
-          placeholder={bounds ? String(bounds.max) : t("quickFilters.rangeMax")}
+          placeholder={bounds ? String(profile?.max ?? bounds.max) : t("quickFilters.rangeMax")}
           aria-label={t("quickFilters.rangeMax")}
           onChange={(event) => onChange({ ...filter, max: parseBound(event.target.value) })}
         />
@@ -364,6 +478,7 @@ const KIND_ORDER: QuickFilterKind[] = ["categorical", "range", "date", "text"];
 export function QuickFilterControl({
   filter,
   profile,
+  loading,
   idPrefix,
   onChange,
   onRemove,
@@ -377,6 +492,7 @@ export function QuickFilterControl({
     onChange({
       ...filter,
       values: [],
+      includeBlank: undefined,
       min: null,
       max: null,
       start: null,
@@ -386,6 +502,7 @@ export function QuickFilterControl({
 
   const hasValue =
     (filter.values?.length ?? 0) > 0 ||
+    filter.includeBlank === true ||
     filter.min != null ||
     filter.max != null ||
     !!filter.start ||
@@ -452,6 +569,7 @@ export function QuickFilterControl({
                         // than carrying a selection the new control cannot
                         // show.
                         values: [],
+                        includeBlank: undefined,
                         min: null,
                         max: null,
                         start: null,
@@ -489,6 +607,7 @@ export function QuickFilterControl({
           <CategoricalControl
             filter={filter}
             profile={profile}
+            loading={loading}
             idPrefix={idPrefix}
             onChange={onChange}
           />

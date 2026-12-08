@@ -16,13 +16,19 @@ import {
   interpolateRampColors,
   setExternalNativePaintBridge,
   useAppStore,
+  wrapLongitude,
 } from "@geolibre/core";
 import {
+  DEFAULT_ICECHUNK_BRANCH,
+  icechunkLayerUrl,
   readNativeZarrDimensions,
+  openIcechunkStore,
+  parseIcechunkLayerUrl,
   registerZarrHeaders,
   registerZarrStore,
   zarrRequestHeaders,
 } from "@geolibre/map/zarr-source";
+import { icechunkTimeAttributesReader, repositoryOpenError } from "../stac-icechunk";
 import type {
   ZarrLayerControl,
   ZarrLayerControlOptions,
@@ -31,7 +37,9 @@ import type {
   ZarrLocalStoreProvider,
 } from "maplibre-gl-components";
 import type { GeoLibreAppAPI, GeoLibreMapControlPosition } from "../../types";
+import { localizedMessage } from "../../localized-error";
 import {
+  assertSecureRequestHeaders,
   KerchunkReferenceStore,
   type KerchunkRefs,
   loadKerchunkReference,
@@ -50,9 +58,13 @@ import {
 } from "../zarr-directory-store";
 import {
   pickTimeDimension,
+  pointSeriesFromQueryResult,
   readCoordinateTimeAttributes,
+  resolveZarrSelectorDates,
   resolveZarrTimeAxis,
   type ZarrTimeAttributes,
+  type ZarrTimeAxis,
+  zarrIndexSeriesSelector,
 } from "../zarr-time-axis";
 import { getComponentsConstructors, type ZarrLayerControlConstructor } from "./constructors";
 import { layerNameFromUrl } from "./shared";
@@ -84,11 +96,12 @@ const ZARR_SAMPLE_URL =
  *
  * NOAA OI SST V2 monthly means, 1981-2023 on a 1-degree global grid, chunked
  * one time step per chunk (~165 KiB) so stepping the timeline is a single small
- * read. Public domain (U.S. Government work); see the store's own attributes
- * for the citation.
+ * read. Land cells are NaN (masked with NOAA PSL's land-sea mask), so the
+ * field draws over the oceans only. Public domain (U.S. Government work); see
+ * the store's own attributes for the citation.
  */
 const ZARR_TIME_SERIES_SAMPLE_URL =
-  "https://data.source.coop/giswqs/opengeos/noaa-oisst-v2-monthly.zarr";
+  "https://data.source.coop/opengeos/data/zarr/noaa-oisst-v2-monthly.zarr";
 
 // Matches the stop count of the control's own default colormap, so a named ramp
 // renders with the same smoothness as the built-in Zarr panel default. Declared
@@ -301,6 +314,7 @@ export async function addCloudNetcdfLayer(
 
   // The untiled Zarr renderer draws in Web Mercator; switch off globe first
   // (matching the COG raster flow) so the layer paints, on either 2D engine.
+  // engine-audit-allow: arcgis-null-map: only 2D maps need this projection guard; null is a no-op.
   ensureMercatorProjection(app.getMap?.() ?? app.getMapboxMap?.());
 
   const refs =
@@ -374,12 +388,24 @@ export async function addCloudNetcdfLayer(
     // manifest, not a Zarr store whose metadata documents could be walked.
     // Session-only, as for addZarrRasterLayer: never on the layer record.
     registerZarrHeaders(addedLayerId, options.headers);
-    registerZarrTemporalAdapter(addedLayerId, options.url, { refs, headers: options.headers });
+    registerZarrTemporalAdapter(addedLayerId, options.url, {
+      refs,
+      headers: options.headers,
+    });
     // Record the extent on the layer itself. The control accepts `bounds` as a
     // render hint but does not always carry it back on the "layeradd" event,
     // and the renderer never reports the extent it resolved — so without this
     // write the Layers panel's "Zoom to layer" has nothing to fly to.
     if (options.bounds) applyZarrLayerBounds(addedLayerId, options.bounds);
+    // The url names a kerchunk manifest, not a Zarr store: record that, so a
+    // reopened project reads it through the references again
+    // (restoreZarrLayers) instead of asking the manifest URL for Zarr metadata.
+    const added = useAppStore.getState().layers.find((item) => item.id === addedLayerId);
+    if (added) {
+      useAppStore.getState().updateLayer(addedLayerId, {
+        source: { ...added.source, kerchunk: true },
+      });
+    }
   });
 
   // Unlike openZarrLayerPanel, the dialog-based flow intentionally leaves the
@@ -446,6 +472,14 @@ export interface ZarrRasterLayerOptions {
    */
   store?: ZarrReadableStore;
   /**
+   * Read `url` as an Icechunk repository rather than a plain Zarr store. The
+   * repository is opened on `branch` (default `"main"`) and handed to the
+   * renderer as its `store`, and the layer is recorded under
+   * {@link icechunkLayerUrl}, so saving, restoring and the Time Slider work as
+   * for a repository added from the STAC panel. Ignored when `store` is given.
+   */
+  icechunk?: ZarrIcechunkOptions;
+  /**
    * Read the CF `units`/`calendar` of a coordinate, for a store the Time Slider
    * cannot look up over HTTP (again: a local folder). Consulted in place of the
    * metadata walk when the layer turns out to have a time axis.
@@ -459,9 +493,36 @@ export interface ZarrRasterLayerOptions {
   minZoom?: number;
 }
 
+/** Which snapshot of an Icechunk repository to read. */
+export interface ZarrIcechunkOptions {
+  /** The branch to read. Defaults to `"main"`. */
+  branch?: string;
+}
+
 /** The minimum of zarrita's `Readable` that the renderer calls. */
 export interface ZarrReadableStore {
   get(key: string): Promise<Uint8Array | undefined>;
+}
+
+/** Capture the source and project that asynchronous Zarr work may update. */
+function zarrLayerOwnership(layer: GeoLibreLayer | undefined): () => boolean {
+  const generation = useAppStore.getState().projectGeneration;
+  const id = layer?.id;
+  const url = layer?.source.url;
+  const variable = layer?.source.variable;
+  return () => {
+    const state = useAppStore.getState();
+    return (
+      state.projectGeneration === generation &&
+      state.layers.some(
+        (current) =>
+          current.id === id &&
+          current.type === "zarr" &&
+          current.source.url === url &&
+          current.source.variable === variable,
+      )
+    );
+  };
 }
 
 /**
@@ -512,9 +573,92 @@ export async function addZarrRasterLayer(
     throw new Error("A Zarr variable is required (pass options.variable).");
   }
 
+  let layerUrl = url;
+  // A repository add waits on the repository open and then on the add queue; a
+  // project opened during either wait must not receive the previous project's
+  // layer. Plain-URL adds keep their existing behavior.
+  let assertSameProject = () => {};
+  // `icechunk: null` reads as absent, as every other optional option does.
+  if (options.icechunk != null && !options.store) {
+    const generation = useAppStore.getState().projectGeneration;
+    assertSameProject = () => {
+      if (useAppStore.getState().projectGeneration !== generation) {
+        throw new Error("The project changed while the Icechunk layer was being added.");
+      }
+    };
+    const repository = await icechunkRepositoryOptions(url, options.icechunk, options.headers);
+    assertSameProject();
+    options = { ...options, ...repository };
+    layerUrl = repository.url;
+  }
+
   if (isNativeZarrRenderer(app.getMapRenderer?.()))
-    return addNativeArcgisZarrLayer({ ...options, url, variable });
-  return queueZarrAdd(() => addZarrLayerExclusively(app, options, url, variable));
+    return addNativeArcgisZarrLayer({ ...options, url: layerUrl, variable });
+  return queueZarrAdd(() => {
+    assertSameProject();
+    return addZarrLayerExclusively(app, options, layerUrl, variable);
+  });
+}
+
+/**
+ * Open the Icechunk repository a programmatic add names, and the layer options
+ * that read it: the store, the branch-qualified layer URL, and the Time
+ * Slider's attribute reader (opengeos/GeoLibre#3831).
+ *
+ * @param url The repository's HTTP(S) URL.
+ * @param icechunk The branch to read, `"main"` when omitted.
+ * @param headers Request headers, which the repository reader cannot send.
+ * @returns The options to merge over the caller's.
+ * @throws If the URL is not HTTP(S), the branch is empty, headers were given, or
+ *   the repository does not open.
+ */
+async function icechunkRepositoryOptions(
+  url: string,
+  icechunk: ZarrIcechunkOptions,
+  headers: Record<string, string> | undefined,
+): Promise<Required<Pick<ZarrRasterLayerOptions, "url" | "store" | "readTimeAttributes">>> {
+  // Untyped JS plugins call this too: a bare string such as "dev" would
+  // otherwise read `main` silently.
+  if (typeof icechunk !== "object") {
+    throw new Error('The icechunk option must be an object, such as { branch: "main" }.');
+  }
+  // A saved layer URL (`<repository>#icechunk=<branch>`) names its own branch:
+  // it is used when none is given, and a different one is refused rather than
+  // silently mixed up.
+  const saved = url.includes("#icechunk=") ? parseIcechunkLayerUrl(url) : null;
+  const repository = saved?.url ?? url.split("#")[0];
+  if (!/^https?:\/\//i.test(repository)) {
+    throw new Error("An Icechunk repository requires an HTTP(S) URL.");
+  }
+  // A null branch means the default; other non-strings are refused.
+  const requested: unknown = icechunk.branch ?? saved?.branch ?? DEFAULT_ICECHUNK_BRANCH;
+  if (typeof requested !== "string") throw new Error("An Icechunk branch must be a string.");
+  const branch = requested.trim();
+  if (!branch) throw new Error("An Icechunk branch must not be empty.");
+  if (saved && saved.branch !== branch) {
+    throw new Error(
+      `The URL names Icechunk branch "${saved.branch}" but the icechunk option names "${branch}".`,
+    );
+  }
+  // The repository reader fetches without them, so a private repository would
+  // fail with a confusing 403 rather than this message.
+  if (headers && Object.keys(headers).length) {
+    throw new Error("Request headers are not supported for an Icechunk repository.");
+  }
+  // Logged with its cause for the Diagnostics panel, as the STAC panel does.
+  const store = await openIcechunkStore(repository, branch).catch((error: unknown) => {
+    throw repositoryOpenError(error, `The Icechunk repository ${repository} could not be opened.`);
+  });
+  return {
+    // The url is only an identifier once a store is supplied; it carries the
+    // branch so two branches of one repository are two layers, and so a saved
+    // project reopens the repository (resolveZarrStore parses it back).
+    url: icechunkLayerUrl(repository, branch),
+    // The renderer's `get(key: string)` takes the reader's rooted keys: zarrita
+    // addresses keys absolutely, as the STAC panel relies on too.
+    store,
+    readTimeAttributes: icechunkTimeAttributesReader(store),
+  };
 }
 
 async function addNativeArcgisZarrLayer(
@@ -541,15 +685,21 @@ async function addNativeArcgisZarrLayer(
     // session store so saving a project cannot embed megabytes of base64 data.
     ...(refs && !options.url.startsWith("local:") ? { kerchunkRefs: refs } : {}),
     spatialDimensions: options.spatialDimensions,
+    ...(options.minZoom !== undefined ? { minZoom: options.minZoom } : {}),
   };
   // Headers are credentials: keep them in the session map the renderer reads,
   // never on `layer.source`, which is saved and shared with the project.
   registerZarrHeaders(id, options.headers);
   if (options.store) {
     const dispose = registerZarrStore(id, options.store);
+    const ownsLayer = zarrLayerOwnership(layer);
     const unsubscribe = useAppStore.subscribe((state, previous) => {
-      if (state.layers === previous.layers) return;
-      if (!state.layers.some((layer) => layer.id === id)) {
+      if (
+        state.layers === previous.layers &&
+        state.projectGeneration === previous.projectGeneration
+      )
+        return;
+      if (!ownsLayer()) {
         dispose();
         unsubscribe();
       }
@@ -572,6 +722,7 @@ function trackRestoredArcgisZarrLayer(layerId: string): void {
   if (restoredArcgisZarrStoreUnsubscribe) return;
   restoredArcgisZarrStoreUnsubscribe = useAppStore.subscribe((state, previous) => {
     if (state.layers === previous.layers) return;
+    if (state.projectGeneration !== previous.projectGeneration) restoredArcgisZarrLayerIds.clear();
     const currentIds = new Set(state.layers.map((layer) => layer.id));
     for (const id of restoredArcgisZarrLayerIds) {
       if (!currentIds.has(id)) restoredArcgisZarrLayerIds.delete(id);
@@ -709,6 +860,10 @@ async function addZarrLayerExclusively(
   const name = options.name?.trim();
   if (name) patch.name = name;
   if (options.beforeLayerId) patch.beforeId = options.beforeLayerId;
+  if (options.minZoom !== undefined) {
+    const layer = store.layers.find((entry) => entry.id === addedLayerId);
+    if (layer) patch.source = { ...layer.source, minZoom: options.minZoom };
+  }
   if (Object.keys(patch).length > 0) {
     store.updateLayer(addedLayerId, patch);
   }
@@ -726,13 +881,16 @@ async function addZarrLayerExclusively(
  *
  * @param layerId A layer id returned by {@link addZarrRasterLayer}.
  * @param selector The dimension selector, e.g. `{ time: 3 }`.
- * @returns True when the layer accepted the selector, false when there is no
- *   live Zarr layer with that id.
+ * @returns True when the current project layer accepted and saved the selector,
+ *   false when that layer is absent or was replaced while the renderer updated.
  */
 export async function setZarrLayerSelector(
   layerId: string,
   selector: Record<string, number | string>,
 ): Promise<boolean> {
+  const ownsLayer = zarrLayerOwnership(
+    useAppStore.getState().layers.find((layer) => layer.id === layerId),
+  );
   const instance = zarrControl?.getLayersMap().get(layerId) as
     | { setSelector?: (selector: Record<string, number | string>) => Promise<void> | void }
     | undefined;
@@ -742,6 +900,7 @@ export async function setZarrLayerSelector(
   if (!native && (!instance || typeof instance.setSelector !== "function")) return false;
 
   await instance?.setSelector?.(selector);
+  if (!ownsLayer()) return false;
 
   const store = useAppStore.getState();
   const layer = store.layers.find((item) => item.id === layerId);
@@ -752,6 +911,18 @@ export async function setZarrLayerSelector(
     });
   }
   return true;
+}
+
+/**
+ * The variable a store Zarr layer renders, e.g. `"sst"`.
+ *
+ * @param layerId - The layer id.
+ * @returns The variable name, or undefined when the layer is gone.
+ */
+function zarrLayerVariable(layerId: string): string | undefined {
+  const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
+  const variable = layer?.source.variable;
+  return typeof variable === "string" ? variable : undefined;
 }
 
 /**
@@ -815,6 +986,16 @@ interface ZarrTemporalContext {
   headers?: Record<string, string>;
   refs?: KerchunkRefs;
   readAttributes?: ZarrTimeAttributesReader;
+  /**
+   * Drop the layer when a selector value matches nothing on a decoded time
+   * axis. Set only for a layer the user just added in the Zarr panel, so a
+   * failed selector leaves the panel's error instead of an empty layer row.
+   * Never set for a restored project layer, which must not vanish on open, nor
+   * for a programmatic add (`addZarrRasterLayer`, `addCloudNetcdfLayer`, used
+   * by STAC, dynamical and the NetCDF dialog), whose caller keeps using the id
+   * it was given.
+   */
+  removeIfUnmatched?: boolean;
 }
 
 /**
@@ -918,6 +1099,83 @@ function zarrTimeAttributesFromRefs(
 }
 
 /**
+ * Swap date strings in a just-added layer's selector for time indices, and say
+ * so in the panel when a value matches nothing.
+ *
+ * The renderer only matches a string against raw coordinate values, so a CF
+ * time axis never matches `{ "time": "2020-08-01" }`; it logs a warning and
+ * draws nothing while the panel reports success (#3470).
+ *
+ * @param layerId - The new layer's id.
+ * @param dimensionValues - Raw coordinate values the renderer loaded.
+ * @param axis - The decoded time axis, or null when the store has none.
+ * @param removeIfUnmatched - Remove the layer when a value matched nothing.
+ * @returns Whether the layer was removed.
+ */
+async function applyZarrSelectorDates(
+  layerId: string,
+  dimensionValues: Record<string, (number | string)[]>,
+  axis: ZarrTimeAxis | null,
+  removeIfUnmatched = false,
+): Promise<boolean> {
+  const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
+  const selector = layer?.source.selector as Record<string, number | string> | undefined;
+  const { selector: resolved, unresolved } = resolveZarrSelectorDates(
+    selector,
+    dimensionValues,
+    axis,
+  );
+  if (unresolved.length > 0) {
+    // The renderer throws on any one string value it cannot resolve, so the
+    // whole slice fails and the layer draws nothing; a fresh add is dropped
+    // rather than left as an empty layer row (#3492). Removing it from the
+    // store also removes it from the control; the error is reported after,
+    // so the control's re-render on removal does not clear it.
+    // Only on a decoded axis: with no axis (its metadata failed to load) the
+    // value was never checked, so the layer is kept as before.
+    const removed = removeIfUnmatched && axis !== null && Boolean(layer);
+    if (removed) {
+      unregisterTemporalLayer(layerId);
+      useAppStore.getState().removeLayer(layerId);
+    }
+    reportZarrSelectorProblem(unresolved, selector ?? {});
+    if (removed) return true;
+  }
+  if (resolved) await setZarrLayerSelector(layerId, resolved);
+  return false;
+}
+
+/**
+ * Replace the panel's "added successfully" with an error naming the selector
+ * values that matched nothing. The panel exposes no API for this, so its state
+ * is set the same way its own failure path does. Logged as well, for a layer
+ * added while the panel is hidden.
+ *
+ * @param dimensions - The dimensions whose values matched nothing.
+ * @param selector - The selector those values came from.
+ */
+function reportZarrSelectorProblem(
+  dimensions: string[],
+  selector: Record<string, number | string>,
+): void {
+  const values = dimensions.map((dimension) => `${dimension}: "${selector[dimension]}"`).join(", ");
+  const message = localizedMessage(
+    "zarrPanel.selectorUnmatched",
+    "Selector value not found ({{values}}). Use a coordinate value, a date on the time axis, or an index.",
+    { values },
+  );
+  console.warn(`[zarr] ${message}`);
+  const control = zarrControl as unknown as {
+    _state?: { error?: string | null; status?: string | null };
+    _render?: () => void;
+  } | null;
+  if (!control?._state) return;
+  control._state.error = message;
+  control._state.status = null;
+  control._render?.();
+}
+
+/**
  * Resolve a freshly added Zarr layer's time axis and, when it has one, register
  * the temporal adapter that lets the Time Slider step it via
  * {@link setZarrLayerSelector}.
@@ -937,12 +1195,25 @@ function registerZarrTemporalAdapter(
   context: ZarrTemporalContext = {},
 ): Promise<boolean> {
   const { headers, refs } = context;
+  const storeUrl = url?.trim();
   // A folder the panel opened is not something the caller could have passed
   // context for, so fall back to the reader filed under this layer's own url.
-  const readAttributes =
-    context.readAttributes ?? localZarrTimeAttributesReader(url ?? "") ?? undefined;
+  let readAttributes =
+    context.readAttributes ?? localZarrTimeAttributesReader(storeUrl ?? "") ?? undefined;
+  // A removal decided after another project opened would act on a record this
+  // add did not create, so it is dropped once the project changes.
+  const target = useAppStore.getState().layers.find((layer) => layer.id === layerId);
+  const ownsLayer = zarrLayerOwnership(target);
   return (async () => {
+    if (!ownsLayer() || String(target?.source.url).trim() !== storeUrl) return true;
+    const repository = parseIcechunkLayerUrl(storeUrl ?? "");
+    if (!readAttributes && repository) {
+      const reader = await openIcechunkStore(repository.url, repository.branch);
+      readAttributes = icechunkTimeAttributesReader(reader);
+    }
+    if (!ownsLayer()) return true;
     const dimensionValues = await readZarrDimensionValues(layerId);
+    if (!ownsLayer()) return true;
     if (!dimensionValues) return true;
     const dimension = pickTimeDimension(dimensionValues) ?? "time";
     // Either source of attributes replaces the HTTP metadata walk, which for
@@ -952,11 +1223,26 @@ function registerZarrTemporalAdapter(
       : readAttributes
         ? await readAttributes(dimension).catch(() => null)
         : undefined;
-    const axis = await resolveZarrTimeAxis(url ?? "", dimensionValues, {
+    const axis = await resolveZarrTimeAxis(storeUrl ?? "", dimensionValues, {
       ...(headers ? { headers } : {}),
       ...(attributes !== undefined ? { attributes } : {}),
     });
-    if (!axis) return true;
+    if (!ownsLayer()) return true;
+    // Non-fatal: a rejected setSelector must not stop the Time Slider binding below.
+    try {
+      if (
+        await applyZarrSelectorDates(
+          layerId,
+          dimensionValues,
+          axis,
+          context.removeIfUnmatched === true,
+        )
+      )
+        return true;
+    } catch (error) {
+      console.warn("[zarr] Could not apply date selector values", error);
+    }
+    if (!ownsLayer() || !axis) return true;
     // The layer may have been removed while the axis was being resolved.
     if (!useAppStore.getState().layers.some((layer) => layer.id === layerId)) return true;
     if (
@@ -968,6 +1254,7 @@ function registerZarrTemporalAdapter(
       dimension: axis.dimension,
       getTimeValues: () => axis.values,
       setTime: async (date) => {
+        if (!ownsLayer()) return;
         const index = nearestTimeIndex(axis.values, date.getTime());
         if (index < 0) return;
         const current = useAppStore.getState().layers.find((layer) => layer.id === layerId);
@@ -976,13 +1263,44 @@ function registerZarrTemporalAdapter(
           [axis.dimension]: index,
         });
       },
+      valueName: zarrLayerVariable(layerId),
+      // Lets the Time Slider's pixel time-series chart plot this cube: one query
+      // reads every requested slice at the click, without moving the map off
+      // the slice on screen. A getter, read when the chart looks for layers:
+      // on a native renderer (ArcGIS, Cesium) the layer is not in zarrControl,
+      // so queryZarrLayer has nothing to ask and the chart is not offered.
+      get readPointSeries() {
+        if (!ownsLayer()) return undefined;
+        if (isNativeZarrRenderer(useAppStore.getState().primaryRenderer)) return undefined;
+        return async (
+          lngLat: [number, number],
+          indices: readonly number[],
+          signal?: AbortSignal,
+        ): Promise<Map<number, number | null>> => {
+          const result = await queryZarrLayer(
+            layerId,
+            { type: "Point", coordinates: [wrapLongitude(lngLat[0]), lngLat[1]] },
+            zarrIndexSeriesSelector(axis.dimension, indices),
+            { signal, includeSpatialCoordinates: false },
+          );
+          return pointSeriesFromQueryResult(
+            result as Record<string, unknown> | null,
+            zarrLayerVariable(layerId),
+            indices,
+          );
+        };
+      },
     });
     if (isNativeZarrRenderer(useAppStore.getState().primaryRenderer)) {
       // Native layers have no Zarr control to own their temporal cleanup.
       arcgisZarrTemporalUnsubscribes.get(layerId)?.();
       const unsubscribe = useAppStore.subscribe((state, previous) => {
-        if (state.layers === previous.layers) return;
-        if (state.layers.some((layer) => layer.id === layerId)) return;
+        if (
+          state.layers === previous.layers &&
+          state.projectGeneration === previous.projectGeneration
+        )
+          return;
+        if (ownsLayer()) return;
         unregisterTemporalLayer(layerId);
         unsubscribe();
         arcgisZarrTemporalUnsubscribes.delete(layerId);
@@ -1008,6 +1326,297 @@ export function restoreArcgisZarrLayers(): void {
       if (!registered) restoredArcgisZarrLayerIds.delete(layer.id);
     });
   }
+}
+
+/** A saved Zarr record being re-added to the control, see {@link restoreZarrLayers}. */
+interface PendingZarrRestore {
+  /** The store id the inert record currently has. Changes if it is moved aside. */
+  placeholderId: string;
+  /** The record as saved, whose name, visibility, opacity and style are kept. */
+  layer: GeoLibreLayer;
+  url: string;
+  generation: number;
+  /** The live layer's id, once the swap has taken over the record. */
+  restoredId?: string;
+}
+
+/**
+ * The store record a restore is for, if it is still there and still the same
+ * layer. Ids are `zarr-layer-<n>` in every project, so a project opened while
+ * an earlier one's restore was loading can hold a different layer under the
+ * same id; matching the store URL and variable keeps the stale restore off it.
+ */
+function zarrRestoreTarget(entry: PendingZarrRestore): GeoLibreLayer | undefined {
+  if (useAppStore.getState().projectGeneration !== entry.generation) return undefined;
+  const record = useAppStore.getState().layers.find((layer) => layer.id === entry.placeholderId);
+  if (!record || record.type !== "zarr") return undefined;
+  const url = typeof record.source.url === "string" ? record.source.url.trim() : "";
+  if (url !== entry.url || record.source.variable !== entry.layer.source.variable) return undefined;
+  return record;
+}
+
+/** A copy of `record` without its undefined values, so a spread keeps the saved ones. */
+function definedEntries(record: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined));
+}
+
+/**
+ * Whether a saved record's URL names a kerchunk reference manifest rather than
+ * a Zarr store. New Cloud NetCDF adds record `source.kerchunk`; projects saved
+ * before that only have the manifest URL, which is JSON where a store is not.
+ */
+function isKerchunkReferenceRecord(source: Record<string, unknown>, url: string): boolean {
+  if (source.kerchunk === true) return true;
+  try {
+    return new URL(url).pathname.toLowerCase().endsWith(".json");
+  } catch {
+    return false;
+  }
+}
+
+/** The restore whose `layeradd` the shared handler should swap in, if any. */
+let activeZarrRestore: PendingZarrRestore | null = null;
+/** Restores queued or running, so a re-run of the restore effect skips them. */
+const pendingZarrRestores = new Set<PendingZarrRestore>();
+
+/**
+ * Whether a Zarr record can be drawn again from what the project saved.
+ *
+ * A plain store URL (or a kerchunk reference, inline or by URL) carries
+ * everything the renderer needs. A local folder or file (`local-zarr:`,
+ * `local:`) uses a session-only reader. An Icechunk repository retains its
+ * branch in `#icechunk=` and can reconstruct its reader after reopening.
+ *
+ * @param layer - A store layer.
+ * @returns True for a Zarr record the restore can re-add.
+ */
+function isRestorableZarrLayer(layer: GeoLibreLayer): boolean {
+  if (layer.type !== "zarr") return false;
+  const rawUrl = layer.source.url;
+  const variable = layer.source.variable;
+  if (typeof rawUrl !== "string" || typeof variable !== "string") return false;
+  const url = rawUrl.trim();
+  if (!url || !variable.trim()) return false;
+  if (/^local(-zarr)?:/.test(url)) return false;
+  return true;
+}
+
+/**
+ * Draw the Zarr layers of an opened project on a MapLibre or Mapbox map.
+ *
+ * A saved Zarr layer comes back as an inert store record: its pixels are drawn
+ * by the Zarr control, not by layer sync, so without this the layer shows in the
+ * Layers panel but renders nothing. Each record the control does not hold is
+ * re-added through the control with its saved URL, variable, selector, color
+ * range, colormap and spatial reference. The control picks the new layer's id,
+ * so the record is swapped for the live layer in place (see
+ * {@link swapRestoredZarrLayer}), keeping its name, visibility, opacity, style,
+ * group and position.
+ *
+ * The engines that draw Zarr from the record (ArcGIS, Cesium) restore through
+ * {@link restoreArcgisZarrLayers} instead. Safe to call repeatedly: records
+ * already live or already queued are skipped.
+ *
+ * @param app - The GeoLibre app API.
+ * @returns Resolves once every queued restore has settled. A record whose store
+ *   fails to load stays in the project, inert, with a console warning.
+ */
+export async function restoreZarrLayers(app: GeoLibreAppAPI): Promise<void> {
+  if (isNativeZarrRenderer(app.getMapRenderer?.())) return;
+  const live = zarrControl?.getLayersMap();
+  const queued = new Set(
+    [...pendingZarrRestores].filter(zarrRestoreTarget).map((entry) => entry.placeholderId),
+  );
+  const restores = useAppStore
+    .getState()
+    .layers.filter(
+      (layer) => isRestorableZarrLayer(layer) && !live?.has(layer.id) && !queued.has(layer.id),
+    )
+    .map(
+      (layer): PendingZarrRestore => ({
+        placeholderId: layer.id,
+        layer,
+        url: String(layer.source.url).trim(),
+        generation: useAppStore.getState().projectGeneration,
+      }),
+    );
+  for (const entry of restores) pendingZarrRestores.add(entry);
+  await Promise.all(
+    restores.map((entry) =>
+      queueZarrAdd(() => restoreZarrLayerExclusively(app, entry))
+        .catch((error: unknown) => {
+          console.warn("[zarr] Could not restore the saved Zarr layer", entry.url, error);
+        })
+        .finally(() => pendingZarrRestores.delete(entry)),
+    ),
+  );
+}
+
+async function restoreZarrLayerExclusively(
+  app: GeoLibreAppAPI,
+  entry: PendingZarrRestore,
+): Promise<void> {
+  // Removed, replaced by another project, or already restored, while queued.
+  if (!zarrRestoreTarget(entry)) return;
+  if (zarrControl?.getLayersMap().has(entry.placeholderId)) return;
+
+  const { ZarrLayerControl: ZarrLayerControlClass } = await getComponentsConstructors();
+  zarrControl ??= createZarrControl(ZarrLayerControlClass);
+  if (!zarrControlMounted) {
+    const added = app.addMapControl(zarrControl, zarrControlPosition);
+    if (!added) {
+      zarrControl = null;
+      throw new Error("Could not add the Zarr control to the map.");
+    }
+    zarrControlMounted = true;
+    // Mounted only to borrow its render path, as for a programmatic add.
+    zarrControl.hide();
+  }
+
+  const { layer, url } = entry;
+  const source = layer.source;
+  const headers = zarrRequestHeaders(layer);
+  // The project file names the URL and this runs on open, without a click (a
+  // `?url=` link can open one), so never send credentials over plain HTTP.
+  assertSecureRequestHeaders(url, headers);
+  let refs = source.kerchunkRefs as KerchunkRefs | undefined;
+  const repository = refs ? null : parseIcechunkLayerUrl(url);
+  if (!repository && !refs && isKerchunkReferenceRecord(source, url)) {
+    refs = await loadKerchunkReference(url, { headers });
+  }
+  const icechunk = repository
+    ? await openIcechunkStore(repository.url, repository.branch)
+    : undefined;
+  if (!zarrRestoreTarget(entry)) return;
+  const control = zarrControl;
+  if (!control) throw new Error("The Zarr control was removed while loading the reference.");
+
+  let addedLayerId: string | null = null;
+  let failure: string | null = null;
+  const handleLayerAdd: ZarrLayerEventHandler = (event) => {
+    if (!event.layerId) return;
+    addedLayerId = event.layerId;
+    // Set the saved regional guard before metadata can trigger its first fetch.
+    if (typeof source.minZoom === "number" && Number.isFinite(source.minZoom)) {
+      const renderer = control.getLayersMap().get(event.layerId) as
+        | { minZoom?: unknown }
+        | undefined;
+      if (renderer) renderer.minZoom = source.minZoom;
+    }
+  };
+  const handleError: ZarrLayerEventHandler = (event) => {
+    failure = event.error ?? null;
+  };
+  control.on("layeradd", handleLayerAdd);
+  control.on("error", handleError);
+  const endAdd = beginProgrammaticZarrAdd(url);
+  activeZarrRestore = entry;
+  try {
+    await control.addLayer(url, String(source.variable), {
+      // Never undefined: the control reads a missing selector as "use the
+      // panel's", which names the CarbonPlan sample's dimensions.
+      selector: (source.selector as Record<string, number | string> | undefined) ?? {},
+      clim: source.clim as [number, number] | undefined,
+      colormap: resolveZarrColormap(source.colormap as string | string[] | undefined),
+      opacity: layer.opacity,
+      ...(icechunk ? { store: icechunk } : {}),
+      ...(refs
+        ? {
+            store: new KerchunkReferenceStore(refs, { headers, sourceUrl: url }),
+            zarrVersion: 2 as const,
+          }
+        : {}),
+      ...(typeof source.crs === "string" ? { crs: source.crs } : {}),
+      ...(typeof source.proj4 === "string" ? { proj4: source.proj4 } : {}),
+      ...(Array.isArray(source.bounds)
+        ? { bounds: source.bounds as [number, number, number, number] }
+        : {}),
+      ...(source.spatialDimensions
+        ? { spatialDimensions: source.spatialDimensions as { lat?: string; lon?: string } }
+        : {}),
+      ...(headers && Object.keys(headers).length > 0
+        ? { transformRequest: (requestUrl: string) => ({ url: requestUrl, headers }) }
+        : {}),
+    });
+  } finally {
+    activeZarrRestore = null;
+    control.off("layeradd", handleLayerAdd);
+    control.off("error", handleError);
+    endAdd();
+  }
+  if (!addedLayerId) throw new Error(failure ?? "Failed to restore the Zarr layer.");
+  // The record was removed (or another project opened) while the store
+  // loaded, so the swap had nothing to take over: drop the live layer too, or
+  // it would draw with no Layers entry.
+  if (entry.restoredId !== addedLayerId) {
+    control.removeLayer(addedLayerId);
+    clearExternalNativePaintBridge(addedLayerId);
+    return;
+  }
+
+  registerZarrHeaders(addedLayerId, headers);
+  void registerZarrTemporalAdapter(addedLayerId, url, {
+    headers,
+    refs,
+    ...(icechunk ? { readAttributes: icechunkTimeAttributesReader(icechunk) } : {}),
+  });
+  // Read back, so a visibility change made while the store loaded is kept.
+  const restored = useAppStore.getState().layers.find((item) => item.id === addedLayerId);
+  if (restored && !restored.visible) {
+    control.setLayerVisibility(addedLayerId, false, restored.opacity);
+  }
+}
+
+/**
+ * Replace a restored layer's inert record with the live layer the control just
+ * added, in a single store update.
+ *
+ * The control names layers `zarr-layer-<n>` from its own counter, so the new id
+ * can differ from the saved one, and can even be the id another record still
+ * holds (one waiting to be restored, or a local store the restore skips). That
+ * record is renamed aside in the same update rather
+ * than removed and re-added in a second one: between two updates the Zarr
+ * control's store listener would see the id vanish and remove the live layer
+ * that now carries it. The trade-off: a skipped record renamed this way loses
+ * anything keyed by its old id (selection, a Time Slider binding). It draws
+ * nothing on this engine either way, and the control offers no way to choose
+ * the live layer's id instead.
+ *
+ * @param entry - The restore in progress.
+ * @param live - The record built from the control's `layeradd` state.
+ */
+function swapRestoredZarrLayer(entry: PendingZarrRestore, live: GeoLibreLayer): void {
+  // The record as it is now, so edits made while the store loaded are kept.
+  const saved = zarrRestoreTarget(entry);
+  if (!saved) return;
+  const restored: GeoLibreLayer = {
+    ...saved,
+    id: live.id,
+    // The control can report a field as undefined (a selector it was not
+    // given); that must not erase the saved value.
+    source: { ...saved.source, ...definedEntries(live.source) },
+    metadata: { ...saved.metadata, ...definedEntries(live.metadata) },
+    sourcePath: live.sourcePath,
+  };
+  const placeholderId = entry.placeholderId;
+  const layers = useAppStore.getState().layers;
+  // Any record can hold the id, not only a pending restore: a local folder or
+  // Icechunk record the restore skips keeps its saved id too.
+  const clashes = live.id !== placeholderId && layers.some((layer) => layer.id === live.id);
+  const clash = clashes
+    ? [...pendingZarrRestores].find((pending) => pending.placeholderId === live.id)
+    : undefined;
+  const asideId = clashes ? `${live.id}:restoring:${crypto.randomUUID()}` : null;
+  useAppStore.setState((state) => ({
+    layers: state.layers.map((layer) => {
+      if (layer.id === placeholderId) return restored;
+      if (asideId && layer.id === live.id) return { ...layer, id: asideId };
+      return layer;
+    }),
+  }));
+  if (clash && asideId) clash.placeholderId = asideId;
+  entry.placeholderId = live.id;
+  entry.restoredId = live.id;
 }
 
 // The control takes an explicit list of hex colors; the public option also
@@ -1130,6 +1739,14 @@ function createZarrLayerAddHandler(): ZarrLayerEventHandler {
     // The renderer owns the pixels, so the panel's opacity/visibility reach it
     // through the control's setters rather than MapLibre paint properties.
     registerZarrPaintBridge(layer.id);
+    // A saved layer being drawn again: take over its record (restoreZarrLayers
+    // registers the time axis itself, with the record's headers).
+    const restore = activeZarrRestore;
+    if (restore && restore.url === layerInfo.url) {
+      activeZarrRestore = null;
+      swapRestoredZarrLayer(restore, layer);
+      return;
+    }
     // A cube with a time axis becomes drivable by the Time Slider. Resolving the
     // axis needs the renderer's async metadata load plus a store lookup, so it
     // runs on its own and registers the adapter whenever it lands.
@@ -1137,9 +1754,6 @@ function createZarrLayerAddHandler(): ZarrLayerEventHandler {
     // Only for the Zarr panel's own adds: a programmatic add knows both its
     // layer id and its own headers/references, which this event cannot be
     // attributed to (see `programmaticZarrAdds`), so it registers its own.
-    if (!programmaticZarrAdds.has(layerInfo.url ?? "")) {
-      registerZarrTemporalAdapter(layer.id, layerInfo.url);
-    }
     if (store.layers.some((item) => item.id === layer.id)) {
       store.updateLayer(layer.id, {
         metadata: layer.metadata,
@@ -1148,9 +1762,12 @@ function createZarrLayerAddHandler(): ZarrLayerEventHandler {
         style: layer.style,
         visible: layer.visible,
       });
-      return;
+    } else {
+      store.addLayer(layer);
     }
-    store.addLayer(layer);
+    if (!programmaticZarrAdds.has(layerInfo.url ?? "")) {
+      registerZarrTemporalAdapter(layer.id, layerInfo.url, { removeIfUnmatched: true });
+    }
   };
 }
 

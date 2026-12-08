@@ -1,0 +1,471 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { GeoLibreAppAPI, GeoLibreExternalPluginManifest } from "@geolibre/plugins";
+import {
+  isExternalPluginManifest,
+  isPluginPermissionManifest,
+  type ExternalPluginBundle,
+} from "../apps/geolibre-desktop/src/lib/plugin-archive-unpack";
+import { computePluginBundleHash } from "../apps/geolibre-desktop/src/lib/plugin-integrity";
+import {
+  PluginPermissionEnforcer,
+  SandboxedPluginHost,
+  buildIframeSandboxSrcdoc,
+  buildWorkerSandboxBootstrap,
+  createSandboxedExternalPlugin,
+  getSandboxedPluginHost,
+  resolvePluginRuntimeMode,
+  subscribeSandboxedPluginUi,
+  validateDeclarativeUiTree,
+  type DeclarativeUiNode,
+  type SandboxGuestMessage,
+  type SandboxHostMessage,
+  type SandboxTransport,
+} from "../apps/geolibre-desktop/src/lib/sandboxed-plugin-runtime";
+
+function createMockTransport() {
+  const hostSent: SandboxHostMessage[] = [];
+  let guestHandler: ((msg: SandboxGuestMessage) => void) | null = null;
+  let terminated = false;
+  const transport: SandboxTransport = {
+    postMessage(msg) {
+      hostSent.push(msg);
+    },
+    onMessage(handler) {
+      guestHandler = handler;
+    },
+    terminate() {
+      terminated = true;
+    },
+  };
+  return {
+    transport,
+    hostSent,
+    isTerminated: () => terminated,
+    emitFromGuest: (msg: SandboxGuestMessage) => guestHandler?.(msg),
+  };
+}
+
+function createFakeAppApi(): GeoLibreAppAPI & {
+  addedLayers: string[];
+  removedLayers: string[];
+  views: unknown[];
+} {
+  const addedLayers: string[] = [];
+  const removedLayers: string[] = [];
+  const views: unknown[] = [];
+  return {
+    addedLayers,
+    removedLayers,
+    views,
+    getMap: () => ({
+      getCenter: () => ({ lng: -122.4, lat: 37.78 }),
+      getZoom: () => 10,
+      getBearing: () => 0,
+      getPitch: () => 0,
+      jumpTo: (view: unknown) => {
+        views.push(view);
+      },
+    }),
+    listLayers: () => [
+      {
+        id: "layer-1",
+        name: "Parks",
+        type: "geojson",
+        visible: true,
+      },
+    ],
+    addGeoJsonLayer: (name: string) => {
+      addedLayers.push(name);
+      return `added-${addedLayers.length}`;
+    },
+    removeLayer: (id: string) => {
+      removedLayers.push(id);
+    },
+  } as unknown as GeoLibreAppAPI & {
+    addedLayers: string[];
+    removedLayers: string[];
+    views: unknown[];
+  };
+}
+
+describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
+  it("validates runtime mode and explicit permission manifests", () => {
+    const validManifest: GeoLibreExternalPluginManifest = {
+      id: "community-weather",
+      name: "Community Weather",
+      version: "1.0.0",
+      entry: "index.js",
+      runtime: "worker",
+      permissions: {
+        capabilities: ["mapRead", "layersWrite", "ui", "network"],
+        allowedHosts: ["api.weather.gov"],
+        maxUiNodes: 100,
+      },
+    };
+    assert.equal(isExternalPluginManifest(validManifest), true);
+    assert.equal(resolvePluginRuntimeMode(validManifest), "worker");
+
+    // Reject unknown capabilities, wildcard hosts, and invalid maxUiNodes
+    assert.equal(isPluginPermissionManifest({ capabilities: ["rootAccess"] }), false);
+    assert.equal(
+      isPluginPermissionManifest({ capabilities: ["network"], allowedHosts: ["*.example.com"] }),
+      false,
+    );
+    assert.equal(isPluginPermissionManifest({ capabilities: ["ui"], maxUiNodes: 0 }), false);
+    assert.equal(isExternalPluginManifest({ ...validManifest, runtime: "eval" }), false);
+    // Contradictory host runtime + declared permissions is rejected
+    assert.equal(isExternalPluginManifest({ ...validManifest, runtime: "host" }), false);
+    assert.throws(
+      () => resolvePluginRuntimeMode({ runtime: "host", permissions: { capabilities: ["ui"] } }),
+      /cannot declare "permissions"/,
+    );
+    // Manifest with permissions but omitted runtime defaults to iframe CSP isolation
+    assert.equal(resolvePluginRuntimeMode({ permissions: { capabilities: ["ui"] } }), "iframe");
+    // Untrusted policy forces iframe CSP isolation even on legacy manifests
+    assert.equal(resolvePluginRuntimeMode({}, { requireSandboxForUntrusted: true }), "iframe");
+  });
+
+  it("enforces capabilities and blocks non-HTTPS, private-IP, and non-allowlisted network hosts", () => {
+    const enforcer = new PluginPermissionEnforcer("test-plugin", {
+      capabilities: ["mapRead", "network"],
+      allowedHosts: ["api.open-meteo.com"],
+    });
+
+    assert.equal(enforcer.has("mapRead"), true);
+    assert.equal(enforcer.has("mapWrite"), false);
+    assert.throws(() => enforcer.assertCapability("mapWrite", "map.setView"), /Permission denied/);
+
+    // Allowed public HTTPS host succeeds
+    const ok = enforcer.assertNetworkUrlAllowed("https://api.open-meteo.com/v1/forecast");
+    assert.equal(ok.hostname, "api.open-meteo.com");
+
+    // Public domains starting with "fd" (e.g. fdsn.org) must NOT be misclassified as IPv6 ULA
+    const fdsnEnforcer = new PluginPermissionEnforcer("fdsn-plugin", {
+      capabilities: ["network"],
+      allowedHosts: ["fdsn.org"],
+    });
+    assert.equal(
+      fdsnEnforcer.assertNetworkUrlAllowed("https://fdsn.org/ws/event/1").hostname,
+      "fdsn.org",
+    );
+    assert.throws(
+      () => fdsnEnforcer.assertNetworkUrlAllowed("https://[fd12:3456::1]/secret"),
+      /private\/local host/,
+    );
+
+    // Non-HTTPS, localhost/SSRF, and non-allowlisted hosts are blocked
+    assert.throws(
+      () => enforcer.assertNetworkUrlAllowed("http://api.open-meteo.com/v1/forecast"),
+      /only HTTPS/,
+    );
+    assert.throws(
+      () => enforcer.assertNetworkUrlAllowed("https://127.0.0.1/secret"),
+      /private\/local host/,
+    );
+    assert.throws(
+      () => enforcer.assertNetworkUrlAllowed("https://169.254.169.254/latest/meta-data"),
+      /private\/local host/,
+    );
+    assert.throws(
+      () => enforcer.assertNetworkUrlAllowed("https://evil.example.org/exfil"),
+      /allowedHosts/,
+    );
+  });
+
+  it("validates and bounds declarative JSON UI trees without allowing raw HTML", () => {
+    const tree = validateDeclarativeUiTree({
+      kind: "stack",
+      direction: "column",
+      gap: 12,
+      children: [
+        { kind: "text", text: "Weather Overlay", tone: "default" },
+        { kind: "badge", label: "Live" },
+        { kind: "toggle", id: "show-radar", label: "Show radar", checked: true },
+        { kind: "button", id: "refresh", label: "Refresh", variant: "primary" },
+      ],
+    });
+    assert.equal(tree.kind, "stack");
+    assert.equal(tree.children.length, 4);
+
+    // Reject unknown node kinds (e.g. raw html/script) and node count overflow
+    assert.throws(
+      () => validateDeclarativeUiTree({ kind: "html", content: "<script>alert(1)</script>" }),
+      /Unsupported declarative UI node kind/,
+    );
+    assert.throws(
+      () =>
+        validateDeclarativeUiTree(
+          {
+            kind: "stack",
+            children: [{ kind: "divider" }, { kind: "divider" }, { kind: "divider" }],
+          },
+          3,
+        ),
+      /exceeds maximum node limit/,
+    );
+  });
+
+  it("generates isolated worker bootstrap and CSP-hardened iframe sandbox srcdoc", () => {
+    const workerSrc = buildWorkerSandboxBootstrap("module.exports = { activate() {} };");
+    assert.ok(workerSrc.includes('kind: "rpc:request"'));
+    assert.ok(workerSrc.includes('kind: "lifecycle:ready"'));
+
+    const iframeDoc = buildIframeSandboxSrcdoc("module.exports = { activate() {} };</script>");
+    assert.ok(iframeDoc.includes("Content-Security-Policy"));
+    assert.ok(iframeDoc.includes("connect-src 'none'"));
+    assert.ok(iframeDoc.includes("<\\/script"));
+    assert.ok(iframeDoc.includes("window.parent.postMessage"));
+  });
+
+  it("mediates full lifecycle, capability-gated RPCs, declarative UI, storage, and network proxying", async () => {
+    const mock = createMockTransport();
+    const renderedUis: DeclarativeUiNode[] = [];
+    const bundle: ExternalPluginBundle = {
+      archiveName: "weather.zip",
+      manifest: {
+        id: "sandbox-weather",
+        name: "Sandbox Weather",
+        version: "1.0.0",
+        entry: "index.js",
+        runtime: "worker",
+        permissions: {
+          capabilities: ["mapRead", "layersRead", "layersWrite", "ui", "network", "storage"],
+          allowedHosts: ["api.open-meteo.com"],
+        },
+      },
+      entrySource: "module.exports = { activate() {} };",
+    };
+
+    const { plugin, host } = createSandboxedExternalPlugin(bundle, "worker", {
+      transportFactory: () => mock.transport,
+      fetchImpl: (async () => ({
+        ok: true,
+        status: 200,
+        text: async () => '{"temp":21}',
+      })) as unknown as typeof fetch,
+      onUiRender: (_id, tree) => renderedUis.push(tree),
+    });
+
+    const app = createFakeAppApi();
+    plugin.activate(app);
+
+    // Guest signals ready -> host dispatches lifecycle:activate and observes outcome
+    const activationPromise = host.waitForActivation();
+    mock.emitFromGuest({ kind: "lifecycle:ready" });
+    assert.equal(mock.hostSent.at(-1)?.kind, "lifecycle:activate");
+    mock.emitFromGuest({ kind: "lifecycle:activate-result", ok: true });
+    assert.equal(await activationPromise, true);
+    assert.deepEqual(host.getActivationOutcome(), { ok: true });
+
+    // Allowed RPCs succeed
+    const viewResp = await host.handleRpc({ kind: "rpc:request", id: "1", method: "map.getView" });
+    assert.equal(viewResp.ok, true);
+    assert.equal((viewResp.result as { zoom: number }).zoom, 10);
+
+    // Denied RPC (mapWrite was NOT granted) fails cleanly
+    const deniedResp = await host.handleRpc({
+      kind: "rpc:request",
+      id: "2",
+      method: "map.setView",
+      params: { view: { center: [0, 0], zoom: 2, bearing: 0, pitch: 0 } },
+    });
+    assert.equal(deniedResp.ok, false);
+    assert.match(deniedResp.error ?? "", /mapWrite/);
+    assert.equal(app.views.length, 0);
+
+    // Declarative UI render + UI event back to guest
+    const uiResp = await host.handleRpc({
+      kind: "rpc:request",
+      id: "3",
+      method: "ui.render",
+      params: { tree: { kind: "button", id: "go", label: "Run" } },
+    });
+    assert.equal(uiResp.ok, true);
+    assert.equal(renderedUis.length, 1);
+    host.dispatchUiEvent("go", true);
+    assert.deepEqual(mock.hostSent.at(-1), { kind: "ui:event", controlId: "go", value: true });
+
+    // Scoped storage + allowlisted HTTPS fetch + GeoJSON layer addition
+    assert.equal(
+      (
+        await host.handleRpc({
+          kind: "rpc:request",
+          id: "4",
+          method: "storage.set",
+          params: { key: "unit", value: "metric" },
+        })
+      ).ok,
+      true,
+    );
+    assert.equal(
+      (
+        await host.handleRpc({
+          kind: "rpc:request",
+          id: "5",
+          method: "storage.get",
+          params: { key: "unit" },
+        })
+      ).result,
+      "metric",
+    );
+    const fetchResp = await host.handleRpc({
+      kind: "rpc:request",
+      id: "6",
+      method: "network.fetch",
+      params: { url: "https://api.open-meteo.com/v1/forecast" },
+    });
+    assert.equal(fetchResp.ok, true);
+    assert.equal(fetchResp.result, '{"temp":21}');
+
+    const addResp = await host.handleRpc({
+      kind: "rpc:request",
+      id: "7",
+      method: "layers.addGeoJson",
+      params: {
+        name: "Stations",
+        geojson: { type: "FeatureCollection", features: [] },
+      },
+    });
+    assert.equal(addResp.ok, true);
+    assert.deepEqual(app.addedLayers, ["Stations"]);
+
+    // Plugin cannot remove user-owned layers, only layers it created
+    const foreignRemove = await host.handleRpc({
+      kind: "rpc:request",
+      id: "8",
+      method: "layers.remove",
+      params: { layerId: "layer-1" },
+    });
+    assert.equal(foreignRemove.ok, false);
+    assert.match(foreignRemove.error ?? "", /only remove layers created by this plugin/);
+    const ownRemove = await host.handleRpc({
+      kind: "rpc:request",
+      id: "9",
+      method: "layers.remove",
+      params: { layerId: "added-1" },
+    });
+    assert.equal(ownRemove.ok, true);
+    assert.deepEqual(app.removedLayers, ["added-1"]);
+
+    // Global UI subscription observes deactivation cleanup
+    const uiEvents: Array<[string, DeclarativeUiNode | null]> = [];
+    const unsubscribe = subscribeSandboxedPluginUi((pluginId, tree) => {
+      uiEvents.push([pluginId, tree]);
+    });
+
+    // Deactivation terminates the worker cleanly and unregisters the host
+    assert.equal(getSandboxedPluginHost("sandbox-weather"), host);
+    plugin.deactivate(app);
+    unsubscribe();
+    assert.equal(mock.isTerminated(), true);
+    assert.equal(getSandboxedPluginHost("sandbox-weather"), undefined);
+    assert.deepEqual(uiEvents, [["sandbox-weather", null]]);
+  });
+
+  it("hardens IPv6/CGNAT SSRF checks, blob iframe CSP, storage types, fetch credentials/abort, and bundle hashing", async () => {
+    const enforcer = new PluginPermissionEnforcer("net-test", {
+      capabilities: ["network"],
+      allowedHosts: ["[::]", "[::ffff:127.0.0.1]", "100.64.0.1", "api.example.com"],
+    });
+    assert.throws(() => enforcer.assertNetworkUrlAllowed("https://[::]/"), /private|local|not in/);
+    assert.throws(
+      () => enforcer.assertNetworkUrlAllowed("https://[::ffff:127.0.0.1]/"),
+      /private|local|not in/,
+    );
+    assert.throws(
+      () => enforcer.assertNetworkUrlAllowed("https://100.64.0.1/"),
+      /private|local|not in/,
+    );
+    assert.equal(
+      enforcer.assertNetworkUrlAllowed("https://api.example.com/v1").hostname,
+      "api.example.com",
+    );
+
+    // Blob-loaded iframe srcdoc uses script-src blob: with no unsafe-inline
+    const blobDoc = buildIframeSandboxSrcdoc("module.exports = {};", "blob:https://app.test/123");
+    assert.ok(blobDoc.includes("script-src blob:"));
+    assert.ok(!blobDoc.includes("unsafe-inline"));
+    assert.ok(blobDoc.includes('<script src="blob:https://app.test/123"></script>'));
+
+    // Top-level entry errors post lifecycle:activate-result instead of hanging
+    const workerSrc = buildWorkerSandboxBootstrap("throw new Error('boom');");
+    assert.ok(workerSrc.includes("__loadError !== null"));
+    assert.ok(workerSrc.includes("lifecycle:activate-result"));
+
+    // Fetch passes credentials: "omit" and aborts unfinished response on HTTP error
+    let capturedInit: RequestInit | undefined;
+    let signalAbortedAfterError = false;
+    const host = new SandboxedPluginHost(
+      {
+        archiveName: "net.zip",
+        manifest: {
+          id: "net-test",
+          name: "Net Test",
+          version: "1.0.0",
+          entry: "index.js",
+          runtime: "iframe",
+          permissions: { capabilities: ["network", "storage"], allowedHosts: ["api.example.com"] },
+        },
+        entrySource: "module.exports = {};",
+      },
+      "iframe",
+      {
+        transportFactory: () => createMockTransport().transport,
+        fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+          capturedInit = init;
+          return { ok: false, status: 404, text: async () => "" };
+        }) as unknown as typeof fetch,
+      },
+    );
+    host.start(createFakeAppApi());
+    const errResp = await host.handleRpc({
+      kind: "rpc:request",
+      id: "err-1",
+      method: "network.fetch",
+      params: { url: "https://api.example.com/missing" },
+    });
+    assert.equal(errResp.ok, false);
+    assert.equal(capturedInit?.credentials, "omit");
+    assert.equal(capturedInit?.redirect, "error");
+    signalAbortedAfterError = Boolean(capturedInit?.signal?.aborted);
+    assert.equal(signalAbortedAfterError, true);
+
+    // storage.set rejects non-string values instead of coercing to ""
+    const badStorage = await host.handleRpc({
+      kind: "rpc:request",
+      id: "st-1",
+      method: "storage.set",
+      params: { key: "k", value: { nested: true } },
+    });
+    assert.equal(badStorage.ok, false);
+    assert.match(badStorage.error ?? "", /string value/);
+    host.stop();
+
+    // Bundle hash changes when runtime or permissions change, while legacy hash stays stable
+    const legacyHashNoManifest = await computePluginBundleHash({
+      entrySource: "export default {};",
+    });
+    const legacyHashPlainManifest = await computePluginBundleHash({
+      entrySource: "export default {};",
+      manifest: {},
+    });
+    assert.equal(legacyHashNoManifest, legacyHashPlainManifest);
+    const sandboxHashA = await computePluginBundleHash({
+      entrySource: "export default {};",
+      manifest: {
+        runtime: "iframe",
+        permissions: { capabilities: ["mapRead"] },
+      },
+    });
+    const sandboxHashB = await computePluginBundleHash({
+      entrySource: "export default {};",
+      manifest: {
+        runtime: "iframe",
+        permissions: { capabilities: ["mapRead", "network"] },
+      },
+    });
+    assert.notEqual(sandboxHashA, legacyHashPlainManifest);
+    assert.notEqual(sandboxHashA, sandboxHashB);
+  });
+});

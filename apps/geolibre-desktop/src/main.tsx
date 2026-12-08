@@ -17,29 +17,22 @@ import "@fontsource-variable/ibm-plex-sans/wght.css";
 import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/700.css";
 import "@geolibre/plugins/maplibre-vantor/style.css";
-import "@geoman-io/maplibre-geoman-free/dist/maplibre-geoman.css";
 import "@maplibre/maplibre-gl-directions/dist/style.css";
 import "maplibre-gl-3d-tiles/style.css";
 import "maplibre-gl-basemap-control/style.css";
 import "maplibre-gl-components/style.css";
 import "maplibre-gl-duckdb/style.css";
 import "maplibre-gl-enviroatlas/style.css";
-import "maplibre-gl-esri-wayback/style.css";
 import "maplibre-gl-earth-engine/style.css";
 import "maplibre-gl-fema-wms/style.css";
-import "maplibre-gl-geo-editor/style.css";
-import "maplibre-gl-geoagent/style.css";
 import "maplibre-gl-nasa-earthdata/style.css";
 import "maplibre-gl-national-map/style.css";
-import "maplibre-gl-overture-maps/style.css";
 import "maplibre-gl-planetary-computer/style.css";
 import "maplibre-gl-raster/style.css";
-import "maplibre-gl-streetview/style.css";
 import "maplibre-gl-swipe/style.css";
 import "maplibre-gl-time-slider/style.css";
 import "maplibre-gl-usgs-lidar/style.css";
 import "maplibre-gl-vector/style.css";
-import "mapillary-js/dist/mapillary.css";
 import "./index.css";
 import "./lib/basemap-style";
 import "./lib/geoagent-style";
@@ -67,6 +60,7 @@ import { installDiagnosticsCapture } from "./lib/diagnostics";
 import { notify } from "./lib/notify";
 import { isDesktopRuntime, isWindows } from "./lib/is-mobile";
 import { isTauri } from "./lib/is-tauri";
+import { restoreNativeDocumentCopies } from "./lib/native-document-copies";
 import { installStaleChunkReload } from "./lib/stale-chunk-reload";
 import { isNewBuildDeployed, offerAppUpdate, watchForAppUpdates } from "./lib/app-update";
 import { resolveAuthGate, type AuthGateConfig } from "./lib/auth-gate";
@@ -78,9 +72,11 @@ import {
   fetchDesktopSettings,
   sharedSettingsLanguage,
 } from "./lib/desktop-settings-url";
-import { parseDeploymentCapabilities, useAppStore } from "@geolibre/core";
-import { readConfiguredAppName } from "./lib/app-name";
-import { readDeploymentEnvValue } from "./lib/deployment-env";
+import {
+  applyConfiguredDocumentTitle,
+  applyDeploymentCapabilities,
+  captureInitialDocumentTitle,
+} from "./lib/group-deployment-policy";
 import { loadDeploymentPolicy } from "./lib/deployment-policy";
 import { installRegionalBasemapPolicy } from "./lib/regional-basemap-policy";
 import { initializeNativeProjectOpen } from "./lib/native-project-open";
@@ -101,15 +97,8 @@ installDiagnosticsCapture();
 // failure must not stop the app from rendering. Applied once up front from the
 // env so the tab is right while deployment.json is in flight, and again once
 // the policy (which can set branding.appName) has been applied.
-function applyConfiguredAppName(): void {
-  try {
-    const configuredAppName = readConfiguredAppName();
-    if (configuredAppName) document.title = configuredAppName;
-  } catch (error) {
-    console.error("[GeoLibre] Failed to apply the configured app name", error);
-  }
-}
-applyConfiguredAppName();
+captureInitialDocumentTitle();
+applyConfiguredDocumentTitle();
 
 // deployment.json (issue #2783): the deployment's policy, fetched before the
 // app renders so nothing paints with settings it then retracts. Absent
@@ -117,31 +106,14 @@ applyConfiguredAppName();
 // fetch goes through the diagnostics wrapper installed above, whose optional
 // marker keeps a 404 at info level.
 const deploymentPolicyReady = loadDeploymentPolicy().then((policy) => {
-  applyConfiguredAppName();
+  applyConfiguredDocumentTitle();
   // Regional basemaps (served from mainland China) a loaded project names are
   // confirmed by the user first, or refused when the deployment disabled them.
   // Installed before the first render, so no startup project load slips past.
   installRegionalBasemapPolicy();
   // Capability application below is deliberately NOT guarded: if it throws, the
   // app must fail to start rather than render with the default full grant.
-
-  // What this deployment is allowed to do (issue #1673). Applied before the
-  // app renders, so no surface ever paints with the full grant and then
-  // retracts it. Primary source: deployment.json. The legacy
-  // VITE_GEOLIBRE_CAPABILITIES input is still honoured as a fallback:
-  // policy > window.__GEOLIBRE_DEPLOYMENT_ENV__ > build environment.
-  // `capabilities: []` grants none; an omitted value uses the legacy env
-  // fallback when set, then the default full grant only if that is unset.
-  if (policy?.capabilities !== undefined) {
-    useAppStore.getState().setDeploymentCapabilities(policy.capabilities);
-    return;
-  }
-  const configuredCapabilities = readDeploymentEnvValue("VITE_GEOLIBRE_CAPABILITIES");
-  if (configuredCapabilities) {
-    useAppStore
-      .getState()
-      .setDeploymentCapabilities(parseDeploymentCapabilities(configuredCapabilities));
-  }
+  applyDeploymentCapabilities(policy);
 });
 
 const nativeShareAuthReady = isDesktopRuntime()
@@ -149,6 +121,24 @@ const nativeShareAuthReady = isDesktopRuntime()
   : Promise.resolve();
 const nativeCoordinateOpenReady = initializeNativeCoordinateOpen();
 const nativeProjectOpenReady = initializeNativeProjectOpen();
+const nativeDocumentCopiesReady = isTauri()
+  ? restoreNativeDocumentCopies(i18nReady)
+  : Promise.resolve();
+const nativeOfflinePackagesReady = isTauri()
+  ? import("./lib/native-offline-packages")
+      .then(({ initializeNativeOfflinePackages }) => initializeNativeOfflinePackages())
+      .then(async (unavailable) => {
+        if (unavailable > 0) {
+          await i18nReady;
+          notify.error(i18n.t("basemapExtract.unavailablePackages", { count: unavailable }));
+        }
+      })
+      .catch(async (error: unknown) => {
+        console.error("[GeoLibre] Failed to restore native offline packages", error);
+        await i18nReady;
+        notify.error(i18n.t("basemapExtract.errorNativePackages"));
+      })
+  : Promise.resolve();
 let nativeShareFetchReady: Promise<void> = Promise.resolve();
 let nativeArcGISFetchReady: Promise<void> = Promise.resolve();
 let nativeSidecarFetchReady: Promise<void> = Promise.resolve();
@@ -451,6 +441,8 @@ void Promise.all([
   // Capture a file-association or command-line project path before App decides
   // whether to restore a configured startup project or the default workspace.
   nativeProjectOpenReady,
+  nativeOfflinePackagesReady,
+  nativeDocumentCopiesReady,
   nativeCoordinateOpenReady,
   // Gate the first render on i18next being initialized with the active locale's
   // (lazily loaded) catalog, so the UI never paints raw translation keys.

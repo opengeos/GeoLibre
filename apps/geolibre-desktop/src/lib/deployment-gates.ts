@@ -33,6 +33,8 @@ const COMMAND_CAPABILITY_PREFIXES: ReadonlyArray<readonly [string, DeploymentCap
   // the palette.
   ["project.print-layout", "export:data"],
   ["project.share", "export:data"],
+  ["project.export-geojson-zip", "export:data"],
+  ["project.export-feature-images", "export:data"],
   // Includes opening a different project: a deployment that pins what may be
   // authored also pins which project is on screen.
   ["project.", "project:edit"],
@@ -43,6 +45,7 @@ const COMMAND_CAPABILITY_PREFIXES: ReadonlyArray<readonly [string, DeploymentCap
   ["plugin.", "plugins:install"],
   ["settings.manage-plugins", "plugins:install"],
   ["settings.", "settings:manage"],
+  ["workspace.", "settings:manage"],
   // `control.`, `view.`, and `help.` are unprivileged: they move the camera,
   // toggle map decorations, and open documentation. A locked-down deployment
   // still wants all of them.
@@ -118,6 +121,19 @@ function all(...privileges: AppPrivilege[]): CommandPrivilegeRule {
   return { privileges, mode: "all" };
 }
 
+/** Raster tools (`proc.raster.<kind>`) that run only in the browser. */
+const BROWSER_ONLY_RASTER_TOOLS = [
+  "change-difference",
+  "ndvi-change",
+  "transition-matrix",
+  "sar-db",
+  "speckle-filter",
+  "sar-rgb",
+  "flood-map",
+  "cut-fill",
+  "building-shadows",
+] as const;
+
 /**
  * The application privileges each command family needs, keyed by command-id
  * prefix.
@@ -143,6 +159,12 @@ const COMMAND_PRIVILEGE_PREFIXES: ReadonlyArray<readonly [string, CommandPrivile
   // palette. `proc.vector.*` is deliberately absent: Turf runs client-side.
   ["proc.segmentation", all("processing:run", "processing:sidecar")],
   ["proc.conversion.", all("processing:run", "processing:sidecar")],
+  // The raster Change detection and SAR tools have no sidecar worker; they run
+  // in the browser only, so the Processing menu lists them outside the
+  // sidecar gate and so does the palette.
+  ...BROWSER_ONLY_RASTER_TOOLS.map(
+    (kind) => [`proc.raster.${kind}`, any("processing:run")] as const,
+  ),
   ["proc.raster.", all("processing:run", "processing:sidecar")],
   // Two catalog browsers filed under `proc.` that add remote imagery rather than
   // run a tool. Classified with the Processing menu's own gates for them, so the
@@ -154,6 +176,8 @@ const COMMAND_PRIVILEGE_PREFIXES: ReadonlyArray<readonly [string, CommandPrivile
   // collaboration both put the project on a server outside this machine. Matches
   // how the Project menu gates the same three actions.
   ["project.print-layout", any("export:image")],
+  ["project.export-geojson-zip", any("export:data")],
+  ["project.export-feature-images", any("export:data")],
   ["project.share", any("project:share")],
   ["project.collaborate", any("project:share")],
   // Covers `project.save-as` as well as `project.save`.
@@ -161,6 +185,7 @@ const COMMAND_PRIVILEGE_PREFIXES: ReadonlyArray<readonly [string, CommandPrivile
   ["plugin.", any("plugins:install")],
   ["settings.manage-plugins", any("plugins:install")],
   ["settings.", any("settings:manage")],
+  ["workspace.", any("settings:manage")],
   // `project.new` / `project.open-*`, `control.`, `view.`, and `help.` are
   // unprivileged: this vocabulary has no "may author the project at all" term,
   // and the rest move the camera, toggle decorations, and open documentation.
@@ -235,6 +260,7 @@ const PROJECT_MENU_ITEM_CAPABILITIES: Readonly<Record<string, DeploymentCapabili
   "project.history": "project:edit",
   "project.save": "project:edit",
   "project.saveAs": "project:edit",
+  "project.saveLayerEdits": "project:edit",
   "project.duplicate": "project:edit",
   "project.saveAsTemplate": "project:edit",
   "project.collaborate": "project:edit",
@@ -242,8 +268,11 @@ const PROJECT_MENU_ITEM_CAPABILITIES: Readonly<Record<string, DeploymentCapabili
   // Everything that gets data or a rendering back out of the deployment.
   "project.share": "export:data",
   "project.exportHtml": "export:data",
+  "project.exportLightweightHtml": "export:data",
   "project.exportLayerStyles": "export:data",
   "project.exportLayers": "export:data",
+  "project.exportGeojsonZip": "export:data",
+  "project.exportFeatureImages": "export:data",
   "project.print": "export:data",
   "project.printLayout": "export:data",
   "project.offlineRegion": "export:data",
@@ -287,4 +316,39 @@ export function editMenuItemCapability(id: string): DeploymentCapability | undef
  */
 export function projectMenuItemCapability(id: string): DeploymentCapability | undefined {
   return PROJECT_MENU_ITEM_CAPABILITIES[id];
+}
+
+/** The capability gating each data-entry toolbar menu. */
+const ENTRY_MENU_CAPABILITIES = {
+  addData: "data:add",
+  plugins: "plugins:install",
+} as const satisfies Record<string, DeploymentCapability>;
+
+/**
+ * Whether the toolbar shows the Add data or Plugins menu.
+ *
+ * One rule for every surface that renders or names these menus: the toolbar
+ * itself and the empty Layers panel hint, which must not point at a menu the
+ * toolbar hides (issue #3474).
+ *
+ * @param menu - The toolbar menu id.
+ * @param options - The gates in effect.
+ * @param options.viewer - Whether the read-only viewer layout is active.
+ * @param options.capabilities - What this deployment may do.
+ * @param options.menuVisible - Whether the interface profile shows the menu.
+ * @returns True when the menu is on the toolbar.
+ */
+export function entryMenuOffered(
+  menu: keyof typeof ENTRY_MENU_CAPABILITIES,
+  options: {
+    viewer: boolean;
+    capabilities: ReadonlySet<DeploymentCapability>;
+    menuVisible: boolean;
+  },
+): boolean {
+  return (
+    !options.viewer &&
+    options.menuVisible &&
+    options.capabilities.has(ENTRY_MENU_CAPABILITIES[menu])
+  );
 }

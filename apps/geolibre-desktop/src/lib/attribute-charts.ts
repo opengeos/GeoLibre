@@ -6,6 +6,9 @@
  * already builds for both GeoJSON and DuckDB query layers.
  */
 
+import type { IndicatorAggregation } from "@geolibre/core";
+import { typicalRange } from "./typical-range";
+
 export type ChartType = "histogram" | "scatter" | "bar" | "line" | "box" | "pie";
 
 /** A row as seen by the chart helpers — only its property bag matters. */
@@ -200,6 +203,62 @@ export function filterRowsBySelections(
   );
 }
 
+// One collator for every text comparison: a bare localeCompare re-resolves the
+// locale on each call, and a sort makes O(n log n) of them.
+const textCollator = new Intl.Collator();
+
+/**
+ * Order rows by one property for the dashboard list widget. Two finite-number
+ * values (numeric strings included) compare numerically, anything else as
+ * locale-aware text, and in a column mixing the two every number sorts before
+ * every text value. Rows with no value for the field (null, undefined or a
+ * blank string) always sort last, whichever the direction, so a descending
+ * "top N" never leads with empty cells.
+ *
+ * @param rows The rows to order; the array itself is not mutated.
+ * @param field The property to sort by; empty leaves the order unchanged.
+ * @param direction "asc" for smallest first, "desc" for largest first.
+ * @returns A sorted copy, or the original array when no field is given.
+ */
+export function sortRowsByField(
+  rows: ChartRow[],
+  field: string | undefined,
+  direction: "asc" | "desc",
+): ChartRow[] {
+  if (!field) return rows;
+  const sign = direction === "asc" ? 1 : -1;
+  const isMissing = (value: unknown) =>
+    value === null || value === undefined || (typeof value === "string" && value.trim() === "");
+  return [...rows].sort((a, b) => {
+    const av = a.properties[field];
+    const bv = b.properties[field];
+    const aMissing = isMissing(av);
+    const bMissing = isMissing(bv);
+    if (aMissing || bMissing) return aMissing === bMissing ? 0 : aMissing ? 1 : -1;
+    const an = toFiniteNumber(av);
+    const bn = toFiniteNumber(bv);
+    if (an !== null && bn !== null) return sign * (an - bn);
+    // In a mixed column numbers come before text either way; comparing a
+    // number against text as strings would make the order non-transitive.
+    if (an !== null || bn !== null) return an !== null ? -1 : 1;
+    return sign * textCollator.compare(String(av), String(bv));
+  });
+}
+
+/**
+ * The columns a dashboard list widget offers, numeric fields first and then the
+ * rest, each listed once. `categoryColumnOptions` falls back to every column
+ * (numeric ones included), so concatenating the two lists naively shows the
+ * numeric fields twice.
+ *
+ * @param numeric The layer's numeric columns.
+ * @param category The layer's category column options.
+ * @returns The de-duplicated column list, order preserved.
+ */
+export function listColumnOptions(numeric: string[], category: string[]): string[] {
+  return [...new Set([...numeric, ...category])];
+}
+
 /**
  * Columns suitable for charting: a key counts as numeric when it has at least
  * two finite-number values and those make up at least half of its non-null
@@ -230,6 +289,39 @@ export function numericValues(rows: ChartRow[], key: string): number[] {
   return values;
 }
 
+/** Compute the indicator value from layer data and an aggregation. Returns
+ * null when there is no numeric data to aggregate. Count works on any layer. */
+export function computeIndicator(
+  rows: ChartRow[],
+  field: string | undefined,
+  aggregation: IndicatorAggregation,
+): number | null {
+  if (aggregation === "count") {
+    return rows.length;
+  }
+  if (!field) return null;
+  // Reuse the shared coercion so numeric strings count, as they do in the charts.
+  const values = numericValues(rows, field);
+  if (values.length === 0) return null;
+  switch (aggregation) {
+    case "sum":
+      return values.reduce((a, b) => a + b, 0);
+    case "mean":
+      return values.reduce((a, b) => a + b, 0) / values.length;
+    case "min":
+      return values.reduce((a, b) => Math.min(a, b), Infinity);
+    case "max":
+      return values.reduce((a, b) => Math.max(a, b), -Infinity);
+    case "median": {
+      const sorted = [...values].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    }
+    default:
+      return null;
+  }
+}
+
 export interface HistogramBin {
   /** Inclusive lower edge. */
   x0: number;
@@ -240,20 +332,49 @@ export interface HistogramBin {
 
 export interface HistogramResult {
   bins: HistogramBin[];
+  /** The span the equal-width bins cover (the 1st–99th percentile when clipped). */
   min: number;
   max: number;
-  /** How many values were binned. */
+  /** How many values were binned, overflow bins included. */
   total: number;
-  /** The tallest bin's count, for scaling the y axis. */
+  /** The tallest bin's count (overflow bins included), for scaling the y axis. */
   maxCount: number;
+  /**
+   * Values below `min`, from the field's true minimum. Present only when
+   * outliers clipped the bins to the typical range (see
+   * {@link HistogramOptions.clipOutliers}) and some value lies below it.
+   */
+  underflow?: HistogramBin;
+  /** Values above `max`, up to the field's true maximum. As {@link underflow}. */
+  overflow?: HistogramBin;
+}
+
+export interface HistogramOptions {
+  /**
+   * Span the bins over the 1st–99th percentile when a few outliers would
+   * otherwise crowd every typical value into one bar (#3455), gathering the
+   * values beyond it into {@link HistogramResult.underflow} and
+   * {@link HistogramResult.overflow}. Values without outliers bin over their
+   * exact extent either way.
+   */
+  clipOutliers?: boolean;
 }
 
 /**
  * Bin a set of values into `binCount` equal-width buckets. Returns null when
  * there are no values. When every value is identical (min === max) a single
  * bin holding them all is returned, avoiding a zero-width divide.
+ *
+ * With `clipOutliers`, the buckets span the values' typical range instead of
+ * their extent when outliers stretch it (see `typicalRange`), and the values
+ * beyond it are counted in an underflow and an overflow bin, so the counts
+ * still add up to `total`.
  */
-export function computeHistogram(values: number[], binCount: number): HistogramResult | null {
+export function computeHistogram(
+  values: number[],
+  binCount: number,
+  options: HistogramOptions = {},
+): HistogramResult | null {
   if (values.length === 0) return null;
 
   let min = values[0];
@@ -273,6 +394,14 @@ export function computeHistogram(values: number[], binCount: number): HistogramR
     };
   }
 
+  const range = options.clipOutliers ? typicalRange(values) : null;
+  const extentMin = min;
+  const extentMax = max;
+  if (range?.clipped) {
+    min = range.low;
+    max = range.high;
+  }
+
   const requested = Math.trunc(binCount);
   // Clamp a finite request into range (so 0 → 1, not the default); fall back to
   // the default only for a non-finite request (NaN/Infinity).
@@ -285,19 +414,30 @@ export function computeHistogram(values: number[], binCount: number): HistogramR
     x1: i === count - 1 ? max : min + (i + 1) * width,
     count: 0,
   }));
+  let below = 0;
+  let above = 0;
 
   for (const value of values) {
-    // Clamp so the maximum value lands in the last bin rather than index `count`.
-    const index = Math.min(count - 1, Math.floor((value - min) / width));
-    bins[index].count += 1;
+    if (value < min) {
+      below += 1;
+    } else if (value > max) {
+      above += 1;
+    } else {
+      // Clamp so the maximum value lands in the last bin rather than index `count`.
+      const index = Math.min(count - 1, Math.floor((value - min) / width));
+      bins[index].count += 1;
+    }
   }
 
-  let maxCount = 0;
+  let maxCount = Math.max(below, above);
   for (const bin of bins) {
     if (bin.count > maxCount) maxCount = bin.count;
   }
 
-  return { bins, min, max, total: values.length, maxCount };
+  const result: HistogramResult = { bins, min, max, total: values.length, maxCount };
+  if (below > 0) result.underflow = { x0: extentMin, x1: min, count: below };
+  if (above > 0) result.overflow = { x0: max, x1: extentMax, count: above };
+  return result;
 }
 
 export interface ScatterPoint {

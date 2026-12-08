@@ -1,4 +1,10 @@
 import type * as duckdb from "@duckdb/duckdb-wasm";
+import {
+  geoArrowToFeatureCollection,
+  LARGE_VECTOR_FEATURE_THRESHOLD,
+  registerVectorDataset,
+  type GeoArrowBatch,
+} from "@geolibre/core";
 import type { FeatureCollection, Geometry, Position } from "geojson";
 import { rowsFromResult } from "./arrow-decimal";
 import { isGeographicCrs } from "./crs-utils";
@@ -6,14 +12,17 @@ import {
   detectGeometryColumn,
   geometryExpr,
   geometryGeoJsonSql,
+  geometryWkbSql,
   isGenericUnsupportedWkbError,
   isGeometryColumnType,
   isUnsupportedSurfaceWkbError,
   quoteIdentifier,
   quoteSqlString,
   stripAutoFidColumn,
+  SYNTHESIZED_GEOMETRY_COLUMN,
   wkbRowsToFeatureCollection,
 } from "./duckdb-geometry";
+import { wkbArrowBatchesToGeoArrowBatch } from "./geoarrow-pipeline";
 import {
   GEOPARQUET_METADATA_COLUMN,
   geoParquetMetadataSql,
@@ -28,7 +37,7 @@ import { confirmLargeDataset, type DuckDbVectorLoadOptions } from "./duckdb-vect
 import { readDxfCodepage, recodeCadFeatureCollection } from "./cad-encoding";
 import { featureCollectionFromBatches } from "./duckdb-feature-batches";
 import { ensureGpkgFeatureCount } from "./gpkg-ogr-contents";
-import { isLikelyGeoPackage, loadGeoPackageVectorFile } from "./gpkg-reader";
+import { isLikelyGeoPackage, liftRowIds, loadGeoPackageVectorFile, tagRowIds } from "./gpkg-reader";
 import { prjSidecarCrs } from "./prj-sidecar";
 import { createDuckDbWorker, selectDuckDbBundle } from "./duckdb-wasm-bundles";
 import { getSpatialExtensionPath } from "./spatial-extension-config";
@@ -47,6 +56,7 @@ export {
 } from "./duckdb-vector-guard";
 
 const GEOMETRY_JSON_COLUMN = "__geolibre_geometry_geojson";
+const GEOMETRY_WKB_COLUMN = "__geolibre_geometry_wkb";
 const EXPORT_GEOJSON_EXTENSION = "geojson";
 const EXPORT_GEOPARQUET_EXTENSION = "parquet";
 
@@ -688,7 +698,11 @@ async function loadGeoPackageVector(
         confirmLargeDataset({ name: file.name, featureCount }, options.onLargeDataset)
     : undefined;
 
-  const { featureCollection, epsgCode } = await loadGeoPackageVectorFile(file.data, onBeforeRead);
+  const { featureCollection, epsgCode } = await loadGeoPackageVectorFile(
+    file.data,
+    onBeforeRead,
+    options.layer,
+  );
   if (epsgCode == null) {
     return featureCollection as FeatureCollection;
   }
@@ -696,26 +710,74 @@ async function loadGeoPackageVector(
   // Tag the collection with its source CRS and reproject to WGS84 through the
   // shared DuckDB ST_Transform path (the GeoJSON reader it uses is not affected
   // by the GeoPackage threading bug).
+  // Row ids ride along as an attribute, matched by value, not by position.
   const tagged = {
-    ...featureCollection,
+    ...tagRowIds(featureCollection as FeatureCollection),
     crs: { type: "name", properties: { name: `EPSG:${epsgCode}` } },
   } as FeatureCollection;
-  return reprojectFeatureCollectionToWgs84(tagged);
+  return liftRowIds(await reprojectFeatureCollectionToWgs84(tagged));
+}
+
+async function queryGeoArrowBatch(
+  connection: duckdb.AsyncDuckDBConnection,
+  sql: string,
+  geometryColumn?: string,
+): Promise<GeoArrowBatch | null> {
+  try {
+    const reader = await connection.send(sql, true);
+    return await wkbArrowBatchesToGeoArrowBatch(reader, {
+      wkbColumn: GEOMETRY_WKB_COLUMN,
+      geometryColumn,
+    });
+  } catch (error) {
+    void connection.cancelSent().catch(() => undefined);
+    throw error;
+  }
+}
+
+export interface LoadedDuckDbVectorResult {
+  geojson: FeatureCollection;
+  datasetId?: string;
 }
 
 export async function loadDuckDbVectorFile(
   file: DuckDbVectorFile,
   options: DuckDbVectorLoadOptions = {},
 ): Promise<FeatureCollection> {
+  const result = await loadDuckDbVectorInternal(file, options, false);
+  return result.geojson;
+}
+
+/**
+ * Load a vector file via DuckDB and, for large datasets above
+ * {@link LARGE_VECTOR_FEATURE_THRESHOLD}, also register its columnar
+ * {@link GeoArrowBatch} in the out-of-store dataset registry for direct MVT
+ * tiling. On that binary fast path, mixed single/multi geometries within one
+ * family (e.g. `Polygon` + `MultiPolygon`) are promoted to the multi type and
+ * 2D positions in a mixed-Z file are padded with `z = 0`.
+ */
+export async function loadDuckDbVectorFileWithDataset(
+  file: DuckDbVectorFile,
+  options: DuckDbVectorLoadOptions = {},
+): Promise<LoadedDuckDbVectorResult> {
+  return loadDuckDbVectorInternal(file, options, true);
+}
+
+async function loadDuckDbVectorInternal(
+  file: DuckDbVectorFile,
+  options: DuckDbVectorLoadOptions,
+  registerDataset: boolean,
+): Promise<LoadedDuckDbVectorResult> {
   // GeoPackages are read without GDAL to avoid the single-threaded-WASM thread
   // crash in DuckDB's ST_Read (issue #393). A file mislabelled `.gpkg` that is
   // not actually SQLite falls through to the generic ST_Read path below.
   if (file.extension === "gpkg" && isLikelyGeoPackage(file.data)) {
-    return loadGeoPackageVector(file, options);
+    return { geojson: await loadGeoPackageVector(file, options) };
   }
 
   const db = await getDatabase();
   const connection = await db.connect();
+  let fallbackConnection: duckdb.AsyncDuckDBConnection | null = null;
 
   try {
     // Capture the `.prj` sidecar CRS before registering the file buffers, which
@@ -773,19 +835,72 @@ export async function loadDuckDbVectorFile(
     // surface-WKB fallback does not prompt a second time (or skip it entirely
     // when the error fired on the count guard before it ran).
     let guardConfirmed = false;
+    let knownFeatureCount: number | null = null;
     try {
-      // Guard against very large files before the expensive GeoJSON
-      // materialization. Only counted when a callback is attached, so the
-      // common (non-interactive) path stays single-pass.
-      if (options.onLargeDataset) {
-        const featureCount = await countFeatures(connection, sql);
-        await confirmLargeDataset({ name: file.name, featureCount }, options.onLargeDataset);
-        guardConfirmed = true;
+      // Guard against very large files before the expensive materialization.
+      // For Parquet files DuckDB answers count(*) from metadata with no scan.
+      if (options.onLargeDataset || isParquet) {
+        knownFeatureCount = await countFeatures(connection, sql);
+        if (options.onLargeDataset) {
+          await confirmLargeDataset(
+            { name: file.name, featureCount: knownFeatureCount },
+            options.onLargeDataset,
+          );
+          guardConfirmed = true;
+        }
+      }
+
+      // Binary GeoArrow fast path for large datasets: stream ST_AsWKB bytes
+      // directly into columnar GeoArrow buffers without ST_AsGeoJSON text
+      // serialization or JSON.parse, and register the batch out-of-store.
+      // Collection-only callers (`registerDataset === false`) skip this path.
+      let geojsonConnection = connection;
+      if (
+        registerDataset &&
+        !dxfCodepage &&
+        knownFeatureCount !== null &&
+        knownFeatureCount > LARGE_VECTOR_FEATURE_THRESHOLD
+      ) {
+        const wkbSql = geometryWkbSql(geometryExpr(detected), sourceCrs);
+        const selectAttrs =
+          detected.column !== SYNTHESIZED_GEOMETRY_COLUMN
+            ? `* EXCLUDE (${quoteIdentifier(detected.column)})`
+            : "*";
+        let batch: GeoArrowBatch | null = null;
+        let fastPathFailed = false;
+        try {
+          batch = await queryGeoArrowBatch(
+            connection,
+            `SELECT ${selectAttrs}, ${wkbSql} AS ${quoteIdentifier(GEOMETRY_WKB_COLUMN)} FROM (${sql}) AS data`,
+            detected.column,
+          );
+        } catch (fastPathError) {
+          fastPathFailed = true;
+          console.warn(
+            "[GeoLibre] Binary GeoArrow load failed; falling back to GeoJSON path",
+            fastPathError,
+          );
+        }
+        if (batch) {
+          // Materialize GeoJSON before registering the handle so a conversion
+          // error never leaves an unowned entry in the dataset registry.
+          const geojson = geoArrowToFeatureCollection(batch) as FeatureCollection;
+          const datasetId = registerVectorDataset(batch);
+          return { geojson, datasetId };
+        }
+        if (fastPathFailed) {
+          // Re-running ST_Read on a connection after a failed scan can trip a
+          // "Missing DB manager" GDAL assertion in single-threaded WASM, so
+          // open a fresh connection for the GeoJSON fallback read.
+          fallbackConnection = await db.connect();
+          await ensureSpatialExtension(db, fallbackConnection);
+          geojsonConnection = fallbackConnection;
+        }
       }
 
       const geometryJsonSql = geometryGeoJsonSql(geometryExpr(detected), sourceCrs);
       const collection = await queryFeatureCollection(
-        connection,
+        geojsonConnection,
         `SELECT *, ${geometryJsonSql} AS ${quoteIdentifier(
           GEOMETRY_JSON_COLUMN,
         )} FROM (${sql}) AS data`,
@@ -793,7 +908,7 @@ export async function loadDuckDbVectorFile(
       );
       // Features may carry a null geometry; the app's layer model treats them
       // as a regular FeatureCollection and the map ignores null geometries.
-      return recodeCadFeatureCollection(collection as FeatureCollection, dxfCodepage);
+      return { geojson: recodeCadFeatureCollection(collection as FeatureCollection, dxfCodepage) };
     } catch (error) {
       // DuckDB Spatial's WKB reader rejects surface geometries (TIN /
       // PolyhedralSurface), which its bundled GDAL emits for ESRI MultiPatch
@@ -815,18 +930,33 @@ export async function loadDuckDbVectorFile(
       if (isParquetExtension(file.extension) || !isSurfaceError) {
         throw error;
       }
-      return loadViaKeepWkbFallback(
-        db,
-        file,
-        options,
-        sourceCrs,
-        error,
-        guardConfirmed,
-        dxfCodepage,
-      );
+      return {
+        geojson: await loadViaKeepWkbFallback(
+          db,
+          file,
+          options,
+          sourceCrs,
+          error,
+          guardConfirmed,
+          dxfCodepage,
+        ),
+      };
     }
   } finally {
-    await connection.close();
+    if (fallbackConnection) {
+      try {
+        await fallbackConnection.close();
+      } catch (closeError) {
+        console.warn("[GeoLibre] Failed to close DuckDB fallback connection", closeError);
+      }
+    }
+    try {
+      await connection.close();
+    } catch (closeError) {
+      // Log rather than throw in finally so neither a returned datasetId nor a
+      // load error from the try block is discarded.
+      console.warn("[GeoLibre] Failed to close DuckDB connection", closeError);
+    }
   }
 }
 

@@ -1,0 +1,3 @@
+GeoLibre v3.13.0:
+- Removed Google Play Services from Android geolocation; GPS and Field Collection now run on AOSP LocationManager / LocationManagerCompat for full de-Googled device support
+- Disabled Google Play's encrypted DependencyInfoBlock in built APKs for F-Droid compatibility

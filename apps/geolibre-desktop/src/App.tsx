@@ -8,6 +8,7 @@ import { OnboardingDialog } from "./components/layout/OnboardingDialog";
 import { RegionalBasemapPrompt } from "./components/layout/RegionalBasemapPrompt";
 import { UpdateNotificationModal } from "./components/layout/UpdateNotificationModal";
 import { useDesktopSettingsPersistence } from "./hooks/useDesktopSettings";
+import { useEditOutboxRunner } from "./hooks/useEditOutboxRunner";
 import "./lib/s3-signer-setup";
 import { useLayoutOptions } from "./hooks/useLayoutOptions";
 import { useMapCrsUrl } from "./hooks/useMapCrsUrl";
@@ -27,6 +28,7 @@ import { useStartupUpdateCheck } from "./hooks/useStartupUpdateCheck";
 import { useStartupProject } from "./hooks/useStartupProject";
 import { useThemeMode } from "./hooks/useThemeMode";
 import { useThemeScheme } from "./hooks/useThemeScheme";
+import { useGroupDeploymentPolicy } from "./hooks/useGroupDeploymentPolicy";
 import { useUiProfileBootstrap } from "./hooks/useUiProfileBootstrap";
 import { useUndoRedoShortcuts } from "./hooks/useUndoRedoShortcuts";
 import { useWhiteboxToolUrl } from "./hooks/useWhiteboxToolUrl";
@@ -54,6 +56,7 @@ export default function App() {
   const dataUrlLoadState = useDataUrlLoader(mapAppAPI);
   useStacUrlLoader(mapAppAPI, layoutOptions.viewer);
   const { showOnboarding, dismissOnboarding } = useUiProfileBootstrap();
+  useGroupDeploymentPolicy();
   const { pending: pendingUpdate, remindLater, skipVersion } = useStartupUpdateCheck();
   useDesktopSettingsPersistence();
   useThemeScheme();
@@ -69,6 +72,7 @@ export default function App() {
   useUndoRedoShortcuts();
   useBeforeUnloadGuard();
   useWhiteboxToolUrl();
+  useEditOutboxRunner();
   return (
     <DirectionProvider dir={languageDirection(i18n.language)}>
       {restoringStartupProject ? (

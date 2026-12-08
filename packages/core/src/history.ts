@@ -1,3 +1,6 @@
+import { getVectorDataset } from "./vector-dataset-store";
+import { getHistoryLayerPatch } from "./vector-diff";
+
 /**
  * Runtime-settable window (ms) used to coalesce rapid history-producing changes
  * (e.g. a continuous opacity/style slider drag) into a single undo entry. Tests
@@ -45,6 +48,7 @@ export function getMaxHistoryFeatureCount(): number {
 interface HistorySnapshot {
   layers?: {
     geojson?: { features?: unknown[] } | null;
+    datasetId?: string;
     source?: { url?: unknown } | null;
   }[];
 }
@@ -70,12 +74,19 @@ const BYTES_PER_FEATURE_EQUIVALENT = 200;
 function distinctFeatureCount(snapshot: HistorySnapshot, seen: Set<unknown>): number {
   let count = 0;
   for (const layer of snapshot.layers ?? []) {
+    const patch = layer ? getHistoryLayerPatch(layer) : undefined;
     const geojson = layer?.geojson;
-    // Dedup the reference first so a payload shared across snapshots is visited
-    // once even when its `features` is missing/malformed (it then contributes 0).
-    if (geojson && !seen.has(geojson)) {
+    // Delta-compressed undo entries retain only the modified features/properties
+    // rather than a full FeatureCollection copy, so charge only the diff size.
+    if (patch) {
+      count += patch.changedFeatureCount;
+    } else if (geojson && !seen.has(geojson)) {
       seen.add(geojson);
       if (Array.isArray(geojson.features)) count += geojson.features.length;
+    } else if (!geojson && layer?.datasetId && !seen.has(layer.datasetId)) {
+      seen.add(layer.datasetId);
+      const batch = getVectorDataset(layer.datasetId);
+      if (batch) count += batch.featureCount;
     }
     const url = layer?.source?.url;
     // Strings have no stable identity to dedup by reference, so `seen` holds the

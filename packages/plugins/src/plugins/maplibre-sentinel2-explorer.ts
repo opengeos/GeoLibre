@@ -1,3 +1,6 @@
+import { SENTINEL2_EXPLORER_PLUGIN_ID } from "../plugin-ids";
+export { SENTINEL2_EXPLORER_PLUGIN_ID } from "../plugin-ids";
+import { builtInPluginProperties } from "../builtin-plugin-metadata";
 import { useAppStore } from "@geolibre/core";
 import type { Feature, FeatureCollection, Geometry } from "geojson";
 import type { GeoJSONSource, Map as MapLibreMap, MapLayerMouseEvent } from "maplibre-gl";
@@ -30,6 +33,7 @@ import {
   aggregateMonths,
   bandRescale,
   baselineOffset,
+  cellsInView,
   filterScenes,
   loadMgrsGrid,
   loadMonthSlices,
@@ -42,9 +46,8 @@ import {
 } from "./sentinel2-explorer-data";
 import { getRasterLoadState } from "./maplibre-raster";
 import { getSharedDeckLoadState } from "./shared-deck-overlay";
-import { getStyleMap } from "./style-map";
+import { getControlMap, getStyleMap } from "./style-map";
 
-export const SENTINEL2_EXPLORER_PLUGIN_ID = "geolibre-sentinel2-explorer";
 const PANEL_ID = SENTINEL2_EXPLORER_PLUGIN_ID;
 
 // The MGRS choropleth, the hovered/selected tile outline, and the hovered
@@ -60,6 +63,12 @@ const FOOTPRINT_LINE_LAYER_ID = "geolibre-s2x-footprint-line";
 const INTERNAL_METADATA = { "geolibre:internal": true } as const;
 const HIGHLIGHT_COLOR = "#f5a623";
 const DIMMED_COLOR = "#9aa0a6";
+/**
+ * The most grid cells the globe draws at once (see `cellsInView`): a view
+ * about 1,500 km across, two ground entities per cell, which the globe still
+ * pans smoothly. The whole grid would be ~35k cells.
+ */
+const GLOBE_MAX_CELLS = 1000;
 const ATTRIBUTION =
   "Sentinel-2 L2A: Copernicus / ESA, Earth Search by Element 84; s2-stac-geoparquet by Taylor Geospatial";
 
@@ -267,6 +276,12 @@ let tileStatsKey = "";
 /** The decoded grid of the painted collection. */
 let grid: FeatureCollection<Geometry, S2GridProperties> | null = null;
 let gridCollection: S2CollectionId | null = null;
+/** Bumped whenever {@link grid} is repainted, so the globe re-pushes its cells. */
+let gridVersion = 0;
+/** What the globe's grid source last received: grid version and cell ids. */
+let globeGridKey = "";
+/** Whether the globe view holds too many cells to draw the grid. */
+let globeGridHidden = false;
 let paintSeq = 0;
 let searchController: AbortController | null = null;
 let detachMap: (() => void) | null = null;
@@ -297,7 +312,61 @@ function setStatus(text: string | null, error = false): void {
 // ---------------------------------------------------------------------------
 
 function mapOf(): MapLibreMap | null {
-  return getStyleMap(appRef);
+  return getControlMap(appRef);
+}
+
+/**
+ * Whether the map is the Cesium globe's control facade, which draws the grid
+ * as one entity per cell and so only gets the cells in view.
+ */
+function onGlobe(): boolean {
+  return !getStyleMap(appRef) && Boolean(appRef?.getCesiumControlMap?.());
+}
+
+/**
+ * The grid data the map's source holds: the whole painted grid on a 2D map,
+ * the cells in view on the globe (none when the view holds too many).
+ */
+function gridData(map: MapLibreMap): FeatureCollection {
+  if (!grid) return emptyCollection();
+  if (!onGlobe()) {
+    // Back on a 2D map after a zoomed-out globe: drop the globe's hint.
+    if (globeGridHidden) {
+      globeGridHidden = false;
+      refreshPanel?.();
+    }
+    return grid as FeatureCollection;
+  }
+  const bounds = map.getBounds();
+  const { cells, tooMany } = cellsInView(
+    grid.features,
+    [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()],
+    GLOBE_MAX_CELLS,
+  );
+  if (tooMany !== globeGridHidden) {
+    globeGridHidden = tooMany;
+    refreshPanel?.();
+  }
+  return { type: "FeatureCollection", features: cells } as FeatureCollection;
+}
+
+/**
+ * Pushes the painted grid to the map's source. On the globe the cells in view
+ * are pushed only when they differ from the last push, so a pan that keeps
+ * the same cells does not rebuild every entity.
+ */
+function pushGrid(map: MapLibreMap): void {
+  const source = map.getSource(GRID_SOURCE_ID) as GeoJSONSource | undefined;
+  if (!source) return;
+  const data = gridData(map);
+  if (onGlobe()) {
+    const key = `${gridVersion}|${data.features
+      .map((f) => (f.properties as S2GridProperties | null)?.mgrs_tile)
+      .join(",")}`;
+    if (key === globeGridKey) return;
+    globeGridKey = key;
+  }
+  void source.setData(data);
 }
 
 function styleReady(map: MapLibreMap): boolean {
@@ -332,10 +401,12 @@ function ensureOverlays(map: MapLibreMap): void {
   if (!map.getSource(GRID_SOURCE_ID)) {
     map.addSource(GRID_SOURCE_ID, {
       type: "geojson",
-      data: (grid ?? emptyCollection()) as FeatureCollection,
+      data: gridData(map),
       // Polygons are coarse already (z0 of the archive); skip re-simplifying.
       tolerance: 0,
     });
+    // The new source holds the cells in view now; forget what the old one held.
+    globeGridKey = "";
   }
   const visibility = state.showGrid ? "visible" : "none";
   if (!map.getLayer(GRID_FILL_LAYER_ID)) {
@@ -521,12 +592,9 @@ async function paintGrid(): Promise<void> {
       ensureOverlays(map);
       // The map may not have existed when the plugin activated.
       if (!detachMap) detachMap = attachMap(map);
-      const painted = {
-        type: "FeatureCollection",
-        features,
-      } as FeatureCollection;
-      void (map.getSource(GRID_SOURCE_ID) as GeoJSONSource | undefined)?.setData(painted);
-      grid = painted as FeatureCollection<Geometry, S2GridProperties>;
+      grid = { type: "FeatureCollection", features };
+      gridVersion += 1;
+      pushGrid(map);
     }
     // With a tile selected the status line belongs to its search (the read
     // plan, or an error); a repaint must not wipe it.
@@ -587,8 +655,17 @@ function attachMap(map: MapLibreMap): () => void {
   map.on("click", GRID_FILL_LAYER_ID, onClick);
   map.on("mouseenter", GRID_FILL_LAYER_ID, onEnter);
   map.on("mouseleave", GRID_FILL_LAYER_ID, onLeave);
+  // The globe draws only the cells in view; re-pick them as the view moves
+  // or the canvas resizes.
+  const onMove = () => {
+    if (onGlobe()) pushGrid(map);
+  };
   map.on("styledata", onStyle);
+  map.on("moveend", onMove);
+  map.on("resize", onMove);
   return () => {
+    map.off("moveend", onMove);
+    map.off("resize", onMove);
     map.off("click", GRID_FILL_LAYER_ID, onClick);
     map.off("mouseenter", GRID_FILL_LAYER_ID, onEnter);
     map.off("mouseleave", GRID_FILL_LAYER_ID, onLeave);
@@ -1317,8 +1394,14 @@ function buildPanel(container: HTMLElement): () => void {
   gridCheckbox.addEventListener("change", () => {
     state.showGrid = gridCheckbox.checked;
     syncGridVisibility(mapOf());
+    refreshPanel?.();
   });
   gridToggle.append(gridCheckbox, tr("showGrid", "Show the tile grid"));
+  const globeHint = element(
+    "p",
+    CSS.hint,
+    tr("globeZoomIn", "Zoom in to draw the tile grid on the globe."),
+  );
 
   const sliderToggle = element("label", CSS.checkbox);
   const sliderCheckbox = element("input");
@@ -1672,6 +1755,7 @@ function buildPanel(container: HTMLElement): () => void {
     metricLabel,
     legend,
     gridToggle,
+    globeHint,
     sliderToggle,
     filters,
     status,
@@ -1681,6 +1765,7 @@ function buildPanel(container: HTMLElement): () => void {
   );
 
   refreshPanel = () => {
+    globeHint.style.display = globeGridHidden && state.showGrid ? "block" : "none";
     renderStatus();
     renderResults();
   };
@@ -1725,12 +1810,12 @@ function mountPanel(container: HTMLElement): void {
  * the map from its Cloud-Optimized GeoTIFF.
  */
 export const maplibreSentinel2ExplorerPlugin: GeoLibrePlugin = {
-  id: SENTINEL2_EXPLORER_PLUGIN_ID,
-  name: "Sentinel-2 Explorer",
-  version: "0.1.0",
+  ...builtInPluginProperties("geolibre-sentinel2-explorer"),
+
   // The grid and outlines are Style Spec sources and layers, so both 2D
-  // engines host them; scenes are COG store layers.
-  engines: ["maplibre", "mapbox"],
+  // engines host them, and the globe's control map draws them (only the
+  // cells in view, see `gridData`); scenes are COG store layers.
+
   activate: (app) => {
     appRef = app;
     registerSentinel2CompositeProtocol();
@@ -1786,6 +1871,8 @@ export const maplibreSentinel2ExplorerPlugin: GeoLibrePlugin = {
     // cached in the data module.
     grid = null;
     gridCollection = null;
+    globeGridKey = "";
+    globeGridHidden = false;
     appRef = null;
   },
 };

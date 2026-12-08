@@ -1,4 +1,10 @@
-import { DEFAULT_LAYER_STYLE, type LayerStyle } from "@geolibre/core";
+import {
+  DEFAULT_LAYER_STYLE,
+  isGeoArrowBatch,
+  type GeoArrowBatch,
+  type GeoArrowColumn,
+  type LayerStyle,
+} from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import { GEOMAN_SHAPE_PROPERTY, TEXT_MARKER_SHAPE } from "./label-style";
 
@@ -39,17 +45,65 @@ export function flatExtrusionCutoff(style: LayerStyle): number | null {
 // syncs can fire rapidly (e.g. dragging an opacity slider), and this is an O(n)
 // scan that the tiled path now runs against 50k+ feature collections. Memoize by
 // collection reference — the store replaces the object on every mutation.
-const textMarkerCache = new WeakMap<FeatureCollection, boolean>();
+const textMarkerCache = new WeakMap<FeatureCollection | GeoArrowBatch, boolean>();
+
+function columnContainsString(column: GeoArrowColumn, target: string): boolean {
+  switch (column.kind) {
+    case "dict-string": {
+      const code = column.dictionary.indexOf(target);
+      if (code === -1) return false;
+      const { codes, nulls } = column;
+      for (let i = 0; i < codes.length; i++) {
+        if (codes[i] !== code) continue;
+        if (!nulls || (nulls[i >> 3] & (1 << (i & 7))) !== 0) return true;
+      }
+      return false;
+    }
+    case "string":
+    case "json":
+      return column.values.includes(target);
+    default:
+      return false;
+  }
+}
 
 // Keep this predicate aligned with textMarkerFilter: any text-marker-shaped
 // point routes to the symbol layer, even with empty text, so features are
 // never excluded from the circle layer without a matching symbol entry.
-export function hasTextMarkerFeatures(collection: FeatureCollection): boolean {
+export function hasTextMarkerFeatures(
+  collection: FeatureCollection | GeoArrowBatch | undefined,
+): boolean {
+  if (!collection) return false;
   const cached = textMarkerCache.get(collection);
   if (cached !== undefined) return cached;
-  const result = computeHasTextMarkerFeatures(collection);
+  const result = isGeoArrowBatch(collection)
+    ? computeGeoArrowHasTextMarkerFeatures(collection)
+    : computeHasTextMarkerFeatures(collection);
   textMarkerCache.set(collection, result);
   return result;
+}
+
+function computeGeoArrowHasTextMarkerFeatures(batch: GeoArrowBatch): boolean {
+  if (batch.geometryType !== "Point" && batch.geometryType !== "MultiPoint") {
+    return false;
+  }
+  if (batch.columns) {
+    const { names, columns } = batch.columns;
+    for (let i = 0; i < names.length; i++) {
+      if (names[i] !== GEOMAN_SHAPE_PROPERTY && names[i] !== "shape") continue;
+      if (columnContainsString(columns[i], TEXT_MARKER_SHAPE)) return true;
+    }
+    return false;
+  }
+  if (batch.properties) {
+    return batch.properties.some(
+      (properties) =>
+        properties != null &&
+        (properties[GEOMAN_SHAPE_PROPERTY] === TEXT_MARKER_SHAPE ||
+          properties.shape === TEXT_MARKER_SHAPE),
+    );
+  }
+  return false;
 }
 
 function computeHasTextMarkerFeatures(collection: FeatureCollection): boolean {

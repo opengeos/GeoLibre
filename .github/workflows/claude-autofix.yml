@@ -358,7 +358,7 @@ jobs:
       - name: Resolve the conflicts
         if: steps.merge.outputs.conflicts != '0'
         # Pinned to the same commit as claude-code-review.yml; Dependabot bumps both.
-        uses: anthropics/claude-code-action@d535f5172dec02b204866b393d6b20b9b2aaf98d # v1 (Claude Code 2.1.220)
+        uses: anthropics/claude-code-action@55f40d5a5f8e26ab89392273c9ba4aa91db07a19 # v1 (Claude Code 2.1.220)
         with:
           # GITHUB_TOKEN rather than the OIDC exchange, which fails under pull_request_target (see
           # claude-code-review.yml). Setting allowed_non_write_users also turns on the action's
@@ -371,6 +371,9 @@ jobs:
           github_token: ${{ github.token }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           allowed_non_write_users: "*"
+          # claude-code-action 1.0.288 and later skip a fork's pull request unless this is set;
+          # the job above already decides when a fork is handled (see the header).
+          allow_fork_prs: "true"
           prompt: |
             You are resolving merge conflicts on pull request ${{ github.repository }}#${{ github.event.pull_request.number }}. Its base branch `${{ github.event.pull_request.base.ref }}` has been merged into its head, and the files listed in `.autofix/conflicts.txt` have conflicts. The working directory is that unfinished merge.
 
@@ -453,11 +456,14 @@ jobs:
       - name: Fix the review threads
         if: steps.threads.outputs.count != '0'
         continue-on-error: true
-        uses: anthropics/claude-code-action@d535f5172dec02b204866b393d6b20b9b2aaf98d # v1 (Claude Code 2.1.220)
+        uses: anthropics/claude-code-action@55f40d5a5f8e26ab89392273c9ba4aa91db07a19 # v1 (Claude Code 2.1.220)
         with:
           github_token: ${{ github.token }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           allowed_non_write_users: "*"
+          # claude-code-action 1.0.288 and later skip a fork's pull request unless this is set;
+          # the job above already decides when a fork is handled (see the header).
+          allow_fork_prs: "true"
           prompt: |
             You are addressing the open review threads on pull request ${{ github.repository }}#${{ github.event.pull_request.number }}. The working directory is the pull request's head${{ steps.merge.outputs.conflicts != '0' && ', with its base branch just merged in' || '' }}.
 

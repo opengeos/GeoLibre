@@ -84,6 +84,7 @@ export const DATA_SOURCE_CATALOG: readonly DataSourceCatalogEntry[] = [
   { id: "vtpk", section: "files", labelKey: "toolbar.item.vtpkLayer", tier: "advanced" },
   { id: "photos", section: "files", labelKey: "toolbar.layerType.photos", tier: "intermediate" },
   { id: "gpx", section: "files", labelKey: "toolbar.layerType.gpx", tier: "intermediate" },
+  { id: "geopdf", section: "files", labelKey: "toolbar.layerType.geopdf", tier: "intermediate" },
   {
     id: "landxml",
     section: "files",
@@ -121,6 +122,12 @@ export const DATA_SOURCE_CATALOG: readonly DataSourceCatalogEntry[] = [
     id: "ogc-features",
     section: "webServices",
     labelKey: "toolbar.layerType.ogcFeatures",
+    tier: "intermediate",
+  },
+  {
+    id: "ogc-coverages",
+    section: "webServices",
+    labelKey: "toolbar.layerType.ogcCoverages",
     tier: "intermediate",
   },
   {
@@ -188,6 +195,12 @@ export const DATA_SOURCE_CATALOG: readonly DataSourceCatalogEntry[] = [
     tier: "advanced",
   },
   { id: "kml", section: "threeD", labelKey: "addData.kind.kml.label", tier: "advanced" },
+  {
+    id: "cityjson",
+    section: "threeD",
+    labelKey: "toolbar.layerType.cityjson",
+    tier: "advanced",
+  },
   {
     id: "gltf-model",
     section: "threeD",
@@ -346,6 +359,12 @@ export const MENU_ITEM_CATALOG: readonly MenuItemCatalogEntry[] = [
     tier: "basic",
   },
   {
+    id: "project.saveLayerEdits",
+    menuId: "project",
+    labelKey: "toolbar.item.saveLayerEditsEllipsis",
+    tier: "intermediate",
+  },
+  {
     id: "project.duplicate",
     menuId: "project",
     labelKey: "toolbar.item.duplicate",
@@ -370,6 +389,12 @@ export const MENU_ITEM_CATALOG: readonly MenuItemCatalogEntry[] = [
     tier: "intermediate",
   },
   {
+    id: "project.exportLightweightHtml",
+    menuId: "project",
+    labelKey: "toolbar.item.exportLightweightHtmlEllipsis",
+    tier: "intermediate",
+  },
+  {
     id: "project.exportLayerStyles",
     menuId: "project",
     labelKey: "toolbar.item.exportLayerStylesEllipsis",
@@ -379,6 +404,18 @@ export const MENU_ITEM_CATALOG: readonly MenuItemCatalogEntry[] = [
     id: "project.exportLayers",
     menuId: "project",
     labelKey: "toolbar.item.exportLayersEllipsis",
+    tier: "intermediate",
+  },
+  {
+    id: "project.exportGeojsonZip",
+    menuId: "project",
+    labelKey: "toolbar.item.exportGeojsonZipEllipsis",
+    tier: "intermediate",
+  },
+  {
+    id: "project.exportFeatureImages",
+    menuId: "project",
+    labelKey: "toolbar.item.exportFeatureImagesEllipsis",
     tier: "intermediate",
   },
   {
@@ -447,6 +484,18 @@ export const MENU_ITEM_CATALOG: readonly MenuItemCatalogEntry[] = [
     tier: "basic",
   },
   {
+    id: "edit.showEdgeLengths",
+    menuId: "edit",
+    labelKey: "toolbar.item.showEdgeLengths",
+    tier: "intermediate",
+  },
+  {
+    id: "edit.pinToCompare",
+    menuId: "edit",
+    labelKey: "toolbar.item.pinToCompare",
+    tier: "intermediate",
+  },
+  {
     id: "edit.exportSelection",
     menuId: "edit",
     labelKey: "toolbar.item.exportSelection",
@@ -479,6 +528,12 @@ export const MENU_ITEM_CATALOG: readonly MenuItemCatalogEntry[] = [
     tier: "intermediate",
   },
   {
+    id: "view.offscreenFeatureArrows",
+    menuId: "view",
+    labelKey: "toolbar.item.offscreenFeatureArrows",
+    tier: "intermediate",
+  },
+  {
     // "basic", not "advanced": this is the only control that switches the
     // primary map back to MapLibre, and a preset *hides* items above its tier
     // rather than disabling them. A beginner opening a project saved with
@@ -491,6 +546,12 @@ export const MENU_ITEM_CATALOG: readonly MenuItemCatalogEntry[] = [
     id: "view.renderingEngine",
     menuId: "view",
     labelKey: "toolbar.item.renderingEngine",
+    tier: "basic",
+  },
+  {
+    id: "view.touchUi",
+    menuId: "view",
+    labelKey: "settings.layout.touchUi",
     tier: "basic",
   },
   {
@@ -565,6 +626,12 @@ export const MENU_ITEM_CATALOG: readonly MenuItemCatalogEntry[] = [
     id: "processing.batchTools",
     menuId: "processing",
     labelKey: "toolbar.item.batchTools",
+    tier: "advanced",
+  },
+  {
+    id: "processing.ogcProcesses",
+    menuId: "processing",
+    labelKey: "toolbar.item.ogcProcesses",
     tier: "advanced",
   },
   {

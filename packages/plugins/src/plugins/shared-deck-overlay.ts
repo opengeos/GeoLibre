@@ -2,6 +2,7 @@ import type { ArcgisDeckOverlay } from "./arcgis-deck/overlay";
 import type { Layer } from "@deck.gl/core";
 import type { MapboxOverlay } from "@deck.gl/mapbox";
 import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../types";
+import { setPluginDeckLayerReleaser } from "../plugin-deck-layer-release";
 
 /**
  * The single interleaved deck.gl overlay shared by every GeoLibre feature that
@@ -21,6 +22,10 @@ import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../types";
  * coexist. Overlaid (non-interleaved) overlays -- ArcGIS I3S, the Tauri raster
  * fallback -- own a separate deck canvas and are unaffected, so they keep their
  * own overlays.
+ *
+ * External plugins reach the same overlay through `GeoLibreAppAPI.setDeckLayers`
+ * (see {@link setPluginDeckLayers}), so they never need an interleaved overlay
+ * of their own.
  */
 
 /** A device-ready listener; the luma device is opaque to this module. */
@@ -57,6 +62,9 @@ let ensureInFlight: Promise<MapboxOverlay | ArcgisDeckOverlay | null> | null = n
 
 // The per-source layer lists, aggregated into one setProps on every render.
 const layersBySource = new Map<SharedDeckSource, Layer[]>();
+// Layers contributed by external plugins, keyed by plugin id. They draw after
+// every built-in source, in the order each plugin first set layers.
+const layersByPlugin = new Map<string, Layer[]>();
 const loadErrors = new Map<string, string>();
 
 /**
@@ -122,6 +130,12 @@ export function ensureSharedDeckOverlay(
   return ensureInFlight;
 }
 
+/** The map the overlay must be bound to; falls back to the ArcGIS view on that renderer. */
+function currentMap(app: GeoLibreAppAPI): unknown {
+  // engine-audit-allow: arcgis-null-map
+  return app.getMap?.() ?? app.getMapboxMap?.() ?? app.getArcgisView?.() ?? null;
+}
+
 async function runEnsureSharedDeckOverlay(
   app: GeoLibreAppAPI,
 ): Promise<MapboxOverlay | ArcgisDeckOverlay | null> {
@@ -130,9 +144,7 @@ async function runEnsureSharedDeckOverlay(
   deckGL ??= await app.getDeckGL();
 
   const arcgisView = app.getArcgisView?.() ?? null;
-  // Falls back to the ArcGIS view on that renderer.
-  // engine-audit-allow: arcgis-null-map
-  const map = app.getMap?.() ?? app.getMapboxMap?.() ?? arcgisView;
+  const map = currentMap(app);
   if (overlay && boundMap === map) {
     // Already bound to this map; just refresh the rendered layers.
     renderSharedDeckOverlay();
@@ -160,6 +172,10 @@ async function runEnsureSharedDeckOverlay(
     overlayMounted = false;
     return null;
   }
+  // The old overlay's Deck finalized the layer instances it rendered, so hand
+  // the new overlay fresh copies (same props and ids) of every retained layer.
+  // Done after the unsupported-view return: no overlay would receive them there.
+  refreshRetainedLayers();
   const props = {
     layers: [] as Layer[],
     onError: (error: Error, layer?: Layer) => {
@@ -215,6 +231,120 @@ export function setSharedDeckLayers(source: SharedDeckSource, layers: Layer[]): 
 }
 
 /**
+ * The topmost object of one store layer's deck layers (sublayers included) at a
+ * screen point, or null when nothing of it is there or the overlay can't pick.
+ */
+export function pickSharedDeckObject(layerId: string, point: { x: number; y: number }) {
+  if (!overlay || !overlayMounted || !("pickObject" in overlay)) return null;
+  return overlay.pickObject({ x: point.x, y: point.y, radius: 5, layerIds: [layerId] });
+}
+
+/**
+ * Sets (or clears, when empty) the deck layers of one external plugin on the
+ * shared overlay and re-renders it. The plugin's previous list is replaced
+ * wholesale, so a plugin animating a layer calls this with fresh props each
+ * frame. The layers are retained and applied once the overlay exists, so they
+ * survive a map re-initialisation too.
+ *
+ * @param app - The host application API, used to create the overlay on first use.
+ * @param pluginId - The owning plugin, injected by the plugin manager.
+ * @param layers - The plugin's deck layers, in its own draw order.
+ */
+export function setPluginDeckLayers(app: GeoLibreAppAPI, pluginId: string, layers: Layer[]): void {
+  if (!replacePluginLayers(pluginId, layers)) return;
+  // The identity check is a pointer compare, cheap enough for per-frame calls.
+  // boundMap is set even where no overlay can exist (the ArcGIS 3D global
+  // view), so a per-frame call there does not re-run the ensure every time.
+  if (layers.length > 0 && (!boundMap || boundMap !== currentMap(app))) {
+    ensureSharedDeckOverlay(app).catch((error: unknown) =>
+      console.warn("[GeoLibre] shared-deck-overlay: plugin layers", error),
+    );
+  }
+  renderSharedDeckOverlay();
+}
+
+/**
+ * Drops every deck layer a plugin contributed, e.g. when it is deactivated.
+ *
+ * @param pluginId - The owning plugin.
+ */
+export function clearPluginDeckLayers(pluginId: string): void {
+  if (replacePluginLayers(pluginId, [])) renderSharedDeckOverlay();
+}
+
+// The plugin manager clears a stopped plugin's layers through this hook, so it
+// never has to import this module itself.
+setPluginDeckLayerReleaser(clearPluginDeckLayers);
+
+/**
+ * Replaces each retained layer with an uninitialized copy carrying the same props.
+ * deck.gl's `Component.clone(newProps)` (checked against deck.gl 9.4) returns
+ * `new this.constructor({...props, ...newProps})`, an instance with no layer
+ * state, which a new Deck initializes like any other layer.
+ */
+function refreshRetainedLayers(): void {
+  const fresh = (list: Layer[]) =>
+    list.map((layer) => (typeof layer.clone === "function" ? layer.clone({}) : layer));
+  for (const [source, list] of layersBySource) layersBySource.set(source, fresh(list));
+  for (const [pluginId, list] of layersByPlugin) layersByPlugin.set(pluginId, fresh(list));
+}
+
+const warnedCollisions = new Set<string>();
+
+/**
+ * Drops layers whose id another owner already draws. deck.gl matches layers by
+ * id alone, so a shared id would hand one owner's layer state to the other's.
+ */
+function withoutIdCollisions(pluginId: string, layers: Layer[]): Layer[] {
+  const taken = new Set<string>();
+  for (const list of layersBySource.values()) for (const l of list) taken.add(l.id);
+  for (const [owner, list] of layersByPlugin) {
+    if (owner !== pluginId) for (const l of list) taken.add(l.id);
+  }
+  return layers.filter((layer) => {
+    // Also drops a repeat of an id within the plugin's own list.
+    if (!taken.has(layer.id)) {
+      taken.add(layer.id);
+      return true;
+    }
+    warnCollision(pluginId, layer.id);
+    return false;
+  });
+}
+
+/** Warns once per plugin and layer id that the layer was skipped. */
+function warnCollision(pluginId: string, layerId: string): void {
+  const key = `${pluginId} ${layerId}`;
+  if (warnedCollisions.has(key)) return;
+  warnedCollisions.add(key);
+  console.warn(
+    `[GeoLibre] shared-deck-overlay: layer id "${layerId}" from plugin "${pluginId}" is already used by another layer and was skipped; plugin deck layer ids must be unique (prefix with the plugin id).`,
+  );
+}
+
+/** True when a built-in source currently draws a layer with this id. */
+function builtInLayerHasId(id: string): boolean {
+  for (const list of layersBySource.values()) if (list.some((l) => l.id === id)) return true;
+  return false;
+}
+
+/** Stores a plugin's list; false when nothing changed (empty over empty). */
+function replacePluginLayers(pluginId: string, requested: Layer[]): boolean {
+  const previous = layersByPlugin.get(pluginId);
+  if (!previous && requested.length === 0) return false;
+  const layers = requested.length > 0 ? withoutIdCollisions(pluginId, requested) : requested;
+  const ids = new Set(layers.map((layer) => layer.id));
+  // A built-in registered after this plugin may now hold the id; its load
+  // error is not the plugin's to drop.
+  for (const old of previous ?? []) {
+    if (!ids.has(old.id) && !builtInLayerHasId(old.id)) loadErrors.delete(old.id);
+  }
+  if (layers.length > 0) layersByPlugin.set(pluginId, layers);
+  else layersByPlugin.delete(pluginId);
+  return true;
+}
+
+/**
  * Registers a listener for the shared Deck's luma device, invoked immediately
  * when the device already exists. Producers that allocate GPU resources against
  * the shared Deck (the raster control) use this instead of passing their own
@@ -242,6 +372,20 @@ function aggregatedLayers(): Layer[] {
   for (const source of SOURCE_DRAW_ORDER) {
     const sourceLayers = layersBySource.get(source);
     if (sourceLayers) layers.push(...sourceLayers);
+  }
+  if (layersByPlugin.size === 0) return layers;
+  // A built-in source may have registered a plugin's id after the plugin set
+  // its layers; the built-in keeps the id and the plugin's layer is skipped.
+  const seen = new Set(layers.map((layer) => layer.id));
+  for (const [pluginId, pluginLayers] of layersByPlugin) {
+    for (const layer of pluginLayers) {
+      if (seen.has(layer.id)) {
+        warnCollision(pluginId, layer.id);
+      } else {
+        seen.add(layer.id);
+        layers.push(layer);
+      }
+    }
   }
   return layers;
 }

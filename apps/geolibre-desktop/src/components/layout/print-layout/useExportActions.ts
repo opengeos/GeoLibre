@@ -1,4 +1,4 @@
-import { useCallback, type Dispatch } from "react";
+import { useCallback, useEffect, useRef, type Dispatch } from "react";
 import type { TFunction } from "i18next";
 import type { PrintLayoutConfig } from "@geolibre/core";
 import type { LayoutOptions } from "../../../lib/print-layout";
@@ -41,6 +41,7 @@ export function sanitizeFilename(name: string): string {
 }
 
 interface UseExportActionsArgs {
+  insetReady: boolean;
   layout: PrintLayoutConfig;
   projectName: string | null | undefined;
   captured: CapturedMap | null;
@@ -65,6 +66,7 @@ interface UseExportActionsArgs {
  * @returns The action handlers.
  */
 export function useExportActions({
+  insetReady,
   layout,
   projectName,
   captured,
@@ -81,10 +83,29 @@ export function useExportActions({
   t,
 }: UseExportActionsArgs) {
   const setError = (error: string | null) => dispatch({ type: "setUi", patch: { error } });
+  const requireInset = () => {
+    if (insetReady) return true;
+    setError(
+      t(
+        captured?.georef || captured?.lngLatGrid
+          ? "printLayout.inset.waitForMap"
+          : "printLayout.inset.needsLocation",
+      ),
+    );
+    return false;
+  };
+  const atlasAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    return () => {
+      atlasAbortRef.current?.abort();
+      atlasAbortRef.current = null;
+    };
+  }, []);
 
   // Copy the composed layout to the clipboard as a PNG, so it can be pasted
   // straight into a document without saving a file first (GH #773).
   const handleCopy = async () => {
+    if (!requireInset()) return;
     if (!captured) {
       setError(t("printLayout.errors.captureFirst"));
       return;
@@ -108,6 +129,7 @@ export function useExportActions({
   };
 
   const handleExport = async (kind: "png" | "pdf" | "svg") => {
+    if (!requireInset()) return;
     if (!captured) {
       setError(t("printLayout.errors.captureFirst"));
       return;
@@ -116,11 +138,11 @@ export function useExportActions({
     try {
       const base = sanitizeFilename(displayOptions.title || projectName || "map-layout");
       if (kind === "png") {
-        await exportLayoutPng(displayOptions, `${base}.png`);
+        await exportLayoutPng(displayOptions, `${base}.png`, layout.exportDpi);
       } else if (kind === "svg") {
         await exportLayoutSvg(displayOptions, `${base}.svg`);
       } else {
-        await exportLayoutPdf(displayOptions, `${base}.pdf`);
+        await exportLayoutPdf(displayOptions, `${base}.pdf`, layout.exportDpi);
       }
     } catch {
       setError(t("printLayout.errors.exportFailed", { format: kind.toUpperCase() }));
@@ -135,6 +157,7 @@ export function useExportActions({
   // option templates are frozen at click time so edits made while the loop
   // runs cannot produce a mixed document.
   const handleAtlasExport = async (kind: "pdf" | "zip") => {
+    if (!requireInset()) return;
     const { atlasActive, atlasConfigBlocked, atlasPages } = atlas;
     const {
       buildBlocksFromRows,
@@ -155,6 +178,9 @@ export function useExportActions({
     if (!atlasActive || atlasBusy || atlasConfigBlocked) return;
     const pages = atlasPages;
     const total = pages.length;
+    const controller = new AbortController();
+    atlasAbortRef.current?.abort();
+    atlasAbortRef.current = controller;
     dispatch({ type: "setUi", patch: { exporting: true, atlasBusy: true, error: null } });
     try {
       const ctxFor = (i: number): AtlasTokenContext => ({
@@ -165,10 +191,25 @@ export function useExportActions({
       });
       const source = {
         total,
+        signal: controller.signal,
         onProgress: (current: number, totalPages: number) =>
-          dispatch({ type: "setUi", patch: { atlasProgress: { current, total: totalPages } } }),
+          dispatch({
+            type: "setUi",
+            patch: { atlasProgress: { current, total: totalPages, cancellable: true } },
+          }),
+        onBeforeSave: () =>
+          dispatch({
+            type: "setUi",
+            patch: { atlasProgress: { current: total, total, cancellable: false } },
+          }),
         optionsForPage: async (i: number): Promise<LayoutOptions> => {
+          if (controller.signal.aborted) {
+            throw new DOMException("Atlas export cancelled", "AbortError");
+          }
           const { cap, viewBounds, mapFit: atlasMapFit } = await captureAtlasPage(pages[i]);
+          if (controller.signal.aborted) {
+            throw new DOMException("Atlas export cancelled", "AbortError");
+          }
           // Mirror progress into the dialog preview as pages are produced.
           dispatch({ type: "atlasPageCaptured", captured: cap, index: i, bounds: viewBounds });
           const ctx = ctxFor(i);
@@ -192,33 +233,47 @@ export function useExportActions({
             mapImageWidth: cap.width,
             mapImageHeight: cap.height,
             mapFit: atlasMapFit,
+            mapGeoref: cap.georef,
+            mapLngLatGrid: cap.lngLatGrid ?? null,
           };
         },
       };
       // The combined file's name cannot carry any single page's tokens.
       const base = sanitizeFilename(stripAtlasTokens(title) || projectName || "atlas");
       if (kind === "pdf") {
-        await exportAtlasPdf(source, `${base}-atlas.pdf`);
+        await exportAtlasPdf(source, `${base}-atlas.pdf`, layout.exportDpi);
       } else {
         await exportAtlasPngZip(
           source,
           (i) => atlasEntryName(atlasFilenamePattern, ctxFor(i)),
           `${base}-atlas.zip`,
+          layout.exportDpi,
         );
       }
-    } catch {
-      setError(
-        t("printLayout.errors.exportFailed", {
-          format: kind === "pdf" ? "PDF" : "ZIP",
-        }),
-      );
+    } catch (error) {
+      const cancelled =
+        controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError");
+      if (!cancelled) {
+        setError(
+          t("printLayout.errors.exportFailed", {
+            format: kind === "pdf" ? "PDF" : "ZIP",
+          }),
+        );
+      }
     } finally {
+      if (atlasAbortRef.current === controller) {
+        atlasAbortRef.current = null;
+      }
       dispatch({
         type: "setUi",
         patch: { exporting: false, atlasBusy: false, atlasProgress: null },
       });
     }
   };
+
+  const handleCancelAtlasExport = useCallback(() => {
+    atlasAbortRef.current?.abort();
+  }, []);
 
   const handleDialogOpenChange = useCallback(
     (nextOpen: boolean) => {
@@ -228,5 +283,11 @@ export function useExportActions({
     [atlasBusy, exporting, onOpenChange],
   );
 
-  return { handleCopy, handleExport, handleAtlasExport, handleDialogOpenChange };
+  return {
+    handleCopy,
+    handleExport,
+    handleAtlasExport,
+    handleCancelAtlasExport,
+    handleDialogOpenChange,
+  };
 }

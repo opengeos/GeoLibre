@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import * as maplibregl from "maplibre-gl";
+import { EDGE_LENGTH_LAYER_ID, EDGE_LENGTH_SOURCE_ID } from "../packages/map/src/edge-lengths";
 import {
   DEFAULT_LAYER_STYLE,
   DEFAULT_PROJECT_PREFERENCES,
@@ -14,7 +15,12 @@ import {
   defaultBlankBackgroundColor,
   geolocateControlFactory,
   MapController,
+  storyScaledPaintValue,
 } from "../packages/map/src/map-controller";
+import {
+  createPMTilesStoreLayer,
+  pmtilesLineDecorationLayerId,
+} from "../packages/map/src/pmtiles-layer";
 
 // Internal shape of MapController we reach into to inject a fake map. The
 // controller only ever constructs a real maplibregl.Map through init(), which
@@ -1259,6 +1265,22 @@ describe("MapController camera and query helpers", () => {
     assert.ok(onMoon !== null && onMoon < 3000, `expected a scaled altitude, got ${onMoon}`);
   });
 
+  it("reads a 6.19 camera's projectedCamera when there is no transform", () => {
+    const { map } = makeFakeMap();
+    (map as { _camera?: unknown })._camera = {
+      projectedCamera: {
+        projection: "mercator",
+        pitchInRadians: 0,
+        cameraToCenterDistance: 1000,
+        pixelsPerMeter: 1,
+        elevation: 50,
+      },
+    };
+    const controller = controllerWith(map);
+    setActiveEllipsoidId("earth");
+    assert.equal(controller.readCameraAltitude(), 1050);
+  });
+
   it("returns no camera altitude when MapLibre throws", () => {
     const { map } = makeFakeMap();
     (map as { transform?: unknown }).transform = {
@@ -1660,10 +1682,38 @@ describe("MapController camera and query helpers", () => {
     assert.equal(controller.identifyFeatures([0, 0], "b").length, 1);
   });
 
-  it("writes story opacity directly to the native paint property", () => {
+  it("fades and restores PMTiles line decorations along with their archive", () => {
     const { map, fake } = makeFakeMap();
     const controller = controllerWith(map);
-    controller.syncLayers([pointLayer("a")]);
+    const base = createPMTilesStoreLayer({
+      id: "flow",
+      name: "Flow",
+      url: "https://example.org/flow.pmtiles",
+      tileType: "vector",
+      sourceLayers: ["streams"],
+    });
+    const layer = { ...base, style: { ...base.style, lineDecoration: "arrow" as const } };
+    controller.syncLayers([layer]);
+    const id = pmtilesLineDecorationLayerId(layer.id, "streams");
+    assert.ok(fake.layers.has(id));
+    fake.calls.length = 0;
+    controller.setStoryLayerOpacity(layer.id, 0.25, 0);
+    const writes = () =>
+      fake.calls.filter(
+        (call) =>
+          call.method === "setPaintProperty" &&
+          call.args[0] === id &&
+          call.args[1] === "icon-opacity",
+      );
+    assert.equal(writes().at(-1)?.args[2], 0.25);
+    controller.restoreLayerStyles();
+    assert.equal(writes().at(-1)?.args[2], 1);
+  });
+
+  it("writes story opacity to the native paint property in place of the layer opacity", () => {
+    const { map, fake } = makeFakeMap();
+    const controller = controllerWith(map);
+    controller.syncLayers([pointLayer("a", {}, { fillOpacity: 0.5 })]);
 
     controller.setStoryLayerOpacity("a", 0.3);
 
@@ -1674,13 +1724,14 @@ describe("MapController camera and query helpers", () => {
         c.args[1] === "circle-opacity",
     );
     assert.ok(op);
-    assert.equal(op.args[2], 0.3);
+    // The style's own 0.5 fill opacity times the chapter's 0.3.
+    assert.equal(op.args[2], 0.15);
   });
 
   it("clamps story opacity into the 0-1 range", () => {
     const { map, fake } = makeFakeMap();
     const controller = controllerWith(map);
-    controller.syncLayers([pointLayer("a")]);
+    controller.syncLayers([pointLayer("a", {}, { fillOpacity: 1 })]);
 
     controller.setStoryLayerOpacity("a", 5);
 
@@ -2276,7 +2327,7 @@ describe("MapController story-map layer helpers", () => {
   it("keeps chapter fades when a saved annotation causes a layer sync, then restores project opacity", () => {
     const { map, fake } = makeFakeMap();
     const controller = controllerWith(map);
-    const projectLayer = pointLayer("a", { opacity: 0.8 });
+    const projectLayer = pointLayer("a", { opacity: 0.8 }, { fillOpacity: 1 });
     controller.syncLayers([projectLayer]);
     const circlePaint = () => fake.layers.get("layer-a-circle")?.paint as Record<string, unknown>;
     const initialOpacity = circlePaint()["circle-opacity"];
@@ -2295,6 +2346,82 @@ describe("MapController story-map layer helpers", () => {
       initialOpacity,
       "cleared overrides must not return on sync",
     );
+  });
+
+  // A polygon styled with a translucent fill, as the Style panel leaves a new
+  // polygon layer (fill opacity 0.45).
+  function translucentPolygonLayer(id: string, opacity = 1): GeoLibreLayer {
+    return pointLayer(
+      id,
+      {
+        opacity,
+        geojson: {
+          type: "FeatureCollection",
+          features: [
+            {
+              type: "Feature",
+              properties: {},
+              geometry: {
+                type: "Polygon",
+                coordinates: [
+                  [
+                    [0, 0],
+                    [1, 0],
+                    [1, 1],
+                    [0, 1],
+                    [0, 0],
+                  ],
+                ],
+              },
+            },
+          ],
+        },
+      },
+      { fillOpacity: 0.45, strokeOpacity: 1 },
+    );
+  }
+
+  it("keeps a polygon's styled fill opacity when a chapter sets the layer opacity", () => {
+    const { map, fake } = makeFakeMap();
+    (map as unknown as { stop: () => void }).stop = () => {};
+    const controller = controllerWith(map);
+    controller.syncLayers([translucentPolygonLayer("a")]);
+    const fill = () => fake.layers.get("layer-a-fill")?.paint as Record<string, unknown>;
+    const line = () => fake.layers.get("layer-a-line")?.paint as Record<string, unknown>;
+    assert.equal(fill()["fill-opacity"], 0.45);
+
+    // A chapter at 1 is the layer at full opacity: still the 0.45 fill, not solid.
+    controller.setStoryLayerOpacity("a", 1, 0);
+    assert.equal(fill()["fill-opacity"], 0.45);
+    assert.equal(line()["line-opacity"], 1);
+
+    // A chapter at 0.2 scales the styled fill, as the Layers panel slider does.
+    controller.setStoryLayerOpacity("a", 0.2, 0);
+    assert.ok(Math.abs((fill()["fill-opacity"] as number) - 0.09) < 1e-9);
+    assert.equal(line()["line-opacity"], 0.2);
+
+    // Back to 1 does not compound the previous fade.
+    controller.setStoryLayerOpacity("a", 1, 0);
+    assert.equal(fill()["fill-opacity"], 0.45);
+
+    controller.restoreLayerStyles();
+    assert.equal(fill()["fill-opacity"], 0.45);
+    assert.equal(line()["line-opacity"], 1);
+  });
+
+  it("replaces a layer opacity below 1 rather than multiplying it", () => {
+    const { map, fake } = makeFakeMap();
+    (map as unknown as { stop: () => void }).stop = () => {};
+    const controller = controllerWith(map);
+    controller.syncLayers([translucentPolygonLayer("a", 0.5)]);
+    const fill = () => fake.layers.get("layer-a-fill")?.paint as Record<string, unknown>;
+    assert.equal(fill()["fill-opacity"], 0.225);
+
+    controller.setStoryLayerOpacity("a", 1, 0);
+    assert.equal(fill()["fill-opacity"], 0.45);
+
+    controller.restoreLayerStyles();
+    assert.equal(fill()["fill-opacity"], 0.225);
   });
 
   it("does not apply a removed layer's old story fade when its id is reused", () => {
@@ -2358,6 +2485,29 @@ describe("MapController story-map layer helpers", () => {
     // The primary fill still fades too.
     const fill = fake.layers.get("layer-a-fill")?.paint as Record<string, unknown>;
     assert.equal(fill["fill-opacity"], 0);
+  });
+
+  it("setStoryLayerOpacity fades a PMTiles archive's line decorations with it", () => {
+    const { map, fake } = makeFakeMap();
+    const controller = controllerWith(map);
+    const archive = createPMTilesStoreLayer({
+      id: "flow",
+      name: "Flow paths",
+      url: "https://example.org/flow.pmtiles",
+      tileType: "vector",
+      sourceLayers: ["streams"],
+    });
+    controller.syncLayers([{ ...archive, style: { ...archive.style, lineDecoration: "arrow" } }]);
+    assert.ok(fake.layers.get("layer-flow-line-decoration-streams"), "decoration synced");
+
+    controller.setStoryLayerOpacity("flow", 0, 400);
+
+    const paint = fake.layers.get("layer-flow-line-decoration-streams")?.paint as Record<
+      string,
+      unknown
+    >;
+    assert.equal(paint["icon-opacity"], 0);
+    assert.deepEqual(paint["icon-opacity-transition"], { duration: 400 });
   });
 
   it("setStoryLayerOpacity keeps the generator's own translucency when fading back in", () => {
@@ -2449,7 +2599,8 @@ describe("MapController terrain auto-enable", () => {
 
     assert.equal(controller.setTerrainEnabled(true), true);
     assert.equal(terrain?.source, "geolibre-terrain-dem");
-    assert.equal(centerClamped, false);
+    // The center stays clamped to the terrain (#3409).
+    assert.equal(centerClamped, true);
 
     assert.equal(controller.setTerrainEnabled(false), true);
     assert.equal(terrain, null);
@@ -2733,12 +2884,97 @@ describe("COG DEM terrain source", () => {
       bounds: undefined,
       renderTile: async () => new Uint8ClampedArray(),
       disposed: false,
+      fallback: null as unknown,
       dispose() {
         this.disposed = true;
+      },
+      setFallback(fallback: unknown) {
+        this.fallback = fallback;
       },
     };
     return registration;
   }
+
+  it("fills outside the DEM from the global terrain when asked (#3470)", async () => {
+    const { controller, sources, terrain } = terrainController();
+    const internal = controller as unknown as TerrainInternals;
+    const registration = {
+      ...fakeRegistration("dem"),
+      bounds: [-84, 35, -83, 36] as [number, number, number, number],
+    };
+    internal.openCogDem = async () => registration;
+
+    // Off: the DEM alone, its requests limited to its bounds, no fallback.
+    await controller.setTerrainCogSource("https://example.com/dem.tif");
+    assert.equal(controller.getTerrainFillOutside(), false);
+    assert.equal(registration.fallback, null);
+    assert.deepEqual((internal.terrainSource as { bounds?: unknown }).bounds, [-84, 35, -83, 36]);
+
+    // On: the fallback is set and the bounds dropped, so tiles beyond the DEM
+    // are requested and carry the global terrain. Terrain stays enabled.
+    controller.setTerrainEnabled(true);
+    controller.setTerrainFillOutside(true);
+    assert.equal(typeof registration.fallback, "function");
+    assert.equal((internal.terrainSource as { bounds?: unknown }).bounds, undefined);
+    assert.equal(
+      (sources.get(TERRAIN_SOURCE_ID) as { bounds?: unknown } | undefined)?.bounds,
+      undefined,
+    );
+    assert.equal(terrain()?.source, TERRAIN_SOURCE_ID);
+
+    // A DEM opened next gets the fill straight away.
+    const next = fakeRegistration("next");
+    internal.openCogDem = async () => next;
+    await controller.setTerrainCogSource("https://example.com/next.tif");
+    assert.equal(typeof next.fallback, "function");
+
+    controller.setTerrainFillOutside(false);
+    assert.equal(next.fallback, null);
+    controller.destroy();
+  });
+
+  it("applies a fill passed with a DEM only once that DEM opens", async () => {
+    const { controller } = terrainController();
+    const internal = controller as unknown as TerrainInternals;
+    const working = fakeRegistration("working");
+    internal.openCogDem = async () => working;
+    await controller.setTerrainCogSource("https://example.com/a.tif", 1, { fillOutside: false });
+    assert.equal(controller.getTerrainFillOutside(), false);
+
+    internal.openCogDem = async () => {
+      throw new Error("404");
+    };
+    await assert.rejects(() =>
+      controller.setTerrainCogSource("https://example.com/missing.tif", 1, { fillOutside: true }),
+    );
+    // The failed open changed nothing: the working DEM keeps its fill.
+    assert.equal(controller.getTerrainFillOutside(), false);
+    assert.equal(working.fallback, null);
+    controller.destroy();
+  });
+
+  it("keeps a fill set while a DEM is still opening", async () => {
+    const { controller } = terrainController();
+    const internal = controller as unknown as TerrainInternals;
+    const slow = fakeRegistration("slow");
+    let release: () => void = () => {};
+    const opened = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    internal.openCogDem = async () => {
+      await opened;
+      return slow;
+    };
+    const pending = controller.setTerrainCogSource("https://example.com/slow.tif", 1, {
+      fillOutside: true,
+    });
+    controller.setTerrainFillOutside(false);
+    release();
+    assert.equal(await pending, true);
+    assert.equal(controller.getTerrainFillOutside(), false);
+    assert.equal(slow.fallback, null);
+    controller.destroy();
+  });
 
   it("discards a slow open that a newer selection has already superseded", async () => {
     const { controller } = terrainController();
@@ -2925,5 +3161,328 @@ describe("MapController search result lifecycle", () => {
     })();
     assert.equal(fake.sources.size, 0);
     assert.equal(fake.layers.size, 1);
+  });
+});
+
+describe("storyScaledPaintValue", () => {
+  it("rescales a numeric paint value from the layer opacity to the chapter's", () => {
+    assert.equal(storyScaledPaintValue(0.45, 1, 1), 0.45);
+    assert.equal(storyScaledPaintValue(0.25, 0.5, 1), 0.5);
+    assert.equal(storyScaledPaintValue(0.4, 0.5, 0), 0);
+    assert.equal(storyScaledPaintValue(0.9, 0.5, 1), 1, "clamped to 1");
+  });
+
+  it("wraps a data expression and leaves it untouched at a ratio of 1", () => {
+    const expr = ["coalesce", ["get", "fill-opacity"], 0.45];
+    assert.equal(storyScaledPaintValue(expr, 1, 1), expr);
+    assert.deepEqual(storyScaledPaintValue(expr, 1, 0.5), ["min", 1, ["*", expr, 0.5]]);
+  });
+
+  it("scales the outputs of a top-level zoom step in place", () => {
+    assert.deepEqual(storyScaledPaintValue(["step", ["zoom"], 0, 5, 0.45, 12, 0], 1, 0.2), [
+      "step",
+      ["zoom"],
+      0,
+      5,
+      0.45 * 0.2,
+      12,
+      0,
+    ]);
+  });
+
+  it("gives up on values it cannot rescale", () => {
+    assert.equal(storyScaledPaintValue(undefined, 1, 0.5), undefined);
+    assert.equal(storyScaledPaintValue(0, 0, 0.5), undefined, "layer opacity 0 erased the style");
+    assert.equal(
+      storyScaledPaintValue(["interpolate", ["linear"], ["zoom"], 5, 0, 10, 1], 1, 0.5),
+      undefined,
+      "zoom expressions must stay top-level",
+    );
+  });
+});
+
+describe("MapController edge length labels", () => {
+  // A ~100 m square parcel in Lisbon.
+  const parcelLayer = (): GeoLibreLayer => ({
+    ...pointLayer("parcels"),
+    geojson: {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          id: "parcel",
+          properties: {},
+          geometry: {
+            type: "Polygon",
+            coordinates: [
+              [
+                [-9.14, 38.72],
+                [-9.13885, 38.72],
+                [-9.13885, 38.7209],
+                [-9.14, 38.7209],
+                [-9.14, 38.72],
+              ],
+            ],
+          },
+        },
+      ],
+    },
+  });
+  const labelCount = (fake: FakeMap): number | undefined =>
+    (fake.sources.get(EDGE_LENGTH_SOURCE_ID)?.data as { features: unknown[] } | undefined)?.features
+      .length;
+
+  it("labels the highlighted polygon's sides when switched on, above the highlight", () => {
+    const { map, fake } = makeFakeMap();
+    Object.assign(map as object, { isStyleLoaded: () => true });
+    const controller = controllerWith(map);
+    const layer = parcelLayer();
+    controller.highlightFeature(layer, ["parcel"]);
+    assert.equal(fake.sources.has(EDGE_LENGTH_SOURCE_ID), false);
+
+    controller.setEdgeLengthLabels(true);
+    assert.equal(labelCount(fake), 4);
+    const order = (map as { getLayersOrder: () => string[] }).getLayersOrder();
+    assert.equal(order.at(-1), EDGE_LENGTH_LAYER_ID);
+
+    controller.setEdgeLengthLabels(false);
+    assert.equal(fake.layers.has(EDGE_LENGTH_LAYER_ID), false);
+    assert.equal(fake.sources.has(EDGE_LENGTH_SOURCE_ID), false);
+  });
+
+  it("follows the highlight to the next selection, and clears with it", () => {
+    const { map, fake } = makeFakeMap();
+    Object.assign(map as object, { isStyleLoaded: () => true });
+    const controller = controllerWith(map);
+    const layer = parcelLayer();
+    controller.setEdgeLengthLabels(true);
+    controller.highlightFeature(layer, ["parcel"]);
+    assert.equal(labelCount(fake), 4);
+    controller.highlightFeature(layer, null);
+    assert.equal(labelCount(fake), undefined);
+    controller.highlightFeature(layer, ["parcel"]);
+    controller.clearFeatureHighlight();
+    assert.equal(labelCount(fake), undefined);
+    assert.equal(fake.layers.has(EDGE_LENGTH_LAYER_ID), false);
+  });
+
+  it("adds no label layer while switched off", () => {
+    const { map, fake } = makeFakeMap();
+    Object.assign(map as object, { isStyleLoaded: () => true });
+    const controller = controllerWith(map);
+    const layer = parcelLayer();
+    controller.setEdgeLengthLabels(true);
+    controller.setEdgeLengthLabels(false);
+    controller.highlightFeature(layer, ["parcel"]);
+    controller.highlightFeature(layer, ["parcel"]);
+    assert.equal(
+      fake.calls.some(
+        (c) => c.method === "addLayer" && (c.args[0] as { id: string }).id === EDGE_LENGTH_LAYER_ID,
+      ),
+      false,
+    );
+  });
+
+  it("redraws the highlight and its labels after the style is replaced", () => {
+    // A custom CRS switch replaces the style without the selection replay a
+    // basemap switch gets.
+    const { map, fake } = makeFakeMap();
+    Object.assign(map as object, { isStyleLoaded: () => true });
+    const controller = controllerWith(map);
+    const layer = parcelLayer();
+    controller.setEdgeLengthLabels(true);
+    controller.highlightFeature(layer, ["parcel"]);
+    const styleMap = map as {
+      removeLayer: (id: string) => void;
+      removeSource: (id: string) => void;
+    };
+    for (const id of [...fake.layers.keys()]) styleMap.removeLayer(id);
+    for (const id of [...fake.sources.keys()]) styleMap.removeSource(id);
+
+    (controller as unknown as { restoreHighlight: () => void }).restoreHighlight();
+    assert.equal(labelCount(fake), 4);
+    assert.ok(fake.sources.size > 1, "the highlight source is back too");
+    const order = (map as { getLayersOrder: () => string[] }).getLayersOrder();
+    assert.equal(order.at(-1), EDGE_LENGTH_LAYER_ID);
+  });
+
+  it("keeps a 3D layer's highlight off the ground after the style is replaced", () => {
+    const { map, fake } = makeFakeMap();
+    Object.assign(map as object, { isStyleLoaded: () => true });
+    const controller = controllerWith(map);
+    const layer = parcelLayer();
+    layer.style = { ...layer.style, elevation3dEnabled: true };
+    const geometry = layer.geojson!.features[0].geometry;
+    if (geometry.type === "Polygon")
+      for (const ring of geometry.coordinates) for (const point of ring) point[2] = 10;
+    controller.highlightFeature(layer, ["parcel"]);
+    const styleMap = map as {
+      removeLayer: (id: string) => void;
+      removeSource: (id: string) => void;
+    };
+    for (const id of [...fake.layers.keys()]) styleMap.removeLayer(id);
+    for (const id of [...fake.sources.keys()]) styleMap.removeSource(id);
+
+    (controller as unknown as { restoreHighlight: () => void }).restoreHighlight();
+    const drawn = [...fake.sources.values()].map(
+      (source) => (source.data as { features: unknown[] }).features.length,
+    );
+    assert.deepEqual(drawn, [0]);
+  });
+
+  for (const clear of [false, true]) {
+    it(`restores ${clear ? "a cleared selection" : "the latest selection"} changed during a CRS style load`, () => {
+      const { map, fake } = makeFakeMap();
+      const controller = controllerWith(map);
+      controller.setEdgeLengthLabels(true);
+      controller.highlightFeature(parcelLayer(), ["parcel"]);
+      const styleMap = map as {
+        removeLayer: (id: string) => void;
+        removeSource: (id: string) => void;
+      };
+      for (const id of [...fake.layers.keys()]) styleMap.removeLayer(id);
+      for (const id of [...fake.sources.keys()]) styleMap.removeSource(id);
+      internals(controller).styleReady = false;
+      const replacement = parcelLayer();
+      const geometry = replacement.geojson!.features[0].geometry;
+      assert.equal(geometry.type, "Polygon");
+      if (geometry.type === "Polygon")
+        for (const ring of geometry.coordinates) for (const point of ring) point[0] += 1;
+      controller.highlightFeature(replacement, clear ? null : ["parcel"]);
+      assert.equal(fake.sources.size, 0, "no style writes before readiness");
+      internals(controller).styleReady = true;
+      (controller as unknown as { restoreHighlight: () => void }).restoreHighlight();
+      if (clear) {
+        assert.equal(labelCount(fake), undefined);
+        assert.equal(fake.sources.size, 0);
+      } else {
+        assert.equal(labelCount(fake), 4);
+        const data = fake.sources.get(EDGE_LENGTH_SOURCE_ID)!.data as {
+          features: { geometry: { coordinates: number[][] } }[];
+        };
+        assert.ok(
+          data.features.every((feature) =>
+            feature.geometry.coordinates.every((point) => point[0] > -9),
+          ),
+        );
+      }
+    });
+  }
+
+  it("uses the incoming style font when persistent style listeners restore labels before once listeners", () => {
+    const { map, fake } = makeFakeMap();
+    const controller = controllerWith(map);
+    const styleMap = map as {
+      on: (event: string, listener: () => void) => void;
+      addLayer: (layer: Record<string, unknown>) => void;
+      removeLayer: (id: string) => void;
+      removeSource: (id: string) => void;
+    };
+    styleMap.on("style.load", () =>
+      (controller as unknown as { restoreHighlight: () => void }).restoreHighlight(),
+    );
+    styleMap.addLayer({
+      id: "old-labels",
+      type: "symbol",
+      layout: { "text-field": "{name}", "text-font": ["Outgoing Font"] },
+    });
+    controller.setEdgeLengthLabels(true);
+    controller.highlightFeature(parcelLayer(), ["parcel"]);
+    assert.deepEqual(
+      (fake.layers.get(EDGE_LENGTH_LAYER_ID)!.layout as Record<string, unknown>)["text-font"],
+      ["Outgoing Font"],
+    );
+    for (const id of [...fake.layers.keys()]) styleMap.removeLayer(id);
+    for (const id of [...fake.sources.keys()]) styleMap.removeSource(id);
+    styleMap.addLayer({
+      id: "new-labels",
+      type: "symbol",
+      layout: { "text-field": "{name}", "text-font": ["Incoming Font"] },
+    });
+    fake.emit("style.load");
+    assert.deepEqual(
+      (fake.layers.get(EDGE_LENGTH_LAYER_ID)!.layout as Record<string, unknown>)["text-font"],
+      ["Incoming Font"],
+    );
+  });
+});
+
+describe("MapController basemap label language", () => {
+  const nameField = ["coalesce", ["get", "name_en"], ["get", "name"]];
+
+  function labelledMap() {
+    const { map, fake } = makeFakeMap();
+    fake.layers.set("place-city", {
+      id: "place-city",
+      type: "symbol",
+      layout: { "text-field": nameField },
+    });
+    fake.layers.set("road-shield", {
+      id: "road-shield",
+      type: "symbol",
+      layout: { "text-field": "{ref}" },
+    });
+    fake.order.push("place-city", "road-shield");
+    return { map, fake };
+  }
+
+  const textField = (fake: FakeMap, id: string) =>
+    (fake.layers.get(id)?.layout as Record<string, unknown>)["text-field"];
+
+  type LabelInternals = MapControllerInternals & {
+    basemapOriginalTextFields: Map<string, unknown>;
+    applyBasemapLabelLanguage(): void;
+    beginStyleSwap(): void;
+  };
+
+  it("rewrites only the name labels and keeps the style's label as the fallback", () => {
+    const { map, fake } = labelledMap();
+    const controller = controllerWith(map);
+
+    controller.setBasemapLabelLanguage("it");
+
+    const city = textField(fake, "place-city") as unknown[];
+    assert.equal(city[0], "case");
+    assert.deepEqual(city[3], nameField);
+    assert.equal(textField(fake, "road-shield"), "{ref}");
+  });
+
+  it("switches language from the original label and restores it on null", () => {
+    const { map, fake } = labelledMap();
+    const controller = controllerWith(map);
+
+    controller.setBasemapLabelLanguage("it");
+    controller.setBasemapLabelLanguage("de");
+    const city = textField(fake, "place-city") as unknown[];
+    assert.ok(JSON.stringify(city[1]).includes("name:de"));
+    assert.deepEqual(city[3], nameField, "a second language never wraps the first");
+
+    controller.setBasemapLabelLanguage(null);
+    assert.deepEqual(textField(fake, "place-city"), nameField);
+  });
+
+  it("applies a language set before the style was ready once it is", () => {
+    const { map, fake } = labelledMap();
+    const controller = controllerWith(map);
+    const internal = controller as unknown as LabelInternals;
+    internal.styleReady = false;
+
+    controller.setBasemapLabelLanguage("it");
+    assert.deepEqual(textField(fake, "place-city"), nameField);
+
+    internal.styleReady = true;
+    internal.applyBasemapLabelLanguage();
+    assert.equal((textField(fake, "place-city") as unknown[])[0], "case");
+  });
+
+  it("forgets the cached labels when the style is swapped", () => {
+    const { map } = labelledMap();
+    const controller = controllerWith(map);
+    const internal = controller as unknown as LabelInternals;
+
+    controller.setBasemapLabelLanguage("it");
+    assert.equal(internal.basemapOriginalTextFields.size, 2);
+    internal.beginStyleSwap();
+    assert.equal(internal.basemapOriginalTextFields.size, 0);
   });
 });

@@ -337,3 +337,96 @@ describe("adding an archive by URL while the panel holds a stale tick", () => {
     }
   });
 });
+
+/**
+ * A map that keeps its layers and sources and, like MapLibre, refuses to remove a source while a
+ * style layer still reads it (MapLibre reports an error event and keeps the source; it does not
+ * throw, so the control's try/catch cannot notice).
+ */
+function statefulMap(document: Document, { mapbox = false } = {}) {
+  const layers = new Map<string, { id: string; source?: string; metadata?: unknown }>();
+  const sources = new Set<string>();
+  const refused: string[] = [];
+  const map = new Proxy(
+    {
+      addSource: (id: string) => sources.add(id),
+      getSource: (id: string) => (sources.has(id) ? {} : undefined),
+      removeSource: (id: string) => {
+        if ([...layers.values()].some((layer) => layer.source === id)) refused.push(id);
+        else sources.delete(id);
+      },
+      addLayer: (layer: { id: string; source?: string }) => layers.set(layer.id, layer),
+      getLayer: (id: string) => layers.get(id),
+      removeLayer: (id: string) => layers.delete(id),
+      getStyle: () => ({ layers: [...layers.values()] }),
+      // mapbox-gl has no getLayersOrder.
+      ...(mapbox ? { getLayersOrder: undefined } : { getLayersOrder: () => [...layers.keys()] }),
+      getCanvasContainer: () => document.createElement("div"),
+    } as Record<string, unknown>,
+    {
+      // Keep explicitly absent Mapbox methods absent; remaining control probes are no-ops.
+      get: (target, key) => (key in target ? target[key as string] : () => undefined),
+    },
+  );
+  return { map, layers, sources, refused };
+}
+
+/**
+ * GeoLibre draws line decorations (flow arrows) as its own symbol layer on the archive's source.
+ * The control removes every style layer still reading an archive's source before the source
+ * (maplibre-gl-components 0.32); without that the decoration strands the source on the map.
+ */
+describe("removing an archive GeoLibre has decorated", () => {
+  async function decoratedArchive(mapbox = false) {
+    const { document, window } = parseHTML("<!doctype html><html><body></body></html>");
+    const globals = globalThis as Record<string, unknown>;
+    const restore = { document: globals.document, window: globals.window, fetch: globals.fetch };
+    globals.document = document;
+    globals.window = Object.assign(window, { maplibregl: { addProtocol: () => {} } });
+    globals.fetch = serve(vectorArchive(["streams"]));
+    try {
+      const control = new PMTilesLayerControl({}) as unknown as {
+        onAdd: (map: unknown) => unknown;
+        addLayer: (url: string) => Promise<void>;
+        removeLayer: (id: string) => void;
+        getState: () => { layers: { id: string }[]; error: string | null };
+      };
+      const fake = statefulMap(document as unknown as Document, { mapbox });
+      control.onAdd(fake.map);
+      await control.addLayer("https://example.test/flow.pmtiles");
+      assert.equal(control.getState().error, null, "the control loaded the archive");
+      const archiveId = control.getState().layers[0]!.id;
+      assert.ok(fake.sources.has(archiveId), "the control added the archive's source by its id");
+      fake.layers.set("layer-x-line-decoration-streams", {
+        id: "layer-x-line-decoration-streams",
+        source: archiveId,
+        metadata: { "geolibre:internal": true },
+      });
+      control.removeLayer(archiveId);
+      return { ...fake, archiveId };
+    } finally {
+      globals.document = restore.document;
+      globals.window = restore.window;
+      globals.fetch = restore.fetch;
+    }
+  }
+
+  // Line decorations (flow arrows) are a GeoLibre-owned symbol layer on the
+  // control's source. MapLibre refuses to remove a source a style layer still
+  // reads, so the control must drop such layers first (maplibre-gl-components
+  // 0.32; GeoLibre wrapped its private _removeLayer before that).
+  it("drops GeoLibre's decoration first, so it removes its source", async () => {
+    const { layers, sources, refused, archiveId } = await decoratedArchive();
+    assert.deepEqual(refused, []);
+    assert.ok(!sources.has(archiveId), "the archive's source is gone");
+    assert.ok(!layers.has("layer-x-line-decoration-streams"));
+    assert.equal(layers.size, 0, "and so is everything the control drew");
+  });
+
+  it("does the same on a Mapbox map, which has no getLayersOrder", async () => {
+    const { layers, sources, refused, archiveId } = await decoratedArchive(true);
+    assert.deepEqual(refused, []);
+    assert.ok(!sources.has(archiveId));
+    assert.equal(layers.size, 0);
+  });
+});

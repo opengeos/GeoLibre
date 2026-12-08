@@ -45,6 +45,12 @@ interface Registration {
 interface LayerEventHost {
   facade: Evented & Record<string, unknown>;
   pick: NativeLayerPicker;
+  /** Optional screen-box picker for `queryRenderedFeatures([[x1, y1], [x2, y2]])`. */
+  pickBox?: (
+    box: [{ x: number; y: number }, { x: number; y: number }],
+    nativeLayerId: string,
+    sourceId: string | undefined,
+  ) => IdentifiedFeature[];
   /** The source a shadow-style layer reads, for mirrors keyed by source. */
   layerSource: (layerId: string) => string | undefined;
   /** Every shadow-style layer id, for a query that names no layers. */
@@ -103,7 +109,10 @@ export function installControlLayerEvents(host: LayerEventHost): LayerEventDispa
   const baseOff = facade.off.bind(facade);
   const baseOnce = facade.once.bind(facade);
 
-  const pickAt = (lngLat: [number, number], layerIds: string[]): PickedFeature[] => {
+  const formatHits = (
+    layerIds: string[],
+    read: (layerId: string, source: string | undefined) => IdentifiedFeature[],
+  ): PickedFeature[] => {
     const features: PickedFeature[] = [];
     // A fill and its outline mirror the same store layer: report each store
     // feature once, under the first layer asked for, as MapLibre reports the
@@ -111,7 +120,7 @@ export function installControlLayerEvents(host: LayerEventHost): LayerEventDispa
     const seen = new Set<string>();
     for (const layerId of layerIds) {
       const source = host.layerSource(layerId);
-      for (const hit of host.pick(lngLat, layerId, source)) {
+      for (const hit of read(layerId, source)) {
         const key = `${hit.layerId}\u0000${hit.featureId}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -129,6 +138,9 @@ export function installControlLayerEvents(host: LayerEventHost): LayerEventDispa
     }
     return features;
   };
+
+  const pickAt = (lngLat: [number, number], layerIds: string[]): PickedFeature[] =>
+    formatHits(layerIds, (layerId, source) => host.pick(lngLat, layerId, source));
 
   const dispatch = (sourceType: PointerSource) => (event: PointerEvent) => {
     const active = registrations.filter((entry) => POINTER_SOURCE[entry.type] === sourceType);
@@ -224,11 +236,18 @@ export function installControlLayerEvents(host: LayerEventHost): LayerEventDispa
     const options = (isOptions ? geometryOrOptions : maybeOptions) as
       | { layers?: string[] }
       | undefined;
+    const layers = options?.layers ?? host.layerIds();
     const point = asPoint(geometry);
-    if (!point) return [];
-    const lngLat = host.unproject(point);
-    if (!lngLat) return [];
-    return pickAt(lngLat, options?.layers ?? host.layerIds());
+    if (point) {
+      const lngLat = host.unproject(point);
+      if (!lngLat) return [];
+      return pickAt(lngLat, layers);
+    }
+    const box = asBox(geometry);
+    if (box && host.pickBox) {
+      return formatHits(layers, (layerId, source) => host.pickBox!(box, layerId, source));
+    }
+    return [];
   };
   return {
     dispatch: (type, event) => dispatch(type)(event),
@@ -248,4 +267,12 @@ function asPoint(value: unknown): { x: number; y: number } | null {
   )
     return value as { x: number; y: number };
   return null;
+}
+
+/** A pixel bounding box `[[x1, y1], [x2, y2]]` or `[Point, Point]`. */
+function asBox(value: unknown): [{ x: number; y: number }, { x: number; y: number }] | null {
+  if (!Array.isArray(value) || value.length !== 2) return null;
+  const a = asPoint(value[0]);
+  const b = asPoint(value[1]);
+  return a && b ? [a, b] : null;
 }

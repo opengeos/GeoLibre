@@ -6,7 +6,7 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261031.1",
-    "wrangler": "^4.156.0"
+    "@cloudflare/workers-types": "^5.20261122.2",
+    "wrangler": "^4.171.0"
   }
 }

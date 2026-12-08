@@ -1,8 +1,36 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { normalizeMode, parseStoredChat } from "@geolibre/collab-core";
-import type { CollabChatMessage, CollabInvite, CollaborationMode } from "@geolibre/collab-core";
+import {
+  MAX_SESSION_LOG_STORAGE_BYTES,
+  normalizeMode,
+  parseStoredChat,
+  SESSION_LOG_LIMIT,
+} from "@geolibre/collab-core";
+import { chunkBytes, joinBytes, type DocStorage } from "@geolibre/collab-core/crdt-relay";
+import type {
+  CollabChatMessage,
+  CollabInvite,
+  CollaborationMode,
+  SessionLogEntry,
+} from "@geolibre/collab-core";
+
+const ENCODER = new TextEncoder();
+
+/**
+ * Parse a stored session log defensively: a corrupt or non-array value yields
+ * an empty log rather than throwing, matching the Worker's
+ * `parseStoredSessionLog`.
+ */
+function parseStoredSessionLog(raw: string | null | undefined): SessionLogEntry[] {
+  if (typeof raw !== "string" || !raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SessionLogEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
 
 export interface StoredSession {
   id: string;
@@ -79,7 +107,23 @@ export class SessionStore {
         blocked_at INTEGER NOT NULL,
         PRIMARY KEY (session_id, participant_key)
       );
+      CREATE TABLE IF NOT EXISTS collab_session_logs (
+        session_id TEXT PRIMARY KEY,
+        log TEXT NOT NULL DEFAULT '[]'
+      );
+      CREATE TABLE IF NOT EXISTS collab_doc_chunks (
+        session_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        entry INTEGER NOT NULL,
+        part INTEGER NOT NULL,
+        value BLOB NOT NULL,
+        PRIMARY KEY (session_id, kind, entry, part)
+      );
     `);
+    // The op-level document (#3530): kind 'base' holds the compacted state
+    // and kind 'log' the updates since, each split into row-sized parts.
+    // The host-only session log has its own table so the per-frame session
+    // read (`get`) does not also load up to 100 KB of log text.
 
     // Schema migrations for existing databases created before these columns existed
     const columns = (
@@ -111,6 +155,14 @@ export class SessionStore {
     return result.changes === 1;
   }
 
+  /** Read the host credential without loading or parsing the project snapshot. */
+  getHostToken(id: string): string | null {
+    const row = this.db.prepare("SELECT host_token FROM collab_sessions WHERE id = ?").get(id) as
+      | { host_token: string }
+      | undefined;
+    return row?.host_token ?? null;
+  }
+
   get(id: string): StoredSession | null {
     const row = this.db.prepare("SELECT * FROM collab_sessions WHERE id = ?").get(id) as unknown as
       | SessionRow
@@ -135,10 +187,82 @@ export class SessionStore {
       .run(JSON.stringify(snapshot), rev, Date.now(), id);
   }
 
-  saveProjectState(id: string, project: unknown): void {
+  /** Drop a session's whole-project snapshot once it lives in a document. */
+  clearSnapshot(id: string): void {
+    this.db.prepare("UPDATE collab_sessions SET snapshot = NULL WHERE id = ?").run(id);
+  }
+
+  /** Save the revision counter the relay advances on every document change. */
+  saveRev(id: string, rev: number): void {
     this.db
-      .prepare("UPDATE collab_sessions SET snapshot = ?, updated_at = ? WHERE id = ?")
-      .run(JSON.stringify(project), Date.now(), id);
+      .prepare("UPDATE collab_sessions SET rev = ?, updated_at = ? WHERE id = ?")
+      .run(rev, Date.now(), id);
+  }
+
+  /**
+   * Storage for one session's op-level document, backed by
+   * `collab_doc_chunks`.
+   *
+   * @param sessionId - The session code.
+   * @returns The synchronous storage interface `RelayDoc` drives.
+   */
+  docStorage(sessionId: string): DocStorage {
+    const db = this.db;
+    const insert = db.prepare(
+      "INSERT INTO collab_doc_chunks (session_id, kind, entry, part, value) VALUES (?, ?, ?, ?, ?)",
+    );
+    return {
+      load: () => {
+        const rows = db
+          .prepare(
+            "SELECT kind, entry, value FROM collab_doc_chunks WHERE session_id = ? ORDER BY kind, entry, part",
+          )
+          .all(sessionId) as { kind: string; entry: number; value: Uint8Array }[];
+        const base: Uint8Array[] = [];
+        const log = new Map<number, Uint8Array[]>();
+        for (const row of rows) {
+          if (row.kind === "base") base.push(row.value);
+          else {
+            const parts = log.get(row.entry) ?? [];
+            parts.push(row.value);
+            log.set(row.entry, parts);
+          }
+        }
+        return {
+          base: base.length ? joinBytes(base) : null,
+          log: Array.from(log.values(), (parts) => joinBytes(parts)),
+        };
+      },
+      append: (update) => {
+        const row = db
+          .prepare(
+            "SELECT MAX(entry) AS entry FROM collab_doc_chunks WHERE session_id = ? AND kind = 'log'",
+          )
+          .get(sessionId) as { entry: number | null } | undefined;
+        const entry = (row?.entry ?? -1) + 1;
+        db.exec("BEGIN");
+        try {
+          chunkBytes(update).forEach((part, index) =>
+            insert.run(sessionId, "log", entry, index, part),
+          );
+          db.exec("COMMIT");
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
+        }
+      },
+      replace: (base) => {
+        db.exec("BEGIN");
+        try {
+          db.prepare("DELETE FROM collab_doc_chunks WHERE session_id = ?").run(sessionId);
+          chunkBytes(base).forEach((part, index) => insert.run(sessionId, "base", 0, index, part));
+          db.exec("COMMIT");
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
+        }
+      },
+    };
   }
 
   saveMode(id: string, mode: CollaborationMode): void {
@@ -287,6 +411,57 @@ export class SessionStore {
       .run(sessionId, participantKey, Date.now());
   }
 
+  /**
+   * Read a session's host-only log, oldest entry first.
+   *
+   * @param sessionId - The session code.
+   * @returns The stored entries, or an empty list when none are stored.
+   */
+  getSessionLog(sessionId: string): SessionLogEntry[] {
+    const row = this.db
+      .prepare("SELECT log FROM collab_session_logs WHERE session_id = ?")
+      .get(sessionId) as { log: string } | undefined;
+    return parseStoredSessionLog(row?.log);
+  }
+
+  /**
+   * Append one entry to a session's log, bounded the way the Worker bounds it:
+   * at most `SESSION_LOG_LIMIT` entries and `MAX_SESSION_LOG_STORAGE_BYTES` of
+   * serialized JSON, dropping the oldest entries first. A single entry larger
+   * than the byte budget is still kept, as on the Worker.
+   *
+   * @param sessionId - The session code.
+   * @param entry - The event to record.
+   */
+  appendSessionLog(sessionId: string, entry: SessionLogEntry): void {
+    // Intentionally mirror the Worker's capped JSON format for small self-hosted
+    // relays. Only appends and host log requests load it; per-frame session reads
+    // stay separate. Higher-throughput relays should use per-entry rows and byte
+    // counters to avoid rewriting the log.
+    const log = this.getSessionLog(sessionId);
+    log.push(entry);
+    // Bound by count AND serialized bytes: `join` entries carry an identity of
+    // unbounded size, so the count cap alone cannot bound the stored value.
+    let trimmed = log.slice(-SESSION_LOG_LIMIT);
+    let byteLen = ENCODER.encode(JSON.stringify(trimmed)).length;
+    while (trimmed.length > 1 && byteLen > MAX_SESSION_LOG_STORAGE_BYTES) {
+      byteLen -= ENCODER.encode(JSON.stringify(trimmed[0])).length + 1;
+      trimmed = trimmed.slice(1);
+    }
+    this.db
+      .prepare("INSERT OR REPLACE INTO collab_session_logs (session_id, log) VALUES (?, ?)")
+      .run(sessionId, JSON.stringify(trimmed));
+  }
+
+  /**
+   * Delete a session's log; the session itself and its snapshot are kept.
+   *
+   * @param sessionId - The session code.
+   */
+  clearSessionLog(sessionId: string): void {
+    this.db.prepare("DELETE FROM collab_session_logs WHERE session_id = ?").run(sessionId);
+  }
+
   delete(id: string): void {
     this.db.exec("BEGIN TRANSACTION");
     try {
@@ -294,6 +469,8 @@ export class SessionStore {
       this.db.prepare("DELETE FROM collab_invites WHERE session_id = ?").run(id);
       this.db.prepare("DELETE FROM collab_durable_overrides WHERE session_id = ?").run(id);
       this.db.prepare("DELETE FROM collab_blocked_keys WHERE session_id = ?").run(id);
+      this.db.prepare("DELETE FROM collab_session_logs WHERE session_id = ?").run(id);
+      this.db.prepare("DELETE FROM collab_doc_chunks WHERE session_id = ?").run(id);
       this.db.exec("COMMIT");
     } catch (err) {
       this.db.exec("ROLLBACK");
@@ -314,6 +491,8 @@ export class SessionStore {
           this.db.prepare("DELETE FROM collab_invites WHERE session_id = ?").run(row.id);
           this.db.prepare("DELETE FROM collab_durable_overrides WHERE session_id = ?").run(row.id);
           this.db.prepare("DELETE FROM collab_blocked_keys WHERE session_id = ?").run(row.id);
+          this.db.prepare("DELETE FROM collab_session_logs WHERE session_id = ?").run(row.id);
+          this.db.prepare("DELETE FROM collab_doc_chunks WHERE session_id = ?").run(row.id);
         }
       }
       this.db.exec("COMMIT");

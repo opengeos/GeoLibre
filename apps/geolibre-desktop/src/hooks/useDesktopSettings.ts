@@ -37,6 +37,14 @@ import {
 } from "../lib/s3-connections";
 import { ASSISTANT_PROVIDER_IDS } from "../lib/assistant/provider";
 import type { AssistantProfile } from "../lib/assistant/provider";
+import {
+  DEFAULT_TOUCH_UI_MODE,
+  isTouchUiMode,
+  TOUCH_UI_MODES,
+  type TouchUiMode,
+} from "../lib/touch-ui";
+
+export { DEFAULT_TOUCH_UI_MODE, TOUCH_UI_MODES, type TouchUiMode };
 
 /** Notification-granularity options, in order. Single source of truth. */
 export const UPDATE_NOTIFICATION_LEVELS: readonly UpdateNotificationLevel[] = [
@@ -161,6 +169,11 @@ export interface StartupSettings {
   layers: StartupLayers | null;
   /** Open the S3 Browser panel when the app starts (not in the read-only viewer). */
   openS3Browser: boolean;
+  /**
+   * Start the processing sidecar at launch so its Live MCP relay lets AI agents
+   * (the `live_*` MCP tools) drive the open map. Desktop only.
+   */
+  allowLiveMcp: boolean;
 }
 
 /**
@@ -235,10 +248,34 @@ export interface DesktopLayoutSettings {
   showProjectInfo: boolean;
   stylePanelVisible: boolean;
   toolbarLabels: boolean;
+  /**
+   * Touch interface mode: `"auto"` enables touch sizing on coarse-pointer /
+   * mobile devices and activates the mobile shell on phones, `"touch"` forces
+   * touch UI on any device, and `"desktop"` forces classic desktop chrome.
+   */
+  touchUiMode: TouchUiMode;
 }
 
 /** Experience-level presets offered by the onboarding wizard and Settings. */
 export type ExperienceLevel = "beginner" | "intermediate" | "advanced";
+
+/** Role-focused workspace persona presets built on top of {@link UiProfileSettings}. */
+export type WorkspaceModeId =
+  | "explorer"
+  | "analyst"
+  | "cartographer"
+  | "3d-remote-sensing"
+  | "field"
+  | "developer";
+
+export const WORKSPACE_MODE_IDS: readonly WorkspaceModeId[] = [
+  "explorer",
+  "analyst",
+  "cartographer",
+  "3d-remote-sensing",
+  "field",
+  "developer",
+];
 
 export interface UiProfileSettings {
   /**
@@ -252,6 +289,8 @@ export interface UiProfileSettings {
    * (the user manually toggled an item). Only used to highlight the active preset.
    */
   level: ExperienceLevel | null;
+  /** Active role-focused workspace persona, or null when using a generic/custom profile. */
+  workspaceMode?: WorkspaceModeId | null;
   /** Whether the first-launch onboarding wizard has been completed or dismissed. */
   onboarded: boolean;
   /**
@@ -307,6 +346,7 @@ export const DEFAULT_DESKTOP_LAYOUT_SETTINGS: DesktopLayoutSettings = {
   showProjectInfo: true,
   stylePanelVisible: true,
   toolbarLabels: true,
+  touchUiMode: DEFAULT_TOUCH_UI_MODE,
 };
 
 export const DEFAULT_UI_PROFILE_SETTINGS: UiProfileSettings = {
@@ -316,6 +356,7 @@ export const DEFAULT_UI_PROFILE_SETTINGS: UiProfileSettings = {
   // curated preset from the Settings dialog.
   enabled: false,
   level: null,
+  workspaceMode: null,
   onboarded: true,
   locked: false,
   hiddenDataSources: [],
@@ -339,6 +380,7 @@ export const DEFAULT_STARTUP_SETTINGS: StartupSettings = {
   layerStyles: null,
   layers: null,
   openS3Browser: false,
+  allowLiveMcp: false,
 };
 
 export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
@@ -441,6 +483,7 @@ function normalizeStartupSettings(startup: unknown): StartupSettings {
     layerStyles: normalizeStartupLayerStyles(candidate.layerStyles),
     layers: normalizeStartupLayers(candidate.layers),
     openS3Browser: candidate.openS3Browser === true,
+    allowLiveMcp: candidate.allowLiveMcp === true,
   };
 }
 
@@ -589,6 +632,11 @@ function normalizeUiProfileSettings(profile: unknown): UiProfileSettings {
       EXPERIENCE_LEVELS.includes(candidate.level as ExperienceLevel)
         ? (candidate.level as ExperienceLevel)
         : null,
+    workspaceMode:
+      typeof candidate.workspaceMode === "string" &&
+      WORKSPACE_MODE_IDS.includes(candidate.workspaceMode as WorkspaceModeId)
+        ? (candidate.workspaceMode as WorkspaceModeId)
+        : null,
     onboarded:
       typeof candidate.onboarded === "boolean"
         ? candidate.onboarded
@@ -643,6 +691,9 @@ function normalizeDesktopLayoutSettings(layout: unknown): DesktopLayoutSettings 
       typeof candidate.toolbarLabels === "boolean"
         ? candidate.toolbarLabels
         : DEFAULT_DESKTOP_LAYOUT_SETTINGS.toolbarLabels,
+    touchUiMode: isTouchUiMode(candidate.touchUiMode)
+      ? candidate.touchUiMode
+      : DEFAULT_DESKTOP_LAYOUT_SETTINGS.touchUiMode,
   };
 }
 
@@ -658,14 +709,54 @@ function loadDesktopSettings(): DesktopSettings {
   }
 }
 
+// Non-persisted baseline captured while a signed-in group deployment policy
+// overrides `desktopSettings.uiProfile`. Keeping the baseline separate ensures
+// group-policy UI profiles are never written to localStorage and signing out
+// restores the exact pre-sign-in profile without stale state.
+let persistedUiProfileBaseline: UiProfileSettings | null = null;
+
+/** True while a signed-in group deployment policy is overriding the UI profile. */
+export function isGroupPolicyUiProfileActive(): boolean {
+  return persistedUiProfileBaseline !== null;
+}
+
+/**
+ * Install an ephemeral UI profile derived from a signed-in group deployment
+ * policy, or pass null to restore the pre-sign-in baseline UI profile cleanly.
+ */
+export function applyGroupPolicyUiProfile(uiProfile: UiProfileSettings | null): void {
+  const { desktopSettings, setDesktopSettings } = useDesktopSettingsStore.getState();
+  if (uiProfile !== null) {
+    persistedUiProfileBaseline ??= desktopSettings.uiProfile;
+    setDesktopSettings({
+      ...desktopSettings,
+      uiProfile: normalizeUiProfileSettings(uiProfile),
+    });
+    return;
+  }
+  if (persistedUiProfileBaseline === null) return;
+  const restored = persistedUiProfileBaseline;
+  persistedUiProfileBaseline = null;
+  setDesktopSettings({
+    ...desktopSettings,
+    uiProfile: restored,
+  });
+}
+
 /**
  * The localStorage form of `settings`. On desktop the credentials are stripped
  * (they live in the OS credential store), except legacy values whose migration
- * failed this session.
+ * failed this session. When a group deployment policy is overriding `uiProfile`,
+ * the pre-sign-in baseline is persisted instead so no identity-scoped policy
+ * ever leaks across sessions.
  */
 export function serializeDesktopSettingsForStorage(settings: DesktopSettings): string {
-  if (credentialStorageLocation() === "browser") return JSON.stringify(settings);
-  const { publicSettings } = splitDesktopSettingsSecrets(settings);
+  const toPersist =
+    persistedUiProfileBaseline !== null
+      ? { ...settings, uiProfile: persistedUiProfileBaseline }
+      : settings;
+  if (credentialStorageLocation() === "browser") return JSON.stringify(toPersist);
+  const { publicSettings } = splitDesktopSettingsSecrets(toPersist);
   return JSON.stringify(
     preservedLegacyCredentialSecrets
       ? mergeDesktopSettingsSecrets(publicSettings, preservedLegacyCredentialSecrets)
@@ -692,6 +783,15 @@ export const useDesktopSettingsStore = create<DesktopSettingsState>((set) => ({
   desktopSettings: loadDesktopSettings(),
   setDesktopSettings: (settings) => set({ desktopSettings: normalizeDesktopSettings(settings) }),
 }));
+
+/** Update only `layout.touchUiMode` without overwriting other desktop settings. */
+export function setTouchUiMode(mode: TouchUiMode): void {
+  const { desktopSettings, setDesktopSettings } = useDesktopSettingsStore.getState();
+  setDesktopSettings({
+    ...desktopSettings,
+    layout: { ...desktopSettings.layout, touchUiMode: mode },
+  });
+}
 
 /** Apply settings supplied by an embed URL without replacing this browser's saved preferences. */
 export function applyTemporaryDesktopSettings(settings: unknown): void {

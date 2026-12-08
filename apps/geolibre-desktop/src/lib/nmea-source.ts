@@ -18,12 +18,32 @@
  *   above is the one that handles most Bluetooth pucks.
  *
  * Both APIs are Chromium-only and require a secure context, and neither is
- * available in the Tauri webviews (WebKitGTK, WebView2). Callers must gate the
- * UI on {@link serialNmeaSupported} / {@link bluetoothNmeaSupported} and show
- * the reason rather than offering a button that cannot work.
+ * available in the Tauri webviews (WebKitGTK, WebView2, the Android WebView).
+ * Callers must gate the UI on {@link serialNmeaSupported} /
+ * {@link bluetoothNmeaSupported} and show the reason rather than offering a
+ * button that cannot work.
+ *
+ * A third transport fills the gap in the Android app (issue #3397):
+ * {@link connectAndroidBluetoothNmea} goes through the in-repo
+ * `tauri-plugin-gnss-bluetooth` plugin, which opens the Serial Port Profile
+ * socket of a receiver paired in Android settings natively and streams its
+ * bytes back over a Tauri channel. Gate it on
+ * {@link androidBluetoothNmeaSupported}.
  */
+import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { IS_MAS_BUILD } from "./build-flags";
 import type { GpsFix } from "./gps-tracking";
+import { normalizeTcpNmeaConfig, type TcpNmeaConfig } from "./gnss-tcp";
+import { isAndroid, isDesktopRuntime } from "./is-mobile";
+import { isTauri } from "./is-tauri";
 import { NmeaAssembler, type NmeaStreamStats, splitNmeaLines } from "./nmea";
+import {
+  normalizeNtripConfig,
+  ntripErrorCode,
+  type NtripConfig,
+  type NtripState,
+  type NtripStatus,
+} from "./ntrip";
 
 /**
  * Minimal structural types for Web Serial and Web Bluetooth. Neither API is in
@@ -104,7 +124,7 @@ export const DEFAULT_NMEA_BAUD_RATE = 9600;
  * far the most common (it is what most BLE serial bridges expose); the others
  * cover the HM-10 style modules and u-blox's own port service.
  */
-const BLE_NMEA_SERVICES: { service: string; notify: string; label: string }[] = [
+export const BLE_NMEA_SERVICES: { service: string; notify: string; label: string }[] = [
   {
     label: "Nordic UART",
     service: "6e400001-b5a3-f393-e0a9-e50e24dcca9e",
@@ -133,6 +153,13 @@ export type NmeaErrorCode =
   | "unavailable"
   | "unsupported-device"
   | "disconnected"
+  | "bluetooth-off"
+  | "permission-denied"
+  | "connect-failed"
+  | "busy"
+  | "not-paired"
+  | "not-found"
+  | "timeout"
   | "failed";
 
 /** Why an NMEA connection could not be established or was lost. */
@@ -162,6 +189,25 @@ export interface NmeaConnection {
    * guaranteed not to deliver another fix once it has been called.
    */
   close(): Promise<void>;
+  /**
+   * RTK corrections fed to this receiver from an NTRIP caster (issue #3400).
+   * Present only on transports that can write to the receiver natively,
+   * which today is the Android Bluetooth one.
+   */
+  readonly corrections?: NmeaCorrections;
+}
+
+/** Control of the NTRIP session feeding one connected receiver. */
+export interface NmeaCorrections {
+  /**
+   * Start (or restart with new settings) pulling corrections into the
+   * receiver. Resolves once the client is running; connection progress,
+   * byte counts, and errors arrive through `onStatus`. The client retries a
+   * dropped caster by itself and stops on a rejected login or mountpoint.
+   */
+  start(config: NtripConfig, onStatus: (status: NtripStatus) => void): Promise<void>;
+  /** Stop the session. Safe to call when none is running. */
+  stop(): Promise<void>;
 }
 
 interface ConnectHandlers {
@@ -410,4 +456,377 @@ export async function connectBluetoothNmea({
       if (server.connected) server.disconnect();
     },
   };
+}
+
+/** True in the packaged Android app, where the native Bluetooth plugin runs. */
+export function androidBluetoothNmeaSupported(): boolean {
+  return isTauri() && isAndroid();
+}
+
+/**
+ * True in desktop Tauri builds that include `btleplug` (Windows, Linux, and
+ * Developer ID macOS; compiled out in Mac App Store builds).
+ */
+export function desktopBleNmeaSupported(mas: boolean = IS_MAS_BUILD): boolean {
+  return isDesktopRuntime() && !mas;
+}
+
+/** True in any Tauri app (desktop, Android, iOS), where native TCP sockets work. */
+export function tcpNmeaSupported(): boolean {
+  return isTauri();
+}
+
+/** Bluetooth link type for the Android plugin (`spp` classic RFCOMM or `ble` GATT). */
+export type NativeBluetoothTransport = "spp" | "ble";
+
+/** A receiver paired in Android's Bluetooth settings. */
+export interface PairedBluetoothDevice {
+  /** MAC address, the id {@link connectAndroidBluetoothNmea} connects to. */
+  address: string;
+  /** The device's Bluetooth name, or its address when it has none. */
+  name: string;
+  /**
+   * Bluetooth flavor. `classic` and `dual` devices speak the Serial Port
+   * Profile; `le` devices connect over Bluetooth LE GATT (#3827).
+   */
+  type: "classic" | "le" | "dual" | "unknown";
+}
+
+/** A Bluetooth LE receiver discovered by an Android or desktop BLE scan (#3827). */
+export interface ScannedBleDevice {
+  /** MAC address (Android) or platform peripheral id (desktop). */
+  address: string;
+  /** Advertised or local name, falling back to `address`. */
+  name: string;
+  /** Signal strength in dBm. */
+  rssi: number;
+}
+
+/** Target passed to {@link connectAndroidBluetoothNmea}. */
+export type AndroidBluetoothConnectTarget = Pick<PairedBluetoothDevice, "address" | "name"> & {
+  transport?: NativeBluetoothTransport;
+};
+
+/** One message a native GNSS transport pushes over its Tauri channel. */
+type NativeBluetoothEvent =
+  | { event: "data"; data: string }
+  | { event: "closed"; error?: string }
+  | { event: "ntrip"; state: NtripState; bytes: number; message?: string; code?: string };
+
+/**
+ * The slice of the Tauri IPC the native GNSS transports use, injectable so
+ * tests can stand in for the native plugin or Rust commands without hardware.
+ */
+export interface NativeBluetoothBridge {
+  invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+  createChannel: (onMessage: (event: NativeBluetoothEvent) => void) => unknown;
+}
+
+const tauriBridge: NativeBluetoothBridge = {
+  invoke: (cmd, args) => tauriInvoke(cmd, args),
+  createChannel: (onMessage) => {
+    const channel = new Channel<NativeBluetoothEvent>();
+    channel.onmessage = onMessage;
+    return channel;
+  },
+};
+
+/**
+ * Map a native plugin or Rust command rejection to an {@link NmeaError}. Both
+ * reject with `{ message, code }`; anything else is relayed as `failed`.
+ */
+function nativeBluetoothError(err: unknown): NmeaError {
+  const message =
+    typeof err === "string"
+      ? err
+      : err && typeof err === "object" && "message" in err
+        ? String((err as { message: unknown }).message)
+        : "Native GNSS request failed.";
+  const nativeCode =
+    err && typeof err === "object" && "code" in err ? String((err as { code: unknown }).code) : "";
+  const codes: Record<string, NmeaErrorCode> = {
+    UNAVAILABLE: "unavailable",
+    DISABLED: "bluetooth-off",
+    PERMISSION_DENIED: "permission-denied",
+    CONNECT_FAILED: "connect-failed",
+    BUSY: "busy",
+    NOT_PAIRED: "not-paired",
+    NOT_FOUND: "not-found",
+    TIMEOUT: "timeout",
+    UNSUPPORTED_DEVICE: "unsupported-device",
+  };
+  return new NmeaError(message, codes[nativeCode] ?? "failed");
+}
+
+/**
+ * List the Bluetooth devices paired in Android settings, asking for the
+ * Bluetooth permission first if it has not been granted. Pairing itself stays
+ * in the system settings, as with any Android Bluetooth accessory.
+ */
+export async function listPairedBluetoothDevices(
+  bridge: NativeBluetoothBridge = tauriBridge,
+): Promise<PairedBluetoothDevice[]> {
+  try {
+    const { devices } = await bridge.invoke<{ devices: PairedBluetoothDevice[] }>(
+      "plugin:gnss-bluetooth|list_devices",
+    );
+    // Classic/dual receivers first, then BLE-only, then by name.
+    const rank = (d: PairedBluetoothDevice) => (d.type === "le" ? 1 : 0);
+    return [...devices].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  } catch (err) {
+    throw nativeBluetoothError(err);
+  }
+}
+
+/**
+ * Scan for nearby BLE GNSS receivers advertising a known NMEA service on
+ * Android (issue #3827). Asks for BLUETOOTH_SCAN (Android 12+) or location
+ * (Android 11 and older) if not yet granted.
+ */
+export async function scanAndroidBleDevices(
+  durationMs?: number,
+  bridge: NativeBluetoothBridge = tauriBridge,
+): Promise<ScannedBleDevice[]> {
+  try {
+    const { devices } = await bridge.invoke<{ devices: ScannedBleDevice[] }>(
+      "plugin:gnss-bluetooth|scan_le_devices",
+      durationMs != null ? { durationMs } : {},
+    );
+    return [...devices].sort((a, b) => b.rssi - a.rssi || a.name.localeCompare(b.name));
+  } catch (err) {
+    throw nativeBluetoothError(err);
+  }
+}
+
+/**
+ * Scan for nearby BLE GNSS receivers advertising a known NMEA service in the
+ * desktop app via `btleplug` (issue #3827).
+ */
+export async function scanDesktopBleDevices(
+  durationMs?: number,
+  bridge: NativeBluetoothBridge = tauriBridge,
+): Promise<ScannedBleDevice[]> {
+  try {
+    const { devices } = await bridge.invoke<{ devices: ScannedBleDevice[] }>(
+      "gnss_ble_scan",
+      durationMs != null ? { durationMs } : {},
+    );
+    return [...devices].sort((a, b) => b.rssi - a.rssi || a.name.localeCompare(b.name));
+  } catch (err) {
+    throw nativeBluetoothError(err);
+  }
+}
+
+interface NativeChannelSessionOptions<TOpened extends { id: number }> {
+  connectCmd: string;
+  disconnectCmd: string;
+  args: Record<string, unknown>;
+  disconnectMessage: string;
+  handlers: ConnectHandlers;
+  bridge: NativeBluetoothBridge;
+  onNtripEvent?: (status: NtripStatus) => void;
+  formatLabel: (opened: TOpened) => string;
+  buildCorrections?: (opened: TOpened, isClosed: () => boolean) => NmeaCorrections | undefined;
+}
+
+/**
+ * Shared lifecycle for Tauri `Channel`-backed NMEA transports (Android SPP/BLE,
+ * desktop BLE, and cross-platform TCP): handles ISO-8859-1 line assembly, a
+ * `closed` event racing ahead of the connect promise, and idempotent teardown.
+ */
+async function openNativeChannelNmea<TOpened extends { id: number }>({
+  connectCmd,
+  disconnectCmd,
+  args,
+  disconnectMessage,
+  handlers: { onFix, onError },
+  bridge,
+  onNtripEvent,
+  formatLabel,
+  buildCorrections,
+}: NativeChannelSessionOptions<TOpened>): Promise<NmeaConnection> {
+  const assembler = new NmeaAssembler();
+  let buffer = "";
+  let closed = false;
+  // Set once connect resolves. A "closed" event can race ahead of that (the
+  // link opens, then drops at once), so it is held until the id is known.
+  let connectionId: number | null = null;
+  let droppedBeforeOpen: NmeaError | null = null;
+
+  const channel = bridge.createChannel((message) => {
+    if (closed) return;
+    if (message.event === "ntrip") {
+      onNtripEvent?.({
+        state: message.state,
+        bytes: message.bytes,
+        message: message.message,
+        code: message.state === "error" ? ntripErrorCode(message.code) : undefined,
+      });
+      return;
+    }
+    if (message.event === "data") {
+      // Native transports decode bytes as ISO-8859-1, one char per byte, so
+      // chunks concatenate exactly and split sentences reassemble across them.
+      buffer = consumeChunk(message.data, buffer, assembler, onFix);
+      return;
+    }
+    const err = new NmeaError(message.error ?? disconnectMessage, "disconnected");
+    if (connectionId == null) droppedBeforeOpen = err;
+    else {
+      closed = true;
+      onError(err);
+    }
+  });
+
+  let opened: TOpened;
+  try {
+    opened = await bridge.invoke<TOpened>(connectCmd, {
+      ...args,
+      channel,
+    });
+  } catch (err) {
+    closed = true;
+    throw nativeBluetoothError(err);
+  }
+  connectionId = opened.id;
+  if (droppedBeforeOpen) {
+    closed = true;
+    throw droppedBeforeOpen;
+  }
+
+  const corrections = buildCorrections?.(opened, () => closed);
+
+  return {
+    label: formatLabel(opened),
+    stats: () => assembler.getStats(),
+    ...(corrections ? { corrections } : {}),
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      try {
+        await bridge.invoke(disconnectCmd, { id: connectionId });
+      } catch {
+        // The underlying link may already be gone; nothing left to release.
+      }
+    },
+  };
+}
+
+/**
+ * Connect to an Android Bluetooth receiver (classic SPP or Bluetooth LE GATT)
+ * through the native plugin and stream fixes from it.
+ */
+export async function connectAndroidBluetoothNmea(
+  device: AndroidBluetoothConnectTarget,
+  handlers: ConnectHandlers,
+  bridge: NativeBluetoothBridge = tauriBridge,
+): Promise<NmeaConnection> {
+  let onNtripStatus: ((status: NtripStatus) => void) | null = null;
+  const transport: NativeBluetoothTransport = device.transport ?? "spp";
+
+  const conn = await openNativeChannelNmea<{ id: number; name: string; writable?: boolean }>({
+    connectCmd: "plugin:gnss-bluetooth|connect",
+    disconnectCmd: "plugin:gnss-bluetooth|disconnect",
+    args: { address: device.address, transport },
+    disconnectMessage: "The Bluetooth device disconnected.",
+    handlers,
+    bridge,
+    onNtripEvent: (status) => onNtripStatus?.(status),
+    formatLabel: (opened) => opened.name || device.name,
+    buildCorrections: (opened, isClosed) => {
+      if (opened.writable === false) return undefined;
+      return {
+        start: async (config, onStatus) => {
+          if (isClosed()) throw new NmeaError("The receiver is not connected.", "disconnected");
+          const { host, port, mountpoint, username, password, tls } = normalizeNtripConfig(config);
+          onNtripStatus = onStatus;
+          try {
+            await bridge.invoke("plugin:gnss-bluetooth|start_corrections", {
+              id: opened.id,
+              host,
+              port,
+              mountpoint,
+              username,
+              password,
+              tls,
+            });
+          } catch (err) {
+            onNtripStatus = null;
+            throw nativeBluetoothError(err);
+          }
+        },
+        stop: async () => {
+          onNtripStatus = null;
+          if (isClosed()) return;
+          try {
+            await bridge.invoke("plugin:gnss-bluetooth|stop_corrections", { id: opened.id });
+          } catch {
+            // The receiver may already be gone, which stops the session too.
+          }
+        },
+      };
+    },
+  });
+
+  const baseClose = conn.close;
+  return {
+    ...conn,
+    close: async () => {
+      onNtripStatus = null;
+      await baseClose();
+    },
+  };
+}
+
+/**
+ * Connect to a Bluetooth LE GNSS receiver in the desktop app via `btleplug`
+ * and stream its NMEA notifications (issue #3827).
+ */
+export async function connectDesktopBleNmea(
+  device: Pick<ScannedBleDevice, "address" | "name">,
+  handlers: ConnectHandlers,
+  bridge: NativeBluetoothBridge = tauriBridge,
+): Promise<NmeaConnection> {
+  return openNativeChannelNmea<{ id: number; name: string; serviceLabel?: string }>({
+    connectCmd: "gnss_ble_connect",
+    disconnectCmd: "gnss_ble_disconnect",
+    args: { address: device.address },
+    disconnectMessage: "The Bluetooth device disconnected.",
+    handlers,
+    bridge,
+    formatLabel: (opened) => opened.name || device.name,
+  });
+}
+
+/**
+ * Connect to a TCP NMEA server (receiver relay app, gpsd, RTKLIB, or network
+ * receiver) via the Rust `tokio::net::TcpStream` command (issue #3828).
+ */
+export async function connectTcpNmea(
+  config: TcpNmeaConfig,
+  handlers: ConnectHandlers,
+  bridge: NativeBluetoothBridge = tauriBridge,
+): Promise<NmeaConnection> {
+  const { host, port, gpsd } = normalizeTcpNmeaConfig(config);
+  try {
+    return await openNativeChannelNmea<{ id: number; label: string }>({
+      connectCmd: "gnss_tcp_connect",
+      disconnectCmd: "gnss_tcp_disconnect",
+      args: { host, port, gpsd },
+      disconnectMessage: "The TCP connection closed.",
+      handlers,
+      bridge,
+      formatLabel: (opened) => {
+        const base = opened.label || `${host}:${port}`;
+        return gpsd ? `${base} (gpsd)` : base;
+      },
+    });
+  } catch (err) {
+    // Keep native TCP error detail instead of mapping CONNECT_FAILED / BUSY
+    // through Bluetooth-specific copy in nmeaErrorText.
+    if (err instanceof NmeaError && (err.code === "connect-failed" || err.code === "busy")) {
+      throw new NmeaError(err.message, "failed");
+    }
+    throw err;
+  }
 }

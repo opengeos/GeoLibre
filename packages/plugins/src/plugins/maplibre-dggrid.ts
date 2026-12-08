@@ -1,9 +1,12 @@
+import { DGGRID_PLUGIN_ID } from "../plugin-ids";
+export { DGGRID_PLUGIN_ID } from "../plugin-ids";
+import { builtInPluginProperties } from "../builtin-plugin-metadata";
+import { updateGeoJsonSourceData } from "@geolibre/map/geojson-source-data";
 import type { Feature, FeatureCollection, Polygon, Position } from "geojson";
 import type { GeoJSONSource, Map as MapLibreMap, MapMouseEvent } from "maplibre-gl";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
 import { getControlMap } from "./style-map";
-
-export const DGGRID_PLUGIN_ID = "maplibre-dggrid";
+import { withSelectChevron } from "../panel-dom";
 
 const PANEL_ID = "geolibre-dggrid-panel";
 const SOURCE_ID = "geolibre-dggrid-grid-source";
@@ -895,7 +898,7 @@ function refresh(): void {
       error instanceof RangeError ? labels.tooManyCells(DGGRID_VIEWPORT_CELL_LIMIT) : String(error);
   }
   applyStyle();
-  (map.getSource(SOURCE_ID) as GeoJSONSource | undefined)?.setData(currentGrid);
+  updateGeoJsonSourceData(map.getSource(SOURCE_ID) as GeoJSONSource | undefined, currentGrid);
   updateSelectedSource();
   // Pan/zoom only updates the status line (and auto-resolution readout) —
   // rebuilding the whole panel would destroy open color pickers / focused inputs.
@@ -952,12 +955,12 @@ function parentCells(cell: string): string[] {
 function updateSelectedSource(): void {
   if (!dggs) return;
   const source = map?.getSource(SELECTED_SOURCE_ID) as GeoJSONSource | undefined;
-  source?.setData({
+  updateGeoJsonSourceData(source, {
     type: "FeatureCollection",
     features: selectedCell ? [dggridCellFeature(dggs, selectedCell, selectedResolution)] : [],
   });
   const neighborsSource = map?.getSource(NEIGHBORS_SOURCE_ID) as GeoJSONSource | undefined;
-  neighborsSource?.setData({
+  updateGeoJsonSourceData(neighborsSource, {
     type: "FeatureCollection",
     features:
       settings.includeNeighbors && selectedCell
@@ -967,7 +970,7 @@ function updateSelectedSource(): void {
         : [],
   });
   const parentsSource = map?.getSource(PARENTS_SOURCE_ID) as GeoJSONSource | undefined;
-  parentsSource?.setData({
+  updateGeoJsonSourceData(parentsSource, {
     type: "FeatureCollection",
     features:
       settings.includeParents && selectedCell
@@ -1048,7 +1051,7 @@ function renderPanel(container: HTMLElement): void {
     onChange: (value: string) => void,
     disabled = false,
   ): HTMLSelectElement => {
-    const element = document.createElement("select");
+    const element = withSelectChevron(document.createElement("select"));
     for (const [optionValue, optionLabel] of options) {
       const option = document.createElement("option");
       option.value = optionValue;
@@ -1296,14 +1299,13 @@ function settingsEqual(a: DggridGridSettings, b: DggridGridSettings): boolean {
 }
 
 export const maplibreDggridPlugin: GeoLibrePlugin = {
-  id: DGGRID_PLUGIN_ID,
-  name: "DGGRID",
-  version: "1.0.0",
+  ...builtInPluginProperties("maplibre-dggrid"),
+
   // Draws the grid through the Style Spec surface both 2D engines share
   // (GeoJSON sources, fill/line/symbol layers, camera and pointer events), read
   // through getControlMap so the Mapbox renderer hosts it as well. On ArcGIS
   // and the Cesium globe the host draws the same GeoJSON layers natively.
-  engines: ["maplibre", "mapbox", "arcgis", "cesium"],
+
   activate: async (app) => {
     const activeMap = getControlMap(app);
     if (!activeMap) return false;

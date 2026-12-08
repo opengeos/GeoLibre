@@ -3,6 +3,9 @@
   "productName": "GeoLibre",
   "identifier": "org.geolibre.app",
   "bundle": {
+    "android": {
+      "versionCode": 3013000
+    },
     "resources": [],
     "fileAssociations": []
   },

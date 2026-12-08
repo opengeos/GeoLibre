@@ -46,6 +46,14 @@ export async function loadDuckDbVector(file: DuckDbVectorFile, options?: DuckDbV
   return loadDuckDbVectorFile(file, options);
 }
 
+export async function loadDuckDbVectorWithDataset(
+  file: DuckDbVectorFile,
+  options?: DuckDbVectorLoadOptions,
+) {
+  const { loadDuckDbVectorFileWithDataset } = await import("../duckdb-vector-loader");
+  return loadDuckDbVectorFileWithDataset(file, options);
+}
+
 /**
  * Whether an error is the {@link VectorLoadCancelledError} thrown when the user
  * declines a large-file load. Matched by `name` rather than `instanceof` so the

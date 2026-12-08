@@ -33,12 +33,15 @@ import {
   activeInterfaceProfile,
   presetHiddenSets,
 } from "../../../lib/ui-profile";
+import { isUiProfileReconcilePending } from "../../../lib/ui-profile-reconcile";
 import type { ProfilePlugin } from "./settings-draft";
 import { useSettingsDraft } from "./SettingsDraftContext";
 
 interface InterfaceSectionProps {
   /** Toggleable plugins for the UI profile (issue #500). */
   profilePlugins: ProfilePlugin[];
+  /** True while startup or group-policy UI profile reconciliation is in flight. */
+  reconciling?: boolean;
 }
 
 /**
@@ -51,13 +54,14 @@ interface InterfaceSectionProps {
  * Returns:
  *   The section content.
  */
-export function InterfaceSection({ profilePlugins }: InterfaceSectionProps) {
+export function InterfaceSection({ profilePlugins, reconciling = false }: InterfaceSectionProps) {
   const { t } = useTranslation();
   const { draftDesktopSettings, setDraftDesktopSettings, setError } = useSettingsDraft();
   const { setLanguage } = useLanguage();
   const [interfaceUrl, setInterfaceUrl] = useState("");
   const [loadingUrl, setLoadingUrl] = useState(false);
   const locked = draftDesktopSettings.uiProfile.locked;
+  const editingDisabled = locked || reconciling;
 
   // Export what the dialog shows: the draft layout and profile, with the
   // language and theme, which those sections commit as they change.
@@ -101,6 +105,9 @@ export function InterfaceSection({ profilePlugins }: InterfaceSectionProps) {
     // arrived while a URL was loading.
     if (store.desktopSettings.uiProfile.locked) {
       setError(t("settings.interface.lockedNote"));
+      return;
+    }
+    if (reconciling || isUiProfileReconcilePending()) {
       return;
     }
     const next = applyInterfaceSettings(
@@ -165,7 +172,7 @@ export function InterfaceSection({ profilePlugins }: InterfaceSectionProps) {
   const updateUiProfile = (patch: Partial<UiProfileSettings>) => {
     setDraftDesktopSettings((current) => ({
       ...current,
-      uiProfile: { ...current.uiProfile, ...patch },
+      uiProfile: { ...current.uiProfile, workspaceMode: undefined, ...patch },
     }));
     setError(null);
   };
@@ -202,6 +209,7 @@ export function InterfaceSection({ profilePlugins }: InterfaceSectionProps) {
           ...current.uiProfile,
           enabled: true,
           level: null,
+          workspaceMode: undefined,
           hiddenDataSources: [...hidden],
         },
       };
@@ -220,6 +228,7 @@ export function InterfaceSection({ profilePlugins }: InterfaceSectionProps) {
           ...current.uiProfile,
           enabled: true,
           level: null,
+          workspaceMode: undefined,
           hiddenPlugins: [...hidden],
         },
       };
@@ -238,6 +247,7 @@ export function InterfaceSection({ profilePlugins }: InterfaceSectionProps) {
           ...current.uiProfile,
           enabled: true,
           level: null,
+          workspaceMode: undefined,
           hiddenMenus: [...hidden],
         },
       };
@@ -256,6 +266,7 @@ export function InterfaceSection({ profilePlugins }: InterfaceSectionProps) {
           ...current.uiProfile,
           enabled: true,
           level: null,
+          workspaceMode: undefined,
           hiddenMenuItems: [...hidden],
         },
       };
@@ -287,7 +298,7 @@ export function InterfaceSection({ profilePlugins }: InterfaceSectionProps) {
           type="button"
           size="sm"
           variant="outline"
-          disabled={draftDesktopSettings.uiProfile.locked}
+          disabled={editingDisabled}
           onClick={resetUiProfile}
         >
           <RotateCcw className="h-3.5 w-3.5" />
@@ -319,7 +330,7 @@ export function InterfaceSection({ profilePlugins }: InterfaceSectionProps) {
               type="button"
               size="sm"
               variant="outline"
-              disabled={locked}
+              disabled={editingDisabled}
               onClick={() => void importInterfaceFile()}
             >
               <FolderOpen className="h-3.5 w-3.5" />
@@ -341,7 +352,7 @@ export function InterfaceSection({ profilePlugins }: InterfaceSectionProps) {
               type="url"
               placeholder="https://example.com/geolibre-interface.json"
               value={interfaceUrl}
-              disabled={locked || loadingUrl}
+              disabled={editingDisabled || loadingUrl}
               onChange={(event) => setInterfaceUrl(event.target.value)}
             />
           </div>
@@ -349,7 +360,7 @@ export function InterfaceSection({ profilePlugins }: InterfaceSectionProps) {
             type="submit"
             size="sm"
             variant="outline"
-            disabled={locked || loadingUrl || !interfaceUrl.trim()}
+            disabled={editingDisabled || loadingUrl || !interfaceUrl.trim()}
           >
             <Link2 className="h-3.5 w-3.5" />
             {loadingUrl ? t("settings.interface.loadingUrl") : t("settings.interface.loadUrl")}
@@ -377,7 +388,7 @@ export function InterfaceSection({ profilePlugins }: InterfaceSectionProps) {
                 // toggled below, but it is also directly clickable so
                 // the user can opt into custom mode while keeping the
                 // current configuration intact.
-                disabled={draftDesktopSettings.uiProfile.locked}
+                disabled={editingDisabled}
                 aria-current={active ? true : undefined}
                 onClick={
                   option === "custom" ? applyCustomProfile : () => applyExperiencePreset(option)
@@ -409,7 +420,7 @@ export function InterfaceSection({ profilePlugins }: InterfaceSectionProps) {
                     className="h-4 w-4"
                     type="checkbox"
                     checked={!draftDesktopSettings.uiProfile.hiddenDataSources.includes(entry.id)}
-                    disabled={draftDesktopSettings.uiProfile.locked}
+                    disabled={editingDisabled}
                     onChange={(event) => toggleDataSourceHidden(entry.id, event.target.checked)}
                   />
                   <span>{t(entry.labelKey)}</span>
@@ -434,7 +445,7 @@ export function InterfaceSection({ profilePlugins }: InterfaceSectionProps) {
                   className="h-4 w-4"
                   type="checkbox"
                   checked={!draftDesktopSettings.uiProfile.hiddenPlugins.includes(plugin.id)}
-                  disabled={draftDesktopSettings.uiProfile.locked}
+                  disabled={editingDisabled}
                   onChange={(event) => togglePluginHidden(plugin.id, event.target.checked)}
                 />
                 <span>{pluginDisplayName(t, plugin)}</span>
@@ -457,7 +468,7 @@ export function InterfaceSection({ profilePlugins }: InterfaceSectionProps) {
                 className="h-4 w-4"
                 type="checkbox"
                 checked={!draftDesktopSettings.uiProfile.hiddenMenus.includes(menu.id)}
-                disabled={draftDesktopSettings.uiProfile.locked}
+                disabled={editingDisabled}
                 onChange={(event) => toggleMenuHidden(menu.id, event.target.checked)}
               />
               <span>{t(menu.labelKey)}</span>
@@ -480,7 +491,7 @@ export function InterfaceSection({ profilePlugins }: InterfaceSectionProps) {
                   className="h-4 w-4"
                   type="checkbox"
                   checked={!draftDesktopSettings.uiProfile.hiddenMenuItems.includes(entry.id)}
-                  disabled={draftDesktopSettings.uiProfile.locked}
+                  disabled={editingDisabled}
                   onChange={(event) => toggleMenuItemHidden(entry.id, event.target.checked)}
                 />
                 <span>{t(entry.labelKey)}</span>

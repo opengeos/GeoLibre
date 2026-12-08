@@ -30,6 +30,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { clamp } from "../../lib/clamp";
+import { uniqueLayerName } from "../../lib/unique-layer-name";
 import { openLocalDataFileWithFallback } from "../../lib/tauri-io";
 import {
   fetchSegmentModel,
@@ -257,7 +258,10 @@ export function SegmentEverythingPanel({
       // The panel may have been closed while the loader chunk or the
       // reprojection was pending.
       if (controller.signal.aborted) return;
-      const layerId = addGeoJsonLayer(t("segmentEverything.layerName"), fc);
+      const layerId = addGeoJsonLayer(
+        uniqueLayerName(t("segmentEverything.layerName"), useAppStore.getState().layers),
+        fc,
+      );
       const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
       if (layer && shouldZoomToNewLayers()) mapControllerRef.current?.fitLayer(layer);
       setResultMessage(t("segmentEverything.added", { count: masks.length }));
@@ -280,7 +284,8 @@ export function SegmentEverythingPanel({
       className={
         pos
           ? "pointer-events-auto absolute z-20 flex max-h-[calc(100%-2rem)] w-[min(22rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-lg border bg-background shadow-xl"
-          : "pointer-events-auto absolute right-3 top-16 z-20 flex max-h-[calc(100%-6rem)] w-[min(22rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-lg border bg-background shadow-xl"
+          : // eslint-disable-next-line local/no-physical-tailwind -- default spot of a draggable panel whose drag handler writes physical left/top.
+            "pointer-events-auto absolute right-3 top-16 z-20 flex max-h-[calc(100%-6rem)] w-[min(22rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-lg border bg-background shadow-xl"
       }
       style={pos ? { left: pos.x, top: pos.y } : undefined}
       role="region"

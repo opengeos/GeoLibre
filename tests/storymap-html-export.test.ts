@@ -8,6 +8,7 @@ import {
 } from "@geolibre/core";
 import {
   buildStoryMapHtml,
+  scaleStoryOpacity,
   storyExportCandidates,
 } from "../apps/geolibre-desktop/src/lib/storymap-export";
 import { resolveTextFontFromStyleLayers } from "../packages/map/src/text-font";
@@ -571,6 +572,51 @@ describe("buildStoryMapHtml symbology and labels (#3033)", () => {
   });
 });
 
+describe("buildStoryMapHtml chapter fades keep the layer style", () => {
+  it("seeds chapter 0's opacity in place of the layer opacity, keeping the fill style", () => {
+    const html = buildStoryMapHtml({
+      storymap: story({
+        chapters: story().chapters.map((chapter, index) =>
+          index === 0
+            ? { ...chapter, onChapterEnter: [{ layerId: "zones", opacity: 1 }] }
+            : chapter,
+        ),
+      }),
+      basemapStyleUrl: "https://tiles.example.com/style.json",
+      layers: [categorizedPolygons({ fillOpacity: 0.45 })],
+    });
+    const spec = exportedLayerSpec(html, "map.addLayer", "zones");
+    // Opacity 1 is the layer at full opacity, not a solid fill.
+    assert.equal((spec.paint as Record<string, unknown>)["fill-opacity"], 0.45);
+  });
+
+  it("hands the page each layer's opacity paint to scale on a fade", () => {
+    const html = buildStoryMapHtml({
+      storymap: story(),
+      basemapStyleUrl: "https://tiles.example.com/style.json",
+      layers: [categorizedPolygons({ fillOpacity: 0.45 })],
+    });
+    const fadeBase = exportedConfig(html).fadeBase as Record<string, Record<string, unknown>>;
+    assert.equal(fadeBase.zones["fill-opacity"], 0.45);
+    assert.match(html, /scaleOpacity\(base\[prop\], opacity\)/);
+  });
+
+  it("scales numbers, unset values, and zoom-stepped expressions", () => {
+    assert.equal(scaleStoryOpacity(0.45, 0.2), 0.45 * 0.2);
+    assert.equal(scaleStoryOpacity(undefined, 0.3), 0.3);
+    const expr = ["get", "o"];
+    assert.equal(scaleStoryOpacity(expr, 1), expr);
+    assert.deepEqual(scaleStoryOpacity(expr, 0.5), ["*", expr, 0.5]);
+    assert.deepEqual(scaleStoryOpacity(["step", ["zoom"], 0.2, 10, 0.8], 0.5), [
+      "step",
+      ["zoom"],
+      0.1,
+      10,
+      0.4,
+    ]);
+  });
+});
+
 describe("buildStoryMapHtml label font resolution (#3033)", () => {
   it("resolves fonts exactly as the live map's resolver does", () => {
     const html = buildStoryMapHtml({
@@ -630,5 +676,51 @@ describe("buildStoryMapHtml label font resolution (#3033)", () => {
       JSON.stringify((spec.paint as Record<string, unknown>)["circle-color"]),
       /"Ypres","#ff8800"/,
     );
+  });
+});
+
+describe("buildStoryMapHtml chapter list (#3477)", () => {
+  it("moves left and full-width cards clear of the open chapter list", () => {
+    const html = buildStoryMapHtml({
+      storymap: story(),
+      basemapStyleUrl: "https://tiles.example.com/style.json",
+      layers: [],
+    });
+    assert.match(html, /body\.sm-nav-open \.lefty \{ margin-left: max\(5vw, 244px\); \}/);
+    assert.match(html, /body\.sm-nav-open \.fully \{ margin-left: 244px;/);
+    // The class follows the list: on at load unless the story hides it, and
+    // flipped with the toggle button.
+    assert.match(html, /else document\.body\.classList\.add\('sm-nav-open'\);/);
+    assert.match(html, /document\.body\.classList\.toggle\('sm-nav-open', !nowHidden\);/);
+  });
+});
+
+describe("buildStoryMapHtml excluded fields (#3697)", () => {
+  it("never inlines a field the layer marks excluded", () => {
+    const layer = markerLayer({
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [2.886, 50.85] },
+            properties: { name: "Ypres", ssn: "SECRET-123-45", note: "hidden-note" },
+          },
+        ],
+      },
+      fieldVisibility: { ssn: "excluded", note: "hidden" },
+    });
+    const html = buildStoryMapHtml({
+      storymap: story(),
+      basemapStyleUrl: "https://tiles.example.com/style.json",
+      layers: [layer],
+    });
+    assert.doesNotMatch(html, /SECRET-123-45/);
+    assert.doesNotMatch(html, /"ssn"/);
+    // Only "excluded" leaves the data; a "hidden" field stays in the features.
+    assert.match(html, /hidden-note/);
+    assert.match(html, /Ypres/);
+    // The caller's layer is not mutated.
+    assert.equal(layer.geojson?.features[0].properties?.ssn, "SECRET-123-45");
   });
 });

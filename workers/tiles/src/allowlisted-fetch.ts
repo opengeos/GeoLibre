@@ -86,7 +86,6 @@ export const TILES_ALLOWED_URL_PREFIXES = [
   "https://data.texas.gov/api/views/",
   "https://source.coop/",
   "https://build.protomaps.com/",
-  "https://planetarymaps.usgs.gov/",
   "https://celestrak.org/NORAD/elements/gp.php",
   "https://celestrak.org/NORAD/elements/supplemental/sup-gp.php",
   "https://ll.thespacedevs.com/2.3.0/launches/",
@@ -120,6 +119,7 @@ export function isAllowedTilesUpstreamUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
     const candidate = `${parsed.origin}${parsed.pathname}`;
     return TILES_ALLOWED_URL_PREFIXES.some((prefix) =>
       prefix.endsWith("/") ? candidate.startsWith(prefix) : candidate === prefix,
@@ -154,6 +154,7 @@ export async function fetchAllowlistedUpstream(
     if (!location) {
       return response;
     }
+    await response.body?.cancel().catch(() => {});
     const next = new URL(location, target).toString();
     if (!isAllowedTilesUpstreamUrl(next)) {
       throw new Error(`Refused redirect to non-allowlisted upstream: ${next}`);

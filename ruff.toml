@@ -5,9 +5,9 @@
 # the same philosophy documented in eslint.config.mjs.
 
 line-length = 100
-# python/ requires >=3.11, backend/geolibre_server requires >=3.10; target the
-# lower bound so neither side gets modern-syntax rewrites it can't run on.
-target-version = "py310"
+# python/ and both backend packages require >=3.11; target that lower bound so
+# nothing gets modern-syntax rewrites it can't run on.
+target-version = "py311"
 
 extend-exclude = [
   # Bundled web app baked into the Python wheel; generated, not hand-edited.
@@ -39,6 +39,9 @@ known-first-party = ["geolibre", "geolibre_server"]
 # E501 from flagging lines whose only "violation" is a long string.
 "backend/geolibre_server/geolibre_server/app/whitebox.py" = ["E501"]
 "python/tests/test_map.py" = ["E501"]
+# The geolibre.project package re-exports every name its submodules define, so
+# `geolibre.project.<name>` keeps working after the split out of project.py.
+"python/src/geolibre/project/__init__.py" = ["F401"]
 
 [format]
 # The repo uses double-quoted strings throughout (see basemaps.py, vector.py).
