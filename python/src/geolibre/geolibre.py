@@ -683,6 +683,8 @@ class Map(
         width: str = "100%",
         height: str | None = None,
         app_url: str | None = None,
+        mode: str = "iframe",
+        timeout: float = 60.0,
     ) -> str | None:
         """Export the current map as a standalone HTML page.
 
@@ -706,6 +708,17 @@ class Map(
                 hosted viewer so the export is portable. Pass a self-hosted
                 deployment URL to pin a specific version, or this map's live
                 ``_app_url`` to embed the session-bound localhost bundle.
+            mode: ``"iframe"`` (default) embeds the GeoLibre app as described
+                above. ``"maplibre"`` asks the displayed map for the lightweight
+                page of the app's Export as lightweight HTML: the layers drawn
+                with MapLibre GL JS directly, with their symbology, labels,
+                popups and a legend, without loading the app. It needs the map
+                shown with a running kernel (like :meth:`to_image`); ``width``,
+                ``height`` and ``app_url`` do not apply. A warning names the
+                layers the page cannot draw, and clustered point layers it
+                draws as individual points.
+            timeout: Seconds to wait for the displayed map in ``"maplibre"``
+                mode.
 
         Returns:
             The HTML string, or ``None`` when written to ``path``.
@@ -716,6 +729,11 @@ class Map(
             exported page cannot reach them once the kernel stops. Use hosted
             URLs or tile sources for a fully self-contained export.
         """
+        if mode == "maplibre":
+            result = self.request("toLightweightHtml", {"title": title}, timeout=timeout)
+            return self._write_lightweight_html(result, path)
+        if mode != "iframe":
+            raise ValueError(f"mode must be 'iframe' or 'maplibre', not {mode!r}")
         html = render_project_html(
             self._project_with_ui(copy.deepcopy(self.project)),
             title=title,
@@ -726,6 +744,46 @@ class Map(
             theme=self.theme,
             chrome={key: getattr(self, key) for key in CHROME_TOGGLES},
         )
+        if path is not None:
+            out = pathlib.Path(path).expanduser()
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(html, encoding="utf-8")
+            return None
+        return html
+
+    async def to_html_async(
+        self,
+        path: str | None = None,
+        *,
+        title: str = "GeoLibre Map",
+        timeout: float = 60.0,
+    ) -> str | None:
+        """Async variant of ``to_html(mode="maplibre")``; see :meth:`request_async`."""
+        result = await self.request_async("toLightweightHtml", {"title": title}, timeout=timeout)
+        return self._write_lightweight_html(result, path)
+
+    @staticmethod
+    def _write_lightweight_html(result: Any, path: str | None) -> str | None:
+        """Unpack a ``toLightweightHtml`` reply, warn about left-out layers, and write it."""
+        if not isinstance(result, dict) or not isinstance(result.get("html"), str):
+            raise ValueError(f"toLightweightHtml returned an unexpected value: {result!r}")
+        skipped = [str(name) for name in result.get("skippedLayers") or []]
+        if skipped:
+            warnings.warn(
+                "The lightweight page leaves out layers it cannot draw: "
+                + ", ".join(skipped)
+                + ". Use to_html(mode='iframe') to keep them.",
+                stacklevel=3,
+            )
+        unclustered = [str(name) for name in result.get("unclusteredLayers") or []]
+        if unclustered:
+            warnings.warn(
+                "The lightweight page draws these clustered point layers as individual points: "
+                + ", ".join(unclustered)
+                + ".",
+                stacklevel=3,
+            )
+        html = result["html"]
         if path is not None:
             out = pathlib.Path(path).expanduser()
             out.parent.mkdir(parents=True, exist_ok=True)

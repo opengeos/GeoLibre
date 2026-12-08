@@ -788,6 +788,56 @@ def test_to_html_writes_path(m, tmp_path):
     assert "<iframe" in text
 
 
+def _reply_with(m, monkeypatch, value):
+    """Stub ``m.request`` to record the call and return ``value``."""
+    calls = []
+
+    def fake_request(method, params=None, *, timeout=10.0):
+        calls.append((method, params, timeout))
+        return value
+
+    monkeypatch.setattr(m, "request", fake_request)
+    return calls
+
+
+def test_to_html_maplibre_asks_the_displayed_map(m, monkeypatch):
+    calls = _reply_with(
+        m, monkeypatch, {"html": "<!DOCTYPE html><title>P</title>", "skippedLayers": []}
+    )
+    html = m.to_html(mode="maplibre", title="Padova", timeout=5)
+    assert html == "<!DOCTYPE html><title>P</title>"
+    assert calls == [("toLightweightHtml", {"title": "Padova"}, 5)]
+
+
+def test_to_html_maplibre_writes_path_and_warns_on_skipped_layers(m, monkeypatch, tmp_path):
+    _reply_with(m, monkeypatch, {"html": "<!DOCTYPE html>", "skippedLayers": ["Tiles", "DEM"]})
+    out = tmp_path / "nested" / "light.html"
+    with pytest.warns(UserWarning, match="Tiles, DEM"):
+        assert m.to_html(str(out), mode="maplibre") is None
+    assert out.read_text(encoding="utf-8") == "<!DOCTYPE html>"
+
+
+def test_to_html_maplibre_warns_on_unclustered_layers(m, monkeypatch):
+    _reply_with(
+        m,
+        monkeypatch,
+        {"html": "<!DOCTYPE html>", "skippedLayers": [], "unclusteredLayers": ["Services"]},
+    )
+    with pytest.warns(UserWarning, match="individual points: Services"):
+        m.to_html(mode="maplibre")
+
+
+def test_to_html_maplibre_rejects_an_unexpected_reply(m, monkeypatch):
+    _reply_with(m, monkeypatch, "not a page")
+    with pytest.raises(ValueError, match="unexpected value"):
+        m.to_html(mode="maplibre")
+
+
+def test_to_html_rejects_an_unknown_mode(m):
+    with pytest.raises(ValueError, match="mode must be"):
+        m.to_html(mode="leaflet")
+
+
 def test_to_html_app_url_query_separator(m):
     # An app_url that already carries a query string must keep parsing, so the
     # embed flag is appended with "&", not a second "?".

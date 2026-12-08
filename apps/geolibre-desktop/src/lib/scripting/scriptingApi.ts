@@ -37,6 +37,8 @@ import { parameterKind } from "../whitebox-param-kind";
 import { canUseLayerForParameter, fetchLayerBytes } from "../whitebox-layer-inputs";
 import { createAppAPI } from "../../hooks/usePlugins";
 import { buildModelToolCatalog } from "../model-tool-catalog";
+import { buildProjectSnapshot } from "../build-project-snapshot";
+import { buildProjectLightweightHtml } from "../lightweight-html-project";
 import {
   SCRIPT_MAP_CONTROL_EVENT,
   SCRIPTABLE_MAP_CONTROLS,
@@ -861,6 +863,14 @@ export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers 
       const engine = getController();
       if (!engine) throw new Error("The map is not ready yet");
       return imageBlobToDataUrl(await engine.captureImage());
+    },
+    // The lightweight HTML page of the current project (Project > Export >
+    // Export as lightweight HTML), for Python's `to_html(mode="maplibre")`.
+    toLightweightHtml: async (params) => {
+      const project = buildProjectSnapshot(controllerRefFrom(getController));
+      const title =
+        typeof params.title === "string" && params.title.trim() ? params.title : project.name;
+      return buildProjectLightweightHtml(project, title);
     },
   };
   return handlers;
