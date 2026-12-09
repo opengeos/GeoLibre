@@ -431,10 +431,7 @@ describe("desktop S3 signer native protocol resolution and web fallback", () => 
       });
 
       await openProjectFromUrlForPlugin("s3://private-projects/dir/map.geolibre.json");
-      assert.equal(
-        fetchedUrl,
-        `geolibre-s3://localhost/object/${SAMPLE_HANDLE}/map.geolibre.json`,
-      );
+      assert.equal(fetchedUrl, `geolibre-s3://localhost/object/${SAMPLE_HANDLE}/map.geolibre.json`);
       assert.equal(rememberedArg, null);
     } finally {
       useAppStore.setState({ loadProject: originalLoadProject });
