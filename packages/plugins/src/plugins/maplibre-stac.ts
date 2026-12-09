@@ -94,6 +94,12 @@ import {
   type StacRenderSpec,
 } from "./stac-render";
 import { pointCloudsOf } from "./stac-pointclouds";
+import { RASTER_MOSAIC_METADATA_KEY, rasterMosaicFile } from "./raster-mosaic-manifest";
+import {
+  virtualMosaicKeys,
+  virtualMosaicManifest,
+  virtualMosaicStyle,
+} from "./stac-virtual-mosaic";
 import {
   canDownloadToFolder,
   clampParallelDownloads,
@@ -283,6 +289,7 @@ export interface StacLabels {
   mosaicNoScenes: (name: string) => string;
   mosaicAdded: (count: number, name: string) => string;
   mosaicTruncated: (count: number) => string;
+  mosaicFiles: string;
   pointClouds: string;
   pointCloudsHint: string;
   pointCloudsNone: string;
@@ -451,6 +458,7 @@ let labels: StacLabels = {
     `Added a mosaic of ${count} ${count === 1 ? "scene" : "scenes"}: ${name}.`,
   mosaicTruncated: (count) =>
     count === 1 ? "Only the first scene was used." : `Only the first ${count} scenes were used.`,
+  mosaicFiles: "Files as they are",
   pointClouds: "Load point clouds",
   pointCloudsHint: "Stream the point clouds of the selected results, or all if none is selected",
   pointCloudsNone: "None of the results has a point cloud that can be loaded.",
@@ -1481,6 +1489,53 @@ async function addPointCloudSet(
   return { layerIds, ...(groupId ? { groupId } : {}), failed, skipped };
 }
 
+/** Whether a tile can be listed in a saved mosaic: a signed address would expire. */
+function unsignedTile(connection: StacConnection | null) {
+  return (item: StacItem, asset: StacAsset): boolean =>
+    !!connection && !assetAccess(connection, item, asset.href);
+}
+
+/**
+ * Adds one asset of several items, drawn as it is, as one raster layer that opens each file only
+ * while it is in view. The tile list is kept on the layer so a saved project can rebuild it.
+ *
+ * @param connection - The catalog the items came from.
+ * @param items - The results.
+ * @param key - The asset to take from each.
+ * @param signal - Cancels the reads that choose the first style.
+ * @returns How many files the layer draws.
+ * @throws When the renderer is not MapLibre, or no item can be part of the mosaic.
+ */
+async function addFileMosaic(
+  connection: StacConnection,
+  items: readonly StacItem[],
+  key: string,
+  signal?: AbortSignal,
+): Promise<number> {
+  const app = appRef;
+  // engine-audit-allow: getMap-mapbox -- detects MapLibre; the choice is hidden on Mapbox
+  if (!app?.getMap?.()) throw new Error(labels.renderNeedsMapLibre);
+  const manifest = virtualMosaicManifest(items, key, itemBbox, unsignedTile(connection));
+  const count = manifest.features.length;
+  if (!count) throw new Error(labels.mosaicNoScenes(key));
+  const style = await virtualMosaicStyle(manifest, signal);
+  signal?.throwIfAborted();
+  const { addRasterToMap } = await import("./maplibre-raster");
+  const layerId = await addRasterToMap(app, rasterMosaicFile(manifest), {
+    name: `${labels.mosaic}: ${key} (${count})`,
+    ...(style ? { state: style } : {}),
+    signal,
+  });
+  const layer = useAppStore.getState().layers.find((candidate) => candidate.id === layerId);
+  if (layer) {
+    const { localBytesUrl: _tileList, ...metadata } = layer.metadata;
+    useAppStore.getState().updateLayer(layerId, {
+      metadata: { ...metadata, [RASTER_MOSAIC_METADATA_KEY]: manifest },
+    });
+  }
+  return count;
+}
+
 /** What {@link addMosaic} made. */
 export interface StacMosaicResult {
   layerId: string;
@@ -2289,7 +2344,10 @@ function buildPanel(container: HTMLElement): () => void {
       for (const name of availableCombinations(bands)) combinations.add(name);
       for (const name of availableIndices(bands)) indices.add(name);
     }
-    mosaicSelect.hidden = items.length < 2 || (!combinations.size && !indices.size);
+    // engine-audit-allow: getMap-mapbox -- the raster control's mosaics are MapLibre only
+    const files = appRef?.getMap?.() ? virtualMosaicKeys(items, unsignedTile(connection)) : [];
+    mosaicSelect.hidden =
+      items.length < 2 || (!combinations.size && !indices.size && !files.length);
     if (mosaicSelect.hidden) return;
     const placeholder = el("option", labels.mosaic);
     placeholder.value = "";
@@ -2297,6 +2355,7 @@ function buildPanel(container: HTMLElement): () => void {
     for (const [title, kind, names] of [
       [labels.groupCombinations, "combination", combinations],
       [labels.groupIndices, "index", indices],
+      [labels.mosaicFiles, "asset", new Set(files)],
     ] as const) {
       if (!names.size) continue;
       const optgroup = el("optgroup");
@@ -2747,14 +2806,24 @@ function buildPanel(container: HTMLElement): () => void {
       setDisabled(pointCloudButton, false);
     }
   });
-  mosaicSelect.addEventListener("change", () => {
+  mosaicSelect.addEventListener("change", async () => {
     const [kind, ...rest] = mosaicSelect.value.split(":");
     const name = rest.join(":");
     mosaicSelect.value = "";
-    if (!name || (kind !== "combination" && kind !== "index")) return;
+    if (!name || (kind !== "combination" && kind !== "index" && kind !== "asset")) return;
     setStatus(labels.adding(name));
     try {
       if (!connection) throw new Error(labels.addFailed);
+      if (kind === "asset") {
+        mosaicSelect.disabled = true;
+        try {
+          const count = await addFileMosaic(connection, actionItems(), name, controller.signal);
+          setStatus(labels.mosaicAdded(count, name));
+        } finally {
+          mosaicSelect.disabled = false;
+        }
+        return;
+      }
       // The list is already in the order the user sorted it, so the first scene is on top.
       const made = addMosaic(connection, actionItems(), { kind, name });
       const note = made.truncated ? ` ${labels.mosaicTruncated(made.scenes)}` : "";

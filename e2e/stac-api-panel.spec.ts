@@ -431,6 +431,14 @@ test("Mosaic results draws every result that has the bands as one layer", async 
   await expect(mosaic).toBeHidden();
   await page.getByRole("checkbox", { name: "Select scene-old" }).check();
 
+  // The files themselves can be mosaicked too, whatever their bands.
+  await expect(mosaic.locator('optgroup[label="Files as they are"] option')).toHaveText([
+    "red",
+    "green",
+    "blue",
+    "nir",
+  ]);
+
   await mosaic.selectOption({ label: "NDVI (vegetation)" });
   await expect(page.getByText(/Added a mosaic of 2 scenes/)).toBeVisible();
   const layers = page.getByRole("complementary", { name: "Layers" });

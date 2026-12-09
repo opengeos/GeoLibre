@@ -41,6 +41,7 @@ import {
   unwireRasterStoreSync,
   wireRasterStoreSync,
 } from "./raster-layer-sync";
+import { rasterMosaicFile, rasterMosaicOf } from "./raster-mosaic-manifest";
 import {
   activateRasterClassification,
   disposeAllRasterClassification,
@@ -1078,6 +1079,13 @@ async function readLocalRasterFiles(control: RasterControl): Promise<Map<string,
     if (!isRasterControlStoreLayer(layer)) continue;
     if (control.getRaster(layer.id)) continue;
     if (typeof layer.source.url === "string" && layer.source.url) continue;
+    // A virtual mosaic replays from its saved tile list. It has to be a File: the control tells a
+    // mosaic from a GeoTIFF by name, which a blob URL does not have.
+    const mosaic = rasterMosaicOf(layer.metadata);
+    if (mosaic) {
+      files.set(layer.id, rasterMosaicFile(mosaic));
+      continue;
+    }
     const bytesUrl = layer.metadata.localBytesUrl;
     if (typeof bytesUrl === "string" && bytesUrl.startsWith("blob:")) {
       files.set(layer.id, bytesUrl);
@@ -1334,6 +1342,8 @@ function createRasterControl(
     const layerId = event.layerId;
     const info = control.getRaster(layerId);
     if (!info || info.memberUrls || info.source.kind !== "file") return;
+    // A mosaic's file is a tile list, not a GeoTIFF with overviews to check.
+    if (/\.json$/i.test(info.source.fileName)) return;
     const bytesUrl = info.source.objectUrl;
     void (async () => {
       const { fromBlob } = await import("geotiff");

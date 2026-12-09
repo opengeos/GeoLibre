@@ -79,6 +79,7 @@ export function buildStacLabels(t: TFunction, i18n: Pick<I18n, "t">): Partial<St
     mosaicHint: t("stacPlugin.mosaicHint"),
     mosaicNoScenes: (name) => t("stacPlugin.mosaicNoScenes", { name }),
     mosaicAdded: (count, name) => t("stacPlugin.mosaicAdded", { count, name }),
+    mosaicFiles: t("stacPlugin.mosaicFiles"),
     pointClouds: t("stacPlugin.pointClouds"),
     pointCloudsHint: t("stacPlugin.pointCloudsHint"),
     pointCloudsNone: t("stacPlugin.pointCloudsNone"),
