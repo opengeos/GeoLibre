@@ -149,9 +149,11 @@ export class MapControllerBase {
     return this.getBasemapStyleLayers().map((layer) => layer.id);
   }
 
-  protected getBasemapStyleLayers(): maplibregl.LayerSpecification[] {
+  protected getBasemapStyleLayers(
+    styleLayers?: readonly maplibregl.LayerSpecification[],
+  ): maplibregl.LayerSpecification[] {
     if (!this.isStyleReady() || !this.map) return [];
-    const map = this.map;
+    const layers = styleLayers ?? this.map.getStyle().layers ?? [];
 
     const userStyleLayerIds = new Set(
       this.syncedLayers.flatMap((layer) => this.getCandidateStyleLayers(layer).map(({ id }) => id)),
@@ -173,7 +175,7 @@ export class MapControllerBase {
     );
     const nonBasemapStyleLayerIds = new Set(NON_BASEMAP_STYLE_LAYER_IDS);
 
-    return (map.getStyle().layers ?? []).filter(
+    return layers.filter(
       (layer) =>
         !userStyleLayerIds.has(layer.id) &&
         !nonBasemapStyleLayerIds.has(layer.id) &&

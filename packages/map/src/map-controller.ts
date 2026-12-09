@@ -195,9 +195,10 @@ export class MapController extends MapControllerHighlight implements MapEngine {
       // loading, the DEM source didn't exist yet and auto-enable was deferred;
       // now that the source is in, turn terrain on so the toggle isn't dropped.
       if (this.terrainEnablePending) this.autoEnableTerrain();
-      this.applyBasemapVisibility();
-      this.applyBasemapOpacity();
-      this.applyBasemapLabelLanguage();
+      const styleLayers = this.map?.getStyle().layers ?? [];
+      this.applyBasemapVisibility(styleLayers);
+      this.applyBasemapOpacity(styleLayers);
+      this.applyBasemapLabelLanguage(styleLayers);
       this.setBlankBackgroundColor(this.blankBackgroundColor);
       this.addLayerControl();
       this.restoreHighlight();
@@ -370,6 +371,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     this.basemapOriginalTextFields.clear();
     this.abortPendingMapboxStyle();
     this.removeClusterZoomListener();
+    this.removeBasemapOcclusionZoomListener();
     this.removePendingNativeFilterListener();
     this.selectionDragGuardDispose?.();
     this.selectionDragGuardDispose = null;
