@@ -460,6 +460,7 @@ class TenantConnectionPool:
         max_total: int = DEFAULT_DB_POOL_MAX_TOTAL,
         idle_ttl_seconds: float = DEFAULT_DB_POOL_IDLE_TTL_SECS,
         is_healthy: Optional[Callable[[Any], bool]] = None,
+        probe_on_checkout: Optional[Callable[[Any], bool]] = None,
         reset_conn: Optional[Callable[[Any], None]] = None,
         close_conn: Optional[Callable[[Any], None]] = None,
         clock: Callable[[], float] = time.monotonic,
@@ -468,6 +469,7 @@ class TenantConnectionPool:
         self.max_total = max(0, int(max_total))
         self.idle_ttl_seconds = max(0.0, float(idle_ttl_seconds))
         self._is_healthy = is_healthy
+        self._probe_on_checkout = probe_on_checkout
         self._reset_conn = reset_conn
         self._close_conn = close_conn or (lambda conn: conn.close())
         self._clock = clock
@@ -532,42 +534,56 @@ class TenantConnectionPool:
     ) -> Any:
         """Check out a healthy connection for ``(tenant_id, connection_key)`` or create one."""
         bucket_key = (tenant_id, connection_key)
-        to_close: list[Any] = []
-        chosen: Any = None
-        now = self._clock()
+        while True:
+            to_close: list[Any] = []
+            candidate: Any = None
+            now = self._clock()
 
-        with self._lock:
-            to_close.extend(self._evict_expired_locked(now))
-            bucket = self._buckets.get(bucket_key)
-            while bucket:
-                entry = bucket.pop()
-                self._total_idle -= 1
-                if not bucket:
-                    self._buckets.pop(bucket_key, None)
-                # Structural tenant isolation invariant.
-                if entry.tenant_id != tenant_id or entry.connection_key != connection_key:
-                    to_close.append(entry.conn)
-                    continue
-                if self._is_healthy is not None:
-                    try:
-                        healthy = bool(self._is_healthy(entry.conn))
-                    except Exception:  # noqa: BLE001
-                        healthy = False
-                    if not healthy:
+            with self._lock:
+                to_close.extend(self._evict_expired_locked(now))
+                bucket = self._buckets.get(bucket_key)
+                while bucket:
+                    entry = bucket.pop()
+                    self._total_idle -= 1
+                    if not bucket:
+                        self._buckets.pop(bucket_key, None)
+                    # Structural tenant isolation invariant.
+                    if entry.tenant_id != tenant_id or entry.connection_key != connection_key:
                         to_close.append(entry.conn)
                         continue
-                chosen = entry.conn
+                    if self._is_healthy is not None:
+                        try:
+                            healthy = bool(self._is_healthy(entry.conn))
+                        except Exception:  # noqa: BLE001
+                            healthy = False
+                        if not healthy:
+                            to_close.append(entry.conn)
+                            continue
+                    candidate = entry.conn
+                    break
+                if candidate is None:
+                    self._misses += 1
+
+            for conn in to_close:
+                self._safe_close(conn)
+
+            if candidate is None:
+                return factory()
+
+            # Run any network liveness probe outside self._lock so a dropped or
+            # slow socket never blocks other tenants.
+            if self._probe_on_checkout is not None:
+                try:
+                    alive = bool(self._probe_on_checkout(candidate))
+                except Exception:  # noqa: BLE001
+                    alive = False
+                if not alive:
+                    self._safe_close(candidate)
+                    continue
+
+            with self._lock:
                 self._hits += 1
-                break
-            if chosen is None:
-                self._misses += 1
-
-        for conn in to_close:
-            self._safe_close(conn)
-
-        if chosen is not None:
-            return chosen
-        return factory()
+            return candidate
 
     def release(
         self,

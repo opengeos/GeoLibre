@@ -391,3 +391,32 @@ def test_pool_config_from_env_parses_and_falls_back(monkeypatch) -> None:
     )
     monkeypatch.delenv("GEOLIBRE_DB_POOL_MAX_TOTAL")
     assert pool_config_from_env()[1] == DEFAULT_DB_POOL_MAX_TOTAL
+
+
+def test_tenant_connection_pool_discards_failed_checkout_probe() -> None:
+    from geolibre_server.app.db_common import TenantConnectionPool
+
+    class _Conn:
+        def __init__(self, alive: bool) -> None:
+            self.alive = alive
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    conns = [_Conn(True), _Conn(True)]
+    pool = TenantConnectionPool(
+        probe_on_checkout=lambda c: c.alive,
+    )
+    key = TenantConnectionPool.hash_key("dsn")
+
+    with pool.connection("t1", key, lambda: conns[0]) as first:
+        assert first is conns[0]
+    conns[0].alive = False
+
+    with pool.connection("t1", key, lambda: conns[1]) as second:
+        assert second is conns[1]
+    assert conns[0].closed
+    assert pool.stats()["hits"] == 0
+    assert pool.stats()["misses"] == 2
+    pool.close_all()

@@ -224,6 +224,12 @@ image). Mount your files there:
 docker run --rm -p 8080:80 -v "$PWD/data:/data" ghcr.io/opengeos/geolibre:latest
 ```
 
+The bundled sidecar drops privileges to the unprivileged `geolibre` user
+(uid/gid `1000`, overridable via `GEOLIBRE_SIDECAR_USER`), so host directories
+bind-mounted at `/data` for conversion outputs must be writable by uid/gid
+`1000` (for example `chown -R 1000:1000 ./data` on an existing root-owned
+directory). Read-only mounts still work for read-only inputs.
+
 The sidecar's PostGIS endpoints are gated the same way: they refuse every
 destination until `GEOLIBRE_POSTGIS_HOSTS` lists the allowed databases, so that
 a caller reaching the image cannot aim them at hosts only the container can

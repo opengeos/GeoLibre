@@ -95,7 +95,7 @@ _IMPORT_PROBE_CACHE_LOCK = threading.Lock()
 _IMPORT_PROBE_CACHE: dict[tuple[str, str], tuple[float, str | None]] = {}
 _IMPORT_PROBE_TTL_SECS = 60.0
 _MODULE_IMPORT_CACHE_LOCK = threading.Lock()
-_MODULE_IMPORT_CACHE: dict[str, str | None] = {}
+_MODULE_IMPORT_CACHE: dict[str, tuple[float, str | None]] = {}
 
 
 class RuntimeBootstrapError(RuntimeError):
@@ -395,10 +395,10 @@ def _uv_executable() -> str:
 
 
 def _normalize_python_probe_key(python_executable: str) -> str:
-    try:
-        return str(Path(python_executable).expanduser().resolve())
-    except OSError:
-        return python_executable
+    # Preserve symlinks: virtualenv bin/python binaries are typically symlinks
+    # to the base interpreter, so Path.resolve() would collapse distinct venvs
+    # onto the same cache key.
+    return os.path.abspath(os.path.expanduser(python_executable))
 
 
 def probe_python_import(
@@ -484,17 +484,19 @@ def module_import_error(module_name: str, *, use_cache: bool = True) -> str | No
     """Return the import error for *module_name*, or ``None`` if importable.
 
     Honors ``sys.modules[module_name] = None`` test injections without poisoning
-    the cache, and caches steady-state import results across repeated status
-    probes.
+    the cache, and caches negative import results for :data:`_IMPORT_PROBE_TTL_SECS`
+    seconds across repeated status probes.
     """
     if module_name in sys.modules:
         if sys.modules[module_name] is None:
             return f"import of {module_name} halted; None in sys.modules"
         return None
+    now = monotonic()
     if use_cache:
         with _MODULE_IMPORT_CACHE_LOCK:
-            if module_name in _MODULE_IMPORT_CACHE:
-                return _MODULE_IMPORT_CACHE[module_name]
+            cached = _MODULE_IMPORT_CACHE.get(module_name)
+            if cached is not None and (now - cached[0]) < _IMPORT_PROBE_TTL_SECS:
+                return cached[1]
     try:
         importlib.import_module(module_name)
         err: str | None = None
@@ -502,7 +504,7 @@ def module_import_error(module_name: str, *, use_cache: bool = True) -> str | No
         err = str(exc)
     if use_cache:
         with _MODULE_IMPORT_CACHE_LOCK:
-            _MODULE_IMPORT_CACHE[module_name] = err
+            _MODULE_IMPORT_CACHE[module_name] = (monotonic(), err)
     return err
 
 

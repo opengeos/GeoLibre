@@ -490,10 +490,16 @@ def test_job_manager_sse_stream_delivers_live_events_heartbeats_and_cleans_up() 
     events, saw_heartbeat = asyncio.run(_collect())
     assert saw_heartbeat is True
     assert events[0][0] == "snapshot"
-    assert any(ev == "status" and data["status"] == "running" for ev, data in events)
-    assert any(ev == "progress" and "step 1/2" in data["messages"] for ev, data in events)
+    assert "messages" in events[0][1]
+    status_events = [data for ev, data in events if ev == "status"]
+    assert any(data["status"] == "running" and "messages" not in data for data in status_events)
+    progress_events = [data for ev, data in events if ev == "progress"]
+    assert any(
+        data.get("message") == "step 1/2" and "messages" not in data for data in progress_events
+    )
     assert events[-1][0] == "complete"
     assert events[-1][1]["status"] == "succeeded"
+    assert events[-1][1]["messages"] == ["step 1/2", "step 2/2"]
     assert events[-1][1]["result"] == {"ok": True}
     # Subscriber is cleanly removed after stream completion.
     assert manager.subscriber_count(job.id) == 0
@@ -609,3 +615,41 @@ def test_sse_job_stream_endpoints_enforce_tenant_isolation() -> None:
         with whitebox._JOB_MANAGER.lock:
             whitebox._JOB_MANAGER.jobs.pop(wb_job.id, None)
             whitebox._JOB_MANAGER.job_owners.pop(wb_job.id, None)
+
+
+def test_sse_endpoint_returns_http_429_eagerly_when_subscriber_cap_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    from geolibre_server.app import conversion
+    from geolibre_server.app.main import app
+
+    now = "2026-01-01T00:00:00+00:00"
+    running_job = JobState(
+        id="conv-sse-cap", status="running", tool_id="cog", created_at=now, updated_at=now
+    )
+    monkeypatch.setattr(conversion._JOB_MANAGER, "max_subscribers_per_job", 1)
+    dummy_loop = asyncio.new_event_loop()
+    dummy_queue: asyncio.Queue = asyncio.Queue()
+    with conversion._JOB_MANAGER.lock:
+        conversion._JOB_MANAGER.jobs[running_job.id] = running_job
+        conversion._JOB_MANAGER.job_owners[running_job.id] = "tenant-a"
+        conversion._JOB_MANAGER._subscribers[running_job.id] = [(dummy_loop, dummy_queue)]
+    try:
+        client = TestClient(app)
+        resp = client.get(
+            f"/conversion/jobs/{running_job.id}/stream",
+            headers={"X-GeoLibre-Tenant": "tenant-a"},
+        )
+        assert resp.status_code == 429
+        assert "Too many active progress stream subscribers" in resp.json()["detail"]
+    finally:
+        dummy_loop.close()
+        with conversion._JOB_MANAGER.lock:
+            conversion._JOB_MANAGER._subscribers.pop(running_job.id, None)
+            conversion._JOB_MANAGER.jobs.pop(running_job.id, None)
+            conversion._JOB_MANAGER.job_owners.pop(running_job.id, None)

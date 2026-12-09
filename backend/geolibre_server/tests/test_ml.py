@@ -41,7 +41,7 @@ class _FakeAsyncClient:
     async def __aexit__(self, *args):
         return False
 
-    async def post(self, url, content=None, headers=None):
+    async def post(self, url, content=None, headers=None, timeout=None):
         # _forward_segment streams the body as an async generator; consume it so
         # assertions can inspect the forwarded bytes.
         if hasattr(content, "__aiter__"):
@@ -52,7 +52,7 @@ class _FakeAsyncClient:
         _FakeHttpx.calls.append(("POST", url, content, headers))
         return _FakeResp(content=b'{"type": "FeatureCollection", "features": []}')
 
-    async def get(self, url):
+    async def get(self, url, timeout=None):
         _FakeHttpx.calls.append(("GET", url))
         return _FakeResp()
 
@@ -305,7 +305,7 @@ def test_segment_releases_slot_after_upstream_failure(monkeypatch):
             async def __aexit__(self, *a):
                 return False
 
-            async def post(self, url, content=None, headers=None):
+            async def post(self, url, content=None, headers=None, timeout=None):
                 if hasattr(content, "__aiter__"):
                     async for _ in content:
                         pass

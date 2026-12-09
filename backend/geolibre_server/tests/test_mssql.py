@@ -1746,7 +1746,9 @@ def test_mssql_saved_views_list_read_and_write_enforcement(monkeypatch):
         assert conn_ok.committed is True
         assert any("UPDATE [dbo].[parcels] SET" in sql and "AND ((" in sql for sql, _ in write_sql)
         assert any(
-            "INSERT INTO [dbo].[parcels]" in sql and "OUTPUT INSERTED.[id]" in sql
+            "DECLARE @inserted_keys TABLE ([pk] int);" in sql
+            and "OUTPUT INSERTED.[id] INTO @inserted_keys([pk])" in sql
+            and "SET NOCOUNT OFF; SELECT [pk] FROM @inserted_keys;" in sql
             for sql, _ in write_sql
         )
         assert any("CASE WHEN (" in sql for sql, _ in write_sql)
@@ -1837,3 +1839,47 @@ def test_mssql_connection_pool_isolates_tenants_and_closes_on_disconnect(monkeyp
     assert c1.closed and not cb.closed
     mssql.close_mssql_pool()
     assert cb.closed
+
+
+def test_mssql_pool_discards_dropped_socket_on_checkout(monkeypatch):
+    mssql.close_mssql_pool()
+    created: list[FakeConnection] = []
+
+    class _FactoryPyodbc:
+        Error = FakePyodbcError
+
+        @staticmethod
+        def connect(*_args, **_kwargs):
+            conn = FakeConnection()
+            created.append(conn)
+            return conn
+
+    monkeypatch.setattr(mssql, "_import_pyodbc", lambda: _FactoryPyodbc)
+    sess = mssql._Session("cs-probe", None, None, (), time.monotonic(), tenant_id="tenant-a")
+
+    with mssql._connection(sess) as c1:
+        pass
+    assert not c1.closed
+
+    # Simulate a server-side dropped socket where pyodbc `.closed` is still False
+    # but SELECT 1 fails on checkout.
+    def _dead_socket(sql, _params):
+        if sql == "SELECT 1":
+            raise FakePyodbcError("Communication link failure")
+
+    c1.execute_hook = _dead_socket
+    with mssql._connection(sess) as c2:
+        assert c2 is not c1
+    assert c1.closed
+    assert len(created) == 2
+    mssql.close_mssql_pool()
+
+
+def test_tsql_pk_table_var_type_mappings():
+    assert mssql._tsql_pk_table_var_type("int") == "int"
+    assert mssql._tsql_pk_table_var_type("uniqueidentifier") == "uniqueidentifier"
+    assert mssql._tsql_pk_table_var_type("nvarchar") == "nvarchar(4000)"
+    assert mssql._tsql_pk_table_var_type("varchar") == "varchar(8000)"
+    assert mssql._tsql_pk_table_var_type("varbinary") == "varbinary(8000)"
+    assert mssql._tsql_pk_table_var_type("datetime2") == "datetime2(7)"
+    assert mssql._tsql_pk_table_var_type("decimal") is None

@@ -98,6 +98,22 @@ def _mssql_conn_healthy(conn: Any) -> bool:
     return not getattr(conn, "closed", False)
 
 
+def _mssql_conn_probe(conn: Any) -> bool:
+    """Verify a checked-out ODBC connection is still live before handing it to a caller."""
+    if getattr(conn, "closed", False):
+        return False
+    # pyodbc's `.closed` flag only reflects local close() calls, not server-side
+    # idle disconnects or dropped sockets, so probe the connection before reuse.
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+            cur.fetchall()
+        conn.rollback()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _mssql_conn_reset(conn: Any) -> None:
     rollback = getattr(conn, "rollback", None)
     if rollback is not None:
@@ -111,6 +127,7 @@ def _build_mssql_pool() -> TenantConnectionPool:
         max_total=max_total,
         idle_ttl_seconds=idle_ttl,
         is_healthy=_mssql_conn_healthy,
+        probe_on_checkout=_mssql_conn_probe,
         reset_conn=_mssql_conn_reset,
     )
 
@@ -646,6 +663,36 @@ def mssql_disconnect(request: MssqlSessionRequest) -> dict[str, bool]:
     if removed is not None:
         _MSSQL_POOL.close_key(removed.tenant_id, removed.pool_key)
     return {"ok": True}
+
+
+def _tsql_pk_table_var_type(sql_type: str) -> Optional[str]:
+    """Return a lossless T-SQL table-variable column type for *sql_type*, or None."""
+    normalized = sql_type.lower()
+    if normalized in {
+        "int",
+        "bigint",
+        "smallint",
+        "tinyint",
+        "uniqueidentifier",
+        "date",
+        "datetime",
+        "smalldatetime",
+        "float",
+        "real",
+        "money",
+        "smallmoney",
+        "bit",
+    }:
+        return normalized
+    if normalized in {"datetime2", "datetimeoffset", "time"}:
+        return f"{normalized}(7)"
+    if normalized in {"nvarchar", "nchar"}:
+        return "nvarchar(4000)"
+    if normalized in {"varchar", "char"}:
+        return "varchar(8000)"
+    if normalized in {"varbinary", "binary"}:
+        return "varbinary(8000)"
+    return None
 
 
 def _q(name: str) -> str:
@@ -1495,12 +1542,35 @@ def mssql_write(request: MssqlWriteRequest) -> dict[str, Any]:
                     [geom_expr] + ["?"] * (len(params) - (1 if change.geometry is not None else 0))
                 )
                 if view is not None:
-                    cur.execute(
-                        f"INSERT INTO {table} ({cols_sql}) OUTPUT INSERTED.{_q(pk)} "
-                        f"VALUES ({vals_sql})",
-                        params,
-                    )
-                    returned = cur.fetchone()
+                    pk_var_type = _tsql_pk_table_var_type(types.get(pk, ""))
+                    if pk_var_type is not None:
+                        # OUTPUT ... INTO a table variable works even when the
+                        # target table has enabled triggers (bare OUTPUT without
+                        # INTO fails with SQL Server error 334). SET NOCOUNT ON
+                        # suppresses the INSERT rowcount result set so pyodbc's
+                        # fetchone() reads the final SELECT, and SET NOCOUNT OFF
+                        # restores normal rowcount reporting for later statements.
+                        cur.execute(
+                            f"DECLARE @inserted_keys TABLE ([pk] {pk_var_type}); "
+                            "SET NOCOUNT ON; "
+                            f"INSERT INTO {table} ({cols_sql}) "
+                            f"OUTPUT INSERTED.{_q(pk)} INTO @inserted_keys([pk]) "
+                            f"VALUES ({vals_sql}); "
+                            "SET NOCOUNT OFF; "
+                            "SELECT [pk] FROM @inserted_keys;",
+                            params,
+                        )
+                        returned = cur.fetchone()
+                    elif change.key is not None:
+                        cur.execute(f"INSERT INTO {table} ({cols_sql}) VALUES ({vals_sql})", params)
+                        returned = (_bind_value(change.key, types[pk]),)
+                    else:
+                        cur.execute(
+                            f"INSERT INTO {table} ({cols_sql}) OUTPUT INSERTED.{_q(pk)} "
+                            f"VALUES ({vals_sql})",
+                            params,
+                        )
+                        returned = cur.fetchone()
                     if returned is None:
                         raise HTTPException(
                             403,

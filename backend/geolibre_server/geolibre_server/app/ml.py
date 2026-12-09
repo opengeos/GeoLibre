@@ -31,7 +31,6 @@ is missing, and the work endpoints return 503.
 from __future__ import annotations
 
 import asyncio
-import inspect
 import logging
 import os
 import shlex
@@ -105,17 +104,6 @@ _sync_client_state: dict[str, Any] = {"httpx": None, "client": None}
 _async_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[Any, Any]] = (
     weakref.WeakKeyDictionary()
 )
-
-
-def _callable_accepts_timeout(fn: Any) -> bool:
-    """Return True if *fn* accepts a ``timeout`` keyword argument."""
-    try:
-        sig = inspect.signature(fn)
-    except (TypeError, ValueError):
-        return True
-    if "timeout" in sig.parameters:
-        return True
-    return any(param.kind is inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values())
 
 
 def _get_sync_client(httpx: Any) -> Any:
@@ -487,10 +475,7 @@ async def _forward_get(path: str):
     base = await _resolve_base()
     try:
         client = _get_async_client(httpx)
-        get_kwargs: dict[str, Any] = {}
-        if _callable_accepts_timeout(client.get):
-            get_kwargs["timeout"] = _GET_TIMEOUT_SECS
-        resp = await client.get(f"{base}{path}", **get_kwargs)
+        resp = await client.get(f"{base}{path}", timeout=_GET_TIMEOUT_SECS)
     except httpx.HTTPError as exc:
         logger.warning(
             "samgeo-api GET %s failed: %s",
@@ -571,10 +556,12 @@ async def _forward_segment(request: Request, path: str) -> Response:
 
         try:
             client = _get_async_client(httpx)
-            post_kwargs: dict[str, Any] = {"content": _body_iter(), "headers": headers}
-            if _callable_accepts_timeout(client.post):
-                post_kwargs["timeout"] = _PROXY_TIMEOUT_SECS
-            resp = await client.post(f"{base}{path}", **post_kwargs)
+            resp = await client.post(
+                f"{base}{path}",
+                content=_body_iter(),
+                headers=headers,
+                timeout=_PROXY_TIMEOUT_SECS,
+            )
         except httpx.HTTPError as exc:
             logger.warning(
                 "samgeo-api POST %s failed: %s",
