@@ -146,8 +146,11 @@ describe("searchCrsRegistry", () => {
       "EPSG:3857",
       "EPSG:4326",
     ]);
-    // `epsg` alone, with no colon or digit, is still an ordinary word.
-    assert.deepEqual(searchCrsRegistry(registry, { text: "epsg" }), []);
+    // A bare word filters too, rather than matching nothing.
+    assert.deepEqual(ids(searchCrsRegistry(registry, { text: "esri web" })), ["ESRI:102100"]);
+    assert.ok(searchCrsRegistry(registry, { text: "epsg" }).every((r) => r.authority === "EPSG"));
+    // A longer word is not a prefix.
+    assert.deepEqual(searchCrsRegistry(registry, { text: "epsgx" }), []);
   });
 
   it("filters by kind and authority", () => {
@@ -181,13 +184,13 @@ describe("searchCrsRegistry", () => {
 
 describe("boundsContain", () => {
   const chathamBox = [172.5, -45, -175, -42] as const;
+
   it("handles a box that crosses the antimeridian and an unwrapped longitude", () => {
-    const chatham = [172.5, -45, -175, -42] as const;
-    assert.equal(boundsContain(chatham, 179, -43), true);
-    assert.equal(boundsContain(chatham, -178, -43), true);
-    assert.equal(boundsContain(chatham, 182, -43), true); // 182° is -178°
-    assert.equal(boundsContain(chatham, 0, -43), false);
-    assert.equal(boundsContain(chatham, 179, -10), false);
+    assert.equal(boundsContain(chathamBox, 179, -43), true);
+    assert.equal(boundsContain(chathamBox, -178, -43), true);
+    assert.equal(boundsContain(chathamBox, 182, -43), true); // 182° is -178°
+    assert.equal(boundsContain(chathamBox, 0, -43), false);
+    assert.equal(boundsContain(chathamBox, 179, -10), false);
   });
 
   it("includes a point on an edge, including the one at 180° and a drifting decimal", () => {

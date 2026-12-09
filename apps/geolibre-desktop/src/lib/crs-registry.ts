@@ -138,7 +138,6 @@ export function parseCrsId(value: string | null | undefined): ParsedCrsId | null
   const match = text.match(/^(?:(EPSG|ESRI)\s*:*\s*)?(\d{3,7})$/);
   if (!match) return null;
   const code = Number(match[2]);
-  if (!Number.isInteger(code)) return null;
   return { authority: (match[1] as CrsAuthority | undefined) ?? "EPSG", code };
 }
 
@@ -255,9 +254,11 @@ export function searchCrsRegistry(
   const point = options.coversPoint ?? null;
 
   let text = (options.text ?? "").toLowerCase();
-  // `esri 102100`, `esri:102100`, `epsg3116` and a bare `esri:` all name an authority, not a word.
+  // `esri 102100`, `esri:102100`, `epsg3116`, `epsg wgs` and a bare `esri:` all name an
+  // authority, not a word. No name or area is searched for it: a system called
+  // "EPSG Arctic Regional zone A1" is still found by `epsg arctic`.
   let typedAuthority: CrsAuthority | null = null;
-  const prefix = text.match(/\b(epsg|esri)(?:\s*:+\s*|\s*(?=\d))/);
+  const prefix = text.match(/\b(epsg|esri)(?![a-z_])\s*:*\s*/);
   if (prefix) {
     typedAuthority = prefix[1].toUpperCase() as CrsAuthority;
     text = text.replace(prefix[0], " ");
@@ -273,6 +274,7 @@ export function searchCrsRegistry(
     if (point && !(record.area?.bounds && boundsContain(record.area.bounds, point[0], point[1]))) {
       return;
     }
+    // A blank query ties every record, so the registry order is kept.
     let rank = RANK_NAME_MATCH;
     if (tokens.length > 0) {
       const fields = searchTextOf(record);

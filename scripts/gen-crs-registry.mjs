@@ -100,6 +100,9 @@ export function buildRegistryFromCatalog(catalog, info = {}) {
   for (const entry of catalog) {
     if (!AUTHORITIES.includes(entry.authority) || !Object.hasOwn(KIND_NAMES, entry.kind)) continue;
     if (entry.deprecated) continue;
+    if (typeof entry.name !== "string") {
+      throw new Error(`${entry.authority}:${entry.code} has no name in crs.json`);
+    }
     const name = typeof entry.area_name === "string" ? entry.area_name : "";
     const bounds = cleanBounds(entry.bounds);
     rows.push({
