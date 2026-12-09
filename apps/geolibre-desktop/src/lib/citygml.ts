@@ -10,12 +10,12 @@
  * openings are their object's faces. A geometry's level of detail is the one its
  * property names (`lod2Solid` is 2). A face takes the diffuse color of the
  * `X3DMaterial` that targets it or the nearest geometry holding it, and the
- * texture a `ParameterizedTexture` gives its rings: from the theme asked for, else
- * from the first theme of materials that draws and the first of textures that
- * does. An implicit geometry is its prototype placed by its matrix at its
- * reference point. A geometry given by a link (`xlink:href`) to one in the same
- * file is read where the link stands, unless its object already has it at that
- * level.
+ * texture a `ParameterizedTexture` gives its rings: from the first theme of
+ * materials that draws and the first of textures that does. When the file lists
+ * several themes, each face also keeps its look under every one (`looks`). An
+ * implicit geometry is its prototype placed by its matrix at its reference
+ * point. A geometry given by a link (`xlink:href`) to one in the same file is
+ * read where the link stands, unless its object already has it at that level.
  *
  * Reported in the warnings: textures, which aren't drawn yet, and implicit
  * geometries kept in another file.
@@ -193,7 +193,11 @@ function readFace(
   element: Element,
   dimension: number,
   skins: readonly ReadonlyMap<Element, RingTexture>[],
-): { rings: CityPoint[][]; holesLeftOut: boolean; textures: (CityFaceTexture | undefined)[] } | null {
+): {
+  rings: CityPoint[][];
+  holesLeftOut: boolean;
+  textures: (CityFaceTexture | undefined)[];
+} | null {
   const rings: CityPoint[][] = [];
   // For each set of skins, the texture of each ring.
   const skinned: (RingTexture | undefined)[][] = skins.map(() => []);
