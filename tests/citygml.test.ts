@@ -558,8 +558,8 @@ describe("CityGML textures", () => {
     `<gml:posList srsDimension="3">0 0 0 1 0 0 1 1 0 0 0 0</gml:posList>` +
     `</gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>` +
     `</gml:MultiSurface></bldg:lod2MultiSurface></bldg:Building></core:cityObjectMember>`;
-  const texture = (parameterization: string) =>
-    `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>visual</app:theme>` +
+  const texture = (parameterization: string, theme = "visual") =>
+    `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>${theme}</app:theme>` +
     `<app:surfaceDataMember><app:ParameterizedTexture>` +
     `<app:imageURI>appearance/roof.jpg</app:imageURI><app:wrapMode>wrap</app:wrapMode>` +
     `${parameterization}</app:ParameterizedTexture></app:surfaceDataMember>` +
@@ -585,7 +585,8 @@ describe("CityGML textures", () => {
         `<app:target uri="#face"><app:TexCoordList>` +
           `<app:textureCoordinates ring="#${ring}">0 0 3 0 3 3 0 0</app:textureCoordinates>` +
           `</app:TexCoordList></app:target>`,
-      ).replace("visual", theme);
+        theme,
+      );
     const read = (...themes: string[]) => parseCityGml(model(SQUARE + themes.join("")));
     assert.deepEqual(read(themed("ring", "a"), themed("ring", "b")).themes, ["a", "b"]);
     assert.equal(read(themed("ring", "a"), themed("nowhere", "b")).themes, undefined);

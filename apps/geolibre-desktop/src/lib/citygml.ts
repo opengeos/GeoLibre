@@ -952,7 +952,8 @@ export function parseCityGml(source: string, theme?: string): CityJsonModel {
     version,
     referenceSystem: srsName || null,
     objects,
-    ...(textured?.textures.length ? { textures: textured.textures } : {}),
+    // Only when a ring takes an image, whether the theme was chosen or is the default.
+    ...(textured?.skins.size ? { textures: textured.textures } : {}),
     ...(looks.size > 1 ? { themes: [...looks.keys()] } : {}),
     coordinatesLookGeographic: geographic,
     skipped: reading.skipped,
