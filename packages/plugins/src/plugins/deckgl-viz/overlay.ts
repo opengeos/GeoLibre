@@ -1,5 +1,6 @@
 import {
   applyGroupEffects,
+  type AppState,
   applyStoryLayerOpacity,
   type GeoLibreLayer,
   type LayerGroup,
@@ -117,24 +118,7 @@ async function runEnsureDeckVizOverlay(app: GeoLibreAppAPI): Promise<void> {
   // supplies the "deckviz" layer list.
   await ensureSharedDeckOverlay(app);
   storeUnsubscribe ??= useAppStore.subscribe((state, previous) => {
-    // Story playback fades layers outside the store's `layers` (see
-    // `ui.storymapLayerOpacity`), so those fades rebuild the overlay too.
-    if (
-      state.layers !== previous.layers ||
-      // Only what a group changes in its layers: collapsing or renaming a
-      // folder draws nothing different.
-      !sameRenderGroups(state.layerGroups, previous.layerGroups) ||
-      // 3D elevation layers draw their own selection highlight.
-      ((state.selectedLayerId !== previous.selectedLayerId ||
-        state.selectedFeatureId !== previous.selectedFeatureId ||
-        state.selectedFeatureIds !== previous.selectedFeatureIds) &&
-        state.layers.some(isElevation3dLayer)) ||
-      state.ui.storymapLayerOpacity !== previous.ui.storymapLayerOpacity ||
-      // ArcgisCanvas publishes its camera when the native view becomes stationary.
-      (appRef?.getArcgisView?.() &&
-        state.mapView !== previous.mapView &&
-        state.layers.some(isDiagramLayer))
-    ) {
+    if (storeChangeRedraws(state, previous, !!appRef?.getArcgisView?.())) {
       renderDeckVizLayers();
     }
   });
@@ -174,6 +158,32 @@ function syncViewListeners(target: ViewListenerMap | null): void {
   viewListenerMap = target;
   target?.on("zoomend", handleViewChange);
   target?.on("moveend", handleViewChange);
+}
+
+/**
+ * Whether a store change must rebuild the overlay's layers.
+ *
+ * @param state - The new store state.
+ * @param previous - The state before the change.
+ * @param arcgis - True on the ArcGIS renderer, which publishes its camera on `mapView`.
+ */
+export function storeChangeRedraws(state: AppState, previous: AppState, arcgis: boolean): boolean {
+  return (
+    state.layers !== previous.layers ||
+    // Only what a group changes in its layers: collapsing or renaming a folder
+    // draws nothing different.
+    !sameRenderGroups(state.layerGroups, previous.layerGroups) ||
+    // 3D elevation layers draw their own selection highlight.
+    ((state.selectedLayerId !== previous.selectedLayerId ||
+      state.selectedFeatureId !== previous.selectedFeatureId ||
+      state.selectedFeatureIds !== previous.selectedFeatureIds) &&
+      state.layers.some(isElevation3dLayer)) ||
+    // Story playback fades layers outside the store's `layers` (see
+    // `ui.storymapLayerOpacity`), so those fades rebuild the overlay too.
+    state.ui.storymapLayerOpacity !== previous.ui.storymapLayerOpacity ||
+    // ArcgisCanvas publishes its camera when the native view becomes stationary.
+    (arcgis && state.mapView !== previous.mapView && state.layers.some(isDiagramLayer))
+  );
 }
 
 /** Whether two group lists draw the same: the fields `applyGroupEffects` reads. */
