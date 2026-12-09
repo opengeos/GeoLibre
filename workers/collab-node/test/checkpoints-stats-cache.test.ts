@@ -418,16 +418,17 @@ describe("Host-authenticated snapshot, checkpoints, and stats endpoints", () => 
     const observer = await connect(http, created.sessionId);
     await joinSession(observer, { displayName: "Observer" });
     const applied = next(observer, "snapshot");
-    host.send(JSON.stringify({ type: "snapshot", project: { name: "Fail Test", layers: [] }, rev: 1 }));
+    host.send(
+      JSON.stringify({ type: "snapshot", project: { name: "Fail Test", layers: [] }, rev: 1 }),
+    );
     await applied;
     observer.close();
 
     // Force docStorage.replace to throw when ?checkpoint=1 compacts.
     failReplace = true;
-    const failedRes = await fetch(
-      `${http}/sessions/${created.sessionId}/snapshot?checkpoint=1`,
-      { headers: authHeaders },
-    );
+    const failedRes = await fetch(`${http}/sessions/${created.sessionId}/snapshot?checkpoint=1`, {
+      headers: authHeaders,
+    });
     assert.equal(failedRes.status, 500);
     const failedBody = (await failedRes.json()) as { error: string };
     assert.ok(failedBody.error);

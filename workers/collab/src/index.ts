@@ -21,7 +21,8 @@ export { CollabSession };
 export default {
   fetch(request: Request, env: Env): Promise<Response> {
     return routeCollabRequest(request, {
-      getSessionStub: (sessionId) => env.COLLAB_SESSION.get(env.COLLAB_SESSION.idFromName(sessionId)),
+      getSessionStub: (sessionId) =>
+        env.COLLAB_SESSION.get(env.COLLAB_SESSION.idFromName(sessionId)),
       rateLimiter: env.COLLAB_RATE_LIMITER,
       allowedOrigins: env.ALLOWED_ORIGINS,
       identitySecret: env.COLLAB_IDENTITY_SECRET,

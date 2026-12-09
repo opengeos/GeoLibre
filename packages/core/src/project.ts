@@ -1168,7 +1168,12 @@ function collectProjectDiagnostics(
     const finite = (value: unknown): number | null =>
       typeof value === "number" && Number.isFinite(value) ? value : null;
     raw.bookmarks.forEach((entry, index) => {
-      if (keptCount >= MAX_PROJECT_BOOKMARKS || !entry || typeof entry !== "object" || Array.isArray(entry)) {
+      if (
+        keptCount >= MAX_PROJECT_BOOKMARKS ||
+        !entry ||
+        typeof entry !== "object" ||
+        Array.isArray(entry)
+      ) {
         warn("entry-dropped", `$.bookmarks[${index}]`, "Dropped invalid or duplicate bookmark.");
         return;
       }
