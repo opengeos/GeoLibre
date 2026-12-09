@@ -150,6 +150,36 @@ describe("SettingsDialog", () => {
     assert.equal(useAppStore.getState().preferences.map.restrictBounds, !before);
   });
 
+  it("returns to the default map when Web Mercator is typed as a custom map CRS", () => {
+    renderSettings();
+    const dialog = openAt("map");
+    fireEvent.change(dialog.querySelector("#settings-map-crs") as HTMLSelectElement, {
+      target: { value: "custom" },
+    });
+    const code = () => dialog.querySelector("#settings-map-crs-epsg") as HTMLInputElement | null;
+    fireEvent.change(code() as HTMLInputElement, { target: { value: "32618" } });
+    assert.equal(code()?.value, "32618");
+    fireEvent.change(code() as HTMLInputElement, { target: { value: "3857" } });
+    assert.equal(code(), null);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+    assert.equal(useAppStore.getState().preferences.map.mapCrs, undefined);
+  });
+
+  it("saves the default projection when Web Mercator is typed as an ArcGIS WKID", () => {
+    renderSettings();
+    const dialog = openAt("map");
+    fireEvent.change(dialog.querySelector("#settings-arcgis-projection") as HTMLSelectElement, {
+      target: { value: "custom" },
+    });
+    const wkid = () => dialog.querySelector("#settings-arcgis-wkid") as HTMLInputElement;
+    fireEvent.change(wkid(), { target: { value: "2154" } });
+    fireEvent.change(wkid(), { target: { value: "3857" } });
+    // The box keeps what was typed; the saved projection is the default one, which is 3857.
+    assert.equal(wkid().value, "3857");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+    assert.equal(useAppStore.getState().preferences.map.arcgisWkid, undefined);
+  });
+
   it("does not promise project keychain storage when desktop hydration failed", () => {
     Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
     setProjectCredentialsWritable(false);
