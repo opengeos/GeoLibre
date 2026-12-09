@@ -367,7 +367,8 @@ export interface CrsFieldConstraint {
  */
 export function crsFieldAccepts(
   record: Pick<CrsRecord, "kind" | "authority">,
-  constraint: CrsFieldConstraint = {}): boolean {
+  constraint: CrsFieldConstraint = {},
+): boolean {
   return (
     (!constraint.kinds?.length || constraint.kinds.includes(record.kind)) &&
     (!constraint.authorities?.length || constraint.authorities.includes(record.authority))
