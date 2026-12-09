@@ -424,7 +424,8 @@ test("Mosaic results draws every result that has the bands as one layer", async 
 
   await page.getByLabel("Limit search to the current map extent").uncheck();
   await page.getByRole("button", { name: "Search items" }).click();
-  await expect(mosaic).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Select scene-new" })).toBeVisible();
+  await expect(mosaic).toBeHidden();
 
   // One ticked result is nothing to combine; a second one is.
   await page.getByRole("checkbox", { name: "Select scene-new" }).check();
@@ -503,7 +504,8 @@ test("Load point clouds is offered for results with a cloud, and reports the one
 
   await page.getByLabel("Limit search to the current map extent").uncheck();
   await page.getByRole("button", { name: "Search items" }).click();
-  await expect(load).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Select cloud-a" })).toBeVisible();
+  await expect(load).toBeHidden();
 
   // Only the ticked results are tried.
   await page.getByRole("checkbox", { name: "Select cloud-a" }).check();
@@ -864,6 +866,30 @@ async function searchTwoScenes(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Search items" }).click();
   await expect(page.getByRole("checkbox", { name: "Select scene-a" })).toBeVisible();
 }
+
+test("the results per page box sets how many a search asks for", async ({ page }) => {
+  await serveApi(page, []);
+  const limits: unknown[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/search") && request.method() === "POST")
+      limits.push(request.postDataJSON()?.limit);
+  });
+  await waitForMap(page);
+  await connect(page, API);
+  const box = page.getByLabel("Results per page");
+  await expect(box).toHaveValue("20");
+  await page.getByLabel("Limit search to the current map extent").uncheck();
+
+  await box.fill("50");
+  await page.getByRole("button", { name: "Search items" }).click();
+  await expect.poll(() => limits).toEqual([50]);
+
+  // More than a server page may hold is brought down to the most allowed.
+  await box.fill("500");
+  await page.getByRole("button", { name: "Search items" }).click();
+  await expect.poll(() => limits).toEqual([50, 100]);
+  await expect(box).toHaveValue("100");
+});
 
 test("ticked results are added to the map together", async ({ page }) => {
   await serveTwoScenes(page);

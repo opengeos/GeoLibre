@@ -107,6 +107,7 @@ export function buildStacLabels(t: TFunction, i18n: Pick<I18n, "t">): Partial<St
     downloadCancelled: (count) => t("stacPlugin.downloadCancelled", { count }),
     cancelDownload: t("stacPlugin.cancelDownload"),
     sortLabel: t("stacPlugin.sortLabel"),
+    pageSizeLabel: t("stacPlugin.pageSizeLabel"),
     sortDefault: t("stacPlugin.sortDefault"),
     sortNewest: t("stacPlugin.sortNewest"),
     sortOldest: t("stacPlugin.sortOldest"),

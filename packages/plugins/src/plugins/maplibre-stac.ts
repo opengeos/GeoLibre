@@ -315,6 +315,7 @@ export interface StacLabels {
   downloadCancelled: (count: number) => string;
   cancelDownload: string;
   sortLabel: string;
+  pageSizeLabel: string;
   sortDefault: string;
   sortNewest: string;
   sortOldest: string;
@@ -452,7 +453,7 @@ let labels: StacLabels = {
   renderNeedsMapLibre: "Renderings need the MapLibre renderer.",
   renderMissingBand: (name) => `This item has no band called ${name}.`,
   mosaic: "Mosaic results",
-  mosaicHint: "Draw the selected results, or all if none is selected, as one layer",
+  mosaicHint: "Draw the selected results as one layer",
   mosaicNoScenes: (name) => `None of the results has the bands for ${name}.`,
   mosaicAdded: (count, name) =>
     `Added a mosaic of ${count} ${count === 1 ? "scene" : "scenes"}: ${name}.`,
@@ -460,7 +461,7 @@ let labels: StacLabels = {
     count === 1 ? "Only the first scene was used." : `Only the first ${count} scenes were used.`,
   mosaicFiles: "Files as they are",
   pointClouds: "Load point clouds",
-  pointCloudsHint: "Stream the point clouds of the selected results, or all if none is selected",
+  pointCloudsHint: "Stream the point clouds of the selected results as one group",
   pointCloudsNone: "None of the results has a point cloud that can be loaded.",
   pointCloudsLoaded: (count) => `Loaded ${count} point ${count === 1 ? "cloud" : "clouds"}.`,
   pointCloudsFailed: (names) => `Could not load: ${names}.`,
@@ -489,6 +490,7 @@ let labels: StacLabels = {
     `Download cancelled. ${count} ${count === 1 ? "file was" : "files were"} saved.`,
   cancelDownload: "Cancel download",
   sortLabel: "Sort by date",
+  pageSizeLabel: "Results per page",
   sortDefault: "Server default",
   sortNewest: "Newest first",
   sortOldest: "Oldest first",
@@ -651,6 +653,10 @@ function field(label: string, type = "text"): { wrap: HTMLElement; input: HTMLIn
   wrap.append(caption, input);
   return { wrap, input };
 }
+
+/** How many results a search asks for at once, and the most it may. */
+const DEFAULT_PAGE_SIZE = 20;
+const MAX_PAGE_SIZE = 100;
 
 /**
  * A checkbox that turns a numeric option on, with a number box for its value and a unit beside it.
@@ -1766,6 +1772,18 @@ function buildPanel(container: HTMLElement): () => void {
   cloud.wrap.style.flex = "0 0 auto";
   cloud.wrap.style.minHeight = "30px";
   sortCloudRow.append(cloud.wrap, sortWrap);
+  const pageSize = field(labels.pageSizeLabel, "number");
+  pageSize.input.min = "1";
+  pageSize.input.max = String(MAX_PAGE_SIZE);
+  pageSize.input.value = String(DEFAULT_PAGE_SIZE);
+  pageSize.wrap.style.flex = "0 0 auto";
+  /** The page size asked for, brought into range; the box is corrected to match. */
+  const pageSizeOf = (): number => {
+    const value = Math.floor(Number(pageSize.input.value));
+    const size = value >= 1 ? Math.min(value, MAX_PAGE_SIZE) : DEFAULT_PAGE_SIZE;
+    pageSize.input.value = String(size);
+    return size;
+  };
   const additionalWrap = el("label");
   additionalWrap.style.cssText = "display:flex;min-width:0;flex-direction:column;gap:2px;";
   const additionalCaption = el("span", labels.additionalParams);
@@ -1807,10 +1825,9 @@ function buildPanel(container: HTMLElement): () => void {
     bboxField.wrap,
     dates,
     sortCloudRow,
+    pageSize.wrap,
     additionalWrap,
     searchActions,
-    mosaicSelect,
-    pointCloudButton,
   );
 
   // Raster rendering options, applied to every GeoTIFF/COG asset added from the
@@ -1986,7 +2003,11 @@ function buildPanel(container: HTMLElement): () => void {
   /** Every result loaded, in the order the server gave them; `allItems` is this, sorted. */
   let fetchedItems: StacItem[] = [];
   /** What a search was run with, kept for its later pages so the list never mixes criteria. */
-  let pageCriteria: { maxCloudCover?: number; sortDirection?: StacSortDirection } = {};
+  let pageCriteria: {
+    maxCloudCover?: number;
+    sortDirection?: StacSortDirection;
+    limit?: number;
+  } = {};
   /** The shape as chosen, before any buffer; `searchArea` is this, widened when the buffer is on. */
   let chosenArea: MergedArea | undefined;
   let selectedItemId: string | null = null;
@@ -2094,16 +2115,14 @@ function buildPanel(container: HTMLElement): () => void {
   cancelDownloadButton.style.cssText = style.button;
   cancelDownloadButton.addEventListener("click", () => downloadAbort?.abort());
   progressRow.append(progressText, cancelDownloadButton);
-  selectionBar.append(selectAllRow, addRow, downloadRow, progressRow);
+  const combineRow = el("div");
+  combineRow.style.cssText = `${style.row}flex-wrap:wrap;`;
+  mosaicSelect.style.cssText += "flex:1 1 0;min-width:0;width:auto;";
+  combineRow.append(mosaicSelect, pointCloudButton);
+  selectionBar.append(selectAllRow, addRow, combineRow, downloadRow, progressRow);
 
   /** The ticked results, in the order the list shows them. */
   const checkedItems = (): StacItem[] => allItems.filter((item) => checked.has(resultKey(item)));
-
-  /** What the mosaic and point cloud actions work on: the ticked results, or all if none is. */
-  const actionItems = (): StacItem[] => {
-    const items = checkedItems();
-    return items.length ? items : allItems;
-  };
 
   /** Fills a bulk menu with each asset key and how many of the ticked items have it. */
   const fillAssetMenu = (
@@ -2329,12 +2348,12 @@ function buildPanel(container: HTMLElement): () => void {
   };
 
   /**
-   * Brings the mosaic and point cloud actions into step with {@link actionItems}: the menu offers
-   * every combination and index at least one of them has the bands for, and each action is hidden
-   * when there are fewer than two results for it to combine.
+   * Brings the mosaic and point cloud actions into step with the ticked results: the menu offers
+   * every combination, index and file at least one of them has, and each action is hidden when
+   * fewer than two ticked results could be combined.
    */
   const updateMosaicMenu = (): void => {
-    const items = actionItems();
+    const items = checkedItems();
     pointCloudButton.hidden = pointCloudsOf(items).clouds.length < 2;
     mosaicSelect.innerHTML = "";
     const combinations = new Set<string>();
@@ -2348,6 +2367,7 @@ function buildPanel(container: HTMLElement): () => void {
     const files = appRef?.getMap?.() ? virtualMosaicKeys(items, unsignedTile(connection)) : [];
     mosaicSelect.hidden =
       items.length < 2 || (!combinations.size && !indices.size && !files.length);
+    combineRow.style.display = mosaicSelect.hidden && pointCloudButton.hidden ? "none" : "flex";
     if (mosaicSelect.hidden) return;
     const placeholder = el("option", labels.mosaic);
     placeholder.value = "";
@@ -2670,8 +2690,9 @@ function buildPanel(container: HTMLElement): () => void {
         : {
             maxCloudCover: cloud.check.checked ? cloud.value() : undefined,
             sortDirection: sortDirectionOf(),
+            limit: pageSizeOf(),
           };
-      const { maxCloudCover, sortDirection } = criteria;
+      const { maxCloudCover, sortDirection, limit } = criteria;
       walking?.abort();
       walking = new AbortController();
       const reading = AbortSignal.any([walking.signal, controller.signal]);
@@ -2684,7 +2705,7 @@ function buildPanel(container: HTMLElement): () => void {
         collections: selectedCollections,
         entries: connection.isApi ? [] : tree.selection(),
         additional: parseAdditionalParams(),
-        limit: 20,
+        limit,
         next: append ? nextPage : undefined,
         cursor: append ? searchCursor : undefined,
         signal: reading,
@@ -2793,7 +2814,7 @@ function buildPanel(container: HTMLElement): () => void {
     setStatus(labels.adding(labels.pointClouds));
     try {
       if (!connection) throw new Error(labels.addFailed);
-      const made = await addPointCloudSet(connection, actionItems(), controller.signal);
+      const made = await addPointCloudSet(connection, checkedItems(), controller.signal);
       const notes = [
         made.failed.length ? labels.pointCloudsFailed(made.failed.join(", ")) : "",
         made.skipped ? labels.pointCloudsSkipped(made.skipped) : "",
@@ -2817,7 +2838,7 @@ function buildPanel(container: HTMLElement): () => void {
       if (kind === "asset") {
         mosaicSelect.disabled = true;
         try {
-          const count = await addFileMosaic(connection, actionItems(), name, controller.signal);
+          const count = await addFileMosaic(connection, checkedItems(), name, controller.signal);
           setStatus(labels.mosaicAdded(count, name));
         } finally {
           mosaicSelect.disabled = false;
@@ -2825,7 +2846,7 @@ function buildPanel(container: HTMLElement): () => void {
         return;
       }
       // The list is already in the order the user sorted it, so the first scene is on top.
-      const made = addMosaic(connection, actionItems(), { kind, name });
+      const made = addMosaic(connection, checkedItems(), { kind, name });
       const note = made.truncated ? ` ${labels.mosaicTruncated(made.scenes)}` : "";
       setStatus(`${labels.mosaicAdded(made.scenes, name)}${note}`);
     } catch (error) {
