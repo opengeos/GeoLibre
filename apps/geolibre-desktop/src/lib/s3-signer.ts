@@ -29,7 +29,9 @@ import {
 import {
   buildS3MediaRegistrationRequest,
   clearS3MediaObjects,
+  extractNativeS3MediaHandle,
   registerS3MediaObject,
+  type RegisteredS3MediaObject,
   type S3MediaInvokeFn,
 } from "./tauri-s3-media";
 
@@ -56,6 +58,8 @@ interface CachedCredentials {
 
 const credentialCache = new Map<string, CachedCredentials>();
 const signedUrlCache = new Map<string, S3SignedUrl>();
+/** Coalesces concurrent native registrations for the same cache key so overlapping reads mint one handle. */
+const pendingNativeRegistrations = new Map<string, Promise<RegisteredS3MediaObject>>();
 /**
  * Region learned from S3's wrong-region errors, keyed by {@link regionKey}: the
  * same bucket name on two endpoints (AWS and a MinIO, say) is two buckets.
@@ -184,9 +188,21 @@ export function clearS3SignerCaches(): void {
   cacheGeneration += 1;
   credentialCache.clear();
   signedUrlCache.clear();
+  pendingNativeRegistrations.clear();
   failedRegionProbes.clear();
   if (isTauri()) {
     void clearS3MediaObjects().catch(() => undefined);
+  }
+}
+
+function dropEvictedHandles(evictedHandles: readonly string[]): void {
+  if (evictedHandles.length === 0) return;
+  const evicted = new Set(evictedHandles);
+  for (const [key, entry] of [...signedUrlCache.entries()]) {
+    const handle = extractNativeS3MediaHandle(entry.href);
+    if (handle && evicted.has(handle)) {
+      signedUrlCache.delete(key);
+    }
   }
 }
 
@@ -377,23 +393,36 @@ export function createS3Signer(
       if (cached && cached.expiresAt - EXPIRY_MARGIN_MS > Date.now()) return cached;
 
       if (signal?.aborted) throw abortReason(signal);
-      const knownRegion =
-        request.region ||
-        connection.region ||
-        bucketRegions.get(regionKey(connection, request.bucket));
-      const payload = buildS3MediaRegistrationRequest(connection, {
-        bucket: request.bucket,
-        key: request.key,
-        ...(knownRegion ? { region: knownRegion } : {}),
-        ttlSecs: PRESIGN_SECONDS,
-      });
-      const registered = await untilAborted(
-        registerS3MediaObject(payload, {
+      let inFlight = key ? pendingNativeRegistrations.get(key) : undefined;
+      if (!inFlight) {
+        const knownRegion =
+          request.region ||
+          connection.region ||
+          bucketRegions.get(regionKey(connection, request.bucket));
+        const payload = buildS3MediaRegistrationRequest(connection, {
+          bucket: request.bucket,
+          key: request.key,
+          ...(knownRegion ? { region: knownRegion } : {}),
+          ttlSecs: PRESIGN_SECONDS,
+        });
+        const registration = registerS3MediaObject(payload, {
           platform: options?.platform,
           invokeFn: options?.invokeFn,
-        }),
-        signal,
-      );
+        });
+        inFlight = registration;
+        if (key) {
+          pendingNativeRegistrations.set(key, registration);
+          void registration
+            .catch(() => undefined)
+            .finally(() => {
+              if (pendingNativeRegistrations.get(key) === registration) {
+                pendingNativeRegistrations.delete(key);
+              }
+            });
+        }
+      }
+      const registered = await untilAborted(inFlight, signal);
+      dropEvictedHandles(registered.evictedHandles);
       if (signal?.aborted) throw abortReason(signal);
       const signed: S3SignedUrl = {
         href: registered.url,
@@ -469,6 +498,9 @@ export function createS3Signer(
       const prefix = `${connection.id}\u0000`;
       for (const key of [...signedUrlCache.keys()]) {
         if (key.startsWith(prefix)) signedUrlCache.delete(key);
+      }
+      for (const key of [...pendingNativeRegistrations.keys()]) {
+        if (key.startsWith(prefix)) pendingNativeRegistrations.delete(key);
       }
       if (shouldUseNativeProtocol()) {
         void clearS3MediaObjects(connection.id, invokeOptions).catch(() => undefined);

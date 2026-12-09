@@ -1,9 +1,13 @@
 //! Native S3/MinIO SigV4 range-streaming protocol (`geolibre-s3://`) for Tauri.
 //!
-//! Keeps AWS credentials strictly inside Rust and serves private S3 and
-//! S3-compatible (MinIO, Cloudflare R2, Ceph, Wasabi) COG, PMTiles, COPC, and
-//! GeoParquet byte-range reads natively without CORS issues or presigned URL
-//! credentials in the webview.
+//! Resolves AWS credentials natively inside Rust for `profile`, `environment`,
+//! `instance`, and STS `AssumeRole` sources (never exposing resolved secret keys
+//! or session tokens to the webview) and serves private S3 and S3-compatible
+//! (MinIO, Cloudflare R2, Ceph, Wasabi) COG, PMTiles, COPC, and GeoParquet
+//! byte-range reads natively without CORS issues or presigned URL signatures in
+//! the webview. For `keys` connections (access keys entered in Settings), the
+//! frontend sends those keys once at registration time; Rust stores them in
+//! process memory and never returns secrets or embeds them in protocol URLs.
 //!
 //! Workflow:
 //! 1. The frontend calls `register_s3_media_object` with a target bucket, key,
@@ -47,8 +51,15 @@ type HmacSha256 = Hmac<Sha256>;
 pub(crate) const EMPTY_PAYLOAD_SHA256: &str =
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-/// Default maximum upstream response body buffered per request (64 MiB).
-pub(crate) const DEFAULT_MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
+/// Default maximum upstream response body buffered for a ranged (`Range`) read (64 MiB).
+pub(crate) const DEFAULT_MAX_RANGE_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
+/// Default maximum upstream response body buffered for an unranged full-object
+/// download (256 MiB, matching `guarded_http.rs` so whole-file vector downloads
+/// keep their existing size limit).
+pub(crate) const DEFAULT_MAX_UNRANGED_RESPONSE_BYTES: u64 = 256 * 1024 * 1024;
+/// Environment variable naming an optional PEM bundle of extra CA certificates
+/// (kept in sync with `guarded_http.rs` for enterprise/private HTTPS gateways).
+const HTTP_CA_CERT_ENV: &str = "GEOLIBRE_HTTP_CA_CERT";
 /// Maximum number of concurrently registered object handles in a session.
 const MAX_REGISTERED_OBJECTS: usize = 512;
 /// Default lifetime of a registered object handle (12 hours).
@@ -93,19 +104,24 @@ fn hmac_sha256(key: &[u8], data: &str) -> Vec<u8> {
     mac.finalize().into_bytes().to_vec()
 }
 
-/// Encode an S3 object key or path per SigV4 S3 canonical URI rules:
-/// every path segment is RFC 3986 encoded once while `/` separators stay literal.
-pub(crate) fn encode_s3_path(path: &str) -> String {
-    let trimmed = path.trim_start_matches('/');
-    if trimmed.is_empty() {
-        return "/".to_string();
-    }
-    let encoded = trimmed
-        .split('/')
+/// Encode each `/`-delimited segment of an S3 key once per SigV4 RFC 3986
+/// rules, preserving empty segments (such as a leading `/` for keys addressed
+/// via `https://bucket.s3.amazonaws.com//key`).
+pub(crate) fn encode_s3_key_segments(key: &str) -> String {
+    key.split('/')
         .map(percent_encode_rfc3986)
         .collect::<Vec<_>>()
-        .join("/");
-    format!("/{encoded}")
+        .join("/")
+}
+
+/// Encode an S3 object key or path per SigV4 S3 canonical URI rules:
+/// every path segment is RFC 3986 encoded once while `/` separators stay literal.
+#[cfg(test)]
+pub(crate) fn encode_s3_path(path: &str) -> String {
+    if path.is_empty() {
+        return "/".to_string();
+    }
+    format!("/{}", encode_s3_key_segments(path))
 }
 
 /// Canonicalize query parameters per SigV4 (RFC 3986 encoded, sorted by name then value).
@@ -455,8 +471,7 @@ pub(crate) fn build_s3_target_url(
         .map(|value| value.trim_end_matches('/'));
     validate_signing_region(region, trimmed_endpoint.is_some())?;
 
-    let encoded_key = encode_s3_path(key);
-    let encoded_key_rel = encoded_key.trim_start_matches('/');
+    let encoded_key = encode_s3_key_segments(key);
 
     let raw_url = if let Some(ep) = trimmed_endpoint {
         let with_scheme = if ep.contains("://") {
@@ -485,9 +500,9 @@ pub(crate) fn build_s3_target_url(
             || bare.eq_ignore_ascii_case("localhost");
         if force_path_style {
             let encoded_bucket = percent_encode_rfc3986(bucket);
-            format!("{scheme}://{host_header}{prefix}/{encoded_bucket}/{encoded_key_rel}")
+            format!("{scheme}://{host_header}{prefix}/{encoded_bucket}/{encoded_key}")
         } else {
-            format!("{scheme}://{bucket}.{host_header}{prefix}/{encoded_key_rel}")
+            format!("{scheme}://{bucket}.{host_header}{prefix}/{encoded_key}")
         }
     } else {
         let host = if region == "us-east-1" {
@@ -499,9 +514,9 @@ pub(crate) fn build_s3_target_url(
         };
         if path_style || bucket.contains('.') {
             let encoded_bucket = percent_encode_rfc3986(bucket);
-            format!("https://{host}/{encoded_bucket}/{encoded_key_rel}")
+            format!("https://{host}/{encoded_bucket}/{encoded_key}")
         } else {
-            format!("https://{bucket}.{host}/{encoded_key_rel}")
+            format!("https://{bucket}.{host}/{encoded_key}")
         }
     };
 
@@ -555,8 +570,43 @@ impl reqwest::dns::Resolve for S3DnsResolver {
     }
 }
 
+fn extra_ca_certificates_from_path(
+    path: &std::path::Path,
+) -> Result<Vec<reqwest::Certificate>, String> {
+    let pem = std::fs::read(path)
+        .map_err(|error| format!("Could not read CA certificate {}: {error}", path.display()))?;
+    let certs = reqwest::Certificate::from_pem_bundle(&pem)
+        .map_err(|error| format!("Could not parse CA certificate {}: {error}", path.display()))?;
+    if certs.is_empty() {
+        return Err(format!(
+            "Could not parse CA certificate {}: file contains no PEM certificates",
+            path.display()
+        ));
+    }
+    Ok(certs)
+}
+
+fn extra_ca_certificates() -> Result<Vec<reqwest::Certificate>, String> {
+    let Some(path) = std::env::var_os(HTTP_CA_CERT_ENV).filter(|value| !value.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    extra_ca_certificates_from_path(std::path::Path::new(&path))
+}
+
+/// Build the blocking S3 HTTP client for direct or proxied connections.
+///
+/// Direct connections enforce [`is_blocked_s3_ip`] inside [`S3DnsResolver`] at
+/// connect time. System proxy settings are retained for enterprise deployments;
+/// because a configured HTTPS proxy resolves destination hostnames itself, the
+/// proxy is a trusted network boundary and must enforce the same destination
+/// policy (blocking link-local/metadata, unspecified, broadcast, multicast, and
+/// private/loopback destinations for non-private S3 endpoints). See
+/// `docs/network-endpoints.md`.
+///
+/// Additional CA certificates configured via `GEOLIBRE_HTTP_CA_CERT` are added
+/// on top of the OS trust store while keeping TLS verification enabled.
 fn build_s3_http_client(allow_private: bool) -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
+    let mut builder = reqwest::blocking::Client::builder()
         .connect_timeout(S3_CONNECT_TIMEOUT)
         .timeout(S3_REQUEST_TIMEOUT)
         // Never follow redirects automatically: signed Authorization and
@@ -564,7 +614,11 @@ fn build_s3_http_client(allow_private: bool) -> Result<reqwest::blocking::Client
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(S3DnsResolver { allow_private }))
         .user_agent(DEFAULT_USER_AGENT)
-        .use_rustls_tls()
+        .use_rustls_tls();
+    for certificate in extra_ca_certificates()? {
+        builder = builder.add_root_certificate(certificate);
+    }
+    builder
         .build()
         .map_err(|error| format!("Could not build S3 HTTP client: {error}"))
 }
@@ -635,6 +689,10 @@ pub struct RegisteredS3MediaObject {
     pub expires_at_ms: i64,
     /// Signing region selected for this object.
     pub region: String,
+    /// Handles evicted from the registry (by expiry or LRU capacity) during this
+    /// registration so the frontend cache can drop stale entries immediately.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evicted_handles: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -716,11 +774,19 @@ fn default_credential_resolver(
     )
 }
 
+#[derive(Default)]
+struct RegistryState {
+    entries: HashMap<String, Arc<RegisteredObjectEntry>>,
+    global_clear_gen: u64,
+    connection_clear_gen: HashMap<String, u64>,
+}
+
 struct S3MediaRegistryInner {
     capacity: usize,
-    max_response_bytes: u64,
+    max_range_response_bytes: u64,
+    max_unranged_response_bytes: u64,
     tick: AtomicU64,
-    entries: Mutex<HashMap<String, Arc<RegisteredObjectEntry>>>,
+    state: Mutex<RegistryState>,
     resolver: Arc<CredentialResolverFn>,
 }
 
@@ -736,9 +802,10 @@ impl Default for S3MediaRegistry {
         Self {
             inner: Arc::new(S3MediaRegistryInner {
                 capacity: MAX_REGISTERED_OBJECTS,
-                max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+                max_range_response_bytes: DEFAULT_MAX_RANGE_RESPONSE_BYTES,
+                max_unranged_response_bytes: DEFAULT_MAX_UNRANGED_RESPONSE_BYTES,
                 tick: AtomicU64::new(1),
-                entries: Mutex::new(HashMap::new()),
+                state: Mutex::new(RegistryState::default()),
                 resolver: Arc::new(default_credential_resolver),
             }),
         }
@@ -776,22 +843,28 @@ impl S3MediaRegistry {
     #[cfg(test)]
     fn with_resolver_and_limits(
         capacity: usize,
-        max_response_bytes: u64,
+        max_range_response_bytes: u64,
+        max_unranged_response_bytes: u64,
         resolver: Arc<CredentialResolverFn>,
     ) -> Self {
         Self {
             inner: Arc::new(S3MediaRegistryInner {
                 capacity: capacity.max(1),
-                max_response_bytes,
+                max_range_response_bytes,
+                max_unranged_response_bytes,
                 tick: AtomicU64::new(1),
-                entries: Mutex::new(HashMap::new()),
+                state: Mutex::new(RegistryState::default()),
                 resolver,
             }),
         }
     }
 
-    fn max_response_bytes(&self) -> u64 {
-        self.inner.max_response_bytes
+    fn max_response_bytes(&self, is_ranged: bool) -> u64 {
+        if is_ranged {
+            self.inner.max_range_response_bytes
+        } else {
+            self.inner.max_unranged_response_bytes
+        }
     }
 
     /// Validate `request`, resolve initial credentials inside Rust, and mint an
@@ -801,7 +874,9 @@ impl S3MediaRegistry {
         request: RegisterS3MediaObjectRequest,
     ) -> Result<RegisteredS3MediaObject, String> {
         let bucket = request.bucket.trim().to_string();
-        let key = request.key.trim_start_matches('/').to_string();
+        // Preserve the raw key (including any leading `/` from double-slash S3
+        // URLs such as `https://bucket.s3.amazonaws.com//tiles.pmtiles`).
+        let key = request.key;
         validate_bucket_name(&bucket)?;
         validate_object_key(&key)?;
 
@@ -818,9 +893,15 @@ impl S3MediaRegistry {
             .map(|value| value.trim().trim_end_matches('/').to_string())
             .filter(|value| !value.is_empty());
         let has_custom_endpoint = endpoint.is_some();
-        // Private/loopback endpoints are only ever permitted with an explicit
-        // user-configured custom endpoint AND explicit opt-in.
+        // Private/loopback endpoints are only permitted when a custom endpoint
+        // is configured and `allow_private_endpoint` is true (default AWS
+        // endpoints always enforce public IPs).
         let allow_private_endpoint = has_custom_endpoint && request.allow_private_endpoint;
+
+        let connection_id = request
+            .connection_id
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
 
         let requested_region = request
             .region
@@ -829,6 +910,22 @@ impl S3MediaRegistry {
         if let Some(region) = requested_region.as_deref() {
             validate_signing_region(region, has_custom_endpoint)?;
         }
+
+        // Capture clear generations before resolving credentials so a `clear()`
+        // that runs while credentials are resolving prevents this registration
+        // from publishing a stale handle afterward.
+        let (start_global_gen, start_conn_gen) = {
+            let guard = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let conn_gen = connection_id
+                .as_deref()
+                .and_then(|id| guard.connection_clear_gen.get(id).copied())
+                .unwrap_or(0);
+            (guard.global_clear_gen, conn_gen)
+        };
 
         let credential_config = S3CredentialConfig {
             source,
@@ -889,35 +986,52 @@ impl S3MediaRegistry {
             path_style: request.path_style,
             requester_pays: request.requester_pays,
             allow_private_endpoint,
-            connection_id: request
-                .connection_id
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty()),
+            connection_id: connection_id.clone(),
             credential_config,
             cached_credentials: Mutex::new(initial_cached),
             expires_at,
             last_used: AtomicU64::new(self.inner.tick.fetch_add(1, Ordering::Relaxed)),
         });
 
+        let mut evicted_handles = Vec::new();
         {
             let mut guard = self
                 .inner
-                .entries
+                .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.retain(|_, existing| existing.expires_at > now_instant);
-            while guard.len() >= self.inner.capacity {
+            let current_conn_gen = connection_id
+                .as_deref()
+                .and_then(|id| guard.connection_clear_gen.get(id).copied())
+                .unwrap_or(0);
+            if guard.global_clear_gen != start_global_gen || current_conn_gen != start_conn_gen {
+                return Err(
+                    "S3 media registration was cancelled because credentials were cleared."
+                        .to_string(),
+                );
+            }
+            guard.entries.retain(|existing_handle, existing| {
+                if existing.expires_at > now_instant {
+                    true
+                } else {
+                    evicted_handles.push(existing_handle.clone());
+                    false
+                }
+            });
+            while guard.entries.len() >= self.inner.capacity {
                 if let Some(lru_key) = guard
+                    .entries
                     .iter()
                     .min_by_key(|(_, existing)| existing.last_used.load(Ordering::Relaxed))
                     .map(|(handle_key, _)| handle_key.clone())
                 {
-                    guard.remove(&lru_key);
+                    guard.entries.remove(&lru_key);
+                    evicted_handles.push(lru_key);
                 } else {
                     break;
                 }
             }
-            guard.insert(handle.clone(), entry);
+            guard.entries.insert(handle.clone(), entry);
         }
 
         Ok(RegisteredS3MediaObject {
@@ -925,36 +1039,48 @@ impl S3MediaRegistry {
             path,
             expires_at_ms,
             region: effective_region,
+            evicted_handles,
         })
     }
 
     pub(crate) fn revoke(&self, handle: &str) -> bool {
         let mut guard = self
             .inner
-            .entries
+            .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.remove(handle.trim()).is_some()
+        guard.entries.remove(handle.trim()).is_some()
     }
 
     pub(crate) fn clear(&self, connection_id: Option<&str>) -> usize {
         let mut guard = self
             .inner
-            .entries
+            .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match connection_id
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            Some(target_id) => {
-                let before = guard.len();
-                guard.retain(|_, entry| entry.connection_id.as_deref() != Some(target_id));
-                before.saturating_sub(guard.len())
+        match connection_id {
+            Some(raw) => {
+                let target_id = raw.trim();
+                // Reserve global clear for an omitted `connection_id`; a
+                // supplied blank string is a no-op so unrelated handles stay valid.
+                if target_id.is_empty() {
+                    return 0;
+                }
+                let counter = guard
+                    .connection_clear_gen
+                    .entry(target_id.to_string())
+                    .or_insert(0);
+                *counter = counter.saturating_add(1);
+                let before = guard.entries.len();
+                guard
+                    .entries
+                    .retain(|_, entry| entry.connection_id.as_deref() != Some(target_id));
+                before.saturating_sub(guard.entries.len())
             }
             None => {
-                let count = guard.len();
-                guard.clear();
+                guard.global_clear_gen = guard.global_clear_gen.saturating_add(1);
+                let count = guard.entries.len();
+                guard.entries.clear();
                 count
             }
         }
@@ -964,12 +1090,12 @@ impl S3MediaRegistry {
         let now = Instant::now();
         let mut guard = self
             .inner
-            .entries
+            .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let entry = guard.get(handle)?.clone();
+        let entry = guard.entries.get(handle)?.clone();
         if entry.expires_at <= now {
-            guard.remove(handle);
+            guard.entries.remove(handle);
             return None;
         }
         entry.last_used.store(
@@ -1356,6 +1482,9 @@ fn execute_s3_media_request_blocking(
 
         // Read bounded body (empty for HEAD or 304 Not Modified).
         let is_error = upstream_status.is_client_error() || upstream_status.is_server_error();
+        let is_ranged = upstream_status == StatusCode::PARTIAL_CONTENT
+            || forwarded.headers.iter().any(|(name, _)| *name == "range");
+        let response_limit = registry.max_response_bytes(is_ranged);
         let body = if is_head || upstream_status == StatusCode::NOT_MODIFIED {
             Vec::new()
         } else if is_error {
@@ -1365,19 +1494,12 @@ fn execute_s3_media_request_blocking(
             read_limited_body(upstream_resp, upstream_content_length, MAX_ERROR_BODY_BYTES)
                 .unwrap_or_default()
         } else {
-            match read_limited_body(
-                upstream_resp,
-                upstream_content_length,
-                registry.max_response_bytes(),
-            ) {
+            match read_limited_body(upstream_resp, upstream_content_length, response_limit) {
                 Ok(bytes) => bytes,
                 Err(error) if error.contains("exceeds the") => {
                     return error_response(
                         StatusCode::PAYLOAD_TOO_LARGE,
-                        &format!(
-                            "S3 response exceeds the {}-byte streaming limit.",
-                            registry.max_response_bytes()
-                        ),
+                        &format!("S3 response exceeds the {response_limit}-byte streaming limit."),
                         origin_ref,
                     );
                 }
@@ -1404,9 +1526,11 @@ fn execute_s3_media_request_blocking(
         }
 
         // Retry once when upstream S3 reports an expired temporary token.
+        // HEAD responses carry no body, so retry a refreshable HEAD on 403 once.
         if !retried_expired
             && entry.credential_config.is_refreshable()
-            && is_expired_token_error(upstream_status, &body)
+            && (is_expired_token_error(upstream_status, &body)
+                || (is_head && upstream_status == StatusCode::FORBIDDEN))
         {
             retried_expired = true;
             force_refresh_creds = true;
@@ -1814,7 +1938,8 @@ mod tests {
         let token = "SECRET_SESSION_TOKEN_XYZ";
         let registry = S3MediaRegistry::with_resolver_and_limits(
             16,
-            DEFAULT_MAX_RESPONSE_BYTES,
+            DEFAULT_MAX_RANGE_RESPONSE_BYTES,
+            DEFAULT_MAX_UNRANGED_RESPONSE_BYTES,
             Arc::new(move |_| Ok(test_creds("AKIASTATIC", secret, Some(token), None))),
         );
 
@@ -1988,6 +2113,7 @@ mod tests {
         let registry = S3MediaRegistry::with_resolver_and_limits(
             8,
             16,
+            16,
             Arc::new(move |_| Ok(test_creds("AKIACAP", secret, Some(token), None))),
         );
         let reg = registry
@@ -2073,7 +2199,8 @@ mod tests {
         let calls_resolver = Arc::clone(&calls);
         let registry = S3MediaRegistry::with_resolver_and_limits(
             8,
-            DEFAULT_MAX_RESPONSE_BYTES,
+            DEFAULT_MAX_RANGE_RESPONSE_BYTES,
+            DEFAULT_MAX_UNRANGED_RESPONSE_BYTES,
             Arc::new(move |_| {
                 let n = calls_resolver.fetch_add(1, AtomicOrdering::SeqCst) + 1;
                 let expiration = if n == 1 {
@@ -2167,7 +2294,8 @@ mod tests {
 
         let registry = S3MediaRegistry::with_resolver_and_limits(
             8,
-            DEFAULT_MAX_RESPONSE_BYTES,
+            DEFAULT_MAX_RANGE_RESPONSE_BYTES,
+            DEFAULT_MAX_UNRANGED_RESPONSE_BYTES,
             Arc::new(|_| Ok(test_creds("AKIACOND", "secret", None, None))),
         );
         let reg = registry
@@ -2221,5 +2349,357 @@ mod tests {
         );
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn head_retries_once_on_403_with_refreshed_credentials() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = std::thread::spawn(move || {
+            // 1. Initial HEAD fails with 403 (empty body, as HTTP HEAD has no body).
+            let (mut s1, _) = listener.accept().unwrap();
+            let (line1, h1) = read_http_request(&mut s1);
+            assert!(line1.starts_with("HEAD /bkt/dem.tif HTTP/1.1"), "{line1}");
+            assert_eq!(
+                h1.get("x-amz-security-token").map(String::as_str),
+                Some("token-1")
+            );
+            s1.write_all(
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
+
+            // 2. Retried HEAD arrives with refreshed token-2 and returns 200 OK.
+            let (mut s2, _) = listener.accept().unwrap();
+            let (line2, h2) = read_http_request(&mut s2);
+            assert!(line2.starts_with("HEAD /bkt/dem.tif HTTP/1.1"), "{line2}");
+            assert_eq!(
+                h2.get("x-amz-security-token").map(String::as_str),
+                Some("token-2")
+            );
+            s2.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: image/tiff\r\nContent-Length: 4096\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
+        });
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_resolver = Arc::clone(&calls);
+        let registry = S3MediaRegistry::with_resolver_and_limits(
+            8,
+            DEFAULT_MAX_RANGE_RESPONSE_BYTES,
+            DEFAULT_MAX_UNRANGED_RESPONSE_BYTES,
+            Arc::new(move |_| {
+                let n = calls_resolver.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+                Ok(test_creds(
+                    &format!("ASIA{n}"),
+                    &format!("secret-{n}"),
+                    Some(&format!("token-{n}")),
+                    Some(now_ms() + 3_600_000),
+                ))
+            }),
+        );
+
+        let reg = registry
+            .register(RegisterS3MediaObjectRequest {
+                bucket: "bkt".to_string(),
+                key: "dem.tif".to_string(),
+                region: Some("us-east-1".to_string()),
+                endpoint: Some(format!("http://{addr}")),
+                path_style: true,
+                requester_pays: false,
+                allow_private_endpoint: true,
+                connection_id: Some("sso".to_string()),
+                source: "profile".to_string(),
+                profile: Some("sso".to_string()),
+                keys: None,
+                role: None,
+                ttl_secs: Some(600),
+            })
+            .unwrap();
+
+        let head_req = Request::builder()
+            .method(Method::HEAD)
+            .uri(format!("geolibre-s3://localhost{}", reg.path))
+            .header(header::ORIGIN, "tauri://localhost")
+            .body(Vec::new())
+            .unwrap();
+
+        let resp = execute_s3_media_request_blocking(&registry, &head_req);
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers().get(header::CONTENT_LENGTH).unwrap(), "4096");
+        assert_eq!(calls.load(AtomicOrdering::SeqCst), 2);
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn preserves_leading_slash_keys_for_double_slash_s3_urls() {
+        let normal =
+            build_s3_target_url("geo-data", "tiles.pmtiles", "us-east-1", None, false).unwrap();
+        assert_eq!(
+            normal.url.as_str(),
+            "https://geo-data.s3.amazonaws.com/tiles.pmtiles"
+        );
+        assert_eq!(normal.canonical_uri, "/tiles.pmtiles");
+
+        let leading =
+            build_s3_target_url("geo-data", "/tiles.pmtiles", "us-east-1", None, false).unwrap();
+        assert_eq!(
+            leading.url.as_str(),
+            "https://geo-data.s3.amazonaws.com//tiles.pmtiles"
+        );
+        assert_eq!(leading.canonical_uri, "//tiles.pmtiles");
+
+        let path_style = build_s3_target_url(
+            "geo-data",
+            "/tiles.pmtiles",
+            "us-east-1",
+            Some("http://127.0.0.1:9000"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            path_style.url.as_str(),
+            "http://127.0.0.1:9000/geo-data//tiles.pmtiles"
+        );
+        assert_eq!(path_style.canonical_uri, "/geo-data//tiles.pmtiles");
+
+        // Ensure register() does not strip leading `/` either.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let (line, _) = read_http_request(&mut stream);
+            assert!(
+                line.starts_with("GET /geo-data//tiles.pmtiles HTTP/1.1"),
+                "expected preserved leading slash in request line, got: {line}"
+            );
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+                .unwrap();
+        });
+
+        let registry = S3MediaRegistry::with_resolver_and_limits(
+            8,
+            DEFAULT_MAX_RANGE_RESPONSE_BYTES,
+            DEFAULT_MAX_UNRANGED_RESPONSE_BYTES,
+            Arc::new(|_| Ok(test_creds("AKIA", "secret", None, None))),
+        );
+        let reg = registry
+            .register(RegisterS3MediaObjectRequest {
+                bucket: "geo-data".to_string(),
+                key: "/tiles.pmtiles".to_string(),
+                region: Some("us-east-1".to_string()),
+                endpoint: Some(format!("http://{addr}")),
+                path_style: true,
+                requester_pays: false,
+                allow_private_endpoint: true,
+                connection_id: None,
+                source: "keys".to_string(),
+                profile: None,
+                keys: None,
+                role: None,
+                ttl_secs: None,
+            })
+            .unwrap();
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(format!("geolibre-s3://localhost{}", reg.path))
+            .header(header::ORIGIN, "tauri://localhost")
+            .body(Vec::new())
+            .unwrap();
+        let resp = execute_s3_media_request_blocking(&registry, &req);
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.body(), b"OK");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn enforces_separate_range_and_unranged_size_caps() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = std::thread::spawn(move || {
+            // 1. Unranged GET returns 24 bytes -> allowed under 32-byte unranged cap
+            let (mut s1, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut s1);
+            s1.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 24\r\nConnection: close\r\n\r\n012345678901234567890123",
+            )
+            .unwrap();
+
+            // 2. Ranged GET returns 16 bytes -> rejected under 8-byte range cap (413)
+            let (mut s2, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut s2);
+            s2.write_all(
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-15/24\r\nContent-Length: 16\r\nConnection: close\r\n\r\n0123456789012345",
+            )
+            .unwrap();
+        });
+
+        let registry = S3MediaRegistry::with_resolver_and_limits(
+            8,
+            8,
+            32,
+            Arc::new(|_| Ok(test_creds("AKIACAP", "secret", None, None))),
+        );
+        let reg = registry
+            .register(RegisterS3MediaObjectRequest {
+                bucket: "bkt".to_string(),
+                key: "vector.geojson".to_string(),
+                region: Some("us-east-1".to_string()),
+                endpoint: Some(format!("http://{addr}")),
+                path_style: true,
+                requester_pays: false,
+                allow_private_endpoint: true,
+                connection_id: None,
+                source: "keys".to_string(),
+                profile: None,
+                keys: None,
+                role: None,
+                ttl_secs: None,
+            })
+            .unwrap();
+        let uri = format!("geolibre-s3://localhost{}", reg.path);
+
+        let full_req = Request::builder()
+            .method(Method::GET)
+            .uri(&uri)
+            .header(header::ORIGIN, "tauri://localhost")
+            .body(Vec::new())
+            .unwrap();
+        let full_resp = execute_s3_media_request_blocking(&registry, &full_req);
+        assert_eq!(full_resp.status(), StatusCode::OK);
+        assert_eq!(full_resp.body().len(), 24);
+
+        let range_req = Request::builder()
+            .method(Method::GET)
+            .uri(&uri)
+            .header(header::ORIGIN, "tauri://localhost")
+            .header(header::RANGE, "bytes=0-15")
+            .body(Vec::new())
+            .unwrap();
+        let range_resp = execute_s3_media_request_blocking(&registry, &range_req);
+        assert_eq!(range_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn reports_evicted_handles_on_lru_eviction_and_ignores_blank_clear_id() {
+        let registry = S3MediaRegistry::with_resolver_and_limits(
+            2,
+            DEFAULT_MAX_RANGE_RESPONSE_BYTES,
+            DEFAULT_MAX_UNRANGED_RESPONSE_BYTES,
+            Arc::new(|_| Ok(test_creds("AKIALRU", "secret", None, None))),
+        );
+        let make_req = |key: &str, conn: &str| RegisterS3MediaObjectRequest {
+            bucket: "bkt".to_string(),
+            key: key.to_string(),
+            region: Some("us-east-1".to_string()),
+            endpoint: None,
+            path_style: false,
+            requester_pays: false,
+            allow_private_endpoint: false,
+            connection_id: Some(conn.to_string()),
+            source: "keys".to_string(),
+            profile: None,
+            keys: None,
+            role: None,
+            ttl_secs: None,
+        };
+
+        let first = registry.register(make_req("a.tif", "c1")).unwrap();
+        assert!(first.evicted_handles.is_empty());
+        let second = registry.register(make_req("b.tif", "c2")).unwrap();
+        assert!(second.evicted_handles.is_empty());
+
+        // Touch `first` so `second` becomes the LRU entry.
+        assert!(registry.lookup(&first.handle).is_some());
+
+        let third = registry.register(make_req("c.tif", "c1")).unwrap();
+        assert_eq!(third.evicted_handles, vec![second.handle.clone()]);
+        assert!(registry.lookup(&second.handle).is_none());
+        assert!(registry.lookup(&first.handle).is_some());
+
+        // Blank connection_id must NOT trigger a global clear.
+        assert_eq!(registry.clear(Some("")), 0);
+        assert_eq!(registry.clear(Some("   ")), 0);
+        assert!(registry.lookup(&first.handle).is_some());
+        assert!(registry.lookup(&third.handle).is_some());
+
+        // Omitted connection_id (None) performs a global clear.
+        assert_eq!(registry.clear(None), 2);
+        assert!(registry.lookup(&first.handle).is_none());
+    }
+
+    #[test]
+    fn clear_during_credential_resolution_prevents_stale_handle_publication() {
+        use std::sync::mpsc;
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+
+        let registry = S3MediaRegistry::with_resolver_and_limits(
+            8,
+            DEFAULT_MAX_RANGE_RESPONSE_BYTES,
+            DEFAULT_MAX_UNRANGED_RESPONSE_BYTES,
+            Arc::new(move |_| {
+                let _ = entered_tx.send(());
+                let _ = release_rx.lock().unwrap().recv();
+                Ok(test_creds("AKIARACE", "secret", Some("tok"), None))
+            }),
+        );
+
+        let reg_clone = registry.clone();
+        let handle_thread = std::thread::spawn(move || {
+            reg_clone.register(RegisterS3MediaObjectRequest {
+                bucket: "bkt".to_string(),
+                key: "race.tif".to_string(),
+                region: Some("us-east-1".to_string()),
+                endpoint: None,
+                path_style: false,
+                requester_pays: false,
+                allow_private_endpoint: false,
+                connection_id: Some("conn-race".to_string()),
+                source: "profile".to_string(),
+                profile: Some("dev".to_string()),
+                keys: None,
+                role: None,
+                ttl_secs: None,
+            })
+        });
+
+        // Wait until registration is inside the credential resolver, then clear.
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(registry.clear(Some("conn-race")), 0);
+        release_tx.send(()).unwrap();
+
+        let result = handle_thread.join().unwrap();
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("cleared"));
+    }
+
+    #[test]
+    fn loads_extra_ca_certificates_and_rejects_invalid_pem() {
+        let dir = std::env::temp_dir().join(format!(
+            "geolibre-s3-ca-test-{}",
+            generate_capability_handle().unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad_path = dir.join("invalid.pem");
+        std::fs::write(&bad_path, b"not a pem certificate").unwrap();
+        let err = extra_ca_certificates_from_path(&bad_path).unwrap_err();
+        assert!(err.contains("Could not parse CA certificate"), "{err}");
+
+        let missing_err = extra_ca_certificates_from_path(&dir.join("missing.pem")).unwrap_err();
+        assert!(
+            missing_err.contains("Could not read CA certificate"),
+            "{missing_err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

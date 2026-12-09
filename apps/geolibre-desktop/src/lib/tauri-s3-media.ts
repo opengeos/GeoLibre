@@ -2,14 +2,16 @@
  * Client helper for Tauri's native S3/MinIO SigV4 range-streaming protocol
  * (`geolibre-s3://`).
  *
- * Keeps AWS credentials strictly inside Rust: the webview registers an S3/MinIO
- * object with its credential source (`profile`, `environment`, `instance`,
- * `keys`, or `anonymous`) and receives an opaque session-scoped handle URL
+ * Credentials resolved natively from `profile`, `environment`, `instance`, and
+ * STS `AssumeRole` sources stay strictly inside Rust and never enter webview
+ * JavaScript. For `keys` connections (access keys entered in Settings), the
+ * frontend sends those keys once during registration; Rust stores them in
+ * process memory and returns only an opaque session-scoped handle URL
  * (`geolibre-s3://localhost/object/<handle>/<filename>` on macOS/Linux/iOS, or
- * `http://geolibre-s3.localhost/object/<handle>/<filename>` on Windows/Android).
- * Readers (`geotiff.js`, `pmtiles`, `@loaders.gl`/`copc`, DuckDB-WASM,
- * `hyparquet`) then stream byte ranges directly through Rust with SigV4
- * signing and full CORS/Range headers.
+ * `http://geolibre-s3.localhost/object/<handle>/<filename>` on Windows/Android)
+ * with no secrets or signatures in the URL. Readers (`geotiff.js`, `pmtiles`,
+ * `@loaders.gl`/`copc`, DuckDB-WASM, `hyparquet`) then stream byte ranges
+ * directly through Rust with SigV4 signing and full CORS/Range headers.
  */
 
 import { invoke } from "@tauri-apps/api/core";
@@ -53,10 +55,17 @@ interface NativeRegisteredS3MediaObject {
   path: string;
   expiresAtMs: number;
   region: string;
+  evictedHandles?: string[];
 }
 
 /** Opaque handle metadata returned after registering an S3 object in Rust. */
-export interface RegisteredS3MediaObject extends NativeRegisteredS3MediaObject {
+export interface RegisteredS3MediaObject {
+  handle: string;
+  path: string;
+  expiresAtMs: number;
+  region: string;
+  /** Handles evicted by Rust (expiry or LRU capacity) during this registration. */
+  evictedHandles: string[];
   /** Platform-formatted `geolibre-s3` protocol URL ready for range readers. */
   url: string;
 }
@@ -154,7 +163,10 @@ export function extractNativeS3MediaHandle(url: string): string | null {
  * payload accepted by Rust's `register_s3_media_object` command.
  *
  * Profile, environment, and instance-role sources never pass secrets across
- * IPC; Rust resolves and refreshes them natively.
+ * IPC; Rust resolves and refreshes them natively. When a user configures a
+ * custom endpoint (such as local or LAN MinIO), `allowPrivateEndpoint` is
+ * implicitly enabled for that connection; default AWS endpoints always leave it
+ * `false`.
  */
 export function buildS3MediaRegistrationRequest(
   connection: S3Connection,
@@ -216,7 +228,11 @@ export async function registerS3MediaObject(
         platform: options?.platform,
       });
   return {
-    ...registered,
+    handle: registered.handle,
+    path: registered.path,
+    expiresAtMs: registered.expiresAtMs,
+    region: registered.region,
+    evictedHandles: Array.isArray(registered.evictedHandles) ? registered.evictedHandles : [],
     url,
   };
 }

@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import {
+  createEmptyProject,
   explainS3ReadError,
   registerS3UrlSigner,
   resolveReadableUrl,
   unsignedSourceUrl,
-} from "../packages/core/src/s3";
+  useAppStore,
+} from "../packages/core/src/index";
+import { openProjectFromUrlForPlugin } from "../apps/geolibre-desktop/src/lib/plugin-open-project";
 import {
   createS3Connection,
   type S3Connection,
@@ -274,11 +277,38 @@ describe("desktop S3 signer native protocol resolution and web fallback", () => 
     );
 
     // explainS3ReadError never treats a native geolibre-s3 failure as a browser CORS error.
-    const networkErr = new TypeError("Failed to fetch");
-    assert.equal(
-      await explainS3ReadError("s3://private-geo/rasters/dem.tif", networkErr),
-      networkErr,
-    );
+    const previousWindow = globalThis.window;
+    const previousFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    try {
+      Object.defineProperty(globalThis, "window", {
+        value: { location: { origin: "tauri://localhost" } },
+        configurable: true,
+        writable: true,
+      });
+      globalThis.fetch = (async () => {
+        fetchCalls += 1;
+        return new Response("");
+      }) as typeof fetch;
+
+      const networkErr = new TypeError("Failed to fetch");
+      assert.equal(
+        await explainS3ReadError("s3://private-geo/rasters/dem.tif", networkErr),
+        networkErr,
+      );
+      assert.equal(fetchCalls, 0);
+    } finally {
+      if (previousWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        Object.defineProperty(globalThis, "window", {
+          value: previousWindow,
+          configurable: true,
+          writable: true,
+        });
+      }
+      globalThis.fetch = previousFetch;
+    }
 
     // Invalidating the connection clears its native handles in Rust.
     signer.invalidateCredentials?.({ bucket: "private-geo" });
@@ -288,6 +318,137 @@ describe("desktop S3 signer native protocol resolution and web fallback", () => 
       ),
       true,
     );
+  });
+
+  it("coalesces overlapping native registrations and drops handles evicted by Rust", async () => {
+    let counter = 0;
+    let releaseFirst: () => void = () => undefined;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const issuedHandles: string[] = [];
+
+    const invokeFn: S3MediaInvokeFn = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      if (cmd !== "register_s3_media_object") return 0 as T;
+      counter += 1;
+      const seq = counter;
+      const req = args?.request as { key: string };
+      if (seq === 1) await firstGate;
+      const handle = seq.toString(16).padStart(64, "b");
+      issuedHandles.push(handle);
+      const basename = req.key.split("/").pop() ?? "file";
+      // Simulate Rust LRU-evicting handle #1 when handle #2 is registered.
+      const evictedHandles = seq === 2 ? [issuedHandles[0]] : [];
+      return {
+        handle,
+        path: `/object/${handle}/${basename}`,
+        expiresAtMs: Date.now() + 3_600_000,
+        region: "us-east-1",
+        evictedHandles,
+      } as T;
+    };
+
+    const conn = makeConnection("lru-conn", {
+      source: "profile",
+      buckets: ["bkt"],
+    });
+    const signer = createS3Signer(() => [conn], undefined, {
+      useNativeProtocol: true,
+      invokeFn,
+      platform: "macos",
+    });
+    registerS3UrlSigner(signer);
+
+    // Two overlapping reads of the same object coalesce into one IPC registration.
+    const pendingA1 = resolveReadableUrl("s3://bkt/a.pmtiles");
+    const pendingA2 = resolveReadableUrl("s3://bkt/a.pmtiles");
+    releaseFirst();
+    const [urlA1, urlA2] = await Promise.all([pendingA1, pendingA2]);
+    assert.equal(urlA1, urlA2);
+    assert.equal(counter, 1);
+
+    // Registering b.pmtiles reports that a.pmtiles's handle was LRU-evicted.
+    const urlB = await resolveReadableUrl("s3://bkt/b.pmtiles");
+    assert.equal(counter, 2);
+    assert.notEqual(urlB, urlA1);
+
+    // Next read of a.pmtiles detects the eviction and registers a fresh handle.
+    const urlA3 = await resolveReadableUrl("s3://bkt/a.pmtiles");
+    assert.equal(counter, 3);
+    assert.notEqual(urlA3, urlA1);
+  });
+
+  it("opens private S3 projects via fetch for native geolibre-s3 URLs without remembering them", async () => {
+    const conn = makeConnection("proj-conn", {
+      source: "profile",
+      buckets: ["private-projects"],
+      region: "us-west-2",
+    });
+    const invokeFn: S3MediaInvokeFn = async <T>(cmd: string) => {
+      if (cmd === "register_s3_media_object") {
+        return {
+          handle: SAMPLE_HANDLE,
+          path: `/object/${SAMPLE_HANDLE}/map.geolibre.json`,
+          expiresAtMs: Date.now() + 3_600_000,
+          region: "us-west-2",
+          evictedHandles: [],
+        } as T;
+      }
+      return 0 as T;
+    };
+    const signer = createS3Signer(() => [conn], undefined, {
+      useNativeProtocol: true,
+      invokeFn,
+      platform: "linux",
+    });
+    registerS3UrlSigner(signer);
+
+    const previousWindow = globalThis.window;
+    const previousFetch = globalThis.fetch;
+    const originalLoadProject = useAppStore.getState().loadProject;
+    let fetchedUrl = "";
+    let rememberedArg: string | null | undefined = "unset";
+    try {
+      Object.defineProperty(globalThis, "window", {
+        value: {
+          __TAURI_INTERNALS__: {},
+          location: { origin: "tauri://localhost" },
+        },
+        configurable: true,
+        writable: true,
+      });
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        fetchedUrl = typeof input === "string" ? input : input.toString();
+        return new Response(JSON.stringify(createEmptyProject("Private S3 Project")), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as typeof fetch;
+      useAppStore.setState({
+        loadProject: (_project, url) => {
+          rememberedArg = url;
+        },
+      });
+
+      await openProjectFromUrlForPlugin("s3://private-projects/dir/map.geolibre.json");
+      assert.equal(
+        fetchedUrl,
+        `geolibre-s3://localhost/object/${SAMPLE_HANDLE}/map.geolibre.json`,
+      );
+      assert.equal(rememberedArg, null);
+    } finally {
+      useAppStore.setState({ loadProject: originalLoadProject });
+      if (previousWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        Object.defineProperty(globalThis, "window", {
+          value: previousWindow,
+          configurable: true,
+          writable: true,
+        });
+      }
+      globalThis.fetch = previousFetch;
+    }
   });
 
   it("keeps browser presigned HTTPS fallback intact when not running in Tauri", async () => {
