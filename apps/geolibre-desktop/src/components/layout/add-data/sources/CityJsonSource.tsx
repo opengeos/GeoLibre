@@ -364,7 +364,10 @@ export function CityJsonSource() {
           </label>
         ) : null}
 
-        {display === "surfaces" && mode === "file" && selectedFile?.model.themes ? (
+        {display === "surfaces" &&
+        mode === "file" &&
+        selectedFile?.model.themes &&
+        (materials || textures) ? (
           <div className="space-y-1.5">
             <Label htmlFor="cityjson-theme">{t("addData.cityjson.theme")}</Label>
             <Select

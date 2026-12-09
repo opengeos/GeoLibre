@@ -679,6 +679,16 @@ function placeInstances(reading: Reading): void {
   }
 }
 
+/** Whether surface data gives faces a color or an image: a theme without any is no choice. */
+function drawsSomething(kind: string, element: Element): boolean {
+  if (isBackOnly(element)) return false;
+  if (kind === "ParameterizedTexture") return !!childText(element, "imageURI");
+  return (
+    kind === "X3DMaterial" &&
+    numbers(childText(element, "diffuseColor") ?? "0.8 0.8 0.8")?.length === 3
+  );
+}
+
 /** A surface data element and the theme of the appearance that holds it. */
 interface SurfaceData {
   theme: string;
@@ -711,8 +721,7 @@ function surfaceData(
       const data = linked ?? childrenOf(member)[0];
       if (!data) continue;
       const kind = nameOf(data);
-      // A theme is a choice only when it holds something that is drawn.
-      if (kind === "X3DMaterial" || kind === "ParameterizedTexture") themes.add(theme);
+      if (drawsSomething(kind, data)) themes.add(theme);
       const list = found.get(kind) ?? [];
       list.push({ theme, element: data });
       found.set(kind, list);

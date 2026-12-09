@@ -368,6 +368,15 @@ describe("parseCityGml", () => {
       parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof") + empty)).themes,
       undefined,
     );
+    // Nor is one that draws nothing: a back-face material, a texture without an image.
+    const back = `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>back</app:theme>
+      <app:surfaceDataMember><app:X3DMaterial><app:isFront>false</app:isFront>
+      <app:target>#roof</app:target></app:X3DMaterial></app:surfaceDataMember>
+      </app:Appearance></app:appearanceMember>`;
+    assert.equal(
+      parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof") + back)).themes,
+      undefined,
+    );
     // One theme is not a choice.
     assert.equal(
       parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof"))).themes,
