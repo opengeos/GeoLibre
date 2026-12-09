@@ -594,7 +594,7 @@ describe("GeoArrowBatch spatial statistics parity", () => {
     const expected = await runTool(compositeScoreTool, [jsonLayer], params);
     const actual = await runTool(compositeScoreTool, [arrowLayer], params);
     assert.deepEqual(actual, expected);
-    assert.ok(actual.logs.some((line) => line.includes('already exists on this layer')));
+    assert.ok(actual.logs.some((line) => line.includes("already exists on this layer")));
 
     const scanned = scanGeoArrowFields(arrowLayer.geoarrow!, (v) => numericFieldValue(v) !== null);
     assert.deepEqual(scanned.all.sort(), ["a", "b", "flag", "mixed", "score"]);
@@ -707,7 +707,10 @@ describe("GeoArrowBatch polygon overlay parity", () => {
       const tool = getVectorTool(toolId)!;
       const res = await runTool(tool, [ptsLayer, polyLayer], { layer: "pts", overlay: "ov" });
       assert.equal(res.results.length, 0);
-      assert.ok(res.logs.some((line) => line.includes("must contain polygon features")), toolId);
+      assert.ok(
+        res.logs.some((line) => line.includes("must contain polygon features")),
+        toolId,
+      );
     }
   });
 

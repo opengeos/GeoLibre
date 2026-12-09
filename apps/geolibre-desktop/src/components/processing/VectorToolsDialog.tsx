@@ -546,7 +546,8 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
         for (const id of ids) {
           if (typeof id !== "string") continue;
           const found = layers.find((l) => l.id === id);
-          if (found) capturedInputGeoJson.set(id, found.geojson ?? found.datasetId ?? found.geoarrow);
+          if (found)
+            capturedInputGeoJson.set(id, found.geojson ?? found.datasetId ?? found.geoarrow);
         }
       }
     }

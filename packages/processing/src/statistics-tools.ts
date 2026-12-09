@@ -2228,9 +2228,7 @@ function collectRegressionSampleFromSource(
 }
 
 /** Reads and validates the dependent / explanatory parameters. */
-function readModelFields(
-  ctx: ProcessingContext,
-): {
+function readModelFields(ctx: ProcessingContext): {
   layer: GeoLibreLayer;
   source: LayerVectorSource;
   dependent: string;
