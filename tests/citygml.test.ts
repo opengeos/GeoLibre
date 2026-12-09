@@ -362,6 +362,12 @@ describe("parseCityGml", () => {
     assert.deepEqual(parseCityGml(unnamed).themes, ["", "winter"]);
     assert.deepEqual(colorOf(""), [255, 0, 0, 255]);
     assert.equal(colorOf("winter"), null);
+    // An appearance with nothing to draw is not one.
+    const empty = `<app:appearanceMember xmlns:app="a"><app:Appearance/></app:appearanceMember>`;
+    assert.equal(
+      parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof") + empty)).themes,
+      undefined,
+    );
     // One theme is not a choice.
     assert.equal(
       parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof"))).themes,

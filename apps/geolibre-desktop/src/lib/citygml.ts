@@ -705,13 +705,14 @@ function surfaceData(
       continue;
     }
     const theme = children.find((child) => nameOf(child) === "theme")?.textContent?.trim() ?? "";
-    themes.add(theme);
     for (const member of children) {
       const href = attributeOf(member, "href");
       const linked = href?.startsWith("#") ? byId.get(href.slice(1)) : undefined;
       const data = linked ?? childrenOf(member)[0];
       if (!data) continue;
       const kind = nameOf(data);
+      // A theme is a choice only when it holds something that is drawn.
+      if (kind === "X3DMaterial" || kind === "ParameterizedTexture") themes.add(theme);
       const list = found.get(kind) ?? [];
       list.push({ theme, element: data });
       found.set(kind, list);
