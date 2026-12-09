@@ -174,6 +174,14 @@ describe("CrsExplorerDialog", () => {
     assert.deepEqual(openChanges, []);
   });
 
+  it("still activates a result when the typed digits are only a prefix", () => {
+    renderDialog();
+    type("385");
+    fireEvent.keyDown(search(), { key: "Enter" });
+    fireEvent.keyDown(search(), { key: "Enter" });
+    assert.ok(screen.getByRole("button", { name: "Use EPSG:3857" }));
+  });
+
   it("ignores Enter that confirms an input-method candidate", () => {
     const { chosen } = renderDialog();
     type("esri:102100");
@@ -279,6 +287,19 @@ describe("CrsField", () => {
       }),
     );
     assert.ok(screen.getByText("WGS 84 (EPSG:4326)"));
+  });
+
+  it("does not name a built-in system the field would refuse", () => {
+    render(
+      createElement(CrsField, {
+        value: "4326",
+        onChange: () => {},
+        title: "x",
+        valueFormat: "wkid",
+        constraint: { kinds: ["projected"] },
+      }),
+    );
+    assert.equal(screen.queryByText("WGS 84 (EPSG:4326)"), null);
   });
 });
 

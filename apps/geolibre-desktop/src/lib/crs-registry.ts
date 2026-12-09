@@ -365,7 +365,9 @@ export interface CrsFieldConstraint {
  * @param constraint - What the field accepts.
  * @returns True when the field can take it.
  */
-export function crsFieldAccepts(record: CrsRecord, constraint: CrsFieldConstraint = {}): boolean {
+export function crsFieldAccepts(
+  record: Pick<CrsRecord, "kind" | "authority">,
+  constraint: CrsFieldConstraint = {}): boolean {
   return (
     (!constraint.kinds?.length || constraint.kinds.includes(record.kind)) &&
     (!constraint.authorities?.length || constraint.authorities.includes(record.authority))

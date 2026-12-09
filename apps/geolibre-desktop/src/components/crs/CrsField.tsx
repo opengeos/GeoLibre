@@ -153,8 +153,13 @@ export function CrsField(props: CrsFieldProps): ReactElement {
   // box is not the ESRI system the registry would find for that number.
   const found = registry ? crsRecordFor(registry, value) : undefined;
   const known = found && crsFieldAccepts(found, constraint) ? found : undefined;
-  // Before the registry is loaded, the small built-in list still names the common systems.
-  const fallback = known ? undefined : crsEntryForCode(value);
+  // Before the registry is loaded, the small built-in list (all EPSG) still names the common
+  // systems, but only those this field can take.
+  const builtIn = known ? undefined : crsEntryForCode(value);
+  const fallback =
+    builtIn && crsFieldAccepts({ authority: "EPSG", kind: builtIn.kind }, constraint)
+      ? builtIn
+      : undefined;
   const label = known ? formatCrsRecordLabel(known) : fallback ? formatCrsLabel(fallback) : null;
   return (
     <div className="grid gap-1">

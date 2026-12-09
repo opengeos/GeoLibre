@@ -33,6 +33,7 @@ test("finds a system by place, shows its details and fills the field", async ({
     if (/crs-registry/.test(request.url())) registryRequests.push(request.url());
   });
 
+  expect(registryRequests).toEqual([]);
   await page.getByRole("button", { name: GLOBE }).click();
   const explorer = page.getByRole("dialog", { name: "Coordinate system of the map" });
   await expect(explorer).toBeVisible();

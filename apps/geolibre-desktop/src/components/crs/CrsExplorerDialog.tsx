@@ -19,7 +19,6 @@ import {
   crsRecordFor,
   getLoadedCrsRegistry,
   loadCrsRegistry,
-  parseCrsId,
   searchCrsRegistry,
   type CrsAuthority,
   type CrsFieldConstraint,
@@ -234,11 +233,11 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
     } else if (event.key === "Enter") {
       event.preventDefault();
       // A complete code applies straight away, the way the field's own box would.
-      const typed = parseCrsId(query);
-      const direct = typed && registry ? crsRecordFor(registry, query) : undefined;
-      if (direct && crsFieldAccepts(direct, constraint)) apply(direct);
-      // A complete id the field refuses must not fall through to a fuzzy row.
-      else if (!typed) activate(records[safeActive]);
+      const direct = registry ? crsRecordFor(registry, query) : undefined;
+      if (direct) {
+        // A complete id the field refuses must not fall through to a fuzzy row.
+        if (crsFieldAccepts(direct, constraint)) apply(direct);
+      } else activate(records[safeActive]);
     }
   };
 
