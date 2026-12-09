@@ -413,8 +413,18 @@ describe("shared comment-mutation, session log, framing, and stats helpers", () 
     // Count + UTF-8 byte cap (3-byte CJK chars).
     const utf8 = new TextEncoder();
     const initial: SessionLogEntry[] = [
-      { type: "join", ts: 1, clientId: "a", identity: { provider: "p", userId: "u", username: "春".repeat(40) } },
-      { type: "join", ts: 2, clientId: "b", identity: { provider: "p", userId: "u", username: "夏".repeat(40) } },
+      {
+        type: "join",
+        ts: 1,
+        clientId: "a",
+        identity: { provider: "p", userId: "u", username: "春".repeat(40) },
+      },
+      {
+        type: "join",
+        ts: 2,
+        clientId: "b",
+        identity: { provider: "p", userId: "u", username: "夏".repeat(40) },
+      },
     ];
     const nextEntry: SessionLogEntry = { type: "leave", ts: 3, clientId: "c" };
     const bounded = appendBoundedSessionLog(initial, nextEntry, 10, 220);
@@ -426,7 +436,11 @@ describe("shared comment-mutation, session log, framing, and stats helpers", () 
       type: "join",
       ts: 4,
       clientId: "huge",
-      identity: { provider: "p", userId: "x".repeat(MAX_SESSION_LOG_STORAGE_BYTES + 1000), username: "h" },
+      identity: {
+        provider: "p",
+        userId: "x".repeat(MAX_SESSION_LOG_STORAGE_BYTES + 1000),
+        username: "h",
+      },
     };
     const hugeRes = appendBoundedSessionLog(initial, huge);
     assert.deepEqual(hugeRes.log, [huge]);
@@ -439,7 +453,12 @@ describe("shared comment-mutation, session log, framing, and stats helpers", () 
       origin: `origin-${i}`,
     }));
     const start = performance.now();
-    const trimmed = appendBoundedSessionLog(many, { type: "snapshot", ts: 9999, rev: 9999, origin: "last" });
+    const trimmed = appendBoundedSessionLog(many, {
+      type: "snapshot",
+      ts: 9999,
+      rev: 9999,
+      origin: "last",
+    });
     const elapsedMs = performance.now() - start;
     assert.ok(trimmed.log.length > 0 && trimmed.log.length < SESSION_LOG_LIMIT);
     assert.equal(trimmed.log.at(-1)?.ts, 9999);
@@ -569,7 +588,10 @@ describe("shared comment-mutation, session log, framing, and stats helpers", () 
       "formatDocUpdateError",
     ]) {
       assert.ok(workerSession.includes(symbol), `workers/collab/src/session.ts must use ${symbol}`);
-      assert.ok(nodeServer.includes(symbol), `workers/collab-node/src/server.ts must use ${symbol}`);
+      assert.ok(
+        nodeServer.includes(symbol),
+        `workers/collab-node/src/server.ts must use ${symbol}`,
+      );
     }
     assert.ok(workerSession.includes("appendBoundedSessionLog"));
     assert.ok(nodeStore.includes("appendBoundedSessionLog"));

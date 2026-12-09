@@ -365,7 +365,10 @@ describe("@geolibre/embed client", () => {
     const abortReload = new AbortController();
     const waiting = client.ready({ signal: abortReload.signal });
     abortReload.abort();
-    await assert.rejects(waiting, (err: unknown) => err instanceof Error && err.name === "AbortError");
+    await assert.rejects(
+      waiting,
+      (err: unknown) => err instanceof Error && err.name === "AbortError",
+    );
 
     // Direct reload without an iframe "load" event (second "ready" message) also fails stale requests.
     dispatchFrom(frameWindow2, "ready", { version: "3.13.2" });

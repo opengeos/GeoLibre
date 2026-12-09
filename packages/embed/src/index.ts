@@ -138,11 +138,7 @@ export interface GeoLibreEmbedClient {
   ): Promise<void>;
   setLayerVisibility(layerId: string, visible: boolean, options?: RequestOptions): Promise<void>;
   listLayers(options?: RequestOptions): Promise<LayerSummary[]>;
-  setFilter(
-    layerId: string,
-    expression: unknown[] | null,
-    options?: RequestOptions,
-  ): Promise<void>;
+  setFilter(layerId: string, expression: unknown[] | null, options?: RequestOptions): Promise<void>;
   setRenderer(renderer: MapRenderer, options?: RequestOptions): Promise<void>;
   getRenderer(options?: RequestOptions): Promise<MapRenderer>;
   getViewport(options?: RequestOptions): Promise<Viewport>;

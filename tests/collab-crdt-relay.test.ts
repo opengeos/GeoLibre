@@ -280,7 +280,10 @@ describe("RelayDoc", () => {
     const reopened = new RelayDoc({ storage });
     assert.equal(reopened.materialize().projectName, `Rev ${DOC_COMPACT_LOG_ENTRIES + 4}`);
     assert.ok(reopened.getCheckpoint(), "checkpoint reloads from storage");
-    assert.equal(reopened.getDocStats().checkpoint?.ySnapshotBytes, storage.checkpoint.snapshot.length);
+    assert.equal(
+      reopened.getDocStats().checkpoint?.ySnapshotBytes,
+      storage.checkpoint.snapshot.length,
+    );
   });
 
   it("encodes JSON and binary snapshots that reconstruct the exact project", () => {

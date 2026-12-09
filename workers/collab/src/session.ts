@@ -245,7 +245,9 @@ export class CollabSession extends DurableObject<Env> {
     this.ensureTables();
     const sql = this.ctx.storage.sql;
     const baseRow = sql
-      .exec<{ bytes: number }>("SELECT COALESCE(SUM(LENGTH(value)), 0) AS bytes FROM collab_doc_base")
+      .exec<{ bytes: number }>(
+        "SELECT COALESCE(SUM(LENGTH(value)), 0) AS bytes FROM collab_doc_base",
+      )
       .toArray()[0];
     const logRow = sql
       .exec<{ entries: number; bytes: number }>(

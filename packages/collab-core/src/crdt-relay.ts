@@ -478,7 +478,9 @@ export class RelayDoc {
    * Encode a full host snapshot combining the Yjs state update, state vector,
    * compact `Y.Snapshot` marker, and materialized JSON project.
    */
-  encodeSnapshot(options: { rev?: number; now?: number; compact?: boolean } = {}): RelayDocSnapshot {
+  encodeSnapshot(
+    options: { rev?: number; now?: number; compact?: boolean } = {},
+  ): RelayDocSnapshot {
     const now = options.now ?? Date.now();
     const rev = options.rev ?? 0;
     if (options.compact && this.logEntries > 0) {

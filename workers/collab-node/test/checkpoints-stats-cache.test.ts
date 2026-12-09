@@ -184,7 +184,9 @@ describe("Host-authenticated snapshot, checkpoints, and stats endpoints", () => 
       assert.match(noAuth.headers.get("www-authenticate") ?? "", /^Bearer$/i);
 
       // Non-Bearer header -> 401
-      const badScheme = await fetch(url, { headers: { authorization: `Basic ${created.hostToken}` } });
+      const badScheme = await fetch(url, {
+        headers: { authorization: `Basic ${created.hostToken}` },
+      });
       assert.equal(badScheme.status, 401);
 
       // Wrong token, viewer invite token, editor invite token -> 403

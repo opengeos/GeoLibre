@@ -961,7 +961,8 @@ export function createRelay(options: RelayOptions = {}): {
     const logMatch = url.pathname.match(/^\/sessions\/([^/]+)\/log$/);
     if (logMatch && (request.method === "GET" || request.method === "DELETE")) {
       const sessionId = logMatch[1];
-      const hostToken = sessions.get(sessionId)?.meta?.hostToken ?? store.getHostToken(sessionId) ?? "";
+      const hostToken =
+        sessions.get(sessionId)?.meta?.hostToken ?? store.getHostToken(sessionId) ?? "";
       const clientToken = extractBearerToken(request.headers.authorization);
       if (!hostToken || !clientToken || !timingSafeEqual(hostToken, clientToken)) {
         return json(response, 403, { error: "Forbidden" });
@@ -1074,7 +1075,7 @@ export function createRelay(options: RelayOptions = {}): {
       const expiresAt =
         liveSession && liveSession.peers.size > 0
           ? null
-          : liveSession?.expiresAt ?? meta.updatedAt + idleTtlMs;
+          : (liveSession?.expiresAt ?? meta.updatedAt + idleTtlMs);
       return json(
         response,
         200,

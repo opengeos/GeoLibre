@@ -598,7 +598,11 @@ function collectMapViewDiagnostics(
     if (typeof rawView.zoom !== "number" || !Number.isFinite(rawView.zoom)) {
       warn("invalid-field-type", `${basePath}.zoom`, "Expected finite zoom value.");
     } else if (rawView.zoom !== normalized.zoom) {
-      warn("value-clamped", `${basePath}.zoom`, `Zoom ${rawView.zoom} clamped to ${normalized.zoom}.`);
+      warn(
+        "value-clamped",
+        `${basePath}.zoom`,
+        `Zoom ${rawView.zoom} clamped to ${normalized.zoom}.`,
+      );
     }
   }
   if (rawView.pitch !== undefined) {
@@ -699,7 +703,12 @@ function collectProjectDiagnostics(
 
   // Camera
   if (raw.mapView && typeof raw.mapView === "object" && !Array.isArray(raw.mapView)) {
-    collectMapViewDiagnostics(raw.mapView as Record<string, unknown>, project.mapView, "$.mapView", warn);
+    collectMapViewDiagnostics(
+      raw.mapView as Record<string, unknown>,
+      project.mapView,
+      "$.mapView",
+      warn,
+    );
   }
 
   // Layer groups
@@ -865,11 +874,7 @@ function collectProjectDiagnostics(
   // selectedLayerId
   if (raw.selectedLayerId !== undefined && raw.selectedLayerId !== null) {
     if (typeof raw.selectedLayerId !== "string") {
-      warn(
-        "invalid-field-type",
-        "$.selectedLayerId",
-        "Dropped non-string selectedLayerId.",
-      );
+      warn("invalid-field-type", "$.selectedLayerId", "Dropped non-string selectedLayerId.");
     } else if (project.selectedLayerId === undefined) {
       warn(
         "dangling-reference",
