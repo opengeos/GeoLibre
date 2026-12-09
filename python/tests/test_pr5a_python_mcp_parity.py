@@ -13,6 +13,8 @@ import ipaddress
 import json
 import os
 import socket
+import ssl
+import stat
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -164,10 +166,13 @@ def test_fetch_pins_ip_preserves_host_header_and_ignores_env_proxies(monkeypatch
     with _local_http_server(
         {"/points.geojson": (200, {"Content-Type": "application/geo+json"}, payload)}
     ) as (port, seen_hosts):
-        # Set broken proxies to verify ProxyHandler({}) completely ignores them.
+        # Set broken proxies and clear proxy bypass env vars BEFORE constructing a
+        # fresh opener, so ProxyHandler({}) is genuinely exercised against env proxies.
         monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
         monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
         monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:1")
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.delenv("no_proxy", raising=False)
 
         connected_targets: list[tuple[str, int]] = []
         real_getaddrinfo = socket.getaddrinfo
@@ -194,6 +199,12 @@ def test_fetch_pins_ip_preserves_host_header_and_ignores_env_proxies(monkeypatch
                 return real_create(("127.0.0.1", port), timeout, source_address)
             return real_create(address, timeout, source_address)
 
+        fresh_opener = _network.build_pinned_opener(
+            redirect_handler=_project.fetch._PublicOnlyRedirectHandler(),
+            getaddrinfo=fake_getaddrinfo,
+            create_connection=fake_create_connection,
+        )
+        monkeypatch.setattr(_project.fetch, "_GEOJSON_OPENER", fresh_opener)
         monkeypatch.setattr(_project.fetch.socket, "getaddrinfo", fake_getaddrinfo)
         monkeypatch.setattr(_project.fetch.socket, "create_connection", fake_create_connection)
 
@@ -257,7 +268,18 @@ def test_fetch_blocks_redirect_to_non_public_address_and_rejects_file_scheme(mon
         _project.fetch._GEOJSON_OPENER.open("file:///etc/hosts")
 
 
-def test_pinned_https_connection_preserves_sni_and_falls_back_across_public_ips() -> None:
+def test_pinned_https_connection_preserves_sni_and_falls_back_across_public_ips(
+    monkeypatch,
+) -> None:
+    # Building a pinned opener without an explicit context must defer TLS setup.
+    monkeypatch.setattr(
+        ssl,
+        "create_default_context",
+        lambda *a, **k: pytest.fail("default SSLContext must not be created at opener build time"),
+    )
+    opener = _network.build_pinned_opener()
+    assert opener is not None
+
     attempted: list[tuple[str, int]] = []
     wrapped_sni: list[str | None] = []
 
@@ -267,10 +289,14 @@ def test_pinned_https_connection_preserves_sni_and_falls_back_across_public_ips(
         def close(self) -> None:
             self.closed = True
 
-    class FakeContext:
-        def wrap_socket(self, sock: Any, *, server_hostname: str | None = None) -> Any:
-            wrapped_sni.append(server_hostname)
+    class StubSSLContext(ssl.SSLContext):
+        def wrap_socket(self, sock: Any, *args: Any, **kwargs: Any) -> Any:
+            wrapped_sni.append(kwargs.get("server_hostname"))
             return sock
+
+    ctx = StubSSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
 
     def fake_getaddrinfo(host: str, port: Any):
         assert host == "secure.example.test"
@@ -288,7 +314,7 @@ def test_pinned_https_connection_preserves_sni_and_falls_back_across_public_ips(
     conn = _network.PinnedHTTPSConnection(
         "secure.example.test",
         443,
-        context=FakeContext(),  # type: ignore[arg-type]
+        context=ctx,
         getaddrinfo=fake_getaddrinfo,
         create_connection=fake_create_connection,  # type: ignore[arg-type]
     )
@@ -370,6 +396,15 @@ def test_atomic_writes_protect_export_html_live_to_image_and_render(
     assert res_png["bytes"] == len(fake_png)
     assert png_file.read_bytes() == fake_png
 
+    # Newly created atomic exports inherit umask-default mode (matching Path.write_bytes).
+    if os.name == "posix":
+        ref_file = tmp_path / "reference.bin"
+        ref_file.write_bytes(b"ref")
+        expected_mode = stat.S_IMODE(ref_file.stat().st_mode)
+        fresh_html = tmp_path / "fresh.html"
+        _call(server, "export_html", path=sample_project, out_path="fresh.html")
+        assert stat.S_IMODE(fresh_html.stat().st_mode) == expected_mode
+
 
 # =============================================================================
 # 2. MCP validate_project and render_project_image tools
@@ -428,7 +463,8 @@ def test_mcp_validate_project_valid_invalid_strict_and_workspace_confinement(
     strict_res = _call(server, "validate_project", path="warn.geolibre.json", strict=True)
     assert strict_res["valid"] is False
 
-    # check_files confines local sourcePath checks to the workspace.
+    # check_files confines local sourcePath checks to the workspace AND still
+    # validates inline GeoJSON and counts features on the same layer.
     escape_project = tmp_path / "escape.geolibre.json"
     escape_project.write_text(
         json.dumps(
@@ -440,6 +476,16 @@ def test_mcp_validate_project_valid_invalid_strict_and_workspace_confinement(
                         "name": "External",
                         "type": "geojson",
                         "sourcePath": "/etc/passwd",
+                        "geojson": {
+                            "type": "FeatureCollection",
+                            "features": [
+                                {
+                                    "type": "Feature",
+                                    "properties": {},
+                                    "geometry": {"type": "Point", "coordinates": [500, 0]},
+                                }
+                            ],
+                        },
                     }
                 ],
             }
@@ -448,7 +494,11 @@ def test_mcp_validate_project_valid_invalid_strict_and_workspace_confinement(
     )
     esc_report = _call(server, "validate_project", path="escape.geolibre.json", check_files=True)
     assert esc_report["valid"] is False
-    assert [e["code"] for e in esc_report["errors"]] == ["source_file_outside_workspace"]
+    assert esc_report["featureCount"] == 1
+    assert {e["code"] for e in esc_report["errors"]} == {
+        "source_file_outside_workspace",
+        "non_wgs84_coords",
+    }
 
     # Project path outside workspace is rejected.
     err = _call_error(server, "validate_project", path="/etc/passwd")
@@ -786,6 +836,31 @@ def test_model_builder_builders_authoring_map_and_mcp(
     assert "already exists" in _call_error(
         server, "add_model", path=sample_project, name="Dup", steps=steps, model_id="m-buf"
     )
+    # MCP add_app_parameter preserves explicit null on AOI parameters in both directions.
+    aoi_null_val = _call(
+        server,
+        "add_app_parameter",
+        path=sample_project,
+        param_id="aoi_null_val",
+        param_type="aoi",
+        value=None,
+        default_value=SAMPLE_POLYGON,
+    )
+    assert aoi_null_val["appParameter"]["value"] is None
+    assert aoi_null_val["appParameter"]["defaultValue"] == SAMPLE_POLYGON
+
+    aoi_null_default = _call(
+        server,
+        "add_app_parameter",
+        path=sample_project,
+        param_id="aoi_null_default",
+        param_type="aoi",
+        value=SAMPLE_POLYGON,
+        default_value=None,
+    )
+    assert aoi_null_default["appParameter"]["value"] == SAMPLE_POLYGON
+    assert aoi_null_default["appParameter"]["defaultValue"] is None
+
     replaced = _call(
         server,
         "add_model",
@@ -926,6 +1001,31 @@ def test_app_parameters_builders_authoring_map_and_mcp(
         overwrite=True,
     )
 
+    # MCP add_app_parameter preserves explicit null on AOI parameters in both directions.
+    aoi_null_val = _call(
+        server,
+        "add_app_parameter",
+        path=sample_project,
+        param_id="aoi_null_val",
+        param_type="aoi",
+        value=None,
+        default_value=SAMPLE_POLYGON,
+    )
+    assert aoi_null_val["appParameter"]["value"] is None
+    assert aoi_null_val["appParameter"]["defaultValue"] == SAMPLE_POLYGON
+
+    aoi_null_default = _call(
+        server,
+        "add_app_parameter",
+        path=sample_project,
+        param_id="aoi_null_default",
+        param_type="aoi",
+        value=SAMPLE_POLYGON,
+        default_value=None,
+    )
+    assert aoi_null_default["appParameter"]["value"] == SAMPLE_POLYGON
+    assert aoi_null_default["appParameter"]["defaultValue"] is None
+
     replaced = _call(
         server,
         "set_app_parameters",
@@ -1005,14 +1105,18 @@ def test_extra_edge_cases_for_network_streaming_models_and_app_params() -> None:
         def close(self) -> None:
             closed["flag"] = True
 
-    class FailingContext:
-        def wrap_socket(self, sock: Any, *, server_hostname: str | None = None) -> Any:
+    class FailingContext(ssl.SSLContext):
+        def wrap_socket(self, sock: Any, *args: Any, **kwargs: Any) -> Any:
             raise OSError("tls handshake failed")
+
+    failing_ctx = FailingContext(ssl.PROTOCOL_TLS_CLIENT)
+    failing_ctx.check_hostname = False
+    failing_ctx.verify_mode = ssl.CERT_NONE
 
     conn = _network.PinnedHTTPSConnection(
         "tlsfail.example.test",
         443,
-        context=FailingContext(),  # type: ignore[arg-type]
+        context=failing_ctx,
         getaddrinfo=lambda _h, p: [
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", p))
         ],
@@ -1104,5 +1208,65 @@ def test_extra_edge_cases_for_network_streaming_models_and_app_params() -> None:
                 {"id": "dup_p", "type": "boolean", "value": False},
             ],
         )
+    # Auto-generated step IDs never collide with explicit step IDs on other steps.
+    mixed_steps_model = _project.processing_model(
+        "ReservedStepIds",
+        steps=[
+            {"id": "step-2", "toolId": "buffer"},
+            {"toolId": "dissolve"},
+        ],
+    )
+    assert [s["id"] for s in mixed_steps_model["steps"]] == ["step-2", "step-1"]
+
+    # model_summary and describe_project redact credentials in model parameters while
+    # keeping persisted project["models"] lossless.
+    secret_proj = _project.build_empty_project("SecretModel")
+    authoring.add_model(
+        secret_proj,
+        "Remote Fetch",
+        model_id="m-secret",
+        steps=[
+            {
+                "toolId": "fetch",
+                "parameters": {
+                    "url": "https://example.com/data?token=SUPERSECRET",
+                    "apiKey": "KEY123",
+                },
+            }
+        ],
+        graph={
+            "nodes": [
+                {
+                    "id": "n1",
+                    "kind": "tool",
+                    "toolId": "fetch",
+                    "parameters": {"url": "https://example.com/g?api_key=GRAPHSECRET"},
+                }
+            ],
+            "edges": [],
+        },
+    )
+    assert "SUPERSECRET" in json.dumps(secret_proj["models"])
+    assert "SUPERSECRET" not in json.dumps(authoring.model_summary(secret_proj))
+    assert "KEY123" not in json.dumps(authoring.model_summary(secret_proj))
+    assert "GRAPHSECRET" not in json.dumps(authoring.describe_project(secret_proj))
+
+    # date-range normalizes descending endpoints chronologically (including TZ offsets).
+    rev_dates = _project.app_parameter("rev", "date-range", value=["2025-12-31", "2025-01-01"])
+    assert rev_dates["value"] == ["2025-01-01", "2025-12-31"]
+    assert rev_dates["defaultValue"] == ["2025-01-01", "2025-12-31"]
+    tz_dates = _project.app_parameter(
+        "tz_rev",
+        "date-range",
+        value=["2025-01-01T12:00:00+00:00", "2025-01-01T13:00:00+02:00"],
+    )
+    assert tz_dates["value"] == ["2025-01-01T13:00:00+02:00", "2025-01-01T12:00:00+00:00"]
+
+    # Non-AOI value=None behaves identically to omitted across Python and MCP.
+    assert (
+        _project.app_parameter("num_none", "number", min_value=2, max_value=10, value=None)["value"]
+        == 2.0
+    )
+
     with pytest.raises(ValueError, match="no app parameter"):
         authoring.remove_app_parameter(proj, "missing")

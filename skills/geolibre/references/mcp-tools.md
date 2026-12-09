@@ -34,7 +34,7 @@ Pick by what the data **is**:
 | A Cesium Ion asset (tileset or imagery) | `add_cesium_ion_layer` | 3D globe only: pair it with `set_renderer` / `primaryRenderer: "cesium"`. `kind="imagery"` for imagery. |
 | A CZML (Cesium Language) dynamic scene: orbits, tracks, moving models | `add_czml_layer` | 3D globe only: `url` for a `.czml` document, or `data` for its packet array inline. The globe follows the document's `clock`. |
 | Native KML/KMZ with document styling | `add_cesium_kml_layer` | 3D globe only. Supply `url`, inline XML in `data`, or a KMZ data URL. Package local icons and overlays in KMZ for sharing. |
-| A live WebSocket, SSE, MQTT, or OGC SensorThings stream | `add_streaming_layer` | Real-time moving entity feeds with ring-buffered trails, temporal windows, and polygon/circle geofences. |
+| A WebSocket, SSE, MQTT, or OGC SensorThings stream configuration | `add_streaming_layer` | Persists the `streaming` config (trails, temporal window, geofences) and an initial GeoJSON snapshot; projects currently render the saved snapshot statically until live subscription startup is wired on project open. |
 | A Shapefile, GeoPackage, KML, CSV | Convert first | Read it with GeoPandas and pass GeoJSON to `add_geojson_layer`, or use the Python API's `Map.add_shp` / `Map.add_gpkg` / `Map.add_kml` / `Map.add_csv`. |
 
 Layers draw bottom-first. Every `add_*` takes an optional `index` (draw-order
@@ -463,8 +463,10 @@ remove_app_parameter(path, param_id)
 ```
 
 - `add_model` saves a reusable Model Builder pipeline (`steps` linear chain and/or
-  directed `graph` of `nodes` and `edges`). Input node `layerId` values matching a
-  unique layer name are resolved to that layer's id.
+  directed `graph` of `nodes` and `edges`). For input node `layerId` values, an
+  exact layer ID takes precedence over a matching layer name even when that name
+  uniquely identifies another layer; otherwise a unique layer name is resolved to
+  its layer id.
 - `add_app_parameter` / `set_app_parameters` author project-level reactive controls
   (`number`, `select`, `boolean`, `date-range`, `aoi`) persisted under `appParameters`.
 
@@ -478,12 +480,18 @@ export_html(path, out_path, title="GeoLibre Map", width="100%", height="800px",
             app_url=None, layout=None, theme=None, overwrite=False)
 ```
 
-- `validate_project` checks JSON schema, layer ids/types, inline GeoJSON geometry
-  validity and WGS84 bounds, reactive DAG dependencies/cycles, credential leaks,
-  and (with `check_files=True`) local source files within the allowed workspace.
+- `validate_project` checks JSON object structure, non-empty layer ids and types
+  (not full project schema validation), inline GeoJSON FeatureCollection
+  structure and finite WGS84 coordinate values (not polygon closure or
+  topology), `derivedFrom` lineage edges and cycles (it does not inspect SQL
+  layers' `derivation.upstreamLayerIds`, so a passing result does not guarantee
+  the full reactive graph is cycle-free), credential leaks, and (with
+  `check_files=True`) local source files within the allowed workspace.
 - `render_project_image` renders a headless PNG, SVG, or GeoPDF via the pure-Python
-  renderer; PNG responses include an inline image block alongside metadata. Omit
-  `out_path` to render a PNG in memory without writing to disk.
+  renderer; PNG responses include an inline image block alongside metadata.
+  Omitting `out_path` writes the rendered PNG to a temporary file outside the
+  workspace, reads it back, and deletes the temporary directory (it does not
+  write into the workspace, though it does write a temporary file on disk).
 - `export_html` writes a standalone page that embeds the hosted GeoLibre viewer
   and injects the project into it. Credentials are stripped on the way out.
   `app_url` is a trust boundary (see the SKILL).

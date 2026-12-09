@@ -16,8 +16,8 @@ import copy
 import json
 import math
 import os
+import secrets
 import stat
-import tempfile
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -197,18 +197,30 @@ def write_bytes_atomic(
 ) -> Path:
     """Atomically write raw bytes to ``path`` via a sibling temp file and ``os.replace``.
 
-    Parent directories are created. If an error occurs before replacement
+    Parent directories are created. Newly created files receive the process's
+    default umask permissions (matching ``Path.write_bytes``), while replacing
+    an existing file preserves its mode. If an error occurs before replacement
     completes, the temporary file is unlinked and any existing destination file
     is left intact.
     """
     file = Path(path).expanduser()
     file.parent.mkdir(parents=True, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile(
-        "wb", dir=file.parent, prefix=f".{file.name}.", delete=False
-    )
-    temporary = Path(handle.name)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd: int | None = None
+    temporary: Path | None = None
+    for _ in range(32):
+        candidate = file.parent / f".{file.name}.{secrets.token_hex(8)}.tmp"
+        try:
+            fd = os.open(candidate, flags, 0o666)
+            temporary = candidate
+            break
+        except FileExistsError:
+            continue
+    if fd is None or temporary is None:
+        raise OSError(f"Could not allocate temporary file alongside {file}")
     try:
-        with handle:
+        with os.fdopen(fd, "wb") as handle:
+            fd = None
             handle.write(payload)
         if file.exists():
             os.chmod(temporary, stat.S_IMODE(file.stat().st_mode))
@@ -216,6 +228,8 @@ def write_bytes_atomic(
             before_replace()
         os.replace(temporary, file)
     except BaseException:
+        if fd is not None:
+            os.close(fd)
         temporary.unlink(missing_ok=True)
         raise
     return file
@@ -3059,11 +3073,31 @@ def _resolve_model_graph_layer_refs(project: dict[str, Any], graph: dict[str, An
     _walk(graph)
 
 
+def _redact_model_graph_summary(graph: dict[str, Any]) -> None:
+    """Scrub credentials from every node's ``parameters`` in a detached model graph."""
+    for node in graph.get("nodes") or ():
+        if not isinstance(node, dict):
+            continue
+        if "parameters" in node:
+            node["parameters"] = _project.redact_layer_field(node["parameters"])
+        body = node.get("body")
+        if isinstance(body, dict):
+            _redact_model_graph_summary(body)
+
+
 def model_summary(project: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return a detached list of the project's saved Model Builder models."""
-    return copy.deepcopy(
+    """Return a detached, credential-redacted list of saved Model Builder models."""
+    models = copy.deepcopy(
         [model for model in project.get("models") or [] if isinstance(model, dict)]
     )
+    for model in models:
+        for step in model.get("steps") or ():
+            if isinstance(step, dict) and "parameters" in step:
+                step["parameters"] = _project.redact_layer_field(step["parameters"])
+        graph = model.get("graph")
+        if isinstance(graph, dict):
+            _redact_model_graph_summary(graph)
+    return models
 
 
 def add_model(

@@ -6,6 +6,7 @@ from typing import Any
 
 from . import authoring as _authoring
 from ._layer import Layer as Layer
+from .project.models import _MODEL_UNSET
 
 
 class _MapStoryMixin:
@@ -398,8 +399,8 @@ class _MapStoryMixin:
         *,
         label: str | None = None,
         description: str | None = None,
-        value: Any = _authoring._project._MODEL_UNSET,
-        default_value: Any = _authoring._project._MODEL_UNSET,
+        value: Any = _MODEL_UNSET,
+        default_value: Any = _MODEL_UNSET,
         min_value: float | None = None,
         max_value: float | None = None,
         step: float | None = None,

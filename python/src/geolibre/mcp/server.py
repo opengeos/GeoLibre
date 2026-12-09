@@ -2532,10 +2532,13 @@ def build_server(workspace: Workspace) -> MCPServer:
     ) -> dict[str, Any]:
         """Validate a GeoLibre project file and return structured diagnostics.
 
-        Checks JSON structure, layer ids/types, inline GeoJSON geometry validity
-        and WGS84 coordinate bounds, reactive dataflow DAG dependencies/cycles,
-        embedded credentials/secrets, and (when ``check_files=True``) local
-        source files within the allowed workspace roots.
+        Checks JSON structure, non-empty layer ids and types (not full JSON
+        schema validation), inline GeoJSON FeatureCollection structure and
+        finite WGS84 coordinates (not polygon closure or topology), ``derivedFrom``
+        lineage dependencies and cycles (does not inspect SQL layers'
+        ``derivation.upstreamLayerIds``), embedded credentials/secrets, and
+        (when ``check_files=True``) local source files within the allowed
+        workspace roots.
 
         Args:
             path: Path to the ``.geolibre.json`` file inside the workspace.
@@ -2579,7 +2582,9 @@ def build_server(workspace: Workspace) -> MCPServer:
         Delegates to the headless pure-Python renderer in ``geolibre.cli.render``.
         When rendering PNG, the response includes an inline MCP image block for
         visual inspection alongside structured metadata. When ``out_path`` is
-        omitted, renders a PNG in memory without writing to disk.
+        omitted, writes the PNG to a temporary file outside the workspace, reads
+        it back, and deletes the temporary directory (nothing is written into
+        the workspace, though a temporary file is written on disk).
 
         Args:
             path: Path to the ``.geolibre.json`` file inside the workspace.
@@ -2745,7 +2750,12 @@ def build_server(workspace: Workspace) -> MCPServer:
         style: dict[str, Any] | None = None,
         index: int | None = None,
     ) -> dict[str, Any]:
-        """Add a real-time streaming layer (WebSocket, SSE, MQTT, or OGC SensorThings).
+        """Add a streaming layer record (WebSocket, SSE, MQTT, or OGC SensorThings).
+
+        Persists the layer's ``streaming`` subscription configuration and an
+        initial GeoJSON snapshot in the project file. When loaded in the app,
+        the layer currently renders its stored GeoJSON snapshot as a static
+        layer until automatic live subscription startup is wired on project open.
 
         Args:
             path: Path to the ``.geolibre.json`` file.
@@ -2819,8 +2829,10 @@ def build_server(workspace: Workspace) -> MCPServer:
         """Save a reusable Model Builder processing pipeline to the project.
 
         Provide either a linear ``steps`` chain, a directed ``graph`` (``nodes``
-        and ``edges``), or both. Input node ``layerId`` values that uniquely
-        match a layer name in the project are resolved to that layer's id.
+        and ``edges``), or both. For graph input node ``layerId`` values, an
+        exact layer ID takes precedence over a matching layer name; otherwise a
+        value that uniquely matches a layer name in the project is resolved to
+        that layer's id.
 
         Args:
             path: Path to the ``.geolibre.json`` file.
@@ -2916,9 +2928,6 @@ def build_server(workspace: Workspace) -> MCPServer:
         Returns:
             Project summary including the stored ``appParameter``.
         """
-        unset = _project._MODEL_UNSET
-        resolved_value = unset if value is None else value
-        resolved_default = unset if default_value is None else default_value
         with edit(path) as (file, project):
             param = authoring.add_app_parameter(
                 project,
@@ -2926,8 +2935,8 @@ def build_server(workspace: Workspace) -> MCPServer:
                 param_type,
                 label=label,
                 description=description,
-                value=resolved_value,
-                default_value=resolved_default,
+                value=value,
+                default_value=default_value,
                 min_value=min_value,
                 max_value=max_value,
                 step=step,

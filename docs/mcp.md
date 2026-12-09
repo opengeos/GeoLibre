@@ -361,8 +361,8 @@ Give it a directory meant for maps, not your home directory.
 | --- | --- |
 | `create_project` | Write a new, empty project with a name, center, zoom, and basemap. |
 | `describe_project` | Summarize the camera, basemap, layers, and map controls. Inlined feature data is reported as a count, never echoed back. |
-| `validate_project` | Validate JSON structure, layer schemas, GeoJSON bounds, reactive DAG acyclicity, credentials, and optional workspace-confined local files. |
-| `render_project_image` | Render a project headlessly to PNG, SVG, or GeoPDF (pure Python, returning an inline image block for PNGs). |
+| `validate_project` | Validate JSON structure, non-empty layer ids/types, inline GeoJSON finite WGS84 coordinates, `derivedFrom` lineage cycles (not SQL `derivation.upstreamLayerIds`), credentials, and optional workspace-confined local files. |
+| `render_project_image` | Render a project headlessly to PNG, SVG, or GeoPDF (pure Python, returning an inline image block for PNGs; omitting `out_path` uses a temporary file outside the workspace and deletes it after reading). |
 | `get_point_cloud_annotations` | Per point cloud, how many points the app's annotator relabelled into each class and how many points each instance holds, plus the custom classes, 3D vectors and saved 3D boxes (with status and attributes). |
 | `set_point_cloud_classes` | Define the annotator's custom classes (codes 19-255, name, `#rrggbb` color); keeps existing labels and boxes. |
 | `prelabel_point_cloud` | Run the app's Whitebox pre-label classifiers on a local copy of a LiDAR layer and save the changed classes as its labels (needs `geolibre[pointcloud]`). |
@@ -392,7 +392,7 @@ Give it a directory meant for maps, not your home directory.
 | `add_cesium_ion_layer` | Cesium Ion assets (tileset or imagery) by id; rendered by the 3D globe only. |
 | `add_czml_layer` | A CZML (Cesium Language) dynamic 3D scene, by URL or inline packets; rendered by the 3D globe only. |
 | `add_cesium_kml_layer` | Native globe KML/KMZ from a URL, inline XML, or KMZ data URL, preserving document styles and overlays. |
-| `add_streaming_layer` | Real-time streaming layer (WebSocket, SSE, MQTT, or OGC SensorThings) with ring-buffered trails, temporal windows, and geofences. |
+| `add_streaming_layer` | Persist a streaming layer configuration (WebSocket, SSE, MQTT, or OGC SensorThings) with trails, temporal windows, geofences, and an initial GeoJSON snapshot (renders statically until live subscription startup is wired on project open). |
 
 ### Editing
 

@@ -209,7 +209,7 @@ class PinnedHTTPSConnection(http.client.HTTPSConnection):
             port=port,
             timeout=timeout,
             source_address=source_address,
-            context=context or ssl.create_default_context(),
+            context=context,
             blocksize=blocksize,
         )
         self._pinned_getaddrinfo = getaddrinfo or socket.getaddrinfo
@@ -269,7 +269,7 @@ class PinnedHTTPSHandler(HTTPSHandler):
         getaddrinfo: Callable[..., Any] | None = None,
         create_connection: Callable[..., socket.socket] | None = None,
     ) -> None:
-        super().__init__(debuglevel=debuglevel, context=context or ssl.create_default_context())
+        super().__init__(debuglevel=debuglevel, context=context)
         self._getaddrinfo = getaddrinfo
         self._create_connection = create_connection
 

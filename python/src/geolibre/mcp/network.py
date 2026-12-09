@@ -29,17 +29,10 @@ import anyio
 import httpcore
 
 from .._network import (
-    NAT64_LOCAL,
-    NAT64_WELL_KNOWN,
     NonPublicAddressError,
-    build_pinned_opener,
     extract_public_addresses,
     is_public_ip,
 )
-
-_NAT64 = NAT64_WELL_KNOWN
-_NAT64_LOCAL = NAT64_LOCAL
-__all_shared_transport__ = (is_public_ip, build_pinned_opener)
 
 SESSION_TTL = 30 * 60
 GRANT_TTL = 5 * 60

@@ -12,8 +12,6 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler
 
 from .._network import (
-    NAT64_LOCAL,
-    NAT64_WELL_KNOWN,
     build_pinned_opener,
     is_public_ip,
     resolve_public_addresses,
@@ -23,12 +21,6 @@ from .credentials import _redact_url
 # Cap GeoJSON inputs (URL fetches and local files alike) so a huge source cannot
 # silently exhaust kernel memory when inlined into the project.
 _MAX_GEOJSON_BYTES = 50 * 1024 * 1024  # 50 MB
-
-
-_NAT64_WELL_KNOWN = NAT64_WELL_KNOWN
-
-
-_NAT64_LOCAL = NAT64_LOCAL
 
 
 def _is_public_ip(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:

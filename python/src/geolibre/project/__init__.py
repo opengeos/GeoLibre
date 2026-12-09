@@ -53,8 +53,6 @@ from .expressions import (
 from .fetch import (
     _GEOJSON_OPENER,
     _MAX_GEOJSON_BYTES,
-    _NAT64_LOCAL,
-    _NAT64_WELL_KNOWN,
     _assert_public_url,
     _is_public_ip,
     _PublicOnlyRedirectHandler,

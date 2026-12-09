@@ -11,6 +11,7 @@ import copy
 import math
 import re
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from .plugins import json_compatible
@@ -286,14 +287,29 @@ def processing_model(
     if steps is not None:
         if not isinstance(steps, (list, tuple)):
             raise ValueError("steps must be a list of step objects")
-        seen_step_ids: set[str] = set()
+        # Reserve every explicit step id first so auto-generated default ids
+        # never collide with a caller-provided id on another step, while still
+        # rejecting duplicate explicit ids.
+        reserved_step_ids: set[str] = set()
         for idx, entry in enumerate(steps):
             if not isinstance(entry, dict):
                 raise ValueError(f"steps[{idx}] must be an object")
+            raw_sid = entry.get("id") if "id" in entry else entry.get("step_id")
+            if raw_sid is not None:
+                explicit_sid = _model_non_empty_str(raw_sid, "step_id")
+                if explicit_sid in reserved_step_ids:
+                    raise ValueError(f"duplicate step id: {explicit_sid!r}")
+                reserved_step_ids.add(explicit_sid)
+        next_step_num = 1
+        for entry in steps:
             tool_id = entry.get("toolId") if "toolId" in entry else entry.get("tool_id")
             sid = entry.get("id") if "id" in entry else entry.get("step_id")
             if sid is None:
-                sid = f"step-{idx + 1}"
+                while f"step-{next_step_num}" in reserved_step_ids:
+                    next_step_num += 1
+                sid = f"step-{next_step_num}"
+                reserved_step_ids.add(sid)
+                next_step_num += 1
             input_param = (
                 entry.get("inputParam") if "inputParam" in entry else entry.get("input_param")
             )
@@ -303,9 +319,6 @@ def processing_model(
                 step_id=sid,
                 input_param=input_param,
             )
-            if step["id"] in seen_step_ids:
-                raise ValueError(f"duplicate step id: {step['id']!r}")
-            seen_step_ids.add(step["id"])
             normalized_steps.append(step)
 
     normalized_graph: dict[str, Any] | None = None
@@ -390,7 +403,25 @@ def _parse_date_pair(pair: Any, label: str) -> list[str]:
         or not pair[1].strip()
     ):
         raise ValueError(f"{label} must be a [startDate, endDate] pair of non-empty strings")
-    return [pair[0].strip(), pair[1].strip()]
+    start, end = pair[0].strip(), pair[1].strip()
+
+    def _to_timestamp(raw: str) -> float | None:
+        normalized = raw.replace(" ", "T")
+        if normalized.endswith(("Z", "z")):
+            normalized = normalized[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(normalized)
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+
+    ta = _to_timestamp(start)
+    tb = _to_timestamp(end)
+    if ta is not None and tb is not None:
+        return [start, end] if ta <= tb else [end, start]
+    return [start, end] if start <= end else [end, start]
 
 
 def app_parameter(
@@ -441,6 +472,15 @@ def app_parameter(
     if description is not None:
         clean_desc = _model_non_empty_str(description, "description")
         base["description"] = clean_desc
+
+    # For non-AOI types, None is never a valid value, so treat None the same as
+    # omitted (_MODEL_UNSET) for consistency between Python and MCP callers.
+    # For AOI parameters, None explicitly means "no active AOI" (JSON null).
+    if param_type != "aoi":
+        if value is None:
+            value = _MODEL_UNSET
+        if default_value is None:
+            default_value = _MODEL_UNSET
 
     if param_type == "number":
         lo = _model_finite_number(min_value, "min_value") if min_value is not None else 0.0
