@@ -60,8 +60,18 @@ describe("offerGranularity", () => {
   });
 
   it("brings the coarser sub-hour units along", () => {
-    assert.deepEqual(offerGranularity(["year", "day"], "minute"), ["minute", "hour", "year", "day"]);
-    assert.deepEqual(offerGranularity(["hour", "day"], "second"), ["second", "minute", "hour", "day"]);
+    assert.deepEqual(offerGranularity(["year", "day"], "minute"), [
+      "minute",
+      "hour",
+      "year",
+      "day",
+    ]);
+    assert.deepEqual(offerGranularity(["hour", "day"], "second"), [
+      "second",
+      "minute",
+      "hour",
+      "day",
+    ]);
   });
 });
 
@@ -171,7 +181,10 @@ describe("setTimelineRange", () => {
     open(new FakeControl());
     assert.equal(
       setTimelineRange(
-        range("2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z", { granularity: "second", interval: 15 }),
+        range("2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z", {
+          granularity: "second",
+          interval: 15,
+        }),
       ),
       true,
     );

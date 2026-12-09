@@ -20,7 +20,11 @@ export function offerGranularity(
 ): TimeGranularity[] {
   if (base.includes(unit)) return [...base];
   const extra: TimeGranularity[] =
-    unit === "second" ? ["second", "minute", "hour"] : unit === "minute" ? ["minute", "hour"] : [unit];
+    unit === "second"
+      ? ["second", "minute", "hour"]
+      : unit === "minute"
+        ? ["minute", "hour"]
+        : [unit];
   return [...extra.filter((item) => !base.includes(item)), ...base];
 }
 

@@ -1117,8 +1117,7 @@ function scopeAppToPlugin(
       range: Parameters<NonNullable<GeoLibreAppAPI["setTimelineRange"]>>[0],
       ownerPluginId: string,
     ) => boolean;
-    scoped.setTimelineRange = (range) =>
-      isLive?.() === false ? false : setRange(range, pluginId);
+    scoped.setTimelineRange = (range) => (isLive?.() === false ? false : setRange(range, pluginId));
   }
   if (app.clearTimelineRange) {
     const clearRange = app.clearTimelineRange as (ownerPluginId: string) => boolean;

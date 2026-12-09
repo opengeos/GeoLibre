@@ -200,7 +200,9 @@ export function setTimelineRange(range: TimelineRangeRequest, ownerPluginId?: st
   }
   // Set before the control changes, so the `statechange` it fires does not
   // reconcile the range back from the bound layers.
-  control.setGranularities(offerGranularity(control.getConfig().granularities ?? TIME_GRANULARITIES, granularity));
+  control.setGranularities(
+    offerGranularity(control.getConfig().granularities ?? TIME_GRANULARITIES, granularity),
+  );
   control.setRange(new Date(start), new Date(end), interval, granularity);
   return true;
 }
@@ -244,7 +246,9 @@ export function releaseTimelineRangeByOwner(ownerPluginId: string): void {
 export function setTimelineGranularity(granularity: string): boolean {
   const control = getTimelineControl();
   if (!control || !isGranularity(granularity)) return false;
-  control.setGranularities(offerGranularity(control.getConfig().granularities ?? TIME_GRANULARITIES, granularity));
+  control.setGranularities(
+    offerGranularity(control.getConfig().granularities ?? TIME_GRANULARITIES, granularity),
+  );
   control.setGranularity(granularity);
   return true;
 }
