@@ -1,3 +1,4 @@
+import { rasterMosaicOf } from "./raster-mosaic-manifest";
 import {
   applyGroupEffects,
   DEFAULT_LAYER_STYLE,
@@ -156,6 +157,8 @@ export function isRasterControlStoreLayer(layer: GeoLibreLayer): boolean {
 export function isUnsavableLocalRaster(layer: GeoLibreLayer, canReloadPaths: boolean): boolean {
   if (!isRasterControlStoreLayer(layer) || layer.metadata.rasterSource !== "file") return false;
   if (typeof layer.source.url === "string" && layer.source.url) return false;
+  // A virtual mosaic's tile list is saved with the layer.
+  if (rasterMosaicOf(layer.metadata)) return false;
   const path = layer.metadata.localFilePath;
   return !(canReloadPaths && typeof path === "string" && path.length > 0);
 }
@@ -386,8 +389,14 @@ export function syncRasterLayersToStoreWithOptions(
           preserved[key] = existing.metadata[key];
         }
       }
-      const metadata =
+      const merged =
         Object.keys(preserved).length > 0 ? { ...layer.metadata, ...preserved } : layer.metadata;
+      // A virtual mosaic's file is only its tile list, so tools must not read it as raster bytes.
+      let metadata = merged;
+      if (rasterMosaicOf(merged) && "localBytesUrl" in merged) {
+        const { localBytesUrl: _tileList, ...withoutBytes } = merged;
+        metadata = withoutBytes;
+      }
       const stacAssetAccess = preserved[STAC_ASSET_ACCESS_METADATA_KEY] as
         | ReturnType<typeof stacAssetAccessFromLayer>
         | undefined;

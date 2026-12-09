@@ -372,6 +372,155 @@ test("Add rendering offers the combinations and indices an item has the bands fo
   await expect(layers.getByText(/NDVI \(vegetation\)/)).toBeVisible();
 });
 
+test("Mosaic results draws every result that has the bands as one layer", async ({ page }) => {
+  const band = (name: string, scene: string) => ({
+    href: `https://data.test/${scene}/${name}.tif`,
+    type: "image/tiff",
+    title: name,
+    "eo:bands": [{ common_name: name }],
+  });
+  // Two results with the same bands, and a search that returns both of them.
+  await page.route("https://api.stac.test/**", async (route) => {
+    const url = route.request().url();
+    const json = (body: unknown) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    if (url.endsWith("/collections")) return json({ collections: COLLECTIONS });
+    if (url.includes("/search")) {
+      const names = ["red", "green", "blue", "nir"];
+      const assets = (scene: string) =>
+        Object.fromEntries(names.map((name) => [name, band(name, scene)]));
+      return json({
+        type: "FeatureCollection",
+        features: [
+          item("scene-new", "sentinel-2", assets("new")),
+          item("scene-skip", "sentinel-2", assets("skip")),
+          item("scene-old", "sentinel-2", assets("old")),
+        ],
+        numberMatched: 3,
+        links: [],
+      });
+    }
+    return json({
+      type: "Catalog",
+      id: "api",
+      title: "E2E STAC API",
+      conformsTo: [
+        "https://api.stacspec.org/v1.0.0/core",
+        "https://api.stacspec.org/v1.0.0/item-search",
+      ],
+      links: [
+        { rel: "data", href: `${API}/collections` },
+        { rel: "search", href: `${API}/search`, method: "POST" },
+      ],
+    });
+  });
+  await page.route("https://data.test/**", (route) =>
+    route.fulfill({ status: 404, body: "fixture only" }),
+  );
+  await waitForMap(page);
+  await connect(page, API);
+  const mosaic = page.getByRole("combobox").filter({ hasText: /^Mosaic results/ });
+  await expect(mosaic).toBeHidden();
+
+  await page.getByLabel("Limit search to the current map extent").uncheck();
+  await page.getByRole("button", { name: "Search items" }).click();
+  await expect(page.getByRole("checkbox", { name: "Select scene-new" })).toBeVisible();
+  await expect(mosaic).toBeHidden();
+
+  // One ticked result is nothing to combine; a second one is.
+  await page.getByRole("checkbox", { name: "Select scene-new" }).check();
+  await expect(mosaic).toBeHidden();
+  await page.getByRole("checkbox", { name: "Select scene-old" }).check();
+
+  // The files themselves can be mosaicked too, whatever their bands.
+  await expect(mosaic.locator('optgroup[label="Files as they are"] option')).toHaveText([
+    "red",
+    "green",
+    "blue",
+    "nir",
+  ]);
+
+  await mosaic.selectOption({ label: "NDVI (vegetation)" });
+  await expect(page.getByText(/Added a mosaic of 2 scenes/)).toBeVisible();
+  const layers = page.getByRole("complementary", { name: "Layers" });
+  await expect(layers.getByText(/Mosaic results: NDVI \(vegetation\) \(2\)/)).toBeVisible();
+
+  // One layer: the first result on top, the second laid under it.
+  const recipes = await liveRenderingRecipes(page);
+  expect(recipes).toHaveLength(1);
+  const [recipe] = recipes as Array<{ bands: Array<{ href: string }>; under: unknown[] }>;
+  expect(recipe.bands.every((b) => b.href.includes("/new/"))).toBe(true);
+  expect(recipe.under).toHaveLength(1);
+  // The scene laid under it is the ticked one, not the one left out between them.
+  const [below] = recipe.under as Array<{ bands: Array<{ href: string }> }>;
+  expect(below.bands.every((b) => b.href.includes("/old/"))).toBe(true);
+});
+
+test("Load point clouds is offered for results with a cloud, and reports the ones that fail", async ({
+  page,
+}) => {
+  const cloud = (id: string) => ({
+    copc: {
+      href: `https://data.test/${id}.copc.laz`,
+      type: "application/vnd.laszip+copc",
+      title: id,
+    },
+  });
+  await page.route("https://api.stac.test/**", async (route) => {
+    const url = route.request().url();
+    const json = (body: unknown) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    if (url.endsWith("/collections")) return json({ collections: COLLECTIONS });
+    if (url.includes("/search")) {
+      return json({
+        type: "FeatureCollection",
+        features: [
+          item("cloud-a", "sentinel-2", cloud("a")),
+          item("cloud-b", "sentinel-2", cloud("b")),
+          item("cloud-c", "sentinel-2", cloud("c")),
+        ],
+        numberMatched: 3,
+        links: [],
+      });
+    }
+    return json({
+      type: "Catalog",
+      id: "api",
+      title: "E2E STAC API",
+      conformsTo: [
+        "https://api.stacspec.org/v1.0.0/core",
+        "https://api.stacspec.org/v1.0.0/item-search",
+      ],
+      links: [
+        { rel: "data", href: `${API}/collections` },
+        { rel: "search", href: `${API}/search`, method: "POST" },
+      ],
+    });
+  });
+  await page.route("https://data.test/**", (route) =>
+    route.fulfill({ status: 404, body: "fixture only" }),
+  );
+  await waitForMap(page);
+  await connect(page, API);
+  const load = page.getByRole("button", { name: "Load point clouds" });
+  await expect(load).toBeHidden();
+
+  await page.getByLabel("Limit search to the current map extent").uncheck();
+  await page.getByRole("button", { name: "Search items" }).click();
+  await expect(page.getByRole("checkbox", { name: "Select cloud-a" })).toBeVisible();
+  await expect(load).toBeHidden();
+
+  // Only the ticked results are tried.
+  await page.getByRole("checkbox", { name: "Select cloud-a" }).check();
+  await expect(load).toBeHidden();
+  await page.getByRole("checkbox", { name: "Select cloud-c" }).check();
+
+  // The files are not there, so nothing loads and the panel names what failed.
+  await load.click();
+  await expect(page.getByText(/Could not load: cloud-a, cloud-c/)).toBeVisible();
+  await expect(load).toBeEnabled();
+});
+
 test("the buffer and cloud cover limits are checkboxes that unlock a number", async ({ page }) => {
   const searches: string[] = [];
   await serveApi(page, searches);
@@ -720,6 +869,30 @@ async function searchTwoScenes(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Search items" }).click();
   await expect(page.getByRole("checkbox", { name: "Select scene-a" })).toBeVisible();
 }
+
+test("the results per page box sets how many a search asks for", async ({ page }) => {
+  await serveApi(page, []);
+  const limits: unknown[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/search") && request.method() === "POST")
+      limits.push(request.postDataJSON()?.limit);
+  });
+  await waitForMap(page);
+  await connect(page, API);
+  const box = page.getByLabel("Results per page");
+  await expect(box).toHaveValue("20");
+  await page.getByLabel("Limit search to the current map extent").uncheck();
+
+  await box.fill("50");
+  await page.getByRole("button", { name: "Search items" }).click();
+  await expect.poll(() => limits).toEqual([50]);
+
+  // More than a server page may hold is brought down to the most allowed.
+  await box.fill("500");
+  await page.getByRole("button", { name: "Search items" }).click();
+  await expect.poll(() => limits).toEqual([50, 100]);
+  await expect(box).toHaveValue("100");
+});
 
 test("ticked results are added to the map together", async ({ page }) => {
   await serveTwoScenes(page);
