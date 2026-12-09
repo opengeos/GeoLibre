@@ -9608,8 +9608,7 @@
               "description": "Korekta jasności gleby w SAVI (0 gęsta pokrywa → 1 goła gleba)."
             },
             "scale": {
-              "label": "Skala odbiciowości",
-              "description": "Mnożnik przekształcający wartości pikseli we współczynnik odbicia (0–1). Pozostaw 1 dla wskaźników różnic znormalizowanych; ustaw go dla EVI/SAVI na obrazach z liczbami całkowitymi DN (np. 0,0001 dla Sentinel-2 L2A)."
+              "label": "Skala odbiciowości"
             }
           }
         },

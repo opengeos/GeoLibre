@@ -9509,7 +9509,11 @@
             },
             "scale": {
               "label": "Reflectance scale",
-              "description": "Multiplier converting pixel values to reflectance (0–1). Leave at 1 for normalized-difference indices; set it for EVI/SAVI on integer-DN imagery (e.g. 0.0001 for Sentinel-2 L2A)."
+              "description": "Converts pixel values to reflectance (0–1): reflectance = scale × value + offset. Leave at 1, with the offset at 0, for data already in reflectance. Raw Sentinel-2 L1C/L2A: 0.0001. Landsat Collection 2 Level-2: 0.0000275."
+            },
+            "offset": {
+              "label": "Reflectance offset",
+              "description": "Added after the scale, in reflectance units (set the scale too). It does not cancel in a ratio, so NDVI needs it as well. Raw Sentinel-2 at processing baseline 04.00 or later (N0400 and up in the product name, which includes every scene acquired since 25 January 2022): -0.1; older baselines: 0. Landsat Collection 2 Level-2: -0.2."
             }
           }
         },

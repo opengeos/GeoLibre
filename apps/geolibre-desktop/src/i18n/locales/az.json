@@ -9477,8 +9477,7 @@
               "description": "SAVI üçün torpaq parlaqlığı düzəlişi (0 sıx örtük → 1 çılpaq torpaq)."
             },
             "scale": {
-              "label": "Əksetdirmə miqyası",
-              "description": "Piksel qiymətlərini əksetdirməyə (0–1) çevirən vurğu əmsalı. Normallaşdırılmış fərq indeksləri üçün 1 saxla; tam ədədi DN təsvirlərində EVI/SAVI üçün təyin et (məsələn, Sentinel-2 L2A üçün 0.0001)."
+              "label": "Əksetdirmə miqyası"
             }
           }
         },
