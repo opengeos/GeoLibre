@@ -144,10 +144,23 @@ export function useAddDataDialogState(viewer: boolean): AddDataDialogState {
       if (!open) {
         if (addDataTargetGroupId) {
           const state = useAppStore.getState();
+          const groupById = new Map(state.layerGroups.map((group) => [group.id, group]));
+          // Whether the layer's group already hangs from the target: a city model nests its
+          // own group there, and its layers must stay in it. Any other layer moves in.
+          const inTarget = (groupId: string | undefined) => {
+            const seen = new Set<string>();
+            while (groupId && !seen.has(groupId)) {
+              if (groupId === addDataTargetGroupId) return true;
+              seen.add(groupId);
+              groupId = groupById.get(groupId)?.parentId;
+            }
+            return false;
+          };
           const addedIds = state.layers
-            // Only ungrouped layers move: an import that grouped its own layers (a city model)
-            // has already nested that group in the target, and the layers must stay in it.
-            .filter((layer) => !addDataInitialLayerIdsRef.current.has(layer.id) && !layer.groupId)
+            .filter(
+              (layer) =>
+                !addDataInitialLayerIdsRef.current.has(layer.id) && !inTarget(layer.groupId),
+            )
             .map((layer) => layer.id);
           if (addedIds.length > 0) {
             state.moveLayersToGroup(addedIds, addDataTargetGroupId);

@@ -17,7 +17,7 @@ describe("sameRenderGroups", () => {
     assert.ok(sameRenderGroups([group()], [group({ collapsed: true, name: "Renamed" })]));
   });
 
-  it("notices visibility, opacity, parent and membership changes", () => {
+  it("notices visibility, opacity and parent changes", () => {
     assert.ok(!sameRenderGroups([group()], [group({ visible: false })]));
     assert.ok(!sameRenderGroups([group()], [group({ opacity: 0.5 })]));
     assert.ok(!sameRenderGroups([group()], [group({ parentId: "p" })]));
