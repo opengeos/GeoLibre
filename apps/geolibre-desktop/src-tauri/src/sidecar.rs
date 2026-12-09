@@ -209,8 +209,14 @@ fn start_geolibre_sidecar_blocking(
         }
     }
 
-    if sidecar_health_is_ready(&base_url) {
-        if sidecar_accepts_token(&base_url, sidecar_token()) {
+    let probe_client = loopback_http_client().ok();
+    if probe_client
+        .as_ref()
+        .is_some_and(|client| sidecar_health_is_ready_with_client(client, &base_url))
+    {
+        if probe_client.as_ref().is_some_and(|client| {
+            sidecar_accepts_token_with_client(client, &base_url, sidecar_token())
+        }) {
             return Ok(SidecarServerInfo {
                 base_url,
                 port: SIDECAR_PORT,
@@ -369,18 +375,20 @@ fn stop_geolibre_sidecar_blocking(app: tauri::AppHandle) -> Result<(), String> {
                 && state.process.lock().is_ok_and(|process| process.is_none())
         };
         let base_url = sidecar_base_url();
-        if should_reap_port() && sidecar_health_is_ready(&base_url) {
-            request_sidecar_shutdown(&base_url);
-            wait_for_sidecar_stop(&base_url);
-        }
-        if should_reap_port() && sidecar_health_is_ready(&base_url) {
-            terminate_sidecar_listeners_on_port(SIDECAR_PORT)?;
-            wait_for_sidecar_stop(&base_url);
-        }
-        if should_reap_port() && sidecar_health_is_ready(&base_url) {
-            return Err(format!(
-                "GeoLibre sidecar is still running on port {SIDECAR_PORT}."
-            ));
+        if let Ok(client) = loopback_http_client() {
+            if should_reap_port() && sidecar_health_is_ready_with_client(&client, &base_url) {
+                request_sidecar_shutdown_with_client(&client, &base_url);
+                wait_for_sidecar_stop_with_client(&client, &base_url);
+            }
+            if should_reap_port() && sidecar_health_is_ready_with_client(&client, &base_url) {
+                terminate_sidecar_listeners_on_port(SIDECAR_PORT)?;
+                wait_for_sidecar_stop_with_client(&client, &base_url);
+            }
+            if should_reap_port() && sidecar_health_is_ready_with_client(&client, &base_url) {
+                return Err(format!(
+                    "GeoLibre sidecar is still running on port {SIDECAR_PORT}."
+                ));
+            }
         }
     }
     Ok(())
@@ -486,11 +494,7 @@ fn sidecar_token() -> &'static str {
 }
 
 #[cfg(not(feature = "mas"))]
-fn sidecar_health_is_ready(base_url: &str) -> bool {
-    let client = loopback_http_client();
-    let Ok(client) = client else {
-        return false;
-    };
+fn sidecar_health_is_ready_with_client(client: &reqwest::blocking::Client, base_url: &str) -> bool {
     client
         .get(format!("{base_url}/health"))
         .send()
@@ -498,20 +502,29 @@ fn sidecar_health_is_ready(base_url: &str) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(all(test, not(feature = "mas")))]
+fn sidecar_health_is_ready(base_url: &str) -> bool {
+    let Ok(client) = loopback_http_client() else {
+        return false;
+    };
+    sidecar_health_is_ready_with_client(&client, base_url)
+}
+
 /// Whether the sidecar already listening at `base_url` accepts `token`.
 ///
 /// `/health` is token-exempt, so it cannot reveal a token mismatch. This probes
 /// `/token-check` (a no-op authenticated endpoint) *with* the token so an orphan
-/// sidecar from a previous launch — started with a different per-launch token,
-/// and not killed because `Drop` doesn't run on `SIGKILL` — is detected rather
+/// sidecar from a previous launch (started with a different per-launch token,
+/// and not killed because `Drop` doesn't run on `SIGKILL`) is detected rather
 /// than silently 401ing every later request. A tokenless dev sidecar
 /// (`GEOLIBRE_SIDECAR_TOKEN` unset) accepts any header and returns 200, so it is
 /// still reused.
 #[cfg(not(feature = "mas"))]
-fn sidecar_accepts_token(base_url: &str, token: &str) -> bool {
-    let Ok(client) = loopback_http_client() else {
-        return false;
-    };
+fn sidecar_accepts_token_with_client(
+    client: &reqwest::blocking::Client,
+    base_url: &str,
+    token: &str,
+) -> bool {
     client
         .get(format!("{base_url}/token-check"))
         .header("x-geolibre-token", token)
@@ -520,25 +533,30 @@ fn sidecar_accepts_token(base_url: &str, token: &str) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(not(feature = "mas"))]
-fn request_sidecar_shutdown(base_url: &str) {
-    let client = loopback_http_client();
-    if let Ok(client) = client {
-        // /shutdown is token-protected (only /health is exempt), so attach this
-        // session's token. This shuts down a sidecar we started or adopted (same
-        // token); a true cross-launch orphan (different token) 401s and falls
-        // through to the force-kill path, as before.
-        let _ = client
-            .post(format!("{base_url}/shutdown"))
-            .header("x-geolibre-token", sidecar_token())
-            .send();
-    }
+#[cfg(all(test, not(feature = "mas")))]
+fn sidecar_accepts_token(base_url: &str, token: &str) -> bool {
+    let Ok(client) = loopback_http_client() else {
+        return false;
+    };
+    sidecar_accepts_token_with_client(&client, base_url, token)
 }
 
 #[cfg(not(feature = "mas"))]
-fn wait_for_sidecar_stop(base_url: &str) {
+fn request_sidecar_shutdown_with_client(client: &reqwest::blocking::Client, base_url: &str) {
+    // /shutdown is token-protected (only /health is exempt), so attach this
+    // session's token. This shuts down a sidecar we started or adopted (same
+    // token); a true cross-launch orphan (different token) 401s and falls
+    // through to the force-kill path, as before.
+    let _ = client
+        .post(format!("{base_url}/shutdown"))
+        .header("x-geolibre-token", sidecar_token())
+        .send();
+}
+
+#[cfg(not(feature = "mas"))]
+fn wait_for_sidecar_stop_with_client(client: &reqwest::blocking::Client, base_url: &str) {
     for _ in 0..20 {
-        if !sidecar_health_is_ready(base_url) {
+        if !sidecar_health_is_ready_with_client(client, base_url) {
             return;
         }
         thread::sleep(Duration::from_millis(100));
@@ -551,6 +569,10 @@ fn wait_for_sidecar_health(
     child: &mut Child,
     output: &CapturedOutput,
 ) -> Result<(), String> {
+    // Build the HTTP client once and reuse it across all health polls (this loop
+    // runs up to SIDECAR_HEALTH_ATTEMPTS = 180 times).
+    let client =
+        loopback_http_client().map_err(|error| format!("Could not build HTTP client: {error}"))?;
     for _ in 0..SIDECAR_HEALTH_ATTEMPTS {
         if let Some(status) = child
             .try_wait()
@@ -562,7 +584,7 @@ fn wait_for_sidecar_health(
             ));
         }
 
-        if sidecar_health_is_ready(base_url) {
+        if sidecar_health_is_ready_with_client(&client, base_url) {
             return Ok(());
         }
 
@@ -861,5 +883,43 @@ mod tests {
     #[test]
     fn stale_sidecar_error_keeps_the_phrase_the_frontend_matches() {
         assert!(super::STALE_SIDECAR_ERROR.contains("does not accept this session's token"));
+    }
+
+    #[cfg(not(feature = "mas"))]
+    #[test]
+    fn hoisted_loopback_client_polls_until_stop_and_readiness() {
+        use std::io::Read;
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let address = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = Arc::clone(&hits);
+        let server = thread::spawn(move || {
+            // Answer 200 OK twice (server still running), then 503 (stopped).
+            for idx in 0..3usize {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+                let resp = if idx < 2 {
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                        .as_slice()
+                } else {
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .as_slice()
+                };
+                let _ = stream.write_all(resp);
+            }
+        });
+
+        let client = super::loopback_http_client().expect("build hoisted loopback client");
+        let base_url = format!("http://{address}");
+        super::wait_for_sidecar_stop_with_client(&client, &base_url);
+        server.join().unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
     }
 }

@@ -313,8 +313,12 @@ pub async fn postgis_tiles_tile(
     let client = entry.pool.get().await.map_err(pool_error)?;
     let margin =
         WEB_MERCATOR_WORLD / f64::from(1_u32 << z) * f64::from(MVT_BUFFER) / f64::from(MVT_EXTENT);
+    let stmt = client
+        .prepare_cached(&plan.sql)
+        .await
+        .map_err(|error| query_error("render the tile", &error))?;
     let row = client
-        .query_one(&plan.sql, &[&(z as i32), &(x as i32), &(y as i32), &margin])
+        .query_one(&stmt, &[&(z as i32), &(x as i32), &(y as i32), &margin])
         .await
         .map_err(|error| query_error("render the tile", &error))?;
     let bytes: Option<Vec<u8>> = row.get(0);

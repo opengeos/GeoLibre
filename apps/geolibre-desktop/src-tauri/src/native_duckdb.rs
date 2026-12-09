@@ -931,11 +931,105 @@ pub(crate) fn query_native_vector_tile_features(
     })
 }
 
-fn open_native_duckdb() -> Result<Connection, String> {
-    let conn = Connection::open_in_memory()
+const DUCKDB_THREADS_ENV: &str = "GEOLIBRE_DUCKDB_THREADS";
+const DUCKDB_MEMORY_LIMIT_ENV: &str = "GEOLIBRE_DUCKDB_MEMORY_LIMIT";
+const DEFAULT_MAX_DUCKDB_THREADS: usize = 4;
+const MAX_CONFIGURABLE_DUCKDB_THREADS: usize = 64;
+const DEFAULT_DUCKDB_MEMORY_LIMIT: &str = "1GB";
+
+static SHARED_DUCKDB_ROOT: std::sync::OnceLock<std::sync::Mutex<Option<Connection>>> =
+    std::sync::OnceLock::new();
+
+fn resolve_duckdb_threads(raw: Option<&str>, available_parallelism: usize) -> i64 {
+    if let Some(parsed) = raw
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|&count| count > 0)
+    {
+        return parsed.clamp(1, MAX_CONFIGURABLE_DUCKDB_THREADS) as i64;
+    }
+    available_parallelism.clamp(1, DEFAULT_MAX_DUCKDB_THREADS) as i64
+}
+
+fn is_valid_duckdb_memory_limit(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.is_ascii() {
+        return false;
+    }
+    let split_idx = trimmed
+        .find(|ch: char| !ch.is_ascii_digit() && ch != '.')
+        .unwrap_or(trimmed.len());
+    let (number_part, unit_part) = trimmed.split_at(split_idx);
+    if number_part.is_empty() || number_part.starts_with('.') || number_part.ends_with('.') {
+        return false;
+    }
+    let Ok(amount) = number_part.parse::<f64>() else {
+        return false;
+    };
+    if !amount.is_finite() || amount <= 0.0 {
+        return false;
+    }
+    let unit = unit_part.trim().to_ascii_uppercase();
+    matches!(
+        unit.as_str(),
+        "B" | "KB" | "MB" | "GB" | "TB" | "KIB" | "MIB" | "GIB" | "TIB"
+    )
+}
+
+fn resolve_duckdb_memory_limit(raw: Option<&str>) -> String {
+    raw.map(str::trim)
+        .filter(|value| is_valid_duckdb_memory_limit(value))
+        .map(str::to_string)
+        .unwrap_or_else(|| DEFAULT_DUCKDB_MEMORY_LIMIT.to_string())
+}
+
+fn open_configured_duckdb_instance(
+    threads: i64,
+    memory_limit: &str,
+    load_spatial: bool,
+) -> Result<Connection, String> {
+    let config = duckdb::Config::default()
+        .threads(threads)
+        .and_then(|cfg| cfg.max_memory(memory_limit))
+        .map_err(|error| format!("Could not configure native DuckDB: {error}"))?;
+    let conn = Connection::open_in_memory_with_flags(config)
         .map_err(|error| format!("Could not open native DuckDB: {error}"))?;
-    ensure_spatial_extension(&conn)?;
+    if load_spatial {
+        ensure_spatial_extension(&conn)?;
+    }
     Ok(conn)
+}
+
+fn open_shared_duckdb_root() -> Result<Connection, String> {
+    let threads = resolve_duckdb_threads(
+        std::env::var(DUCKDB_THREADS_ENV).ok().as_deref(),
+        std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(DEFAULT_MAX_DUCKDB_THREADS),
+    );
+    let memory_limit =
+        resolve_duckdb_memory_limit(std::env::var(DUCKDB_MEMORY_LIMIT_ENV).ok().as_deref());
+    open_configured_duckdb_instance(threads, &memory_limit, true)
+}
+
+/// Clone a lightweight connection attached to the process-wide shared DuckDB
+/// `DatabaseInstance` so concurrent queries and per-thread tile workers share
+/// one bounded worker pool, one buffer manager, and a single loaded spatial
+/// extension instead of spawning independent in-memory databases.
+fn open_native_duckdb() -> Result<Connection, String> {
+    let root_lock = SHARED_DUCKDB_ROOT.get_or_init(|| std::sync::Mutex::new(None));
+    let mut guard = root_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.is_none() {
+        *guard = Some(open_shared_duckdb_root()?);
+    }
+    guard
+        .as_ref()
+        .expect("initialized above")
+        .try_clone()
+        .map_err(|error| format!("Could not clone shared native DuckDB connection: {error}"))
 }
 
 fn ensure_spatial_extension(conn: &Connection) -> Result<(), String> {
@@ -3060,5 +3154,117 @@ mod tests {
             export_geometry_alias(&["geom".to_string(), "__geolibre_export_geom".to_string(),]),
             "__geolibre_export_geom_2"
         );
+    }
+
+    #[test]
+    fn resolves_bounded_duckdb_threads_and_memory_limit() {
+        assert_eq!(resolve_duckdb_threads(None, 16), 4);
+        assert_eq!(resolve_duckdb_threads(None, 2), 2);
+        assert_eq!(resolve_duckdb_threads(None, 0), 1);
+        assert_eq!(resolve_duckdb_threads(Some("8"), 16), 8);
+        assert_eq!(resolve_duckdb_threads(Some("512"), 16), 64);
+        assert_eq!(resolve_duckdb_threads(Some("0"), 16), 4);
+        assert_eq!(resolve_duckdb_threads(Some("bogus"), 2), 2);
+
+        assert_eq!(
+            resolve_duckdb_memory_limit(None),
+            DEFAULT_DUCKDB_MEMORY_LIMIT
+        );
+        assert_eq!(resolve_duckdb_memory_limit(Some("512MB")), "512MB");
+        assert_eq!(resolve_duckdb_memory_limit(Some(" 2.5 GiB ")), "2.5 GiB");
+        assert_eq!(
+            resolve_duckdb_memory_limit(Some("0GB")),
+            DEFAULT_DUCKDB_MEMORY_LIMIT
+        );
+        assert_eq!(
+            resolve_duckdb_memory_limit(Some("1GB; DROP TABLE x")),
+            DEFAULT_DUCKDB_MEMORY_LIMIT
+        );
+        assert_eq!(
+            resolve_duckdb_memory_limit(Some("unlimited")),
+            DEFAULT_DUCKDB_MEMORY_LIMIT
+        );
+    }
+
+    #[test]
+    fn shared_duckdb_clones_inherit_bounds_and_isolate_temp_tables() {
+        let root = open_configured_duckdb_instance(2, "256MB", false)
+            .expect("open configured DuckDB instance");
+        let clone_a = root.try_clone().expect("clone_a");
+        let clone_b = root.try_clone().expect("clone_b");
+
+        let threads_a: i64 = clone_a
+            .query_row("SELECT current_setting('threads')::BIGINT", [], |row| {
+                row.get(0)
+            })
+            .expect("read threads setting");
+        let threads_b: i64 = clone_b
+            .query_row("SELECT current_setting('threads')::BIGINT", [], |row| {
+                row.get(0)
+            })
+            .expect("read threads setting");
+        assert_eq!(threads_a, 2);
+        assert_eq!(threads_b, 2);
+
+        let mem_limit: String = clone_a
+            .query_row(
+                "SELECT current_setting('memory_limit')::VARCHAR",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read memory_limit setting");
+        assert!(
+            mem_limit.contains("244") || mem_limit.contains("256"),
+            "unexpected configured memory_limit: {mem_limit}"
+        );
+
+        // Shared DatabaseInstance: a table in main created on clone_a is visible on clone_b.
+        clone_a
+            .execute_batch(
+                "CREATE TABLE shared_probe (v INTEGER); INSERT INTO shared_probe VALUES (42);",
+            )
+            .expect("create shared table");
+        let shared_val: i64 = clone_b
+            .query_row("SELECT v FROM shared_probe", [], |row| row.get(0))
+            .expect("read shared table from clone_b");
+        assert_eq!(shared_val, 42);
+
+        // Per-connection isolation: a TEMP table on clone_a is invisible on clone_b.
+        clone_a
+            .execute_batch(
+                "CREATE TEMP TABLE temp_probe (v INTEGER); INSERT INTO temp_probe VALUES (7);",
+            )
+            .expect("create temp table on clone_a");
+        assert!(
+            clone_b
+                .query_row("SELECT v FROM temp_probe", [], |row| row.get::<_, i64>(0))
+                .is_err(),
+            "temp table must remain isolated to clone_a"
+        );
+    }
+
+    #[test]
+    fn shared_native_duckdb_clones_run_spatial_queries_concurrently() {
+        if std::env::var_os("GEOLIBRE_SKIP_DUCKDB_SPATIAL_TESTS").is_some() {
+            return;
+        }
+        let handles: Vec<_> = (0..4)
+            .map(|idx| {
+                std::thread::spawn(move || {
+                    let conn = open_native_duckdb().expect("clone shared native DuckDB");
+                    let geojson: String = conn
+                        .query_row(
+                            &format!("SELECT ST_AsGeoJSON(ST_Point({idx}.0, 10.0))"),
+                            [],
+                            |row| row.get(0),
+                        )
+                        .expect("execute spatial query on cloned connection");
+                    assert!(geojson.contains("Point"));
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("worker thread panicked");
+        }
     }
 }

@@ -17,7 +17,7 @@ use std::io::Read;
 use std::path::Path;
 use tauri::Manager;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MbtilesMetadata {
     pub(crate) name: String,
@@ -40,17 +40,13 @@ pub(crate) async fn read_mbtiles_metadata(
     tauri::async_runtime::spawn_blocking(move || {
         let pools = app.state::<local_media_protocol::LocalMediaPools>();
         let pooled = pools.mbtiles.get_or_open(&path)?;
-        let connection = pooled
-            .connection
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        read_mbtiles_metadata_from_connection(&path, &connection)
+        pooled.metadata(&path)
     })
     .await
     .map_err(|error| format!("Could not join MBTiles metadata task: {error}"))?
 }
 
-fn read_mbtiles_metadata_from_connection(
+pub(crate) fn read_mbtiles_metadata_from_connection(
     path: &str,
     connection: &Connection,
 ) -> Result<MbtilesMetadata, String> {
