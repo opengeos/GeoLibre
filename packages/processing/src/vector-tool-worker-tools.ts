@@ -6,6 +6,13 @@
 // tools, excluding the DGGS and topology modules from the full registry.
 import type { ProcessingAlgorithm } from "./types";
 import {
+  globalMoransITool,
+  localMoransITool,
+  getisOrdTool,
+  averageNearestNeighborTool,
+  kernelDensityTool,
+  emergingHotSpotTool,
+  compositeScoreTool,
   olsRegressionTool,
   gwrTool,
   dbscanTool,
@@ -66,6 +73,13 @@ import {
  */
 export const WORKER_VECTOR_TOOLS: ReadonlyMap<string, ProcessingAlgorithm> = new Map(
   [
+    globalMoransITool,
+    localMoransITool,
+    getisOrdTool,
+    averageNearestNeighborTool,
+    kernelDensityTool,
+    emergingHotSpotTool,
+    compositeScoreTool,
     olsRegressionTool,
     gwrTool,
     dbscanTool,

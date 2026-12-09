@@ -105,6 +105,16 @@ export {
   type RoutingWasmModule,
 } from "./local-network-wasm";
 export {
+  resolveLayerVectorSource,
+  geoArrowFeatureCoord,
+  geoArrowFeatureCoords,
+  geoArrowPolygonBBoxes,
+  geoArrowSubsetBBox,
+  scanGeoArrowFields,
+  type GeoArrowPolygonIndex,
+  type LayerVectorSource,
+} from "./geoarrow-input";
+export {
   STATISTICS_TOOLS,
   getStatisticsTool,
   globalMoransITool,

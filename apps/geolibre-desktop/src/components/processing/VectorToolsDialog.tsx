@@ -1,6 +1,10 @@
 import { isProcessingParameterVisible } from "../../lib/processing-parameter-visibility";
 import {
   DEFAULT_LAYER_STYLE,
+  geoArrowGeometryFamily,
+  getGeoArrowColumnNames,
+  materializeLayerGeoJson,
+  resolveLayerGeoArrow,
   resolveToolParametersWithBindings,
   shouldZoomToNewLayers,
   useAppStore,
@@ -254,9 +258,14 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
   const layerOptions = useCallback(
     (filter?: GeometryFamily[]) =>
       layers.filter((layer) => {
-        if (layer.type !== "geojson" || !layer.geojson) return false;
+        if (layer.type !== "geojson") return false;
+        const batch = resolveLayerGeoArrow(layer);
+        if (!layer.geojson && !batch) return false;
         if (!filter?.length) return true;
-        const profile = detectGeometryProfile(layer.geojson);
+        if (batch && !layer.geojson) {
+          return filter.includes(geoArrowGeometryFamily(batch.geometryType));
+        }
+        const profile = detectGeometryProfile(layer.geojson!);
         return filter.some(
           (family) =>
             (family === "point" && profile.hasPoint) ||
@@ -276,7 +285,13 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
     const map = new Map<string, string[]>();
     if (!open) return map;
     for (const layer of layers) {
-      if (layer.type !== "geojson" || !layer.geojson) continue;
+      if (layer.type !== "geojson") continue;
+      const batch = resolveLayerGeoArrow(layer);
+      if (batch && !layer.geojson) {
+        map.set(layer.id, getGeoArrowColumnNames(batch));
+        continue;
+      }
+      if (!layer.geojson) continue;
       const keys = new Set<string>();
       for (const feature of layer.geojson.features.slice(0, FIELD_SCAN_SAMPLE)) {
         for (const key of Object.keys(feature.properties ?? {})) keys.add(key);
@@ -400,14 +415,16 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
       const { appendLog, addResultLayer } = sink;
       const inputLayer = layers.find((l) => l.id === params.layer);
       const overlayLayer = layers.find((l) => l.id === params.overlay);
+      const inputGeoJson = materializeLayerGeoJson(inputLayer);
+      const overlayGeoJson = overlayLayer ? materializeLayerGeoJson(overlayLayer) : undefined;
       // A layer may have been removed from the project after the dialog opened;
       // bail out with a clear message instead of sending null GeoJSON.
-      if (!inputLayer?.geojson) {
+      if (!inputGeoJson) {
         const message = "input layer no longer exists in the project";
         appendLog(`Error: ${message}`);
         return message;
       }
-      if (params.overlay && !overlayLayer?.geojson) {
+      if (params.overlay && !overlayGeoJson) {
         const message = "overlay layer no longer exists in the project";
         appendLog(`Error: ${message}`);
         return message;
@@ -415,8 +432,8 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
       appendLog(`Running "${tool.name}" ${label}...`);
       const result = await invoke({
         tool_id: tool.id,
-        geojson: inputLayer.geojson,
-        overlay: overlayLayer?.geojson,
+        geojson: inputGeoJson,
+        overlay: overlayGeoJson,
         parameters: params,
       });
       for (const message of result.messages) appendLog(message);
@@ -527,7 +544,7 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
         for (const id of ids) {
           if (typeof id !== "string") continue;
           const found = layers.find((l) => l.id === id);
-          if (found) capturedInputGeoJson.set(id, found.geojson);
+          if (found) capturedInputGeoJson.set(id, found.geojson ?? found.datasetId ?? found.geoarrow);
         }
       }
     }
@@ -549,7 +566,7 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
           const liveLayers = useAppStore.getState().layers;
           for (const [id, geojsonAtStart] of capturedInputGeoJson.entries()) {
             const live = liveLayers.find((l) => l.id === id);
-            if (!live || live.geojson !== geojsonAtStart) {
+            if (!live || (live.geojson ?? live.datasetId ?? live.geoarrow) !== geojsonAtStart) {
               appendLog(t("processing.vectorTools.linkedSourceChanged", { tool: tool.name }));
               return;
             }
@@ -611,7 +628,8 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
           const primaryLayerId = params.layer;
           if (typeof primaryLayerId === "string") {
             const primary = layers.find((l) => l.id === primaryLayerId);
-            if (primary?.geojson) {
+            const primaryGeoJson = materializeLayerGeoJson(primary);
+            if (primary && primaryGeoJson) {
               sink.appendLog(
                 t("processing.vectorTools.aoiClearedPassthrough", {
                   layer: primary.name,
@@ -620,7 +638,7 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
               );
               sink.addResultLayer(tool.name, {
                 type: "FeatureCollection",
-                features: primary.geojson.features.slice(),
+                features: primaryGeoJson.features.slice(),
               });
               return null;
             }

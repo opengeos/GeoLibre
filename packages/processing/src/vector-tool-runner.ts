@@ -13,7 +13,11 @@
 // vector-tool-protocol.ts) with a yield between the outgoing ones, so that copy
 // is spread over many short tasks instead of one proportional to the layer.
 import type { Feature, FeatureCollection } from "geojson";
-import { getActiveEllipsoid } from "@geolibre/core/worker-safe";
+import {
+  getActiveEllipsoid,
+  isGeoArrowBatch,
+  resolveLayerGeoArrow,
+} from "@geolibre/core/worker-safe";
 import type { ProcessingAlgorithm, ProcessingContext, ResultLayerOptions } from "./types";
 import {
   chunkFeatureCollection,
@@ -59,7 +63,20 @@ function referencedLayers(ctx: ProcessingContext): VectorToolWorkerLayer[] {
   }
   return ctx.layers
     .filter((layer) => ids.has(layer.id))
-    .map(({ id, name, type, geojson }) => ({ id, name, type, geojson }));
+    .map((layer) => {
+      const { id, name, type, geojson } = layer;
+      const rawBatch = resolveLayerGeoArrow(layer);
+      const geoarrow =
+        rawBatch &&
+        isGeoArrowBatch(rawBatch) &&
+        (!geojson || rawBatch.featureCount === geojson.features.length)
+          ? rawBatch
+          : undefined;
+      if (geoarrow) {
+        return { id, name, type, geoarrow };
+      }
+      return { id, name, type, geojson };
+    });
 }
 
 function spawnWorker(): Worker {

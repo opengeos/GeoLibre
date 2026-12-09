@@ -17,11 +17,16 @@ import { WORKER_VECTOR_TOOLS } from "./vector-tool-worker-tools";
 export const VECTOR_TOOL_CHUNK_FEATURES = 2_000;
 
 /**
- * The part of a layer a Turf vector tool reads. Only these fields cross to the
- * worker, so styling, metadata, and anything else a layer record carries never
- * has to survive a structured clone.
+ * The part of a layer a Turf or spatial-statistics tool reads. Only these
+ * fields cross to the worker, so styling, metadata, and anything else a layer
+ * record carries never has to survive a structured clone. When a GeoArrowBatch
+ * is attached, the worker reads typed coordinate and attribute arrays directly
+ * instead of receiving chunked GeoJSON features.
  */
-export type VectorToolWorkerLayer = Pick<GeoLibreLayer, "id" | "name" | "type" | "geojson">;
+export type VectorToolWorkerLayer = Pick<
+  GeoLibreLayer,
+  "id" | "name" | "type" | "geojson" | "geoarrow"
+>;
 
 /** The run itself, posted after every input layer has been sent. */
 export interface VectorToolRunRequest {
