@@ -53,11 +53,12 @@ async function handleSourceCoop(request: Request, pathname: string): Promise<Res
   }
   return coalesceStreamedResponse(
     `source-coop:${upstream}`,
-    async () => {
+    async (signal) => {
       let originResponse: Response;
       try {
         originResponse = await fetchAllowlistedUpstream(upstream, {
           cf: { cacheEverything: true, cacheTtl: 300 },
+          signal,
         });
       } catch {
         return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
@@ -89,7 +90,7 @@ async function handleOdp(request: Request, url: URL): Promise<Response> {
   }
   return coalesceStreamedResponse(
     `odp:${route.upstream}`,
-    async () => {
+    async (signal) => {
       let originResponse: Response;
       try {
         originResponse = await fetchAllowlistedUpstream(route.upstream, {
@@ -98,6 +99,7 @@ async function handleOdp(request: Request, url: URL): Promise<Response> {
             cacheEverything: true,
             cacheTtlByStatus: { "200-299": route.cacheSeconds, "300-599": -1 },
           },
+          signal,
         });
       } catch {
         return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
@@ -138,12 +140,13 @@ async function handleOamMeta(request: Request, url: URL): Promise<Response> {
   const upstreamUrl = upstream.toString();
   return coalesceStreamedResponse(
     `oam:${upstreamUrl}`,
-    async () => {
+    async (signal) => {
       let originResponse: Response;
       try {
         originResponse = await fetchAllowlistedUpstream(upstreamUrl, {
           headers: { accept: "application/json" },
           cf: { cacheEverything: true, cacheTtl: 120 },
+          signal,
         });
       } catch {
         return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
@@ -187,12 +190,13 @@ async function handleCkanSearch(request: Request, url: URL): Promise<Response> {
   const upstreamUrl = upstream.toString();
   return coalesceStreamedResponse(
     `ckan:${upstreamUrl}`,
-    async () => {
+    async (signal) => {
       let originResponse: Response;
       try {
         originResponse = await fetchAllowlistedUpstream(upstreamUrl, {
           headers: { accept: "application/json" },
           cf: { cacheEverything: true, cacheTtl: 120 },
+          signal,
         });
       } catch {
         return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });

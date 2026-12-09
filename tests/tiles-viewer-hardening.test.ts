@@ -18,7 +18,9 @@ import {
 } from "../workers/tiles/src/earthdata";
 import { rateLimitGroup, tilesWorker } from "../workers/tiles/src/index";
 import {
+  coalesce,
   coalesceStreamedResponse,
+  DEFAULT_COALESCE_BODY_TIMEOUT_MS,
   inFlightCoalesceBytes,
   inFlightCoalesceCount,
 } from "../workers/tiles/src/routes/coalesce";
@@ -926,6 +928,183 @@ describe("tiles singleflight request coalescing", () => {
     );
     assert.equal(inFlightCoalesceCount(), 0);
     assert.equal(inFlightCoalesceBytes(), 0);
+  });
+
+  it("clears in-flight entries when a non-async producer throws synchronously", async () => {
+    let calls = 0;
+    const syncThrow = () => {
+      calls += 1;
+      if (calls === 1) throw new Error("sync boom");
+      return Promise.resolve("ok");
+    };
+    await assert.rejects(() => coalesce("test:sync-throw", syncThrow), /sync boom/);
+    assert.equal(inFlightCoalesceCount(), 0);
+    assert.equal(await coalesce("test:sync-throw", syncThrow), "ok");
+    assert.equal(inFlightCoalesceCount(), 0);
+
+    let streamedCalls = 0;
+    const syncStreamThrow = () => {
+      streamedCalls += 1;
+      if (streamedCalls === 1) throw new Error("sync stream boom");
+      return Promise.resolve(new Response("recovered", { status: 200 }));
+    };
+    await assert.rejects(
+      () => coalesceStreamedResponse("test:sync-stream-throw", syncStreamThrow),
+      /sync stream boom/,
+    );
+    assert.equal(inFlightCoalesceCount(), 0);
+    assert.equal(inFlightCoalesceBytes(), 0);
+    const recovered = await coalesceStreamedResponse("test:sync-stream-throw", syncStreamThrow);
+    assert.equal(await recovered.text(), "recovered");
+    assert.equal(inFlightCoalesceCount(), 0);
+    assert.equal(inFlightCoalesceBytes(), 0);
+  });
+
+  it("enforces a body-read deadline on buffered coalesced routes without aborting bypassed streams", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let startedReading!: () => void;
+    const reading = new Promise<void>((resolve) => {
+      startedReading = resolve;
+    });
+
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const signal = init?.signal;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("<rss>"));
+          },
+          pull(controller) {
+            startedReading();
+            signal?.addEventListener("abort", () => controller.error(signal.reason), {
+              once: true,
+            });
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/xml" } },
+      );
+    }) as typeof fetch;
+
+    const pendingA = tilesWorker.fetch(
+      new Request("https://tiles.geolibre.app/source-coop/feed", {
+        headers: { origin: "http://localhost:5173" },
+      }),
+      {},
+      {} as ExecutionContext,
+    );
+    const pendingB = tilesWorker.fetch(
+      new Request("https://tiles.geolibre.app/source-coop/feed", {
+        headers: { origin: "http://localhost:5173" },
+      }),
+      {},
+      {} as ExecutionContext,
+    );
+    await reading;
+    t.mock.timers.tick(DEFAULT_COALESCE_BODY_TIMEOUT_MS);
+
+    const [resA, resB] = await Promise.all([pendingA, pendingB]);
+    assert.equal(resA.status, 502);
+    assert.equal(resB.status, 502);
+    assert.equal(inFlightCoalesceCount(), 0);
+    assert.equal(inFlightCoalesceBytes(), 0);
+
+    // Buffered live-feeds routes also enforce their own 30s body read deadline.
+    let liveReadingStarted!: () => void;
+    const liveReading = new Promise<void>((resolve) => {
+      liveReadingStarted = resolve;
+    });
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const signal = init?.signal;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            liveReadingStarted();
+            signal?.addEventListener("abort", () => controller.error(signal.reason), {
+              once: true,
+            });
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+    const livePending = tilesWorker.fetch(
+      new Request("https://tiles.geolibre.app/opensky/states", {
+        headers: { origin: "http://localhost:5173" },
+      }),
+      {},
+      {} as ExecutionContext,
+    );
+    await liveReading;
+    t.mock.timers.tick(DEFAULT_COALESCE_BODY_TIMEOUT_MS);
+    assert.equal((await livePending).status, 502);
+    assert.equal(inFlightCoalesceCount(), 0);
+  });
+
+  it("keeps retained bypass prefix bytes charged across multiple slow consumers until drained or cancelled", async () => {
+    const encoder = new TextEncoder();
+    const makeOversizedStream = () => {
+      let step = 0;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            step += 1;
+            if (step === 1) controller.enqueue(encoder.encode("1234567890"));
+            else if (step === 2) controller.enqueue(encoder.encode("abcdefghij"));
+            else if (step === 3) controller.enqueue(encoder.encode("TAIL"));
+            else controller.close();
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/plain" } },
+      );
+    };
+
+    // First oversized response reads 20 bytes (> maxBytes 16) before bypassing;
+    // those 20 retained prefix bytes stay charged while the consumer has not read them.
+    const slow1 = await coalesceStreamedResponse(
+      "test:prefix-1",
+      async () => makeOversizedStream(),
+      { maxBytes: 16, budgetBytes: 24 },
+    );
+    assert.equal(inFlightCoalesceBytes(), 20);
+
+    // While slow1 holds 20/24 bytes, a concurrent 10-byte key cannot fit in the
+    // remaining 4-byte budget and bypasses coalescing cleanly.
+    let secondCalls = 0;
+    const secondProducer = async () => {
+      secondCalls += 1;
+      return new Response("0123456789", { status: 200 });
+    };
+    const [b1, b2] = await Promise.all([
+      coalesceStreamedResponse("test:prefix-2", secondProducer, {
+        maxBytes: 16,
+        estimatedBytes: 10,
+        budgetBytes: 24,
+      }),
+      coalesceStreamedResponse("test:prefix-2", secondProducer, {
+        maxBytes: 16,
+        estimatedBytes: 10,
+        budgetBytes: 24,
+      }),
+    ]);
+    assert.equal(secondCalls, 2);
+    assert.equal(await b1.text(), "0123456789");
+    assert.equal(await b2.text(), "0123456789");
+    assert.equal(inFlightCoalesceBytes(), 20);
+
+    // Draining slow1 incrementally releases all 20 retained prefix bytes.
+    assert.equal(await slow1.text(), "1234567890abcdefghijTAIL");
+    assert.equal(inFlightCoalesceBytes(), 0);
+
+    // Cancelling an unread bypass prefix stream also immediately releases its bytes.
+    const slowCancelled = await coalesceStreamedResponse(
+      "test:prefix-cancel",
+      async () => makeOversizedStream(),
+      { maxBytes: 16, budgetBytes: 24 },
+    );
+    assert.equal(inFlightCoalesceBytes(), 20);
+    await slowCancelled.body?.cancel();
+    assert.equal(inFlightCoalesceBytes(), 0);
+    assert.equal(inFlightCoalesceCount(), 0);
   });
 
   it("enables enable_request_signal in tiles, viewer, and ai-proxy wrangler configs", () => {

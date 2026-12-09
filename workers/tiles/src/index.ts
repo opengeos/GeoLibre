@@ -82,11 +82,12 @@ async function handleOpmTile(
   const upstream = `${base}/${z}/${x}/${y}.png`;
   return coalesceStreamedResponse(
     `opm:${dataset}/${z}/${x}/${y}`,
-    async () => {
+    async (signal) => {
       let originResponse: Response;
       try {
         originResponse = await fetchAllowlistedUpstream(upstream, {
           cf: { cacheEverything: true, cacheTtl: 86400 },
+          signal,
         });
       } catch {
         return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });

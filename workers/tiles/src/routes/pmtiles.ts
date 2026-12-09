@@ -110,7 +110,7 @@ export async function handlePmtilesRange(request: Request, name: string): Promis
     }
   }
   const normalizedRange = range.trim();
-  const fetchRange = async (): Promise<Response> => {
+  const fetchRange = async (signal?: AbortSignal): Promise<Response> => {
     let originResponse: Response;
     try {
       // Deliberately no `cf.cacheEverything`: Cloudflare's default cache key is
@@ -119,6 +119,7 @@ export async function handlePmtilesRange(request: Request, name: string): Promis
       // reader assembles.
       originResponse = await fetchAllowlistedUpstream(`${PMTILES_UPSTREAM}/${target}`, {
         headers: { range: normalizedRange },
+        signal,
       });
     } catch {
       return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
