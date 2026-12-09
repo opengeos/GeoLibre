@@ -149,6 +149,9 @@ describe("searchCrsRegistry", () => {
     // A bare word filters too, rather than matching nothing.
     assert.deepEqual(ids(searchCrsRegistry(registry, { text: "esri web" })), ["ESRI:102100"]);
     assert.ok(searchCrsRegistry(registry, { text: "epsg" }).every((r) => r.authority === "EPSG"));
+    // The prefix removed is the one that matched, not an earlier look-alike.
+    assert.deepEqual(ids(searchCrsRegistry(registry, { text: "xepsg:3857 epsg:3857" })), []);
+    assert.deepEqual(ids(searchCrsRegistry(registry, { text: "wgs epsg:3857" })), ["EPSG:3857"]);
     // A longer word is not a prefix.
     assert.deepEqual(searchCrsRegistry(registry, { text: "epsgx" }), []);
   });

@@ -261,7 +261,9 @@ export function searchCrsRegistry(
   const prefix = text.match(/\b(epsg|esri)(?![a-z_])\s*:*\s*/);
   if (prefix) {
     typedAuthority = prefix[1].toUpperCase() as CrsAuthority;
-    text = text.replace(prefix[0], " ");
+    // Cut at the match: replacing its text would hit an earlier `xepsg:` instead.
+    const start = prefix.index ?? 0;
+    text = `${text.slice(0, start)} ${text.slice(start + prefix[0].length)}`;
   }
   const tokens = text.trim().split(/\s+/).filter(Boolean);
 
