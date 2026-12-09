@@ -228,6 +228,31 @@ describe("incremental MapLibre layer sync", () => {
     ]);
   });
 
+  it("re-anchors lower unchanged layers when an upper layer moves via beforeId or an external moveLayer", () => {
+    const { map, order } = makeFakeMap();
+    const controller = new MapController();
+    (controller as unknown as { map: unknown; styleReady: boolean }).map = map;
+    (controller as unknown as { map: unknown; styleReady: boolean }).styleReady = true;
+
+    map.addLayer({ id: "external-x", type: "background" });
+    const a = pointLayer("a");
+    const b = pointLayer("b");
+    controller.syncLayers([a, b]);
+    assert.deepEqual(order, ["external-x", "layer-a-circle", "layer-b-circle"]);
+
+    // Move B before external-x while leaving A unchanged: A must follow beneath B.
+    const bBelowX = { ...b, beforeId: "external-x" };
+    controller.syncLayers([a, bBelowX]);
+    assert.deepEqual(order, ["layer-a-circle", "layer-b-circle", "external-x"]);
+
+    // External plugin reorders native layer A above external-x: next sync with
+    // identical store references must still repair the native stack.
+    map.moveLayer("layer-a-circle");
+    assert.deepEqual(order, ["layer-b-circle", "external-x", "layer-a-circle"]);
+    controller.syncLayers([a, bBelowX]);
+    assert.deepEqual(order, ["layer-a-circle", "layer-b-circle", "external-x"]);
+  });
+
   it("WeakMap-caches heatmapWeightMax and supports GeoArrowBatch inputs", () => {
     let propertyReads = 0;
     const features = [

@@ -208,7 +208,8 @@ describe("raster client parity with the rasterio sidecar", () => {
 
   for (const c of casesFor("polygonize")) {
     it(`polygonize ${JSON.stringify(c.params)}`, () => {
-      const { geojson } = polygonizeRaster(toRaster(c.input!), c.params);
+      const raster = toRaster(c.input!);
+      const { geojson } = polygonizeRaster(raster, c.params);
       const expected = c.expected as FeatureCollection;
       assert.deepEqual((geojson as { crs?: unknown }).crs, (expected as { crs?: unknown }).crs);
       assert.equal(geojson.features.length, expected.features.length);
@@ -226,11 +227,33 @@ describe("raster client parity with the rasterio sidecar", () => {
         geom.type === "MultiPolygon" ? geom.coordinates : [(geom as Polygon).coordinates];
       const exteriorArea = (geom: Feature["geometry"]) =>
         polygonsOf(geom).reduce((sum, poly) => sum + Math.abs(shoelace(poly[0])), 0);
-      const netArea = (geom: Feature["geometry"]) =>
-        polygonsOf(geom).reduce(
-          (sum, poly) => sum + poly.reduce((acc, ring) => acc + shoelace(ring), 0),
-          0,
-        );
+      // Break axis-aligned ring segments into directed unit-grid edges so a GDAL
+      // bow-tie and its OGC-valid MultiPolygon decomposition match spatially edge for edge.
+      const unitBoundaryKey = (geom: Feature["geometry"]) => {
+        const edges: string[] = [];
+        for (const poly of polygonsOf(geom)) {
+          for (const ring of poly) {
+            for (let i = 0; i + 1 < ring.length; i += 1) {
+              const [x0, y0] = ring[i];
+              const [x1, y1] = ring[i + 1];
+              const stepsX = Math.round((x1 - x0) / raster.resX);
+              const stepsY = Math.round((y1 - y0) / raster.resY);
+              const steps = Math.max(Math.abs(stepsX), Math.abs(stepsY));
+              assert.ok(steps > 0, "segment must span at least one grid edge");
+              const dx = (x1 - x0) / steps;
+              const dy = (y1 - y0) / steps;
+              for (let s = 0; s < steps; s += 1) {
+                const ax = Math.round((x0 + dx * s) * 1e3);
+                const ay = Math.round((y0 + dy * s) * 1e3);
+                const bx = Math.round((x0 + dx * (s + 1)) * 1e3);
+                const by = Math.round((y0 + dy * (s + 1)) * 1e3);
+                edges.push(`${ax},${ay}>${bx},${by}`);
+              }
+            }
+          }
+        }
+        return edges.sort().join(";");
+      };
 
       // Every ring emitted by polygonizeRaster must be simple (no bow-tie self-touching).
       for (const f of geojson.features) {
@@ -242,7 +265,7 @@ describe("raster client parity with the rasterio sidecar", () => {
       }
 
       // Simple GDAL polygons match ring-for-ring; 8-connected bow-ties are
-      // decomposed into OGC-valid MultiPolygons covering the exact same area.
+      // decomposed into OGC-valid MultiPolygons covering the exact same boundary edges.
       const simpleKey = (f: Feature) => {
         const poly = f.geometry as Polygon;
         const [outer, ...holes] = poly.coordinates.map((r) => ringKey(r));
@@ -250,26 +273,26 @@ describe("raster client parity with the rasterio sidecar", () => {
       };
       const expectedSimple: string[] = [];
       const actualSimple: string[] = [];
-      const expectedBowtieAreas: string[] = [];
-      const actualMultiAreas: string[] = [];
+      const expectedBowtieEdges: string[] = [];
+      const actualMultiEdges: string[] = [];
 
       for (const f of expected.features) {
         const poly = f.geometry as Polygon;
         if (poly.coordinates.some(hasRepeatedVertex)) {
-          expectedBowtieAreas.push(`${f.properties!.value}|${Math.round(netArea(f.geometry))}`);
+          expectedBowtieEdges.push(`${f.properties!.value}|${unitBoundaryKey(f.geometry)}`);
         } else {
           expectedSimple.push(simpleKey(f));
         }
       }
       for (const f of geojson.features) {
         if (f.geometry.type === "MultiPolygon") {
-          actualMultiAreas.push(`${f.properties!.value}|${Math.round(netArea(f.geometry))}`);
+          actualMultiEdges.push(`${f.properties!.value}|${unitBoundaryKey(f.geometry)}`);
         } else {
           actualSimple.push(simpleKey(f));
         }
       }
       assert.deepEqual(actualSimple.sort(), expectedSimple.sort());
-      assert.deepEqual(actualMultiAreas.sort(), expectedBowtieAreas.sort());
+      assert.deepEqual(actualMultiEdges.sort(), expectedBowtieEdges.sort());
 
       // Largest-first order: areas must be non-increasing like the sidecar's.
       const areas = geojson.features.map((f) => exteriorArea(f.geometry));

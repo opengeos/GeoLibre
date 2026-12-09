@@ -468,6 +468,41 @@ describe("polygonize topology", () => {
     assert.equal(signedArea(islandPoly[0]), 900);
     assert.equal(signedArea(islandPoly[1]), -100);
   });
+
+  it("handles a long multi-shell rectangle with thousands of holes quickly", () => {
+    // 2001x4 grid: 2000x3 rectangle with 999 alternating holes plus 1 diagonally
+    // connected pixel at (3, 2000) so multi-shell hole assignment runs.
+    const width = 2001;
+    const height = 4;
+    const grid = new Array<number>(width * height).fill(0);
+    for (let r = 0; r < 3; r += 1) {
+      for (let c = 0; c < 2000; c += 1) {
+        grid[r * width + c] = 1;
+      }
+    }
+    let expectedHoles = 0;
+    for (let c = 1; c < 1999; c += 2) {
+      grid[1 * width + c] = 0;
+      expectedHoles += 1;
+    }
+    grid[3 * width + 2000] = 1;
+
+    const raster = makeRaster([grid], width, height, { nodata: 0 });
+    const start = performance.now();
+    const features = polygonizeRaster(raster, { connectivity: "8" }).geojson.features;
+    const elapsedMs = performance.now() - start;
+
+    assert.equal(features.length, 1);
+    assert.equal(features[0].geometry.type, "MultiPolygon");
+    const mp = features[0].geometry as MultiPolygon;
+    assert.equal(mp.coordinates.length, 2);
+    assert.equal(mp.coordinates[0].length, 1 + expectedHoles);
+    assert.equal(mp.coordinates[1].length, 1);
+    assert.ok(
+      elapsedMs < 1000,
+      `expected simplified exterior containment (<1s), got ${elapsedMs}ms`,
+    );
+  });
 });
 
 describe("runRasterToolClientAsync", () => {

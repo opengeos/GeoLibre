@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { strFromU8, strToU8, Zip, ZipDeflate, zipSync } from "fflate";
+import { strFromU8, strToU8, Zip, ZipDeflate, ZipPassThrough, zipSync } from "fflate";
 import {
+  DEFAULT_MAX_ZIP_ENTRIES,
   unzipBounded,
   unzipBoundedSync,
   ZipLimitError,
@@ -13,14 +14,17 @@ import {
 import { unzipArchive } from "../apps/geolibre-desktop/src/lib/file-io/vector-shared";
 
 /** Create a streaming ZIP with data descriptors (local headers omit `originalSize`). */
-function makeStreamingZip(files: Record<string, Uint8Array>): Uint8Array {
+function makeStreamingZip(
+  files: Record<string, Uint8Array>,
+  mode: "deflate" | "store" = "deflate",
+): Uint8Array {
   const chunks: Uint8Array[] = [];
   const zipper = new Zip((err, data) => {
     if (err) throw err;
     chunks.push(data);
   });
   for (const [name, payload] of Object.entries(files)) {
-    const entry = new ZipDeflate(name, { level: 9 });
+    const entry = mode === "store" ? new ZipPassThrough(name) : new ZipDeflate(name, { level: 9 });
     zipper.add(entry);
     entry.push(payload, true);
   }
@@ -121,6 +125,35 @@ describe("bounded ZIP decompression", () => {
       unzipBounded(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])),
       /Invalid ZIP archive/,
     );
+  });
+
+  it("preserves data-descriptor entries whose payloads contain embedded PK signatures", async () => {
+    const payload = new Uint8Array(304).fill(0x41);
+    // Embed PK\x03\x04, PK\x07\x08, and PK\x01\x02 signatures inside the payload
+    // (like a nested ZIP or JAR written via a streaming archiver with bit 3 set).
+    payload.set([0x50, 0x4b, 0x03, 0x04], 88);
+    payload.set([0x50, 0x4b, 0x07, 0x08], 100);
+    payload.set([0x50, 0x4b, 0x01, 0x02], 140);
+
+    for (const mode of ["store", "deflate"] as const) {
+      const zip = makeStreamingZip({ "nested.bin": payload }, mode);
+      const syncResult = unzipBoundedSync(zip);
+      assert.deepEqual(syncResult["nested.bin"], payload, `${mode} sync payload intact`);
+
+      const asyncResult = await unzipBounded(zip);
+      assert.deepEqual(asyncResult["nested.bin"], payload, `${mode} async payload intact`);
+    }
+  });
+
+  it("allows multi-thousand-entry archives (such as KMZ Super-Overlays) under the default entry cap", async () => {
+    assert.ok(DEFAULT_MAX_ZIP_ENTRIES >= 16_384);
+    const files: Record<string, Uint8Array> = {};
+    for (let i = 0; i < 2500; i += 1) {
+      files[`tiles/t${i}.png`] = new Uint8Array([1]);
+    }
+    const zip = zipSync(files, { level: 0 });
+    const unpacked = await unzipArchive(zip);
+    assert.equal(Object.keys(unpacked).length, 2500);
   });
 
   it("enforces entry-count caps in bundleFromZipBytes", async () => {

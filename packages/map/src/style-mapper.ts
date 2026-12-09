@@ -238,8 +238,11 @@ const heatmapWeightMaxCache = new WeakMap<object, Map<string, number | null>>();
  * (millions) painted the whole surface the top color at any intensity
  * (GeoLibre#3471). Scaling into 0..1 by the field maximum (QGIS's automatic
  * "maximum value") makes the heaviest point weigh what an unweighted point
- * does, leaving intensity to tune the look. Results are memoized per features
- * array or {@link GeoArrowBatch} object and weight property name.
+ * does, leaving intensity to tune the look. Results are memoized per `features`
+ * array or {@link GeoArrowBatch} object and weight property name, matching the
+ * store's immutable-collection convention (see `derived-geometry.ts`): callers
+ * that mutate feature properties must pass a new `features` array reference to
+ * invalidate the cached maximum.
  *
  * @param style - The layer style (reads `heatmapWeightProperty`).
  * @param data - The layer's in-memory GeoJSON or GeoArrow features, when it has them.

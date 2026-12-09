@@ -714,9 +714,14 @@ function qgisProjectXml(data: ArrayBuffer | Uint8Array | string, sourcePath: str
     });
   } catch (error) {
     if (error instanceof ZipLimitError) {
+      if (error.reason === "entries") {
+        throw new Error(
+          `The QGIS project contains too many archive entries (limit ${error.limit}) to import safely.`,
+        );
+      }
       throw new Error("The QGIS project is too large to import safely.");
     }
-    if (error instanceof Error && error.message.includes("too large to import safely")) throw error;
+    if (error instanceof Error && error.message.includes("to import safely")) throw error;
     throw new Error("Could not read the compressed QGIS project.");
   }
   const qgsName = Object.keys(entries).find((name) => name.toLowerCase().endsWith(".qgs"));

@@ -475,23 +475,6 @@ function ringArea(ring: Position[]): number {
   return total / 2;
 }
 
-/** Drop vertices that sit on a straight run (pixel-edge rings are axis-aligned). */
-function simplifyRing(ring: Position[]): Position[] {
-  const pts = ring.slice(0, -1);
-  const out: Position[] = [];
-  const n = pts.length;
-  for (let i = 0; i < n; i += 1) {
-    const prev = pts[(i - 1 + n) % n];
-    const cur = pts[i];
-    const next = pts[(i + 1) % n];
-    const collinear =
-      (prev[0] === cur[0] && cur[0] === next[0]) || (prev[1] === cur[1] && cur[1] === next[1]);
-    if (!collinear) out.push(cur);
-  }
-  out.push(out[0]);
-  return out;
-}
-
 /**
  * Split a closed grid-vertex trail into simple (non-self-touching) rings.
  *
@@ -523,6 +506,34 @@ function splitIntoSimpleRings(trail: number[]): number[][] {
     stack.push(stack[0]);
     out.push(stack);
   }
+  return out;
+}
+
+/**
+ * Drop intermediate collinear vertices from a closed integer-grid ring.
+ *
+ * Used to shrink exterior shells before repeated hole containment scans without
+ * altering axis-aligned vertical edge crossings. Hole rings are kept unsimplified
+ * so `holeInteriorPoint` can step off a unit grid edge.
+ */
+function simplifyGridRing(ring: readonly number[], stride: number): number[] {
+  const n = ring.length - 1;
+  if (n < 4) return [...ring];
+  const out: number[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const prev = ring[(i - 1 + n) % n];
+    const cur = ring[i];
+    const next = ring[(i + 1) % n];
+    const pr = Math.floor(prev / stride);
+    const pc = prev - pr * stride;
+    const cr = Math.floor(cur / stride);
+    const cc = cur - cr * stride;
+    const nr = Math.floor(next / stride);
+    const nc = next - nr * stride;
+    if ((pc === cc && cc === nc) || (pr === cr && cr === nr)) continue;
+    out.push(cur);
+  }
+  out.push(out[0]);
   return out;
 }
 
@@ -733,15 +744,16 @@ export function polygonizeRaster(
     const holes: { gridRing: number[]; worldRing: Position[] }[] = [];
 
     for (const gridRing of simpleGridRings) {
-      const worldRing = simplifyRing(gridRing.map(toWorld));
+      const simplifiedGrid = simplifyGridRing(gridRing, V);
+      const worldRing = simplifiedGrid.map(toWorld);
       const area = ringArea(worldRing);
       if (area > 0) {
         let minC = Infinity;
         let maxC = -Infinity;
         let minR = Infinity;
         let maxR = -Infinity;
-        for (let i = 0; i < gridRing.length - 1; i += 1) {
-          const v = gridRing[i];
+        for (let i = 0; i < simplifiedGrid.length - 1; i += 1) {
+          const v = simplifiedGrid[i];
           const r = Math.floor(v / V);
           const c = v - r * V;
           if (c < minC) minC = c;
@@ -749,8 +761,18 @@ export function polygonizeRaster(
           if (r < minR) minR = r;
           if (r > maxR) maxR = r;
         }
-        exteriors.push({ gridRing, worldRing, area, minC, maxC, minR, maxR, holes: [] });
+        exteriors.push({
+          gridRing: simplifiedGrid,
+          worldRing,
+          area,
+          minC,
+          maxC,
+          minR,
+          maxR,
+          holes: [],
+        });
       } else if (area < 0) {
+        // Keep unsimplified unit-edge grid ring so holeInteriorPoint steps onto an exact hole pixel.
         holes.push({ gridRing, worldRing });
       }
     }

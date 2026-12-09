@@ -415,6 +415,8 @@ export class MapControllerLayers extends MapControllerStyle {
       nextIds.every((id, index) => id === this.layerIds[index]);
     const ellipsoidId = getActiveEllipsoid().id;
     let structureChangedAbove = false;
+    let liveOrder: string[] | undefined =
+      typeof map.getLayersOrder === "function" ? map.getLayersOrder() : undefined;
 
     const isImmediatelyBeforeInOrder = (
       order: readonly string[],
@@ -430,6 +432,7 @@ export class MapControllerLayers extends MapControllerStyle {
 
     const nativeSpanFor = (
       layer: GeoLibreLayer,
+      order: readonly string[] | undefined,
     ): { firstNativeLayerId: string | undefined; lastNativeLayerId: string | undefined } => {
       const styleIds = this.getStoryStyleLayerIds(layer).filter((id) => Boolean(map.getLayer(id)));
       if (styleIds.length === 0) {
@@ -438,7 +441,6 @@ export class MapControllerLayers extends MapControllerStyle {
       if (styleIds.length === 1) {
         return { firstNativeLayerId: styleIds[0], lastNativeLayerId: styleIds[0] };
       }
-      const order = typeof map.getLayersOrder === "function" ? map.getLayersOrder() : undefined;
       if (!order) {
         return {
           firstNativeLayerId: styleIds[0],
@@ -486,23 +488,26 @@ export class MapControllerLayers extends MapControllerStyle {
         prev.zoom === zoom &&
         (prev.firstNativeLayerId === undefined || Boolean(map.getLayer(prev.firstNativeLayerId)))
       ) {
-        if (sameOrder && !structureChangedAbove) {
-          continue;
-        }
-        const order = typeof map.getLayersOrder === "function" ? map.getLayersOrder() : undefined;
-        if (
-          order &&
-          (prev.lastNativeLayerId === undefined ||
-            isImmediatelyBeforeInOrder(order, prev.lastNativeLayerId, beforeId))
-        ) {
+        if (liveOrder) {
+          // Verify live stack adjacency so external map.moveLayer() calls and
+          // upper-layer beforeId moves still re-anchor lower layers.
+          if (
+            prev.lastNativeLayerId === undefined ||
+            isImmediatelyBeforeInOrder(liveOrder, prev.lastNativeLayerId, beforeId)
+          ) {
+            continue;
+          }
+        } else if (sameOrder && !structureChangedAbove) {
           continue;
         }
       }
 
       syncLayer(map, layer, beforeId);
-      const { firstNativeLayerId, lastNativeLayerId } = nativeSpanFor(layer);
+      liveOrder = typeof map.getLayersOrder === "function" ? map.getLayersOrder() : undefined;
+      const { firstNativeLayerId, lastNativeLayerId } = nativeSpanFor(layer, liveOrder);
       if (
         !prev ||
+        prev.beforeId !== beforeId ||
         prev.firstNativeLayerId !== firstNativeLayerId ||
         prev.lastNativeLayerId !== lastNativeLayerId
       ) {

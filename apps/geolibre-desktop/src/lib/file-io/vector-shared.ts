@@ -24,6 +24,11 @@ export function mergeFeatureCollections(collections: FeatureCollection[]): Featu
   };
 }
 
+/**
+ * Unpack a vector archive (such as KMZ or zipped Shapefile) with bounded entry
+ * count (default 16,384), per-entry size (default 256 MB), and cumulative
+ * decompressed size (default 512 MB) caps to guard against zip bombs.
+ */
 export function unzipArchive(
   data: ArrayBuffer | Uint8Array,
   options?: BoundedUnzipOptions,

@@ -442,9 +442,14 @@ function readCimFiles(
     });
   } catch (error) {
     if (error instanceof ZipLimitError) {
+      if (error.reason === "entries") {
+        throw new Error(
+          `This ArcGIS Pro project contains too many archive entries (limit ${error.limit}) to import safely.`,
+        );
+      }
       throw new Error("This ArcGIS Pro project is too large to import safely.");
     }
-    if (error instanceof Error && /too large to import safely/.test(error.message)) throw error;
+    if (error instanceof Error && /to import safely/.test(error.message)) throw error;
     throw new Error("This file is not a valid ArcGIS Pro project.");
   }
 
