@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { renderHook } from "@testing-library/react";
 import type { GeoLibreLayer } from "../packages/core/src";
+import { createBaseLayer } from "../apps/geolibre-desktop/src/components/layout/add-data/helpers";
 
 const { useAddDataDialogState } =
   await import("../apps/geolibre-desktop/src/hooks/toolbar/useAddDataDialogState");
@@ -12,14 +13,8 @@ const { addCityLayers } =
   await import("../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add");
 
 const layer = (id: string): GeoLibreLayer => ({
+  ...createBaseLayer(id, "geojson", { type: "geojson" }),
   id,
-  name: id,
-  type: "geojson",
-  source: { type: "geojson" },
-  visible: true,
-  opacity: 1,
-  style: {},
-  metadata: {},
 });
 
 it("keeps a city model's group nested in the group the dialog was opened from", () => {

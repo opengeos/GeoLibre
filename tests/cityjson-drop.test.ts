@@ -7,6 +7,7 @@ import {
   importCityJsonDrops,
 } from "../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add";
 import { CITYJSON_MAX_BYTES } from "../apps/geolibre-desktop/src/lib/cityjson";
+import { createBaseLayer } from "../apps/geolibre-desktop/src/components/layout/add-data/helpers";
 import { useNotificationStore } from "../apps/geolibre-desktop/src/lib/notify";
 import { useAppStore, type GeoLibreLayer } from "../packages/core/src";
 
@@ -177,14 +178,8 @@ describe("a city model with several layers", () => {
 
   it("keeps a model added into a group inside that group's block", () => {
     const layer = (id: string): GeoLibreLayer => ({
+      ...createBaseLayer(id, "geojson", { type: "geojson" }),
       id,
-      name: id,
-      type: "geojson",
-      source: { type: "geojson" },
-      visible: true,
-      opacity: 1,
-      style: {},
-      metadata: {},
     });
     const store = useAppStore.getState();
     store.addLayer(layer("a"));
