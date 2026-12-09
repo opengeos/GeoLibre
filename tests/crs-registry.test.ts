@@ -132,6 +132,22 @@ describe("searchCrsRegistry", () => {
     assert.deepEqual(ids(searchCrsRegistry(registry, { text: "epsg:3857" })), ["EPSG:3857"]);
     // The same code under the other authority is not returned.
     assert.deepEqual(searchCrsRegistry(registry, { text: "esri:3857" }), []);
+    assert.deepEqual(ids(searchCrsRegistry(registry, { text: "epsg3857" })), ["EPSG:3857"]);
+  });
+
+  it("keeps the authority filter for a prefix typed before its code or name", () => {
+    const epsgOnly = searchCrsRegistry(registry, { text: "epsg:" });
+    assert.ok(epsgOnly.length > 0 && epsgOnly.every((r) => r.authority === "EPSG"));
+    const esriOnly = searchCrsRegistry(registry, { text: "esri:" });
+    assert.ok(esriOnly.length > 0 && esriOnly.every((r) => r.authority === "ESRI"));
+    // An ESRI prefix must not let the EPSG "WGS 84" systems through on a name hit.
+    assert.deepEqual(ids(searchCrsRegistry(registry, { text: "esri:wgs" })), ["ESRI:102100"]);
+    assert.deepEqual(ids(searchCrsRegistry(registry, { text: "epsg:wgs" })), [
+      "EPSG:3857",
+      "EPSG:4326",
+    ]);
+    // `epsg` alone, with no colon or digit, is still an ordinary word.
+    assert.deepEqual(searchCrsRegistry(registry, { text: "epsg" }), []);
   });
 
   it("filters by kind and authority", () => {

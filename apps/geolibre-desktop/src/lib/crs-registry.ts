@@ -255,14 +255,12 @@ export function searchCrsRegistry(
   const point = options.coversPoint ?? null;
 
   let text = (options.text ?? "").toLowerCase();
-  // `esri 102100`, `esri:102100` and `epsg:3116` all name a code, not two words.
+  // `esri 102100`, `esri:102100`, `epsg3116` and a bare `esri:` all name an authority, not a word.
   let typedAuthority: CrsAuthority | null = null;
-  const prefix = text.match(/\b(epsg|esri)\s*:*\s*(?=\d)/);
+  const prefix = text.match(/\b(epsg|esri)(?:\s*:+\s*|\s*(?=\d))/);
   if (prefix) {
     typedAuthority = prefix[1].toUpperCase() as CrsAuthority;
     text = text.replace(prefix[0], " ");
-  } else {
-    text = text.replace(/\b(epsg|esri)\s*:+\s*/g, " ");
   }
   const tokens = text.trim().split(/\s+/).filter(Boolean);
 
