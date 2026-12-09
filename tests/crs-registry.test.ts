@@ -61,7 +61,10 @@ describe("parseCrsId", () => {
     assert.deepEqual(parseCrsId("epsg 3116"), { authority: "EPSG", code: 3116 });
     assert.deepEqual(parseCrsId("esri:102100"), { authority: "ESRI", code: 102100 });
     assert.deepEqual(parseCrsId("urn:ogc:def:crs:EPSG::3116"), { authority: "EPSG", code: 3116 });
-    assert.deepEqual(parseCrsId("urn:ogc:def:crs:EPSG:6.3:3116"), { authority: "EPSG", code: 3116 });
+    assert.deepEqual(parseCrsId("urn:ogc:def:crs:EPSG:6.3:3116"), {
+      authority: "EPSG",
+      code: 3116,
+    });
     assert.deepEqual(parseCrsId(" 4326 "), { authority: "EPSG", code: 4326 });
   });
 
