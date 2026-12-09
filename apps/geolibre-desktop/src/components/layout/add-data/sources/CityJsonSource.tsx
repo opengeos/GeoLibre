@@ -76,6 +76,7 @@ export function CityJsonSource() {
   const handleThemeChange = async (value: string) => {
     if (!selectedFile) return;
     source.setError(null);
+    const previous = theme;
     setTheme(value);
     setReading(true);
     try {
@@ -84,6 +85,8 @@ export function CityJsonSource() {
       const read = await readRaw(selectedFile.raw, value || undefined);
       setSelectedFile({ ...selectedFile, ...read });
     } catch (error) {
+      // The model on hand is still the previous theme's.
+      setTheme(previous);
       source.setError(errorMessage(error, t("addData.cityjson.error.read")));
     } finally {
       setReading(false);

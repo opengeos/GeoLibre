@@ -350,6 +350,14 @@ describe("parseCityGml", () => {
     assert.deepEqual(read.themes, ["summer", "winter"]);
     assert.equal(read.objects[0].geometries[0].faces[0].color, null);
     assert.deepEqual(read.objects[1].geometries[0].faces[0].color, [0, 0, 255, 255]);
+    assert.deepEqual(parseCityGml(text).objects[0].geometries[0].faces[0].color, [255, 0, 0, 255]);
+    // A theme the file lacks colors nothing.
+    assert.equal(parseCityGml(text, "none").objects[0].geometries[0].faces[0].color, null);
+    // One theme is not a choice.
+    assert.equal(
+      parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof"))).themes,
+      undefined,
+    );
   });
 
   it("keeps the surface of an implicit geometry, a linked reference point and a missing matrix", () => {

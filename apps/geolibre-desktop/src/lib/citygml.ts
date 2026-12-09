@@ -11,7 +11,7 @@
  * property names (`lod2Solid` is 2). A face takes the diffuse color of the
  * `X3DMaterial` that targets it or the nearest geometry holding it, from the
  * file's first material theme, and the texture a `ParameterizedTexture` of the
- * first texture theme gives its rings. An implicit geometry is its prototype placed
+ * first texture theme gives its rings; both from the theme asked for instead. An implicit geometry is its prototype placed
  * by its matrix at its reference point. A geometry given by a link (`xlink:href`)
  * to one in the same file is read where the link stands, unless its object
  * already has it at that level.
