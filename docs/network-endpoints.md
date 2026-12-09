@@ -250,7 +250,10 @@ initial requests, redirects, and DNS resolution changes: block link-local and
 cloud-metadata addresses, unspecified addresses, multicast, and the limited
 broadcast address `255.255.255.255`. Subnet-directed broadcasts are not blocked
 by this policy. Loopback and private/LAN services are intentionally supported by
-GeoLibre. An untrusted proxy or one without the required filtering invalidates
+GeoLibre. For native `geolibre-s3` reads against default AWS S3 endpoints (no
+custom endpoint configured), direct connections also block loopback and
+private/LAN addresses, so any proxy in front of those requests must enforce the
+same restriction. An untrusted proxy or one without the required filtering invalidates
 the DNS-rebinding protection for proxied requests. This is an operator
 deployment requirement, not a guarantee enforced by the desktop resolver.
 

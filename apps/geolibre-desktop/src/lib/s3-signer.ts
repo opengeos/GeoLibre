@@ -18,6 +18,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { abortReason, untilAborted } from "./abortable";
 import { isTauri } from "./is-tauri";
+import type { NativeMediaPlatform } from "./local-media-url";
 import {
   isS3ConnectionComplete,
   matchS3Connection,
@@ -25,6 +26,14 @@ import {
   presignLifetimeSeconds,
   type S3Connection,
 } from "./s3-connections";
+import {
+  buildS3MediaRegistrationRequest,
+  clearS3MediaObjects,
+  extractNativeS3MediaHandle,
+  registerS3MediaObject,
+  type RegisteredS3MediaObject,
+  type S3MediaInvokeFn,
+} from "./tauri-s3-media";
 
 /** How long a presigned read URL lives when the credentials do not expire sooner. */
 const PRESIGN_SECONDS = 12 * 60 * 60;
@@ -49,6 +58,26 @@ interface CachedCredentials {
 
 const credentialCache = new Map<string, CachedCredentials>();
 const signedUrlCache = new Map<string, S3SignedUrl>();
+/** Coalesces concurrent native registrations for the same cache key so overlapping reads mint one handle. */
+const pendingNativeRegistrations = new Map<string, Promise<RegisteredS3MediaObject>>();
+/** Serializes native `clear_s3_media_objects` calls ahead of subsequent registrations so clears cannot race and revoke a freshly registered handle. */
+let pendingNativeClear: Promise<void> | null = null;
+
+function scheduleNativeClear(
+  connectionId?: string,
+  invokeOptions?: { invokeFn?: S3MediaInvokeFn },
+): void {
+  const run = () =>
+    clearS3MediaObjects(connectionId, invokeOptions).then(
+      () => undefined,
+      () => undefined,
+    );
+  const next = pendingNativeClear ? pendingNativeClear.then(run) : run();
+  pendingNativeClear = next;
+  void next.finally(() => {
+    if (pendingNativeClear === next) pendingNativeClear = null;
+  });
+}
 /**
  * Region learned from S3's wrong-region errors, keyed by {@link regionKey}: the
  * same bucket name on two endpoints (AWS and a MinIO, say) is two buckets.
@@ -177,7 +206,22 @@ export function clearS3SignerCaches(): void {
   cacheGeneration += 1;
   credentialCache.clear();
   signedUrlCache.clear();
+  pendingNativeRegistrations.clear();
   failedRegionProbes.clear();
+  if (isTauri()) {
+    scheduleNativeClear();
+  }
+}
+
+function dropEvictedHandles(evictedHandles: readonly string[]): void {
+  if (evictedHandles.length === 0) return;
+  const evicted = new Set(evictedHandles);
+  for (const [key, entry] of [...signedUrlCache.entries()]) {
+    const handle = extractNativeS3MediaHandle(entry.href);
+    if (handle && evicted.has(handle)) {
+      signedUrlCache.delete(key);
+    }
+  }
 }
 
 async function fetchText(
@@ -309,6 +353,15 @@ function rememberSignedUrl(key: string, signed: S3SignedUrl): void {
   signedUrlCache.set(key, signed);
 }
 
+export interface CreateS3SignerOptions {
+  /** Override whether object reads use Tauri's native `geolibre-s3` protocol. Defaults to `isTauri()`. */
+  useNativeProtocol?: boolean;
+  /** Injectable Tauri `invoke` function for tests. */
+  invokeFn?: S3MediaInvokeFn;
+  /** Platform override for formatting native `geolibre-s3` URLs in tests. */
+  platform?: NativeMediaPlatform;
+}
+
 /**
  * Builds the signer over a live view of the configured connections.
  *
@@ -318,7 +371,11 @@ function rememberSignedUrl(key: string, signed: S3SignedUrl): void {
 export function createS3Signer(
   getConnections: () => readonly S3Connection[],
   defaultLocation?: { get(): string; set(location: string): void },
+  options?: CreateS3SignerOptions,
 ): S3UrlSigner {
+  const shouldUseNativeProtocol = () => options?.useNativeProtocol ?? isTauri();
+  const invokeOptions = options?.invokeFn ? { invokeFn: options.invokeFn } : undefined;
+
   const presignOnce = async (
     request: S3PresignRequest,
     signal?: AbortSignal,
@@ -327,6 +384,82 @@ export function createS3Signer(
       ? (getConnections().find((candidate) => candidate.id === request.connectionId) ?? null)
       : matchS3Connection(getConnections(), request.bucket);
     if (!connection) return null;
+
+    const hasQuery = Boolean(request.query && Object.keys(request.query).length > 0);
+    const isObjectRead = Boolean(request.bucket && request.key && !hasQuery);
+    const useNativeForRead =
+      shouldUseNativeProtocol() &&
+      isObjectRead &&
+      (connection.source !== "anonymous" || Boolean(connection.endpoint.trim()));
+
+    if (useNativeForRead) {
+      if (connection.source !== "anonymous" && !isS3ConnectionComplete(connection)) {
+        throw new Error(
+          connection.source === "keys" && !connection.secretAccessKey
+            ? `S3 connection "${connection.name}" has no access key.`
+            : `S3 connection "${connection.name}" has an invalid role ARN.`,
+        );
+      }
+      if (request.key.split("/").some((segment) => segment === "." || segment === "..")) {
+        throw new Error(
+          `S3 object key has a "." or ".." segment a URL cannot address: ${request.key}`,
+        );
+      }
+      const generation = cacheGeneration;
+      const key = cacheKey(connection, request);
+      const cached = key ? signedUrlCache.get(key) : undefined;
+      if (cached && cached.expiresAt - EXPIRY_MARGIN_MS > Date.now()) return cached;
+
+      if (signal?.aborted) throw abortReason(signal);
+      let inFlight = key ? pendingNativeRegistrations.get(key) : undefined;
+      if (!inFlight) {
+        const knownRegion =
+          request.region ||
+          connection.region ||
+          bucketRegions.get(regionKey(connection, request.bucket));
+        const payload = buildS3MediaRegistrationRequest(connection, {
+          bucket: request.bucket,
+          key: request.key,
+          ...(knownRegion ? { region: knownRegion } : {}),
+          ttlSecs: PRESIGN_SECONDS,
+        });
+        const clearBarrier = pendingNativeClear;
+        const doRegister = () =>
+          registerS3MediaObject(payload, {
+            platform: options?.platform,
+            invokeFn: options?.invokeFn,
+          });
+        // Wait for any in-flight native clear before registering, and process
+        // `evictedHandles` on the shared registration promise before any caller
+        // abort signal so LRU evictions are never lost when a waiter aborts.
+        const registration = (clearBarrier ? clearBarrier.then(doRegister) : doRegister()).then(
+          (registered) => {
+            dropEvictedHandles(registered.evictedHandles);
+            return registered;
+          },
+        );
+        inFlight = registration;
+        if (key) {
+          pendingNativeRegistrations.set(key, registration);
+          void registration
+            .catch(() => undefined)
+            .finally(() => {
+              if (pendingNativeRegistrations.get(key) === registration) {
+                pendingNativeRegistrations.delete(key);
+              }
+            });
+        }
+      }
+      const registered = await untilAborted(inFlight, signal);
+      if (signal?.aborted) throw abortReason(signal);
+      const signed: S3SignedUrl = {
+        href: registered.url,
+        expiresAt: registered.expiresAtMs,
+      };
+      if (key && generation === cacheGeneration) rememberSignedUrl(key, signed);
+      return signed;
+    }
+
     if (connection.source === "anonymous") {
       const href = s3ObjectHttpsUrl(
         { bucket: request.bucket, key: request.key },
@@ -394,6 +527,12 @@ export function createS3Signer(
       for (const key of [...signedUrlCache.keys()]) {
         if (key.startsWith(prefix)) signedUrlCache.delete(key);
       }
+      for (const key of [...pendingNativeRegistrations.keys()]) {
+        if (key.startsWith(prefix)) pendingNativeRegistrations.delete(key);
+      }
+      if (shouldUseNativeProtocol()) {
+        scheduleNativeClear(connection.id, invokeOptions);
+      }
       // A probe signed with the refused credentials may have failed for that
       // reason alone, so let the next read probe again.
       if (bucket) failedRegionProbes.delete(regionKey(connection, bucket));
@@ -406,10 +545,20 @@ export function createS3Signer(
     },
     async presign(request, signal) {
       const generation = cacheGeneration;
-      const signed = await presignOnce(request, signal);
-      // Credentials were invalidated mid-flight (S3 refused them), so this URL
-      // carries the rejected ones: sign again with freshly resolved credentials.
-      return generation === cacheGeneration ? signed : presignOnce(request, signal);
+      try {
+        const signed = await presignOnce(request, signal);
+        // Credentials were invalidated mid-flight (S3 refused them), so this URL
+        // carries the rejected ones: sign again with freshly resolved credentials.
+        return generation === cacheGeneration ? signed : presignOnce(request, signal);
+      } catch (error) {
+        // A native registration that was cancelled by a concurrent settings
+        // clear/invalidation should retry once with the updated generation,
+        // while caller aborts and unrelated errors propagate immediately.
+        if (generation !== cacheGeneration && !signal?.aborted) {
+          return presignOnce(request, signal);
+        }
+        throw error;
+      }
     },
   };
 }
