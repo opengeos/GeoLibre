@@ -73,11 +73,7 @@ export function responseSnapshot(
   headers: HeadersInit,
 ): CoalescedResponseSnapshot {
   const bytes =
-    body === null
-      ? null
-      : typeof body === "string"
-        ? new TextEncoder().encode(body)
-        : body;
+    body === null ? null : typeof body === "string" ? new TextEncoder().encode(body) : body;
   const headerEntries: Array<[string, string]> = [];
   new Headers(headers).forEach((value, name) => {
     headerEntries.push([name, value]);

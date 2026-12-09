@@ -44,7 +44,10 @@ interface MockCacheStore {
 }
 
 function installMockEdgeCache(): MockCacheStore {
-  const entries = new Map<string, { status: number; headers: [string, string][]; body: Uint8Array }>();
+  const entries = new Map<
+    string,
+    { status: number; headers: [string, string][]; body: Uint8Array }
+  >();
   const matchUrls: string[] = [];
   const putUrls: string[] = [];
   const waitPromises: Promise<unknown>[] = [];
@@ -189,7 +192,10 @@ describe("tiles cache-key canonicalization", () => {
       );
       assert.equal(second.status, 200);
       assert.equal(fetches, before + 1, `expected cache hit on ${secondUrl}`);
-      assert.ok(store.putUrls.includes(expectedCanonical), `expected canonical put ${expectedCanonical}`);
+      assert.ok(
+        store.putUrls.includes(expectedCanonical),
+        `expected canonical put ${expectedCanonical}`,
+      );
     }
     assert.ok(store.putUrls.every((url) => !url.includes("?")));
     assert.ok(store.matchUrls.every((url) => !url.includes("?")));
@@ -346,7 +352,10 @@ describe("discarded upstream body cancellation", () => {
       }
       return new Response("ok", { status: 200 });
     };
-    const ok = await proxyViewerRequest(new Request("https://viewer.geolibre.app/start"), followFetch);
+    const ok = await proxyViewerRequest(
+      new Request("https://viewer.geolibre.app/start"),
+      followFetch,
+    );
     assert.equal(ok.status, 200);
     assert.equal(followedCancelled, true);
 
@@ -430,7 +439,10 @@ describe("Overpass split timeout budget and fallback", () => {
 
     const res = await pending;
     assert.equal(res.status, 200);
-    assert.equal(res.headers.get("x-overpass-upstream"), new URL(OVERPASS_API_FALLBACK_UPSTREAM).host);
+    assert.equal(
+      res.headers.get("x-overpass-upstream"),
+      new URL(OVERPASS_API_FALLBACK_UPSTREAM).host,
+    );
     assert.deepEqual(attempted, [OVERPASS_API_UPSTREAM, OVERPASS_API_FALLBACK_UPSTREAM]);
     await res.text();
   });
@@ -470,14 +482,10 @@ describe("Overpass split timeout budget and fallback", () => {
 describe("default upstream fetch timeouts", () => {
   it("attaches a default timeout signal in fetchAllowlistedUpstream when omitted", async () => {
     let seenSignal: AbortSignal | undefined;
-    await fetchAllowlistedUpstream(
-      `${ODP_TILE_UPSTREAM}0/0/0.pbf`,
-      {},
-      async (_input, init) => {
-        seenSignal = init?.signal ?? undefined;
-        return new Response("ok", { status: 200 });
-      },
-    );
+    await fetchAllowlistedUpstream(`${ODP_TILE_UPSTREAM}0/0/0.pbf`, {}, async (_input, init) => {
+      seenSignal = init?.signal ?? undefined;
+      return new Response("ok", { status: 200 });
+    });
     assert.ok(seenSignal instanceof AbortSignal);
     assert.equal(seenSignal.aborted, false);
     assert.ok(DEFAULT_TILES_UPSTREAM_TIMEOUT_MS > 0);
@@ -795,8 +803,9 @@ describe("tiles singleflight request coalescing", () => {
     assert.equal(calls, 2);
     assert.equal(inFlightCoalesceCount(), 0);
 
-    const notModified = await coalesceStreamedResponse("test:304", async () =>
-      new Response(null, { status: 304, headers: { etag: '"v1"' } }),
+    const notModified = await coalesceStreamedResponse(
+      "test:304",
+      async () => new Response(null, { status: 304, headers: { etag: '"v1"' } }),
     );
     assert.equal(notModified.status, 304);
     assert.equal(notModified.headers.get("etag"), '"v1"');
