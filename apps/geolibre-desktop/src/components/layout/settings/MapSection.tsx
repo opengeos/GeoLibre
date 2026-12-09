@@ -504,8 +504,7 @@ export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps
           <CrsField
             id="settings-map-crs-epsg"
             value={crsEpsgText}
-            onChange={(value) => {
-              const text = String(value ?? "");
+            onChange={(text) => {
               const code = parseEpsgCodeInput(text);
               // Web Mercator is the default map, not a custom code: choosing it
               // (it is one search away in the explorer) returns to the default.
@@ -614,8 +613,7 @@ export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps
             valueFormat="code"
             inputMode="numeric"
             value={epsgText}
-            onChange={(value) => {
-              const text = String(value ?? "");
+            onChange={(text) => {
               setEpsgText(text);
               const code = parseEpsgCodeInput(text);
               if (code !== null) updateMapPreferences({ coordinateEpsgCode: code });

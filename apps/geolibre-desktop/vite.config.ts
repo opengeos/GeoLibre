@@ -950,9 +950,12 @@ function pwaPlugin(): Plugin[] {
     // download either during service-worker installation.
     "**/ClerkGate-*.js",
     "**/Auth0Gate-*.js",
-    // The CRS explorer's registry (~160 KB gzip): imported only when the
-    // explorer first opens, then CacheFirst-cached like the other lazy chunks.
-    "**/crs-registry-*.js",
+    // The CRS registry data (~160 KB gzip, the `crs-registry-data` chunk from manualChunks):
+    // imported only when the explorer first opens or a table list needs names, then
+    // CacheFirst-cached like the other lazy chunks. The `-data-` infix is required: the
+    // `crs-registry-<hash>` module holds the code CrsField imports statically, so it must
+    // stay precached.
+    "**/crs-registry-data-*.js",
   ];
   // Note: the 4 KB public/pyodide/pyodide-worker.js shim is intentionally left
   // in the precache (revisioned, so no stale-after-deploy risk). The heavy

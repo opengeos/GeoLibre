@@ -121,6 +121,9 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
     [kindsKey, authoritiesKey],
   );
 
+  // Set when the field's own system is preselected, so the keyboard highlight can start on it.
+  const highlightSelected = useRef(false);
+
   // Each time the window opens: start clean and preselect the field's own system.
   useEffect(() => {
     if (!open) return;
@@ -136,7 +139,10 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
   useEffect(() => {
     if (!open || !registry || !initialValue) return;
     const current = crsRecordFor(registry, initialValue);
-    if (current && crsFieldAccepts(current, constraint)) setSelectedId(current.id);
+    if (current && crsFieldAccepts(current, constraint)) {
+      setSelectedId(current.id);
+      highlightSelected.current = true;
+    }
     // Only the first load per opening: later edits of the field must not move the selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, registry]);
@@ -180,6 +186,13 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
     coversCenter,
     mapCenter,
   ]);
+
+  useEffect(() => {
+    if (!highlightSelected.current || !selectedId) return;
+    const index = records.findIndex((record) => record.id === selectedId);
+    if (index >= 0) setActiveIndex(index);
+    highlightSelected.current = false;
+  }, [records, selectedId]);
 
   const safeActive = Math.min(activeIndex, Math.max(records.length - 1, 0));
   const selected = registry && selectedId ? (registry.byId.get(selectedId) ?? null) : null;
@@ -231,8 +244,9 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
   };
 
   const onSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    // Enter that confirms an input-method candidate is not a command.
-    if (event.nativeEvent.isComposing) return;
+    // Enter that confirms an input-method candidate is not a command. WebKit reports it with
+    // keyCode 229 and isComposing already false.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setActiveIndex(Math.min(safeActive + 1, Math.max(records.length - 1, 0)));
@@ -269,6 +283,8 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
           id={id}
           role="option"
           aria-selected={selectedId === record.id}
+          aria-setsize={records.length}
+          aria-posinset={index + 1}
           tabIndex={-1}
           className="min-w-0 flex-1 cursor-pointer py-1 text-start text-xs hover:bg-accent/60"
           onClick={() => {
@@ -418,16 +434,19 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
               </div>
             ) : null}
 
-            <div
-              ref={listRef}
-              id={listId}
-              role="listbox"
-              aria-label={t("crsExplorer.listLabel")}
-              className="relative h-[min(24rem,45dvh)] overflow-y-auto rounded-md border"
-            >
-              {registry && records.length === 0 ? (
-                <p className="p-3 text-xs text-muted-foreground">{t("crsExplorer.noResults")}</p>
-              ) : virtualized ? (
+            {registry && records.length === 0 ? (
+              <p className="rounded-md border p-3 text-xs text-muted-foreground">
+                {t("crsExplorer.noResults")}
+              </p>
+            ) : (
+              <div
+                ref={listRef}
+                id={listId}
+                role="listbox"
+                aria-label={t("crsExplorer.listLabel")}
+                className="relative h-[min(24rem,45dvh)] overflow-y-auto rounded-md border"
+              >
+              {virtualized ? (
                 <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
                   {virtualizer.getVirtualItems().map((item) =>
                     renderRow(records[item.index], item.index, {
@@ -439,7 +458,8 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
               ) : (
                 records.map((row, index) => renderRow(row, index))
               )}
-            </div>
+              </div>
+            )}
           </div>
 
           <div className="grid min-w-0 content-start gap-3">

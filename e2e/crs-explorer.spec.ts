@@ -25,7 +25,7 @@ test("finds a system by place, shows its details and fills the field", async ({
 }, testInfo) => {
   test.setTimeout(240_000);
   // The registry data (about 700 kB) must not be fetched until the window opens: listen from the
-  // start. The few-kB module with its code loads with the app, so only a big chunk counts.
+  // start. The few-kB module with its code loads with the first form that has a CRS field, so only a big chunk counts.
   const registryRequests: string[] = [];
   page.on("response", async (response) => {
     if (!/crs-registry/.test(response.url())) return;

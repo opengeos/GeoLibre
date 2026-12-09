@@ -194,6 +194,37 @@ describe("CrsExplorerDialog", () => {
     );
   });
 
+  it("ignores the WebKit Enter that commits an input-method candidate", () => {
+    const { chosen } = renderDialog();
+    type("esri:102100");
+    fireEvent.keyDown(search(), { key: "Enter", keyCode: 229 });
+    assert.equal(chosen.length, 0);
+  });
+
+  it("starts the keyboard highlight on the field's own system", async () => {
+    const { chosen } = renderDialog({ initialValue: "EPSG:3857" });
+    await waitFor(() => assert.ok(screen.getByRole("button", { name: "Use EPSG:3857" })));
+    fireEvent.keyDown(search(), { key: "Enter" });
+    assert.deepEqual(
+      chosen.map((record) => record.id),
+      ["EPSG:3857"],
+    );
+  });
+
+  it("tells a screen reader the size of the whole list", () => {
+    renderDialog();
+    const options = screen.getAllByRole("option");
+    assert.equal(options[1].getAttribute("aria-posinset"), "2");
+    assert.equal(options[1].getAttribute("aria-setsize"), String(options.length));
+  });
+
+  it("keeps the empty-result message out of the listbox", () => {
+    renderDialog();
+    type("zzzzzz");
+    assert.equal(screen.queryByRole("listbox"), null);
+    assert.ok(screen.getByText("No coordinate system matches."));
+  });
+
   it("offers the registry filters when the field takes both", () => {
     renderDialog();
     assert.ok(screen.getByRole("button", { name: "Geographic" }));
@@ -251,6 +282,7 @@ describe("CrsExplorerDialog", () => {
     renderDialog({ registry: buildCrsRegistry(many) });
     type("synthetic");
     assert.ok(screen.getByText("400 matches"));
+    // jsdom has no layout, so the windowed list draws no rows here; the e2e covers the drawn rows.
     assert.ok(screen.queryAllByRole("option").length < 400);
   });
 });
@@ -287,6 +319,18 @@ describe("CrsField", () => {
       }),
     );
     assert.ok(screen.getByText("WGS 84 (EPSG:4326)"));
+  });
+
+  it("does not name prefixed text in a field that stores a bare number", () => {
+    render(
+      createElement(CrsField, {
+        value: "EPSG:4326",
+        onChange: () => {},
+        title: "x",
+        valueFormat: "code",
+      }),
+    );
+    assert.equal(screen.queryByText("WGS 84 (EPSG:4326)"), null);
   });
 
   it("does not name a built-in system the field would refuse", () => {

@@ -13,7 +13,7 @@ import {
   type CrsRecord,
 } from "../../lib/crs-registry";
 
-// The window (list, details, globe) is loaded the first time it opens, so a form
+// The window (list and details) is loaded the first time it opens, so a form
 // that only shows the button does not carry it.
 const CrsExplorerDialog = lazy(() =>
   import("./CrsExplorerDialog").then((module) => ({ default: module.CrsExplorerDialog })),
@@ -39,7 +39,7 @@ export function crsValueFor(record: CrsRecord, format: CrsValueFormat): string {
   return format === "label" ? formatCrsRecordLabel(record) : record.id;
 }
 
-export interface CrsExplorerButtonProps {
+interface CrsExplorerButtonProps {
   /** What the choice assigns; becomes the window's title. */
   title: string;
   /** Called with the chosen system. */
@@ -71,7 +71,7 @@ export function crsLookupText(value: string): string {
  *
  * @param props - What the window assigns and what the field accepts.
  */
-export function CrsExplorerButton(props: CrsExplorerButtonProps): ReactElement {
+function CrsExplorerButton(props: CrsExplorerButtonProps): ReactElement {
   const { title, onSelect, currentValue, constraint, disabled, className } = props;
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -163,7 +163,16 @@ export function CrsField(props: CrsFieldProps): ReactElement {
     builtIn && crsFieldAccepts({ authority: "EPSG", kind: builtIn.kind }, constraint)
       ? builtIn
       : undefined;
-  const label = known ? formatCrsRecordLabel(known) : fallback ? formatCrsLabel(fallback) : null;
+  // These fields store a bare number and their consumers reject `EPSG:3116`, so a name for
+  // prefixed text would hide that it will fail.
+  const bareNumberOnly = (valueFormat === "code" || valueFormat === "wkid") && !/^\s*\d+\s*$/.test(value);
+  const label = bareNumberOnly
+    ? null
+    : known
+      ? formatCrsRecordLabel(known)
+      : fallback
+        ? formatCrsLabel(fallback)
+        : null;
   return (
     <div className="grid gap-1">
       <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
