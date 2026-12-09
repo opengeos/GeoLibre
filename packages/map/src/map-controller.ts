@@ -712,11 +712,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
         const visible =
           this.basemapVisible &&
           !(layer.type === "fill-extrusion" && occludedExtrusions.has(layer.id));
-        map.setLayoutProperty(
-          layer.id,
-          "visibility",
-          visible ? "visible" : "none",
-        );
+        map.setLayoutProperty(layer.id, "visibility", visible ? "visible" : "none");
       } catch {
         // Some third-party custom style layers may not expose layout properties.
       }
@@ -737,11 +733,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     // a translucent or partial-coverage user raster must not hide buildings.
     const opaqueRasters = new Set<string>();
     for (const layer of this.syncedLayers) {
-      if (
-        !isBasemapControlRasterLayer(layer) ||
-        !layer.visible ||
-        layer.opacity < 1
-      ) {
+      if (!isBasemapControlRasterLayer(layer) || !layer.visible || layer.opacity < 1) {
         continue;
       }
       const nativeLayerIds = layer.metadata.nativeLayerIds;
@@ -761,9 +753,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
         occluded.add(styleLayer.id);
       }
       if (styleLayer.type === "raster" && opaqueRasters.has(styleLayer.id)) {
-        const layout = styleLayer.layout as
-          | { visibility?: string }
-          | undefined;
+        const layout = styleLayer.layout as { visibility?: string } | undefined;
         if (layout?.visibility !== "none") rasterAbove = true;
       }
     }

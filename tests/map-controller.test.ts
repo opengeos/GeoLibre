@@ -1235,12 +1235,7 @@ describe("MapController basemap controls", () => {
       },
     });
 
-  const addStyleLayer = (
-    fake: FakeMap,
-    id: string,
-    type: string,
-    beforeId?: string,
-  ) => {
+  const addStyleLayer = (fake: FakeMap, id: string, type: string, beforeId?: string) => {
     fake.layers.set(id, { id, type, paint: {}, layout: {} });
     if (beforeId) fake.order.splice(fake.order.indexOf(beforeId), 0, id);
     else fake.order.push(id);
@@ -1248,10 +1243,7 @@ describe("MapController basemap controls", () => {
 
   const visibilityOf = (fake: FakeMap, id: string): unknown => {
     const call = fake.calls.findLast(
-      (c) =>
-        c.method === "setLayoutProperty" &&
-        c.args[0] === id &&
-        c.args[1] === "visibility",
+      (c) => c.method === "setLayoutProperty" && c.args[0] === id && c.args[1] === "visibility",
     );
     return call?.args[2];
   };
@@ -1264,11 +1256,7 @@ describe("MapController basemap controls", () => {
     controller.syncLayers([basemapRaster("osm-standard")]);
 
     // No beforeId → the raster lands on top of the extrusion.
-    assert.deepEqual(fake.order, [
-      "basemap-bg",
-      "building-3d",
-      "osm-standard",
-    ]);
+    assert.deepEqual(fake.order, ["basemap-bg", "building-3d", "osm-standard"]);
     assert.equal(visibilityOf(fake, "building-3d"), "none");
     assert.equal(visibilityOf(fake, "basemap-bg"), "visible");
   });
