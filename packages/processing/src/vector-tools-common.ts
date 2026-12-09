@@ -1,5 +1,6 @@
 // Shared parameter readers and geometry helpers for the client-side vector tools.
 
+import bbox from "@turf/bbox";
 import union from "@turf/union";
 import booleanIntersects from "@turf/boolean-intersects";
 import booleanContains from "@turf/boolean-contains";
@@ -14,7 +15,18 @@ import type {
   Polygon,
   MultiPolygon,
 } from "geojson";
-import type { GeoLibreLayer } from "@geolibre/core/worker-safe";
+import {
+  getGeoArrowFeatureProperties,
+  horizontalBbox,
+  materializeLayerGeoJson,
+  type GeoLibreLayer,
+} from "@geolibre/core/worker-safe";
+import {
+  geoArrowPolygonBBoxes,
+  getGeoArrowPolygonFeature,
+  resolveLayerVectorSource,
+  type LayerVectorSource,
+} from "./geoarrow-input";
 import type { GeometryFamily, ProcessingContext } from "./types";
 
 /** Upper bound on input×overlay pairs for the main-thread pairwise loops. */
@@ -30,11 +42,29 @@ export function requireFeatures(
   paramId = "layer",
 ): FeatureCollection | undefined {
   const layer = getLayer(ctx, paramId);
-  if (!layer?.geojson?.features?.length) {
+  const fc = materializeLayerGeoJson(layer);
+  if (!fc?.features?.length) {
     ctx.log(`Error: parameter "${paramId}" has no GeoJSON features`);
     return undefined;
   }
-  return layer.geojson;
+  return fc;
+}
+
+/**
+ * Resolve a layer's vector data (preferring a native {@link GeoArrowBatch} when
+ * present, falling back to inline GeoJSON) and log the standard error if empty.
+ */
+export function requireVectorSource(
+  ctx: ProcessingContext,
+  paramId = "layer",
+): LayerVectorSource | undefined {
+  const layer = getLayer(ctx, paramId);
+  const source = resolveLayerVectorSource(layer);
+  if (!source || source.featureCount === 0) {
+    ctx.log(`Error: parameter "${paramId}" has no GeoJSON features`);
+    return undefined;
+  }
+  return source;
 }
 
 export function numberParam(ctx: ProcessingContext, id: string, fallback: number): number {
@@ -59,9 +89,10 @@ export function polygonFeatures(fc: FeatureCollection): Feature<Polygon | MultiP
   >[];
 }
 
-/** Merge all polygons of a collection into a single (multi)polygon feature. */
-export function mergePolygons(fc: FeatureCollection): Feature<Polygon | MultiPolygon> | null {
-  const polys = polygonFeatures(fc);
+/** Merge polygon features into a single (multi)polygon feature. */
+function mergePolygonFeatureList(
+  polys: Feature<Polygon | MultiPolygon>[],
+): Feature<Polygon | MultiPolygon> | null {
   if (!polys.length) return null;
   if (polys.length === 1) return polys[0];
   try {
@@ -95,6 +126,34 @@ export function mergePolygons(fc: FeatureCollection): Feature<Polygon | MultiPol
     }
   }
   return merged;
+}
+
+/** Merge all polygons of a collection into a single (multi)polygon feature. */
+export function mergePolygons(fc: FeatureCollection): Feature<Polygon | MultiPolygon> | null {
+  return mergePolygonFeatureList(polygonFeatures(fc));
+}
+
+/**
+ * Merge all polygons of a {@link LayerVectorSource} into a single (multi)polygon
+ * feature. For GeoArrow batches, skips non-polygon batches in O(1) and extracts
+ * geometries without decoding unused feature properties.
+ */
+export function mergePolygonsFromSource(
+  source: LayerVectorSource,
+): Feature<Polygon | MultiPolygon> | null {
+  if (source.geoarrow) {
+    const batch = source.geoarrow;
+    if (batch.geometryType !== "Polygon" && batch.geometryType !== "MultiPolygon") {
+      return null;
+    }
+    const polys: Feature<Polygon | MultiPolygon>[] = [];
+    for (let i = 0; i < batch.featureCount; i += 1) {
+      const feature = getGeoArrowPolygonFeature(batch, i, false);
+      if (feature) polys.push(feature);
+    }
+    return mergePolygonFeatureList(polys);
+  }
+  return mergePolygons(source.geojson!);
 }
 
 /** Summary statistics for Aggregate by attribute; kept in sync with the backend. */
@@ -200,8 +259,9 @@ export function hasPositions(coordinates: unknown): boolean {
 
 /**
  * Shared engine for two-layer polygon overlay operations
- * (clip, intersection, difference). Each input feature is combined with the
- * merged overlay geometry via the supplied Turf operation.
+ * (clip, difference). Each input feature is combined with the merged overlay
+ * geometry via the supplied Turf operation, with native GeoArrowBatch bbox
+ * pruning and lazy property materialization when available.
  */
 export function overlay(
   ctx: ProcessingContext,
@@ -211,12 +271,57 @@ export function overlay(
   ) => Feature<Polygon | MultiPolygon> | null,
   resultName: string,
   keepProperties: boolean,
+  options?: {
+    /** Skip input polygons whose bounding box cannot touch the overlay mask (e.g. clip). */
+    skipDisjointBBox?: boolean;
+  },
 ): void {
-  const input = requireFeatures(ctx, "layer");
-  const overlayFc = requireFeatures(ctx, "overlay");
-  if (!input || !overlayFc) return;
-  const inputPolys = polygonFeatures(input);
-  const overlayGeom = mergePolygons(overlayFc);
+  const input = requireVectorSource(ctx, "layer");
+  const overlaySource = requireVectorSource(ctx, "overlay");
+  if (!input || !overlaySource) return;
+  const overlayGeom = mergePolygonsFromSource(overlaySource);
+  if (input.geoarrow) {
+    const batch = input.geoarrow;
+    const polyIndex = geoArrowPolygonBBoxes(batch);
+    if (polyIndex.count === 0 || !overlayGeom) {
+      ctx.log("Error: both layers must contain polygon features");
+      return;
+    }
+    const overlayBox = options?.skipDisjointBBox
+      ? horizontalBbox(bbox(overlayGeom, { recompute: true }))
+      : null;
+    const results: Feature[] = [];
+    for (let k = 0; k < polyIndex.count; k += 1) {
+      if (overlayBox) {
+        const base = k * 4;
+        const minX = polyIndex.bboxes[base];
+        const minY = polyIndex.bboxes[base + 1];
+        const maxX = polyIndex.bboxes[base + 2];
+        const maxY = polyIndex.bboxes[base + 3];
+        if (
+          !Number.isFinite(minX) ||
+          minX > overlayBox[2] ||
+          overlayBox[0] > maxX ||
+          minY > overlayBox[3] ||
+          overlayBox[1] > maxY
+        ) {
+          continue;
+        }
+      }
+      const featureIndex = polyIndex.indices[k];
+      const feature = getGeoArrowPolygonFeature(batch, featureIndex, false);
+      if (!feature) continue;
+      const result = op(feature, overlayGeom);
+      if (result?.geometry) {
+        result.properties = keepProperties ? getGeoArrowFeatureProperties(batch, featureIndex) : {};
+        results.push(result);
+      }
+    }
+    ctx.log(`${resultName}: produced ${results.length} feature(s)`);
+    ctx.addResultLayer?.(resultName, featureCollection(results));
+    return;
+  }
+  const inputPolys = polygonFeatures(input.geojson!);
   if (!inputPolys.length || !overlayGeom) {
     ctx.log("Error: both layers must contain polygon features");
     return;
