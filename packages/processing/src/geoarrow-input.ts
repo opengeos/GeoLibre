@@ -166,7 +166,8 @@ export function createGeoArrowNumericReader(
         const parsedDict = dictionary.map((entry) => parser(entry));
         if (!nulls) return (i) => parsedDict[codes[i]] ?? undefinedVal;
         const nullVal = omitNulls ? undefinedVal : parser(null);
-        return (i) => (isColumnValueValid(nulls, i) ? (parsedDict[codes[i]] ?? undefinedVal) : nullVal);
+        return (i) =>
+          isColumnValueValid(nulls, i) ? (parsedDict[codes[i]] ?? undefinedVal) : nullVal;
       }
       case "string":
       case "json": {
@@ -289,10 +290,7 @@ function rangeAllLonLat(
  * {@link GeoArrowBatch}, matching `polygonCentroid` + Turf's fallback in
  * `statistics-tools.ts` bit-for-bit without allocating GeoJSON objects.
  */
-function geoArrowPolygonalCentroid(
-  batch: GeoArrowBatch,
-  index: number,
-): [number, number] | null {
+function geoArrowPolygonalCentroid(batch: GeoArrowBatch, index: number): [number, number] | null {
   const { coordinates, coordDimensions: dim, geomOffsets, ringOffsets, polygonOffsets } = batch;
   if (!geomOffsets || !ringOffsets) return null;
 
@@ -400,10 +398,7 @@ function geoArrowPolygonalCentroid(
  * {@link GeoArrowBatch}, matching `featureCoords` in `statistics-tools.ts`
  * without materializing GeoJSON geometries.
  */
-export function geoArrowFeatureCoord(
-  batch: GeoArrowBatch,
-  index: number,
-): [number, number] | null {
+export function geoArrowFeatureCoord(batch: GeoArrowBatch, index: number): [number, number] | null {
   const { geometryType, coordinates, coordDimensions: dim, geomOffsets, ringOffsets } = batch;
   switch (geometryType) {
     case "Point": {
@@ -627,7 +622,12 @@ export function geoArrowPolygonBBoxes(batch: GeoArrowBatch): GeoArrowPolygonInde
     if (!hasVertex) continue;
     indices[count] = i;
     const base = count * 4;
-    if (Number.isFinite(minX) && Number.isFinite(minY) && Number.isFinite(maxX) && Number.isFinite(maxY)) {
+    if (
+      Number.isFinite(minX) &&
+      Number.isFinite(minY) &&
+      Number.isFinite(maxX) &&
+      Number.isFinite(maxY)
+    ) {
       bboxes[base] = minX;
       bboxes[base + 1] = minY;
       bboxes[base + 2] = maxX;
@@ -723,10 +723,7 @@ export function getGeoArrowPolygonFeature(
  * {@link GeoArrowBatch}, in first-seen order. Columnar batches return their
  * schema in O(columns); legacy row-property batches scan the indexed rows.
  */
-export function geoArrowPolygonPropertyKeys(
-  batch: GeoArrowBatch,
-  indices: Int32Array,
-): string[] {
+export function geoArrowPolygonPropertyKeys(batch: GeoArrowBatch, indices: Int32Array): string[] {
   if (batch.columns) return getGeoArrowFieldNames(batch);
   if (!batch.properties) return [];
   const keys = new Set<string>();
@@ -780,10 +777,7 @@ export function materializeSourceFeatures(
 }
 
 /** Materialize a single feature from a {@link LayerVectorSource} with fresh properties. */
-export function materializeSourceFeature(
-  source: LayerVectorSource,
-  index: number,
-): Feature {
+export function materializeSourceFeature(source: LayerVectorSource, index: number): Feature {
   if (source.geoarrow) {
     return cleanGeoArrowFeature(source.geoarrow, index);
   }
