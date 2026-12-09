@@ -6,6 +6,7 @@
 // four-corner polygon would look like another shape. A box that crosses the
 // antimeridian has west > east and is split in two at 180°.
 
+import { wrapLongitude } from "@geolibre/core";
 import type { Feature, MultiPolygon, Polygon } from "geojson";
 
 /** `[west, south, east, north]` in degrees. */
@@ -16,7 +17,10 @@ export const COVERAGE_STEP_DEGREES = 2;
 
 function span(from: number, to: number, step: number): number[] {
   const count = Math.max(1, Math.ceil(Math.abs(to - from) / step));
-  return Array.from({ length: count + 1 }, (_, i) => from + ((to - from) * i) / count);
+  // The last vertex is `to` itself: interpolating can land a hair off it.
+  return Array.from({ length: count + 1 }, (_, i) =>
+    i === count ? to : from + ((to - from) * i) / count,
+  );
 }
 
 /** A closed ring for a non-crossing box, counter-clockwise. */
@@ -103,5 +107,5 @@ export function coverageFitBounds(bounds: CoverageBounds): [[number, number], [n
 export function coverageCenter(bounds: CoverageBounds): [number, number] {
   const [west, south, , north] = bounds;
   const lng = west + coverageWidth(bounds) / 2;
-  return [((((lng + 180) % 360) + 360) % 360) - 180, (south + north) / 2];
+  return [wrapLongitude(lng), (south + north) / 2];
 }

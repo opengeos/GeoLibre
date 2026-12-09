@@ -164,6 +164,7 @@ describe("searchCrsRegistry", () => {
 });
 
 describe("boundsContain", () => {
+  const chathamBox = [172.5, -45, -175, -42] as const;
   it("handles a box that crosses the antimeridian and an unwrapped longitude", () => {
     const chatham = [172.5, -45, -175, -42] as const;
     assert.equal(boundsContain(chatham, 179, -43), true);
@@ -171,6 +172,15 @@ describe("boundsContain", () => {
     assert.equal(boundsContain(chatham, 182, -43), true); // 182° is -178°
     assert.equal(boundsContain(chatham, 0, -43), false);
     assert.equal(boundsContain(chatham, 179, -10), false);
+  });
+
+  it("includes a point on an edge, including the one at 180° and a drifting decimal", () => {
+    // EPSG:2135 ends at 180°; Anguilla's west edge is a decimal the wrap used to nudge.
+    assert.equal(boundsContain([174, -54.32, 180, -26.42], 180, -40), true);
+    assert.equal(boundsContain([174, -54.32, 180, -26.42], -180, -40), true);
+    assert.equal(boundsContain([-63.22, 18.11, -62.92, 18.33], -63.22, 18.2), true);
+    assert.equal(boundsContain([-63.22, 18.11, -62.92, 18.33], -62.92, 18.2), true);
+    assert.equal(boundsContain(chathamBox, 180, -43), true);
   });
 });
 

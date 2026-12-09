@@ -98,7 +98,7 @@ export function buildRegistryFromCatalog(catalog, info = {}) {
   if (!Array.isArray(catalog)) throw new Error("crs.json must be an array of CRS entries");
   const rows = [];
   for (const entry of catalog) {
-    if (!AUTHORITIES.includes(entry.authority) || !(entry.kind in KIND_NAMES)) continue;
+    if (!AUTHORITIES.includes(entry.authority) || !Object.hasOwn(KIND_NAMES, entry.kind)) continue;
     if (entry.deprecated) continue;
     const name = typeof entry.area_name === "string" ? entry.area_name : "";
     const bounds = cleanBounds(entry.bounds);
@@ -146,6 +146,9 @@ async function main() {
   const check = args.includes("--check");
   const sourceIndex = args.indexOf("--source");
   const sourceArg = sourceIndex === -1 ? null : args[sourceIndex + 1];
+  if (sourceIndex !== -1 && (!sourceArg || sourceArg.startsWith("--"))) {
+    throw new Error("--source needs the path of a crs.json");
+  }
   const source = await readSource(sourceArg);
   const registry = buildRegistryFromCatalog(JSON.parse(source.data.toString("utf8")), {
     version: await packageVersion(source.path),

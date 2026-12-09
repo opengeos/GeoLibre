@@ -9,6 +9,8 @@
 // is a pure function over an already-loaded registry, so it unit-tests without
 // the JSON.
 
+import { wrapLongitude } from "@geolibre/core";
+
 /** Whether a CRS is a geographic (lon/lat) or a projected (planar) system. */
 export type CrsRegistryKind = "geographic" | "projected";
 
@@ -188,9 +190,10 @@ export function boundsContain(
 ): boolean {
   const [west, south, east, north] = bounds;
   if (lat < south || lat > north) return false;
-  // Wrap the longitude into [-180, 180) so 190 and -170 are the same place.
-  const wrapped = ((((lng + 180) % 360) + 360) % 360) - 180;
-  return west <= east ? wrapped >= west && wrapped <= east : wrapped >= west || wrapped <= east;
+  const inside = (x: number) => (west <= east ? x >= west && x <= east : x >= west || x <= east);
+  // 190 and -170 are the same place. 180 wraps to -180, but a box can end at 180.
+  const wrapped = wrapLongitude(lng);
+  return inside(wrapped) || (wrapped === -180 && inside(180));
 }
 
 /** What a search narrows the registry to. */
@@ -272,11 +275,10 @@ export function searchCrsRegistry(
     if (point && !(record.area?.bounds && boundsContain(record.area.bounds, point[0], point[1]))) {
       return;
     }
-    let rank = tokens.length === 0 ? RANK_NAME_MATCH : RANK_OTHER_FIELD + 1;
+    let rank = RANK_NAME_MATCH;
     if (tokens.length > 0) {
       const fields = searchTextOf(record);
       const code = String(record.code);
-      rank = RANK_EXACT_CODE;
       let worst = RANK_EXACT_CODE;
       let best = RANK_OTHER_FIELD;
       for (const token of tokens) {

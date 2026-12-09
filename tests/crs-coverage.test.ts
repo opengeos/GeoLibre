@@ -63,3 +63,12 @@ describe("coverage measures", () => {
     assert.deepEqual(coverageCenter([-10, 0, 10, 8]), [0, 4]);
   });
 });
+
+describe("coverageFeature on bounds that are not whole numbers", () => {
+  it("closes the ring exactly (EPSG:2040)", () => {
+    const geometry = coverageFeature([-6, 4.92, -2.48, 10.46]).geometry;
+    const ring = (geometry as { coordinates: number[][][] }).coordinates[0];
+    assert.deepEqual(ring[0], ring[ring.length - 1]);
+    assert.ok(ring.some(([lng, lat]) => lng === -6 && lat === 4.92));
+  });
+});
