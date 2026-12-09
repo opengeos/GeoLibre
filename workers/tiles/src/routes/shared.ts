@@ -63,6 +63,21 @@ export function isAllowedProxyImageRequest(request: Request): boolean {
   return isAllowedProxyOrigin(request.headers.get("referer"));
 }
 
+/**
+ * Build a canonical queryless GET cache-key Request from `request.url`.
+ * Drops query parameters, fragments, and incoming request headers so arbitrary
+ * query strings like `?cb=1` cannot bypass Cloudflare's Cache API.
+ */
+export function canonicalCacheKey(request: Request, canonicalPathname?: string): Request {
+  const url = new URL(request.url);
+  url.search = "";
+  url.hash = "";
+  if (canonicalPathname !== undefined) {
+    url.pathname = canonicalPathname;
+  }
+  return new Request(url.toString(), { method: "GET" });
+}
+
 /** Read a bounded UTF-8 request body, returning null if it exceeds `limit`. */
 export async function readRequestBodyWithLimit(
   request: Request,

@@ -1,6 +1,7 @@
 name = "geolibre-viewer"
 main = "src/index.ts"
 compatibility_date = "2025-03-01"
+compatibility_flags = ["enable_request_signal"]
 
 # viewer.geolibre.app is the original hostname and remains as a legacy alias.
 # web.geolibre.app is hosted directly by GitHub Pages; see

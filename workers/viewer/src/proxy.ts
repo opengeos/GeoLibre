@@ -11,6 +11,9 @@ export const ALLOWED_UPSTREAM_HOSTS = new Set(["geolibre.app"]);
 /** Cap server-side redirect hops so a misconfigured origin cannot loop us. */
 export const MAX_REDIRECT_HOPS = 5;
 
+/** Default timeout for upstream headers across redirect hops. */
+export const VIEWER_UPSTREAM_TIMEOUT_MS = 30_000;
+
 const ALLOWED_METHODS = new Set(["GET", "HEAD"]);
 
 /** HTTP statuses that carry a Location and should be followed manually. */
@@ -107,6 +110,12 @@ export async function proxyViewerRequest(
   headers.delete("cookie");
   headers.delete("authorization");
 
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), VIEWER_UPSTREAM_TIMEOUT_MS);
+  const signal = request.signal
+    ? AbortSignal.any([controller.signal, request.signal])
+    : controller.signal;
+
   try {
     for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
       const response = await fetchImpl(target, {
@@ -114,6 +123,7 @@ export async function proxyViewerRequest(
         headers,
         body: null,
         redirect: "manual",
+        signal,
       });
 
       // Pass through non-redirect responses, including 304 Not Modified from
@@ -123,6 +133,7 @@ export async function proxyViewerRequest(
       }
 
       const location = response.headers.get("location");
+      await response.body?.cancel().catch(() => undefined);
       if (!location) {
         return new Response("Bad Gateway", { status: 502 });
       }
@@ -136,5 +147,7 @@ export async function proxyViewerRequest(
     return new Response("Bad Gateway", { status: 502 });
   } catch {
     return new Response("Bad Gateway", { status: 502 });
+  } finally {
+    clearTimeout(timeout);
   }
 }

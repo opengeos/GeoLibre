@@ -1,0 +1,336 @@
+/**
+ * Per-isolate singleflight request coalescing for cold cache misses.
+ *
+ * When multiple concurrent requests miss the edge cache for the same canonical
+ * resource, only the first request fetches upstream. Bounded responses are
+ * buffered into an in-memory Uint8Array so every waiting caller receives an
+ * independent Response without teeing or sharing a live upstream ReadableStream
+ * across Cloudflare Workers requests.
+ */
+
+const MAX_IN_FLIGHT_KEYS = 256;
+export const DEFAULT_COALESCE_MAX_BYTES = 4 * 1024 * 1024;
+/**
+ * Isolate-wide byte budget across all concurrently buffered coalesced responses
+ * and retained bypass prefixes. Keeps worst-case memory (including temporary
+ * concatenation/copy headroom) comfortably below Cloudflare Workers' 128 MiB
+ * isolate ceiling.
+ */
+export const MAX_IN_FLIGHT_BUFFER_BYTES = 24 * 1024 * 1024;
+/** Default deadline for reading a coalesced buffered body to completion. */
+export const DEFAULT_COALESCE_BODY_TIMEOUT_MS = 30_000;
+const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+
+export interface CoalescedResponseSnapshot {
+  status: number;
+  headers: Array<[string, string]>;
+  body: Uint8Array | null;
+}
+
+type BufferedResult =
+  | { kind: "buffered"; snapshot: CoalescedResponseSnapshot }
+  | { kind: "bypass" };
+
+const inFlight = new Map<string, Promise<unknown>>();
+let inFlightReservedBytes = 0;
+
+/** Return the current number of active in-flight coalescing keys (diagnostics/tests). */
+export function inFlightCoalesceCount(): number {
+  return inFlight.size;
+}
+
+/** Return the aggregate bytes currently reserved across in-flight buffers (diagnostics/tests). */
+export function inFlightCoalesceBytes(): number {
+  return inFlightReservedBytes;
+}
+
+function releaseReservedBytes(bytes: number): void {
+  if (bytes <= 0) return;
+  inFlightReservedBytes = Math.max(0, inFlightReservedBytes - bytes);
+}
+
+/**
+ * Deduplicate concurrent calls sharing the same key. The map entry is always
+ * removed when the in-flight promise settles (success or error) so failures
+ * never stick for subsequent requests.
+ */
+export function coalesce<T>(key: string, producer: () => Promise<T>): Promise<T> {
+  const existing = inFlight.get(key) as Promise<T> | undefined;
+  if (existing) return existing;
+
+  if (inFlight.size >= MAX_IN_FLIGHT_KEYS) {
+    return producer();
+  }
+
+  let promise: Promise<T> | undefined;
+  promise = (async () => {
+    // Defer execution by one microtask so `inFlight.set(key, promise)` runs
+    // before any synchronous throw inside a non-async producer reaches finally.
+    await Promise.resolve();
+    try {
+      return await producer();
+    } finally {
+      if (inFlight.get(key) === promise) {
+        inFlight.delete(key);
+      }
+    }
+  })();
+
+  inFlight.set(key, promise);
+  return promise;
+}
+
+/** Materialize a fresh, independent Response from a buffered snapshot. */
+export function snapshotToResponse(snapshot: CoalescedResponseSnapshot): Response {
+  const body = NULL_BODY_STATUSES.has(snapshot.status) ? null : snapshot.body;
+  return new Response(body, {
+    status: snapshot.status,
+    headers: new Headers(snapshot.headers),
+  });
+}
+
+/** Build a reusable buffered snapshot from bytes, text, or a null body. */
+export function responseSnapshot(
+  body: Uint8Array | string | null,
+  status: number,
+  headers: HeadersInit,
+): CoalescedResponseSnapshot {
+  const bytes =
+    body === null ? null : typeof body === "string" ? new TextEncoder().encode(body) : body;
+  const headerEntries: Array<[string, string]> = [];
+  new Headers(headers).forEach((value, name) => {
+    headerEntries.push([name, value]);
+  });
+  return { status, headers: headerEntries, body: bytes };
+}
+
+/**
+ * Coalesce concurrent requests whose handler already produces a bounded
+ * buffered snapshot (such as live-feeds and CCTV routes).
+ */
+export async function coalesceSnapshot(
+  key: string,
+  producer: () => Promise<CoalescedResponseSnapshot>,
+): Promise<Response> {
+  const snapshot = await coalesce(key, producer);
+  return snapshotToResponse(snapshot);
+}
+
+/**
+ * Re-emit already-read prefix chunks followed by the remaining upstream reader
+ * so the leader request can stream an oversized response without re-fetching.
+ * Clears each prefix slot as it is emitted and releases the transferred byte
+ * reservation incrementally as chunks drain or immediately on cancel/error.
+ */
+function prependChunksToReader(
+  prefix: Array<Uint8Array | undefined>,
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  onBytesReleased: (bytes: number) => void,
+): ReadableStream<Uint8Array> {
+  let index = 0;
+  const releaseRemaining = () => {
+    let remaining = 0;
+    while (index < prefix.length) {
+      const chunk = prefix[index];
+      prefix[index] = undefined;
+      index += 1;
+      if (chunk) remaining += chunk.byteLength;
+    }
+    if (remaining > 0) onBytesReleased(remaining);
+  };
+
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        if (index < prefix.length) {
+          const chunk = prefix[index];
+          prefix[index] = undefined;
+          index += 1;
+          if (chunk) {
+            onBytesReleased(chunk.byteLength);
+            controller.enqueue(chunk);
+            return;
+          }
+        }
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            controller.close();
+          } else {
+            controller.enqueue(value);
+          }
+        } catch (err) {
+          releaseRemaining();
+          throw err;
+        }
+      },
+      async cancel(reason) {
+        releaseRemaining();
+        await reader.cancel(reason).catch(() => undefined);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+}
+
+/**
+ * Coalesce concurrent cold fetches for routes that return a streamed Response.
+ *
+ * Responses up to `maxBytes` (and within the isolate-wide aggregate byte
+ * budget) are buffered once under a bounded body-read deadline and served
+ * independently to every concurrent waiter. Responses that exceed `maxBytes` or
+ * exhaust the aggregate budget bypass buffering: the leader streams directly
+ * without re-fetching (clearing the buffered-read deadline while keeping any
+ * retained prefix bytes accounted for until drained or cancelled), while any
+ * concurrent followers perform their own uncoalesced streaming fetch.
+ */
+export async function coalesceStreamedResponse(
+  key: string,
+  producer: (signal?: AbortSignal) => Promise<Response>,
+  options: {
+    maxBytes?: number;
+    estimatedBytes?: number;
+    budgetBytes?: number;
+    bodyTimeoutMs?: number;
+    onBuffered?: (response: Response) => void;
+    onStreamError?: () => Response;
+  } = {},
+): Promise<Response> {
+  const maxBytes = options.maxBytes ?? DEFAULT_COALESCE_MAX_BYTES;
+  const budgetBytes = options.budgetBytes ?? MAX_IN_FLIGHT_BUFFER_BYTES;
+  const bodyTimeoutMs = options.bodyTimeoutMs ?? DEFAULT_COALESCE_BODY_TIMEOUT_MS;
+  const existing = inFlight.get(key) as Promise<BufferedResult> | undefined;
+  if (existing) {
+    const result = await existing;
+    if (result.kind === "buffered") {
+      return snapshotToResponse(result.snapshot);
+    }
+    return producer(undefined);
+  }
+
+  const upfrontBytes = Math.max(0, options.estimatedBytes ?? 0);
+  if (
+    inFlight.size >= MAX_IN_FLIGHT_KEYS ||
+    upfrontBytes > maxBytes ||
+    inFlightReservedBytes + upfrontBytes > budgetBytes ||
+    (upfrontBytes === 0 && inFlightReservedBytes >= budgetBytes)
+  ) {
+    return producer(undefined);
+  }
+
+  let reserved = upfrontBytes;
+  inFlightReservedBytes += upfrontBytes;
+
+  const tryReserveDelta = (neededTotal: number): boolean => {
+    if (neededTotal <= reserved) return true;
+    const delta = neededTotal - reserved;
+    if (inFlightReservedBytes + delta > budgetBytes) return false;
+    inFlightReservedBytes += delta;
+    reserved += delta;
+    return true;
+  };
+
+  let leaderDirectResponse: Response | null = null;
+  let sharedPromise: Promise<BufferedResult> | undefined;
+  sharedPromise = (async () => {
+    // Defer execution so `inFlight.set(key, sharedPromise)` always runs before
+    // any synchronous throw inside a non-async producer reaches finally.
+    await Promise.resolve();
+    const bodyController = new AbortController();
+    const bodyTimer = setTimeout(
+      () => bodyController.abort(new DOMException("Coalesced body read timed out", "TimeoutError")),
+      bodyTimeoutMs,
+    );
+    try {
+      const response = await producer(bodyController.signal);
+      if (!response.body || NULL_BODY_STATUSES.has(response.status)) {
+        await response.body?.cancel().catch(() => undefined);
+        const snapshot = responseSnapshot(null, response.status, response.headers);
+        options.onBuffered?.(snapshotToResponse(snapshot));
+        return { kind: "buffered", snapshot };
+      }
+
+      const declaredLength = Number(response.headers.get("content-length"));
+      if (Number.isFinite(declaredLength) && declaredLength >= 0) {
+        if (declaredLength > maxBytes || !tryReserveDelta(declaredLength)) {
+          leaderDirectResponse = response;
+          return { kind: "bypass" };
+        }
+      }
+
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > maxBytes || !tryReserveDelta(total)) {
+            chunks.push(value);
+            // Keep the full retained prefix charged to the isolate budget until
+            // the leader's consumer drains or cancels the returned stream.
+            const retainedDelta = total - reserved;
+            if (retainedDelta > 0) {
+              inFlightReservedBytes += retainedDelta;
+            } else if (retainedDelta < 0) {
+              releaseReservedBytes(-retainedDelta);
+            }
+            reserved = 0;
+            leaderDirectResponse = new Response(
+              prependChunksToReader(chunks, reader, releaseReservedBytes),
+              {
+                status: response.status,
+                headers: response.headers,
+              },
+            );
+            return { kind: "bypass" };
+          }
+          chunks.push(value);
+        }
+      } catch (err) {
+        await reader.cancel().catch(() => undefined);
+        if (options.onStreamError) {
+          const fallback = options.onStreamError();
+          const body = fallback.body ? new Uint8Array(await fallback.arrayBuffer()) : null;
+          return {
+            kind: "buffered",
+            snapshot: responseSnapshot(body, fallback.status, fallback.headers),
+          };
+        }
+        throw err;
+      }
+
+      let body: Uint8Array;
+      if (chunks.length === 0) {
+        body = new Uint8Array(0);
+      } else if (chunks.length === 1) {
+        body = chunks[0];
+      } else {
+        body = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          body.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+      }
+      const snapshot = responseSnapshot(body, response.status, response.headers);
+      options.onBuffered?.(snapshotToResponse(snapshot));
+      return { kind: "buffered", snapshot };
+    } finally {
+      clearTimeout(bodyTimer);
+      releaseReservedBytes(reserved);
+      reserved = 0;
+      if (inFlight.get(key) === sharedPromise) {
+        inFlight.delete(key);
+      }
+    }
+  })();
+
+  inFlight.set(key, sharedPromise);
+  const result = await sharedPromise;
+  if (result.kind === "buffered") {
+    return snapshotToResponse(result.snapshot);
+  }
+  return leaderDirectResponse ?? producer(undefined);
+}
