@@ -490,16 +490,20 @@ describe("default upstream fetch timeouts", () => {
     const stalledWaiting = new Promise<void>((resolve) => {
       started = resolve;
     });
-    const stalled = fetchAllowlistedUpstream(`${ODP_TILE_UPSTREAM}0/0/0.pbf`, {}, (_input, init) => {
-      started();
-      return new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener(
-          "abort",
-          () => reject(new DOMException("Timed out", "AbortError")),
-          { once: true },
-        );
-      });
-    });
+    const stalled = fetchAllowlistedUpstream(
+      `${ODP_TILE_UPSTREAM}0/0/0.pbf`,
+      {},
+      (_input, init) => {
+        started();
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("Timed out", "AbortError")),
+            { once: true },
+          );
+        });
+      },
+    );
     await stalledWaiting;
     t.mock.timers.tick(DEFAULT_TILES_UPSTREAM_TIMEOUT_MS);
     await assert.rejects(() => stalled, /Timed out/);
@@ -926,10 +930,7 @@ describe("tiles singleflight request coalescing", () => {
 
   it("enables enable_request_signal in tiles, viewer, and ai-proxy wrangler configs", () => {
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-    const tilesWrangler = readFileSync(
-      path.join(repoRoot, "workers/tiles/wrangler.toml"),
-      "utf8",
-    );
+    const tilesWrangler = readFileSync(path.join(repoRoot, "workers/tiles/wrangler.toml"), "utf8");
     const viewerWrangler = readFileSync(
       path.join(repoRoot, "workers/viewer/wrangler.toml"),
       "utf8",
