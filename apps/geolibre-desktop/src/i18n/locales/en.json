@@ -1257,6 +1257,10 @@
       "lodHelp": "An object without this level is drawn with the closest one below it, or its lowest.",
       "crs": "Source CRS",
       "crsHelp": "Leave blank to use the coordinate system the file names. Enter an EPSG code when it names none or the wrong one.",
+      "theme": "Appearance",
+      "themeDefault": "The file's default",
+      "themeUnnamed": "Appearance without a theme",
+      "themeHelp": "The file defines several appearances (colors or textures for its surfaces). Pick the one to draw: only its colors and textures are used.",
       "layer": {
         "lines": "{{name}} (lines)",
         "points": "{{name}} (points)",

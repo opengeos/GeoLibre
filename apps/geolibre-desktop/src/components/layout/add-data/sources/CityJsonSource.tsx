@@ -50,6 +50,9 @@ export function CityJsonSource() {
   const [lod, setLod] = useState("");
   const [materials, setMaterials] = useState(true);
   const [textures, setTextures] = useState(true);
+  // "" is the file's own choice (the first theme of its materials and of its textures);
+  // else the place of the theme in the model's `themes`, whose unnamed one is "".
+  const [theme, setTheme] = useState("");
   // True from choosing a file until it is read: it can take seconds.
   const [reading, setReading] = useState(false);
   // The dialog renders on every progress step: walk the model once.
@@ -80,6 +83,7 @@ export function CityJsonSource() {
       setLod("");
       setMaterials(true);
       setTextures(true);
+      setTheme("");
       let read: { model: CityJsonModel; images?: CityTextureImages };
       if (result.data) {
         read = await readCityArchive(new Uint8Array(result.data), t);
@@ -156,6 +160,8 @@ export function CityJsonSource() {
         // A level left from another file must not apply to this one.
         lod: lods.includes(lod) ? lod : undefined,
         materials,
+        // Only a file chosen here has themes to pick from; "" is the default look.
+        theme: theme === "" ? undefined : selectedFile?.model.themes?.[Number(theme)],
         images,
         textures,
         crs: sourceCrs,
@@ -322,6 +328,29 @@ export function CityJsonSource() {
             />
             {t("addData.cityjson.textures")}
           </label>
+        ) : null}
+
+        {display === "surfaces" &&
+        mode === "file" &&
+        selectedFile?.model.themes &&
+        (materials || textures) ? (
+          <div className="space-y-1.5">
+            <Label htmlFor="cityjson-theme">{t("addData.cityjson.theme")}</Label>
+            <Select
+              id="cityjson-theme"
+              value={theme}
+              disabled={source.isSubmitting}
+              onChange={(event) => setTheme(event.target.value)}
+            >
+              <option value="">{t("addData.cityjson.themeDefault")}</option>
+              {selectedFile.model.themes.map((item, index) => (
+                <option key={item} value={String(index)}>
+                  {item || t("addData.cityjson.themeUnnamed")}
+                </option>
+              ))}
+            </Select>
+            <p className="text-xs text-muted-foreground">{t("addData.cityjson.themeHelp")}</p>
+          </div>
         ) : null}
 
         <div className="space-y-1.5">

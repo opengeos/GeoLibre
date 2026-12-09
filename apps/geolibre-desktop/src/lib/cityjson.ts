@@ -36,6 +36,12 @@ export interface CityFaceTexture {
   uv: CityUv[][];
 }
 
+/** What a face looks like under one appearance theme. */
+export interface CityLook {
+  color: CityColor | null;
+  texture?: CityFaceTexture;
+}
+
 /** A face: its exterior ring first, then its holes. Rings are not closed. */
 export interface CityFace {
   rings: CityPoint[][];
@@ -45,6 +51,8 @@ export interface CityFace {
   color: CityColor | null;
   /** The face's texture, when every one of its points has coordinates. */
   texture?: CityFaceTexture;
+  /** Its look under each of the model's `themes`, in their order, for a file with several. */
+  looks?: CityLook[];
 }
 
 /** Red, green, blue and opacity, 0 to 255. */
@@ -87,6 +95,8 @@ export interface CityJsonModel {
   objects: CityObject[];
   /** The document's images, by the index a face's texture gives; null for one without an image. */
   textures?: (CityTexture | null)[];
+  /** The appearance themes a CityGML file defines, "" for one without a theme, when it has more than one. */
+  themes?: string[];
   /** True when every vertex and placed instance point fits longitude/latitude bounds. */
   coordinatesLookGeographic: boolean;
   skipped: CityJsonSkipped;

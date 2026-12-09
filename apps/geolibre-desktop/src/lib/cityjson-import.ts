@@ -74,6 +74,8 @@ export interface CityJsonImportOptions extends SliceOptions {
   materials?: boolean;
   /** The images of the model's textures, from a ZIP. */
   images?: CityTextureImages;
+  /** The appearance theme to draw the 3D surfaces under, one of the model's `themes`; the default look when omitted. */
+  theme?: string;
   /** Whether the 3D surfaces draw them; true when omitted. */
   textures?: boolean;
   /** A coordinate system given by the user, over the one the file names. */
@@ -180,6 +182,7 @@ export async function buildCityJsonImport(
     lod,
     materials = true,
     images,
+    theme,
     textures = true,
     crs = "",
     ...slices
@@ -215,6 +218,7 @@ export async function buildCityJsonImport(
       ...slices,
       lod,
       materials,
+      theme,
       images: new Set(Object.keys(urls).map(Number)),
     });
     for (const kind of CITY_SURFACE_KINDS) {

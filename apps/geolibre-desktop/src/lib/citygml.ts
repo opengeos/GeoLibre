@@ -9,12 +9,13 @@
  * them (parts, installations, rooms, group members). Thematic surfaces and their
  * openings are their object's faces. A geometry's level of detail is the one its
  * property names (`lod2Solid` is 2). A face takes the diffuse color of the
- * `X3DMaterial` that targets it or the nearest geometry holding it, from the
- * file's first material theme, and the texture a `ParameterizedTexture` of the
- * first texture theme gives its rings. An implicit geometry is its prototype placed
- * by its matrix at its reference point. A geometry given by a link (`xlink:href`)
- * to one in the same file is read where the link stands, unless its object
- * already has it at that level.
+ * `X3DMaterial` that targets it or the nearest geometry holding it, and the
+ * texture a `ParameterizedTexture` gives its rings: from the first theme of
+ * materials that draws and the first of textures that does. When the file lists
+ * several themes, each face also keeps its look under every one (`looks`). An
+ * implicit geometry is its prototype placed by its matrix at its reference
+ * point. A geometry given by a link (`xlink:href`) to one in the same file is
+ * read where the link stands, unless its object already has it at that level.
  *
  * Reported in the warnings: textures, which aren't drawn yet, and implicit
  * geometries kept in another file.
@@ -184,17 +185,22 @@ interface RingTexture {
 }
 
 /**
- * A face's rings, unclosed, with its texture when every ring has coordinates in
- * the same image, and whether a hole had to be left out; null when its exterior
- * can't be read.
+ * A face's rings, unclosed, with its texture under each set of skins when every
+ * ring has coordinates in the same image, and whether a hole had to be left out;
+ * null when its exterior can't be read.
  */
 function readFace(
   element: Element,
   dimension: number,
-  skins: ReadonlyMap<Element, RingTexture>,
-): { rings: CityPoint[][]; holesLeftOut: boolean; texture?: CityFaceTexture } | null {
+  skins: readonly ReadonlyMap<Element, RingTexture>[],
+): {
+  rings: CityPoint[][];
+  holesLeftOut: boolean;
+  textures: (CityFaceTexture | undefined)[];
+} | null {
   const rings: CityPoint[][] = [];
-  const textures: (RingTexture | undefined)[] = [];
+  // For each set of skins, the texture of each ring.
+  const skinned: (RingTexture | undefined)[][] = skins.map(() => []);
   let holesLeftOut = false;
   let outer = false;
   for (const boundary of childrenOf(element)) {
@@ -204,13 +210,13 @@ function readFace(
     const ring = findElement(boundary, "LinearRing");
     const points =
       ring && readPositions(ring, Number(attributeOf(ring, "srsDimension")) || dimension);
-    const skin = ring ? skins.get(ring) : undefined;
-    let uv = skin && points && skin.uv.length === points.length ? skin.uv : undefined;
+    const found = skins.map((set) => (ring ? set.get(ring) : undefined));
+    let closed = false;
     if (points && points.length > 1) {
       const [first, last] = [points[0], points[points.length - 1]];
       if (first.every((value, axis) => value === last[axis])) {
         points.pop();
-        uv = uv?.slice(0, -1);
+        closed = true;
       }
     }
     if (!points || points.length < 3) {
@@ -218,23 +224,28 @@ function readFace(
       holesLeftOut = true;
       continue;
     }
-    const texture = uv && { index: skin!.index, uv };
+    const textured = found.map((skin) => {
+      // The coordinates are written for the closed ring.
+      const uv = skin && skin.uv.length === points.length + (closed ? 1 : 0) ? skin.uv : undefined;
+      return uv && { index: skin!.index, uv: closed ? uv.slice(0, -1) : uv };
+    });
     if (exterior) {
       outer = true;
       rings.unshift(points);
-      textures.unshift(texture);
+      textured.forEach((texture, at) => skinned[at].unshift(texture));
     } else {
       rings.push(points);
-      textures.push(texture);
+      textured.forEach((texture, at) => skinned[at].push(texture));
     }
   }
   // Holes without a boundary to cut them from are not a face.
   if (!outer) return null;
-  const index = textures[0]?.index;
-  if (index === undefined || textures.some((item) => item?.index !== index)) {
-    return { rings, holesLeftOut };
-  }
-  return { rings, holesLeftOut, texture: { index, uv: textures.map((item) => item!.uv) } };
+  const textures = skinned.map((list): CityFaceTexture | undefined => {
+    const index = list[0]?.index;
+    if (index === undefined || list.some((item) => item?.index !== index)) return undefined;
+    return { index, uv: list.map((item) => item!.uv) };
+  });
+  return { rings, holesLeftOut, textures };
 }
 
 /** The geometries of one object being read, by level of detail. */
@@ -249,8 +260,8 @@ interface Link {
   lod: string | null;
   semantic: string | null;
   dimension: number;
-  /** The color of the geometry that holds the link, for a target with none of its own. */
-  color?: CityColor;
+  /** The colors of the geometry that holds the link, for a target with none of its own. */
+  colors?: Colors;
   target: string;
 }
 
@@ -258,8 +269,8 @@ interface Context {
   lod: string | null;
   semantic: string | null;
   dimension: number;
-  /** The color of a geometry that links here. */
-  color?: CityColor;
+  /** The colors of a geometry that links here. */
+  colors?: Colors;
 }
 
 interface Instance {
@@ -270,15 +281,22 @@ interface Instance {
   semantic: string | null;
 }
 
+/** What one appearance gives: the colors of the elements its materials target, and the textured rings. */
+interface Look {
+  colors: Map<Element, CityColor>;
+  skins: Map<Element, RingTexture>;
+}
+
+/** A color for each look, undefined where it has none. */
+type Colors = (CityColor | undefined)[];
+
 interface Reading {
   drafts: Draft[];
   links: Link[];
   instances: Instance[];
   byId: Map<string, Element>;
-  /** The geometry elements a material targets. */
-  colors: Map<Element, CityColor>;
-  /** The textured rings. */
-  skins: Map<Element, RingTexture>;
+  /** What each appearance gives: the file's default first, then one for each of the model's `themes`. */
+  looks: Look[];
   skipped: CityJsonSkipped;
   /** Numbers the objects that have no `gml:id`. */
   unnamed: number;
@@ -319,14 +337,27 @@ function geometryAt(draft: Draft, lod: string | null) {
   return geometry;
 }
 
-/** The color a material gives an element, itself or through what holds it. */
-function colorOf(reading: Reading, element: Element): CityColor | undefined {
-  if (reading.colors.size === 0) return undefined;
-  for (let node: Node | null = element; node?.nodeType === 1; node = node.parentNode) {
-    const color = reading.colors.get(node as Element);
-    if (color) return color;
-  }
-  return undefined;
+/**
+ * The color each look gives an element, itself or through what holds it, else
+ * what `inherited` has; undefined when no look has one.
+ */
+function colorsOf(reading: Reading, element: Element, inherited?: Colors): Colors | undefined {
+  let found = false;
+  const colors = reading.looks.map(({ colors: targeted }, at) => {
+    let color = inherited?.[at];
+    if (targeted.size > 0) {
+      for (let node: Node | null = element; node?.nodeType === 1; node = node.parentNode) {
+        const own = targeted.get(node as Element);
+        if (own) {
+          color = own;
+          break;
+        }
+      }
+    }
+    found ||= color !== undefined;
+    return color;
+  });
+  return found ? colors : undefined;
 }
 
 function addFace(reading: Reading, draft: Draft, element: Element, context: Context): void {
@@ -335,19 +366,32 @@ function addFace(reading: Reading, draft: Draft, element: Element, context: Cont
   if (!seen) draft.seen.set(key, (seen = new Set()));
   if (seen.has(element)) return;
   seen.add(element);
-  const read = readFace(element, context.dimension, reading.skins);
+  const read = readFace(
+    element,
+    context.dimension,
+    reading.looks.map((look) => look.skins),
+  );
   if (!read) {
     reading.skipped.invalidGeometries += 1;
     return;
   }
   // The face is kept without the hole, as CityJSON's are.
   if (read.holesLeftOut) reading.skipped.invalidGeometries += 1;
-  const color = colorOf(reading, element) ?? context.color ?? null;
+  const colors = colorsOf(reading, element, context.colors);
   const face: CityFace = {
     rings: read.rings,
     semantic: context.semantic,
-    color,
-    ...(read.texture ? { texture: read.texture } : {}),
+    color: colors?.[0] ?? null,
+    ...(read.textures[0] ? { texture: read.textures[0] } : {}),
+    // After the default: the look under each of the model's themes.
+    ...(reading.looks.length > 1
+      ? {
+          looks: reading.looks.slice(1).map((_, at) => ({
+            color: colors?.[at + 1] ?? null,
+            ...(read.textures[at + 1] ? { texture: read.textures[at + 1] } : {}),
+          })),
+        }
+      : {}),
   };
   geometryAt(draft, context.lod).faces.push(face);
 }
@@ -516,7 +560,7 @@ function walk(reading: Reading, element: Element, draft: Draft, context: Context
         lod: next.lod,
         semantic: next.semantic,
         dimension: next.dimension,
-        color: colorOf(reading, element),
+        colors: colorsOf(reading, element),
         target: href.startsWith("#") ? href.slice(1) : "",
       });
     }
@@ -542,12 +586,12 @@ function followLink(reading: Reading, link: Link): void {
     semantic: string | null,
     depth: number,
     inherited: number,
-    inheritedColor?: CityColor,
+    inheritedColors?: Colors,
   ) => {
-    const color = colorOf(reading, element) ?? inheritedColor;
+    const colors = colorsOf(reading, element, inheritedColors);
     const name = nameOf(element);
     const dimension = Number(attributeOf(element, "srsDimension")) || inherited;
-    const context = { lod: link.lod, semantic, dimension, color };
+    const context = { lod: link.lod, semantic, dimension, colors };
     if (FACE_ELEMENTS.has(name)) {
       found = true;
       addFace(reading, link.draft, element, context);
@@ -563,16 +607,16 @@ function followLink(reading: Reading, link: Link): void {
       const target = reading.byId.get(href.slice(1));
       if (target && !visited.has(target) && depth < MAX_LINK_DEPTH) {
         visited.add(target);
-        visit(target, semantic, depth + 1, dimension, color);
+        visit(target, semantic, depth + 1, dimension, colors);
       }
       return;
     }
     for (const child of childrenOf(element)) {
-      visit(child, SEMANTIC_SURFACES.has(name) ? name : semantic, depth, dimension, color);
+      visit(child, SEMANTIC_SURFACES.has(name) ? name : semantic, depth, dimension, colors);
     }
   };
   const target = reading.byId.get(link.target);
-  if (target) visit(target, link.semantic, 0, link.dimension, link.color);
+  if (target) visit(target, link.semantic, 0, link.dimension, link.colors);
   if (!found) reading.skipped.invalidGeometries += 1;
 }
 
@@ -678,22 +722,13 @@ function placeInstances(reading: Reading): void {
   }
 }
 
-/** A surface data element and the theme of the appearance that holds it. */
-interface SurfaceData {
-  theme: string;
-  element: Element;
-}
-
 /**
- * Every surface data in the document's appearances by kind (`X3DMaterial`,
- * `ParameterizedTexture`), with its theme, in one walk. A member written as a
- * link to one defined elsewhere counts under the theme that links it.
+ * The surface data elements of the document's appearances, by theme, in document
+ * order; the readers keep the `X3DMaterial`s and `ParameterizedTexture`s. A member
+ * written as a link to one defined elsewhere counts under the theme that links it.
  */
-function surfaceData(
-  root: Element,
-  byId: ReadonlyMap<string, Element>,
-): Map<string, SurfaceData[]> {
-  const found = new Map<string, SurfaceData[]>();
+function surfaceData(root: Element, byId: ReadonlyMap<string, Element>): Map<string, Element[]> {
+  const found = new Map<string, Element[]>();
   const stack = [root];
   while (stack.length) {
     const element = stack.pop()!;
@@ -708,10 +743,9 @@ function surfaceData(
       const linked = href?.startsWith("#") ? byId.get(href.slice(1)) : undefined;
       const data = linked ?? childrenOf(member)[0];
       if (!data) continue;
-      const kind = nameOf(data);
-      const list = found.get(kind) ?? [];
-      list.push({ theme, element: data });
-      found.set(kind, list);
+      const list = found.get(theme) ?? [];
+      list.push(data);
+      found.set(theme, list);
     }
   }
   return found;
@@ -730,17 +764,16 @@ function isBackOnly(element: Element): boolean {
 }
 
 /**
- * The colors the `X3DMaterial`s of the first theme give their targets. A
- * material for back faces only is left out.
+ * The colors a theme's `X3DMaterial`s give their targets. A material for back
+ * faces only is left out.
  */
 function readColors(
-  data: ReadonlyMap<string, SurfaceData[]>,
+  data: readonly Element[],
   byId: ReadonlyMap<string, Element>,
 ): Map<Element, CityColor> {
   const colors = new Map<Element, CityColor>();
-  const materials = data.get("X3DMaterial") ?? [];
-  for (const { theme, element } of materials) {
-    if (theme !== materials[0].theme || isBackOnly(element)) continue;
+  for (const element of data) {
+    if (nameOf(element) !== "X3DMaterial" || isBackOnly(element)) continue;
     const diffuse = numbers(childText(element, "diffuseColor") ?? "0.8 0.8 0.8");
     if (diffuse?.length !== 3) continue;
     const color = materialColor(
@@ -782,22 +815,21 @@ function readTexCoordList(
 }
 
 /**
- * The images and textured rings of the first theme's `ParameterizedTexture`s.
- * Every image of that theme is kept, whether or not a ring takes it.
+ * The images and textured rings of a theme's `ParameterizedTexture`s. Every image
+ * of the theme is kept, whether or not a ring takes it.
  * A texture for back faces only is left out, as are generated coordinates
  * (`TexCoordGen`) and georeferenced textures.
  */
 function readTextures(
-  data: ReadonlyMap<string, SurfaceData[]>,
+  data: readonly Element[],
   byId: ReadonlyMap<string, Element>,
-): { textures: CityTexture[]; skins: Map<Element, RingTexture> } {
-  const textures: CityTexture[] = [];
-  const indices = new Map<string, number>();
+  textures: CityTexture[],
+  indices: Map<string, number>,
+): Map<Element, RingTexture> {
   const skins = new Map<Element, RingTexture>();
-  const found = data.get("ParameterizedTexture") ?? [];
-  for (const { theme, element } of found) {
+  for (const element of data) {
     const image = childText(element, "imageURI");
-    if (theme !== found[0].theme || isBackOnly(element) || !image) continue;
+    if (nameOf(element) !== "ParameterizedTexture" || isBackOnly(element) || !image) continue;
     const wrap = childText(element, "wrapMode") || null;
     const key = JSON.stringify([image, wrap]);
     let index = indices.get(key);
@@ -816,7 +848,29 @@ function readTextures(
       for (const child of childrenOf(part)) stack.push(child);
     }
   }
-  return { textures, skins };
+  return skins;
+}
+
+/**
+ * What each theme draws, in document order. A theme that draws nothing (its
+ * targets or rings aren't in the file, its surfaces face back) is no choice and
+ * is left out, so the readers decide what counts.
+ */
+function readLooks(
+  root: Element,
+  byId: ReadonlyMap<string, Element>,
+  textures: CityTexture[],
+  indices: Map<string, number>,
+): Map<string, Look> {
+  const looks = new Map<string, Look>();
+  for (const [theme, data] of surfaceData(root, byId)) {
+    const look = {
+      colors: readColors(data, byId),
+      skins: readTextures(data, byId, textures, indices),
+    };
+    if (look.colors.size > 0 || look.skins.size > 0) looks.set(theme, look);
+  }
+  return looks;
 }
 
 /** The elements with a `gml:id`, the first of each id. */
@@ -861,7 +915,7 @@ function firstSrsName(root: Element): string | undefined {
 /**
  * Read a CityGML document.
  *
- * @param text - The document.
+ * @param source - The document.
  * @returns The city model, in the document's coordinates and axis order.
  * @throws {CityJsonError} When the text is not a CityGML 1.0, 2.0 or 3.0 model.
  */
@@ -887,15 +941,27 @@ export function parseCityGml(source: string): CityJsonModel {
   }
 
   const byId = indexIds(root);
-  const appearances = surfaceData(root, byId);
-  const { textures, skins } = readTextures(appearances, byId);
+  // The images are shared by the themes: a texture is the same index under every look.
+  const textures: CityTexture[] = [];
+  const themed = readLooks(root, byId, textures, new Map());
+  // The file's default look is the first theme with colors and the first with
+  // textures, then one look for each theme when there is a choice.
+  const first = (drawn: (look: Look) => number) =>
+    [...themed.values()].find((look) => drawn(look) > 0);
+  const themes = themed.size > 1 ? [...themed.keys()] : [];
+  const looks: Look[] = [
+    {
+      colors: first((look) => look.colors.size)?.colors ?? new Map(),
+      skins: first((look) => look.skins.size)?.skins ?? new Map(),
+    },
+    ...themes.map((name) => themed.get(name)!),
+  ];
   const reading: Reading = {
     drafts: [],
     links: [],
     instances: [],
     byId,
-    colors: readColors(appearances, byId),
-    skins,
+    looks,
     skipped: { instances: 0, invalidObjects: 0, invalidGeometries: 0, textures: false },
     unnamed: 0,
     ids: new Set(),
@@ -936,7 +1002,9 @@ export function parseCityGml(source: string): CityJsonModel {
     version,
     referenceSystem: srsName || null,
     objects,
-    ...(textures.length ? { textures } : {}),
+    // Only when some look has a ring that takes an image.
+    ...(looks.some((look) => look.skins.size) ? { textures } : {}),
+    ...(themes.length ? { themes } : {}),
     coordinatesLookGeographic: geographic,
     skipped: reading.skipped,
   };
