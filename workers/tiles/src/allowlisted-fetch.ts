@@ -101,6 +101,9 @@ export const TILES_ALLOWED_UPSTREAM_HOSTS = new Set(
 
 export const TILES_MAX_REDIRECT_HOPS = 5;
 
+/** Default timeout applied when callers do not supply their own AbortSignal. */
+export const DEFAULT_TILES_UPSTREAM_TIMEOUT_MS = 30_000;
+
 /** HTTP statuses that carry a Location and should be followed manually. */
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
@@ -144,8 +147,9 @@ export async function fetchAllowlistedUpstream(
   }
 
   let target = url;
+  const signal = init.signal ?? AbortSignal.timeout(DEFAULT_TILES_UPSTREAM_TIMEOUT_MS);
   for (let hop = 0; hop <= TILES_MAX_REDIRECT_HOPS; hop++) {
-    const response = await fetchImpl(target, { ...init, redirect: "manual" });
+    const response = await fetchImpl(target, { ...init, signal, redirect: "manual" });
     // Pass through non-redirect responses, including 304 Not Modified.
     if (!REDIRECT_STATUSES.has(response.status)) {
       return response;

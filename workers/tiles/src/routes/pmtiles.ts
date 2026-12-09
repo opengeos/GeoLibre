@@ -1,14 +1,21 @@
 import { fetchAllowlistedUpstream } from "../allowlisted-fetch";
+import { coalesce, coalesceStreamedResponse } from "./coalesce";
 import { CORS_HEADERS } from "./shared";
 
 export const PMTILES_PATH = /^\/pmtiles\/([A-Za-z0-9._-]+\.pmtiles)$/;
 const PMTILES_UPSTREAM = "https://build.protomaps.com";
 const PMTILES_MAX_RANGE_BYTES = 32 * 1024 * 1024;
+const PMTILES_COALESCE_MAX_BYTES = 4 * 1024 * 1024;
 
 const LATEST_NAME = "latest.pmtiles";
 const LATEST_TTL_MS = 60 * 60 * 1000;
 const LATEST_MAX_LOOKBACK_DAYS = 7;
 let latestCache: { date: string; at: number } | null = null;
+
+/** Clear the in-memory `latest.pmtiles` build-date cache (tests). */
+export function clearPmtilesLatestCache(): void {
+  latestCache = null;
+}
 
 function pmtilesRangeSpan(range: string): number | null {
   const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
@@ -36,31 +43,37 @@ async function resolveLatestBuildDate(): Promise<string> {
   if (latestCache && now - latestCache.at < LATEST_TTL_MS) {
     return latestCache.date;
   }
-  for (let i = 0; i <= LATEST_MAX_LOOKBACK_DAYS; i++) {
-    const ymd = utcYmd(now - i * 86_400_000);
-    // Deliberately NOT edge-cached: `cacheEverything` would cache this 1-byte
-    // 206 under the URL-only cache key for `<ymd>.pmtiles` (the very URL
-    // handlePmtilesRange fetches next), so a later real range read could be
-    // served this 1-byte body instead of its bytes. The resolved date is
-    // memoized in `latestCache` already.
-    const probe = await (async () => {
-      try {
-        return await fetchAllowlistedUpstream(`${PMTILES_UPSTREAM}/${ymd}.pmtiles`, {
-          headers: { range: "bytes=0-0" },
-        });
-      } catch (err) {
-        console.warn(`Protomaps build probe failed for ${ymd}: ${String(err)}`);
-        return null;
-      }
-    })();
-    const status = probe?.status;
-    await probe?.body?.cancel().catch(() => undefined);
-    if (status === 206) {
-      latestCache = { date: ymd, at: now };
-      return ymd;
+  return coalesce("pmtiles:latest-date", async () => {
+    const freshNow = Date.now();
+    if (latestCache && freshNow - latestCache.at < LATEST_TTL_MS) {
+      return latestCache.date;
     }
-  }
-  throw new Error("no recent Protomaps build found");
+    for (let i = 0; i <= LATEST_MAX_LOOKBACK_DAYS; i++) {
+      const ymd = utcYmd(freshNow - i * 86_400_000);
+      // Deliberately NOT edge-cached: `cacheEverything` would cache this 1-byte
+      // 206 under the URL-only cache key for `<ymd>.pmtiles` (the very URL
+      // handlePmtilesRange fetches next), so a later real range read could be
+      // served this 1-byte body instead of its bytes. The resolved date is
+      // memoized in `latestCache` already.
+      const probe = await (async () => {
+        try {
+          return await fetchAllowlistedUpstream(`${PMTILES_UPSTREAM}/${ymd}.pmtiles`, {
+            headers: { range: "bytes=0-0" },
+          });
+        } catch (err) {
+          console.warn(`Protomaps build probe failed for ${ymd}: ${String(err)}`);
+          return null;
+        }
+      })();
+      const status = probe?.status;
+      await probe?.body?.cancel().catch(() => undefined);
+      if (status === 206) {
+        latestCache = { date: ymd, at: freshNow };
+        return ymd;
+      }
+    }
+    throw new Error("no recent Protomaps build found");
+  });
 }
 
 /**
@@ -96,39 +109,50 @@ export async function handlePmtilesRange(request: Request, name: string): Promis
       });
     }
   }
-  let originResponse: Response;
-  try {
-    // Deliberately no `cf.cacheEverything`: Cloudflare's default cache key is
-    // URL-only and ignores `Range`, so a cached 206 for one range could be
-    // served for another range of the same file, corrupting the bytes a PMTiles
-    // reader assembles.
-    originResponse = await fetchAllowlistedUpstream(`${PMTILES_UPSTREAM}/${target}`, {
-      headers: { range },
+  const normalizedRange = range.trim();
+  const fetchRange = async (): Promise<Response> => {
+    let originResponse: Response;
+    try {
+      // Deliberately no `cf.cacheEverything`: Cloudflare's default cache key is
+      // URL-only and ignores `Range`, so a cached 206 for one range could be
+      // served for another range of the same file, corrupting the bytes a PMTiles
+      // reader assembles.
+      originResponse = await fetchAllowlistedUpstream(`${PMTILES_UPSTREAM}/${target}`, {
+        headers: { range: normalizedRange },
+      });
+    } catch {
+      return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
+    }
+    if (originResponse.status === 200) {
+      await originResponse.body?.cancel().catch(() => undefined);
+      return new Response("Upstream did not honor the range request.", {
+        status: 502,
+        headers: CORS_HEADERS,
+      });
+    }
+    const headers = new Headers(CORS_HEADERS);
+    for (const key of [
+      "content-type",
+      "content-length",
+      "content-range",
+      "accept-ranges",
+      "etag",
+      "last-modified",
+      "cache-control",
+    ]) {
+      const value = originResponse.headers.get(key);
+      if (value) headers.set(key, value);
+    }
+    return new Response(originResponse.body, {
+      status: originResponse.status,
+      headers,
     });
-  } catch {
-    return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  }
-  if (originResponse.status === 200) {
-    return new Response("Upstream did not honor the range request.", {
-      status: 502,
-      headers: CORS_HEADERS,
+  };
+  if (span <= PMTILES_COALESCE_MAX_BYTES) {
+    return coalesceStreamedResponse(`pmtiles:${target}:${normalizedRange}`, fetchRange, {
+      maxBytes: PMTILES_COALESCE_MAX_BYTES,
+      onStreamError: () => new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS }),
     });
   }
-  const headers = new Headers(CORS_HEADERS);
-  for (const key of [
-    "content-type",
-    "content-length",
-    "content-range",
-    "accept-ranges",
-    "etag",
-    "last-modified",
-    "cache-control",
-  ]) {
-    const value = originResponse.headers.get(key);
-    if (value) headers.set(key, value);
-  }
-  return new Response(originResponse.body, {
-    status: originResponse.status,
-    headers,
-  });
+  return fetchRange();
 }

@@ -65,6 +65,29 @@ function jsonError(message: string, status: number, headers?: HeadersInit): Resp
   return Response.json({ error: { message, type: "geolibre_proxy_error" } }, { status, headers });
 }
 
+function combineAbortSignals(
+  requestSignal: AbortSignal | undefined,
+  timeoutSignal: AbortSignal,
+): AbortSignal {
+  if (!requestSignal) return timeoutSignal;
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any([requestSignal, timeoutSignal]);
+  }
+  const combined = new AbortController();
+  const forward = (source: AbortSignal) => {
+    if (!combined.signal.aborted) combined.abort(source.reason);
+  };
+  if (requestSignal.aborted) {
+    forward(requestSignal);
+  } else if (timeoutSignal.aborted) {
+    forward(timeoutSignal);
+  } else {
+    requestSignal.addEventListener("abort", () => forward(requestSignal), { once: true });
+    timeoutSignal.addEventListener("abort", () => forward(timeoutSignal), { once: true });
+  }
+  return combined.signal;
+}
+
 function parseList(value: string | undefined): Set<string> {
   return new Set(
     (value ?? "")
@@ -444,6 +467,7 @@ async function proxyChat(request: Request, env: Env, origin: string | null): Pro
   // completion however long the generation takes.
   const controller = new AbortController();
   const deadline = setTimeout(() => controller.abort(), UPSTREAM_HEADER_TIMEOUT_MS);
+  const signal = combineAbortSignals(request.signal, controller.signal);
   let upstream: Response;
   try {
     upstream = await fetch(endpoint, {
@@ -454,9 +478,12 @@ async function proxyChat(request: Request, env: Env, origin: string | null): Pro
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),
-      signal: controller.signal,
+      signal,
     });
   } catch (error) {
+    if (request.signal.aborted) {
+      return jsonError("Client closed request", 499, responseHeaders(origin));
+    }
     if (controller.signal.aborted) {
       return jsonError("Upstream request timed out", 504, responseHeaders(origin));
     }
@@ -518,6 +545,7 @@ async function proxyTavily(request: Request, env: Env, origin: string | null): P
 
   const controller = new AbortController();
   const deadline = setTimeout(() => controller.abort(), SEARCH_HEADER_TIMEOUT_MS);
+  const signal = combineAbortSignals(request.signal, controller.signal);
   let upstream: Response;
   try {
     upstream = await fetch(TAVILY_ENDPOINT, {
@@ -527,9 +555,12 @@ async function proxyTavily(request: Request, env: Env, origin: string | null): P
         "Content-Type": "application/json",
       },
       body: JSON.stringify(tavilyBody),
-      signal: controller.signal,
+      signal,
     });
   } catch (error) {
+    if (request.signal.aborted) {
+      return jsonError("Client closed request", 499, responseHeaders(origin));
+    }
     if (controller.signal.aborted) {
       return jsonError("Search request timed out", 504, responseHeaders(origin));
     }
@@ -627,6 +658,7 @@ async function proxySystemOne(
 
   const controller = new AbortController();
   const deadline = setTimeout(() => controller.abort(), SYSTEM_ONE_TIMEOUT_MS);
+  const signal = combineAbortSignals(request.signal, controller.signal);
   let upstream: Response;
   try {
     upstream = await fetch(TYPESAFE_SYSTEM_ONE_ENDPOINT, {
@@ -636,9 +668,12 @@ async function proxySystemOne(
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ model, state: body.state, questions }),
-      signal: controller.signal,
+      signal,
     });
   } catch (error) {
+    if (request.signal.aborted) {
+      return jsonError("Client closed request", 499, responseHeaders(origin));
+    }
     if (controller.signal.aborted) {
       return jsonError("Fast path timed out", 504, responseHeaders(origin));
     }
@@ -709,9 +744,10 @@ async function proxyMessagesSearch(
   const controller = new AbortController();
   // A search plus a synthesis pass runs longer than Tavily's own bound. The
   // timer is cleared only in the outer finally, after the body has been read:
-  // clearing it when fetch resolves would disarm the abort while the body --
-  // where the whole answer actually arrives -- was still streaming.
+  // clearing it when fetch resolves would disarm the abort while the body (where
+  // the whole answer actually arrives) was still streaming.
   const deadline = setTimeout(() => controller.abort(), MESSAGES_SEARCH_TIMEOUT_MS);
+  const signal = combineAbortSignals(request.signal, controller.signal);
   try {
     let upstream: Response;
     try {
@@ -723,9 +759,12 @@ async function proxyMessagesSearch(
           "anthropic-version": "2023-06-01",
         },
         body: JSON.stringify(payload),
-        signal: controller.signal,
+        signal,
       });
     } catch (error) {
+      if (request.signal.aborted) {
+        return jsonError("Client closed request", 499, responseHeaders(origin));
+      }
       if (controller.signal.aborted) {
         return jsonError("Search request timed out", 504, responseHeaders(origin));
       }
@@ -737,6 +776,7 @@ async function proxyMessagesSearch(
     headers.set("Cache-Control", "no-store");
 
     if (!upstream.ok) {
+      await upstream.body?.cancel().catch(() => undefined);
       // Do not forward the upstream body: it can carry provider detail the client
       // has no use for, and its shape is not the client's error contract.
       console.log(
@@ -749,8 +789,11 @@ async function proxyMessagesSearch(
     try {
       parsed = parseMessagesSearchResponse(await upstream.json(), searchResultLimit(body));
     } catch {
-      // A stalled body aborts rather than parses, so separate the two: the
-      // client should see a timeout, not a malformed-response error.
+      // A stalled or cancelled body aborts rather than parses, so separate those
+      // cases from a malformed-response error.
+      if (request.signal.aborted) {
+        return jsonError("Client closed request", 499, headers);
+      }
       if (controller.signal.aborted) {
         return jsonError("Search request timed out", 504, headers);
       }
