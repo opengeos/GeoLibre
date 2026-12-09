@@ -20,7 +20,7 @@ import {
   transitionMatrix,
   type RasterData,
 } from "@geolibre/processing";
-import type { Polygon } from "geojson";
+import type { MultiPolygon, Polygon, Position } from "geojson";
 
 /** A north-up test raster in EPSG:32617 with 10 m pixels. */
 function makeRaster(
@@ -353,26 +353,155 @@ describe("raster warp and mosaic guards", () => {
 });
 
 describe("polygonize topology", () => {
-  it("separates diagonal pixels with 4-connectivity and joins them with 8", () => {
-    const raster = makeRaster([[1, 0, 0, 1]], 2, 2, { nodata: 0 });
-    const four = polygonizeRaster(raster, { connectivity: "4" }).geojson.features;
-    const eight = polygonizeRaster(raster, { connectivity: "8" }).geojson.features;
-    assert.equal(four.length, 2);
-    assert.equal(eight.length, 1);
-  });
-
-  it("emits counter-clockwise exteriors and the field name requested", () => {
-    const raster = makeRaster([[5, 5, 5, 5, 7, 5, 5, 5, 5]], 3, 3);
-    const { geojson } = polygonizeRaster(raster, { field: "cls" });
-    const outer = geojson.features[0];
-    assert.equal(outer.properties!.cls, 5);
-    const ring = (outer.geometry as Polygon).coordinates[0];
+  const signedArea = (ring: Position[]) => {
     let area = 0;
     for (let i = 0; i + 1 < ring.length; i += 1) {
       area += ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1];
     }
-    assert.ok(area > 0, "exterior ring should be counter-clockwise");
+    return area / 2;
+  };
+
+  const assertSimpleRing = (ring: Position[], label: string) => {
+    assert.ok(ring.length >= 4, `${label}: ring must have at least 4 vertices`);
+    assert.deepEqual(ring[0], ring[ring.length - 1], `${label}: ring must be closed`);
+    const seen = new Set<string>();
+    for (let i = 0; i < ring.length - 1; i += 1) {
+      const key = `${ring[i][0]},${ring[i][1]}`;
+      assert.equal(seen.has(key), false, `${label}: ring must not revisit vertex ${key}`);
+      seen.add(key);
+    }
+  };
+
+  it("separates diagonal pixels with 4-connectivity and emits a MultiPolygon with 8", () => {
+    const raster = makeRaster([[1, 0, 0, 1]], 2, 2, { nodata: 0 });
+    const four = polygonizeRaster(raster, { connectivity: "4" }).geojson.features;
+    const eight = polygonizeRaster(raster, { connectivity: "8" }).geojson.features;
+    assert.equal(four.length, 2);
+    for (const f of four) {
+      assert.equal(f.geometry.type, "Polygon");
+      const ring = (f.geometry as Polygon).coordinates[0];
+      assertSimpleRing(ring, "4-conn square");
+      assert.ok(signedArea(ring) > 0, "exterior ring must be CCW");
+    }
+
+    assert.equal(eight.length, 1);
+    assert.equal(eight[0].geometry.type, "MultiPolygon");
+    const mp = eight[0].geometry as MultiPolygon;
+    assert.equal(mp.coordinates.length, 2, "two diagonal pixels form two simple exterior shells");
+    for (const [idx, poly] of mp.coordinates.entries()) {
+      assert.equal(poly.length, 1, `part ${idx} has no holes`);
+      assertSimpleRing(poly[0], `8-conn part ${idx}`);
+      assert.equal(signedArea(poly[0]), 100, `part ${idx} covers one 10x10 pixel`);
+    }
+  });
+
+  it("emits counter-clockwise exteriors, clockwise holes, and the field name requested", () => {
+    const raster = makeRaster([[5, 5, 5, 5, 7, 5, 5, 5, 5]], 3, 3);
+    const { geojson } = polygonizeRaster(raster, { field: "cls" });
+    const outer = geojson.features[0];
+    assert.equal(outer.properties!.cls, 5);
+    assert.equal(outer.geometry.type, "Polygon");
+    const [exterior, hole] = (outer.geometry as Polygon).coordinates;
+    assertSimpleRing(exterior, "exterior");
+    assertSimpleRing(hole, "hole");
+    assert.ok(signedArea(exterior) > 0, "exterior ring should be counter-clockwise");
+    assert.ok(signedArea(hole) < 0, "hole ring should be clockwise");
     assert.equal((outer.geometry as Polygon).coordinates.length, 2, "has the 7-pixel hole");
+  });
+
+  it("splits diagonal holes and corner-pinched holes into simple non-self-crossing rings", () => {
+    // Two diagonal holes inside a 4x4 block.
+    const twoHoles = makeRaster([[1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1]], 4, 4, {
+      nodata: 0,
+    });
+    const twoRes = polygonizeRaster(twoHoles, { connectivity: "4" }).geojson.features;
+    assert.equal(twoRes.length, 1);
+    assert.equal(twoRes[0].geometry.type, "Polygon");
+    const twoCoords = (twoRes[0].geometry as Polygon).coordinates;
+    assert.equal(twoCoords.length, 3, "1 exterior + 2 simple holes");
+    assertSimpleRing(twoCoords[0], "4x4 exterior");
+    assert.equal(signedArea(twoCoords[0]), 1600);
+    for (const hole of twoCoords.slice(1)) {
+      assertSimpleRing(hole, "diagonal hole");
+      assert.equal(signedArea(hole), -100);
+    }
+
+    // Corner notch touching a hole at one saddle vertex.
+    const pinched = makeRaster([[1, 1, 1, 1, 0, 1, 1, 1, 0]], 3, 3, { nodata: 0 });
+    const pinchedRes = polygonizeRaster(pinched, { connectivity: "8" }).geojson.features;
+    assert.equal(pinchedRes.length, 1);
+    assert.equal(pinchedRes[0].geometry.type, "Polygon");
+    const pinchedCoords = (pinchedRes[0].geometry as Polygon).coordinates;
+    assert.equal(pinchedCoords.length, 2, "1 exterior + 1 simple hole");
+    assertSimpleRing(pinchedCoords[0], "pinched exterior");
+    assertSimpleRing(pinchedCoords[1], "pinched hole");
+    assert.equal(signedArea(pinchedCoords[0]), 800);
+    assert.equal(signedArea(pinchedCoords[1]), -100);
+  });
+
+  it("assigns holes to their containing shell for islands inside holes (including nested holes)", () => {
+    // 7x7 grid: outer 7x7 ring of 1s, 5x5 hole of 0s, 3x3 island of 1s connected
+    // diagonally at (5,5) to the outer frame, and a 1x1 hole of 0 inside the island!
+    const grid = [
+      1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 0, 1,
+      1, 1, 0, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    ];
+    const raster = makeRaster([grid], 7, 7, { nodata: 0 });
+    const features = polygonizeRaster(raster, { connectivity: "8" }).geojson.features;
+    assert.equal(features.length, 1, "8-connected island joins outer frame in one feature");
+    assert.equal(features[0].geometry.type, "MultiPolygon");
+    const mp = features[0].geometry as MultiPolygon;
+    assert.equal(mp.coordinates.length, 2, "outer shell and island shell");
+
+    const [outerPoly, islandPoly] = mp.coordinates;
+    // Outer shell: 7x7 = 4900 m^2 with a 24-pixel hole (-2400 m^2, since (5,5) is 1).
+    assert.equal(outerPoly.length, 2, "outer shell gets only the outer moat hole");
+    assertSimpleRing(outerPoly[0], "outer shell");
+    assertSimpleRing(outerPoly[1], "outer moat hole");
+    assert.equal(signedArea(outerPoly[0]), 4900);
+    assert.equal(signedArea(outerPoly[1]), -2400);
+
+    // Island shell: 3x3 = 900 m^2 with the 1x1 center hole (-100 m^2).
+    assert.equal(islandPoly.length, 2, "island shell gets the inner 1x1 hole");
+    assertSimpleRing(islandPoly[0], "island shell");
+    assertSimpleRing(islandPoly[1], "island center hole");
+    assert.equal(signedArea(islandPoly[0]), 900);
+    assert.equal(signedArea(islandPoly[1]), -100);
+  });
+
+  it("handles a long multi-shell rectangle with thousands of holes quickly", () => {
+    // 2001x4 grid: 2000x3 rectangle with 999 alternating holes plus 1 diagonally
+    // connected pixel at (3, 2000) so multi-shell hole assignment runs.
+    const width = 2001;
+    const height = 4;
+    const grid = new Array<number>(width * height).fill(0);
+    for (let r = 0; r < 3; r += 1) {
+      for (let c = 0; c < 2000; c += 1) {
+        grid[r * width + c] = 1;
+      }
+    }
+    let expectedHoles = 0;
+    for (let c = 1; c < 1999; c += 2) {
+      grid[1 * width + c] = 0;
+      expectedHoles += 1;
+    }
+    grid[3 * width + 2000] = 1;
+
+    const raster = makeRaster([grid], width, height, { nodata: 0 });
+    const start = performance.now();
+    const features = polygonizeRaster(raster, { connectivity: "8" }).geojson.features;
+    const elapsedMs = performance.now() - start;
+
+    assert.equal(features.length, 1);
+    assert.equal(features[0].geometry.type, "MultiPolygon");
+    const mp = features[0].geometry as MultiPolygon;
+    assert.equal(mp.coordinates.length, 2);
+    assert.equal(mp.coordinates[0].length, 1 + expectedHoles);
+    assert.equal(mp.coordinates[1].length, 1);
+    assert.ok(
+      elapsedMs < 1000,
+      `expected simplified exterior containment (<1s), got ${elapsedMs}ms`,
+    );
   });
 });
 

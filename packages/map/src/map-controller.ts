@@ -182,6 +182,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     // redundant jumpTo that can interrupt the initial camera.
     const handleStyleReady = () => {
       this.styleReady = true;
+      this.resetLayerSyncCache();
       // Retried here because the constructor call above is a no-op if the
       // painter does not exist yet: it leaves support undecided rather than
       // declaring blending unavailable, and this is the "next call" that
@@ -344,6 +345,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
 
   destroy(): void {
     this.stopStoryCamera();
+    this.resetLayerSyncCache();
     this.storyOpacities.clear();
     for (const dispose of this.searchDisposers) dispose();
     this.extentDrawingDispose?.();

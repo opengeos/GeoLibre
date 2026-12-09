@@ -157,6 +157,16 @@ describe("Processing, CRS, and Store correctness regressions", () => {
       () => geoKeysForEpsg(32767, false),
       /cannot be stored as a standard GeoTIFF GeoKey/i,
     );
+
+    // LRU eviction bounds epsgCache retention across many distinct unknown codes.
+    const first = resolveEpsgProjection(990_000);
+    assert.equal(await first, null);
+    for (let code = 990_001; code <= 990_135; code += 1) {
+      await resolveEpsgProjection(code);
+    }
+    const refetched = resolveEpsgProjection(990_000);
+    assert.notEqual(refetched, first, "oldest EPSG cache entry should be evicted past cap");
+    assert.equal(await refetched, null);
   });
 
   it("store tracks layer group parentId in undo history and resets attributeFilter on loadProject", () => {

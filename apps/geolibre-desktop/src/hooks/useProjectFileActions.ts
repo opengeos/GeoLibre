@@ -174,16 +174,18 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
   const projectUrlAbortRef = useRef<AbortController | null>(null);
   const recentAbortRef = useRef<AbortController | null>(null);
   const fileOpenAbortRef = useRef<AbortController | null>(null);
-  useEffect(
-    () => () => {
-      fileOpenAbortRef.current?.abort();
-      fileOpenAbortRef.current = null;
-    },
-    [],
-  );
   // Separate from projectUrlAbortRef so a gallery open and an Open-from-URL
   // submit can't abort each other's in-flight fetch.
   const shareUrlAbortRef = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => {
+      for (const ref of [projectUrlAbortRef, recentAbortRef, fileOpenAbortRef, shareUrlAbortRef]) {
+        ref.current?.abort();
+        ref.current = null;
+      }
+    },
+    [],
+  );
   // Retain explicit, non-cancel save decisions for this project only. The
   // generation check clears them synchronously when newProject/loadProject
   // switches the store, including before React has rendered the new project.
