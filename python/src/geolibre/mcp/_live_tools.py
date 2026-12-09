@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 import anyio
 
+from .. import authoring
 from .. import project as _project
 from . import live
 from .workspace import IMAGE_SUFFIXES, Workspace
@@ -1072,7 +1073,6 @@ def register_live_tools(
             raise ValueError(f"GeoLibre returned an unexpected image data URL: {data_url!r}")
         png = base64.b64decode(encoded)
         if destination is not None:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(png)
+            authoring.write_bytes_atomic(destination, png)
             return {"path": str(destination), "bytes": len(png)}
         return {"dataUrl": str(data_url), "bytes": len(png)}

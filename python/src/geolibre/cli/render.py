@@ -12,6 +12,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from ..authoring import write_bytes_atomic
+
 _WEB_MERCATOR_MAX_LAT = 85.0511287798
 _GEOPDF_GPTS_PRECISION = 10
 
@@ -832,17 +834,17 @@ def render_project(
                 page_bbox = resolved_bbox
             png_bytes, _ = _render_png_bytes(layers, page_bbox, width, height)
             page_file = output_path / f"{idx:03d}_{safe_label}.png"
-            page_file.write_bytes(png_bytes)
+            write_bytes_atomic(page_file, png_bytes)
             outputs.append(str(page_file))
             pages_meta.append(
                 {"page": idx, "label": label, "file": page_file.name, "bbox": list(page_bbox)}
             )
         manifest = output_path / "atlas-manifest.json"
-        manifest.write_text(
+        write_bytes_atomic(
+            manifest,
             json.dumps(
                 {"project": title, "pageCount": len(pages_meta), "pages": pages_meta}, indent=2
-            ),
-            encoding="utf-8",
+            ).encode("utf-8"),
         )
         outputs.append(str(manifest))
         return RenderReport(
@@ -855,16 +857,15 @@ def render_project(
             feature_count=len(coverage_features),
         )
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
     if resolved_fmt == "png":
         png_bytes, count = _render_png_bytes(layers, resolved_bbox, width, height)
-        output_path.write_bytes(png_bytes)
+        write_bytes_atomic(output_path, png_bytes)
     elif resolved_fmt == "svg":
         svg_text, count = _render_svg_text(title, layers, resolved_bbox, width, height)
-        output_path.write_text(svg_text, encoding="utf-8")
+        write_bytes_atomic(output_path, svg_text.encode("utf-8"))
     elif resolved_fmt in ("geopdf", "pdf"):
         pdf_bytes, count = _render_geopdf_bytes(layers, resolved_bbox, width, height)
-        output_path.write_bytes(pdf_bytes)
+        write_bytes_atomic(output_path, pdf_bytes)
         resolved_fmt = "geopdf"
     else:
         raise ValueError(

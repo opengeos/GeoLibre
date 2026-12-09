@@ -9,8 +9,15 @@ from pathlib import Path
 from typing import Any
 from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, build_opener
+from urllib.request import HTTPRedirectHandler
 
+from .._network import (
+    NAT64_LOCAL,
+    NAT64_WELL_KNOWN,
+    build_pinned_opener,
+    is_public_ip,
+    resolve_public_addresses,
+)
 from .credentials import _redact_url
 
 # Cap GeoJSON inputs (URL fetches and local files alike) so a huge source cannot
@@ -18,30 +25,15 @@ from .credentials import _redact_url
 _MAX_GEOJSON_BYTES = 50 * 1024 * 1024  # 50 MB
 
 
-_NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_WELL_KNOWN = NAT64_WELL_KNOWN
 
 
-_NAT64_LOCAL = ipaddress.IPv6Network("64:ff9b:1::/48")
+_NAT64_LOCAL = NAT64_LOCAL
 
 
 def _is_public_ip(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Return True only for globally routable unicast IP addresses."""
-    if isinstance(address, ipaddress.IPv6Address):
-        if address.ipv4_mapped is not None:
-            return _is_public_ip(address.ipv4_mapped)
-        if address in _NAT64_WELL_KNOWN:
-            return _is_public_ip(ipaddress.IPv4Address(int(address) & 0xFFFFFFFF))
-        if (
-            address in _NAT64_LOCAL
-            or address.sixtofour is not None
-            or address.teredo is not None
-            or address.is_site_local
-        ):
-            return False
-        # ISATAP embeds an IPv4 address in the interface identifier.
-        if int(address) & 0xFFFFFFFF00000000 in {0x00005EFE00000000, 0x02005EFE00000000}:
-            return False
-    return address.is_global and not address.is_multicast and not address.is_reserved
+    return is_public_ip(address)
 
 
 def _assert_public_url(url: str) -> None:
@@ -66,14 +58,12 @@ def _assert_public_url(url: str) -> None:
     host = parsed.hostname
     if not host:
         raise ValueError(f"URL has no host: {safe_url}")
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror as exc:
-        raise ValueError(f"Could not resolve host for URL: {safe_url}") from exc
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if not _is_public_ip(ip):
-            raise ValueError(f"Refusing to fetch from a non-public address ({ip}): {safe_url}")
+    resolve_public_addresses(
+        host,
+        None,
+        getaddrinfo=lambda h, p: socket.getaddrinfo(h, p),
+        error_context=safe_url,
+    )
 
 
 class _PublicOnlyRedirectHandler(HTTPRedirectHandler):
@@ -84,9 +74,16 @@ class _PublicOnlyRedirectHandler(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-# Opener used for public JSON fetches: follows redirects but rejects any
-# hop that points at a non-public address (SSRF defence).
-_GEOJSON_OPENER = build_opener(_PublicOnlyRedirectHandler)
+# Opener used for public JSON fetches: disables all proxies, pins every TCP
+# connection to a verified public IP while keeping Host and TLS SNI intact,
+# omits non-HTTP(S) handlers, and re-validates every redirect hop.
+_GEOJSON_OPENER = build_pinned_opener(
+    redirect_handler=_PublicOnlyRedirectHandler(),
+    getaddrinfo=lambda host, port: socket.getaddrinfo(host, port),
+    create_connection=lambda addr, timeout, source_address: socket.create_connection(
+        addr, timeout, source_address
+    ),
+)
 
 
 def load_featurecollection(data: Any) -> dict[str, Any]:

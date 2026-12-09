@@ -28,14 +28,25 @@ from urllib.parse import parse_qsl, urlsplit
 import anyio
 import httpcore
 
+from .._network import (
+    NAT64_LOCAL,
+    NAT64_WELL_KNOWN,
+    NonPublicAddressError,
+    build_pinned_opener,
+    extract_public_addresses,
+    is_public_ip,
+)
+
+_NAT64 = NAT64_WELL_KNOWN
+_NAT64_LOCAL = NAT64_LOCAL
+__all_shared_transport__ = (is_public_ip, build_pinned_opener)
+
 SESSION_TTL = 30 * 60
 GRANT_TTL = 5 * 60
 MAX_SESSIONS = 64
 MAX_ORIGINS = 128
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 TOTAL_TIMEOUT = 15
-_NAT64 = ipaddress.ip_network("64:ff9b::/96")
-_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
 _CREDENTIAL_QUERY_NAMES = {
     "requestheaders",
     "headers",
@@ -89,22 +100,7 @@ class PreviewNetworkError(ValueError):
 
 
 def _public(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    if isinstance(address, ipaddress.IPv6Address):
-        if address.ipv4_mapped is not None:
-            return _public(address.ipv4_mapped)
-        if address in _NAT64:
-            return _public(ipaddress.IPv4Address(int(address) & 0xFFFFFFFF))
-        if (
-            address in _NAT64_LOCAL
-            or address.sixtofour is not None
-            or address.teredo is not None
-            or address.is_site_local
-        ):
-            return False
-        # ISATAP embeds an IPv4 address in the interface identifier.
-        if int(address) & 0xFFFFFFFF00000000 in {0x00005EFE00000000, 0x02005EFE00000000}:
-            return False
-    return address.is_global and not address.is_multicast and not address.is_reserved
+    return is_public_ip(address)
 
 
 def _canonical_origin(url: str, *, require_origin: bool = False) -> tuple[str, str, int]:
@@ -453,11 +449,12 @@ class _PinnedBackend(httpcore.AsyncNetworkBackend):
         try:
             self._reauthorize()
             records = await anyio.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-            addresses = list(
-                dict.fromkeys(ipaddress.ip_address(row[4][0].split("%", 1)[0]) for row in records)
-            )
-            if not addresses or any(not _public(address) for address in addresses):
-                raise PreviewNetworkError("The resource host resolves to a non-public address.")
+            try:
+                addresses = extract_public_addresses(records)
+            except (NonPublicAddressError, ValueError):
+                raise PreviewNetworkError(
+                    "The resource host resolves to a non-public address."
+                ) from None
             error = None
             for address in addresses:
                 try:

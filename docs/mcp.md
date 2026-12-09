@@ -361,6 +361,8 @@ Give it a directory meant for maps, not your home directory.
 | --- | --- |
 | `create_project` | Write a new, empty project with a name, center, zoom, and basemap. |
 | `describe_project` | Summarize the camera, basemap, layers, and map controls. Inlined feature data is reported as a count, never echoed back. |
+| `validate_project` | Validate JSON structure, layer schemas, GeoJSON bounds, reactive DAG acyclicity, credentials, and optional workspace-confined local files. |
+| `render_project_image` | Render a project headlessly to PNG, SVG, or GeoPDF (pure Python, returning an inline image block for PNGs). |
 | `get_point_cloud_annotations` | Per point cloud, how many points the app's annotator relabelled into each class and how many points each instance holds, plus the custom classes, 3D vectors and saved 3D boxes (with status and attributes). |
 | `set_point_cloud_classes` | Define the annotator's custom classes (codes 19-255, name, `#rrggbb` color); keeps existing labels and boxes. |
 | `prelabel_point_cloud` | Run the app's Whitebox pre-label classifiers on a local copy of a LiDAR layer and save the changed classes as its labels (needs `geolibre[pointcloud]`). |
@@ -390,6 +392,7 @@ Give it a directory meant for maps, not your home directory.
 | `add_cesium_ion_layer` | Cesium Ion assets (tileset or imagery) by id; rendered by the 3D globe only. |
 | `add_czml_layer` | A CZML (Cesium Language) dynamic 3D scene, by URL or inline packets; rendered by the 3D globe only. |
 | `add_cesium_kml_layer` | Native globe KML/KMZ from a URL, inline XML, or KMZ data URL, preserving document styles and overlays. |
+| `add_streaming_layer` | Real-time streaming layer (WebSocket, SSE, MQTT, or OGC SensorThings) with ring-buffered trails, temporal windows, and geofences. |
 
 ### Editing
 
@@ -433,6 +436,8 @@ what `describe_project` showed it without tracking UUIDs.
 | `add_layer_group` / `set_layer_group` / `remove_layer_group` | Group layers into (nested) Layers panel folders whose visibility and opacity apply on top of each member's; move layers in or out; remove a group but keep its layers. |
 | `add_dashboard_widget` / `remove_dashboard_widget` / `set_dashboard_columns` | Build the Dashboard panel: histogram, scatter, bar, line, box, pie, indicator, selector, and list widgets bound to a layer, and the grid width. |
 | `set_print_layout` | Set the Print Layout composer's title, page size and orientation, map furniture, data blocks, and atlas. Only the settings given change. |
+| `list_models` / `add_model` / `remove_model` | List, save, or remove reusable Model Builder processing pipelines (`steps` linear chain and/or directed `graph`). |
+| `list_app_parameters` / `add_app_parameter` / `set_app_parameters` / `remove_app_parameter` | Author project-level reactive `appParameters` controls (`number`, `select`, `boolean`, `date-range`, `aoi`). |
 
 The shapes match what the app reads (`parseProject` in `@geolibre/core`); a
 round-trip test loads a project these tools wrote through it and checks nothing

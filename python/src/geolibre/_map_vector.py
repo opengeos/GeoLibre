@@ -73,6 +73,69 @@ class _MapVectorMixin:
         """
         return self._add_layer(_project.sql_query_layer(name, data, sql, **style))
 
+    def add_streaming_layer(
+        self,
+        name: str,
+        protocol: str,
+        url: str,
+        *,
+        topic: str | None = None,
+        entity_id_field: str | None = None,
+        timestamp_field: str | None = None,
+        trail_max_points: int | None = None,
+        max_entities: int | None = None,
+        temporal_window_ms: float | None = None,
+        poll_interval_ms: float | None = None,
+        geofences: list[dict[str, Any]] | None = None,
+        data: Any = None,
+        index: int | None = None,
+        **style: Any,
+    ) -> str:
+        """Add a real-time ``"streaming"`` layer (WebSocket, SSE, MQTT, or SensorThings).
+
+        Args:
+            name: Layer display name.
+            protocol: ``"websocket"``, ``"sse"``, ``"mqtt"``, or ``"sensorthings"``.
+            url: Endpoint URL matching ``protocol``.
+            topic: Optional MQTT topic or SensorThings relative path/query.
+            entity_id_field: Optional entity identifier property name.
+            timestamp_field: Optional observation timestamp property name.
+            trail_max_points: Optional max trail positions per entity.
+            max_entities: Optional max distinct entities tracked simultaneously.
+            temporal_window_ms: Optional sliding temporal window in milliseconds.
+            poll_interval_ms: Optional SensorThings HTTP polling interval in ms.
+            geofences: Optional list of polygon/circle geofence dicts.
+            data: Optional initial GeoJSON snapshot.
+            index: Optional draw-order position.
+            **style: Style overrides merged into the default layer style.
+
+        Returns:
+            The id of the added streaming layer.
+        """
+        added: list[str] = []
+        self._update_project(
+            lambda p: added.append(
+                _authoring.add_streaming_layer(
+                    p,
+                    name,
+                    protocol,
+                    url,
+                    topic=topic,
+                    entity_id_field=entity_id_field,
+                    timestamp_field=timestamp_field,
+                    trail_max_points=trail_max_points,
+                    max_entities=max_entities,
+                    temporal_window_ms=temporal_window_ms,
+                    poll_interval_ms=poll_interval_ms,
+                    geofences=geofences,
+                    data=data,
+                    style=style or None,
+                    index=index,
+                )
+            )
+        )
+        return added[0]
+
     def add_gdf(
         self,
         gdf: Any,
