@@ -770,15 +770,11 @@ async fn revoke(client_id: &str, refresh_token: &str) -> bool {
             Ok((status, _)) if (200..300).contains(&status) => return true,
             // Retry server errors only.
             Ok((status, _)) if status < 500 => return false,
-            _ if attempt < 2 => tokio_sleep(Duration::from_millis(500 << attempt)).await,
+            _ if attempt < 2 => tokio::time::sleep(Duration::from_millis(500 << attempt)).await,
             _ => {}
         }
     }
     false
-}
-
-async fn tokio_sleep(duration: Duration) {
-    let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(duration)).await;
 }
 
 // ---------------------------------------------------------------------------
