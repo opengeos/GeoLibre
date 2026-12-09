@@ -193,6 +193,22 @@ export function sameRenderGroups(a: readonly LayerGroup[], b: readonly LayerGrou
   );
 }
 
+// The folded layers change only when the store's layers or groups do, not on each animation frame.
+let foldedGroups: {
+  layers: GeoLibreLayer[];
+  groups: LayerGroup[];
+  result: GeoLibreLayer[];
+} | null = null;
+
+function groupedLayersOf(layers: GeoLibreLayer[], groups: LayerGroup[]): GeoLibreLayer[] {
+  if (foldedGroups?.layers === layers && foldedGroups.groups === groups) {
+    return foldedGroups.result;
+  }
+  const result = applyGroupEffects(layers, groups);
+  foldedGroups = { layers, groups, result };
+  return result;
+}
+
 function renderDeckVizLayers(): void {
   if (!deckGL || !appRef) return;
 
@@ -202,9 +218,9 @@ function renderDeckVizLayers(): void {
   // (discussion #2326). Groups fold in first and the chapter's opacity then
   // replaces the result, as the MapLibre layers do. Untouched layers keep their
   // identity, so the FeatureCollection-keyed atlas/elevation caches still hit,
-  // although the arrays are copied while any group exists or a story is fading.
+  // although the story fade copies the array while a presentation is fading layers.
   const storyOpacity = state.ui.storymapLayerOpacity;
-  const groupedLayers = applyGroupEffects(state.layers, state.layerGroups);
+  const groupedLayers = groupedLayersOf(state.layers, state.layerGroups);
   const storeLayers =
     Object.keys(storyOpacity).length === 0
       ? groupedLayers
