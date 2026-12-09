@@ -386,6 +386,9 @@ describe("parseCityGml", () => {
       ).themes,
       undefined,
     );
+    // The default skips a first theme that draws nothing.
+    const skipped = parseCityGml(model(BUILDING + back + material("summer", "1 0 0", "roof")));
+    assert.deepEqual(skipped.objects[0].geometries[0].faces[0].color, [255, 0, 0, 255]);
     // One theme is not a choice.
     assert.equal(
       parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof"))).themes,

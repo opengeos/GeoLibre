@@ -11,7 +11,7 @@
  * property names (`lod2Solid` is 2). A face takes the diffuse color of the
  * `X3DMaterial` that targets it or the nearest geometry holding it, from the
  * file's first material theme, and the texture a `ParameterizedTexture` of the
- * first texture theme gives its rings, or from the theme asked for instead.
+ * first texture theme gives its rings, or from the theme passed in, if one is.
  * An implicit geometry is its prototype placed by its matrix at its reference
  * point. A geometry given by a link (`xlink:href`)
  * to one in the same file is read where the link stands, unless its object
@@ -679,25 +679,6 @@ function placeInstances(reading: Reading): void {
   }
 }
 
-/** Whether surface data gives faces a color or an image: a theme without any is no choice. */
-function drawsSomething(
-  kind: string,
-  element: Element,
-  byId: ReadonlyMap<string, Element>,
-): boolean {
-  if (isBackOnly(element)) return false;
-  if (kind === "ParameterizedTexture") return !!childText(element, "imageURI");
-  return (
-    kind === "X3DMaterial" &&
-    numbers(childText(element, "diffuseColor") ?? "0.8 0.8 0.8")?.length === 3 &&
-    // A material colors the targets it names that the file holds.
-    childrenOf(element).some(
-      (part) =>
-        nameOf(part) === "target" && byId.has((part.textContent ?? "").trim().replace(/^#/, "")),
-    )
-  );
-}
-
 /** A surface data element and the theme of the appearance that holds it. */
 interface SurfaceData {
   theme: string;
@@ -746,14 +727,51 @@ function childText(element: Element, name: string): string | undefined {
     ?.textContent?.trim();
 }
 
+/** What an `X3DMaterial` draws: its color and the targets the file holds; null when it draws nothing. */
+function drawableMaterial(
+  element: Element,
+  byId: ReadonlyMap<string, Element>,
+): { color: CityColor; targets: Element[] } | null {
+  if (isBackOnly(element)) return null;
+  const diffuse = numbers(childText(element, "diffuseColor") ?? "0.8 0.8 0.8");
+  if (diffuse?.length !== 3) return null;
+  const targets: Element[] = [];
+  for (const part of childrenOf(element)) {
+    if (nameOf(part) !== "target") continue;
+    const target = byId.get((part.textContent ?? "").trim().replace(/^#/, ""));
+    if (target) targets.push(target);
+  }
+  if (targets.length === 0) return null;
+  const color = materialColor(
+    diffuse as CityPoint,
+    Number(childText(element, "transparency") ?? 0),
+  );
+  return { color, targets };
+}
+
+/** The image a `ParameterizedTexture` draws; undefined when it draws nothing. */
+function drawableImage(element: Element): string | undefined {
+  return isBackOnly(element) ? undefined : childText(element, "imageURI") || undefined;
+}
+
+/** Whether surface data draws something: a theme without any is no choice. */
+function drawsSomething(
+  kind: string,
+  element: Element,
+  byId: ReadonlyMap<string, Element>,
+): boolean {
+  if (kind === "X3DMaterial") return drawableMaterial(element, byId) !== null;
+  return kind === "ParameterizedTexture" && drawableImage(element) !== undefined;
+}
+
 /** Whether surface data is for back faces only, which aren't drawn. */
 function isBackOnly(element: Element): boolean {
   return /^(false|0)$/.test(childText(element, "isFront") ?? "");
 }
 
 /**
- * The colors the `X3DMaterial`s of a theme, the first one by default, give their
- * targets. A material for back faces only is left out.
+ * The colors the `X3DMaterial`s of a theme give their targets: the chosen theme,
+ * else the first one that draws. A material for back faces only is left out.
  */
 function readColors(
   data: ReadonlyMap<string, SurfaceData[]>,
@@ -762,20 +780,11 @@ function readColors(
 ): Map<Element, CityColor> {
   const colors = new Map<Element, CityColor>();
   const materials = data.get("X3DMaterial") ?? [];
-  const wanted = chosen ?? materials[0]?.theme;
+  const wanted = chosen ?? materials.find((item) => drawableMaterial(item.element, byId))?.theme;
   for (const { theme, element } of materials) {
-    if (theme !== wanted || isBackOnly(element)) continue;
-    const diffuse = numbers(childText(element, "diffuseColor") ?? "0.8 0.8 0.8");
-    if (diffuse?.length !== 3) continue;
-    const color = materialColor(
-      diffuse as CityPoint,
-      Number(childText(element, "transparency") ?? 0),
-    );
-    for (const part of childrenOf(element)) {
-      if (nameOf(part) !== "target") continue;
-      const target = byId.get((part.textContent ?? "").trim().replace(/^#/, ""));
-      if (target) colors.set(target, color);
-    }
+    if (theme !== wanted) continue;
+    const drawn = drawableMaterial(element, byId);
+    if (drawn) for (const target of drawn.targets) colors.set(target, drawn.color);
   }
   return colors;
 }
@@ -820,10 +829,10 @@ function readTextures(
   const indices = new Map<string, number>();
   const skins = new Map<Element, RingTexture>();
   const found = data.get("ParameterizedTexture") ?? [];
-  const wanted = chosen ?? found[0]?.theme;
+  const wanted = chosen ?? found.find((item) => drawableImage(item.element))?.theme;
   for (const { theme, element } of found) {
-    const image = childText(element, "imageURI");
-    if (theme !== wanted || isBackOnly(element) || !image) continue;
+    const image = drawableImage(element);
+    if (theme !== wanted || !image) continue;
     const wrap = childText(element, "wrapMode") || null;
     const key = JSON.stringify([image, wrap]);
     let index = indices.get(key);
@@ -890,7 +899,7 @@ function firstSrsName(root: Element): string | undefined {
  * @param source - The document.
  * @param theme - The appearance theme to draw, one of the model's `themes` (`""` for
  *   an appearance without one), or the first theme of materials and of textures
- *   when omitted.
+ *   that draws when omitted.
  * @returns The city model, in the document's coordinates and axis order.
  * @throws {CityJsonError} When the text is not a CityGML 1.0, 2.0 or 3.0 model.
  */
