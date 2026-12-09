@@ -42,16 +42,27 @@ import {
 import { isInitialMapCrsFrameRequested, notifyMapCrsChange } from "./active-map-crs";
 import { transformTileRequest } from "./tile-request-headers";
 import {
-  isBasemapControlRasterLayer,
-  mbtilesStyleLayerIds,
-  removeLayerFromMap,
-  syncLayer,
-  vectorTileStyleLayerIds,
-} from "./layer-sync";
+  type BuiltInMapControl,
+  DEFAULT_BUILT_IN_CONTROL_VISIBILITY,
+  DEFAULT_BUILT_IN_CONTROL_POSITIONS,
+  type MapEngine,
+} from "./map-engine";
+import {
+  FIT_BOUNDS_PADDING,
+  clampNumber,
+  effectiveMinZoomForPreferences,
+  tilesetCenter,
+  mapBoundsForPreferences,
+} from "./map-controller-style";
+import { MapControllerHighlight } from "./map-controller-highlight";
+export { storyScaledPaintValue } from "./map-controller-layers";
+export { geolocateControlFactory, TERRAIN_SETTINGS_CLOSE_EVENT } from "./map-controller-controls";
+export { TERRAIN_SETTINGS_EVENT } from "./map-controller-terrain";
 
-const DEFAULT_PROJECTION: maplibregl.ProjectionSpecification = {
-  type: "globe",
-};
+// Before any `Map` is constructed: re-expose `map.transform` for the packages
+// we do not control that still read it (deck.gl above all). See the module for
+// why it cannot wait until a map exists.
+installMapTransformCompat();
 const DEFAULT_MAX_PITCH = 85;
 
 // Moved to ./map-engine so MapEngine can reference it without importing this
@@ -184,9 +195,10 @@ export class MapController extends MapControllerHighlight implements MapEngine {
       // loading, the DEM source didn't exist yet and auto-enable was deferred;
       // now that the source is in, turn terrain on so the toggle isn't dropped.
       if (this.terrainEnablePending) this.autoEnableTerrain();
-      this.applyBasemapVisibility();
-      this.applyBasemapOpacity();
-      this.applyBasemapLabelLanguage();
+      const styleLayers = this.map?.getStyle().layers ?? [];
+      this.applyBasemapVisibility(styleLayers);
+      this.applyBasemapOpacity(styleLayers);
+      this.applyBasemapLabelLanguage(styleLayers);
       this.setBlankBackgroundColor(this.blankBackgroundColor);
       this.addLayerControl();
       this.restoreHighlight();
@@ -359,6 +371,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     this.basemapOriginalTextFields.clear();
     this.abortPendingMapboxStyle();
     this.removeClusterZoomListener();
+    this.removeBasemapOcclusionZoomListener();
     this.removePendingNativeFilterListener();
     this.selectionDragGuardDispose?.();
     this.selectionDragGuardDispose = null;
@@ -707,70 +720,16 @@ export class MapController extends MapControllerHighlight implements MapEngine {
 
   onMapClick(listener: (lngLat: [number, number]) => void): () => void {
     const map = this.map;
-    const occludedExtrusions = this.getOccludedExtrusionIds();
-
-    for (const layer of this.getBasemapStyleLayers()) {
-      try {
-        const visible =
-          this.basemapVisible &&
-          !(layer.type === "fill-extrusion" && occludedExtrusions.has(layer.id));
-        map.setLayoutProperty(layer.id, "visibility", visible ? "visible" : "none");
-      } catch {
-        // Some third-party custom style layers may not expose layout properties.
-      }
-    }
+    const onClick = (event: maplibregl.MapMouseEvent) =>
+      listener([event.lngLat.lng, event.lngLat.lat]);
+    map?.on("click", onClick);
+    return () => {
+      map?.off("click", onClick);
+    };
   }
 
-  // A basemap raster drawn above the vector basemap's fill-extrusion layers
-  // (e.g. building-3d) covers them visually — MapLibre's opaquePassCutoff
-  // skips them for the opaque pass — but their geometry still writes depth,
-  // so any 3D layer drawn later is clipped by that hidden depth (#3874).
-  // Recomputed on every sync, so the extrusions return as soon as the raster
-  // is hidden, moved below them, or removed.
-  private getOccludedExtrusionIds(): Set<string> {
-    const occluded = new Set<string>();
-    if (!this.isStyleReady() || !this.map) return occluded;
-
-    // Only fully opaque, visible basemap-control rasters count as occluders:
-    // a translucent or partial-coverage user raster must not hide buildings.
-    const opaqueRasters = new Set<string>();
-    for (const layer of this.syncedLayers) {
-      if (!isBasemapControlRasterLayer(layer) || !layer.visible || layer.opacity < 1) {
-        continue;
-      }
-      const nativeLayerIds = layer.metadata.nativeLayerIds;
-      if (Array.isArray(nativeLayerIds)) {
-        for (const id of nativeLayerIds) {
-          if (typeof id === "string") opaqueRasters.add(id);
-        }
-      }
-    }
-    if (opaqueRasters.size === 0) return occluded;
-
-    const styleLayers = this.map.getStyle().layers ?? [];
-    let rasterAbove = false;
-    for (let i = styleLayers.length - 1; i >= 0; i -= 1) {
-      const styleLayer = styleLayers[i];
-      if (styleLayer.type === "fill-extrusion" && rasterAbove) {
-        occluded.add(styleLayer.id);
-      }
-      if (styleLayer.type === "raster" && opaqueRasters.has(styleLayer.id)) {
-        const layout = styleLayer.layout as { visibility?: string } | undefined;
-        if (layout?.visibility !== "none") rasterAbove = true;
-      }
-    }
-    return occluded;
-  }
-
-  private applyBasemapOpacity(): void {
-    if (!this.isStyleReady()) return;
-
-    for (const layer of this.getBasemapStyleLayers()) {
-      const properties = OPACITY_PAINT_PROPERTIES[layer.type] ?? [];
-      for (const property of properties) {
-        this.setBasemapPaintOpacity(layer.id, property);
-      }
-    }
+  isCameraMoving(): boolean {
+    return this.map?.isMoving() ?? false;
   }
 
   onCameraMove(listener: () => void): () => void {

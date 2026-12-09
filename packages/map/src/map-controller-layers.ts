@@ -27,8 +27,10 @@ import {
   styleValuesEqual,
   syncLayer,
 } from "./layer-sync";
+import { MAX_LAYER_ZOOM, MIN_LAYER_ZOOM } from "./layer-sync-common";
 import { isExternalNativeLayer } from "./layer-sync-external";
 import { isVectorControlLayer } from "./layer-sync-external-paint";
+import { isBasemapControlRasterLayer } from "./layer-sync-external-tiles";
 import { blendModeSignature, syncLayerBlendModes } from "./layer-blend-modes";
 import { pmtilesLineDecorationLayerIds } from "./pmtiles-layer";
 import { getDynamicPaintProperty, setDynamicPaintProperty } from "./dynamic-style-property";
@@ -36,6 +38,14 @@ import { STORY_OPACITY_PAINT_PROPERTIES } from "./map-engine";
 import { MapControllerStyle } from "./map-controller-style";
 
 const OPACITY_PAINT_PROPERTIES = STORY_OPACITY_PAINT_PROPERTIES;
+
+function isZoomInRange(
+  zoom: number,
+  minzoom: number | undefined,
+  maxzoom: number | undefined,
+): boolean {
+  return (minzoom === undefined || zoom >= minzoom) && (maxzoom === undefined || zoom < maxzoom);
+}
 
 /** Whether a paint expression reads `["zoom"]` anywhere inside it. */
 function expressionReadsZoom(value: unknown): boolean {
@@ -134,6 +144,14 @@ export class MapControllerLayers extends MapControllerStyle {
   private blendSignature = "";
 
   private clusterZoomHandler: (() => void) | null = null;
+
+  private basemapOcclusionZoomHandler: (() => void) | null = null;
+
+  private basemapOcclusionZoomRanges: Array<{
+    minzoom: number | undefined;
+    maxzoom: number | undefined;
+    active: boolean;
+  }> = [];
 
   private pendingNativeFilterHandler: (() => void) | null = null;
 
@@ -250,11 +268,22 @@ export class MapControllerLayers extends MapControllerStyle {
    *   transition); leave undefined to keep the default fade.
    */
   setStoryLayerOpacity(layerId: string, opacity: number, durationMs?: number): void {
-    if (!this.map) return;
+    const layer = this.applyStoryLayerOpacity(layerId, opacity, durationMs);
+    if (layer && isBasemapControlRasterLayer(layer)) {
+      this.applyBasemapVisibility();
+    }
+  }
+
+  private applyStoryLayerOpacity(
+    layerId: string,
+    opacity: number,
+    durationMs?: number,
+  ): GeoLibreLayer | undefined {
+    if (!this.map) return undefined;
     const clamped = Math.min(1, Math.max(0, opacity));
     this.storyOpacities.set(layerId, clamped);
     const layer = this.syncedLayers.find((item) => item.id === layerId);
-    if (!layer) return;
+    if (!layer) return undefined;
     for (const nativeId of this.getStoryStyleLayerIds(layer)) {
       const styleLayer = this.map.getLayer(nativeId);
       if (!styleLayer) continue;
@@ -273,6 +302,7 @@ export class MapControllerLayers extends MapControllerStyle {
         );
       }
     }
+    return layer;
   }
 
   /**
@@ -529,7 +559,7 @@ export class MapControllerLayers extends MapControllerStyle {
     // whole stack. Preserve chapter fades on the original layers, including
     // companion symbology and plugin-owned native layers. Keep syncedLayers
     // unmodified so exiting can restore the actual project opacity.
-    for (const [id, opacity] of this.storyOpacities) this.setStoryLayerOpacity(id, opacity);
+    for (const [id, opacity] of this.storyOpacities) this.applyStoryLayerOpacity(id, opacity);
     // Blend modes are read inside the render loop rather than from a paint
     // property, so a mode that changed without any other paint change still
     // needs a frame asking for it. The repaint is gated on THIS controller's
@@ -543,8 +573,9 @@ export class MapControllerLayers extends MapControllerStyle {
       this.blendSignature = blendSignature;
       map.triggerRepaint();
     }
-    this.applyBasemapVisibility();
-    this.applyBasemapOpacity();
+    const styleLayers = map.getStyle().layers ?? [];
+    this.applyBasemapVisibility(styleLayers);
+    this.applyBasemapOpacity(styleLayers);
     this.publishLayerDisplayNames(layers);
     this.refreshLayerControl();
     this.syncLayerControlState();
@@ -663,13 +694,24 @@ export class MapControllerLayers extends MapControllerStyle {
     }
   }
 
-  protected applyBasemapVisibility(): void {
+  protected applyBasemapVisibility(styleLayers?: readonly maplibregl.LayerSpecification[]): void {
     if (!this.isStyleReady() || !this.map) return;
     const map = this.map;
-    const visibility = this.basemapVisible ? "visible" : "none";
+    const resolvedStyleLayers = styleLayers ?? map.getStyle().layers ?? [];
+    const basemapLayers = this.getBasemapStyleLayers(resolvedStyleLayers);
+    const hasBasemapExtrusion = basemapLayers.some((layer) => layer.type === "fill-extrusion");
+    const { occluded, zoomRanges } =
+      this.basemapVisible && hasBasemapExtrusion
+        ? this.computeBasemapExtrusionOcclusion(resolvedStyleLayers)
+        : { occluded: new Set<string>(), zoomRanges: [] };
+    this.syncBasemapOcclusionZoomListener(zoomRanges);
 
-    for (const layer of this.getBasemapStyleLayers()) {
+    for (const layer of basemapLayers) {
       try {
+        const visibility =
+          this.basemapVisible && !(layer.type === "fill-extrusion" && occluded.has(layer.id))
+            ? "visible"
+            : "none";
         const current = map.getLayoutProperty(layer.id, "visibility");
         if (current !== visibility && !(current === undefined && visibility === "visible")) {
           map.setLayoutProperty(layer.id, "visibility", visibility);
@@ -680,10 +722,119 @@ export class MapControllerLayers extends MapControllerStyle {
     }
   }
 
-  protected applyBasemapOpacity(): void {
+  // A basemap raster drawn above the vector basemap's fill-extrusion layers
+  // (e.g. building-3d) covers them visually (MapLibre's opaquePassCutoff
+  // skips them for the opaque pass), but their geometry still writes depth,
+  // so any 3D layer drawn later is clipped by that hidden depth (#3874).
+  // Recomputed on sync, story-opacity fades, and zoom-bound crossings so the
+  // extrusions return once the raster is hidden, faded, out of zoom range,
+  // moved below them, or removed.
+  private computeBasemapExtrusionOcclusion(styleLayers: readonly maplibregl.LayerSpecification[]): {
+    occluded: Set<string>;
+    zoomRanges: Array<{
+      minzoom: number | undefined;
+      maxzoom: number | undefined;
+      active: boolean;
+    }>;
+  } {
+    const occluded = new Set<string>();
+    const zoomRanges: Array<{
+      minzoom: number | undefined;
+      maxzoom: number | undefined;
+      active: boolean;
+    }> = [];
+    if (!this.isStyleReady() || !this.map) return { occluded, zoomRanges };
+
+    // Only fully opaque, visible basemap-control rasters count as occluders:
+    // a translucent raster (including one faded by story playback) must not
+    // hide buildings.
+    const opaqueRasters = new Set<string>();
+    for (const layer of this.syncedLayers) {
+      const effectiveOpacity = this.storyOpacities.get(layer.id) ?? layer.opacity;
+      if (!isBasemapControlRasterLayer(layer) || !layer.visible || effectiveOpacity < 1) {
+        continue;
+      }
+      const nativeLayerIds = layer.metadata.nativeLayerIds;
+      if (Array.isArray(nativeLayerIds)) {
+        for (const id of nativeLayerIds) {
+          if (typeof id === "string") opaqueRasters.add(id);
+        }
+      }
+    }
+    if (opaqueRasters.size === 0) return { occluded, zoomRanges };
+
+    const currentZoom = typeof this.map.getZoom === "function" ? this.map.getZoom() : undefined;
+    let rasterAbove = false;
+    for (let i = styleLayers.length - 1; i >= 0; i -= 1) {
+      const styleLayer = styleLayers[i];
+      if (styleLayer.type === "fill-extrusion" && rasterAbove) {
+        occluded.add(styleLayer.id);
+      }
+      if (styleLayer.type === "raster" && opaqueRasters.has(styleLayer.id)) {
+        const layout = styleLayer.layout as { visibility?: string } | undefined;
+        if (layout?.visibility === "none") continue;
+        const paint = styleLayer.paint as { "raster-opacity"?: unknown } | undefined;
+        const paintOpacity = paint?.["raster-opacity"];
+        if (paintOpacity !== undefined && (typeof paintOpacity !== "number" || paintOpacity < 1)) {
+          continue;
+        }
+        const minzoom = typeof styleLayer.minzoom === "number" ? styleLayer.minzoom : undefined;
+        const maxzoom = typeof styleLayer.maxzoom === "number" ? styleLayer.maxzoom : undefined;
+        const inZoomRange =
+          typeof currentZoom !== "number" ||
+          !Number.isFinite(currentZoom) ||
+          isZoomInRange(currentZoom, minzoom, maxzoom);
+        if (
+          (minzoom !== undefined && minzoom > MIN_LAYER_ZOOM) ||
+          (maxzoom !== undefined && maxzoom < MAX_LAYER_ZOOM)
+        ) {
+          zoomRanges.push({ minzoom, maxzoom, active: inZoomRange });
+        }
+        if (inZoomRange) rasterAbove = true;
+      }
+    }
+    return { occluded, zoomRanges };
+  }
+
+  private syncBasemapOcclusionZoomListener(
+    zoomRanges: Array<{
+      minzoom: number | undefined;
+      maxzoom: number | undefined;
+      active: boolean;
+    }>,
+  ): void {
+    this.basemapOcclusionZoomRanges = zoomRanges;
+    if (zoomRanges.length === 0) {
+      this.removeBasemapOcclusionZoomListener();
+      return;
+    }
+    if (this.basemapOcclusionZoomHandler || !this.map) return;
+    const handler = () => {
+      if (this.basemapOcclusionZoomHandler !== handler || !this.map) return;
+      const zoom = this.map.getZoom();
+      if (!Number.isFinite(zoom)) return;
+      const crossed = this.basemapOcclusionZoomRanges.some(
+        (range) => isZoomInRange(zoom, range.minzoom, range.maxzoom) !== range.active,
+      );
+      if (crossed) this.applyBasemapVisibility();
+    };
+    this.basemapOcclusionZoomHandler = handler;
+    this.map.on("zoom", handler);
+    this.map.on("zoomend", handler);
+  }
+
+  protected removeBasemapOcclusionZoomListener(): void {
+    this.basemapOcclusionZoomRanges = [];
+    if (!this.basemapOcclusionZoomHandler) return;
+    this.map?.off("zoom", this.basemapOcclusionZoomHandler);
+    this.map?.off("zoomend", this.basemapOcclusionZoomHandler);
+    this.basemapOcclusionZoomHandler = null;
+  }
+
+  protected applyBasemapOpacity(styleLayers?: readonly maplibregl.LayerSpecification[]): void {
     if (!this.isStyleReady()) return;
 
-    for (const layer of this.getBasemapStyleLayers()) {
+    for (const layer of this.getBasemapStyleLayers(styleLayers)) {
       const properties = OPACITY_PAINT_PROPERTIES[layer.type] ?? [];
       for (const property of properties) {
         this.setBasemapPaintOpacity(layer.id, property);
@@ -697,10 +848,12 @@ export class MapControllerLayers extends MapControllerStyle {
    * reads a name are rewritten (see localizeBasemapTextField); the original
    * text-field is kept per layer so switching language never compounds.
    */
-  protected applyBasemapLabelLanguage(): void {
+  protected applyBasemapLabelLanguage(
+    styleLayers?: readonly maplibregl.LayerSpecification[],
+  ): void {
     const map = this.map;
     if (!map || !this.isStyleReady()) return;
-    for (const layer of this.getBasemapStyleLayers()) {
+    for (const layer of this.getBasemapStyleLayers(styleLayers)) {
       if (layer.type !== "symbol") continue;
       let original: unknown;
       let current: unknown;
