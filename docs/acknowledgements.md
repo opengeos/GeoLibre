@@ -43,7 +43,7 @@ many transitive dependencies they rely on).
 - [Icechunk](https://icechunk.io/) and [icechunk-js](https://github.com/EarthyScience/icechunk-js) — transactional storage for Zarr, read in the browser.
 - [H3](https://h3geo.org/) — hexagonal hierarchical spatial indexing.
 
-- [EPSG Geodetic Parameter Dataset](https://epsg.org) (IOGP) and [Esri's projection engine documentation](https://github.com/Esri/projection-engine-db-doc) — the names, areas of use, and bounding boxes behind the coordinate system explorer. They reach GeoLibre through [PROJ](https://proj.org)'s database and the catalog of [Terrio](https://github.com/opengeos/terrio) (`terrio-crs`, MIT). The EPSG data is subject to the [EPSG Dataset Terms of Use](https://epsg.org/terms-of-use.html). GeoLibre's copy is derived from that dataset, is not the EPSG Dataset itself, and is not endorsed by IOGP.
+- [EPSG Geodetic Parameter Dataset](https://epsg.org), owned by the International Association of Oil and Gas Producers (IOGP), and [Esri's projection engine documentation](https://github.com/Esri/projection-engine-db-doc) — the names, areas of use, bounding boxes and projection methods behind the coordinate system explorer. They reach GeoLibre through [PROJ](https://proj.org)'s database and the catalog of [Terrio](https://github.com/opengeos/terrio) (`terrio-crs`, MIT). The EPSG data is redistributed free of charge under the [EPSG Dataset Terms of Use](https://epsg.org/terms-of-use.html): it is provided "as is", without warranty, and IOGP accepts no liability for its use. GeoLibre holds a subset of it, not complete coordinate reference system definitions, and that subset is not the EPSG Dataset itself and is not endorsed by IOGP.
 
 ### Python sidecar and notebooks
 
