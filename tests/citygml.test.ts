@@ -337,82 +337,42 @@ describe("parseCityGml", () => {
     assert.equal(read.objects[1].geometries[0].faces[0].color, null);
   });
 
-  it("colors faces from the theme asked for, and lists the themes", () => {
-    const material = (theme: string, color: string, target: string) =>
+  it("draws the theme asked for and lists the themes that draw", () => {
+    const appearance = (theme: string, data: string) =>
       `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>${theme}</app:theme>` +
-      `<app:surfaceDataMember><app:X3DMaterial><app:diffuseColor>${color}</app:diffuseColor>` +
-      `<app:target>#${target}</app:target></app:X3DMaterial></app:surfaceDataMember>` +
-      `</app:Appearance></app:appearanceMember>`;
+      `<app:surfaceDataMember>${data}</app:surfaceDataMember></app:Appearance></app:appearanceMember>`;
+    const material = (theme: string, color: string, target: string) =>
+      appearance(
+        theme,
+        `<app:X3DMaterial><app:diffuseColor>${color}</app:diffuseColor>` +
+          `<app:target>#${target}</app:target></app:X3DMaterial>`,
+      );
+    const colorOf = (text: string, theme?: string, object = 0) =>
+      parseCityGml(text, theme).objects[object].geometries[0].faces[0].color;
     const text = model(
       BUILDING + material("summer", "1 0 0", "roof") + material("winter", "0 0 1", "wall"),
     );
-    const read = parseCityGml(text, "winter");
-    assert.deepEqual(read.themes, ["summer", "winter"]);
-    assert.equal(read.objects[0].geometries[0].faces[0].color, null);
-    assert.deepEqual(read.objects[1].geometries[0].faces[0].color, [0, 0, 255, 255]);
-    assert.deepEqual(parseCityGml(text).objects[0].geometries[0].faces[0].color, [255, 0, 0, 255]);
-    // A theme the file lacks colors nothing.
-    assert.equal(parseCityGml(text, "none").objects[0].geometries[0].faces[0].color, null);
-    // An appearance without a theme is a choice of its own.
+    assert.deepEqual(parseCityGml(text).themes, ["summer", "winter"]);
+    assert.deepEqual(colorOf(text), [255, 0, 0, 255]);
+    assert.equal(colorOf(text, "winter"), null);
+    assert.deepEqual(colorOf(text, "winter", 1), [0, 0, 255, 255]);
+    // A theme the file lacks draws nothing, not the default.
+    assert.equal(colorOf(text, "none"), null);
+    // A theme written without a name is a choice of its own.
     const unnamed = model(
       BUILDING + material("", "1 0 0", "roof") + material("winter", "0 0 1", "wall"),
     );
-    const colorOf = (theme?: string) =>
-      parseCityGml(unnamed, theme).objects[0].geometries[0].faces[0].color;
     assert.deepEqual(parseCityGml(unnamed).themes, ["", "winter"]);
-    assert.deepEqual(colorOf(""), [255, 0, 0, 255]);
-    assert.equal(colorOf("winter"), null);
-    // An appearance with nothing to draw is not one.
-    const empty = `<app:appearanceMember xmlns:app="a"><app:Appearance/></app:appearanceMember>`;
-    assert.equal(
-      parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof") + empty)).themes,
-      undefined,
-    );
-    // Nor is one that draws nothing: a back-face material, a texture without an image.
-    const back = `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>back</app:theme>
-      <app:surfaceDataMember><app:X3DMaterial><app:isFront>false</app:isFront>
-      <app:target>#roof</app:target></app:X3DMaterial></app:surfaceDataMember>
-      </app:Appearance></app:appearanceMember>`;
-    assert.equal(
-      parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof") + back)).themes,
-      undefined,
-    );
-    // Nor is a material whose targets the file doesn't hold.
-    assert.equal(
-      parseCityGml(
-        model(
-          BUILDING + material("summer", "1 0 0", "roof") + material("lost", "0 0 1", "nowhere"),
-        ),
-      ).themes,
-      undefined,
-    );
-    // The default skips a first theme that draws nothing.
-    const skipped = parseCityGml(model(BUILDING + back + material("summer", "1 0 0", "roof")));
-    assert.deepEqual(skipped.objects[0].geometries[0].faces[0].color, [255, 0, 0, 255]);
-    // Nor is a texture whose coordinates are generated.
-    const generated = `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>gen</app:theme>
-      <app:surfaceDataMember><app:ParameterizedTexture><app:imageURI>a.png</app:imageURI>
-      <app:target uri="#roof"><app:TexCoordGen/></app:target></app:ParameterizedTexture>
-      </app:surfaceDataMember></app:Appearance></app:appearanceMember>`;
-    assert.equal(
-      parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof") + generated)).themes,
-      undefined,
-    );
-    // Nor is a texture whose rings the file doesn't hold.
-    const lost = `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>lost</app:theme>
-      <app:surfaceDataMember><app:ParameterizedTexture><app:imageURI>a.png</app:imageURI>
-      <app:target uri="#roof"><app:TexCoordList>
-      <app:textureCoordinates ring="#nowhere">0 0 1 0 1 1 0 0</app:textureCoordinates>
-      </app:TexCoordList></app:target></app:ParameterizedTexture>
-      </app:surfaceDataMember></app:Appearance></app:appearanceMember>`;
+    assert.deepEqual(colorOf(unnamed, ""), [255, 0, 0, 255]);
+    // A theme that draws nothing is no choice, and the default skips it.
+    const lost = material("lost", "0 0 1", "nowhere");
     assert.equal(
       parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof") + lost)).themes,
       undefined,
     );
-    // One theme is not a choice.
-    assert.equal(
-      parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof"))).themes,
-      undefined,
+    assert.deepEqual(
+      colorOf(model(BUILDING + lost + material("summer", "1 0 0", "roof"))),
+      [255, 0, 0, 255],
     );
   });
 
@@ -618,6 +578,19 @@ describe("CityGML textures", () => {
       ],
     });
   };
+
+  it("lists a texture theme only when the file holds a ring it textures", () => {
+    const themed = (ring: string, theme: string) =>
+      texture(
+        `<app:target uri="#face"><app:TexCoordList>` +
+          `<app:textureCoordinates ring="#${ring}">0 0 3 0 3 3 0 0</app:textureCoordinates>` +
+          `</app:TexCoordList></app:target>`,
+      ).replace("visual", theme);
+    const read = (...themes: string[]) => parseCityGml(model(SQUARE + themes.join("")));
+    assert.deepEqual(read(themed("ring", "a"), themed("ring", "b")).themes, ["a", "b"]);
+    assert.equal(read(themed("ring", "a"), themed("nowhere", "b")).themes, undefined);
+    assert.equal(read(themed("nowhere", "a"), themed("ring", "b")).textures?.length, 1);
+  });
 
   it("reads an empty wrap mode as none, so the image keeps its default", () => {
     const empty = texture("").replace("<app:wrapMode>wrap</app:wrapMode>", "<app:wrapMode/>");

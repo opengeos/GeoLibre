@@ -9,13 +9,13 @@
  * them (parts, installations, rooms, group members). Thematic surfaces and their
  * openings are their object's faces. A geometry's level of detail is the one its
  * property names (`lod2Solid` is 2). A face takes the diffuse color of the
- * `X3DMaterial` that targets it or the nearest geometry holding it, from the
- * file's first material theme, and the texture a `ParameterizedTexture` of the
- * first texture theme gives its rings, or from the theme passed in, if one is.
- * An implicit geometry is its prototype placed by its matrix at its reference
- * point. A geometry given by a link (`xlink:href`)
- * to one in the same file is read where the link stands, unless its object
- * already has it at that level.
+ * `X3DMaterial` that targets it or the nearest geometry holding it, and the
+ * texture a `ParameterizedTexture` gives its rings: from the theme asked for, else
+ * from the first theme of materials that draws and the first of textures that
+ * does. An implicit geometry is its prototype placed by its matrix at its
+ * reference point. A geometry given by a link (`xlink:href`) to one in the same
+ * file is read where the link stands, unless its object already has it at that
+ * level.
  *
  * Reported in the warnings: textures, which aren't drawn yet, and implicit
  * geometries kept in another file.
@@ -679,23 +679,13 @@ function placeInstances(reading: Reading): void {
   }
 }
 
-/** A surface data element and the theme of the appearance that holds it. */
-interface SurfaceData {
-  theme: string;
-  element: Element;
-}
-
 /**
- * Every surface data in the document's appearances by kind (`X3DMaterial`,
- * `ParameterizedTexture`), with its theme, in one walk. A member written as a
- * link to one defined elsewhere counts under the theme that links it.
+ * The surface data (`X3DMaterial`, `ParameterizedTexture`) of the document's
+ * appearances, by theme, in document order. A member written as a link to one
+ * defined elsewhere counts under the theme that links it.
  */
-function surfaceData(
-  root: Element,
-  byId: ReadonlyMap<string, Element>,
-  themes: Set<string>,
-): Map<string, SurfaceData[]> {
-  const found = new Map<string, SurfaceData[]>();
+function surfaceData(root: Element, byId: ReadonlyMap<string, Element>): Map<string, Element[]> {
+  const found = new Map<string, Element[]>();
   const stack = [root];
   while (stack.length) {
     const element = stack.pop()!;
@@ -710,11 +700,9 @@ function surfaceData(
       const linked = href?.startsWith("#") ? byId.get(href.slice(1)) : undefined;
       const data = linked ?? childrenOf(member)[0];
       if (!data) continue;
-      const kind = nameOf(data);
-      if (drawsSomething(kind, data, byId)) themes.add(theme);
-      const list = found.get(kind) ?? [];
-      list.push({ theme, element: data });
-      found.set(kind, list);
+      const list = found.get(theme) ?? [];
+      list.push(data);
+      found.set(theme, list);
     }
   }
   return found;
@@ -727,83 +715,33 @@ function childText(element: Element, name: string): string | undefined {
     ?.textContent?.trim();
 }
 
-/** What an `X3DMaterial` draws: its color and the targets the file holds; null when it draws nothing. */
-function drawableMaterial(
-  element: Element,
-  byId: ReadonlyMap<string, Element>,
-): { color: CityColor; targets: Element[] } | null {
-  if (isBackOnly(element)) return null;
-  const diffuse = numbers(childText(element, "diffuseColor") ?? "0.8 0.8 0.8");
-  if (diffuse?.length !== 3) return null;
-  const targets: Element[] = [];
-  for (const part of childrenOf(element)) {
-    if (nameOf(part) !== "target") continue;
-    const target = byId.get((part.textContent ?? "").trim().replace(/^#/, ""));
-    if (target) targets.push(target);
-  }
-  if (targets.length === 0) return null;
-  const color = materialColor(
-    diffuse as CityPoint,
-    Number(childText(element, "transparency") ?? 0),
-  );
-  return { color, targets };
-}
-
-/**
- * The image a `ParameterizedTexture` draws; undefined when it draws nothing: a
- * back-face texture, one without an image, or one whose coordinates are only
- * generated (`TexCoordGen`), which isn't read.
- */
-function drawableImage(element: Element): string | undefined {
-  const generated = findElement(element, "TexCoordGen") && !findElement(element, "TexCoordList");
-  if (isBackOnly(element) || generated) return undefined;
-  return childText(element, "imageURI") || undefined;
-}
-
-/** Whether a texture draws: it has an image and gives some ring of the file its coordinates. */
-function drawableTexture(element: Element, byId: ReadonlyMap<string, Element>): boolean {
-  if (drawableImage(element) === undefined) return false;
-  const rings = new Map<Element, RingTexture>();
-  const stack = [element];
-  while (stack.length && rings.size === 0) {
-    const part = stack.pop()!;
-    if (nameOf(part) === "TexCoordList") readTexCoordList(part, 0, byId, rings);
-    else for (const child of childrenOf(part)) stack.push(child);
-  }
-  return rings.size > 0;
-}
-
-/** Whether surface data draws something: a theme without any is no choice. */
-function drawsSomething(
-  kind: string,
-  element: Element,
-  byId: ReadonlyMap<string, Element>,
-): boolean {
-  if (kind === "X3DMaterial") return drawableMaterial(element, byId) !== null;
-  return kind === "ParameterizedTexture" && drawableTexture(element, byId);
-}
-
 /** Whether surface data is for back faces only, which aren't drawn. */
 function isBackOnly(element: Element): boolean {
   return /^(false|0)$/.test(childText(element, "isFront") ?? "");
 }
 
 /**
- * The colors the `X3DMaterial`s of a theme give their targets: the chosen theme,
- * else the first one that draws. A material for back faces only is left out.
+ * The colors a theme's `X3DMaterial`s give their targets. A material for back
+ * faces only is left out.
  */
 function readColors(
-  data: ReadonlyMap<string, SurfaceData[]>,
+  data: readonly Element[],
   byId: ReadonlyMap<string, Element>,
-  chosen?: string,
 ): Map<Element, CityColor> {
   const colors = new Map<Element, CityColor>();
-  const materials = data.get("X3DMaterial") ?? [];
-  const wanted = chosen ?? materials.find((item) => drawableMaterial(item.element, byId))?.theme;
-  for (const { theme, element } of materials) {
-    if (theme !== wanted) continue;
-    const drawn = drawableMaterial(element, byId);
-    if (drawn) for (const target of drawn.targets) colors.set(target, drawn.color);
+  for (const element of data) {
+    if (nameOf(element) !== "X3DMaterial" || isBackOnly(element)) continue;
+    const diffuse = numbers(childText(element, "diffuseColor") ?? "0.8 0.8 0.8");
+    if (diffuse?.length !== 3) continue;
+    const color = materialColor(
+      diffuse as CityPoint,
+      Number(childText(element, "transparency") ?? 0),
+    );
+    for (const part of childrenOf(element)) {
+      if (nameOf(part) !== "target") continue;
+      const target = byId.get((part.textContent ?? "").trim().replace(/^#/, ""));
+      if (target) colors.set(target, color);
+    }
   }
   return colors;
 }
@@ -834,25 +772,21 @@ function readTexCoordList(
 }
 
 /**
- * The images and textured rings of a theme's `ParameterizedTexture`s: the chosen
- * theme, else the first one that draws. Every image of that theme is kept, whether
- * or not a ring takes it.
+ * The images and textured rings of a theme's `ParameterizedTexture`s. Every image
+ * of the theme is kept, whether or not a ring takes it.
  * A texture for back faces only is left out, as are generated coordinates
  * (`TexCoordGen`) and georeferenced textures.
  */
 function readTextures(
-  data: ReadonlyMap<string, SurfaceData[]>,
+  data: readonly Element[],
   byId: ReadonlyMap<string, Element>,
-  chosen?: string,
 ): { textures: CityTexture[]; skins: Map<Element, RingTexture> } {
   const textures: CityTexture[] = [];
   const indices = new Map<string, number>();
   const skins = new Map<Element, RingTexture>();
-  const found = data.get("ParameterizedTexture") ?? [];
-  const wanted = chosen ?? found.find((item) => drawableTexture(item.element, byId))?.theme;
-  for (const { theme, element } of found) {
-    const image = drawableImage(element);
-    if (theme !== wanted || !image) continue;
+  for (const element of data) {
+    const image = childText(element, "imageURI");
+    if (nameOf(element) !== "ParameterizedTexture" || isBackOnly(element) || !image) continue;
     const wrap = childText(element, "wrapMode") || null;
     const key = JSON.stringify([image, wrap]);
     let index = indices.get(key);
@@ -872,6 +806,27 @@ function readTextures(
     }
   }
   return { textures, skins };
+}
+
+/** What a theme draws: face colors, and textures with the rings that take them. */
+interface Look {
+  colors: Map<Element, CityColor>;
+  textures: CityTexture[];
+  skins: Map<Element, RingTexture>;
+}
+
+/**
+ * What each theme draws, in document order. A theme that draws nothing (its
+ * targets or rings aren't in the file, its surfaces face back) is no choice and
+ * is left out, so the readers decide what counts.
+ */
+function readLooks(root: Element, byId: ReadonlyMap<string, Element>): Map<string, Look> {
+  const looks = new Map<string, Look>();
+  for (const [theme, data] of surfaceData(root, byId)) {
+    const look = { colors: readColors(data, byId), ...readTextures(data, byId) };
+    if (look.colors.size > 0 || look.skins.size > 0) looks.set(theme, look);
+  }
+  return looks;
 }
 
 /** The elements with a `gml:id`, the first of each id. */
@@ -918,8 +873,8 @@ function firstSrsName(root: Element): string | undefined {
  *
  * @param source - The document.
  * @param theme - The appearance theme to draw, one of the model's `themes` (`""` for
- *   an appearance without one), or the first theme of materials and of textures
- *   that draws when omitted.
+ *   an appearance without one), or the first theme with colors and the
+ *   first with textures when omitted.
  * @returns The city model, in the document's coordinates and axis order.
  * @throws {CityJsonError} When the text is not a CityGML 1.0, 2.0 or 3.0 model.
  */
@@ -945,16 +900,18 @@ export function parseCityGml(source: string, theme?: string): CityJsonModel {
   }
 
   const byId = indexIds(root);
-  const themes = new Set<string>();
-  const appearances = surfaceData(root, byId, themes);
-  const { textures, skins } = readTextures(appearances, byId, theme);
+  const looks = readLooks(root, byId);
+  // Omitted, the colors come from the first theme that has some, the textures from the first that has some.
+  const lookOf = (drawn: (look: Look) => number) =>
+    theme === undefined ? [...looks.values()].find((look) => drawn(look) > 0) : looks.get(theme);
+  const textured = lookOf((look) => look.skins.size);
   const reading: Reading = {
     drafts: [],
     links: [],
     instances: [],
     byId,
-    colors: readColors(appearances, byId, theme),
-    skins,
+    colors: lookOf((look) => look.colors.size)?.colors ?? new Map(),
+    skins: textured?.skins ?? new Map(),
     skipped: { instances: 0, invalidObjects: 0, invalidGeometries: 0, textures: false },
     unnamed: 0,
     ids: new Set(),
@@ -995,8 +952,8 @@ export function parseCityGml(source: string, theme?: string): CityJsonModel {
     version,
     referenceSystem: srsName || null,
     objects,
-    ...(textures.length ? { textures } : {}),
-    ...(themes.size > 1 ? { themes: [...themes] } : {}),
+    ...(textured?.textures.length ? { textures: textured.textures } : {}),
+    ...(looks.size > 1 ? { themes: [...looks.keys()] } : {}),
     coordinatesLookGeographic: geographic,
     skipped: reading.skipped,
   };
