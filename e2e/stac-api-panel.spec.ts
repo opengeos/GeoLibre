@@ -393,9 +393,10 @@ test("Mosaic results draws every result that has the bands as one layer", async 
         type: "FeatureCollection",
         features: [
           item("scene-new", "sentinel-2", assets("new")),
+          item("scene-skip", "sentinel-2", assets("skip")),
           item("scene-old", "sentinel-2", assets("old")),
         ],
-        numberMatched: 2,
+        numberMatched: 3,
         links: [],
       });
     }
@@ -425,8 +426,13 @@ test("Mosaic results draws every result that has the bands as one layer", async 
   await page.getByRole("button", { name: "Search items" }).click();
   await expect(mosaic).toBeVisible();
 
+  // One ticked result is nothing to combine; a second one is.
+  await page.getByRole("checkbox", { name: "Select scene-new" }).check();
+  await expect(mosaic).toBeHidden();
+  await page.getByRole("checkbox", { name: "Select scene-old" }).check();
+
   await mosaic.selectOption({ label: "NDVI (vegetation)" });
-  await expect(page.getByText(/Added a mosaic of 2 scene\(s\)/)).toBeVisible();
+  await expect(page.getByText(/Added a mosaic of 2 scenes/)).toBeVisible();
   const layers = page.getByRole("complementary", { name: "Layers" });
   await expect(layers.getByText(/Mosaic results: NDVI \(vegetation\) \(2\)/)).toBeVisible();
 
@@ -459,8 +465,9 @@ test("Load point clouds is offered for results with a cloud, and reports the one
         features: [
           item("cloud-a", "sentinel-2", cloud("a")),
           item("cloud-b", "sentinel-2", cloud("b")),
+          item("cloud-c", "sentinel-2", cloud("c")),
         ],
-        numberMatched: 2,
+        numberMatched: 3,
         links: [],
       });
     }
@@ -490,9 +497,14 @@ test("Load point clouds is offered for results with a cloud, and reports the one
   await page.getByRole("button", { name: "Search items" }).click();
   await expect(load).toBeVisible();
 
+  // Only the ticked results are tried.
+  await page.getByRole("checkbox", { name: "Select cloud-a" }).check();
+  await expect(load).toBeHidden();
+  await page.getByRole("checkbox", { name: "Select cloud-c" }).check();
+
   // The files are not there, so nothing loads and the panel names what failed.
   await load.click();
-  await expect(page.getByText(/Could not load: cloud-a, cloud-b/)).toBeVisible();
+  await expect(page.getByText(/Could not load: cloud-a, cloud-c/)).toBeVisible();
   await expect(load).toBeEnabled();
 });
 

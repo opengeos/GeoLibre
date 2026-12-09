@@ -445,16 +445,19 @@ let labels: StacLabels = {
   renderNeedsMapLibre: "Renderings need the MapLibre renderer.",
   renderMissingBand: (name) => `This item has no band called ${name}.`,
   mosaic: "Mosaic results",
-  mosaicHint: "Draw every result that has the bands as one layer, newest scene on top",
+  mosaicHint: "Draw the selected results, or all if none is selected, as one layer",
   mosaicNoScenes: (name) => `None of the results has the bands for ${name}.`,
-  mosaicAdded: (count, name) => `Added a mosaic of ${count} scene(s): ${name}.`,
-  mosaicTruncated: (count) => `Only the first ${count} scenes were used.`,
+  mosaicAdded: (count, name) =>
+    `Added a mosaic of ${count} ${count === 1 ? "scene" : "scenes"}: ${name}.`,
+  mosaicTruncated: (count) =>
+    count === 1 ? "Only the first scene was used." : `Only the first ${count} scenes were used.`,
   pointClouds: "Load point clouds",
-  pointCloudsHint: "Stream the point cloud of every result that has one, as one group of layers",
+  pointCloudsHint: "Stream the point clouds of the selected results, or all if none is selected",
   pointCloudsNone: "None of the results has a point cloud that can be loaded.",
-  pointCloudsLoaded: (count) => `Loaded ${count} point cloud(s).`,
+  pointCloudsLoaded: (count) => `Loaded ${count} point ${count === 1 ? "cloud" : "clouds"}.`,
   pointCloudsFailed: (names) => `Could not load: ${names}.`,
-  pointCloudsSkipped: (count) => `${count} more were left out to keep the set small.`,
+  pointCloudsSkipped: (count) =>
+    `${count} more ${count === 1 ? "was" : "were"} left out to keep the set small.`,
   pointCloudsGroup: (count) => `STAC point clouds (${count})`,
   selectAll: "Select all",
   selectResult: (title) => `Select ${title}`,
@@ -2041,6 +2044,12 @@ function buildPanel(container: HTMLElement): () => void {
   /** The ticked results, in the order the list shows them. */
   const checkedItems = (): StacItem[] => allItems.filter((item) => checked.has(resultKey(item)));
 
+  /** What the mosaic and point cloud actions work on: the ticked results, or all if none is. */
+  const actionItems = (): StacItem[] => {
+    const items = checkedItems();
+    return items.length ? items : allItems;
+  };
+
   /** Fills a bulk menu with each asset key and how many of the ticked items have it. */
   const fillAssetMenu = (
     select: HTMLSelectElement,
@@ -2089,6 +2098,7 @@ function buildPanel(container: HTMLElement): () => void {
     bulkDownloadButton.title = supported ? "" : labels.downloadUnsupported;
     setDisabled(bulkDownloadButton, bulkBusy || !supported || !bulkDownloadSelect.value);
     bulkAddSelect.disabled = bulkBusy;
+    updateMosaicMenu();
   };
 
   /** Ticks or unticks every result. */
@@ -2222,7 +2232,6 @@ function buildPanel(container: HTMLElement): () => void {
     fetchedItems = [];
     nextPage = undefined;
     searchCursor = undefined;
-    updateMosaicMenu();
     results.innerHTML = "";
     results.append(selectionBar);
     cardsByItemId.clear();
@@ -2265,20 +2274,22 @@ function buildPanel(container: HTMLElement): () => void {
   };
 
   /**
-   * Fills the Mosaic menu with every combination and index at least one result has the bands for,
-   * and hides it when fewer than two results could be combined.
+   * Brings the mosaic and point cloud actions into step with {@link actionItems}: the menu offers
+   * every combination and index at least one of them has the bands for, and each action is hidden
+   * when there are fewer than two results for it to combine.
    */
   const updateMosaicMenu = (): void => {
-    pointCloudButton.hidden = pointCloudsOf(allItems).clouds.length < 2;
+    const items = actionItems();
+    pointCloudButton.hidden = pointCloudsOf(items).clouds.length < 2;
     mosaicSelect.innerHTML = "";
     const combinations = new Set<string>();
     const indices = new Set<string>();
-    for (const item of allItems) {
+    for (const item of items) {
       const bands = itemBands(item);
       for (const name of availableCombinations(bands)) combinations.add(name);
       for (const name of availableIndices(bands)) indices.add(name);
     }
-    mosaicSelect.hidden = allItems.length < 2 || (!combinations.size && !indices.size);
+    mosaicSelect.hidden = items.length < 2 || (!combinations.size && !indices.size);
     if (mosaicSelect.hidden) return;
     const placeholder = el("option", labels.mosaic);
     placeholder.value = "";
@@ -2300,7 +2311,6 @@ function buildPanel(container: HTMLElement): () => void {
   };
 
   const renderItems = (): void => {
-    updateMosaicMenu();
     results.innerHTML = "";
     results.append(selectionBar);
     cardsByItemId.clear();
@@ -2724,7 +2734,7 @@ function buildPanel(container: HTMLElement): () => void {
     setStatus(labels.adding(labels.pointClouds));
     try {
       if (!connection) throw new Error(labels.addFailed);
-      const made = await addPointCloudSet(connection, allItems, controller.signal);
+      const made = await addPointCloudSet(connection, actionItems(), controller.signal);
       const notes = [
         made.failed.length ? labels.pointCloudsFailed(made.failed.join(", ")) : "",
         made.skipped ? labels.pointCloudsSkipped(made.skipped) : "",
@@ -2746,7 +2756,7 @@ function buildPanel(container: HTMLElement): () => void {
     try {
       if (!connection) throw new Error(labels.addFailed);
       // The list is already in the order the user sorted it, so the first scene is on top.
-      const made = addMosaic(connection, allItems, { kind, name });
+      const made = addMosaic(connection, actionItems(), { kind, name });
       const note = made.truncated ? ` ${labels.mosaicTruncated(made.scenes)}` : "";
       setStatus(`${labels.mosaicAdded(made.scenes, name)}${note}`);
     } catch (error) {
