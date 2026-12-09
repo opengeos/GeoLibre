@@ -94,6 +94,23 @@ describe("isMaptoolkitBasemapActive", () => {
     );
   });
 
+  it("still matches a Maptoolkit style under a transparent overlay from another provider", () => {
+    // Traffic and label tiles are empty around what they draw, so the style
+    // shows through at full opacity too.
+    assert.equal(
+      isMaptoolkitBasemapActive("https://styles.maptoolkit.org/summer.json", [
+        basemapLayer({
+          metadata: {
+            sourceKind: "maplibre-basemap-control",
+            basemapProvider: "tomtom",
+            category: "Traffic",
+          },
+        }),
+      ]),
+      true,
+    );
+  });
+
   it("still matches a Maptoolkit style under an opaque raster basemap that is itself Maptoolkit", () => {
     assert.equal(
       isMaptoolkitBasemapActive("https://styles.maptoolkit.org/summer.json", [

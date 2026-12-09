@@ -3,6 +3,7 @@
 
 import {
   getActiveEllipsoid,
+  isTransparentBasemapOverlay,
   localizeBasemapTextField,
   mapZoomStepOutputs,
   resolveLayerGeoArrow,
@@ -742,11 +743,18 @@ export class MapControllerLayers extends MapControllerStyle {
 
     // Only fully opaque, visible basemap-control rasters count as occluders:
     // a translucent raster (including one faded by story playback) must not
-    // hide buildings.
+    // hide buildings. Nor must a transparent overlay (labels, traffic,
+    // railways, trails): the catalog adds those at full opacity, but the style
+    // and its buildings show through everywhere they draw nothing.
     const opaqueRasters = new Set<string>();
     for (const layer of this.syncedLayers) {
       const effectiveOpacity = this.storyOpacities.get(layer.id) ?? layer.opacity;
-      if (!isBasemapControlRasterLayer(layer) || !layer.visible || effectiveOpacity < 1) {
+      if (
+        !isBasemapControlRasterLayer(layer) ||
+        isTransparentBasemapOverlay(layer) ||
+        !layer.visible ||
+        effectiveOpacity < 1
+      ) {
         continue;
       }
       const nativeLayerIds = layer.metadata.nativeLayerIds;

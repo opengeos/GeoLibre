@@ -1393,6 +1393,49 @@ describe("MapController basemap controls", () => {
     fake.emit("zoom");
     assert.equal(visibilityOf(fake, "building-3d"), "none");
   });
+
+  // The catalog's transparent overlays (labels, traffic, railways, trails)
+  // arrive at opacity 1 like every other raster, but the style and its
+  // buildings show through them, so they must not count as covers.
+  const overlayRaster = (id: string, basemapProvider: string, category: string): GeoLibreLayer => {
+    const raster = basemapRaster(id);
+    return {
+      ...raster,
+      metadata: { ...raster.metadata, basemapId: id, basemapProvider, category },
+    };
+  };
+
+  for (const [id, provider, category] of [
+    ["carto-positron-only-labels", "carto", "Labels"],
+    ["tomtom-traffic-flow-relative", "tomtom", "Traffic"],
+    ["openrailwaymap", "openrailwaymap", "Transport"],
+    ["waymarkedtrails-hiking", "waymarkedtrails", "Outdoor"],
+  ] as const) {
+    it(`keeps extrusions visible under the ${id} overlay at full opacity`, () => {
+      const { map, fake } = makeFakeMap(["basemap-bg"]);
+      addStyleLayer(fake, "building-3d", "fill-extrusion");
+      const controller = controllerWith(map);
+
+      controller.syncLayers([overlayRaster(id, provider, category)]);
+
+      assert.deepEqual(fake.order, ["basemap-bg", "building-3d", id]);
+      assert.equal(visibilityOf(fake, "building-3d"), "visible");
+    });
+  }
+
+  it("still hides extrusions under an opaque raster stacked beneath an overlay", () => {
+    const { map, fake } = makeFakeMap(["basemap-bg"]);
+    addStyleLayer(fake, "building-3d", "fill-extrusion");
+    const controller = controllerWith(map);
+
+    controller.syncLayers([
+      basemapRaster("osm-standard"),
+      overlayRaster("openrailwaymap", "openrailwaymap", "Transport"),
+    ]);
+
+    assert.deepEqual(fake.order, ["basemap-bg", "building-3d", "osm-standard", "openrailwaymap"]);
+    assert.equal(visibilityOf(fake, "building-3d"), "none");
+  });
 });
 
 describe("MapController camera and query helpers", () => {

@@ -475,6 +475,17 @@ placeholders (`{api-key}`, `{aws-region}`), so a new provider's placeholder is
 skipped instead of being fetched literally. Keep it that way rather than
 enumerating placeholder names.
 
+`isTransparentBasemapOverlay` (`packages/core/src/basemap-overlays.ts`) names the
+catalog's transparent overlays by category (`Labels`, `Traffic`, `Transport`) and
+by provider (`waymarkedtrails`), because the catalog has no opacity flag. A
+raster it misses counts as an opaque cover at full opacity: the MapLibre map
+hides the style's 3D buildings beneath it (`computeBasemapExtrusionOcclusion`,
+#3874), and the Maptoolkit logo hides over a Maptoolkit style that still shows.
+`tests/basemap-overlays.test.ts` checks every raster the installed catalog tags
+`overlay` or describes as transparent. After a bump, also look for new overlays
+among the rasters it cannot see: those with neither mark, outside the listed
+categories.
+
 ### `maplibre-gl-vector` (`packages/plugins/package.json`)
 
 `MAX_VECTOR_BYTES` (`packages/plugins/src/plugins/remote-file-formats.ts`) copies

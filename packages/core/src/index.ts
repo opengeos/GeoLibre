@@ -24,6 +24,7 @@ export {
   type SunPosition,
 } from "./solar-position";
 export * from "./regional-basemaps";
+export * from "./basemap-overlays";
 export * from "./cesium-imagery";
 export * from "./arcgis-projection";
 export * from "./map-crs";
