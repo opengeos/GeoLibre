@@ -313,14 +313,32 @@ pub async fn postgis_tiles_tile(
     let client = entry.pool.get().await.map_err(pool_error)?;
     let margin =
         WEB_MERCATOR_WORLD / f64::from(1_u32 << z) * f64::from(MVT_BUFFER) / f64::from(MVT_EXTENT);
-    let stmt = client
-        .prepare_cached(&plan.sql)
-        .await
-        .map_err(|error| query_error("render the tile", &error))?;
-    let row = client
-        .query_one(&stmt, &[&(z as i32), &(x as i32), &(y as i32), &margin])
-        .await
-        .map_err(|error| query_error("render the tile", &error))?;
+    let params: [&(dyn tokio_postgres::types::ToSql + Sync); 4] =
+        [&(z as i32), &(x as i32), &(y as i32), &margin];
+    let row = match client.prepare_cached(&plan.sql).await {
+        Ok(stmt) => match client.query_one(&stmt, &params).await {
+            Ok(row) => row,
+            Err(error) if is_prepared_statement_error(&error) => {
+                // Evict stale or unsupported named statements (e.g. PgBouncer
+                // transaction pooling or post-DDL cached-plan invalidation) and
+                // retry once via an unnamed statement.
+                client.statement_cache.remove(&plan.sql, &[]);
+                client
+                    .query_one(&plan.sql, &params)
+                    .await
+                    .map_err(|err| query_error("render the tile", &err))?
+            }
+            Err(error) => return Err(query_error("render the tile", &error)),
+        },
+        Err(error) if is_prepared_statement_error(&error) => {
+            client.statement_cache.remove(&plan.sql, &[]);
+            client
+                .query_one(&plan.sql, &params)
+                .await
+                .map_err(|err| query_error("render the tile", &err))?
+        }
+        Err(error) => return Err(query_error("render the tile", &error)),
+    };
     let bytes: Option<Vec<u8>> = row.get(0);
     Ok(tauri::ipc::Response::new(bytes.unwrap_or_default()))
 }
@@ -1263,6 +1281,24 @@ fn connect_error(error: &tokio_postgres::Error) -> String {
     }
 }
 
+fn is_prepared_statement_code(code: &str) -> bool {
+    matches!(
+        code,
+        // invalid_sql_statement_name (e.g. PgBouncer transaction pooling)
+        "26000"
+            // duplicate_prepared_statement (e.g. PgBouncer backend reuse)
+            | "42P05"
+            // feature_not_supported ("cached plan must not change result type")
+            | "0A000"
+    )
+}
+
+fn is_prepared_statement_error(error: &tokio_postgres::Error) -> bool {
+    error
+        .as_db_error()
+        .is_some_and(|db| is_prepared_statement_code(db.code().code()))
+}
+
 fn query_error(action: &str, error: &tokio_postgres::Error) -> String {
     match error.as_db_error() {
         Some(db) => format!("Could not {action}: {}", db.message()),
@@ -1553,5 +1589,14 @@ mod tests {
                 .expect("parse tls settings");
         let roots = tls.roots().expect("build root cert store");
         assert!(roots.len() >= base_only.len());
+    }
+
+    #[test]
+    fn recognizes_prepared_statement_fallback_sqlstates() {
+        assert!(is_prepared_statement_code("26000"));
+        assert!(is_prepared_statement_code("42P05"));
+        assert!(is_prepared_statement_code("0A000"));
+        assert!(!is_prepared_statement_code("42P01"));
+        assert!(!is_prepared_statement_code("57014"));
     }
 }

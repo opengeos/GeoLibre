@@ -22,7 +22,7 @@ use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::f64::consts::PI;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::http::{header, Request, Response, StatusCode};
 use tauri::AppHandle;
@@ -1415,15 +1415,14 @@ impl MvtLayerEncoder {
         tags
     }
 
-    #[cfg_attr(feature = "native-duckdb", allow(dead_code))]
-    fn push_decoded_with_props<F>(
+    fn push_decoded_with_props<'a, F>(
         &mut self,
         id: Option<u64>,
         decoded: DecodedGeometry,
         read_properties: F,
     ) -> bool
     where
-        F: FnOnce() -> std::borrow::Cow<'static, [(String, NativeTileValue)]>,
+        F: FnOnce() -> std::borrow::Cow<'a, [(String, NativeTileValue)]>,
     {
         let mut atomic_geoms = Vec::new();
         flatten_geometry(decoded, &mut atomic_geoms);
@@ -1473,45 +1472,9 @@ impl MvtLayerEncoder {
             Ok(Some(geom)) => geom,
             Ok(None) | Err(_) => return false,
         };
-        let mut atomic_geoms = Vec::new();
-        flatten_geometry(decoded, &mut atomic_geoms);
-        let keep_feature_id = atomic_geoms.len() == 1;
-
-        let mut encoded_geoms: Vec<(u32, Vec<u32>)> = Vec::with_capacity(atomic_geoms.len());
-        for geom in atomic_geoms {
-            if let Some(encoded) = project_and_encode_atomic_geometry(
-                geom,
-                self.z,
-                self.x,
-                self.y,
-                self.extent,
-                self.clip_min,
-                self.clip_max,
-            ) {
-                encoded_geoms.push(encoded);
-            }
-        }
-        if encoded_geoms.is_empty() {
-            return false;
-        }
-
-        let tags = self.encode_tags(&feat.properties);
-        for (mvt_geom_type, geom_cmds) in encoded_geoms {
-            let mut f_buf = Vec::new();
-            if keep_feature_id {
-                if let Some(feature_id) = feat.id {
-                    write_tag(&mut f_buf, 1, 0);
-                    write_varint(&mut f_buf, feature_id);
-                }
-            }
-            write_packed_u32_field(&mut f_buf, 2, &tags);
-            write_tag(&mut f_buf, 3, 0);
-            write_varint(&mut f_buf, mvt_geom_type as u64);
-            write_packed_u32_field(&mut f_buf, 4, &geom_cmds);
-            self.encoded_features.push(f_buf);
-        }
-        self.accepted_source_features += 1;
-        true
+        self.push_decoded_with_props(feat.id, decoded, || {
+            std::borrow::Cow::Borrowed(feat.properties.as_slice())
+        })
     }
 
     fn finish(self, layer_name: &str) -> Option<Vec<u8>> {
@@ -1577,6 +1540,11 @@ pub(crate) fn encode_mvt_v2_tile(
 
 #[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 const MAX_POOLED_GPKG: usize = 16;
+/// Maximum idle read-only SQLite connections retained per pooled GeoPackage so
+/// concurrent tile requests for the same file execute queries and single-pass
+/// MVT encoding in parallel without serializing behind one mutex.
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+const MAX_CONNS_PER_GPKG: usize = 4;
 
 #[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 fn quote_sqlite_ident(name: &str) -> String {
@@ -1604,7 +1572,15 @@ struct CachedGpkgLayer {
 
 #[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 struct PooledGpkg {
-    connection: Mutex<Connection>,
+    path: PathBuf,
+    /// Kept open for the lifetime of the pooled entry so closing the
+    /// verification descriptor on Linux cannot release POSIX record locks held
+    /// by another SQLite reader on the same inode.
+    _verified_file: std::fs::File,
+    /// Bounded idle checkout pool of hardened read-only SQLite connections so
+    /// concurrent tile renders on the same `.gpkg` run in parallel while still
+    /// reusing warm connections and prepared statement caches.
+    idle_connections: Mutex<Vec<Connection>>,
     /// Cached per-layer metadata, schema, R-tree index name, and tile SQL
     /// keyed by requested layer name (`None` = default first feature layer).
     layers: Mutex<HashMap<Option<String>, CachedGpkgLayer>>,
@@ -1613,13 +1589,61 @@ struct PooledGpkg {
 }
 
 #[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+struct GpkgConnLease<'a> {
+    owner: &'a PooledGpkg,
+    connection: Option<Connection>,
+}
+
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+impl GpkgConnLease<'_> {
+    fn conn(&self) -> &Connection {
+        self.connection.as_ref().expect("lease holds connection")
+    }
+}
+
+impl Drop for GpkgConnLease<'_> {
+    fn drop(&mut self) {
+        if let Some(conn) = self.connection.take() {
+            let mut idle = self
+                .owner
+                .idle_connections
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if idle.len() < MAX_CONNS_PER_GPKG {
+                idle.push(conn);
+            }
+        }
+    }
+}
+
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 impl PooledGpkg {
-    fn new(connection: Connection) -> Self {
+    fn new(path: PathBuf, verified_file: std::fs::File, connection: Connection) -> Self {
         Self {
-            connection: Mutex::new(connection),
+            path,
+            _verified_file: verified_file,
+            idle_connections: Mutex::new(vec![connection]),
             layers: Mutex::new(HashMap::new()),
             feature_counts: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn checkout_connection(&self) -> Result<GpkgConnLease<'_>, String> {
+        let existing = {
+            let mut idle = self
+                .idle_connections
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            idle.pop()
+        };
+        let connection = match existing {
+            Some(conn) => conn,
+            None => open_gpkg_readonly(&self.path)?,
+        };
+        Ok(GpkgConnLease {
+            owner: self,
+            connection: Some(connection),
+        })
     }
 
     fn resolve_cached_layer(
@@ -1710,9 +1734,12 @@ impl GpkgConnectionPool {
     fn get_or_open(&self, path: &Path) -> Result<Arc<PooledGpkg>, String> {
         let identity = FileIdentity::from_sqlite_path(path, "GeoPackage")?;
         self.pool.get_or_open(path, identity, || {
-            let (_verified_file, verified_identity) = open_verified_sqlite_identity(path)?;
+            let (verified_file, verified_identity) = open_verified_sqlite_identity(path)?;
             let conn = open_gpkg_readonly(path)?;
-            Ok((PooledGpkg::new(conn), verified_identity))
+            Ok((
+                PooledGpkg::new(path.to_path_buf(), verified_file, conn),
+                verified_identity,
+            ))
         })
     }
 
@@ -1727,13 +1754,11 @@ impl GpkgConnectionPool {
         override_crs: Option<&str>,
     ) -> Result<NativeVectorTileMetadata, String> {
         let pooled = self.get_or_open(path)?;
-        let conn = pooled
-            .connection
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let layer = pooled.resolve_cached_layer(&conn, requested_layer)?;
+        let lease = pooled.checkout_connection()?;
+        let conn = lease.conn();
+        let layer = pooled.resolve_cached_layer(conn, requested_layer)?;
         validate_gpkg_sqlite_crs(&layer.info.table_name, layer.info.srs_id, override_crs)?;
-        let feature_count = pooled.cached_feature_count(&conn, &layer.info.table_name)?;
+        let feature_count = pooled.cached_feature_count(conn, &layer.info.table_name)?;
         Ok(NativeVectorTileMetadata {
             layer_name: layer.info.table_name,
             bounds: layer.info.bounds,
@@ -1757,11 +1782,9 @@ impl GpkgConnectionPool {
         max_features: usize,
     ) -> Result<(String, Vec<NativeTileFeature>), String> {
         let pooled = self.get_or_open(path)?;
-        let conn = pooled
-            .connection
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let layer = pooled.resolve_cached_layer(&conn, requested_layer)?;
+        let lease = pooled.checkout_connection()?;
+        let conn = lease.conn();
+        let layer = pooled.resolve_cached_layer(conn, requested_layer)?;
         validate_gpkg_sqlite_crs(&layer.info.table_name, layer.info.srs_id, override_crs)?;
 
         let has_rtree = layer.rtree_table.is_some();
@@ -1839,11 +1862,9 @@ impl GpkgConnectionPool {
         let pooled = self.get_or_open(path)?;
         let mut encoder = MvtLayerEncoder::new(z, x, y, MVT_EXTENT);
         let layer_name = {
-            let conn = pooled
-                .connection
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let layer = pooled.resolve_cached_layer(&conn, requested_layer)?;
+            let lease = pooled.checkout_connection()?;
+            let conn = lease.conn();
+            let layer = pooled.resolve_cached_layer(conn, requested_layer)?;
             validate_gpkg_sqlite_crs(&layer.info.table_name, layer.info.srs_id, override_crs)?;
 
             let has_rtree = layer.rtree_table.is_some();
@@ -2862,6 +2883,35 @@ mod tests {
         assert_eq!(meta2.feature_count, 5);
         assert_eq!(pool.len(), 1);
 
+        // Concurrent tile renders on the same GeoPackage execute in parallel
+        // via per-file connection checkout and return identical MVT bytes.
+        let shared_pool = Arc::new(GpkgConnectionPool::with_capacity(4));
+        let expected_tile = shared_pool
+            .render_tile_pbf(&p1, None, None, bbox, (10, 163, 396), 1000)
+            .expect("seed render")
+            .expect("non-empty tile");
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let pool = Arc::clone(&shared_pool);
+                let path = p1.clone();
+                let expected = expected_tile.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..8 {
+                        let rendered = pool
+                            .render_tile_pbf(&path, None, None, bbox, (10, 163, 396), 1000)
+                            .expect("concurrent render")
+                            .expect("non-empty tile");
+                        assert_eq!(rendered, expected);
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle
+                .join()
+                .expect("concurrent gpkg render thread panicked");
+        }
+
         let _ = std::fs::remove_file(&p1);
         let _ = std::fs::remove_file(&p2);
     }
@@ -2972,17 +3022,50 @@ mod tests {
         ];
         let rounds = 8usize;
 
-        // Baseline: unpooled open + schema discovery + two-pass filter/encode per tile.
+        // Direct merge-base baseline (no pool or reaper thread): open SQLite,
+        // discover layer/schema/R-tree, prepare SQL, filter renderable features
+        // (pass 1), then encode MVT (pass 2) on every tile.
+        let render_unpooled_two_pass = |p: &Path, z: u32, x: u32, y: u32| -> Option<Vec<u8>> {
+            let bbox = tile_bounds_wgs84(z, x, y, MVT_BUFFER as f64 / MVT_EXTENT as f64);
+            let conn = open_gpkg_readonly(p).unwrap();
+            let info = resolve_gpkg_layer(&conn, None).unwrap();
+            validate_gpkg_sqlite_crs(&info.table_name, info.srs_id, None).unwrap();
+            let (prop_cols, pk_col) =
+                list_gpkg_schema(&conn, &info.table_name, &info.geom_column).unwrap();
+            let rtree = gpkg_rtree_table(&conn, &info.table_name, &info.geom_column);
+            let sql = build_gpkg_tile_sql(&info, &prop_cols, pk_col.as_deref(), rtree.as_deref());
+            let mut stmt = conn.prepare(&sql).unwrap();
+            let mut rows = stmt
+                .query(params![bbox[0], bbox[2], bbox[1], bbox[3]])
+                .unwrap();
+            let mut feats = Vec::new();
+            while let Some(row) = rows.next().unwrap() {
+                let rowid: i64 = row.get(0).unwrap_or(0);
+                let wkb: Vec<u8> = match row.get(1) {
+                    Ok(bytes) => bytes,
+                    Err(_) => continue,
+                };
+                let Ok(Some(decoded)) = decode_wkb_geometry(&wkb) else {
+                    continue;
+                };
+                if !decoded_geometry_is_renderable(decoded, z, x, y, MVT_EXTENT) {
+                    continue;
+                }
+                let properties = extract_gpkg_row_properties(row, &prop_cols);
+                feats.push(NativeTileFeature {
+                    id: u64::try_from(rowid).ok(),
+                    wkb,
+                    properties,
+                });
+            }
+            encode_mvt_v2_tile(&info.table_name, z, x, y, MVT_EXTENT, &feats).unwrap()
+        };
+
         let unpooled_start = Instant::now();
         let mut baseline_outputs = Vec::with_capacity(tiles.len());
         for round in 0..rounds {
             for &(z, x, y) in &tiles {
-                let bbox = tile_bounds_wgs84(z, x, y, MVT_BUFFER as f64 / MVT_EXTENT as f64);
-                let fresh_pool = GpkgConnectionPool::with_capacity(1);
-                let (layer_name, feats) = fresh_pool
-                    .query_tile_features(&path, None, None, bbox, Some((z, x, y)), 50_000)
-                    .unwrap();
-                let pbf = encode_mvt_v2_tile(&layer_name, z, x, y, MVT_EXTENT, &feats).unwrap();
+                let pbf = render_unpooled_two_pass(&path, z, x, y);
                 if round == 0 {
                     baseline_outputs.push(pbf);
                 }
@@ -3010,13 +3093,67 @@ mod tests {
         let baseline_ms = baseline_elapsed.as_secs_f64() * 1000.0;
         let opt_ms = opt_elapsed.as_secs_f64() * 1000.0;
         eprintln!(
-            "GPKG MVT bench ({} tiles, 2000 polygons w/ holes): before={:.2}ms ({:.3}ms/tile), after={:.2}ms ({:.3}ms/tile), speedup={:.2}x",
+            "GPKG MVT bench (1T, {} tiles, 2000 polygons w/ holes): before={:.2}ms ({:.3}ms/tile), after={:.2}ms ({:.3}ms/tile), speedup={:.2}x",
             tiles.len() * rounds,
             baseline_ms,
             baseline_ms / total_tiles,
             opt_ms,
             opt_ms / total_tiles,
             baseline_ms / opt_ms.max(0.001)
+        );
+
+        // Multi-threaded comparison (4 threads): unpooled two-pass vs pooled parallel checkout.
+        let mt_rounds = 4usize;
+        let mt_base_start = Instant::now();
+        let base_handles: Vec<_> = (0..4usize)
+            .map(|_| {
+                let p = path.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..mt_rounds {
+                        for &(z, x, y) in &tiles {
+                            let _ = render_unpooled_two_pass(&p, z, x, y);
+                        }
+                    }
+                })
+            })
+            .collect();
+        for h in base_handles {
+            h.join().unwrap();
+        }
+        let mt_base_ms = mt_base_start.elapsed().as_secs_f64() * 1000.0;
+
+        let shared_pool = Arc::new(GpkgConnectionPool::with_capacity(4));
+        let mt_opt_start = Instant::now();
+        let opt_handles: Vec<_> = (0..4usize)
+            .map(|_| {
+                let p = path.clone();
+                let pool = Arc::clone(&shared_pool);
+                std::thread::spawn(move || {
+                    for _ in 0..mt_rounds {
+                        for &(z, x, y) in &tiles {
+                            let bbox =
+                                tile_bounds_wgs84(z, x, y, MVT_BUFFER as f64 / MVT_EXTENT as f64);
+                            let _ = pool
+                                .render_tile_pbf(&p, None, None, bbox, (z, x, y), 50_000)
+                                .unwrap();
+                        }
+                    }
+                })
+            })
+            .collect();
+        for h in opt_handles {
+            h.join().unwrap();
+        }
+        let mt_opt_ms = mt_opt_start.elapsed().as_secs_f64() * 1000.0;
+        let mt_total = (4 * mt_rounds * tiles.len()) as f64;
+        eprintln!(
+            "GPKG MVT bench (4T parallel, {} tiles): before={:.2}ms ({:.3}ms/tile), after={:.2}ms ({:.3}ms/tile), speedup={:.2}x",
+            4 * mt_rounds * tiles.len(),
+            mt_base_ms,
+            mt_base_ms / mt_total,
+            mt_opt_ms,
+            mt_opt_ms / mt_total,
+            mt_base_ms / mt_opt_ms.max(0.001)
         );
         let _ = std::fs::remove_file(&path);
     }

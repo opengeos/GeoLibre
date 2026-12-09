@@ -90,13 +90,11 @@ pub(crate) fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// Reject a parsed URL that is non-HTTP(S) or whose host resolves to an address
-/// [`is_disallowed_ip`] blocks (link-local, cloud metadata, unspecified or
-/// multicast; loopback and LAN hosts stay allowed for local data servers).
-/// Hostname hosts are resolved and rejected if *any* resolved address is
-/// disallowed, so a name that points at a blocked IP cannot slip through.
-pub(crate) fn url_is_fetchable(url: &reqwest::Url) -> Result<(), String> {
-    use std::net::ToSocketAddrs;
+/// Validate the URL scheme and host syntax, immediately rejecting disallowed
+/// IP literals without performing DNS I/O. Returns `Ok(None)` when the host is
+/// an allowed IP literal, or `Ok(Some((host, port)))` when hostname DNS
+/// resolution is still required.
+fn validate_url_host(url: &reqwest::Url) -> Result<Option<(&str, u16)>, String> {
     match url.scheme() {
         "http" | "https" => {}
         other => return Err(format!("Unsupported URL scheme: {other}")),
@@ -109,15 +107,21 @@ pub(crate) fn url_is_fetchable(url: &reqwest::Url) -> Result<(), String> {
         return if is_disallowed_ip(ip) {
             Err(SSRF_BLOCKED_MESSAGE.to_string())
         } else {
-            Ok(())
+            Ok(None)
         };
     }
     let port = url.port_or_known_default().unwrap_or(0);
+    Ok(Some((bare, port)))
+}
+
+/// Validate every resolved address for `bare`, rejecting the host if it
+/// resolves to nothing or if *any* address falls in [`is_disallowed_ip`].
+fn validate_resolved_addrs(
+    bare: &str,
+    addrs: impl IntoIterator<Item = std::net::SocketAddr>,
+) -> Result<(), String> {
     let mut resolved_any = false;
-    for addr in (bare, port)
-        .to_socket_addrs()
-        .map_err(|error| format!("Could not resolve host {bare}: {error}"))?
-    {
+    for addr in addrs {
         resolved_any = true;
         if is_disallowed_ip(addr.ip()) {
             return Err(SSRF_BLOCKED_MESSAGE.to_string());
@@ -130,40 +134,32 @@ pub(crate) fn url_is_fetchable(url: &reqwest::Url) -> Result<(), String> {
     }
 }
 
+/// Reject a parsed URL that is non-HTTP(S) or whose host resolves to an address
+/// [`is_disallowed_ip`] blocks (link-local, cloud metadata, unspecified or
+/// multicast; loopback and LAN hosts stay allowed for local data servers).
+/// Hostname hosts are resolved and rejected if *any* resolved address is
+/// disallowed, so a name that points at a blocked IP cannot slip through.
+pub(crate) fn url_is_fetchable(url: &reqwest::Url) -> Result<(), String> {
+    use std::net::ToSocketAddrs;
+    let Some((bare, port)) = validate_url_host(url)? else {
+        return Ok(());
+    };
+    let addrs = (bare, port)
+        .to_socket_addrs()
+        .map_err(|error| format!("Could not resolve host {bare}: {error}"))?;
+    validate_resolved_addrs(bare, addrs)
+}
+
 /// Async counterpart of [`url_is_fetchable`] that resolves hostnames on
 /// Tokio's async resolver instead of blocking an async worker thread.
 async fn url_is_fetchable_async(url: &reqwest::Url) -> Result<(), String> {
-    match url.scheme() {
-        "http" | "https" => {}
-        other => return Err(format!("Unsupported URL scheme: {other}")),
-    }
-    let host = url
-        .host_str()
-        .ok_or_else(|| "URL has no host".to_string())?;
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
-        return if is_disallowed_ip(ip) {
-            Err(SSRF_BLOCKED_MESSAGE.to_string())
-        } else {
-            Ok(())
-        };
-    }
-    let port = url.port_or_known_default().unwrap_or(0);
-    let mut resolved_any = false;
+    let Some((bare, port)) = validate_url_host(url)? else {
+        return Ok(());
+    };
     let addrs = tokio::net::lookup_host((bare, port))
         .await
         .map_err(|error| format!("Could not resolve host {bare}: {error}"))?;
-    for addr in addrs {
-        resolved_any = true;
-        if is_disallowed_ip(addr.ip()) {
-            return Err(SSRF_BLOCKED_MESSAGE.to_string());
-        }
-    }
-    if resolved_any {
-        Ok(())
-    } else {
-        Err(format!("Could not resolve host {bare}"))
-    }
+    validate_resolved_addrs(bare, addrs)
 }
 
 /// Parse and SSRF-validate a URL string asynchronously before a request is issued.
@@ -179,13 +175,17 @@ fn ensure_fetchable_url(url: &str) -> Result<(), String> {
     url_is_fetchable(&parsed)
 }
 
-/// A redirect policy that re-applies [`url_is_fetchable`] to every hop, so a
-/// public URL that 3xx-redirects to an internal address is not followed.
+/// A redirect policy that re-applies non-blocking scheme and IP-literal checks
+/// to every hop so a public URL that 3xx-redirects to a non-HTTP(S) scheme or
+/// blocked IP literal is rejected immediately without blocking a Tokio worker
+/// thread on synchronous DNS. Hostname redirect hops are resolved off the async
+/// workers by [`GuardedDnsResolver`], which enforces the same all-addresses
+/// [`is_disallowed_ip`] policy before any socket connects.
 ///
 /// A blocked hop fails the request via `attempt.error` rather than
 /// `attempt.stop`: stopping makes reqwest hand the 30x response back as `Ok`,
 /// which reaches the frontend as a bland "Request failed with status 302" that
-/// [`is_ssrf_guard_error`] cannot recognise — and an unrecognised failure is
+/// [`is_ssrf_guard_error`] cannot recognise, and an unrecognised failure is
 /// retried by the webview's unguarded `fetch`, which would follow the very
 /// redirect this policy refused. Failing with [`SSRF_BLOCKED_MESSAGE`] in the
 /// error's source chain keeps that fallback closed. The hop cap still uses
@@ -196,8 +196,8 @@ fn guarded_redirect_policy() -> reqwest::redirect::Policy {
         if attempt.previous().len() >= MAX_HTTP_REDIRECTS {
             return attempt.stop();
         }
-        match url_is_fetchable(attempt.url()) {
-            Ok(()) => attempt.follow(),
+        match validate_url_host(attempt.url()) {
+            Ok(_) => attempt.follow(),
             Err(_) => attempt.error(SSRF_BLOCKED_MESSAGE),
         }
     })
@@ -260,10 +260,12 @@ impl reqwest::dns::Resolve for GuardedDnsResolver {
             .await
             .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?;
             let addrs: Vec<std::net::SocketAddr> = match resolved {
-                Ok(list) => list
-                    .into_iter()
-                    .filter(|addr| !is_disallowed_ip(addr.ip()))
-                    .collect(),
+                Ok(list) => {
+                    if list.iter().any(|addr| is_disallowed_ip(addr.ip())) {
+                        return Err(SSRF_BLOCKED_MESSAGE.into());
+                    }
+                    list
+                }
                 Err(error) => {
                     return Err(Box::new(error) as Box<dyn std::error::Error + Send + Sync>);
                 }

@@ -935,7 +935,11 @@ const DUCKDB_THREADS_ENV: &str = "GEOLIBRE_DUCKDB_THREADS";
 const DUCKDB_MEMORY_LIMIT_ENV: &str = "GEOLIBRE_DUCKDB_MEMORY_LIMIT";
 const DEFAULT_MAX_DUCKDB_THREADS: usize = 4;
 const MAX_CONFIGURABLE_DUCKDB_THREADS: usize = 64;
-const DEFAULT_DUCKDB_MEMORY_LIMIT: &str = "1GB";
+/// Process-wide memory cap for the shared native DuckDB instance (overridable
+/// via `GEOLIBRE_DUCKDB_MEMORY_LIMIT`). Keeps concurrent desktop queries and
+/// tile workers from over-subscribing RAM while leaving headroom for large
+/// GeoParquet reads.
+const DEFAULT_DUCKDB_MEMORY_LIMIT: &str = "2GB";
 
 static SHARED_DUCKDB_ROOT: std::sync::OnceLock<std::sync::Mutex<Option<Connection>>> =
     std::sync::OnceLock::new();

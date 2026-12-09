@@ -382,15 +382,30 @@ impl<V: Send + Sync + 'static> LocalHandlePool<V> {
     }
 }
 
+struct CachedMbtilesMetadata {
+    metadata: crate::mbtiles::MbtilesMetadata,
+    has_explicit_name: bool,
+}
+
 /// A pooled read-only MBTiles SQLite connection with cached static metadata
 /// (`scheme` and lazily populated [`crate::mbtiles::MbtilesMetadata`]).
 pub(crate) struct PooledMbtiles {
+    /// Kept open for the lifetime of the pooled entry so closing the
+    /// verification descriptor on Linux cannot release POSIX record locks held
+    /// by another SQLite reader on the same inode.
+    _verified_file: File,
     pub(crate) connection: Mutex<Connection>,
     /// Cached tile addressing scheme: `true` for `xyz`, `false` for default `tms`.
+    ///
+    /// Read once per opened [`FileIdentity`] (which folds in `-wal` size/mtime)
+    /// instead of starting a per-tile read transaction. If an external writer
+    /// flips `scheme` between the pre-read stat check and the tile query, that
+    /// in-flight tile may observe the prior scheme and the next request picks up
+    /// the updated scheme once the file or `-wal` identity changes.
     is_xyz: bool,
     /// Lazily cached static metadata, invalidated automatically when the
     /// archive's [`FileIdentity`] changes.
-    cached_metadata: Mutex<Option<crate::mbtiles::MbtilesMetadata>>,
+    cached_metadata: Mutex<Option<CachedMbtilesMetadata>>,
 }
 
 impl PooledMbtiles {
@@ -400,11 +415,15 @@ impl PooledMbtiles {
                 .cached_metadata
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(meta) = guard.as_ref() {
-                return Ok(meta.clone());
+            if let Some(cached) = guard.as_ref() {
+                let mut meta = cached.metadata.clone();
+                if !cached.has_explicit_name {
+                    meta.name = crate::mbtiles::fallback_mbtiles_name(path);
+                }
+                return Ok(meta);
             }
         }
-        let meta = {
+        let (meta, has_explicit_name) = {
             let connection = self
                 .connection
                 .lock()
@@ -416,7 +435,10 @@ impl PooledMbtiles {
                 .cached_metadata
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *guard = Some(meta.clone());
+            *guard = Some(CachedMbtilesMetadata {
+                metadata: meta.clone(),
+                has_explicit_name,
+            });
         }
         Ok(meta)
     }
@@ -459,7 +481,7 @@ impl MbtilesConnectionPool {
             // Best-effort pre-open regular-file verification and identity snapshot:
             // `rusqlite` opens by path rather than an existing file descriptor, and
             // `canonical` is already confined to user-authorized scope.
-            let (_verified_file, verified_identity) = open_verified_sqlite_identity(canonical)?;
+            let (verified_file, verified_identity) = open_verified_sqlite_identity(canonical)?;
             let connection = open_hardened_readonly_sqlite(
                 canonical,
                 "MBTiles file",
@@ -470,6 +492,7 @@ impl MbtilesConnectionPool {
                 .is_some_and(|value| value.eq_ignore_ascii_case("xyz"));
             Ok((
                 PooledMbtiles {
+                    _verified_file: verified_file,
                     connection: Mutex::new(connection),
                     is_xyz,
                     cached_metadata: Mutex::new(None),
@@ -1898,6 +1921,28 @@ mod tests {
         let mut shm = path.as_os_str().to_os_string();
         shm.push("-shm");
         let _ = fs::remove_file(PathBuf::from(shm));
+    }
+
+    #[test]
+    fn mbtiles_cached_metadata_preserves_per_path_fallback_name() {
+        let path = unique_temp_path("city.mbtiles");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE metadata (name TEXT, value TEXT);
+                 CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);
+                 INSERT INTO metadata (name, value) VALUES ('format', 'pbf');",
+            )
+            .unwrap();
+        }
+        let pool = MbtilesConnectionPool::with_capacity(4);
+        let pooled = pool.get_or_open(path.to_str().unwrap()).unwrap();
+        assert_eq!(pooled.metadata("/tmp/city.mbtiles").unwrap().name, "city");
+        assert_eq!(
+            pooled.metadata("/tmp/downtown.mbtiles").unwrap().name,
+            "downtown"
+        );
+        let _ = fs::remove_file(&path);
     }
 
     #[test]

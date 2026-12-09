@@ -46,12 +46,24 @@ pub(crate) async fn read_mbtiles_metadata(
     .map_err(|error| format!("Could not join MBTiles metadata task: {error}"))?
 }
 
+pub(crate) fn fallback_mbtiles_name(path: &str) -> String {
+    Path::new(path)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("MBTiles Layer")
+        .to_string()
+}
+
 pub(crate) fn read_mbtiles_metadata_from_connection(
     path: &str,
     connection: &Connection,
-) -> Result<MbtilesMetadata, String> {
+) -> Result<(MbtilesMetadata, bool), String> {
     let metadata = read_metadata_rows(connection)?;
-    read_mbtiles_metadata_from_rows(path, connection, &metadata)
+    let has_explicit_name = metadata
+        .get("name")
+        .is_some_and(|value| !value.trim().is_empty());
+    let info = read_mbtiles_metadata_from_rows(path, connection, &metadata)?;
+    Ok((info, has_explicit_name))
 }
 
 pub(crate) fn read_mbtiles_metadata_from_rows(
