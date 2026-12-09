@@ -324,6 +324,8 @@ export function IndoorGmlSource() {
           <CrsField
             id="indoorgml-crs"
             title={t("crsExplorer.title.sourceCrs")}
+            // EPSG only: a typed bare number is read as EPSG, so an ESRI system would go out under the wrong id.
+            constraint={{ authorities: ["EPSG"] }}
             value={sourceCrs}
             disabled={local}
             placeholder={t("addData.indoorgml.crsPlaceholder")}

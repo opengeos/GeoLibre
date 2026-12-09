@@ -306,6 +306,8 @@ export function LandXmlSource() {
           <CrsField
             id="landxml-crs"
             title={t("crsExplorer.title.sourceCrs")}
+            // EPSG only: a typed bare number is read as EPSG, so an ESRI system would go out under the wrong id.
+            constraint={{ authorities: ["EPSG"] }}
             value={sourceCrs}
             placeholder={t("addData.landxml.crsPlaceholder")}
             onChange={(value) => {

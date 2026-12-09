@@ -13846,7 +13846,6 @@
     "addFavoriteShort": "Add to favorites",
     "removeFavoriteShort": "Remove from favorites",
     "use": "Use {{id}}",
-    "notAccepted": "This field cannot take this kind of coordinate system.",
     "selectHint": "Select a coordinate system to see its details and where it applies.",
     "kind": {
       "geographic": "Geographic",

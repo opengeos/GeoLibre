@@ -112,6 +112,15 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
     [authoritiesKey],
   );
 
+  // The same rule as a value the list can depend on.
+  const stableConstraint = useMemo<CrsFieldConstraint>(
+    () => ({
+      kinds: kindsKey ? (kindsKey.split(",") as CrsRegistryKind[]) : undefined,
+      authorities: authoritiesKey ? (authoritiesKey.split(",") as CrsAuthority[]) : undefined,
+    }),
+    [kindsKey, authoritiesKey],
+  );
+
   // Each time the window opens: start clean and preselect the field's own system.
   useEffect(() => {
     if (!open) return;
@@ -144,13 +153,15 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
           : onlyRecent
             ? recent
             : null;
+    // The search ranks and applies the user's filters; what the field accepts is decided
+    // once, by crsFieldAccepts, so the list can never offer what Enter or Use would refuse.
     const found = searchCrsRegistry(registry, {
       text: query,
-      kinds: kindFilter === "all" ? allowedKinds : [kindFilter],
-      authorities: authorityFilter === "all" ? allowedAuthorities : [authorityFilter],
+      kinds: kindFilter === "all" ? undefined : [kindFilter],
+      authorities: authorityFilter === "all" ? undefined : [authorityFilter],
       onlyIds: restrict ? new Set(restrict) : undefined,
       coversPoint: coversCenter && mapCenter ? mapCenter : null,
-    });
+    }).filter((record) => crsFieldAccepts(record, stableConstraint));
     // Untyped, the recent list reads most recent first, not in registry order.
     if (onlyRecent && query.trim() === "") {
       found.sort((a, b) => recent.indexOf(a.id) - recent.indexOf(b.id));
@@ -159,8 +170,7 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
   }, [
     registry,
     query,
-    allowedKinds,
-    allowedAuthorities,
+    stableConstraint,
     kindFilter,
     authorityFilter,
     onlyFavorites,
@@ -208,7 +218,6 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
     };
   }, [selected]);
 
-  const accepts = selected ? crsFieldAccepts(selected, constraint) : false;
   const apply = (record: CrsRecord) => {
     if (!crsFieldAccepts(record, constraint)) return;
     addRecent(record.id);
@@ -502,15 +511,11 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
                   <Button
                     type="button"
                     size="sm"
-                    disabled={!accepts}
                     onClick={() => apply(selected)}
                   >
                     {t("crsExplorer.use", { id: selected.id })}
                   </Button>
                 </div>
-                {!accepts ? (
-                  <p className="text-xs text-muted-foreground">{t("crsExplorer.notAccepted")}</p>
-                ) : null}
               </>
             ) : (
               <p className="text-xs text-muted-foreground">{t("crsExplorer.selectHint")}</p>
