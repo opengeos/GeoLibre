@@ -4,6 +4,9 @@ import {
   rehydrateTimeSliderSources as rehydrateSources,
   provideTimeSliderRuntime,
   syncTimelineControl,
+  getTimelineRangeSnapshot,
+  hasTimelineRangeOverride,
+  resetTimelineRangeOverride,
 } from "../time-slider-state";
 export {
   TIME_SLIDER_SOURCE_KIND,
@@ -38,6 +41,7 @@ import {
   getTemporalLayerAdapter,
   isSelectorTimeBinding,
   nearestTimeIndex,
+  offerGranularity,
   resolveSelectorDisplayUnits,
   subscribeTemporalLayers,
   TIME_GRANULARITIES,
@@ -246,7 +250,9 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
     activeHost = null;
     clearAllCesiumGeoJsonRetryTimers();
     if (!timeSliderControl) return;
-    savedConfig = configBeforeRemoval.get(timeSliderControl) ?? timeSliderControl.getConfig();
+    savedConfig =
+      configBeforeRemoval.get(timeSliderControl) ??
+      withoutTimelineRangeOverride(timeSliderControl, timeSliderControl.getConfig());
     detachStoreSync?.();
     app.removeMapControl(timeSliderControl);
     timeSliderControl = null;
@@ -257,7 +263,9 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
     // A control its map already removed reports no sources; use its snapshot.
     const config =
       (timeSliderControl && configBeforeRemoval.get(timeSliderControl)) ??
-      timeSliderControl?.getConfig() ??
+      (timeSliderControl
+        ? withoutTimelineRangeOverride(timeSliderControl, timeSliderControl.getConfig())
+        : null) ??
       savedConfig;
     // Restore original `type: "cog"` on GPU/WASM COGs that the library
     // internally rewrote to `type: "mosaic"`, so a saved project keeps the
@@ -311,6 +319,7 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
     // (now empty) live state; keep that snapshot in step with what was applied.
     if (configBeforeRemoval.has(control)) configBeforeRemoval.set(control, nextConfig);
     activeTimeWindow = null;
+    resetTimelineRangeOverride();
     control.setConfig(nextConfig);
     refreshHistogramOverlay(control);
     setTimeout(() => syncStoreLayers(control), 0);
@@ -361,10 +370,28 @@ const configBeforeRemoval = new WeakMap<TimeSliderControl, TimeSliderConfig>();
  * @param control - A control about to be added to the map.
  * @returns The same control.
  */
+function withoutTimelineRangeOverride(
+  control: TimeSliderControl,
+  config: TimeSliderConfig,
+): TimeSliderConfig {
+  const snapshot = getTimelineRangeSnapshot(control);
+  if (!snapshot) return config;
+  return {
+    ...config,
+    startDate: snapshot.start,
+    endDate: snapshot.end,
+    interval: snapshot.interval ?? config.interval,
+    granularity: snapshot.granularity,
+    granularities: [...snapshot.granularities],
+    dates: snapshot.dates ? [...snapshot.dates] : undefined,
+    datesUrl: snapshot.datesUrl,
+  };
+}
+
 function rememberConfigOnRemove(control: TimeSliderControl): TimeSliderControl {
   const onRemove = control.onRemove.bind(control);
   control.onRemove = (...args: Parameters<TimeSliderControl["onRemove"]>) => {
-    configBeforeRemoval.set(control, control.getConfig());
+    configBeforeRemoval.set(control, withoutTimelineRangeOverride(control, control.getConfig()));
     onRemove(...args);
     // Release plugin timeline listeners from a control the map took down.
     syncTimelineControl();
@@ -562,9 +589,10 @@ export async function applyTimeSliderConfig(
     if (!activated || !timeSliderControl) return false;
   }
   const control = timeSliderControl;
-  const next = build(control.getConfig());
+  const next = build(withoutTimelineRangeOverride(control, control.getConfig()));
   savedConfig = next;
   if (configBeforeRemoval.has(control)) configBeforeRemoval.set(control, next);
+  resetTimelineRangeOverride();
   control.setConfig(next);
   if (next.collapsed === false) control.expand?.();
   setTimeout(() => syncStoreLayers(control), 0);
@@ -1276,7 +1304,11 @@ function reconcileBoundLayers(control: TimeSliderControl): void {
   const selectors = getSelectorLayers();
   const bound = getBoundLayers();
   const frames = getTimeOverlayFrames();
-  if (bound.length > 0 || selectors.length > 0 || frames.length > 0) {
+  if (hasTimelineRangeOverride()) {
+    // A plugin set the range (setTimelineRange) and holds it: leave the range,
+    // the stepping unit and the captured pre-binding range alone. They are
+    // reconciled once the override is released.
+  } else if (bound.length > 0 || selectors.length > 0 || frames.length > 0) {
     let min = Number.POSITIVE_INFINITY;
     let max = Number.NEGATIVE_INFINITY;
     let granularity: TimeGranularity =
@@ -1331,19 +1363,19 @@ function reconcileBoundLayers(control: TimeSliderControl): void {
       }
       lastBoundRangeKey = rangeKey;
       control.setRange(new Date(min), new Date(max), undefined, granularity);
-      const baseGranularities = preBindingRange?.granularities ??
-        control.getConfig().granularities ?? [...TIME_GRANULARITIES];
-      // The control snaps back to its first listed unit when the requested one
-      // is not offered, so hourly KML frames on the default year/month/day
-      // track would step a whole day and never advance (#2411). Offer the
-      // stepping unit the data needs alongside the existing ones.
-      control.setGranularities(
-        orderedDisplayUnits
-          ? orderedDisplayUnits
-          : baseGranularities.includes(granularity)
-            ? baseGranularities
-            : [granularity, ...baseGranularities],
-      );
+      if (!hasTimelineRangeOverride()) {
+        const baseGranularities = preBindingRange?.granularities ??
+          control.getConfig().granularities ?? [...TIME_GRANULARITIES];
+        // The control snaps back to its first listed unit when the requested one
+        // is not offered, so hourly KML frames on the default year/month/day
+        // track would step a whole day and never advance (#2411). Offer the
+        // stepping unit the data needs alongside the existing ones.
+        control.setGranularities(
+          orderedDisplayUnits
+            ? orderedDisplayUnits
+            : offerGranularity(baseGranularities, granularity),
+        );
+      }
     }
   } else {
     // The last binding/frame was removed: restore the pre-binding range so any
@@ -1355,7 +1387,7 @@ function reconcileBoundLayers(control: TimeSliderControl): void {
         undefined,
         preBindingRange.granularity,
       );
-      control.setGranularities(preBindingRange.granularities);
+      if (!hasTimelineRangeOverride()) control.setGranularities(preBindingRange.granularities);
     }
     preBindingRange = null;
     lastBoundRangeKey = null;
@@ -1395,6 +1427,7 @@ function attachBindingSync(control: TimeSliderControl): () => void {
   clearBoundFilterSchedule();
   lastBoundRangeKey = null;
   preBindingRange = null;
+  resetTimelineRangeOverride();
   activeTimeWindow = null;
   lastSliderDateMs = new Date(control.getConfig().currentDate).getTime();
   if (!Number.isFinite(lastSliderDateMs)) lastSliderDateMs = null;
@@ -1475,6 +1508,7 @@ function attachBindingSync(control: TimeSliderControl): () => void {
     appliedFilterKeys.clear();
     lastBoundRangeKey = null;
     preBindingRange = null;
+    resetTimelineRangeOverride();
     activeTimeWindow = null;
     lastSliderDateMs = null;
     syncingControlDateFromWindow = false;
@@ -2239,4 +2273,5 @@ provideTimeSliderRuntime({
   getActiveTimeSliderControl,
   getMountedTimeSliderControl,
   applyTimeSliderConfig,
+  reconcileTimelineRange: reconcileBoundLayers,
 });

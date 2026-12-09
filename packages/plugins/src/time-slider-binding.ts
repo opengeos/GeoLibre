@@ -257,11 +257,22 @@ export function detectValueKind(values: unknown[]): TimeValueKind {
 /**
  * Pick a sensible stepping granularity for a timeline that spans `spanMs`.
  *
+ * Each unit is used while the range holds a few hundred steps at most:
+ * `second` below 5 minutes (under 300 steps), `minute` below 2 hours (under 120),
+ * `hour` up to 2 days (48), `day` up to 120 days, `month` up to 3 years and
+ * `year` beyond. A zero, negative or non-finite span (a single instant) keeps
+ * the `hour` default.
+ *
  * @param spanMs - The data extent in milliseconds.
  * @returns The granularity to step the timeline by.
  */
 export function pickGranularity(spanMs: number): TimeGranularity {
-  const DAY = 86_400_000;
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+  const DAY = 24 * HOUR;
+  if (!Number.isFinite(spanMs) || spanMs <= 0) return "hour";
+  if (spanMs < 5 * MINUTE) return "second";
+  if (spanMs < 2 * HOUR) return "minute";
   if (spanMs <= 2 * DAY) return "hour";
   if (spanMs <= 120 * DAY) return "day";
   if (spanMs <= 3 * 365 * DAY) return "month";

@@ -1096,7 +1096,8 @@ export interface GeoLibreAppAPI {
   /**
    * The Time Slider's current position, range, granularity and play state, or
    * null while the Time Slider dock is not open. Values are plain copies; mutate
-   * the timeline with {@link setTimelineTime} and {@link setTimelinePlaying}.
+   * the timeline with {@link setTimelineTime}, {@link setTimelinePlaying},
+   * {@link setTimelineRange} and {@link setTimelineGranularity}.
    * Typed optional for forward-compatibility, so call it with optional chaining.
    */
   getTimelineState?: () => GeoLibreTimelineState | null;
@@ -1125,6 +1126,44 @@ export interface GeoLibreAppAPI {
    * forward-compatibility.
    */
   setTimelinePlaying?: (playing: boolean) => boolean;
+  /**
+   * Set the Time Slider's range, and optionally its step unit and size, for
+   * example to step sub-hour data. `granularity` defaults to a unit derived from
+   * the span ("second" below 5 minutes, "minute" below 2 hours, then "hour",
+   * "day", "month", "year"); the dock offers it if it does not yet. `interval`
+   * is a positive integer number of units per step.
+   *
+   * The range is held for your plugin: the dock does not recompute it from
+   * bound layers or time-overlay frames until you call
+   * {@link clearTimelineRange}, another plugin calls this, or your plugin
+   * deactivates; then the previous range returns and bound layers apply again.
+   * Fires {@link onTimelineChange} like any other change. Returns false,
+   * changing nothing, when the dock is not open, after deactivation, or when the
+   * request is invalid (bad date, `start` not before `end`, unknown unit,
+   * non-integer `interval`). Does not open the dock. Typed optional for
+   * forward-compatibility.
+   */
+  setTimelineRange?: (range: {
+    start: Date;
+    end: Date;
+    granularity?: "second" | "minute" | "hour" | "day" | "month" | "year";
+    interval?: number;
+  }) => boolean;
+  /**
+   * Release the range your plugin holds with {@link setTimelineRange}, restoring
+   * the range the dock had before. Returns true when there was one to release.
+   * Typed optional for forward-compatibility.
+   */
+  clearTimelineRange?: () => boolean;
+  /**
+   * Change the Time Slider's step unit ("second", "minute", "hour", "day",
+   * "month" or "year"), offering it if the dock does not yet. Like a click on
+   * the dock's own unit pills, the change is not held against later changes to
+   * bound layers (unless a range is held with {@link setTimelineRange}). Returns
+   * false when the dock is not open, after deactivation, or for an unknown unit.
+   * Does not open the dock. Typed optional for forward-compatibility.
+   */
+  setTimelineGranularity?: (granularity: GeoLibreTimelineState["granularity"]) => boolean;
   getActiveBasemap: () => string;
   /**
    * The style layer ids the active basemap contributes, in paint order.

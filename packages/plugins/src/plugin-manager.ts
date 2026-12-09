@@ -8,7 +8,7 @@ import {
   getAssistantToolOwnerScope,
   unregisterAssistantToolsByOwner,
 } from "./assistant-tool-registry";
-import { unsubscribeTimelineByOwner } from "./time-slider-state";
+import { releaseTimelineRangeByOwner, unsubscribeTimelineByOwner } from "./time-slider-state";
 import { unregisterFileHandlersByOwner } from "./file-handler-registry";
 import { releasePluginDeckLayers } from "./plugin-deck-layer-release";
 import { unregisterFloatingPanelsByOwner } from "./floating-panel-registry";
@@ -40,15 +40,16 @@ const ownedMapProtocols = new Map<string, Set<() => void>>();
  */
 function releaseOwnedRegistrations(id: string): void {
   // First, before any panel `onClose` hook below can run plugin code: a
-  // protocol registered from there belongs to a newer activation.
+  // protocol or timeline registration from there belongs to a newer activation.
   for (const dispose of ownedMapProtocols.get(id) ?? []) dispose();
+  unsubscribeTimelineByOwner(id);
+  releaseTimelineRangeByOwner(id);
   unregisterAssistantToolsByOwner(id);
   unregisterMenuContributionsByOwner(id);
   unregisterFileHandlersByOwner(id);
   unregisterToolbarMenusByOwner(id);
   unregisterRightPanelsByOwner(id);
   unregisterFloatingPanelsByOwner(id);
-  unsubscribeTimelineByOwner(id);
   releasePluginDeckLayers(id);
 }
 
@@ -92,7 +93,10 @@ export class PluginManager {
     const scoped = scopeAppToPlugin(app, id, {
       ...options,
       pluginName: plugin?.name,
-      isLive: () => this.activating.has(id) || this.active.has(id),
+      isLive: () =>
+        this.plugins.get(id) === plugin &&
+        this.activationGenerations.get(id) === generation &&
+        (this.activating.has(id) || this.active.has(id)),
       canAddControl: () =>
         this.plugins.get(id) === plugin &&
         (app.getMapRenderer?.() ?? "maplibre") === renderer &&
@@ -483,6 +487,7 @@ export class PluginManager {
     try {
       activated = plugin.activate(scopedApp);
     } catch (error) {
+      this.activating.delete(id);
       releaseOwnedRegistrations(id);
       this.clearUrlParameters(id, app, true);
       restoreDisplaced();
@@ -936,6 +941,7 @@ export class PluginManager {
           `[GeoLibre] Plugin '${id}' threw while activating during project restore.`,
           error,
         );
+        this.activating.delete(id);
         releaseOwnedRegistrations(id);
         this.clearUrlParameters(id, app, true);
         continue;
@@ -1065,6 +1071,9 @@ function scopeAppToPlugin(
     !app.onTimelineChange &&
     !app.setTimelineTime &&
     !app.setTimelinePlaying &&
+    !app.setTimelineRange &&
+    !app.clearTimelineRange &&
+    !app.setTimelineGranularity &&
     !app.setDeckLayers &&
     !app.registerMapProtocol
   )
@@ -1105,6 +1114,24 @@ function scopeAppToPlugin(
   if (app.setTimelinePlaying) {
     const setPlaying = app.setTimelinePlaying;
     scoped.setTimelinePlaying = (playing) => (isLive?.() === false ? false : setPlaying(playing));
+  }
+  if (app.setTimelineRange) {
+    // Same host-side owner injection as onTimelineChange: the host holds the
+    // range for this plugin and releases it when the plugin deactivates.
+    const setRange = app.setTimelineRange as (
+      range: Parameters<NonNullable<GeoLibreAppAPI["setTimelineRange"]>>[0],
+      ownerPluginId: string,
+    ) => boolean;
+    scoped.setTimelineRange = (range) => (isLive?.() === false ? false : setRange(range, pluginId));
+  }
+  if (app.clearTimelineRange) {
+    const clearRange = app.clearTimelineRange as (ownerPluginId: string) => boolean;
+    scoped.clearTimelineRange = () => (isLive?.() === false ? false : clearRange(pluginId));
+  }
+  if (app.setTimelineGranularity) {
+    const setUnit = app.setTimelineGranularity;
+    scoped.setTimelineGranularity = (granularity) =>
+      isLive?.() === false ? false : setUnit(granularity);
   }
   if (app.onTimelineChange) {
     // Same host-side owner injection as registerToolbarMenu, so the host can
