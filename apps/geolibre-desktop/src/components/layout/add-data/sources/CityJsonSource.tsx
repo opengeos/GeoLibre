@@ -29,8 +29,8 @@ interface SelectedCityJson {
   model: CityJsonModel;
   /** The texture images, when the source is a ZIP. */
   images?: CityTextureImages;
-  /** The file as read, to read it again under another appearance theme. */
-  raw: string | Uint8Array;
+  /** The file as read, kept only when it has themes to read it again under. */
+  raw?: string | Uint8Array;
 }
 
 /**
@@ -75,7 +75,7 @@ export function CityJsonSource() {
 
   // The theme colors and textures the faces as they are read: read the file again.
   const handleThemeChange = async (value: string) => {
-    if (!selectedFile) return;
+    if (!selectedFile?.raw) return;
     source.setError(null);
     const previous = theme;
     setTheme(value);
@@ -87,7 +87,7 @@ export function CityJsonSource() {
         selectedFile.raw,
         value === "" ? undefined : selectedFile.model.themes?.[Number(value)],
       );
-      setSelectedFile({ ...selectedFile, ...read });
+      setSelectedFile((current) => (current ? { ...current, ...read } : current));
     } catch (error) {
       // The model on hand is still the previous theme's.
       setTheme(previous);
@@ -128,7 +128,11 @@ export function CityJsonSource() {
       const read = await readRaw(raw);
       // A CRS typed for the previous file doesn't apply to this one.
       if (selectedFile) setSourceCrs("");
-      setSelectedFile({ path: result.path, raw, ...read });
+      setSelectedFile({
+        path: result.path,
+        ...(read.model.themes ? { raw } : {}),
+        ...read,
+      });
       source.setLayerName((current) =>
         current.trim() && current !== defaultName
           ? current
@@ -176,9 +180,8 @@ export function CityJsonSource() {
       }
       throw error;
     }
-    if (isZipData(bytes)) return { path, raw: bytes, ...(await readCityArchive(bytes, t)) };
-    const raw = new TextDecoder().decode(bytes);
-    return { path, raw, model: await readCityModel(raw, t) };
+    if (isZipData(bytes)) return { path, ...(await readCityArchive(bytes, t)) };
+    return { path, model: await readCityModel(new TextDecoder().decode(bytes), t) };
   };
 
   const addCityModel = async (signal: AbortSignal) => {
