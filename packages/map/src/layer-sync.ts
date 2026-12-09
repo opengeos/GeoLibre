@@ -727,7 +727,7 @@ function syncWaybackExternalRasterLayer(
   );
 }
 
-function isBasemapControlRasterLayer(layer: GeoLibreLayer): boolean {
+export function isBasemapControlRasterLayer(layer: GeoLibreLayer): boolean {
   return (
     layer.type === "raster" &&
     layer.metadata.sourceKind === "maplibre-basemap-control" &&

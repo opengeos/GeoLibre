@@ -33,6 +33,7 @@ import {
   sourceId,
 } from "./geojson-loader";
 import {
+  isBasemapControlRasterLayer,
   mbtilesStyleLayerIds,
   removeLayerFromMap,
   syncLayer,
@@ -677,18 +678,69 @@ export class MapController {
   private applyBasemapVisibility(): void {
     if (!this.isStyleReady() || !this.map) return;
     const map = this.map;
+    const occludedExtrusions = this.getOccludedExtrusionIds();
 
     for (const layer of this.getBasemapStyleLayers()) {
       try {
+        const visible =
+          this.basemapVisible &&
+          !(layer.type === "fill-extrusion" && occludedExtrusions.has(layer.id));
         map.setLayoutProperty(
           layer.id,
           "visibility",
-          this.basemapVisible ? "visible" : "none",
+          visible ? "visible" : "none",
         );
       } catch {
         // Some third-party custom style layers may not expose layout properties.
       }
     }
+  }
+
+  // A basemap raster drawn above the vector basemap's fill-extrusion layers
+  // (e.g. building-3d) covers them visually — MapLibre's opaquePassCutoff
+  // skips them for the opaque pass — but their geometry still writes depth,
+  // so any 3D layer drawn later is clipped by that hidden depth (#3874).
+  // Recomputed on every sync, so the extrusions return as soon as the raster
+  // is hidden, moved below them, or removed.
+  private getOccludedExtrusionIds(): Set<string> {
+    const occluded = new Set<string>();
+    if (!this.isStyleReady() || !this.map) return occluded;
+
+    // Only fully opaque, visible basemap-control rasters count as occluders:
+    // a translucent or partial-coverage user raster must not hide buildings.
+    const opaqueRasters = new Set<string>();
+    for (const layer of this.syncedLayers) {
+      if (
+        !isBasemapControlRasterLayer(layer) ||
+        !layer.visible ||
+        layer.opacity < 1
+      ) {
+        continue;
+      }
+      const nativeLayerIds = layer.metadata.nativeLayerIds;
+      if (Array.isArray(nativeLayerIds)) {
+        for (const id of nativeLayerIds) {
+          if (typeof id === "string") opaqueRasters.add(id);
+        }
+      }
+    }
+    if (opaqueRasters.size === 0) return occluded;
+
+    const styleLayers = this.map.getStyle().layers ?? [];
+    let rasterAbove = false;
+    for (let i = styleLayers.length - 1; i >= 0; i -= 1) {
+      const styleLayer = styleLayers[i];
+      if (styleLayer.type === "fill-extrusion" && rasterAbove) {
+        occluded.add(styleLayer.id);
+      }
+      if (styleLayer.type === "raster" && opaqueRasters.has(styleLayer.id)) {
+        const layout = styleLayer.layout as
+          | { visibility?: string }
+          | undefined;
+        if (layout?.visibility !== "none") rasterAbove = true;
+      }
+    }
+    return occluded;
   }
 
   private applyBasemapOpacity(): void {

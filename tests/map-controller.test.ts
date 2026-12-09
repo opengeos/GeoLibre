@@ -448,6 +448,99 @@ describe("MapController basemap controls", () => {
     assert.ok(set);
     assert.equal(set.args[2], 0.4);
   });
+
+  // #3874: an opaque raster basemap above the vector basemap's fill-extrusion
+  // layers covers them visually but not their depth, which clips later 3D
+  // layers. The controller must hide those extrusions while the raster sits
+  // above them, and bring them back once it does not.
+  const basemapRaster = (id: string): GeoLibreLayer =>
+    rasterLayer(id, {
+      metadata: {
+        sourceKind: "maplibre-basemap-control",
+        externalNativeLayer: true,
+        nativeLayerIds: [id],
+        sourceIds: [`${id}-source`],
+      },
+    });
+
+  const addStyleLayer = (
+    fake: FakeMap,
+    id: string,
+    type: string,
+    beforeId?: string,
+  ) => {
+    fake.layers.set(id, { id, type, paint: {}, layout: {} });
+    if (beforeId) fake.order.splice(fake.order.indexOf(beforeId), 0, id);
+    else fake.order.push(id);
+  };
+
+  const visibilityOf = (fake: FakeMap, id: string): unknown => {
+    const call = fake.calls.findLast(
+      (c) =>
+        c.method === "setLayoutProperty" &&
+        c.args[0] === id &&
+        c.args[1] === "visibility",
+    );
+    return call?.args[2];
+  };
+
+  it("hides basemap extrusions under an opaque raster basemap", () => {
+    const { map, fake } = makeFakeMap(["basemap-bg"]);
+    addStyleLayer(fake, "building-3d", "fill-extrusion");
+    const controller = controllerWith(map);
+
+    controller.syncLayers([basemapRaster("osm-standard")]);
+
+    // No beforeId → the raster lands on top of the extrusion.
+    assert.deepEqual(fake.order, [
+      "basemap-bg",
+      "building-3d",
+      "osm-standard",
+    ]);
+    assert.equal(visibilityOf(fake, "building-3d"), "none");
+    assert.equal(visibilityOf(fake, "basemap-bg"), "visible");
+  });
+
+  it("restores basemap extrusions when the raster basemap is removed", () => {
+    const { map, fake } = makeFakeMap(["basemap-bg"]);
+    addStyleLayer(fake, "building-3d", "fill-extrusion");
+    const controller = controllerWith(map);
+
+    controller.syncLayers([basemapRaster("osm-standard")]);
+    assert.equal(visibilityOf(fake, "building-3d"), "none");
+
+    controller.syncLayers([]);
+    assert.equal(visibilityOf(fake, "building-3d"), "visible");
+  });
+
+  it("keeps extrusions visible when the raster sits below them", () => {
+    const { map, fake } = makeFakeMap(["basemap-bg"]);
+    addStyleLayer(fake, "building-3d", "fill-extrusion");
+    const controller = controllerWith(map);
+    const raster = basemapRaster("osm-standard");
+    // Basemaps panel before_id → the raster is inserted under the extrusion.
+    raster.beforeId = "building-3d";
+
+    controller.syncLayers([raster]);
+
+    assert.ok(
+      fake.order.indexOf("osm-standard") < fake.order.indexOf("building-3d"),
+      "raster below extrusion",
+    );
+    assert.equal(visibilityOf(fake, "building-3d"), "visible");
+  });
+
+  it("keeps extrusions visible under a translucent raster basemap", () => {
+    const { map, fake } = makeFakeMap(["basemap-bg"]);
+    addStyleLayer(fake, "building-3d", "fill-extrusion");
+    const controller = controllerWith(map);
+    const raster = basemapRaster("osm-standard");
+    raster.opacity = 0.5;
+
+    controller.syncLayers([raster]);
+
+    assert.equal(visibilityOf(fake, "building-3d"), "visible");
+  });
 });
 
 describe("MapController camera and query helpers", () => {
