@@ -14,6 +14,7 @@ import {
 import { detectGeometryProfile, type MapEngine } from "@geolibre/map";
 import {
   VECTOR_TOOLS,
+  WORKER_VECTOR_TOOL_IDS,
   getVectorTool,
   resolveVectorRerun,
   runAlgorithmInBackground,
@@ -255,11 +256,12 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
     setLog((prev) => [...prev, message]);
   }, []);
 
+  const supportsBatchOnlyLayers = engine !== "client" || WORKER_VECTOR_TOOL_IDS.has(tool.id);
   const layerOptions = useCallback(
     (filter?: GeometryFamily[]) =>
       layers.filter((layer) => {
         if (layer.type !== "geojson") return false;
-        const batch = resolveLayerGeoArrow(layer);
+        const batch = supportsBatchOnlyLayers ? resolveLayerGeoArrow(layer) : undefined;
         if (!layer.geojson && !batch) return false;
         if (!filter?.length) return true;
         if (batch && !layer.geojson) {
@@ -273,7 +275,7 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
             (family === "polygon" && profile.hasPolygon),
         );
       }),
-    [layers],
+    [layers, supportsBatchOnlyLayers],
   );
 
   // Attribute-field names per layer, memoized on the layer set (and the dialog

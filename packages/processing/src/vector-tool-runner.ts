@@ -15,7 +15,9 @@
 import type { Feature, FeatureCollection } from "geojson";
 import {
   getActiveEllipsoid,
+  hasMixedCoordinateDimensions,
   isGeoArrowBatch,
+  materializeLayerGeoJson,
   resolveLayerGeoArrow,
 } from "@geolibre/core/worker-safe";
 import type { ProcessingAlgorithm, ProcessingContext, ResultLayerOptions } from "./types";
@@ -26,7 +28,11 @@ import {
   type VectorToolWorkerMessage,
   type VectorToolWorkerRequest,
 } from "./vector-tool-protocol";
-import { WORKER_VECTOR_TOOL_IDS, WORKER_VECTOR_TOOLS } from "./vector-tool-worker-tools";
+import {
+  GEOARROW_NATIVE_WORKER_TOOL_IDS,
+  WORKER_VECTOR_TOOL_IDS,
+  WORKER_VECTOR_TOOLS,
+} from "./vector-tool-worker-tools";
 
 export { WORKER_VECTOR_TOOL_IDS };
 
@@ -53,7 +59,7 @@ export function canRunVectorToolOnWorker(tool: ProcessingAlgorithm): boolean {
  * A layer is included when its id is a parameter value, or an element of an
  * array-valued parameter (the `layers` multi-select).
  */
-function referencedLayers(ctx: ProcessingContext): VectorToolWorkerLayer[] {
+function referencedLayers(ctx: ProcessingContext, toolId: string): VectorToolWorkerLayer[] {
   const ids = new Set<string>();
   for (const value of Object.values(ctx.parameters)) {
     if (typeof value === "string") ids.add(value);
@@ -61,22 +67,56 @@ function referencedLayers(ctx: ProcessingContext): VectorToolWorkerLayer[] {
       for (const item of value) if (typeof item === "string") ids.add(item);
     }
   }
+  const prefersGeoArrow = GEOARROW_NATIVE_WORKER_TOOL_IDS.has(toolId);
   return ctx.layers
     .filter((layer) => ids.has(layer.id))
     .map((layer) => {
       const { id, name, type, geojson } = layer;
       const rawBatch = resolveLayerGeoArrow(layer);
-      const geoarrow =
-        rawBatch &&
-        isGeoArrowBatch(rawBatch) &&
-        (!geojson || rawBatch.featureCount === geojson.features.length)
-          ? rawBatch
-          : undefined;
-      if (geoarrow) {
-        return { id, name, type, geoarrow };
+      const validBatch = rawBatch && isGeoArrowBatch(rawBatch) ? rawBatch : undefined;
+      if (validBatch) {
+        if (!geojson) {
+          // GeoArrow-only layer (datasetId or inline geoarrow without GeoJSON):
+          // always ship the compact typed arrays rather than materializing on
+          // the main thread. Non-native tools materialize inside the worker.
+          return { id, name, type, geoarrow: validBatch };
+        }
+        // Only drop inline GeoJSON when the target tool consumes GeoArrow
+        // natively and the batch represents the GeoJSON losslessly (avoiding
+        // mixed 2D/3D zero-padding differences).
+        if (
+          prefersGeoArrow &&
+          validBatch.featureCount === geojson.features.length &&
+          (validBatch.coordDimensions === 2 || !hasMixedCoordinateDimensions(geojson))
+        ) {
+          return { id, name, type, geoarrow: validBatch };
+        }
       }
       return { id, name, type, geojson };
     });
+}
+
+/**
+ * When running a non-native worker tool inline (no Worker / post-failed),
+ * lazily materialize any GeoArrow-only layers so direct `layer.geojson` readers
+ * (e.g. `merge-layers`, joins, local network) behave identically to the worker.
+ */
+function prepareInlineContext(tool: ProcessingAlgorithm, ctx: ProcessingContext): ProcessingContext {
+  if (
+    !WORKER_VECTOR_TOOL_IDS.has(tool.id) ||
+    GEOARROW_NATIVE_WORKER_TOOL_IDS.has(tool.id)
+  ) {
+    return ctx;
+  }
+  let changed = false;
+  const layers = ctx.layers.map((layer) => {
+    if (layer.geojson || !resolveLayerGeoArrow(layer)) return layer;
+    const materialized = materializeLayerGeoJson(layer);
+    if (!materialized) return layer;
+    changed = true;
+    return { ...layer, geojson: materialized };
+  });
+  return changed ? { ...ctx, layers } : ctx;
 }
 
 function spawnWorker(): Worker {
@@ -377,7 +417,7 @@ export async function runAlgorithmInBackground(
   ctx: ProcessingContext,
 ): Promise<void> {
   if (!canRunVectorToolOnWorker(tool)) {
-    await tool.run(ctx);
+    await tool.run(prepareInlineContext(tool, ctx));
     return;
   }
   if (ctx.signal?.aborted) throw abortError();
@@ -387,6 +427,6 @@ export async function runAlgorithmInBackground(
     viewportBounds: ctx.viewportBounds?.() ?? null,
     ellipsoidId: getActiveEllipsoid().id,
   };
-  const outcome = await runOnWorker(referencedLayers(ctx), run, ctx, tool.name);
-  if (outcome === "post-failed") await tool.run(ctx);
+  const outcome = await runOnWorker(referencedLayers(ctx, tool.id), run, ctx, tool.name);
+  if (outcome === "post-failed") await tool.run(prepareInlineContext(tool, ctx));
 }

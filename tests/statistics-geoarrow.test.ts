@@ -137,6 +137,7 @@ function squareFeature(
 
 function richPointCollection(): FeatureCollection {
   const features: Feature[] = [];
+  const baseEpochSec = 1_738_368_000; // 2025-02-01T00:00:00Z (fits in int32)
   for (let i = 0; i < 24; i++) {
     const lon = (i % 6) * 0.02;
     const lat = Math.floor(i / 6) * 0.02;
@@ -148,9 +149,14 @@ function richPointCollection(): FeatureCollection {
         x: i + 1,
         y: 2.5 * (i + 1) + (i % 5) * 0.75,
         w: i === 5 ? null : (i % 4) + 1,
+        // float64 weight column containing negative values (must be skipped by kernel-density)
+        signedW: i === 5 ? null : i % 5 === 0 ? -2.5 : (i % 4) + 0.5,
         numStr: i === 7 ? "" : String(10 + i),
         flag: i % 2 === 0,
         ts: `2025-02-0${day}`,
+        // Numeric epoch-seconds columns: int32 and float64
+        tsSec: baseEpochSec + (day - 1) * 86_400,
+        tsSecFloat: baseEpochSec + (day - 1) * 86_400 + 0.5,
         label: i % 3 === 0 ? "alpha" : "beta",
       },
       geometry: { type: "Point", coordinates: [lon, lat] },
@@ -266,6 +272,46 @@ describe("GeoArrowBatch spatial statistics parity", () => {
       });
     }
   }
+
+  it("skips negative float64 weights in kernel-density and converts int32/float64 epoch-second timestamps in emerging-hot-spot", async () => {
+    const columnarLayer = makeGeoArrowLayer("pts", "Points", fc, "columnar");
+    const cols = columnarLayer.geoarrow?.columns;
+    assert.ok(cols);
+    assert.equal(cols.columns[cols.names.indexOf("signedW")]?.kind, "float64");
+    assert.equal(cols.columns[cols.names.indexOf("tsSec")]?.kind, "int32");
+    assert.equal(cols.columns[cols.names.indexOf("tsSecFloat")]?.kind, "float64");
+
+    const jsonLayer = makeGeoJsonLayer("pts", "Points", fc);
+    const kdeParams = { layer: "pts", weightField: "signedW", bandwidth: 4, cellSize: 1.5 };
+    const expectedKde = await runTool(kernelDensityTool, [jsonLayer], kdeParams);
+    // i = 0, 10, 15, 20 have negative weights (-2.5) and are skipped; i = 5 is null (weight 0).
+    assert.ok(expectedKde.logs.some((line) => line.includes("(20 points)")));
+
+    for (const mode of ["columnar", "rows", "dataset"] as const) {
+      const arrowLayer = makeGeoArrowLayer("pts", "Points", fc, mode);
+      const actualKde = await runTool(kernelDensityTool, [arrowLayer], kdeParams);
+      assert.deepEqual(actualKde, expectedKde, `kernel-density negative float64 weights (${mode})`);
+    }
+
+    for (const timeField of ["tsSec", "tsSecFloat"] as const) {
+      const ehsParams = {
+        layer: "pts",
+        timeField,
+        weightField: "signedW",
+        cellSize: 3,
+        timeStep: 1,
+        timeStepUnit: "days",
+        confidence: "95",
+      };
+      const expectedEhs = await runTool(emergingHotSpotTool, [jsonLayer], ehsParams);
+      assert.equal(expectedEhs.results.length, 1);
+      for (const mode of ["columnar", "rows", "dataset"] as const) {
+        const arrowLayer = makeGeoArrowLayer("pts", "Points", fc, mode);
+        const actualEhs = await runTool(emergingHotSpotTool, [arrowLayer], ehsParams);
+        assert.deepEqual(actualEhs, expectedEhs, `emerging-hot-spot ${timeField} (${mode})`);
+      }
+    }
+  });
 
   it("covers all 12 registered STATISTICS_TOOLS", () => {
     const testedIds = new Set([
@@ -384,6 +430,44 @@ describe("GeoArrowBatch spatial statistics parity", () => {
       k: 2,
     });
     assert.deepEqual(actualPure, expectedPure);
+
+    // MultiPolygon with an empty first part and two unequal squares falls back
+    // to Turf's vertex centroid [6.5, 1.5], matching the GeoJSON path.
+    const emptyFirstMulti: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { v: 1 },
+          geometry: {
+            type: "MultiPolygon",
+            coordinates: [
+              [],
+              [
+                [
+                  [0, 0],
+                  [2, 0],
+                  [2, 2],
+                  [0, 2],
+                  [0, 0],
+                ],
+              ],
+              [
+                [
+                  [10, 0],
+                  [14, 0],
+                  [14, 4],
+                  [10, 4],
+                  [10, 0],
+                ],
+              ],
+            ],
+          },
+        },
+      ],
+    };
+    const emptyFirstBatch = featureCollectionToGeoArrow(emptyFirstMulti, { columnar: true })!;
+    assert.deepEqual(geoArrowFeatureCoord(emptyFirstBatch, 0), [6.5, 1.5]);
   });
 
   it("handles MultiPoint, LineString, MultiLineString, 3D coords, and invalid lat on GeoArrowBatch", async () => {
@@ -590,6 +674,31 @@ describe("GeoArrowBatch polygon overlay parity", () => {
       assert.deepEqual(jsonXArrow, expected);
     });
   }
+
+  it("excludes null-geometry rows from columnar intersection field-collision checks", async () => {
+    const withNullGeom: FeatureCollection<Geometry | null> = {
+      type: "FeatureCollection",
+      features: [
+        { type: "Feature", properties: { Name: "ghost" }, geometry: null },
+        squareFeature(0, 0, 2, 2, { v: 1 }),
+      ],
+    };
+    const ov: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [squareFeature(1, 1, 3, 3, { Name: "keep-unrenamed" })],
+    };
+    const tool = getVectorTool("intersection")!;
+    const jsonIn = makeGeoJsonLayer("in", "Input", withNullGeom as FeatureCollection);
+    const jsonOv = makeGeoJsonLayer("ov", "Overlay", ov);
+    const arrowIn = makeGeoArrowLayer("in", "Input", withNullGeom as FeatureCollection, "columnar");
+    const arrowOv = makeGeoArrowLayer("ov", "Overlay", ov, "columnar");
+
+    const expected = await runTool(tool, [jsonIn, jsonOv], { layer: "in", overlay: "ov" });
+    const actual = await runTool(tool, [arrowIn, arrowOv], { layer: "in", overlay: "ov" });
+    assert.deepEqual(actual, expected);
+    assert.equal(actual.results[0].geojson.features[0].properties?.Name, "keep-unrenamed");
+    assert.equal(actual.results[0].geojson.features[0].properties?.Name_right, undefined);
+  });
 
   it("rejects non-polygon GeoArrowBatch inputs cleanly in O(1)", async () => {
     const ptsLayer = makeGeoArrowLayer("pts", "Points", richPointCollection(), "columnar");

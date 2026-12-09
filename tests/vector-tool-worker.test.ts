@@ -437,6 +437,61 @@ describe("runAlgorithmInBackground", () => {
       disposeVectorToolWorker();
     }
   });
+
+  it("keeps merge-layers working for hybrid and GeoArrow-only layers in the worker", async () => {
+    const mergeTool = getVectorTool("merge-layers")!;
+    const ptsBatch = featureCollectionToGeoArrow(POINTS.geojson!, { columnar: true })!;
+    const hybridLayer: GeoLibreLayer = { ...POINTS, geoarrow: ptsBatch };
+    const batchOnlyLayer: GeoLibreLayer = { ...POINTS, geojson: undefined, geoarrow: ptsBatch };
+    const params = { layers: ["pts", "pts2"], addSourceField: true };
+
+    const direct = recordingContext(params, [POINTS, POINTS_2]);
+    await mergeTool.run(direct.ctx);
+
+    installFakeWorker();
+    const fromHybrid = recordingContext(params, [hybridLayer, POINTS_2]);
+    await runAlgorithmInBackground(mergeTool, fromHybrid.ctx);
+    assert.deepEqual(fromHybrid.calls, direct.calls);
+
+    const fromBatchOnly = recordingContext(params, [batchOnlyLayer, POINTS_2]);
+    await runAlgorithmInBackground(mergeTool, fromBatchOnly.ctx);
+    assert.deepEqual(fromBatchOnly.calls, direct.calls);
+  });
+
+  it("preserves mixed 2D/3D coordinates when a hybrid layer has both GeoJSON and GeoArrow", async () => {
+    const mixedFc: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { kind: "two" },
+          geometry: { type: "Point", coordinates: [1, 2] },
+        },
+        {
+          type: "Feature",
+          properties: { kind: "three" },
+          geometry: { type: "Point", coordinates: [3, 4, 5] },
+        },
+      ],
+    };
+    const mixedBatch = featureCollectionToGeoArrow(mixedFc, { columnar: true })!;
+    const hybridMixed: GeoLibreLayer = {
+      ...layer("mixed", mixedFc.features),
+      geoarrow: mixedBatch,
+    };
+    const selectTool = getVectorTool("select-by-value")!;
+    const params = { layer: "mixed", field: "kind", operator: "eq", value: "two" };
+
+    const direct = recordingContext(params, [hybridMixed]);
+    await selectTool.run(direct.ctx);
+
+    installFakeWorker();
+    const workerRun = recordingContext(params, [hybridMixed]);
+    await runAlgorithmInBackground(selectTool, workerRun.ctx);
+    assert.deepEqual(workerRun.calls, direct.calls);
+    const added = workerRun.calls.find((c) => c[0] === "addResultLayer")?.[2] as FeatureCollection;
+    assert.deepEqual(added.features[0].geometry, { type: "Point", coordinates: [1, 2] });
+  });
   // A small street grid with ids, one-way-free, and a turn table that
   // prohibits one turn, so the worker run exercises the turn-rule path too.
   const streets = layer(

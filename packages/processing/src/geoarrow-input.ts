@@ -8,6 +8,7 @@ import {
   getGeoArrowFeature,
   getGeoArrowFeatureProperties,
   getGeoArrowFieldNames,
+  hasMixedCoordinateDimensions,
   isColumnValueValid,
   isGeoArrowBatch,
   resolveLayerGeoArrow,
@@ -35,7 +36,9 @@ export function resolveLayerVectorSource(
   const geoarrow =
     rawBatch &&
     isGeoArrowBatch(rawBatch) &&
-    (!layer.geojson || rawBatch.featureCount === layer.geojson.features.length)
+    (!layer.geojson ||
+      (rawBatch.featureCount === layer.geojson.features.length &&
+        (rawBatch.coordDimensions === 2 || !hasMixedCoordinateDimensions(layer.geojson))))
       ? rawBatch
       : undefined;
   if (geoarrow) {
@@ -129,26 +132,12 @@ export function createGeoArrowNumericReader(
     const col = findGeoArrowColumn(batch, field);
     if (!col) return () => undefinedVal;
     switch (col.kind) {
-      case "int32": {
-        const { values, nulls, omitNulls } = col;
-        if (!nulls) return (i) => values[i];
-        const nullVal = omitNulls ? undefinedVal : parser(null);
-        return (i) => (isColumnValueValid(nulls, i) ? values[i] : nullVal);
-      }
+      case "int32":
       case "float64": {
         const { values, nulls, omitNulls } = col;
-        if (!nulls) {
-          return (i) => {
-            const v = values[i];
-            return Number.isFinite(v) ? v : null;
-          };
-        }
+        if (!nulls) return (i) => parser(values[i]);
         const nullVal = omitNulls ? undefinedVal : parser(null);
-        return (i) => {
-          if (!isColumnValueValid(nulls, i)) return nullVal;
-          const v = values[i];
-          return Number.isFinite(v) ? v : null;
-        };
+        return (i) => (isColumnValueValid(nulls, i) ? parser(values[i]) : nullVal);
       }
       case "bool": {
         const { values, nulls, omitNulls } = col;
@@ -304,6 +293,7 @@ function geoArrowPolygonalCentroid(
   if (pEnd <= pStart) return null;
 
   let nonEmptyPolygons = 0;
+  let hasEmptyPart = false;
   let totalArea = 0;
   let weightedX = 0;
   let weightedY = 0;
@@ -311,6 +301,11 @@ function geoArrowPolygonalCentroid(
   for (let p = pStart; p < pEnd; p++) {
     const rStart = geomOffsets[p];
     const rEnd = geomOffsets[p + 1];
+    if (rEnd <= rStart || ringOffsets[rStart + 1] <= ringOffsets[rStart]) {
+      // Mirrors polygonCentroid throwing on an empty part or empty outer ring
+      // and falling back to Turf's vertex centroid in statistics-tools.ts.
+      hasEmptyPart = true;
+    }
     let partRingIndex = 0;
     let originX = 0;
     let originY = 0;
@@ -330,40 +325,44 @@ function geoArrowPolygonalCentroid(
         originY = coordinates[firstOffset + 1];
       }
 
-      let twiceArea = 0;
-      let x = 0;
-      let y = 0;
-      for (let v = vStart; v < vEnd; v++) {
-        const next = v + 1 < vEnd ? v + 1 : vStart;
-        const o0 = v * dim;
-        const o1 = next * dim;
-        const x0 = coordinates[o0] - originX;
-        const y0 = coordinates[o0 + 1] - originY;
-        const x1 = coordinates[o1] - originX;
-        const y1 = coordinates[o1 + 1] - originY;
-        const cross = x0 * y1 - x1 * y0;
-        twiceArea += cross;
-        x += (x0 + x1) * cross;
-        y += (y0 + y1) * cross;
+      if (!hasEmptyPart) {
+        let twiceArea = 0;
+        let x = 0;
+        let y = 0;
+        for (let v = vStart; v < vEnd; v++) {
+          const next = v + 1 < vEnd ? v + 1 : vStart;
+          const o0 = v * dim;
+          const o1 = next * dim;
+          const x0 = coordinates[o0] - originX;
+          const y0 = coordinates[o0 + 1] - originY;
+          const x1 = coordinates[o1] - originX;
+          const y1 = coordinates[o1 + 1] - originY;
+          const cross = x0 * y1 - x1 * y0;
+          twiceArea += cross;
+          x += (x0 + x1) * cross;
+          y += (y0 + y1) * cross;
+        }
+        const weight = (partRingIndex === 0 ? 1 : -1) * Math.sign(twiceArea);
+        signedArea += (weight * twiceArea) / 2;
+        sumX += (weight * x) / 6;
+        sumY += (weight * y) / 6;
       }
-      const weight = (partRingIndex === 0 ? 1 : -1) * Math.sign(twiceArea);
-      signedArea += (weight * twiceArea) / 2;
-      sumX += (weight * x) / 6;
-      sumY += (weight * y) / 6;
       partRingIndex++;
     }
 
     if (partRingIndex > 0) {
       nonEmptyPolygons++;
-      totalArea += signedArea;
-      weightedX += originX * signedArea + sumX;
-      weightedY += originY * signedArea + sumY;
+      if (!hasEmptyPart) {
+        totalArea += signedArea;
+        weightedX += originX * signedArea + sumX;
+        weightedY += originY * signedArea + sumY;
+      }
     }
   }
 
   if (nonEmptyPolygons === 0) return null;
 
-  if (Math.abs(totalArea) > 0) {
+  if (!hasEmptyPart && Math.abs(totalArea) > 0) {
     const lon = weightedX / totalArea;
     const lat = weightedY / totalArea;
     if (isLonLat([lon, lat])) return [lon, lat];
@@ -727,7 +726,37 @@ export function geoArrowPolygonPropertyKeys(
   batch: GeoArrowBatch,
   indices: Int32Array,
 ): string[] {
-  if (batch.columns) return getGeoArrowFieldNames(batch);
+  if (indices.length === 0) return [];
+  if (batch.columns) {
+    if (indices.length === batch.featureCount) {
+      return getGeoArrowFieldNames(batch);
+    }
+    const { names, columns } = batch.columns;
+    const keys: string[] = [];
+    for (let c = 0; c < names.length; c++) {
+      const col = columns[c];
+      let present = false;
+      if (col.kind === "string" || col.kind === "json") {
+        for (let k = 0; k < indices.length; k++) {
+          if (col.values[indices[k]] !== undefined) {
+            present = true;
+            break;
+          }
+        }
+      } else if (!col.omitNulls || !col.nulls) {
+        present = true;
+      } else {
+        for (let k = 0; k < indices.length; k++) {
+          if (isColumnValueValid(col.nulls, indices[k])) {
+            present = true;
+            break;
+          }
+        }
+      }
+      if (present) keys.push(names[c]);
+    }
+    return keys;
+  }
   if (!batch.properties) return [];
   const keys = new Set<string>();
   for (let k = 0; k < indices.length; k++) {
