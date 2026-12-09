@@ -680,12 +680,21 @@ function placeInstances(reading: Reading): void {
 }
 
 /** Whether surface data gives faces a color or an image: a theme without any is no choice. */
-function drawsSomething(kind: string, element: Element): boolean {
+function drawsSomething(
+  kind: string,
+  element: Element,
+  byId: ReadonlyMap<string, Element>,
+): boolean {
   if (isBackOnly(element)) return false;
   if (kind === "ParameterizedTexture") return !!childText(element, "imageURI");
   return (
     kind === "X3DMaterial" &&
-    numbers(childText(element, "diffuseColor") ?? "0.8 0.8 0.8")?.length === 3
+    numbers(childText(element, "diffuseColor") ?? "0.8 0.8 0.8")?.length === 3 &&
+    // A material colors the targets it names that the file holds.
+    childrenOf(element).some(
+      (part) =>
+        nameOf(part) === "target" && byId.has((part.textContent ?? "").trim().replace(/^#/, "")),
+    )
   );
 }
 
@@ -721,7 +730,7 @@ function surfaceData(
       const data = linked ?? childrenOf(member)[0];
       if (!data) continue;
       const kind = nameOf(data);
-      if (drawsSomething(kind, data)) themes.add(theme);
+      if (drawsSomething(kind, data, byId)) themes.add(theme);
       const list = found.get(kind) ?? [];
       list.push({ theme, element: data });
       found.set(kind, list);

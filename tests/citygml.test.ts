@@ -377,6 +377,15 @@ describe("parseCityGml", () => {
       parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof") + back)).themes,
       undefined,
     );
+    // Nor is a material whose targets the file doesn't hold.
+    assert.equal(
+      parseCityGml(
+        model(
+          BUILDING + material("summer", "1 0 0", "roof") + material("lost", "0 0 1", "nowhere"),
+        ),
+      ).themes,
+      undefined,
+    );
     // One theme is not a choice.
     assert.equal(
       parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof"))).themes,
