@@ -182,6 +182,24 @@ describe("CrsExplorerDialog", () => {
     assert.ok(screen.getByRole("button", { name: "Use EPSG:3857" }));
   });
 
+  it("lets Enter act on the row the user moved to, not on the typed code", () => {
+    // 31160 shares the prefix, so it is the second row under "3116".
+    const withPrefixHit: CrsRegistryDocument = {
+      ...doc,
+      crs: [...doc.crs, [0, 31160, 1, 0, 0, "Synthetic prefix hit"] as const],
+    };
+    const { chosen } = renderDialog({ registry: buildCrsRegistry(withPrefixHit) });
+    type("3116");
+    fireEvent.keyDown(search(), { key: "ArrowDown" });
+    fireEvent.keyDown(search(), { key: "Enter" });
+    assert.equal(chosen.length, 0);
+    fireEvent.keyDown(search(), { key: "Enter" });
+    assert.deepEqual(
+      chosen.map((record) => record.id),
+      ["EPSG:31160"],
+    );
+  });
+
   it("ignores Enter that confirms an input-method candidate", () => {
     const { chosen } = renderDialog();
     type("esri:102100");

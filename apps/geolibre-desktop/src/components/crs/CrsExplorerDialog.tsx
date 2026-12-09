@@ -255,12 +255,14 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
       setActiveIndex(Math.max(safeActive - 1, 0));
     } else if (event.key === "Enter") {
       event.preventDefault();
-      // A complete code applies straight away, the way the field's own box would.
       const direct = registry ? crsRecordFor(registry, query) : undefined;
-      if (direct) {
-        // A complete id the field refuses must not fall through to a fuzzy row.
-        if (crsFieldAccepts(direct, constraint)) apply(direct);
-      } else activate(records[safeActive]);
+      const highlighted = records[safeActive];
+      // A complete id the field refuses must not fall through to a fuzzy row.
+      if (direct && !crsFieldAccepts(direct, constraint)) return;
+      // A complete code applies straight away, the way the field's own box would, unless
+      // the user moved the highlight to another row or the filters hide that system.
+      if (direct && highlighted?.id === direct.id) apply(direct);
+      else activate(highlighted);
     }
   };
 

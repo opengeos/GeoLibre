@@ -34,7 +34,6 @@ export function useCrsLists() {
         refresh();
       }
     };
-    refresh();
     window.addEventListener(CRS_LISTS_CHANGED_EVENT, refresh);
     window.addEventListener("storage", onStorage);
     return () => {
