@@ -176,7 +176,7 @@ describe("CrsExplorerDialog", () => {
     const { chosen } = renderDialog();
     type("esri:102100");
     fireEvent.keyDown(search(), { key: "Enter", isComposing: true });
-    assert.deepEqual(chosen, []);
+    assert.equal(chosen.length, 0);
     fireEvent.keyDown(search(), { key: "Enter" });
     assert.deepEqual(
       chosen.map((record) => record.id),
