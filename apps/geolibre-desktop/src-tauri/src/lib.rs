@@ -37,7 +37,9 @@ mod gnss_ble {
     }
 
     #[tauri::command]
-    pub async fn gnss_ble_scan(_duration_ms: Option<u64>) -> Result<serde_json::Value, GnssNativeError> {
+    pub async fn gnss_ble_scan(
+        _duration_ms: Option<u64>,
+    ) -> Result<serde_json::Value, GnssNativeError> {
         Err(GnssNativeError::new("UNAVAILABLE", UNAVAILABLE))
     }
 
@@ -114,6 +116,7 @@ mod port_reclaim;
 mod process_lifetime;
 mod project_launch;
 mod remote_download;
+mod s3_media_protocol;
 #[cfg(test)]
 mod test_support;
 #[cfg(not(feature = "mas"))]
@@ -301,6 +304,7 @@ pub fn run() {
         .manage(plugin_http::PluginHttpRequests::default())
         .manage(remote_download::RemoteDownloads::default())
         .manage(local_media_protocol::LocalMediaPools::default())
+        .manage(s3_media_protocol::S3MediaRegistry::default())
         .manage(offline_package_commands::NativeOfflinePackages::default())
         .register_asynchronous_uri_scheme_protocol("mbtiles", |ctx, request, responder| {
             local_media_protocol::handle_mbtiles_protocol(
@@ -338,6 +342,13 @@ pub fn run() {
         })
         .register_asynchronous_uri_scheme_protocol("local-vector", |ctx, request, responder| {
             local_vector_tiles::handle_local_vector_protocol(
+                ctx.app_handle().clone(),
+                request,
+                responder,
+            );
+        })
+        .register_asynchronous_uri_scheme_protocol("geolibre-s3", |ctx, request, responder| {
+            s3_media_protocol::handle_s3_media_protocol(
                 ctx.app_handle().clone(),
                 request,
                 responder,
@@ -473,6 +484,9 @@ pub fn run() {
             aws_credentials::aws_resolve_credentials,
             aws_credentials::aws_sso_login_start,
             aws_credentials::aws_sso_login_poll,
+            s3_media_protocol::register_s3_media_object,
+            s3_media_protocol::revoke_s3_media_object,
+            s3_media_protocol::clear_s3_media_objects,
             plugins_io::install_external_plugin_archive,
             plugins_io::list_installed_plugin_archives,
             plugins_io::uninstall_external_plugin_archive,

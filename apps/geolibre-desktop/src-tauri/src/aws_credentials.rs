@@ -39,20 +39,35 @@ const MAX_PENDING_LOGINS: usize = 4;
 const MAX_ROLE_CHAIN: usize = 5;
 const DEFAULT_STS_REGION: &str = "us-east-1";
 
-/// Resolved credentials returned to the webview.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+/// Resolved credentials returned to the webview or kept inside Rust.
+#[derive(Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AwsResolvedCredentials {
-    access_key_id: String,
-    secret_access_key: String,
+    pub(crate) access_key_id: String,
+    pub(crate) secret_access_key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    session_token: Option<String>,
+    pub(crate) session_token: Option<String>,
     /// Epoch milliseconds, for temporary credentials.
     #[serde(skip_serializing_if = "Option::is_none")]
-    expiration: Option<i64>,
+    pub(crate) expiration: Option<i64>,
     /// The profile's (or environment's) default region.
     #[serde(skip_serializing_if = "Option::is_none")]
-    region: Option<String>,
+    pub(crate) region: Option<String>,
+}
+
+impl std::fmt::Debug for AwsResolvedCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AwsResolvedCredentials")
+            .field("access_key_id", &self.access_key_id)
+            .field("secret_access_key", &"[REDACTED]")
+            .field(
+                "session_token",
+                &self.session_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("expiration", &self.expiration)
+            .field("region", &self.region)
+            .finish()
+    }
 }
 
 /// One profile from the shared config files, for the connection picker.
@@ -1097,22 +1112,36 @@ pub async fn aws_list_profiles() -> Result<Vec<AwsProfileSummary>, String> {
 
 /// Resolves credentials from `source` (`profile` or `environment`). An empty
 /// profile name means `AWS_PROFILE`, else `default`.
-/// Access keys typed into Settings, for a `keys` connection that assumes a role.
-#[derive(Debug, Deserialize)]
+/// Access keys typed into Settings, for a `keys` connection that assumes a role
+/// or registers an object with the native S3 protocol.
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AwsKeysInput {
-    access_key_id: String,
-    secret_access_key: String,
-    session_token: Option<String>,
+    pub(crate) access_key_id: String,
+    pub(crate) secret_access_key: String,
+    pub(crate) session_token: Option<String>,
+}
+
+impl std::fmt::Debug for AwsKeysInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AwsKeysInput")
+            .field("access_key_id", &self.access_key_id)
+            .field("secret_access_key", &"[REDACTED]")
+            .field(
+                "session_token",
+                &self.session_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// A role to assume on top of the source's credentials.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AwsRoleInput {
-    role_arn: String,
-    external_id: Option<String>,
-    session_name: Option<String>,
+    pub(crate) role_arn: String,
+    pub(crate) external_id: Option<String>,
+    pub(crate) session_name: Option<String>,
 }
 
 fn resolve_source(
@@ -1152,6 +1181,40 @@ fn resolve_source(
 }
 
 /// Resolves credentials from `source` (`profile`, `environment`, `instance`,
+/// or `keys` with `keys`), then assumes `role` on top when one is given.
+pub(crate) fn resolve_credentials_blocking(
+    source: &str,
+    profile: Option<String>,
+    keys: Option<AwsKeysInput>,
+    role: Option<AwsRoleInput>,
+    region: Option<String>,
+) -> Result<AwsResolvedCredentials, String> {
+    let base = resolve_source(source, profile, keys)?;
+    let Some(role) = role.filter(|role| !role.role_arn.trim().is_empty()) else {
+        return Ok(base);
+    };
+    let sts_region = region
+        .filter(|value| validate_region(value).is_ok())
+        .or_else(|| {
+            base.region
+                .clone()
+                .filter(|value| validate_region(value).is_ok())
+        })
+        .unwrap_or_else(|| DEFAULT_STS_REGION.to_string());
+    aws_sts::assume_role(
+        &base.as_role_credentials(),
+        &AssumeRoleOptions {
+            role_arn: role.role_arn.trim(),
+            external_id: role.external_id.as_deref(),
+            session_name: role.session_name.as_deref(),
+            duration_seconds: None,
+            region: &sts_region,
+        },
+    )
+    .map(|assumed| AwsResolvedCredentials::from(assumed).with_region(base.region))
+}
+
+/// Resolves credentials from `source` (`profile`, `environment`, `instance`,
 /// or `keys` with `keys`), then assumes `role` on top when one is given. An
 /// empty profile name means `AWS_PROFILE`, else `default`.
 #[tauri::command]
@@ -1163,29 +1226,7 @@ pub async fn aws_resolve_credentials(
     region: Option<String>,
 ) -> Result<AwsResolvedCredentials, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let base = resolve_source(&source, profile, keys)?;
-        let Some(role) = role.filter(|role| !role.role_arn.trim().is_empty()) else {
-            return Ok(base);
-        };
-        let sts_region = region
-            .filter(|value| validate_region(value).is_ok())
-            .or_else(|| {
-                base.region
-                    .clone()
-                    .filter(|value| validate_region(value).is_ok())
-            })
-            .unwrap_or_else(|| DEFAULT_STS_REGION.to_string());
-        aws_sts::assume_role(
-            &base.as_role_credentials(),
-            &AssumeRoleOptions {
-                role_arn: role.role_arn.trim(),
-                external_id: role.external_id.as_deref(),
-                session_name: role.session_name.as_deref(),
-                duration_seconds: None,
-                region: &sts_region,
-            },
-        )
-        .map(|assumed| AwsResolvedCredentials::from(assumed).with_region(base.region))
+        resolve_credentials_blocking(&source, profile, keys, role, region)
     })
     .await
     .map_err(|error| error.to_string())?

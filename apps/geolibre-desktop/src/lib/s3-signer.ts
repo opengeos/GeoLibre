@@ -18,6 +18,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { abortReason, untilAborted } from "./abortable";
 import { isTauri } from "./is-tauri";
+import type { NativeMediaPlatform } from "./local-media-url";
 import {
   isS3ConnectionComplete,
   matchS3Connection,
@@ -25,6 +26,12 @@ import {
   presignLifetimeSeconds,
   type S3Connection,
 } from "./s3-connections";
+import {
+  buildS3MediaRegistrationRequest,
+  clearS3MediaObjects,
+  registerS3MediaObject,
+  type S3MediaInvokeFn,
+} from "./tauri-s3-media";
 
 /** How long a presigned read URL lives when the credentials do not expire sooner. */
 const PRESIGN_SECONDS = 12 * 60 * 60;
@@ -178,6 +185,9 @@ export function clearS3SignerCaches(): void {
   credentialCache.clear();
   signedUrlCache.clear();
   failedRegionProbes.clear();
+  if (isTauri()) {
+    void clearS3MediaObjects().catch(() => undefined);
+  }
 }
 
 async function fetchText(
@@ -309,6 +319,15 @@ function rememberSignedUrl(key: string, signed: S3SignedUrl): void {
   signedUrlCache.set(key, signed);
 }
 
+export interface CreateS3SignerOptions {
+  /** Override whether object reads use Tauri's native `geolibre-s3` protocol. Defaults to `isTauri()`. */
+  useNativeProtocol?: boolean;
+  /** Injectable Tauri `invoke` function for tests. */
+  invokeFn?: S3MediaInvokeFn;
+  /** Platform override for formatting native `geolibre-s3` URLs in tests. */
+  platform?: NativeMediaPlatform;
+}
+
 /**
  * Builds the signer over a live view of the configured connections.
  *
@@ -318,7 +337,11 @@ function rememberSignedUrl(key: string, signed: S3SignedUrl): void {
 export function createS3Signer(
   getConnections: () => readonly S3Connection[],
   defaultLocation?: { get(): string; set(location: string): void },
+  options?: CreateS3SignerOptions,
 ): S3UrlSigner {
+  const shouldUseNativeProtocol = () => options?.useNativeProtocol ?? isTauri();
+  const invokeOptions = options?.invokeFn ? { invokeFn: options.invokeFn } : undefined;
+
   const presignOnce = async (
     request: S3PresignRequest,
     signal?: AbortSignal,
@@ -327,6 +350,59 @@ export function createS3Signer(
       ? (getConnections().find((candidate) => candidate.id === request.connectionId) ?? null)
       : matchS3Connection(getConnections(), request.bucket);
     if (!connection) return null;
+
+    const hasQuery = Boolean(request.query && Object.keys(request.query).length > 0);
+    const isObjectRead = Boolean(request.bucket && request.key && !hasQuery);
+    const useNativeForRead =
+      shouldUseNativeProtocol() &&
+      isObjectRead &&
+      (connection.source !== "anonymous" || Boolean(connection.endpoint.trim()));
+
+    if (useNativeForRead) {
+      if (connection.source !== "anonymous" && !isS3ConnectionComplete(connection)) {
+        throw new Error(
+          connection.source === "keys" && !connection.secretAccessKey
+            ? `S3 connection "${connection.name}" has no access key.`
+            : `S3 connection "${connection.name}" has an invalid role ARN.`,
+        );
+      }
+      if (request.key.split("/").some((segment) => segment === "." || segment === "..")) {
+        throw new Error(
+          `S3 object key has a "." or ".." segment a URL cannot address: ${request.key}`,
+        );
+      }
+      const generation = cacheGeneration;
+      const key = cacheKey(connection, request);
+      const cached = key ? signedUrlCache.get(key) : undefined;
+      if (cached && cached.expiresAt - EXPIRY_MARGIN_MS > Date.now()) return cached;
+
+      if (signal?.aborted) throw abortReason(signal);
+      const knownRegion =
+        request.region ||
+        connection.region ||
+        bucketRegions.get(regionKey(connection, request.bucket));
+      const payload = buildS3MediaRegistrationRequest(connection, {
+        bucket: request.bucket,
+        key: request.key,
+        ...(knownRegion ? { region: knownRegion } : {}),
+        ttlSecs: PRESIGN_SECONDS,
+      });
+      const registered = await untilAborted(
+        registerS3MediaObject(payload, {
+          platform: options?.platform,
+          invokeFn: options?.invokeFn,
+        }),
+        signal,
+      );
+      if (signal?.aborted) throw abortReason(signal);
+      const signed: S3SignedUrl = {
+        href: registered.url,
+        expiresAt: registered.expiresAtMs,
+      };
+      if (key && generation === cacheGeneration) rememberSignedUrl(key, signed);
+      return signed;
+    }
+
     if (connection.source === "anonymous") {
       const href = s3ObjectHttpsUrl(
         { bucket: request.bucket, key: request.key },
@@ -393,6 +469,9 @@ export function createS3Signer(
       const prefix = `${connection.id}\u0000`;
       for (const key of [...signedUrlCache.keys()]) {
         if (key.startsWith(prefix)) signedUrlCache.delete(key);
+      }
+      if (shouldUseNativeProtocol()) {
+        void clearS3MediaObjects(connection.id, invokeOptions).catch(() => undefined);
       }
       // A probe signed with the refused credentials may have failed for that
       // reason alone, so let the next read probe again.
