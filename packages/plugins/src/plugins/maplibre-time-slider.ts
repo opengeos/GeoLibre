@@ -1363,17 +1363,19 @@ function reconcileBoundLayers(control: TimeSliderControl): void {
       }
       lastBoundRangeKey = rangeKey;
       control.setRange(new Date(min), new Date(max), undefined, granularity);
-      const baseGranularities = preBindingRange?.granularities ??
-        control.getConfig().granularities ?? [...TIME_GRANULARITIES];
-      // The control snaps back to its first listed unit when the requested one
-      // is not offered, so hourly KML frames on the default year/month/day
-      // track would step a whole day and never advance (#2411). Offer the
-      // stepping unit the data needs alongside the existing ones.
-      control.setGranularities(
-        orderedDisplayUnits
-          ? orderedDisplayUnits
-          : offerGranularity(baseGranularities, granularity),
-      );
+      if (!hasTimelineRangeOverride()) {
+        const baseGranularities = preBindingRange?.granularities ??
+          control.getConfig().granularities ?? [...TIME_GRANULARITIES];
+        // The control snaps back to its first listed unit when the requested one
+        // is not offered, so hourly KML frames on the default year/month/day
+        // track would step a whole day and never advance (#2411). Offer the
+        // stepping unit the data needs alongside the existing ones.
+        control.setGranularities(
+          orderedDisplayUnits
+            ? orderedDisplayUnits
+            : offerGranularity(baseGranularities, granularity),
+        );
+      }
     }
   } else {
     // The last binding/frame was removed: restore the pre-binding range so any
@@ -1385,7 +1387,7 @@ function reconcileBoundLayers(control: TimeSliderControl): void {
         undefined,
         preBindingRange.granularity,
       );
-      control.setGranularities(preBindingRange.granularities);
+      if (!hasTimelineRangeOverride()) control.setGranularities(preBindingRange.granularities);
     }
     preBindingRange = null;
     lastBoundRangeKey = null;

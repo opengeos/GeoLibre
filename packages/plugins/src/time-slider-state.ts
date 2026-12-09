@@ -104,6 +104,18 @@ export function setTimelinePlaying(playing: boolean): boolean {
 const isGranularity = (value: unknown): value is TimeGranularity =>
   ALL_TIME_GRANULARITIES.includes(value as TimeGranularity);
 
+// Upper bound on one granularity unit in milliseconds, used to reject an
+// interval so large that stepping from `start` or `end` overflows JS `Date`.
+const MAX_DATE_MS = 8.64e15;
+const UNIT_UPPER_MS: Record<TimeGranularity, number> = {
+  second: 1_000,
+  minute: 60_000,
+  hour: 3_600_000,
+  day: 86_400_000,
+  month: 31 * 86_400_000,
+  year: 366 * 86_400_000,
+};
+
 /** Pre-override range fields captured before a plugin calls {@link setTimelineRange}. */
 export interface TimelineRangeSnapshot {
   start: string;
@@ -200,6 +212,15 @@ export function setTimelineRange(range: TimelineRangeRequest, ownerPluginId?: st
   if (!isGranularity(granularity)) return false;
   const { interval } = range;
   if (interval !== undefined && !(Number.isInteger(interval) && interval > 0)) return false;
+  const step = interval ?? 1;
+  const stepSpanMs = step * UNIT_UPPER_MS[granularity];
+  if (
+    !Number.isFinite(stepSpanMs) ||
+    Math.abs(start) + stepSpanMs > MAX_DATE_MS ||
+    Math.abs(end) + stepSpanMs > MAX_DATE_MS
+  ) {
+    return false;
+  }
   const config = control.getConfig();
   const inheritedSnapshot =
     rangeOverride && rangeOverride.control === control
@@ -235,13 +256,13 @@ export function setTimelineRange(range: TimelineRangeRequest, ownerPluginId?: st
   // `setRange` only clips the date list instead of establishing a continuous range.
   if (config.dates?.length && typeof control.setDates === "function") {
     control.setDates(null);
-    if (rangeOverride !== override || getTimelineControl() !== control) return true;
+    if (rangeOverride !== override || getTimelineControl() !== control) return false;
   }
   control.setGranularities(
     offerGranularity(control.getConfig().granularities ?? TIME_GRANULARITIES, granularity),
   );
-  if (rangeOverride !== override || getTimelineControl() !== control) return true;
-  control.setRange(new Date(start), new Date(end), interval, granularity);
+  if (rangeOverride !== override || getTimelineControl() !== control) return false;
+  control.setRange(new Date(start), new Date(end), step, granularity);
   return true;
 }
 
@@ -261,8 +282,19 @@ export function clearTimelineRange(ownerPluginId?: string): boolean {
   // The dock that held it may be gone (closed, or replaced by a project load).
   if (getTimelineControl() !== held.control) return true;
   const { control, snapshot } = held;
-  const superseded = () => rangeOverride !== null || getTimelineControl() !== control;
-  restoringSnapshot = { control, snapshot };
+  const restore = { control, snapshot };
+  let aborted = false;
+  const superseded = () => {
+    if (
+      rangeOverride !== null ||
+      restoringSnapshot !== restore ||
+      getTimelineControl() !== control
+    ) {
+      aborted = true;
+    }
+    return aborted;
+  };
+  restoringSnapshot = restore;
   try {
     if (snapshot.datesUrl && typeof control.setConfig === "function") {
       // `setDates` clears `datesUrl`; `setConfig` restores both the explicit date
@@ -308,12 +340,11 @@ export function clearTimelineRange(ownerPluginId?: string): boolean {
         control.setRange(snapshot.start, snapshot.end, snapshot.interval, snapshot.granularity);
       }
     }
+    superseded();
   } finally {
-    if (restoringSnapshot?.control === control && restoringSnapshot.snapshot === snapshot) {
-      restoringSnapshot = null;
-    }
+    if (restoringSnapshot === restore) restoringSnapshot = null;
   }
-  if (superseded()) return true;
+  if (aborted) return true;
   runtime?.reconcileTimelineRange?.(control);
   return true;
 }

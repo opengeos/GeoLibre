@@ -487,6 +487,7 @@ export class PluginManager {
     try {
       activated = plugin.activate(scopedApp);
     } catch (error) {
+      this.activating.delete(id);
       releaseOwnedRegistrations(id);
       this.clearUrlParameters(id, app, true);
       restoreDisplaced();
@@ -940,6 +941,7 @@ export class PluginManager {
           `[GeoLibre] Plugin '${id}' threw while activating during project restore.`,
           error,
         );
+        this.activating.delete(id);
         releaseOwnedRegistrations(id);
         this.clearUrlParameters(id, app, true);
         continue;

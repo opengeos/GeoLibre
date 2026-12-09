@@ -198,6 +198,12 @@ describe("setTimelineRange", () => {
     assert.equal(control!.config.granularity, "second");
     assert.equal(control!.config.interval, 15);
     assert.deepEqual(control!.config.granularities.slice(0, 3), ["second", "minute", "hour"]);
+    // Omitting interval resets the step size to 1 rather than keeping 15.
+    assert.equal(
+      setTimelineRange(range("2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z")),
+      true,
+    );
+    assert.equal(control!.config.interval, 1);
   });
 
   it("rejects invalid requests without touching the dock", () => {
@@ -210,6 +216,10 @@ describe("setTimelineRange", () => {
     assert.equal(setTimelineRange({ ...ok, granularity: "week" as never }), false);
     assert.equal(setTimelineRange({ ...ok, interval: 0 }), false);
     assert.equal(setTimelineRange({ ...ok, interval: 1.5 }), false);
+    assert.equal(
+      setTimelineRange({ ...ok, granularity: "second", interval: Number.MAX_SAFE_INTEGER }),
+      false,
+    );
     assert.equal(setTimelineRange(null as never), false);
     assert.deepEqual(control!.calls, []);
     assert.equal(hasTimelineRangeOverride(), false);
@@ -607,6 +617,26 @@ describe("ordinal date lists and reentrant release", () => {
       assert.ok(control!.config.granularities.includes("second"));
       assert.equal(clearTimelineRange("plugin-a"), false);
       assert.equal(clearTimelineRange("plugin-b"), true);
+    } finally {
+      stop();
+    }
+  });
+
+  it("stops restoration if an in-place config replacement clears the hold mid-restore", () => {
+    open(new FakeControl());
+    setTimelineRange(range("2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z"), "plugin-a");
+    let replaced = false;
+    const stop = subscribeTimeline(() => {
+      if (replaced) return;
+      replaced = true;
+      resetTimelineRangeOverride();
+      control!.setGranularities(["second", "minute", "hour", "day"]);
+      control!.setGranularity("second");
+    });
+    try {
+      assert.equal(clearTimelineRange("plugin-a"), true);
+      assert.equal(control!.config.granularity, "second");
+      assert.ok(control!.config.granularities.includes("second"));
     } finally {
       stop();
     }
