@@ -2,6 +2,7 @@ import {
   applyGroupEffects,
   applyStoryLayerOpacity,
   type GeoLibreLayer,
+  type LayerGroup,
   styleValue,
   useAppStore,
 } from "@geolibre/core";
@@ -120,8 +121,9 @@ async function runEnsureDeckVizOverlay(app: GeoLibreAppAPI): Promise<void> {
     // `ui.storymapLayerOpacity`), so those fades rebuild the overlay too.
     if (
       state.layers !== previous.layers ||
-      // A group's visibility and opacity fold into its layers.
-      state.layerGroups !== previous.layerGroups ||
+      // Only what a group changes in its layers: collapsing or renaming a
+      // folder draws nothing different.
+      !sameRenderGroups(state.layerGroups, previous.layerGroups) ||
       // 3D elevation layers draw their own selection highlight.
       ((state.selectedLayerId !== previous.selectedLayerId ||
         state.selectedFeatureId !== previous.selectedFeatureId ||
@@ -174,23 +176,39 @@ function syncViewListeners(target: ViewListenerMap | null): void {
   target?.on("moveend", handleViewChange);
 }
 
+/** Whether two group lists draw the same: the fields `applyGroupEffects` reads. */
+function sameRenderGroups(a: readonly LayerGroup[], b: readonly LayerGroup[]): boolean {
+  return (
+    a === b ||
+    (a.length === b.length &&
+      a.every((group, index) => {
+        const other = b[index];
+        return (
+          group.id === other.id &&
+          group.visible === other.visible &&
+          group.opacity === other.opacity &&
+          group.parentId === other.parentId
+        );
+      }))
+  );
+}
+
 function renderDeckVizLayers(): void {
   if (!deckGL || !appRef) return;
 
   const state = useAppStore.getState();
   // Fold the active story presentation's fades into each layer's opacity so
   // diagrams and 3D geometry follow a chapter like the MapLibre layers do
-  // (discussion #2326). Untouched layers keep their identity, so the
-  // FeatureCollection-keyed atlas/elevation caches still hit; with no fades
-  // recorded (the common case, including every animation frame outside a
-  // presentation) the store array is used as-is rather than copied.
+  // (discussion #2326). Groups fold in first and the chapter's opacity then
+  // replaces the result, as the MapLibre layers do. Untouched layers keep their
+  // identity, so the FeatureCollection-keyed atlas/elevation caches still hit,
+  // although the arrays are copied while any group exists or a story is fading.
   const storyOpacity = state.ui.storymapLayerOpacity;
-  const storyLayers =
+  const groupedLayers = applyGroupEffects(state.layers, state.layerGroups);
+  const storeLayers =
     Object.keys(storyOpacity).length === 0
-      ? state.layers
-      : state.layers.map((layer) => applyStoryLayerOpacity(layer, storyOpacity));
-  // A hidden or faded group hides or fades the layers inside it.
-  const storeLayers = applyGroupEffects(storyLayers, state.layerGroups);
+      ? groupedLayers
+      : groupedLayers.map((layer) => applyStoryLayerOpacity(layer, storyOpacity));
   // A hidden or fully faded layer has nothing to draw, so it is left out of
   // every decision below: it must not keep the animation loop, the Mercator
   // projection, or the diagram view listeners alive on its own.

@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 import { strToU8, zipSync } from "fflate";
 import type { TFunction } from "i18next";
-import { importCityJsonDrops } from "../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add";
+import {
+  addCityLayers,
+  importCityJsonDrops,
+} from "../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add";
 import { CITYJSON_MAX_BYTES } from "../apps/geolibre-desktop/src/lib/cityjson";
 import { useNotificationStore } from "../apps/geolibre-desktop/src/lib/notify";
-import { useAppStore } from "../packages/core/src";
+import { useAppStore, type GeoLibreLayer } from "../packages/core/src";
 
 const t = ((key: string) => key) as unknown as TFunction;
 
@@ -170,5 +173,32 @@ describe("a city model with several layers", () => {
     assert.equal(layers.length, 1);
     assert.equal(layerGroups.length, 0);
     assert.equal(layers[0].groupId, undefined);
+  });
+
+  it("keeps a model added into a group inside that group's block", () => {
+    const layer = (id: string): GeoLibreLayer => ({
+      id,
+      name: id,
+      type: "geojson",
+      source: { type: "geojson" },
+      visible: true,
+      opacity: 1,
+      style: {},
+      metadata: {},
+    });
+    const store = useAppStore.getState();
+    store.addLayer(layer("a"));
+    store.addLayer(layer("b"));
+    const target = store.addLayerGroup("target", ["a"]);
+    // `b` is ungrouped and sits after the target group's only layer.
+    const add = (item: GeoLibreLayer) => useAppStore.getState().addLayer(item);
+    addCityLayers([layer("x"), layer("y")], "town", add, target);
+    const { layers, layerGroups } = useAppStore.getState();
+    const model = layerGroups.find((group) => group.name === "town");
+    assert.equal(model?.parentId, target);
+    const order = layers.map((item) => item.id);
+    const inside = ["a", "x", "y"].map((id) => order.indexOf(id)).sort((p, q) => p - q);
+    assert.equal(inside[2] - inside[0], 2, `the target group's layers are contiguous: ${order}`);
+    assert.ok(order.indexOf("b") < inside[0] || order.indexOf("b") > inside[2]);
   });
 });

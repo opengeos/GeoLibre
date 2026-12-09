@@ -173,6 +173,9 @@ export function addCityLayers(
   const store = useAppStore.getState();
   const ids = layers.map((layer) => layer.id);
   if (ids.length > 1) {
+    // Into the target group first, so the model sits inside its block of the
+    // panel and no unrelated layer ends up between it and the group's header.
+    if (targetGroupId) store.moveLayersToGroup(ids, targetGroupId, beforeLayer);
     const groupId = store.addLayerGroup(name, ids);
     if (targetGroupId) store.moveLayerGroupToGroup(groupId, targetGroupId);
     return groupId;
