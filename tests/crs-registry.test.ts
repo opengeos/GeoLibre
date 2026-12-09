@@ -215,6 +215,16 @@ describe("crsFieldAccepts", () => {
     assert.equal(crsFieldAccepts(projected, { kinds: ["projected"] }), true);
     assert.equal(crsFieldAccepts(projected, { kinds: [] }), true);
   });
+
+  it("refuses another registry than the field reads, even for a typed id", () => {
+    const esri = registry.byId.get("ESRI:102100")!;
+    const epsg = registry.byId.get("EPSG:3857")!;
+    assert.equal(crsFieldAccepts(esri, { authorities: ["EPSG"] }), false);
+    assert.equal(crsFieldAccepts(epsg, { authorities: ["EPSG"] }), true);
+    assert.equal(crsFieldAccepts(esri, { authorities: [] }), true);
+    assert.equal(crsFieldAccepts(esri, { kinds: ["projected"], authorities: ["ESRI"] }), true);
+    assert.equal(crsFieldAccepts(epsg, { kinds: ["projected"], authorities: ["ESRI"] }), false);
+  });
 });
 
 describe("boundsContain", () => {

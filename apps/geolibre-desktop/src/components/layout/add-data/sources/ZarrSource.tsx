@@ -94,6 +94,8 @@ export function ZarrSource({ initialUrl = "" }: { initialUrl?: string }) {
         <CrsField
           id="zarr-crs"
           title={t("crsExplorer.title.sourceCrs")}
+          // EPSG only: the 3D globe resolves only EPSG codes.
+          constraint={{ authorities: ["EPSG"] }}
           value={crs}
           onChange={setCrs}
           placeholder={t("addData.cad.crsPlaceholder")}

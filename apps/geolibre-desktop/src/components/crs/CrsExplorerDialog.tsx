@@ -29,7 +29,7 @@ import {
 
 /** Row height of the list, in px: fixed so the long list can be windowed. */
 const ROW_HEIGHT = 44;
-/** Above this many rows the list is windowed; a shorter one is drawn whole. */
+/** Above this many records the list is windowed; a shorter one is drawn whole. */
 const VIRTUALIZE_ABOVE = 100;
 
 export interface CrsExplorerDialogProps {
@@ -41,24 +41,18 @@ export interface CrsExplorerDialogProps {
   initialValue?: string;
   /** What the field accepts; the list, the filters and the confirm button all follow it. */
   constraint?: CrsFieldConstraint;
-  /** Registries the field accepts; omitted accepts both. */
-  authorities?: readonly CrsAuthority[];
   /** The map's centre `[lng, lat]`, enabling the "covers the map centre" filter. */
   mapCenter?: readonly [number, number] | null;
   /** Called with the chosen system, after which the dialog closes itself. */
   onSelect: (record: CrsRecord) => void;
   /** An already-loaded registry; otherwise it is imported on first open. */
   registry?: CrsRegistry;
+  /** Called as the window closes, to give focus back to what opened it. */
+  onCloseAutoFocus?: (event: Event) => void;
 }
 
 type KindFilter = "all" | CrsRegistryKind;
 type AuthorityFilter = "all" | CrsAuthority;
-
-/** The area box as `W −75.59°  S −2.51°  E −72.58°  N 11.82°`. */
-function formatBox(bounds: readonly [number, number, number, number]): string {
-  const [west, south, east, north] = bounds;
-  return `W ${west}°  S ${south}°  E ${east}°  N ${north}°`;
-}
 
 /**
  * The window for finding a coordinate reference system: search by name, code,
@@ -70,8 +64,7 @@ function formatBox(bounds: readonly [number, number, number, number]): string {
  * @param props - The dialog state, what it assigns and what it may pick.
  */
 export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
-  const { open, onOpenChange, title, initialValue, constraint, authorities, mapCenter, onSelect } =
-    props;
+  const { open, onOpenChange, title, initialValue, constraint, mapCenter, onSelect } = props;
   const { t } = useTranslation();
   const listId = useId();
   const [loaded, setLoaded] = useState<CrsRegistry | null>(null);
@@ -106,14 +99,18 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
     };
   }, [open, props.registry, loaded]);
 
-  const allowedKinds: readonly CrsRegistryKind[] = constraint?.kinds?.length
-    ? constraint.kinds
-    : ["geographic", "projected"];
-  const allowedAuthorities: readonly CrsAuthority[] = authorities?.length
-    ? authorities
-    : ["EPSG", "ESRI"];
-  const kinds = kindFilter === "all" ? allowedKinds : [kindFilter];
-  const authorityList = authorityFilter === "all" ? allowedAuthorities : [authorityFilter];
+  // What the field accepts, keyed by content so a caller's fresh array does not
+  // rebuild the list on every render.
+  const kindsKey = constraint?.kinds?.join(",") ?? "";
+  const authoritiesKey = constraint?.authorities?.join(",") ?? "";
+  const allowedKinds = useMemo<readonly CrsRegistryKind[]>(
+    () => (kindsKey ? (kindsKey.split(",") as CrsRegistryKind[]) : ["geographic", "projected"]),
+    [kindsKey],
+  );
+  const allowedAuthorities = useMemo<readonly CrsAuthority[]>(
+    () => (authoritiesKey ? (authoritiesKey.split(",") as CrsAuthority[]) : ["EPSG", "ESRI"]),
+    [authoritiesKey],
+  );
 
   // Each time the window opens: start clean and preselect the field's own system.
   useEffect(() => {
@@ -136,54 +133,49 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
   }, [open, registry]);
 
   const browsing = query.trim() === "" && !onlyFavorites && !onlyRecent && !coversCenter;
-  const records = useMemo(
-    () => {
-      if (!registry) return [];
-      // Both lists on at once means the systems that are in each.
-      const restrict =
-        onlyFavorites && onlyRecent
-          ? favorites.filter((id) => recent.includes(id))
-          : onlyFavorites
-            ? favorites
-            : onlyRecent
-              ? recent
-              : null;
-      const found = searchCrsRegistry(registry, {
-        text: query,
-        kinds,
-        authorities: authorityList,
-        onlyIds: restrict ? new Set(restrict) : undefined,
-        coversPoint: coversCenter && mapCenter ? mapCenter : null,
-      });
-      // Untyped, the recent list reads most recent first, not in registry order.
-      if (onlyRecent && query.trim() === "") {
-        found.sort((a, b) => recent.indexOf(a.id) - recent.indexOf(b.id));
-      }
-      return found;
-    },
-    // `kinds` and `authorityList` are rebuilt each render from the two filters below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [
-      registry,
-      query,
-      kindFilter,
-      authorityFilter,
-      onlyFavorites,
-      favorites,
-      onlyRecent,
-      recent,
-      coversCenter,
-      mapCenter,
-    ],
-  );
+  const records = useMemo(() => {
+    if (!registry) return [];
+    // Both lists on at once means the systems that are in each.
+    const restrict =
+      onlyFavorites && onlyRecent
+        ? favorites.filter((id) => recent.includes(id))
+        : onlyFavorites
+          ? favorites
+          : onlyRecent
+            ? recent
+            : null;
+    const found = searchCrsRegistry(registry, {
+      text: query,
+      kinds: kindFilter === "all" ? allowedKinds : [kindFilter],
+      authorities: authorityFilter === "all" ? allowedAuthorities : [authorityFilter],
+      onlyIds: restrict ? new Set(restrict) : undefined,
+      coversPoint: coversCenter && mapCenter ? mapCenter : null,
+    });
+    // Untyped, the recent list reads most recent first, not in registry order.
+    if (onlyRecent && query.trim() === "") {
+      found.sort((a, b) => recent.indexOf(a.id) - recent.indexOf(b.id));
+    }
+    return found;
+  }, [
+    registry,
+    query,
+    allowedKinds,
+    allowedAuthorities,
+    kindFilter,
+    authorityFilter,
+    onlyFavorites,
+    favorites,
+    onlyRecent,
+    recent,
+    coversCenter,
+    mapCenter,
+  ]);
 
-  const rows = records;
-
-  const safeActive = Math.min(activeIndex, Math.max(rows.length - 1, 0));
+  const safeActive = Math.min(activeIndex, Math.max(records.length - 1, 0));
   const selected = registry && selectedId ? (registry.byId.get(selectedId) ?? null) : null;
-  const virtualized = rows.length > VIRTUALIZE_ABOVE;
+  const virtualized = records.length > VIRTUALIZE_ABOVE;
   const virtualizer = useVirtualizer({
-    count: virtualized ? rows.length : 0,
+    count: virtualized ? records.length : 0,
     getScrollElement: () => listRef.current,
     estimateSize: () => ROW_HEIGHT,
     overscan: 8,
@@ -192,7 +184,7 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
   // Keep the keyboard highlight in view: focus stays in the search box, so the
   // list never scrolls to it on its own.
   useEffect(() => {
-    if (rows.length === 0) return;
+    if (records.length === 0) return;
     if (virtualized) virtualizer.scrollToIndex(safeActive, { align: "auto" });
     else
       document
@@ -200,7 +192,7 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
         ?.scrollIntoView?.({ block: "nearest" });
     // The virtualizer object is stable enough; the index is what moves.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [safeActive, virtualized, rows.length]);
+  }, [safeActive, virtualized, records.length]);
 
   // The proj4 definition of the selected EPSG system, from the tables the app already bundles.
   const [definition, setDefinition] = useState<string | null>(null);
@@ -232,7 +224,7 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
   const onSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex(Math.min(safeActive + 1, Math.max(rows.length - 1, 0)));
+      setActiveIndex(Math.min(safeActive + 1, Math.max(records.length - 1, 0)));
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       setActiveIndex(Math.max(safeActive - 1, 0));
@@ -242,7 +234,7 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
       const typed = parseCrsId(query);
       const direct = typed && registry ? crsRecordFor(registry, query) : undefined;
       if (direct && crsFieldAccepts(direct, constraint)) apply(direct);
-      else activate(rows[safeActive]);
+      else activate(records[safeActive]);
     }
   };
 
@@ -325,7 +317,11 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-5xl" aria-describedby={undefined}>
+      <DialogContent
+        className="max-w-5xl"
+        aria-describedby={undefined}
+        onCloseAutoFocus={props.onCloseAutoFocus}
+      >
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{t("crsExplorer.description")}</DialogDescription>
@@ -342,8 +338,10 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
                 type="text"
                 role="combobox"
                 aria-expanded
-                aria-controls={rows.length > 0 ? listId : undefined}
-                aria-activedescendant={rows.length > 0 ? `${listId}-row-${safeActive}` : undefined}
+                aria-controls={records.length > 0 ? listId : undefined}
+                aria-activedescendant={
+                  records.length > 0 ? `${listId}-row-${safeActive}` : undefined
+                }
                 aria-label={t("crsExplorer.searchLabel")}
                 placeholder={t("crsExplorer.searchPlaceholder")}
                 className="ps-8"
@@ -419,24 +417,24 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
               aria-label={t("crsExplorer.listLabel")}
               className="relative h-[min(24rem,45dvh)] overflow-y-auto rounded-md border"
             >
-              {registry && rows.length === 0 ? (
+              {registry && records.length === 0 ? (
                 <p className="p-3 text-xs text-muted-foreground">{t("crsExplorer.noResults")}</p>
               ) : virtualized ? (
                 <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
                   {virtualizer.getVirtualItems().map((item) =>
-                    renderRow(rows[item.index], item.index, {
+                    renderRow(records[item.index], item.index, {
                       height: item.size,
                       transform: `translateY(${item.start}px)`,
                     }),
                   )}
                 </div>
               ) : (
-                rows.map((row, index) => renderRow(row, index))
+                records.map((row, index) => renderRow(row, index))
               )}
             </div>
           </div>
 
-          <div className="grid min-w-0 content-start gap-3" aria-live="polite">
+          <div className="grid min-w-0 content-start gap-3">
             {selected ? (
               <>
                 <div>
@@ -458,7 +456,12 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
                     <>
                       <dt className="text-muted-foreground">{t("crsExplorer.details.box")}</dt>
                       <dd className="tabular-nums" dir="ltr">
-                        {formatBox(selected.area.bounds)}
+                        {t("crsExplorer.details.boxValue", {
+                          west: selected.area.bounds[0],
+                          south: selected.area.bounds[1],
+                          east: selected.area.bounds[2],
+                          north: selected.area.bounds[3],
+                        })}
                         {selected.area.bounds[0] > selected.area.bounds[2]
                           ? ` · ${t("crsExplorer.details.crossesAntimeridian")}`
                           : ""}

@@ -453,6 +453,8 @@ export function WfsSource({
             <CrsField
               id="wfs-srs-name"
               title={t("crsExplorer.title.requestCrs")}
+              // EPSG only: srsName is an OGC name, and servers know EPSG codes.
+              constraint={{ authorities: ["EPSG"] }}
               placeholder={t("addData.common.optional")}
               value={wfsSrsName}
               onChange={setWfsSrsName}

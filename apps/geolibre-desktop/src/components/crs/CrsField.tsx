@@ -1,14 +1,14 @@
 import { useAppStore } from "@geolibre/core";
 import { Button, Input } from "@geolibre/ui";
 import { Globe2 } from "lucide-react";
-import { lazy, Suspense, useState, type ReactElement } from "react";
+import { lazy, Suspense, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { crsEntryForCode, formatCrsLabel } from "../../lib/crs-catalog";
 import {
+  crsFieldAccepts,
   crsRecordFor,
   formatCrsRecordLabel,
   getLoadedCrsRegistry,
-  type CrsAuthority,
   type CrsFieldConstraint,
   type CrsRecord,
 } from "../../lib/crs-registry";
@@ -46,35 +46,41 @@ export interface CrsExplorerButtonProps {
   onSelect: (record: CrsRecord) => void;
   /** The field's current text, to preselect its system. */
   currentValue?: string;
+  /** What the field accepts: the kinds and registries the window offers and applies. */
   constraint?: CrsFieldConstraint;
-  authorities?: readonly CrsAuthority[];
-  /**
-   * Called when the button is pressed, before the window opens. A button that
-   * lives in a menu or popover passes the function that closes it: the window
-   * applies the choice itself through `onSelect`, so the menu need not outlive
-   * the click, and leaving it open would hide a choice made behind it.
-   */
-  onOpen?: () => void;
   disabled?: boolean;
   className?: string;
 }
 
 /**
+ * The system id inside a field's text, whatever shape the field stores: a bare
+ * number, `EPSG:3116`, or a printed label ending in `(EPSG:3116)`. The window
+ * preselects it when it opens.
+ *
+ * @param value - The field's current text.
+ * @returns The text to look up, which may not name a system.
+ */
+export function crsLookupText(value: string): string {
+  return /\(((?:EPSG|ESRI):\d+)\)\s*$/i.exec(value)?.[1] ?? value;
+}
+
+/**
  * The globe button that opens the CRS explorer. The window lives with the
- * button, not with the menu or form around it, so a choice is applied even when
- * the host closed on the click.
+ * button, not with the form around it, and gives focus back to the button when
+ * it closes.
  *
  * @param props - What the window assigns and what the field accepts.
  */
 export function CrsExplorerButton(props: CrsExplorerButtonProps): ReactElement {
-  const { title, onSelect, currentValue, constraint, authorities, onOpen, disabled, className } =
-    props;
+  const { title, onSelect, currentValue, constraint, disabled, className } = props;
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
   const center = useAppStore((state) => state.mapView.center);
   return (
     <>
       <Button
+        ref={opener}
         type="button"
         variant="outline"
         size="icon"
@@ -82,10 +88,7 @@ export function CrsExplorerButton(props: CrsExplorerButtonProps): ReactElement {
         disabled={disabled}
         aria-label={t("crsExplorer.open", { title })}
         title={t("crsExplorer.openTitle")}
-        onClick={() => {
-          onOpen?.();
-          setOpen(true);
-        }}
+        onClick={() => setOpen(true)}
       >
         <Globe2 className="h-4 w-4" aria-hidden="true" />
       </Button>
@@ -95,11 +98,15 @@ export function CrsExplorerButton(props: CrsExplorerButtonProps): ReactElement {
             open
             onOpenChange={setOpen}
             title={title}
-            initialValue={currentValue}
+            initialValue={currentValue ? crsLookupText(currentValue) : undefined}
             constraint={constraint}
-            authorities={authorities}
             mapCenter={center}
             onSelect={onSelect}
+            // The dialog has no trigger of its own, so Radix would drop focus.
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              opener.current?.focus();
+            }}
           />
         </Suspense>
       ) : null}
@@ -135,19 +142,16 @@ export interface CrsFieldProps {
  * @param props - The field's value and what it accepts.
  */
 export function CrsField(props: CrsFieldProps): ReactElement {
-  const {
-    id,
-    value,
-    onChange,
-    title,
-    valueFormat = "id",
-    constraint,
-    placeholder,
-    disabled,
-  } = props;
+  const { id, value, onChange, title, valueFormat = "id", placeholder, disabled } = props;
+  // A bare code cannot name another registry, so a `code` field takes EPSG only.
+  const constraint: CrsFieldConstraint | undefined =
+    valueFormat === "code" ? { authorities: ["EPSG"], ...props.constraint } : props.constraint;
   const { t } = useTranslation();
   const registry = getLoadedCrsRegistry();
-  const known = registry ? crsRecordFor(registry, value) : undefined;
+  // A name only for a system this field can take: 102100 typed into an EPSG-only
+  // box is not the ESRI system the registry would find for that number.
+  const found = registry ? crsRecordFor(registry, value) : undefined;
+  const known = found && crsFieldAccepts(found, constraint) ? found : undefined;
   // Before the registry is loaded, the small built-in list still names the common systems.
   const fallback = known ? undefined : crsEntryForCode(value);
   const label = known ? formatCrsRecordLabel(known) : fallback ? formatCrsLabel(fallback) : null;
@@ -169,7 +173,6 @@ export function CrsField(props: CrsFieldProps): ReactElement {
           title={title}
           currentValue={value}
           constraint={constraint}
-          authorities={valueFormat === "code" ? ["EPSG"] : undefined}
           disabled={disabled}
           onSelect={(record) => onChange(crsValueFor(record, valueFormat))}
         />

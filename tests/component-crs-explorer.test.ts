@@ -10,7 +10,7 @@ import {
 
 const { CrsExplorerDialog } =
   await import("../apps/geolibre-desktop/src/components/crs/CrsExplorerDialog");
-const { CrsField, crsValueFor } =
+const { CrsField, crsLookupText, crsValueFor } =
   await import("../apps/geolibre-desktop/src/components/crs/CrsField");
 const { useCrsRegistry } = await import("../apps/geolibre-desktop/src/hooks/useCrsRegistry");
 
@@ -164,6 +164,14 @@ describe("CrsExplorerDialog", () => {
     assert.ok(optionNames().length > 0);
   });
 
+  it("will not apply a typed id from a registry the field cannot read", () => {
+    const { chosen, openChanges } = renderDialog({ constraint: { authorities: ["EPSG"] } });
+    type("esri:102100");
+    fireEvent.keyDown(search(), { key: "Enter" });
+    assert.deepEqual(chosen, []);
+    assert.deepEqual(openChanges, []);
+  });
+
   it("offers the registry filters when the field takes both", () => {
     renderDialog();
     assert.ok(screen.getByRole("button", { name: "Geographic" }));
@@ -172,7 +180,7 @@ describe("CrsExplorerDialog", () => {
   });
 
   it("restricts to EPSG when the field stores a bare code", () => {
-    renderDialog({ authorities: ["EPSG"] });
+    renderDialog({ constraint: { authorities: ["EPSG"] } });
     assert.equal(screen.queryByRole("button", { name: "ESRI" }), null);
     type("mercator");
     assert.ok(optionNames().every((name) => !name.includes("ESRI:")));
@@ -269,6 +277,15 @@ describe("crsValueFor", () => {
     assert.equal(crsValueFor(esri, "wkid"), "102100");
     assert.equal(crsValueFor(esri, "id"), "ESRI:102100");
     assert.equal(crsValueFor(bogota, "label"), "MAGNA-SIRGAS / Colombia Bogota zone (EPSG:3116)");
+  });
+});
+
+describe("crsLookupText", () => {
+  it("finds the id inside a printed label and leaves other text alone", () => {
+    assert.equal(crsLookupText("MAGNA-SIRGAS / Colombia Bogota zone (EPSG:3116)"), "EPSG:3116");
+    assert.equal(crsLookupText("Foo (esri:102100) "), "esri:102100");
+    assert.equal(crsLookupText("3116"), "3116");
+    assert.equal(crsLookupText("EPSG:3116"), "EPSG:3116");
   });
 });
 

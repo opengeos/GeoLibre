@@ -99,8 +99,20 @@ test("applies a complete typed code with Enter", async ({ page }) => {
   await page.getByRole("button", { name: GLOBE }).click();
   const explorer = page.getByRole("dialog", { name: "Coordinate system of the map" });
   const search = explorer.getByRole("combobox", { name: "Search coordinate systems" });
-  await search.fill("epsg:3857");
+  await search.fill("epsg:3116");
   await search.press("Enter");
   await expect(explorer).toBeHidden();
-  await expect(page.locator("#settings-map-crs-epsg")).toHaveValue("3857");
+  await expect(page.locator("#settings-map-crs-epsg")).toHaveValue("3116");
+
+  // Applied, not only typed: it survives saving and reopening Settings.
+  await page
+    .getByRole("dialog", { name: "Settings" })
+    .getByRole("button", { name: "Save settings" })
+    .click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Map preferences", exact: true }).click();
+  const reopened = page.getByRole("dialog", { name: "Settings" });
+  await reopened.getByRole("navigation").getByRole("button", { name: "Map", exact: true }).click();
+  await expect(reopened.getByLabel("Map coordinate reference system")).toHaveValue("custom");
+  await expect(page.locator("#settings-map-crs-epsg")).toHaveValue("3116");
 });

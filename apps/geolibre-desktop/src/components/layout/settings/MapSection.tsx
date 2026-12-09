@@ -61,6 +61,9 @@ interface MapSectionProps {
  * Returns:
  *   The section content.
  */
+/** Whether the text is a positive whole number, the only shape a WKID takes. */
+const isWkidText = (text: string): boolean => /^\s*\d+\s*$/.test(text) && Number(text) > 0;
+
 export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps) {
   const { t } = useTranslation();
   const { draftPreferences, setDraftPreferences, setError } = useSettingsDraft();
@@ -500,7 +503,19 @@ export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps
           <CrsField
             id="settings-map-crs-epsg"
             value={crsEpsgText}
-            onChange={(value) => setCrsEpsgText(String(value ?? ""))}
+            onChange={(value) => {
+              const text = String(value ?? "");
+              const code = parseEpsgCodeInput(text);
+              // Web Mercator is the default map, not a custom code: choosing it
+              // (it is one search away in the explorer) returns to the default.
+              if (code !== null && normalizeMapCrs(`EPSG:${code}`) === undefined) {
+                setCustomCrs(false);
+                setCrsEpsgText("");
+                updateMapPreferences(mapCrsPreferencePatch(null));
+                return;
+              }
+              setCrsEpsgText(text);
+            }}
             title={t("crsExplorer.title.mapCrs")}
             valueFormat="code"
             inputMode="numeric"
@@ -556,11 +571,11 @@ export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps
             value={wkidText}
             onChange={(text) => {
               setWkidText(text);
-              const wkid = normalizeArcgisWkid(text);
-              if (wkid !== undefined) setArcgisWkid(wkid);
+              // A Web Mercator code is valid and means the default map.
+              if (isWkidText(text)) setArcgisWkid(normalizeArcgisWkid(text));
             }}
           />
-          {normalizeArcgisWkid(wkidText) === undefined ? (
+          {!isWkidText(wkidText) ? (
             // The draft keeps the last valid projection until a usable code is
             // typed; an unknown WKID is reported by the map when it loads.
             <p className="flex items-center gap-1 text-xs text-destructive">

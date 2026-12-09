@@ -359,6 +359,8 @@ export function CityJsonSource() {
           <CrsField
             id="cityjson-crs"
             title={t("crsExplorer.title.sourceCrs")}
+            // EPSG only: the importer reads only EPSG codes.
+            constraint={{ authorities: ["EPSG"] }}
             value={sourceCrs}
             placeholder={selectedFile?.model.referenceSystem ?? "EPSG:28992"}
             onChange={setSourceCrs}

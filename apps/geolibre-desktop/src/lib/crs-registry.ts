@@ -349,6 +349,11 @@ export function searchCrsRegistry(
 export interface CrsFieldConstraint {
   /** Kinds the field accepts; omitted accepts both. */
   kinds?: readonly CrsRegistryKind[];
+  /**
+   * Registries the field accepts; omitted accepts both. A field whose value is
+   * read as an EPSG code, or by a service that only knows EPSG, lists `["EPSG"]`.
+   */
+  authorities?: readonly CrsAuthority[];
 }
 
 /**
@@ -361,5 +366,8 @@ export interface CrsFieldConstraint {
  * @returns True when the field can take it.
  */
 export function crsFieldAccepts(record: CrsRecord, constraint: CrsFieldConstraint = {}): boolean {
-  return !constraint.kinds?.length || constraint.kinds.includes(record.kind);
+  return (
+    (!constraint.kinds?.length || constraint.kinds.includes(record.kind)) &&
+    (!constraint.authorities?.length || constraint.authorities.includes(record.authority))
+  );
 }

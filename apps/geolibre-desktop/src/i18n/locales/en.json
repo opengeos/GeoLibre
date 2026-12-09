@@ -13857,6 +13857,7 @@
       "area": "Area of use",
       "noArea": "Not stated",
       "box": "Bounding box",
+      "boxValue": "W {{west}}°  S {{south}}°  E {{east}}°  N {{north}}°",
       "crossesAntimeridian": "crosses the antimeridian",
       "definition": "Definition"
     },
