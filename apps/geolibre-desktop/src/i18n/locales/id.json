@@ -9276,8 +9276,7 @@
               "description": "Koreksi kecerahan tanah SAVI (0 tutupan rapat → 1 tanah terbuka)."
             },
             "scale": {
-              "label": "Skala reflektansi",
-              "description": "Pengali yang mengonversi nilai piksel ke reflektansi (0–1). Biarkan 1 untuk indeks selisih ternormalisasi; atur untuk EVI/SAVI pada citra DN bilangan bulat (mis. 0.0001 untuk Sentinel-2 L2A)."
+              "label": "Skala reflektansi"
             }
           }
         },

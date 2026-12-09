@@ -9413,8 +9413,7 @@
               "description": "SAVI-Bodenhelligkeitskorrektur (0 dichte Bedeckung → 1 offener Boden)."
             },
             "scale": {
-              "label": "Reflektanzskalierung",
-              "description": "Multiplikator, der Pixelwerte in Reflektanz (0–1) umrechnet. Für normalisierte Differenzindizes bei 1 belassen; für EVI/SAVI auf Ganzzahl-DN-Bildern setzen (z. B. 0.0001 für Sentinel-2 L2A)."
+              "label": "Reflektanzskalierung"
             }
           }
         },

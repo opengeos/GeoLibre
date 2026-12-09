@@ -9276,8 +9276,7 @@
               "description": "Hiệu chỉnh độ sáng đất của SAVI (0 thảm phủ dày → 1 đất trống)."
             },
             "scale": {
-              "label": "Hệ số phản xạ",
-              "description": "Hệ số nhân chuyển giá trị pixel thành phản xạ (0–1). Giữ 1 cho các chỉ số hiệu số chuẩn hóa; đặt cho EVI/SAVI trên ảnh DN số nguyên (ví dụ 0.0001 cho Sentinel-2 L2A)."
+              "label": "Hệ số phản xạ"
             }
           }
         },

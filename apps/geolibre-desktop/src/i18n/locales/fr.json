@@ -9413,8 +9413,7 @@
               "description": "Correction de luminosité du sol SAVI (0 couvert dense → 1 sol nu)."
             },
             "scale": {
-              "label": "Échelle de réflectance",
-              "description": "Multiplicateur convertissant les valeurs de pixel en réflectance (0–1). Laissez à 1 pour les indices de différence normalisée ; définissez-le pour EVI/SAVI sur des images en comptes numériques entiers (p. ex. 0,0001 pour Sentinel-2 L2A)."
+              "label": "Échelle de réflectance"
             }
           }
         },
