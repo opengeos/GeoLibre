@@ -448,9 +448,10 @@ class TenantConnectionPool:
 
     Connections are keyed by ``(tenant_id, connection_key)`` so two tenants
     pointing at the same database host or DSN never share a connection. Idle
-    connections expire after ``idle_ttl_seconds`` and are evicted oldest-first
-    when ``max_total`` is reached. Broken or dirty connections are always closed
-    rather than returned to the pool.
+    connections expire lazily after ``idle_ttl_seconds`` (enforced on
+    ``acquire``, ``release``, and ``stats`` with no background reaper thread)
+    and are evicted oldest-first when ``max_total`` is reached. Broken or dirty
+    connections are always closed rather than returned to the pool.
     """
 
     def __init__(
@@ -478,6 +479,7 @@ class TenantConnectionPool:
         self._lock = threading.Lock()
         self._buckets: dict[tuple[Optional[str], str], deque[_PooledConnection]] = {}
         self._global_generation = 0
+        self._tenant_generations: dict[Optional[str], int] = {}
         self._key_generations: dict[tuple[Optional[str], str], int] = {}
         self._total_idle = 0
         self._hits = 0
@@ -530,12 +532,27 @@ class TenantConnectionPool:
             self._buckets.pop(oldest_key, None)
         return entry.conn
 
-    def _current_generation_locked(self, bucket_key: tuple[Optional[str], str]) -> tuple[int, int]:
-        return self._global_generation, self._key_generations.get(bucket_key, 0)
+    def _current_generation_locked(
+        self, bucket_key: tuple[Optional[str], str]
+    ) -> tuple[int, int, int]:
+        return (
+            self._global_generation,
+            self._tenant_generations.get(bucket_key[0], 0),
+            self._key_generations.get(bucket_key, 0),
+        )
+
+    def _bump_tenant_generation_locked(self, tenant_id: Optional[str]) -> None:
+        if len(self._tenant_generations) >= 4096 and tenant_id not in self._tenant_generations:
+            self._global_generation += 1
+            self._tenant_generations.clear()
+            self._key_generations.clear()
+            return
+        self._tenant_generations[tenant_id] = self._tenant_generations.get(tenant_id, 0) + 1
 
     def _bump_key_generation_locked(self, bucket_key: tuple[Optional[str], str]) -> None:
         if len(self._key_generations) >= 4096 and bucket_key not in self._key_generations:
             self._global_generation += 1
+            self._tenant_generations.clear()
             self._key_generations.clear()
             return
         self._key_generations[bucket_key] = self._key_generations.get(bucket_key, 0) + 1
@@ -545,15 +562,15 @@ class TenantConnectionPool:
         tenant_id: Optional[str],
         connection_key: str,
         factory: Callable[[], Any],
-    ) -> tuple[Any, tuple[int, int]]:
+    ) -> tuple[Any, tuple[int, int, int]]:
         bucket_key = (tenant_id, connection_key)
         while True:
             to_close: list[Any] = []
             candidate: Any = None
             candidate_idle_for = 0.0
-            now = self._clock()
 
             with self._lock:
+                now = self._clock()
                 gen = self._current_generation_locked(bucket_key)
                 to_close.extend(self._evict_expired_locked(now))
                 bucket = self._buckets.get(bucket_key)
@@ -622,7 +639,7 @@ class TenantConnectionPool:
         conn: Any,
         *,
         broken: bool = False,
-        generation: Optional[tuple[int, int]] = None,
+        generation: Optional[tuple[int, int, int]] = None,
     ) -> None:
         """Return *conn* to the tenant's bucket, or close it if dirty/unhealthy/retired/full."""
         if broken or self.max_per_key <= 0 or self.max_total <= 0:
@@ -646,11 +663,11 @@ class TenantConnectionPool:
                 return
 
         bucket_key = (tenant_id, connection_key)
-        now = self._clock()
         to_close: list[Any] = []
         pooled = False
 
         with self._lock:
+            now = self._clock()
             to_close.extend(self._evict_expired_locked(now))
             # If the key/tenant/pool was retired while this connection was checked
             # out, close it instead of returning it to an unreachable bucket.
@@ -666,6 +683,9 @@ class TenantConnectionPool:
                         if evicted is None:
                             break
                         to_close.append(evicted)
+                    # Re-lookup after eviction: evicting the sole entry of
+                    # bucket_key removes it from self._buckets.
+                    bucket = self._buckets.get(bucket_key)
                     if bucket is None:
                         bucket = deque()
                         self._buckets[bucket_key] = bucket
@@ -721,9 +741,9 @@ class TenantConnectionPool:
         """Close all idle connections belonging to *tenant_id* and retire in-flight ones."""
         conns: list[Any] = []
         with self._lock:
+            self._bump_tenant_generation_locked(tenant_id)
             keys = [k for k in self._buckets if k[0] == tenant_id]
             for key in keys:
-                self._bump_key_generation_locked(key)
                 bucket = self._buckets.pop(key)
                 conns.extend(entry.conn for entry in bucket)
                 self._total_idle -= len(bucket)
@@ -736,6 +756,7 @@ class TenantConnectionPool:
         conns: list[Any] = []
         with self._lock:
             self._global_generation += 1
+            self._tenant_generations.clear()
             self._key_generations.clear()
             for bucket in self._buckets.values():
                 conns.extend(entry.conn for entry in bucket)
@@ -746,12 +767,16 @@ class TenantConnectionPool:
         return len(conns)
 
     def stats(self) -> dict[str, int]:
-        """Return a snapshot of pool counters."""
+        """Evict expired idle entries and return a snapshot of pool counters."""
         with self._lock:
-            return {
+            expired = self._evict_expired_locked(self._clock())
+            snapshot = {
                 "total_idle": self._total_idle,
                 "buckets": len(self._buckets),
                 "hits": self._hits,
                 "misses": self._misses,
                 "evictions": self._evictions,
             }
+        for conn in expired:
+            self._safe_close(conn)
+        return snapshot

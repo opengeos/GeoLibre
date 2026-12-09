@@ -466,9 +466,25 @@ def _job_update(job_id: str, **patch: Any) -> None:
     _JOB_MANAGER.update(job_id, **patch)
 
 
-def _append_job_message(job_id: str, message: str) -> None:
+def _is_diagnostic_line(message: str) -> bool:
+    """Return True if *message* looks like raw traceback or engine stderr."""
+    stripped = message.lstrip()
+    return (
+        stripped.startswith("Traceback (most recent call last):")
+        or stripped.startswith('File "')
+        or stripped.startswith("ERROR ")
+        or "Error:" in stripped
+        or "Exception:" in stripped
+    )
+
+
+def _append_job_message(job_id: str, message: str, *, broadcast: bool = True) -> None:
     """Append a progress line to a job message log."""
-    _JOB_MANAGER.append_message(job_id, message)
+    _JOB_MANAGER.append_message(
+        job_id,
+        message,
+        broadcast=broadcast and not _is_diagnostic_line(message),
+    )
 
 
 def _is_cancelled(job_id: str) -> bool:
@@ -567,6 +583,7 @@ def _run_conversion_job(
         if process.stdout is None:
             raise RuntimeError("Conversion subprocess stdout is unexpectedly None")
         try:
+            in_traceback = False
             for line in process.stdout:
                 line = line.rstrip("\r\n")
                 if not line:
@@ -579,7 +596,9 @@ def _run_conversion_job(
                 elif line.startswith(_ERROR_MARKER):
                     validation_error = line[len(_ERROR_MARKER) :]
                 else:
-                    _append_job_message(job_id, line)
+                    if line.lstrip().startswith("Traceback (most recent call last):"):
+                        in_traceback = True
+                    _append_job_message(job_id, line, broadcast=not in_traceback)
             returncode = process.wait()
         finally:
             watchdog.cancel()

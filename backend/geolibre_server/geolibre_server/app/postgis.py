@@ -80,10 +80,29 @@ def _pg_conn_healthy(conn: Any) -> bool:
     return not getattr(conn, "closed", False) and not getattr(conn, "broken", False)
 
 
+def _pg_conn_probe(conn: Any) -> bool:
+    """Verify an idle pooled psycopg connection is still live before reuse."""
+    if not _pg_conn_healthy(conn):
+        return False
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+            cur.fetchone()
+        rollback = getattr(conn, "rollback", None)
+        if rollback is not None:
+            rollback()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _pg_conn_reset(conn: Any) -> None:
     rollback = getattr(conn, "rollback", None)
     if rollback is not None:
         rollback()
+
+
+_POSTGIS_PROBE_IDLE_AFTER_SECS = 30.0
 
 
 def _build_postgis_pool() -> TenantConnectionPool:
@@ -93,6 +112,8 @@ def _build_postgis_pool() -> TenantConnectionPool:
         max_total=max_total,
         idle_ttl_seconds=idle_ttl,
         is_healthy=_pg_conn_healthy,
+        probe_on_checkout=_pg_conn_probe,
+        probe_idle_after_seconds=_POSTGIS_PROBE_IDLE_AFTER_SECS,
         reset_conn=_pg_conn_reset,
     )
 
@@ -320,6 +341,10 @@ def _connect(connection: str) -> Any:
     Raises:
         HTTPException: The connection string is empty or the connection fails.
     """
+
+
+def _validate_connection_string(connection: str) -> tuple[str, Optional[tuple[str, int]], Any]:
+    """Validate *connection* against the PostGIS host allowlist and return parsed parts."""
     if not connection or not connection.strip():
         raise HTTPException(status_code=400, detail="connection is required")
     cleaned = connection.strip()
@@ -335,6 +360,22 @@ def _connect(connection: str) -> Any:
             status_code=503 if unreachable else 400,
             detail=f"Could not connect to PostgreSQL: {scrub_secrets(str(exc))}",
         ) from exc
+    return cleaned, validated, psycopg
+
+
+def _connect(connection: str) -> Any:
+    """Open a psycopg connection with a bounded statement timeout.
+
+    Args:
+        connection: PostgreSQL connection URI or libpq key=value string.
+
+    Returns:
+        An open ``psycopg.Connection``.
+
+    Raises:
+        HTTPException: The connection string is empty or the connection fails.
+    """
+    cleaned, validated, psycopg = _validate_connection_string(connection)
     return _open_validated_connection(cleaned, validated, psycopg)
 
 
@@ -348,21 +389,7 @@ def _pooled_connection(connection: str) -> Iterator[Any]:
         with _connect(connection) as conn:
             yield conn
         return
-    if not connection or not connection.strip():
-        raise HTTPException(status_code=400, detail="connection is required")
-    cleaned = connection.strip()
-    psycopg = _import_psycopg()
-    try:
-        conninfo = psycopg.conninfo.conninfo_to_dict(cleaned)
-        validated = _validate_postgis_target(conninfo)
-    except HTTPException:
-        raise
-    except Exception as exc:  # noqa: BLE001 - surface a stable, scrubbed error
-        unreachable = isinstance(exc, psycopg.OperationalError) and _is_transport_failure(str(exc))
-        raise HTTPException(
-            status_code=503 if unreachable else 400,
-            detail=f"Could not connect to PostgreSQL: {scrub_secrets(str(exc))}",
-        ) from exc
+    cleaned, validated, psycopg = _validate_connection_string(connection)
     pool_key = TenantConnectionPool.hash_key(
         f"{cleaned}|{validated[0] if validated else '*'}|{validated[1] if validated else '*'}"
     )

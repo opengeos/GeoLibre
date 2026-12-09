@@ -48,6 +48,11 @@ VIEW_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _MAX_PREDICATE_DEPTH = 8
 _MAX_PREDICATE_NODES = 64
 _MAX_IN_LIST_ITEMS = 1000
+# SQL Server enforces a hard limit of 2,100 parameters per statement. Cap
+# compiled T-SQL view predicates below that so reads (TOP + bbox) and batched
+# write verifications/deletes always stay within budget.
+MSSQL_MAX_STATEMENT_PARAMS = 2000
+MSSQL_MAX_PREDICATE_PARAMS = 1900
 _MAX_GEOMETRY_POSITIONS = 100_000
 _MAX_FILE_CACHE_ENTRIES = 8
 
@@ -127,8 +132,16 @@ class SavedViewStore:
         return self.effective_require_view_for(POSTGIS_REQUIRE_VIEW_ENV)
 
     def effective_require_view_for(self, env_var: str = POSTGIS_REQUIRE_VIEW_ENV) -> bool:
-        """Return True when global view enforcement is active for *env_var*."""
-        return self.require_view or _env_flag(env_var)
+        """Return True when global view enforcement is active for *env_var*.
+
+        ``require_view`` in the JSON store preserves its historical PostGIS-only
+        scope so existing PostGIS-only configs do not unexpectedly block SQL Server
+        layers unless ``GEOLIBRE_MSSQL_REQUIRE_VIEW=1`` (or ``require_view_for_tables``)
+        explicitly opts SQL Server in.
+        """
+        if env_var == POSTGIS_REQUIRE_VIEW_ENV:
+            return self.require_view or _env_flag(env_var)
+        return _env_flag(env_var)
 
     def requires_view_for(
         self,
@@ -1253,13 +1266,22 @@ def _default_bbox_wkt(
     column_type: str,
 ) -> tuple[str, int]:
     min_x, min_y, max_x, max_y = bbox
-    ring = [
-        (min_x, min_y),
-        (max_x, min_y),
-        (max_x, max_y),
-        (min_x, max_y),
-        (min_x, min_y),
-    ]
+    if column_type == "geography" and (max_x - min_x) >= 180.0:
+        # Subdivide wide longitude spans so SQL Server geography does not reject
+        # an antipodal or >180-degree great-circle edge.
+        steps = max(2, int(math.ceil((max_x - min_x) / 90.0)))
+        xs = [min_x + (max_x - min_x) * (i / steps) for i in range(steps + 1)]
+        bottom = [(x, min_y) for x in xs]
+        top = [(x, max_y) for x in reversed(xs)]
+        ring = [*bottom, *top, (min_x, min_y)]
+    else:
+        ring = [
+            (min_x, min_y),
+            (max_x, min_y),
+            (max_x, max_y),
+            (min_x, max_y),
+            (min_x, min_y),
+        ]
     coords = ", ".join(f"{x} {y}" for x, y in ring)
     return f"POLYGON(({coords}))", srid
 
@@ -1352,8 +1374,21 @@ def compile_tsql_view_predicate(
 
     if view.own_features_only and not is_exempt:
         assert caller is not None
-        clauses.append(f"({_quote_tsql_ident(view.creator_column)} = ?)")
+        creator_col = _quote_tsql_ident(view.creator_column)
+        # Compare as UTF-16 VARBINARY so ownership matching is always exact
+        # (case-sensitive and trailing-space-sensitive) regardless of SQL Server
+        # database/column collation.
+        clauses.append(
+            f"(CAST(CAST({creator_col} AS NVARCHAR(MAX)) AS VARBINARY(MAX)) "
+            "= CAST(CAST(? AS NVARCHAR(MAX)) AS VARBINARY(MAX)))"
+        )
         params.append(caller.user)
+
+    if len(params) > MSSQL_MAX_PREDICATE_PARAMS:
+        raise _config_error(
+            f"view '{view.name}' compiles to {len(params)} SQL Server parameters, "
+            f"exceeding the {MSSQL_MAX_PREDICATE_PARAMS}-parameter limit"
+        )
 
     combined = " AND ".join(clauses) if clauses else None
     summary = build_view_filter_summary(view, is_exempt=is_exempt)

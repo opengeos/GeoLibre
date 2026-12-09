@@ -93,6 +93,8 @@ _UV_INSTALL_LOCK = threading.Lock()
 # Python subprocesses or re-attempt failed imports.
 _IMPORT_PROBE_CACHE_LOCK = threading.Lock()
 _IMPORT_PROBE_CACHE: dict[tuple[str, str], tuple[float, str | None]] = {}
+_IMPORT_PROBE_GLOBAL_GEN = 0
+_IMPORT_PROBE_KEY_GENS: dict[str, int] = {}
 _IMPORT_PROBE_TTL_SECS = 60.0
 _MODULE_IMPORT_CACHE_LOCK = threading.Lock()
 _MODULE_IMPORT_CACHE: dict[str, tuple[float, str | None]] = {}
@@ -415,13 +417,19 @@ def probe_python_import(
     Results are cached per ``(resolved_python, code)`` for
     :data:`_IMPORT_PROBE_TTL_SECS` seconds when *use_cache* is True.
     """
-    cache_key = (_normalize_python_probe_key(python_executable), code)
-    now = monotonic()
+    normalized_python = _normalize_python_probe_key(python_executable)
+    cache_key = (normalized_python, code)
+    probe_gen: tuple[int, int] | None = None
     if use_cache:
         with _IMPORT_PROBE_CACHE_LOCK:
+            now = monotonic()
             cached = _IMPORT_PROBE_CACHE.get(cache_key)
             if cached is not None and (now - cached[0]) < _IMPORT_PROBE_TTL_SECS:
                 return cached[1]
+            probe_gen = (
+                _IMPORT_PROBE_GLOBAL_GEN,
+                _IMPORT_PROBE_KEY_GENS.get(normalized_python, 0),
+            )
     error: str | None = None
     try:
         completed = subprocess.run(
@@ -443,9 +451,14 @@ def probe_python_import(
         if completed.returncode != 0:
             detail = completed.stderr.strip() or completed.stdout.strip() or fallback_error
             error = f"{python_executable}: {detail}"
-    if use_cache:
+    if use_cache and probe_gen is not None:
         with _IMPORT_PROBE_CACHE_LOCK:
-            _IMPORT_PROBE_CACHE[cache_key] = (monotonic(), error)
+            current_gen = (
+                _IMPORT_PROBE_GLOBAL_GEN,
+                _IMPORT_PROBE_KEY_GENS.get(normalized_python, 0),
+            )
+            if current_gen == probe_gen:
+                _IMPORT_PROBE_CACHE[cache_key] = (monotonic(), error)
     return error
 
 
@@ -471,11 +484,19 @@ def check_python_import(
 
 def invalidate_import_probe_cache(python_executable: str | None = None) -> None:
     """Clear cached subprocess import probes (all or for one interpreter)."""
+    global _IMPORT_PROBE_GLOBAL_GEN
     with _IMPORT_PROBE_CACHE_LOCK:
         if python_executable is None:
+            _IMPORT_PROBE_GLOBAL_GEN += 1
+            _IMPORT_PROBE_KEY_GENS.clear()
             _IMPORT_PROBE_CACHE.clear()
             return
         normalized = _normalize_python_probe_key(python_executable)
+        if len(_IMPORT_PROBE_KEY_GENS) >= 1024 and normalized not in _IMPORT_PROBE_KEY_GENS:
+            _IMPORT_PROBE_GLOBAL_GEN += 1
+            _IMPORT_PROBE_KEY_GENS.clear()
+        else:
+            _IMPORT_PROBE_KEY_GENS[normalized] = _IMPORT_PROBE_KEY_GENS.get(normalized, 0) + 1
         for key in [k for k in _IMPORT_PROBE_CACHE if k[0] == normalized]:
             _IMPORT_PROBE_CACHE.pop(key, None)
 

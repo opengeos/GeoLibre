@@ -995,9 +995,17 @@ def test_write_enforces_layer_capabilities(live_table) -> None:
 
 def test_postgis_pooled_connection_isolates_tenants_on_same_dsn(monkeypatch) -> None:
     from geolibre_server.app import postgis as postgis_module
+    from geolibre_server.app.db_common import TenantConnectionPool
     from geolibre_server.app.tenant import reset_current_tenant, set_current_tenant
 
-    postgis_module.close_postgis_pool()
+    test_pool = TenantConnectionPool(
+        max_per_key=4,
+        max_total=16,
+        idle_ttl_seconds=60.0,
+        is_healthy=postgis_module._pg_conn_healthy,
+        reset_conn=postgis_module._pg_conn_reset,
+    )
+    monkeypatch.setattr(postgis_module, "_POSTGIS_POOL", test_pool)
     monkeypatch.setenv("GEOLIBRE_POSTGIS_HOSTS", "db.example.com:5432")
     created: list = []
 
@@ -1031,23 +1039,26 @@ def test_postgis_pooled_connection_isolates_tenants_on_same_dsn(monkeypatch) -> 
     monkeypatch.setattr(postgis_module, "_import_psycopg", lambda: _FakePsycopg)
     dsn = "postgresql://gis:secret@db.example.com:5432/gis"
 
-    tok_a = set_current_tenant("tenant-a")
     try:
-        with postgis_module._pooled_connection(dsn) as ca1:
-            pass
-        with postgis_module._pooled_connection(dsn) as ca2:
-            assert ca2 is ca1
-    finally:
-        reset_current_tenant(tok_a)
+        tok_a = set_current_tenant("tenant-a")
+        try:
+            with postgis_module._pooled_connection(dsn) as ca1:
+                pass
+            with postgis_module._pooled_connection(dsn) as ca2:
+                assert ca2 is ca1
+        finally:
+            reset_current_tenant(tok_a)
 
-    tok_b = set_current_tenant("tenant-b")
-    try:
-        with postgis_module._pooled_connection(dsn) as cb:
-            assert cb is not ca1
-    finally:
-        reset_current_tenant(tok_b)
+        tok_b = set_current_tenant("tenant-b")
+        try:
+            with postgis_module._pooled_connection(dsn) as cb:
+                assert cb is not ca1
+        finally:
+            reset_current_tenant(tok_b)
 
-    assert len(created) == 2
-    assert ca1.rollbacks >= 1
-    assert postgis_module.close_postgis_pool() == 2
-    assert ca1.closed and cb.closed
+        assert len(created) == 2
+        assert ca1.rollbacks >= 1
+        assert postgis_module.close_postgis_pool() == 2
+        assert ca1.closed and cb.closed
+    finally:
+        test_pool.close_all()

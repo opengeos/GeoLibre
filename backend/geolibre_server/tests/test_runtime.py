@@ -142,3 +142,26 @@ def test_probe_python_import_preserves_distinct_symlinked_venvs(
     assert err_b is not None and "missing in venv-b" in err_b
     assert probed == [str(py_a), str(py_b)]
     clear_import_probe_caches()
+
+
+def test_probe_python_import_invalidation_prevents_stale_inflight_cache_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_import_probe_caches()
+    calls = {"count": 0}
+
+    def fake_run(cmd, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            # Simulate runtime setup invalidating the cache while this probe is running.
+            invalidate_import_probe_cache(cmd[0])
+            return types.SimpleNamespace(returncode=1, stdout="", stderr="stale failure")
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(runtime.subprocess, "run", fake_run)
+    err1 = probe_python_import(sys.executable, "import pkg", fallback_error="err")
+    assert err1 is not None and "stale failure" in err1
+    # Because invalidation occurred mid-flight, the stale failure was not cached.
+    assert probe_python_import(sys.executable, "import pkg", fallback_error="err") is None
+    assert calls["count"] == 2
+    clear_import_probe_caches()

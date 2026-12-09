@@ -155,12 +155,15 @@ def _sync_get(httpx: Any, url: str, *, timeout: float) -> Any:
 
 
 def close_http_clients() -> None:
-    """Close the shared sync HTTP client and clear tracked async clients."""
+    """Close the shared sync HTTP client.
+
+    Async clients remain tracked so ``aclose_http_clients()`` can await their
+    teardown during FastAPI lifespan shutdown instead of leaking sockets.
+    """
     with _http_clients_lock:
         sync_client = _sync_client_state["client"]
         _sync_client_state["httpx"] = None
         _sync_client_state["client"] = None
-        _async_clients.clear()
     if sync_client is not None:
         try:
             sync_client.close()
@@ -196,6 +199,8 @@ async def aclose_http_clients() -> None:
 def reset_http_clients() -> None:
     """Reset pooled HTTP clients (intended for tests)."""
     close_http_clients()
+    with _http_clients_lock:
+        _async_clients.clear()
 
 
 def _require_httpx():

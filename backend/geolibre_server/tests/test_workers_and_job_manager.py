@@ -653,3 +653,67 @@ def test_sse_endpoint_returns_http_429_eagerly_when_subscriber_cap_reached(
             conversion._JOB_MANAGER._subscribers.pop(running_job.id, None)
             conversion._JOB_MANAGER.jobs.pop(running_job.id, None)
             conversion._JOB_MANAGER.job_owners.pop(running_job.id, None)
+
+
+def test_make_sse_response_cleans_up_subscriber_when_never_iterated() -> None:
+    import asyncio
+    import gc
+
+    jm = JobManager(max_subscribers_per_job=1)
+    now = "2026-01-01T00:00:00+00:00"
+    jm.jobs["j-leak"] = JobState(
+        id="j-leak", status="running", tool_id="cog", created_at=now, updated_at=now
+    )
+
+    async def _run() -> None:
+        resp = jm.make_sse_response("j-leak")
+        assert jm.subscriber_count("j-leak") == 1
+        del resp
+        gc.collect()
+        assert jm.subscriber_count("j-leak") == 0
+
+    asyncio.run(_run())
+
+
+def test_conversion_append_message_suppresses_raw_diagnostics_from_sse() -> None:
+    import asyncio
+
+    from geolibre_server.app import conversion
+
+    now = "2026-01-01T00:00:00+00:00"
+    job = JobState(
+        id="conv-diag-filter", status="running", tool_id="cog", created_at=now, updated_at=now
+    )
+    with conversion._JOB_MANAGER.lock:
+        conversion._JOB_MANAGER.jobs[job.id] = job
+        conversion._JOB_MANAGER.job_owners[job.id] = None
+
+    async def _run() -> None:
+        sub = conversion._JOB_MANAGER.subscribe(job.id)
+        assert sub is not None
+        _initial, queue, unsub = sub
+        assert queue is not None
+        try:
+            conversion._append_job_message(job.id, "Converting dataset")
+            conversion._append_job_message(job.id, "Traceback (most recent call last):")
+            conversion._append_job_message(job.id, '  File "/internal/app.py", line 42')
+            conversion._append_job_message(job.id, "IO Error: /secret/path missing")
+            await asyncio.sleep(0)
+            frames = []
+            while not queue.empty():
+                frames.append(queue.get_nowait()[0])
+            assert len(frames) == 1
+            assert "Converting dataset" in frames[0]
+            assert "/internal/app.py" not in "".join(frames)
+            assert "/secret/path" not in "".join(frames)
+            # Raw lines remain available in server-side snapshot_messages for failure logging.
+            assert len(conversion._JOB_MANAGER.snapshot_messages(job.id)) == 4
+        finally:
+            unsub()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        with conversion._JOB_MANAGER.lock:
+            conversion._JOB_MANAGER.jobs.pop(job.id, None)
+            conversion._JOB_MANAGER.job_owners.pop(job.id, None)

@@ -483,3 +483,74 @@ def test_tenant_connection_pool_probes_only_after_idle_threshold() -> None:
         assert reused2 is conn
     assert probes["count"] == 1
     pool.close_all()
+
+
+def test_tenant_connection_pool_evicts_same_bucket_without_orphaning() -> None:
+    from geolibre_server.app.db_common import TenantConnectionPool
+
+    clock = {"now": 10.0}
+
+    class _Conn:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    pool = TenantConnectionPool(
+        max_per_key=2,
+        max_total=1,
+        idle_ttl_seconds=60.0,
+        clock=lambda: clock["now"],
+    )
+    key = TenantConnectionPool.hash_key("dsn")
+    c1, c2 = _Conn("c1"), _Conn("c2")
+    with pool.connection("t1", key, lambda: c1):
+        with pool.connection("t1", key, lambda: c2):
+            pass
+        clock["now"] += 1.0
+    # Releasing c1 evicted c2 (sole entry in bucket) and must re-register bucket for c1.
+    assert c2.closed and not c1.closed
+    assert pool.stats()["total_idle"] == 1
+    assert pool.stats()["buckets"] == 1
+    with pool.connection("t1", key, lambda: _Conn("c3")) as reused:
+        assert reused is c1
+    pool.close_all()
+
+
+def test_tenant_connection_pool_close_tenant_retires_active_checkout_and_stats_sweeps() -> None:
+    from geolibre_server.app.db_common import TenantConnectionPool
+
+    clock = {"now": 10.0}
+
+    class _Conn:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    pool = TenantConnectionPool(
+        max_per_key=2,
+        max_total=4,
+        idle_ttl_seconds=5.0,
+        clock=lambda: clock["now"],
+    )
+    key = TenantConnectionPool.hash_key("dsn")
+    active = _Conn()
+    with pool.connection("t-retire", key, lambda: active):
+        # Bucket has no idle entries yet, but close_tenant must still bump tenant generation.
+        assert pool.close_tenant("t-retire") == 0
+    assert active.closed
+    assert pool.stats()["total_idle"] == 0
+
+    # stats() lazily sweeps expired idle connections.
+    idle_conn = _Conn()
+    with pool.connection("t-ttl", key, lambda: idle_conn):
+        pass
+    assert not idle_conn.closed
+    clock["now"] += 10.0
+    snap = pool.stats()
+    assert snap["total_idle"] == 0
+    assert idle_conn.closed

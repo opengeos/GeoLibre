@@ -7,6 +7,7 @@ import json
 import subprocess
 import threading
 import uuid
+import weakref
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
@@ -275,14 +276,20 @@ class JobManager:
         subscription = self.subscribe(job_id, tenant_id=active_tenant)
         if subscription is None:
             raise HTTPException(status_code=404, detail="Job not found")
+        _initial_job, _queue, unsubscribe = subscription
+        stream = self.stream_events(
+            job_id,
+            tenant_id=active_tenant,
+            request=request,
+            heartbeat_interval=heartbeat_interval,
+            subscription=subscription,
+        )
+        # If the caller drops the StreamingResponse without ever iterating
+        # the async generator, its finally block will never run; attach an
+        # idempotent finalizer so GC releases the subscriber slot.
+        weakref.finalize(stream, unsubscribe)
         return StreamingResponse(
-            self.stream_events(
-                job_id,
-                tenant_id=active_tenant,
-                request=request,
-                heartbeat_interval=heartbeat_interval,
-                subscription=subscription,
-            ),
+            stream,
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
@@ -308,7 +315,7 @@ class JobManager:
             )
             self._dispatch_subscribers(subscribers, frame, is_terminal=is_terminal)
 
-    def append_message(self, job_id: str, message: str) -> None:
+    def append_message(self, job_id: str, message: str, *, broadcast: bool = True) -> None:
         """Append a progress line to a job's bounded message log."""
         with self.lock:
             store = self._store()
@@ -318,7 +325,7 @@ class JobManager:
                 messages = messages[-self.max_messages :]
             updated = job.model_copy(update={"messages": messages, "updated_at": _utc_now()})
             store[job_id] = updated
-            subscribers = list(self._subscribers.get(job_id, ()))
+            subscribers = list(self._subscribers.get(job_id, ())) if broadcast else []
         if subscribers:
             frame = _format_sse_compact("progress", updated, message=message)
             self._dispatch_subscribers(subscribers, frame, is_terminal=False)

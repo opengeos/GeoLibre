@@ -370,6 +370,16 @@ def test_tables_closes_connection_and_tolerates_probe_error(monkeypatch):
             raise FakePyodbcError("SELECT permission was denied")
 
     conn.execute_hook = hook
+    from geolibre_server.app.db_common import TenantConnectionPool
+
+    test_pool = TenantConnectionPool(
+        max_per_key=4,
+        max_total=16,
+        idle_ttl_seconds=60.0,
+        is_healthy=mssql._mssql_conn_healthy,
+        reset_conn=mssql._mssql_conn_reset,
+    )
+    monkeypatch.setattr(mssql, "_MSSQL_POOL", test_pool)
     session_req = _install_session(monkeypatch, conn)
     tables = mssql.mssql_tables(session_req)["tables"]
     by_table = {table["table"]: table for table in tables}
@@ -1513,7 +1523,10 @@ def test_compile_tsql_view_predicate_operators_escaping_and_spatial():
     assert "([updated_at] IS NOT NULL)" in compiled.clause
     assert "(NOT ([region] IS NULL))" in compiled.clause
     assert compiled.clause.count("[geog].STIntersects(geography::STGeomFromText(?, ?)) = 1") == 2
-    assert "([created_by] = ?)" in compiled.clause
+    assert (
+        "(CAST(CAST([created_by] AS NVARCHAR(MAX)) AS VARBINARY(MAX)) = "
+        "CAST(CAST(? AS NVARCHAR(MAX)) AS VARBINARY(MAX)))"
+    ) in compiled.clause
     assert compiled.params[-1] == "alice"
     assert compiled.params[:6] == ("North", "archived", 10, "R1", "R2", "%smith%")
 
@@ -1631,7 +1644,10 @@ def test_mssql_saved_views_list_read_and_write_enforcement(monkeypatch):
         assert feat["properties"] == {"id": 10, "name": "Lot A", "status": "active"}
         assert "secret" not in feat["properties"]
         assert "([status] = ?)" in executed[0][0]
-        assert "([created_by] = ?)" in executed[0][0]
+        assert (
+            "(CAST(CAST([created_by] AS NVARCHAR(MAX)) AS VARBINARY(MAX)) = "
+            "CAST(CAST(? AS NVARCHAR(MAX)) AS VARBINARY(MAX)))"
+        ) in executed[0][0]
         assert executed[0][1] == ((1_000_001, "active", "alice"),)
         expected_hash = keyed_row_state_hash(
             {"type": "Point", "coordinates": [1.0, 2.0]},
@@ -1744,7 +1760,10 @@ def test_mssql_saved_views_list_read_and_write_enforcement(monkeypatch):
         assert write_resp["updated"] == 1
         assert write_resp["inserted"] == 1
         assert conn_ok.committed is True
-        assert any("UPDATE [dbo].[parcels] SET" in sql and "AND ((" in sql for sql, _ in write_sql)
+        assert any(
+            "SET NOCOUNT OFF; UPDATE [dbo].[parcels] SET" in sql and "AND ((" in sql
+            for sql, _ in write_sql
+        )
         assert any(
             "DECLARE @inserted_keys TABLE ([pk] int);" in sql
             and "OUTPUT INSERTED.[id] INTO @inserted_keys([pk])" in sql
@@ -1792,9 +1811,17 @@ def test_mssql_saved_views_list_read_and_write_enforcement(monkeypatch):
 
 
 def test_mssql_connection_pool_isolates_tenants_and_closes_on_disconnect(monkeypatch):
+    from geolibre_server.app.db_common import TenantConnectionPool
     from geolibre_server.app.tenant import reset_current_tenant, set_current_tenant
 
-    mssql.close_mssql_pool()
+    test_pool = TenantConnectionPool(
+        max_per_key=4,
+        max_total=16,
+        idle_ttl_seconds=60.0,
+        is_healthy=mssql._mssql_conn_healthy,
+        reset_conn=mssql._mssql_conn_reset,
+    )
+    monkeypatch.setattr(mssql, "_MSSQL_POOL", test_pool)
     created: list[FakeConnection] = []
 
     class _FactoryPyodbc:
@@ -1837,13 +1864,23 @@ def test_mssql_connection_pool_isolates_tenants_and_closes_on_disconnect(monkeyp
     finally:
         reset_current_tenant(tok_a)
     assert c1.closed and not cb.closed
-    mssql.close_mssql_pool()
+    test_pool.close_all()
     assert cb.closed
 
 
 def test_mssql_pool_discards_dropped_socket_on_checkout(monkeypatch):
-    mssql.close_mssql_pool()
-    monkeypatch.setattr(mssql._MSSQL_POOL, "probe_idle_after_seconds", 0.0)
+    from geolibre_server.app.db_common import TenantConnectionPool
+
+    test_pool = TenantConnectionPool(
+        max_per_key=4,
+        max_total=16,
+        idle_ttl_seconds=60.0,
+        is_healthy=mssql._mssql_conn_healthy,
+        probe_on_checkout=mssql._mssql_conn_probe,
+        probe_idle_after_seconds=0.0,
+        reset_conn=mssql._mssql_conn_reset,
+    )
+    monkeypatch.setattr(mssql, "_MSSQL_POOL", test_pool)
     created: list[FakeConnection] = []
 
     class _FactoryPyodbc:
@@ -1873,7 +1910,7 @@ def test_mssql_pool_discards_dropped_socket_on_checkout(monkeypatch):
         assert c2 is not c1
     assert c1.closed
     assert len(created) == 2
-    mssql.close_mssql_pool()
+    test_pool.close_all()
 
 
 def test_tsql_pk_table_var_type_mappings():
@@ -1884,3 +1921,139 @@ def test_tsql_pk_table_var_type_mappings():
     assert mssql._tsql_pk_table_var_type("varbinary") == "varbinary(8000)"
     assert mssql._tsql_pk_table_var_type("datetime2") == "datetime2(7)"
     assert mssql._tsql_pk_table_var_type("decimal") is None
+
+
+def test_mssql_saved_views_scope_param_budget_and_no_param_count(monkeypatch):
+    import json
+
+    from geolibre_server.app.saved_views import (
+        clear_saved_view_cache,
+        compile_tsql_view_predicate,
+        parse_saved_view_store,
+    )
+
+    # JSON require_view=true stays PostGIS-only unless GEOLIBRE_MSSQL_REQUIRE_VIEW=1.
+    cfg = {
+        "require_view": True,
+        "views": [
+            {
+                "name": "non-null-status",
+                "schema_name": "dbo",
+                "table": "parcels",
+                "where": {"op": "is_not_null", "field": "status"},
+            }
+        ],
+    }
+    monkeypatch.setenv("GEOLIBRE_SAVED_VIEWS", json.dumps(cfg))
+    monkeypatch.delenv("GEOLIBRE_MSSQL_REQUIRE_VIEW", raising=False)
+    clear_saved_view_cache()
+    assert mssql.mssql_views()["require_view"] is False
+
+    # Oversized IN predicate exceeds SQL Server parameter budget cleanly with 400.
+    huge_store = parse_saved_view_store(
+        {
+            "views": [
+                {
+                    "name": "huge-in",
+                    "schema_name": "dbo",
+                    "table": "parcels",
+                    "where": {
+                        "op": "or",
+                        "conditions": [
+                            {"op": "in", "field": "code", "value": list(range(960))},
+                            {"op": "in", "field": "code", "value": list(range(960, 1920))},
+                        ],
+                    },
+                }
+            ]
+        }
+    )
+    with pytest.raises(HTTPException) as exc:
+        compile_tsql_view_predicate(
+            huge_store.views["huge-in"],
+            {
+                "columns": ["id", "code"],
+                "geometry_column": "geom",
+                "column_type": "geometry",
+                "srid": 4326,
+            },
+            None,
+        )
+    assert exc.value.status_code == 500
+    assert "exceeding the 1900-parameter limit" in exc.value.detail
+
+    # No-parameter predicate (is_not_null) still applies WHERE to COUNT_BIG(*),
+    # runs post-write verification AFTER DELETE, and matches bigint > 2^53 keys.
+    table_info = {
+        "geometry_column": "geom",
+        "column_type": "geometry",
+        "srid": 4326,
+        "geometry_type": "Point",
+        "geometry_types": ["Point"],
+        "mixed_geometry": False,
+        "mixed_srid": False,
+        "primary_key": "id",
+        "primary_key_columns": ["id"],
+        "pk_is_generated": True,
+        "pk_is_identity": True,
+        "columns": ["id", "status"],
+        "writable": ["status"],
+        "column_types": {"id": "bigint", "status": "nvarchar"},
+    }
+    monkeypatch.setattr(mssql, "_table_info", lambda *_a, **_kw: table_info)
+    monkeypatch.setattr(
+        mssql,
+        "_wkb_to_geojson",
+        lambda wkb, srid, ctype: {"type": "Point", "coordinates": [1.0, 2.0]} if wkb else None,
+    )
+    monkeypatch.setattr(mssql, "_geojson_to_wkb", lambda geom, srid, ctype: b"\x01")
+
+    big_id_keep = (1 << 54) + 1
+    big_id_del = (1 << 54) + 2
+    executed_sql: list[str] = []
+    conn = FakeConnection()
+    conn.fetchone_results = [(2,)]
+    conn.fetchall_results = [
+        [
+            (big_id_keep, b"\x01", 4326, big_id_keep, "open"),
+            (big_id_del, b"\x01", 4326, big_id_del, "open"),
+        ],
+        [(big_id_keep, 1)],  # post-write verification returns native int
+    ]
+    conn.execute_hook = lambda sql, _params: executed_sql.append(sql)
+    req_sess = _install_session(monkeypatch, conn)
+
+    resp = mssql.mssql_write(
+        mssql.MssqlWriteRequest(
+            session_id=req_sess.session_id,
+            table="parcels",
+            view_name="non-null-status",
+            baseline_keys=[str(big_id_keep), str(big_id_del)],
+            geojson={
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "id": str(big_id_keep),
+                        "properties": {"id": str(big_id_keep), "status": "updated"},
+                        "geometry": {"type": "Point", "coordinates": [1.0, 2.0]},
+                    }
+                ],
+            },
+        )
+    )
+    assert resp["updated"] == 1
+    assert resp["deleted"] == 1
+    assert conn.committed is True
+    assert "WHERE ([status] IS NOT NULL)" in executed_sql[0]
+    delete_idx = next(i for i, sql in enumerate(executed_sql) if "DELETE FROM" in sql)
+    verify_idx = next(i for i, sql in enumerate(executed_sql) if "CASE WHEN (" in sql)
+    assert verify_idx > delete_idx
+    clear_saved_view_cache()
+
+
+def test_mssql_bbox_envelope_subdivides_wide_geography_span():
+    wkt, srid = mssql._bbox_envelope_wkt((-180.0, -10.0, 180.0, 10.0), 4326, "geography")
+    assert srid == 4326
+    assert wkt.startswith("POLYGON((")
+    assert len(wkt.split(",")) > 5

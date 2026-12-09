@@ -29,7 +29,13 @@ from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-try:
+# When loaded standalone via spec_from_file_location (as `/usr/local/lib/geolibre/group_policies.py`
+# in the web container), `__package__` is empty and only the stdlib deployment policy
+# validator is exposed. Inside an actual `geolibre_server_api` package import
+# (`__package__ == "geolibre_server_api"`), let any missing web/DB dependency raise
+# ImportError loudly instead of silently skipping router registration.
+_STANDALONE_CONTAINER_LOAD = not __package__
+if not _STANDALONE_CONTAINER_LOAD:
     from fastapi import APIRouter, Depends, HTTPException, Request, Response
     from pydantic import BaseModel, Field, StrictInt
     from sqlalchemy import delete, select
@@ -50,7 +56,7 @@ try:
     from geolibre_server_api.policy import require_organization_admin
 
     _HAS_SERVER_API_DEPS = True
-except ImportError:  # pragma: no cover - stdlib-only load in the container entrypoint
+else:  # pragma: no cover - stdlib-only load in the container entrypoint
     _HAS_SERVER_API_DEPS = False
 
 # ---------------------------------------------------------------------------

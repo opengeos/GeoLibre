@@ -723,16 +723,27 @@ elif [ "$SIDECAR_START" = "1" ]; then
     SIDECAR_HOME="$(python -c 'import pwd, sys; print(pwd.getpwnam(sys.argv[1]).pw_dir)' "$SIDECAR_USER")"
     case "$SIDECAR_HOME" in
       /var/lib/geolibre|/var/lib/geolibre/*|/home/*)
+        if [ -L "$SIDECAR_HOME" ]; then
+          echo "ERROR: Sidecar home '$SIDECAR_HOME' must not be a symlink." >&2
+          exit 1
+        fi
         SIDECAR_CACHE="${SIDECAR_HOME}/.cache"
+        if [ -L "$SIDECAR_CACHE" ]; then
+          rm -f "$SIDECAR_CACHE"
+        fi
         mkdir -p "$SIDECAR_CACHE"
-        chown "$SIDECAR_UID:$SIDECAR_GID" "$SIDECAR_HOME" "$SIDECAR_CACHE"
+        chown -h "$SIDECAR_UID:$SIDECAR_GID" "$SIDECAR_HOME" "$SIDECAR_CACHE"
         ;;
       *)
         # Never chown arbitrary system directories (e.g. /bin, /usr, /) if an
         # operator selects an account whose home is outside dedicated user paths.
         SIDECAR_CACHE="/tmp/geolibre-cache-${SIDECAR_UID}"
+        if [ -L "$SIDECAR_CACHE" ]; then
+          rm -f "$SIDECAR_CACHE"
+        fi
         mkdir -p "$SIDECAR_CACHE"
-        chown "$SIDECAR_UID:$SIDECAR_GID" "$SIDECAR_CACHE"
+        chmod 700 "$SIDECAR_CACHE"
+        chown -h "$SIDECAR_UID:$SIDECAR_GID" "$SIDECAR_CACHE"
         ;;
     esac
     if [ -d /data ] && ! setpriv --reuid="$SIDECAR_UID" --regid="$SIDECAR_GID" --init-groups test -w /data; then

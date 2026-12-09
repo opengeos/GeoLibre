@@ -42,6 +42,7 @@ from .db_common import (
 )
 from .runtime import module_import_error
 from .saved_views import (
+    MSSQL_MAX_STATEMENT_PARAMS,
     MSSQL_REQUIRE_VIEW_ENV,
     CompiledViewPredicate,
     SavedViewDefinition,
@@ -361,6 +362,7 @@ class _Session:
     port: int = _DEFAULT_PORT
     tenant_id: Optional[str] = None
     pool_key: str = field(default_factory=lambda: secrets.token_hex(16))
+    retired: bool = False
 
     def sensitive(self) -> tuple[str, ...]:
         """Session secrets plus the most recently fetched access token."""
@@ -498,15 +500,29 @@ def _connection(session: _Session) -> Iterator[Any]:
     """Check out a tenant-isolated pooled ODBC connection for *session*.
 
     On clean exit the connection is rolled back and returned to the session's
-    bounded tenant-partitioned pool; on any exception it is closed immediately
-    so broken sockets never re-enter the pool.
+    bounded tenant-partitioned pool unless the session was retired mid-flight;
+    on any exception it is closed immediately so broken sockets never re-enter
+    the pool.
     """
-    with _MSSQL_POOL.connection(
+    conn, gen = _MSSQL_POOL._acquire_with_generation(
         session.tenant_id,
         session.pool_key,
         lambda: _open_connection(session),
-    ) as conn:
+    )
+    broken = False
+    try:
         yield conn
+    except BaseException:
+        broken = True
+        raise
+    finally:
+        _MSSQL_POOL.release(
+            session.tenant_id,
+            session.pool_key,
+            conn,
+            broken=broken or session.retired,
+            generation=gen,
+        )
 
 
 def _get_session(session_id: str) -> _Session:
@@ -517,7 +533,9 @@ def _get_session(session_id: str) -> _Session:
         for key in [
             key for key, value in _SESSIONS.items() if now - value.last_used > _SESSION_IDLE_S
         ]:
-            expired_sessions.append(_SESSIONS.pop(key))
+            expired = _SESSIONS.pop(key)
+            expired.retired = True
+            expired_sessions.append(expired)
         session = _SESSIONS.get(session_id)
         if session is not None and session.tenant_id == active_tenant:
             session.last_used = now
@@ -650,6 +668,8 @@ def mssql_connect(request: MssqlConnectRequest) -> dict[str, str]:
         if len(_SESSIONS) >= _MAX_SESSIONS:
             oldest = min(_SESSIONS, key=lambda key: _SESSIONS[key].last_used)
             evicted_session = _SESSIONS.pop(oldest, None)
+            if evicted_session is not None:
+                evicted_session.retired = True
         _SESSIONS[sid] = session
     if evicted_session is not None:
         _MSSQL_POOL.close_key(evicted_session.tenant_id, evicted_session.pool_key)
@@ -664,6 +684,8 @@ def mssql_disconnect(request: MssqlSessionRequest) -> dict[str, bool]:
         existing = _SESSIONS.get(request.session_id)
         if existing is not None and existing.tenant_id == active_tenant:
             removed = _SESSIONS.pop(request.session_id, None)
+            if removed is not None:
+                removed.retired = True
     if removed is not None:
         _MSSQL_POOL.close_key(removed.tenant_id, removed.pool_key)
     return {"ok": True}
@@ -1012,13 +1034,21 @@ def _bbox_envelope_wkt(
 ) -> tuple[str, int]:
     """Build a counter-clockwise WKT polygon envelope and SRID for SQL Server."""
     min_x, min_y, max_x, max_y = bbox
-    ring = [
-        (min_x, min_y),
-        (max_x, min_y),
-        (max_x, max_y),
-        (min_x, max_y),
-        (min_x, min_y),
-    ]
+    # SQL Server geography treats single edges spanning >= 180 deg of longitude
+    # as ambiguous/antipodal; subdivide wide longitudinal spans into <= 90 deg
+    # segments while keeping a simple 4-corner ring for narrower extents.
+    if column_type == "geography" and (max_x - min_x) >= 180.0:
+        steps = max(2, int((max_x - min_x) // 90.0) + 1)
+        xs = [min_x + (max_x - min_x) * idx / steps for idx in range(steps + 1)]
+        ring = [(x, min_y) for x in xs] + [(x, max_y) for x in reversed(xs)] + [(min_x, min_y)]
+    else:
+        ring = [
+            (min_x, min_y),
+            (max_x, min_y),
+            (max_x, max_y),
+            (min_x, max_y),
+            (min_x, min_y),
+        ]
     target_srid = srid
     if target_srid not in (0, 4326):
         transformer = _transformer(4326, target_srid)
@@ -1255,14 +1285,17 @@ def mssql_read(request: MssqlReadRequest) -> dict[str, Any]:
 @router.post("/write")
 def mssql_write(request: MssqlWriteRequest) -> dict[str, Any]:
     caller = get_current_caller()
-    view = resolve_saved_view(
-        request.view_name,
-        schema_name=request.schema_name,
-        table=request.table,
-        geometry_column=request.geometry_column,
-        caller=caller,
-        require_view_env=MSSQL_REQUIRE_VIEW_ENV,
-    )
+    try:
+        view = resolve_saved_view(
+            request.view_name,
+            schema_name=request.schema_name,
+            table=request.table,
+            geometry_column=request.geometry_column,
+            caller=caller,
+            require_view_env=MSSQL_REQUIRE_VIEW_ENV,
+        )
+    except HTTPException as exc:
+        raise MssqlWriteRolledBack(exc.status_code, exc.detail) from exc
     submitted = request.geojson.get("features")
     # Deleting every loaded feature is a valid save: with a non-empty baseline the
     # diff deletes exactly those rows. Without one, an empty payload stays an error.
@@ -1339,7 +1372,7 @@ def mssql_write(request: MssqlWriteRequest) -> dict[str, Any]:
                     f"SELECT COUNT_BIG(*) FROM {table_sql}{view_where_sql}", view_where_params
                 )
             else:
-                cur.execute(f"SELECT COUNT_BIG(*) FROM {table_sql}")
+                cur.execute(f"SELECT COUNT_BIG(*) FROM {table_sql}{view_where_sql}")
             limit = db_max_features()
             if cur.fetchone()[0] > limit:
                 raise feature_limit_error(limit, "editable write-back")
@@ -1502,7 +1535,7 @@ def mssql_write(request: MssqlWriteRequest) -> dict[str, Any]:
                 if compiled_view is not None and compiled_view.clause is not None:
                     params.extend(compiled_view.params)
                     cur.execute(
-                        f"UPDATE {table} SET {', '.join(sets)} "
+                        f"SET NOCOUNT OFF; UPDATE {table} SET {', '.join(sets)} "
                         f"WHERE {_q(pk)} = ? AND ({compiled_view.clause})",
                         params,
                     )
@@ -1586,35 +1619,18 @@ def mssql_write(request: MssqlWriteRequest) -> dict[str, Any]:
                     cur.execute(f"INSERT INTO {table} ({cols_sql}) VALUES ({vals_sql})", params)
                 inserted += 1
 
-            if (
-                view is not None
-                and compiled_view is not None
-                and compiled_view.clause is not None
-                and touched_keys
-            ):
-                unique_touched = list(dict.fromkeys(touched_keys))
-                for start in range(0, len(unique_touched), 1000):
-                    chunk = unique_touched[start : start + 1000]
-                    cur.execute(
-                        f"SELECT {_q(pk)}, CASE WHEN ({compiled_view.clause}) THEN 1 ELSE 0 END "
-                        f"FROM {table} WHERE {_q(pk)} IN ({','.join('?' for _ in chunk)})",
-                        (*compiled_view.params, *chunk),
-                    )
-                    verified_map = {row[0]: bool(row[1]) for row in cur.fetchall()}
-                    violations = [key for key in chunk if not verified_map.get(key, False)]
-                    if violations:
-                        sample = ", ".join(str(json_safe(k)) for k in violations[:5])
-                        raise HTTPException(
-                            403,
-                            f"Write rejected: feature(s) {sample} would fall outside "
-                            f"saved view '{view.name}'.",
-                        )
+            view_param_count = len(compiled_view.params) if compiled_view is not None else 0
+            scoped_batch_size = max(1, min(1000, MSSQL_MAX_STATEMENT_PARAMS - view_param_count))
 
-            for start in range(0, len(diff.deletes), 1000):
-                keys = [_bind_value(k, types[pk]) for k in diff.deletes[start : start + 1000]]
+            for start in range(0, len(diff.deletes), scoped_batch_size):
+                keys = [
+                    _bind_value(k, types[pk])
+                    for k in diff.deletes[start : start + scoped_batch_size]
+                ]
                 if compiled_view is not None and compiled_view.clause is not None:
                     cur.execute(
-                        f"DELETE FROM {table} WHERE {_q(pk)} IN ({','.join('?' for _ in keys)}) "
+                        f"SET NOCOUNT OFF; DELETE FROM {table} "
+                        f"WHERE {_q(pk)} IN ({','.join('?' for _ in keys)}) "
                         f"AND ({compiled_view.clause})",
                         [*keys, *compiled_view.params],
                     )
@@ -1638,6 +1654,42 @@ def mssql_write(request: MssqlWriteRequest) -> dict[str, Any]:
                         keys,
                     )
                     deleted += max(cur.rowcount, 0)
+
+            # Verify every inserted or updated row against the compiled view
+            # predicate AFTER all mutations (including deletes and any AFTER
+            # triggers) right before committing.
+            if (
+                view is not None
+                and compiled_view is not None
+                and compiled_view.clause is not None
+                and touched_keys
+            ):
+                deduped_touched: list[Any] = []
+                seen_safe_keys: set[Any] = set()
+                for key in touched_keys:
+                    safe_key = json_safe(key)
+                    if safe_key not in seen_safe_keys:
+                        seen_safe_keys.add(safe_key)
+                        deduped_touched.append(key)
+                for start in range(0, len(deduped_touched), scoped_batch_size):
+                    chunk = deduped_touched[start : start + scoped_batch_size]
+                    cur.execute(
+                        f"SELECT {_q(pk)}, CASE WHEN ({compiled_view.clause}) THEN 1 ELSE 0 END "
+                        f"FROM {table} WHERE {_q(pk)} IN ({','.join('?' for _ in chunk)})",
+                        (*compiled_view.params, *chunk),
+                    )
+                    verified_map = {json_safe(row[0]): bool(row[1]) for row in cur.fetchall()}
+                    violations = [
+                        key for key in chunk if not verified_map.get(json_safe(key), False)
+                    ]
+                    if violations:
+                        sample = ", ".join(str(json_safe(k)) for k in violations[:5])
+                        raise HTTPException(
+                            403,
+                            f"Write rejected: feature(s) {sample} would fall outside "
+                            f"saved view '{view.name}'.",
+                        )
+
             commit_attempted = True
             conn.commit()
         except HTTPException as exc:
