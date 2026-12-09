@@ -110,8 +110,11 @@ export interface DocStorage {
   load(): { base: Uint8Array | null; log: Uint8Array[] };
   /** Append one accepted update to the log. */
   append(update: Uint8Array): void;
-  /** Store `base` as the new base state and empty the log. */
-  replace(base: Uint8Array): void;
+  /**
+   * Store `base` as the new base state, empty the log, and (when provided)
+   * persist `checkpoint` atomically in the same storage transaction.
+   */
+  replace(base: Uint8Array, checkpoint?: DocCheckpoint): void;
   /** Optional: load the most recent compact `Y.Snapshot` checkpoint. */
   loadCheckpoint?(): DocCheckpoint | null;
   /** Optional: persist the latest compact `Y.Snapshot` checkpoint. */
@@ -463,8 +466,8 @@ export class RelayDoc {
       baseBytes: this.baseBytes,
       compactionCount: this.compactionCount,
     };
-    this.checkpoint = checkpoint;
     this.storage.saveCheckpoint?.(checkpoint);
+    this.checkpoint = checkpoint;
     return checkpoint;
   }
 
@@ -530,13 +533,25 @@ export class RelayDoc {
   /** Fold the log into a new base state now and record a compact `Y.Snapshot` checkpoint. */
   compact(rev?: number, now = Date.now()): DocCheckpoint {
     const state = Y.encodeStateAsUpdate(this.project.doc);
-    this.storage.replace(state);
+    const nextCompactionCount = this.compactionCount + 1;
+    const resolvedRev = rev ?? this.getRev?.();
+    const checkpoint: DocCheckpoint = {
+      snapshot: Y.encodeSnapshot(Y.snapshot(this.project.doc)),
+      createdAt: now,
+      ...(resolvedRev !== undefined ? { rev: resolvedRev } : {}),
+      baseBytes: state.length,
+      compactionCount: nextCompactionCount,
+    };
+    this.storage.replace(state, checkpoint);
+    if (this.storage.replace.length < 2) {
+      this.storage.saveCheckpoint?.(checkpoint);
+    }
     this.baseBytes = state.length;
     this.logBytes = 0;
     this.logEntries = 0;
-    this.compactionCount += 1;
-    const resolvedRev = rev ?? this.getRev?.();
-    return this.createCheckpoint(resolvedRev, now);
+    this.compactionCount = nextCompactionCount;
+    this.checkpoint = checkpoint;
+    return checkpoint;
   }
 
   private maybeCompact(): void {

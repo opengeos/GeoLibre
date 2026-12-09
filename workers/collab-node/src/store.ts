@@ -151,6 +151,8 @@ export class SessionStore {
     if (!columns.includes("created_at")) {
       this.db.exec("ALTER TABLE collab_sessions ADD COLUMN created_at INTEGER");
     }
+    // Backfill existing sessions once so created_at stays stable across later updates.
+    this.db.exec("UPDATE collab_sessions SET created_at = updated_at WHERE created_at IS NULL");
     const checkpointColumns = (
       this.db.prepare("PRAGMA table_info(collab_doc_checkpoints)").all() as { name: string }[]
     ).map((c) => c.name);
@@ -316,11 +318,25 @@ export class SessionStore {
           throw error;
         }
       },
-      replace: (base) => {
+      replace: (base, checkpoint) => {
         db.exec("BEGIN");
         try {
           db.prepare("DELETE FROM collab_doc_chunks WHERE session_id = ?").run(sessionId);
           chunkBytes(base).forEach((part, index) => insert.run(sessionId, "base", 0, index, part));
+          if (checkpoint) {
+            db.prepare(
+              `INSERT OR REPLACE INTO collab_doc_checkpoints
+                (session_id, snapshot, created_at, rev, base_bytes, compaction_count)
+               VALUES (?, ?, ?, ?, ?, ?)`,
+            ).run(
+              sessionId,
+              checkpoint.snapshot,
+              checkpoint.createdAt,
+              checkpoint.rev ?? null,
+              checkpoint.baseBytes,
+              checkpoint.compactionCount ?? 1,
+            );
+          }
           db.exec("COMMIT");
         } catch (error) {
           db.exec("ROLLBACK");

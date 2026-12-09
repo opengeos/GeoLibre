@@ -214,13 +214,17 @@ describe("Host-authenticated snapshot, checkpoints, and stats endpoints", () => 
 
     const host = await connect(first.http, created.sessionId);
     await joinSession(host, { hostToken: created.hostToken, displayName: "Host" });
+    const observer = await connect(first.http, created.sessionId);
+    await joinSession(observer, { displayName: "Observer" });
     const project = {
       name: "Checkpoint Demo",
       layers: [{ id: "parcels", name: "Parcels", opacity: 0.8 }],
     };
+    const applied = next(observer, "snapshot");
     host.send(JSON.stringify({ type: "snapshot", project, rev: 1 }));
-    // Give relay a moment to apply snapshot.
-    await new Promise((r) => setTimeout(r, 50));
+    const received = await applied;
+    assert.equal(received.rev, 1);
+    observer.close();
 
     // JSON snapshot with ?checkpoint=1 compacts log and creates compact Y.Snapshot checkpoint.
     const jsonRes = await fetch(
@@ -270,6 +274,10 @@ describe("Host-authenticated snapshot, checkpoints, and stats endpoints", () => 
       assert.equal(binRes.headers.get("x-collab-rev"), "1");
       assert.ok(binRes.headers.get("x-collab-state-vector"));
       assert.ok(binRes.headers.get("x-collab-y-snapshot"));
+      const exposed = (binRes.headers.get("access-control-expose-headers") ?? "").toLowerCase();
+      assert.ok(exposed.includes("x-collab-rev"));
+      assert.ok(exposed.includes("x-collab-state-vector"));
+      assert.ok(exposed.includes("x-collab-y-snapshot"));
       const bytes = new Uint8Array(await binRes.arrayBuffer());
       const fromBin = new ProjectDoc();
       Y.applyUpdate(fromBin.doc, bytes);
@@ -385,5 +393,95 @@ describe("Host-authenticated snapshot, checkpoints, and stats endpoints", () => 
     assert.equal(stats.expiresAt, null, "active session has no pending idle expiry");
     assert.ok(stats.createdAt > 0 && stats.updatedAt >= stats.createdAt);
     assert.equal(fullReads.mock.callCount(), 0, "stats must not call store.get()");
+  });
+
+  it("returns 500 JSON when snapshot persistence throws instead of crashing the server", async (t) => {
+    const { relay, http } = await start();
+    const created = await createSession(http, "co-edit");
+    const authHeaders = { authorization: `Bearer ${created.hostToken}` };
+
+    let failReplace = false;
+    const origDocStorage = relay.store.docStorage.bind(relay.store);
+    t.mock.method(relay.store, "docStorage", (sessionId: string) => {
+      const inner = origDocStorage(sessionId);
+      return {
+        ...inner,
+        replace: (base: Uint8Array, checkpoint?: Parameters<typeof inner.replace>[1]) => {
+          if (failReplace) throw new Error("simulated sqlite write failure");
+          inner.replace(base, checkpoint);
+        },
+      };
+    });
+
+    const host = await connect(http, created.sessionId);
+    await joinSession(host, { hostToken: created.hostToken, displayName: "Host" });
+    const observer = await connect(http, created.sessionId);
+    await joinSession(observer, { displayName: "Observer" });
+    const applied = next(observer, "snapshot");
+    host.send(JSON.stringify({ type: "snapshot", project: { name: "Fail Test", layers: [] }, rev: 1 }));
+    await applied;
+    observer.close();
+
+    // Force docStorage.replace to throw when ?checkpoint=1 compacts.
+    failReplace = true;
+    const failedRes = await fetch(
+      `${http}/sessions/${created.sessionId}/snapshot?checkpoint=1`,
+      { headers: authHeaders },
+    );
+    assert.equal(failedRes.status, 500);
+    const failedBody = (await failedRes.json()) as { error: string };
+    assert.ok(failedBody.error);
+
+    // Relay stays healthy and serves subsequent requests.
+    failReplace = false;
+    const statsRes = await fetch(`${http}/sessions/${created.sessionId}/stats`, {
+      headers: authHeaders,
+    });
+    assert.equal(statsRes.status, 200);
+  });
+
+  it("backfills created_at once for legacy rows so createdAt stays stable across saveMode updates", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "geolibre-collab-legacy-created-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const dbPath = join(dir, "collab.sqlite");
+
+    const { DatabaseSync } = await import("node:sqlite");
+    const seedDb = new DatabaseSync(dbPath);
+    seedDb.exec(`
+      CREATE TABLE collab_sessions (
+        id TEXT PRIMARY KEY,
+        host_token TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        rev INTEGER NOT NULL DEFAULT 0,
+        snapshot TEXT,
+        chat TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL
+      );
+    `);
+    const legacyUpdatedAt = Date.now() - 5_000;
+    seedDb
+      .prepare(
+        "INSERT INTO collab_sessions (id, host_token, mode, rev, snapshot, chat, updated_at) VALUES (?, ?, ?, 0, NULL, '[]', ?)",
+      )
+      .run("LEGACY01", "legacy-host-token", "co-edit", legacyUpdatedAt);
+    seedDb.close();
+
+    const { relay, http } = await start({ dbPath, idleTtlMs: 60_000 });
+    const before = relay.store.getMetadata("LEGACY01");
+    assert.equal(before?.createdAt, legacyUpdatedAt);
+
+    // Mutate mode -> updated_at advances, createdAt remains pinned to legacyUpdatedAt.
+    relay.store.saveMode("LEGACY01", "view-only");
+    const after = relay.store.getMetadata("LEGACY01");
+    assert.equal(after?.createdAt, legacyUpdatedAt);
+    assert.ok((after?.updatedAt ?? 0) > legacyUpdatedAt);
+
+    const statsRes = await fetch(`${http}/sessions/LEGACY01/stats`, {
+      headers: { authorization: "Bearer legacy-host-token" },
+    });
+    assert.equal(statsRes.status, 200);
+    const stats = (await statsRes.json()) as SessionStats;
+    assert.equal(stats.createdAt, legacyUpdatedAt);
+    assert.ok(stats.updatedAt > stats.createdAt);
   });
 });

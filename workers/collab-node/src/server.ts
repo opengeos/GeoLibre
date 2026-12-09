@@ -1004,16 +1004,16 @@ export function createRelay(options: RelayOptions = {}): {
       const rev = liveSession?.doc ? liveSession.rev : meta.rev;
       let doc = liveSession?.doc;
       let ephemeral = false;
-      if (!doc) {
-        doc = new RelayDoc({
-          storage: store.docStorage(sessionId),
-          maxDocBytes,
-          legacySnapshot: () => store.getLegacySnapshot(sessionId),
-          onMigrated: () => store.clearSnapshot(sessionId),
-        });
-        ephemeral = true;
-      }
       try {
+        if (!doc) {
+          doc = new RelayDoc({
+            storage: store.docStorage(sessionId),
+            maxDocBytes,
+            legacySnapshot: () => store.getLegacySnapshot(sessionId),
+            onMigrated: () => store.clearSnapshot(sessionId),
+          });
+          ephemeral = true;
+        }
         if (shouldCompact) {
           doc.compact(rev);
         }
@@ -1027,6 +1027,8 @@ export function createRelay(options: RelayOptions = {}): {
             "x-collab-rev": String(rev),
             "x-collab-state-vector": stateVector,
             "x-collab-y-snapshot": ySnapshot,
+            "access-control-expose-headers":
+              "x-collab-rev, x-collab-state-vector, x-collab-y-snapshot",
             ...CORS_HEADERS,
           });
           response.end(Buffer.from(binary));
@@ -1041,8 +1043,13 @@ export function createRelay(options: RelayOptions = {}): {
           },
           { "cache-control": "no-store" },
         );
+      } catch {
+        if (!response.headersSent) {
+          return json(response, 500, { error: "Could not read or compact session snapshot." });
+        }
+        return;
       } finally {
-        if (ephemeral) doc.project.destroy();
+        if (ephemeral && doc) doc.project.destroy();
       }
     }
 
@@ -1061,39 +1068,46 @@ export function createRelay(options: RelayOptions = {}): {
           auth.status === 401 ? { "www-authenticate": "Bearer" } : {},
         );
       }
-      const meta = liveSession?.meta ?? store.getMetadata(sessionId);
-      if (!meta) {
-        return json(response, 403, { error: "Forbidden" });
+      try {
+        const meta = liveSession?.meta ?? store.getMetadata(sessionId);
+        if (!meta) {
+          return json(response, 403, { error: "Forbidden" });
+        }
+        const activeParticipants = liveSession ? participants(liveSession) : [];
+        const docStats = liveSession?.doc
+          ? liveSession.doc.getDocStats()
+          : store.getDocStorageStats(sessionId);
+        const chatCount = liveSession?.chat
+          ? liveSession.chat.length
+          : store.getChat(sessionId).length;
+        const expiresAt =
+          liveSession && liveSession.peers.size > 0
+            ? null
+            : (liveSession?.expiresAt ?? meta.updatedAt + idleTtlMs);
+        return json(
+          response,
+          200,
+          buildSessionStats({
+            sessionId,
+            mode: meta.mode,
+            requireIdentity: meta.requireIdentity,
+            rev: liveSession?.doc ? liveSession.rev : meta.rev,
+            participants: activeParticipants,
+            document: docStats,
+            lockedLayerCount: meta.lockedLayerIds.length,
+            chatCount,
+            createdAt: meta.createdAt,
+            updatedAt: meta.updatedAt,
+            expiresAt,
+          }),
+          { "cache-control": "no-store" },
+        );
+      } catch {
+        if (!response.headersSent) {
+          return json(response, 500, { error: "Could not read session stats." });
+        }
+        return;
       }
-      const activeParticipants = liveSession ? participants(liveSession) : [];
-      const docStats = liveSession?.doc
-        ? liveSession.doc.getDocStats()
-        : store.getDocStorageStats(sessionId);
-      const chatCount = liveSession?.chat
-        ? liveSession.chat.length
-        : store.getChat(sessionId).length;
-      const expiresAt =
-        liveSession && liveSession.peers.size > 0
-          ? null
-          : (liveSession?.expiresAt ?? meta.updatedAt + idleTtlMs);
-      return json(
-        response,
-        200,
-        buildSessionStats({
-          sessionId,
-          mode: meta.mode,
-          requireIdentity: meta.requireIdentity,
-          rev: liveSession?.doc ? liveSession.rev : meta.rev,
-          participants: activeParticipants,
-          document: docStats,
-          lockedLayerCount: meta.lockedLayerIds.length,
-          chatCount,
-          createdAt: meta.createdAt,
-          updatedAt: meta.updatedAt,
-          expiresAt,
-        }),
-        { "cache-control": "no-store" },
-      );
     }
 
     json(response, 404, { error: "Not found" });

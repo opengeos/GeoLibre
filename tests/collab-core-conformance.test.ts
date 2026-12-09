@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { routeCollabRequest } from "../workers/collab/src/router";
 import {
   appendBoundedSessionLog,
   applyCommentMutation,
@@ -528,6 +529,8 @@ describe("shared comment-mutation, session log, framing, and stats helpers", () 
     assert.deepEqual(normalizeLockedLayerIds(["a", 42, "b", null]), ["a", "b"]);
 
     assert.equal(extractBearerToken("Bearer  abc  "), "abc");
+    assert.equal(extractBearerToken("bearer  abc  "), "abc");
+    assert.equal(extractBearerToken("BEARER\tabc"), "abc");
     assert.equal(extractBearerToken("Basic xyz"), "");
     assert.deepEqual(authorizeHostBearer("secret", undefined), {
       ok: false,
@@ -545,6 +548,7 @@ describe("shared comment-mutation, session log, framing, and stats helpers", () 
       error: "Forbidden",
     });
     assert.deepEqual(authorizeHostBearer("secret", "Bearer secret"), { ok: true });
+    assert.deepEqual(authorizeHostBearer("secret", "bearer secret"), { ok: true });
 
     const stats = buildSessionStats({
       sessionId: "ABCD2345",
@@ -583,19 +587,95 @@ describe("shared comment-mutation, session log, framing, and stats helpers", () 
     assert.equal(stats.document.checkpoint?.ySnapshotBytes, 24);
   });
 
-  it("exposes /snapshot and /stats routes on both Cloudflare Worker and Node relays", () => {
-    const workerRouter = readFileSync(
-      new URL("../workers/collab/src/index.ts", import.meta.url),
-      "utf8",
-    );
-    const nodeServer = readFileSync(
-      new URL("../workers/collab-node/src/server.ts", import.meta.url),
-      "utf8",
-    );
+  it("forwards /snapshot and /stats routes through the Cloudflare Worker router with query params, Authorization, and CORS headers", async () => {
+    const captured: Array<{
+      sessionId: string;
+      url: string;
+      method: string;
+      auth: string | null;
+      accept: string | null;
+    }> = [];
+    const env = {
+      getSessionStub(sessionId: string) {
+        return {
+          async fetch(input: Request | string) {
+            const req = typeof input === "string" ? new Request(input) : input;
+            captured.push({
+              sessionId,
+              url: req.url,
+              method: req.method,
+              auth: req.headers.get("Authorization"),
+              accept: req.headers.get("Accept"),
+            });
+            if (new URL(req.url).pathname === "/snapshot") {
+              return new Response(new Uint8Array([1, 2, 3]), {
+                status: 200,
+                headers: {
+                  "Content-Type": "application/octet-stream",
+                  "Cache-Control": "no-store",
+                  "X-Collab-Rev": "4",
+                  "X-Collab-State-Vector": "AA==",
+                  "X-Collab-Y-Snapshot": "AQ==",
+                  "Access-Control-Expose-Headers":
+                    "X-Collab-Rev, X-Collab-State-Vector, X-Collab-Y-Snapshot",
+                },
+              });
+            }
+            return new Response(JSON.stringify({ sessionId, ok: true }), {
+              status: 200,
+              headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+            });
+          },
+        };
+      },
+    };
 
-    assert.ok(workerRouter.includes("\\/snapshot$/"));
-    assert.ok(workerRouter.includes("\\/stats$/"));
-    assert.ok(nodeServer.includes("\\/snapshot$/"));
-    assert.ok(nodeServer.includes("\\/stats$/"));
+    const snapRes = await routeCollabRequest(
+      new Request(
+        "https://collab.geolibre.app/sessions/ABCD2345/snapshot?format=binary&checkpoint=1",
+        {
+          method: "GET",
+          headers: {
+            Authorization: "bearer host-secret",
+            Accept: "application/octet-stream",
+          },
+        },
+      ),
+      env,
+    );
+    assert.equal(snapRes.status, 200);
+    assert.equal(snapRes.headers.get("Access-Control-Allow-Origin"), "*");
+    assert.equal(
+      snapRes.headers.get("Access-Control-Expose-Headers"),
+      "X-Collab-Rev, X-Collab-State-Vector, X-Collab-Y-Snapshot",
+    );
+    assert.equal(snapRes.headers.get("X-Collab-Rev"), "4");
+    assert.deepEqual(new Uint8Array(await snapRes.arrayBuffer()), new Uint8Array([1, 2, 3]));
+
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0].sessionId, "ABCD2345");
+    assert.equal(captured[0].auth, "bearer host-secret");
+    assert.equal(captured[0].accept, "application/octet-stream");
+    const forwardedSnapUrl = new URL(captured[0].url);
+    assert.equal(forwardedSnapUrl.pathname, "/snapshot");
+    assert.equal(forwardedSnapUrl.searchParams.get("format"), "binary");
+    assert.equal(forwardedSnapUrl.searchParams.get("checkpoint"), "1");
+    assert.equal(forwardedSnapUrl.searchParams.get("_sessionId"), "ABCD2345");
+
+    const statsRes = await routeCollabRequest(
+      new Request("https://collab.geolibre.app/sessions/ABCD2345/stats", {
+        method: "GET",
+        headers: { Authorization: "Bearer host-secret" },
+      }),
+      env,
+    );
+    assert.equal(statsRes.status, 200);
+    assert.equal(statsRes.headers.get("Access-Control-Allow-Origin"), "*");
+    assert.deepEqual(await statsRes.json(), { sessionId: "ABCD2345", ok: true });
+    assert.equal(captured.length, 2);
+    const forwardedStatsUrl = new URL(captured[1].url);
+    assert.equal(forwardedStatsUrl.pathname, "/stats");
+    assert.equal(forwardedStatsUrl.searchParams.get("_sessionId"), "ABCD2345");
+    assert.equal(captured[1].auth, "Bearer host-secret");
   });
 });

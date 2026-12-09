@@ -1,6 +1,10 @@
+export interface RateLimitLike {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
 /** Require the platform limiter before allowing a new collaboration session. */
 export async function sessionCreationRateStatus(
-  limiter: RateLimit | undefined,
+  limiter: RateLimitLike | undefined,
   key: string,
 ): Promise<429 | 503 | null> {
   if (!limiter) {

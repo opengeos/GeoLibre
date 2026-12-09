@@ -634,10 +634,13 @@ export function normalizeLockedLayerIds(raw: unknown): string[] {
     : [];
 }
 
-/** Read the trimmed bearer token from an `Authorization` header, or `""`. */
+const BEARER_SCHEME_RE = /^bearer\s+(.+)$/i;
+
+/** Read the trimmed bearer token from an `Authorization` header (RFC 9110 case-insensitive scheme), or `""`. */
 export function extractBearerToken(header: string | null | undefined): string {
   if (!header) return "";
-  return header.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : "";
+  const match = header.trim().match(BEARER_SCHEME_RE);
+  return match ? match[1].trim() : "";
 }
 
 /**

@@ -188,7 +188,7 @@ export class CollabSession extends DurableObject<Env> {
           });
         });
       },
-      replace: (base) => {
+      replace: (base, checkpoint) => {
         this.ensureTables();
         this.ctx.storage.transactionSync(() => {
           sql.exec("DELETE FROM collab_doc_base");
@@ -200,6 +200,18 @@ export class CollabSession extends DurableObject<Env> {
               part.slice().buffer,
             );
           });
+          if (checkpoint) {
+            sql.exec(
+              `INSERT OR REPLACE INTO collab_doc_checkpoint
+                (id, snapshot, created_at, rev, base_bytes, compaction_count)
+               VALUES (1, ?, ?, ?, ?, ?)`,
+              checkpoint.snapshot.slice().buffer,
+              checkpoint.createdAt,
+              checkpoint.rev ?? null,
+              checkpoint.baseBytes,
+              checkpoint.compactionCount ?? 1,
+            );
+          }
         });
       },
       loadCheckpoint: () => {
@@ -243,9 +255,10 @@ export class CollabSession extends DurableObject<Env> {
 
   /**
    * Read persisted document size and checkpoint telemetry from SQLite metadata
-   * without hydrating the Yjs document or loading chunk BLOBs into memory.
+   * without hydrating the Yjs document or loading chunk BLOBs or legacy KV
+   * snapshots into memory.
    */
-  private async readDocStorageStats(): Promise<SessionDocumentStats> {
+  private readDocStorageStats(storedRev?: number): SessionDocumentStats {
     if (this.relayDoc) return this.relayDoc.getDocStats();
     this.ensureTables();
     const sql = this.ctx.storage.sql;
@@ -273,19 +286,19 @@ export class CollabSession extends DurableObject<Env> {
     const legacyChunks =
       sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM collab_snapshot_chunks").toArray()[0]?.n ??
       0;
-    const hasLegacyKv =
-      legacyChunks > 0 || (await this.ctx.storage.get<string>("snapshot")) !== undefined;
     const baseBytes = Number(baseRow?.bytes) || 0;
     const logBytes = Number(logRow?.bytes) || 0;
     const logEntries = Number(logRow?.entries) || 0;
     const totalBytes = baseBytes + logBytes;
+    // Pre-chunking legacy KV snapshots always advanced rev >= 1 when persisted,
+    // so checking storedRev avoids loading the full KV value on /stats.
     return {
       baseBytes,
       logBytes,
       logEntries,
       totalBytes,
       compactionCount: checkpointRow ? Number(checkpointRow.compaction_count) || 0 : 0,
-      hasDocument: totalBytes > 0 || hasLegacyKv,
+      hasDocument: totalBytes > 0 || legacyChunks > 0 || (storedRev ?? 0) > 0,
       checkpoint: checkpointRow
         ? {
             createdAt: checkpointRow.created_at,
@@ -663,6 +676,8 @@ export class CollabSession extends DurableObject<Env> {
             "X-Collab-Rev": String(this.rev),
             "X-Collab-State-Vector": stateVector,
             "X-Collab-Y-Snapshot": ySnapshot,
+            "Access-Control-Expose-Headers":
+              "X-Collab-Rev, X-Collab-State-Vector, X-Collab-Y-Snapshot",
           },
         });
       }
@@ -716,10 +731,13 @@ export class CollabSession extends DurableObject<Env> {
         this.ctx.storage.get<number>("updatedAt"),
         this.ctx.storage.getAlarm(),
       ]);
-      const docStats = await this.readDocStorageStats();
+      const docStats = this.readDocStorageStats(storedRev);
       const attached = this.attachedSockets().map((entry) => entry.attachment);
       const now = Date.now();
       const effectiveCreatedAt = createdAt ?? updatedAt ?? now;
+      if (createdAt === undefined) {
+        await this.ctx.storage.put("createdAt", effectiveCreatedAt);
+      }
       const effectiveUpdatedAt = updatedAt ?? effectiveCreatedAt;
       const stats = buildSessionStats({
         sessionId: storedSessionId ?? url.searchParams.get("_sessionId") ?? "",

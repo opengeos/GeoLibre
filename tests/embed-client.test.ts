@@ -370,12 +370,98 @@ describe("@geolibre/embed client", () => {
       (err: unknown) => err instanceof Error && err.name === "AbortError",
     );
 
-    // Direct reload without an iframe "load" event (second "ready" message) also fails stale requests.
-    dispatchFrom(frameWindow2, "ready", { version: "3.13.2" });
+    // Direct reload without an iframe "load" event (new instanceId) also fails stale requests.
+    dispatchFrom(frameWindow2, "ready", { version: "3.13.2", instanceId: "inst-2" });
     const stale2 = client.exportImage();
-    dispatchFrom(frameWindow2, "ready", { version: "3.13.3" });
+    dispatchFrom(frameWindow2, "ready", { version: "3.13.3", instanceId: "inst-3" });
     await assert.rejects(stale2, /reloaded/i);
     assert.equal(reloadedEvents.at(-1)?.version, "3.13.3");
+
+    client.disconnect();
+  });
+
+  it("preserves in-flight commands on same-document repeated ready (renderer hand-off) and handles reload after cross-origin load", async () => {
+    const host = new HostWindow();
+    (globalThis as { window?: unknown }).window = host;
+
+    const iframeTarget = new EventTarget();
+    const sent: Array<{ message: Record<string, unknown>; origin: string }> = [];
+    const sameProxyWindow = {
+      postMessage(message: Record<string, unknown>, origin: string) {
+        sent.push({ message, origin });
+      },
+    };
+    Object.defineProperty(iframeTarget, "contentWindow", {
+      get: () => sameProxyWindow,
+      configurable: true,
+    });
+    const iframe = iframeTarget as unknown as HTMLIFrameElement;
+
+    const dispatch = (type: string, payload: Record<string, unknown>) => {
+      const event = new Event("message");
+      Object.defineProperties(event, {
+        data: { value: { v: EMBED_API_VERSION, source: EMBED_API_SOURCE, type, payload } },
+        origin: { value: "https://app.test" },
+        source: { value: sameProxyWindow },
+      });
+      host.dispatchEvent(event);
+    };
+
+    // Connect AFTER a cross-origin iframe has already finished loading (documentReadyState: "complete").
+    const connecting = connect(iframe, { origin: "https://app.test", requestTimeoutMs: 2000 });
+    dispatch("ready", {
+      version: "3.13.0",
+      instanceId: "doc-a",
+      documentReadyState: "complete",
+    });
+    const client = await connecting;
+
+    const reloadedEvents: Array<{ version?: string; instanceId?: string }> = [];
+    client.on("reloaded", (p) => reloadedEvents.push(p));
+
+    // Same-document renderer hand-off emits ready again with the same instanceId:
+    // in-flight addData/listLayers must NOT be rejected and "reloaded" must NOT fire.
+    const inFlight = client.listLayers();
+    const reqId = sent.at(-1)!.message.requestId;
+    dispatch("ready", {
+      version: "3.13.0",
+      instanceId: "doc-a",
+      documentReadyState: "complete",
+    });
+    assert.deepEqual(reloadedEvents, [], "same-document ready must not emit reloaded");
+    dispatch("ack", { requestId: reqId, ok: true, result: [] });
+    assert.deepEqual(await inFlight, []);
+
+    // Legacy frame without instanceId repeating ready on same WindowProxy also keeps commands alive.
+    const inFlightLegacy = client.getRenderer();
+    const legacyReqId = sent.at(-1)!.message.requestId;
+    dispatch("ready", { version: "3.13.0" });
+    assert.deepEqual(reloadedEvents, []);
+    dispatch("ack", { requestId: legacyReqId, ok: true, result: "cesium" });
+    assert.equal(await inFlightLegacy, "cesium");
+
+    // Now the cross-origin iframe actually reloads, reusing the SAME WindowProxy.
+    // Because the initial load already finished before connect(), this load MUST reset readiness.
+    const staleCmd = client.getViewport();
+    iframeTarget.dispatchEvent(new Event("load"));
+    await assert.rejects(staleCmd, /reloaded/i);
+
+    const queuedCmd = client.getRenderer();
+    const countBeforeReady = sent.length;
+    dispatch("ready", {
+      version: "3.13.1",
+      instanceId: "doc-b",
+      documentReadyState: "complete",
+    });
+    assert.deepEqual(reloadedEvents, [{ version: "3.13.1", instanceId: "doc-b" }]);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(sent.length > countBeforeReady);
+    dispatch("ack", {
+      requestId: sent.at(-1)!.message.requestId,
+      ok: true,
+      result: "maplibre",
+    });
+    assert.equal(await queuedCmd, "maplibre");
 
     client.disconnect();
   });
@@ -414,9 +500,13 @@ describe("@geolibre/embed client", () => {
       host.dispatchEvent(event);
     };
 
-    // Case 1: Initial ready arrives before initial iframe load.
+    // Case 1: Initial ready arrives while document is still interactive (before initial iframe load).
     const connecting = connect(iframe, { origin: "https://app.test", requestTimeoutMs: 2000 });
-    dispatchFrom(frameWindow1, "ready", { version: "3.13.0" });
+    dispatchFrom(frameWindow1, "ready", {
+      version: "3.13.0",
+      instanceId: "boot-1",
+      documentReadyState: "interactive",
+    });
     const client = await connecting;
 
     const firstCommand = client.listLayers();
@@ -428,7 +518,11 @@ describe("@geolibre/embed client", () => {
 
     // Case 2: Fast reload where frameWindow2 posts ready before its load event fires.
     currentFrame = frameWindow2;
-    dispatchFrom(frameWindow2, "ready", { version: "3.13.1" });
+    dispatchFrom(frameWindow2, "ready", {
+      version: "3.13.1",
+      instanceId: "boot-2",
+      documentReadyState: "interactive",
+    });
     const afterFastReload = client.getRenderer();
     const fastReqId = sent2.at(-1)!.message.requestId;
     // Trailing load event for frameWindow2 must NOT reject afterFastReload.

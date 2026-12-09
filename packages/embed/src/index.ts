@@ -70,12 +70,16 @@ export interface AddDataOptions extends RequestOptions {
 }
 
 export type EmbedEventMap = {
-  ready: { version: string };
+  ready: {
+    version: string;
+    instanceId?: string;
+    documentReadyState?: "loading" | "interactive" | "complete";
+  };
   /**
    * Fired after an already-connected iframe reloads and completes a fresh
    * handshake. All existing `on(...)` subscriptions stay attached.
    */
-  reloaded: { version?: string };
+  reloaded: { version?: string; instanceId?: string };
   /**
    * Every command already returns a promise the client settles from this ack,
    * so subscribing is only worth it to observe the traffic (logging, or an ack
@@ -216,16 +220,10 @@ export function connect(
   let disconnected = false;
   let hasConnectedOnce = false;
   let isReady = false;
+  let reloadingFromLoad = false;
   let lastReadySource: MessageEventSource | null = null;
-  let loadSeenBeforeReady = false;
+  let lastInstanceId: string | null = null;
   let awaitingLoadAfterReady = false;
-  try {
-    if (iframe.contentDocument?.readyState === "complete") {
-      loadSeenBeforeReady = true;
-    }
-  } catch {
-    // Cross-origin iframe; track load and ready ordering from events.
-  }
   const pending = new Map<string, Pending>();
   const readyWaiters = new Set<ReadyWaiter>();
   const listeners = new Map<EventName, Set<(payload: never) => void>>();
@@ -387,20 +385,20 @@ export function connect(
     if (disconnected) return;
     const currentTarget = iframe.contentWindow;
     if (!hasConnectedOnce) {
-      loadSeenBeforeReady = true;
       sendPing();
       return;
     }
-    // If the frame already posted `ready` before its `load` event fired
-    // (for example, module code mounted before subresources finished loading),
-    // treat the trailing `load` on that same window as completing the current
-    // handshake rather than tearing down active commands.
+    // Only skip reset when the frame explicitly reported via `documentReadyState`
+    // that its document was still loading/interactive when `ready` arrived on
+    // this same window. Already-loaded and legacy frames keep
+    // `awaitingLoadAfterReady` false so a genuine reload on an unchanged
+    // WindowProxy always resets readiness and re-handshakes.
     if (awaitingLoadAfterReady && currentTarget !== null && currentTarget === lastReadySource) {
       awaitingLoadAfterReady = false;
       return;
     }
     isReady = false;
-    loadSeenBeforeReady = true;
+    reloadingFromLoad = true;
     awaitingLoadAfterReady = false;
     failPending(new Error("The GeoLibre iframe reloaded"));
     sendPing();
@@ -426,22 +424,48 @@ export function connect(
         else request.reject(new Error(String(payload.error ?? "GeoLibre request failed")));
       }
     } else if (type === "ready") {
-      const reloaded = hasConnectedOnce;
+      const instanceId = typeof payload.instanceId === "string" ? payload.instanceId : null;
+      const docReadyState =
+        payload.documentReadyState === "loading" ||
+        payload.documentReadyState === "interactive" ||
+        payload.documentReadyState === "complete"
+          ? payload.documentReadyState
+          : undefined;
+      const isInitial = !hasConnectedOnce;
+      const windowReplaced =
+        hasConnectedOnce && lastReadySource !== null && event.source !== lastReadySource;
+      const instanceChanged =
+        hasConnectedOnce &&
+        instanceId !== null &&
+        lastInstanceId !== null &&
+        instanceId !== lastInstanceId;
+      const isReload = !isInitial && (reloadingFromLoad || windowReplaced || instanceChanged);
+
       hasConnectedOnce = true;
       isReady = true;
+      reloadingFromLoad = false;
       lastReadySource = event.source;
-      awaitingLoadAfterReady = !loadSeenBeforeReady;
-      loadSeenBeforeReady = false;
-      if (!reloaded) {
+      if (instanceId !== null) lastInstanceId = instanceId;
+      // Only expect a trailing `load` when the iframe explicitly reported that
+      // its document was not yet complete when `ready` fired.
+      awaitingLoadAfterReady = docReadyState === "loading" || docReadyState === "interactive";
+
+      if (isInitial) {
         resolveReady();
-      } else {
+      } else if (isReload) {
         if (pending.size > 0) {
           failPending(new Error("The GeoLibre iframe reloaded"));
         }
         for (const waiter of [...readyWaiters]) waiter.resolve();
         emit("reloaded", {
           ...(typeof payload.version === "string" ? { version: payload.version } : {}),
+          ...(instanceId !== null ? { instanceId } : {}),
         });
+      } else {
+        // Repeated `ready` from the same document (for example, a renderer
+        // hand-off or ping reply): keep in-flight commands intact while waking
+        // any ready() waiters.
+        for (const waiter of [...readyWaiters]) waiter.resolve();
       }
     }
     emit(type, payload as never);

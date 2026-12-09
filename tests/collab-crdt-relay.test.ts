@@ -322,4 +322,42 @@ describe("RelayDoc", () => {
     const ySnap = Y.decodeSnapshot(Buffer.from(snap.ySnapshot, "base64"));
     assert.ok(ySnap.sv.size > 0);
   });
+
+  it("commits base and checkpoint atomically and keeps in-memory stats unchanged if storage.replace throws", () => {
+    const storage = memoryStorage();
+    let failReplace = false;
+    let replaceWithCheckpointCalls = 0;
+    const atomicStorage = {
+      ...storage,
+      replace(base: Uint8Array, checkpoint?: NonNullable<typeof storage.checkpoint>) {
+        if (failReplace) throw new Error("disk full");
+        if (checkpoint) replaceWithCheckpointCalls += 1;
+        storage.base = base;
+        storage.log.length = 0;
+        if (checkpoint) storage.checkpoint = checkpoint;
+      },
+    };
+    const relay = new RelayDoc({ storage: atomicStorage });
+    relay.writeSnapshot(project("Before Failure"), "host");
+    const statsBefore = relay.getDocStats();
+    assert.equal(statsBefore.compactionCount, 0);
+    assert.equal(statsBefore.checkpoint, null);
+    assert.ok(statsBefore.logEntries > 0);
+
+    // Failed compaction must not mutate compactionCount, checkpoint, or byte counters.
+    failReplace = true;
+    assert.throws(() => relay.compact(1), /disk full/);
+    assert.deepEqual(relay.getDocStats(), statsBefore);
+    assert.equal(storage.loadCheckpoint?.(), null);
+
+    // Subsequent compaction commits base + checkpoint together in replace().
+    failReplace = false;
+    relay.compact(1);
+    assert.equal(replaceWithCheckpointCalls, 1);
+    const statsAfter = relay.getDocStats();
+    assert.equal(statsAfter.compactionCount, 1);
+    assert.equal(statsAfter.logEntries, 0);
+    assert.ok(statsAfter.checkpoint);
+    assert.equal(storage.loadCheckpoint?.()?.compactionCount, 1);
+  });
 });

@@ -497,7 +497,7 @@ function buildParsedProject(data: Partial<GeoLibreProject>): GeoLibreProject {
         ? data.selectedLayerId
         : undefined;
   const basemapStyleUrl = data.basemapStyleUrl ?? DEFAULT_BASEMAP;
-  const basemapVisible = data.basemapVisible ?? true;
+  const basemapVisible = typeof data.basemapVisible === "boolean" ? data.basemapVisible : true;
   const basemapOpacity = clampOpacity(data.basemapOpacity, 1);
   const blankBackgroundColor = normalizeBlankBackgroundColor(data.blankBackgroundColor);
   const basemapLabelLanguage = normalizeBasemapLabelLanguage(data.basemapLabelLanguage);
@@ -632,6 +632,41 @@ function collectMapViewDiagnostics(
   }
 }
 
+const DIAGNOSTIC_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+function formatPropertyPath(base: string, key: string): string {
+  return DIAGNOSTIC_IDENTIFIER_RE.test(key) ? `${base}.${key}` : `${base}[${JSON.stringify(key)}]`;
+}
+
+function formatDiagnosticValue(value: unknown): string {
+  if (typeof value === "string") return JSON.stringify(value);
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  return typeof value;
+}
+
+function isValidCommentAnchor(anchor: unknown): boolean {
+  if (!anchor || typeof anchor !== "object") return false;
+  const anchorObj = anchor as Record<string, unknown>;
+  if (
+    anchorObj.type === "point" &&
+    Array.isArray(anchorObj.lngLat) &&
+    anchorObj.lngLat.length === 2 &&
+    typeof anchorObj.lngLat[0] === "number" &&
+    typeof anchorObj.lngLat[1] === "number"
+  ) {
+    return true;
+  }
+  if (
+    anchorObj.type === "feature" &&
+    typeof anchorObj.layerId === "string" &&
+    (typeof anchorObj.featureId === "string" || typeof anchorObj.featureId === "number")
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function collectProjectDiagnostics(
   raw: Record<string, unknown>,
   project: GeoLibreProject,
@@ -642,6 +677,9 @@ function collectProjectDiagnostics(
   };
 
   // Top-level scalar checks
+  if (raw.basemapVisible !== undefined && typeof raw.basemapVisible !== "boolean") {
+    warn("invalid-field-type", "$.basemapVisible", "Invalid basemapVisible; defaulted to true.");
+  }
   if (raw.basemapOpacity !== undefined) {
     if (typeof raw.basemapOpacity !== "number" || !Number.isFinite(raw.basemapOpacity)) {
       warn("invalid-field-type", "$.basemapOpacity", "Invalid basemapOpacity; defaulted to 1.");
@@ -682,7 +720,7 @@ function collectProjectDiagnostics(
     warn(
       "value-normalized",
       "$.primaryRenderer",
-      `Unsupported primaryRenderer "${String(raw.primaryRenderer)}"; defaulted to ${DEFAULT_PRIMARY_RENDERER}.`,
+      `Unsupported primaryRenderer ${formatDiagnosticValue(raw.primaryRenderer)}; defaulted to ${DEFAULT_PRIMARY_RENDERER}.`,
     );
   }
   if (raw.dashboardColumns !== undefined) {
@@ -709,6 +747,31 @@ function collectProjectDiagnostics(
       "$.mapView",
       warn,
     );
+  }
+  if (Array.isArray(raw.secondaryMapViews) && project.secondaryMapViews?.length) {
+    const retainedSecondaryById = new Map(project.secondaryMapViews.map((v) => [v.id, v]));
+    const seenSecondaryIds = new Set<string>();
+    raw.secondaryMapViews.forEach((entry, index) => {
+      if (!entry || typeof entry !== "object") return;
+      const candidate = entry as Record<string, unknown>;
+      const id = normalizeString(candidate.id).trim();
+      if (!id || seenSecondaryIds.has(id)) return;
+      seenSecondaryIds.add(id);
+      const normalized = retainedSecondaryById.get(id);
+      if (
+        normalized &&
+        candidate.view &&
+        typeof candidate.view === "object" &&
+        !Array.isArray(candidate.view)
+      ) {
+        collectMapViewDiagnostics(
+          candidate.view as Record<string, unknown>,
+          normalized.view,
+          `$.secondaryMapViews[${index}].view`,
+          warn,
+        );
+      }
+    });
   }
 
   // Layer groups
@@ -781,7 +844,7 @@ function collectProjectDiagnostics(
           warn(
             "unknown-layer-type",
             `${path}.type`,
-            `Unrecognized layer type "${String(rawLayer.type ?? "")}".`,
+            `Unrecognized layer type ${formatDiagnosticValue(rawLayer.type)}.`,
           );
         }
         if (rawLayer.opacity !== undefined) {
@@ -929,7 +992,7 @@ function collectProjectDiagnostics(
         warn(
           "value-normalized",
           "$.preferences.map.scaleUnit",
-          `Unsupported scaleUnit "${String(rawMap.scaleUnit)}"; defaulted to metric.`,
+          `Unsupported scaleUnit ${formatDiagnosticValue(rawMap.scaleUnit)}; defaulted to metric.`,
         );
       }
       if (
@@ -991,8 +1054,8 @@ function collectProjectDiagnostics(
         if (!PROJECT_PLUGIN_CONTROL_POSITIONS.has(pos as ProjectPluginControlPosition)) {
           warn(
             "field-dropped",
-            `$.plugins.mapControlPositions.${pluginId}`,
-            `Dropped invalid plugin control position "${String(pos)}".`,
+            formatPropertyPath("$.plugins.mapControlPositions", pluginId),
+            `Dropped invalid plugin control position ${formatDiagnosticValue(pos)}.`,
           );
         }
       }
@@ -1001,12 +1064,24 @@ function collectProjectDiagnostics(
 
   // Processing history (legacy H3 tool migration + dropped runs)
   if (Array.isArray(raw.processingHistory)) {
+    const maxScan = MAX_PROCESSING_HISTORY * 10;
+    const startOffset =
+      raw.processingHistory.length > maxScan ? raw.processingHistory.length - maxScan : 0;
+    if (startOffset > 0) {
+      warn(
+        "entry-dropped",
+        "$.processingHistory",
+        `Truncated ${startOffset} oldest processingHistory entries beyond the ${MAX_PROCESSING_HISTORY}-run limit.`,
+      );
+    }
     const seenRunIds = new Set<string>();
-    raw.processingHistory.forEach((entry, index) => {
+    const validEntries: Array<{ index: number; toolId: string }> = [];
+    for (let index = startOffset; index < raw.processingHistory.length; index += 1) {
+      const entry = raw.processingHistory[index];
       const path = `$.processingHistory[${index}]`;
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
         warn("entry-dropped", path, "Dropped non-object processingHistory entry.");
-        return;
+        continue;
       }
       const candidate = entry as Record<string, unknown>;
       const id = normalizeString(candidate.id).trim();
@@ -1014,32 +1089,53 @@ function collectProjectDiagnostics(
       const kind = candidate.kind as ProcessingRunKind | undefined;
       if (!id || !toolId || seenRunIds.has(id) || !kind || !PROCESSING_RUN_KINDS.has(kind)) {
         warn("entry-dropped", path, "Dropped invalid or duplicate processingHistory entry.");
-        return;
+        continue;
       }
       seenRunIds.add(id);
+      validEntries.push({ index, toolId });
+    }
+    const retainedStart = Math.max(0, validEntries.length - MAX_PROCESSING_HISTORY);
+    for (let i = 0; i < retainedStart; i += 1) {
+      warn(
+        "entry-dropped",
+        `$.processingHistory[${validEntries[i].index}]`,
+        `Dropped processingHistory entry exceeding the ${MAX_PROCESSING_HISTORY}-run limit.`,
+      );
+    }
+    for (let i = retainedStart; i < validEntries.length; i += 1) {
+      const { index, toolId } = validEntries[i];
       const migrated = Object.hasOwn(LEGACY_H3_PROCESSING_TOOL_IDS, toolId)
         ? LEGACY_H3_PROCESSING_TOOL_IDS[toolId]
         : undefined;
       if (migrated) {
         warn(
           "legacy-migrated",
-          `${path}.toolId`,
+          `$.processingHistory[${index}].toolId`,
           `Migrated legacy processing toolId "${toolId}" to "${migrated}".`,
         );
       }
-    });
+    }
   }
 
   // Widgets, bookmarks, bookmarkGroups, comments, models, storymap chapters
   if (Array.isArray(raw.widgets)) {
-    const keptIds = new Set((project.widgets ?? []).map((w) => w.id));
     const seen = new Set<string>();
     raw.widgets.forEach((entry, index) => {
-      const id =
-        entry && typeof entry === "object" && !Array.isArray(entry)
-          ? normalizeString((entry as Record<string, unknown>).id).trim()
-          : "";
-      if (!id || seen.has(id) || !keptIds.has(id)) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        warn("entry-dropped", `$.widgets[${index}]`, "Dropped invalid or duplicate widget.");
+        return;
+      }
+      const candidate = entry as Record<string, unknown>;
+      const id = normalizeString(candidate.id).trim();
+      const layerId = normalizeString(candidate.layerId).trim();
+      const type = candidate.type;
+      if (
+        !id ||
+        !layerId ||
+        seen.has(id) ||
+        typeof type !== "string" ||
+        !DASHBOARD_WIDGET_TYPES.includes(type as DashboardWidgetType)
+      ) {
         warn("entry-dropped", `$.widgets[${index}]`, "Dropped invalid or duplicate widget.");
       } else {
         seen.add(id);
@@ -1047,14 +1143,15 @@ function collectProjectDiagnostics(
     });
   }
   if (Array.isArray(raw.bookmarkGroups)) {
-    const keptIds = new Set((project.bookmarkGroups ?? []).map((g) => g.id));
     const seen = new Set<string>();
     raw.bookmarkGroups.forEach((entry, index) => {
       const id =
         entry && typeof entry === "object" && !Array.isArray(entry)
-          ? normalizeString((entry as Record<string, unknown>).id).trim()
+          ? typeof (entry as Record<string, unknown>).id === "string"
+            ? ((entry as Record<string, unknown>).id as string).trim()
+            : ""
           : "";
-      if (!id || seen.has(id) || !keptIds.has(id)) {
+      if (!id || !SAFE_BOOKMARK_ID_RE.test(id) || seen.has(id)) {
         warn(
           "entry-dropped",
           `$.bookmarkGroups[${index}]`,
@@ -1066,41 +1163,65 @@ function collectProjectDiagnostics(
     });
   }
   if (Array.isArray(raw.bookmarks)) {
-    const keptIds = new Set((project.bookmarks ?? []).map((b) => b.id));
     const seen = new Set<string>();
+    let keptCount = 0;
+    const finite = (value: unknown): number | null =>
+      typeof value === "number" && Number.isFinite(value) ? value : null;
     raw.bookmarks.forEach((entry, index) => {
-      const id =
-        entry && typeof entry === "object" && !Array.isArray(entry)
-          ? normalizeString((entry as Record<string, unknown>).id).trim()
-          : "";
-      if (!id || seen.has(id) || !keptIds.has(id)) {
+      if (keptCount >= MAX_PROJECT_BOOKMARKS || !entry || typeof entry !== "object" || Array.isArray(entry)) {
+        warn("entry-dropped", `$.bookmarks[${index}]`, "Dropped invalid or duplicate bookmark.");
+        return;
+      }
+      const candidate = entry as Record<string, unknown>;
+      const id = typeof candidate.id === "string" ? candidate.id.trim() : "";
+      const lng = finite(candidate.lng);
+      const lat = finite(candidate.lat);
+      const zoom = finite(candidate.zoom);
+      if (
+        !id ||
+        !SAFE_BOOKMARK_ID_RE.test(id) ||
+        seen.has(id) ||
+        lng === null ||
+        lat === null ||
+        zoom === null ||
+        lng < -180 ||
+        lng > 180 ||
+        lat < -90 ||
+        lat > 90 ||
+        zoom < 0 ||
+        zoom > 24
+      ) {
         warn("entry-dropped", `$.bookmarks[${index}]`, "Dropped invalid or duplicate bookmark.");
       } else {
         seen.add(id);
+        keptCount += 1;
       }
     });
   }
   if (Array.isArray(raw.comments)) {
-    const keptIds = new Set((project.comments ?? []).map((c) => c.id));
     raw.comments.forEach((entry, index) => {
-      const id =
-        entry && typeof entry === "object" && !Array.isArray(entry)
-          ? (entry as Record<string, unknown>).id
-          : null;
-      if (typeof id !== "string" || !id || !keptIds.has(id)) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        warn("entry-dropped", `$.comments[${index}]`, "Dropped invalid project comment.");
+        return;
+      }
+      const candidate = entry as Record<string, unknown>;
+      if (
+        typeof candidate.id !== "string" ||
+        !candidate.id ||
+        !isValidCommentAnchor(candidate.anchor)
+      ) {
         warn("entry-dropped", `$.comments[${index}]`, "Dropped invalid project comment.");
       }
     });
   }
   if (Array.isArray(raw.models)) {
-    const keptIds = new Set((project.models ?? []).map((m) => m.id));
     const seen = new Set<string>();
     raw.models.forEach((entry, index) => {
       const id =
         entry && typeof entry === "object" && !Array.isArray(entry)
           ? normalizeString((entry as Record<string, unknown>).id).trim()
           : "";
-      if (!id || seen.has(id) || !keptIds.has(id)) {
+      if (!id || seen.has(id)) {
         warn("entry-dropped", `$.models[${index}]`, "Dropped invalid or duplicate model.");
       } else {
         seen.add(id);
@@ -1110,21 +1231,17 @@ function collectProjectDiagnostics(
   if (raw.storymap && typeof raw.storymap === "object" && !Array.isArray(raw.storymap)) {
     const rawChapters = (raw.storymap as Record<string, unknown>).chapters;
     if (Array.isArray(rawChapters)) {
-      const keptIds = new Set((project.storymap?.chapters ?? []).map((c) => c.id));
       const seen = new Set<string>();
       rawChapters.forEach((entry, index) => {
-        const id =
-          entry && typeof entry === "object" && !Array.isArray(entry)
-            ? normalizeString((entry as Record<string, unknown>).id).trim()
-            : "";
-        if (!id || seen.has(id) || !keptIds.has(id)) {
+        const normalized = normalizeStoryChapter(entry);
+        if (!normalized || seen.has(normalized.id)) {
           warn(
             "entry-dropped",
             `$.storymap.chapters[${index}]`,
             "Dropped invalid or duplicate storymap chapter.",
           );
         } else {
-          seen.add(id);
+          seen.add(normalized.id);
         }
       });
     }
@@ -1137,7 +1254,7 @@ function collectProjectDiagnostics(
  * warnings for clamped, normalized, migrated, or dropped fields, plus fatal
  * parse/schema errors with JSON paths and codes).
  */
-export function parseProjectWithDiagnostics(input: string | unknown): ParseProjectResult {
+export function parseProjectWithDiagnostics(input: unknown): ParseProjectResult {
   let parsed: unknown = input;
   if (typeof input === "string") {
     try {
@@ -3452,7 +3569,8 @@ export function applyProjectToStore(project: GeoLibreProject): {
     ),
   );
   const basemapStyleUrl = project.basemapStyleUrl;
-  const basemapVisible = project.basemapVisible ?? true;
+  const basemapVisible =
+    typeof project.basemapVisible === "boolean" ? project.basemapVisible : true;
   const basemapOpacity = clampOpacity(project.basemapOpacity, 1);
   const blankBackgroundColor = normalizeBlankBackgroundColor(project.blankBackgroundColor);
   const basemapLabelLanguage = normalizeBasemapLabelLanguage(project.basemapLabelLanguage);
