@@ -838,6 +838,12 @@ function isFull(rgba: Uint8ClampedArray): boolean {
   return true;
 }
 
+/** Whether at least one pixel of a tile is visible. */
+function hasPixels(rgba: Uint8ClampedArray): boolean {
+  for (let o = 3; o < rgba.length; o += 4) if (rgba[o] !== 0) return true;
+  return false;
+}
+
 /**
  * Fills the empty pixels of `base` from `over`, leaving every pixel `base` already has.
  *
@@ -922,7 +928,7 @@ export async function renderStacTile(
     else tile = next;
   }
   // With nothing drawn at all, a read that failed is an error, not an empty tile.
-  if (!tile && failure !== undefined) throw failure;
+  if ((!tile || !hasPixels(tile)) && failure !== undefined) throw failure;
   return tile;
 }
 

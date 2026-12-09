@@ -617,6 +617,27 @@ test("an unreadable top scene still lets a scene below draw the tile", async () 
   assert.deepEqual([...seen], [50]);
 });
 
+test("an unreadable top scene still errors when lower scenes draw only nodata", async () => {
+  const nodataOnly = await host(flatFile(50, 4));
+  const z = 9;
+  const { x, y } = tileAt(4.4, 51.6, z);
+  const spec: StacRenderSpec = {
+    kind: "rgb",
+    bands: deadBands() as [RenderBand, RenderBand, RenderBand],
+    under: [
+      {
+        bbox: [4, 51.2, 4.8, 52],
+        bands: [
+          bandOf(nodataOnly, { nodata: 50 }),
+          bandOf(nodataOnly, { nodata: 50 }),
+          bandOf(nodataOnly, { nodata: 50 }),
+        ],
+      },
+    ],
+  };
+  await assert.rejects(renderStacTile({ z, x, y, spec }));
+});
+
 test("cancelling during the top scene read stops before opening any lower scene", async () => {
   const bytes = buildTiff(flatFile(50, 4));
   const controller = new AbortController();
