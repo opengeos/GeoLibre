@@ -1,6 +1,9 @@
 import {
+  applyGroupEffects,
+  type AppState,
   applyStoryLayerOpacity,
   type GeoLibreLayer,
+  type LayerGroup,
   styleValue,
   useAppStore,
 } from "@geolibre/core";
@@ -115,21 +118,7 @@ async function runEnsureDeckVizOverlay(app: GeoLibreAppAPI): Promise<void> {
   // supplies the "deckviz" layer list.
   await ensureSharedDeckOverlay(app);
   storeUnsubscribe ??= useAppStore.subscribe((state, previous) => {
-    // Story playback fades layers outside the store's `layers` (see
-    // `ui.storymapLayerOpacity`), so those fades rebuild the overlay too.
-    if (
-      state.layers !== previous.layers ||
-      // 3D elevation layers draw their own selection highlight.
-      ((state.selectedLayerId !== previous.selectedLayerId ||
-        state.selectedFeatureId !== previous.selectedFeatureId ||
-        state.selectedFeatureIds !== previous.selectedFeatureIds) &&
-        state.layers.some(isElevation3dLayer)) ||
-      state.ui.storymapLayerOpacity !== previous.ui.storymapLayerOpacity ||
-      // ArcgisCanvas publishes its camera when the native view becomes stationary.
-      (appRef?.getArcgisView?.() &&
-        state.mapView !== previous.mapView &&
-        state.layers.some(isDiagramLayer))
-    ) {
+    if (storeChangeRedraws(state, previous, !!appRef?.getArcgisView?.())) {
       renderDeckVizLayers();
     }
   });
@@ -171,21 +160,81 @@ function syncViewListeners(target: ViewListenerMap | null): void {
   target?.on("moveend", handleViewChange);
 }
 
+/**
+ * Whether a store change must rebuild the overlay's layers.
+ *
+ * @param state - The new store state.
+ * @param previous - The state before the change.
+ * @param arcgis - True on the ArcGIS renderer, which publishes its camera on `mapView`.
+ */
+export function storeChangeRedraws(state: AppState, previous: AppState, arcgis: boolean): boolean {
+  return (
+    state.layers !== previous.layers ||
+    // Only what a group changes in its layers: collapsing or renaming a folder
+    // draws nothing different.
+    !sameRenderGroups(state.layerGroups, previous.layerGroups) ||
+    // 3D elevation layers draw their own selection highlight.
+    ((state.selectedLayerId !== previous.selectedLayerId ||
+      state.selectedFeatureId !== previous.selectedFeatureId ||
+      state.selectedFeatureIds !== previous.selectedFeatureIds) &&
+      state.layers.some(isElevation3dLayer)) ||
+    // Story playback fades layers outside the store's `layers` (see
+    // `ui.storymapLayerOpacity`), so those fades rebuild the overlay too.
+    state.ui.storymapLayerOpacity !== previous.ui.storymapLayerOpacity ||
+    // ArcgisCanvas publishes its camera when the native view becomes stationary.
+    (arcgis && state.mapView !== previous.mapView && state.layers.some(isDiagramLayer))
+  );
+}
+
+/** Whether two group lists draw the same: the fields `applyGroupEffects` reads. */
+export function sameRenderGroups(a: readonly LayerGroup[], b: readonly LayerGroup[]): boolean {
+  return (
+    a === b ||
+    (a.length === b.length &&
+      a.every((group, index) => {
+        const other = b[index];
+        return (
+          group.id === other.id &&
+          group.visible === other.visible &&
+          group.opacity === other.opacity &&
+          group.parentId === other.parentId
+        );
+      }))
+  );
+}
+
+// The folded layers change only when the store's layers or groups do, not on each animation frame.
+let foldedGroups: {
+  layers: GeoLibreLayer[];
+  groups: LayerGroup[];
+  result: GeoLibreLayer[];
+} | null = null;
+
+function groupedLayersOf(layers: GeoLibreLayer[], groups: LayerGroup[]): GeoLibreLayer[] {
+  if (foldedGroups?.layers === layers && foldedGroups.groups === groups) {
+    return foldedGroups.result;
+  }
+  const result = applyGroupEffects(layers, groups);
+  foldedGroups = { layers, groups, result };
+  return result;
+}
+
 function renderDeckVizLayers(): void {
   if (!deckGL || !appRef) return;
 
   const state = useAppStore.getState();
   // Fold the active story presentation's fades into each layer's opacity so
   // diagrams and 3D geometry follow a chapter like the MapLibre layers do
-  // (discussion #2326). Untouched layers keep their identity, so the
-  // FeatureCollection-keyed atlas/elevation caches still hit; with no fades
-  // recorded (the common case, including every animation frame outside a
-  // presentation) the store array is used as-is rather than copied.
+  // (discussion #2326). Groups fold in first and the chapter's opacity then
+  // replaces the result, as the MapLibre layers do. Untouched layers keep their
+  // identity, so the FeatureCollection-keyed atlas/elevation caches still hit,
+  // although the story fade copies the array while a presentation is fading layers.
   const storyOpacity = state.ui.storymapLayerOpacity;
+  const groupedLayers = groupedLayersOf(state.layers, state.layerGroups);
   const storeLayers =
     Object.keys(storyOpacity).length === 0
-      ? state.layers
-      : state.layers.map((layer) => applyStoryLayerOpacity(layer, storyOpacity));
+      ? groupedLayers
+      : groupedLayers.map((layer) => applyStoryLayerOpacity(layer, storyOpacity));
   // A hidden or fully faded layer has nothing to draw, so it is left out of
   // every decision below: it must not keep the animation loop, the Mercator
   // projection, or the diagram view listeners alive on its own.
