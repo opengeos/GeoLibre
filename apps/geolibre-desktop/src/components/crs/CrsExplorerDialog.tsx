@@ -17,6 +17,7 @@ import { useCrsLists } from "../../hooks/useCrsLists";
 import {
   crsFieldAccepts,
   crsRecordFor,
+  getLoadedCrsRegistry,
   loadCrsRegistry,
   parseCrsId,
   searchCrsRegistry,
@@ -67,7 +68,7 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
   const { open, onOpenChange, title, initialValue, constraint, mapCenter, onSelect } = props;
   const { t } = useTranslation();
   const listId = useId();
-  const [loaded, setLoaded] = useState<CrsRegistry | null>(null);
+  const [loaded, setLoaded] = useState<CrsRegistry | null>(() => getLoadedCrsRegistry());
   const [loadError, setLoadError] = useState(false);
   const registry = props.registry ?? loaded;
   const { favorites, recent, toggleFavorite, addRecent, clearRecent } = useCrsLists();
@@ -222,6 +223,8 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
   };
 
   const onSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    // Enter that confirms an input-method candidate is not a command.
+    if (event.nativeEvent.isComposing) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setActiveIndex(Math.min(safeActive + 1, Math.max(records.length - 1, 0)));

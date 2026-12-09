@@ -52,6 +52,10 @@ interface MapSectionProps {
   liveProjection: MapProjection | null;
 }
 
+/** Whether the text is a positive whole number, the only shape a WKID takes. */
+const isWkidText = (text: string): boolean =>
+  /^\s*\d+\s*$/.test(text) && Number.isSafeInteger(Number(text)) && Number(text) > 0;
+
 /**
  * The Map section: bounds, zoom and pitch constraints and display preferences.
  *
@@ -61,9 +65,6 @@ interface MapSectionProps {
  * Returns:
  *   The section content.
  */
-/** Whether the text is a positive whole number, the only shape a WKID takes. */
-const isWkidText = (text: string): boolean => /^\s*\d+\s*$/.test(text) && Number(text) > 0;
-
 export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps) {
   const { t } = useTranslation();
   const { draftPreferences, setDraftPreferences, setError } = useSettingsDraft();

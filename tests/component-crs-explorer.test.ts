@@ -172,6 +172,18 @@ describe("CrsExplorerDialog", () => {
     assert.deepEqual(openChanges, []);
   });
 
+  it("ignores Enter that confirms an input-method candidate", () => {
+    const { chosen } = renderDialog();
+    type("esri:102100");
+    fireEvent.keyDown(search(), { key: "Enter", isComposing: true });
+    assert.deepEqual(chosen, []);
+    fireEvent.keyDown(search(), { key: "Enter" });
+    assert.deepEqual(
+      chosen.map((record) => record.id),
+      ["ESRI:102100"],
+    );
+  });
+
   it("offers the registry filters when the field takes both", () => {
     renderDialog();
     assert.ok(screen.getByRole("button", { name: "Geographic" }));
