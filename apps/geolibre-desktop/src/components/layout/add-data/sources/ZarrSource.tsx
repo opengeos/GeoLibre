@@ -3,6 +3,7 @@ import { useAppStore, VECTOR_COLOR_RAMPS } from "@geolibre/core";
 import { addZarrRasterLayer } from "@geolibre/plugins/component-helpers";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CrsField } from "../../../crs/CrsField";
 import { createAppAPI } from "../../../../hooks/usePlugins";
 import { ZARR_GLOBE_SAMPLES, type ZarrSample } from "../constants";
 import { AddDataSourceForm, SampleDataSelect, useAddDataSource } from "../shared";
@@ -90,10 +91,11 @@ export function ZarrSource({ initialUrl = "" }: { initialUrl?: string }) {
       </div>
       <div className="space-y-1.5">
         <Label htmlFor="zarr-crs">{t("addData.cad.crs")}</Label>
-        <Input
+        <CrsField
           id="zarr-crs"
+          title={t("crsExplorer.title.sourceCrs")}
           value={crs}
-          onChange={(e) => setCrs(e.target.value)}
+          onChange={setCrs}
           placeholder={t("addData.cad.crsPlaceholder")}
         />
       </div>

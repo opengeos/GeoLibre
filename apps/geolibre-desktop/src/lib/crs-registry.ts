@@ -94,6 +94,17 @@ export function buildCrsRegistry(doc: CrsRegistryDocument): CrsRegistry {
 }
 
 let registryPromise: Promise<CrsRegistry> | null = null;
+let loadedRegistry: CrsRegistry | null = null;
+
+/**
+ * The registry if it has already been loaded this session, else null. Lets a
+ * field label its current value without being the one to pay for the import.
+ *
+ * @returns The loaded registry, or null.
+ */
+export function getLoadedCrsRegistry(): CrsRegistry | null {
+  return loadedRegistry;
+}
 
 /**
  * Load the registry on first use and cache it. A failed load is not cached, so
@@ -105,7 +116,8 @@ export function loadCrsRegistry(): Promise<CrsRegistry> {
   if (!registryPromise) {
     registryPromise = import("../data/crs-registry.json")
       .then((module) => {
-        return buildCrsRegistry(module.default as unknown as CrsRegistryDocument);
+        loadedRegistry = buildCrsRegistry(module.default as unknown as CrsRegistryDocument);
+        return loadedRegistry;
       })
       .catch((error) => {
         registryPromise = null;
@@ -170,6 +182,25 @@ export function crsRecordFor(
   // 102017 names no EPSG system), but only when no authority was typed.
   const typedAuthority = /[A-Za-z]/.test(text ?? "");
   return typedAuthority ? undefined : registry.byId.get(`ESRI:${parsed.code}`);
+}
+
+/**
+ * A system named for display: `MAGNA-SIRGAS / Colombia Bogota zone (EPSG:3116)`
+ * once the registry is loaded, and the bare id before then or when the registry
+ * does not know it.
+ *
+ * @param registry - The loaded registry, or null while it loads.
+ * @param authority - The registry the code belongs to.
+ * @param code - The numeric code.
+ * @returns Text to show.
+ */
+export function crsDisplayName(
+  registry: CrsRegistry | null,
+  authority: CrsAuthority,
+  code: number,
+): string {
+  const record = registry?.byId.get(`${authority}:${code}`);
+  return record ? formatCrsRecordLabel(record) : `${authority}:${code}`;
 }
 
 /**
@@ -312,4 +343,23 @@ export function searchCrsRegistry(
   });
 
   return ranked.sort((a, b) => a.rank - b.rank || a.order - b.order).map((item) => item.record);
+}
+
+/** Why a field accepts only some of the registry. */
+export interface CrsFieldConstraint {
+  /** Kinds the field accepts; omitted accepts both. */
+  kinds?: readonly CrsRegistryKind[];
+}
+
+/**
+ * Whether a field can take a record. One function decides this for the list,
+ * the filters and the confirm button, so none of them offers what another
+ * refuses.
+ *
+ * @param record - A registry record.
+ * @param constraint - What the field accepts.
+ * @returns True when the field can take it.
+ */
+export function crsFieldAccepts(record: CrsRecord, constraint: CrsFieldConstraint = {}): boolean {
+  return !constraint.kinds?.length || constraint.kinds.includes(record.kind);
 }

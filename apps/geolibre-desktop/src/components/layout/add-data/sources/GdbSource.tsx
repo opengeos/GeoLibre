@@ -3,6 +3,7 @@ import { Button, Input, Label, Select } from "@geolibre/ui";
 import { FolderOpen, Layers } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CrsField } from "../../../crs/CrsField";
 import { startGeoLibreSidecar } from "../../../../lib/sidecar";
 import { IS_MAS_BUILD } from "../../../../lib/build-flags";
 import { listFileGeodatabaseLayers, readFileGeodatabaseLayer } from "../../../../lib/file-gdb";
@@ -261,11 +262,12 @@ export function GdbSource() {
         {selectedInfo && !selectedInfo.crs ? (
           <div className="space-y-1.5">
             <Label htmlFor="gdb-crs">{t("addData.gdb.crs")}</Label>
-            <Input
+            <CrsField
               id="gdb-crs"
+              title={t("crsExplorer.title.sourceCrs")}
               placeholder={t("addData.gdb.crsPlaceholder")}
               value={crsOverride}
-              onChange={(event) => setCrsOverride(event.target.value)}
+              onChange={setCrsOverride}
             />
             <p className="text-xs text-muted-foreground">{t("addData.gdb.crsHelp")}</p>
           </div>

@@ -26,7 +26,7 @@ import {
   parameterKind,
 } from "../../lib/whitebox-param-kind";
 import { canUseLayerForParameter } from "../../lib/whitebox-layer-inputs";
-import { CrsPickerInput } from "./CrsPickerInput";
+import { CrsField } from "../crs/CrsField";
 import {
   whiteboxParameterLabel,
   humanizeParameterName,
@@ -279,7 +279,14 @@ export function ParameterField({
         // unrelated systems, so this field gets the searchable CRS list instead
         // (GeoLibre#1538). Placed ahead of isPathParameter so an epsg
         // description that happens to mention a file can't shadow the picker.
-        <CrsPickerInput id={`whitebox-${param.name}`} value={valueText} onChange={onChange} />
+        <CrsField
+          id={`whitebox-${param.name}`}
+          value={valueText}
+          onChange={onChange}
+          title={label}
+          valueFormat="code"
+          inputMode="numeric"
+        />
       ) : onUseMapExtent ? (
         // Checked before the path/data-input branches: once isMapExtentParameter
         // has identified this bbox field, the "Use map extent" affordance should

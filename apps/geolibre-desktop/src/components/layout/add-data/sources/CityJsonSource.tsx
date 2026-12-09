@@ -2,6 +2,7 @@ import { Button, Input, Label, Select } from "@geolibre/ui";
 import { FileUp } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CrsField } from "../../../crs/CrsField";
 import { ResponseLimitError } from "../../../../lib/bounded-response";
 import { isZipData, type CityTextureImages } from "../../../../lib/city-model-zip";
 import { CITYJSON_MAX_BYTES, exceedsByteLimit, type CityJsonModel } from "../../../../lib/cityjson";
@@ -355,11 +356,12 @@ export function CityJsonSource() {
 
         <div className="space-y-1.5">
           <Label htmlFor="cityjson-crs">{t("addData.cityjson.crs")}</Label>
-          <Input
+          <CrsField
             id="cityjson-crs"
+            title={t("crsExplorer.title.sourceCrs")}
             value={sourceCrs}
             placeholder={selectedFile?.model.referenceSystem ?? "EPSG:28992"}
-            onChange={(event) => setSourceCrs(event.target.value)}
+            onChange={setSourceCrs}
           />
           <p className="text-xs text-muted-foreground">{t("addData.cityjson.crsHelp")}</p>
         </div>

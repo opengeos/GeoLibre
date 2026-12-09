@@ -3,6 +3,7 @@ import type { GeoLibreLayer } from "@geolibre/core";
 import { ListTree, Loader2 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CrsField } from "../../../crs/CrsField";
 import { fetchWfsGeoJson } from "../../../../lib/layer-refresh";
 import { buildWfsGeoJsonLayer } from "../apply-service";
 import { settleNamedRequests } from "../batch-requests";
@@ -449,11 +450,12 @@ export function WfsSource({
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="wfs-srs-name">{t("addData.wfs.srsName")}</Label>
-            <Input
+            <CrsField
               id="wfs-srs-name"
+              title={t("crsExplorer.title.requestCrs")}
               placeholder={t("addData.common.optional")}
               value={wfsSrsName}
-              onChange={(event) => setWfsSrsName(event.target.value)}
+              onChange={setWfsSrsName}
             />
           </div>
           <div className="space-y-1.5">

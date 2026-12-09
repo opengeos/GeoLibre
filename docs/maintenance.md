@@ -1247,6 +1247,13 @@ and the document records that version. `--source <file>` reads another
   projected EPSG system), so a refresh that breaks one fails there.
 - **Keep the attribution** in [Acknowledgements](acknowledgements.md): EPSG data
   is redistributed under IOGP's terms with that notice.
+  Every build also writes the notices to `licenses/crs-registry/` (the
+  `thirdPartyLicensePlugin` in `vite.config.ts` copies `NOTICE` and
+  `LICENSE-THIRD-PARTY.md` from the installed `terrio-crs`), so the attribution
+  travels with the data.
+- **Keep it out of the service worker precache.** `vite.config.ts` ignores
+  `**/crs-registry-*.js`; the generated JSON is about 690 KB. After changing
+  chunking, build and check that `dist/sw.js` does not list those chunks.
 - **It is loaded on demand** (`loadCrsRegistry` in `lib/crs-registry.ts`), the
   first time the explorer opens, and stays out of the startup bundle. Do not
   import it statically.

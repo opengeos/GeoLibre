@@ -7407,15 +7407,6 @@
       "requiredSuffix": " | məcburi",
       "selectField": "Sahə seçin",
       "fieldName": "Sahənin adı",
-      "crs": {
-        "browse": "Bax",
-        "codePlaceholder": "EPSG kodu",
-        "searchLabel": "Koordinat istinad sistemlərini axtar",
-        "searchPlaceholder": "Ada və ya EPSG koduna görə axtar",
-        "geographic": "Coğrafi",
-        "projected": "Proyeksiyalı",
-        "noResults": "Uyğun koordinat sistemi yoxdur. İstənilən EPSG kodunu yenə də daxil edə bilərsiniz."
-      },
       "vectorUnitsNote": "Vektor layları WGS84 kimi oxunur; buna görə məsafə, aralıq və dözümlülük dəyərləri metrlə deyil, dərəcə ilə göstərilir. 1° təxminən 111 km, 0.001° isə təxminən 111 m-dir."
     },
     "sidecar": {

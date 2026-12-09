@@ -7206,15 +7206,6 @@
       "requiredSuffix": " | 必填",
       "selectField": "選擇欄位",
       "fieldName": "欄位名稱",
-      "crs": {
-        "browse": "瀏覽",
-        "codePlaceholder": "EPSG 程式碼",
-        "searchLabel": "搜尋座標參考系",
-        "searchPlaceholder": "按名稱或 EPSG 程式碼搜尋",
-        "geographic": "地理座標系",
-        "projected": "投影座標系",
-        "noResults": "沒有匹配的座標系。仍可直接輸入任意 EPSG 程式碼。"
-      },
       "vectorUnitsNote": "向量圖層以 WGS84 讀取，因此距離、間距和容差值的單位是度，而不是米。1° 約為 111 公里，0.001° 約為 111 米。"
     },
     "sidecar": {

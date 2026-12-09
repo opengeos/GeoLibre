@@ -7206,15 +7206,6 @@
       "requiredSuffix": " | 必須",
       "selectField": "フィールドを選択",
       "fieldName": "フィールド名",
-      "crs": {
-        "browse": "参照",
-        "codePlaceholder": "EPSG コード",
-        "searchLabel": "座標参照系を検索",
-        "searchPlaceholder": "名前または EPSG コードで検索",
-        "geographic": "地理座標系",
-        "projected": "投影座標系",
-        "noResults": "一致する座標系はありません。任意の EPSG コードを直接入力することもできます。"
-      },
       "vectorUnitsNote": "ベクターレイヤーは WGS84 として読み込まれるため、距離・間隔・許容値の単位はメートルではなく度です。1° は約 111 km、0.001° は約 111 m です。"
     },
     "sidecar": {

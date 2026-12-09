@@ -7343,15 +7343,6 @@
       "requiredSuffix": " | vereist",
       "selectField": "Selecteer een veld",
       "fieldName": "Veldnaam",
-      "crs": {
-        "browse": "Bladeren",
-        "codePlaceholder": "EPSG-code",
-        "searchLabel": "Coördinatenreferentiesystemen zoeken",
-        "searchPlaceholder": "Zoeken op naam of EPSG-code",
-        "geographic": "Geografisch",
-        "projected": "Geprojecteerd",
-        "noResults": "Geen overeenkomend coördinatensysteem. Elke EPSG-code kan alsnog worden ingetypt."
-      },
       "vectorUnitsNote": "Vectorlagen worden als WGS84 gelezen, dus afstands-, tussenruimte- en tolerantiewaarden zijn in graden, niet in meters. 1° is ongeveer 111 km en 0,001° ongeveer 111 m."
     },
     "sidecar": {

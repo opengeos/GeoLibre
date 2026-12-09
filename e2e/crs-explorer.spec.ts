@@ -1,0 +1,106 @@
+import { expect, test, type Page } from "./test";
+import { expectAccessible } from "./a11y";
+import { waitForMap } from "./helpers";
+
+/**
+ * The CRS explorer, driven from a real field: Settings → Map → "Custom EPSG
+ * code…". It checks what the unit tests cannot: that the globe button opens the
+ * window from a field inside another dialog, that the registry loads on demand,
+ * and that the choice lands in the field that opened the window.
+ */
+
+async function openMapSettings(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Map preferences", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await expect(settings).toBeVisible();
+  await settings.getByRole("navigation").getByRole("button", { name: "Map", exact: true }).click();
+  await settings.getByLabel("Map coordinate reference system").selectOption("custom");
+}
+
+const GLOBE = "Browse coordinate systems: Coordinate system of the map";
+
+test("finds a system by place, shows its details and fills the field", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(240_000);
+  await waitForMap(page);
+  await openMapSettings(page);
+
+  // The registry is large, so it must not be fetched until the window opens.
+  const registryRequests: string[] = [];
+  page.on("request", (request) => {
+    if (/crs-registry/.test(request.url())) registryRequests.push(request.url());
+  });
+
+  await page.getByRole("button", { name: GLOBE }).click();
+  const explorer = page.getByRole("dialog", { name: "Coordinate system of the map" });
+  await expect(explorer).toBeVisible();
+
+  // Search by a word from the area of use, not from the name.
+  await explorer.getByRole("combobox", { name: "Search coordinate systems" }).fill("bogota");
+  const option = explorer.getByRole("option", { name: /MAGNA-SIRGAS \/ Colombia Bogota zone/ });
+  await expect(option).toBeVisible();
+  expect(registryRequests.length).toBeGreaterThan(0);
+
+  // The details sheet: method, area of use and its box.
+  await option.click();
+  // The method also shows on each list row, so read it from the details sheet.
+  await expect(explorer.locator("dl").getByText("Transverse Mercator")).toBeVisible();
+  await expect(explorer.locator("dl").getByText(/W -75\.59°/)).toBeVisible();
+  await expectAccessible(page, "crs-explorer", testInfo);
+
+  // The choice is applied by the window and lands in the field that opened it.
+  await explorer.getByRole("button", { name: "Use EPSG:3116" }).click();
+  await expect(explorer).toBeHidden();
+  await expect(page.locator("#settings-map-crs-epsg")).toHaveValue("3116");
+  await expect(page.getByText("MAGNA-SIRGAS / Colombia Bogota zone (EPSG:3116)")).toBeVisible();
+});
+
+test("keeps favorites and recents across openings", async ({ page }) => {
+  test.setTimeout(240_000);
+  await waitForMap(page);
+  await openMapSettings(page);
+
+  await page.getByRole("button", { name: GLOBE }).click();
+  const explorer = page.getByRole("dialog", { name: "Coordinate system of the map" });
+  await explorer.getByRole("combobox", { name: "Search coordinate systems" }).fill("32618");
+  await explorer.getByRole("option", { name: /UTM zone 18N/ }).click();
+  // The details sheet's star is the one keyboard and screen-reader users reach.
+  await explorer.getByRole("button", { name: "Add to favorites" }).click();
+  await explorer.getByRole("button", { name: "Use EPSG:32618" }).click();
+  await expect(explorer).toBeHidden();
+
+  // Reopened, the Recent and Favorites filters each hold the system just starred and used.
+  await page.getByRole("button", { name: GLOBE }).click();
+  const reopened = page.getByRole("dialog", { name: "Coordinate system of the map" });
+  await reopened.getByRole("button", { name: "Favorites", exact: true }).click();
+  await expect(reopened.getByRole("option", { name: /WGS 84 \/ UTM zone 18N/ })).toHaveCount(1);
+  await reopened.getByRole("button", { name: "Favorites", exact: true }).click();
+  await reopened.getByRole("button", { name: "Recent", exact: true }).click();
+  await expect(reopened.getByRole("option", { name: /WGS 84 \/ UTM zone 18N/ })).toHaveCount(1);
+
+  const stored = await page.evaluate(() => ({
+    favorites: localStorage.getItem("geolibre.crs.favorites"),
+    recent: localStorage.getItem("geolibre.crs.recent"),
+  }));
+  expect(JSON.parse(stored.favorites ?? "[]")).toEqual(["EPSG:32618"]);
+  expect(JSON.parse(stored.recent ?? "[]")).toEqual(["EPSG:32618"]);
+
+  await reopened.getByRole("button", { name: "Clear recent" }).click();
+  await expect(reopened.getByRole("option")).toHaveCount(0);
+});
+
+test("applies a complete typed code with Enter", async ({ page }) => {
+  test.setTimeout(240_000);
+  await waitForMap(page);
+  await openMapSettings(page);
+
+  await page.getByRole("button", { name: GLOBE }).click();
+  const explorer = page.getByRole("dialog", { name: "Coordinate system of the map" });
+  const search = explorer.getByRole("combobox", { name: "Search coordinate systems" });
+  await search.fill("epsg:3857");
+  await search.press("Enter");
+  await expect(explorer).toBeHidden();
+  await expect(page.locator("#settings-map-crs-epsg")).toHaveValue("3857");
+});

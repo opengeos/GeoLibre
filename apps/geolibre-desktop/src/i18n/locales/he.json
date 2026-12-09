@@ -7543,15 +7543,6 @@
       "requiredSuffix": " | נדרש",
       "selectField": "בחירת שדה",
       "fieldName": "שם שדה",
-      "crs": {
-        "browse": "עיון",
-        "codePlaceholder": "קוד EPSG",
-        "searchLabel": "חיפוש מערכות קואורדינטות",
-        "searchPlaceholder": "חיפוש לפי שם או קוד EPSG",
-        "geographic": "גאוגרפית",
-        "projected": "מוטלת",
-        "noResults": "לא נמצאה מערכת קואורדינטות מתאימה. עדיין אפשר להקליד כל קוד EPSG."
-      },
       "vectorUnitsNote": "שכבות וקטור נקראות כ-WGS84, ולכן ערכי מרחק, מרווח וסבילות הם במעלות ולא במטרים. 1° הוא כ-111 km, ו-0.001° הוא כ-111 m.",
       "toolsAvailable_two": "{{count}} כלים זמינים."
     },

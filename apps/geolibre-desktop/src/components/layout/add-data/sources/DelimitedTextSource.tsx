@@ -16,6 +16,7 @@ import type { Feature, FeatureCollection, Point } from "geojson";
 import { Columns3, FileUp, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CrsField } from "../../../crs/CrsField";
 import { isGeographicCrs } from "../../../../lib/crs-utils";
 import {
   detectCoordinateFields,
@@ -789,11 +790,12 @@ export function DelimitedTextSource() {
 
             <div className="space-y-1.5">
               <Label htmlFor="delimited-text-crs">{t("addData.delimitedText.crs")}</Label>
-              <Input
+              <CrsField
                 id="delimited-text-crs"
+                title={t("crsExplorer.title.sourceCrs")}
                 placeholder={t("addData.delimitedText.crsPlaceholder")}
                 value={delimitedTextCrs}
-                onChange={(event) => setDelimitedTextCrs(event.target.value)}
+                onChange={setDelimitedTextCrs}
               />
               <Select
                 aria-label={t("addData.delimitedText.crsPresetLabel")}

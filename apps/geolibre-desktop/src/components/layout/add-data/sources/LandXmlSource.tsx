@@ -4,6 +4,7 @@ import { Button, Input, Label, Select } from "@geolibre/ui";
 import { FileUp } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CrsField } from "../../../crs/CrsField";
 import { isGeographicCrs } from "../../../../lib/crs-utils";
 import {
   parseLandXml,
@@ -302,12 +303,13 @@ export function LandXmlSource() {
 
         <div className="space-y-1.5">
           <Label htmlFor="landxml-crs">{t("addData.landxml.crs")}</Label>
-          <Input
+          <CrsField
             id="landxml-crs"
+            title={t("crsExplorer.title.sourceCrs")}
             value={sourceCrs}
             placeholder={t("addData.landxml.crsPlaceholder")}
-            onChange={(event) => {
-              setSourceCrs(event.target.value);
+            onChange={(value) => {
+              setSourceCrs(value);
               setSourceCrsOrigin("explicit");
             }}
           />

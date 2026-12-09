@@ -4,6 +4,8 @@ import { describe, it } from "node:test";
 import {
   boundsContain,
   buildCrsRegistry,
+  crsDisplayName,
+  crsFieldAccepts,
   crsRecordFor,
   formatCrsRecordLabel,
   parseCrsId,
@@ -193,6 +195,25 @@ describe("searchCrsRegistry", () => {
     assert.deepEqual(ids(searchCrsRegistry(registry, { coversPoint: [-176, -43] })), ["EPSG:3793"]);
     // A system with no box never covers a point.
     assert.deepEqual(searchCrsRegistry(registry, { coversPoint: [0, 0], text: "unplaced" }), []);
+  });
+});
+
+describe("crsDisplayName", () => {
+  it("names a system for a read-only place, and falls back to the id", () => {
+    assert.equal(crsDisplayName(registry, "EPSG", 4326), "WGS 84 (EPSG:4326)");
+    assert.equal(crsDisplayName(registry, "EPSG", 999999), "EPSG:999999");
+    assert.equal(crsDisplayName(null, "EPSG", 4326), "EPSG:4326");
+  });
+});
+
+describe("crsFieldAccepts", () => {
+  it("lets one rule decide what a field takes", () => {
+    const geographic = registry.byId.get("EPSG:4326")!;
+    const projected = registry.byId.get("EPSG:3857")!;
+    assert.equal(crsFieldAccepts(geographic), true);
+    assert.equal(crsFieldAccepts(geographic, { kinds: ["projected"] }), false);
+    assert.equal(crsFieldAccepts(projected, { kinds: ["projected"] }), true);
+    assert.equal(crsFieldAccepts(projected, { kinds: [] }), true);
   });
 });
 

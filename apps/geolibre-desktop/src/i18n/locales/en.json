@@ -7462,15 +7462,6 @@
       "requiredSuffix": " | required",
       "selectField": "Select a field",
       "fieldName": "Field name",
-      "crs": {
-        "browse": "Browse",
-        "codePlaceholder": "EPSG code",
-        "searchLabel": "Search coordinate reference systems",
-        "searchPlaceholder": "Search by name or EPSG code",
-        "geographic": "Geographic",
-        "projected": "Projected",
-        "noResults": "No matching coordinate system. Any EPSG code can still be typed."
-      },
       "vectorUnitsNote": "Vector layers are read as WGS84, so distance, spacing and tolerance values are in degrees, not meters. 1° is about 111 km, and 0.001° is about 111 m."
     },
     "sidecar": {
@@ -13828,6 +13819,57 @@
       "blues": "Blues",
       "rdbu": "RdBu",
       "spectral": "Spectral"
+    }
+  },
+  "crsExplorer": {
+    "open": "Browse coordinate systems: {{title}}",
+    "openTitle": "Browse coordinate systems…",
+    "description": "Search the EPSG and ESRI registries by name, code, projection method or place. Select a system to see where it applies.",
+    "searchLabel": "Search coordinate systems",
+    "searchPlaceholder": "Name, code, method or place (e.g. bogota, 3116, utm 18n)",
+    "filters": "Filters",
+    "all": "All",
+    "onlyFavorites": "Favorites",
+    "onlyRecent": "Recent",
+    "clearRecent": "Clear recent",
+    "coversCenter": "Covers the map centre",
+    "listLabel": "Coordinate systems",
+    "loading": "Loading the registry…",
+    "loadError": "The registry could not be loaded. Close this window and try again.",
+    "noResults": "No coordinate system matches.",
+    "browseCount_one": "{{count}} system",
+    "browseCount_other": "{{count}} systems",
+    "resultCount_one": "{{count}} match",
+    "resultCount_other": "{{count}} matches",
+    "favorite": "Add {{name}} to favorites",
+    "unfavorite": "Remove {{name}} from favorites",
+    "addFavoriteShort": "Add to favorites",
+    "removeFavoriteShort": "Remove from favorites",
+    "use": "Use {{id}}",
+    "notAccepted": "This field cannot take this kind of coordinate system.",
+    "selectHint": "Select a coordinate system to see its details and where it applies.",
+    "kind": {
+      "geographic": "Geographic",
+      "projected": "Projected"
+    },
+    "details": {
+      "method": "Method",
+      "area": "Area of use",
+      "noArea": "Not stated",
+      "box": "Bounding box",
+      "crossesAntimeridian": "crosses the antimeridian",
+      "definition": "Definition"
+    },
+    "codePlaceholder": "EPSG code",
+    "title": {
+      "mapCrs": "Coordinate system of the map",
+      "coordinateReadout": "Coordinate system of the coordinate readout",
+      "sourceCrs": "Coordinate system of the source data",
+      "outputCrs": "Coordinate system of the output",
+      "requestCrs": "Coordinate system to request",
+      "defaultSrid": "Default coordinate system of the tile layer",
+      "arcgisProjection": "Projection of the ArcGIS map",
+      "layoutCrs": "Coordinate system shown on the layout"
     }
   }
 }

@@ -5,6 +5,7 @@ import type { FeatureCollection } from "geojson";
 import { FileUp } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CrsField } from "../../../crs/CrsField";
 import { isGeographicCrs } from "../../../../lib/crs-utils";
 import {
   adoptIndoorGmlDetectedCrs,
@@ -320,13 +321,14 @@ export function IndoorGmlSource() {
 
         <div className="space-y-1.5">
           <Label htmlFor="indoorgml-crs">{t("addData.indoorgml.crs")}</Label>
-          <Input
+          <CrsField
             id="indoorgml-crs"
+            title={t("crsExplorer.title.sourceCrs")}
             value={sourceCrs}
             disabled={local}
             placeholder={t("addData.indoorgml.crsPlaceholder")}
-            onChange={(event) => {
-              updateCrs({ sourceCrs: event.target.value, sourceCrsOrigin: "explicit" });
+            onChange={(value) => {
+              updateCrs({ sourceCrs: value, sourceCrsOrigin: "explicit" });
             }}
           />
           <Select
