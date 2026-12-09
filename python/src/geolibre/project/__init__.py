@@ -26,11 +26,14 @@ from .credentials import (
     _normalize_credential_name,
     _publishable_plugin_settings,
     _redact_config,
+    _redact_model_graph,
     _redact_url,
     _sweep_layer_credentials,
+    redact_app_parameter,
     redact_credentials,
     redact_layer,
     redact_layer_field,
+    redact_model,
     redact_url,
 )
 from .expressions import (
@@ -53,8 +56,6 @@ from .expressions import (
 from .fetch import (
     _GEOJSON_OPENER,
     _MAX_GEOJSON_BYTES,
-    _NAT64_LOCAL,
-    _NAT64_WELL_KNOWN,
     _assert_public_url,
     _is_public_ip,
     _PublicOnlyRedirectHandler,
@@ -108,6 +109,26 @@ from .metadata import (
     is_valid_metadata_date,
     layer_metadata,
     normalize_layer_metadata,
+)
+from .models import (
+    _MODEL_UNSET,
+    APP_PARAMETER_ID_RE,
+    APP_PARAMETER_TYPES,
+    MAX_MODEL_BODY_DEPTH,
+    MODEL_NODE_KINDS,
+    MODEL_TOOL_PROVIDERS,
+    _model_finite_number,
+    _model_non_empty_str,
+    _normalize_aoi_geometry,
+    _parse_date_pair,
+    _validate_aoi_ring,
+    app_parameter,
+    coerce_app_parameter,
+    model_graph_edge,
+    model_graph_node,
+    processing_model,
+    processing_model_graph,
+    processing_model_step,
 )
 from .plugins import (
     COMPONENTS_PLUGIN_ID,
@@ -230,6 +251,18 @@ from .story import (
     bookmark_folder,
     story_chapter,
     story_map_settings,
+)
+from .streaming import (
+    _STREAMING_ABSOLUTE_URI_SCHEME_RE,
+    STREAMING_GEOFENCE_KINDS,
+    STREAMING_PROTOCOL_SCHEMES,
+    STREAMING_PROTOCOLS,
+    _coerce_streaming_geofences,
+    _streaming_positive_int,
+    _streaming_positive_number,
+    _streaming_wgs84_pair,
+    streaming_geofence,
+    streaming_layer,
 )
 from .styles import (
     _LABEL_ENUMS,

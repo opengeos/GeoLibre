@@ -213,6 +213,35 @@ def redact_layer(layer: dict[str, Any]) -> dict[str, Any]:
     return safe
 
 
+def _redact_model_graph(graph: dict[str, Any]) -> None:
+    """Scrub credentials from every node's ``parameters`` in a detached model graph."""
+    for node in graph.get("nodes") or ():
+        if not isinstance(node, dict):
+            continue
+        if "parameters" in node:
+            node["parameters"] = _redact_config(node["parameters"])
+        body = node.get("body")
+        if isinstance(body, dict):
+            _redact_model_graph(body)
+
+
+def redact_model(model: dict[str, Any]) -> dict[str, Any]:
+    """Return a detached copy of one Model Builder record with parameters scrubbed."""
+    safe = copy.deepcopy(model)
+    for step in safe.get("steps") or ():
+        if isinstance(step, dict) and "parameters" in step:
+            step["parameters"] = _redact_config(step["parameters"])
+    graph = safe.get("graph")
+    if isinstance(graph, dict):
+        _redact_model_graph(graph)
+    return safe
+
+
+def redact_app_parameter(param: dict[str, Any]) -> dict[str, Any]:
+    """Return a detached copy of one ``AppParameter`` with credential-like values scrubbed."""
+    return _redact_config(param)
+
+
 def redact_credentials(
     project: dict[str, Any], *, strip_non_exportable: bool = True
 ) -> dict[str, Any]:
@@ -283,6 +312,17 @@ def redact_credentials(
         plugins["settings"] = (
             _publishable_plugin_settings(settings) if isinstance(settings, dict) else {}
         )
+    models = safe.get("models")
+    if isinstance(models, list):
+        safe["models"] = [
+            redact_model(model) if isinstance(model, dict) else model for model in models
+        ]
+    app_parameters = safe.get("appParameters")
+    if isinstance(app_parameters, list):
+        safe["appParameters"] = [
+            redact_app_parameter(param) if isinstance(param, dict) else param
+            for param in app_parameters
+        ]
     if "metadata" in safe:
         safe["metadata"] = _redact_config(safe["metadata"])
     return safe

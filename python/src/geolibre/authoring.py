@@ -16,8 +16,8 @@ import copy
 import json
 import math
 import os
+import secrets
 import stat
-import tempfile
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -189,6 +189,54 @@ def serialize_project_bytes(project: dict[str, Any], *, max_bytes: int | None = 
     return encoded
 
 
+def write_bytes_atomic(
+    path: str | Path,
+    payload: bytes,
+    *,
+    before_replace: Callable[[], None] | None = None,
+    mode: int = 0o666,
+) -> Path:
+    """Atomically write raw bytes to ``path`` via a sibling temp file and ``os.replace``.
+
+    Parent directories are created. Newly created files use ``mode`` masked by
+    the process umask (default ``0o666``, matching ``Path.write_bytes``; pass
+    ``0o600`` for owner-only files such as saved projects), while replacing an
+    existing file preserves its mode. If an error occurs before replacement
+    completes, the temporary file is unlinked and any existing destination file
+    is left intact.
+    """
+    file = Path(path).expanduser()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd: int | None = None
+    temporary: Path | None = None
+    for _ in range(32):
+        candidate = file.parent / f".{file.name}.{secrets.token_hex(8)}.tmp"
+        try:
+            fd = os.open(candidate, flags, mode)
+            temporary = candidate
+            break
+        except FileExistsError:
+            continue
+    if fd is None or temporary is None:
+        raise OSError(f"Could not allocate temporary file alongside {file}")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            fd = None
+            handle.write(payload)
+        if file.exists():
+            os.chmod(temporary, stat.S_IMODE(file.stat().st_mode))
+        if before_replace is not None:
+            before_replace()
+        os.replace(temporary, file)
+    except BaseException:
+        if fd is not None:
+            os.close(fd)
+        temporary.unlink(missing_ok=True)
+        raise
+    return file
+
+
 def save_project_bytes(
     path: str | Path,
     payload: bytes,
@@ -198,26 +246,10 @@ def save_project_bytes(
     """Atomically write serialized UTF-8 LF-only project bytes to disk.
 
     Always writes LF line endings (binary mode) so project files produce
-    identical SHA-256 ``projectVersion`` fingerprints across platforms.
+    identical SHA-256 ``projectVersion`` fingerprints across platforms. Newly
+    created project files default to owner-only ``0o600`` permissions.
     """
-    file = Path(path).expanduser()
-    file.parent.mkdir(parents=True, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile(
-        "wb", dir=file.parent, prefix=f".{file.name}.", delete=False
-    )
-    temporary = Path(handle.name)
-    try:
-        with handle:
-            handle.write(payload)
-        if file.exists():
-            os.chmod(temporary, stat.S_IMODE(file.stat().st_mode))
-        if before_replace is not None:
-            before_replace()
-        os.replace(temporary, file)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
-    return file
+    return write_bytes_atomic(path, payload, before_replace=before_replace, mode=0o600)
 
 
 def save_project(path: str | Path, project: dict[str, Any]) -> Path:
@@ -348,6 +380,17 @@ def layer_summary(layer: dict[str, Any]) -> dict[str, Any]:
         url = source.get("url") or (source.get("tiles") or [None])[0]
         if url:
             summary["source"] = _project.redact_url(str(url))
+    streaming = layer.get("streaming")
+    if isinstance(streaming, dict):
+        streaming_url = streaming.get("url")
+        summary["streaming"] = {
+            "protocol": streaming.get("protocol"),
+            **(
+                {"url": _project.redact_url(str(streaming_url))}
+                if isinstance(streaming_url, str) and streaming_url
+                else {}
+            ),
+        }
     geojson = layer.get("geojson")
     if isinstance(geojson, dict):
         features = geojson.get("features")
@@ -405,6 +448,12 @@ def describe_project(project: dict[str, Any]) -> dict[str, Any]:
         "layers": [layer_summary(layer) for layer in layers_of(project) if isinstance(layer, dict)],
         "mapControls": controls,
         **({"bookmarks": bookmark_summary(project)} if project.get("bookmarks") else {}),
+        **({"models": model_summary(project)} if project.get("models") else {}),
+        **(
+            {"appParameters": app_parameter_summary(project)}
+            if project.get("appParameters")
+            else {}
+        ),
     }
 
 
@@ -2934,3 +2983,334 @@ def _drop_dashboard_and_print_references(project: dict[str, Any], layer_id: str)
             if layout.get(key) == layer_id:
                 layout[key] = ""
                 layout[flag] = False
+
+
+# -- streaming layers ---------------------------------------------------------
+
+
+def add_streaming_layer(
+    project: dict[str, Any],
+    name: str,
+    protocol: str,
+    url: str,
+    *,
+    topic: str | None = None,
+    entity_id_field: str | None = None,
+    timestamp_field: str | None = None,
+    trail_max_points: int | None = None,
+    max_entities: int | None = None,
+    temporal_window_ms: float | None = None,
+    poll_interval_ms: float | None = None,
+    geofences: list[dict[str, Any]] | None = None,
+    data: Any = None,
+    style: dict[str, Any] | None = None,
+    index: int | None = None,
+) -> str:
+    """Build and add a real-time ``"streaming"`` layer to ``project``.
+
+    Args:
+        project: The project dict (mutated in place).
+        name: Layer display name.
+        protocol: One of ``"websocket"``, ``"sse"``, ``"mqtt"``, ``"sensorthings"``.
+        url: Endpoint URL whose scheme matches ``protocol``.
+        topic: Optional MQTT topic or SensorThings relative path/query.
+        entity_id_field: Optional entity identifier property name.
+        timestamp_field: Optional observation timestamp property name.
+        trail_max_points: Optional max trail positions retained per entity.
+        max_entities: Optional max distinct entities tracked simultaneously.
+        temporal_window_ms: Optional sliding temporal window in milliseconds.
+        poll_interval_ms: Optional SensorThings HTTP polling interval in ms.
+        geofences: Optional list of polygon/circle geofence dicts.
+        data: Optional initial GeoJSON snapshot.
+        style: Optional style overrides merged into the default layer style.
+        index: Optional draw-order position.
+
+    Returns:
+        The id of the added streaming layer.
+    """
+    layer = _project.streaming_layer(
+        name,
+        protocol,
+        url,
+        topic=topic,
+        entity_id_field=entity_id_field,
+        timestamp_field=timestamp_field,
+        trail_max_points=trail_max_points,
+        max_entities=max_entities,
+        temporal_window_ms=temporal_window_ms,
+        poll_interval_ms=poll_interval_ms,
+        geofences=geofences,
+        data=data,
+        **(style or {}),
+    )
+    return add_layer(project, layer, index=index)
+
+
+# -- Model Builder ------------------------------------------------------------
+
+
+def _resolve_model_graph_layer_refs(project: dict[str, Any], graph: dict[str, Any]) -> None:
+    """Resolve input node ``layerId`` names to layer ids when they match uniquely."""
+    layers = [layer for layer in layers_of(project) if isinstance(layer, dict)]
+    known_ids = {str(layer["id"]) for layer in layers if isinstance(layer.get("id"), str)}
+    by_name: dict[str, list[str]] = {}
+    for layer in layers:
+        lid = layer.get("id")
+        lname = layer.get("name")
+        if isinstance(lid, str) and isinstance(lname, str):
+            by_name.setdefault(lname, []).append(lid)
+
+    def _walk(subgraph: dict[str, Any]) -> None:
+        for node in subgraph.get("nodes") or ():
+            if not isinstance(node, dict):
+                continue
+            ref = node.get("layerId")
+            if isinstance(ref, str) and ref not in known_ids:
+                matches = by_name.get(ref)
+                if matches and len(matches) == 1:
+                    node["layerId"] = matches[0]
+            body = node.get("body")
+            if isinstance(body, dict):
+                _walk(body)
+
+    _walk(graph)
+
+
+def model_summary(project: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return a detached, credential-redacted list of saved Model Builder models."""
+    return [
+        _project.redact_model(model)
+        for model in project.get("models") or []
+        if isinstance(model, dict)
+    ]
+
+
+def add_model(
+    project: dict[str, Any],
+    name: str,
+    *,
+    steps: list[dict[str, Any]] | None = None,
+    graph: dict[str, Any] | None = None,
+    model_id: str | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Add (or replace, with ``overwrite=True``) a saved Model Builder model.
+
+    Args:
+        project: The project dict (mutated in place).
+        name: Human-readable model name.
+        steps: Optional linear chain of processing steps.
+        graph: Optional Model Builder node-and-edge graph.
+        model_id: Optional explicit model id; a UUID by default.
+        overwrite: Replace an existing model with the same id.
+
+    Returns:
+        The model dict that was stored.
+
+    Raises:
+        ValueError: If the model is invalid or its id already exists when
+            ``overwrite`` is False.
+    """
+    model = _project.processing_model(name, steps=steps, graph=graph, model_id=model_id)
+    if isinstance(model.get("graph"), dict):
+        _resolve_model_graph_layer_refs(project, model["graph"])
+
+    models = project.get("models")
+    if not isinstance(models, list):
+        models = []
+        project["models"] = models
+
+    existing_idx = next(
+        (
+            idx
+            for idx, entry in enumerate(models)
+            if isinstance(entry, dict) and entry.get("id") == model["id"]
+        ),
+        None,
+    )
+    if existing_idx is not None:
+        if not overwrite:
+            raise ValueError(
+                f"a processing model with id {model['id']!r} already exists; "
+                "pass overwrite=True to replace it"
+            )
+        models[existing_idx] = model
+    else:
+        models.append(model)
+    return copy.deepcopy(model)
+
+
+def remove_model(project: dict[str, Any], ref: str | int) -> list[dict[str, Any]]:
+    """Remove a saved processing model by id, name, or 0-based index.
+
+    Args:
+        project: The project dict (mutated in place).
+        ref: A model id, model name, or 0-based index.
+
+    Returns:
+        The remaining models, as :func:`model_summary` returns them.
+
+    Raises:
+        ValueError: If the reference does not resolve to exactly one model.
+    """
+    models = [model for model in project.get("models") or [] if isinstance(model, dict)]
+    if isinstance(ref, int) and not isinstance(ref, bool):
+        if not 0 <= ref < len(models):
+            raise ValueError(f"model index {ref} is out of range")
+        target = models[ref]
+    else:
+        text = str(ref)
+        matches = [m for m in models if m.get("id") == text] or [
+            m for m in models if m.get("name") == text
+        ]
+        if not matches:
+            raise ValueError(f"no processing model matches {text!r}")
+        if len(matches) > 1:
+            raise ValueError(f"several processing models are named {text!r}; use the id")
+        target = matches[0]
+    remaining = [entry for entry in project.get("models") or [] if entry is not target]
+    if remaining:
+        project["models"] = remaining
+    else:
+        project.pop("models", None)
+    return model_summary(project)
+
+
+# -- appParameters ------------------------------------------------------------
+
+
+def app_parameter_summary(project: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return a detached, credential-redacted list of ``appParameters`` controls."""
+    return [
+        _project.redact_app_parameter(param)
+        for param in project.get("appParameters") or []
+        if isinstance(param, dict)
+    ]
+
+
+def add_app_parameter(
+    project: dict[str, Any],
+    param_id: str,
+    param_type: str,
+    *,
+    label: str | None = None,
+    description: str | None = None,
+    value: Any = _project._MODEL_UNSET,
+    default_value: Any = _project._MODEL_UNSET,
+    min_value: float | None = None,
+    max_value: float | None = None,
+    step: float | None = None,
+    unit: str | None = None,
+    options: list[Any] | None = None,
+    min_date: str | None = None,
+    max_date: str | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Add (or replace, with ``overwrite=True``) a reactive ``appParameters`` control.
+
+    Args:
+        project: The project dict (mutated in place).
+        param_id: Stable parameter id (referenced via ``{{id}}`` or bindings).
+        param_type: One of ``"number"``, ``"select"``, ``"boolean"``,
+            ``"date-range"``, ``"aoi"``.
+        label: Optional human-readable control label.
+        description: Optional helper caption.
+        value: Active parameter value.
+        default_value: Default/reset value.
+        min_value: Minimum bound for ``"number"`` parameters.
+        max_value: Maximum bound for ``"number"`` parameters.
+        step: Positive increment for ``"number"`` parameters.
+        unit: Unit suffix for ``"number"`` parameters.
+        options: Option list for ``"select"`` parameters.
+        min_date: Earliest ISO date for ``"date-range"`` parameters.
+        max_date: Latest ISO date for ``"date-range"`` parameters.
+        overwrite: Replace an existing parameter with the same id.
+
+    Returns:
+        The stored ``AppParameter`` dict.
+    """
+    param = _project.app_parameter(
+        param_id,
+        param_type,
+        label=label,
+        description=description,
+        value=value,
+        default_value=default_value,
+        min_value=min_value,
+        max_value=max_value,
+        step=step,
+        unit=unit,
+        options=options,
+        min_date=min_date,
+        max_date=max_date,
+    )
+    params = project.get("appParameters")
+    if not isinstance(params, list):
+        params = []
+        project["appParameters"] = params
+
+    existing_idx = next(
+        (
+            idx
+            for idx, entry in enumerate(params)
+            if isinstance(entry, dict) and entry.get("id") == param["id"]
+        ),
+        None,
+    )
+    if existing_idx is not None:
+        if not overwrite:
+            raise ValueError(
+                f"an app parameter with id {param['id']!r} already exists; "
+                "pass overwrite=True to replace it"
+            )
+        params[existing_idx] = param
+    else:
+        params.append(param)
+    return copy.deepcopy(param)
+
+
+def set_app_parameters(
+    project: dict[str, Any], parameters: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Replace the project's ``appParameters`` list with validated controls.
+
+    Passing an empty list clears ``appParameters`` from the project.
+    """
+    if not isinstance(parameters, (list, tuple)):
+        raise ValueError("parameters must be a list of app parameter objects")
+    normalized: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for spec in parameters:
+        param = _project.coerce_app_parameter(spec)
+        if param["id"] in seen_ids:
+            raise ValueError(f"duplicate app parameter id: {param['id']!r}")
+        seen_ids.add(param["id"])
+        normalized.append(param)
+    if normalized:
+        project["appParameters"] = normalized
+    else:
+        project.pop("appParameters", None)
+    return app_parameter_summary(project)
+
+
+def remove_app_parameter(project: dict[str, Any], param_id: str) -> list[dict[str, Any]]:
+    """Remove an ``appParameters`` control by id.
+
+    Raises:
+        ValueError: If no parameter with ``param_id`` exists.
+    """
+    if not isinstance(param_id, str) or not param_id.strip():
+        raise ValueError("param_id must be a non-empty string")
+    params = [p for p in project.get("appParameters") or [] if isinstance(p, dict)]
+    if not any(p.get("id") == param_id for p in params):
+        raise ValueError(f"no app parameter with id {param_id!r}")
+    remaining = [
+        entry
+        for entry in project.get("appParameters") or []
+        if not (isinstance(entry, dict) and entry.get("id") == param_id)
+    ]
+    if remaining:
+        project["appParameters"] = remaining
+    else:
+        project.pop("appParameters", None)
+    return app_parameter_summary(project)

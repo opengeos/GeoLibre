@@ -29,6 +29,9 @@ EXPORT_SUFFIXES = (".html", ".htm")
 #: Extensions the server will write a captured map image to.
 IMAGE_SUFFIXES = (".png",)
 
+#: Extensions the server will write a headless rendered map to.
+RENDER_SUFFIXES = (".png", ".svg", ".pdf")
+
 
 class WorkspaceError(ValueError):
     """A path was outside the workspace, or otherwise not writable."""
