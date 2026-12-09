@@ -498,6 +498,97 @@ describe("ordinal date lists and reentrant release", () => {
     );
   });
 
+  it("preserves playback when restoring a URL-backed ordinal timeline", () => {
+    const real = new TimeSliderControl({
+      startDate: "2024-01-01T00:00:00Z",
+      endDate: "2024-06-01T00:00:00Z",
+      granularity: "day",
+      granularities: ["year", "month", "day"],
+    });
+    real.setConfig({
+      ...real.getConfig(),
+      dates: ["2024-01-01T00:00:00.000Z", "2024-06-01T00:00:00.000Z"],
+      datesUrl: "https://example.com/dates.json",
+    });
+    provideTimeSliderRuntime({
+      getActiveTimeSliderControl: () => real,
+      getMountedTimeSliderControl: () => real,
+      applyTimeSliderConfig: async () => true,
+    });
+    syncTimelineControl();
+
+    try {
+      setTimelineRange(range("2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z"), "plugin-a");
+      real.play();
+      assert.equal(real.getState().isPlaying, true);
+      assert.equal(clearTimelineRange("plugin-a"), true);
+      assert.equal(real.getState().isPlaying, true);
+      assert.equal(real.getDatesUrl(), "https://example.com/dates.json");
+    } finally {
+      real.pause();
+    }
+  });
+
+  it("restores continuous mode when dates were added while a range was held", () => {
+    const real = new TimeSliderControl({
+      startDate: "2024-01-01T00:00:00Z",
+      endDate: "2024-12-31T00:00:00Z",
+      granularity: "day",
+      granularities: ["year", "month", "day"],
+    });
+    provideTimeSliderRuntime({
+      getActiveTimeSliderControl: () => real,
+      getMountedTimeSliderControl: () => real,
+      applyTimeSliderConfig: async () => true,
+    });
+    syncTimelineControl();
+
+    setTimelineRange(range("2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z"), "plugin-a");
+    real.setDates(["2024-03-01T00:00:00Z", "2024-04-01T00:00:00Z"]);
+    assert.equal(real.getDates()?.length, 2);
+
+    assert.equal(clearTimelineRange("plugin-a"), true);
+    assert.equal(real.getDates(), undefined);
+    assert.equal(real.getState().startDate.toISOString(), "2024-01-01T00:00:00.000Z");
+    assert.equal(real.getState().endDate.toISOString(), "2024-12-31T00:00:00.000Z");
+  });
+
+  it("keeps original ordinal dates when another plugin takes over mid-restore", () => {
+    const real = new TimeSliderControl({
+      startDate: "2024-01-01T00:00:00Z",
+      endDate: "2024-06-01T00:00:00Z",
+      dates: ["2024-01-01T00:00:00Z", "2024-03-15T00:00:00Z", "2024-06-01T00:00:00Z"],
+      granularity: "day",
+      granularities: ["year", "month", "day"],
+    });
+    provideTimeSliderRuntime({
+      getActiveTimeSliderControl: () => real,
+      getMountedTimeSliderControl: () => real,
+      applyTimeSliderConfig: async () => true,
+    });
+    syncTimelineControl();
+
+    setTimelineRange(range("2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z"), "plugin-a");
+    let claimed = false;
+    const stop = subscribeTimeline(() => {
+      if (claimed) return;
+      claimed = true;
+      setTimelineRange(range("2027-05-01T12:00:00Z", "2027-05-01T12:03:00Z"), "plugin-b");
+    });
+    try {
+      assert.equal(clearTimelineRange("plugin-a"), true);
+      assert.equal(getTimelineState()?.start.toISOString(), "2027-05-01T12:00:00.000Z");
+      assert.equal(clearTimelineRange("plugin-b"), true);
+      assert.deepEqual(
+        real.getDates()?.map((d) => d.toISOString()),
+        ["2024-01-01T00:00:00.000Z", "2024-03-15T00:00:00.000Z", "2024-06-01T00:00:00.000Z"],
+      );
+      assert.deepEqual(real.getGranularities(), ["day", "month", "year"]);
+    } finally {
+      stop();
+    }
+  });
+
   it("does not overwrite a range acquired synchronously by a listener during release", () => {
     open(new FakeControl());
     setTimelineRange(range("2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z"), "plugin-a");
@@ -586,5 +677,31 @@ describe("Time Slider project save and load with a held range", () => {
     assert.equal(clearTimelineRange("plugin-a"), false);
     assert.equal(live.getConfig().startDate, "2021-06-01T00:00:00.000Z");
     assert.equal(live.getConfig().endDate, "2021-06-15T00:00:00.000Z");
+  });
+
+  it("drops a held range when applyTimeSliderConfig replaces the dock config", async () => {
+    assert.notEqual(maplibreTimeSliderPlugin.activate(host), false);
+    const live = getActiveTimeSliderControl()!;
+    live.setRange(new Date("2022-01-01T00:00:00Z"), new Date("2025-01-01T00:00:00Z"), 1, "year");
+    assert.equal(
+      setTimelineRange(range("2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z"), "plugin-a"),
+      true,
+    );
+
+    let seenStart: string | undefined;
+    const applied = await applyTimeSliderConfig(host, (current) => {
+      seenStart = current?.startDate;
+      return {
+        ...current!,
+        startDate: "2023-01-01T00:00:00.000Z",
+        endDate: "2023-02-01T00:00:00.000Z",
+        granularity: "day",
+      };
+    });
+    assert.equal(applied, true);
+    assert.equal(seenStart, "2022-01-01T00:00:00.000Z", "build sees the pre-hold range");
+    assert.equal(hasTimelineRangeOverride(), false);
+    assert.equal(clearTimelineRange("plugin-a"), false);
+    assert.equal(live.getConfig().startDate, "2023-01-01T00:00:00.000Z");
   });
 });

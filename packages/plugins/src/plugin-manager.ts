@@ -40,16 +40,16 @@ const ownedMapProtocols = new Map<string, Set<() => void>>();
  */
 function releaseOwnedRegistrations(id: string): void {
   // First, before any panel `onClose` hook below can run plugin code: a
-  // protocol registered from there belongs to a newer activation.
+  // protocol or timeline registration from there belongs to a newer activation.
   for (const dispose of ownedMapProtocols.get(id) ?? []) dispose();
+  unsubscribeTimelineByOwner(id);
+  releaseTimelineRangeByOwner(id);
   unregisterAssistantToolsByOwner(id);
   unregisterMenuContributionsByOwner(id);
   unregisterFileHandlersByOwner(id);
   unregisterToolbarMenusByOwner(id);
   unregisterRightPanelsByOwner(id);
   unregisterFloatingPanelsByOwner(id);
-  unsubscribeTimelineByOwner(id);
-  releaseTimelineRangeByOwner(id);
   releasePluginDeckLayers(id);
 }
 

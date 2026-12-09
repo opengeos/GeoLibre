@@ -125,6 +125,13 @@ interface TimelineRangeOverride {
   snapshot: TimelineRangeSnapshot;
 }
 let rangeOverride: TimelineRangeOverride | null = null;
+// Active while `clearTimelineRange` is restoring `snapshot` onto `control`. If a
+// synchronous listener calls `setTimelineRange` mid-restore, the takeover keeps
+// this original snapshot instead of snapshotting the partially restored dock.
+let restoringSnapshot: {
+  control: NonNullable<TimeSliderRuntimeControl>;
+  snapshot: TimelineRangeSnapshot;
+} | null = null;
 
 /** Whether a plugin currently holds the dock's range (see {@link setTimelineRange}). */
 export function hasTimelineRangeOverride(): boolean {
@@ -158,6 +165,7 @@ export function getTimelineRangeSnapshot(
  */
 export function resetTimelineRangeOverride(): void {
   rangeOverride = null;
+  restoringSnapshot = null;
 }
 
 /** Options of {@link setTimelineRange}, as the plugin API declares them. */
@@ -193,28 +201,33 @@ export function setTimelineRange(range: TimelineRangeRequest, ownerPluginId?: st
   const { interval } = range;
   if (interval !== undefined && !(Number.isInteger(interval) && interval > 0)) return false;
   const config = control.getConfig();
-  const override: TimelineRangeOverride =
+  const inheritedSnapshot =
     rangeOverride && rangeOverride.control === control
-      ? {
-          // A later call (from any plugin) takes over a held range while keeping
-          // the original pre-hold snapshot.
-          ownerPluginId,
-          control,
-          snapshot: rangeOverride.snapshot,
-        }
-      : {
-          ownerPluginId,
-          control,
-          snapshot: {
-            start: config.startDate,
-            end: config.endDate,
-            interval: config.interval,
-            granularity: config.granularity,
-            granularities: [...(config.granularities ?? TIME_GRANULARITIES)],
-            ...(config.dates ? { dates: [...config.dates] } : {}),
-            ...(config.datesUrl ? { datesUrl: config.datesUrl } : {}),
-          },
-        };
+      ? rangeOverride.snapshot
+      : restoringSnapshot && restoringSnapshot.control === control
+        ? restoringSnapshot.snapshot
+        : null;
+  const override: TimelineRangeOverride = inheritedSnapshot
+    ? {
+        // A later call (from any plugin, including a synchronous takeover
+        // during restore) keeps the original pre-hold snapshot.
+        ownerPluginId,
+        control,
+        snapshot: inheritedSnapshot,
+      }
+    : {
+        ownerPluginId,
+        control,
+        snapshot: {
+          start: config.startDate,
+          end: config.endDate,
+          interval: config.interval,
+          granularity: config.granularity,
+          granularities: [...(config.granularities ?? TIME_GRANULARITIES)],
+          ...(config.dates ? { dates: [...config.dates] } : {}),
+          ...(config.datesUrl ? { datesUrl: config.datesUrl } : {}),
+        },
+      };
   // Set before the control changes, so the `statechange` it fires does not
   // reconcile the range back from the bound layers.
   rangeOverride = override;
@@ -249,35 +262,55 @@ export function clearTimelineRange(ownerPluginId?: string): boolean {
   if (getTimelineControl() !== held.control) return true;
   const { control, snapshot } = held;
   const superseded = () => rangeOverride !== null || getTimelineControl() !== control;
-  if (snapshot.datesUrl && typeof control.setConfig === "function") {
-    // `setDates` clears `datesUrl`; `setConfig` restores both the explicit date
-    // list and its source URL without refetching.
-    const live = control.getConfig();
-    const restored: TimeSliderConfig = {
-      ...live,
-      startDate: snapshot.start,
-      interval: snapshot.interval ?? live.interval,
-      granularity: snapshot.granularity,
-      granularities: [...snapshot.granularities],
-      dates: snapshot.dates ? [...snapshot.dates] : undefined,
-      datesUrl: snapshot.datesUrl,
-    };
-    if (snapshot.end === undefined) delete restored.endDate;
-    else restored.endDate = snapshot.end;
-    control.setConfig(restored);
-  } else {
-    // Restore range + granularity before shrinking the pill list so
-    // `setGranularities` does not first snap to an unrelated pill, and stop if
-    // a synchronous timeline listener claims a new range mid-restore.
-    control.setRange(snapshot.start, snapshot.end, snapshot.interval, snapshot.granularity);
-    if (superseded()) return true;
-    control.setGranularities(snapshot.granularities);
-    if (superseded()) return true;
-    if (snapshot.dates?.length && typeof control.setDates === "function") {
-      control.setDates(snapshot.dates);
-      if (superseded()) return true;
-      // `setDates` drops any start/end clip; re-apply the snapped bounds and interval.
+  restoringSnapshot = { control, snapshot };
+  try {
+    if (snapshot.datesUrl && typeof control.setConfig === "function") {
+      // `setDates` clears `datesUrl`; `setConfig` restores both the explicit date
+      // list and its source URL without refetching. Preserve live playback, which
+      // `setConfig` pauses.
+      const wasPlaying = control.getState().isPlaying;
+      const live = control.getConfig();
+      const restored: TimeSliderConfig = {
+        ...live,
+        startDate: snapshot.start,
+        interval: snapshot.interval ?? live.interval,
+        granularity: snapshot.granularity,
+        granularities: [...snapshot.granularities],
+        dates: snapshot.dates ? [...snapshot.dates] : undefined,
+        datesUrl: snapshot.datesUrl,
+      };
+      if (snapshot.end === undefined) delete restored.endDate;
+      else restored.endDate = snapshot.end;
+      control.setConfig(restored);
+      if (wasPlaying && !superseded() && !control.getState().isPlaying) control.play();
+    } else {
+      // If an explicit date list was added while held and the snapshot was
+      // continuous, clear it first so `setRange` restores the full range.
+      if (
+        !snapshot.dates?.length &&
+        control.getConfig().dates?.length &&
+        typeof control.setDates === "function"
+      ) {
+        control.setDates(null);
+        if (superseded()) return true;
+      }
+      // Restore range + granularity before shrinking the pill list so
+      // `setGranularities` does not first snap to an unrelated pill, and stop if
+      // a synchronous timeline listener claims a new range mid-restore.
       control.setRange(snapshot.start, snapshot.end, snapshot.interval, snapshot.granularity);
+      if (superseded()) return true;
+      control.setGranularities(snapshot.granularities);
+      if (superseded()) return true;
+      if (snapshot.dates?.length && typeof control.setDates === "function") {
+        control.setDates(snapshot.dates);
+        if (superseded()) return true;
+        // `setDates` drops any start/end clip; re-apply the snapped bounds and interval.
+        control.setRange(snapshot.start, snapshot.end, snapshot.interval, snapshot.granularity);
+      }
+    }
+  } finally {
+    if (restoringSnapshot?.control === control && restoringSnapshot.snapshot === snapshot) {
+      restoringSnapshot = null;
     }
   }
   if (superseded()) return true;
