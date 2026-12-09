@@ -33,7 +33,7 @@ export function offerGranularity(
  * is only the default pill set; explicit display units (and their intersection
  * across bindings) may also use the sub-hour units.
  */
-const ALL_TIME_GRANULARITIES: readonly TimeGranularity[] = [
+export const ALL_TIME_GRANULARITIES: readonly TimeGranularity[] = [
   "second",
   "minute",
   ...TIME_GRANULARITIES,

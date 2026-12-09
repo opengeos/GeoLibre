@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { DEFAULT_LAYER_STYLE, useAppStore, type GeoLibreLayer } from "@geolibre/core";
+import { TimeSliderControl, type TimeSliderConfig } from "maplibre-gl-time-slider";
 import { PluginManager } from "../packages/plugins/src/plugin-manager";
-import { __reconcileBoundLayersForTests } from "../packages/plugins/src/plugins/maplibre-time-slider";
+import {
+  __reconcileBoundLayersForTests,
+  applyTimeSliderConfig,
+  getActiveTimeSliderControl,
+  getMountedTimeSliderControl,
+  maplibreTimeSliderPlugin,
+} from "../packages/plugins/src/plugins/maplibre-time-slider";
 import { offerGranularity } from "../packages/plugins/src/temporal-layers";
 import { pickGranularity } from "../packages/plugins/src/time-slider-binding";
 import {
@@ -393,5 +400,191 @@ describe("PluginManager timeline range scoping", () => {
     assert.equal(scoped!.setTimelineGranularity?.("minute"), false);
     assert.equal(scoped!.clearTimelineRange?.(), false);
     assert.deepEqual(control!.calls, []);
+  });
+
+  it("keeps a deactivated activation's timeline scope invalid after reactivation", () => {
+    open(new FakeControl());
+    const manager = new PluginManager();
+    const scopes: GeoLibreAppAPI[] = [];
+    manager.register(plugin("rg-reopen", (api) => void scopes.push(api)));
+    manager.activate("rg-reopen", hostApp);
+    manager.deactivate("rg-reopen", hostApp);
+    manager.activate("rg-reopen", hostApp);
+    const [stale, live] = scopes;
+
+    assert.equal(
+      live.setTimelineRange?.(range("2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z")),
+      true,
+    );
+    assert.equal(stale.clearTimelineRange?.(), false);
+    assert.equal(
+      stale.setTimelineRange?.(range("2026-02-01T08:00:00Z", "2026-02-01T09:00:00Z")),
+      false,
+    );
+    assert.equal(stale.setTimelineGranularity?.("second"), false);
+    assert.equal(hasTimelineRangeOverride(), true);
+    assert.equal(control!.config.startDate, "2026-01-01T08:00:00.000Z");
+    assert.equal(control!.config.granularity, "minute");
+
+    manager.deactivate("rg-reopen", hostApp);
+    assert.equal(hasTimelineRangeOverride(), false);
+  });
+});
+
+describe("ordinal date lists and reentrant release", () => {
+  it("clears explicit dates for a continuous range and restores them on release", () => {
+    const real = new TimeSliderControl({
+      startDate: "2024-01-01T00:00:00Z",
+      endDate: "2024-06-01T00:00:00Z",
+      dates: ["2024-01-01T00:00:00Z", "2024-03-15T00:00:00Z", "2024-06-01T00:00:00Z"],
+      granularity: "day",
+      granularities: ["year", "month", "day"],
+    });
+    provideTimeSliderRuntime({
+      getActiveTimeSliderControl: () => real,
+      getMountedTimeSliderControl: () => real,
+      applyTimeSliderConfig: async () => true,
+    });
+    syncTimelineControl();
+
+    assert.equal(
+      setTimelineRange(range("2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z"), "plugin-a"),
+      true,
+    );
+    assert.equal(getTimelineState()?.start.toISOString(), "2026-01-01T08:00:00.000Z");
+    assert.equal(getTimelineState()?.end.toISOString(), "2026-01-01T09:00:00.000Z");
+    assert.equal(getTimelineState()?.granularity, "minute");
+    assert.equal(real.getDates(), undefined);
+
+    assert.equal(clearTimelineRange("plugin-a"), true);
+    assert.deepEqual(
+      real.getDates()?.map((d) => d.toISOString()),
+      ["2024-01-01T00:00:00.000Z", "2024-03-15T00:00:00.000Z", "2024-06-01T00:00:00.000Z"],
+    );
+    assert.equal(real.getState().granularity, "day");
+  });
+
+  it("restores both dates and datesUrl when an ordinal timeline was loaded from a URL", () => {
+    const real = new TimeSliderControl({
+      startDate: "2024-01-01T00:00:00Z",
+      endDate: "2024-06-01T00:00:00Z",
+      granularity: "day",
+      granularities: ["year", "month", "day"],
+    });
+    real.setConfig({
+      ...real.getConfig(),
+      dates: ["2024-01-01T00:00:00.000Z", "2024-06-01T00:00:00.000Z"],
+      datesUrl: "https://example.com/dates.json",
+    });
+    provideTimeSliderRuntime({
+      getActiveTimeSliderControl: () => real,
+      getMountedTimeSliderControl: () => real,
+      applyTimeSliderConfig: async () => true,
+    });
+    syncTimelineControl();
+
+    assert.equal(
+      setTimelineRange(range("2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z"), "plugin-a"),
+      true,
+    );
+    assert.equal(getTimelineState()?.start.toISOString(), "2026-01-01T08:00:00.000Z");
+    assert.equal(real.getDatesUrl(), undefined);
+
+    assert.equal(clearTimelineRange("plugin-a"), true);
+    assert.equal(real.getDatesUrl(), "https://example.com/dates.json");
+    assert.deepEqual(
+      real.getDates()?.map((d) => d.toISOString()),
+      ["2024-01-01T00:00:00.000Z", "2024-06-01T00:00:00.000Z"],
+    );
+  });
+
+  it("does not overwrite a range acquired synchronously by a listener during release", () => {
+    open(new FakeControl());
+    setTimelineRange(range("2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z"), "plugin-a");
+    let claimed = false;
+    const stop = subscribeTimeline(() => {
+      if (claimed) return;
+      claimed = true;
+      setTimelineRange(range("2027-05-01T12:00:00Z", "2027-05-01T12:03:00Z"), "plugin-b");
+    });
+    try {
+      assert.equal(clearTimelineRange("plugin-a"), true);
+      assert.equal(hasTimelineRangeOverride(), true);
+      assert.equal(control!.config.startDate, "2027-05-01T12:00:00.000Z");
+      assert.equal(control!.config.endDate, "2027-05-01T12:03:00.000Z");
+      assert.equal(control!.config.granularity, "second");
+      assert.ok(control!.config.granularities.includes("second"));
+      assert.equal(clearTimelineRange("plugin-a"), false);
+      assert.equal(clearTimelineRange("plugin-b"), true);
+    } finally {
+      stop();
+    }
+  });
+});
+
+describe("Time Slider project save and load with a held range", () => {
+  const host = {
+    addMapControl: () => true,
+    removeMapControl: () => {},
+    getMapRenderer: () => "maplibre",
+  } as unknown as GeoLibreAppAPI;
+
+  beforeEach(() => {
+    provideTimeSliderRuntime({
+      getActiveTimeSliderControl,
+      getMountedTimeSliderControl,
+      applyTimeSliderConfig,
+      reconcileTimelineRange: __reconcileBoundLayersForTests,
+    });
+  });
+
+  afterEach(() => {
+    maplibreTimeSliderPlugin.deactivate(host);
+    resetTimelineRangeOverride();
+  });
+
+  it("serializes the pre-hold range in getProjectState while a hold is active", () => {
+    assert.notEqual(maplibreTimeSliderPlugin.activate(host), false);
+    const live = getActiveTimeSliderControl()!;
+    live.setRange(new Date("2022-01-01T00:00:00Z"), new Date("2025-01-01T00:00:00Z"), 2, "month");
+    live.setSpeed(750);
+
+    assert.equal(
+      setTimelineRange(range("2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z"), "plugin-a"),
+      true,
+    );
+    const state = maplibreTimeSliderPlugin.getProjectState?.() as TimeSliderConfig;
+    assert.equal(state.startDate, "2022-01-01T00:00:00.000Z");
+    assert.equal(state.endDate, "2025-01-01T00:00:00.000Z");
+    assert.equal(state.interval, 2);
+    assert.equal(state.granularity, "month");
+    assert.equal(state.speed, 750, "non-range live settings stay intact");
+  });
+
+  it("drops a held range on an in-place project load without restoring the old snapshot", () => {
+    assert.notEqual(maplibreTimeSliderPlugin.activate(host), false);
+    const live = getActiveTimeSliderControl()!;
+    live.setRange(new Date("2022-01-01T00:00:00Z"), new Date("2025-01-01T00:00:00Z"), 1, "year");
+    assert.equal(
+      setTimelineRange(range("2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z"), "plugin-a"),
+      true,
+    );
+
+    const nextProject: TimeSliderConfig = {
+      ...live.getConfig(),
+      startDate: "2021-06-01T00:00:00.000Z",
+      endDate: "2021-06-15T00:00:00.000Z",
+      granularity: "day",
+      granularities: ["year", "month", "day"],
+      interval: 1,
+    };
+    assert.equal(
+      maplibreTimeSliderPlugin.applyProjectState?.(host, JSON.parse(JSON.stringify(nextProject))),
+      true,
+    );
+    assert.equal(hasTimelineRangeOverride(), false);
+    assert.equal(clearTimelineRange("plugin-a"), false);
+    assert.equal(live.getConfig().startDate, "2021-06-01T00:00:00.000Z");
+    assert.equal(live.getConfig().endDate, "2021-06-15T00:00:00.000Z");
   });
 });

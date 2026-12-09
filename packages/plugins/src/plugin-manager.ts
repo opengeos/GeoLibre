@@ -93,7 +93,10 @@ export class PluginManager {
     const scoped = scopeAppToPlugin(app, id, {
       ...options,
       pluginName: plugin?.name,
-      isLive: () => this.activating.has(id) || this.active.has(id),
+      isLive: () =>
+        this.plugins.get(id) === plugin &&
+        this.activationGenerations.get(id) === generation &&
+        (this.activating.has(id) || this.active.has(id)),
       canAddControl: () =>
         this.plugins.get(id) === plugin &&
         (app.getMapRenderer?.() ?? "maplibre") === renderer &&

@@ -4,6 +4,7 @@ import type { GeoLibreAppAPI, GeoLibreTimelineState } from "./types";
 import { TIME_SLIDER_PLUGIN_ID } from "./plugin-ids";
 import { pickGranularity, type TimeBinding, type TimeGranularity } from "./time-slider-binding";
 import {
+  ALL_TIME_GRANULARITIES,
   isSelectorTimeBinding,
   offerGranularity,
   TIME_GRANULARITIES,
@@ -62,6 +63,11 @@ export function getTimelineState(): GeoLibreTimelineState | null {
   return control ? toTimelineState(control.getState()) : null;
 }
 
+// Not `instanceof`, which rejects a Date from another realm (an iframe).
+const isValidDate = (value: unknown): value is Date =>
+  Object.prototype.toString.call(value) === "[object Date]" &&
+  !Number.isNaN((value as Date).getTime());
+
 /**
  * Moves the Time Slider marker, clamped to the range (the control then snaps it
  * to the nearest step). Never opens the dock.
@@ -71,13 +77,7 @@ export function getTimelineState(): GeoLibreTimelineState | null {
  */
 export function setTimelineTime(time: Date): boolean {
   const control = getTimelineControl();
-  // Not `instanceof`, which rejects a Date from another realm (an iframe).
-  if (
-    !control ||
-    Object.prototype.toString.call(time) !== "[object Date]" ||
-    Number.isNaN(time.getTime())
-  )
-    return false;
+  if (!control || !isValidDate(time)) return false;
   const { startDate, endDate } = control.getState();
   control.goTo(
     new Date(Math.min(Math.max(time.getTime(), startDate.getTime()), endDate.getTime())),
@@ -101,22 +101,19 @@ export function setTimelinePlaying(playing: boolean): boolean {
   return true;
 }
 
-const GRANULARITY_UNITS: readonly TimeGranularity[] = [
-  "second",
-  "minute",
-  "hour",
-  "day",
-  "month",
-  "year",
-];
-
 const isGranularity = (value: unknown): value is TimeGranularity =>
-  GRANULARITY_UNITS.includes(value as TimeGranularity);
+  ALL_TIME_GRANULARITIES.includes(value as TimeGranularity);
 
-// Not `instanceof`, which rejects a Date from another realm (an iframe).
-const isValidDate = (value: unknown): value is Date =>
-  Object.prototype.toString.call(value) === "[object Date]" &&
-  !Number.isNaN((value as Date).getTime());
+/** Pre-override range fields captured before a plugin calls {@link setTimelineRange}. */
+export interface TimelineRangeSnapshot {
+  start: string;
+  end: string | undefined;
+  interval: number | undefined;
+  granularity: TimeGranularity;
+  granularities: TimeGranularity[];
+  dates?: string[];
+  datesUrl?: string;
+}
 
 // A range a plugin set with setTimelineRange, held until released. While it is
 // held the dock's own range reconciliation (from bound layers, selectors and
@@ -125,19 +122,33 @@ const isValidDate = (value: unknown): value is Date =>
 interface TimelineRangeOverride {
   ownerPluginId: string | undefined;
   control: NonNullable<TimeSliderRuntimeControl>;
-  snapshot: {
-    start: string;
-    end: string | undefined;
-    interval: number | undefined;
-    granularity: TimeGranularity;
-    granularities: TimeGranularity[];
-  };
+  snapshot: TimelineRangeSnapshot;
 }
 let rangeOverride: TimelineRangeOverride | null = null;
 
 /** Whether a plugin currently holds the dock's range (see {@link setTimelineRange}). */
 export function hasTimelineRangeOverride(): boolean {
   return rangeOverride !== null;
+}
+
+/**
+ * Returns the pre-hold range snapshot while a plugin holds the dock's range for
+ * `control`, so project serialization persists the underlying timeline rather
+ * than a temporary plugin override.
+ *
+ * @param control - The live control being serialized.
+ * @returns A shallow copy of the snapshot, or null when no hold applies to `control`.
+ */
+export function getTimelineRangeSnapshot(
+  control: NonNullable<TimeSliderRuntimeControl>,
+): TimelineRangeSnapshot | null {
+  if (!rangeOverride || rangeOverride.control !== control) return null;
+  const { snapshot } = rangeOverride;
+  return {
+    ...snapshot,
+    granularities: [...snapshot.granularities],
+    ...(snapshot.dates ? { dates: [...snapshot.dates] } : {}),
+  };
 }
 
 /**
@@ -181,28 +192,42 @@ export function setTimelineRange(range: TimelineRangeRequest, ownerPluginId?: st
   if (!isGranularity(granularity)) return false;
   const { interval } = range;
   if (interval !== undefined && !(Number.isInteger(interval) && interval > 0)) return false;
-  if (!rangeOverride || rangeOverride.control !== control) {
-    const config = control.getConfig();
-    rangeOverride = {
-      ownerPluginId,
-      control,
-      snapshot: {
-        start: config.startDate,
-        end: config.endDate,
-        interval: config.interval,
-        granularity: config.granularity,
-        granularities: [...(config.granularities ?? TIME_GRANULARITIES)],
-      },
-    };
-  } else {
-    // A later call (from any plugin) takes over a held range.
-    rangeOverride.ownerPluginId = ownerPluginId;
-  }
+  const config = control.getConfig();
+  const override: TimelineRangeOverride =
+    rangeOverride && rangeOverride.control === control
+      ? {
+          // A later call (from any plugin) takes over a held range while keeping
+          // the original pre-hold snapshot.
+          ownerPluginId,
+          control,
+          snapshot: rangeOverride.snapshot,
+        }
+      : {
+          ownerPluginId,
+          control,
+          snapshot: {
+            start: config.startDate,
+            end: config.endDate,
+            interval: config.interval,
+            granularity: config.granularity,
+            granularities: [...(config.granularities ?? TIME_GRANULARITIES)],
+            ...(config.dates ? { dates: [...config.dates] } : {}),
+            ...(config.datesUrl ? { datesUrl: config.datesUrl } : {}),
+          },
+        };
   // Set before the control changes, so the `statechange` it fires does not
   // reconcile the range back from the bound layers.
+  rangeOverride = override;
+  // Clear an existing explicit date list first: on an ordinal timeline,
+  // `setRange` only clips the date list instead of establishing a continuous range.
+  if (config.dates?.length && typeof control.setDates === "function") {
+    control.setDates(null);
+    if (rangeOverride !== override || getTimelineControl() !== control) return true;
+  }
   control.setGranularities(
     offerGranularity(control.getConfig().granularities ?? TIME_GRANULARITIES, granularity),
   );
+  if (rangeOverride !== override || getTimelineControl() !== control) return true;
   control.setRange(new Date(start), new Date(end), interval, granularity);
   return true;
 }
@@ -222,10 +247,41 @@ export function clearTimelineRange(ownerPluginId?: string): boolean {
   rangeOverride = null;
   // The dock that held it may be gone (closed, or replaced by a project load).
   if (getTimelineControl() !== held.control) return true;
-  const { snapshot } = held;
-  held.control.setGranularities(snapshot.granularities);
-  held.control.setRange(snapshot.start, snapshot.end, snapshot.interval, snapshot.granularity);
-  runtime?.reconcileTimelineRange?.(held.control);
+  const { control, snapshot } = held;
+  const superseded = () => rangeOverride !== null || getTimelineControl() !== control;
+  if (snapshot.datesUrl && typeof control.setConfig === "function") {
+    // `setDates` clears `datesUrl`; `setConfig` restores both the explicit date
+    // list and its source URL without refetching.
+    const live = control.getConfig();
+    const restored: TimeSliderConfig = {
+      ...live,
+      startDate: snapshot.start,
+      interval: snapshot.interval ?? live.interval,
+      granularity: snapshot.granularity,
+      granularities: [...snapshot.granularities],
+      dates: snapshot.dates ? [...snapshot.dates] : undefined,
+      datesUrl: snapshot.datesUrl,
+    };
+    if (snapshot.end === undefined) delete restored.endDate;
+    else restored.endDate = snapshot.end;
+    control.setConfig(restored);
+  } else {
+    // Restore range + granularity before shrinking the pill list so
+    // `setGranularities` does not first snap to an unrelated pill, and stop if
+    // a synchronous timeline listener claims a new range mid-restore.
+    control.setRange(snapshot.start, snapshot.end, snapshot.interval, snapshot.granularity);
+    if (superseded()) return true;
+    control.setGranularities(snapshot.granularities);
+    if (superseded()) return true;
+    if (snapshot.dates?.length && typeof control.setDates === "function") {
+      control.setDates(snapshot.dates);
+      if (superseded()) return true;
+      // `setDates` drops any start/end clip; re-apply the snapped bounds and interval.
+      control.setRange(snapshot.start, snapshot.end, snapshot.interval, snapshot.granularity);
+    }
+  }
+  if (superseded()) return true;
+  runtime?.reconcileTimelineRange?.(control);
   return true;
 }
 

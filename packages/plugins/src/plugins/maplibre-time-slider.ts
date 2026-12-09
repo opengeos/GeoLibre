@@ -4,6 +4,7 @@ import {
   rehydrateTimeSliderSources as rehydrateSources,
   provideTimeSliderRuntime,
   syncTimelineControl,
+  getTimelineRangeSnapshot,
   hasTimelineRangeOverride,
   resetTimelineRangeOverride,
 } from "../time-slider-state";
@@ -249,7 +250,9 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
     activeHost = null;
     clearAllCesiumGeoJsonRetryTimers();
     if (!timeSliderControl) return;
-    savedConfig = configBeforeRemoval.get(timeSliderControl) ?? timeSliderControl.getConfig();
+    savedConfig =
+      configBeforeRemoval.get(timeSliderControl) ??
+      withoutTimelineRangeOverride(timeSliderControl, timeSliderControl.getConfig());
     detachStoreSync?.();
     app.removeMapControl(timeSliderControl);
     timeSliderControl = null;
@@ -260,7 +263,9 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
     // A control its map already removed reports no sources; use its snapshot.
     const config =
       (timeSliderControl && configBeforeRemoval.get(timeSliderControl)) ??
-      timeSliderControl?.getConfig() ??
+      (timeSliderControl
+        ? withoutTimelineRangeOverride(timeSliderControl, timeSliderControl.getConfig())
+        : null) ??
       savedConfig;
     // Restore original `type: "cog"` on GPU/WASM COGs that the library
     // internally rewrote to `type: "mosaic"`, so a saved project keeps the
@@ -314,6 +319,7 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
     // (now empty) live state; keep that snapshot in step with what was applied.
     if (configBeforeRemoval.has(control)) configBeforeRemoval.set(control, nextConfig);
     activeTimeWindow = null;
+    resetTimelineRangeOverride();
     control.setConfig(nextConfig);
     refreshHistogramOverlay(control);
     setTimeout(() => syncStoreLayers(control), 0);
@@ -364,10 +370,28 @@ const configBeforeRemoval = new WeakMap<TimeSliderControl, TimeSliderConfig>();
  * @param control - A control about to be added to the map.
  * @returns The same control.
  */
+function withoutTimelineRangeOverride(
+  control: TimeSliderControl,
+  config: TimeSliderConfig,
+): TimeSliderConfig {
+  const snapshot = getTimelineRangeSnapshot(control);
+  if (!snapshot) return config;
+  return {
+    ...config,
+    startDate: snapshot.start,
+    endDate: snapshot.end,
+    interval: snapshot.interval ?? config.interval,
+    granularity: snapshot.granularity,
+    granularities: [...snapshot.granularities],
+    dates: snapshot.dates ? [...snapshot.dates] : undefined,
+    datesUrl: snapshot.datesUrl,
+  };
+}
+
 function rememberConfigOnRemove(control: TimeSliderControl): TimeSliderControl {
   const onRemove = control.onRemove.bind(control);
   control.onRemove = (...args: Parameters<TimeSliderControl["onRemove"]>) => {
-    configBeforeRemoval.set(control, control.getConfig());
+    configBeforeRemoval.set(control, withoutTimelineRangeOverride(control, control.getConfig()));
     onRemove(...args);
     // Release plugin timeline listeners from a control the map took down.
     syncTimelineControl();
@@ -565,9 +589,10 @@ export async function applyTimeSliderConfig(
     if (!activated || !timeSliderControl) return false;
   }
   const control = timeSliderControl;
-  const next = build(control.getConfig());
+  const next = build(withoutTimelineRangeOverride(control, control.getConfig()));
   savedConfig = next;
   if (configBeforeRemoval.has(control)) configBeforeRemoval.set(control, next);
+  resetTimelineRangeOverride();
   control.setConfig(next);
   if (next.collapsed === false) control.expand?.();
   setTimeout(() => syncStoreLayers(control), 0);
