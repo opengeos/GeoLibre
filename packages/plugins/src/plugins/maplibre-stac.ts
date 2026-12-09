@@ -88,6 +88,7 @@ import {
 import { buildCatalogTree } from "./stac-catalog-tree";
 import {
   MAX_MOSAIC_UNDER,
+  isHttps,
   registerStacRenderProtocol,
   renderTileUrl,
   type RenderBand,
@@ -289,6 +290,7 @@ export interface StacLabels {
   mosaicNoScenes: (name: string) => string;
   mosaicAdded: (count: number, name: string) => string;
   mosaicTruncated: (count: number) => string;
+  mosaicLeftOut: (count: number) => string;
   mosaicFiles: string;
   pointClouds: string;
   pointCloudsHint: string;
@@ -459,6 +461,8 @@ let labels: StacLabels = {
     `Added a mosaic of ${count} ${count === 1 ? "scene" : "scenes"}: ${name}.`,
   mosaicTruncated: (count) =>
     count === 1 ? "Only the first scene was used." : `Only the first ${count} scenes were used.`,
+  mosaicLeftOut: (count) =>
+    `${count} ${count === 1 ? "result" : "results"} without these bands or a usable file ${count === 1 ? "was" : "were"} left out.`,
   mosaicFiles: "Files as they are",
   pointClouds: "Load point clouds",
   pointCloudsHint: "Stream the point clouds of the selected results as one group",
@@ -1463,18 +1467,23 @@ async function addPointCloudSet(
   const failed: string[] = [];
   const loaded: StacItem[] = [];
   for (const cloud of clouds) {
+    // Closing the panel stops the set; it is not a cloud that failed to load.
+    signal?.throwIfAborted();
     try {
       // Signed for a private container but not remembered, as for a single cloud.
       const href = await readableHref(connection, cloud.item, cloud.asset.href, signal);
+      signal?.throwIfAborted();
       // The camera moves once, to the whole set, after the last cloud.
       const id = await addLidarLayerFromUrl(app, href, { fit: false });
       if (!id) throw new Error(labels.addFailed);
       layerIds.push(id);
       loaded.push(cloud.item);
-    } catch {
+    } catch (error) {
+      if (signal?.aborted) throw error;
       failed.push(itemTitle(cloud.item));
     }
   }
+  signal?.throwIfAborted();
   let groupId: string | undefined;
   if (layerIds.length > 1) {
     groupId = useAppStore
@@ -1519,8 +1528,7 @@ async function addFileMosaic(
   signal?: AbortSignal,
 ): Promise<number> {
   const app = appRef;
-  // engine-audit-allow: getMap-mapbox -- detects MapLibre; the choice is hidden on Mapbox
-  if (!app?.getMap?.()) throw new Error(labels.renderNeedsMapLibre);
+  if (!app || !canMosaic()) throw new Error(labels.renderNeedsMapLibre);
   const manifest = virtualMosaicManifest(items, key, itemBbox, unsignedTile(connection));
   const count = manifest.features.length;
   if (!count) throw new Error(labels.mosaicNoScenes(key));
@@ -1542,11 +1550,45 @@ async function addFileMosaic(
   return count;
 }
 
+/** Whether the renderer can draw the tile layers and raster mosaics of "Mosaic results". */
+function canMosaic(): boolean {
+  // engine-audit-allow: getMap-mapbox -- detects MapLibre; mosaics are hidden on Mapbox
+  return !!appRef?.addTileLayer && !!appRef.getMap?.();
+}
+
+/** One scene of a band mosaic: an item's recipe and footprint. */
+interface MosaicScene {
+  item: StacItem;
+  spec: StacRenderSpec;
+  bbox: [number, number, number, number];
+}
+
+/**
+ * An item as a scene of a band mosaic, or null when it cannot be one: it lacks the bands or a
+ * footprint, or a band is not served over https, which the render protocol requires.
+ */
+function mosaicSceneOf(
+  connection: StacConnection,
+  item: StacItem,
+  choice: StacRenderingChoice,
+): MosaicScene | null {
+  const bbox = itemBbox(item);
+  if (!bbox) return null;
+  try {
+    const spec = renderSpecOf(connection, item, choice);
+    return spec.bands.every((band) => isHttps(band.href)) ? { item, spec, bbox } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** What {@link addMosaic} made. */
 export interface StacMosaicResult {
   layerId: string;
   /** Scenes drawn, the top one included. */
   scenes: number;
+  /** Items left out because they could not be part of the mosaic. */
+  skipped: number;
   /** Whether scenes past the renderer's limit were left out. */
   truncated: boolean;
 }
@@ -1568,19 +1610,8 @@ function addMosaic(
   choice: StacRenderingChoice,
 ): StacMosaicResult {
   const app = appRef;
-  // engine-audit-allow: getMap-mapbox -- detects MapLibre; renderings are hidden on Mapbox
-  if (!app?.addTileLayer || !app.getMap?.()) throw new Error(labels.renderNeedsMapLibre);
-  const scenes: { item: StacItem; spec: StacRenderSpec; bbox: [number, number, number, number] }[] =
-    [];
-  for (const item of items) {
-    const bbox = itemBbox(item);
-    if (!bbox) continue;
-    try {
-      scenes.push({ item, spec: renderSpecOf(connection, item, choice), bbox });
-    } catch {
-      // An item without these bands just is not part of the mosaic.
-    }
-  }
+  if (!app?.addTileLayer || !canMosaic()) throw new Error(labels.renderNeedsMapLibre);
+  const scenes = items.flatMap((item) => mosaicSceneOf(connection, item, choice) ?? []);
   if (!scenes.length) throw new Error(labels.mosaicNoScenes(choice.name));
   const limit = MAX_MOSAIC_UNDER + 1;
   const used = scenes.slice(0, limit);
@@ -1613,7 +1644,12 @@ function addMosaic(
     },
   );
   app.fitBounds?.(union);
-  return { layerId, scenes: used.length, truncated: scenes.length > limit };
+  return {
+    layerId,
+    scenes: used.length,
+    skipped: items.length - scenes.length,
+    truncated: scenes.length > limit,
+  };
 }
 
 /** An item's descriptive title when available, otherwise its stable identifier. */
@@ -2356,15 +2392,32 @@ function buildPanel(container: HTMLElement): () => void {
     const items = checkedItems();
     pointCloudButton.hidden = pointCloudsOf(items).clouds.length < 2;
     mosaicSelect.innerHTML = "";
+    // A choice is offered when two ticked results can really be combined with it: the bands, a
+    // footprint and files the renderer can read.
     const combinations = new Set<string>();
     const indices = new Set<string>();
-    for (const item of items) {
-      const bands = itemBands(item);
-      for (const name of availableCombinations(bands)) combinations.add(name);
-      for (const name of availableIndices(bands)) indices.add(name);
+    let files: string[] = [];
+    if (connection && canMosaic()) {
+      const counts = new Map<string, number>();
+      for (const item of items) {
+        const bands = itemBands(item);
+        for (const [kind, names] of [
+          ["combination", availableCombinations(bands)],
+          ["index", availableIndices(bands)],
+        ] as const) {
+          for (const name of names) {
+            if (!mosaicSceneOf(connection, item, { kind, name })) continue;
+            counts.set(`${kind}:${name}`, (counts.get(`${kind}:${name}`) ?? 0) + 1);
+          }
+        }
+      }
+      for (const [choice, count] of counts) {
+        if (count < 2) continue;
+        const [kind, ...rest] = choice.split(":");
+        (kind === "index" ? indices : combinations).add(rest.join(":"));
+      }
+      files = virtualMosaicKeys(items, itemBbox, unsignedTile(connection));
     }
-    // engine-audit-allow: getMap-mapbox -- the raster control's mosaics are MapLibre only
-    const files = appRef?.getMap?.() ? virtualMosaicKeys(items, unsignedTile(connection)) : [];
     mosaicSelect.hidden =
       items.length < 2 || (!combinations.size && !indices.size && !files.length);
     combineRow.style.display = mosaicSelect.hidden && pointCloudButton.hidden ? "none" : "flex";
@@ -2822,6 +2875,7 @@ function buildPanel(container: HTMLElement): () => void {
       if (!made.layerIds.length) throw new Error(notes.join(" ") || labels.addFailed);
       setStatus([labels.pointCloudsLoaded(made.layerIds.length), ...notes].join(" "));
     } catch (error) {
+      if (controller.signal.aborted) return;
       setStatus(error instanceof Error ? error.message : labels.addFailed, true);
     } finally {
       setDisabled(pointCloudButton, false);
@@ -2847,8 +2901,11 @@ function buildPanel(container: HTMLElement): () => void {
       }
       // The list is already in the order the user sorted it, so the first scene is on top.
       const made = addMosaic(connection, checkedItems(), { kind, name });
-      const note = made.truncated ? ` ${labels.mosaicTruncated(made.scenes)}` : "";
-      setStatus(`${labels.mosaicAdded(made.scenes, name)}${note}`);
+      const notes = [
+        made.truncated ? labels.mosaicTruncated(made.scenes) : "",
+        made.skipped ? labels.mosaicLeftOut(made.skipped) : "",
+      ].filter(Boolean);
+      setStatus([labels.mosaicAdded(made.scenes, name), ...notes].join(" "));
     } catch (error) {
       setStatus(error instanceof Error ? error.message : labels.addFailed, true);
     }

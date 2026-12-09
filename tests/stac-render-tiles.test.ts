@@ -467,7 +467,8 @@ async function mosaicOf(
   });
   const first = top === "a" ? scene(a, 4) : scene(b, 4.4);
   const second = top === "a" ? scene(b, 4.4) : scene(a, 4);
-  const z = 9;
+  // A tile wide enough to reach well past both files, so the pixels outside them are sampled.
+  const z = 7;
   const { x, y } = tileAt(4.6, 51.6, z);
   return {
     spec: {
@@ -485,6 +486,7 @@ async function mosaicOf(
 function regions(rgba: Uint8ClampedArray, z: number, x: number, y: number) {
   const seen = { onlyA: new Set<number>(), overlap: new Set<number>(), onlyB: new Set<number>() };
   let outside = 0;
+  let outsideSampled = 0;
   for (let py = 0; py < 256; py += 4) {
     for (let px = 0; px < 256; px += 4) {
       const { lon, lat } = lonLatOfPixel(z, x, y, px, py);
@@ -494,10 +496,13 @@ function regions(rgba: Uint8ClampedArray, z: number, x: number, y: number) {
       if (lon > 4.02 && lon < 4.38) seen.onlyA.add(alpha ? red : -1);
       else if (lon > 4.42 && lon < 4.78) seen.overlap.add(alpha ? red : -1);
       else if (lon > 4.82 && lon < 5.18) seen.onlyB.add(alpha ? red : -1);
-      else if (lon < 3.98 || lon > 5.22) outside += alpha;
+      else if (lon < 3.98 || lon > 5.22) {
+        outsideSampled += 1;
+        outside += alpha;
+      }
     }
   }
-  return { ...seen, outside };
+  return { ...seen, outside, outsideSampled };
 }
 
 test("a mosaic fills what the top scene leaves empty from the scene below", async () => {
@@ -508,6 +513,7 @@ test("a mosaic fills what the top scene leaves empty from the scene below", asyn
   assert.deepEqual([...seen.onlyA], [50]);
   assert.deepEqual([...seen.onlyB], [200], "the scene below shows where the top one has no data");
   assert.deepEqual([...seen.overlap], [50], "the top scene wins where both have data");
+  assert.ok(seen.outsideSampled > 0, "pixels beyond both footprints were looked at");
   assert.equal(seen.outside, 0, "nothing is drawn beyond both footprints");
 });
 
@@ -541,6 +547,32 @@ test("a scene whose footprint misses the tile is never read", async () => {
     "the tile has gaps, so the culling is what spared the dead scene",
   );
   assert.deepEqual([...mosaic], [...plain]);
+});
+
+test("a scene below that cannot be read does not take the top scene's pixels with it", async () => {
+  const href = await host(flatFile(50, 4));
+  const z = 9;
+  // Straddles the east edge of the file, so the scenes below are asked.
+  const { x, y } = tileAt(4.8, 51.6, z);
+  const spec = rgbOf(href);
+  const withDead = { ...spec, under: [{ bbox: [4, 51, 6, 53], bands: deadBands() }] };
+  const [plain, mosaic] = await Promise.all([
+    renderStacTile({ z, x, y, spec }),
+    renderStacTile({ z, x, y, spec: withDead as StacRenderSpec }),
+  ]);
+  assert.ok(plain && mosaic);
+  assert.deepEqual([...mosaic], [...plain]);
+});
+
+test("a tile that only an unreadable scene could draw is an error, not a blank tile", async () => {
+  const far = await host(flatFile(90, 20));
+  const z = 9;
+  const { x, y } = tileAt(4.4, 51.6, z);
+  const spec = {
+    ...rgbOf(far),
+    under: [{ bbox: [4, 51, 6, 53], bands: deadBands() }],
+  } as StacRenderSpec;
+  await assert.rejects(renderStacTile({ z, x, y, spec }));
 });
 
 test("a tile the top scene fills completely does not read the scenes below", async () => {

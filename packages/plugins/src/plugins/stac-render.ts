@@ -128,7 +128,7 @@ export function renderTileUrl(spec: StacRenderSpec): string {
 }
 
 /** Whether a value is the address of something served over https. */
-function isHttps(href: unknown): href is string {
+export function isHttps(href: unknown): href is string {
   if (typeof href !== "string") return false;
   try {
     return new URL(href).protocol === "https:";
@@ -785,14 +785,25 @@ export async function renderStacTile(
   // A mosaic: each scene below fills only what the ones above left empty, and a tile that is
   // already full never reads the rest.
   const bounds = tileLonLatBounds(request.z, request.x, request.y);
+  let failure: unknown;
   for (const scene of under) {
     if (tile && isFull(tile)) break;
     if (!boxesTouch(bounds, scene.bbox)) continue;
-    const next = await renderScene(request, scene.bands, signal);
+    let next: Uint8ClampedArray | null;
+    try {
+      next = await renderScene(request, scene.bands, signal);
+    } catch (error) {
+      // A scene that cannot be read leaves its gaps unfilled; the ones below may still fill them.
+      if (signal?.aborted) throw error;
+      failure ??= error;
+      continue;
+    }
     if (!next) continue;
     if (tile) fillGaps(tile, next);
     else tile = next;
   }
+  // With nothing drawn at all, a read that failed is an error, not an empty tile.
+  if (!tile && failure !== undefined) throw failure;
   return tile;
 }
 

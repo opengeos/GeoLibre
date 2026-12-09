@@ -18,23 +18,29 @@ function isTile(asset: StacAsset | undefined): asset is StacAsset {
 }
 
 /**
- * The asset keys at least two results hold a GeoTIFF under.
+ * The asset keys that give at least two distinct files a mosaic can list.
  *
  * @param items - The results.
+ * @param bboxOf - An item's WGS84 box; an item without one cannot be listed.
  * @param usable - Rules out assets the mosaic cannot read, such as ones needing a signed address.
  * @returns The keys, in the order first seen.
  */
 export function virtualMosaicKeys(
   items: readonly StacItem[],
+  bboxOf: (item: StacItem) => [number, number, number, number] | null | undefined,
   usable: (item: StacItem, asset: StacAsset) => boolean = () => true,
 ): string[] {
-  const counts = new Map<string, number>();
+  const files = new Map<string, Set<string>>();
   for (const item of items) {
+    if (!bboxOf(item)) continue;
     for (const [key, asset] of Object.entries(item.assets ?? {})) {
-      if (isTile(asset) && usable(item, asset)) counts.set(key, (counts.get(key) ?? 0) + 1);
+      if (!isTile(asset) || !usable(item, asset)) continue;
+      const hrefs = files.get(key) ?? new Set<string>();
+      hrefs.add(asset.href);
+      files.set(key, hrefs);
     }
   }
-  return [...counts].filter(([, count]) => count > 1).map(([key]) => key);
+  return [...files].filter(([, hrefs]) => hrefs.size > 1).map(([key]) => key);
 }
 
 /**
@@ -96,6 +102,18 @@ export function valueRange(
   return max > min ? [min, max] : null;
 }
 
+/**
+ * The lowest and highest of several ranges.
+ *
+ * @param ranges - Ranges, some of which may be missing.
+ * @returns The range that holds them all, or null when none is given.
+ */
+export function joinRanges(ranges: readonly ([number, number] | null)[]): [number, number] | null {
+  const given = ranges.filter((range): range is [number, number] => range !== null);
+  if (!given.length) return null;
+  return [Math.min(...given.map(([low]) => low)), Math.max(...given.map(([, high]) => high))];
+}
+
 /** Up to {@link MAX_SAMPLED_TILES} of the files, spread evenly through the list. */
 function spread(hrefs: readonly string[]): string[] {
   const step = Math.max(1, hrefs.length / MAX_SAMPLED_TILES);
@@ -135,24 +153,25 @@ export async function virtualMosaicStyle(
     }
     // An 8-bit single band may be a classified raster with its own color table.
     if (bands !== 1 || eightBit) return null;
-    const nodata = first.getGDALNoData();
-    const samples = await Promise.all(
+    const ranges = await Promise.all(
       spread(hrefs).map(async (href) => {
         try {
           const tiff = await fromUrl(href, {}, signal);
+          // Each file says for itself which value means no data.
+          const nodata = (await tiff.getImage(0)).getGDALNoData();
           // The last image is the smallest overview.
           const image = await tiff.getImage((await tiff.getImageCount()) - 1);
-          if (image.getWidth() * image.getHeight() > MAX_SAMPLE_PIXELS) return [];
+          if (image.getWidth() * image.getHeight() > MAX_SAMPLE_PIXELS) return null;
           const [values] = (await image.readRasters({ samples: [0], signal })) as unknown as [
             ArrayLike<number>,
           ];
-          return values;
+          return valueRange([values], nodata);
         } catch {
-          return [];
+          return null;
         }
       }),
     );
-    const range = valueRange(samples, nodata);
+    const range = joinRanges(ranges);
     return range ? { mode: "single", bands: [1], rescale: [range], colormap: "viridis" } : null;
   } catch {
     // The add itself reports a file that cannot be read.

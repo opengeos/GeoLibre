@@ -52,7 +52,17 @@ export function rasterMosaicOf(
     | undefined;
   if (value?.type !== "FeatureCollection" || !Array.isArray(value.features)) return null;
   if (!value.features.length || !value.features.every(isFeature)) return null;
-  return value as RasterMosaicManifest;
+  // Rebuilt, not passed through: the raster control reads other asset names before `data`, and
+  // a project file could use one to name an address the checks above never saw.
+  return {
+    type: "FeatureCollection",
+    features: value.features.map((feature) => ({
+      type: "Feature",
+      id: String(feature.id),
+      bbox: [...feature.bbox] as RasterMosaicFeature["bbox"],
+      assets: { data: { href: feature.assets.data.href } },
+    })),
+  };
 }
 
 /** The file the raster control opens a tile list from. Its `.json` name marks it as a mosaic. */

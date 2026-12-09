@@ -451,6 +451,9 @@ test("Mosaic results draws every result that has the bands as one layer", async 
   const [recipe] = recipes as Array<{ bands: Array<{ href: string }>; under: unknown[] }>;
   expect(recipe.bands.every((b) => b.href.includes("/new/"))).toBe(true);
   expect(recipe.under).toHaveLength(1);
+  // The scene laid under it is the ticked one, not the one left out between them.
+  const [below] = recipe.under as Array<{ bands: Array<{ href: string }> }>;
+  expect(below.bands.every((b) => b.href.includes("/old/"))).toBe(true);
 });
 
 test("Load point clouds is offered for results with a cloud, and reports the ones that fail", async ({

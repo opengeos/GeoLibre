@@ -14,6 +14,7 @@ import {
 } from "../packages/plugins/src/plugins/raster-layer-sync";
 import type { StacItem } from "../packages/plugins/src/plugins/stac-api";
 import {
+  joinRanges,
   valueRange,
   virtualMosaicKeys,
   virtualMosaicManifest,
@@ -39,10 +40,17 @@ const tiles = [
 ];
 
 test("a file mosaic is offered for a GeoTIFF asset two results share", () => {
-  assert.deepEqual(virtualMosaicKeys(tiles), ["data"]);
-  assert.deepEqual(virtualMosaicKeys(tiles.slice(0, 1)), []);
+  const box = () => BOX;
+  assert.deepEqual(virtualMosaicKeys(tiles, box), ["data"]);
+  assert.deepEqual(virtualMosaicKeys(tiles.slice(0, 1), box), []);
   assert.deepEqual(
-    virtualMosaicKeys(tiles, () => false),
+    virtualMosaicKeys(tiles, box, () => false),
+    [],
+  );
+  // The same file twice, or a result with no footprint, is not a second file.
+  assert.deepEqual(virtualMosaicKeys([tiles[0], tiles[0]], box), []);
+  assert.deepEqual(
+    virtualMosaicKeys(tiles, (entry) => (entry.id === "b" ? null : BOX)),
     [],
   );
 });
@@ -68,6 +76,14 @@ test("a saved tile list is read back, and an unusable one is not", async () => {
   const local = structuredClone(manifest);
   local.features[0].assets.data.href = "file:///etc/passwd";
   assert.equal(rasterMosaicOf({ [RASTER_MOSAIC_METADATA_KEY]: local }), null);
+
+  // Only the checked fields come back: the raster control reads `visual` before `data`.
+  const extra = structuredClone(manifest) as unknown as {
+    features: { assets: Record<string, unknown>; extra?: unknown }[];
+  };
+  extra.features[0].assets.visual = { href: "blob:http://localhost/other" };
+  extra.features[0].extra = "ignored";
+  assert.deepEqual(rasterMosaicOf({ [RASTER_MOSAIC_METADATA_KEY]: extra }), manifest);
 });
 
 test("the value range skips empty cells", () => {
@@ -83,6 +99,15 @@ test("the value range skips empty cells", () => {
   );
   assert.equal(valueRange([[4, 4]]), null);
   assert.equal(valueRange([]), null);
+});
+
+test("the ranges of several files are joined", () => {
+  assert.deepEqual(joinRanges([[3, 7], null, [1, 5]]), [1, 7]);
+  assert.equal(joinRanges([null]), null);
+  // A sentinel is dropped file by file, so one file's -32768 cannot lower another's range.
+  const first = valueRange([[100, 200, -9999]], -9999);
+  const second = valueRange([[150, 250, -32768]], -32768);
+  assert.deepEqual(joinRanges([first, second]), [100, 250]);
 });
 
 test("a mosaic layer can be saved and does not offer its tile list as raster bytes", () => {

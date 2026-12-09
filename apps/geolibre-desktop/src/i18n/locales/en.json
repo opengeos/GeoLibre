@@ -6263,6 +6263,8 @@
     "mosaicNoScenes": "None of the results has the bands for {{name}}.",
     "mosaicAdded_one": "Added a mosaic of {{count}} scene: {{name}}.",
     "mosaicAdded_other": "Added a mosaic of {{count}} scenes: {{name}}.",
+    "mosaicLeftOut_one": "{{count}} result without these bands or a usable file was left out.",
+    "mosaicLeftOut_other": "{{count}} results without these bands or a usable file were left out.",
     "mosaicFiles": "Files as they are",
     "pointClouds": "Load point clouds",
     "pointCloudsHint": "Stream the point clouds of the selected results as one group",
