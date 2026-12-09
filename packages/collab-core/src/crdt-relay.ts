@@ -50,6 +50,55 @@ export const PROTECTED_FIELDS: readonly string[] = ["comments"];
 /** Origin label on updates the relay itself produces (reverts, comments). */
 export const RELAY_DOC_ORIGIN = "relay";
 
+/** Compact `Y.Snapshot` checkpoint captured alongside a compacted base state. */
+export interface DocCheckpoint {
+  /** Compact `Y.encodeSnapshot(Y.snapshot(doc))` bytes. */
+  snapshot: Uint8Array;
+  /** Epoch ms when the checkpoint was created. */
+  createdAt: number;
+  /** Session revision at checkpoint time, when provided. */
+  rev?: number;
+  /** Encoded base-state byte size at checkpoint time. */
+  baseBytes: number;
+}
+
+/** JSON-serializable snapshot returned by host-authenticated snapshot endpoints. */
+export interface RelayDocSnapshot {
+  encoding: "yjs-update-v1";
+  /** Full compacted Yjs state update (`Y.encodeStateAsUpdate(doc)`), base64. */
+  update: string;
+  /** Yjs state vector (`Y.encodeStateVector(doc)`), base64. */
+  stateVector: string;
+  /** Compact `Y.Snapshot` marker (`Y.encodeSnapshot(Y.snapshot(doc))`), base64. */
+  ySnapshot: string;
+  /** Encoded byte length of `update`. */
+  byteLength: number;
+  /** Encoded byte length of `ySnapshot`. */
+  ySnapshotBytes: number;
+  /** Plain JSON project view, or `null` when the document is empty. */
+  project: ProjectRecord | null;
+  /** Revision associated with this snapshot. */
+  rev: number;
+  /** Epoch ms when the snapshot was produced. */
+  createdAt: number;
+}
+
+/** Lightweight document telemetry (safe to return without loading full JSON). */
+export interface RelayDocStats {
+  baseBytes: number;
+  logBytes: number;
+  logEntries: number;
+  totalBytes: number;
+  compactionCount: number;
+  hasDocument: boolean;
+  checkpoint: {
+    createdAt: number;
+    rev?: number;
+    baseBytes: number;
+    ySnapshotBytes: number;
+  } | null;
+}
+
 /**
  * Synchronous persistence for one session's document. Both relays' SQLite APIs
  * are synchronous, which keeps an accepted update and its log entry in step.
@@ -61,6 +110,10 @@ export interface DocStorage {
   append(update: Uint8Array): void;
   /** Store `base` as the new base state and empty the log. */
   replace(base: Uint8Array): void;
+  /** Optional: load the most recent compact `Y.Snapshot` checkpoint. */
+  loadCheckpoint?(): DocCheckpoint | null;
+  /** Optional: persist the latest compact `Y.Snapshot` checkpoint. */
+  saveCheckpoint?(checkpoint: DocCheckpoint): void;
 }
 
 /** Split bytes into pieces of at most `size` for row-sized storage. */
@@ -117,6 +170,8 @@ export interface RelayDocOptions {
   onMigrated?: () => void;
   /** Called for every update that changed the document, after it is stored. */
   onUpdate?: (update: Uint8Array, origin: string) => void;
+  /** Optional accessor for the current session revision when automatic compaction writes a checkpoint. */
+  getRev?: () => number;
 }
 
 interface ClientOrigin {
@@ -164,20 +219,25 @@ export class RelayDoc {
   private readonly storage: DocStorage;
   private readonly maxDocBytes: number;
   private readonly onUpdate?: (update: Uint8Array, origin: string) => void;
+  private readonly getRev?: () => number;
   private readonly assembler: UpdateAssembler;
   private baseBytes = 0;
   private logBytes = 0;
   private logEntries = 0;
+  private compactionCount = 0;
+  private checkpoint: DocCheckpoint | null = null;
 
   constructor(options: RelayDocOptions) {
     this.storage = options.storage;
     this.maxDocBytes = options.maxDocBytes ?? MAX_DOC_BYTES;
     this.onUpdate = options.onUpdate;
+    this.getRev = options.getRev;
     this.assembler = new UpdateAssembler(this.maxDocBytes);
     const doc = new Y.Doc();
     this.project = new ProjectDoc(doc);
 
     const { base, log } = this.storage.load();
+    this.checkpoint = this.storage.loadCheckpoint?.() ?? null;
     // A corrupt row must not lock every joiner out of the session: skip what
     // cannot be read and keep the rest (the next compaction rewrites it).
     if (base) {
@@ -391,13 +451,86 @@ export class RelayDoc {
     return this.project.read();
   }
 
-  /** Fold the log into a new base state now. */
-  compact(): void {
+  /** Capture and persist a compact `Y.Snapshot` checkpoint of the current document. */
+  createCheckpoint(rev?: number, now = Date.now()): DocCheckpoint {
+    const checkpoint: DocCheckpoint = {
+      snapshot: Y.encodeSnapshot(Y.snapshot(this.project.doc)),
+      createdAt: now,
+      ...(rev !== undefined ? { rev } : {}),
+      baseBytes: this.baseBytes,
+    };
+    this.checkpoint = checkpoint;
+    this.storage.saveCheckpoint?.(checkpoint);
+    return checkpoint;
+  }
+
+  /** Return the most recent persisted or in-memory checkpoint, if any. */
+  getCheckpoint(): DocCheckpoint | null {
+    return this.checkpoint;
+  }
+
+  /** Return the compact binary Yjs state update (`Y.encodeStateAsUpdate`). */
+  encodeBinarySnapshot(): Uint8Array {
+    return Y.encodeStateAsUpdate(this.project.doc);
+  }
+
+  /**
+   * Encode a full host snapshot combining the Yjs state update, state vector,
+   * compact `Y.Snapshot` marker, and materialized JSON project.
+   */
+  encodeSnapshot(options: { rev?: number; now?: number; compact?: boolean } = {}): RelayDocSnapshot {
+    const now = options.now ?? Date.now();
+    const rev = options.rev ?? 0;
+    if (options.compact && this.logEntries > 0) {
+      this.compact(rev, now);
+    }
+    const update = Y.encodeStateAsUpdate(this.project.doc);
+    const stateVector = Y.encodeStateVector(this.project.doc);
+    const ySnapshot = Y.encodeSnapshot(Y.snapshot(this.project.doc));
+    const hasDoc = !this.project.isEmpty();
+    return {
+      encoding: "yjs-update-v1",
+      update: encodeBase64(update),
+      stateVector: encodeBase64(stateVector),
+      ySnapshot: encodeBase64(ySnapshot),
+      byteLength: update.length,
+      ySnapshotBytes: ySnapshot.length,
+      project: hasDoc ? this.materialize() : null,
+      rev,
+      createdAt: now,
+    };
+  }
+
+  /** Lightweight telemetry for `GET /sessions/:id/stats`. */
+  getDocStats(): RelayDocStats {
+    return {
+      baseBytes: this.baseBytes,
+      logBytes: this.logBytes,
+      logEntries: this.logEntries,
+      totalBytes: this.byteSize,
+      compactionCount: this.compactionCount,
+      hasDocument: this.byteSize > 0 || !this.project.isEmpty(),
+      checkpoint: this.checkpoint
+        ? {
+            createdAt: this.checkpoint.createdAt,
+            ...(this.checkpoint.rev !== undefined ? { rev: this.checkpoint.rev } : {}),
+            baseBytes: this.checkpoint.baseBytes,
+            ySnapshotBytes: this.checkpoint.snapshot.length,
+          }
+        : null,
+    };
+  }
+
+  /** Fold the log into a new base state now and record a compact `Y.Snapshot` checkpoint. */
+  compact(rev?: number, now = Date.now()): DocCheckpoint {
     const state = Y.encodeStateAsUpdate(this.project.doc);
     this.storage.replace(state);
     this.baseBytes = state.length;
     this.logBytes = 0;
     this.logEntries = 0;
+    this.compactionCount += 1;
+    const resolvedRev = rev ?? this.getRev?.();
+    return this.createCheckpoint(resolvedRev, now);
   }
 
   private maybeCompact(): void {

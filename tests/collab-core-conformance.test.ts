@@ -2,20 +2,38 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
+  appendBoundedSessionLog,
+  applyCommentMutation,
   authorizeHostAction,
+  authorizeHostBearer,
   authorizeSnapshot,
+  buildSessionStats,
   clearParticipantOverrides,
+  createCollabInvite,
+  extractBearerToken,
+  formatDocUpdateError,
+  MAX_COMMENTS_PER_SESSION,
+  MAX_REPLIES_PER_COMMENT,
+  MAX_SESSION_LOG_STORAGE_BYTES,
   MAX_SNAPSHOT_BYTES,
+  MIN_COMMENT_INTERVAL_MS,
+  normalizeLockedLayerIds,
   normalizeMode,
+  parseClientFrame,
   parseStoredChat,
+  parseStoredSessionLog,
   participantCanEdit,
   sanitizeColor,
+  sanitizeCommentMutationAction,
   sanitizeCursor,
   sanitizeDisplayName,
   sanitizeView,
+  SESSION_LOG_LIMIT,
   setParticipantOverride,
   shouldResyncRejectedSnapshot,
+  tooLargeErrorMessage,
   toWireParticipant,
+  type SessionLogEntry,
   type SessionParticipant,
 } from "../packages/collab-core/src/index";
 
@@ -208,5 +226,356 @@ describe("COLLAB_MAX_SNAPSHOT_BYTES default", () => {
       "utf8",
     );
     assert.match(readme, new RegExp(`\\(default\\s+\`${MAX_SNAPSHOT_BYTES}\``));
+  });
+});
+
+describe("shared comment-mutation, session log, framing, and stats helpers", () => {
+  const validComment = {
+    id: "c1",
+    anchor: { type: "point" as const, lngLat: [10, 20] as [number, number] },
+    author: { name: "Ada", color: "#123456" },
+    body: "Check road width",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    resolved: false,
+    replies: [],
+  };
+
+  it("validates comment-mutation shape before permissions and applies add/reply/toggle/delete", () => {
+    const viewer = participant("guest", "viewer-1");
+    const editor = participant("guest", "editor-1");
+
+    // Malformed action from view-only guest must return bad-message, not forbidden.
+    const badFromViewer = applyCommentMutation({
+      participant: viewer,
+      mode: "view-only",
+      message: { type: "comment-mutation", action: { type: "add", comment: null } },
+      storedComments: [],
+      currentDocBytes: 0,
+      maxDocBytes: 100_000,
+      now: 1000,
+    });
+    assert.equal(badFromViewer.status, "error");
+    if (badFromViewer.status === "error") assert.equal(badFromViewer.code, "bad-message");
+
+    // Valid action from view-only guest must return forbidden.
+    const validFromViewer = applyCommentMutation({
+      participant: viewer,
+      mode: "view-only",
+      message: { type: "comment-mutation", action: { type: "add", comment: validComment } },
+      storedComments: [],
+      currentDocBytes: 0,
+      maxDocBytes: 100_000,
+      now: 1000,
+    });
+    assert.equal(validFromViewer.status, "error");
+    if (validFromViewer.status === "error") assert.equal(validFromViewer.code, "forbidden");
+
+    // Add comment, tolerating corrupt null entries already in storedComments.
+    const added = applyCommentMutation({
+      participant: editor,
+      mode: "co-edit",
+      message: { type: "comment-mutation", action: { type: "add", comment: validComment } },
+      storedComments: [null, "corrupt"],
+      currentDocBytes: 100,
+      maxDocBytes: 100_000,
+      now: 1000,
+    });
+    assert.equal(added.status, "ok");
+    if (added.status !== "ok") return;
+    assert.equal(added.updatedComments.length, 1);
+    assert.equal(added.nextLastCommentTs, 1000);
+
+    // Rate-limited within MIN_COMMENT_INTERVAL_MS.
+    const limited = applyCommentMutation({
+      participant: { ...editor, lastCommentTs: 1000 },
+      mode: "co-edit",
+      message: { type: "comment-mutation", action: { type: "delete", commentId: "c1" } },
+      storedComments: added.updatedComments,
+      currentDocBytes: 200,
+      maxDocBytes: 100_000,
+      now: 1000 + MIN_COMMENT_INTERVAL_MS - 1,
+    });
+    assert.equal(limited.status, "rate-limited");
+
+    // Reply, toggle-resolve, and delete.
+    const replied = applyCommentMutation({
+      participant: { ...editor, lastCommentTs: 1000 },
+      mode: "co-edit",
+      message: {
+        type: "comment-mutation",
+        action: {
+          type: "reply",
+          commentId: "c1",
+          reply: {
+            id: "r1",
+            author: { name: "Bob", color: "#abcdef" },
+            body: "Done",
+            createdAt: "2026-01-01T00:01:00.000Z",
+          },
+        },
+      },
+      storedComments: added.updatedComments,
+      currentDocBytes: 200,
+      maxDocBytes: 100_000,
+      now: 2000,
+    });
+    assert.equal(replied.status, "ok");
+    if (replied.status !== "ok") return;
+    assert.equal((replied.updatedComments[0].replies as unknown[]).length, 1);
+
+    const toggled = applyCommentMutation({
+      participant: { ...editor, lastCommentTs: 2000 },
+      mode: "co-edit",
+      message: {
+        type: "comment-mutation",
+        action: { type: "toggle-resolve", commentId: "c1" },
+      },
+      storedComments: replied.updatedComments,
+      currentDocBytes: 300,
+      maxDocBytes: 100_000,
+      now: 3000,
+    });
+    assert.equal(toggled.status, "ok");
+    if (toggled.status !== "ok") return;
+    assert.equal(toggled.updatedComments[0].resolved, true);
+
+    const deleted = applyCommentMutation({
+      participant: { ...editor, lastCommentTs: 3000 },
+      mode: "co-edit",
+      message: { type: "comment-mutation", action: { type: "delete", commentId: "c1" } },
+      storedComments: toggled.updatedComments,
+      currentDocBytes: 300,
+      maxDocBytes: 100_000,
+      now: 4000,
+    });
+    assert.equal(deleted.status, "ok");
+    if (deleted.status !== "ok") return;
+    assert.equal(deleted.updatedComments.length, 0);
+
+    // Enforces session comment cap, reply cap, and document byte ceiling.
+    const fullComments = Array.from({ length: MAX_COMMENTS_PER_SESSION }, (_, i) => ({
+      ...validComment,
+      id: `existing-${i}`,
+    }));
+    const capped = applyCommentMutation({
+      participant: editor,
+      mode: "co-edit",
+      message: { type: "comment-mutation", action: { type: "add", comment: validComment } },
+      storedComments: fullComments,
+      currentDocBytes: 100,
+      maxDocBytes: 10_000_000,
+      now: 5000,
+    });
+    assert.equal(capped.status, "error");
+
+    const fullReplies = Array.from({ length: MAX_REPLIES_PER_COMMENT }, (_, i) => ({
+      id: `r-${i}`,
+    }));
+    const replyCapped = applyCommentMutation({
+      participant: editor,
+      mode: "co-edit",
+      message: {
+        type: "comment-mutation",
+        action: {
+          type: "reply",
+          commentId: "c1",
+          reply: { id: "r-over", author: { name: "B", color: "#112233" }, body: "hi" },
+        },
+      },
+      storedComments: [{ ...validComment, replies: fullReplies }],
+      currentDocBytes: 100,
+      maxDocBytes: 10_000_000,
+      now: 6000,
+    });
+    assert.equal(replyCapped.status, "error");
+
+    const tooLarge = applyCommentMutation({
+      participant: editor,
+      mode: "co-edit",
+      message: { type: "comment-mutation", action: { type: "add", comment: validComment } },
+      storedComments: [],
+      currentDocBytes: 990,
+      maxDocBytes: 1000,
+      now: 7000,
+    });
+    assert.equal(tooLarge.status, "error");
+    assert.equal(sanitizeCommentMutationAction({ type: "unknown" }).ok, false);
+  });
+
+  it("parses and bounds session logs in single-pass O(n) time", () => {
+    assert.deepEqual(parseStoredSessionLog(null), []);
+    assert.deepEqual(parseStoredSessionLog("not-json"), []);
+    assert.deepEqual(parseStoredSessionLog("{}"), []);
+    const sample: SessionLogEntry = { type: "leave", ts: 1, clientId: "c1" };
+    assert.deepEqual(parseStoredSessionLog([sample]), [sample]);
+    assert.deepEqual(parseStoredSessionLog(JSON.stringify([sample])), [sample]);
+
+    // Count + UTF-8 byte cap (3-byte CJK chars).
+    const utf8 = new TextEncoder();
+    const initial: SessionLogEntry[] = [
+      { type: "join", ts: 1, clientId: "a", identity: { provider: "p", userId: "u", username: "春".repeat(40) } },
+      { type: "join", ts: 2, clientId: "b", identity: { provider: "p", userId: "u", username: "夏".repeat(40) } },
+    ];
+    const nextEntry: SessionLogEntry = { type: "leave", ts: 3, clientId: "c" };
+    const bounded = appendBoundedSessionLog(initial, nextEntry, 10, 220);
+    assert.deepEqual(bounded.log, [nextEntry]);
+    assert.ok(utf8.encode(bounded.serialized).length <= 220);
+
+    // Oversized single entry is preserved alone.
+    const huge: SessionLogEntry = {
+      type: "join",
+      ts: 4,
+      clientId: "huge",
+      identity: { provider: "p", userId: "x".repeat(MAX_SESSION_LOG_STORAGE_BYTES + 1000), username: "h" },
+    };
+    const hugeRes = appendBoundedSessionLog(initial, huge);
+    assert.deepEqual(hugeRes.log, [huge]);
+
+    // O(n) scaling sanity check: trimming 5000 entries down to byte cap stays fast.
+    const many: SessionLogEntry[] = Array.from({ length: SESSION_LOG_LIMIT }, (_, i) => ({
+      type: "snapshot",
+      ts: i,
+      rev: i,
+      origin: `origin-${i}`,
+    }));
+    const start = performance.now();
+    const trimmed = appendBoundedSessionLog(many, { type: "snapshot", ts: 9999, rev: 9999, origin: "last" });
+    const elapsedMs = performance.now() - start;
+    assert.ok(trimmed.log.length > 0 && trimmed.log.length < SESSION_LOG_LIMIT);
+    assert.equal(trimmed.log.at(-1)?.ts, 9999);
+    assert.ok(utf8.encode(trimmed.serialized).length <= MAX_SESSION_LOG_STORAGE_BYTES);
+    assert.ok(elapsedMs < 500, `expected single-pass O(n) trim under 500ms, got ${elapsedMs}ms`);
+  });
+
+  it("shares framing, bearer auth, invite, and session stats builders", () => {
+    assert.equal(parseClientFrame("{").ok, false);
+    assert.equal(parseClientFrame("[]").ok, false);
+    assert.equal(parseClientFrame('{"type":"presence"}').ok, true);
+    assert.equal(tooLargeErrorMessage().code, "too-large");
+
+    assert.equal(
+      formatDocUpdateError(
+        { status: "error", code: "forbidden", message: "This session is view-only." },
+        { editOverride: false },
+      ).message,
+      "The host has set you to view-only.",
+    );
+    assert.equal(
+      formatDocUpdateError({ status: "reverted", layerName: "Parcels" }, {}).code,
+      "layer-locked",
+    );
+
+    const invite = createCollabInvite(
+      { type: "mint-invite", role: "view-only", maxUses: 3 },
+      1234,
+      () => "tok-1",
+    );
+    assert.deepEqual(invite, {
+      token: "tok-1",
+      role: "view-only",
+      createdAt: 1234,
+      maxUses: 3,
+      useCount: 0,
+      revoked: false,
+    });
+    assert.deepEqual(normalizeLockedLayerIds(["a", 42, "b", null]), ["a", "b"]);
+
+    assert.equal(extractBearerToken("Bearer  abc  "), "abc");
+    assert.equal(extractBearerToken("Basic xyz"), "");
+    assert.deepEqual(authorizeHostBearer("secret", undefined), {
+      ok: false,
+      status: 401,
+      error: "Unauthorized",
+    });
+    assert.deepEqual(authorizeHostBearer("secret", "Bearer wrong"), {
+      ok: false,
+      status: 403,
+      error: "Forbidden",
+    });
+    assert.deepEqual(authorizeHostBearer("", "Bearer anything"), {
+      ok: false,
+      status: 403,
+      error: "Forbidden",
+    });
+    assert.deepEqual(authorizeHostBearer("secret", "Bearer secret"), { ok: true });
+
+    const stats = buildSessionStats({
+      sessionId: "ABCD2345",
+      mode: "view-only",
+      requireIdentity: true,
+      rev: 7,
+      participants: [
+        { role: "host", crdt: true },
+        { role: "guest", editOverride: true, crdt: true },
+        { role: "guest", crdt: false },
+      ],
+      document: {
+        baseBytes: 1200,
+        logBytes: 300,
+        logEntries: 3,
+        totalBytes: 1500,
+        compactionCount: 1,
+        hasDocument: true,
+        checkpoint: { createdAt: 1000, rev: 5, baseBytes: 1200, ySnapshotBytes: 24 },
+      },
+      lockedLayerCount: 2,
+      chatCount: 4,
+      createdAt: 100,
+      updatedAt: 2000,
+      expiresAt: null,
+    });
+    assert.deepEqual(stats.peers, {
+      active: 3,
+      hosts: 1,
+      guests: 2,
+      editors: 2,
+      viewers: 1,
+      crdt: 2,
+      snapshot: 1,
+    });
+    assert.equal(stats.document.checkpoint?.ySnapshotBytes, 24);
+  });
+
+  it("keeps Cloudflare Worker and Node relays in lockstep on shared helpers and endpoints", () => {
+    const workerRouter = readFileSync(
+      new URL("../workers/collab/src/index.ts", import.meta.url),
+      "utf8",
+    );
+    const workerSession = readFileSync(
+      new URL("../workers/collab/src/session.ts", import.meta.url),
+      "utf8",
+    );
+    const nodeServer = readFileSync(
+      new URL("../workers/collab-node/src/server.ts", import.meta.url),
+      "utf8",
+    );
+    const nodeStore = readFileSync(
+      new URL("../workers/collab-node/src/store.ts", import.meta.url),
+      "utf8",
+    );
+
+    // Both relays route /snapshot and /stats.
+    assert.ok(workerRouter.includes("\\/snapshot$/"));
+    assert.ok(workerRouter.includes("\\/stats$/"));
+    assert.ok(nodeServer.includes("\\/snapshot$/"));
+    assert.ok(nodeServer.includes("\\/stats$/"));
+
+    // Both relays delegate comment-mutation, log bounding, framing, auth, and stats to collab-core.
+    for (const symbol of [
+      "applyCommentMutation",
+      "parseClientFrame",
+      "authorizeHostBearer",
+      "buildSessionStats",
+      "formatDocUpdateError",
+    ]) {
+      assert.ok(workerSession.includes(symbol), `workers/collab/src/session.ts must use ${symbol}`);
+      assert.ok(nodeServer.includes(symbol), `workers/collab-node/src/server.ts must use ${symbol}`);
+    }
+    assert.ok(workerSession.includes("appendBoundedSessionLog"));
+    assert.ok(nodeStore.includes("appendBoundedSessionLog"));
+    assert.ok(!workerSession.includes("trimmed = trimmed.slice(1)"));
+    assert.ok(!nodeStore.includes("trimmed = trimmed.slice(1)"));
+    assert.ok(workerSession.includes("collab_doc_checkpoint"));
+    assert.ok(nodeStore.includes("collab_doc_checkpoints"));
   });
 });

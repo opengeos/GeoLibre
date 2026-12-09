@@ -51,7 +51,14 @@ export interface AddLayerSpec {
   beforeId?: string;
 }
 
-export interface AddDataOptions {
+export interface RequestOptions {
+  /** Optional signal to cancel waiting for this operation. */
+  signal?: AbortSignal;
+  /** Override the client's default `requestTimeoutMs` for this call. */
+  timeoutMs?: number;
+}
+
+export interface AddDataOptions extends RequestOptions {
   styleUrl?: string;
   /**
    * Names the format of a `url` whose path cannot say, like the `dataType` URL
@@ -64,6 +71,11 @@ export interface AddDataOptions {
 
 export type EmbedEventMap = {
   ready: { version: string };
+  /**
+   * Fired after an already-connected iframe reloads and completes a fresh
+   * handshake. All existing `on(...)` subscriptions stay attached.
+   */
+  reloaded: { version?: string };
   /**
    * Every command already returns a promise the client settles from this ack,
    * so subscribing is only worth it to observe the traffic (logging, or an ack
@@ -97,28 +109,46 @@ export interface ConnectOptions {
   timeoutMs?: number;
   /** Time allowed for each command acknowledgement. Defaults to 15 seconds. */
   requestTimeoutMs?: number;
+  /** Optional signal to abort waiting for the initial connection handshake. */
+  signal?: AbortSignal;
 }
 
 export interface GeoLibreEmbedClient {
-  loadProject(url: string): Promise<void>;
-  setView(target: ViewTarget): Promise<void>;
-  highlightFeature(payload: {
-    layerId: string;
-    featureId?: string | number;
-    featureIds?: Array<string | number>;
-    filter?: Record<string, unknown>;
-    fit?: boolean;
-  }): Promise<void>;
-  openTool(id: string, params?: Record<string, string | number | boolean>): Promise<void>;
-  setLayerVisibility(layerId: string, visible: boolean): Promise<void>;
-  listLayers(): Promise<LayerSummary[]>;
-  setFilter(layerId: string, expression: unknown[] | null): Promise<void>;
-  setRenderer(renderer: MapRenderer): Promise<void>;
-  getRenderer(): Promise<MapRenderer>;
-  getViewport(): Promise<Viewport>;
-  addLayer(spec: AddLayerSpec): Promise<string>;
+  /**
+   * Resolves immediately when the iframe is ready, or waits for an in-progress
+   * iframe reload to finish its handshake.
+   */
+  ready(options?: RequestOptions): Promise<void>;
+  loadProject(url: string, options?: RequestOptions): Promise<void>;
+  setView(target: ViewTarget, options?: RequestOptions): Promise<void>;
+  highlightFeature(
+    payload: {
+      layerId: string;
+      featureId?: string | number;
+      featureIds?: Array<string | number>;
+      filter?: Record<string, unknown>;
+      fit?: boolean;
+    },
+    options?: RequestOptions,
+  ): Promise<void>;
+  openTool(
+    id: string,
+    params?: Record<string, string | number | boolean>,
+    options?: RequestOptions,
+  ): Promise<void>;
+  setLayerVisibility(layerId: string, visible: boolean, options?: RequestOptions): Promise<void>;
+  listLayers(options?: RequestOptions): Promise<LayerSummary[]>;
+  setFilter(
+    layerId: string,
+    expression: unknown[] | null,
+    options?: RequestOptions,
+  ): Promise<void>;
+  setRenderer(renderer: MapRenderer, options?: RequestOptions): Promise<void>;
+  getRenderer(options?: RequestOptions): Promise<MapRenderer>;
+  getViewport(options?: RequestOptions): Promise<Viewport>;
+  addLayer(spec: AddLayerSpec, options?: RequestOptions): Promise<string>;
   addData(url: string, options?: AddDataOptions): Promise<string[]>;
-  exportImage(): Promise<string>;
+  exportImage(options?: RequestOptions): Promise<string>;
   /**
    * Read a layer's features (WGS84, ids exactly as stored), the same as the
    * plugin API's `getLayerFeatures`. Rejects for an unknown layer. A layer
@@ -127,13 +157,13 @@ export interface GeoLibreEmbedClient {
    * features" (an empty layer, or a raster, tile or remote source); the layer
    * `type` from `listLayers` cannot tell these apart. Removed layers reject.
    */
-  getLayerFeatures(layerId: string): Promise<EmbedFeature[]>;
+  getLayerFeatures(layerId: string, options?: RequestOptions): Promise<EmbedFeature[]>;
   /**
    * Read the user's free drawings (all Sketches layers, combined), the same as
    * the plugin API's `getDrawnFeatures`. Resolves to an empty array when
    * nothing is drawn yet.
    */
-  getDrawnFeatures(): Promise<EmbedFeature[]>;
+  getDrawnFeatures(options?: RequestOptions): Promise<EmbedFeature[]>;
   on<K extends EventName>(type: K, listener: Listener<K>): () => void;
   disconnect(): void;
 }
@@ -141,6 +171,20 @@ export interface GeoLibreEmbedClient {
 interface Pending {
   resolve: (value: unknown) => void;
   reject: (reason: Error) => void;
+}
+
+interface ReadyWaiter {
+  resolve: () => void;
+  reject: (reason: Error) => void;
+}
+
+function toAbortError(reason?: unknown): Error {
+  if (reason instanceof Error) return reason;
+  const message =
+    typeof reason === "string" && reason.length > 0 ? reason : "The operation was aborted";
+  const error = new Error(message);
+  error.name = "AbortError";
+  return error;
 }
 
 function validOrigin(value: string): string {
@@ -156,10 +200,13 @@ export function connect(
   iframe: HTMLIFrameElement,
   options: ConnectOptions,
 ): Promise<GeoLibreEmbedClient> {
+  if (options.signal?.aborted) {
+    return Promise.reject(toAbortError(options.signal.reason));
+  }
   // Every failure leaves through the returned promise, including this one:
   // `validOrigin` throws synchronously, and a caller writing
-  // `connect(iframe, opts).catch(...)` — the shape the `Promise` return type
-  // invites — would never see it, because the throw happens before `.catch` is
+  // `connect(iframe, opts).catch(...)` - the shape the `Promise` return type
+  // invites - would never see it, because the throw happens before `.catch` is
   // attached.
   let origin: string;
   try {
@@ -167,38 +214,145 @@ export function connect(
   } catch (error) {
     return Promise.reject(error instanceof Error ? error : new Error(String(error)));
   }
-  const target = iframe.contentWindow;
-  if (!target) return Promise.reject(new Error("The iframe has no contentWindow"));
+  if (!iframe.contentWindow) return Promise.reject(new Error("The iframe has no contentWindow"));
 
   let sequence = 0;
   let disconnected = false;
+  let hasConnectedOnce = false;
+  let isReady = false;
   const pending = new Map<string, Pending>();
+  const readyWaiters = new Set<ReadyWaiter>();
   const listeners = new Map<EventName, Set<(payload: never) => void>>();
 
-  const send = <T>(type: string, payload: Record<string, unknown> = {}): Promise<T> => {
+  const sendPing = () => {
+    const currentTarget = iframe.contentWindow;
+    if (!currentTarget) return;
+    try {
+      currentTarget.postMessage(
+        { v: EMBED_API_VERSION, type: "ping", payload: {}, requestId: null },
+        origin,
+      );
+    } catch {
+      // Ignore transient postMessage failures; ready listener still waits until timeout.
+    }
+  };
+
+  const failPending = (error: Error) => {
+    for (const request of pending.values()) request.reject(error);
+    pending.clear();
+  };
+
+  const waitForReady = (reqOptions?: RequestOptions): Promise<void> => {
     if (disconnected) return Promise.reject(new Error("The GeoLibre client is disconnected"));
+    const signal = reqOptions?.signal;
+    if (signal?.aborted) return Promise.reject(toAbortError(signal.reason));
+    if (isReady) return Promise.resolve();
+    const timeoutMs = reqOptions?.timeoutMs ?? options.requestTimeoutMs ?? 15_000;
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        readyWaiters.delete(waiter);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(toAbortError(signal?.reason));
+      };
+      const waiter: ReadyWaiter = {
+        resolve: () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve();
+        },
+        reject: (reason) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(reason);
+        },
+      };
+      const timer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error("Timed out waiting for GeoLibre to reload"));
+      }, timeoutMs);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      readyWaiters.add(waiter);
+    });
+  };
+
+  const sendImmediate = <T>(
+    type: string,
+    payload: Record<string, unknown>,
+    reqOptions?: RequestOptions,
+  ): Promise<T> => {
+    if (disconnected) return Promise.reject(new Error("The GeoLibre client is disconnected"));
+    const signal = reqOptions?.signal;
+    if (signal?.aborted) return Promise.reject(toAbortError(signal.reason));
+    const currentTarget = iframe.contentWindow;
+    if (!currentTarget) return Promise.reject(new Error("The iframe has no contentWindow"));
     const requestId = `geolibre-${Date.now()}-${++sequence}`;
     try {
-      target.postMessage({ v: EMBED_API_VERSION, type, payload, requestId }, origin);
+      currentTarget.postMessage({ v: EMBED_API_VERSION, type, payload, requestId }, origin);
     } catch (error) {
       return Promise.reject(error instanceof Error ? error : new Error(String(error)));
     }
+    const timeoutMs = reqOptions?.timeoutMs ?? options.requestTimeoutMs ?? 15_000;
     return new Promise<T>((resolve, reject) => {
-      const timer = window.setTimeout(() => {
+      let settled = false;
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         pending.delete(requestId);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(toAbortError(signal?.reason));
+      };
+      const timer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         reject(new Error(`Timed out waiting for a response to "${type}"`));
-      }, options.requestTimeoutMs ?? 15_000);
+      }, timeoutMs);
+      signal?.addEventListener("abort", onAbort, { once: true });
       pending.set(requestId, {
         resolve: (value) => {
-          window.clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          cleanup();
           resolve(value as T);
         },
         reject: (reason) => {
-          window.clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          cleanup();
           reject(reason);
         },
       });
     });
+  };
+
+  const send = <T>(
+    type: string,
+    payload: Record<string, unknown> = {},
+    reqOptions?: RequestOptions,
+  ): Promise<T> => {
+    if (disconnected) return Promise.reject(new Error("The GeoLibre client is disconnected"));
+    if (reqOptions?.signal?.aborted) {
+      return Promise.reject(toAbortError(reqOptions.signal.reason));
+    }
+    if (!isReady && hasConnectedOnce) {
+      return waitForReady(reqOptions).then(() => sendImmediate<T>(type, payload, reqOptions));
+    }
+    return sendImmediate<T>(type, payload, reqOptions);
   };
 
   let readyResolve: ((client: GeoLibreEmbedClient) => void) | null = null;
@@ -219,49 +373,30 @@ export function connect(
     readyReject = reject;
   });
 
-  const client: GeoLibreEmbedClient = {
-    loadProject: (url) => send("loadProject", { url }),
-    setView: (target) => send("setView", target as unknown as Record<string, unknown>),
-    highlightFeature: (payload) =>
-      send("highlightFeature", payload as unknown as Record<string, unknown>),
-    openTool: (id, params = {}) => send("openTool", { id, params }),
-    setLayerVisibility: (layerId, visible) => send("setLayerVisibility", { layerId, visible }),
-    listLayers: () => send<LayerSummary[]>("listLayers"),
-    setFilter: (layerId, expression) => send("setFilter", { layerId, expression }),
-    setRenderer: (renderer) => send("setRenderer", { renderer }),
-    getRenderer: () => send<MapRenderer>("getRenderer"),
-    getViewport: () => send<Viewport>("getViewport"),
-    addLayer: (spec) => send<string>("addLayer", { spec }),
-    addData: (url, options = {}) => send<string[]>("addData", { url, ...options }),
-    exportImage: () => send<string>("exportImage"),
-    getLayerFeatures: (layerId) => send<EmbedFeature[]>("getLayerFeatures", { layerId }),
-    getDrawnFeatures: () => send<EmbedFeature[]>("getDrawnFeatures", {}),
-    on: (type, listener) => {
-      const set = listeners.get(type) ?? new Set();
-      set.add(listener as (payload: never) => void);
-      listeners.set(type, set);
-      return () => set.delete(listener as (payload: never) => void);
-    },
-    disconnect: () => {
-      if (disconnected) return;
-      disconnected = true;
-      window.removeEventListener("message", receive);
-      for (const request of pending.values()) request.reject(new Error("Client disconnected"));
-      pending.clear();
-      listeners.clear();
-    },
+  const emit = <K extends EventName>(type: K, payload: EmbedEventMap[K]) => {
+    for (const listener of listeners.get(type) ?? []) listener(payload as never);
+  };
+
+  const handleIframeLoad = () => {
+    if (disconnected) return;
+    if (hasConnectedOnce) {
+      isReady = false;
+      failPending(new Error("The GeoLibre iframe reloaded"));
+    }
+    sendPing();
   };
 
   const receive = (event: MessageEvent) => {
-    if (event.source !== target || event.origin !== origin) return;
+    const currentTarget = iframe.contentWindow;
+    if (!currentTarget || event.source !== currentTarget || event.origin !== origin) return;
     const data = event.data as Record<string, unknown> | null;
     if (!data || data.source !== EMBED_API_SOURCE || data.v !== EMBED_API_VERSION) return;
     const type = data.type as EventName;
     const payload = (data.payload ?? {}) as Record<string, unknown>;
     if (type === "ack") {
       // Settling the command promise is the ack's job, but it stays an event
-      // too: `ack` is a key of `EmbedEventMap`, so `on("ack", …)` type-checks
-      // and has to fire — including for an ack with no pending request, which
+      // too: `ack` is a key of `EmbedEventMap`, so `on("ack", ...)` type-checks
+      // and has to fire, including for an ack with no pending request, which
       // is exactly the case a host would subscribe to see.
       const requestId = typeof payload.requestId === "string" ? payload.requestId : null;
       const request = requestId ? pending.get(requestId) : undefined;
@@ -271,27 +406,93 @@ export function connect(
         else request.reject(new Error(String(payload.error ?? "GeoLibre request failed")));
       }
     } else if (type === "ready") {
-      resolveReady();
+      const reloaded = hasConnectedOnce;
+      hasConnectedOnce = true;
+      isReady = true;
+      if (!reloaded) {
+        resolveReady();
+      } else {
+        if (pending.size > 0) {
+          failPending(new Error("The GeoLibre iframe reloaded"));
+        }
+        for (const waiter of [...readyWaiters]) waiter.resolve();
+        emit("reloaded", {
+          ...(typeof payload.version === "string" ? { version: payload.version } : {}),
+        });
+      }
     }
-    for (const listener of listeners.get(type) ?? []) listener(payload as never);
+    emit(type, payload as never);
   };
+
+  const client: GeoLibreEmbedClient = {
+    ready: (reqOptions) => waitForReady(reqOptions),
+    loadProject: (url, reqOptions) => send("loadProject", { url }, reqOptions),
+    setView: (target, reqOptions) =>
+      send("setView", target as unknown as Record<string, unknown>, reqOptions),
+    highlightFeature: (payload, reqOptions) =>
+      send("highlightFeature", payload as unknown as Record<string, unknown>, reqOptions),
+    openTool: (id, params = {}, reqOptions) => send("openTool", { id, params }, reqOptions),
+    setLayerVisibility: (layerId, visible, reqOptions) =>
+      send("setLayerVisibility", { layerId, visible }, reqOptions),
+    listLayers: (reqOptions) => send<LayerSummary[]>("listLayers", {}, reqOptions),
+    setFilter: (layerId, expression, reqOptions) =>
+      send("setFilter", { layerId, expression }, reqOptions),
+    setRenderer: (renderer, reqOptions) => send("setRenderer", { renderer }, reqOptions),
+    getRenderer: (reqOptions) => send<MapRenderer>("getRenderer", {}, reqOptions),
+    getViewport: (reqOptions) => send<Viewport>("getViewport", {}, reqOptions),
+    addLayer: (spec, reqOptions) => send<string>("addLayer", { spec }, reqOptions),
+    addData: (url, addOptions = {}) => {
+      const { signal, timeoutMs, ...wireOptions } = addOptions;
+      return send<string[]>("addData", { url, ...wireOptions }, { signal, timeoutMs });
+    },
+    exportImage: (reqOptions) => send<string>("exportImage", {}, reqOptions),
+    getLayerFeatures: (layerId, reqOptions) =>
+      send<EmbedFeature[]>("getLayerFeatures", { layerId }, reqOptions),
+    getDrawnFeatures: (reqOptions) => send<EmbedFeature[]>("getDrawnFeatures", {}, reqOptions),
+    on: (type, listener) => {
+      const set = listeners.get(type) ?? new Set();
+      set.add(listener as (payload: never) => void);
+      listeners.set(type, set);
+      return () => set.delete(listener as (payload: never) => void);
+    },
+    disconnect: () => {
+      if (disconnected) return;
+      disconnected = true;
+      isReady = false;
+      window.removeEventListener("message", receive);
+      if (typeof iframe.removeEventListener === "function") {
+        iframe.removeEventListener("load", handleIframeLoad);
+      }
+      const error = new Error("Client disconnected");
+      failPending(error);
+      for (const waiter of [...readyWaiters]) waiter.reject(error);
+      readyWaiters.clear();
+      listeners.clear();
+    },
+  };
+
   window.addEventListener("message", receive);
+  if (typeof iframe.addEventListener === "function") {
+    iframe.addEventListener("load", handleIframeLoad);
+  }
 
   // If the iframe already finished booting (e.g. connect() called from
   // iframe.onload), send a readiness ping so the app replies immediately with
   // `ready` instead of letting connect() wait until timeout.
-  try {
-    target.postMessage(
-      { v: EMBED_API_VERSION, type: "ping", payload: {}, requestId: null },
-      origin,
-    );
-  } catch {
-    // Ignore transient postMessage failures; ready listener still waits until timeout.
-  }
+  sendPing();
+
+  const onConnectAbort = () => {
+    client.disconnect();
+    rejectReady(toAbortError(options.signal?.reason));
+  };
+  options.signal?.addEventListener("abort", onConnectAbort, { once: true });
 
   const timer = window.setTimeout(() => {
     client.disconnect();
     rejectReady(new Error("Timed out waiting for GeoLibre"));
   }, options.timeoutMs ?? 15_000);
-  return ready.finally(() => window.clearTimeout(timer));
+  return ready.finally(() => {
+    window.clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onConnectAbort);
+  });
 }

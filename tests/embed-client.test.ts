@@ -206,4 +206,174 @@ describe("@geolibre/embed client", () => {
     const client = await pending;
     client.disconnect();
   });
+
+  it("supports AbortSignal on connect() for both pre-aborted and mid-flight cancellation", async () => {
+    const { iframe, sent } = harness();
+
+    // Pre-aborted signal rejects immediately without sending ping.
+    const pre = new AbortController();
+    pre.abort();
+    await assert.rejects(
+      connect(iframe, { origin: "https://app.test", signal: pre.signal }),
+      (err: unknown) => err instanceof Error && err.name === "AbortError",
+    );
+    assert.equal(sent.length, 0);
+
+    // Mid-flight abort with custom reason cleans up and rejects immediately.
+    const mid = new AbortController();
+    const connecting = connect(iframe, {
+      origin: "https://app.test",
+      timeoutMs: 5000,
+      signal: mid.signal,
+    });
+    assert.equal(sent.length, 1);
+    mid.abort(new Error("user cancelled"));
+    await assert.rejects(connecting, /user cancelled/);
+  });
+
+  it("supports AbortSignal on command methods without leaking listeners or non-cloneable payloads", async () => {
+    const { iframe, receive, sent } = harness();
+    const pending = connect(iframe, { origin: "https://app.test" });
+    receive("ready", {});
+    const client = await pending;
+
+    // Pre-aborted request rejects immediately and never posts a message.
+    const sentBefore = sent.length;
+    const pre = new AbortController();
+    pre.abort();
+    await assert.rejects(
+      client.listLayers({ signal: pre.signal }),
+      (err: unknown) => err instanceof Error && err.name === "AbortError",
+    );
+    assert.equal(sent.length, sentBefore);
+
+    // Mid-flight abort rejects and ignores any late ack cleanly.
+    const mid = new AbortController();
+    const inFlight = client.getViewport({ signal: mid.signal });
+    const requestId = sent.at(-1)!.message.requestId as string;
+    mid.abort();
+    await assert.rejects(
+      inFlight,
+      (err: unknown) => err instanceof Error && err.name === "AbortError",
+    );
+    // Late ack after abort must not throw.
+    receive("ack", { requestId, ok: true, result: { zoom: 4 } });
+
+    // addData must strip signal and timeoutMs from the wire payload before postMessage.
+    const dataController = new AbortController();
+    const addPromise = client.addData("https://example.com/roads.geojson", {
+      fit: false,
+      signal: dataController.signal,
+      timeoutMs: 5000,
+    });
+    const payload = sent.at(-1)!.message.payload as Record<string, unknown>;
+    assert.equal(payload.url, "https://example.com/roads.geojson");
+    assert.equal(payload.fit, false);
+    assert.equal("signal" in payload, false);
+    assert.equal("timeoutMs" in payload, false);
+    receive("ack", { requestId: sent.at(-1)!.message.requestId, ok: true, result: ["roads"] });
+    assert.deepEqual(await addPromise, ["roads"]);
+
+    client.disconnect();
+  });
+
+  it("recovers cleanly across iframe load + reload handshake while preserving subscriptions", async () => {
+    const host = new HostWindow();
+    (globalThis as { window?: unknown }).window = host;
+
+    const iframeTarget = new EventTarget();
+    const sent1: Array<{ message: Record<string, unknown>; origin: string }> = [];
+    const sent2: Array<{ message: Record<string, unknown>; origin: string }> = [];
+    const frameWindow1 = {
+      postMessage(message: Record<string, unknown>, origin: string) {
+        sent1.push({ message, origin });
+      },
+    };
+    const frameWindow2 = {
+      postMessage(message: Record<string, unknown>, origin: string) {
+        sent2.push({ message, origin });
+      },
+    };
+    let currentFrame: unknown = frameWindow1;
+    Object.defineProperty(iframeTarget, "contentWindow", {
+      get: () => currentFrame,
+      configurable: true,
+    });
+    const iframe = iframeTarget as unknown as HTMLIFrameElement;
+
+    const dispatchFrom = (source: unknown, type: string, payload: Record<string, unknown>) => {
+      const event = new Event("message");
+      Object.defineProperties(event, {
+        data: { value: { v: EMBED_API_VERSION, source: EMBED_API_SOURCE, type, payload } },
+        origin: { value: "https://app.test" },
+        source: { value: source },
+      });
+      host.dispatchEvent(event);
+    };
+
+    const connecting = connect(iframe, { origin: "https://app.test", requestTimeoutMs: 2000 });
+    dispatchFrom(frameWindow1, "ready", { version: "3.13.0" });
+    const client = await connecting;
+
+    const reloadedEvents: Array<{ version?: string }> = [];
+    const viewEvents: Array<{ zoom: number }> = [];
+    client.on("reloaded", (p) => reloadedEvents.push(p));
+    client.on("viewChanged", (v) => viewEvents.push({ zoom: v.zoom }));
+
+    // Start an in-flight command before reload; it must reject cleanly on reload.
+    const staleRequest = client.listLayers();
+
+    // Simulate iframe reload: contentWindow swaps and iframe fires "load".
+    currentFrame = frameWindow2;
+    iframeTarget.dispatchEvent(new Event("load"));
+
+    await assert.rejects(staleRequest, /reloaded/i);
+    assert.equal(sent2.length, 1);
+    assert.equal(sent2[0].message.type, "ping");
+
+    // Commands initiated while reload is in progress wait for the new ready handshake.
+    const queuedAfterLoad = client.getRenderer();
+    const readyWait = client.ready();
+    assert.equal(sent2.length, 1, "command waits until reloaded frame announces ready");
+
+    // Reloaded iframe finishes booting and sends ready.
+    dispatchFrom(frameWindow2, "ready", { version: "3.13.1" });
+    await readyWait;
+    assert.deepEqual(reloadedEvents, [{ version: "3.13.1" }]);
+
+    // Queued command now executes against the new contentWindow.
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(sent2.at(-1)!.message.type, "getRenderer");
+    dispatchFrom(frameWindow2, "ack", {
+      requestId: sent2.at(-1)!.message.requestId,
+      ok: true,
+      result: "cesium",
+    });
+    assert.equal(await queuedAfterLoad, "cesium");
+
+    // Existing subscriptions still receive events from the reloaded iframe.
+    dispatchFrom(frameWindow2, "viewChanged", {
+      center: [0, 0],
+      zoom: 7,
+      bearing: 0,
+      pitch: 0,
+    });
+    assert.deepEqual(viewEvents, [{ zoom: 7 }]);
+
+    // Aborting ready() while waiting on a second reload rejects cleanly.
+    iframeTarget.dispatchEvent(new Event("load"));
+    const abortReload = new AbortController();
+    const waiting = client.ready({ signal: abortReload.signal });
+    abortReload.abort();
+    await assert.rejects(waiting, (err: unknown) => err instanceof Error && err.name === "AbortError");
+
+    // Direct reload without an iframe "load" event (second "ready" message) also fails stale requests.
+    dispatchFrom(frameWindow2, "ready", { version: "3.13.2" });
+    const stale2 = client.exportImage();
+    dispatchFrom(frameWindow2, "ready", { version: "3.13.3" });
+    await assert.rejects(stale2, /reloaded/i);
+    assert.equal(reloadedEvents.at(-1)?.version, "3.13.3");
+
+    client.disconnect();
+  });
 });

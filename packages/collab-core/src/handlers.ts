@@ -3,16 +3,32 @@ import type {
   ClientMessage,
   CollabChatMessage,
   CollabInvite,
+  CollaborationMode,
   CollaborationRole,
+  CommentMutationAction,
+  ErrorMessage,
   ParticipantIdentity,
+  SessionLogEntry,
 } from "./protocol";
+import {
+  isBoundedId,
+  MAX_COMMENTS_PER_SESSION,
+  MAX_REPLIES_PER_COMMENT,
+  MIN_COMMENT_INTERVAL_MS,
+  validateComment,
+  validateReply,
+} from "./comment-validate";
 import { timingSafeEqual, verifyIdentityToken } from "./identity";
 import {
   CHAT_HISTORY_LIMIT,
   MAX_CHAT_STORAGE_BYTES,
   MAX_CHAT_TEXT_LENGTH,
+  MAX_SESSION_LOG_STORAGE_BYTES,
   MIN_CHAT_INTERVAL_MS,
+  SESSION_LOG_LIMIT,
   getParticipantKey,
+  normalizeMode,
+  participantCanEdit,
   sanitizeColor,
   sanitizeCursor,
   sanitizeDisplayName,
@@ -308,4 +324,437 @@ export function appendBoundedChatHistory(
   }
   const bounded = start > 0 ? trimmed.slice(start) : trimmed;
   return { history: bounded, serialized: JSON.stringify(bounded) };
+}
+
+/**
+ * Parse a persisted host-only session log defensively: accepts either a JSON
+ * string or an already-parsed array, returning an empty list when absent or
+ * corrupt.
+ */
+export function parseStoredSessionLog(raw: unknown): SessionLogEntry[] {
+  if (Array.isArray(raw)) return raw as SessionLogEntry[];
+  if (typeof raw !== "string" || !raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SessionLogEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Append a session log entry and trim to both entry count and UTF-8 serialized
+ * byte budget in O(n) time (single index pass + at most one final slice).
+ * A single entry larger than `maxBytes` is still kept alone so the log is never
+ * emptied by one large entry.
+ */
+export function appendBoundedSessionLog(
+  log: readonly SessionLogEntry[],
+  entry: SessionLogEntry,
+  maxEntries = SESSION_LOG_LIMIT,
+  maxBytes = MAX_SESSION_LOG_STORAGE_BYTES,
+): { log: SessionLogEntry[]; serialized: string } {
+  const limit = Math.max(1, maxEntries);
+  const trimmed = [...log, entry].slice(-limit);
+  let start = 0;
+  let byteLen = utf8ByteLength(JSON.stringify(trimmed));
+  while (trimmed.length - start > 1 && byteLen > maxBytes) {
+    byteLen -= utf8ByteLength(JSON.stringify(trimmed[start])) + 1;
+    start += 1;
+  }
+  const bounded = start > 0 ? trimmed.slice(start) : trimmed;
+  return { log: bounded, serialized: JSON.stringify(bounded) };
+}
+
+export type SanitizedCommentMutationResult =
+  | { ok: true; action: CommentMutationAction }
+  | { ok: false; message: string };
+
+/**
+ * Validate and sanitize the untrusted `action` payload of a `comment-mutation`
+ * frame. Runs before permission and rate-limit checks so malformed frames
+ * consistently return `bad-message` on both relays without consuming the
+ * per-socket rate limit window.
+ */
+export function sanitizeCommentMutationAction(action: unknown): SanitizedCommentMutationResult {
+  if (!action || typeof action !== "object") {
+    return { ok: false, message: "Missing or invalid comment-mutation action." };
+  }
+  const candidate = action as Record<string, unknown>;
+  if (candidate.type === "add") {
+    const validated = validateComment(candidate.comment);
+    if (!validated) return { ok: false, message: "Invalid comment payload." };
+    return { ok: true, action: { type: "add", comment: validated } };
+  }
+  if (candidate.type === "reply") {
+    if (!isBoundedId(candidate.commentId)) {
+      return { ok: false, message: "Invalid reply target." };
+    }
+    const validated = validateReply(candidate.reply);
+    if (!validated) return { ok: false, message: "Invalid reply payload." };
+    return {
+      ok: true,
+      action: { type: "reply", commentId: candidate.commentId, reply: validated },
+    };
+  }
+  if (candidate.type === "toggle-resolve") {
+    if (!isBoundedId(candidate.commentId)) {
+      return { ok: false, message: "Invalid toggle-resolve target." };
+    }
+    return {
+      ok: true,
+      action: {
+        type: "toggle-resolve",
+        commentId: candidate.commentId,
+        ...(candidate.resolved !== undefined ? { resolved: candidate.resolved === true } : {}),
+      },
+    };
+  }
+  if (candidate.type === "delete") {
+    if (!isBoundedId(candidate.commentId)) {
+      return { ok: false, message: "Invalid delete target." };
+    }
+    return { ok: true, action: { type: "delete", commentId: candidate.commentId } };
+  }
+  return { ok: false, message: "Unsupported comment-mutation action type." };
+}
+
+export interface ApplyCommentMutationOptions {
+  participant: Pick<SessionParticipant, "role" | "editOverride" | "lastCommentTs">;
+  mode: CollaborationMode;
+  message: Extract<ClientMessage, { type: "comment-mutation" }>;
+  storedComments: unknown;
+  currentDocBytes: number;
+  maxDocBytes: number;
+  now: number;
+}
+
+export type CommentMutationResult =
+  | { status: "rate-limited" }
+  | {
+      status: "error";
+      code: "bad-message" | "forbidden";
+      message: string;
+      /** Set when the error occurred after passing the per-socket rate limit check. */
+      nextLastCommentTs?: number;
+    }
+  | {
+      status: "ok";
+      sanitizedAction: CommentMutationAction;
+      sanitizedMessage: Extract<ClientMessage, { type: "comment-mutation" }>;
+      updatedComments: Record<string, unknown>[];
+      nextLastCommentTs: number;
+    };
+
+/**
+ * Shared `comment-mutation` state transition used by both relays: validates
+ * shape before permissions, enforces edit rights and per-socket rate limits,
+ * tolerates corrupt non-object entries in the stored list, enforces session
+ * comment/reply caps and document byte ceiling, and returns the updated list.
+ */
+export function applyCommentMutation(options: ApplyCommentMutationOptions): CommentMutationResult {
+  const { participant, mode, message, storedComments, currentDocBytes, maxDocBytes, now } = options;
+
+  const sanitizedResult = sanitizeCommentMutationAction(message.action);
+  if (!sanitizedResult.ok) {
+    return { status: "error", code: "bad-message", message: sanitizedResult.message };
+  }
+  const sanitizedAction = sanitizedResult.action;
+
+  if (!participantCanEdit(participant, mode)) {
+    return {
+      status: "error",
+      code: "forbidden",
+      message: "You are in view-only mode and cannot comment.",
+    };
+  }
+
+  if (
+    participant.lastCommentTs !== undefined &&
+    now - participant.lastCommentTs < MIN_COMMENT_INTERVAL_MS
+  ) {
+    return { status: "rate-limited" };
+  }
+
+  const comments = (Array.isArray(storedComments) ? storedComments : []).filter(
+    (entry): entry is Record<string, unknown> => !!entry && typeof entry === "object",
+  );
+  let updatedComments = comments;
+
+  if (sanitizedAction.type === "add") {
+    const newComment = sanitizedAction.comment as Record<string, unknown>;
+    const exists = comments.some((c) => c.id === newComment.id);
+    if (!exists && comments.length >= MAX_COMMENTS_PER_SESSION) {
+      return {
+        status: "error",
+        code: "bad-message",
+        message: "Comment limit reached for this session.",
+        nextLastCommentTs: now,
+      };
+    }
+    updatedComments = exists ? comments : [...comments, newComment];
+  } else if (sanitizedAction.type === "reply") {
+    const replyObj = sanitizedAction.reply as Record<string, unknown>;
+    const target = comments.find((c) => c.id === sanitizedAction.commentId);
+    if (!target) {
+      return {
+        status: "error",
+        code: "bad-message",
+        message: "Invalid reply target.",
+        nextLastCommentTs: now,
+      };
+    }
+    const targetReplies = (Array.isArray(target.replies) ? target.replies : []).filter(
+      (entry): entry is Record<string, unknown> => !!entry && typeof entry === "object",
+    );
+    if (targetReplies.length >= MAX_REPLIES_PER_COMMENT) {
+      return {
+        status: "error",
+        code: "bad-message",
+        message: "Reply limit reached for this comment.",
+        nextLastCommentTs: now,
+      };
+    }
+    updatedComments = comments.map((c) => {
+      if (c.id !== sanitizedAction.commentId) return c;
+      if (targetReplies.some((r) => r.id === replyObj.id)) return c;
+      return { ...c, replies: [...targetReplies, replyObj] };
+    });
+  } else if (sanitizedAction.type === "toggle-resolve") {
+    updatedComments = comments.map((c) =>
+      c.id === sanitizedAction.commentId
+        ? {
+            ...c,
+            resolved:
+              sanitizedAction.resolved !== undefined ? sanitizedAction.resolved : !c.resolved,
+          }
+        : c,
+    );
+  } else {
+    updatedComments = comments.filter((c) => c.id !== sanitizedAction.commentId);
+  }
+
+  const grows = sanitizedAction.type === "add" || sanitizedAction.type === "reply";
+  const added = grows
+    ? utf8ByteLength(JSON.stringify(updatedComments)) - utf8ByteLength(JSON.stringify(comments))
+    : 0;
+  if (grows && currentDocBytes + added > maxDocBytes) {
+    return {
+      status: "error",
+      code: "bad-message",
+      message: "Project is too large to store this comment.",
+      nextLastCommentTs: now,
+    };
+  }
+
+  return {
+    status: "ok",
+    sanitizedAction,
+    sanitizedMessage: { type: "comment-mutation", action: sanitizedAction },
+    updatedComments,
+    nextLastCommentTs: now,
+  };
+}
+
+// Pure relay framing and auth helpers
+
+/** Parse a raw text WebSocket frame into a client message object. */
+export function parseClientFrame(
+  raw: string,
+): { ok: true; message: ClientMessage } | { ok: false; error: ErrorMessage } {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("not an object");
+    }
+    return { ok: true, message: parsed as ClientMessage };
+  } catch {
+    return {
+      ok: false,
+      error: { type: "error", code: "bad-message", message: "Malformed JSON." },
+    };
+  }
+}
+
+/** Shared `too-large` error frame sent by both relays. */
+export function tooLargeErrorMessage(): ErrorMessage {
+  return {
+    type: "error",
+    code: "too-large",
+    message: "Project is too large to sync live. Share it via URL instead.",
+  };
+}
+
+/** Map a rejected or reverted `RelayDoc.receive` result to its wire error frame. */
+export function formatDocUpdateError(
+  result:
+    | { status: "error"; code: "forbidden" | "too-large" | "resync"; message: string }
+    | { status: "reverted"; layerName: string },
+  participant: Pick<SessionParticipant, "editOverride">,
+): ErrorMessage {
+  if (result.status === "reverted") {
+    return {
+      type: "error",
+      code: "layer-locked",
+      message: `Layer "${result.layerName}" is locked by the host and cannot be modified.`,
+    };
+  }
+  const message =
+    result.code === "forbidden" && participant.editOverride === false
+      ? "The host has set you to view-only."
+      : result.message;
+  return { type: "error", code: result.code, message };
+}
+
+/** Build a sanitized `CollabInvite` from a host's `mint-invite` frame. */
+export function createCollabInvite(
+  message: Extract<ClientMessage, { type: "mint-invite" }>,
+  now: number,
+  generateToken: () => string,
+): CollabInvite {
+  const role: CollaborationMode = normalizeMode(message.role);
+  const maxUses =
+    Number.isSafeInteger(message.maxUses) && (message.maxUses as number) > 0
+      ? (message.maxUses as number)
+      : undefined;
+  return {
+    token: generateToken(),
+    role,
+    createdAt: now,
+    ...(maxUses !== undefined ? { maxUses } : {}),
+    useCount: 0,
+    revoked: false,
+  };
+}
+
+/** Filter an untrusted `lockedLayerIds` field to a clean string list. */
+export function normalizeLockedLayerIds(raw: unknown): string[] {
+  return Array.isArray(raw)
+    ? raw.filter((item: unknown): item is string => typeof item === "string")
+    : [];
+}
+
+/** Read the trimmed bearer token from an `Authorization` header, or `""`. */
+export function extractBearerToken(header: string | null | undefined): string {
+  if (!header) return "";
+  return header.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : "";
+}
+
+/**
+ * Authorize a host-only HTTP endpoint using `Authorization: Bearer <hostToken>`.
+ * Returns `401` when no bearer token is supplied (without revealing whether the
+ * session exists) and `403` when a token is supplied but does not match a
+ * non-empty stored host token.
+ */
+export function authorizeHostBearer(
+  storedHostToken: string | null | undefined,
+  authorizationHeader: string | null | undefined,
+): { ok: true } | { ok: false; status: 401 | 403; error: string } {
+  const clientToken = extractBearerToken(authorizationHeader);
+  if (!clientToken) {
+    return { ok: false, status: 401, error: "Unauthorized" };
+  }
+  if (!storedHostToken || !timingSafeEqual(storedHostToken, clientToken)) {
+    return { ok: false, status: 403, error: "Forbidden" };
+  }
+  return { ok: true };
+}
+
+// Session telemetry and snapshot response shapes
+
+export interface SessionCheckpointStats {
+  createdAt: number;
+  rev?: number;
+  baseBytes: number;
+  ySnapshotBytes: number;
+}
+
+export interface SessionDocumentStats {
+  baseBytes: number;
+  logBytes: number;
+  logEntries: number;
+  totalBytes: number;
+  compactionCount: number;
+  hasDocument: boolean;
+  checkpoint: SessionCheckpointStats | null;
+}
+
+export interface SessionPeerStats {
+  active: number;
+  hosts: number;
+  guests: number;
+  editors: number;
+  viewers: number;
+  crdt: number;
+  snapshot: number;
+}
+
+export interface SessionStats {
+  sessionId: string;
+  mode: CollaborationMode;
+  requireIdentity: boolean;
+  rev: number;
+  peers: SessionPeerStats;
+  document: SessionDocumentStats;
+  lockedLayerCount: number;
+  chatCount: number;
+  createdAt: number;
+  updatedAt: number;
+  expiresAt: number | null;
+}
+
+export interface BuildSessionStatsOptions {
+  sessionId: string;
+  mode: CollaborationMode;
+  requireIdentity: boolean;
+  rev: number;
+  participants: readonly Pick<SessionParticipant, "role" | "editOverride" | "crdt">[];
+  document: SessionDocumentStats;
+  lockedLayerCount: number;
+  chatCount: number;
+  createdAt: number;
+  updatedAt: number;
+  expiresAt: number | null;
+}
+
+/**
+ * Build the secret-free telemetry payload returned by `GET /sessions/:id/stats`
+ * across both the Cloudflare Worker and Node collaboration relays.
+ */
+export function buildSessionStats(options: BuildSessionStatsOptions): SessionStats {
+  let hosts = 0;
+  let guests = 0;
+  let editors = 0;
+  let viewers = 0;
+  let crdt = 0;
+  let snapshot = 0;
+  for (const participant of options.participants) {
+    if (participant.role === "host") hosts += 1;
+    else guests += 1;
+    if (participantCanEdit(participant, options.mode)) editors += 1;
+    else viewers += 1;
+    if (participant.crdt) crdt += 1;
+    else snapshot += 1;
+  }
+  return {
+    sessionId: options.sessionId,
+    mode: options.mode,
+    requireIdentity: options.requireIdentity,
+    rev: options.rev,
+    peers: {
+      active: options.participants.length,
+      hosts,
+      guests,
+      editors,
+      viewers,
+      crdt,
+      snapshot,
+    },
+    document: options.document,
+    lockedLayerCount: options.lockedLayerCount,
+    chatCount: options.chatCount,
+    createdAt: options.createdAt,
+    updatedAt: options.updatedAt,
+    expiresAt: options.expiresAt,
+  };
 }

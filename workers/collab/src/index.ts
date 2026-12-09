@@ -3,10 +3,12 @@
 // Relay for GeoLibre live-collaboration sessions. A thin router in front of the
 // CollabSession Durable Object:
 //
-//   POST /sessions          -> create a session, return its code + host token
-//   GET  /sessions/:id/ws   -> WebSocket upgrade into that session's actor
-//   GET  /sessions/:id/log  -> host-only session log (Authorization: Bearer)
-//   DELETE /sessions/:id/log -> host-only: clear the session log
+//   POST /sessions             -> create a session, return its code + host token
+//   GET  /sessions/:id/ws      -> WebSocket upgrade into that session's actor
+//   GET  /sessions/:id/log     -> host-only session log (Authorization: Bearer)
+//   DELETE /sessions/:id/log   -> host-only: clear the session log
+//   GET  /sessions/:id/snapshot -> host-only compact snapshot (JSON or binary)
+//   GET  /sessions/:id/stats   -> host-only lightweight session telemetry
 //
 // The session code namespaces the Durable Object (idFromName), so every
 // participant of a session lands on the same actor and gets fanned out to.
@@ -102,7 +104,7 @@ export default {
         const stub = env.COLLAB_SESSION.get(env.COLLAB_SESSION.idFromName(sessionId));
         const initRes = await stub.fetch("https://collab/init", {
           method: "POST",
-          body: JSON.stringify({ mode, hostToken, requireIdentity }),
+          body: JSON.stringify({ sessionId, mode, hostToken, requireIdentity }),
         });
         const initBody = (await initRes.json().catch(() => ({}))) as {
           alreadyInitialized?: boolean;
@@ -130,6 +132,33 @@ export default {
     if (logMatch && (request.method === "GET" || request.method === "DELETE")) {
       const stub = env.COLLAB_SESSION.get(env.COLLAB_SESSION.idFromName(logMatch[1]));
       const res = await stub.fetch(new Request("https://collab/log", request));
+      const headers = new Headers(res.headers);
+      for (const [key, value] of Object.entries(CORS_HEADERS)) headers.set(key, value);
+      return new Response(res.body, { status: res.status, headers });
+    }
+
+    // Host-only compact snapshot: GET returns JSON or binary Yjs state.
+    const snapshotMatch = url.pathname.match(/^\/sessions\/([^/]+)\/snapshot$/);
+    if (snapshotMatch && request.method === "GET") {
+      const sessionId = snapshotMatch[1];
+      const stub = env.COLLAB_SESSION.get(env.COLLAB_SESSION.idFromName(sessionId));
+      const internalUrl = new URL("https://collab/snapshot");
+      internalUrl.search = url.search;
+      internalUrl.searchParams.set("_sessionId", sessionId);
+      const res = await stub.fetch(new Request(internalUrl.toString(), request));
+      const headers = new Headers(res.headers);
+      for (const [key, value] of Object.entries(CORS_HEADERS)) headers.set(key, value);
+      return new Response(res.body, { status: res.status, headers });
+    }
+
+    // Host-only session telemetry: GET returns peer, doc, and checkpoint stats.
+    const statsMatch = url.pathname.match(/^\/sessions\/([^/]+)\/stats$/);
+    if (statsMatch && request.method === "GET") {
+      const sessionId = statsMatch[1];
+      const stub = env.COLLAB_SESSION.get(env.COLLAB_SESSION.idFromName(sessionId));
+      const internalUrl = new URL("https://collab/stats");
+      internalUrl.searchParams.set("_sessionId", sessionId);
+      const res = await stub.fetch(new Request(internalUrl.toString(), request));
       const headers = new Headers(res.headers);
       for (const [key, value] of Object.entries(CORS_HEADERS)) headers.set(key, value);
       return new Response(res.body, { status: res.status, headers });
