@@ -313,7 +313,7 @@ The sun position follows the NOAA solar calculator (within about 0.05° of NREL'
 | Tool | Description |
 | --- | --- |
 | **Band difference** | Compare one band of two dates: difference, percent change, ratio, or log ratio (dB), optionally thresholded into decrease / no change / increase classes. |
-| **NDVI change** | Compute NDVI for both dates from a sensor band preset and map the difference, or classify it into vegetation loss / stable / gain. |
+| **NDVI change** | Compute NDVI for both dates from a sensor band preset and map the difference, or classify it into vegetation loss / stable / gain. Each date is converted to reflectance first with its own scale and offset, which take the values listed under **Spectral index** above. Set them for each image's own product, because the dates can differ: in a Sentinel-2 pair where only the after scene is at processing baseline 04.00 or later, raw values move a stable pixel with red 0.05 and NIR 0.40 from NDVI 0.778 to 0.538, which the default threshold of 0.2 classifies as vegetation loss. A scale of 0.0001 for both dates, with an offset of -0.1 for the after date only, keeps it stable. |
 | **Transition matrix** | Cross-tabulate two land-cover rasters. The log shows the from/to matrix and the output codes each pixel as `from × 10ⁿ + to`. |
 
 **SAR** (browser only)

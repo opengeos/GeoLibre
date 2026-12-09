@@ -123,6 +123,129 @@ describe("change detection", () => {
     assert.equal(ok.raster.bands[0][0], 0);
   });
 
+  /** A Sentinel-2 stack [B2, B3, B4, B8, B11, B12] with values in red (B4) and NIR (B8) only. */
+  function sentinel2Stack(red: number[], nir: number[]): RasterData {
+    const empty = red.map(() => 0);
+    return makeRaster([empty, empty, red, nir, empty, empty], red.length, 1);
+  }
+
+  it("needs each date's reflectance offset when the dates span Sentinel-2 baseline 04.00", async () => {
+    // Before at processing baseline 03.xx (DN = 10000 x reflectance), after at
+    // 04.00 or later (DN = 10000 x reflectance + 1000). Pixel 0 is stable at red
+    // 0.05, NIR 0.40 (NDVI 0.778); pixel 1 loses vegetation (after: red 0.10,
+    // NIR 0.25, NDVI 0.429).
+    const before = sentinel2Stack([500, 500], [4000, 4000]);
+    const after = sentinel2Stack([1500, 2000], [5000, 3500]);
+    const params = { sensor: "sentinel2", output: "classified" };
+
+    // Raw values move the stable pixel from NDVI 0.778 to 0.538, past the 0.2 threshold.
+    const raw = ndviChange(before, after, { ...params, output: "difference" });
+    assert.ok(Math.abs(raw.raster.bands[0][0] - (3500 / 6500 - 3500 / 4500)) < 1e-6);
+    assert.deepEqual([...ndviChange(before, after, params).raster.bands[0]], [-1, -1]);
+
+    const reflectance = {
+      before_scale: 0.0001,
+      before_offset: 0,
+      after_scale: 0.0001,
+      after_offset: -0.1,
+    };
+    const diff = ndviChange(before, after, { ...params, ...reflectance, output: "difference" });
+    assert.ok(Math.abs(diff.raster.bands[0][0]) < 1e-6);
+    assert.ok(Math.abs(diff.raster.bands[0][1] - (0.15 / 0.35 - 0.35 / 0.45)) < 1e-6);
+    const cls = ndviChange(before, after, { ...params, ...reflectance });
+    assert.deepEqual([...cls.raster.bands[0]], [0, -1]);
+    const log = cls.messages.join("\n");
+    assert.match(log, /Reflectance: before = 0\.0001 × value, after = 0\.0001 × value - 0\.1\./);
+    assert.match(log, /Vegetation loss: 1 px, gain: 0 px, stable: 1 px/);
+
+    // The client dispatcher, which the dialog's browser run calls, passes them through.
+    const result = await runRasterToolClientAsync(
+      "ndvi-change",
+      { raster: before, rasters: { after_path: after } },
+      { ...params, ...reflectance },
+    );
+    assert.equal(result.kind, "raster");
+    if (result.kind !== "raster") return;
+    assert.deepEqual([...result.raster.bands[0]], [0, -1]);
+  });
+
+  it("leaves every pixel as it was with the default reflectance conversion", async () => {
+    // Raw values, reflectance, a zero sum, negative values and a sign flip.
+    const before = sentinel2Stack([0.1, 500, 0, 0.3, -0.02, 7, 3], [0.5, 4000, 0, 0.3, 0.01, 3, 1]);
+    const after = sentinel2Stack(
+      [0.4, 1500, 0.2, 0.1, 0.05, 2, 1],
+      [0.4, 5000, 0, 0.6, 0.02, 9, 3],
+    );
+    // NDVI change from the raw values, as computed before the conversion existed.
+    const rawNdvi = (r: number, n: number) => (n + r === 0 ? Number.NaN : (n - r) / (n + r));
+    const [r0, n0, r1, n1] = [before.bands[2], before.bands[3], after.bands[2], after.bands[3]];
+    const expected = [
+      ...Float32Array.from(r0, (_, i) => {
+        const d = rawNdvi(r1[i], n1[i]) - rawNdvi(r0[i], n0[i]);
+        return Number.isFinite(d) ? d : CHANGE_NODATA;
+      }),
+    ];
+
+    const params = { sensor: "sentinel2", output: "difference" };
+    for (const reflectance of [
+      {},
+      { before_scale: 1, before_offset: 0, after_scale: 1, after_offset: 0 },
+    ]) {
+      const out = ndviChange(before, after, { ...params, ...reflectance });
+      assert.deepEqual([...out.raster.bands[0]], expected);
+      assert.deepEqual(out.messages, ["NDVI bands: red 3, NIR 4."]);
+    }
+
+    // The tool's own defaults, and cleared fields, through the client dispatcher.
+    const tool = RASTER_TOOLS.find((t) => t.id === "ndvi-change")!;
+    const defaults = Object.fromEntries(tool.parameters.map((p) => [p.id, p.default]));
+    const cleared = { before_scale: "", before_offset: "", after_scale: "", after_offset: "" };
+    for (const form of [defaults, { ...defaults, ...cleared }]) {
+      const result = await runRasterToolClientAsync(
+        "ndvi-change",
+        { raster: before, rasters: { after_path: after } },
+        { ...form, output: "difference" },
+      );
+      assert.equal(result.kind, "raster");
+      if (result.kind !== "raster") return;
+      assert.deepEqual([...result.raster.bands[0]], expected);
+    }
+  });
+
+  it("keeps a pixel that is 0 in both bands NoData once an offset is set", () => {
+    // Pixel 0 is fill in a before raster saved without a NoData value. Converted,
+    // it would have an NDVI of 0 and read as a gain against the after raster.
+    const before = sentinel2Stack([0, 1500], [0, 5000]);
+    const after = sentinel2Stack([1500, 1500], [5000, 5000]);
+    const out = ndviChange(before, after, {
+      sensor: "sentinel2",
+      output: "classified",
+      before_scale: 0.0001,
+      before_offset: -0.1,
+      after_scale: 0.0001,
+      after_offset: -0.1,
+    });
+    assert.deepEqual([...out.raster.bands[0]], [CHANGE_NODATA, 0]);
+    assert.match(out.messages.join("\n"), /Vegetation loss: 0 px, gain: 0 px, stable: 1 px/);
+  });
+
+  it("rejects a reflectance scale at or below 0 and an offset that is not a number", () => {
+    const r = makeRaster([[1], [2]], 1, 1);
+    const params = { sensor: "custom", red: 1, nir: 2 };
+    assert.throws(
+      () => ndviChange(r, r, { ...params, after_scale: 0 }),
+      /after reflectance scale must be greater than 0/,
+    );
+    assert.throws(
+      () => ndviChange(r, r, { ...params, before_scale: -0.0001 }),
+      /before reflectance scale must be greater than 0/,
+    );
+    assert.throws(
+      () => ndviChange(r, r, { ...params, before_offset: Number.NaN }),
+      /before reflectance offset must be a number/,
+    );
+  });
+
   it("cross-tabulates a transition matrix and codes transitions", () => {
     const before = makeRaster([[1, 1, 2, 2, 3, 0]], 6, 1, { nodata: 0 });
     const after = makeRaster([[1, 2, 2, 3, 3, 1]], 6, 1);

@@ -888,6 +888,47 @@ export const ndviChangeTool: RasterTool = {
     },
     bandParam("red", "Red band number"),
     bandParam("nir", "NIR band number"),
+    // Each date has its own conversion because the two images can come from
+    // different products or processing baselines (see spectralIndexTool).
+    {
+      id: "before_scale",
+      label: "Before reflectance scale",
+      type: "number",
+      default: 1,
+      // Must stay > 0, as ndviChange requires.
+      min: 0.000001,
+      step: 0.0001,
+      description:
+        "Converts the before raster's pixel values to reflectance (0–1): reflectance = scale × value + offset. Leave at 1, with the offset at 0, for data already in reflectance. Raw Sentinel-2 L1C/L2A: 0.0001. Landsat Collection 2 Level-2: 0.0000275.",
+    },
+    {
+      id: "before_offset",
+      label: "Before reflectance offset",
+      type: "number",
+      default: 0,
+      step: 0.1,
+      description:
+        "Added after the scale, in reflectance units (set the scale too). It does not cancel in NDVI. Raw Sentinel-2 at processing baseline 04.00 or later (N0400 and up in the product name, which includes every scene acquired since 25 January 2022): -0.1; older baselines: 0. Landsat Collection 2 Level-2: -0.2.",
+    },
+    {
+      id: "after_scale",
+      label: "After reflectance scale",
+      type: "number",
+      default: 1,
+      min: 0.000001,
+      step: 0.0001,
+      description:
+        "Converts the after raster's pixel values to reflectance. Set it for the after image's own product, as for the before raster.",
+    },
+    {
+      id: "after_offset",
+      label: "After reflectance offset",
+      type: "number",
+      default: 0,
+      step: 0.1,
+      description:
+        "Set it for the after image's own product, as for the before raster. The two can differ (Sentinel-2 scenes on either side of processing baseline 04.00, for example), and then leaving them equal makes the shift alone read as vegetation change.",
+    },
     {
       id: "output",
       label: "Output",
