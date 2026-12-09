@@ -6,7 +6,10 @@ import {
   resolveReadableUrl,
   unsignedSourceUrl,
 } from "../packages/core/src/s3";
-import { createS3Connection, type S3Connection } from "../apps/geolibre-desktop/src/lib/s3-connections";
+import {
+  createS3Connection,
+  type S3Connection,
+} from "../apps/geolibre-desktop/src/lib/s3-connections";
 import { clearS3SignerCaches, createS3Signer } from "../apps/geolibre-desktop/src/lib/s3-signer";
 import { resolveCloudUrls } from "../apps/geolibre-desktop/src/lib/sql-cloud-urls";
 import {
@@ -164,10 +167,7 @@ describe("tauri-s3-media registration and revocation lifecycle", () => {
       },
       { platform: "windows", invokeFn },
     );
-    assert.equal(
-      registered.url,
-      `http://geolibre-s3.localhost/object/${SAMPLE_HANDLE}/dem.tif`,
-    );
+    assert.equal(registered.url, `http://geolibre-s3.localhost/object/${SAMPLE_HANDLE}/dem.tif`);
     assert.equal(registered.handle, SAMPLE_HANDLE);
     assert.equal(registered.region, "us-west-2");
 
@@ -275,7 +275,10 @@ describe("desktop S3 signer native protocol resolution and web fallback", () => 
 
     // explainS3ReadError never treats a native geolibre-s3 failure as a browser CORS error.
     const networkErr = new TypeError("Failed to fetch");
-    assert.equal(await explainS3ReadError("s3://private-geo/rasters/dem.tif", networkErr), networkErr);
+    assert.equal(
+      await explainS3ReadError("s3://private-geo/rasters/dem.tif", networkErr),
+      networkErr,
+    );
 
     // Invalidating the connection clears its native handles in Rust.
     signer.invalidateCredentials?.({ bucket: "private-geo" });
@@ -303,7 +306,10 @@ describe("desktop S3 signer native protocol resolution and web fallback", () => 
 
     const url = await resolveReadableUrl("s3://web-private/rasters/dem.tif");
     assert.equal(isNativeS3MediaUrl(url), false);
-    assert.match(url, /^https:\/\/web-private\.s3\.amazonaws\.com\/rasters\/dem\.tif\?.*X-Amz-Signature=/);
+    assert.match(
+      url,
+      /^https:\/\/web-private\.s3\.amazonaws\.com\/rasters\/dem\.tif\?.*X-Amz-Signature=/,
+    );
     assert.equal(unsignedSourceUrl(url), "s3://web-private/rasters/dem.tif");
   });
 });
