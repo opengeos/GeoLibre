@@ -210,13 +210,13 @@ def client_rate_limit_key(
 
 
 class BoundedAttemptTracker:
-    """Thread-safe sliding-window attempt tracker with deterministic bounded eviction.
+    """Thread-safe sliding-window attempt tracker with lockout-preserving eviction.
 
-    Each key tracks recent attempt timestamps within ``window_seconds``.
-    When inserting a new key at capacity (``max_keys``), expired keys are
-    evicted first; if the map is still above the target occupancy, the
-    least-recently-active keys are evicted in insertion order to free at
-    least a tenth of capacity.
+    Non-locked keys (fewer than ``max_failures`` attempts inside
+    ``window_seconds``) live in ``_attempts`` (bounded by ``max_keys``). Once a
+    key reaches ``max_failures`` attempts it moves to ``_locked`` (bounded by
+    ``max_locked_keys``) so spraying unrelated keys into ``_attempts`` can
+    neither reset live lockouts nor block unrelated legitimate projects.
     """
 
     def __init__(
@@ -225,13 +225,18 @@ class BoundedAttemptTracker:
         max_failures: int,
         window_seconds: float,
         max_keys: int = 4096,
+        max_locked_keys: int | None = None,
         clock: Callable[[], float] = time.monotonic,
     ):
         self._max_failures = max_failures
         self._window_seconds = window_seconds
         self._max_keys = max(1, max_keys)
+        self._max_locked_keys = max(
+            1, max_locked_keys if max_locked_keys is not None else self._max_keys * 4
+        )
         self._clock = clock
         self._attempts: dict[tuple[str, str], list[float]] = {}
+        self._locked: dict[tuple[str, str], list[float]] = {}
         self._lock = threading.Lock()
 
     def reserve(self, key: tuple[str, str]) -> float | None:
@@ -239,35 +244,78 @@ class BoundedAttemptTracker:
         stamp = self._clock()
         cutoff = stamp - self._window_seconds
         with self._lock:
-            existing = self._attempts.pop(key, None)
-            recent = [seen for seen in existing if seen > cutoff] if existing else []
-            if len(recent) >= self._max_failures:
-                self._attempts[key] = recent
-                return None
-            if len(self._attempts) >= self._max_keys:
-                self._evict(cutoff)
-            self._attempts[key] = [*recent, stamp]
+            locked = self._locked.pop(key, None)
+            if locked is not None:
+                recent = [seen for seen in locked if seen > cutoff]
+                if len(recent) >= self._max_failures:
+                    self._locked[key] = recent
+                    return None
+            else:
+                existing = self._attempts.pop(key, None)
+                recent = [seen for seen in existing if seen > cutoff] if existing else []
+                if len(recent) >= self._max_failures:
+                    self._store_locked(key, recent, cutoff)
+                    return None
+
+            updated = [*recent, stamp]
+            if len(updated) >= self._max_failures:
+                self._store_locked(key, updated, cutoff)
+            else:
+                if len(self._attempts) >= self._max_keys:
+                    self._evict_attempts(cutoff)
+                self._attempts[key] = updated
         return stamp
 
     def release(self, key: tuple[str, str], stamp: float) -> None:
         """Return a reserved attempt slot that was not a failure."""
         with self._lock:
             stamps = self._attempts.get(key)
-            if not stamps:
+            if stamps is not None:
+                if stamp in stamps:
+                    stamps.remove(stamp)
+                if not stamps:
+                    del self._attempts[key]
                 return
-            if stamp in stamps:
-                stamps.remove(stamp)
-            if not stamps:
-                del self._attempts[key]
+            locked = self._locked.get(key)
+            if locked is not None:
+                if stamp in locked:
+                    locked.remove(stamp)
+                if not locked:
+                    del self._locked[key]
+                elif len(locked) < self._max_failures:
+                    del self._locked[key]
+                    if len(self._attempts) < self._max_keys:
+                        self._attempts[key] = locked
 
-    def _evict(self, cutoff: float) -> None:
-        """Drop expired entries first, then oldest active entries. Caller holds lock."""
+    def _store_locked(self, key: tuple[str, str], stamps: list[float], cutoff: float) -> None:
+        """Record a locked key without evicting live lockouts unless _locked is full."""
+        if key not in self._locked and len(self._locked) >= self._max_locked_keys:
+            expired = [
+                other
+                for other, other_stamps in self._locked.items()
+                if len([seen for seen in other_stamps if seen > cutoff]) < self._max_failures
+            ]
+            for other in expired:
+                del self._locked[other]
+            if len(self._locked) >= self._max_locked_keys:
+                soonest = min(self._locked, key=lambda k: self._locked[k][0])
+                del self._locked[soonest]
+        self._locked[key] = stamps
+
+    def _evict_attempts(self, cutoff: float) -> None:
+        """Drop expired non-locked entries first, then oldest low-count entries."""
         stale_keys = [
             other for other, stamps in self._attempts.items() if not stamps or stamps[-1] <= cutoff
         ]
         for stale in stale_keys:
             del self._attempts[stale]
         target = self._max_keys - max(1, self._max_keys // 10)
+        overflow = len(self._attempts) - target
+        if overflow <= 0:
+            return
+        single_shot = [other for other, stamps in self._attempts.items() if len(stamps) == 1]
+        for key in single_shot[:overflow]:
+            del self._attempts[key]
         overflow = len(self._attempts) - target
         if overflow > 0:
             for oldest in list(islice(self._attempts, overflow)):

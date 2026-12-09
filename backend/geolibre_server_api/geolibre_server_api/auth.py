@@ -404,6 +404,7 @@ class AuthPrincipal:
     credential_id: str
     session_id: str | None
     authenticated_at: int
+    verified_authenticated_at: int | None = None
 
 
 class InsufficientScopeError(HTTPException):
@@ -629,7 +630,11 @@ def optional_principal(
             raise HTTPException(
                 401, "invalid or expired token", headers=bearer_challenge("invalid_token")
             )
-        authenticated_at = oauth_session.authenticated_at or oauth_session.created_at
+        authenticated_at = (
+            oauth_session.authenticated_at
+            if oauth_session.authenticated_at is not None
+            else oauth_session.created_at
+        )
         if credential_expired(
             effective_policy(session, account.id),
             authenticated_at=authenticated_at,
@@ -652,6 +657,7 @@ def optional_principal(
             credential_id=oauth_session.id,
             session_id=oauth_session.id,
             authenticated_at=authenticated_at,
+            verified_authenticated_at=oauth_session.authenticated_at,
         )
     token_row = session.get(Token, digest)
     if token_row is None:
@@ -703,6 +709,7 @@ def optional_principal(
         credential_id=digest,
         session_id=None,
         authenticated_at=token_created,
+        verified_authenticated_at=token_created,
     )
 
 
@@ -1996,7 +2003,6 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
         # rather than client-submitted form fields, so stripping or altering
         # hidden inputs cannot bypass step-up re-authentication.
         requested_max_age = interaction.requested_max_age
-        reauth_requested = requested_max_age is not None
 
         if decision == "sso":
             if identity is not None:
@@ -2014,12 +2020,12 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
                 fields.get("organization", "").strip().lower(),
                 now_ts,
                 proxy_user=proxy_user,
-                reauth=reauth_requested,
                 requested_max_age=requested_max_age,
             )
 
         if identity is not None:
-            # The trusted proxy already authenticated this user.
+            # The trusted proxy already authenticated this user, without an
+            # attested authentication timestamp (authenticated_at stays None).
             try:
                 account = oidc.resolve_proxy_account(session, identity, now_ts)
             except oidc.OidcError as exc:
@@ -2035,11 +2041,10 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
                     label,
                     DEACTIVATED_MESSAGE,
                     proxy_user=proxy_user,
-                    reauth=reauth_requested,
                     requested_max_age=requested_max_age,
                 )
             return _approve_interaction(
-                session, interaction, account.id, label, now_ts, authenticated_at=now_ts
+                session, interaction, account.id, label, now_ts, authenticated_at=None
             )
 
         # Credential verification: the same scrypt work and lockout/rotation
@@ -2057,7 +2062,6 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
                 label,
                 CONSENT_LOGIN_ERRORS[exc.code],
                 proxy_user=proxy_user,
-                reauth=reauth_requested,
                 requested_max_age=requested_max_age,
             )
         from geolibre_server_api.account_lifecycle import verify_account_mfa
@@ -2082,7 +2086,6 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
                 label,
                 mfa_message,
                 proxy_user=proxy_user,
-                reauth=reauth_requested,
                 requested_max_age=requested_max_age,
             )
         record_successful_login(session, account.id, now_ts, commit=False)
@@ -2100,7 +2103,6 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
         now_ts: int,
         *,
         proxy_user: str | None,
-        reauth: bool = False,
         requested_max_age: int | None = None,
     ) -> Response:
         """Redirect the browser to the named organization's identity provider."""
@@ -2120,7 +2122,6 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
                 label,
                 "Single sign-on is not configured for that organization",
                 proxy_user=proxy_user,
-                reauth=reauth,
                 requested_max_age=requested_max_age,
             )
         org_policy = session.get(OrganizationSecurityPolicy, provider.organization_id)
@@ -2129,7 +2130,7 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
             max_age = min(requested_max_age, policy_max_age)
         elif requested_max_age is not None:
             max_age = requested_max_age
-        elif reauth or interaction.scope == MANAGEMENT_SCOPE:
+        elif interaction.scope == MANAGEMENT_SCOPE:
             max_age = policy_max_age
         else:
             max_age = None
@@ -2170,7 +2171,6 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
         message: str,
         *,
         proxy_user: str | None,
-        reauth: bool = False,
         requested_max_age: int | None = None,
     ) -> HTMLResponse:
         """Re-render the consent form for this interaction with an error message."""
@@ -2187,7 +2187,7 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
                 message,
                 sso_available=sso_available,
                 proxy_user=proxy_user,
-                reauth=reauth,
+                reauth=requested_max_age is not None,
                 requested_max_age=requested_max_age,
             ),
             form_redirect_uri=interaction.redirect_uri,
@@ -2200,7 +2200,7 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
         account_id: str,
         label: str,
         now_ts: int,
-        authenticated_at: int,
+        authenticated_at: int | None,
     ) -> Response:
         """Approve a pending interaction for an authenticated account and mint the code."""
         code_value = secrets.token_urlsafe(32)
@@ -2356,7 +2356,7 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
         authenticated_at = (
             min(auth_time, now_ts)
             if isinstance(auth_time, int) and not isinstance(auth_time, bool)
-            else now_ts
+            else None
         )
         return _approve_interaction(
             session,
@@ -2553,7 +2553,11 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
         policy = effective_policy(session, oauth_session.account_id)
         if is_deactivated(session, oauth_session.account_id) or credential_expired(
             policy,
-            authenticated_at=oauth_session.authenticated_at or oauth_session.created_at,
+            authenticated_at=(
+                oauth_session.authenticated_at
+                if oauth_session.authenticated_at is not None
+                else oauth_session.created_at
+            ),
             last_activity_at=oauth_session.last_used_at or oauth_session.created_at,
             now_ts=now_ts,
         ):

@@ -545,7 +545,10 @@ def _require_recent_mfa_auth(session: Session, principal: AuthPrincipal, now_ts:
     )
     if org_reauth is not None:
         max_age = min(max_age, int(org_reauth))
-    if now_ts - principal.authenticated_at > max_age:
+    if (
+        principal.verified_authenticated_at is None
+        or now_ts - principal.verified_authenticated_at > max_age
+    ):
         raise HTTPException(
             401,
             "reauthentication_required",

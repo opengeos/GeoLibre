@@ -108,20 +108,50 @@ def postgresql_upgrade_statements() -> list[str]:
         WHERE role = 'owner' AND status = 'accepted'
         """,
         "ALTER TABLE oauth_authorization_codes ADD COLUMN IF NOT EXISTS authenticated_at INTEGER",
-        "ALTER TABLE oauth_authorization_codes ADD COLUMN IF NOT EXISTS requested_max_age INTEGER",
+        """
+        DO $$
+        DECLARE target_table regclass;
+        BEGIN
+          target_table := to_regclass('oauth_authorization_codes');
+          IF target_table IS NOT NULL AND NOT EXISTS (
+            SELECT 1
+            FROM pg_attribute
+            WHERE attrelid = target_table
+              AND attname = 'requested_max_age'
+              AND NOT attisdropped
+          ) THEN
+            EXECUTE format(
+              'ALTER TABLE %s ADD COLUMN requested_max_age INTEGER',
+              target_table
+            );
+            EXECUTE format(
+              'UPDATE %s SET consumed_at = EXTRACT(EPOCH FROM NOW())::INTEGER '
+              'WHERE approved_at IS NULL AND consumed_at IS NULL',
+              target_table
+            );
+          END IF;
+        END $$
+        """,
         "ALTER TABLE oauth_sessions ADD COLUMN IF NOT EXISTS authenticated_at INTEGER",
         "ALTER TABLE federated_identities ADD COLUMN IF NOT EXISTS claimed_username VARCHAR(255)",
         "ALTER TABLE federated_identities ADD COLUMN IF NOT EXISTS claimed_email VARCHAR(320)",
         """
         DO $$
+        DECLARE target_table regclass;
         BEGIN
-          IF EXISTS (
+          target_table := to_regclass('account_mfa_totp');
+          IF target_table IS NOT NULL AND EXISTS (
             SELECT 1
-            FROM information_schema.tables
-            WHERE table_schema = current_schema()
-              AND table_name = 'account_mfa_totp'
+            FROM pg_attribute
+            WHERE attrelid = target_table
+              AND attname = 'secret_b32'
+              AND NOT attisdropped
+              AND format_type(atttypid, atttypmod) <> 'text'
           ) THEN
-            ALTER TABLE account_mfa_totp ALTER COLUMN secret_b32 TYPE TEXT;
+            EXECUTE format(
+              'ALTER TABLE %s ALTER COLUMN secret_b32 TYPE TEXT',
+              target_table
+            );
           END IF;
         END $$
         """,
@@ -189,6 +219,16 @@ def upgrade_sqlite_schema(bind) -> None:
                 )
             if table_name == "projects" and "created_by_id" not in existing:
                 connection.execute(text("UPDATE projects SET created_by_id = owner_id"))
+            if table_name == "oauth_authorization_codes" and "requested_max_age" not in existing:
+                # Invalidate pending pre-upgrade consent interactions so none can
+                # resume without their original requested_max_age constraint.
+                connection.execute(
+                    text(
+                        "UPDATE oauth_authorization_codes "
+                        "SET consumed_at = CAST(strftime('%s', 'now') AS INTEGER) "
+                        "WHERE approved_at IS NULL AND consumed_at IS NULL"
+                    )
+                )
         if "projects" in tables:
             connection.execute(
                 text(

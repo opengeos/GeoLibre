@@ -2337,10 +2337,19 @@ def create_app(
         session.delete(share)
         session.commit()
 
-    # Serialize concurrent thumbnail object+metadata writes on SQLite (where
-    # SELECT ... FOR UPDATE is a no-op and read-to-write upgrades fail fast).
-    # PostgreSQL serializes per row via FOR NO KEY UPDATE below.
+    # Serialize concurrent thumbnail object+metadata writes within one process
+    # on SQLite (where SELECT ... FOR UPDATE is a no-op and read-to-write
+    # upgrades fail fast). Multi-worker deployments should use PostgreSQL (which
+    # serializes per row via FOR NO KEY UPDATE below) or run one SQLite worker.
     sqlite_thumbnail_lock = threading.Lock() if is_sqlite else None
+
+    def _require_active_account(db: Session, account_id: str) -> Account:
+        account = db.get(Account, account_id)
+        if account is None:
+            raise HTTPException(
+                401, "invalid or expired token", headers=bearer_challenge("invalid_token")
+            )
+        return account
 
     @app.put("/api/groups/{group_id}/thumbnail", status_code=204)
     async def put_group_thumbnail(
@@ -2356,11 +2365,7 @@ def create_app(
 
         def _verify_group_access() -> str:
             with sessions() as db:
-                account = db.get(Account, account_id)
-                if account is None:
-                    raise HTTPException(
-                        401, "invalid or expired token", headers=bearer_challenge("invalid_token")
-                    )
+                account = _require_active_account(db, account_id)
                 group = require_group_manager(db, group_id, account)
                 return group.id
 
@@ -2381,11 +2386,7 @@ def create_app(
             # the asyncio loop or sharing a Session across threads.
             lock_ctx = sqlite_thumbnail_lock if sqlite_thumbnail_lock is not None else nullcontext()
             with lock_ctx, sessions() as db:
-                account = db.get(Account, account_id)
-                if account is None:
-                    raise HTTPException(
-                        401, "invalid or expired token", headers=bearer_challenge("invalid_token")
-                    )
+                account = _require_active_account(db, account_id)
                 group = db.scalar(
                     select(Group)
                     .where(Group.id == verified_group_id)
@@ -3417,11 +3418,7 @@ def create_app(
 
         def _verify_project_access() -> str:
             with sessions() as db:
-                account = db.get(Account, account_id)
-                if account is None:
-                    raise HTTPException(
-                        401, "invalid or expired token", headers=bearer_challenge("invalid_token")
-                    )
+                account = _require_active_account(db, account_id)
                 project = db.get(Project, project_id)
                 if project is None:
                     raise HTTPException(404, "project not found")
@@ -3452,11 +3449,7 @@ def create_app(
             # the asyncio loop or sharing a Session across threads.
             lock_ctx = sqlite_thumbnail_lock if sqlite_thumbnail_lock is not None else nullcontext()
             with lock_ctx, sessions() as db:
-                account = db.get(Account, account_id)
-                if account is None:
-                    raise HTTPException(
-                        401, "invalid or expired token", headers=bearer_challenge("invalid_token")
-                    )
+                account = _require_active_account(db, account_id)
                 project = db.scalar(
                     select(Project)
                     .where(Project.id == verified_project_id)

@@ -272,31 +272,43 @@ def reencrypt_stored_secrets(connection: Connection, table, column, pk_column=No
         return 0
     primary, every = ciphers
     rewritten = 0
-    for row_id, value in rows:
-        if is_encrypted(value):
-            try:
-                token = value[len(CIPHERTEXT_PREFIX) :].encode("ascii")
+    for row_id, initial_value in rows:
+        value = initial_value
+        for _attempt in range(3):
+            if value is None:
+                break
+            if is_encrypted(value):
                 try:
-                    primary.decrypt(token)
-                    continue
-                except InvalidToken:
-                    pass
-                plaintext = every.decrypt(token)
-            except (InvalidToken, UnicodeError) as exc:
-                raise SecretKeyError(
-                    f"a stored secret cannot be decrypted with any key in {SECRET_KEYS_ENV} "
-                    f"for {table.name} row {row_id!r}. Restore the original key for "
-                    "ciphertext. If this is a legacy plaintext credential using the "
-                    "reserved prefix, re-enter the credential encrypted under the "
-                    "configured key before retrying; see the server API recovery guide."
-                ) from exc
-        else:
-            plaintext = value.encode("utf-8")
-        new_value = CIPHERTEXT_PREFIX + primary.encrypt(plaintext).decode("ascii")
-        connection.execute(
-            update(table).where(key_col == row_id).values({column.name: literal(new_value, Text)})
-        )
-        rewritten += 1
+                    token = value[len(CIPHERTEXT_PREFIX) :].encode("ascii")
+                    try:
+                        primary.decrypt(token)
+                        break
+                    except InvalidToken:
+                        pass
+                    plaintext = every.decrypt(token)
+                except (InvalidToken, UnicodeError) as exc:
+                    raise SecretKeyError(
+                        f"a stored secret cannot be decrypted with any key in {SECRET_KEYS_ENV} "
+                        f"for {table.name} row {row_id!r}. Restore the original key for "
+                        "ciphertext. If this is a legacy plaintext credential using the "
+                        "reserved prefix, re-enter the credential encrypted under the "
+                        "configured key before retrying; see the server API recovery guide."
+                    ) from exc
+            else:
+                plaintext = value.encode("utf-8")
+            new_value = CIPHERTEXT_PREFIX + primary.encrypt(plaintext).decode("ascii")
+            # Match both primary key and raw stored value so concurrent writers
+            # on SQLite (where FOR UPDATE is a no-op) are never overwritten with
+            # an older secret during startup key rotation.
+            result = connection.execute(
+                update(table)
+                .where(key_col == row_id, type_coerce(column, Text) == literal(value, Text))
+                .values({column.name: literal(new_value, Text)})
+            )
+            if result.rowcount == 1:
+                rewritten += 1
+                break
+            value = connection.scalar(select(type_coerce(column, Text)).where(key_col == row_id))
     if rewritten:
         logger.info("encrypted or re-keyed %d stored secret(s)", rewritten)
     return rewritten

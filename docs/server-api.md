@@ -102,11 +102,14 @@ Deployment protections remain the operator's responsibility:
   application workers entirely.
 - **The secret encryption key.** Set `GEOLIBRE_SECRET_KEYS` (comma-separated
   Fernet keys; see `backend/geolibre_server_api/README.md`) before configuring
-  organization single sign-on, including with the default localhost public URL.
-  Store it apart from the database and its backups; losing it means re-entering every
-  identity provider's client secret. An explicit
-  `GEOLIBRE_ALLOW_PLAINTEXT_SECRETS=1` opt-out is available only for loopback
-  development servers that are not publicly reachable.
+  organization single sign-on or upgrading a server that has account TOTP MFA
+  enrollments (including running `alembic upgrade head`), even with the default
+  localhost public URL. Store it apart from the database and its backups; losing
+  it means re-entering every identity provider's client secret and re-enrolling
+  TOTP MFA. Note that downgrading Alembic revision `0006_security_policy_upgrades`
+  decrypts stored TOTP seeds back to plaintext at rest so older server releases
+  can read them. An explicit `GEOLIBRE_ALLOW_PLAINTEXT_SECRETS=1` opt-out is
+  available only for loopback development servers that are not publicly reachable.
 - **Database pooling and schema migrations.** For PostgreSQL and other
   non-SQLite databases, the SQLAlchemy pool defaults to `GEOLIBRE_DB_POOL_SIZE=10`,
   `GEOLIBRE_DB_MAX_OVERFLOW=20` (up to 30 connections per worker process), and
@@ -560,18 +563,37 @@ duration. Password length is never below 8.
 ### `POST /api/account/password`
 
 Unauthenticated. Body:
-`{"username":"ada","currentPassword":"...","newPassword":"..."}` (new password
-up to 1024 characters). Works even when the current password has expired.
+`{"username":"ada","currentPassword":"...","newPassword":"...","totpCode":"..."}`
+(new password up to 1024 characters; `totpCode` is optional unless TOTP MFA is
+enabled on the account, in which case a current 6-digit TOTP code or single-use
+backup code is required). Works even when the current password has expired.
 Response: `204`.
 
 | Status | `error` |
 | --- | --- |
 | 401 | `invalid username or password` |
 | 401 | `account temporarily locked` |
+| 401 | `mfa_required` |
+| 401 | `invalid_mfa_code` |
 | 403 | `single sign-on required` |
 | 422 | `new password must differ from the current password` |
 | 422 | `password must be at least <n> characters` |
 | 422 | `password must use at least <n> of: lowercase, uppercase, digits, symbols` |
+
+### Account TOTP MFA (`/api/account/mfa/totp`)
+
+- `GET /api/account/mfa/totp` returns the caller's TOTP status (`enabled`,
+  `confirmedAt`, `backupCodesRemaining`).
+- `POST /api/account/mfa/totp/enroll`, `POST /api/account/mfa/totp/confirm`,
+  and `DELETE /api/account/mfa/totp` require a token holding `write:projects`
+  or `manage:sessions` plus a verified authentication timestamp within 5 minutes
+  (tightened to the organization's `adminReauthSeconds` for organization
+  administrators); stale or unattested credentials receive `401
+  {"error":"reauthentication_required"}` with `WWW-Authenticate: Bearer
+  error="insufficient_user_authentication", max_age="<seconds>"`.
+- `POST /api/account/mfa/totp/enroll` returns `503` when `GEOLIBRE_SECRET_KEYS`
+  is required but not configured. Stored TOTP secrets are encrypted at rest with
+  Fernet under `GEOLIBRE_SECRET_KEYS`.
 
 ### Organization identity provider
 

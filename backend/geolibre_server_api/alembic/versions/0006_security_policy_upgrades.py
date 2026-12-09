@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from collections.abc import Sequence
 
 import sqlalchemy as sa
@@ -50,6 +51,16 @@ def _column_names(inspector, table_name: str) -> set[str]:
 
 def _alter_mfa_secret_column(bind, target_type: sa.types.TypeEngine) -> None:
     if bind.dialect.name == "sqlite":
+        inspector = sa.inspect(bind)
+        col = next(
+            (c for c in inspector.get_columns("account_mfa_totp") if c["name"] == "secret_b32"),
+            None,
+        )
+        if col is not None and isinstance(col["type"], type(target_type)):
+            if not isinstance(target_type, sa.String) or (
+                getattr(col["type"], "length", None) == target_type.length
+            ):
+                return
         with op.batch_alter_table("account_mfa_totp") as batch_op:
             batch_op.alter_column(
                 "secret_b32",
@@ -65,6 +76,53 @@ def _alter_mfa_secret_column(bind, target_type: sa.types.TypeEngine) -> None:
         )
 
 
+def _validate_existing_mfa_secrets(bind) -> None:
+    """Validate key configuration and decryptability before executing any DDL.
+
+    Checking every existing ciphertext row up front guarantees a rejected
+    upgrade (missing or wrong key) leaves SQLite tables untouched so the
+    operator can fix ``GEOLIBRE_SECRET_KEYS`` and retry cleanly.
+    """
+    ciphers = secret_ciphers()
+    rows = bind.execute(
+        sa.select(_mfa_totp.c.account_id, _mfa_totp.c.secret_b32).where(
+            _mfa_totp.c.secret_b32.is_not(None)
+        )
+    ).all()
+    if not rows:
+        return
+    if ciphers is None:
+        if any(is_encrypted(value) for _account_id, value in rows):
+            raise SecretKeyError(
+                f"encrypted secrets are stored but {SECRET_KEYS_ENV} is not set; "
+                "restore the key the database was written with"
+            )
+        public_url = os.getenv("GEOLIBRE_PUBLIC_URL", "http://localhost:8000")
+        plaintext_allowed = not is_production_url(public_url) and plaintext_secrets_enabled()
+        if not plaintext_allowed:
+            raise SecretKeyError(
+                f"set {SECRET_KEYS_ENV} before upgrading: {len(rows)} account TOTP MFA "
+                "secret(s) would stay unencrypted. Only loopback development may "
+                "opt out with GEOLIBRE_ALLOW_PLAINTEXT_SECRETS=1"
+            )
+        logger.warning(
+            "%s is not set; leaving %d development account TOTP MFA secret(s) unencrypted",
+            SECRET_KEYS_ENV,
+            len(rows),
+        )
+        return
+    for account_id, value in rows:
+        if is_encrypted(value):
+            try:
+                decrypt_secret(value)
+            except SecretKeyError as exc:
+                raise SecretKeyError(
+                    f"a stored secret cannot be decrypted with any key in {SECRET_KEYS_ENV} "
+                    f"for account_mfa_totp row {account_id!r}. Restore the original key "
+                    "before retrying the migration."
+                ) from exc
+
+
 def upgrade() -> None:
     """Widen and encrypt TOTP secrets and add oauth_authorization_codes.requested_max_age."""
     if context.is_offline_mode():
@@ -76,34 +134,24 @@ def upgrade() -> None:
     inspector = sa.inspect(bind)
     has_mfa_table = inspector.has_table("account_mfa_totp")
 
-    # Validate encryption keys before executing any DDL so a rejected upgrade
-    # leaves the database untouched on non-transactional SQLite DDL backends.
-    if has_mfa_table and secret_ciphers() is None:
-        stored = bind.scalar(
-            sa.select(sa.func.count())
-            .select_from(_mfa_totp)
-            .where(_mfa_totp.c.secret_b32.is_not(None))
-        )
-        public_url = os.getenv("GEOLIBRE_PUBLIC_URL", "http://localhost:8000")
-        plaintext_allowed = not is_production_url(public_url) and plaintext_secrets_enabled()
-        if stored and not plaintext_allowed:
-            raise SecretKeyError(
-                f"set {SECRET_KEYS_ENV} before upgrading: {stored} account TOTP MFA "
-                "secret(s) would stay unencrypted. Only loopback development may "
-                "opt out with GEOLIBRE_ALLOW_PLAINTEXT_SECRETS=1"
-            )
-        if stored:
-            logger.warning(
-                "%s is not set; leaving %d development account TOTP MFA secret(s) unencrypted",
-                SECRET_KEYS_ENV,
-                stored,
-            )
+    if has_mfa_table:
+        _validate_existing_mfa_secrets(bind)
 
     if inspector.has_table("oauth_authorization_codes"):
         if "requested_max_age" not in _column_names(inspector, "oauth_authorization_codes"):
             op.add_column(
                 "oauth_authorization_codes",
                 sa.Column("requested_max_age", sa.Integer(), nullable=True),
+            )
+            # Invalidate pending pre-upgrade consent interactions so none can
+            # resume without their original requested_max_age constraint.
+            bind.execute(
+                sa.text(
+                    "UPDATE oauth_authorization_codes "
+                    "SET consumed_at = :now_ts "
+                    "WHERE approved_at IS NULL AND consumed_at IS NULL"
+                ),
+                {"now_ts": int(time.time())},
             )
 
     if not has_mfa_table:
@@ -119,7 +167,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Decrypt TOTP secrets back to plaintext and drop requested_max_age."""
+    """Decrypt TOTP secrets back to plaintext and drop requested_max_age.
+
+    Warning: downgrading decrypts every ``account_mfa_totp.secret_b32`` value
+    and stores it as unencrypted plaintext at rest so older server releases can
+    read existing MFA enrollments.
+    """
     if context.is_offline_mode():
         raise SecretKeyError(
             "account TOTP MFA secret decryption requires an online migration; "

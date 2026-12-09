@@ -714,3 +714,250 @@ def test_concurrent_put_thumbnail_uploads_keep_bytes_and_type_consistent(client)
     assert fetched.status_code == 200
     expected = dict(payloads)[fetched.headers["content-type"]]
     assert fetched.content == expected
+
+
+# ---------------------------------------------------------------------------
+# 6. Review-feedback regression tests
+# ---------------------------------------------------------------------------
+
+
+def test_bounded_attempt_tracker_preserves_live_lockouts_under_spray():
+    now_value = 100.0
+    tracker = BoundedAttemptTracker(
+        max_failures=10,
+        window_seconds=300.0,
+        max_keys=10,
+        clock=lambda: now_value,
+    )
+    target = ("target-proj", "2001:db8::/64")
+
+    # Fill 10 failures on target key -> locked.
+    for _ in range(10):
+        now_value += 1.0
+        assert tracker.reserve(target) is not None
+    assert tracker.reserve(target) is None
+
+    # Spray 50 distinct unrelated keys: unrelated attempts still succeed,
+    # _attempts stays bounded, and the live lockout on target is never evicted.
+    for idx in range(50):
+        now_value += 0.5
+        assert tracker.reserve((f"spray-{idx}", f"198.51.100.{idx % 250}")) is not None
+        assert len(tracker._attempts) <= 10
+    assert tracker.reserve(target) is None
+
+    # Releasing a 10th attempt (e.g., right password on attempt 10) restores non-locked state.
+    other = ("other-proj", "203.0.113.5")
+    for _ in range(9):
+        assert tracker.reserve(other) is not None
+    tenth = tracker.reserve(other)
+    assert tenth is not None
+    assert other in tracker._locked
+    tracker.release(other, tenth)
+    assert other not in tracker._locked
+    assert len(tracker._attempts[other]) == 9
+
+
+def test_mfa_mutations_reject_unattested_sso_and_proxy_sessions(
+    tmp_path, monkeypatch, fake_idp, clock
+):
+    from conftest import OAUTH_CLIENTS
+    from helpers import approve, sso_sign_in
+
+    monkeypatch.setenv("GEOLIBRE_OAUTH_CLIENTS", json.dumps(OAUTH_CLIENTS))
+    monkeypatch.setenv("GEOLIBRE_TRUSTED_PROXIES", "10.0.0.0/8")
+    monkeypatch.setenv("GEOLIBRE_PROXY_AUTH", "true")
+    app = _make_app(
+        tmp_path / "mfa-attest", PUBLIC_URL, clock=clock.now, oidc_transport=fake_idp.transport
+    )
+    try:
+        with TestClient(app, base_url=PUBLIC_URL) as client:
+            admin = admin_token(client)
+            org_id = create_org(client, admin)
+            assert configure_idp(client, admin, org_id).status_code == 200
+
+            # OIDC SSO omitting auth_time has no verified auth timestamp -> 401 reauth.
+            no_auth_claims = fake_idp.base_claims("u-no-at", preferred_username="noat")
+            cb, verifier = sso_sign_in(
+                client, fake_idp, "acme", no_auth_claims, scope="write:projects"
+            )
+            assert cb.status_code == 303
+            ex = exchange_code(client, redirect_params(cb)["code"], verifier=verifier)
+            assert ex.status_code == 200
+            sso_tok = ex.json()["access_token"]
+            denied = client.post("/api/account/mfa/totp/enroll", headers=auth(sso_tok))
+            assert denied.status_code == 401
+            assert denied.json() == {"error": "reauthentication_required"}
+
+            # OIDC SSO WITH a fresh attested auth_time succeeds.
+            at_claims = fake_idp.base_claims("u-no-at", preferred_username="noat")
+            at_claims["auth_time"] = clock.now()
+            cb2, verifier2 = sso_sign_in(
+                client, fake_idp, "acme", at_claims, scope="write:projects"
+            )
+            assert cb2.status_code == 303
+            ex2 = exchange_code(client, redirect_params(cb2)["code"], verifier=verifier2)
+            assert ex2.status_code == 200
+            assert (
+                client.post(
+                    "/api/account/mfa/totp/enroll", headers=auth(ex2.json()["access_token"])
+                ).status_code
+                == 201
+            )
+
+        # Trusted proxy sign-in has no attested auth timestamp -> 401 reauth for MFA.
+        proxy_headers = {"Remote-User": "grace@example.org", "Remote-Email": "grace@example.org"}
+        with TestClient(
+            app, base_url=PUBLIC_URL, client=("10.0.0.5", 5000), headers=proxy_headers
+        ) as proxy:
+            _, verifier_p, interaction_p, csrf_p = start_authorize(proxy, scope="write:projects")
+            approved = approve(proxy, interaction_p, csrf_p, username="", password="")
+            assert approved.status_code == 303
+            ex_p = exchange_code(proxy, redirect_params(approved)["code"], verifier=verifier_p)
+            assert ex_p.status_code == 200
+            proxy_denied = proxy.post(
+                "/api/account/mfa/totp/enroll", headers=auth(ex_p.json()["access_token"])
+            )
+            assert proxy_denied.status_code == 401
+            assert proxy_denied.json() == {"error": "reauthentication_required"}
+    finally:
+        app.state.engine.dispose()
+
+
+def test_alembic_0006_wrong_key_retry_and_pending_interaction_invalidation(tmp_path, monkeypatch):
+    from geolibre_server_api.secret_crypto import encrypt_secret
+
+    db_url = f"sqlite:///{tmp_path / 'retry-0006.db'}"
+    monkeypatch.setenv("GEOLIBRE_DATABASE_URL", db_url)
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.set_main_option("sqlalchemy.url", db_url)
+    command.upgrade(cfg, "0005_group_deployment_policies")
+
+    secret_plain = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+    encrypted_under_test_key = encrypt_secret(secret_plain)
+    engine = create_engine(db_url)
+    try:
+        with engine.begin() as conn:
+            cols = {c["name"] for c in inspect(conn).get_columns("oauth_authorization_codes")}
+            if "requested_max_age" in cols:
+                conn.execute(
+                    text("ALTER TABLE oauth_authorization_codes DROP COLUMN requested_max_age")
+                )
+            conn.execute(
+                text(
+                    "INSERT INTO accounts (id, username, email, password_hash, created_at) "
+                    "VALUES ('acc-r', 'retryuser', 'retry@example.com', 'scrypt$00$00', "
+                    "'2026-01-01T00:00:00Z')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO account_mfa_totp "
+                    "(account_id, secret_b32, enabled, backup_code_hashes_json, created_at) "
+                    "VALUES ('acc-r', :sec, 1, '[]', 1700000000)"
+                ),
+                {"sec": encrypted_under_test_key},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO oauth_authorization_codes "
+                    "(id, client_id, redirect_uri, scope, code_challenge, state, csrf_digest, "
+                    "label, interaction_expires_at) "
+                    "VALUES ('pending-1', 'geolibre-web', "
+                    "'https://share.example/oauth-callback.html', "
+                    "'read:projects', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', "
+                    "'state1234567890123', 'csrf', 'Test', 9999999999)"
+                )
+            )
+    finally:
+        engine.dispose()
+
+    # Running 0006 with a wrong key fails preflight before DDL, leaving no _alembic_tmp table.
+    wrong_key = Fernet.generate_key().decode()
+    monkeypatch.setenv("GEOLIBRE_SECRET_KEYS", wrong_key)
+    with pytest.raises(SecretKeyError, match="cannot be decrypted"):
+        command.upgrade(cfg, "head")
+
+    engine = create_engine(db_url)
+    try:
+        tables = set(inspect(engine).get_table_names())
+        assert "_alembic_tmp_account_mfa_totp" not in tables
+    finally:
+        engine.dispose()
+
+    # Retrying with the correct key succeeds and invalidates the pre-upgrade pending row.
+    monkeypatch.setenv("GEOLIBRE_SECRET_KEYS", TEST_SECRET_KEY)
+    command.upgrade(cfg, "head")
+    engine = create_engine(db_url)
+    try:
+        with engine.connect() as conn:
+            consumed = conn.scalar(
+                text("SELECT consumed_at FROM oauth_authorization_codes WHERE id = 'pending-1'")
+            )
+            assert consumed is not None
+    finally:
+        engine.dispose()
+
+
+def test_reencrypt_stored_secrets_does_not_overwrite_concurrent_totp_update(tmp_path, monkeypatch):
+    from geolibre_server_api.account_lifecycle import AccountMfaTotp
+    from geolibre_server_api.secret_crypto import encrypt_secret, reencrypt_stored_secrets
+
+    db_url = f"sqlite:///{tmp_path / 'cas-rotate.db'}"
+    clock = _Clock()
+    app = create_app(db_url, public_url=PUBLIC_URL, clock=clock.now)
+    with TestClient(app, base_url=PUBLIC_URL) as client:
+        token = account(client, "alice")
+        old_secret, _ = _enroll_and_confirm_mfa(client, auth(token), clock)
+    app.state.engine.dispose()
+
+    new_key = Fernet.generate_key().decode()
+    monkeypatch.setenv("GEOLIBRE_SECRET_KEYS", f"{new_key},{TEST_SECRET_KEY}")
+    replacement_secret = "NB2HI4DTHIXS653XO4XHS33VO2LWC==="
+    replacement_ciphertext = encrypt_secret(replacement_secret)
+
+    # Simulate another worker replacing secret_b32 under new_key after the initial SELECT
+    # and right before reencrypt_stored_secrets executes its conditional UPDATE.
+    engine = create_engine(db_url)
+    writer_engine = create_engine(db_url)
+    injected = {"done": False}
+
+    def _inject_concurrent_write(_conn, _cursor, statement, _params, _ctx, _many):
+        if not injected["done"] and statement.lstrip().upper().startswith(
+            "UPDATE ACCOUNT_MFA_TOTP"
+        ):
+            injected["done"] = True
+            with writer_engine.begin() as other_conn:
+                other_conn.execute(
+                    text("UPDATE account_mfa_totp SET secret_b32 = :s"),
+                    {"s": replacement_ciphertext},
+                )
+
+    event.listen(engine, "before_cursor_execute", _inject_concurrent_write)
+    try:
+        with engine.begin() as connection:
+            rewritten = reencrypt_stored_secrets(
+                connection,
+                AccountMfaTotp.__table__,
+                AccountMfaTotp.__table__.c.secret_b32,
+                pk_column=AccountMfaTotp.__table__.c.account_id,
+            )
+        assert injected["done"] is True
+        assert rewritten == 0
+        (stored,) = _raw_mfa_secrets(db_url)
+        assert stored == replacement_ciphertext
+        assert decrypt_secret(stored) == replacement_secret
+        assert decrypt_secret(stored) != old_secret
+    finally:
+        event.remove(engine, "before_cursor_execute", _inject_concurrent_write)
+        writer_engine.dispose()
+        engine.dispose()
+
+
+def test_postgresql_upgrade_statements_guard_totp_and_pending_oauth():
+    from geolibre_server_api.db_migrations import postgresql_upgrade_statements
+
+    joined = "\n".join(postgresql_upgrade_statements())
+    assert "to_regclass('account_mfa_totp')" in joined
+    assert "format_type(atttypid, atttypmod) <> 'text'" in joined
+    assert "to_regclass('oauth_authorization_codes')" in joined
+    assert "WHERE approved_at IS NULL AND consumed_at IS NULL" in joined
