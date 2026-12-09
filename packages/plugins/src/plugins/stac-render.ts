@@ -227,6 +227,38 @@ function bandCountOf(formula: unknown): number {
   return formulaNames(formula).length;
 }
 
+/**
+ * Normalizes a WGS84 bounding box into RFC 7946 form (`west` and `east` in `[-180, 180]`, with
+ * `west > east` marking a box that crosses the antimeridian), or null when the box is invalid.
+ * Accepts both advertised RFC 7946 boxes (such as `[177, -20, -178, -16]`) and geometry-derived
+ * unwrapped boxes (such as `[177, -20, 182, -16]`).
+ */
+export function normalizeBbox(
+  bbox: readonly [number, number, number, number],
+): [number, number, number, number] | null {
+  const [west, south, east, north] = bbox;
+  if (
+    !finiteIn(west, -360, 360) ||
+    !finiteIn(east, -360, 540) ||
+    !finiteIn(south, -90, 90) ||
+    !finiteIn(north, -90, 90) ||
+    south > north
+  ) {
+    return null;
+  }
+  if (west >= -180 && west <= 180 && east >= -180 && east <= 180) {
+    return [west, south, east, north];
+  }
+  if (east < west) return null;
+  const span = east - west;
+  if (span >= 360) return [-180, south, 180, north];
+  const normWest = ((((west + 180) % 360) + 360) % 360) - 180;
+  const normEast = normWest + span;
+  return normEast <= 180
+    ? [normWest, south, normEast, north]
+    : [normWest, south, normEast - 360, north];
+}
+
 /** Reads the scenes under a mosaic's top scene, or null when any is not valid. */
 function parseUnder(value: unknown, bandCount: number): MosaicScene[] | null {
   if (!Array.isArray(value) || value.length > MAX_MOSAIC_UNDER) return null;
@@ -235,20 +267,12 @@ function parseUnder(value: unknown, bandCount: number): MosaicScene[] | null {
     if (typeof entry !== "object" || entry === null) return null;
     const { bbox, bands } = entry as { bbox?: unknown; bands?: unknown };
     if (!Array.isArray(bbox) || bbox.length !== 4) return null;
-    const [west, south, east, north] = bbox;
-    if (
-      !finiteIn(west, -180, 180) ||
-      !finiteIn(east, -180, 180) ||
-      !finiteIn(south, -90, 90) ||
-      !finiteIn(north, -90, 90) ||
-      west > east ||
-      south > north
-    ) {
-      return null;
-    }
+    if (bbox.some((coord) => typeof coord !== "number")) return null;
+    const normalized = normalizeBbox(bbox as [number, number, number, number]);
+    if (!normalized) return null;
     const parsed = parseBands(bands);
     if (!parsed || parsed.length !== bandCount) return null;
-    scenes.push({ bbox: [west, south, east, north], bands: parsed });
+    scenes.push({ bbox: normalized, bands: parsed });
   }
   return scenes;
 }
@@ -466,9 +490,9 @@ interface BandDataset {
   bitsPerSample: number;
 }
 
-/** Open band files, by URL. */
+/** Open band files, by URL (LRU). Sized to hold a full 25-scene RGB mosaic without thrashing. */
 const bandCache = new Map<string, Promise<BandDataset>>();
-const BAND_CACHE_MAX = 48;
+const BAND_CACHE_MAX = 128;
 
 /** The proj4 definition of a file's CRS from its geokeys, or null when it cannot be resolved. */
 async function projectionOf(geoKeys: Record<string, unknown> | undefined): Promise<string | null> {
@@ -499,37 +523,40 @@ function isImagery(image: GeoTIFFImage): boolean {
 /** Opens a band's file once per address and describes it. */
 function openBand(url: string): Promise<BandDataset> {
   let cached = bandCache.get(url);
-  if (!cached) {
-    cached = (async () => {
-      const tiff = await fromUrl(url);
-      const count = await tiff.getImageCount();
-      const pages: GeoTIFFImage[] = [];
-      for (let i = 0; i < Math.min(count, 16); i++) pages.push(await tiff.getImage(i));
-      const images = pages.filter(isImagery);
-      const full = images[0];
-      if (!full) throw new Error("This file has no image to read.");
-      const [resX, resY] = full.getResolution();
-      const [originX, originY] = full.getOrigin();
-      const crs = await projectionOf(full.getGeoKeys() ?? undefined);
-      if (!crs) throw new Error("This file's projection could not be read.");
-      return {
-        tiff,
-        images,
-        resX: images.map((image) => (Math.abs(resX) * full.getWidth()) / image.getWidth()),
-        resY: images.map((image) => (Math.abs(resY) * full.getHeight()) / image.getHeight()),
-        originX,
-        originY,
-        crs,
-        nodata: full.getGDALNoData(),
-        bitsPerSample: full.getBitsPerSample(0),
-      };
-    })();
+  if (cached) {
+    bandCache.delete(url);
     bandCache.set(url, cached);
-    cached.catch(() => bandCache.delete(url));
-    if (bandCache.size > BAND_CACHE_MAX) {
-      const oldest = bandCache.keys().next().value;
-      if (oldest !== undefined) bandCache.delete(oldest);
-    }
+    return cached;
+  }
+  cached = (async () => {
+    const tiff = await fromUrl(url);
+    const count = await tiff.getImageCount();
+    const pages: GeoTIFFImage[] = [];
+    for (let i = 0; i < Math.min(count, 16); i++) pages.push(await tiff.getImage(i));
+    const images = pages.filter(isImagery);
+    const full = images[0];
+    if (!full) throw new Error("This file has no image to read.");
+    const [resX, resY] = full.getResolution();
+    const [originX, originY] = full.getOrigin();
+    const crs = await projectionOf(full.getGeoKeys() ?? undefined);
+    if (!crs) throw new Error("This file's projection could not be read.");
+    return {
+      tiff,
+      images,
+      resX: images.map((image) => (Math.abs(resX) * full.getWidth()) / image.getWidth()),
+      resY: images.map((image) => (Math.abs(resY) * full.getHeight()) / image.getHeight()),
+      originX,
+      originY,
+      crs,
+      nodata: full.getGDALNoData(),
+      bitsPerSample: full.getBitsPerSample(0),
+    };
+  })();
+  bandCache.set(url, cached);
+  cached.catch(() => bandCache.delete(url));
+  if (bandCache.size > BAND_CACHE_MAX) {
+    const oldest = bandCache.keys().next().value;
+    if (oldest !== undefined) bandCache.delete(oldest);
   }
   return cached;
 }
@@ -720,12 +747,89 @@ export function tileLonLatBounds(
   return [(x / n) * 360 - 180, lat(y + 1), ((x + 1) / n) * 360 - 180, lat(y)];
 }
 
-/** Whether two west, south, east, north boxes share any area or edge. */
+/** Splits a normalized longitude span into one or two `[-180, 180]` segments. */
+function lonSegments(box: readonly [number, number, number, number]): [number, number][] {
+  const norm = normalizeBbox(box);
+  if (!norm) return [];
+  return norm[0] <= norm[2]
+    ? [[norm[0], norm[2]]]
+    : [
+        [norm[0], 180],
+        [-180, norm[2]],
+      ];
+}
+
+/**
+ * Whether two west, south, east, north boxes share any area or edge. Supports both RFC 7946
+ * antimeridian-crossing boxes (`west > east`) and unwrapped boxes (`east > 180`).
+ */
 export function boxesTouch(
   a: readonly [number, number, number, number],
   b: readonly [number, number, number, number],
 ): boolean {
-  return a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
+  if (a[1] > b[3] || b[1] > a[3]) return false;
+  const segsA = lonSegments(a);
+  const segsB = lonSegments(b);
+  return segsA.some(([aw, ae]) => segsB.some(([bw, be]) => aw <= be && bw <= ae));
+}
+
+/**
+ * Tile-source bounds covering a set of normalized scene boxes. MapLibre's tile bounds test does
+ * not wrap across the antimeridian, so when any scene crosses 180° the longitude span widens to
+ * `[-180, 180]` and `boxesTouch` culls tiles outside the actual scenes.
+ */
+export function mosaicLayerBounds(
+  boxes: readonly (readonly [number, number, number, number])[],
+): [number, number, number, number] {
+  const normalized = boxes
+    .map(normalizeBbox)
+    .filter((box): box is [number, number, number, number] => box !== null);
+  const south = Math.min(...normalized.map((box) => box[1]));
+  const north = Math.max(...normalized.map((box) => box[3]));
+  if (normalized.some((box) => box[0] > box[2])) {
+    return [-180, south, 180, north];
+  }
+  return [
+    Math.min(...normalized.map((box) => box[0])),
+    south,
+    Math.max(...normalized.map((box) => box[2])),
+    north,
+  ];
+}
+
+/**
+ * Camera-fit bounds covering a set of boxes. Keeps crossing boxes contiguous across 180°
+ * (unwrapped east > 180) so `fitBounds` frames the antimeridian region instead of inverting.
+ */
+export function mosaicFitBounds(
+  boxes: readonly (readonly [number, number, number, number])[],
+): [number, number, number, number] {
+  const normalized = boxes
+    .map(normalizeBbox)
+    .filter((box): box is [number, number, number, number] => box !== null);
+  const south = Math.min(...normalized.map((box) => box[1]));
+  const north = Math.max(...normalized.map((box) => box[3]));
+  if (normalized.some((box) => box[2] - box[0] >= 360)) {
+    return [-180, south, 180, north];
+  }
+  if (!normalized.some((box) => box[0] > box[2])) {
+    return [
+      Math.min(...normalized.map((box) => box[0])),
+      south,
+      Math.max(...normalized.map((box) => box[2])),
+      north,
+    ];
+  }
+  let minW = Infinity;
+  let maxE = -Infinity;
+  for (const [west, , east] of normalized) {
+    const w = west < 0 ? west + 360 : west;
+    let e = east < 0 ? east + 360 : east;
+    if (e < w || (west > east && e <= w)) e += 360;
+    if (w < minW) minW = w;
+    if (e > maxE) maxE = e;
+  }
+  return maxE - minW >= 360 ? [-180, south, 180, north] : [minW, south, maxE, north];
 }
 
 /** Whether no pixel of a tile is transparent. */
@@ -779,16 +883,30 @@ export async function renderStacTile(
   request: RenderTileRequest,
   signal?: AbortSignal,
 ): Promise<Uint8ClampedArray | null> {
-  let tile = await renderScene(request, request.spec.bands, signal);
+  signal?.throwIfAborted();
   const under = request.spec.under;
-  if (!under?.length) return tile;
+  if (!under?.length) {
+    const tile = await renderScene(request, request.spec.bands, signal);
+    signal?.throwIfAborted();
+    return tile;
+  }
   // A mosaic: each scene below fills only what the ones above left empty, and a tile that is
-  // already full never reads the rest.
-  const bounds = tileLonLatBounds(request.z, request.x, request.y);
+  // already full never reads the rest. If the top scene fails to read, lower scenes may still fill
+  // the tile; cancellation always stops immediately without opening another scene.
+  let tile: Uint8ClampedArray | null = null;
   let failure: unknown;
+  try {
+    tile = await renderScene(request, request.spec.bands, signal);
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    failure = error;
+  }
+  signal?.throwIfAborted();
+  const bounds = tileLonLatBounds(request.z, request.x, request.y);
   for (const scene of under) {
     if (tile && isFull(tile)) break;
     if (!boxesTouch(bounds, scene.bbox)) continue;
+    signal?.throwIfAborted();
     let next: Uint8ClampedArray | null;
     try {
       next = await renderScene(request, scene.bands, signal);
@@ -798,6 +916,7 @@ export async function renderStacTile(
       failure ??= error;
       continue;
     }
+    signal?.throwIfAborted();
     if (!next) continue;
     if (tile) fillGaps(tile, next);
     else tile = next;

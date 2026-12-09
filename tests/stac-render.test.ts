@@ -3,6 +3,9 @@ import test from "node:test";
 import {
   boxesTouch,
   fillGaps,
+  mosaicFitBounds,
+  mosaicLayerBounds,
+  normalizeBbox,
   paintRender,
   parseRenderTileUrl,
   pickOverview,
@@ -266,9 +269,14 @@ test("the parser refuses a mosaic whose scenes are not valid", () => {
   const bad = (under: unknown) =>
     parseRenderTileUrl(tile({ ...rgb, under } as unknown as StacRenderSpec));
   assert.equal(bad([scene("u", 2)]), null, "a scene must have as many bands as the recipe");
-  assert.equal(bad([{ ...scene("u"), bbox: [5, 51, 4, 52] }]), null, "west past east");
+  assert.equal(bad([{ ...scene("u"), bbox: [4, 52, 5, 51] }]), null, "south past north");
   assert.equal(bad([{ ...scene("u"), bbox: [4, 51, 5] }]), null, "a box has four numbers");
   assert.equal(bad([{ ...scene("u"), bbox: [4, 51, 5, 95] }]), null, "latitude out of range");
+  assert.equal(
+    bad([{ ...scene("u"), bbox: [200, -10, 100, 10] }]),
+    null,
+    "unwrapped box with east before west",
+  );
   assert.equal(
     bad([{ bbox: [4, 51, 5, 52], bands: [band("a"), band("b"), band("c", { href: "http://x" })] }]),
     null,
@@ -298,4 +306,48 @@ test("a tile's degree bounds and the box test", () => {
   assert.ok(Math.abs(north - 85.0511287798) < 1e-6);
   assert.equal(boxesTouch([0, 0, 1, 1], [1, 1, 2, 2]), true, "shared corner touches");
   assert.equal(boxesTouch([0, 0, 1, 1], [1.1, 0, 2, 1]), false);
+});
+
+test("antimeridian boxes parse, normalize, match tiles on both sides, and keep valid bounds", () => {
+  const crossing: [number, number, number, number] = [177, -20, -178, -16];
+  const unwrapped: [number, number, number, number] = [177, -20, 182, -16];
+  assert.deepEqual(normalizeBbox(crossing), crossing);
+  assert.deepEqual(normalizeBbox(unwrapped), crossing);
+  assert.deepEqual(normalizeBbox([180, -20, 185, -16]), [-180, -20, -175, -16]);
+  assert.deepEqual(normalizeBbox([0, -10, 360, 10]), [-180, -10, 180, 10]);
+
+  const fromCrossing = parseRenderTileUrl(
+    tile({ ...rgb, under: [{ bbox: crossing, bands: scene("u").bands }] }),
+  );
+  assert.deepEqual(fromCrossing?.spec.under?.[0]?.bbox, crossing);
+  const fromUnwrapped = parseRenderTileUrl(
+    tile({ ...rgb, under: [{ bbox: unwrapped, bands: scene("u").bands }] }),
+  );
+  assert.deepEqual(fromUnwrapped?.spec.under?.[0]?.bbox, crossing);
+
+  // Tiles on either side of 180 degrees match; tiles far away or in the middle do not.
+  assert.equal(boxesTouch([175, -21, 180, -15], crossing), true, "east of antimeridian");
+  assert.equal(boxesTouch([-180, -21, -175, -15], crossing), true, "west of antimeridian");
+  assert.equal(boxesTouch([-180, -21, -175, -15], unwrapped), true, "west side vs unwrapped");
+  assert.equal(boxesTouch([0, -21, 10, -15], crossing), false, "middle of world");
+  assert.equal(boxesTouch([170, -21, 176, -15], crossing), false, "just west of east half");
+  assert.equal(boxesTouch([-177, -21, -170, -15], crossing), false, "just east of west half");
+
+  // MapLibre tile bounds widen across [-180, 180] when crossing, while fitBounds stays contiguous.
+  assert.deepEqual(mosaicLayerBounds([crossing, [-179, -19, -175, -15]]), [-180, -20, 180, -15]);
+  assert.deepEqual(mosaicFitBounds([crossing, [-179, -19, -175, -15]]), [177, -20, 185, -15]);
+  assert.deepEqual(
+    mosaicLayerBounds([
+      [4, 51, 5, 52],
+      [5, 50, 6, 53],
+    ]),
+    [4, 50, 6, 53],
+  );
+  assert.deepEqual(
+    mosaicFitBounds([
+      [4, 51, 5, 52],
+      [5, 50, 6, 53],
+    ]),
+    [4, 50, 6, 53],
+  );
 });

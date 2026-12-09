@@ -52,5 +52,5 @@ test("a set skips results without a cloud, keeps their order, and stops at the l
     ["one", "m0", "m1"],
   );
   assert.equal(skipped, 3);
-  assert.deepEqual(pointCloudsOf(items, 2).clouds.length, 2);
+  assert.equal(pointCloudsOf(items, 2).clouds.length, 2);
 });

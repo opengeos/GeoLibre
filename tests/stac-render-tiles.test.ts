@@ -600,3 +600,69 @@ test("a tile the top scene misses is drawn from a scene below", async () => {
   for (let i = 0; i < rgba.length; i += 4) if (rgba[i + 3] === 255) seen.add(rgba[i]);
   assert.deepEqual([...seen], [50]);
 });
+
+test("an unreadable top scene still lets a scene below draw the tile", async () => {
+  const near = await host(flatFile(50, 4));
+  const z = 9;
+  const { x, y } = tileAt(4.4, 51.6, z);
+  const spec: StacRenderSpec = {
+    kind: "rgb",
+    bands: deadBands() as [RenderBand, RenderBand, RenderBand],
+    under: [{ bbox: [4, 51.2, 4.8, 52], bands: [bandOf(near), bandOf(near), bandOf(near)] }],
+  };
+  const rgba = await renderStacTile({ z, x, y, spec });
+  assert.ok(rgba, "the scene below draws when the top scene fails");
+  const seen = new Set<number>();
+  for (let i = 0; i < rgba.length; i += 4) if (rgba[i + 3] === 255) seen.add(rgba[i]);
+  assert.deepEqual([...seen], [50]);
+});
+
+test("cancelling during the top scene read stops before opening any lower scene", async () => {
+  const bytes = buildTiff(flatFile(50, 4));
+  const controller = new AbortController();
+  const topServer = createServer((req, res) => {
+    // Abort once the tile data is fetched so the shared top-scene read finishes with gaps while
+    // the signal is already aborted.
+    const range = req.headers.range;
+    if (range) {
+      const [, startStr, endStr] = /bytes=(\d+)-(\d*)/.exec(range) ?? [];
+      const start = Number(startStr);
+      const end = endStr ? Math.min(Number(endStr), bytes.length - 1) : bytes.length - 1;
+      if (start > 0) controller.abort();
+      res.writeHead(206, {
+        "Content-Range": `bytes ${start}-${end}/${bytes.length}`,
+        "Content-Length": end - start + 1,
+      });
+      res.end(bytes.subarray(start, end + 1));
+      return;
+    }
+    controller.abort();
+    res.writeHead(200, { "Content-Length": bytes.length });
+    res.end(bytes);
+  });
+  await new Promise<void>((resolve) => topServer.listen(0, "127.0.0.1", resolve));
+  after(() => topServer.close());
+  const topUrl = `http://127.0.0.1:${(topServer.address() as AddressInfo).port}/top.tif`;
+
+  let lowerRequests = 0;
+  const probe = createServer((_req, res) => {
+    lowerRequests += 1;
+    res.statusCode = 500;
+    res.end();
+  });
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  after(() => probe.close());
+  const probeUrl = `http://127.0.0.1:${(probe.address() as AddressInfo).port}/lower.tif`;
+
+  const z = 9;
+  const { x, y } = tileAt(4.8, 51.6, z);
+  const spec: StacRenderSpec = {
+    ...rgbOf(topUrl),
+    under: [
+      { bbox: [4, 51, 6, 53], bands: [bandOf(probeUrl), bandOf(probeUrl), bandOf(probeUrl)] },
+    ],
+  };
+  await assert.rejects(renderStacTile({ z, x, y, spec }, controller.signal));
+  assert.equal(controller.signal.aborted, true, "signal aborted during top-scene read");
+  assert.equal(lowerRequests, 0, "no lower scene is requested after cancellation");
+});

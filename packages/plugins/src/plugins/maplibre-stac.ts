@@ -89,6 +89,9 @@ import { buildCatalogTree } from "./stac-catalog-tree";
 import {
   MAX_MOSAIC_UNDER,
   isHttps,
+  mosaicFitBounds,
+  mosaicLayerBounds,
+  normalizeBbox,
   registerStacRenderProtocol,
   renderTileUrl,
   type RenderBand,
@@ -462,7 +465,7 @@ let labels: StacLabels = {
   mosaicTruncated: (count) =>
     count === 1 ? "Only the first scene was used." : `Only the first ${count} scenes were used.`,
   mosaicLeftOut: (count) =>
-    `${count} ${count === 1 ? "result" : "results"} without these bands or a usable file ${count === 1 ? "was" : "were"} left out.`,
+    `${count} ${count === 1 ? "result" : "results"} without these bands, a usable file, or a footprint ${count === 1 ? "was" : "were"} left out.`,
   mosaicFiles: "Files as they are",
   pointClouds: "Load point clouds",
   pointCloudsHint: "Stream the point clouds of the selected results as one group",
@@ -1492,14 +1495,10 @@ async function addPointCloudSet(
   }
   const boxes = loaded
     .map(itemBbox)
+    .map((box) => (box ? normalizeBbox(box) : null))
     .filter((box): box is [number, number, number, number] => !!box);
   if (boxes.length) {
-    app.fitBounds?.([
-      Math.min(...boxes.map((box) => box[0])),
-      Math.min(...boxes.map((box) => box[1])),
-      Math.max(...boxes.map((box) => box[2])),
-      Math.max(...boxes.map((box) => box[3])),
-    ]);
+    app.fitBounds?.(mosaicFitBounds(boxes));
   }
   return { layerIds, ...(groupId ? { groupId } : {}), failed, skipped };
 }
@@ -1529,6 +1528,9 @@ async function addFileMosaic(
 ): Promise<number> {
   const app = appRef;
   if (!app || !canMosaic()) throw new Error(labels.renderNeedsMapLibre);
+  // Unlike band mosaics (capped at 25 scenes), file mosaics are not capped here: the raster
+  // control opens each COG lazily only while it is in view (supporting up to 10,000 entries),
+  // and `virtualMosaicStyle` samples at most 16 files.
   const manifest = virtualMosaicManifest(items, key, itemBbox, unsignedTile(connection));
   const count = manifest.features.length;
   if (!count) throw new Error(labels.mosaicNoScenes(key));
@@ -1572,7 +1574,8 @@ function mosaicSceneOf(
   item: StacItem,
   choice: StacRenderingChoice,
 ): MosaicScene | null {
-  const bbox = itemBbox(item);
+  const rawBbox = itemBbox(item);
+  const bbox = rawBbox ? normalizeBbox(rawBbox) : null;
   if (!bbox) return null;
   try {
     const spec = renderSpecOf(connection, item, choice);
@@ -1616,18 +1619,13 @@ function addMosaic(
   const limit = MAX_MOSAIC_UNDER + 1;
   const used = scenes.slice(0, limit);
   const [top, ...rest] = used;
-  const spec: StacRenderSpec = {
-    ...top.spec,
-    ...(rest.length
-      ? { under: rest.map((scene) => ({ bbox: scene.bbox, bands: scene.spec.bands })) }
-      : {}),
-  } as StacRenderSpec;
-  const union: [number, number, number, number] = [
-    Math.min(...used.map((scene) => scene.bbox[0])),
-    Math.min(...used.map((scene) => scene.bbox[1])),
-    Math.max(...used.map((scene) => scene.bbox[2])),
-    Math.max(...used.map((scene) => scene.bbox[3])),
-  ];
+  const under = rest.length
+    ? { under: rest.map((scene) => ({ bbox: scene.bbox, bands: scene.spec.bands })) }
+    : {};
+  const spec: StacRenderSpec =
+    top.spec.kind === "rgb" ? { ...top.spec, ...under } : { ...top.spec, ...under };
+  const boxes = used.map((scene) => scene.bbox);
+  const bounds = mosaicLayerBounds(boxes);
   registerStacRenderProtocol();
   const layerId = app.addTileLayer(
     `${labels.mosaic}: ${choice.name} (${used.length})`,
@@ -1635,7 +1633,7 @@ function addMosaic(
     {
       tileSize: 256,
       maxzoom: 17,
-      bounds: union,
+      bounds,
       metadata: {
         stacItemIds: used.map((scene) => scene.item.id),
         stacRendering: choice.name,
@@ -1643,7 +1641,7 @@ function addMosaic(
       },
     },
   );
-  app.fitBounds?.(union);
+  app.fitBounds?.(mosaicFitBounds(boxes));
   return {
     layerId,
     scenes: used.length,

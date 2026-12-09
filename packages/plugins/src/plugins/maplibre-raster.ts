@@ -925,6 +925,15 @@ export function restoreRasterLayers(app: GeoLibreAppAPI): void {
       ),
     );
 
+    // Drop a stale restore if the control was torn down or another project was
+    // loaded while local files or remote URLs were resolving.
+    if (
+      control !== rasterControl ||
+      useAppStore.getState().projectGeneration !== restoreGeneration
+    ) {
+      return;
+    }
+
     // Re-read the store after the await: the project may have changed while
     // the control class was loading.
     const storeLayerIds = new Set(

@@ -15,6 +15,7 @@ import {
 import type { StacItem } from "../packages/plugins/src/plugins/stac-api";
 import {
   joinRanges,
+  sampleExtrema,
   valueRange,
   virtualMosaicKeys,
   virtualMosaicManifest,
@@ -64,6 +65,21 @@ test("the tile list takes one asset of each result that has a box", () => {
   ]);
 });
 
+test("antimeridian items widen to full longitude so single-bbox readers cover both sides", () => {
+  const crossing: [number, number, number, number] = [177, -20, -178, -16];
+  const unwrapped: [number, number, number, number] = [177, -20, 182, -16];
+  const manifest = virtualMosaicManifest(tiles, "data", (entry) =>
+    entry.id === "a" ? crossing : unwrapped,
+  );
+  assert.deepEqual(
+    manifest.features.map((feature) => ({ id: feature.id, bbox: feature.bbox })),
+    [
+      { id: "a", bbox: [-180, -20, 180, -16] },
+      { id: "b", bbox: [-180, -20, 180, -16] },
+    ],
+  );
+});
+
 test("a saved tile list is read back, and an unusable one is not", async () => {
   const manifest = virtualMosaicManifest(tiles, "data", () => BOX);
   const metadata = { [RASTER_MOSAIC_METADATA_KEY]: manifest };
@@ -104,10 +120,22 @@ test("the value range skips empty cells", () => {
 test("the ranges of several files are joined", () => {
   assert.deepEqual(joinRanges([[3, 7], null, [1, 5]]), [1, 7]);
   assert.equal(joinRanges([null]), null);
+  assert.equal(
+    joinRanges([
+      [10, 10],
+      [10, 10],
+    ]),
+    null,
+    "constant across all files is still null",
+  );
   // A sentinel is dropped file by file, so one file's -32768 cannot lower another's range.
-  const first = valueRange([[100, 200, -9999]], -9999);
-  const second = valueRange([[150, 250, -32768]], -32768);
+  const first = sampleExtrema([[100, 200, -9999]], -9999);
+  const second = sampleExtrema([[150, 250, -32768]], -32768);
   assert.deepEqual(joinRanges([first, second]), [100, 250]);
+  // A flat/constant DEM tile still contributes its elevation to the combined range.
+  const flat = sampleExtrema([[10, 10, -9999]], -9999);
+  assert.deepEqual(flat, [10, 10]);
+  assert.deepEqual(joinRanges([flat, first]), [10, 200]);
 });
 
 test("a mosaic layer can be saved and does not offer its tile list as raster bytes", () => {

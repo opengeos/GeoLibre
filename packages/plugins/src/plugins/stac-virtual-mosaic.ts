@@ -6,11 +6,27 @@
  */
 import { isMosaicTileHref, type RasterMosaicManifest } from "./raster-mosaic-manifest";
 import { assetFormat, type StacAsset, type StacItem } from "./stac-api";
+import { normalizeBbox } from "./stac-render";
 
 /** Most tiles whose values are sampled to set a single-band mosaic's range. */
 const MAX_SAMPLED_TILES = 16;
-/** Largest image read for a sample; a file with no small overview is left out. */
-const MAX_SAMPLE_PIXELS = 4_000_000;
+/** Largest overview read for a sample (512x512); a file with no small overview is left out. */
+const MAX_SAMPLE_PIXELS = 512 * 512;
+
+/**
+ * Turns an item's WGS84 box into one the mosaic reader's non-wrapping rectangle index can match.
+ * A box that crosses the antimeridian (whether RFC 7946 `[177, -20, -178, -16]` or unwrapped
+ * `[177, -20, 182, -16]`) widens to `[-180, south, 180, north]` so the single feature per URL is
+ * rendered on both sides of 180°.
+ */
+function mosaicFeatureBbox(
+  raw: readonly [number, number, number, number] | null | undefined,
+): [number, number, number, number] | null {
+  if (!raw) return null;
+  const norm = normalizeBbox(raw);
+  if (!norm) return null;
+  return norm[0] > norm[2] ? [-180, norm[1], 180, norm[3]] : norm;
+}
 
 /** Whether an asset can be a mosaic tile. */
 function isTile(asset: StacAsset | undefined): asset is StacAsset {
@@ -32,7 +48,7 @@ export function virtualMosaicKeys(
 ): string[] {
   const files = new Map<string, Set<string>>();
   for (const item of items) {
-    if (!bboxOf(item)) continue;
+    if (!mosaicFeatureBbox(bboxOf(item))) continue;
     for (const [key, asset] of Object.entries(item.assets ?? {})) {
       if (!isTile(asset) || !usable(item, asset)) continue;
       const hrefs = files.get(key) ?? new Set<string>();
@@ -62,7 +78,7 @@ export function virtualMosaicManifest(
   const features: RasterMosaicManifest["features"] = [];
   for (const item of items) {
     const asset = item.assets?.[key];
-    const bbox = bboxOf(item);
+    const bbox = mosaicFeatureBbox(bboxOf(item));
     if (!bbox || !isTile(asset) || !usable(item, asset) || seen.has(asset.href)) continue;
     seen.add(asset.href);
     features.push({ type: "Feature", id: item.id, bbox, assets: { data: { href: asset.href } } });
@@ -79,13 +95,13 @@ export interface MosaicStyle {
 }
 
 /**
- * The lowest and highest real values of a set of samples.
+ * The lowest and highest real values of a set of samples, including a constant tile (`min === max`).
  *
  * @param samples - Arrays of cell values.
- * @param nodata - The value that marks an empty cell, if the files declare one.
- * @returns The range, or null when there is nothing to measure or every value is the same.
+ * @param nodata - The value that marks an empty cell, if the file declares one.
+ * @returns `[min, max]`, or null when every cell is missing or non-finite.
  */
-export function valueRange(
+export function sampleExtrema(
   samples: Iterable<ArrayLike<number>>,
   nodata: number | null = null,
 ): [number, number] | null {
@@ -99,19 +115,37 @@ export function valueRange(
       if (value > max) max = value;
     }
   }
-  return max > min ? [min, max] : null;
+  return min <= max ? [min, max] : null;
 }
 
 /**
- * The lowest and highest of several ranges.
+ * The lowest and highest real values of a set of samples.
+ *
+ * @param samples - Arrays of cell values.
+ * @param nodata - The value that marks an empty cell, if the files declare one.
+ * @returns The range, or null when there is nothing to measure or every value is the same.
+ */
+export function valueRange(
+  samples: Iterable<ArrayLike<number>>,
+  nodata: number | null = null,
+): [number, number] | null {
+  const extrema = sampleExtrema(samples, nodata);
+  return extrema && extrema[1] > extrema[0] ? extrema : null;
+}
+
+/**
+ * The lowest and highest of several ranges. Keeps constant per-file extrema so a flat tile still
+ * contributes to the combined mosaic range, and returns null only if the combined range is constant.
  *
  * @param ranges - Ranges, some of which may be missing.
- * @returns The range that holds them all, or null when none is given.
+ * @returns The range that holds them all, or null when none is given or every value is equal.
  */
 export function joinRanges(ranges: readonly ([number, number] | null)[]): [number, number] | null {
   const given = ranges.filter((range): range is [number, number] => range !== null);
   if (!given.length) return null;
-  return [Math.min(...given.map(([low]) => low)), Math.max(...given.map(([, high]) => high))];
+  const low = Math.min(...given.map(([min]) => min));
+  const high = Math.max(...given.map(([, max]) => max));
+  return high > low ? [low, high] : null;
 }
 
 /** Up to {@link MAX_SAMPLED_TILES} of the files, spread evenly through the list. */
@@ -165,7 +199,7 @@ export async function virtualMosaicStyle(
           const [values] = (await image.readRasters({ samples: [0], signal })) as unknown as [
             ArrayLike<number>,
           ];
-          return valueRange([values], nodata);
+          return sampleExtrema([values], nodata);
         } catch {
           return null;
         }
