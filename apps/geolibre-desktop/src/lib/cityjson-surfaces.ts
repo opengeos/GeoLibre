@@ -163,7 +163,8 @@ function drawnTexture({
 /** Whether any face of a model has a material color. */
 export function cityJsonHasMaterials(model: CityJsonModel): boolean {
   return model.objects.some((object) =>
-    object.geometries.some((geometry) => geometry.faces.some((face) => face.color || face.looks?.some((look) => look.color)),
+    object.geometries.some((geometry) =>
+      geometry.faces.some((face) => face.color || face.looks?.some((look) => look.color)),
     ),
   );
 }

@@ -417,7 +417,10 @@ describe("parseCityGml", () => {
     const linked = read.objects.find((object) => object.id === "b")!.geometries[0].faces[0];
     assert.deepEqual(
       linked.looks?.map((look) => look.color),
-      [[255, 0, 0, 255], [0, 0, 255, 255]],
+      [
+        [255, 0, 0, 255],
+        [0, 0, 255, 255],
+      ],
     );
   });
 
