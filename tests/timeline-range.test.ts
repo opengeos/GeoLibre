@@ -199,10 +199,7 @@ describe("setTimelineRange", () => {
     assert.equal(control!.config.interval, 15);
     assert.deepEqual(control!.config.granularities.slice(0, 3), ["second", "minute", "hour"]);
     // Omitting interval resets the step size to 1 rather than keeping 15.
-    assert.equal(
-      setTimelineRange(range("2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z")),
-      true,
-    );
+    assert.equal(setTimelineRange(range("2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z")), true);
     assert.equal(control!.config.interval, 1);
   });
 
