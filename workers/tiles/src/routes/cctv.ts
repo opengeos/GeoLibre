@@ -9,7 +9,9 @@ import {
   ONTARIO_CCTV_CATALOG_UPSTREAM,
   ONTARIO_CCTV_FRAME_UPSTREAM,
 } from "../allowlisted-fetch";
+import { coalesceSnapshot, responseSnapshot, snapshotToResponse } from "./coalesce";
 import {
+  canonicalCacheKey,
   CORS_HEADERS,
   isAllowedProxyImageRequest,
   isAllowedProxyOrigin,
@@ -56,32 +58,39 @@ async function handleCctvFrame(
   if (!isAllowedProxyImageRequest(request)) {
     return new Response("Forbidden", { status: 403, headers: CORS_HEADERS });
   }
+  const cacheKey = canonicalCacheKey(request);
   const cache = typeof caches === "undefined" ? null : caches.default;
-  const cached = await cache?.match(request);
+  const cached = await cache?.match(cacheKey);
   if (cached) return cached;
-  const upstreamController = new AbortController();
-  const upstreamTimeout = setTimeout(() => upstreamController.abort(), CCTV_UPSTREAM_TIMEOUT_MS);
-  try {
-    const originResponse = await fetchAllowlistedUpstream(upstream, {
-      headers: { accept: "image/jpeg,image/png,image/*", ...extraHeaders },
-      signal: upstreamController.signal,
-    });
-    const contentType = originResponse.headers.get("content-type")?.split(";", 1)[0].trim() ?? "";
-    const body = await readResponseBytesWithLimit(originResponse, CCTV_FRAME_MAX_BODY_BYTES);
-    if (!originResponse.ok || !body || !["image/jpeg", "image/png"].includes(contentType)) {
-      return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
+  return coalesceSnapshot(`cctv:${cacheKey.url}`, async () => {
+    const upstreamController = new AbortController();
+    const upstreamTimeout = setTimeout(() => upstreamController.abort(), CCTV_UPSTREAM_TIMEOUT_MS);
+    try {
+      const originResponse = await fetchAllowlistedUpstream(upstream, {
+        headers: { accept: "image/jpeg,image/png,image/*", ...extraHeaders },
+        signal: upstreamController.signal,
+      });
+      const contentType = originResponse.headers.get("content-type")?.split(";", 1)[0].trim() ?? "";
+      if (!originResponse.ok || !["image/jpeg", "image/png"].includes(contentType)) {
+        await originResponse.body?.cancel().catch(() => undefined);
+        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+      }
+      const body = await readResponseBytesWithLimit(originResponse, CCTV_FRAME_MAX_BODY_BYTES);
+      if (!body) {
+        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+      }
+      const headers = new Headers(CORS_HEADERS);
+      headers.set("content-type", contentType);
+      headers.set("cache-control", "public, max-age=30");
+      const snapshot = responseSnapshot(body, 200, headers);
+      if (cache) ctx.waitUntil?.(cache.put(cacheKey, snapshotToResponse(snapshot)));
+      return snapshot;
+    } catch {
+      return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+    } finally {
+      clearTimeout(upstreamTimeout);
     }
-    const headers = new Headers(CORS_HEADERS);
-    headers.set("content-type", contentType);
-    headers.set("cache-control", "public, max-age=30");
-    const response = new Response(body, { status: 200, headers });
-    if (cache) ctx.waitUntil(cache.put(request, response.clone()));
-    return response;
-  } catch {
-    return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  } finally {
-    clearTimeout(upstreamTimeout);
-  }
+  });
 }
 
 async function handleCctvCatalog(
@@ -92,8 +101,9 @@ async function handleCctvCatalog(
   if (!isAllowedProxyOrigin(request.headers.get("origin"))) {
     return new Response("Forbidden", { status: 403, headers: CORS_HEADERS });
   }
+  const cacheKey = canonicalCacheKey(request);
   const cache = typeof caches === "undefined" ? null : caches.default;
-  const cached = await cache?.match(request);
+  const cached = await cache?.match(cacheKey);
   if (cached) return cached;
   const upstreams: Record<CctvCatalogProvider, string> = {
     ontario: `${ONTARIO_CCTV_CATALOG_UPSTREAM}?format=json&lang=en`,
@@ -105,44 +115,52 @@ async function handleCctvCatalog(
     "caltrans-11": caltransCatalogUpstream(11),
   };
   const upstream = upstreams[provider];
-  const upstreamController = new AbortController();
-  const upstreamTimeout = setTimeout(() => upstreamController.abort(), CCTV_UPSTREAM_TIMEOUT_MS);
-  try {
-    const originResponse = await fetchAllowlistedUpstream(upstream, {
-      headers: { accept: "application/json" },
-      signal: upstreamController.signal,
-    });
-    const body = await readResponseBytesWithLimit(originResponse, CCTV_CATALOG_MAX_BODY_BYTES);
-    if (!originResponse.ok || !body) {
-      return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-    }
+  return coalesceSnapshot(`cctv:${cacheKey.url}`, async () => {
+    const upstreamController = new AbortController();
+    const upstreamTimeout = setTimeout(() => upstreamController.abort(), CCTV_UPSTREAM_TIMEOUT_MS);
     try {
-      const payload = JSON.parse(new TextDecoder().decode(body)) as
-        | { features?: unknown; data?: unknown }
-        | unknown[];
-      const features =
-        payload && typeof payload === "object" && !Array.isArray(payload) ? payload.features : null;
-      const valid =
-        provider === "nsw"
-          ? Array.isArray(features)
-          : provider.startsWith("caltrans-")
-            ? !Array.isArray(payload) && Array.isArray(payload.data)
-            : Array.isArray(payload);
-      if (!valid) throw new Error();
+      const originResponse = await fetchAllowlistedUpstream(upstream, {
+        headers: { accept: "application/json" },
+        signal: upstreamController.signal,
+      });
+      if (!originResponse.ok) {
+        await originResponse.body?.cancel().catch(() => undefined);
+        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+      }
+      const body = await readResponseBytesWithLimit(originResponse, CCTV_CATALOG_MAX_BODY_BYTES);
+      if (!body) {
+        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+      }
+      try {
+        const payload = JSON.parse(new TextDecoder().decode(body)) as
+          | { features?: unknown; data?: unknown }
+          | unknown[];
+        const features =
+          payload && typeof payload === "object" && !Array.isArray(payload)
+            ? payload.features
+            : null;
+        const valid =
+          provider === "nsw"
+            ? Array.isArray(features)
+            : provider.startsWith("caltrans-")
+              ? !Array.isArray(payload) && Array.isArray(payload.data)
+              : Array.isArray(payload);
+        if (!valid) throw new Error();
+      } catch {
+        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+      }
+      const headers = new Headers(CORS_HEADERS);
+      headers.set("content-type", "application/json; charset=utf-8");
+      headers.set("cache-control", `public, max-age=${CCTV_CATALOG_CACHE_SECONDS}`);
+      const snapshot = responseSnapshot(body, 200, headers);
+      if (cache) ctx.waitUntil?.(cache.put(cacheKey, snapshotToResponse(snapshot)));
+      return snapshot;
     } catch {
-      return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
+      return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+    } finally {
+      clearTimeout(upstreamTimeout);
     }
-    const headers = new Headers(CORS_HEADERS);
-    headers.set("content-type", "application/json; charset=utf-8");
-    headers.set("cache-control", `public, max-age=${CCTV_CATALOG_CACHE_SECONDS}`);
-    const response = new Response(body, { status: 200, headers });
-    if (cache) ctx.waitUntil(cache.put(request, response.clone()));
-    return response;
-  } catch {
-    return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  } finally {
-    clearTimeout(upstreamTimeout);
-  }
+  });
 }
 
 /** Route CCTV frame and catalog proxy requests. */

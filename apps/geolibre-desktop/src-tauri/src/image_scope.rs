@@ -14,6 +14,8 @@ const PERSISTED_SCOPE_FILES: [&str; 2] = [".persisted-scope", ".persisted-scope-
 const PERSISTED_PHOTO_EXTENSIONS: [&str; 6] = [".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"];
 const IMAGE_PICKER_EXTENSIONS: [&str; 8] =
     ["jpg", "jpeg", "png", "webp", "heic", "heif", "tif", "tiff"];
+/// Maximum bytes `read_selected_image` will transfer across the IPC bridge.
+const MAX_SELECTED_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
 struct PersistedScopeState {
@@ -48,6 +50,10 @@ pub(crate) fn prune_persisted_image_scopes(app: &tauri::AppHandle) {
     let Ok(app_data_dir) = app.path().app_data_dir() else {
         return;
     };
+    prune_persisted_image_scopes_in_dir(&app_data_dir);
+}
+
+fn prune_persisted_image_scopes_in_dir(app_data_dir: &Path) {
     for file_name in PERSISTED_SCOPE_FILES {
         let path = app_data_dir.join(file_name);
         let Ok(bytes) = fs::read(&path) else {
@@ -64,7 +70,16 @@ pub(crate) fn prune_persisted_image_scopes(app: &tauri::AppHandle) {
             continue;
         }
         if let Ok(compacted) = bincode::serialize(&state) {
-            let _ = fs::write(path, compacted);
+            let _ = crate::fs_util::write_file_atomic(
+                &path,
+                &compacted,
+                crate::fs_util::AtomicWriteOptions {
+                    create_parents: false,
+                    owner_only_unix: true,
+                    sync: true,
+                    preserve_permissions: None,
+                },
+            );
         }
     }
 }
@@ -106,11 +121,16 @@ pub(crate) async fn pick_image_paths(app: tauri::AppHandle) -> Result<Vec<String
         .collect())
 }
 
+fn read_selected_image_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    crate::fs_util::read_file_bounded(path, max_bytes)
+        .map_err(|error| format!("Could not read selected image: {error}"))
+}
+
 /// Read one image explicitly selected by `pick_image_paths`, then remove its
 /// path from the allowlist. This avoids both persistent grants and access to
 /// unselected sibling files.
 #[tauri::command]
-pub(crate) fn read_selected_image(
+pub(crate) async fn read_selected_image(
     app: tauri::AppHandle,
     path: String,
 ) -> Result<tauri::ipc::Response, String> {
@@ -125,9 +145,12 @@ pub(crate) fn read_selected_image(
             return Err("Refusing to read an image that was not selected".to_string());
         }
     }
-    fs::read(&path)
-        .map(tauri::ipc::Response::new)
-        .map_err(|error| format!("Could not read selected image: {error}"))
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        read_selected_image_bounded(&path, MAX_SELECTED_IMAGE_BYTES)
+    })
+    .await
+    .map_err(|error| format!("Could not read selected image: {error}"))??;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[cfg(test)]
@@ -161,5 +184,48 @@ mod tests {
         assert!(!is_image_picker_path(std::path::Path::new(
             r"X:\survey\notes.txt"
         )));
+    }
+
+    #[test]
+    fn prunes_persisted_scope_atomically_without_leaving_temp_files() {
+        let dir = crate::test_support::ScratchDir::new("persisted-scope-atomic");
+        let scope_path = dir.path().join(".persisted-scope");
+        let initial = super::PersistedScopeState {
+            allowed_paths: vec![
+                "/photos/IMG_0001.jpg".to_string(),
+                "/projects/map.geolibre".to_string(),
+                "/rasters/dem.tif".to_string(),
+            ],
+            forbidden_patterns: vec!["/secret/**".to_string()],
+        };
+        std::fs::write(&scope_path, bincode::serialize(&initial).unwrap()).unwrap();
+
+        super::prune_persisted_image_scopes_in_dir(dir.path());
+
+        let updated: super::PersistedScopeState =
+            bincode::deserialize(&std::fs::read(&scope_path).unwrap()).unwrap();
+        assert_eq!(
+            updated.allowed_paths,
+            vec![
+                "/projects/map.geolibre".to_string(),
+                "/rasters/dem.tif".to_string(),
+            ]
+        );
+        assert_eq!(updated.forbidden_patterns, vec!["/secret/**".to_string()]);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn selected_image_read_enforces_size_cap() {
+        let dir = crate::test_support::ScratchDir::new("selected-image-cap");
+        let photo = dir.path().join("photo.jpg");
+        std::fs::write(&photo, b"0123456789").unwrap();
+
+        assert_eq!(
+            super::read_selected_image_bounded(&photo, 10).unwrap(),
+            b"0123456789"
+        );
+        let err = super::read_selected_image_bounded(&photo, 9).unwrap_err();
+        assert!(err.contains("size limit"), "{err}");
     }
 }

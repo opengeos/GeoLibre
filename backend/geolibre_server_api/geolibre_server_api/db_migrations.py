@@ -108,9 +108,53 @@ def postgresql_upgrade_statements() -> list[str]:
         WHERE role = 'owner' AND status = 'accepted'
         """,
         "ALTER TABLE oauth_authorization_codes ADD COLUMN IF NOT EXISTS authenticated_at INTEGER",
+        """
+        DO $$
+        DECLARE target_table regclass;
+        BEGIN
+          target_table := to_regclass('oauth_authorization_codes');
+          IF target_table IS NOT NULL AND NOT EXISTS (
+            SELECT 1
+            FROM pg_attribute
+            WHERE attrelid = target_table
+              AND attname = 'requested_max_age'
+              AND NOT attisdropped
+          ) THEN
+            EXECUTE format(
+              'ALTER TABLE %s ADD COLUMN requested_max_age INTEGER',
+              target_table
+            );
+            EXECUTE format(
+              'UPDATE %s SET consumed_at = EXTRACT(EPOCH FROM NOW())::INTEGER '
+              'WHERE approved_at IS NULL AND consumed_at IS NULL',
+              target_table
+            );
+          END IF;
+        END $$
+        """,
         "ALTER TABLE oauth_sessions ADD COLUMN IF NOT EXISTS authenticated_at INTEGER",
         "ALTER TABLE federated_identities ADD COLUMN IF NOT EXISTS claimed_username VARCHAR(255)",
         "ALTER TABLE federated_identities ADD COLUMN IF NOT EXISTS claimed_email VARCHAR(320)",
+        """
+        DO $$
+        DECLARE target_table regclass;
+        BEGIN
+          target_table := to_regclass('account_mfa_totp');
+          IF target_table IS NOT NULL AND EXISTS (
+            SELECT 1
+            FROM pg_attribute
+            WHERE attrelid = target_table
+              AND attname = 'secret_b32'
+              AND NOT attisdropped
+              AND format_type(atttypid, atttypmod) <> 'text'
+          ) THEN
+            EXECUTE format(
+              'ALTER TABLE %s ALTER COLUMN secret_b32 TYPE TEXT',
+              target_table
+            );
+          END IF;
+        END $$
+        """,
     ]
 
 
@@ -141,7 +185,10 @@ def upgrade_sqlite_schema(bind) -> None:
             ("claimed_username", "VARCHAR(255)"),
             ("claimed_email", "VARCHAR(320)"),
         ],
-        "oauth_authorization_codes": [("authenticated_at", "INTEGER")],
+        "oauth_authorization_codes": [
+            ("authenticated_at", "INTEGER"),
+            ("requested_max_age", "INTEGER"),
+        ],
         "oauth_sessions": [("authenticated_at", "INTEGER")],
         "projects": [
             ("organization_id", "VARCHAR(36)"),
@@ -160,9 +207,42 @@ def upgrade_sqlite_schema(bind) -> None:
             existing = {column["name"] for column in inspector.get_columns(table_name)}
             for column_name, column_type in columns:
                 if column_name not in existing:
-                    connection.execute(
-                        text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}")
-                    )
+                    if (
+                        table_name == "oauth_authorization_codes"
+                        and column_name == "requested_max_age"
+                    ):
+                        # Explicitly begin a SQLite transaction when none is active so
+                        # adding the column and invalidating pre-upgrade pending
+                        # consent interactions commit or roll back atomically.
+                        driver_conn = connection.connection.driver_connection
+                        started_tx = False
+                        try:
+                            if not getattr(driver_conn, "in_transaction", False):
+                                connection.exec_driver_sql("BEGIN")
+                                started_tx = True
+                            connection.execute(
+                                text(
+                                    f"ALTER TABLE {table_name} "
+                                    f"ADD COLUMN {column_name} {column_type}"
+                                )
+                            )
+                            connection.execute(
+                                text(
+                                    "UPDATE oauth_authorization_codes "
+                                    "SET consumed_at = CAST(strftime('%s', 'now') AS INTEGER) "
+                                    "WHERE approved_at IS NULL AND consumed_at IS NULL"
+                                )
+                            )
+                            if started_tx:
+                                connection.exec_driver_sql("COMMIT")
+                        except Exception:
+                            if started_tx:
+                                connection.exec_driver_sql("ROLLBACK")
+                            raise
+                    else:
+                        connection.execute(
+                            text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}")
+                        )
             if table_name == "projects" and "organization_id" not in existing:
                 connection.execute(
                     text(

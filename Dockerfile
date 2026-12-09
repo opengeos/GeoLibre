@@ -146,7 +146,8 @@ ENV DUCKDB_EXTENSION_DIRECTORY=/opt/duckdb_extensions
 RUN pip install --no-cache-dir /opt/geolibre_server \
   && pip install --no-cache-dir "duckdb>=1.1.0" "rio-cogeo>=5.0.0" \
   && mkdir -p "$DUCKDB_EXTENSION_DIRECTORY" \
-  && python -c "import os, duckdb; conn = duckdb.connect(); conn.execute(\"SET extension_directory='\" + os.environ['DUCKDB_EXTENSION_DIRECTORY'] + \"'\"); conn.execute('INSTALL spatial'); conn.execute('LOAD spatial')"
+  && python -c "import os, duckdb; conn = duckdb.connect(); conn.execute(\"SET extension_directory='\" + os.environ['DUCKDB_EXTENSION_DIRECTORY'] + \"'\"); conn.execute('INSTALL spatial'); conn.execute('LOAD spatial')" \
+  && chmod -R a+rX "$DUCKDB_EXTENSION_DIRECTORY"
 
 # freestiler (PMTiles) and whitebox-workflows publish no linux/arm64 wheels, so
 # they are installed on amd64 only. On arm64 those tools report unavailable
@@ -167,7 +168,13 @@ ENV GEOLIBRE_CONVERSION_PYTHON=/usr/local/bin/python \
     WBW_EXTERNAL_PYTHON=/usr/local/bin/python \
     GEOLIBRE_CONVERSION_ROOTS=/data \
     GEOLIBRE_DISABLE_SHUTDOWN=1
-RUN mkdir -p /data
+# Run the Python processing sidecar under a dedicated unprivileged account
+# (matching uid/gid 1000 used by backend/geolibre_server_api/Dockerfile) while
+# nginx keeps its standard master/www-data worker model on port 80.
+RUN groupadd --gid 1000 geolibre \
+  && useradd --uid 1000 --gid 1000 --home-dir /var/lib/geolibre --create-home --shell /usr/sbin/nologin geolibre \
+  && mkdir -p /data /var/lib/geolibre/.cache \
+  && chown -R geolibre:geolibre /data /var/lib/geolibre
 
 # For the same reason, the sidecar's PostGIS endpoints refuse every destination
 # until GEOLIBRE_POSTGIS_HOSTS names the allowed databases (comma-separated
@@ -189,6 +196,7 @@ RUN mkdir -p /data
 COPY docker/nginx.conf /etc/nginx/nginx.conf.template
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY docker/deployment_policy.py /usr/local/lib/geolibre/deployment_policy.py
+COPY backend/geolibre_server_api/geolibre_server_api/group_policies.py /usr/local/lib/geolibre/group_policies.py
 COPY docker/sidecar_policy.py /usr/local/lib/geolibre/sidecar_policy.py
 COPY docker/credential_broker.py /usr/local/lib/geolibre/credential_broker.py
 RUN chmod +x /usr/local/bin/entrypoint.sh \

@@ -214,7 +214,7 @@ async def test_ml_forward_get_scrubs_credentials_from_502_detail(
         async def __aexit__(self, *args):
             return False
 
-        async def get(self, url: str):
+        async def get(self, url: str, timeout=None):
             raise httpx.ConnectError(f"failed connecting to {url}")
 
     fake_httpx = MagicMock()

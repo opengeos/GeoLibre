@@ -13,15 +13,15 @@ use crate::sidecar::loopback_http_client;
 use flate2::read::GzDecoder;
 use serde::Serialize;
 #[cfg(not(feature = "mas"))]
+use sha2::{Digest, Sha256};
+#[cfg(not(feature = "mas"))]
 use std::fs;
 #[cfg(not(feature = "mas"))]
-use std::fs::File;
-#[cfg(not(feature = "mas"))]
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 #[cfg(not(feature = "mas"))]
 use std::net::TcpListener;
 #[cfg(not(feature = "mas"))]
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 #[cfg(not(feature = "mas"))]
 use std::process::{Child, Command, Stdio};
 #[cfg(not(feature = "mas"))]
@@ -37,6 +37,45 @@ use tauri::Manager;
 const MARTIN_VERSION: &str = "martin-v1.10.1";
 #[cfg(not(feature = "mas"))]
 const MARTIN_RELEASE_BASE_URL: &str = "https://github.com/maplibre/martin/releases/download";
+/// Pinned SHA-256 digests for the official `maplibre/martin` release assets at
+/// [`MARTIN_VERSION`]. Bump alongside `MARTIN_VERSION` from the official GitHub
+/// release asset digests.
+///
+/// Upstream `martin-v1.10.1` no longer publishes an `x86_64-apple-darwin` asset
+/// (only `aarch64-apple-darwin`, Linux `x86_64`/`aarch64` musl, and Windows
+/// `x86_64`), so Intel macOS intentionally returns an unsupported-platform error
+/// here instead of attempting a doomed 404 download.
+#[cfg(not(feature = "mas"))]
+const MARTIN_RELEASE_SHA256: &[(&str, &str)] = &[
+    (
+        "martin-x86_64-unknown-linux-musl.tar.gz",
+        "b67275c7911233a43ab9094dbbc6d0462ca979275b7c55ea9c19f3ebae80ee46",
+    ),
+    (
+        "martin-aarch64-unknown-linux-musl.tar.gz",
+        "897c374e9e7a33fec2f17acaf1273e77efad424ccef554af36815f6541668f85",
+    ),
+    (
+        "martin-aarch64-apple-darwin.tar.gz",
+        "956f7ef0894cf0836563e71d668b7bdc87e54a9060ef16d11cbf6b5d1dd8109b",
+    ),
+    (
+        "martin-x86_64-pc-windows-msvc.zip",
+        "1782deeceb18b5dda11c7c3f2611b67cbf6b7fcedfc13220460a2ec02fa81125",
+    ),
+];
+#[cfg(not(feature = "mas"))]
+const MARTIN_MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+#[cfg(not(feature = "mas"))]
+const MARTIN_MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
+#[cfg(not(feature = "mas"))]
+const MARTIN_CONNECT_TIMEOUT_SECS: u64 = 30;
+#[cfg(not(feature = "mas"))]
+const MARTIN_DOWNLOAD_TIMEOUT_SECS: u64 = 600;
+// Serialize concurrent binary downloads and extractions across `ensure_martin_binary`
+// and `start_martin_server` so two callers never race to stage the executable.
+#[cfg(not(feature = "mas"))]
+static MARTIN_INSTALL_LOCK: Mutex<()> = Mutex::new(());
 #[cfg(not(feature = "mas"))]
 const MARTIN_START_ATTEMPTS: usize = 3;
 #[cfg(not(feature = "mas"))]
@@ -267,7 +306,6 @@ fn stop_martin_server_blocking(app: tauri::AppHandle) -> Result<(), String> {
 #[cfg(not(feature = "mas"))]
 fn ensure_martin_binary_path(app: &tauri::AppHandle) -> Result<MartinBinaryInfo, String> {
     let asset_name = martin_asset_name()?;
-    let executable_name = martin_executable_name();
     let martin_dir = app
         .path()
         .app_data_dir()
@@ -279,61 +317,103 @@ fn ensure_martin_binary_path(app: &tauri::AppHandle) -> Result<MartinBinaryInfo,
                 .trim_end_matches(".tar.gz")
                 .trim_end_matches(".zip"),
         );
-    let binary_path = martin_dir.join(executable_name);
-    let temp_binary_path = martin_dir.join(format!("{executable_name}.download"));
+    ensure_martin_binary_in_dir_with(&martin_dir, asset_name, |dir, asset| {
+        let archive = download_martin_asset(asset)?;
+        install_martin_from_archive(&archive, asset, dir)
+    })
+}
 
-    if binary_path.exists() {
+#[cfg(not(feature = "mas"))]
+fn ensure_martin_binary_in_dir_with(
+    martin_dir: &Path,
+    asset_name: &str,
+    install: impl FnOnce(&Path, &str) -> Result<PathBuf, String>,
+) -> Result<MartinBinaryInfo, String> {
+    let executable_name = martin_executable_name_for_asset(asset_name);
+    let binary_path = martin_dir.join(executable_name);
+
+    // Protect filesystem staging rather than mutable in-memory state; after a
+    // panic, rechecking whether the binary exists on disk is safe.
+    let _guard = MARTIN_INSTALL_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    if binary_path.is_file() {
         return Ok(MartinBinaryInfo {
             path: binary_path.to_string_lossy().to_string(),
             downloaded: false,
         });
     }
 
-    fs::create_dir_all(&martin_dir)
+    fs::create_dir_all(martin_dir)
         .map_err(|error| format!("Could not create Martin cache directory: {error}"))?;
-    let _ = fs::remove_file(&temp_binary_path);
-    let archive = download_martin_asset(asset_name)?;
-    if let Err(error) = extract_martin_binary(&archive, asset_name, &temp_binary_path)
-        .and_then(|_| make_executable(&temp_binary_path))
-        .and_then(|_| {
-            fs::rename(&temp_binary_path, &binary_path)
-                .map_err(|error| format!("Could not install Martin binary: {error}"))
-        })
-    {
-        let _ = fs::remove_file(&temp_binary_path);
-        return Err(error);
+    let installed = install(martin_dir, asset_name)?;
+    if !installed.is_file() {
+        return Err(format!(
+            "Martin install did not create {}",
+            installed.display()
+        ));
     }
 
     Ok(MartinBinaryInfo {
-        path: binary_path.to_string_lossy().to_string(),
+        path: installed.to_string_lossy().to_string(),
         downloaded: true,
     })
 }
 
 #[cfg(not(feature = "mas"))]
-fn martin_asset_name() -> Result<&'static str, String> {
-    if cfg!(target_os = "linux") && cfg!(target_arch = "x86_64") {
-        return Ok("martin-x86_64-unknown-linux-musl.tar.gz");
-    }
-    if cfg!(target_os = "linux") && cfg!(target_arch = "aarch64") {
-        return Ok("martin-aarch64-unknown-linux-musl.tar.gz");
-    }
-    if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
-        return Ok("martin-aarch64-apple-darwin.tar.gz");
-    }
-    if cfg!(target_os = "macos") && cfg!(target_arch = "x86_64") {
-        return Ok("martin-x86_64-apple-darwin.tar.gz");
-    }
-    if cfg!(target_os = "windows") && cfg!(target_arch = "x86_64") {
-        return Ok("martin-x86_64-pc-windows-msvc.zip");
-    }
-
-    Err("No Martin binary release is available for this platform.".to_string())
+fn martin_release_asset(os: &str, arch: &str) -> Result<&'static str, String> {
+    let target = match os {
+        "linux" => "unknown-linux-musl.tar.gz",
+        "macos" => "apple-darwin.tar.gz",
+        "windows" => "pc-windows-msvc.zip",
+        _ => "",
+    };
+    let wanted = format!("martin-{arch}-{target}");
+    MARTIN_RELEASE_SHA256
+        .iter()
+        .find(|(name, _)| *name == wanted)
+        .map(|(name, _)| *name)
+        .ok_or_else(|| {
+            format!(
+                "No pinned Martin {MARTIN_VERSION} binary release is available for {os}/{arch}."
+            )
+        })
 }
 
 #[cfg(not(feature = "mas"))]
-fn martin_executable_name() -> &'static str {
-    if cfg!(target_os = "windows") {
+fn martin_asset_name() -> Result<&'static str, String> {
+    martin_release_asset(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+#[cfg(not(feature = "mas"))]
+fn pinned_martin_sha256(asset_name: &str) -> Option<&'static str> {
+    MARTIN_RELEASE_SHA256
+        .iter()
+        .find(|(name, _)| *name == asset_name)
+        .map(|(_, digest)| *digest)
+}
+
+/// Reject `bytes` unless their SHA-256 matches `expected` (lowercase hex).
+#[cfg(not(feature = "mas"))]
+fn verify_martin_sha256(bytes: &[u8], expected: &str) -> Result<(), String> {
+    let actual: String = Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "Martin download failed SHA-256 verification (expected {expected}, got {actual}); \
+             refusing to install it"
+        ))
+    }
+}
+
+#[cfg(not(feature = "mas"))]
+fn martin_executable_name_for_asset(asset_name: &str) -> &'static str {
+    if asset_name.ends_with(".zip") {
         "martin.exe"
     } else {
         "martin"
@@ -344,96 +424,226 @@ fn martin_executable_name() -> &'static str {
 fn download_martin_asset(asset_name: &str) -> Result<Vec<u8>, String> {
     let url = format!("{MARTIN_RELEASE_BASE_URL}/{MARTIN_VERSION}/{asset_name}");
     let response = reqwest::blocking::Client::builder()
-        .user_agent("GeoLibre Desktop")
+        .user_agent(crate::http_client::DEFAULT_USER_AGENT)
+        .connect_timeout(Duration::from_secs(MARTIN_CONNECT_TIMEOUT_SECS))
+        .timeout(Duration::from_secs(MARTIN_DOWNLOAD_TIMEOUT_SECS))
         .build()
         .map_err(|error| format!("Could not create HTTP client: {error}"))?
-        .get(url)
+        .get(&url)
         .send()
         .map_err(|error| format!("Could not download Martin: {error}"))?;
     let status = response.status();
     if !status.is_success() {
         return Err(format!("Martin download failed with status {status}"));
     }
-
-    response
-        .bytes()
-        .map(|bytes| bytes.to_vec())
+    let content_length = response.content_length();
+    crate::http_body::read_limited_body(response, content_length, MARTIN_MAX_ARCHIVE_BYTES)
         .map_err(|error| format!("Could not read Martin download: {error}"))
 }
 
 #[cfg(not(feature = "mas"))]
-fn extract_martin_binary(
-    archive: &[u8],
-    asset_name: &str,
-    binary_path: &Path,
-) -> Result<(), String> {
+fn is_safe_archive_entry_path(path: &Path) -> bool {
+    let mut saw_normal = false;
+    for component in path.components() {
+        match component {
+            Component::Normal(_) => saw_normal = true,
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    saw_normal
+}
+
+#[cfg(not(feature = "mas"))]
+fn extract_martin_binary_bytes(archive: &[u8], asset_name: &str) -> Result<Vec<u8>, String> {
     if asset_name.ends_with(".zip") {
-        extract_martin_binary_from_zip(archive, binary_path)
+        extract_martin_binary_bytes_from_zip(archive, martin_executable_name_for_asset(asset_name))
     } else {
-        extract_martin_binary_from_tar_gz(archive, binary_path)
+        extract_martin_binary_bytes_from_tar_gz(
+            archive,
+            martin_executable_name_for_asset(asset_name),
+        )
     }
 }
 
 #[cfg(not(feature = "mas"))]
-fn extract_martin_binary_from_tar_gz(archive: &[u8], binary_path: &Path) -> Result<(), String> {
+fn extract_martin_binary_bytes_from_tar_gz(
+    archive: &[u8],
+    executable_name: &str,
+) -> Result<Vec<u8>, String> {
     let decoder = GzDecoder::new(Cursor::new(archive));
     let mut archive = tar::Archive::new(decoder);
-    let executable_name = martin_executable_name();
     let entries = archive
         .entries()
         .map_err(|error| format!("Could not read Martin archive: {error}"))?;
+    let mut found: Option<Vec<u8>> = None;
 
     for entry in entries {
-        let mut entry = entry.map_err(|error| format!("Could not read Martin archive: {error}"))?;
+        let entry = entry.map_err(|error| format!("Could not read Martin archive: {error}"))?;
+        let entry_type = entry.header().entry_type();
         let path = entry
             .path()
-            .map_err(|error| format!("Could not read Martin archive path: {error}"))?;
+            .map_err(|error| format!("Could not read Martin archive path: {error}"))?
+            .into_owned();
+        if path.to_string_lossy().contains('\\') || !is_safe_archive_entry_path(&path) {
+            return Err("Martin archive contains an unsafe entry path.".to_string());
+        }
+        if entry_type.is_dir() {
+            continue;
+        }
+        if !entry_type.is_file() {
+            return Err(
+                "Martin archive contains a non-regular entry; refusing to extract.".to_string(),
+            );
+        }
         if path.file_name().and_then(|name| name.to_str()) != Some(executable_name) {
             continue;
         }
-
-        copy_archive_entry_to_path(&mut entry, binary_path)?;
-        return Ok(());
+        let mut data = Vec::new();
+        entry
+            .take(MARTIN_MAX_BINARY_BYTES.saturating_add(1))
+            .read_to_end(&mut data)
+            .map_err(|error| format!("Could not extract Martin binary: {error}"))?;
+        if data.len() as u64 > MARTIN_MAX_BINARY_BYTES {
+            return Err(format!(
+                "Martin binary exceeds the {MARTIN_MAX_BINARY_BYTES}-byte limit."
+            ));
+        }
+        found = Some(data);
     }
 
-    Err("Martin archive did not contain the expected executable.".to_string())
+    found.ok_or_else(|| "Martin archive did not contain the expected executable.".to_string())
 }
 
 #[cfg(not(feature = "mas"))]
-fn extract_martin_binary_from_zip(archive: &[u8], binary_path: &Path) -> Result<(), String> {
+fn extract_martin_binary_bytes_from_zip(
+    archive: &[u8],
+    executable_name: &str,
+) -> Result<Vec<u8>, String> {
     let reader = Cursor::new(archive);
     let mut archive = zip::ZipArchive::new(reader)
         .map_err(|error| format!("Could not read Martin zip: {error}"))?;
-    let executable_name = martin_executable_name();
+    let mut found: Option<Vec<u8>> = None;
 
     for index in 0..archive.len() {
-        let mut file = archive
+        let file = archive
             .by_index(index)
             .map_err(|error| format!("Could not read Martin zip entry: {error}"))?;
-        let name = file
-            .name()
-            .map_err(|error| format!("Could not read Martin zip entry name: {error}"))?;
-        let path = PathBuf::from(name.as_ref());
-        if path.file_name().and_then(|name| name.to_str()) != Some(executable_name) {
+        let Some(enclosed) = file.enclosed_name() else {
+            return Err("Martin zip contains an unsafe entry path.".to_string());
+        };
+        if file.is_symlink() {
+            return Err(
+                "Martin zip contains a non-regular entry; refusing to extract.".to_string(),
+            );
+        }
+        if let Some(mode) = file.unix_mode() {
+            let file_type = mode & 0o170000;
+            if file_type != 0 && file_type != 0o100000 && file_type != 0o040000 {
+                return Err(
+                    "Martin zip contains a non-regular entry; refusing to extract.".to_string(),
+                );
+            }
+        }
+        if file.is_dir() {
             continue;
         }
-
-        copy_archive_entry_to_path(&mut file, binary_path)?;
-        return Ok(());
+        if !file.is_file() {
+            return Err(
+                "Martin zip contains a non-regular entry; refusing to extract.".to_string(),
+            );
+        }
+        if enclosed.file_name().and_then(|name| name.to_str()) != Some(executable_name) {
+            continue;
+        }
+        let mut data = Vec::new();
+        file.take(MARTIN_MAX_BINARY_BYTES.saturating_add(1))
+            .read_to_end(&mut data)
+            .map_err(|error| format!("Could not extract Martin binary: {error}"))?;
+        if data.len() as u64 > MARTIN_MAX_BINARY_BYTES {
+            return Err(format!(
+                "Martin binary exceeds the {MARTIN_MAX_BINARY_BYTES}-byte limit."
+            ));
+        }
+        found = Some(data);
     }
 
-    Err("Martin zip did not contain the expected executable.".to_string())
+    found.ok_or_else(|| "Martin zip did not contain the expected executable.".to_string())
 }
 
+/// Stage the extracted Martin binary at a unique `create_new(true)` path before
+/// setting permissions and atomically renaming it into place.
 #[cfg(not(feature = "mas"))]
-fn copy_archive_entry_to_path<R: Read>(reader: &mut R, path: &Path) -> Result<(), String> {
-    let mut output =
-        File::create(path).map_err(|error| format!("Could not create Martin binary: {error}"))?;
-    if let Err(error) = std::io::copy(reader, &mut output) {
-        let _ = fs::remove_file(path);
-        return Err(format!("Could not extract Martin binary: {error}"));
+fn stage_and_install_martin_binary(
+    install_dir: &Path,
+    executable_name: &str,
+    data: &[u8],
+) -> Result<PathBuf, String> {
+    let mut staging = None;
+    let mut file = None;
+    for _ in 0..16 {
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random)
+            .map_err(|error| format!("Could not create Martin staging name: {error}"))?;
+        let nonce: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        let candidate = install_dir.join(format!(".{executable_name}.{nonce}.tmp"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(opened) => {
+                staging = Some(candidate);
+                file = Some(opened);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Could not stage Martin binary: {error}")),
+        }
     }
-    Ok(())
+    let (staging, mut file) = match (staging, file) {
+        (Some(path), Some(handle)) => (path, handle),
+        _ => return Err("Could not allocate a unique Martin staging file.".to_string()),
+    };
+
+    let write_result = file
+        .write_all(data)
+        .and_then(|()| file.sync_all())
+        .map_err(|error| format!("Could not write Martin binary: {error}"));
+    // Close the handle before chmod/rename/unlink (required on Windows).
+    drop(file);
+
+    let binary_path = install_dir.join(executable_name);
+    let result = write_result
+        .and_then(|()| make_executable(&staging))
+        .and_then(|()| {
+            fs::rename(&staging, &binary_path)
+                .map_err(|error| format!("Could not install Martin binary: {error}"))
+        });
+    if let Err(error) = result {
+        let _ = fs::remove_file(&staging);
+        return Err(error);
+    }
+    Ok(binary_path)
+}
+
+/// Verify a downloaded Martin archive against its pinned SHA-256 digest, then
+/// extract and atomically install the binary into `install_dir`.
+#[cfg(not(feature = "mas"))]
+fn install_martin_from_archive(
+    archive: &[u8],
+    asset_name: &str,
+    install_dir: &Path,
+) -> Result<PathBuf, String> {
+    let expected = pinned_martin_sha256(asset_name)
+        .ok_or_else(|| format!("No pinned checksum for {asset_name}"))?;
+    verify_martin_sha256(archive, expected)?;
+    let binary = extract_martin_binary_bytes(archive, asset_name)?;
+    stage_and_install_martin_binary(
+        install_dir,
+        martin_executable_name_for_asset(asset_name),
+        &binary,
+    )
 }
 
 #[cfg(all(unix, not(feature = "mas")))]
@@ -556,10 +766,205 @@ fn wait_for_martin_health(
     ))
 }
 
-#[cfg(all(test, unix, not(feature = "mas")))]
+#[cfg(all(test, not(feature = "mas")))]
 mod tests {
+    use super::{
+        ensure_martin_binary_in_dir_with, extract_martin_binary_bytes, install_martin_from_archive,
+        martin_release_asset, pinned_martin_sha256, stage_and_install_martin_binary,
+        verify_martin_sha256,
+    };
+    #[cfg(unix)]
     use super::{martin_slot_is_busy, wait_for_martin_health, MartinProcess};
+    #[cfg(unix)]
     use crate::child_process::CapturedOutput;
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    use std::io::{Cursor, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    fn tar_gz(members: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::default(),
+        ));
+        for (name, data) in members {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder.append_data(&mut header, name, *data).unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    fn zip_bytes(members: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data) in members {
+            writer
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn pins_cover_supported_platforms_with_valid_sha256() {
+        for (os, arch) in [
+            ("linux", "x86_64"),
+            ("linux", "aarch64"),
+            ("macos", "aarch64"),
+            ("windows", "x86_64"),
+        ] {
+            let asset = martin_release_asset(os, arch).unwrap();
+            let digest = pinned_martin_sha256(asset).unwrap();
+            assert_eq!(digest.len(), 64);
+            assert!(digest.chars().all(|c| c.is_ascii_hexdigit()));
+        }
+        assert!(martin_release_asset("macos", "x86_64").is_err());
+        assert!(martin_release_asset("linux", "riscv64").is_err());
+    }
+
+    #[test]
+    fn checksum_mismatch_is_rejected_before_extraction() {
+        let dir = crate::test_support::ScratchDir::new("martin-sha256-mismatch");
+        let archive = tar_gz(&[("martin", b"tampered-binary")]);
+        let err = install_martin_from_archive(
+            &archive,
+            "martin-x86_64-unknown-linux-musl.tar.gz",
+            dir.path(),
+        )
+        .unwrap_err();
+        assert!(err.contains("SHA-256 verification"), "{err}");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn verifies_sha256_and_extracts_regular_tar_and_zip_binaries() {
+        let dir = crate::test_support::ScratchDir::new("martin-extract-regular");
+        let tar_archive = tar_gz(&[("martin", b"elf-martin"), ("martin-cp", b"cp-tool")]);
+        let digest: String = Sha256::digest(&tar_archive)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        verify_martin_sha256(&tar_archive, &digest).unwrap();
+        let extracted =
+            extract_martin_binary_bytes(&tar_archive, "martin-x86_64-unknown-linux-musl.tar.gz")
+                .unwrap();
+        assert_eq!(extracted, b"elf-martin");
+
+        let installed = stage_and_install_martin_binary(dir.path(), "martin", &extracted).unwrap();
+        assert_eq!(fs::read(&installed).unwrap(), b"elf-martin");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&installed).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0o111);
+        }
+
+        let win_zip = zip_bytes(&[("martin.exe", b"pe-martin"), ("mbtiles.exe", b"other")]);
+        let win_bytes =
+            extract_martin_binary_bytes(&win_zip, "martin-x86_64-pc-windows-msvc.zip").unwrap();
+        assert_eq!(win_bytes, b"pe-martin");
+    }
+
+    #[test]
+    fn rejects_symlink_and_path_traversal_entries_in_tar_archive() {
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::default(),
+        ));
+        let mut symlink_header = tar::Header::new_gnu();
+        symlink_header.set_entry_type(tar::EntryType::Symlink);
+        symlink_header.set_size(0);
+        symlink_header.set_cksum();
+        builder
+            .append_link(&mut symlink_header, "martin", "/bin/sh")
+            .unwrap();
+        let symlink_tar = builder.into_inner().unwrap().finish().unwrap();
+        let err =
+            extract_martin_binary_bytes(&symlink_tar, "martin-x86_64-unknown-linux-musl.tar.gz")
+                .unwrap_err();
+        assert!(err.contains("non-regular"), "{err}");
+
+        let mut traversal_builder = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::default(),
+        ));
+        let mut header = tar::Header::new_gnu();
+        let bad_name = b"../martin";
+        header.as_gnu_mut().unwrap().name[..bad_name.len()].copy_from_slice(bad_name);
+        header.set_size(4);
+        header.set_mode(0o755);
+        header.set_cksum();
+        traversal_builder.append(&header, &b"evil"[..]).unwrap();
+        let traversal_tar = traversal_builder.into_inner().unwrap().finish().unwrap();
+        let err =
+            extract_martin_binary_bytes(&traversal_tar, "martin-x86_64-unknown-linux-musl.tar.gz")
+                .unwrap_err();
+        assert!(err.contains("unsafe entry path"), "{err}");
+    }
+
+    #[test]
+    fn rejects_symlink_and_path_traversal_entries_in_zip_archive() {
+        let mut symlink_writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        symlink_writer
+            .add_symlink(
+                "martin.exe",
+                "/bin/sh",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        let symlink_zip = symlink_writer.finish().unwrap().into_inner();
+        let err = extract_martin_binary_bytes(&symlink_zip, "martin-x86_64-pc-windows-msvc.zip")
+            .unwrap_err();
+        assert!(err.contains("non-regular"), "{err}");
+
+        let traversal_zip = zip_bytes(&[("../martin.exe", b"evil")]);
+        let err = extract_martin_binary_bytes(&traversal_zip, "martin-x86_64-pc-windows-msvc.zip")
+            .unwrap_err();
+        assert!(err.contains("unsafe entry path"), "{err}");
+    }
+
+    #[test]
+    fn concurrent_installs_serialize_and_reuse_binary() {
+        let dir = crate::test_support::ScratchDir::new("martin-concurrent-install");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(6));
+        let threads: Vec<_> = (0..6)
+            .map(|_| {
+                let dir_path = dir.path().to_path_buf();
+                let calls = Arc::clone(&calls);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    ensure_martin_binary_in_dir_with(
+                        &dir_path,
+                        "martin-x86_64-unknown-linux-musl.tar.gz",
+                        |install_dir, _| {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                            stage_and_install_martin_binary(install_dir, "martin", b"installed")
+                        },
+                    )
+                    .unwrap()
+                })
+            })
+            .collect();
+        let mut downloaded_count = 0usize;
+        for thread in threads {
+            let info = thread.join().unwrap();
+            if info.downloaded {
+                downloaded_count += 1;
+            }
+            assert_eq!(fs::read(&info.path).unwrap(), b"installed");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(downloaded_count, 1);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     // Regression for #2677. Martin writes one or more log lines per discovered
     // table before it binds its port, so a large schema overflows the pipe

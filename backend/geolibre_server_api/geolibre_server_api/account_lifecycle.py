@@ -26,11 +26,23 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import ForeignKey, Integer, String, Text, func, or_, select, update
+from sqlalchemy import (
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    func,
+    literal,
+    or_,
+    select,
+    type_coerce,
+    update,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from geolibre_server_api.auth import (
+    MANAGEMENT_SCOPE,
     AuthPrincipal,
     _mfa_lockout_policy,
     get_clock,
@@ -44,6 +56,8 @@ from geolibre_server_api.auth import (
     token_digest,
 )
 from geolibre_server_api.auth_models import Account, Base
+from geolibre_server_api.enterprise_models import OrganizationSecurityPolicy
+from geolibre_server_api.org_models import OrganizationMember
 from geolibre_server_api.policy import (
     effective_policy,
     ensure_account_security,
@@ -54,6 +68,7 @@ from geolibre_server_api.policy import (
     revoke_account_credentials,
 )
 from geolibre_server_api.project_models import Project
+from geolibre_server_api.secret_crypto import EncryptedText
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +77,7 @@ PASSWORD_RESET_TTL_SECONDS = 3600
 TOTP_STEP_SECONDS = 30
 TOTP_DIGITS = 6
 BACKUP_CODE_COUNT = 8
+MFA_REAUTH_MAX_AGE_SECONDS = 300
 
 
 # ---------------------------------------------------------------------------
@@ -106,7 +122,7 @@ class AccountMfaTotp(Base):
     account_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True
     )
-    secret_b32: Mapped[str] = mapped_column(String(64))
+    secret_b32: Mapped[str] = mapped_column(EncryptedText)
     enabled: Mapped[bool] = mapped_column(default=False)
     backup_code_hashes_json: Mapped[str] = mapped_column(Text, default="[]")
     created_at: Mapped[int] = mapped_column(Integer)
@@ -510,6 +526,40 @@ def _deliver_lifecycle_token(
         )
 
 
+def _require_recent_mfa_auth(session: Session, principal: AuthPrincipal, now_ts: int) -> None:
+    """Require a recently authenticated session before mutating TOTP MFA state."""
+    max_age = MFA_REAUTH_MAX_AGE_SECONDS
+    org_reauth = session.scalar(
+        select(func.min(OrganizationSecurityPolicy.admin_reauth_seconds))
+        .select_from(OrganizationMember)
+        .join(
+            OrganizationSecurityPolicy,
+            OrganizationSecurityPolicy.organization_id == OrganizationMember.organization_id,
+        )
+        .where(
+            OrganizationMember.account_id == principal.account.id,
+            OrganizationMember.role == "administrator",
+            OrganizationSecurityPolicy.admin_reauth_seconds.is_not(None),
+            OrganizationSecurityPolicy.admin_reauth_seconds > 0,
+        )
+    )
+    if org_reauth is not None:
+        max_age = min(max_age, int(org_reauth))
+    if (
+        principal.verified_authenticated_at is None
+        or now_ts - principal.verified_authenticated_at > max_age
+    ):
+        raise HTTPException(
+            401,
+            "reauthentication_required",
+            headers={
+                "WWW-Authenticate": (
+                    f'Bearer error="insufficient_user_authentication", max_age="{max_age}"'
+                )
+            },
+        )
+
+
 def build_lifecycle_router() -> APIRouter:
     """Build email verification, password reset, TOTP MFA, and audit log routes."""
     router = APIRouter()
@@ -722,14 +772,20 @@ def build_lifecycle_router() -> APIRouter:
     def enroll_mfa_totp(
         request: Request,
         response: Response,
-        principal: AuthPrincipal = Depends(required_principal),
+        principal: AuthPrincipal = Depends(require_any_scope("write:projects", MANAGEMENT_SCOPE)),
         session: Session = Depends(get_session),
     ):
         account = principal.account
+        now_ts = get_clock(request)()
+        _require_recent_mfa_auth(session, principal, now_ts)
+        if getattr(request.app.state, "secrets_unprotected", False):
+            raise HTTPException(
+                503,
+                "GEOLIBRE_SECRET_KEYS must be configured before enrolling TOTP MFA",
+            )
         existing = session.get(AccountMfaTotp, account.id)
         if existing is not None and existing.enabled:
             raise HTTPException(409, "TOTP MFA is already enabled; disable it first to rotate")
-        now_ts = get_clock(request)()
         secret_b32 = generate_totp_secret()
         backup_codes = generate_backup_codes()
         hashes_json = json.dumps([_hash_backup_code(code) for code in backup_codes])
@@ -778,16 +834,23 @@ def build_lifecycle_router() -> APIRouter:
     def confirm_mfa_totp(
         body: TotpCodeBody,
         request: Request,
-        principal: AuthPrincipal = Depends(required_principal),
+        principal: AuthPrincipal = Depends(require_any_scope("write:projects", MANAGEMENT_SCOPE)),
         session: Session = Depends(get_session),
     ):
         account = principal.account
-        mfa = session.get(AccountMfaTotp, account.id)
-        if mfa is None:
+        now_ts = get_clock(request)()
+        _require_recent_mfa_auth(session, principal, now_ts)
+        row = session.execute(
+            select(
+                AccountMfaTotp,
+                type_coerce(AccountMfaTotp.__table__.c.secret_b32, Text).label("raw_secret_b32"),
+            ).where(AccountMfaTotp.account_id == account.id)
+        ).one_or_none()
+        if row is None:
             raise HTTPException(404, "no pending TOTP enrollment")
+        mfa, raw_secret = row
         if mfa.enabled:
             raise HTTPException(409, "TOTP MFA is already enabled")
-        now_ts = get_clock(request)()
         sec = ensure_account_security(session, account.id)
         if sec.locked_until is not None and sec.locked_until > now_ts:
             raise HTTPException(429, "account is temporarily locked due to failed attempts")
@@ -798,12 +861,15 @@ def build_lifecycle_router() -> APIRouter:
                 session, account.id, now_ts, _mfa_lockout_policy(session, account.id)
             )
             raise HTTPException(400, "invalid TOTP code")
+        # Compare the raw stored column value rather than passing plaintext
+        # through EncryptedText, because Fernet ciphertexts are randomized.
         updated = session.execute(
             update(AccountMfaTotp)
             .where(
                 AccountMfaTotp.account_id == account.id,
                 AccountMfaTotp.enabled.is_(False),
-                AccountMfaTotp.secret_b32 == pending_secret,
+                type_coerce(AccountMfaTotp.__table__.c.secret_b32, Text)
+                == literal(raw_secret, Text),
             )
             .values(
                 enabled=True,
@@ -833,14 +899,15 @@ def build_lifecycle_router() -> APIRouter:
     def disable_mfa_totp(
         body: TotpCodeBody,
         request: Request,
-        principal: AuthPrincipal = Depends(required_principal),
+        principal: AuthPrincipal = Depends(require_any_scope("write:projects", MANAGEMENT_SCOPE)),
         session: Session = Depends(get_session),
     ):
         account = principal.account
+        now_ts = get_clock(request)()
+        _require_recent_mfa_auth(session, principal, now_ts)
         mfa = session.get(AccountMfaTotp, account.id)
         if mfa is None or not mfa.enabled:
             raise HTTPException(404, "TOTP MFA is not enabled")
-        now_ts = get_clock(request)()
         sec = ensure_account_security(session, account.id)
         if sec.locked_until is not None and sec.locked_until > now_ts:
             raise HTTPException(429, "account is temporarily locked due to failed attempts")

@@ -370,3 +370,47 @@ def test_blank_regional_basemaps_env_leaves_file_value(tmp_path):
         {"GEOLIBRE_DEPLOYMENT_FILE": path, "GEOLIBRE_DISABLE_REGIONAL_BASEMAPS": " "}
     )
     assert policy["basemaps"] == {"regional": False}
+
+
+def test_deployment_policy_uses_shared_canonical_validator_constants():
+    from geolibre_server_api import group_policies as gp
+
+    assert dp.CAPABILITIES == gp.CAPABILITIES
+    assert dp.EXPERIENCE_LEVELS == gp.EXPERIENCE_LEVELS
+    assert dp.SERVICE_KINDS == gp.SERVICE_KINDS
+    assert dp.CATALOG_ENTRY_KEYS == gp.CATALOG_ENTRY_KEYS
+    assert dp.APP_NAME_MAX == gp.APP_NAME_MAX
+    assert dp.SAFE_INTEGER == gp.SAFE_INTEGER
+    assert dp.JS_TRIM_WHITESPACE == gp.JS_TRIM_WHITESPACE
+    assert dp.OVERPASS_URL_PATTERN == gp.OVERPASS_URL_PATTERN_STR
+    assert dp.FIELD_KINDS == gp.CONTAINER_FIELD_KINDS
+    assert dp.SECTION_KEYS == gp.SECTION_KEYS
+
+
+def test_deployment_policy_loads_without_server_api_third_party_deps(tmp_path):
+    """Simulate the web container where group_policies.py sits beside deployment_policy.py."""
+    import shutil
+    import subprocess
+    import sys
+
+    shutil.copy2(ROOT / "docker" / "deployment_policy.py", tmp_path / "deployment_policy.py")
+    shutil.copy2(
+        ROOT / "backend" / "geolibre_server_api" / "geolibre_server_api" / "group_policies.py",
+        tmp_path / "group_policies.py",
+    )
+    script = (
+        "import sys; "
+        "sys.modules['fastapi'] = None; sys.modules['sqlalchemy'] = None; "
+        "sys.modules['pydantic'] = None; "
+        f"sys.path.insert(0, {str(tmp_path)!r}); "
+        "import deployment_policy as dp; "
+        "out = dp.validate_policy({'version': 1, 'capabilities': ['data:add']}, 'TEST'); "
+        "assert out == {'version': 1, 'capabilities': ['data:add']}"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr

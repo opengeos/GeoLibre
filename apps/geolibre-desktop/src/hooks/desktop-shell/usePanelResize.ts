@@ -104,19 +104,32 @@ export function usePanelResize({
     "--notebook-panel-width": `${notebookPanelWidth}px`,
   };
 
-  const startLayerPanelResize = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
+  const startPanelResize = useCallback(
+    (
+      event: ReactPointerEvent<HTMLDivElement>,
+      config: {
+        cssVar: keyof ShellStyle;
+        side: "left" | "right";
+        startWidth: number;
+        minWidth: number;
+        maxWidth: number;
+        setWidth: (width: number) => void;
+      },
+    ) => {
       event.preventDefault();
       event.stopPropagation();
+      activeResizeCleanupRef.current?.();
       // Route all pointer events for this drag to the handle, so a touch that
       // slides off it (or off-screen) still reaches the listeners below.
       event.currentTarget.setPointerCapture?.(event.pointerId);
 
       const startX = event.clientX;
-      const startWidth = layerPanelWidth;
+      const { cssVar, side, startWidth, minWidth, maxWidth, setWidth } = config;
       // In a right-to-left layout the panels are mirrored, so pointer deltas
       // (and the deferred-resize guide anchor) flip sign.
       const dirSign = getComputedStyle(event.currentTarget).direction === "rtl" ? -1 : 1;
+      const sideSign = side === "left" ? 1 : -1;
+      const effectiveSign = dirSign * sideSign;
       const panelRect = event.currentTarget.parentElement?.getBoundingClientRect();
       let nextWidth = startWidth;
       let resizeFrame: number | null = null;
@@ -128,9 +141,9 @@ export function usePanelResize({
 
       const onPointerMove = (moveEvent: PointerEvent) => {
         nextWidth = clamp(
-          startWidth + dirSign * (moveEvent.clientX - startX),
-          MIN_SIDE_PANEL_WIDTH,
-          MAX_SIDE_PANEL_WIDTH,
+          startWidth + effectiveSign * (moveEvent.clientX - startX),
+          minWidth,
+          maxWidth,
         );
         if (resizeFrame !== null) return;
         resizeFrame = window.requestAnimationFrame(() => {
@@ -138,13 +151,13 @@ export function usePanelResize({
           if (deferPanelResize) {
             if (verticalResizeGuideRef.current && panelRect) {
               verticalResizeGuideRef.current.style.left = `${
-                dirSign === 1 ? panelRect.left + nextWidth : panelRect.right - nextWidth
+                effectiveSign === 1 ? panelRect.left + nextWidth : panelRect.right - nextWidth
               }px`;
               verticalResizeGuideRef.current.classList.remove("hidden");
             }
             return;
           }
-          shellRef.current?.style.setProperty("--layer-panel-width", `${nextWidth}px`);
+          shellRef.current?.style.setProperty(cssVar, `${nextWidth}px`);
         });
       };
 
@@ -157,9 +170,9 @@ export function usePanelResize({
           window.cancelAnimationFrame(resizeFrame);
           resizeFrame = null;
         }
-        shellRef.current?.style.setProperty("--layer-panel-width", `${nextWidth}px`);
+        shellRef.current?.style.setProperty(cssVar, `${nextWidth}px`);
         verticalResizeGuideRef.current?.classList.add("hidden");
-        setLayerPanelWidth(nextWidth);
+        setWidth(nextWidth);
         window.dispatchEvent(new Event(PANEL_RESIZE_END_EVENT));
         document.body.style.cursor = previousCursor;
         document.body.style.userSelect = previousUserSelect;
@@ -172,144 +185,48 @@ export function usePanelResize({
       window.addEventListener("pointerup", onPointerUp);
       window.addEventListener("pointercancel", onPointerUp);
     },
-    [deferPanelResize, layerPanelWidth, shellRef, verticalResizeGuideRef],
+    [deferPanelResize, shellRef, verticalResizeGuideRef],
+  );
+
+  const startLayerPanelResize = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) =>
+      startPanelResize(event, {
+        cssVar: "--layer-panel-width",
+        side: "left",
+        startWidth: layerPanelWidth,
+        minWidth: MIN_SIDE_PANEL_WIDTH,
+        maxWidth: MAX_SIDE_PANEL_WIDTH,
+        setWidth: setLayerPanelWidth,
+      }),
+    [layerPanelWidth, startPanelResize],
   );
 
   const startStylePanelResize = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      event.preventDefault();
-      event.stopPropagation();
-      // Route all pointer events for this drag to the handle, so a touch that
-      // slides off it (or off-screen) still reaches the listeners below.
-      event.currentTarget.setPointerCapture?.(event.pointerId);
-
-      const startX = event.clientX;
-      const startWidth = stylePanelWidth;
-      const dirSign = getComputedStyle(event.currentTarget).direction === "rtl" ? -1 : 1;
-      const panelRect = event.currentTarget.parentElement?.getBoundingClientRect();
-      let nextWidth = startWidth;
-      let resizeFrame: number | null = null;
-      const previousCursor = document.body.style.cursor;
-      const previousUserSelect = document.body.style.userSelect;
-      document.body.style.cursor = "col-resize";
-      document.body.style.userSelect = "none";
-      window.dispatchEvent(new Event(PANEL_RESIZE_START_EVENT));
-
-      const onPointerMove = (moveEvent: PointerEvent) => {
-        nextWidth = clamp(
-          startWidth + dirSign * (startX - moveEvent.clientX),
-          MIN_SIDE_PANEL_WIDTH,
-          MAX_SIDE_PANEL_WIDTH,
-        );
-        if (resizeFrame !== null) return;
-        resizeFrame = window.requestAnimationFrame(() => {
-          resizeFrame = null;
-          if (deferPanelResize) {
-            if (verticalResizeGuideRef.current && panelRect) {
-              verticalResizeGuideRef.current.style.left = `${
-                dirSign === 1 ? panelRect.right - nextWidth : panelRect.left + nextWidth
-              }px`;
-              verticalResizeGuideRef.current.classList.remove("hidden");
-            }
-            return;
-          }
-          shellRef.current?.style.setProperty("--style-panel-width", `${nextWidth}px`);
-        });
-      };
-
-      const onPointerUp = () => {
-        window.removeEventListener("pointermove", onPointerMove);
-        window.removeEventListener("pointerup", onPointerUp);
-        window.removeEventListener("pointercancel", onPointerUp);
-        activeResizeCleanupRef.current = null;
-        if (resizeFrame !== null) {
-          window.cancelAnimationFrame(resizeFrame);
-          resizeFrame = null;
-        }
-        shellRef.current?.style.setProperty("--style-panel-width", `${nextWidth}px`);
-        verticalResizeGuideRef.current?.classList.add("hidden");
-        setStylePanelWidth(nextWidth);
-        window.dispatchEvent(new Event(PANEL_RESIZE_END_EVENT));
-        document.body.style.cursor = previousCursor;
-        document.body.style.userSelect = previousUserSelect;
-      };
-
-      // pointercancel fires when the gesture is interrupted (OS scroll, app
-      // backgrounded); run the same teardown so styles/listeners don't stick.
-      activeResizeCleanupRef.current = onPointerUp;
-      window.addEventListener("pointermove", onPointerMove);
-      window.addEventListener("pointerup", onPointerUp);
-      window.addEventListener("pointercancel", onPointerUp);
-    },
-    [deferPanelResize, stylePanelWidth, shellRef, verticalResizeGuideRef],
+    (event: ReactPointerEvent<HTMLDivElement>) =>
+      startPanelResize(event, {
+        cssVar: "--style-panel-width",
+        side: "right",
+        startWidth: stylePanelWidth,
+        minWidth: MIN_SIDE_PANEL_WIDTH,
+        maxWidth: MAX_SIDE_PANEL_WIDTH,
+        setWidth: setStylePanelWidth,
+      }),
+    [startPanelResize, stylePanelWidth],
   );
 
   // The notebook panel is docked on the same side as the Style panel, so its
-  // map-side handle widens the panel as the pointer moves toward the map
-  // (mirrors startStylePanelResize, with the notebook's own constants/CSS var).
+  // map-side handle widens the panel as the pointer moves toward the map.
   const startNotebookPanelResize = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      event.preventDefault();
-      event.stopPropagation();
-      event.currentTarget.setPointerCapture?.(event.pointerId);
-
-      const startX = event.clientX;
-      const startWidth = notebookPanelWidth;
-      const dirSign = getComputedStyle(event.currentTarget).direction === "rtl" ? -1 : 1;
-      const panelRect = event.currentTarget.parentElement?.getBoundingClientRect();
-      let nextWidth = startWidth;
-      let resizeFrame: number | null = null;
-      const previousCursor = document.body.style.cursor;
-      const previousUserSelect = document.body.style.userSelect;
-      document.body.style.cursor = "col-resize";
-      document.body.style.userSelect = "none";
-      window.dispatchEvent(new Event(PANEL_RESIZE_START_EVENT));
-
-      const onPointerMove = (moveEvent: PointerEvent) => {
-        nextWidth = clamp(
-          startWidth + dirSign * (startX - moveEvent.clientX),
-          MIN_NOTEBOOK_PANEL_WIDTH,
-          MAX_NOTEBOOK_PANEL_WIDTH,
-        );
-        if (resizeFrame !== null) return;
-        resizeFrame = window.requestAnimationFrame(() => {
-          resizeFrame = null;
-          if (deferPanelResize) {
-            if (verticalResizeGuideRef.current && panelRect) {
-              verticalResizeGuideRef.current.style.left = `${
-                dirSign === 1 ? panelRect.right - nextWidth : panelRect.left + nextWidth
-              }px`;
-              verticalResizeGuideRef.current.classList.remove("hidden");
-            }
-            return;
-          }
-          shellRef.current?.style.setProperty("--notebook-panel-width", `${nextWidth}px`);
-        });
-      };
-
-      const onPointerUp = () => {
-        window.removeEventListener("pointermove", onPointerMove);
-        window.removeEventListener("pointerup", onPointerUp);
-        window.removeEventListener("pointercancel", onPointerUp);
-        activeResizeCleanupRef.current = null;
-        if (resizeFrame !== null) {
-          window.cancelAnimationFrame(resizeFrame);
-          resizeFrame = null;
-        }
-        shellRef.current?.style.setProperty("--notebook-panel-width", `${nextWidth}px`);
-        verticalResizeGuideRef.current?.classList.add("hidden");
-        setNotebookPanelWidth(nextWidth);
-        window.dispatchEvent(new Event(PANEL_RESIZE_END_EVENT));
-        document.body.style.cursor = previousCursor;
-        document.body.style.userSelect = previousUserSelect;
-      };
-
-      activeResizeCleanupRef.current = onPointerUp;
-      window.addEventListener("pointermove", onPointerMove);
-      window.addEventListener("pointerup", onPointerUp);
-      window.addEventListener("pointercancel", onPointerUp);
-    },
-    [deferPanelResize, notebookPanelWidth, shellRef, verticalResizeGuideRef],
+    (event: ReactPointerEvent<HTMLDivElement>) =>
+      startPanelResize(event, {
+        cssVar: "--notebook-panel-width",
+        side: "right",
+        startWidth: notebookPanelWidth,
+        minWidth: MIN_NOTEBOOK_PANEL_WIDTH,
+        maxWidth: MAX_NOTEBOOK_PANEL_WIDTH,
+        setWidth: setNotebookPanelWidth,
+      }),
+    [notebookPanelWidth, startPanelResize],
   );
 
   return {

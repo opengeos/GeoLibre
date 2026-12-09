@@ -44,6 +44,28 @@ import type { createAppAPI } from "./usePlugins";
 const VIEW_THROTTLE_MS = 250;
 
 /**
+ * Stable identifier for the current iframe document instance so `@geolibre/embed`
+ * can distinguish same-document `ready` re-emissions (renderer hand-offs, ping
+ * replies) from a newly loaded document after an iframe reload.
+ */
+const EMBED_INSTANCE_ID =
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `embed-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+function readyPayload(): {
+  version: string;
+  instanceId: string;
+  documentReadyState?: DocumentReadyState;
+} {
+  return {
+    version: __GEOLIBRE_VERSION__,
+    instanceId: EMBED_INSTANCE_ID,
+    ...(typeof document !== "undefined" ? { documentReadyState: document.readyState } : {}),
+  };
+}
+
+/**
  * Bridges a framed GeoLibre with an arbitrary host page over a versioned
  * `postMessage` protocol.
  *
@@ -310,8 +332,8 @@ export function useEmbedApi(
         case "ping": {
           const engine = controller();
           const ready = Boolean(engine && engine.kind === useAppStore.getState().primaryRenderer);
-          if (ready) emit("ready", { version: __GEOLIBRE_VERSION__ });
-          return { ready, version: __GEOLIBRE_VERSION__ };
+          if (ready) emit("ready", readyPayload());
+          return { ready, ...readyPayload() };
         }
       }
     };
@@ -487,7 +509,7 @@ export function useEmbedApi(
 
     const engine = mapControllerRef.current;
     if (engine && engine.kind === useAppStore.getState().primaryRenderer) {
-      emit("ready", { version: __GEOLIBRE_VERSION__ });
+      emit("ready", readyPayload());
     }
 
     return () => {

@@ -6,12 +6,24 @@ import {
   OPEN_SKY_STATES_UPSTREAM,
   TRANSIT_UPSTREAMS,
 } from "../allowlisted-fetch";
-import { CORS_HEADERS, isAllowedProxyOrigin, readResponseBytesWithLimit } from "./shared";
+import {
+  coalesceSnapshot,
+  coalesceStreamedResponse,
+  responseSnapshot,
+  snapshotToResponse,
+} from "./coalesce";
+import {
+  canonicalCacheKey,
+  CORS_HEADERS,
+  isAllowedProxyOrigin,
+  readResponseBytesWithLimit,
+} from "./shared";
 
 const CELESTRAK_PATH = /^\/celestrak\/(stations|visual|gps-ops|glo-ops|galileo|geo|starlink)$/;
 const CELESTRAK_UPSTREAM = "https://celestrak.org/NORAD/elements/gp.php";
 const CELESTRAK_STARLINK_UPSTREAM = "https://celestrak.org/NORAD/elements/supplemental/sup-gp.php";
 const CELESTRAK_CACHE_CONTROL = "public, max-age=21600";
+const CELESTRAK_COALESCE_MAX_BYTES = 8 * 1024 * 1024;
 
 const LAUNCH_LIBRARY_PATH = "/launch-library/recent";
 const LAUNCH_LIBRARY_UPSTREAM = "https://ll.thespacedevs.com/2.3.0/launches/";
@@ -32,6 +44,20 @@ const OVAPI_TRANSIT_CACHE_SECONDS = 60;
 const FIRMS_PATH = /^\/firms\/viirs\/([a-z0-9][a-z0-9-]{1,31})$/;
 const FIRMS_MAX_BODY_BYTES = 32 * 1024 * 1024;
 const FIRMS_CACHE_SECONDS = 30 * 60;
+const LIVE_FEED_UPSTREAM_TIMEOUT_MS = 30_000;
+
+async function withFeedTimeout<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new DOMException("Live feed upstream timed out", "TimeoutError")),
+    LIVE_FEED_UPSTREAM_TIMEOUT_MS,
+  );
+  try {
+    return await fn(controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function isFirmsCsv(body: Uint8Array): boolean {
   const head = new TextDecoder().decode(body.subarray(0, 256)).trimStart().toLowerCase();
@@ -46,25 +72,35 @@ async function handleCelestrak(request: Request, group: string): Promise<Respons
   const upstream = new URL(starlink ? CELESTRAK_STARLINK_UPSTREAM : CELESTRAK_UPSTREAM);
   upstream.searchParams.set(starlink ? "FILE" : "GROUP", group);
   upstream.searchParams.set("FORMAT", "tle");
-  let originResponse: Response;
-  try {
-    originResponse = await fetchAllowlistedUpstream(upstream.toString(), {
-      headers: {
-        accept: "text/plain",
-        "user-agent": "GeoLibre-CelesTrak-Proxy/1.0 (+https://geolibre.org)",
-      },
-      cf: { cacheEverything: true, cacheTtl: 21_600 },
-    });
-  } catch {
-    return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  }
-  const headers = new Headers(CORS_HEADERS);
-  headers.set("content-type", "text/plain; charset=utf-8");
-  headers.set("cache-control", originResponse.ok ? CELESTRAK_CACHE_CONTROL : "no-store");
-  return new Response(originResponse.body, {
-    status: originResponse.status,
-    headers,
-  });
+  return coalesceStreamedResponse(
+    `celestrak:${group}`,
+    async (signal) => {
+      let originResponse: Response;
+      try {
+        originResponse = await fetchAllowlistedUpstream(upstream.toString(), {
+          headers: {
+            accept: "text/plain",
+            "user-agent": "GeoLibre-CelesTrak-Proxy/1.0 (+https://geolibre.org)",
+          },
+          cf: { cacheEverything: true, cacheTtl: 21_600 },
+          signal,
+        });
+      } catch {
+        return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
+      }
+      const headers = new Headers(CORS_HEADERS);
+      headers.set("content-type", "text/plain; charset=utf-8");
+      headers.set("cache-control", originResponse.ok ? CELESTRAK_CACHE_CONTROL : "no-store");
+      return new Response(originResponse.body, {
+        status: originResponse.status,
+        headers,
+      });
+    },
+    {
+      maxBytes: CELESTRAK_COALESCE_MAX_BYTES,
+      onStreamError: () => new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS }),
+    },
+  );
 }
 
 async function handleLaunchLibrary(request: Request): Promise<Response> {
@@ -77,28 +113,38 @@ async function handleLaunchLibrary(request: Request): Promise<Response> {
   upstream.searchParams.set("net__lte", now.toISOString());
   upstream.searchParams.set("limit", "100");
   upstream.searchParams.set("mode", "detailed");
-  let originResponse: Response;
-  try {
-    originResponse = await fetchAllowlistedUpstream(upstream.toString(), {
-      headers: {
-        accept: "application/json",
-        "user-agent": "GeoLibre-Launch-Library-Proxy/1.0 (+https://geolibre.org)",
-      },
-      cf: {
-        cacheEverything: true,
-        cacheTtlByStatus: { "200-299": 900, "300-599": -1 },
-      },
-    });
-  } catch {
-    return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  }
-  const headers = new Headers(CORS_HEADERS);
-  headers.set("content-type", "application/json; charset=utf-8");
-  headers.set("cache-control", originResponse.ok ? LAUNCH_LIBRARY_CACHE_CONTROL : "no-store");
-  return new Response(originResponse.body, {
-    status: originResponse.status,
-    headers,
-  });
+  const upstreamUrl = upstream.toString();
+  return coalesceStreamedResponse(
+    `launch-library:${upstreamUrl}`,
+    async (signal) => {
+      let originResponse: Response;
+      try {
+        originResponse = await fetchAllowlistedUpstream(upstreamUrl, {
+          headers: {
+            accept: "application/json",
+            "user-agent": "GeoLibre-Launch-Library-Proxy/1.0 (+https://geolibre.org)",
+          },
+          cf: {
+            cacheEverything: true,
+            cacheTtlByStatus: { "200-299": 900, "300-599": -1 },
+          },
+          signal,
+        });
+      } catch {
+        return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
+      }
+      const headers = new Headers(CORS_HEADERS);
+      headers.set("content-type", "application/json; charset=utf-8");
+      headers.set("cache-control", originResponse.ok ? LAUNCH_LIBRARY_CACHE_CONTROL : "no-store");
+      return new Response(originResponse.body, {
+        status: originResponse.status,
+        headers,
+      });
+    },
+    {
+      onStreamError: () => new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS }),
+    },
+  );
 }
 
 async function handleAircraftFeed(
@@ -111,41 +157,49 @@ async function handleAircraftFeed(
   if (!isAllowedProxyOrigin(request.headers.get("origin"))) {
     return new Response("Forbidden", { status: 403, headers: CORS_HEADERS });
   }
+  const cacheKey = canonicalCacheKey(request);
   const cache = typeof caches === "undefined" ? null : caches.default;
-  const cached = await cache?.match(request);
+  const cached = await cache?.match(cacheKey);
   if (cached) return cached;
-  let originResponse: Response;
-  try {
-    originResponse = await fetchAllowlistedUpstream(upstream, {
-      headers: {
-        accept: "application/json",
-        "user-agent": "GeoLibre-Aircraft-Proxy/1.0 (+https://geolibre.org)",
-      },
-    });
-  } catch {
-    return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  }
-  const body = await readResponseBytesWithLimit(originResponse, AIRCRAFT_FEED_MAX_BODY_BYTES);
-  if (!body) return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  if (originResponse.ok) {
-    try {
-      const payload = JSON.parse(new TextDecoder().decode(body)) as Record<string, unknown>;
-      if (!payload || typeof payload !== "object" || !Array.isArray(payload[arrayKey])) {
-        throw new Error("Malformed aircraft feed");
+  return coalesceSnapshot(`live-feed:${cacheKey.url}`, () =>
+    withFeedTimeout(async (signal) => {
+      let originResponse: Response;
+      try {
+        originResponse = await fetchAllowlistedUpstream(upstream, {
+          headers: {
+            accept: "application/json",
+            "user-agent": "GeoLibre-Aircraft-Proxy/1.0 (+https://geolibre.org)",
+          },
+          signal,
+        });
+      } catch {
+        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
       }
-    } catch {
-      return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-    }
-  }
-  const headers = new Headers(CORS_HEADERS);
-  headers.set("content-type", "application/json; charset=utf-8");
-  headers.set("cache-control", originResponse.ok ? `public, max-age=${cacheSeconds}` : "no-store");
-  const response = new Response(body, {
-    status: originResponse.status,
-    headers,
-  });
-  if (originResponse.ok && cache) ctx.waitUntil(cache.put(request, response.clone()));
-  return response;
+      const body = await readResponseBytesWithLimit(originResponse, AIRCRAFT_FEED_MAX_BODY_BYTES);
+      if (!body) return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+      if (originResponse.ok) {
+        try {
+          const payload = JSON.parse(new TextDecoder().decode(body)) as Record<string, unknown>;
+          if (!payload || typeof payload !== "object" || !Array.isArray(payload[arrayKey])) {
+            throw new Error("Malformed aircraft feed");
+          }
+        } catch {
+          return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+        }
+      }
+      const headers = new Headers(CORS_HEADERS);
+      headers.set("content-type", "application/json; charset=utf-8");
+      headers.set(
+        "cache-control",
+        originResponse.ok ? `public, max-age=${cacheSeconds}` : "no-store",
+      );
+      const snapshot = responseSnapshot(body, originResponse.status, headers);
+      if (originResponse.ok && cache) {
+        ctx.waitUntil?.(cache.put(cacheKey, snapshotToResponse(snapshot)));
+      }
+      return snapshot;
+    }),
+  );
 }
 
 async function handleAdsbdbAircraft(
@@ -156,54 +210,57 @@ async function handleAdsbdbAircraft(
   if (!isAllowedProxyOrigin(request.headers.get("origin"))) {
     return new Response("Forbidden", { status: 403, headers: CORS_HEADERS });
   }
+  const normalizedIcao = icao.toLowerCase();
+  const cacheKey = canonicalCacheKey(request, `/adsbdb/aircraft/${normalizedIcao}`);
   const cache = typeof caches === "undefined" ? null : caches.default;
-  const cached = await cache?.match(request);
+  const cached = await cache?.match(cacheKey);
   if (cached) return cached;
-  let originResponse: Response;
-  try {
-    originResponse = await fetchAllowlistedUpstream(
-      `${ADSBDB_AIRCRAFT_UPSTREAM}${icao.toLowerCase()}`,
-      {
-        headers: { accept: "application/json" },
-      },
-    );
-  } catch {
-    return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  }
-  const headers = new Headers(CORS_HEADERS);
-  headers.set("content-type", "application/json; charset=utf-8");
-  if (originResponse.status === 404) {
-    await originResponse.body?.cancel().catch(() => undefined);
-    headers.set("cache-control", "public, max-age=3600");
-    const response = new Response('{"response":{"aircraft":null}}', {
-      status: 200,
-      headers,
-    });
-    if (cache) ctx.waitUntil(cache.put(request, response.clone()));
-    return response;
-  }
-  const body = await readResponseBytesWithLimit(originResponse, 1024 * 1024);
-  if (!body) return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  if (originResponse.ok) {
-    try {
-      const payload = JSON.parse(new TextDecoder().decode(body)) as {
-        response?: { aircraft?: unknown };
-      };
-      const aircraft = payload.response?.aircraft;
-      if (!aircraft || typeof aircraft !== "object" || Array.isArray(aircraft)) {
-        throw new Error("Malformed ADSBDB response");
+  return coalesceSnapshot(`live-feed:${cacheKey.url}`, () =>
+    withFeedTimeout(async (signal) => {
+      let originResponse: Response;
+      try {
+        originResponse = await fetchAllowlistedUpstream(
+          `${ADSBDB_AIRCRAFT_UPSTREAM}${normalizedIcao}`,
+          {
+            headers: { accept: "application/json" },
+            signal,
+          },
+        );
+      } catch {
+        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
       }
-    } catch {
-      return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-    }
-  }
-  headers.set("cache-control", originResponse.ok ? "public, max-age=86400" : "no-store");
-  const response = new Response(body, {
-    status: originResponse.status,
-    headers,
-  });
-  if (originResponse.ok && cache) ctx.waitUntil(cache.put(request, response.clone()));
-  return response;
+      const headers = new Headers(CORS_HEADERS);
+      headers.set("content-type", "application/json; charset=utf-8");
+      if (originResponse.status === 404) {
+        await originResponse.body?.cancel().catch(() => undefined);
+        headers.set("cache-control", "public, max-age=3600");
+        const snapshot = responseSnapshot('{"response":{"aircraft":null}}', 200, headers);
+        if (cache) ctx.waitUntil?.(cache.put(cacheKey, snapshotToResponse(snapshot)));
+        return snapshot;
+      }
+      const body = await readResponseBytesWithLimit(originResponse, 1024 * 1024);
+      if (!body) return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+      if (originResponse.ok) {
+        try {
+          const payload = JSON.parse(new TextDecoder().decode(body)) as {
+            response?: { aircraft?: unknown };
+          };
+          const aircraft = payload.response?.aircraft;
+          if (!aircraft || typeof aircraft !== "object" || Array.isArray(aircraft)) {
+            throw new Error("Malformed ADSBDB response");
+          }
+        } catch {
+          return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+        }
+      }
+      headers.set("cache-control", originResponse.ok ? "public, max-age=86400" : "no-store");
+      const snapshot = responseSnapshot(body, originResponse.status, headers);
+      if (originResponse.ok && cache) {
+        ctx.waitUntil?.(cache.put(cacheKey, snapshotToResponse(snapshot)));
+      }
+      return snapshot;
+    }),
+  );
 }
 
 async function handleTransitFeed(
@@ -217,32 +274,43 @@ async function handleTransitFeed(
   if (!Object.hasOwn(TRANSIT_UPSTREAMS, feedId)) {
     return new Response("Not Found", { status: 404, headers: CORS_HEADERS });
   }
+  const cacheKey = canonicalCacheKey(request);
   const cache = typeof caches === "undefined" ? null : caches.default;
-  const cached = await cache?.match(request);
+  const cached = await cache?.match(cacheKey);
   if (cached) return cached;
   const upstream = TRANSIT_UPSTREAMS[feedId as keyof typeof TRANSIT_UPSTREAMS];
-  let originResponse: Response;
-  try {
-    originResponse = await fetchAllowlistedUpstream(upstream, {
-      headers: {
-        accept: "application/x-protobuf,application/octet-stream",
-        "user-agent": "GeoLibre-Transit-Proxy/1.0 (+https://geolibre.org)",
-      },
-    });
-  } catch {
-    return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  }
-  const body = await readResponseBytesWithLimit(originResponse, TRANSIT_MAX_BODY_BYTES);
-  if (!originResponse.ok || !body || body.byteLength === 0) {
-    return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  }
-  const headers = new Headers(CORS_HEADERS);
-  headers.set("content-type", "application/x-protobuf");
-  const cacheSeconds = feedId === "ovapi-nl" ? OVAPI_TRANSIT_CACHE_SECONDS : TRANSIT_CACHE_SECONDS;
-  headers.set("cache-control", `public, max-age=${cacheSeconds}`);
-  const response = new Response(body, { status: 200, headers });
-  if (cache) ctx.waitUntil(cache.put(request, response.clone()));
-  return response;
+  return coalesceSnapshot(`live-feed:${cacheKey.url}`, () =>
+    withFeedTimeout(async (signal) => {
+      let originResponse: Response;
+      try {
+        originResponse = await fetchAllowlistedUpstream(upstream, {
+          headers: {
+            accept: "application/x-protobuf,application/octet-stream",
+            "user-agent": "GeoLibre-Transit-Proxy/1.0 (+https://geolibre.org)",
+          },
+          signal,
+        });
+      } catch {
+        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+      }
+      if (!originResponse.ok) {
+        await originResponse.body?.cancel().catch(() => undefined);
+        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+      }
+      const body = await readResponseBytesWithLimit(originResponse, TRANSIT_MAX_BODY_BYTES);
+      if (!body || body.byteLength === 0) {
+        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+      }
+      const headers = new Headers(CORS_HEADERS);
+      headers.set("content-type", "application/x-protobuf");
+      const cacheSeconds =
+        feedId === "ovapi-nl" ? OVAPI_TRANSIT_CACHE_SECONDS : TRANSIT_CACHE_SECONDS;
+      headers.set("cache-control", `public, max-age=${cacheSeconds}`);
+      const snapshot = responseSnapshot(body, 200, headers);
+      if (cache) ctx.waitUntil?.(cache.put(cacheKey, snapshotToResponse(snapshot)));
+      return snapshot;
+    }),
+  );
 }
 
 async function handleFirmsFeed(
@@ -256,31 +324,41 @@ async function handleFirmsFeed(
   if (!Object.hasOwn(FIRMS_UPSTREAMS, satellite)) {
     return new Response("Not Found", { status: 404, headers: CORS_HEADERS });
   }
+  const cacheKey = canonicalCacheKey(request);
   const cache = typeof caches === "undefined" ? null : caches.default;
-  const cached = await cache?.match(request);
+  const cached = await cache?.match(cacheKey);
   if (cached) return cached;
   const upstream = FIRMS_UPSTREAMS[satellite as keyof typeof FIRMS_UPSTREAMS];
-  let originResponse: Response;
-  try {
-    originResponse = await fetchAllowlistedUpstream(upstream, {
-      headers: {
-        accept: "text/csv",
-        "user-agent": "GeoLibre-FIRMS-Proxy/1.0 (+https://geolibre.org)",
-      },
-    });
-  } catch {
-    return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  }
-  const body = await readResponseBytesWithLimit(originResponse, FIRMS_MAX_BODY_BYTES);
-  if (!originResponse.ok || !body || !isFirmsCsv(body)) {
-    return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  }
-  const headers = new Headers(CORS_HEADERS);
-  headers.set("content-type", "text/csv; charset=utf-8");
-  headers.set("cache-control", `public, max-age=${FIRMS_CACHE_SECONDS}`);
-  const response = new Response(body, { status: 200, headers });
-  if (cache) ctx.waitUntil(cache.put(request, response.clone()));
-  return response;
+  return coalesceSnapshot(`live-feed:${cacheKey.url}`, () =>
+    withFeedTimeout(async (signal) => {
+      let originResponse: Response;
+      try {
+        originResponse = await fetchAllowlistedUpstream(upstream, {
+          headers: {
+            accept: "text/csv",
+            "user-agent": "GeoLibre-FIRMS-Proxy/1.0 (+https://geolibre.org)",
+          },
+          signal,
+        });
+      } catch {
+        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+      }
+      if (!originResponse.ok) {
+        await originResponse.body?.cancel().catch(() => undefined);
+        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+      }
+      const body = await readResponseBytesWithLimit(originResponse, FIRMS_MAX_BODY_BYTES);
+      if (!body || !isFirmsCsv(body)) {
+        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+      }
+      const headers = new Headers(CORS_HEADERS);
+      headers.set("content-type", "text/csv; charset=utf-8");
+      headers.set("cache-control", `public, max-age=${FIRMS_CACHE_SECONDS}`);
+      const snapshot = responseSnapshot(body, 200, headers);
+      if (cache) ctx.waitUntil?.(cache.put(cacheKey, snapshotToResponse(snapshot)));
+      return snapshot;
+    }),
+  );
 }
 
 /** Route live-feed proxy requests (CelesTrak, Launch Library, OpenSky, ADS-B, Transit, FIRMS). */

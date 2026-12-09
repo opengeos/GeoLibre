@@ -15,13 +15,15 @@
 
 use crate::local_media_protocol::{
     apply_cors_headers, canonicalize_scoped_media_path, cors_preflight_response, error_response,
-    open_hardened_readonly_sqlite, query_param_path, validated_request_origin,
+    open_hardened_readonly_sqlite, open_verified_sqlite_identity, query_param_path,
+    validated_request_origin, FileIdentity, LocalHandlePool, DEFAULT_POOL_IDLE_TTL,
 };
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::f64::consts::PI;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::http::{header, Request, Response, StatusCode};
 use tauri::AppHandle;
 
@@ -58,6 +60,7 @@ pub(crate) enum NativeTileValue {
 }
 
 /// One decoded vector feature ready for MVT v2 tile projection and encoding.
+#[cfg(any(feature = "native-duckdb", test))]
 #[derive(Clone, Debug)]
 pub(crate) struct NativeTileFeature {
     pub(crate) id: Option<u64>,
@@ -1029,14 +1032,6 @@ fn encode_polygon_commands(polygons: &[Vec<Vec<(i32, i32)>>]) -> Vec<u32> {
     cmds
 }
 
-#[derive(Hash, PartialEq, Eq)]
-enum ValueKey {
-    String(String),
-    Int(i64),
-    Double(u64),
-    Bool(bool),
-}
-
 fn encode_mvt_value(val: &NativeTileValue) -> Vec<u8> {
     let mut buf = Vec::new();
     match val {
@@ -1160,98 +1155,6 @@ fn clip_polygon_to_tile_polygons(
     polys
 }
 
-fn feature_has_renderable_tile_geometry(wkb: &[u8], z: u32, x: u32, y: u32, extent: i32) -> bool {
-    let Ok(Some(decoded)) = decode_wkb_geometry(wkb) else {
-        return false;
-    };
-    let clip_min = -MVT_BUFFER;
-    let clip_max = extent + MVT_BUFFER;
-    let mut atomic = Vec::new();
-    flatten_geometry(decoded, &mut atomic);
-    for geom in atomic {
-        match geom {
-            DecodedGeometry::Point(lon, lat) => {
-                let pt = project_to_tile(lon, lat, z, x, y, extent);
-                if point_in_buffered_tile(pt.0, pt.1, extent, MVT_BUFFER) {
-                    return true;
-                }
-            }
-            DecodedGeometry::MultiPoint(pts) => {
-                if pts.into_iter().any(|(lon, lat)| {
-                    let pt = project_to_tile(lon, lat, z, x, y, extent);
-                    point_in_buffered_tile(pt.0, pt.1, extent, MVT_BUFFER)
-                }) {
-                    return true;
-                }
-            }
-            DecodedGeometry::LineString(coords) => {
-                let projected: Vec<(i32, i32)> = coords
-                    .into_iter()
-                    .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
-                    .collect();
-                if coords_intersect_tile(&projected, extent, MVT_BUFFER) {
-                    let clipped = clip_polyline_to_rect(&projected, clip_min, clip_max);
-                    if !encode_line_commands(&clipped).is_empty() {
-                        return true;
-                    }
-                }
-            }
-            DecodedGeometry::MultiLineString(lines) => {
-                for line in lines {
-                    let projected: Vec<(i32, i32)> = line
-                        .into_iter()
-                        .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
-                        .collect();
-                    if coords_intersect_tile(&projected, extent, MVT_BUFFER) {
-                        let clipped = clip_polyline_to_rect(&projected, clip_min, clip_max);
-                        if !encode_line_commands(&clipped).is_empty() {
-                            return true;
-                        }
-                    }
-                }
-            }
-            DecodedGeometry::Polygon(rings) => {
-                let projected: Vec<Vec<(i32, i32)>> = rings
-                    .into_iter()
-                    .map(|ring| {
-                        ring.into_iter()
-                            .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
-                            .collect()
-                    })
-                    .collect();
-                if projected
-                    .first()
-                    .is_some_and(|outer| coords_intersect_tile(outer, extent, MVT_BUFFER))
-                    && !clip_polygon_to_tile_polygons(&projected, clip_min, clip_max).is_empty()
-                {
-                    return true;
-                }
-            }
-            DecodedGeometry::MultiPolygon(polys) => {
-                for rings in polys {
-                    let projected: Vec<Vec<(i32, i32)>> = rings
-                        .into_iter()
-                        .map(|ring| {
-                            ring.into_iter()
-                                .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
-                                .collect()
-                        })
-                        .collect();
-                    if projected
-                        .first()
-                        .is_some_and(|outer| coords_intersect_tile(outer, extent, MVT_BUFFER))
-                        && !clip_polygon_to_tile_polygons(&projected, clip_min, clip_max).is_empty()
-                    {
-                        return true;
-                    }
-                }
-            }
-            DecodedGeometry::GeometryCollection(_) => {}
-        }
-    }
-    false
-}
-
 fn flatten_geometry(geom: DecodedGeometry, out: &mut Vec<DecodedGeometry>) {
     match geom {
         DecodedGeometry::GeometryCollection(items) => {
@@ -1263,8 +1166,355 @@ fn flatten_geometry(geom: DecodedGeometry, out: &mut Vec<DecodedGeometry>) {
     }
 }
 
+/// Project, clip, and encode a single atomic geometry into MVT v2 geometry
+/// commands in one pass. Returns `None` when the geometry falls outside the
+/// buffered tile or simplifies to empty commands.
+fn project_and_encode_atomic_geometry(
+    geom: DecodedGeometry,
+    z: u32,
+    x: u32,
+    y: u32,
+    extent: i32,
+    clip_min: i32,
+    clip_max: i32,
+) -> Option<(u32, Vec<u32>)> {
+    let (mvt_geom_type, geom_cmds) = match geom {
+        DecodedGeometry::Point(lon, lat) => {
+            let pt = project_to_tile(lon, lat, z, x, y, extent);
+            if !point_in_buffered_tile(pt.0, pt.1, extent, MVT_BUFFER) {
+                return None;
+            }
+            (1u32, encode_point_commands(&[pt]))
+        }
+        DecodedGeometry::MultiPoint(pts) => {
+            let projected: Vec<(i32, i32)> = pts
+                .into_iter()
+                .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
+                .filter(|&(px, py)| point_in_buffered_tile(px, py, extent, MVT_BUFFER))
+                .collect();
+            if projected.is_empty() {
+                return None;
+            }
+            (1u32, encode_point_commands(&projected))
+        }
+        DecodedGeometry::LineString(coords) => {
+            let projected: Vec<(i32, i32)> = coords
+                .into_iter()
+                .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
+                .collect();
+            if !coords_intersect_tile(&projected, extent, MVT_BUFFER) {
+                return None;
+            }
+            let clipped = clip_polyline_to_rect(&projected, clip_min, clip_max);
+            if clipped.is_empty() {
+                return None;
+            }
+            (2u32, encode_line_commands(&clipped))
+        }
+        DecodedGeometry::MultiLineString(lines) => {
+            let mut clipped_lines: Vec<Vec<(i32, i32)>> = Vec::new();
+            for line in lines {
+                let projected: Vec<(i32, i32)> = line
+                    .into_iter()
+                    .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
+                    .collect();
+                if coords_intersect_tile(&projected, extent, MVT_BUFFER) {
+                    clipped_lines.extend(clip_polyline_to_rect(&projected, clip_min, clip_max));
+                }
+            }
+            if clipped_lines.is_empty() {
+                return None;
+            }
+            (2u32, encode_line_commands(&clipped_lines))
+        }
+        DecodedGeometry::Polygon(rings) => {
+            let projected: Vec<Vec<(i32, i32)>> = rings
+                .into_iter()
+                .map(|ring| {
+                    ring.into_iter()
+                        .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            if projected
+                .first()
+                .map(|outer| !coords_intersect_tile(outer, extent, MVT_BUFFER))
+                .unwrap_or(true)
+            {
+                return None;
+            }
+            let clipped_polys = clip_polygon_to_tile_polygons(&projected, clip_min, clip_max);
+            if clipped_polys.is_empty() {
+                return None;
+            }
+            (3u32, encode_polygon_commands(&clipped_polys))
+        }
+        DecodedGeometry::MultiPolygon(polys) => {
+            let mut clipped_polys: Vec<Vec<Vec<(i32, i32)>>> = Vec::new();
+            for rings in polys {
+                let projected: Vec<Vec<(i32, i32)>> = rings
+                    .into_iter()
+                    .map(|ring| {
+                        ring.into_iter()
+                            .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                if projected
+                    .first()
+                    .map(|outer| !coords_intersect_tile(outer, extent, MVT_BUFFER))
+                    .unwrap_or(true)
+                {
+                    continue;
+                }
+                clipped_polys.extend(clip_polygon_to_tile_polygons(
+                    &projected, clip_min, clip_max,
+                ));
+            }
+            if clipped_polys.is_empty() {
+                return None;
+            }
+            (3u32, encode_polygon_commands(&clipped_polys))
+        }
+        DecodedGeometry::GeometryCollection(_) => return None,
+    };
+
+    if geom_cmds.is_empty() {
+        None
+    } else {
+        Some((mvt_geom_type, geom_cmds))
+    }
+}
+
+#[cfg(test)]
+fn decoded_geometry_is_renderable(
+    decoded: DecodedGeometry,
+    z: u32,
+    x: u32,
+    y: u32,
+    extent: i32,
+) -> bool {
+    let clip_min = -MVT_BUFFER;
+    let clip_max = extent + MVT_BUFFER;
+    let mut atomic = Vec::new();
+    flatten_geometry(decoded, &mut atomic);
+    atomic.into_iter().any(|geom| {
+        project_and_encode_atomic_geometry(geom, z, x, y, extent, clip_min, clip_max).is_some()
+    })
+}
+
+/// Single-pass MVT v2 layer encoder.
+///
+/// Decodes, projects, clips, and encodes each feature's geometry commands once
+/// while interning attribute keys and values into shared layer tables, then
+/// writes the MVT Tile/Layer protobuf once in [`Self::finish`].
+struct MvtLayerEncoder {
+    z: u32,
+    x: u32,
+    y: u32,
+    extent: i32,
+    clip_min: i32,
+    clip_max: i32,
+    keys: Vec<String>,
+    key_map: HashMap<String, u32>,
+    values: Vec<NativeTileValue>,
+    string_values: HashMap<String, u32>,
+    int_values: HashMap<i64, u32>,
+    double_values: HashMap<u64, u32>,
+    bool_values: [Option<u32>; 2],
+    encoded_features: Vec<Vec<u8>>,
+    accepted_source_features: usize,
+}
+
+impl MvtLayerEncoder {
+    fn new(z: u32, x: u32, y: u32, extent: i32) -> Self {
+        Self {
+            z,
+            x,
+            y,
+            extent,
+            clip_min: -MVT_BUFFER,
+            clip_max: extent + MVT_BUFFER,
+            keys: Vec::new(),
+            key_map: HashMap::new(),
+            values: Vec::new(),
+            string_values: HashMap::new(),
+            int_values: HashMap::new(),
+            double_values: HashMap::new(),
+            bool_values: [None, None],
+            encoded_features: Vec::new(),
+            accepted_source_features: 0,
+        }
+    }
+
+    #[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+    fn accepted_source_features(&self) -> usize {
+        self.accepted_source_features
+    }
+
+    fn intern_key(&mut self, key: &str) -> u32 {
+        if let Some(&idx) = self.key_map.get(key) {
+            return idx;
+        }
+        let idx = self.keys.len() as u32;
+        let owned = key.to_string();
+        self.keys.push(owned.clone());
+        self.key_map.insert(owned, idx);
+        idx
+    }
+
+    fn intern_value(&mut self, value: &NativeTileValue) -> u32 {
+        match value {
+            NativeTileValue::String(s) => {
+                if let Some(&idx) = self.string_values.get(s.as_str()) {
+                    return idx;
+                }
+                let idx = self.values.len() as u32;
+                self.values.push(NativeTileValue::String(s.clone()));
+                self.string_values.insert(s.clone(), idx);
+                idx
+            }
+            NativeTileValue::Int(i) => {
+                if let Some(&idx) = self.int_values.get(i) {
+                    return idx;
+                }
+                let idx = self.values.len() as u32;
+                self.values.push(NativeTileValue::Int(*i));
+                self.int_values.insert(*i, idx);
+                idx
+            }
+            NativeTileValue::Double(d) => {
+                let bits = d.to_bits();
+                if let Some(&idx) = self.double_values.get(&bits) {
+                    return idx;
+                }
+                let idx = self.values.len() as u32;
+                self.values.push(NativeTileValue::Double(*d));
+                self.double_values.insert(bits, idx);
+                idx
+            }
+            NativeTileValue::Bool(b) => {
+                let slot = usize::from(*b);
+                if let Some(idx) = self.bool_values[slot] {
+                    return idx;
+                }
+                let idx = self.values.len() as u32;
+                self.values.push(NativeTileValue::Bool(*b));
+                self.bool_values[slot] = Some(idx);
+                idx
+            }
+        }
+    }
+
+    fn encode_tags(&mut self, properties: &[(String, NativeTileValue)]) -> Vec<u32> {
+        let mut tags = Vec::with_capacity(properties.len() * 2);
+        for (k, v) in properties {
+            tags.push(self.intern_key(k));
+            tags.push(self.intern_value(v));
+        }
+        tags
+    }
+
+    fn push_decoded_with_props<'a, F>(
+        &mut self,
+        id: Option<u64>,
+        decoded: DecodedGeometry,
+        read_properties: F,
+    ) -> bool
+    where
+        F: FnOnce() -> std::borrow::Cow<'a, [(String, NativeTileValue)]>,
+    {
+        let mut atomic_geoms = Vec::new();
+        flatten_geometry(decoded, &mut atomic_geoms);
+        let keep_feature_id = atomic_geoms.len() == 1;
+
+        let mut encoded_geoms: Vec<(u32, Vec<u32>)> = Vec::with_capacity(atomic_geoms.len());
+        for geom in atomic_geoms {
+            if let Some(encoded) = project_and_encode_atomic_geometry(
+                geom,
+                self.z,
+                self.x,
+                self.y,
+                self.extent,
+                self.clip_min,
+                self.clip_max,
+            ) {
+                encoded_geoms.push(encoded);
+            }
+        }
+        if encoded_geoms.is_empty() {
+            return false;
+        }
+
+        let props = read_properties();
+        let tags = self.encode_tags(props.as_ref());
+        for (mvt_geom_type, geom_cmds) in encoded_geoms {
+            let mut f_buf = Vec::new();
+            if keep_feature_id {
+                if let Some(feature_id) = id {
+                    write_tag(&mut f_buf, 1, 0);
+                    write_varint(&mut f_buf, feature_id);
+                }
+            }
+            write_packed_u32_field(&mut f_buf, 2, &tags);
+            write_tag(&mut f_buf, 3, 0);
+            write_varint(&mut f_buf, mvt_geom_type as u64);
+            write_packed_u32_field(&mut f_buf, 4, &geom_cmds);
+            self.encoded_features.push(f_buf);
+        }
+        self.accepted_source_features += 1;
+        true
+    }
+
+    #[cfg(any(feature = "native-duckdb", test))]
+    fn push_feature_ref(&mut self, feat: &NativeTileFeature) -> bool {
+        let decoded = match decode_wkb_geometry(&feat.wkb) {
+            Ok(Some(geom)) => geom,
+            Ok(None) | Err(_) => return false,
+        };
+        self.push_decoded_with_props(feat.id, decoded, || {
+            std::borrow::Cow::Borrowed(feat.properties.as_slice())
+        })
+    }
+
+    fn finish(self, layer_name: &str) -> Option<Vec<u8>> {
+        if self.encoded_features.is_empty() {
+            return None;
+        }
+
+        let mut layer_buf = Vec::new();
+        // version = 2 (field 15, varint)
+        write_tag(&mut layer_buf, 15, 0);
+        write_varint(&mut layer_buf, 2);
+        // name (field 1, string)
+        write_bytes_field(&mut layer_buf, 1, layer_name.as_bytes());
+        // features (field 2, repeated message)
+        for f_buf in &self.encoded_features {
+            write_bytes_field(&mut layer_buf, 2, f_buf);
+        }
+        // keys (field 3, repeated string)
+        for k in &self.keys {
+            write_bytes_field(&mut layer_buf, 3, k.as_bytes());
+        }
+        // values (field 4, repeated Value message)
+        for v in &self.values {
+            let v_buf = encode_mvt_value(v);
+            write_bytes_field(&mut layer_buf, 4, &v_buf);
+        }
+        // extent (field 5, uint32)
+        write_tag(&mut layer_buf, 5, 0);
+        write_varint(&mut layer_buf, self.extent as u64);
+
+        // Tile { repeated Layer layers = 3; }
+        let mut tile_buf = Vec::with_capacity(layer_buf.len() + 8);
+        write_bytes_field(&mut tile_buf, 3, &layer_buf);
+        Some(tile_buf)
+    }
+}
+
 /// Encode decoded native features into a binary MVT v2 PBF tile.
 /// Returns `Ok(None)` when no features intersect or project into the tile.
+#[cfg(any(feature = "native-duckdb", test))]
 pub(crate) fn encode_mvt_v2_tile(
     layer_name: &str,
     z: u32,
@@ -1277,215 +1527,32 @@ pub(crate) fn encode_mvt_v2_tile(
         return Ok(None);
     }
 
-    let mut keys: Vec<String> = Vec::new();
-    let mut key_map: HashMap<String, u32> = HashMap::new();
-    let mut values: Vec<NativeTileValue> = Vec::new();
-    let mut value_map: HashMap<ValueKey, u32> = HashMap::new();
-    let mut encoded_features: Vec<Vec<u8>> = Vec::new();
-    let clip_min = -MVT_BUFFER;
-    let clip_max = extent + MVT_BUFFER;
-
+    let mut encoder = MvtLayerEncoder::new(z, x, y, extent);
     for feat in features {
-        let decoded = match decode_wkb_geometry(&feat.wkb) {
-            Ok(Some(geom)) => geom,
-            Ok(None) | Err(_) => continue,
-        };
-        let mut atomic_geoms = Vec::new();
-        flatten_geometry(decoded, &mut atomic_geoms);
-        let keep_feature_id = atomic_geoms.len() == 1;
-
-        for geom in atomic_geoms {
-            let (mvt_geom_type, geom_cmds) = match geom {
-                DecodedGeometry::Point(lon, lat) => {
-                    let pt = project_to_tile(lon, lat, z, x, y, extent);
-                    if !point_in_buffered_tile(pt.0, pt.1, extent, MVT_BUFFER) {
-                        continue;
-                    }
-                    (1u32, encode_point_commands(&[pt]))
-                }
-                DecodedGeometry::MultiPoint(pts) => {
-                    let projected: Vec<(i32, i32)> = pts
-                        .into_iter()
-                        .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
-                        .filter(|&(px, py)| point_in_buffered_tile(px, py, extent, MVT_BUFFER))
-                        .collect();
-                    if projected.is_empty() {
-                        continue;
-                    }
-                    (1u32, encode_point_commands(&projected))
-                }
-                DecodedGeometry::LineString(coords) => {
-                    let projected: Vec<(i32, i32)> = coords
-                        .into_iter()
-                        .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
-                        .collect();
-                    if !coords_intersect_tile(&projected, extent, MVT_BUFFER) {
-                        continue;
-                    }
-                    let clipped = clip_polyline_to_rect(&projected, clip_min, clip_max);
-                    if clipped.is_empty() {
-                        continue;
-                    }
-                    (2u32, encode_line_commands(&clipped))
-                }
-                DecodedGeometry::MultiLineString(lines) => {
-                    let mut clipped_lines: Vec<Vec<(i32, i32)>> = Vec::new();
-                    for line in lines {
-                        let projected: Vec<(i32, i32)> = line
-                            .into_iter()
-                            .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
-                            .collect();
-                        if coords_intersect_tile(&projected, extent, MVT_BUFFER) {
-                            clipped_lines
-                                .extend(clip_polyline_to_rect(&projected, clip_min, clip_max));
-                        }
-                    }
-                    if clipped_lines.is_empty() {
-                        continue;
-                    }
-                    (2u32, encode_line_commands(&clipped_lines))
-                }
-                DecodedGeometry::Polygon(rings) => {
-                    let projected: Vec<Vec<(i32, i32)>> = rings
-                        .into_iter()
-                        .map(|ring| {
-                            ring.into_iter()
-                                .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
-                                .collect::<Vec<_>>()
-                        })
-                        .collect();
-                    if projected
-                        .first()
-                        .map(|outer| !coords_intersect_tile(outer, extent, MVT_BUFFER))
-                        .unwrap_or(true)
-                    {
-                        continue;
-                    }
-                    let clipped_polys =
-                        clip_polygon_to_tile_polygons(&projected, clip_min, clip_max);
-                    if clipped_polys.is_empty() {
-                        continue;
-                    }
-                    (3u32, encode_polygon_commands(&clipped_polys))
-                }
-                DecodedGeometry::MultiPolygon(polys) => {
-                    let mut clipped_polys: Vec<Vec<Vec<(i32, i32)>>> = Vec::new();
-                    for rings in polys {
-                        let projected: Vec<Vec<(i32, i32)>> = rings
-                            .into_iter()
-                            .map(|ring| {
-                                ring.into_iter()
-                                    .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
-                                    .collect::<Vec<_>>()
-                            })
-                            .collect();
-                        if projected
-                            .first()
-                            .map(|outer| !coords_intersect_tile(outer, extent, MVT_BUFFER))
-                            .unwrap_or(true)
-                        {
-                            continue;
-                        }
-                        clipped_polys.extend(clip_polygon_to_tile_polygons(
-                            &projected, clip_min, clip_max,
-                        ));
-                    }
-                    if clipped_polys.is_empty() {
-                        continue;
-                    }
-                    (3u32, encode_polygon_commands(&clipped_polys))
-                }
-                DecodedGeometry::GeometryCollection(_) => continue,
-            };
-
-            if geom_cmds.is_empty() {
-                continue;
-            }
-
-            let mut tags: Vec<u32> = Vec::with_capacity(feat.properties.len() * 2);
-            for (k, v) in &feat.properties {
-                let key_idx = if let Some(&idx) = key_map.get(k) {
-                    idx
-                } else {
-                    let idx = keys.len() as u32;
-                    keys.push(k.clone());
-                    key_map.insert(k.clone(), idx);
-                    idx
-                };
-                let v_key = match v {
-                    NativeTileValue::String(s) => ValueKey::String(s.clone()),
-                    NativeTileValue::Int(i) => ValueKey::Int(*i),
-                    NativeTileValue::Double(d) => ValueKey::Double(d.to_bits()),
-                    NativeTileValue::Bool(b) => ValueKey::Bool(*b),
-                };
-                let val_idx = if let Some(&idx) = value_map.get(&v_key) {
-                    idx
-                } else {
-                    let idx = values.len() as u32;
-                    values.push(v.clone());
-                    value_map.insert(v_key, idx);
-                    idx
-                };
-                tags.push(key_idx);
-                tags.push(val_idx);
-            }
-
-            let mut f_buf = Vec::new();
-            if keep_feature_id {
-                if let Some(id) = feat.id {
-                    write_tag(&mut f_buf, 1, 0);
-                    write_varint(&mut f_buf, id);
-                }
-            }
-            write_packed_u32_field(&mut f_buf, 2, &tags);
-            write_tag(&mut f_buf, 3, 0);
-            write_varint(&mut f_buf, mvt_geom_type as u64);
-            write_packed_u32_field(&mut f_buf, 4, &geom_cmds);
-            encoded_features.push(f_buf);
-        }
+        encoder.push_feature_ref(feat);
     }
-
-    if encoded_features.is_empty() {
-        return Ok(None);
-    }
-
-    let mut layer_buf = Vec::new();
-    // version = 2 (field 15, varint)
-    write_tag(&mut layer_buf, 15, 0);
-    write_varint(&mut layer_buf, 2);
-    // name (field 1, string)
-    write_bytes_field(&mut layer_buf, 1, layer_name.as_bytes());
-    // features (field 2, repeated message)
-    for f_buf in &encoded_features {
-        write_bytes_field(&mut layer_buf, 2, f_buf);
-    }
-    // keys (field 3, repeated string)
-    for k in &keys {
-        write_bytes_field(&mut layer_buf, 3, k.as_bytes());
-    }
-    // values (field 4, repeated Value message)
-    for v in &values {
-        let v_buf = encode_mvt_value(v);
-        write_bytes_field(&mut layer_buf, 4, &v_buf);
-    }
-    // extent (field 5, uint32)
-    write_tag(&mut layer_buf, 5, 0);
-    write_varint(&mut layer_buf, extent as u64);
-
-    // Tile { repeated Layer layers = 3; }
-    let mut tile_buf = Vec::with_capacity(layer_buf.len() + 8);
-    write_bytes_field(&mut tile_buf, 3, &layer_buf);
-    Ok(Some(tile_buf))
+    Ok(encoder.finish(layer_name))
 }
 
 // ---------------------------------------------------------------------------
 // Native SQLite GeoPackage (.gpkg) R-tree tile reader (always available)
 // ---------------------------------------------------------------------------
 
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+const MAX_POOLED_GPKG: usize = 16;
+/// Maximum idle read-only SQLite connections retained per pooled GeoPackage so
+/// concurrent tile requests for the same file execute queries and single-pass
+/// MVT encoding in parallel without serializing behind one mutex.
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+const MAX_CONNS_PER_GPKG: usize = 4;
+
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 fn quote_sqlite_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+#[derive(Clone)]
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 struct GpkgLayerInfo {
     table_name: String,
     geom_column: String,
@@ -1494,8 +1561,392 @@ struct GpkgLayerInfo {
     srs_id: i64,
 }
 
+#[derive(Clone)]
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+struct CachedGpkgLayer {
+    info: GpkgLayerInfo,
+    prop_cols: Vec<String>,
+    rtree_table: Option<String>,
+    tile_query_sql: String,
+}
+
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+struct PooledGpkg {
+    path: PathBuf,
+    /// Kept open for the lifetime of the pooled entry so closing the
+    /// verification descriptor on Linux cannot release POSIX record locks held
+    /// by another SQLite reader on the same inode.
+    _verified_file: std::fs::File,
+    /// Bounded idle checkout pool of hardened read-only SQLite connections so
+    /// concurrent tile renders on the same `.gpkg` run in parallel while still
+    /// reusing warm connections and prepared statement caches.
+    idle_connections: Mutex<Vec<Connection>>,
+    /// Cached per-layer metadata, schema, R-tree index name, and tile SQL
+    /// keyed by requested layer name (`None` = default first feature layer).
+    layers: Mutex<HashMap<Option<String>, CachedGpkgLayer>>,
+    /// Cached row counts per resolved table name.
+    feature_counts: Mutex<HashMap<String, usize>>,
+}
+
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+struct GpkgConnLease<'a> {
+    owner: &'a PooledGpkg,
+    connection: Option<Connection>,
+}
+
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+impl GpkgConnLease<'_> {
+    fn conn(&self) -> &Connection {
+        self.connection.as_ref().expect("lease holds connection")
+    }
+}
+
+impl Drop for GpkgConnLease<'_> {
+    fn drop(&mut self) {
+        if let Some(conn) = self.connection.take() {
+            let mut idle = self
+                .owner
+                .idle_connections
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if idle.len() < MAX_CONNS_PER_GPKG {
+                idle.push(conn);
+            }
+        }
+    }
+}
+
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+impl PooledGpkg {
+    fn new(path: PathBuf, verified_file: std::fs::File, connection: Connection) -> Self {
+        Self {
+            path,
+            _verified_file: verified_file,
+            idle_connections: Mutex::new(vec![connection]),
+            layers: Mutex::new(HashMap::new()),
+            feature_counts: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn checkout_connection(&self) -> Result<GpkgConnLease<'_>, String> {
+        let existing = {
+            let mut idle = self
+                .idle_connections
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            idle.pop()
+        };
+        let connection = match existing {
+            Some(conn) => conn,
+            None => open_gpkg_readonly(&self.path)?,
+        };
+        Ok(GpkgConnLease {
+            owner: self,
+            connection: Some(connection),
+        })
+    }
+
+    fn resolve_cached_layer(
+        &self,
+        conn: &Connection,
+        requested: Option<&str>,
+    ) -> Result<CachedGpkgLayer, String> {
+        let key = requested.map(str::to_string);
+        {
+            let guard = self
+                .layers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(cached) = guard.get(&key) {
+                return Ok(cached.clone());
+            }
+        }
+
+        let info = resolve_gpkg_layer(conn, requested)?;
+        let (prop_cols, pk_col) = list_gpkg_schema(conn, &info.table_name, &info.geom_column)?;
+        let rtree_table = gpkg_rtree_table(conn, &info.table_name, &info.geom_column);
+        let tile_query_sql =
+            build_gpkg_tile_sql(&info, &prop_cols, pk_col.as_deref(), rtree_table.as_deref());
+        let cached = CachedGpkgLayer {
+            info,
+            prop_cols,
+            rtree_table,
+            tile_query_sql,
+        };
+
+        {
+            let mut guard = self
+                .layers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.insert(key, cached.clone());
+        }
+        Ok(cached)
+    }
+
+    fn cached_feature_count(&self, conn: &Connection, table_name: &str) -> Result<usize, String> {
+        {
+            let guard = self
+                .feature_counts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(&count) = guard.get(table_name) {
+                return Ok(count);
+            }
+        }
+        let count_sql = format!("SELECT COUNT(*) FROM {}", quote_sqlite_ident(table_name));
+        let feature_count = conn
+            .query_row(&count_sql, [], |row| row.get::<_, i64>(0))
+            .map_err(|error| format!("Could not count GeoPackage features: {error}"))?
+            .max(0) as usize;
+        {
+            let mut guard = self
+                .feature_counts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.insert(table_name.to_string(), feature_count);
+        }
+        Ok(feature_count)
+    }
+}
+
+/// Bounded LRU + idle-TTL pool of read-only GeoPackage SQLite connections and
+/// per-layer metadata, invalidated automatically when [`FileIdentity`] changes.
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+pub(crate) struct GpkgConnectionPool {
+    pool: LocalHandlePool<PooledGpkg>,
+}
+
+impl Default for GpkgConnectionPool {
+    fn default() -> Self {
+        Self::with_capacity(MAX_POOLED_GPKG)
+    }
+}
+
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+impl GpkgConnectionPool {
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            pool: LocalHandlePool::new(capacity, DEFAULT_POOL_IDLE_TTL, "geolibre-gpkg-reaper"),
+        }
+    }
+
+    fn get_or_open(&self, path: &Path) -> Result<Arc<PooledGpkg>, String> {
+        let identity = FileIdentity::from_sqlite_path(path, "GeoPackage")?;
+        self.pool.get_or_open(path, identity, || {
+            let (verified_file, verified_identity) = open_verified_sqlite_identity(path)?;
+            let conn = open_gpkg_readonly(path)?;
+            Ok((
+                PooledGpkg::new(path.to_path_buf(), verified_file, conn),
+                verified_identity,
+            ))
+        })
+    }
+
+    pub(crate) fn release(&self, path: &Path) -> Result<(), String> {
+        self.pool.release(path, "GeoPackage pool")
+    }
+
+    pub(crate) fn read_metadata(
+        &self,
+        path: &Path,
+        requested_layer: Option<&str>,
+        override_crs: Option<&str>,
+    ) -> Result<NativeVectorTileMetadata, String> {
+        let pooled = self.get_or_open(path)?;
+        let lease = pooled.checkout_connection()?;
+        let conn = lease.conn();
+        let layer = pooled.resolve_cached_layer(conn, requested_layer)?;
+        validate_gpkg_sqlite_crs(&layer.info.table_name, layer.info.srs_id, override_crs)?;
+        let feature_count = pooled.cached_feature_count(conn, &layer.info.table_name)?;
+        Ok(NativeVectorTileMetadata {
+            layer_name: layer.info.table_name,
+            bounds: layer.info.bounds,
+            feature_count,
+            geometry_type: layer.info.geometry_type,
+            fields: layer.prop_cols,
+            minzoom: recommended_minzoom_for_feature_count(feature_count),
+            maxzoom: 16,
+            backend: "rust-gpkg-sqlite".to_string(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn query_tile_features(
+        &self,
+        path: &Path,
+        requested_layer: Option<&str>,
+        override_crs: Option<&str>,
+        bbox: [f64; 4],
+        tile_coords: Option<(u32, u32, u32)>,
+        max_features: usize,
+    ) -> Result<(String, Vec<NativeTileFeature>), String> {
+        let pooled = self.get_or_open(path)?;
+        let lease = pooled.checkout_connection()?;
+        let conn = lease.conn();
+        let layer = pooled.resolve_cached_layer(conn, requested_layer)?;
+        validate_gpkg_sqlite_crs(&layer.info.table_name, layer.info.srs_id, override_crs)?;
+
+        let has_rtree = layer.rtree_table.is_some();
+        let mut stmt = conn
+            .prepare_cached(&layer.tile_query_sql)
+            .map_err(|error| format!("Could not prepare GeoPackage tile query: {error}"))?;
+        let mut rows = if has_rtree {
+            stmt.query(params![bbox[0], bbox[2], bbox[1], bbox[3]])
+        } else {
+            stmt.query([])
+        }
+        .map_err(|error| format!("Could not execute GeoPackage tile query: {error}"))?;
+
+        let mut features = Vec::new();
+        while let Some(row) = rows
+            .next()
+            .map_err(|error| format!("Could not read GeoPackage feature row: {error}"))?
+        {
+            let rowid: i64 = row.get(0).unwrap_or(0);
+            let wkb: Vec<u8> = match row.get(1) {
+                Ok(bytes) => bytes,
+                Err(_) => continue,
+            };
+            let mut decoded_once: Option<DecodedGeometry> = None;
+            if !has_rtree {
+                let feature_bbox = if let Some(env) = gpkg_header_envelope(&wkb) {
+                    Some(env)
+                } else {
+                    decoded_once = decode_wkb_geometry(&wkb).ok().flatten();
+                    decoded_once.as_ref().and_then(geometry_bbox)
+                };
+                match feature_bbox {
+                    Some(fb) if bboxes_intersect(fb, bbox) => {}
+                    _ => continue,
+                }
+            }
+            if let Some((z, x, y)) = tile_coords {
+                let decoded = match decoded_once.take() {
+                    Some(geom) => geom,
+                    None => match decode_wkb_geometry(&wkb) {
+                        Ok(Some(geom)) => geom,
+                        Ok(None) | Err(_) => continue,
+                    },
+                };
+                if !decoded_geometry_is_renderable(decoded, z, x, y, MVT_EXTENT) {
+                    continue;
+                }
+            }
+            let properties = extract_gpkg_row_properties(row, &layer.prop_cols);
+            features.push(NativeTileFeature {
+                id: u64::try_from(rowid).ok(),
+                wkb,
+                properties,
+            });
+            if features.len() >= max_features {
+                break;
+            }
+        }
+
+        Ok((layer.info.table_name, features))
+    }
+
+    /// Stream GeoPackage rows directly into [`MvtLayerEncoder`] in a single
+    /// pass (decoding, projecting, and clipping each feature once).
+    pub(crate) fn render_tile_pbf(
+        &self,
+        path: &Path,
+        requested_layer: Option<&str>,
+        override_crs: Option<&str>,
+        bbox: [f64; 4],
+        tile: (u32, u32, u32),
+        max_features: usize,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let (z, x, y) = tile;
+        let pooled = self.get_or_open(path)?;
+        let mut encoder = MvtLayerEncoder::new(z, x, y, MVT_EXTENT);
+        let layer_name = {
+            let lease = pooled.checkout_connection()?;
+            let conn = lease.conn();
+            let layer = pooled.resolve_cached_layer(conn, requested_layer)?;
+            validate_gpkg_sqlite_crs(&layer.info.table_name, layer.info.srs_id, override_crs)?;
+
+            let has_rtree = layer.rtree_table.is_some();
+            let mut stmt = conn
+                .prepare_cached(&layer.tile_query_sql)
+                .map_err(|error| format!("Could not prepare GeoPackage tile query: {error}"))?;
+            let mut rows = if has_rtree {
+                stmt.query(params![bbox[0], bbox[2], bbox[1], bbox[3]])
+            } else {
+                stmt.query([])
+            }
+            .map_err(|error| format!("Could not execute GeoPackage tile query: {error}"))?;
+
+            while let Some(row) = rows
+                .next()
+                .map_err(|error| format!("Could not read GeoPackage feature row: {error}"))?
+            {
+                let rowid: i64 = row.get(0).unwrap_or(0);
+                let wkb: &[u8] = match row.get_ref(1) {
+                    Ok(rusqlite::types::ValueRef::Blob(bytes)) => bytes,
+                    _ => continue,
+                };
+                let header_env = if !has_rtree {
+                    let env = gpkg_header_envelope(wkb);
+                    if let Some(fb) = env {
+                        if !bboxes_intersect(fb, bbox) {
+                            continue;
+                        }
+                    }
+                    env
+                } else {
+                    None
+                };
+                let decoded = match decode_wkb_geometry(wkb) {
+                    Ok(Some(geom)) => geom,
+                    Ok(None) | Err(_) => continue,
+                };
+                if !has_rtree && header_env.is_none() {
+                    match geometry_bbox(&decoded) {
+                        Some(fb) if bboxes_intersect(fb, bbox) => {}
+                        _ => continue,
+                    }
+                }
+                let feature_id = u64::try_from(rowid).ok();
+                let prop_cols = &layer.prop_cols;
+                encoder.push_decoded_with_props(feature_id, decoded, || {
+                    std::borrow::Cow::Owned(extract_gpkg_row_properties(row, prop_cols))
+                });
+                if encoder.accepted_source_features() >= max_features {
+                    break;
+                }
+            }
+            layer.info.table_name
+        };
+
+        Ok(encoder.finish(&layer_name))
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.pool.len()
+    }
+}
+
+static GPKG_POOL: OnceLock<GpkgConnectionPool> = OnceLock::new();
+
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+fn global_gpkg_pool() -> &'static GpkgConnectionPool {
+    GPKG_POOL.get_or_init(GpkgConnectionPool::default)
+}
+
+pub(crate) fn release_gpkg_path(path: &Path) -> Result<(), String> {
+    if let Some(pool) = GPKG_POOL.get() {
+        pool.release(path)?;
+    }
+    Ok(())
+}
+
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 const MAX_GPKG_VALUE_BYTES: i32 = 256 * 1024 * 1024;
 
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 fn open_gpkg_readonly(path: &Path) -> Result<Connection, String> {
     open_hardened_readonly_sqlite(
         path,
@@ -1505,6 +1956,7 @@ fn open_gpkg_readonly(path: &Path) -> Result<Connection, String> {
     )
 }
 
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 fn resolve_gpkg_layer(conn: &Connection, requested: Option<&str>) -> Result<GpkgLayerInfo, String> {
     let sql = if requested.is_some() {
         "SELECT c.table_name, g.column_name, g.geometry_type_name, c.min_x, c.min_y, c.max_x, c.max_y, COALESCE(g.srs_id, c.srs_id, 4326) \
@@ -1555,6 +2007,7 @@ fn resolve_gpkg_layer(conn: &Connection, requested: Option<&str>) -> Result<Gpkg
     result.map_err(|error| format!("Could not resolve GeoPackage feature layer: {error}"))
 }
 
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 fn list_gpkg_schema(
     conn: &Connection,
     table_name: &str,
@@ -1597,6 +2050,7 @@ fn list_gpkg_schema(
     Ok((cols, int_pk_col))
 }
 
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 fn is_wgs84_crs_label(crs: &str) -> bool {
     let norm = crs.trim().to_ascii_uppercase();
     matches!(
@@ -1605,6 +2059,7 @@ fn is_wgs84_crs_label(crs: &str) -> bool {
     )
 }
 
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 fn validate_gpkg_sqlite_crs(
     table_name: &str,
     srs_id: i64,
@@ -1626,76 +2081,41 @@ fn validate_gpkg_sqlite_crs(
     Ok(())
 }
 
-fn gpkg_has_rtree(conn: &Connection, table_name: &str, geom_column: &str) -> bool {
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+fn gpkg_rtree_table(conn: &Connection, table_name: &str, geom_column: &str) -> Option<String> {
     let rtree_name = format!("rtree_{table_name}_{geom_column}");
     conn.query_row(
         "SELECT 1 FROM sqlite_master WHERE name = ?1 LIMIT 1",
-        params![rtree_name],
+        params![&rtree_name],
         |_| Ok(1i64),
     )
-    .is_ok()
+    .ok()
+    .map(|_| rtree_name)
 }
 
-pub(crate) fn read_gpkg_metadata(
-    path: &Path,
-    requested_layer: Option<&str>,
-    override_crs: Option<&str>,
-) -> Result<NativeVectorTileMetadata, String> {
-    let conn = open_gpkg_readonly(path)?;
-    let info = resolve_gpkg_layer(&conn, requested_layer)?;
-    validate_gpkg_sqlite_crs(&info.table_name, info.srs_id, override_crs)?;
-    let (fields, _) = list_gpkg_schema(&conn, &info.table_name, &info.geom_column)?;
-    let count_sql = format!(
-        "SELECT COUNT(*) FROM {}",
-        quote_sqlite_ident(&info.table_name)
-    );
-    let feature_count = conn
-        .query_row(&count_sql, [], |row| row.get::<_, i64>(0))
-        .map_err(|error| format!("Could not count GeoPackage features: {error}"))?
-        .max(0) as usize;
-    Ok(NativeVectorTileMetadata {
-        layer_name: info.table_name,
-        bounds: info.bounds,
-        feature_count,
-        geometry_type: info.geometry_type,
-        fields,
-        minzoom: recommended_minzoom_for_feature_count(feature_count),
-        maxzoom: 16,
-        backend: "rust-gpkg-sqlite".to_string(),
-    })
-}
-
-pub(crate) fn query_gpkg_tile_features(
-    path: &Path,
-    requested_layer: Option<&str>,
-    override_crs: Option<&str>,
-    bbox: [f64; 4],
-    tile_coords: Option<(u32, u32, u32)>,
-    max_features: usize,
-) -> Result<(String, Vec<NativeTileFeature>), String> {
-    let conn = open_gpkg_readonly(path)?;
-    let info = resolve_gpkg_layer(&conn, requested_layer)?;
-    validate_gpkg_sqlite_crs(&info.table_name, info.srs_id, override_crs)?;
-
-    let (prop_cols, pk_col) = list_gpkg_schema(&conn, &info.table_name, &info.geom_column)?;
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+fn build_gpkg_tile_sql(
+    info: &GpkgLayerInfo,
+    prop_cols: &[String],
+    pk_col: Option<&str>,
+    rtree_table: Option<&str>,
+) -> String {
     let table_q = quote_sqlite_ident(&info.table_name);
     let geom_q = quote_sqlite_ident(&info.geom_column);
     // Prefer the declared single integer primary key (e.g. `fid`) so a user
     // attribute literally named `rowid` never shadows the R-tree join key;
     // fall back to SQLite's `_rowid_` alias otherwise.
     let pk_expr = match pk_col {
-        Some(ref col) => format!("t.{}", quote_sqlite_ident(col)),
+        Some(col) => format!("t.{}", quote_sqlite_ident(col)),
         None => "t._rowid_".to_string(),
     };
     let mut select_list = vec![pk_expr.clone(), format!("t.{geom_q}")];
-    for col in &prop_cols {
+    for col in prop_cols {
         select_list.push(format!("t.{}", quote_sqlite_ident(col)));
     }
 
-    let has_rtree = gpkg_has_rtree(&conn, &info.table_name, &info.geom_column);
-    let sql = if has_rtree {
-        let rtree_q =
-            quote_sqlite_ident(&format!("rtree_{}_{}", info.table_name, info.geom_column));
+    if let Some(rtree_name) = rtree_table {
+        let rtree_q = quote_sqlite_ident(rtree_name);
         // Stream R-tree bbox matches in deterministic PK order and apply
         // `max_features` AFTER tile renderability filtering so bbox-only hits
         // that miss the clipped tile cannot exhaust the cap prematurely.
@@ -1715,77 +2135,63 @@ pub(crate) fn query_gpkg_tile_features(
             "SELECT {} FROM {table_q} t WHERE t.{geom_q} IS NOT NULL ORDER BY {pk_expr}",
             select_list.join(", ")
         )
-    };
-
-    let mut stmt = conn
-        .prepare(&sql)
-        .map_err(|error| format!("Could not prepare GeoPackage tile query: {error}"))?;
-    let mut rows = if has_rtree {
-        stmt.query(params![bbox[0], bbox[2], bbox[1], bbox[3]])
-    } else {
-        stmt.query([])
     }
-    .map_err(|error| format!("Could not execute GeoPackage tile query: {error}"))?;
+}
 
-    let mut features = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .map_err(|error| format!("Could not read GeoPackage feature row: {error}"))?
-    {
-        let rowid: i64 = row.get(0).unwrap_or(0);
-        let wkb: Vec<u8> = match row.get(1) {
-            Ok(bytes) => bytes,
-            Err(_) => continue,
-        };
-        if !has_rtree {
-            let feature_bbox = gpkg_header_envelope(&wkb).or_else(|| {
-                decode_wkb_geometry(&wkb)
-                    .ok()
-                    .flatten()
-                    .and_then(|g| geometry_bbox(&g))
-            });
-            match feature_bbox {
-                Some(fb) if bboxes_intersect(fb, bbox) => {}
-                _ => continue,
-            }
-        }
-        if let Some((z, x, y)) = tile_coords {
-            if !feature_has_renderable_tile_geometry(&wkb, z, x, y, MVT_EXTENT) {
-                continue;
-            }
-        }
-        let mut properties = Vec::with_capacity(prop_cols.len());
-        for (idx, col_name) in prop_cols.iter().enumerate() {
-            let val_ref = row.get_ref(idx + 2);
-            if let Ok(val) = val_ref {
-                match val {
-                    rusqlite::types::ValueRef::Null => {}
-                    rusqlite::types::ValueRef::Integer(i) => {
-                        properties.push((col_name.clone(), NativeTileValue::Int(i)));
-                    }
-                    rusqlite::types::ValueRef::Real(f) if f.is_finite() => {
-                        properties.push((col_name.clone(), NativeTileValue::Double(f)));
-                    }
-                    rusqlite::types::ValueRef::Real(_) => {}
-                    rusqlite::types::ValueRef::Text(bytes) => {
-                        let text = String::from_utf8_lossy(bytes).into_owned();
-                        properties.push((col_name.clone(), NativeTileValue::String(text)));
-                    }
-                    rusqlite::types::ValueRef::Blob(_) => {}
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+fn extract_gpkg_row_properties(
+    row: &rusqlite::Row<'_>,
+    prop_cols: &[String],
+) -> Vec<(String, NativeTileValue)> {
+    let mut properties = Vec::with_capacity(prop_cols.len());
+    for (idx, col_name) in prop_cols.iter().enumerate() {
+        if let Ok(val) = row.get_ref(idx + 2) {
+            match val {
+                rusqlite::types::ValueRef::Null => {}
+                rusqlite::types::ValueRef::Integer(i) => {
+                    properties.push((col_name.clone(), NativeTileValue::Int(i)));
                 }
+                rusqlite::types::ValueRef::Real(f) if f.is_finite() => {
+                    properties.push((col_name.clone(), NativeTileValue::Double(f)));
+                }
+                rusqlite::types::ValueRef::Real(_) => {}
+                rusqlite::types::ValueRef::Text(bytes) => {
+                    let text = String::from_utf8_lossy(bytes).into_owned();
+                    properties.push((col_name.clone(), NativeTileValue::String(text)));
+                }
+                rusqlite::types::ValueRef::Blob(_) => {}
             }
         }
-        features.push(NativeTileFeature {
-            id: u64::try_from(rowid).ok(),
-            wkb,
-            properties,
-        });
-        if features.len() >= max_features {
-            break;
-        }
     }
+    properties
+}
 
-    Ok((info.table_name, features))
+#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+pub(crate) fn read_gpkg_metadata(
+    path: &Path,
+    requested_layer: Option<&str>,
+    override_crs: Option<&str>,
+) -> Result<NativeVectorTileMetadata, String> {
+    global_gpkg_pool().read_metadata(path, requested_layer, override_crs)
+}
+
+#[cfg(test)]
+pub(crate) fn query_gpkg_tile_features(
+    path: &Path,
+    requested_layer: Option<&str>,
+    override_crs: Option<&str>,
+    bbox: [f64; 4],
+    tile_coords: Option<(u32, u32, u32)>,
+    max_features: usize,
+) -> Result<(String, Vec<NativeTileFeature>), String> {
+    global_gpkg_pool().query_tile_features(
+        path,
+        requested_layer,
+        override_crs,
+        bbox,
+        tile_coords,
+        max_features,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1854,15 +2260,14 @@ fn read_tile_pbf_for_path(
             .map(|e| e.eq_ignore_ascii_case("gpkg"))
             .unwrap_or(false);
         if is_gpkg {
-            let (layer_name, features) = query_gpkg_tile_features(
+            return global_gpkg_pool().render_tile_pbf(
                 canonical,
                 layer,
                 override_crs,
                 bbox,
-                Some((z, x, y)),
+                (z, x, y),
                 MAX_FEATURES_PER_TILE,
-            )?;
-            return encode_mvt_v2_tile(&layer_name, z, x, y, MVT_EXTENT, &features);
+            );
         }
         Err(
             "Streaming non-GeoPackage local vector files over local-vector:// requires a build with the native-duckdb feature."
@@ -2348,5 +2753,408 @@ mod tests {
             .expect("GeometryCollection member must be encoded");
         assert!(pbf.windows(4).any(|w| w == b"okgc"));
         assert!(!pbf.windows(3).any(|w| w == b"bad"));
+    }
+
+    #[test]
+    fn pooled_gpkg_caches_metadata_evicts_lru_invalidates_on_file_change_and_matches_single_pass_mvt(
+    ) {
+        let p1 = std::env::temp_dir().join(format!(
+            "geolibre-local-vector-pool-1-{}.gpkg",
+            std::process::id()
+        ));
+        let p2 = std::env::temp_dir().join(format!(
+            "geolibre-local-vector-pool-2-{}.gpkg",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&p1);
+        let _ = std::fs::remove_file(&p2);
+
+        let create_gpkg = |path: &Path, label: &str, count: usize| {
+            let conn = Connection::open(path).expect("create gpkg");
+            conn.execute_batch(
+                "CREATE TABLE gpkg_contents (
+                    table_name TEXT NOT NULL PRIMARY KEY,
+                    data_type TEXT NOT NULL,
+                    min_x DOUBLE, min_y DOUBLE, max_x DOUBLE, max_y DOUBLE,
+                    srs_id INTEGER
+                 );
+                 CREATE TABLE gpkg_geometry_columns (
+                    table_name TEXT NOT NULL,
+                    column_name TEXT NOT NULL,
+                    geometry_type_name TEXT NOT NULL,
+                    srs_id INTEGER NOT NULL
+                 );
+                 CREATE TABLE parcels (
+                    fid INTEGER PRIMARY KEY,
+                    geom BLOB,
+                    kind TEXT,
+                    area DOUBLE
+                 );
+                 CREATE TABLE rtree_parcels_geom (
+                    id INTEGER PRIMARY KEY,
+                    minx REAL, maxx REAL, miny REAL, maxy REAL
+                 );
+                 INSERT INTO gpkg_contents VALUES ('parcels', 'features', -122.5, 37.5, -122.0, 38.0, 4326);
+                 INSERT INTO gpkg_geometry_columns VALUES ('parcels', 'geom', 'POLYGON', 4326);",
+            )
+            .expect("init schema");
+            for i in 1..=count {
+                let lon = -122.45 + (i as f64) * 0.001;
+                let lat = 37.65 + ((i % 20) as f64) * 0.001;
+                let poly = wrap_gpkg_wkb(&wkb_polygon_le(&[vec![
+                    (lon, lat),
+                    (lon + 0.0008, lat),
+                    (lon + 0.0008, lat + 0.0008),
+                    (lon, lat + 0.0008),
+                    (lon, lat),
+                ]]));
+                conn.execute(
+                    "INSERT INTO parcels (fid, geom, kind, area) VALUES (?1, ?2, ?3, ?4)",
+                    params![i as i64, poly, label, (i as f64) * 1.5],
+                )
+                .expect("insert parcel");
+                conn.execute(
+                    "INSERT INTO rtree_parcels_geom (id, minx, maxx, miny, maxy) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![i as i64, lon, lon + 0.0008, lat, lat + 0.0008],
+                )
+                .expect("insert rtree");
+            }
+        };
+
+        create_gpkg(&p1, "alpha", 12);
+        create_gpkg(&p2, "beta", 5);
+
+        let pool = GpkgConnectionPool::with_capacity(1);
+        let meta1 = pool.read_metadata(&p1, None, None).expect("meta1");
+        assert_eq!(meta1.feature_count, 12);
+        assert_eq!(pool.len(), 1);
+
+        // Single-pass MVT output must match two-step query + encode byte-for-byte.
+        let bbox = tile_bounds_wgs84(10, 163, 396, MVT_BUFFER as f64 / MVT_EXTENT as f64);
+        let single_pass = pool
+            .render_tile_pbf(&p1, None, None, bbox, (10, 163, 396), 1000)
+            .expect("single-pass render")
+            .expect("non-empty single-pass tile");
+        let (layer_name, feats) = pool
+            .query_tile_features(&p1, None, None, bbox, Some((10, 163, 396)), 1000)
+            .expect("query features");
+        let two_pass = encode_mvt_v2_tile(&layer_name, 10, 163, 396, MVT_EXTENT, &feats)
+            .expect("two-pass encode")
+            .expect("non-empty two-pass tile");
+        assert_eq!(
+            single_pass, two_pass,
+            "single-pass MVT encoder must match two-pass output byte-for-byte"
+        );
+        assert!(single_pass.windows(5).any(|w| w == b"alpha"));
+
+        // Modifying p1 on disk changes FileIdentity and invalidates cached connection + metadata.
+        {
+            let conn = Connection::open(&p1).expect("reopen p1 for write");
+            let poly = wrap_gpkg_wkb(&wkb_polygon_le(&[vec![
+                (-122.4, 37.7),
+                (-122.39, 37.7),
+                (-122.39, 37.71),
+                (-122.4, 37.71),
+                (-122.4, 37.7),
+            ]]));
+            conn.execute(
+                "INSERT INTO parcels (fid, geom, kind, area) VALUES (99, ?1, 'updated', 99.0)",
+                params![poly],
+            )
+            .expect("insert updated parcel");
+            conn.execute(
+                "INSERT INTO rtree_parcels_geom (id, minx, maxx, miny, maxy) VALUES (99, -122.4, -122.39, 37.7, 37.71)",
+                [],
+            )
+            .expect("insert updated rtree");
+        }
+        let meta1_after = pool
+            .read_metadata(&p1, None, None)
+            .expect("meta1 after edit");
+        assert_eq!(meta1_after.feature_count, 13);
+        let tile_after = pool
+            .render_tile_pbf(&p1, None, None, bbox, (10, 163, 396), 1000)
+            .expect("render after edit")
+            .expect("non-empty tile after edit");
+        assert!(tile_after.windows(7).any(|w| w == b"updated"));
+
+        // Capacity 1 evicts p1 when p2 is opened.
+        let meta2 = pool.read_metadata(&p2, None, None).expect("meta2");
+        assert_eq!(meta2.feature_count, 5);
+        assert_eq!(pool.len(), 1);
+
+        // Concurrent tile renders on the same GeoPackage execute in parallel
+        // via per-file connection checkout and return identical MVT bytes.
+        let shared_pool = Arc::new(GpkgConnectionPool::with_capacity(4));
+        let expected_tile = shared_pool
+            .render_tile_pbf(&p1, None, None, bbox, (10, 163, 396), 1000)
+            .expect("seed render")
+            .expect("non-empty tile");
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let pool = Arc::clone(&shared_pool);
+                let path = p1.clone();
+                let expected = expected_tile.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..8 {
+                        let rendered = pool
+                            .render_tile_pbf(&path, None, None, bbox, (10, 163, 396), 1000)
+                            .expect("concurrent render")
+                            .expect("non-empty tile");
+                        assert_eq!(rendered, expected);
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle
+                .join()
+                .expect("concurrent gpkg render thread panicked");
+        }
+
+        let _ = std::fs::remove_file(&p1);
+        let _ = std::fs::remove_file(&p2);
+    }
+
+    #[test]
+    #[ignore = "micro-benchmark: run with `cargo test --release --lib bench_pooled_single_pass_gpkg_vs_unpooled_two_pass -- --ignored --nocapture`"]
+    fn bench_pooled_single_pass_gpkg_vs_unpooled_two_pass() {
+        use std::time::Instant;
+
+        let path = std::env::temp_dir().join(format!(
+            "geolibre-local-vector-bench-{}.gpkg",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = Connection::open(&path).expect("create bench gpkg");
+            conn.execute_batch(
+                "CREATE TABLE gpkg_contents (
+                    table_name TEXT NOT NULL PRIMARY KEY,
+                    data_type TEXT NOT NULL,
+                    min_x DOUBLE, min_y DOUBLE, max_x DOUBLE, max_y DOUBLE,
+                    srs_id INTEGER
+                 );
+                 CREATE TABLE gpkg_geometry_columns (
+                    table_name TEXT NOT NULL,
+                    column_name TEXT NOT NULL,
+                    geometry_type_name TEXT NOT NULL,
+                    srs_id INTEGER NOT NULL
+                 );
+                 CREATE TABLE buildings (
+                    fid INTEGER PRIMARY KEY,
+                    geom BLOB,
+                    landuse TEXT,
+                    height DOUBLE,
+                    levels INTEGER
+                 );
+                 CREATE TABLE rtree_buildings_geom (
+                    id INTEGER PRIMARY KEY,
+                    minx REAL, maxx REAL, miny REAL, maxy REAL
+                 );
+                 INSERT INTO gpkg_contents VALUES ('buildings', 'features', -122.5, 37.6, -122.3, 37.8, 4326);
+                 INSERT INTO gpkg_geometry_columns VALUES ('buildings', 'geom', 'POLYGON', 4326);",
+            )
+            .expect("init bench schema");
+
+            let landuses = ["residential", "commercial", "industrial", "park", "mixed"];
+            let tx = conn.unchecked_transaction().expect("begin tx");
+            {
+                let mut ins_b = tx
+                    .prepare(
+                        "INSERT INTO buildings (fid, geom, landuse, height, levels) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    )
+                    .unwrap();
+                let mut ins_r = tx
+                    .prepare(
+                        "INSERT INTO rtree_buildings_geom (id, minx, maxx, miny, maxy) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    )
+                    .unwrap();
+                for i in 0..2000usize {
+                    let gx = (i % 50) as f64;
+                    let gy = (i / 50) as f64;
+                    let lon = -122.48 + gx * 0.003;
+                    let lat = 37.65 + gy * 0.003;
+                    let r = 0.0012;
+                    // 12-vertex outer ring + 5-vertex hole to exercise real polygon clipping.
+                    let outer: Vec<(f64, f64)> = (0..12)
+                        .map(|k| {
+                            let angle = (k as f64) * (2.0 * PI / 12.0);
+                            (lon + r * angle.cos(), lat + r * angle.sin())
+                        })
+                        .chain(std::iter::once((lon + r, lat)))
+                        .collect();
+                    let hole = vec![
+                        (lon - r * 0.3, lat - r * 0.3),
+                        (lon - r * 0.3, lat + r * 0.3),
+                        (lon + r * 0.3, lat + r * 0.3),
+                        (lon + r * 0.3, lat - r * 0.3),
+                        (lon - r * 0.3, lat - r * 0.3),
+                    ];
+                    let wkb = wrap_gpkg_wkb(&wkb_polygon_le(&[outer, hole]));
+                    let fid = (i + 1) as i64;
+                    ins_b
+                        .execute(params![
+                            fid,
+                            wkb,
+                            landuses[i % landuses.len()],
+                            10.0 + (i % 30) as f64,
+                            (1 + i % 10) as i64
+                        ])
+                        .unwrap();
+                    ins_r
+                        .execute(params![fid, lon - r, lon + r, lat - r, lat + r])
+                        .unwrap();
+                }
+            }
+            tx.commit().expect("commit bench gpkg");
+        }
+
+        let tiles = [
+            (12u32, 654u32, 1584u32),
+            (12, 655, 1584),
+            (12, 654, 1585),
+            (12, 655, 1585),
+            (13, 1309, 3169),
+            (13, 1310, 3169),
+            (13, 1309, 3170),
+            (13, 1310, 3170),
+        ];
+        let rounds = 8usize;
+
+        // Direct merge-base baseline (no pool or reaper thread): open SQLite,
+        // discover layer/schema/R-tree, prepare SQL, filter renderable features
+        // (pass 1), then encode MVT (pass 2) on every tile.
+        let render_unpooled_two_pass = |p: &Path, z: u32, x: u32, y: u32| -> Option<Vec<u8>> {
+            let bbox = tile_bounds_wgs84(z, x, y, MVT_BUFFER as f64 / MVT_EXTENT as f64);
+            let conn = open_gpkg_readonly(p).unwrap();
+            let info = resolve_gpkg_layer(&conn, None).unwrap();
+            validate_gpkg_sqlite_crs(&info.table_name, info.srs_id, None).unwrap();
+            let (prop_cols, pk_col) =
+                list_gpkg_schema(&conn, &info.table_name, &info.geom_column).unwrap();
+            let rtree = gpkg_rtree_table(&conn, &info.table_name, &info.geom_column);
+            let sql = build_gpkg_tile_sql(&info, &prop_cols, pk_col.as_deref(), rtree.as_deref());
+            let mut stmt = conn.prepare(&sql).unwrap();
+            let mut rows = stmt
+                .query(params![bbox[0], bbox[2], bbox[1], bbox[3]])
+                .unwrap();
+            let mut feats = Vec::new();
+            while let Some(row) = rows.next().unwrap() {
+                let rowid: i64 = row.get(0).unwrap_or(0);
+                let wkb: Vec<u8> = match row.get(1) {
+                    Ok(bytes) => bytes,
+                    Err(_) => continue,
+                };
+                let Ok(Some(decoded)) = decode_wkb_geometry(&wkb) else {
+                    continue;
+                };
+                if !decoded_geometry_is_renderable(decoded, z, x, y, MVT_EXTENT) {
+                    continue;
+                }
+                let properties = extract_gpkg_row_properties(row, &prop_cols);
+                feats.push(NativeTileFeature {
+                    id: u64::try_from(rowid).ok(),
+                    wkb,
+                    properties,
+                });
+            }
+            encode_mvt_v2_tile(&info.table_name, z, x, y, MVT_EXTENT, &feats).unwrap()
+        };
+
+        let unpooled_start = Instant::now();
+        let mut baseline_outputs = Vec::with_capacity(tiles.len());
+        for round in 0..rounds {
+            for &(z, x, y) in &tiles {
+                let pbf = render_unpooled_two_pass(&path, z, x, y);
+                if round == 0 {
+                    baseline_outputs.push(pbf);
+                }
+            }
+        }
+        let baseline_elapsed = unpooled_start.elapsed();
+
+        // Optimized: pooled connection + cached layer metadata + prepared statement + single-pass MVT.
+        let pool = GpkgConnectionPool::with_capacity(4);
+        let opt_start = Instant::now();
+        for round in 0..rounds {
+            for (idx, &(z, x, y)) in tiles.iter().enumerate() {
+                let bbox = tile_bounds_wgs84(z, x, y, MVT_BUFFER as f64 / MVT_EXTENT as f64);
+                let pbf = pool
+                    .render_tile_pbf(&path, None, None, bbox, (z, x, y), 50_000)
+                    .unwrap();
+                if round == 0 {
+                    assert_eq!(pbf, baseline_outputs[idx]);
+                }
+            }
+        }
+        let opt_elapsed = opt_start.elapsed();
+
+        let total_tiles = (tiles.len() * rounds) as f64;
+        let baseline_ms = baseline_elapsed.as_secs_f64() * 1000.0;
+        let opt_ms = opt_elapsed.as_secs_f64() * 1000.0;
+        eprintln!(
+            "GPKG MVT bench (1T, {} tiles, 2000 polygons w/ holes): before={:.2}ms ({:.3}ms/tile), after={:.2}ms ({:.3}ms/tile), speedup={:.2}x",
+            tiles.len() * rounds,
+            baseline_ms,
+            baseline_ms / total_tiles,
+            opt_ms,
+            opt_ms / total_tiles,
+            baseline_ms / opt_ms.max(0.001)
+        );
+
+        // Multi-threaded comparison (4 threads): unpooled two-pass vs pooled parallel checkout.
+        let mt_rounds = 4usize;
+        let mt_base_start = Instant::now();
+        let base_handles: Vec<_> = (0..4usize)
+            .map(|_| {
+                let p = path.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..mt_rounds {
+                        for &(z, x, y) in &tiles {
+                            let _ = render_unpooled_two_pass(&p, z, x, y);
+                        }
+                    }
+                })
+            })
+            .collect();
+        for h in base_handles {
+            h.join().unwrap();
+        }
+        let mt_base_ms = mt_base_start.elapsed().as_secs_f64() * 1000.0;
+
+        let shared_pool = Arc::new(GpkgConnectionPool::with_capacity(4));
+        let mt_opt_start = Instant::now();
+        let opt_handles: Vec<_> = (0..4usize)
+            .map(|_| {
+                let p = path.clone();
+                let pool = Arc::clone(&shared_pool);
+                std::thread::spawn(move || {
+                    for _ in 0..mt_rounds {
+                        for &(z, x, y) in &tiles {
+                            let bbox =
+                                tile_bounds_wgs84(z, x, y, MVT_BUFFER as f64 / MVT_EXTENT as f64);
+                            let _ = pool
+                                .render_tile_pbf(&p, None, None, bbox, (z, x, y), 50_000)
+                                .unwrap();
+                        }
+                    }
+                })
+            })
+            .collect();
+        for h in opt_handles {
+            h.join().unwrap();
+        }
+        let mt_opt_ms = mt_opt_start.elapsed().as_secs_f64() * 1000.0;
+        let mt_total = (4 * mt_rounds * tiles.len()) as f64;
+        eprintln!(
+            "GPKG MVT bench (4T parallel, {} tiles): before={:.2}ms ({:.3}ms/tile), after={:.2}ms ({:.3}ms/tile), speedup={:.2}x",
+            4 * mt_rounds * tiles.len(),
+            mt_base_ms,
+            mt_base_ms / mt_total,
+            mt_opt_ms,
+            mt_opt_ms / mt_total,
+            mt_base_ms / mt_opt_ms.max(0.001)
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -11,7 +11,7 @@ import union from "@turf/union";
 import bbox from "@turf/bbox";
 import { featureCollection } from "@turf/helpers";
 import type { Feature, FeatureCollection, GeoJsonProperties, Polygon, MultiPolygon } from "geojson";
-import { horizontalBbox } from "@geolibre/core/worker-safe";
+import { getGeoArrowFeatureProperties, horizontalBbox } from "@geolibre/core/worker-safe";
 import type { ProcessingAlgorithm } from "./types";
 import {
   prepareAntimeridianInput,
@@ -20,17 +20,23 @@ import {
 } from "./antimeridian-buffer";
 import { bufferGeometryEllipsoidalRaw } from "./ellipsoidal-buffer";
 import {
+  geoArrowPolygonBBoxes,
+  geoArrowPolygonPropertyKeys,
+  getGeoArrowPolygonFeature,
+  type LayerVectorSource,
+} from "./geoarrow-input";
+import {
   MAX_CLIENT_PAIRS,
   requireFeatures,
+  requireVectorSource,
   numberParam,
   polygonFeatures,
-  mergePolygons,
+  mergePolygonsFromSource,
   booleanParam,
   hasPositions,
   overlay,
   overlayFieldOutputNames,
   propertyKeys,
-  bboxesOverlap,
   METERS_PER_LINEAR_UNIT,
   type LinearUnit,
 } from "./vector-tools-common";
@@ -557,8 +563,64 @@ export const clipTool: ProcessingAlgorithm = {
       (a, b) => intersect(featureCollection([a, b])) as Feature<Polygon | MultiPolygon> | null,
       "Clip",
       true,
+      { skipDisjointBBox: true },
     ),
 };
+
+interface IntersectionPolygonAdapter {
+  readonly count: number;
+  readonly bboxes: Float64Array;
+  readonly keys: string[];
+  getGeometryFeature: (index: number) => Feature<Polygon | MultiPolygon> | null;
+  getProperties: (index: number) => GeoJsonProperties;
+}
+
+function buildIntersectionAdapter(source: LayerVectorSource): IntersectionPolygonAdapter {
+  if (source.geoarrow) {
+    const batch = source.geoarrow;
+    const { count, indices, bboxes } = geoArrowPolygonBBoxes(batch);
+    const cache = new Array<Feature<Polygon | MultiPolygon> | null | undefined>(count);
+    return {
+      count,
+      bboxes,
+      keys: geoArrowPolygonPropertyKeys(batch, indices),
+      getGeometryFeature: (k) => {
+        let cached = cache[k];
+        if (cached === undefined) {
+          cached = getGeoArrowPolygonFeature(batch, indices[k], false);
+          cache[k] = cached;
+        }
+        return cached;
+      },
+      getProperties: (k) => getGeoArrowFeatureProperties(batch, indices[k]),
+    };
+  }
+  const polys = polygonFeatures(source.geojson!);
+  const count = polys.length;
+  const bboxes = new Float64Array(count * 4);
+  for (let i = 0; i < count; i += 1) {
+    const box = horizontalBbox(bbox(polys[i], { recompute: true }));
+    const base = i * 4;
+    if (box) {
+      bboxes[base] = box[0];
+      bboxes[base + 1] = box[1];
+      bboxes[base + 2] = box[2];
+      bboxes[base + 3] = box[3];
+    } else {
+      bboxes[base] = Number.NaN;
+      bboxes[base + 1] = Number.NaN;
+      bboxes[base + 2] = Number.NaN;
+      bboxes[base + 3] = Number.NaN;
+    }
+  }
+  return {
+    count,
+    bboxes,
+    keys: propertyKeys(polys),
+    getGeometryFeature: (k) => polys[k],
+    getProperties: (k) => polys[k].properties,
+  };
+}
 
 export const intersectionTool: ProcessingAlgorithm = {
   id: "intersection",
@@ -583,18 +645,18 @@ export const intersectionTool: ProcessingAlgorithm = {
     },
   ],
   run: (ctx) => {
-    const input = requireFeatures(ctx, "layer");
-    const overlayFc = requireFeatures(ctx, "overlay");
-    if (!input || !overlayFc) return;
-    const inputPolys = polygonFeatures(input);
-    const overlayPolys = polygonFeatures(overlayFc);
-    if (!inputPolys.length || !overlayPolys.length) {
+    const input = requireVectorSource(ctx, "layer");
+    const overlaySource = requireVectorSource(ctx, "overlay");
+    if (!input || !overlaySource) return;
+    const inputAdapter = buildIntersectionAdapter(input);
+    const overlayAdapter = buildIntersectionAdapter(overlaySource);
+    if (!inputAdapter.count || !overlayAdapter.count) {
       ctx.log("Error: both layers must contain polygon features");
       return;
     }
-    // This pairwise loop runs on the main thread; cap it so very large layers
-    // cannot freeze the browser tab. Use the sidecar engine for bigger jobs.
-    const pairs = inputPolys.length * overlayPolys.length;
+    // Cap pairwise comparisons so very large layers cannot freeze the tab or
+    // starve the worker. Use the sidecar engine for bigger jobs.
+    const pairs = inputAdapter.count * overlayAdapter.count;
     if (pairs > MAX_CLIENT_PAIRS) {
       ctx.log(
         `Error: intersection needs ${pairs} comparisons (limit ${MAX_CLIENT_PAIRS}); use the Sidecar engine for large layers`,
@@ -607,19 +669,32 @@ export const intersectionTool: ProcessingAlgorithm = {
     // the sidecar's gpd.overlay(how="intersection"). Pre-filter pairs by bbox
     // and rename case-insensitively colliding overlay columns so input fields
     // are not clobbered or duplicated.
-    const inputBoxes = inputPolys.map((f) => horizontalBbox(bbox(f, { recompute: true })));
-    const overlayBoxes = overlayPolys.map((f) => horizontalBbox(bbox(f, { recompute: true })));
-    const overlayOutputNames = overlayFieldOutputNames(
-      propertyKeys(inputPolys),
-      propertyKeys(overlayPolys),
-    );
+    const overlayOutputNames = overlayFieldOutputNames(inputAdapter.keys, overlayAdapter.keys);
+    const inputBoxes = inputAdapter.bboxes;
+    const overlayBoxes = overlayAdapter.bboxes;
     const results: Feature[] = [];
-    for (let i = 0; i < inputPolys.length; i += 1) {
-      const a = inputPolys[i];
-      const boxA = inputBoxes[i];
-      for (let j = 0; j < overlayPolys.length; j += 1) {
-        if (!bboxesOverlap(boxA, overlayBoxes[j])) continue;
-        const b = overlayPolys[j];
+    for (let i = 0; i < inputAdapter.count; i += 1) {
+      const aBase = i * 4;
+      const aMinX = inputBoxes[aBase];
+      const aMinY = inputBoxes[aBase + 1];
+      const aMaxX = inputBoxes[aBase + 2];
+      const aMaxY = inputBoxes[aBase + 3];
+      if (!Number.isFinite(aMinX)) continue;
+      for (let j = 0; j < overlayAdapter.count; j += 1) {
+        const bBase = j * 4;
+        const bMinX = overlayBoxes[bBase];
+        if (
+          !Number.isFinite(bMinX) ||
+          aMinX > overlayBoxes[bBase + 2] ||
+          bMinX > aMaxX ||
+          aMinY > overlayBoxes[bBase + 3] ||
+          overlayBoxes[bBase + 1] > aMaxY
+        ) {
+          continue;
+        }
+        const a = inputAdapter.getGeometryFeature(i);
+        const b = overlayAdapter.getGeometryFeature(j);
+        if (!a || !b) continue;
         let piece: Feature<Polygon | MultiPolygon> | null = null;
         try {
           piece = intersect(featureCollection([a, b])) as Feature<Polygon | MultiPolygon> | null;
@@ -628,13 +703,15 @@ export const intersectionTool: ProcessingAlgorithm = {
         }
         if (piece?.geometry) {
           const mergedProps: Record<string, unknown> = Object.create(null);
-          if (a.properties) {
-            for (const [key, value] of Object.entries(a.properties)) {
+          const aProps = inputAdapter.getProperties(i);
+          if (aProps) {
+            for (const [key, value] of Object.entries(aProps)) {
               mergedProps[key] = value;
             }
           }
-          if (b.properties) {
-            for (const [key, value] of Object.entries(b.properties)) {
+          const bProps = overlayAdapter.getProperties(j);
+          if (bProps) {
+            for (const [key, value] of Object.entries(bProps)) {
               mergedProps[overlayOutputNames.get(key) ?? key] = value;
             }
           }
@@ -702,11 +779,11 @@ export const unionTool: ProcessingAlgorithm = {
     },
   ],
   run: (ctx) => {
-    const input = requireFeatures(ctx, "layer");
-    const overlayFc = requireFeatures(ctx, "overlay");
-    if (!input || !overlayFc) return;
-    const a = mergePolygons(input);
-    const b = mergePolygons(overlayFc);
+    const input = requireVectorSource(ctx, "layer");
+    const overlaySource = requireVectorSource(ctx, "overlay");
+    if (!input || !overlaySource) return;
+    const a = mergePolygonsFromSource(input);
+    const b = mergePolygonsFromSource(overlaySource);
     if (!a || !b) {
       ctx.log("Error: both layers must contain polygon features");
       return;

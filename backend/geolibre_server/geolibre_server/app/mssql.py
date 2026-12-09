@@ -15,7 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Iterator, Literal, Optional, Union
 
@@ -23,7 +23,9 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from .caller_identity import get_current_caller
 from .db_common import (
+    TenantConnectionPool,
     allowlist_from_env,
     check_optimistic_concurrency,
     db_max_features,
@@ -32,10 +34,27 @@ from .db_common import (
     json_safe,
     normalize_host,
     plan_feature_diff,
+    pool_config_from_env,
     require_features,
     row_state_hash,
     scrub_secrets,
     validate_bbox,
+)
+from .runtime import module_import_error
+from .saved_views import (
+    MSSQL_MAX_STATEMENT_PARAMS,
+    MSSQL_REQUIRE_VIEW_ENV,
+    CompiledViewPredicate,
+    SavedViewDefinition,
+    compile_tsql_view_predicate,
+    geojson_filter_to_wkt,
+    is_caller_authorized_for_view,
+    keyed_row_state_hash,
+    load_saved_view_store,
+    resolve_effective_capabilities,
+    resolve_saved_view,
+    serialize_view_summary,
+    validate_features_against_view,
 )
 from .tenant import get_current_tenant
 
@@ -76,20 +95,62 @@ _TEMPORAL_COLUMN_TYPES = frozenset({"datetime", "smalldatetime", "date", "time"}
 _TRANSFORM_LOCK = threading.Lock()
 
 
-def pyodbc_import_error() -> Optional[str]:
+def _mssql_conn_healthy(conn: Any) -> bool:
+    return not getattr(conn, "closed", False)
+
+
+def _mssql_conn_probe(conn: Any) -> bool:
+    """Verify a checked-out ODBC connection is still live before handing it to a caller."""
+    if getattr(conn, "closed", False):
+        return False
+    # pyodbc's `.closed` flag only reflects local close() calls, not server-side
+    # idle disconnects or dropped sockets, so probe the connection before reuse.
     try:
-        import pyodbc  # noqa: F401
-    except Exception as exc:
-        return str(exc)
-    return None
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+            cur.fetchall()
+        conn.rollback()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _mssql_conn_reset(conn: Any) -> None:
+    rollback = getattr(conn, "rollback", None)
+    if rollback is not None:
+        rollback()
+
+
+_MSSQL_PROBE_IDLE_AFTER_SECS = 30.0
+
+
+def _build_mssql_pool() -> TenantConnectionPool:
+    max_per_key, max_total, idle_ttl = pool_config_from_env()
+    return TenantConnectionPool(
+        max_per_key=max_per_key,
+        max_total=max_total,
+        idle_ttl_seconds=idle_ttl,
+        is_healthy=_mssql_conn_healthy,
+        probe_on_checkout=_mssql_conn_probe,
+        probe_idle_after_seconds=_MSSQL_PROBE_IDLE_AFTER_SECS,
+        reset_conn=_mssql_conn_reset,
+    )
+
+
+_MSSQL_POOL = _build_mssql_pool()
+
+
+def close_mssql_pool() -> int:
+    """Close all idle pooled SQL Server connections across all tenants."""
+    return _MSSQL_POOL.close_all()
+
+
+def pyodbc_import_error() -> Optional[str]:
+    return module_import_error("pyodbc")
 
 
 def azure_identity_import_error() -> Optional[str]:
-    try:
-        import azure.identity  # noqa: F401
-    except Exception as exc:
-        return str(exc)
-    return None
+    return module_import_error("azure.identity")
 
 
 def _import_pyodbc() -> Any:
@@ -225,6 +286,8 @@ class MssqlReadRequest(BaseModel):
     excluded_fields: list[str] = []
     # Optional WGS84 bounding box [min_x, min_y, max_x, max_y] for spatial filtering.
     bbox: Optional[list[float]] = None
+    # Optional name of a server-stored saved view definition (issue #1675 / #3885).
+    view_name: Optional[str] = None
 
 
 class MssqlChangedColumns(BaseModel):
@@ -245,6 +308,8 @@ class MssqlWriteRequest(BaseModel):
     unchanged_geometry_keys: Optional[list] = None
     changed_columns: Optional[list[MssqlChangedColumns]] = None
     expected_row_hashes: Optional[dict[str, str]] = None
+    # Optional name of a server-stored saved view definition (issue #1675 / #3885).
+    view_name: Optional[str] = None
 
 
 def _build_connection_string(
@@ -296,6 +361,8 @@ class _Session:
     instance: Optional[str] = None
     port: int = _DEFAULT_PORT
     tenant_id: Optional[str] = None
+    pool_key: str = field(default_factory=lambda: secrets.token_hex(16))
+    retired: bool = False
 
     def sensitive(self) -> tuple[str, ...]:
         """Session secrets plus the most recently fetched access token."""
@@ -430,32 +497,55 @@ def _safe_rollback(conn: Any, secrets: tuple[str, ...]) -> bool:
 
 @contextmanager
 def _connection(session: _Session) -> Iterator[Any]:
-    """Open an ODBC connection and always close it.
+    """Check out a tenant-isolated pooled ODBC connection for *session*.
 
-    pyodbc's connection context manager only wraps commit/rollback, so code
-    that relies on ``with conn`` leaks the socket whenever an endpoint raises
-    (notably on the 4xx paths, which are common).
+    On clean exit the connection is rolled back and returned to the session's
+    bounded tenant-partitioned pool unless the session was retired mid-flight;
+    on any exception it is closed immediately so broken sockets never re-enter
+    the pool.
     """
-    conn = _open_connection(session)
+    conn, gen = _MSSQL_POOL._acquire_with_generation(
+        session.tenant_id,
+        session.pool_key,
+        lambda: _open_connection(session),
+    )
+    broken = False
     try:
         yield conn
+    except BaseException:
+        broken = True
+        raise
     finally:
-        conn.close()
+        _MSSQL_POOL.release(
+            session.tenant_id,
+            session.pool_key,
+            conn,
+            broken=broken or session.retired,
+            generation=gen,
+        )
 
 
 def _get_session(session_id: str) -> _Session:
     now = time.monotonic()
     active_tenant = get_current_tenant()
+    expired_sessions: list[_Session] = []
     with _SESSIONS_LOCK:
         for key in [
             key for key, value in _SESSIONS.items() if now - value.last_used > _SESSION_IDLE_S
         ]:
-            del _SESSIONS[key]
+            expired = _SESSIONS.pop(key)
+            expired.retired = True
+            expired_sessions.append(expired)
         session = _SESSIONS.get(session_id)
-        if session is None or session.tenant_id != active_tenant:
-            raise HTTPException(410, "Unknown or expired SQL Server session; reconnect.")
-        session.last_used = now
-        return session
+        if session is not None and session.tenant_id == active_tenant:
+            session.last_used = now
+        else:
+            session = None
+    for expired in expired_sessions:
+        _MSSQL_POOL.close_key(expired.tenant_id, expired.pool_key)
+    if session is None:
+        raise HTTPException(410, "Unknown or expired SQL Server session; reconnect.")
+    return session
 
 
 def _credential(auth: MssqlAuth) -> Any:
@@ -530,9 +620,9 @@ def mssql_connect(request: MssqlConnectRequest) -> dict[str, str]:
         "entra_sp": ("tenant_id", "client_id", "client_secret"),
         "token": ("access_token",),
     }
-    for field in required.get(method, ()):
-        if not getattr(request.auth, field):
-            raise HTTPException(400, f"{field} is required for {method} authentication")
+    for auth_field in required.get(method, ()):
+        if not getattr(request.auth, auth_field):
+            raise HTTPException(400, f"{auth_field} is required for {method} authentication")
     cs = _build_connection_string(
         driver,
         host,
@@ -573,22 +663,62 @@ def mssql_connect(request: MssqlConnectRequest) -> dict[str, str]:
                 f"Could not connect to SQL Server: {scrub_secrets(str(exc), session.sensitive())}",
             ) from exc
     sid = secrets.token_urlsafe(32)
+    evicted_session: Optional[_Session] = None
     with _SESSIONS_LOCK:
         if len(_SESSIONS) >= _MAX_SESSIONS:
             oldest = min(_SESSIONS, key=lambda key: _SESSIONS[key].last_used)
-            del _SESSIONS[oldest]
+            evicted_session = _SESSIONS.pop(oldest, None)
+            if evicted_session is not None:
+                evicted_session.retired = True
         _SESSIONS[sid] = session
+    if evicted_session is not None:
+        _MSSQL_POOL.close_key(evicted_session.tenant_id, evicted_session.pool_key)
     return {"session_id": sid}
 
 
 @router.post("/disconnect")
 def mssql_disconnect(request: MssqlSessionRequest) -> dict[str, bool]:
     active_tenant = get_current_tenant()
+    removed: Optional[_Session] = None
     with _SESSIONS_LOCK:
         existing = _SESSIONS.get(request.session_id)
         if existing is not None and existing.tenant_id == active_tenant:
-            _SESSIONS.pop(request.session_id, None)
+            removed = _SESSIONS.pop(request.session_id, None)
+            if removed is not None:
+                removed.retired = True
+    if removed is not None:
+        _MSSQL_POOL.close_key(removed.tenant_id, removed.pool_key)
     return {"ok": True}
+
+
+def _tsql_pk_table_var_type(sql_type: str) -> Optional[str]:
+    """Return a lossless T-SQL table-variable column type for *sql_type*, or None."""
+    normalized = sql_type.lower()
+    if normalized in {
+        "int",
+        "bigint",
+        "smallint",
+        "tinyint",
+        "uniqueidentifier",
+        "date",
+        "datetime",
+        "smalldatetime",
+        "float",
+        "real",
+        "money",
+        "smallmoney",
+        "bit",
+    }:
+        return normalized
+    if normalized in {"datetime2", "datetimeoffset", "time"}:
+        return f"{normalized}(7)"
+    if normalized in {"nvarchar", "nchar"}:
+        return "nvarchar(4000)"
+    if normalized in {"varchar", "char"}:
+        return "varchar(8000)"
+    if normalized in {"varbinary", "binary"}:
+        return "varbinary(8000)"
+    return None
 
 
 def _q(name: str) -> str:
@@ -904,13 +1034,21 @@ def _bbox_envelope_wkt(
 ) -> tuple[str, int]:
     """Build a counter-clockwise WKT polygon envelope and SRID for SQL Server."""
     min_x, min_y, max_x, max_y = bbox
-    ring = [
-        (min_x, min_y),
-        (max_x, min_y),
-        (max_x, max_y),
-        (min_x, max_y),
-        (min_x, min_y),
-    ]
+    # SQL Server geography treats single edges spanning >= 180 deg of longitude
+    # as ambiguous/antipodal; subdivide wide longitudinal spans into <= 90 deg
+    # segments while keeping a simple 4-corner ring for narrower extents.
+    if column_type == "geography" and (max_x - min_x) >= 180.0:
+        steps = max(2, int((max_x - min_x) // 90.0) + 1)
+        xs = [min_x + (max_x - min_x) * idx / steps for idx in range(steps + 1)]
+        ring = [(x, min_y) for x in xs] + [(x, max_y) for x in reversed(xs)] + [(min_x, min_y)]
+    else:
+        ring = [
+            (min_x, min_y),
+            (max_x, min_y),
+            (max_x, max_y),
+            (min_x, max_y),
+            (min_x, min_y),
+        ]
     target_srid = srid
     if target_srid not in (0, 4326):
         transformer = _transformer(4326, target_srid)
@@ -920,34 +1058,156 @@ def _bbox_envelope_wkt(
     return f"POLYGON(({coords}))", target_srid
 
 
+def _clip_geometry_wkt(geometry: dict[str, Any], srid: int, column_type: str) -> tuple[str, int]:
+    """Serialize a WGS84 GeoJSON clip Polygon/MultiPolygon into SQL Server WKT."""
+    if srid not in (0, 4326):
+        transformer = _transformer(4326, srid)
+
+        def _transform_point(x: float, y: float) -> tuple[float, float]:
+            with _TRANSFORM_LOCK:
+                return transformer.transform(x, y)
+
+        return (
+            geojson_filter_to_wkt(
+                geometry, column_type=column_type, transform_point=_transform_point
+            ),
+            srid,
+        )
+    return geojson_filter_to_wkt(geometry, column_type=column_type), srid
+
+
+def _resolve_view_table_info(
+    cur: Any,
+    schema_name: str,
+    table: str,
+    request_geometry_column: Optional[str],
+    view: Optional[SavedViewDefinition],
+) -> dict[str, Any]:
+    """Resolve table catalog metadata while binding spatial views to one geometry column."""
+    if view is not None and view.spatial_filter is not None and view.geometry_column is None:
+        info = _table_info(cur, schema_name, table, None)
+        if (
+            request_geometry_column is not None
+            and request_geometry_column != info["geometry_column"]
+        ):
+            raise HTTPException(
+                403,
+                (
+                    f"Saved view '{view.name}' enforces its spatial filter on geometry column "
+                    f"'{info['geometry_column']}', not '{request_geometry_column}'."
+                ),
+            )
+        return info
+    effective_geometry_column = (
+        view.geometry_column
+        if (view is not None and view.geometry_column is not None)
+        else request_geometry_column
+    )
+    return _table_info(cur, schema_name, table, effective_geometry_column)
+
+
+@router.get("/views")
+def mssql_views(
+    schema_name: Optional[str] = None,
+    table: Optional[str] = None,
+) -> dict[str, Any]:
+    """List server-configured saved view metadata summaries for SQL Server layers."""
+    store = load_saved_view_store()
+    caller = get_current_caller()
+    items = []
+    for view in store.views.values():
+        if schema_name is not None and view.schema_name != schema_name:
+            continue
+        if table is not None and view.table != table:
+            continue
+        if not is_caller_authorized_for_view(view, caller):
+            continue
+        is_exempt = bool(
+            view.own_features_only and caller is not None and caller.has_any_role(view.exempt_roles)
+        )
+        items.append(serialize_view_summary(view, is_exempt=is_exempt))
+    items.sort(key=lambda entry: entry["name"])
+    return {
+        "views": items,
+        "require_view": store.effective_require_view_for(MSSQL_REQUIRE_VIEW_ENV),
+        "require_view_for_tables": sorted(store.require_view_for_tables),
+    }
+
+
+@router.get("/views/{view_name}")
+def mssql_view_detail(view_name: str) -> dict[str, Any]:
+    """Return metadata for a single server-configured saved view."""
+    store = load_saved_view_store()
+    view = store.views.get(view_name.strip())
+    caller = get_current_caller()
+    if view is None or not is_caller_authorized_for_view(view, caller):
+        raise HTTPException(404, f"Saved view not found: {view_name}")
+    is_exempt = bool(
+        view.own_features_only and caller is not None and caller.has_any_role(view.exempt_roles)
+    )
+    return {"view": serialize_view_summary(view, is_exempt=is_exempt)}
+
+
 @router.post("/read")
 def mssql_read(request: MssqlReadRequest) -> dict[str, Any]:
     session = _get_session(request.session_id)
     limit = db_max_features()
     bbox = validate_bbox(request.bbox)
+    caller = get_current_caller()
+    view = resolve_saved_view(
+        request.view_name,
+        schema_name=request.schema_name,
+        table=request.table,
+        geometry_column=request.geometry_column,
+        caller=caller,
+        require_view_env=MSSQL_REQUIRE_VIEW_ENV,
+    )
+    if view is not None and view.capabilities and view.capabilities.get("query") is False:
+        raise HTTPException(
+            403,
+            f"Saved view '{view.name}' does not allow querying features.",
+        )
+    compiled_view: Optional[CompiledViewPredicate] = None
     try:
         with _connection(session) as conn:
             cur = conn.cursor()
-            info = _table_info(cur, request.schema_name, request.table, request.geometry_column)
+            info = _resolve_view_table_info(
+                cur,
+                request.schema_name,
+                request.table,
+                request.geometry_column,
+                view,
+            )
+            if view is not None:
+                compiled_view = compile_tsql_view_predicate(
+                    view,
+                    info,
+                    caller,
+                    bbox_wkt_builder=_bbox_envelope_wkt,
+                    geometry_wkt_builder=_clip_geometry_wkt,
+                )
             pk = info["primary_key"]
             # Always fetch all table columns so row_state_hash matches the write
-            # endpoint even when excluded_fields omits columns from the response.
+            # endpoint even when excluded_fields or a view field allowlist omits
+            # columns from the response.
             read_columns = list(info["columns"])
             selected_columns = (
                 (", " + ", ".join(_q(c) for c in read_columns)) if read_columns else ""
             )
             geom = _q(info["geometry_column"])
             params: list[Any] = [limit + 1]
-            where_clause = ""
+            where_parts: list[str] = []
+            if compiled_view is not None and compiled_view.clause is not None:
+                where_parts.append(compiled_view.clause)
+                params.extend(compiled_view.params)
             if bbox is not None:
                 envelope_wkt, envelope_srid = _bbox_envelope_wkt(
                     bbox, info["srid"], info["column_type"]
                 )
                 spatial_type = "geography" if info["column_type"] == "geography" else "geometry"
-                where_clause = (
-                    f" WHERE {geom}.STIntersects({spatial_type}::STGeomFromText(?, ?)) = 1"
-                )
+                where_parts.append(f"{geom}.STIntersects({spatial_type}::STGeomFromText(?, ?)) = 1")
                 params.extend((envelope_wkt, envelope_srid))
+            where_clause = (" WHERE " + " AND ".join(where_parts)) if where_parts else ""
             sql = (
                 f"SELECT TOP (?) {geom}.STAsBinary(), {geom}.STSrid"
                 f"{selected_columns} FROM {_q(request.schema_name)}.{_q(request.table)}"
@@ -957,11 +1217,19 @@ def mssql_read(request: MssqlReadRequest) -> dict[str, Any]:
             rows = cur.fetchall()
         if len(rows) > limit:
             raise feature_limit_error(limit, "editable layers")
+        allowed_fields = compiled_view.allowed_fields if compiled_view is not None else None
+        excluded_set = set(request.excluded_fields)
+        pk_visible = pk is not None and (allowed_fields is None or pk in allowed_fields)
+        use_keyed_row_hash = view is not None and allowed_fields is not None
         features = []
         row_hashes: dict[str, str] = {}
         for row in rows:
             raw = {col: json_safe(val) for col, val in zip(read_columns, row[2:], strict=True)}
-            props = {k: v for k, v in raw.items() if k not in request.excluded_fields}
+            props = {
+                k: v
+                for k, v in raw.items()
+                if k not in excluded_set and (allowed_fields is None or k in allowed_fields)
+            }
             geometry = _wkb_to_geojson(
                 row[0], int(row[1]) if row[1] is not None else 0, info["column_type"]
             )
@@ -970,24 +1238,42 @@ def mssql_read(request: MssqlReadRequest) -> dict[str, Any]:
                 "geometry": geometry,
                 "properties": props,
             }
-            if pk is not None and raw.get(pk) is not None:
+            if pk_visible and pk is not None and raw.get(pk) is not None:
                 feature["id"] = raw[pk]
-                row_hashes[str(raw[pk])] = row_state_hash(geometry, raw)
+                if use_keyed_row_hash and view is not None:
+                    row_hashes[str(raw[pk])] = keyed_row_state_hash(
+                        geometry, raw, view_name=view.name
+                    )
+                else:
+                    row_hashes[str(raw[pk])] = row_state_hash(geometry, raw)
             features.append(feature)
-        return {
+        response: dict[str, Any] = {
             "geojson": {"type": "FeatureCollection", "features": features},
             "schema": request.schema_name,
             "table": request.table,
             "geometry_column": info["geometry_column"],
             "column_type": info["column_type"],
             "srid": info["srid"],
-            "primary_key": pk,
+            "primary_key": pk if pk_visible else None,
             "primary_key_columns": info.get("primary_key_columns", []),
             "mixed_geometry": info.get("mixed_geometry", False),
             "mixed_srid": info.get("mixed_srid", False),
             "feature_count": len(features),
             "row_hashes": row_hashes,
         }
+        if view is not None and compiled_view is not None:
+            caps_override: Optional[dict[str, bool]] = None
+            if not pk_visible:
+                caps_override = dict(view.capabilities or {})
+                caps_override["create"] = False
+                caps_override["update"] = False
+                caps_override["delete"] = False
+            response["view"] = serialize_view_summary(
+                view,
+                is_exempt=compiled_view.is_exempt,
+                capabilities_override=caps_override,
+            )
+        return response
     except HTTPException:
         raise
     except Exception as exc:
@@ -998,6 +1284,18 @@ def mssql_read(request: MssqlReadRequest) -> dict[str, Any]:
 
 @router.post("/write")
 def mssql_write(request: MssqlWriteRequest) -> dict[str, Any]:
+    caller = get_current_caller()
+    try:
+        view = resolve_saved_view(
+            request.view_name,
+            schema_name=request.schema_name,
+            table=request.table,
+            geometry_column=request.geometry_column,
+            caller=caller,
+            require_view_env=MSSQL_REQUIRE_VIEW_ENV,
+        )
+    except HTTPException as exc:
+        raise MssqlWriteRolledBack(exc.status_code, exc.detail) from exc
     submitted = request.geojson.get("features")
     # Deleting every loaded feature is a valid save: with a non-empty baseline the
     # diff deletes exactly those rows. Without one, an empty payload stays an error.
@@ -1008,11 +1306,18 @@ def mssql_write(request: MssqlWriteRequest) -> dict[str, Any]:
     )
     session = _get_session(request.session_id)
     inserted = updated = deleted = 0
+    skipped: list[str] = []
     with _connection(session) as conn:
         commit_attempted = False
         try:
             cur = conn.cursor()
-            info = _table_info(cur, request.schema_name, request.table, request.geometry_column)
+            info = _resolve_view_table_info(
+                cur,
+                request.schema_name,
+                request.table,
+                request.geometry_column,
+                view,
+            )
             pk = info["primary_key"]
             if pk is None:
                 primary_key_columns = info.get("primary_key_columns", [])
@@ -1025,19 +1330,71 @@ def mssql_write(request: MssqlWriteRequest) -> dict[str, Any]:
                     400,
                     f"{request.schema_name}.{request.table} has {reason}; write-back requires one.",
                 )
+            compiled_view: Optional[CompiledViewPredicate] = None
+            if view is not None:
+                compiled_view = compile_tsql_view_predicate(
+                    view,
+                    info,
+                    caller,
+                    bbox_wkt_builder=_bbox_envelope_wkt,
+                    geometry_wkt_builder=_clip_geometry_wkt,
+                )
+                if (
+                    compiled_view.allowed_fields is not None
+                    and pk not in compiled_view.allowed_fields
+                ):
+                    raise HTTPException(
+                        403,
+                        f"Saved view '{view.name}' excludes the primary key '{pk}' "
+                        "and is read-only.",
+                    )
+                validate_features_against_view(
+                    features,
+                    view=view,
+                    compiled_view=compiled_view,
+                    table_columns=set(info["columns"]),
+                    primary_key=pk,
+                    caller=caller,
+                )
+            effective_capabilities = resolve_effective_capabilities(
+                view.capabilities if view is not None else None,
+                request.capabilities,
+            )
             table_sql = f"{_q(request.schema_name)}.{_q(request.table)}"
-            cur.execute(f"SELECT COUNT_BIG(*) FROM {table_sql}")
+            view_where_sql = (
+                f" WHERE {compiled_view.clause}"
+                if compiled_view is not None and compiled_view.clause is not None
+                else ""
+            )
+            view_where_params = compiled_view.params if compiled_view is not None else ()
+            if view_where_params:
+                cur.execute(
+                    f"SELECT COUNT_BIG(*) FROM {table_sql}{view_where_sql}", view_where_params
+                )
+            else:
+                cur.execute(f"SELECT COUNT_BIG(*) FROM {table_sql}{view_where_sql}")
             limit = db_max_features()
             if cur.fetchone()[0] > limit:
                 raise feature_limit_error(limit, "editable write-back")
+            writable = [
+                column
+                for column in info["writable"]
+                if compiled_view is None
+                or compiled_view.allowed_fields is None
+                or column in compiled_view.allowed_fields
+            ]
             cols = info["columns"]
             lock_hint = " WITH (UPDLOCK, HOLDLOCK)" if request.expected_row_hashes else ""
             query = (
                 f"SELECT {_q(pk)}, {_q(info['geometry_column'])}.STAsBinary(), "
                 f"{_q(info['geometry_column'])}.STSrid, "
                 f"{', '.join(_q(column) for column in cols)} FROM {table_sql}{lock_hint}"
+                f"{view_where_sql}"
             )
-            cur.execute(query)
+            if view_where_params:
+                cur.execute(query, view_where_params)
+            else:
+                cur.execute(query)
             existing = {}
             for row in cur.fetchall():
                 values = {c: json_safe(v) for c, v in zip(cols, row[3:], strict=True)}
@@ -1050,12 +1407,12 @@ def mssql_write(request: MssqlWriteRequest) -> dict[str, Any]:
             diff = plan_feature_diff(
                 features,
                 primary_key=pk,
-                writable_columns=info["writable"],
+                writable_columns=writable,
                 existing_rows=existing,
                 pk_is_generated=info["pk_is_generated"],
                 insert_explicit_key=not info["pk_is_identity"],
                 baseline_keys=request.baseline_keys,
-                capabilities=request.capabilities,
+                capabilities=effective_capabilities,
                 table_label=f"{request.schema_name}.{request.table}",
                 unchanged_geometry_keys=request.unchanged_geometry_keys,
                 changed_columns=(
@@ -1066,24 +1423,46 @@ def mssql_write(request: MssqlWriteRequest) -> dict[str, Any]:
             )
             submitted_missing_expected_keys = []
             if request.expected_row_hashes:
+                submitted_keys = set()
                 for feature in features:
                     props = feature.get("properties") or {}
                     fkey = props.get(pk)
                     if fkey is None:
                         fkey = feature.get("id")
-                    if (
-                        fkey is not None
-                        and fkey not in existing
-                        and str(fkey) in request.expected_row_hashes
-                    ):
-                        submitted_missing_expected_keys.append(fkey)
+                    if fkey is not None:
+                        submitted_keys.add(fkey)
+                        if fkey not in existing and str(fkey) in request.expected_row_hashes:
+                            submitted_missing_expected_keys.append(fkey)
+                if view is not None and request.baseline_keys:
+                    for bkey in request.baseline_keys:
+                        if (
+                            bkey not in submitted_keys
+                            and bkey not in existing
+                            and str(bkey) in request.expected_row_hashes
+                        ):
+                            submitted_missing_expected_keys.append(bkey)
+            use_keyed_row_hash = (
+                view is not None
+                and compiled_view is not None
+                and compiled_view.allowed_fields is not None
+            )
+            occ_hash_fn = (
+                (lambda g, p: keyed_row_state_hash(g, p, view_name=view.name))
+                if use_keyed_row_hash and view is not None
+                else row_state_hash
+            )
             check_optimistic_concurrency(
                 existing,
                 request.expected_row_hashes,
                 [change.key for change in diff.updates]
                 + list(diff.deletes)
                 + submitted_missing_expected_keys,
+                hash_fn=occ_hash_fn,
             )
+            skipped_set = set(diff.skipped_fields)
+            if view is not None and view.own_features_only:
+                skipped_set.discard(view.creator_column)
+            skipped = sorted(skipped_set)
             # Only updates that actually write geometry, and inserts, can store
             # coordinates under an unsafe SRID; the UPDATE below emits the
             # geometry SET under the same `geometry_changed` condition.
@@ -1107,7 +1486,39 @@ def mssql_write(request: MssqlWriteRequest) -> dict[str, Any]:
             table = f"{_q(request.schema_name)}.{_q(request.table)}"
             expr = f"{info['column_type']}::STGeomFromWKB(?, {int(info['srid'])})"
             types = info["column_types"]
+            touched_keys: list[Any] = []
+
+            if view is not None:
+                explicit_insert_keys = [
+                    change.key for change in diff.inserts if change.key is not None
+                ]
+                if explicit_insert_keys:
+                    for start in range(0, len(explicit_insert_keys), 1000):
+                        chunk = [
+                            _bind_value(k, types[pk])
+                            for k in explicit_insert_keys[start : start + 1000]
+                        ]
+                        cur.execute(
+                            f"SELECT {_q(pk)} FROM {table} "
+                            f"WHERE {_q(pk)} IN ({','.join('?' for _ in chunk)})",
+                            chunk,
+                        )
+                        if cur.fetchall():
+                            raise HTTPException(
+                                403,
+                                f"Write rejected: cannot modify feature(s) outside saved view "
+                                f"'{view.name}'.",
+                            )
+
             for change in diff.updates:
+                update_values = dict(change.values)
+                if (
+                    view is not None
+                    and compiled_view is not None
+                    and view.own_features_only
+                    and not compiled_view.is_exempt
+                ):
+                    update_values.pop(view.creator_column, None)
                 sets = []
                 params = []
                 if change.geometry_changed:
@@ -1116,21 +1527,50 @@ def mssql_write(request: MssqlWriteRequest) -> dict[str, Any]:
                         params.append(
                             _geojson_to_wkb(change.geometry, info["srid"], info["column_type"])
                         )
-                for c, v in change.values.items():
+                for c, v in update_values.items():
                     sets.append(f"{_q(c)} = ?")
                     params.append(_bind_value(v, types[c]))
-                params.append(_bind_value(change.key, types[pk]))
-                cur.execute(f"UPDATE {table} SET {', '.join(sets)} WHERE {_q(pk)} = ?", params)
+                bound_pk = _bind_value(change.key, types[pk])
+                params.append(bound_pk)
+                if compiled_view is not None and compiled_view.clause is not None:
+                    params.extend(compiled_view.params)
+                    cur.execute(
+                        f"SET NOCOUNT OFF; UPDATE {table} SET {', '.join(sets)} "
+                        f"WHERE {_q(pk)} = ? AND ({compiled_view.clause})",
+                        params,
+                    )
+                    if cur.rowcount == 0:
+                        assert view is not None
+                        raise HTTPException(
+                            403,
+                            f"Cannot update feature '{change.key}' outside saved view "
+                            f"'{view.name}'.",
+                        )
+                else:
+                    cur.execute(f"UPDATE {table} SET {', '.join(sets)} WHERE {_q(pk)} = ?", params)
+                if view is not None:
+                    touched_keys.append(bound_pk)
                 updated += 1
             for change in diff.inserts:
-                insert_cols = list(change.values)
+                insert_values = dict(change.values)
+                if (
+                    view is not None
+                    and compiled_view is not None
+                    and view.own_features_only
+                    and caller is not None
+                ):
+                    if not compiled_view.is_exempt:
+                        insert_values[view.creator_column] = caller.user
+                    elif insert_values.get(view.creator_column) is None:
+                        insert_values[view.creator_column] = caller.user
+                insert_cols = list(insert_values)
                 params = []
                 geom_expr = expr if change.geometry is not None else "NULL"
                 if change.geometry is not None:
                     params.append(
                         _geojson_to_wkb(change.geometry, info["srid"], info["column_type"])
                     )
-                params.extend(_bind_value(v, types[c]) for c, v in change.values.items())
+                params.extend(_bind_value(v, types[c]) for c, v in insert_values.items())
                 if change.key is not None:
                     insert_cols.append(pk)
                     params.append(_bind_value(change.key, types[pk]))
@@ -1138,14 +1578,118 @@ def mssql_write(request: MssqlWriteRequest) -> dict[str, Any]:
                 vals_sql = ", ".join(
                     [geom_expr] + ["?"] * (len(params) - (1 if change.geometry is not None else 0))
                 )
-                cur.execute(f"INSERT INTO {table} ({cols_sql}) VALUES ({vals_sql})", params)
+                if view is not None:
+                    pk_var_type = _tsql_pk_table_var_type(types.get(pk, ""))
+                    if pk_var_type is not None:
+                        # OUTPUT ... INTO a table variable works even when the
+                        # target table has enabled triggers (bare OUTPUT without
+                        # INTO fails with SQL Server error 334). SET NOCOUNT ON
+                        # suppresses the INSERT rowcount result set so pyodbc's
+                        # fetchone() reads the final SELECT, and SET NOCOUNT OFF
+                        # restores normal rowcount reporting for later statements.
+                        cur.execute(
+                            f"DECLARE @inserted_keys TABLE ([pk] {pk_var_type}); "
+                            "SET NOCOUNT ON; "
+                            f"INSERT INTO {table} ({cols_sql}) "
+                            f"OUTPUT INSERTED.{_q(pk)} INTO @inserted_keys([pk]) "
+                            f"VALUES ({vals_sql}); "
+                            "SET NOCOUNT OFF; "
+                            "SELECT [pk] FROM @inserted_keys;",
+                            params,
+                        )
+                        returned = cur.fetchone()
+                    elif change.key is not None:
+                        cur.execute(f"INSERT INTO {table} ({cols_sql}) VALUES ({vals_sql})", params)
+                        returned = (_bind_value(change.key, types[pk]),)
+                    else:
+                        cur.execute(
+                            f"INSERT INTO {table} ({cols_sql}) OUTPUT INSERTED.{_q(pk)} "
+                            f"VALUES ({vals_sql})",
+                            params,
+                        )
+                        returned = cur.fetchone()
+                    if returned is None:
+                        raise HTTPException(
+                            403,
+                            f"Write rejected: inserted feature could not be verified "
+                            f"against saved view '{view.name}'.",
+                        )
+                    touched_keys.append(returned[0])
+                else:
+                    cur.execute(f"INSERT INTO {table} ({cols_sql}) VALUES ({vals_sql})", params)
                 inserted += 1
-            for start in range(0, len(diff.deletes), 1000):
-                keys = [_bind_value(k, types[pk]) for k in diff.deletes[start : start + 1000]]
-                cur.execute(
-                    f"DELETE FROM {table} WHERE {_q(pk)} IN ({','.join('?' for _ in keys)})", keys
-                )
-                deleted += max(cur.rowcount, 0)
+
+            view_param_count = len(compiled_view.params) if compiled_view is not None else 0
+            scoped_batch_size = max(1, min(1000, MSSQL_MAX_STATEMENT_PARAMS - view_param_count))
+
+            for start in range(0, len(diff.deletes), scoped_batch_size):
+                keys = [
+                    _bind_value(k, types[pk])
+                    for k in diff.deletes[start : start + scoped_batch_size]
+                ]
+                if compiled_view is not None and compiled_view.clause is not None:
+                    cur.execute(
+                        f"SET NOCOUNT OFF; DELETE FROM {table} "
+                        f"WHERE {_q(pk)} IN ({','.join('?' for _ in keys)}) "
+                        f"AND ({compiled_view.clause})",
+                        [*keys, *compiled_view.params],
+                    )
+                    chunk_deleted = max(cur.rowcount, 0)
+                    deleted += chunk_deleted
+                    if chunk_deleted < len(keys):
+                        cur.execute(
+                            f"SELECT {_q(pk)} FROM {table} "
+                            f"WHERE {_q(pk)} IN ({','.join('?' for _ in keys)})",
+                            keys,
+                        )
+                        if cur.fetchall():
+                            assert view is not None
+                            raise HTTPException(
+                                403,
+                                f"Cannot delete feature(s) outside saved view '{view.name}'.",
+                            )
+                else:
+                    cur.execute(
+                        f"DELETE FROM {table} WHERE {_q(pk)} IN ({','.join('?' for _ in keys)})",
+                        keys,
+                    )
+                    deleted += max(cur.rowcount, 0)
+
+            # Verify every inserted or updated row against the compiled view
+            # predicate AFTER all mutations (including deletes and any AFTER
+            # triggers) right before committing.
+            if (
+                view is not None
+                and compiled_view is not None
+                and compiled_view.clause is not None
+                and touched_keys
+            ):
+                deduped_touched: list[Any] = []
+                seen_safe_keys: set[Any] = set()
+                for key in touched_keys:
+                    safe_key = json_safe(key)
+                    if safe_key not in seen_safe_keys:
+                        seen_safe_keys.add(safe_key)
+                        deduped_touched.append(key)
+                for start in range(0, len(deduped_touched), scoped_batch_size):
+                    chunk = deduped_touched[start : start + scoped_batch_size]
+                    cur.execute(
+                        f"SELECT {_q(pk)}, CASE WHEN ({compiled_view.clause}) THEN 1 ELSE 0 END "
+                        f"FROM {table} WHERE {_q(pk)} IN ({','.join('?' for _ in chunk)})",
+                        (*compiled_view.params, *chunk),
+                    )
+                    verified_map = {json_safe(row[0]): bool(row[1]) for row in cur.fetchall()}
+                    violations = [
+                        key for key in chunk if not verified_map.get(json_safe(key), False)
+                    ]
+                    if violations:
+                        sample = ", ".join(str(json_safe(k)) for k in violations[:5])
+                        raise HTTPException(
+                            403,
+                            f"Write rejected: feature(s) {sample} would fall outside "
+                            f"saved view '{view.name}'.",
+                        )
+
             commit_attempted = True
             conn.commit()
         except HTTPException as exc:
@@ -1164,10 +1708,8 @@ def mssql_write(request: MssqlWriteRequest) -> dict[str, Any]:
         f"Saved {len(features)} feature(s) to {request.schema_name}.{request.table} "
         f"({inserted} inserted, {updated} updated, {deleted} deleted)"
     ]
-    if diff.skipped_fields:
-        messages.append(
-            "Skipped fields without a matching column: " + ", ".join(diff.skipped_fields)
-        )
+    if skipped:
+        messages.append("Skipped fields without a matching column: " + ", ".join(skipped))
     return {
         "schema": request.schema_name,
         "table": request.table,
@@ -1176,5 +1718,5 @@ def mssql_write(request: MssqlWriteRequest) -> dict[str, Any]:
         "updated": updated,
         "deleted": deleted,
         "messages": messages,
-        "skipped_fields": diff.skipped_fields,
+        "skipped_fields": skipped,
     }

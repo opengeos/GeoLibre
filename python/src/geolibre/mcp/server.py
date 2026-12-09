@@ -16,20 +16,26 @@ keeps working without it.
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import functools
 import inspect
+import math
 import os
 import sys
+import tempfile
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
-from mcp.types import CallToolResult
+from mcp.types import CallToolResult, ImageContent
 
 from .. import __version__, authoring
 from .. import project as _project
+from ..cli import render as _cli_render
+from ..cli import validate as _cli_validate
 from ..geolibre import render_project_html
 from ..legends import builtin_legend_names
 from ._helpers import (
@@ -55,6 +61,7 @@ from .network import PreviewSessions
 from .workspace import (
     EXPORT_SUFFIXES,
     PROJECT_SUFFIXES,
+    RENDER_SUFFIXES,
     Workspace,
     WorkspaceError,
 )
@@ -2507,13 +2514,475 @@ def build_server(workspace: Workspace) -> MCPServer:
             layout=layout,
             theme=theme,
         )
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(html, encoding="utf-8")
+        payload = html.encode("utf-8")
+        authoring.write_bytes_atomic(destination, payload)
         return {
             "path": str(destination),
             "sourceProject": str(file),
-            "bytes": len(html.encode("utf-8")),
+            "bytes": len(payload),
         }
+
+    # -- validation and headless rendering ------------------------------------
+
+    @tool()
+    def validate_project(
+        path: str,
+        strict: bool = False,
+        check_files: bool = False,
+    ) -> dict[str, Any]:
+        """Validate a GeoLibre project file and return structured diagnostics.
+
+        Checks JSON structure, non-empty layer ids and types (not full JSON
+        schema validation), inline GeoJSON FeatureCollection structure and
+        finite WGS84 coordinates (not polygon closure or topology), ``derivedFrom``
+        lineage dependencies and cycles (does not inspect SQL layers'
+        ``derivation.upstreamLayerIds``), embedded credentials/secrets, and
+        (when ``check_files=True``) local source files within the allowed
+        workspace roots.
+
+        Args:
+            path: Path to the ``.geolibre.json`` file inside the workspace.
+            strict: Treat warnings as validation failures.
+            check_files: Verify local ``sourcePath`` references exist inside
+                the configured workspace roots.
+
+        Returns:
+            Validation summary with ``valid``, ``passed``, ``layerCount``,
+            ``featureCount``, ``errors``, and ``warnings``.
+        """
+        file = workspace.resolve(path, must_exist=True)
+        report = _cli_validate.validate_project(
+            file,
+            strict=strict,
+            check_files=check_files,
+            allowed_roots=workspace.roots,
+        )
+        return {
+            "path": str(file),
+            "valid": report.passed,
+            "passed": report.passed,
+            "layerCount": report.layer_count,
+            "featureCount": report.feature_count,
+            "errors": [asdict(issue) for issue in report.errors],
+            "warnings": [asdict(issue) for issue in report.warnings],
+        }
+
+    @tool()
+    def render_project_image(
+        path: str,
+        out_path: str | None = None,
+        width: int = 800,
+        height: int = 600,
+        bbox: list[float] | None = None,
+        fmt: str | None = None,
+        overwrite: bool = False,
+    ) -> CallToolResult:
+        """Render a project headlessly to PNG, SVG, or GeoPDF for visual inspection.
+
+        Delegates to the headless pure-Python renderer in ``geolibre.cli.render``.
+        When rendering PNG, the response includes an inline MCP image block for
+        visual inspection alongside structured metadata. When ``out_path`` is
+        omitted, writes the PNG to a temporary file outside the workspace, reads
+        it back, and deletes the temporary directory (nothing is written into
+        the workspace, though a temporary file is written on disk).
+
+        Args:
+            path: Path to the ``.geolibre.json`` file inside the workspace.
+            out_path: Optional workspace output path ending in ``.png``,
+                ``.svg``, or ``.pdf``. Required for non-PNG formats.
+            width: Output width in pixels (32 to 4096).
+            height: Output height in pixels (32 to 4096).
+            bbox: Optional ``[west, south, east, north]`` WGS84 bounding box.
+            fmt: Optional explicit format: ``"png"``, ``"svg"``, or ``"geopdf"``.
+                Inferred from ``out_path`` (or defaults to ``"png"``) when omitted.
+            overwrite: Replace ``out_path`` if it already exists.
+
+        Returns:
+            Structured render metadata plus an inline PNG image block when the
+            rendered format is PNG.
+        """
+        file = workspace.resolve(path, must_exist=True)
+        if (
+            isinstance(width, bool)
+            or isinstance(height, bool)
+            or not isinstance(width, int)
+            or not isinstance(height, int)
+        ):
+            raise ValueError("width and height must be integers between 32 and 4096.")
+        if not (32 <= width <= 4096 and 32 <= height <= 4096):
+            raise ValueError("width and height must be between 32 and 4096 pixels.")
+
+        bbox_tuple: tuple[float, float, float, float] | None = None
+        if bbox is not None:
+            if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+                raise ValueError("bbox must be a 4-element [west, south, east, north] list.")
+            parsed_bbox: list[float] = []
+            for item in bbox:
+                if isinstance(item, bool) or not isinstance(item, (int, float)):
+                    raise ValueError("bbox values must be finite numbers.")
+                val = float(item)
+                if not math.isfinite(val):
+                    raise ValueError("bbox values must be finite numbers.")
+                parsed_bbox.append(val)
+            bbox_tuple = (parsed_bbox[0], parsed_bbox[1], parsed_bbox[2], parsed_bbox[3])
+
+        normalized_fmt: str | None = None
+        if fmt is not None:
+            if not isinstance(fmt, str) or not fmt.strip():
+                raise ValueError("fmt must be one of 'png', 'svg', or 'geopdf'.")
+            normalized_fmt = fmt.strip().lower()
+            if normalized_fmt == "pdf":
+                normalized_fmt = "geopdf"
+            if normalized_fmt not in {"png", "svg", "geopdf"}:
+                raise ValueError(
+                    f"Unsupported render format {fmt!r}; expected 'png', 'svg', or 'geopdf'."
+                )
+
+        # Validate project readability and size cap before invoking the renderer.
+        authoring.load_project(file)
+
+        suffix_to_fmt = {".png": "png", ".svg": "svg", ".pdf": "geopdf"}
+        if out_path is not None:
+            destination = workspace.resolve_output(
+                out_path, suffixes=RENDER_SUFFIXES, overwrite=overwrite
+            )
+            inferred_fmt = suffix_to_fmt[destination.suffix.lower()]
+            if normalized_fmt is not None and normalized_fmt != inferred_fmt:
+                raise ValueError(
+                    f"fmt={fmt!r} does not match output extension {destination.suffix!r}."
+                )
+            target_fmt = normalized_fmt or inferred_fmt
+            try:
+                report = _cli_render.render_project(
+                    file,
+                    destination,
+                    fmt=target_fmt,
+                    width=width,
+                    height=height,
+                    bbox=bbox_tuple,
+                )
+            except (ImportError, RuntimeError) as exc:
+                raise ValueError(
+                    f"Headless image rendering failed: {exc}. "
+                    "Verify the renderer dependencies are available."
+                ) from exc
+            rendered_bytes = destination.read_bytes()
+            payload: dict[str, Any] = {
+                "path": str(destination),
+                "sourceProject": str(file),
+                "format": report.format,
+                "width": report.width,
+                "height": report.height,
+                "bbox": report.bbox,
+                "featureCount": report.feature_count,
+                "bytes": len(rendered_bytes),
+            }
+            content: list[Any] = (
+                [
+                    ImageContent(
+                        type="image",
+                        data=base64.b64encode(rendered_bytes).decode("ascii"),
+                        mimeType="image/png",
+                    )
+                ]
+                if report.format == "png"
+                else []
+            )
+            return CallToolResult(content=content, structured_content=payload)
+
+        if normalized_fmt is not None and normalized_fmt != "png":
+            raise ValueError("out_path is required when rendering non-PNG formats.")
+
+        with tempfile.TemporaryDirectory(prefix="geolibre-render-") as tmp_dir:
+            tmp_png = Path(tmp_dir) / "preview.png"
+            try:
+                report = _cli_render.render_project(
+                    file,
+                    tmp_png,
+                    fmt="png",
+                    width=width,
+                    height=height,
+                    bbox=bbox_tuple,
+                )
+            except (ImportError, RuntimeError) as exc:
+                raise ValueError(
+                    f"Headless image rendering failed: {exc}. "
+                    "Verify the renderer dependencies are available."
+                ) from exc
+            rendered_bytes = tmp_png.read_bytes()
+
+        payload = {
+            "sourceProject": str(file),
+            "format": report.format,
+            "width": report.width,
+            "height": report.height,
+            "bbox": report.bbox,
+            "featureCount": report.feature_count,
+            "bytes": len(rendered_bytes),
+        }
+        return CallToolResult(
+            content=[
+                ImageContent(
+                    type="image",
+                    data=base64.b64encode(rendered_bytes).decode("ascii"),
+                    mimeType="image/png",
+                )
+            ],
+            structured_content=payload,
+        )
+
+    # -- streaming layers, Model Builder, and appParameters -------------------
+
+    @tool()
+    def add_streaming_layer(
+        path: str,
+        name: str,
+        protocol: str,
+        url: str,
+        topic: str | None = None,
+        entity_id_field: str | None = None,
+        timestamp_field: str | None = None,
+        trail_max_points: int | None = None,
+        max_entities: int | None = None,
+        temporal_window_ms: float | None = None,
+        poll_interval_ms: float | None = None,
+        geofences: list[dict[str, Any]] | None = None,
+        style: dict[str, Any] | None = None,
+        index: int | None = None,
+    ) -> dict[str, Any]:
+        """Add a streaming layer record (WebSocket, SSE, MQTT, or OGC SensorThings).
+
+        Persists the layer's ``streaming`` subscription configuration and an
+        initial GeoJSON snapshot in the project file. When loaded in the app,
+        the layer currently renders its stored GeoJSON snapshot as a static
+        layer until automatic live subscription startup is wired on project open.
+
+        Args:
+            path: Path to the ``.geolibre.json`` file.
+            name: Layer display name.
+            protocol: One of ``"websocket"``, ``"sse"``, ``"mqtt"``,
+                ``"sensorthings"``.
+            url: Endpoint URL matching ``protocol`` (no embedded credentials).
+            topic: Optional MQTT topic or SensorThings relative path/query.
+            entity_id_field: Optional property name identifying each entity.
+            timestamp_field: Optional property name containing timestamps.
+            trail_max_points: Optional max trail positions per entity (>= 1).
+            max_entities: Optional max distinct entities tracked (>= 1).
+            temporal_window_ms: Optional sliding temporal window in ms (> 0).
+            poll_interval_ms: Optional SensorThings HTTP poll interval in ms (> 0).
+            geofences: Optional list of polygon/circle geofence objects.
+            style: Optional style overrides merged into the default layer style.
+            index: Optional draw-order position.
+
+        Returns:
+            Project summary including ``addedLayerId`` and ``protocol``.
+        """
+        layer = _build_layer(
+            _project.streaming_layer,
+            name,
+            protocol,
+            url,
+            topic=topic,
+            entity_id_field=entity_id_field,
+            timestamp_field=timestamp_field,
+            trail_max_points=trail_max_points,
+            max_entities=max_entities,
+            temporal_window_ms=temporal_window_ms,
+            poll_interval_ms=poll_interval_ms,
+            geofences=geofences,
+            style=style,
+        )
+        with edit(path) as (file, project):
+            layer_id = authoring.add_layer(project, layer, index=index)
+        return _summarize(
+            file,
+            project,
+            addedLayerId=layer_id,
+            layerName=layer["name"],
+            protocol=protocol,
+        )
+
+    @tool()
+    def list_models(path: str) -> dict[str, Any]:
+        """List all saved Model Builder processing pipelines in a project.
+
+        Args:
+            path: Path to the ``.geolibre.json`` file.
+
+        Returns:
+            Project summary including ``models``.
+        """
+        file = workspace.resolve(path, must_exist=True)
+        project = authoring.load_project(file)
+        _require_project(file, project)
+        return _summarize(file, project, models=authoring.model_summary(project))
+
+    @tool()
+    def add_model(
+        path: str,
+        name: str,
+        steps: list[dict[str, Any]] | None = None,
+        graph: dict[str, Any] | None = None,
+        model_id: str | None = None,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Save a reusable Model Builder processing pipeline to the project.
+
+        Provide either a linear ``steps`` chain, a directed ``graph`` (``nodes``
+        and ``edges``), or both. For graph input node ``layerId`` values, an
+        exact layer ID takes precedence over a matching layer name; otherwise a
+        value that uniquely matches a layer name in the project is resolved to
+        that layer's id.
+
+        Args:
+            path: Path to the ``.geolibre.json`` file.
+            name: Human-readable model name.
+            steps: Optional list of linear step dicts (``toolId``,
+                ``parameters``, optional ``id`` / ``inputParam``).
+            graph: Optional Model Builder DAG dict with ``nodes`` and ``edges``.
+            model_id: Optional explicit model id; generated when omitted.
+            overwrite: Replace an existing model with the same id.
+
+        Returns:
+            Project summary including the saved ``model``.
+        """
+        with edit(path) as (file, project):
+            model = authoring.add_model(
+                project,
+                name,
+                steps=steps,
+                graph=graph,
+                model_id=model_id,
+                overwrite=overwrite,
+            )
+        return _summarize(file, project, model=_project.redact_model(model))
+
+    @tool()
+    def remove_model(path: str, model: str | int) -> dict[str, Any]:
+        """Remove a saved Model Builder pipeline by id, name, or 0-based index.
+
+        Args:
+            path: Path to the ``.geolibre.json`` file.
+            model: Model id, name, or 0-based index.
+
+        Returns:
+            Project summary including the remaining ``models``.
+        """
+        with edit(path) as (file, project):
+            remaining = authoring.remove_model(project, model)
+        return _summarize(file, project, models=remaining)
+
+    @tool()
+    def list_app_parameters(path: str) -> dict[str, Any]:
+        """List all project-level reactive ``appParameters`` controls.
+
+        Args:
+            path: Path to the ``.geolibre.json`` file.
+
+        Returns:
+            Project summary including ``appParameters``.
+        """
+        file = workspace.resolve(path, must_exist=True)
+        project = authoring.load_project(file)
+        _require_project(file, project)
+        return _summarize(file, project, appParameters=authoring.app_parameter_summary(project))
+
+    @tool()
+    def add_app_parameter(
+        path: str,
+        param_id: str,
+        param_type: str,
+        label: str | None = None,
+        description: str | None = None,
+        value: Any = None,
+        default_value: Any = None,
+        min_value: float | None = None,
+        max_value: float | None = None,
+        step: float | None = None,
+        unit: str | None = None,
+        options: list[Any] | None = None,
+        min_date: str | None = None,
+        max_date: str | None = None,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Add (or replace) a reactive ``appParameters`` control in the project.
+
+        Args:
+            path: Path to the ``.geolibre.json`` file.
+            param_id: Stable identifier matching ``^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$``.
+            param_type: ``"number"``, ``"select"``, ``"boolean"``,
+                ``"date-range"``, or ``"aoi"``.
+            label: Optional control label (defaults to ``param_id``).
+            description: Optional helper caption.
+            value: Optional active parameter value.
+            default_value: Optional default/reset value.
+            min_value: Minimum bound for ``"number"`` parameters.
+            max_value: Maximum bound for ``"number"`` parameters.
+            step: Positive step increment for ``"number"`` parameters.
+            unit: Optional unit suffix for ``"number"`` parameters.
+            options: Non-empty option list for ``"select"`` parameters.
+            min_date: Optional earliest ISO date for ``"date-range"`` parameters.
+            max_date: Optional latest ISO date for ``"date-range"`` parameters.
+            overwrite: Replace an existing parameter with the same id.
+
+        Returns:
+            Project summary including the stored ``appParameter``.
+        """
+        with edit(path) as (file, project):
+            param = authoring.add_app_parameter(
+                project,
+                param_id,
+                param_type,
+                label=label,
+                description=description,
+                value=value,
+                default_value=default_value,
+                min_value=min_value,
+                max_value=max_value,
+                step=step,
+                unit=unit,
+                options=options,
+                min_date=min_date,
+                max_date=max_date,
+                overwrite=overwrite,
+            )
+        return _summarize(file, project, appParameter=_project.redact_app_parameter(param))
+
+    @tool()
+    def set_app_parameters(
+        path: str,
+        parameters: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Replace all project-level reactive ``appParameters`` controls.
+
+        Pass an empty list to clear all ``appParameters`` from the project.
+
+        Args:
+            path: Path to the ``.geolibre.json`` file.
+            parameters: List of parameter specification objects (camelCase or
+                snake_case keys).
+
+        Returns:
+            Project summary including the updated ``appParameters``.
+        """
+        with edit(path) as (file, project):
+            updated = authoring.set_app_parameters(project, parameters)
+        return _summarize(file, project, appParameters=updated)
+
+    @tool()
+    def remove_app_parameter(path: str, param_id: str) -> dict[str, Any]:
+        """Remove a reactive ``appParameters`` control by id.
+
+        Args:
+            path: Path to the ``.geolibre.json`` file.
+            param_id: Parameter id to remove.
+
+        Returns:
+            Project summary including the remaining ``appParameters``.
+        """
+        with edit(path) as (file, project):
+            remaining = authoring.remove_app_parameter(project, param_id)
+        return _summarize(file, project, appParameters=remaining)
 
     register_preview_tools(
         server.resource,

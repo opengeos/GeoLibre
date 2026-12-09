@@ -1,6 +1,9 @@
 import { fetchAllowlistedUpstream, HDX_CKAN_SEARCH_UPSTREAM } from "../allowlisted-fetch";
 import { odpUpstream } from "../odp";
+import { coalesceStreamedResponse } from "./coalesce";
 import { CORS_HEADERS, isAllowedProxyOrigin } from "./shared";
+
+const ODP_COALESCE_MAX_BYTES = 8 * 1024 * 1024;
 
 const OAM_META_PATH = "/oam/meta";
 const OAM_META_UPSTREAM = "https://api.openaerialmap.org/meta";
@@ -48,24 +51,33 @@ async function handleSourceCoop(request: Request, pathname: string): Promise<Res
   if (!upstream) {
     return new Response("Not Found", { status: 404, headers: CORS_HEADERS });
   }
-  let originResponse: Response;
-  try {
-    originResponse = await fetchAllowlistedUpstream(upstream, {
-      cf: { cacheEverything: true, cacheTtl: 300 },
-    });
-  } catch {
-    return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  }
-  const headers = new Headers(CORS_HEADERS);
-  headers.set("content-type", originResponse.headers.get("content-type") ?? "application/json");
-  const contentType = headers.get("content-type") ?? "";
-  const cacheable =
-    originResponse.ok && (contentType.includes("json") || contentType.includes("xml"));
-  headers.set("cache-control", cacheable ? SOURCE_COOP_CACHE_CONTROL : "no-store");
-  return new Response(originResponse.body, {
-    status: originResponse.status,
-    headers,
-  });
+  return coalesceStreamedResponse(
+    `source-coop:${upstream}`,
+    async (signal) => {
+      let originResponse: Response;
+      try {
+        originResponse = await fetchAllowlistedUpstream(upstream, {
+          cf: { cacheEverything: true, cacheTtl: 300 },
+          signal,
+        });
+      } catch {
+        return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
+      }
+      const headers = new Headers(CORS_HEADERS);
+      headers.set("content-type", originResponse.headers.get("content-type") ?? "application/json");
+      const contentType = headers.get("content-type") ?? "";
+      const cacheable =
+        originResponse.ok && (contentType.includes("json") || contentType.includes("xml"));
+      headers.set("cache-control", cacheable ? SOURCE_COOP_CACHE_CONTROL : "no-store");
+      return new Response(originResponse.body, {
+        status: originResponse.status,
+        headers,
+      });
+    },
+    {
+      onStreamError: () => new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS }),
+    },
+  );
 }
 
 async function handleOdp(request: Request, url: URL): Promise<Response> {
@@ -76,26 +88,36 @@ async function handleOdp(request: Request, url: URL): Promise<Response> {
   if (!route) {
     return new Response("Not Found", { status: 404, headers: CORS_HEADERS });
   }
-  let originResponse: Response;
-  try {
-    originResponse = await fetchAllowlistedUpstream(route.upstream, {
-      headers: { "user-agent": "GeoLibre tiles proxy (+https://geolibre.app)" },
-      cf: {
-        cacheEverything: true,
-        cacheTtlByStatus: { "200-299": route.cacheSeconds, "300-599": -1 },
-      },
-    });
-  } catch {
-    return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  }
-  const headers = new Headers(CORS_HEADERS);
-  const contentType = originResponse.headers.get("content-type");
-  if (contentType) headers.set("content-type", contentType);
-  headers.set(
-    "cache-control",
-    originResponse.ok ? `public, max-age=${route.cacheSeconds}` : "no-store",
+  return coalesceStreamedResponse(
+    `odp:${route.upstream}`,
+    async (signal) => {
+      let originResponse: Response;
+      try {
+        originResponse = await fetchAllowlistedUpstream(route.upstream, {
+          headers: { "user-agent": "GeoLibre tiles proxy (+https://geolibre.app)" },
+          cf: {
+            cacheEverything: true,
+            cacheTtlByStatus: { "200-299": route.cacheSeconds, "300-599": -1 },
+          },
+          signal,
+        });
+      } catch {
+        return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
+      }
+      const headers = new Headers(CORS_HEADERS);
+      const contentType = originResponse.headers.get("content-type");
+      if (contentType) headers.set("content-type", contentType);
+      headers.set(
+        "cache-control",
+        originResponse.ok ? `public, max-age=${route.cacheSeconds}` : "no-store",
+      );
+      return new Response(originResponse.body, { status: originResponse.status, headers });
+    },
+    {
+      maxBytes: ODP_COALESCE_MAX_BYTES,
+      onStreamError: () => new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS }),
+    },
   );
-  return new Response(originResponse.body, { status: originResponse.status, headers });
 }
 
 async function handleOamMeta(request: Request, url: URL): Promise<Response> {
@@ -115,22 +137,32 @@ async function handleOamMeta(request: Request, url: URL): Promise<Response> {
       upstream.searchParams.append(key, value);
     }
   }
-  let originResponse: Response;
-  try {
-    originResponse = await fetchAllowlistedUpstream(upstream.toString(), {
-      headers: { accept: "application/json" },
-      cf: { cacheEverything: true, cacheTtl: 120 },
-    });
-  } catch {
-    return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  }
-  const headers = new Headers(CORS_HEADERS);
-  headers.set("content-type", originResponse.headers.get("content-type") ?? "application/json");
-  headers.set("cache-control", originResponse.ok ? OAM_CACHE_CONTROL : "no-store");
-  return new Response(originResponse.body, {
-    status: originResponse.status,
-    headers,
-  });
+  const upstreamUrl = upstream.toString();
+  return coalesceStreamedResponse(
+    `oam:${upstreamUrl}`,
+    async (signal) => {
+      let originResponse: Response;
+      try {
+        originResponse = await fetchAllowlistedUpstream(upstreamUrl, {
+          headers: { accept: "application/json" },
+          cf: { cacheEverything: true, cacheTtl: 120 },
+          signal,
+        });
+      } catch {
+        return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
+      }
+      const headers = new Headers(CORS_HEADERS);
+      headers.set("content-type", originResponse.headers.get("content-type") ?? "application/json");
+      headers.set("cache-control", originResponse.ok ? OAM_CACHE_CONTROL : "no-store");
+      return new Response(originResponse.body, {
+        status: originResponse.status,
+        headers,
+      });
+    },
+    {
+      onStreamError: () => new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS }),
+    },
+  );
 }
 
 async function handleCkanSearch(request: Request, url: URL): Promise<Response> {
@@ -155,22 +187,32 @@ async function handleCkanSearch(request: Request, url: URL): Promise<Response> {
   upstream.searchParams.set("q", query);
   upstream.searchParams.set("rows", String(rows));
   upstream.searchParams.set("start", String(start));
-  let originResponse: Response;
-  try {
-    originResponse = await fetchAllowlistedUpstream(upstream.toString(), {
-      headers: { accept: "application/json" },
-      cf: { cacheEverything: true, cacheTtl: 120 },
-    });
-  } catch {
-    return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  }
-  const headers = new Headers(CORS_HEADERS);
-  headers.set("content-type", originResponse.headers.get("content-type") ?? "application/json");
-  headers.set("cache-control", originResponse.ok ? "public, max-age=120" : "no-store");
-  return new Response(originResponse.body, {
-    status: originResponse.status,
-    headers,
-  });
+  const upstreamUrl = upstream.toString();
+  return coalesceStreamedResponse(
+    `ckan:${upstreamUrl}`,
+    async (signal) => {
+      let originResponse: Response;
+      try {
+        originResponse = await fetchAllowlistedUpstream(upstreamUrl, {
+          headers: { accept: "application/json" },
+          cf: { cacheEverything: true, cacheTtl: 120 },
+          signal,
+        });
+      } catch {
+        return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
+      }
+      const headers = new Headers(CORS_HEADERS);
+      headers.set("content-type", originResponse.headers.get("content-type") ?? "application/json");
+      headers.set("cache-control", originResponse.ok ? "public, max-age=120" : "no-store");
+      return new Response(originResponse.body, {
+        status: originResponse.status,
+        headers,
+      });
+    },
+    {
+      onStreamError: () => new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS }),
+    },
+  );
 }
 
 async function handleGithubRaw(request: Request, url: URL): Promise<Response> {

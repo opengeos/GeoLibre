@@ -180,12 +180,55 @@ fn sanitize_file_name(name: &str) -> String {
         })
         .take(MAX_FILE_NAME_CHARS)
         .collect();
-    let trimmed = cleaned.trim_start_matches('.');
+    let trimmed = cleaned.trim_start_matches('.').trim_end_matches('.');
     if trimmed.is_empty() {
-        "download".to_string()
-    } else {
-        trimmed.to_string()
+        return "download".to_string();
     }
+    if crate::fs_util::is_windows_reserved_device_name(trimmed) {
+        let max_tail = MAX_FILE_NAME_CHARS.saturating_sub(1);
+        return format!("_{}", &trimmed[..trimmed.len().min(max_tail)]);
+    }
+    trimmed.to_string()
+}
+
+/// Create a uniquely named `.part` sibling file next to `destination` using
+/// `create_new(true)` so neither predictable names nor planted symlinks can be
+/// abused.
+fn create_unique_part_file(
+    destination: &Path,
+    is_cached: bool,
+) -> Result<(PartFile, fs::File), String> {
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    for _ in 0..16 {
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random)
+            .map_err(|error| format!("Could not generate download temp name: {error}"))?;
+        let nonce: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        let candidate = parent.join(format!(".geolibre-download-{nonce}.part"));
+        let mut open = fs::OpenOptions::new();
+        open.write(true).create_new(true);
+        #[cfg(unix)]
+        if is_cached {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        }
+        match open.open(&candidate) {
+            Ok(file) => {
+                return Ok((
+                    PartFile {
+                        path: candidate,
+                        done: false,
+                    },
+                    file,
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Could not create the download file: {error}")),
+        }
+    }
+    Err("Could not allocate a unique temporary download file.".into())
 }
 
 /// Headers a download may carry: credentials reqwest strips on a cross-host
@@ -276,16 +319,14 @@ fn status_error(status: reqwest::StatusCode) -> String {
     }
 }
 
-/// Stream `url` into `destination`. `part_tag` makes the partial file unique to
-/// the request; `placeholder` guards the empty file a folder download reserved
-/// at `destination`, removing it if the download fails or is dropped (it is
-/// created before the task is spawned, so an abort before the first poll still
-/// cleans up).
+/// Stream `url` into `destination`. `placeholder` guards the empty file a
+/// folder download reserved at `destination`, removing it if the download fails
+/// or is dropped (it is created before the task is spawned, so an abort before
+/// the first poll still cleans up).
 async fn transfer(
     url: Url,
     headers: HeaderMap,
     destination: PathBuf,
-    part_tag: String,
     is_cached: bool,
     placeholder: Option<PartFile>,
     progress: tauri::ipc::Channel<RemoteDownloadProgress>,
@@ -304,18 +345,6 @@ async fn transfer(
         return Err(status_error(status));
     }
     let total = response.content_length();
-    let part_name = format!(
-        "{}.{part_tag}.part",
-        destination
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    );
-    let part_path = destination.with_file_name(part_name);
-    let part = PartFile {
-        path: part_path,
-        done: false,
-    };
     // Stream chunks directly as `Bytes` (no per-chunk copy) into a blocking
     // writer task that owns `PartFile`, so creating/writing/syncing/renaming
     // never stalls a Tokio worker AND cancelling/aborting drops the file handle
@@ -337,7 +366,6 @@ async fn transfer(
         }
     }
     fn spawn_part_writer<B: AsRef<[u8]> + Send + 'static>(
-        part: PartFile,
         mut placeholder: Option<PartFile>,
         destination: PathBuf,
         is_cached: bool,
@@ -348,12 +376,10 @@ async fn transfer(
     ) {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<WriteCommand<B>>(16);
         let handle = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-            let mut part = part;
             if aborted.load(Ordering::Acquire) {
                 return Ok(());
             }
-            let mut file = fs::File::create(&part.path)
-                .map_err(|error| format!("Could not create the download file: {error}"))?;
+            let (mut part, mut file) = create_unique_part_file(&destination, is_cached)?;
             let mut finish = false;
             while let Some(command) = rx.blocking_recv() {
                 match command {
@@ -400,7 +426,7 @@ async fn transfer(
         done: false,
     };
     let (tx, writer_handle) =
-        spawn_part_writer(part, placeholder, destination.clone(), is_cached, aborted);
+        spawn_part_writer(placeholder, destination.clone(), is_cached, aborted);
     let mut response = response;
     let mut received: u64 = 0;
     let mut reported: u64 = 0;
@@ -571,7 +597,6 @@ pub(crate) async fn download_remote_file(
                 url,
                 headers,
                 destination.clone(),
-                request_tag,
                 !saves_to_disk,
                 placeholder,
                 progress,
@@ -695,38 +720,7 @@ fn checked_name(file_name: &str) -> Result<String, String> {
     {
         return Err("Refusing to write: invalid characters in file name.".to_string());
     }
-    let stem = stripped.split('.').next().unwrap_or(stripped);
-    let is_reserved_device = matches!(
-        stem.to_ascii_uppercase().as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-            | "COM¹"
-            | "COM²"
-            | "COM³"
-            | "LPT¹"
-            | "LPT²"
-            | "LPT³"
-    );
+    let is_reserved_device = crate::fs_util::is_windows_reserved_device_name(stripped);
     // Trailing spaces are checked on the raw name: Windows drops them, so
     // `report.json ` would otherwise land on an existing `report.json`.
     if is_reserved_device || stripped.ends_with('.') || raw.ends_with(char::is_whitespace) {
@@ -1008,10 +1002,43 @@ mod tests {
         assert_eq!(sanitize_file_name("..."), "download");
         assert_eq!(sanitize_file_name(".hidden"), "hidden");
         assert_eq!(sanitize_file_name(""), "download");
+        assert_eq!(sanitize_file_name("bad."), "bad");
+        assert_eq!(sanitize_file_name("CON"), "_CON");
+        assert_eq!(sanitize_file_name("nul.h5"), "_nul.h5");
+        assert_eq!(sanitize_file_name("COM1.tar.gz"), "_COM1.tar.gz");
+        assert_eq!(sanitize_file_name("lpt9"), "_lpt9");
+        assert_eq!(
+            sanitize_file_name(&format!("con.{}", "x".repeat(200))).len(),
+            MAX_FILE_NAME_CHARS
+        );
         assert_eq!(
             sanitize_file_name(&"x".repeat(500)).len(),
             MAX_FILE_NAME_CHARS
         );
+    }
+
+    #[test]
+    fn unique_part_files_use_random_names_and_cleanup_on_drop() {
+        let dir = crate::test_support::ScratchDir::new("unique-part-file");
+        let dest = dir.path().join("granule.h5");
+        let (part_a, file_a) = create_unique_part_file(&dest, false).unwrap();
+        let (part_b, file_b) = create_unique_part_file(&dest, true).unwrap();
+        assert_ne!(part_a.path, part_b.path);
+        assert_eq!(part_a.path.parent(), Some(dir.path()));
+        assert!(part_a
+            .path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with(".part"));
+        let path_a = part_a.path.clone();
+        let path_b = part_b.path.clone();
+        drop(file_a);
+        drop(file_b);
+        drop(part_a);
+        drop(part_b);
+        assert!(!path_a.exists());
+        assert!(!path_b.exists());
     }
 
     #[test]

@@ -9,6 +9,7 @@ import {
 import { readLimitedBody } from "./bounded-response";
 import { fetchUrlBytes } from "./native-http";
 import { isTauri } from "./tauri-io";
+import { isNativeS3MediaUrl } from "./tauri-s3-media";
 import { resolveProjectXyzLayers } from "./xyz-url";
 
 /** Same cap as opening a project from a URL in the toolbar. */
@@ -35,9 +36,12 @@ export async function openProjectFromUrlForPlugin(
 ): Promise<void> {
   const location = parseS3Url(sourceUrl);
   const readUrl = location ? await resolveReadableUrl(sourceUrl, signal) : sourceUrl;
-  // Whether the read was actually signed: a covered bucket whose credentials
-  // cannot be resolved falls back to the anonymous URL, which can be remembered.
-  const credentialed = readUrl !== sourceUrl && /[?&]x-amz-signature=/i.test(readUrl);
+  // Whether the read was actually signed or routed through a session-scoped
+  // native geolibre-s3 handle (including one passed directly by a plugin):
+  // temporary credentials and handles are never remembered in Open Recent.
+  const isNativeS3 = isNativeS3MediaUrl(readUrl);
+  const credentialed =
+    isNativeS3 || (readUrl !== sourceUrl && /[?&]x-amz-signature=/i.test(readUrl));
   // The URL a later reopen can use: an `s3://` URI becomes its anonymous object
   // URL, an `http(s)` URL is kept as given (a `versionId` included), and
   // anything that depends on a temporary signature is not remembered.
@@ -50,7 +54,7 @@ export async function openProjectFromUrlForPlugin(
 
   let text: string;
   try {
-    if (isTauri()) {
+    if (isTauri() && !isNativeS3) {
       const bytes = await fetchUrlBytes(readUrl, {
         context: "Open project",
         maxBytes: MAX_PROJECT_BYTES,

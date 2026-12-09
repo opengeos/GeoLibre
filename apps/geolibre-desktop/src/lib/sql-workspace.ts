@@ -80,14 +80,14 @@ const BARE_SOURCE_PATTERN =
 // bare so GDAL handles them. Matching only reader-call arguments (rather than
 // any URL) means a URL inside an unrelated string literal is never rewritten.
 const REMOTE_READER_ARG_PATTERN =
-  /\b(read_parquet|parquet_scan|read_csv_auto|read_csv|read_json_auto|read_json|read_ndjson_auto|read_ndjson)\s*\(\s*'(https?:\/\/[^']+)'/gi;
+  /\b(read_parquet|parquet_scan|read_csv_auto|read_csv|read_json_auto|read_json|read_ndjson_auto|read_ndjson)\s*\(\s*'((?:https?|geolibre-s3):\/\/[^']+)'/gi;
 
 // Broader guard for automatic/reactive queries (`allowExternalAccess: false`):
 // tokenizes SQL outside comments and string literals so plain string constants
 // like `SELECT 'from https://example.org'` are not false positives, while
 // remote URIs passed to reader functions (`ST_Read`, `read_*`, `parquet_scan`,
 // including array/nested arguments) or directly after `FROM`/`JOIN` are caught.
-const REMOTE_URI_SCHEME_RE = /(?:https?|s3|gs|az|abfss?|hf):\/\/|\/vsicurl\//i;
+const REMOTE_URI_SCHEME_RE = /(?:https?|s3|gs|az|abfss?|hf|geolibre-s3):\/\/|\/vsicurl\//i;
 const EXTERNAL_READER_FN_RE = /^(?:st_read|read_[a-z0-9_]+|parquet_scan)$/i;
 
 type SqlScanToken =

@@ -21,6 +21,7 @@
 const MAX_REDIRECT_HOPS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const LOGIN_HOST = "urs.earthdata.nasa.gov";
+export const EARTHDATA_UPSTREAM_TIMEOUT_MS = 30_000;
 
 /** Response headers passed through from the file host. */
 const PASSTHROUGH_HEADERS = [
@@ -206,13 +207,19 @@ export async function handleEarthdataDownload(
   let url = target;
   let response: Response | null = null;
   const cachedUrl = cacheKey ? await lookupPresigned(cacheKey, now) : null;
-  if (cacheKey && cachedUrl && isEarthdataRedirectUrl(cachedUrl)) {
+  if (cacheKey && cachedUrl && isEarthdataRedirectUrl(cachedUrl) && !request.signal?.aborted) {
+    const cachedController = new AbortController();
+    const cachedTimer = setTimeout(() => cachedController.abort(), EARTHDATA_UPSTREAM_TIMEOUT_MS);
+    const cachedSignal = request.signal
+      ? AbortSignal.any([cachedController.signal, request.signal])
+      : cachedController.signal;
     try {
       const upstream = await fetchImpl(cachedUrl, {
         headers: range
           ? { range, "accept-encoding": "identity" }
           : { "accept-encoding": "identity" },
         redirect: "manual",
+        signal: cachedSignal,
       });
       if (upstream.ok) {
         response = upstream;
@@ -221,47 +228,63 @@ export async function handleEarthdataDownload(
       }
     } catch {
       // Fall back to the DAAC below.
+    } finally {
+      clearTimeout(cachedTimer);
     }
-    if (!response) await forgetPresigned(cacheKey);
+    if (!response && !request.signal?.aborted) await forgetPresigned(cacheKey);
   }
-  for (let hop = 0; !response && hop <= MAX_REDIRECT_HOPS; hop += 1) {
-    const headers = new Headers();
-    if (range) headers.set("range", range);
-    if (hop === 0 && authorization) headers.set("authorization", authorization);
-    // Content-Length must describe the bytes relayed, so ask for them as stored.
-    headers.set("accept-encoding", "identity");
-    let upstream: Response;
-    try {
-      upstream = await fetchImpl(url, { headers, redirect: "manual" });
-    } catch {
-      return plain(502, "Could not reach the Earthdata file host.");
+  if (!response && request.signal?.aborted) {
+    return plain(499, "Request cancelled.");
+  }
+  const loopController = new AbortController();
+  const loopTimer = !response
+    ? setTimeout(() => loopController.abort(), EARTHDATA_UPSTREAM_TIMEOUT_MS)
+    : null;
+  const loopSignal = request.signal
+    ? AbortSignal.any([loopController.signal, request.signal])
+    : loopController.signal;
+  try {
+    for (let hop = 0; !response && hop <= MAX_REDIRECT_HOPS; hop += 1) {
+      const headers = new Headers();
+      if (range) headers.set("range", range);
+      if (hop === 0 && authorization) headers.set("authorization", authorization);
+      // Content-Length must describe the bytes relayed, so ask for them as stored.
+      headers.set("accept-encoding", "identity");
+      let upstream: Response;
+      try {
+        upstream = await fetchImpl(url, { headers, redirect: "manual", signal: loopSignal });
+      } catch {
+        return plain(502, "Could not reach the Earthdata file host.");
+      }
+      if (!REDIRECT_STATUSES.has(upstream.status)) {
+        response = upstream;
+        break;
+      }
+      const location = upstream.headers.get("location");
+      if (!location) {
+        response = upstream;
+        break;
+      }
+      await upstream.body?.cancel().catch(() => {});
+      let next: URL;
+      try {
+        next = new URL(location, url);
+      } catch {
+        return plain(502, "The Earthdata file host redirected somewhere unexpected.");
+      }
+      if (next.hostname.toLowerCase() === LOGIN_HOST) {
+        return plain(
+          401,
+          "Earthdata Login did not accept the request. Add a valid token, and accept the dataset's EULA if it has one.",
+        );
+      }
+      if (!isEarthdataRedirectUrl(next.toString())) {
+        return plain(502, "The Earthdata file host redirected somewhere unexpected.");
+      }
+      url = next.toString();
     }
-    if (!REDIRECT_STATUSES.has(upstream.status)) {
-      response = upstream;
-      break;
-    }
-    const location = upstream.headers.get("location");
-    if (!location) {
-      response = upstream;
-      break;
-    }
-    await upstream.body?.cancel().catch(() => {});
-    let next: URL;
-    try {
-      next = new URL(location, url);
-    } catch {
-      return plain(502, "The Earthdata file host redirected somewhere unexpected.");
-    }
-    if (next.hostname.toLowerCase() === LOGIN_HOST) {
-      return plain(
-        401,
-        "Earthdata Login did not accept the request. Add a valid token, and accept the dataset's EULA if it has one.",
-      );
-    }
-    if (!isEarthdataRedirectUrl(next.toString())) {
-      return plain(502, "The Earthdata file host redirected somewhere unexpected.");
-    }
-    url = next.toString();
+  } finally {
+    if (loopTimer !== null) clearTimeout(loopTimer);
   }
   if (!response) return plain(508, "Too many redirects.");
   if (!response.ok) {

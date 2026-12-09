@@ -645,6 +645,10 @@ export async function explainS3ReadError(
   const timer = setTimeout(() => controller.abort(), 10_000);
   try {
     const href = await resolveReadableUrl(url);
+    // Native Tauri `geolibre-s3` URLs stream through Rust without browser CORS.
+    if (/^(?:geolibre-s3:\/\/|https?:\/\/geolibre-s3\.localhost\/)/i.test(href)) {
+      return error;
+    }
     const probe = { signal: controller.signal, cache: "no-store" as const };
     // A normal (CORS) read first: if that works now, the failure was transient
     // and CORS is not the cause. The body is never needed, so each request is

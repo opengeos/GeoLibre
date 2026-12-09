@@ -3,7 +3,7 @@
   "name": "geolibre-ai-proxy",
   "main": "src/index.ts",
   "compatibility_date": "2026-07-26",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
   "routes": [
     {
       "pattern": "ai.geolibre.app",

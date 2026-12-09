@@ -1,11 +1,18 @@
 import { isProcessingParameterVisible } from "../../lib/processing-parameter-visibility";
-import { shouldZoomToNewLayers, useAppStore, useLayersWhen } from "@geolibre/core";
+import {
+  geoArrowGeometryFamily,
+  resolveLayerGeoArrow,
+  shouldZoomToNewLayers,
+  useAppStore,
+  useLayersWhen,
+} from "@geolibre/core";
 import { detectGeometryProfile, type MapEngine } from "@geolibre/map";
 import {
   STATISTICS_TOOLS,
   canRunVectorToolOnWorker,
   getStatisticsTool,
   runAlgorithmInBackground,
+  scanGeoArrowFields,
   type AlgorithmParameter,
   type FieldWeight,
   type GeometryFamily,
@@ -177,9 +184,14 @@ export function StatisticsToolsDialog({
   const layerOptions = useCallback(
     (filter?: GeometryFamily[]) =>
       layers.filter((layer) => {
-        if (layer.type !== "geojson" || !layer.geojson) return false;
+        if (layer.type !== "geojson") return false;
+        const batch = resolveLayerGeoArrow(layer);
+        if (!layer.geojson && !batch) return false;
         if (!filter?.length) return true;
-        const profile = detectGeometryProfile(layer.geojson);
+        if (batch && !layer.geojson) {
+          return filter.includes(geoArrowGeometryFamily(batch.geometryType));
+        }
+        const profile = detectGeometryProfile(layer.geojson!);
         return filter.some(
           (family) =>
             (family === "point" && profile.hasPoint) ||
@@ -190,26 +202,23 @@ export function StatisticsToolsDialog({
     [layers],
   );
 
-  // Attribute-field names per layer, sampled from the first features (GeoJSON is
-  // schemaless). Numeric fields are tracked separately: a field-weights
-  // parameter can only score numbers, so offering the text columns there just
-  // invites a run that fails. Memoized on the layer set and the dialog being open.
   const fieldsByLayer = useMemo(() => {
     const FIELD_SCAN_SAMPLE = 1000;
     const map = new Map<string, { all: string[]; numeric: string[] }>();
     if (!open) return map;
     for (const layer of layers) {
-      if (layer.type !== "geojson" || !layer.geojson) continue;
+      if (layer.type !== "geojson") continue;
+      const batch = resolveLayerGeoArrow(layer);
+      if (batch && !layer.geojson) {
+        map.set(layer.id, scanGeoArrowFields(batch, isNumericValue, FIELD_SCAN_SAMPLE));
+        continue;
+      }
+      if (!layer.geojson) continue;
       const keys = new Set<string>();
       const numeric = new Set<string>();
       for (const feature of layer.geojson.features.slice(0, FIELD_SCAN_SAMPLE)) {
         for (const [key, value] of Object.entries(feature.properties ?? {})) {
           keys.add(key);
-          // A field counts as numeric as soon as one sampled feature carries a
-          // finite number for it, so a scattering of nulls does not hide it.
-          // Booleans, blank strings, and single-element arrays all survive
-          // `Number()`, so the check is on the value's own type, not on what it
-          // coerces to.
           if (isNumericValue(value)) numeric.add(key);
         }
       }

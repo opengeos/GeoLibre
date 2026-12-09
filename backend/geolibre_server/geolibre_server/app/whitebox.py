@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from geolibre_server.vector_ops import MAX_FEATURES as MAX_LAYER_FEATURES
@@ -26,7 +26,6 @@ from . import conversion
 from .job_manager import JobManager
 from .runtime import (
     RUNTIME_CATALOG_TIMEOUT_SECS,
-    RUNTIME_DISCOVERY_TIMEOUT_SECS,
     RUNTIME_SETUP_TIMEOUT_SECS,
     JobState,
     RuntimeBootstrapError,
@@ -36,6 +35,8 @@ from .runtime import (
     _subprocess_startup_kwargs,
     _uv_executable,
     _venv_python,
+    check_python_import,
+    invalidate_import_probe_cache,
 )
 from .runtime import (
     _utc_now as _utc_now,
@@ -115,33 +116,11 @@ _RUNTIME_SETUP_LOCK = threading.Lock()
 
 def _check_python_import(python_executable: str) -> None:
     """Raise if a Python executable cannot import ``whitebox_workflows``."""
-    try:
-        completed = subprocess.run(
-            [
-                python_executable,
-                "-c",
-                "import whitebox_workflows as wbw; print(getattr(wbw, '__version__', 'unknown'))",
-            ],
-            check=False,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=_clean_env(),
-            timeout=RUNTIME_DISCOVERY_TIMEOUT_SECS,
-            **_subprocess_startup_kwargs(),
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeBootstrapError(
-            f"{python_executable}: import timed out after {RUNTIME_DISCOVERY_TIMEOUT_SECS} seconds"
-        ) from exc
-    if completed.returncode != 0:
-        detail = (
-            completed.stderr.strip()
-            or completed.stdout.strip()
-            or "whitebox_workflows import failed"
-        )
-        raise RuntimeBootstrapError(f"{python_executable}: {detail}")
+    check_python_import(
+        python_executable,
+        "import whitebox_workflows as wbw; print(getattr(wbw, '__version__', 'unknown'))",
+        fallback_error="whitebox_workflows import failed",
+    )
 
 
 def _explicit_runtime_python() -> str | None:
@@ -210,6 +189,7 @@ def _ensure_managed_runtime() -> str:
         _run_runtime_setup_command(
             [uv, "pip", "install", "--python", str(python), WHITEBOX_RUNTIME_PACKAGE]
         )
+        invalidate_import_probe_cache(str(python))
         _check_python_import(str(python))
         return str(python)
 
@@ -1208,6 +1188,12 @@ def whitebox_job(job_id: str):
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     return job
+
+
+@router.get("/jobs/{job_id}/stream")
+async def whitebox_job_stream(job_id: str, request: Request):
+    """Stream live Server-Sent Events (SSE) progress updates for a Whitebox job."""
+    return _JOB_MANAGER.make_sse_response(job_id, request=request)
 
 
 @router.post("/jobs/{job_id}/cancel")

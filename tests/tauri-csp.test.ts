@@ -270,6 +270,17 @@ describe("desktop CSP script-src (tauri.conf.json)", () => {
   });
 });
 
+describe("desktop CSP custom media schemes (tauri.conf.json)", () => {
+  it("allows the native geolibre-s3 protocol in connect-src and img-src", () => {
+    const connectSrc = cspDirective("connect-src");
+    const imgSrc = cspDirective("img-src");
+    assert.ok(connectSrc.includes("geolibre-s3:"));
+    assert.ok(connectSrc.includes("http://geolibre-s3.localhost"));
+    assert.ok(imgSrc.includes("geolibre-s3:"));
+    assert.ok(imgSrc.includes("http://geolibre-s3.localhost"));
+  });
+});
+
 describe("desktop CSP style-src (tauri.conf.json)", () => {
   it("keeps 'unsafe-inline' effective for runtime-injected styles (#3210)", () => {
     // At build time Tauri hashes every inline <style> in index.html into

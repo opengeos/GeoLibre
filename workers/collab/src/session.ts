@@ -8,19 +8,18 @@ import type {
   ServerMessage,
   SessionLogEntry,
 } from "./protocol";
-import {
-  isBoundedId,
-  MAX_COMMENTS_PER_SESSION,
-  MAX_REPLIES_PER_COMMENT,
-  MIN_COMMENT_INTERVAL_MS,
-  preserveStoredComments,
-  validateComment,
-  validateReply,
-} from "./comment-validate";
+import { preserveStoredComments } from "./comment-validate";
 import {
   appendBoundedChatHistory,
+  appendBoundedSessionLog,
+  applyCommentMutation,
   authorizeHostAction,
+  authorizeHostBearer,
   authorizeSnapshot,
+  buildSessionStats,
+  createCollabInvite,
+  extractBearerToken,
+  formatDocUpdateError,
   RELAY_SNAPSHOT_ORIGIN,
   resolveJoin,
   shouldLogDocUpdate,
@@ -29,27 +28,32 @@ import {
   EMPTY_SESSION_TTL_MS,
   getParticipantKey,
   isIdentityConfigured,
-  MAX_SESSION_LOG_STORAGE_BYTES,
   MAX_SNAPSHOT_BYTES,
+  normalizeLockedLayerIds,
+  parseClientFrame,
   parseStoredChat,
+  parseStoredSessionLog,
   prepareChatMessage,
   normalizeMode,
   participantCanEdit,
   sanitizeCursor,
-  SESSION_LOG_LIMIT,
   sanitizeView,
   setParticipantOverride,
   timingSafeEqual,
+  tooLargeErrorMessage,
   toWireParticipant,
+  type SessionDocumentStats,
   type SessionParticipant,
   CRDT_FEATURE,
 } from "@geolibre/collab-core";
+import { encodeBase64, Y } from "@geolibre/collab-core/crdt";
 import {
   chunkBytes,
   docUpdateMessages,
   joinBytes,
   MAX_DOC_BYTES,
   RelayDoc,
+  type DocCheckpoint,
   type DocStorage,
 } from "@geolibre/collab-core/crdt-relay";
 
@@ -62,14 +66,6 @@ function parseStoredSnapshot(snapshot: string | undefined): unknown {
   } catch {
     return null;
   }
-}
-
-function tooLargeError(): ServerMessage {
-  return {
-    type: "error",
-    code: "too-large",
-    message: "Project is too large to sync live. Share it via URL instead.",
-  };
 }
 
 export interface Env {
@@ -98,19 +94,6 @@ export interface Env {
 // Stateless and reused across frames (snapshots can arrive several times a
 // second), so we don't allocate a new encoder per message.
 const ENCODER = new TextEncoder();
-
-function parseStoredSessionLog(raw: unknown): SessionLogEntry[] {
-  // Accept either the JSON string this code writes or a bare array, so a
-  // value persisted in another shape is kept rather than silently discarded.
-  if (Array.isArray(raw)) return raw as SessionLogEntry[];
-  if (typeof raw !== "string" || !raw) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as SessionLogEntry[]) : [];
-  } catch {
-    return [];
-  }
-}
 
 /**
  * The shared `SessionParticipant` state, serialized onto a hibernatable socket.
@@ -205,7 +188,7 @@ export class CollabSession extends DurableObject<Env> {
           });
         });
       },
-      replace: (base) => {
+      replace: (base, checkpoint) => {
         this.ensureTables();
         this.ctx.storage.transactionSync(() => {
           sql.exec("DELETE FROM collab_doc_base");
@@ -217,8 +200,113 @@ export class CollabSession extends DurableObject<Env> {
               part.slice().buffer,
             );
           });
+          if (checkpoint) {
+            sql.exec(
+              `INSERT OR REPLACE INTO collab_doc_checkpoint
+                (id, snapshot, created_at, rev, base_bytes, compaction_count)
+               VALUES (1, ?, ?, ?, ?, ?)`,
+              checkpoint.snapshot.slice().buffer,
+              checkpoint.createdAt,
+              checkpoint.rev ?? null,
+              checkpoint.baseBytes,
+              checkpoint.compactionCount ?? 1,
+            );
+          }
         });
       },
+      loadCheckpoint: () => {
+        this.ensureTables();
+        const rows = sql
+          .exec<{
+            snapshot: ArrayBuffer;
+            created_at: number;
+            rev: number | null;
+            base_bytes: number;
+            compaction_count: number;
+          }>(
+            "SELECT snapshot, created_at, rev, base_bytes, compaction_count FROM collab_doc_checkpoint WHERE id = 1",
+          )
+          .toArray();
+        const row = rows[0];
+        if (!row) return null;
+        return {
+          snapshot: new Uint8Array(row.snapshot),
+          createdAt: row.created_at,
+          ...(row.rev !== null ? { rev: row.rev } : {}),
+          baseBytes: row.base_bytes,
+          compactionCount: Number(row.compaction_count) || 0,
+        };
+      },
+      saveCheckpoint: (checkpoint: DocCheckpoint) => {
+        this.ensureTables();
+        sql.exec(
+          `INSERT OR REPLACE INTO collab_doc_checkpoint
+            (id, snapshot, created_at, rev, base_bytes, compaction_count)
+           VALUES (1, ?, ?, ?, ?, ?)`,
+          checkpoint.snapshot.slice().buffer,
+          checkpoint.createdAt,
+          checkpoint.rev ?? null,
+          checkpoint.baseBytes,
+          checkpoint.compactionCount ?? 1,
+        );
+      },
+    };
+  }
+
+  /**
+   * Read persisted document size and checkpoint telemetry from SQLite metadata
+   * without hydrating the Yjs document or loading chunk BLOBs or legacy KV
+   * snapshots into memory.
+   */
+  private readDocStorageStats(storedRev?: number): SessionDocumentStats {
+    if (this.relayDoc) return this.relayDoc.getDocStats();
+    this.ensureTables();
+    const sql = this.ctx.storage.sql;
+    const baseRow = sql
+      .exec<{ bytes: number }>(
+        "SELECT COALESCE(SUM(LENGTH(value)), 0) AS bytes FROM collab_doc_base",
+      )
+      .toArray()[0];
+    const logRow = sql
+      .exec<{ entries: number; bytes: number }>(
+        "SELECT COUNT(DISTINCT entry) AS entries, COALESCE(SUM(LENGTH(value)), 0) AS bytes FROM collab_doc_log",
+      )
+      .toArray()[0];
+    const checkpointRow = sql
+      .exec<{
+        created_at: number;
+        rev: number | null;
+        base_bytes: number;
+        compaction_count: number;
+        snapshot_bytes: number;
+      }>(
+        "SELECT created_at, rev, base_bytes, compaction_count, LENGTH(snapshot) AS snapshot_bytes FROM collab_doc_checkpoint WHERE id = 1",
+      )
+      .toArray()[0];
+    const legacyChunks =
+      sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM collab_snapshot_chunks").toArray()[0]?.n ??
+      0;
+    const baseBytes = Number(baseRow?.bytes) || 0;
+    const logBytes = Number(logRow?.bytes) || 0;
+    const logEntries = Number(logRow?.entries) || 0;
+    const totalBytes = baseBytes + logBytes;
+    // Pre-chunking legacy KV snapshots always advanced rev >= 1 when persisted,
+    // so checking storedRev avoids loading the full KV value on /stats.
+    return {
+      baseBytes,
+      logBytes,
+      logEntries,
+      totalBytes,
+      compactionCount: checkpointRow ? Number(checkpointRow.compaction_count) || 0 : 0,
+      hasDocument: totalBytes > 0 || legacyChunks > 0 || (storedRev ?? 0) > 0,
+      checkpoint: checkpointRow
+        ? {
+            createdAt: checkpointRow.created_at,
+            ...(checkpointRow.rev !== null ? { rev: checkpointRow.rev } : {}),
+            baseBytes: checkpointRow.base_bytes,
+            ySnapshotBytes: Number(checkpointRow.snapshot_bytes) || 0,
+          }
+        : null,
     };
   }
 
@@ -250,6 +338,7 @@ export class CollabSession extends DurableObject<Env> {
         void this.ctx.storage.delete("snapshot");
       },
       onUpdate: (update, origin) => this.fanOutDocUpdate(update, origin),
+      getRev: () => this.rev,
     });
     return this.relayDoc;
   }
@@ -262,9 +351,10 @@ export class CollabSession extends DurableObject<Env> {
   private fanOutDocUpdate(update: Uint8Array, origin: string): void {
     this.rev += 1;
     const rev = this.rev;
-    void this.ctx.storage.put("rev", rev);
-    if (shouldLogDocUpdate(this.lastLogged, origin, Date.now())) {
-      void this.appendLog({ type: "snapshot", ts: Date.now(), rev, origin });
+    const now = Date.now();
+    void this.ctx.storage.put({ rev, updatedAt: now });
+    if (shouldLogDocUpdate(this.lastLogged, origin, now)) {
+      void this.appendLog({ type: "snapshot", ts: now, rev, origin });
     }
     // Built on first use: a session may have no op-level (or no snapshot) peer.
     let frames: string[] | undefined;
@@ -297,7 +387,7 @@ export class CollabSession extends DurableObject<Env> {
           // snapshots from now on (see handleSnapshot).
           attachment.snapshotWithheld = true;
           socket.serializeAttachment(attachment);
-          this.send(socket, tooLargeError());
+          this.send(socket, tooLargeErrorMessage());
         }
       } catch {
         // A dead socket; its close handler reconciles.
@@ -320,6 +410,18 @@ export class CollabSession extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS collab_doc_log (entry INTEGER NOT NULL, part INTEGER NOT NULL, value BLOB NOT NULL, PRIMARY KEY (entry, part))",
     );
+    this.ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS collab_doc_checkpoint (id INTEGER PRIMARY KEY CHECK (id = 1), snapshot BLOB NOT NULL, created_at INTEGER NOT NULL, rev INTEGER, base_bytes INTEGER NOT NULL, compaction_count INTEGER NOT NULL DEFAULT 1)",
+    );
+    const checkpointCols = this.ctx.storage.sql
+      .exec<{ name: string }>("PRAGMA table_info(collab_doc_checkpoint)")
+      .toArray()
+      .map((c) => c.name);
+    if (!checkpointCols.includes("compaction_count")) {
+      this.ctx.storage.sql.exec(
+        "ALTER TABLE collab_doc_checkpoint ADD COLUMN compaction_count INTEGER NOT NULL DEFAULT 1",
+      );
+    }
     this.ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS collab_invites (token TEXT PRIMARY KEY, role TEXT NOT NULL, created_at INTEGER NOT NULL, max_uses INTEGER, use_count INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0)",
     );
@@ -473,17 +575,24 @@ export class CollabSession extends DurableObject<Env> {
         return Response.json({ ok: true, alreadyInitialized: true });
       }
       const body = (await request.json()) as {
+        sessionId?: string;
         mode?: CollaborationMode;
         hostToken?: string;
         requireIdentity?: boolean;
       };
       const mode: CollaborationMode = body.mode === "view-only" ? "view-only" : "co-edit";
+      const now = Date.now();
       await this.ctx.storage.put({
+        ...(typeof body.sessionId === "string" && body.sessionId
+          ? { sessionId: body.sessionId }
+          : {}),
         mode,
         hostToken: body.hostToken ?? "",
         requireIdentity: body.requireIdentity === true,
         lockedLayerIds: [] as string[],
         rev: 0,
+        createdAt: now,
+        updatedAt: now,
       });
       await this.ctx.storage.setAlarm(Date.now() + EMPTY_SESSION_TTL_MS);
       return Response.json({ ok: true });
@@ -516,10 +625,7 @@ export class CollabSession extends DurableObject<Env> {
     // created without a token, and "" === "" must not grant access.
     if (url.pathname === "/log" && (request.method === "GET" || request.method === "DELETE")) {
       const hostToken = await this.ctx.storage.get<string>("hostToken");
-      const authorization = request.headers.get("Authorization") ?? "";
-      const clientToken = authorization.startsWith("Bearer ")
-        ? authorization.slice("Bearer ".length).trim()
-        : "";
+      const clientToken = extractBearerToken(request.headers.get("Authorization"));
       if (!hostToken || !clientToken || !timingSafeEqual(hostToken, clientToken)) {
         return new Response("Forbidden", { status: 403 });
       }
@@ -531,6 +637,123 @@ export class CollabSession extends DurableObject<Env> {
       }
       const log = parseStoredSessionLog(await this.ctx.storage.get<unknown>("sessionLog"));
       return new Response(JSON.stringify(log), {
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+    }
+
+    // Host-only compact snapshot (JSON by default, or raw binary Yjs update
+    // when `?format=binary` or `Accept: application/octet-stream`).
+    if (url.pathname === "/snapshot" && request.method === "GET") {
+      const hostToken = await this.ctx.storage.get<string>("hostToken");
+      const auth = authorizeHostBearer(hostToken, request.headers.get("Authorization"));
+      if (!auth.ok) {
+        return new Response(JSON.stringify({ error: auth.error }), {
+          status: auth.status,
+          headers: {
+            "Content-Type": "application/json",
+            ...(auth.status === 401 ? { "WWW-Authenticate": "Bearer" } : {}),
+          },
+        });
+      }
+      const relayDoc = await this.relayDocument();
+      const shouldCompact =
+        url.searchParams.get("checkpoint") === "1" || url.searchParams.get("compact") === "1";
+      if (shouldCompact) {
+        relayDoc.compact(this.rev);
+      }
+      const wantsBinary =
+        url.searchParams.get("format") === "binary" ||
+        (request.headers.get("Accept") ?? "").includes("application/octet-stream");
+      if (wantsBinary) {
+        const binary = relayDoc.encodeBinarySnapshot();
+        const stateVector = relayDoc.stateVector();
+        const ySnapshot = encodeBase64(Y.encodeSnapshot(Y.snapshot(relayDoc.project.doc)));
+        return new Response(binary, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "Cache-Control": "no-store",
+            "X-Collab-Rev": String(this.rev),
+            "X-Collab-State-Vector": stateVector,
+            "X-Collab-Y-Snapshot": ySnapshot,
+            "Access-Control-Expose-Headers":
+              "X-Collab-Rev, X-Collab-State-Vector, X-Collab-Y-Snapshot",
+          },
+        });
+      }
+      const storedSessionId =
+        (await this.ctx.storage.get<string>("sessionId")) ??
+        url.searchParams.get("_sessionId") ??
+        "";
+      return new Response(
+        JSON.stringify({
+          sessionId: storedSessionId,
+          ...relayDoc.encodeSnapshot({ rev: this.rev }),
+        }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        },
+      );
+    }
+
+    // Host-only lightweight session telemetry (no secrets or tokens).
+    if (url.pathname === "/stats" && request.method === "GET") {
+      const hostToken = await this.ctx.storage.get<string>("hostToken");
+      const auth = authorizeHostBearer(hostToken, request.headers.get("Authorization"));
+      if (!auth.ok) {
+        return new Response(JSON.stringify({ error: auth.error }), {
+          status: auth.status,
+          headers: {
+            "Content-Type": "application/json",
+            ...(auth.status === 401 ? { "WWW-Authenticate": "Bearer" } : {}),
+          },
+        });
+      }
+      const [
+        storedSessionId,
+        rawMode,
+        requireIdentity,
+        lockedLayerIds,
+        storedRev,
+        chat,
+        createdAt,
+        updatedAt,
+        alarm,
+      ] = await Promise.all([
+        this.ctx.storage.get<string>("sessionId"),
+        this.ctx.storage.get<CollaborationMode>("mode"),
+        this.ctx.storage.get<boolean>("requireIdentity"),
+        this.ctx.storage.get<string[]>("lockedLayerIds"),
+        this.ctx.storage.get<number>("rev"),
+        this.ctx.storage.get<string>("chat"),
+        this.ctx.storage.get<number>("createdAt"),
+        this.ctx.storage.get<number>("updatedAt"),
+        this.ctx.storage.getAlarm(),
+      ]);
+      const docStats = this.readDocStorageStats(storedRev);
+      const attached = this.attachedSockets().map((entry) => entry.attachment);
+      const now = Date.now();
+      const effectiveCreatedAt = createdAt ?? updatedAt ?? now;
+      if (createdAt === undefined) {
+        await this.ctx.storage.put("createdAt", effectiveCreatedAt);
+      }
+      const effectiveUpdatedAt = updatedAt ?? effectiveCreatedAt;
+      const stats = buildSessionStats({
+        sessionId: storedSessionId ?? url.searchParams.get("_sessionId") ?? "",
+        mode: rawMode ?? "co-edit",
+        requireIdentity: requireIdentity === true,
+        rev: this.relayDoc ? this.rev : (storedRev ?? 0),
+        participants: attached,
+        document: docStats,
+        lockedLayerCount: Array.isArray(lockedLayerIds) ? lockedLayerIds.length : 0,
+        chatCount: parseStoredChat(chat).length,
+        createdAt: effectiveCreatedAt,
+        updatedAt: effectiveUpdatedAt,
+        expiresAt: this.ctx.getWebSockets().length > 0 ? null : (alarm ?? null),
+      });
+      return new Response(JSON.stringify(stats), {
+        status: 200,
         headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
       });
     }
@@ -548,21 +771,12 @@ export class CollabSession extends DurableObject<Env> {
       return;
     }
 
-    let message: ClientMessage;
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("not an object");
-      }
-      message = parsed as ClientMessage;
-    } catch {
-      this.send(ws, {
-        type: "error",
-        code: "bad-message",
-        message: "Malformed JSON.",
-      });
+    const parsedFrame = parseClientFrame(raw);
+    if (!parsedFrame.ok) {
+      this.send(ws, parsedFrame.error);
       return;
     }
+    const message = parsedFrame.message;
 
     const attachment = ws.deserializeAttachment() as SocketAttachment | null;
 
@@ -767,7 +981,7 @@ export class CollabSession extends DurableObject<Env> {
       if (snapshotTooLarge) {
         attachment.snapshotWithheld = true;
         ws.serializeAttachment(attachment);
-        this.send(ws, tooLargeError());
+        this.send(ws, tooLargeErrorMessage());
       }
 
       this.broadcastParticipants(ws);
@@ -795,7 +1009,7 @@ export class CollabSession extends DurableObject<Env> {
     // A snapshot client that was not sent the project (it outgrew the frame
     // cap) would delete everything its own project lacks.
     if (attachment.snapshotWithheld) {
-      this.send(ws, tooLargeError());
+      this.send(ws, tooLargeErrorMessage());
       return;
     }
     const mode = rawMode ?? "co-edit";
@@ -841,7 +1055,7 @@ export class CollabSession extends DurableObject<Env> {
       return;
     }
     if (relayDoc.byteSize + byteLength > this.maxDocBytes()) {
-      this.send(ws, tooLargeError());
+      this.send(ws, tooLargeErrorMessage());
       return;
     }
     // Fans out through `fanOutDocUpdate`, which also advances `rev`.
@@ -886,18 +1100,8 @@ export class CollabSession extends DurableObject<Env> {
       isHost: attachment.role === "host",
       lockedLayerIds: rawLockedLayerIds ?? [],
     });
-    if (result.status === "error") {
-      const text =
-        result.code === "forbidden" && attachment.editOverride === false
-          ? "The host has set you to view-only."
-          : result.message;
-      this.send(ws, { type: "error", code: result.code, message: text });
-    } else if (result.status === "reverted") {
-      this.send(ws, {
-        type: "error",
-        code: "layer-locked",
-        message: `Layer "${result.layerName}" is locked by the host and cannot be modified.`,
-      });
+    if (result.status === "error" || result.status === "reverted") {
+      this.send(ws, formatDocUpdateError(result, attachment));
     }
   }
 
@@ -934,7 +1138,7 @@ export class CollabSession extends DurableObject<Env> {
       return;
     }
     const next = normalizeMode(mode);
-    await this.ctx.storage.put("mode", next);
+    await this.ctx.storage.put({ mode: next, updatedAt: Date.now() });
     await this.appendLog({
       type: "set-mode",
       ts: Date.now(),
@@ -1033,7 +1237,7 @@ export class CollabSession extends DurableObject<Env> {
     const log = parseStoredChat(await this.ctx.storage.get<string>("chat"));
     const { serialized } = appendBoundedChatHistory(log, chatMessage);
     try {
-      await this.ctx.storage.put("chat", serialized);
+      await this.ctx.storage.put({ chat: serialized, updatedAt: Date.now() });
     } catch {
       // Persisting failed (e.g. the single message still exceeds the value cap).
       // Don't let it propagate and close the socket; the message is still fanned
@@ -1052,19 +1256,8 @@ export class CollabSession extends DurableObject<Env> {
     // empty-session alarm afterwards.
     try {
       const log = parseStoredSessionLog(await this.ctx.storage.get<unknown>("sessionLog"));
-      log.push(entry);
-      // Bound by count AND serialized bytes, the same way the chat history is:
-      // `join` entries carry an identity of unbounded size, so the count cap
-      // alone cannot keep the value under the ~128 KiB per-value storage cap.
-      let trimmed = log.slice(-SESSION_LOG_LIMIT);
-      let byteLen = ENCODER.encode(JSON.stringify(trimmed)).length;
-      while (trimmed.length > 1 && byteLen > MAX_SESSION_LOG_STORAGE_BYTES) {
-        byteLen -= ENCODER.encode(JSON.stringify(trimmed[0])).length + 1;
-        trimmed = trimmed.slice(1);
-      }
-      // Stored as the same JSON string the budget was measured against (the
-      // chat history does the same), so the cap bounds what is persisted.
-      await this.ctx.storage.put("sessionLog", JSON.stringify(trimmed));
+      const { serialized } = appendBoundedSessionLog(log, entry);
+      await this.ctx.storage.put("sessionLog", serialized);
     } catch {
       // Persisting failed (e.g. a single entry still exceeds the value cap).
       // The log is best-effort; the session state change it describes has
@@ -1141,207 +1334,35 @@ export class CollabSession extends DurableObject<Env> {
     attachment: SocketAttachment,
     message: Extract<ClientMessage, { type: "comment-mutation" }>,
   ): Promise<void> {
-    const action = message.action;
-    if (!action || typeof action !== "object") {
-      this.send(ws, {
-        type: "error",
-        code: "bad-message",
-        message: "Missing or invalid comment-mutation action.",
-      });
-      return;
-    }
-
-    // Validate payloads for add/reply; toggle-resolve and delete only need a
-    // string commentId and carry no untrusted object bodies. Do this before
-    // rate-limiting so invalid frames always get bad-message and never consume
-    // the per-socket interval.
-    let sanitizedAction = action;
-    if (action.type === "add") {
-      const validated = validateComment(action.comment);
-      if (!validated) {
-        this.send(ws, {
-          type: "error",
-          code: "bad-message",
-          message: "Invalid comment payload.",
-        });
-        return;
-      }
-      sanitizedAction = { type: "add", comment: validated };
-    } else if (action.type === "reply") {
-      if (!isBoundedId(action.commentId)) {
-        this.send(ws, {
-          type: "error",
-          code: "bad-message",
-          message: "Invalid reply target.",
-        });
-        return;
-      }
-      const validated = validateReply(action.reply);
-      if (!validated) {
-        this.send(ws, {
-          type: "error",
-          code: "bad-message",
-          message: "Invalid reply payload.",
-        });
-        return;
-      }
-      sanitizedAction = { type: "reply", commentId: action.commentId, reply: validated };
-    } else if (action.type === "toggle-resolve") {
-      if (!isBoundedId(action.commentId)) {
-        this.send(ws, {
-          type: "error",
-          code: "bad-message",
-          message: "Invalid toggle-resolve target.",
-        });
-        return;
-      }
-      sanitizedAction = {
-        type: "toggle-resolve",
-        commentId: action.commentId,
-        ...(action.resolved !== undefined ? { resolved: action.resolved === true } : {}),
-      };
-    } else if (action.type === "delete") {
-      if (!isBoundedId(action.commentId)) {
-        this.send(ws, {
-          type: "error",
-          code: "bad-message",
-          message: "Invalid delete target.",
-        });
-        return;
-      }
-      sanitizedAction = { type: "delete", commentId: action.commentId };
-    } else {
-      this.send(ws, {
-        type: "error",
-        code: "bad-message",
-        message: "Unsupported comment-mutation action type.",
-      });
-      return;
-    }
-
     const mode = (await this.ctx.storage.get<CollaborationMode>("mode")) ?? "co-edit";
-    if (!participantCanEdit(attachment, mode)) {
-      this.send(ws, {
-        type: "error",
-        code: "forbidden",
-        message: "You are in view-only mode and cannot comment.",
-      });
+    const relayDoc = await this.relayDocument();
+    const mutation = applyCommentMutation({
+      participant: attachment,
+      mode,
+      message,
+      storedComments: relayDoc.project.fields.get("comments"),
+      currentDocBytes: relayDoc.byteSize,
+      maxDocBytes: this.maxDocBytes(),
+      now: Date.now(),
+    });
+    if (mutation.status === "rate-limited") return;
+    if (mutation.status === "error") {
+      if (mutation.nextLastCommentTs !== undefined) {
+        attachment.lastCommentTs = mutation.nextLastCommentTs;
+        ws.serializeAttachment(attachment);
+      }
+      this.send(ws, { type: "error", code: mutation.code, message: mutation.message });
       return;
     }
-
-    // Rate-limit accepted, authorized mutations before storage work.
-    const now = Date.now();
-    if (
-      attachment.lastCommentTs !== undefined &&
-      now - attachment.lastCommentTs < MIN_COMMENT_INTERVAL_MS
-    ) {
-      return;
-    }
-    attachment.lastCommentTs = now;
+    attachment.lastCommentTs = mutation.nextLastCommentTs;
     ws.serializeAttachment(attachment);
 
-    const sanitizedMessage: Extract<ClientMessage, { type: "comment-mutation" }> = {
-      type: "comment-mutation",
-      action: sanitizedAction,
-    };
-
-    // Persist in the session document even when no project has been shared
-    // yet, so early comments survive late joiners / reconnects. The relay
-    // never inspects other project fields.
-    const relayDoc = await this.relayDocument();
-    const storedComments = relayDoc.project.fields.get("comments");
-
     try {
-      // Non-object entries are dropped: project content is unvalidated, so a
-      // client could plant `null` here and break every `.id` read below.
-      const comments = (Array.isArray(storedComments) ? storedComments : []).filter(
-        (entry): entry is Record<string, unknown> => !!entry && typeof entry === "object",
-      );
-      let updatedComments = comments;
-
-      if (sanitizedAction.type === "add") {
-        const newComment = sanitizedAction.comment as Record<string, unknown>;
-        const exists = comments.some((c) => c && typeof c === "object" && c.id === newComment.id);
-        if (!exists && comments.length >= MAX_COMMENTS_PER_SESSION) {
-          this.send(ws, {
-            type: "error",
-            code: "bad-message",
-            message: "Comment limit reached for this session.",
-          });
-          return;
-        }
-        updatedComments = exists ? comments : [...comments, newComment];
-      } else if (sanitizedAction.type === "reply") {
-        const replyObj = sanitizedAction.reply as Record<string, unknown>;
-        const target = comments.find(
-          (c) => c && typeof c === "object" && c.id === sanitizedAction.commentId,
-        );
-        if (!target) {
-          this.send(ws, {
-            type: "error",
-            code: "bad-message",
-            message: "Invalid reply target.",
-          });
-          return;
-        }
-        const targetReplies = Array.isArray(target.replies)
-          ? (target.replies as Record<string, unknown>[])
-          : [];
-        if (targetReplies.length >= MAX_REPLIES_PER_COMMENT) {
-          this.send(ws, {
-            type: "error",
-            code: "bad-message",
-            message: "Reply limit reached for this comment.",
-          });
-          return;
-        }
-        updatedComments = comments.map((c) => {
-          if (!c || typeof c !== "object" || c.id !== sanitizedAction.commentId) return c;
-          const existingReplies = Array.isArray(c.replies)
-            ? (c.replies as Record<string, unknown>[])
-            : [];
-          if (existingReplies.some((r) => r && typeof r === "object" && r.id === replyObj.id))
-            return c;
-          return { ...c, replies: [...existingReplies, replyObj] };
-        });
-      } else if (sanitizedAction.type === "toggle-resolve") {
-        updatedComments = comments.map((c) =>
-          c && typeof c === "object" && c.id === sanitizedAction.commentId
-            ? {
-                ...c,
-                resolved:
-                  sanitizedAction.resolved !== undefined ? sanitizedAction.resolved : !c.resolved,
-              }
-            : c,
-        );
-      } else if (sanitizedAction.type === "delete") {
-        updatedComments = comments.filter(
-          (c) => c && typeof c === "object" && c.id !== sanitizedAction.commentId,
-        );
-      }
-
-      // Bound the document the way every other write is bounded. Check before
-      // the write so an oversized value surfaces as an error the sender can
-      // see rather than a throw the catch below would have to guess at.
-      const grows = sanitizedAction.type === "add" || sanitizedAction.type === "reply";
-      // byteSize already counts the stored list; charge only the growth.
-      const added = grows
-        ? ENCODER.encode(JSON.stringify(updatedComments)).length -
-          ENCODER.encode(JSON.stringify(comments)).length
-        : 0;
-      if (grows && relayDoc.byteSize + added > this.maxDocBytes()) {
-        this.send(ws, {
-          type: "error",
-          code: "bad-message",
-          message: "Project is too large to store this comment.",
-        });
-        return;
-      }
       // Snapshot-protocol peers get the comment-mutation below, not a whole
       // project for it (which could overwrite their unsent edits).
       this.commentWrite = true;
       try {
-        relayDoc.setField("comments", updatedComments);
+        relayDoc.setField("comments", mutation.updatedComments);
       } finally {
         this.commentWrite = false;
       }
@@ -1358,7 +1379,7 @@ export class CollabSession extends DurableObject<Env> {
       return;
     }
 
-    this.broadcast(sanitizedMessage, ws);
+    this.broadcast(mutation.sanitizedMessage, ws);
   }
 
   private handleMintInvite(
@@ -1371,20 +1392,7 @@ export class CollabSession extends DurableObject<Env> {
       this.send(ws, { type: "error", code: "forbidden", message: forbidden });
       return;
     }
-    const role: CollaborationMode = message.role === "view-only" ? "view-only" : "co-edit";
-    const token = crypto.randomUUID();
-    const maxUses =
-      Number.isSafeInteger(message.maxUses) && (message.maxUses as number) > 0
-        ? (message.maxUses as number)
-        : undefined;
-    const invite: CollabInvite = {
-      token,
-      role,
-      createdAt: Date.now(),
-      ...(maxUses !== undefined ? { maxUses } : {}),
-      useCount: 0,
-      revoked: false,
-    };
+    const invite = createCollabInvite(message, Date.now(), () => crypto.randomUUID());
     this.writeInvite(invite);
     this.broadcastHostOnly({ type: "invite-created", invite });
   }
@@ -1428,7 +1436,7 @@ export class CollabSession extends DurableObject<Env> {
         });
         return;
       }
-      await this.ctx.storage.put("requireIdentity", req);
+      await this.ctx.storage.put({ requireIdentity: req, updatedAt: Date.now() });
       this.broadcast({ type: "session-config", requireIdentity: req });
     }
   }
@@ -1443,10 +1451,8 @@ export class CollabSession extends DurableObject<Env> {
       this.send(ws, { type: "error", code: "forbidden", message: forbidden });
       return;
     }
-    const lockedLayerIds = Array.isArray(message.lockedLayerIds)
-      ? message.lockedLayerIds.filter((id: unknown): id is string => typeof id === "string")
-      : [];
-    await this.ctx.storage.put("lockedLayerIds", lockedLayerIds);
+    const lockedLayerIds = normalizeLockedLayerIds(message.lockedLayerIds);
+    await this.ctx.storage.put({ lockedLayerIds, updatedAt: Date.now() });
     this.broadcast({ type: "layer-locks", lockedLayerIds });
   }
 

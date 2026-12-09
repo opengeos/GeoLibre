@@ -256,10 +256,15 @@ def _fail(sql, params):
 class FakeCursor:
     def __init__(self, connection):
         self._connection = connection
+        self.rowcount = 1
 
     def execute(self, sql, *params):
         if self._connection.execute_hook is not None:
             self._connection.execute_hook(sql, params)
+        if self._connection.rowcount_results:
+            self.rowcount = self._connection.rowcount_results.pop(0)
+        else:
+            self.rowcount = 1
 
     def fetchall(self):
         results = self._connection.fetchall_results
@@ -290,6 +295,7 @@ class FakeConnection:
         self.execute_hook = None
         self.fetchall_results = []
         self.fetchone_results = []
+        self.rowcount_results = []
 
     def cursor(self):
         return FakeCursor(self)
@@ -364,8 +370,23 @@ def test_tables_closes_connection_and_tolerates_probe_error(monkeypatch):
             raise FakePyodbcError("SELECT permission was denied")
 
     conn.execute_hook = hook
-    tables = mssql.mssql_tables(_install_session(monkeypatch, conn))["tables"]
+    from geolibre_server.app.db_common import TenantConnectionPool
+
+    test_pool = TenantConnectionPool(
+        max_per_key=4,
+        max_total=16,
+        idle_ttl_seconds=60.0,
+        is_healthy=mssql._mssql_conn_healthy,
+        reset_conn=mssql._mssql_conn_reset,
+    )
+    monkeypatch.setattr(mssql, "_MSSQL_POOL", test_pool)
+    session_req = _install_session(monkeypatch, conn)
+    tables = mssql.mssql_tables(session_req)["tables"]
     by_table = {table["table"]: table for table in tables}
+    # Clean connections are rolled back and retained in the session's tenant pool
+    # until disconnect or eviction.
+    assert conn.rolled_back and not conn.closed
+    mssql.mssql_disconnect(session_req)
     assert conn.closed
     assert by_table["listed"]["primary_key"] == "gid"
     assert by_table["listed"]["primary_key_columns"] == ["gid"]
@@ -1411,3 +1432,628 @@ def test_datetimeoffset_converter_passes_non_bytes_through():
 def test_primary_key_is_rebound_by_column_type():
     assert mssql._bind_value("0a0b", "varbinary") == b"\x0a\x0b"
     assert mssql._bind_value(7, "int") == 7
+
+
+# ---------------------------------------------------------------------------
+# SQL Server / Azure SQL Saved Views parity & tenant-partitioned DB pooling
+# ---------------------------------------------------------------------------
+
+
+def test_compile_tsql_view_predicate_operators_escaping_and_spatial():
+    from geolibre_server.app.caller_identity import CallerIdentity
+    from geolibre_server.app.saved_views import (
+        compile_tsql_view_predicate,
+        parse_saved_view_store,
+    )
+
+    store = parse_saved_view_store(
+        {
+            "views": [
+                {
+                    "name": "north-parcels",
+                    "schema_name": "dbo",
+                    "table": "parcels",
+                    "where": {
+                        "op": "and",
+                        "conditions": [
+                            {"op": "eq", "field": "region", "value": "North"},
+                            {"op": "neq", "field": "status", "value": "archived"},
+                            {"op": "gte", "field": "area", "value": 10},
+                            {"op": "in", "field": "zone", "value": ["R1", "R2"]},
+                            {"op": "ilike", "field": "owner]name", "value": "%smith%"},
+                            {"op": "is_not_null", "field": "updated_at"},
+                            {"op": "not", "condition": {"op": "is_null", "field": "region"}},
+                        ],
+                    },
+                    "spatial_filter": {
+                        "bbox": [-84.0, 35.0, -83.0, 36.0],
+                        "geometry": {
+                            "type": "Polygon",
+                            "coordinates": [
+                                [
+                                    [-84.0, 35.0],
+                                    [-84.0, 36.0],
+                                    [-83.0, 36.0],
+                                    [-83.0, 35.0],
+                                    [-84.0, 35.0],
+                                ]
+                            ],
+                        },
+                    },
+                    "own_features_only": True,
+                    "creator_column": "created_by",
+                    "exempt_roles": ["supervisor"],
+                }
+            ]
+        }
+    )
+    view = store.views["north-parcels"]
+    table_info = {
+        "geometry_column": "geog",
+        "column_type": "geography",
+        "srid": 4326,
+        "columns": [
+            "id",
+            "region",
+            "status",
+            "area",
+            "zone",
+            "owner]name",
+            "updated_at",
+            "created_by",
+        ],
+    }
+
+    # Unauthenticated caller fails closed with 401 on own_features_only view.
+    with pytest.raises(HTTPException) as exc:
+        compile_tsql_view_predicate(view, table_info, None)
+    assert exc.value.status_code == 401
+
+    # Regular caller gets full T-SQL predicate with bracket escaping, LOWER LIKE,
+    # geography::STGeomFromText (CCW oriented), and creator equality.
+    caller = CallerIdentity(user="alice", roles=frozenset({"editor"}))
+    compiled = compile_tsql_view_predicate(view, table_info, caller)
+    assert compiled.is_exempt is False
+    assert compiled.clause is not None
+    assert "([region] = ?)" in compiled.clause
+    assert "([status] <> ?)" in compiled.clause
+    assert "([area] >= ?)" in compiled.clause
+    assert "([zone] IN (?, ?))" in compiled.clause
+    assert "(LOWER([owner]]name]) LIKE LOWER(?))" in compiled.clause
+    assert "([updated_at] IS NOT NULL)" in compiled.clause
+    assert "(NOT ([region] IS NULL))" in compiled.clause
+    assert compiled.clause.count("[geog].STIntersects(geography::STGeomFromText(?, ?)) = 1") == 2
+    assert (
+        "(CAST(CAST([created_by] AS NVARCHAR(MAX)) AS VARBINARY(MAX)) = "
+        "CAST(CAST(? AS NVARCHAR(MAX)) AS VARBINARY(MAX)))"
+    ) in compiled.clause
+    assert compiled.params[-1] == "alice"
+    assert compiled.params[:6] == ("North", "archived", 10, "R1", "R2", "%smith%")
+
+    # Exempt role bypasses creator_column clause.
+    supervisor = CallerIdentity(user="bob", roles=frozenset({"supervisor"}))
+    compiled_exempt = compile_tsql_view_predicate(view, table_info, supervisor)
+    assert compiled_exempt.is_exempt is True
+    assert "[created_by]" not in (compiled_exempt.clause or "")
+
+
+def test_mssql_saved_views_list_read_and_write_enforcement(monkeypatch):
+    import json
+    from typing import Any
+
+    from geolibre_server.app.caller_identity import (
+        CallerIdentity,
+        reset_current_caller,
+        set_current_caller,
+    )
+    from geolibre_server.app.saved_views import (
+        clear_saved_view_cache,
+        keyed_row_state_hash,
+    )
+
+    views_cfg = {
+        "views": [
+            {
+                "name": "active-parcels",
+                "label": "Active Parcels",
+                "schema_name": "dbo",
+                "table": "parcels",
+                "where": {"op": "eq", "field": "status", "value": "active"},
+                "fields": ["id", "name", "status"],
+                "own_features_only": True,
+                "creator_column": "created_by",
+                "exempt_roles": ["admin"],
+                "capabilities": {"query": True, "create": True, "update": True, "delete": False},
+                "allowed_roles": ["editor", "admin"],
+            },
+            {
+                "name": "readonly-no-pk",
+                "schema_name": "dbo",
+                "table": "parcels",
+                "fields": ["name"],
+            },
+        ]
+    }
+    monkeypatch.setenv("GEOLIBRE_SAVED_VIEWS", json.dumps(views_cfg))
+    monkeypatch.setenv("GEOLIBRE_MSSQL_REQUIRE_VIEW", "1")
+    clear_saved_view_cache()
+
+    table_info = {
+        "geometry_column": "geom",
+        "column_type": "geometry",
+        "srid": 4326,
+        "geometry_type": "Point",
+        "geometry_types": ["Point"],
+        "mixed_geometry": False,
+        "mixed_srid": False,
+        "primary_key": "id",
+        "primary_key_columns": ["id"],
+        "pk_is_generated": True,
+        "pk_is_identity": True,
+        "columns": ["id", "name", "status", "secret", "created_by"],
+        "writable": ["name", "status", "secret", "created_by"],
+        "column_types": {
+            "id": "int",
+            "name": "nvarchar",
+            "status": "nvarchar",
+            "secret": "nvarchar",
+            "created_by": "nvarchar",
+        },
+    }
+    monkeypatch.setattr(mssql, "_table_info", lambda *_a, **_kw: table_info)
+    monkeypatch.setattr(
+        mssql,
+        "_wkb_to_geojson",
+        lambda wkb, srid, ctype: {"type": "Point", "coordinates": [1.0, 2.0]} if wkb else None,
+    )
+    monkeypatch.setattr(mssql, "_geojson_to_wkb", lambda geom, srid, ctype: b"\x01")
+
+    token = set_current_caller(CallerIdentity(user="alice", roles=frozenset({"editor"})))
+    try:
+        # GET /mssql/views lists authorized views and reports GEOLIBRE_MSSQL_REQUIRE_VIEW.
+        listed = mssql.mssql_views(schema_name="dbo", table="parcels")
+        assert listed["require_view"] is True
+        assert [v["name"] for v in listed["views"]] == ["active-parcels", "readonly-no-pk"]
+        assert mssql.mssql_view_detail("active-parcels")["view"]["label"] == "Active Parcels"
+
+        # Unfiltered read is refused when GEOLIBRE_MSSQL_REQUIRE_VIEW=1.
+        conn = FakeConnection()
+        req_sess = _install_session(monkeypatch, conn)
+        with pytest.raises(HTTPException) as exc:
+            mssql.mssql_read(
+                mssql.MssqlReadRequest(session_id=req_sess.session_id, table="parcels")
+            )
+        assert exc.value.status_code == 403
+
+        # Filtered read applies T-SQL predicate, hides disallowed columns, and emits keyed hash.
+        executed: list[tuple[str, Any]] = []
+        conn = FakeConnection()
+        conn.fetchall_results = [[(b"\x01", 4326, 10, "Lot A", "active", "top-secret", "alice")]]
+        conn.execute_hook = lambda sql, params: executed.append((sql, params))
+        req_sess = _install_session(monkeypatch, conn)
+        read_resp = mssql.mssql_read(
+            mssql.MssqlReadRequest(
+                session_id=req_sess.session_id,
+                table="parcels",
+                view_name="active-parcels",
+            )
+        )
+        assert read_resp["feature_count"] == 1
+        assert read_resp["view"]["name"] == "active-parcels"
+        feat = read_resp["geojson"]["features"][0]
+        assert feat["properties"] == {"id": 10, "name": "Lot A", "status": "active"}
+        assert "secret" not in feat["properties"]
+        assert "([status] = ?)" in executed[0][0]
+        assert (
+            "(CAST(CAST([created_by] AS NVARCHAR(MAX)) AS VARBINARY(MAX)) = "
+            "CAST(CAST(? AS NVARCHAR(MAX)) AS VARBINARY(MAX)))"
+        ) in executed[0][0]
+        assert executed[0][1] == ((1_000_001, "active", "alice"),)
+        expected_hash = keyed_row_state_hash(
+            {"type": "Point", "coordinates": [1.0, 2.0]},
+            {
+                "id": 10,
+                "name": "Lot A",
+                "status": "active",
+                "secret": "top-secret",
+                "created_by": "alice",
+            },
+            view_name="active-parcels",
+        )
+        assert read_resp["row_hashes"]["10"] == expected_hash
+
+        # View hiding primary key reports read-only capabilities.
+        conn_ro = FakeConnection()
+        conn_ro.fetchall_results = [[(b"\x01", 4326, 10, "Lot A", "active", "top-secret", "alice")]]
+        req_ro = _install_session(monkeypatch, conn_ro)
+        ro_resp = mssql.mssql_read(
+            mssql.MssqlReadRequest(
+                session_id=req_ro.session_id,
+                table="parcels",
+                view_name="readonly-no-pk",
+            )
+        )
+        assert ro_resp["primary_key"] is None
+        assert ro_resp["view"]["capabilities"]["update"] is False
+
+        # Write rejects disallowed hidden field tampering with 403.
+        conn_bad = FakeConnection()
+        req_bad = _install_session(monkeypatch, conn_bad)
+        with pytest.raises(HTTPException) as exc:
+            mssql.mssql_write(
+                mssql.MssqlWriteRequest(
+                    session_id=req_bad.session_id,
+                    table="parcels",
+                    view_name="active-parcels",
+                    geojson={
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "id": 10,
+                                "properties": {"id": 10, "name": "Lot A", "secret": "hacked"},
+                                "geometry": {"type": "Point", "coordinates": [1.0, 2.0]},
+                            }
+                        ],
+                    },
+                )
+            )
+        assert exc.value.status_code == 403
+
+        # Write enforces server capability delete=False even if client asks for delete=True.
+        conn_del = FakeConnection()
+        conn_del.fetchone_results = [(1,)]
+        conn_del.fetchall_results = [
+            [(10, b"\x01", 4326, 10, "Lot A", "active", "top-secret", "alice")]
+        ]
+        req_del = _install_session(monkeypatch, conn_del)
+        with pytest.raises(HTTPException) as exc:
+            mssql.mssql_write(
+                mssql.MssqlWriteRequest(
+                    session_id=req_del.session_id,
+                    table="parcels",
+                    view_name="active-parcels",
+                    capabilities={"delete": True},
+                    baseline_keys=[10],
+                    geojson={"type": "FeatureCollection", "features": []},
+                )
+            )
+        assert exc.value.status_code == 403
+
+        # Write executes scoped UPDATE + OUTPUT INSERTED INSERT + post-write view verification.
+        write_sql: list[tuple[str, Any]] = []
+        conn_ok = FakeConnection()
+        conn_ok.fetchone_results = [
+            (1,),  # COUNT_BIG(*)
+            (11,),  # OUTPUT INSERTED.[id] for new insert
+        ]
+        conn_ok.fetchall_results = [
+            [(10, b"\x01", 4326, 10, "Lot A", "active", "top-secret", "alice")],  # snapshot
+            [(10, 1), (11, 1)],  # pre-commit view verification
+        ]
+        conn_ok.execute_hook = lambda sql, params: write_sql.append((sql, params))
+        req_ok = _install_session(monkeypatch, conn_ok)
+        write_resp = mssql.mssql_write(
+            mssql.MssqlWriteRequest(
+                session_id=req_ok.session_id,
+                table="parcels",
+                view_name="active-parcels",
+                expected_row_hashes={"10": expected_hash},
+                geojson={
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "id": 10,
+                            "properties": {"id": 10, "name": "Lot A Renamed", "status": "active"},
+                            "geometry": {"type": "Point", "coordinates": [1.0, 2.0]},
+                        },
+                        {
+                            "type": "Feature",
+                            "properties": {"name": "Lot B", "status": "active"},
+                            "geometry": {"type": "Point", "coordinates": [1.0, 2.0]},
+                        },
+                    ],
+                },
+            )
+        )
+        assert write_resp["updated"] == 1
+        assert write_resp["inserted"] == 1
+        assert conn_ok.committed is True
+        assert any(
+            "SET NOCOUNT OFF; UPDATE [dbo].[parcels] SET" in sql and "AND ((" in sql
+            for sql, _ in write_sql
+        )
+        assert any(
+            "DECLARE @inserted_keys TABLE ([pk] int);" in sql
+            and "OUTPUT INSERTED.[id] INTO @inserted_keys([pk])" in sql
+            and "SET NOCOUNT OFF; SELECT [pk] FROM @inserted_keys;" in sql
+            for sql, _ in write_sql
+        )
+        assert any("CASE WHEN (" in sql for sql, _ in write_sql)
+        # Verify creator_column was automatically populated with caller.user on INSERT.
+        insert_entry = next((sql, params) for sql, params in write_sql if "INSERT INTO" in sql)
+        assert "[created_by]" in insert_entry[0]
+        assert "alice" in insert_entry[1][0]
+
+        # Post-write violation rolls back and returns 403.
+        conn_viol = FakeConnection()
+        conn_viol.fetchone_results = [(1,)]
+        conn_viol.fetchall_results = [
+            [(10, b"\x01", 4326, 10, "Lot A", "active", "top-secret", "alice")],
+            [(10, 0)],  # moved outside view
+        ]
+        req_viol = _install_session(monkeypatch, conn_viol)
+        with pytest.raises(HTTPException) as exc:
+            mssql.mssql_write(
+                mssql.MssqlWriteRequest(
+                    session_id=req_viol.session_id,
+                    table="parcels",
+                    view_name="active-parcels",
+                    geojson={
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "id": 10,
+                                "properties": {"id": 10, "name": "Lot A", "status": "archived"},
+                                "geometry": {"type": "Point", "coordinates": [1.0, 2.0]},
+                            }
+                        ],
+                    },
+                )
+            )
+        assert exc.value.status_code == 403
+        assert conn_viol.rolled_back and not conn_viol.committed and conn_viol.closed
+    finally:
+        reset_current_caller(token)
+        clear_saved_view_cache()
+
+
+def test_mssql_connection_pool_isolates_tenants_and_closes_on_disconnect(monkeypatch):
+    from geolibre_server.app.db_common import TenantConnectionPool
+    from geolibre_server.app.tenant import reset_current_tenant, set_current_tenant
+
+    test_pool = TenantConnectionPool(
+        max_per_key=4,
+        max_total=16,
+        idle_ttl_seconds=60.0,
+        is_healthy=mssql._mssql_conn_healthy,
+        reset_conn=mssql._mssql_conn_reset,
+    )
+    monkeypatch.setattr(mssql, "_MSSQL_POOL", test_pool)
+    created: list[FakeConnection] = []
+
+    class _FactoryPyodbc:
+        Error = FakePyodbcError
+
+        @staticmethod
+        def connect(*_args, **_kwargs):
+            conn = FakeConnection()
+            created.append(conn)
+            return conn
+
+    monkeypatch.setattr(mssql, "_import_pyodbc", lambda: _FactoryPyodbc)
+    sess_a = mssql._Session("cs-shared", None, None, (), time.monotonic(), tenant_id="tenant-a")
+    sess_b = mssql._Session("cs-shared", None, None, (), time.monotonic(), tenant_id="tenant-b")
+    with mssql._SESSIONS_LOCK:
+        mssql._SESSIONS.clear()
+        mssql._SESSIONS["sid-a"] = sess_a
+        mssql._SESSIONS["sid-b"] = sess_b
+
+    tok_a = set_current_tenant("tenant-a")
+    try:
+        with mssql._connection(sess_a) as c1:
+            pass
+        with mssql._connection(sess_a) as c2:
+            assert c2 is c1
+    finally:
+        reset_current_tenant(tok_a)
+
+    tok_b = set_current_tenant("tenant-b")
+    try:
+        with mssql._connection(sess_b) as cb:
+            assert cb is not c1
+    finally:
+        reset_current_tenant(tok_b)
+
+    assert len(created) == 2
+    tok_a = set_current_tenant("tenant-a")
+    try:
+        mssql.mssql_disconnect(mssql.MssqlSessionRequest(session_id="sid-a"))
+    finally:
+        reset_current_tenant(tok_a)
+    assert c1.closed and not cb.closed
+    test_pool.close_all()
+    assert cb.closed
+
+
+def test_mssql_pool_discards_dropped_socket_on_checkout(monkeypatch):
+    from geolibre_server.app.db_common import TenantConnectionPool
+
+    test_pool = TenantConnectionPool(
+        max_per_key=4,
+        max_total=16,
+        idle_ttl_seconds=60.0,
+        is_healthy=mssql._mssql_conn_healthy,
+        probe_on_checkout=mssql._mssql_conn_probe,
+        probe_idle_after_seconds=0.0,
+        reset_conn=mssql._mssql_conn_reset,
+    )
+    monkeypatch.setattr(mssql, "_MSSQL_POOL", test_pool)
+    created: list[FakeConnection] = []
+
+    class _FactoryPyodbc:
+        Error = FakePyodbcError
+
+        @staticmethod
+        def connect(*_args, **_kwargs):
+            conn = FakeConnection()
+            created.append(conn)
+            return conn
+
+    monkeypatch.setattr(mssql, "_import_pyodbc", lambda: _FactoryPyodbc)
+    sess = mssql._Session("cs-probe", None, None, (), time.monotonic(), tenant_id="tenant-a")
+
+    with mssql._connection(sess) as c1:
+        pass
+    assert not c1.closed
+
+    # Simulate a server-side dropped socket where pyodbc `.closed` is still False
+    # but SELECT 1 fails on checkout.
+    def _dead_socket(sql, _params):
+        if sql == "SELECT 1":
+            raise FakePyodbcError("Communication link failure")
+
+    c1.execute_hook = _dead_socket
+    with mssql._connection(sess) as c2:
+        assert c2 is not c1
+    assert c1.closed
+    assert len(created) == 2
+    test_pool.close_all()
+
+
+def test_tsql_pk_table_var_type_mappings():
+    assert mssql._tsql_pk_table_var_type("int") == "int"
+    assert mssql._tsql_pk_table_var_type("uniqueidentifier") == "uniqueidentifier"
+    assert mssql._tsql_pk_table_var_type("nvarchar") == "nvarchar(4000)"
+    assert mssql._tsql_pk_table_var_type("varchar") == "varchar(8000)"
+    assert mssql._tsql_pk_table_var_type("varbinary") == "varbinary(8000)"
+    assert mssql._tsql_pk_table_var_type("datetime2") == "datetime2(7)"
+    assert mssql._tsql_pk_table_var_type("decimal") is None
+
+
+def test_mssql_saved_views_scope_param_budget_and_no_param_count(monkeypatch):
+    import json
+
+    from geolibre_server.app.saved_views import (
+        clear_saved_view_cache,
+        compile_tsql_view_predicate,
+        parse_saved_view_store,
+    )
+
+    # JSON require_view=true stays PostGIS-only unless GEOLIBRE_MSSQL_REQUIRE_VIEW=1.
+    cfg = {
+        "require_view": True,
+        "views": [
+            {
+                "name": "non-null-status",
+                "schema_name": "dbo",
+                "table": "parcels",
+                "where": {"op": "is_not_null", "field": "status"},
+            }
+        ],
+    }
+    monkeypatch.setenv("GEOLIBRE_SAVED_VIEWS", json.dumps(cfg))
+    monkeypatch.delenv("GEOLIBRE_MSSQL_REQUIRE_VIEW", raising=False)
+    clear_saved_view_cache()
+    assert mssql.mssql_views()["require_view"] is False
+
+    # Oversized IN predicate exceeds SQL Server parameter budget cleanly with 400.
+    huge_store = parse_saved_view_store(
+        {
+            "views": [
+                {
+                    "name": "huge-in",
+                    "schema_name": "dbo",
+                    "table": "parcels",
+                    "where": {
+                        "op": "or",
+                        "conditions": [
+                            {"op": "in", "field": "code", "value": list(range(960))},
+                            {"op": "in", "field": "code", "value": list(range(960, 1920))},
+                        ],
+                    },
+                }
+            ]
+        }
+    )
+    with pytest.raises(HTTPException) as exc:
+        compile_tsql_view_predicate(
+            huge_store.views["huge-in"],
+            {
+                "columns": ["id", "code"],
+                "geometry_column": "geom",
+                "column_type": "geometry",
+                "srid": 4326,
+            },
+            None,
+        )
+    assert exc.value.status_code == 500
+    assert "exceeding the 1900-parameter limit" in exc.value.detail
+
+    # No-parameter predicate (is_not_null) still applies WHERE to COUNT_BIG(*),
+    # runs post-write verification AFTER DELETE, and matches bigint > 2^53 keys.
+    table_info = {
+        "geometry_column": "geom",
+        "column_type": "geometry",
+        "srid": 4326,
+        "geometry_type": "Point",
+        "geometry_types": ["Point"],
+        "mixed_geometry": False,
+        "mixed_srid": False,
+        "primary_key": "id",
+        "primary_key_columns": ["id"],
+        "pk_is_generated": True,
+        "pk_is_identity": True,
+        "columns": ["id", "status"],
+        "writable": ["status"],
+        "column_types": {"id": "bigint", "status": "nvarchar"},
+    }
+    monkeypatch.setattr(mssql, "_table_info", lambda *_a, **_kw: table_info)
+    monkeypatch.setattr(
+        mssql,
+        "_wkb_to_geojson",
+        lambda wkb, srid, ctype: {"type": "Point", "coordinates": [1.0, 2.0]} if wkb else None,
+    )
+    monkeypatch.setattr(mssql, "_geojson_to_wkb", lambda geom, srid, ctype: b"\x01")
+
+    big_id_keep = (1 << 54) + 1
+    big_id_del = (1 << 54) + 2
+    executed_sql: list[str] = []
+    conn = FakeConnection()
+    conn.fetchone_results = [(2,)]
+    conn.fetchall_results = [
+        [
+            (big_id_keep, b"\x01", 4326, big_id_keep, "open"),
+            (big_id_del, b"\x01", 4326, big_id_del, "open"),
+        ],
+        [(big_id_keep, 1)],  # post-write verification returns native int
+    ]
+    conn.execute_hook = lambda sql, _params: executed_sql.append(sql)
+    req_sess = _install_session(monkeypatch, conn)
+
+    resp = mssql.mssql_write(
+        mssql.MssqlWriteRequest(
+            session_id=req_sess.session_id,
+            table="parcels",
+            view_name="non-null-status",
+            baseline_keys=[str(big_id_keep), str(big_id_del)],
+            geojson={
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "id": str(big_id_keep),
+                        "properties": {"id": str(big_id_keep), "status": "updated"},
+                        "geometry": {"type": "Point", "coordinates": [1.0, 2.0]},
+                    }
+                ],
+            },
+        )
+    )
+    assert resp["updated"] == 1
+    assert resp["deleted"] == 1
+    assert conn.committed is True
+    assert "WHERE ([status] IS NOT NULL)" in executed_sql[0]
+    delete_idx = next(i for i, sql in enumerate(executed_sql) if "DELETE FROM" in sql)
+    verify_idx = next(i for i, sql in enumerate(executed_sql) if "CASE WHEN (" in sql)
+    assert verify_idx > delete_idx
+    clear_saved_view_cache()
+
+
+def test_mssql_bbox_envelope_subdivides_wide_geography_span():
+    wkt, srid = mssql._bbox_envelope_wkt((-180.0, -10.0, 180.0, 10.0), 4326, "geography")
+    assert srid == 4326
+    assert wkt.startswith("POLYGON((")
+    assert len(wkt.split(",")) > 5

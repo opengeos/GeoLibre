@@ -208,6 +208,7 @@ def validate_project(
     *,
     strict: bool = False,
     check_files: bool = False,
+    allowed_roots: tuple[Path, ...] | None = None,
 ) -> ValidationReport:
     """Validate a `.geolibre.json` project file for CI/CD checks.
 
@@ -318,7 +319,26 @@ def validate_project(
                 candidate = Path(source_path)
                 if not candidate.is_absolute():
                     candidate = project_dir / candidate
-                if not candidate.exists():
+                outside_workspace = False
+                if allowed_roots is not None:
+                    resolved_candidate = candidate.resolve()
+                    outside_workspace = not any(
+                        resolved_candidate == root or root in resolved_candidate.parents
+                        for root in allowed_roots
+                    )
+                if outside_workspace:
+                    errors.append(
+                        ValidationIssue(
+                            "error",
+                            "source_file_outside_workspace",
+                            (
+                                f"Layer '{layer_id}' references local file outside "
+                                f"allowed workspace: {source_path}"
+                            ),
+                            layer_id,
+                        )
+                    )
+                elif not candidate.exists():
                     errors.append(
                         ValidationIssue(
                             "error",

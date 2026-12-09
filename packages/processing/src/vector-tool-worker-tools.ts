@@ -6,6 +6,13 @@
 // tools, excluding the DGGS and topology modules from the full registry.
 import type { ProcessingAlgorithm } from "./types";
 import {
+  globalMoransITool,
+  localMoransITool,
+  getisOrdTool,
+  averageNearestNeighborTool,
+  kernelDensityTool,
+  emergingHotSpotTool,
+  compositeScoreTool,
   olsRegressionTool,
   gwrTool,
   dbscanTool,
@@ -66,6 +73,13 @@ import {
  */
 export const WORKER_VECTOR_TOOLS: ReadonlyMap<string, ProcessingAlgorithm> = new Map(
   [
+    globalMoransITool,
+    localMoransITool,
+    getisOrdTool,
+    averageNearestNeighborTool,
+    kernelDensityTool,
+    emergingHotSpotTool,
+    compositeScoreTool,
     olsRegressionTool,
     gwrTool,
     dbscanTool,
@@ -109,3 +123,27 @@ export const WORKER_VECTOR_TOOLS: ReadonlyMap<string, ProcessingAlgorithm> = new
 
 /** The ids of {@link WORKER_VECTOR_TOOLS}. */
 export const WORKER_VECTOR_TOOL_IDS: ReadonlySet<string> = new Set(WORKER_VECTOR_TOOLS.keys());
+
+/**
+ * Worker tools that consume `GeoArrowBatch` directly without requiring
+ * `layer.geojson` materialization (all spatial statistics tools and polygon
+ * overlay tools).
+ */
+export const GEOARROW_NATIVE_WORKER_TOOL_IDS: ReadonlySet<string> = new Set([
+  globalMoransITool.id,
+  localMoransITool.id,
+  getisOrdTool.id,
+  averageNearestNeighborTool.id,
+  kernelDensityTool.id,
+  emergingHotSpotTool.id,
+  compositeScoreTool.id,
+  olsRegressionTool.id,
+  gwrTool.id,
+  dbscanTool.id,
+  hdbscanTool.id,
+  krigingDiagnosticsTool.id,
+  clipTool.id,
+  intersectionTool.id,
+  differenceTool.id,
+  unionTool.id,
+]);

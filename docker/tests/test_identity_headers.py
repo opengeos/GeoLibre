@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+DOCKERFILE = ROOT / "Dockerfile"
 ENTRYPOINT = ROOT / "docker" / "entrypoint.sh"
 NGINX_CONF = ROOT / "docker" / "nginx.conf"
 
@@ -112,3 +114,37 @@ def test_entrypoint_enables_trusted_header_mode_only_when_user_header_configured
     text = ENTRYPOINT.read_text(encoding="utf-8")
     assert 'if [ -n "${GEOLIBRE_TRUSTED_USER_HEADER:-}" ]' in text
     assert "export GEOLIBRE_TRUST_IDENTITY_HEADERS=1" in text
+
+
+def test_nginx_rendered_config_has_0640_permissions(tmp_path: Path) -> None:
+    proc = _render_nginx_conf(tmp_path, {})
+    assert proc.returncode == 0, proc.stderr
+    mode = stat.S_IMODE((tmp_path / "default.conf").stat().st_mode)
+    assert mode == 0o640, f"Expected 0640 on rendered nginx config, got {oct(mode)}"
+
+
+def test_entrypoint_sets_nginx_config_group_and_0640_mode() -> None:
+    text = ENTRYPOINT.read_text(encoding="utf-8")
+    assert "chown root:www-data /etc/nginx/conf.d/default.conf" in text
+    assert "chmod 640 /etc/nginx/conf.d/default.conf" in text
+
+
+def test_dockerfile_creates_unprivileged_geolibre_user_and_copies_policy_core() -> None:
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    assert "groupadd --gid 1000 geolibre" in text
+    assert "useradd --uid 1000 --gid 1000" in text
+    assert "chown -R geolibre:geolibre /data /var/lib/geolibre" in text
+    assert (
+        "COPY backend/geolibre_server_api/geolibre_server_api/group_policies.py "
+        "/usr/local/lib/geolibre/group_policies.py"
+    ) in text
+
+
+def test_entrypoint_drops_privileges_for_uvicorn_and_refuses_root_fallback() -> None:
+    text = ENTRYPOINT.read_text(encoding="utf-8")
+    assert 'SIDECAR_USER="${GEOLIBRE_SIDECAR_USER:-geolibre}"' in text
+    assert (
+        'setpriv --reuid="$SIDECAR_UID" --regid="$SIDECAR_GID" --init-groups --no-new-privs' in text
+    )
+    assert "refusing to run sidecar as root" in text
+    assert "GEOLIBRE_SIDECAR_USER must be a non-root user" in text

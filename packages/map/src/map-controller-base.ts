@@ -3,6 +3,7 @@
 
 import {
   DEFAULT_PROJECT_PREFERENCES,
+  type GeoArrowBatch,
   type GeoLibreLayer,
   type MapPreferences,
 } from "@geolibre/core";
@@ -83,7 +84,27 @@ export class MapControllerBase {
 
   protected layerIds: string[] = [];
 
+  /** Per-layer snapshot from the last completed sync, used to skip unchanged layers. */
+  protected syncedLayerSnapshots = new Map<
+    string,
+    {
+      layer: GeoLibreLayer;
+      beforeId: string | undefined;
+      geoarrow: GeoArrowBatch | undefined;
+      ellipsoidId: string;
+      zoom: number | undefined;
+      firstNativeLayerId: string | undefined;
+      lastNativeLayerId: string | undefined;
+    }
+  >();
+
+  protected syncedMapInstance: maplibregl.Map | null = null;
+
   protected styleReady = false;
+
+  protected resetLayerSyncCache(): void {
+    this.syncedLayerSnapshots.clear();
+  }
 
   protected controlVisibility: Record<BuiltInMapControl, boolean> = {
     ...DEFAULT_BUILT_IN_CONTROL_VISIBILITY,

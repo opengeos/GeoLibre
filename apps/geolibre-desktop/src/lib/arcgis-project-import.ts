@@ -8,7 +8,8 @@ import {
   type MapViewState,
 } from "@geolibre/core";
 import { translateCimRenderer, type CimRendererIssueCode } from "@geolibre/map/style-import";
-import { strFromU8, unzipSync } from "fflate";
+import { strFromU8 } from "fflate";
+import { unzipBoundedSync, ZipLimitError } from "./bounded-unzip";
 
 export interface ArcgisProjectImportWarning {
   layerName: string;
@@ -431,21 +432,24 @@ function readCimFiles(
     // Capped per member *and* in total: without the running sum, an archive of
     // many members each just under the limit would still decompress to an
     // arbitrarily large amount of JSON held in memory at once.
-    let decompressedBytes = 0;
-    entries = unzipSync(archiveBytes, {
+    entries = unzipBoundedSync(archiveBytes, {
+      maxEntryBytes: MAX_CIM_BYTES,
+      maxTotalBytes: MAX_CIM_BYTES,
       filter(entry) {
         const name = normalizeEntryName(entry.name);
-        const relevant = name === "gisproject.json" || /\.(mapx|lyrx|json|xml)$/i.test(name);
-        if (!relevant) return false;
-        decompressedBytes += entry.originalSize;
-        if (entry.originalSize > MAX_CIM_BYTES || decompressedBytes > MAX_CIM_BYTES) {
-          throw new Error("This ArcGIS Pro project is too large to import safely.");
-        }
-        return true;
+        return name === "gisproject.json" || /\.(mapx|lyrx|json|xml)$/i.test(name);
       },
     });
   } catch (error) {
-    if (error instanceof Error && /too large to import safely/.test(error.message)) throw error;
+    if (error instanceof ZipLimitError) {
+      if (error.reason === "entries") {
+        throw new Error(
+          `This ArcGIS Pro project contains too many archive entries (limit ${error.limit}) to import safely.`,
+        );
+      }
+      throw new Error("This ArcGIS Pro project is too large to import safely.");
+    }
+    if (error instanceof Error && /to import safely/.test(error.message)) throw error;
     throw new Error("This file is not a valid ArcGIS Pro project.");
   }
 

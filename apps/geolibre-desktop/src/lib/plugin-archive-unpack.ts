@@ -12,7 +12,7 @@ import type {
   GeoLibrePluginRuntimeMode,
   GeoLibreSandboxCapability,
 } from "@geolibre/plugins";
-import { unzip } from "fflate";
+import { unzipBounded } from "./bounded-unzip";
 
 export interface ExternalPluginBundle {
   archiveName: string;
@@ -26,6 +26,8 @@ export interface ExternalPluginBundle {
 // (whether fetched, read from disk, or unzipped in the browser) cannot buffer an
 // unbounded amount of data into memory.
 export const MAX_PLUGIN_ASSET_BYTES = 50 * 1024 * 1024;
+export const MAX_PLUGIN_ARCHIVE_ENTRIES = 512;
+export const MAX_PLUGIN_ARCHIVE_BYTES = 100 * 1024 * 1024;
 
 // Matches the Rust validate_required_manifest_string: non-empty with no leading
 // or trailing whitespace.
@@ -203,11 +205,10 @@ export function isExternalPluginManifest(value: unknown): value is GeoLibreExter
 }
 
 function unzipToRecord(bytes: Uint8Array): Promise<Record<string, Uint8Array>> {
-  return new Promise((resolve, reject) => {
-    unzip(bytes, (error, files) => {
-      if (error) reject(error);
-      else resolve(files);
-    });
+  return unzipBounded(bytes, {
+    maxEntries: MAX_PLUGIN_ARCHIVE_ENTRIES,
+    maxEntryBytes: MAX_PLUGIN_ASSET_BYTES,
+    maxTotalBytes: MAX_PLUGIN_ARCHIVE_BYTES,
   });
 }
 

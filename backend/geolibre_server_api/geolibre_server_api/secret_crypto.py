@@ -235,7 +235,7 @@ def is_production_url(public_url: str) -> bool:
     return host not in LOOPBACK_HOSTS
 
 
-def reencrypt_stored_secrets(connection: Connection, table, column) -> int:
+def reencrypt_stored_secrets(connection: Connection, table, column, pk_column=None) -> int:
     """Encrypt plaintext rows and move rows under older keys to the primary key.
 
     Reads and writes the raw column (bypassing :class:`EncryptedText`) so it
@@ -245,7 +245,8 @@ def reencrypt_stored_secrets(connection: Connection, table, column) -> int:
     Args:
         connection: An open connection inside a transaction.
         table: The table holding the secret.
-        column: The secret column of ``table``; the table must have an ``id``.
+        column: The secret column of ``table``.
+        pk_column: Primary-key column of ``table`` (defaults to ``table.c.id``).
 
     Returns:
         The number of rows rewritten.
@@ -254,10 +255,11 @@ def reencrypt_stored_secrets(connection: Connection, table, column) -> int:
         SecretKeyError: If no key is configured while plaintext or encrypted
             rows exist, or a stored value cannot be decrypted.
     """
+    key_col = pk_column if pk_column is not None else table.c.id
     ciphers = secret_ciphers()
     # type_coerce to plain Text skips EncryptedText's result processing.
     rows = connection.execute(
-        select(table.c.id, type_coerce(column, Text)).where(column.is_not(None)).with_for_update()
+        select(key_col, type_coerce(column, Text)).where(column.is_not(None)).with_for_update()
     ).all()
     if not rows:
         return 0
@@ -270,33 +272,48 @@ def reencrypt_stored_secrets(connection: Connection, table, column) -> int:
         return 0
     primary, every = ciphers
     rewritten = 0
-    for row_id, value in rows:
-        if is_encrypted(value):
-            try:
-                token = value[len(CIPHERTEXT_PREFIX) :].encode("ascii")
+    for row_id, initial_value in rows:
+        value = initial_value
+        for _attempt in range(3):
+            if value is None:
+                break
+            if is_encrypted(value):
                 try:
-                    primary.decrypt(token)
-                    continue
-                except InvalidToken:
-                    pass
-                plaintext = every.decrypt(token)
-            except (InvalidToken, UnicodeError) as exc:
-                raise SecretKeyError(
-                    f"a stored secret cannot be decrypted with any key in {SECRET_KEYS_ENV} "
-                    f"for {table.name} row {row_id!r}. Restore the original key for "
-                    "ciphertext. If this is a legacy plaintext credential using the "
-                    "reserved prefix, re-enter the credential encrypted under the "
-                    "configured key before retrying; see the server API recovery guide."
-                ) from exc
+                    token = value[len(CIPHERTEXT_PREFIX) :].encode("ascii")
+                    try:
+                        primary.decrypt(token)
+                        break
+                    except InvalidToken:
+                        pass
+                    plaintext = every.decrypt(token)
+                except (InvalidToken, UnicodeError) as exc:
+                    raise SecretKeyError(
+                        f"a stored secret cannot be decrypted with any key in {SECRET_KEYS_ENV} "
+                        f"for {table.name} row {row_id!r}. Restore the original key for "
+                        "ciphertext. If this is a legacy plaintext credential using the "
+                        "reserved prefix, re-enter the credential encrypted under the "
+                        "configured key before retrying; see the server API recovery guide."
+                    ) from exc
+            else:
+                plaintext = value.encode("utf-8")
+            new_value = CIPHERTEXT_PREFIX + primary.encrypt(plaintext).decode("ascii")
+            # Match both primary key and raw stored value so concurrent writers
+            # on SQLite (where FOR UPDATE is a no-op) are never overwritten with
+            # an older secret during startup key rotation.
+            result = connection.execute(
+                update(table)
+                .where(key_col == row_id, type_coerce(column, Text) == literal(value, Text))
+                .values({column.name: literal(new_value, Text)})
+            )
+            if result.rowcount == 1:
+                rewritten += 1
+                break
+            value = connection.scalar(select(type_coerce(column, Text)).where(key_col == row_id))
         else:
-            plaintext = value.encode("utf-8")
-        new_value = CIPHERTEXT_PREFIX + primary.encrypt(plaintext).decode("ascii")
-        connection.execute(
-            update(table)
-            .where(table.c.id == row_id)
-            .values({column.name: literal(new_value, Text)})
-        )
-        rewritten += 1
+            raise SecretKeyError(
+                f"concurrent updates prevented rotating {table.name} row {row_id!r}; "
+                "retry startup or migration once concurrent writers settle"
+            )
     if rewritten:
         logger.info("encrypted or re-keyed %d stored secret(s)", rewritten)
     return rewritten

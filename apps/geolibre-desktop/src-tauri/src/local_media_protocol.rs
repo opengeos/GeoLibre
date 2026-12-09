@@ -10,7 +10,6 @@ use rusqlite::limits::Limit;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,7 +24,7 @@ const MAX_POOLED_MBTILES: usize = 16;
 const MAX_POOLED_FILES: usize = 24;
 /// Idle TTL after which cached handles are evicted so Windows files do not stay
 /// locked indefinitely after a layer is closed.
-const DEFAULT_POOL_IDLE_TTL: Duration = Duration::from_secs(60);
+pub(crate) const DEFAULT_POOL_IDLE_TTL: Duration = Duration::from_secs(60);
 /// Maximum response body size for a non-Range `200 OK` request (64 MiB).
 const MAX_UNRANGED_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum byte length served by a single HTTP `Range` request (32 MiB).
@@ -73,19 +72,28 @@ pub(crate) fn open_hardened_readonly_sqlite(
 
 /// Platform file identity captured from an opened file or stat call so
 /// replacing a file at the same path with identical length and mtime still
-/// invalidates cached readers.
+/// invalidates cached readers. For SQLite pools, WAL sidecar metadata is also
+/// folded in so WAL-mode writes invalidate cached metadata and statements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileIdentity {
+pub(crate) struct FileIdentity {
     len: u64,
     modified: Option<SystemTime>,
     #[cfg(unix)]
     dev: u64,
     #[cfg(unix)]
     ino: u64,
+    wal_len: u64,
+    wal_modified: Option<SystemTime>,
+}
+
+fn sqlite_wal_path(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push("-wal");
+    PathBuf::from(os)
 }
 
 impl FileIdentity {
-    fn from_metadata(meta: &fs::Metadata) -> Self {
+    pub(crate) fn from_metadata(meta: &fs::Metadata) -> Self {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -94,6 +102,8 @@ impl FileIdentity {
                 modified: meta.modified().ok(),
                 dev: meta.dev(),
                 ino: meta.ino(),
+                wal_len: 0,
+                wal_modified: None,
             }
         }
         #[cfg(not(unix))]
@@ -101,15 +111,35 @@ impl FileIdentity {
             Self {
                 len: meta.len(),
                 modified: meta.modified().ok(),
+                wal_len: 0,
+                wal_modified: None,
             }
         }
+    }
+
+    pub(crate) fn with_wal_metadata(mut self, canonical: &Path) -> Self {
+        let wal_path = sqlite_wal_path(canonical);
+        if let Ok(wal_meta) = fs::metadata(&wal_path) {
+            self.wal_len = wal_meta.len();
+            self.wal_modified = wal_meta.modified().ok();
+        }
+        self
+    }
+
+    pub(crate) fn from_sqlite_path(canonical: &Path, label: &str) -> Result<Self, String> {
+        let link_meta = fs::symlink_metadata(canonical)
+            .map_err(|error| format!("Could not inspect {label}: {error}"))?;
+        if link_meta.file_type().is_symlink() || !link_meta.is_file() {
+            return Err(format!("{label} path is not a regular file"));
+        }
+        Ok(Self::from_metadata(&link_meta).with_wal_metadata(canonical))
     }
 }
 
 /// Open `canonical` as a regular file and verify that the opened file descriptor
 /// still matches the canonicalized, non-symlink pathname that passed the scope
 /// check.
-fn open_verified_regular_file(canonical: &Path) -> Result<(File, FileIdentity), String> {
+pub(crate) fn open_verified_regular_file(canonical: &Path) -> Result<(File, FileIdentity), String> {
     let link_meta = fs::symlink_metadata(canonical)
         .map_err(|error| format!("Could not inspect local media file: {error}"))?;
     if link_meta.file_type().is_symlink() || !link_meta.is_file() {
@@ -136,48 +166,42 @@ fn open_verified_regular_file(canonical: &Path) -> Result<(File, FileIdentity), 
     Ok((file, actual))
 }
 
-/// A pooled read-only MBTiles SQLite connection.
-pub(crate) struct PooledMbtiles {
-    pub(crate) connection: Mutex<Connection>,
+pub(crate) fn open_verified_sqlite_identity(
+    canonical: &Path,
+) -> Result<(File, FileIdentity), String> {
+    let (file, identity) = open_verified_regular_file(canonical)?;
+    Ok((file, identity.with_wal_metadata(canonical)))
 }
 
-struct MbtilesPoolEntry {
-    handle: Arc<PooledMbtiles>,
+struct HandlePoolEntry<V> {
+    handle: Arc<V>,
     last_used: u64,
     last_used_at: Instant,
     identity: FileIdentity,
 }
 
-/// Bounded LRU + idle-TTL pool of open read-only MBTiles SQLite connections
-/// keyed by canonical filesystem path. A lightweight on-demand reaper thread
-/// releases idle connections after `idle_ttl` even when no further requests
+/// Generic bounded LRU + idle-TTL handle pool keyed by canonical filesystem
+/// path and validated against [`FileIdentity`]. A lightweight on-demand reaper
+/// thread releases idle handles after `idle_ttl` even when no further requests
 /// arrive, so Windows file handles do not stay locked after a layer closes.
-pub(crate) struct MbtilesConnectionPool {
+pub(crate) struct LocalHandlePool<V: Send + Sync + 'static> {
     capacity: usize,
     idle_ttl: Duration,
+    reaper_name: &'static str,
     tick: AtomicU64,
-    entries: Arc<Mutex<HashMap<PathBuf, MbtilesPoolEntry>>>,
+    entries: Arc<Mutex<HashMap<PathBuf, HandlePoolEntry<V>>>>,
     reaper_running: Arc<AtomicBool>,
     /// Serializes cache-miss opens so concurrent first reads of the same file
-    /// coalesce into a single SQLite connection and respect `capacity`.
+    /// coalesce into a single handle and respect `capacity`.
     open_lock: Mutex<()>,
 }
 
-impl Default for MbtilesConnectionPool {
-    fn default() -> Self {
-        Self::with_capacity(MAX_POOLED_MBTILES)
-    }
-}
-
-impl MbtilesConnectionPool {
-    pub(crate) fn with_capacity(capacity: usize) -> Self {
-        Self::with_capacity_and_ttl(capacity, DEFAULT_POOL_IDLE_TTL)
-    }
-
-    pub(crate) fn with_capacity_and_ttl(capacity: usize, idle_ttl: Duration) -> Self {
+impl<V: Send + Sync + 'static> LocalHandlePool<V> {
+    pub(crate) fn new(capacity: usize, idle_ttl: Duration, reaper_name: &'static str) -> Self {
         Self {
             capacity: capacity.max(1),
             idle_ttl,
+            reaper_name,
             tick: AtomicU64::new(1),
             entries: Arc::new(Mutex::new(HashMap::new())),
             reaper_running: Arc::new(AtomicBool::new(false)),
@@ -186,7 +210,7 @@ impl MbtilesConnectionPool {
     }
 
     fn evict_expired(
-        entries: &mut HashMap<PathBuf, MbtilesPoolEntry>,
+        entries: &mut HashMap<PathBuf, HandlePoolEntry<V>>,
         now: Instant,
         ttl: Duration,
     ) {
@@ -208,7 +232,7 @@ impl MbtilesConnectionPool {
             .min(Duration::from_secs(5))
             .max(Duration::from_millis(10));
         let spawned = std::thread::Builder::new()
-            .name("geolibre-mbtiles-reaper".to_string())
+            .name(self.reaper_name.to_string())
             .spawn(move || loop {
                 std::thread::sleep(sleep_step);
                 let should_exit = {
@@ -239,18 +263,31 @@ impl MbtilesConnectionPool {
         }
     }
 
-    pub(crate) fn get_or_open(&self, path: &str) -> Result<Arc<PooledMbtiles>, String> {
-        let canonical = canonicalize_allowed_mbtiles(path)?;
-        self.get_or_open_canonical(&canonical)
+    pub(crate) fn invalidate(&self, canonical: &Path) {
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.remove(canonical);
     }
 
-    pub(crate) fn get_or_open_canonical(
+    pub(crate) fn release(&self, path: &Path, label: &str) -> Result<(), String> {
+        self.entries
+            .lock()
+            .map_err(|_| format!("{label} is unavailable"))?
+            .remove(path);
+        Ok(())
+    }
+
+    pub(crate) fn get_or_open<F>(
         &self,
         canonical: &Path,
-    ) -> Result<Arc<PooledMbtiles>, String> {
-        let metadata = fs::metadata(canonical)
-            .map_err(|error| format!("Could not inspect MBTiles file: {error}"))?;
-        let identity = FileIdentity::from_metadata(&metadata);
+        current_identity: FileIdentity,
+        open: F,
+    ) -> Result<Arc<V>, String>
+    where
+        F: FnOnce() -> Result<(V, FileIdentity), String>,
+    {
         let now_tick = self.tick.fetch_add(1, Ordering::Relaxed);
         let now_instant = Instant::now();
 
@@ -261,7 +298,7 @@ impl MbtilesConnectionPool {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             Self::evict_expired(&mut guard, now_instant, self.idle_ttl);
             if let Some(entry) = guard.get_mut(canonical) {
-                if entry.identity == identity {
+                if entry.identity == current_identity {
                     entry.last_used = now_tick;
                     entry.last_used_at = now_instant;
                     return Ok(Arc::clone(&entry.handle));
@@ -270,7 +307,7 @@ impl MbtilesConnectionPool {
             }
         }
 
-        // Coalesce concurrent cache misses for the same archive.
+        // Coalesce concurrent cache misses for the same path.
         let _open_guard = self
             .open_lock
             .lock()
@@ -281,7 +318,7 @@ impl MbtilesConnectionPool {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(entry) = guard.get_mut(canonical) {
-                if entry.identity == identity {
+                if entry.identity == current_identity {
                     entry.last_used = now_tick;
                     entry.last_used_at = now_instant;
                     return Ok(Arc::clone(&entry.handle));
@@ -290,19 +327,8 @@ impl MbtilesConnectionPool {
             }
         }
 
-        // Best-effort pre-open regular-file verification and identity snapshot:
-        // `rusqlite` opens by path rather than an existing file descriptor, and
-        // `canonical` is already confined to user-authorized scope.
-        let (_verified_file, verified_identity) = open_verified_regular_file(canonical)?;
-        let connection = open_hardened_readonly_sqlite(
-            canonical,
-            "MBTiles file",
-            64,
-            MAX_UNRANGED_MEDIA_BYTES as i32,
-        )?;
-        let handle = Arc::new(PooledMbtiles {
-            connection: Mutex::new(connection),
-        });
+        let (value, verified_identity) = open()?;
+        let handle = Arc::new(value);
 
         {
             let mut guard = self
@@ -323,7 +349,7 @@ impl MbtilesConnectionPool {
             }
             guard.insert(
                 canonical.to_path_buf(),
-                MbtilesPoolEntry {
+                HandlePoolEntry {
                     handle: Arc::clone(&handle),
                     last_used: now_tick,
                     last_used_at: Instant::now(),
@@ -333,6 +359,147 @@ impl MbtilesConnectionPool {
         }
         self.ensure_reaper_running();
         Ok(handle)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn backdate_all_for_test(&self, age: Duration) {
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let backdated = Instant::now() - age;
+        for entry in guard.values_mut() {
+            entry.last_used_at = backdated;
+        }
+    }
+}
+
+struct CachedMbtilesMetadata {
+    metadata: crate::mbtiles::MbtilesMetadata,
+    has_explicit_name: bool,
+}
+
+/// A pooled read-only MBTiles SQLite connection with cached static metadata
+/// (`scheme` and lazily populated [`crate::mbtiles::MbtilesMetadata`]).
+pub(crate) struct PooledMbtiles {
+    /// Kept open for the lifetime of the pooled entry so closing the
+    /// verification descriptor on Linux cannot release POSIX record locks held
+    /// by another SQLite reader on the same inode.
+    _verified_file: File,
+    pub(crate) connection: Mutex<Connection>,
+    /// Cached tile addressing scheme: `true` for `xyz`, `false` for default `tms`.
+    ///
+    /// Read once per opened [`FileIdentity`] (which folds in `-wal` size/mtime)
+    /// instead of starting a per-tile read transaction. If an external writer
+    /// flips `scheme` between the pre-read stat check and the tile query, that
+    /// in-flight tile may observe the prior scheme and the next request picks up
+    /// the updated scheme once the file or `-wal` identity changes.
+    is_xyz: bool,
+    /// Lazily cached static metadata, invalidated automatically when the
+    /// archive's [`FileIdentity`] changes.
+    cached_metadata: Mutex<Option<CachedMbtilesMetadata>>,
+}
+
+impl PooledMbtiles {
+    pub(crate) fn metadata(&self, path: &str) -> Result<crate::mbtiles::MbtilesMetadata, String> {
+        {
+            let guard = self
+                .cached_metadata
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(cached) = guard.as_ref() {
+                let mut meta = cached.metadata.clone();
+                if !cached.has_explicit_name {
+                    meta.name = crate::mbtiles::fallback_mbtiles_name(path);
+                }
+                return Ok(meta);
+            }
+        }
+        let (meta, has_explicit_name) = {
+            let connection = self
+                .connection
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            crate::mbtiles::read_mbtiles_metadata_from_connection(path, &connection)?
+        };
+        {
+            let mut guard = self
+                .cached_metadata
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = Some(CachedMbtilesMetadata {
+                metadata: meta.clone(),
+                has_explicit_name,
+            });
+        }
+        Ok(meta)
+    }
+}
+
+/// Bounded LRU + idle-TTL pool of open read-only MBTiles SQLite connections
+/// keyed by canonical filesystem path.
+pub(crate) struct MbtilesConnectionPool {
+    pool: LocalHandlePool<PooledMbtiles>,
+}
+
+impl Default for MbtilesConnectionPool {
+    fn default() -> Self {
+        Self::with_capacity(MAX_POOLED_MBTILES)
+    }
+}
+
+impl MbtilesConnectionPool {
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self::with_capacity_and_ttl(capacity, DEFAULT_POOL_IDLE_TTL)
+    }
+
+    pub(crate) fn with_capacity_and_ttl(capacity: usize, idle_ttl: Duration) -> Self {
+        Self {
+            pool: LocalHandlePool::new(capacity, idle_ttl, "geolibre-mbtiles-reaper"),
+        }
+    }
+
+    pub(crate) fn get_or_open(&self, path: &str) -> Result<Arc<PooledMbtiles>, String> {
+        let canonical = canonicalize_allowed_mbtiles(path)?;
+        self.get_or_open_canonical(&canonical)
+    }
+
+    pub(crate) fn get_or_open_canonical(
+        &self,
+        canonical: &Path,
+    ) -> Result<Arc<PooledMbtiles>, String> {
+        let identity = FileIdentity::from_sqlite_path(canonical, "MBTiles file")?;
+        self.pool.get_or_open(canonical, identity, || {
+            // Best-effort pre-open regular-file verification and identity snapshot:
+            // `rusqlite` opens by path rather than an existing file descriptor, and
+            // `canonical` is already confined to user-authorized scope.
+            let (verified_file, verified_identity) = open_verified_sqlite_identity(canonical)?;
+            let connection = open_hardened_readonly_sqlite(
+                canonical,
+                "MBTiles file",
+                64,
+                MAX_UNRANGED_MEDIA_BYTES as i32,
+            )?;
+            let is_xyz = crate::mbtiles::read_metadata_value(&connection, "scheme")?
+                .is_some_and(|value| value.eq_ignore_ascii_case("xyz"));
+            Ok((
+                PooledMbtiles {
+                    _verified_file: verified_file,
+                    connection: Mutex::new(connection),
+                    is_xyz,
+                    cached_metadata: Mutex::new(None),
+                },
+                verified_identity,
+            ))
+        })
     }
 
     pub(crate) fn read_tile(&self, path: &str, z: u32, x: u32, y: u32) -> Result<Vec<u8>, String> {
@@ -355,39 +522,33 @@ impl MbtilesConnectionPool {
         }
         let pooled = self.get_or_open_canonical(canonical)?;
 
-        // Read both the `scheme` metadata and the tile row inside a single
-        // SQLite read transaction so WAL updates that flip TMS/XYZ are always
-        // observed atomically with the tiles table.
+        let tile_row = if pooled.is_xyz {
+            i64::from(y)
+        } else {
+            let row_count = 1_i64
+                .checked_shl(z)
+                .ok_or_else(|| "Tile zoom level is too large".to_string())?;
+            row_count - 1 - i64::from(y)
+        };
+        if tile_row < 0 {
+            return Ok(Vec::new());
+        }
+
         let tile_data = {
-            let mut connection = pooled
+            let connection = pooled
                 .connection
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let tx = connection
-                .transaction()
-                .map_err(|error| format!("Could not start MBTiles read transaction: {error}"))?;
-            let scheme = crate::mbtiles::read_metadata_value(&tx, "scheme")?
-                .map(|value| value.to_ascii_lowercase())
-                .unwrap_or_else(|| "tms".to_string());
-            let tile_row = if scheme == "xyz" {
-                i64::from(y)
-            } else {
-                let row_count = 1_i64
-                    .checked_shl(z)
-                    .ok_or_else(|| "Tile zoom level is too large".to_string())?;
-                row_count - 1 - i64::from(y)
-            };
-            if tile_row < 0 {
-                None
-            } else {
-                tx.query_row(
+            let mut stmt = connection
+                .prepare_cached(
                     "SELECT tile_data FROM tiles WHERE zoom_level = ?1 AND tile_column = ?2 AND tile_row = ?3",
-                    params![i64::from(z), i64::from(x), tile_row],
-                    |row| row.get::<_, Vec<u8>>(0),
                 )
-                .optional()
-                .map_err(|error| format!("Could not read MBTiles tile: {error}"))?
-            }
+                .map_err(|error| format!("Could not prepare MBTiles tile query: {error}"))?;
+            stmt.query_row(params![i64::from(z), i64::from(x), tile_row], |row| {
+                row.get::<_, Vec<u8>>(0)
+            })
+            .optional()
+            .map_err(|error| format!("Could not read MBTiles tile: {error}"))?
         };
 
         Ok(tile_data
@@ -398,33 +559,19 @@ impl MbtilesConnectionPool {
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .len()
+        self.pool.len()
     }
 }
 
 struct PooledFileHandle {
-    file: Mutex<File>,
+    file: Arc<File>,
     identity: FileIdentity,
 }
 
-struct FilePoolEntry {
-    handle: Arc<PooledFileHandle>,
-    last_used: u64,
-    last_used_at: Instant,
-}
-
-/// Bounded LRU + idle-TTL pool of open read-only local files for byte-range
-/// streaming (`local-pmtiles://` and `local-cog://`).
+/// Bounded LRU + idle-TTL pool of open read-only local files for lock-free
+/// positional byte-range streaming (`local-pmtiles://` and `local-cog://`).
 pub(crate) struct LocalFilePool {
-    capacity: usize,
-    idle_ttl: Duration,
-    tick: AtomicU64,
-    entries: Arc<Mutex<HashMap<PathBuf, FilePoolEntry>>>,
-    reaper_running: Arc<AtomicBool>,
-    open_lock: Mutex<()>,
+    pool: LocalHandlePool<PooledFileHandle>,
 }
 
 impl Default for LocalFilePool {
@@ -533,71 +680,12 @@ impl LocalFilePool {
 
     pub(crate) fn with_capacity_and_ttl(capacity: usize, idle_ttl: Duration) -> Self {
         Self {
-            capacity: capacity.max(1),
-            idle_ttl,
-            tick: AtomicU64::new(1),
-            entries: Arc::new(Mutex::new(HashMap::new())),
-            reaper_running: Arc::new(AtomicBool::new(false)),
-            open_lock: Mutex::new(()),
-        }
-    }
-
-    fn evict_expired(entries: &mut HashMap<PathBuf, FilePoolEntry>, now: Instant, ttl: Duration) {
-        entries.retain(|_, entry| now.saturating_duration_since(entry.last_used_at) <= ttl);
-    }
-
-    fn ensure_reaper_running(&self) {
-        if self
-            .reaper_running
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return;
-        }
-        let entries_weak = Arc::downgrade(&self.entries);
-        let running_weak = Arc::downgrade(&self.reaper_running);
-        let ttl = self.idle_ttl;
-        let sleep_step = ttl
-            .min(Duration::from_secs(5))
-            .max(Duration::from_millis(10));
-        let spawned = std::thread::Builder::new()
-            .name("geolibre-local-file-reaper".to_string())
-            .spawn(move || loop {
-                std::thread::sleep(sleep_step);
-                let should_exit = {
-                    let Some(entries) = entries_weak.upgrade() else {
-                        break;
-                    };
-                    let mut guard = entries
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    Self::evict_expired(&mut guard, Instant::now(), ttl);
-                    let empty = guard.is_empty();
-                    if empty {
-                        // Clear while still holding `entries` so a concurrent insertion
-                        // either lands before this check (keeping us alive) or after
-                        // this store (spawning a replacement reaper).
-                        if let Some(running) = running_weak.upgrade() {
-                            running.store(false, Ordering::SeqCst);
-                        }
-                    }
-                    empty
-                };
-                if should_exit {
-                    break;
-                }
-            });
-        if spawned.is_err() {
-            self.reaper_running.store(false, Ordering::SeqCst);
+            pool: LocalHandlePool::new(capacity, idle_ttl, "geolibre-local-file-reaper"),
         }
     }
 
     fn invalidate(&self, canonical: &Path) {
-        let mut guard = self
-            .entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.remove(canonical);
+        self.pool.invalidate(canonical);
     }
 
     fn get_or_open(&self, canonical: &Path) -> Result<Arc<PooledFileHandle>, String> {
@@ -607,79 +695,16 @@ impl LocalFilePool {
             return Err("Local media path is not a regular file".to_string());
         }
         let current_identity = FileIdentity::from_metadata(&link_meta);
-        let now_tick = self.tick.fetch_add(1, Ordering::Relaxed);
-        let now_instant = Instant::now();
-
-        {
-            let mut guard = self
-                .entries
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            Self::evict_expired(&mut guard, now_instant, self.idle_ttl);
-            if let Some(entry) = guard.get_mut(canonical) {
-                if entry.handle.identity == current_identity {
-                    entry.last_used = now_tick;
-                    entry.last_used_at = now_instant;
-                    return Ok(Arc::clone(&entry.handle));
-                }
-                guard.remove(canonical);
-            }
-        }
-
-        // Coalesce concurrent cache misses for the same path.
-        let _open_guard = self
-            .open_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        {
-            let mut guard = self
-                .entries
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(entry) = guard.get_mut(canonical) {
-                if entry.handle.identity == current_identity {
-                    entry.last_used = now_tick;
-                    entry.last_used_at = now_instant;
-                    return Ok(Arc::clone(&entry.handle));
-                }
-                guard.remove(canonical);
-            }
-        }
-
-        let (file, identity) = open_verified_regular_file(canonical)?;
-        let handle = Arc::new(PooledFileHandle {
-            file: Mutex::new(file),
-            identity,
-        });
-
-        {
-            let mut guard = self
-                .entries
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            Self::evict_expired(&mut guard, Instant::now(), self.idle_ttl);
-            while guard.len() >= self.capacity && !guard.contains_key(canonical) {
-                if let Some(lru_key) = guard
-                    .iter()
-                    .min_by_key(|(_, entry)| entry.last_used)
-                    .map(|(key, _)| key.clone())
-                {
-                    guard.remove(&lru_key);
-                } else {
-                    break;
-                }
-            }
-            guard.insert(
-                canonical.to_path_buf(),
-                FilePoolEntry {
-                    handle: Arc::clone(&handle),
-                    last_used: now_tick,
-                    last_used_at: Instant::now(),
+        self.pool.get_or_open(canonical, current_identity, || {
+            let (file, identity) = open_verified_regular_file(canonical)?;
+            Ok((
+                PooledFileHandle {
+                    file: Arc::new(file),
+                    identity,
                 },
-            );
-        }
-        self.ensure_reaper_running();
-        Ok(handle)
+                identity,
+            ))
+        })
     }
 
     pub(crate) fn head_len(&self, canonical: &Path) -> Result<u64, String> {
@@ -712,17 +737,12 @@ impl LocalFilePool {
                     // Re-verify the opened handle's identity (length/mtime/inode)
                     // after reading so an in-place modification or growth cannot
                     // emit a 206 whose Content-Range disagrees with the bytes.
-                    let post_identity_matches = {
-                        let guard = handle
-                            .file
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        guard
-                            .metadata()
-                            .ok()
-                            .map(|meta| FileIdentity::from_metadata(&meta) == handle.identity)
-                            .unwrap_or(false)
-                    };
+                    let post_identity_matches = handle
+                        .file
+                        .metadata()
+                        .ok()
+                        .map(|meta| FileIdentity::from_metadata(&meta) == handle.identity)
+                        .unwrap_or(false);
                     if (bytes.len() as u64) < clamped_len || !post_identity_matches {
                         self.invalidate(canonical);
                         if attempt == 0 {
@@ -790,25 +810,82 @@ impl LocalFilePool {
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .len()
+        self.pool.len()
     }
 }
 
-fn read_file_slice(file_lock: &Mutex<File>, start: u64, len: u64) -> Result<Vec<u8>, String> {
-    let mut file = file_lock
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    file.seek(SeekFrom::Start(start))
-        .map_err(|error| format!("Could not seek local media file: {error}"))?;
-    let mut buf = Vec::with_capacity(len.min(1024 * 1024) as usize);
-    file.by_ref()
-        .take(len)
-        .read_to_end(&mut buf)
-        .map_err(|error| format!("Could not read local media slice: {error}"))?;
-    Ok(buf)
+fn read_at_once(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        file.read_at(buf, offset)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        file.seek_read(buf, offset)
+    }
+}
+
+/// Loop positional reads until `len` bytes have been read or EOF is reached,
+/// retrying `EINTR` and advancing the offset after partial reads.
+fn read_slice_with<F>(start: u64, len: u64, mut read_once: F) -> Result<Vec<u8>, String>
+where
+    F: FnMut(&mut [u8], u64) -> std::io::Result<usize>,
+{
+    let target = usize::try_from(len)
+        .map_err(|_| "Requested local media slice exceeds addressable memory".to_string())?;
+    if target == 0 {
+        return Ok(Vec::new());
+    }
+    // Grow in bounded 1 MiB steps so a concurrently truncated file cannot
+    // trigger a large upfront allocation before EOF is observed.
+    const STEP_BYTES: usize = 1024 * 1024;
+    let mut out = if target <= STEP_BYTES {
+        vec![0u8; target]
+    } else {
+        Vec::with_capacity(STEP_BYTES)
+    };
+    let mut offset = start;
+    let mut remaining = target;
+    let mut old_len = 0usize;
+    while remaining > 0 {
+        let step = remaining.min(STEP_BYTES);
+        if out.len() < old_len + step {
+            out.resize(old_len + step, 0);
+        }
+        let mut filled = 0;
+        let mut hit_eof = false;
+        while filled < step {
+            match read_once(&mut out[old_len + filled..old_len + step], offset) {
+                Ok(0) => {
+                    hit_eof = true;
+                    break;
+                }
+                Ok(n) => {
+                    filled += n;
+                    offset = offset.checked_add(n as u64).ok_or_else(|| {
+                        "File offset overflow while reading local media".to_string()
+                    })?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    return Err(format!("Could not read local media slice: {error}"));
+                }
+            }
+        }
+        old_len += filled;
+        out.truncate(old_len);
+        remaining -= filled;
+        if hit_eof {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn read_file_slice(file: &File, start: u64, len: u64) -> Result<Vec<u8>, String> {
+    read_slice_with(start, len, |buf, offset| read_at_once(file, buf, offset))
 }
 
 /// Managed Tauri state holding pooled local media readers.
@@ -822,16 +899,9 @@ impl LocalMediaPools {
     /// Release cached readers before explicitly deleting an owned archive.
     /// In-flight readers retain their handles until their current read ends.
     pub(crate) fn release_path(&self, path: &Path) -> Result<(), String> {
-        self.files
-            .entries
-            .lock()
-            .map_err(|_| "Local file pool is unavailable")?
-            .remove(path);
-        self.mbtiles
-            .entries
-            .lock()
-            .map_err(|_| "MBTiles pool is unavailable")?
-            .remove(path);
+        self.files.pool.release(path, "Local file pool")?;
+        self.mbtiles.pool.release(path, "MBTiles pool")?;
+        crate::local_vector_tiles::release_gpkg_path(path)?;
         Ok(())
     }
 }
@@ -1574,16 +1644,9 @@ mod tests {
             short_pool.read_range(&p, Some("bytes=0-3")).unwrap().bytes,
             b"0123"
         );
-        {
-            let mut guard = short_pool
-                .entries
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            assert_eq!(guard.len(), 1);
-            for entry in guard.values_mut() {
-                entry.last_used_at = Instant::now() - Duration::from_secs(5);
-            }
-        }
+        short_pool
+            .pool
+            .backdate_all_for_test(Duration::from_secs(5));
 
         let deadline = Instant::now() + Duration::from_secs(5);
         while short_pool.len() > 0 && Instant::now() < deadline {
@@ -1630,5 +1693,336 @@ mod tests {
         );
         drop(conn);
         let _ = fs::remove_file(&p);
+    }
+
+    #[test]
+    fn generic_handle_pool_enforces_lru_and_identity_invalidation() {
+        let pool: LocalHandlePool<u64> =
+            LocalHandlePool::new(2, Duration::from_secs(60), "geolibre-test-reaper");
+        let id1 = FileIdentity {
+            len: 10,
+            modified: None,
+            #[cfg(unix)]
+            dev: 1,
+            #[cfg(unix)]
+            ino: 101,
+            wal_len: 0,
+            wal_modified: None,
+        };
+        let id2 = FileIdentity {
+            len: 20,
+            modified: None,
+            #[cfg(unix)]
+            dev: 1,
+            #[cfg(unix)]
+            ino: 102,
+            wal_len: 0,
+            wal_modified: None,
+        };
+        let id3 = FileIdentity {
+            len: 30,
+            modified: None,
+            #[cfg(unix)]
+            dev: 1,
+            #[cfg(unix)]
+            ino: 103,
+            wal_len: 0,
+            wal_modified: None,
+        };
+
+        let mut opens = 0u64;
+        let p1 = PathBuf::from("/virtual/a");
+        let p2 = PathBuf::from("/virtual/b");
+        let p3 = PathBuf::from("/virtual/c");
+
+        let h1 = pool
+            .get_or_open(&p1, id1, || {
+                opens += 1;
+                Ok((opens, id1))
+            })
+            .unwrap();
+        assert_eq!(*h1, 1);
+        // Same identity hits cache without invoking opener.
+        let h1_hit = pool
+            .get_or_open(&p1, id1, || {
+                opens += 1;
+                Ok((opens, id1))
+            })
+            .unwrap();
+        assert_eq!(*h1_hit, 1);
+        assert_eq!(opens, 1);
+
+        let _h2 = pool
+            .get_or_open(&p2, id2, || {
+                opens += 1;
+                Ok((opens, id2))
+            })
+            .unwrap();
+        // Touch p1 so p2 becomes least-recently-used.
+        let _ = pool
+            .get_or_open(&p1, id1, || panic!("p1 must remain cached"))
+            .unwrap();
+        // Opening p3 evicts p2 (not p1).
+        let _h3 = pool
+            .get_or_open(&p3, id3, || {
+                opens += 1;
+                Ok((opens, id3))
+            })
+            .unwrap();
+        assert_eq!(pool.len(), 2);
+        let _ = pool
+            .get_or_open(&p1, id1, || panic!("p1 should still be in cache"))
+            .unwrap();
+
+        // Changing identity invalidates p1 and calls opener again.
+        let id1_v2 = FileIdentity { len: 11, ..id1 };
+        let h1_new = pool
+            .get_or_open(&p1, id1_v2, || {
+                opens += 1;
+                Ok((opens, id1_v2))
+            })
+            .unwrap();
+        assert_eq!(*h1_new, 4);
+    }
+
+    #[test]
+    fn positional_slice_reader_handles_partial_reads_eintr_and_eof() {
+        let data: Vec<u8> = (0u8..=255).cycle().take(64).collect();
+        let mut calls = 0usize;
+        let read = read_slice_with(10, 25, |buf, offset| {
+            calls += 1;
+            if calls == 2 {
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+            }
+            let start = offset as usize;
+            if start >= data.len() {
+                return Ok(0);
+            }
+            // Deliberately return at most 3 bytes per call to exercise partial reads.
+            let n = buf.len().min(3).min(data.len() - start);
+            buf[..n].copy_from_slice(&data[start..start + n]);
+            Ok(n)
+        })
+        .unwrap();
+        assert_eq!(read, data[10..35]);
+        assert!(calls >= 10);
+
+        // Early EOF returns only the available bytes without failing.
+        let short = read_slice_with(58, 20, |buf, offset| {
+            let start = offset as usize;
+            if start >= data.len() {
+                return Ok(0);
+            }
+            let n = buf.len().min(data.len() - start);
+            buf[..n].copy_from_slice(&data[start..start + n]);
+            Ok(n)
+        })
+        .unwrap();
+        assert_eq!(short, data[58..64]);
+        assert_eq!(
+            read_slice_with(0, 0, |_, _| Ok(0)).unwrap(),
+            Vec::<u8>::new()
+        );
+    }
+
+    #[test]
+    fn local_file_pool_concurrent_positional_reads_return_exact_slices() {
+        let path = unique_temp_path("concurrent.cog");
+        // 4 MiB deterministic payload where every 4-byte word encodes its index.
+        let word_count = 1024 * 1024usize;
+        let mut payload = Vec::with_capacity(word_count * 4);
+        for i in 0..word_count as u32 {
+            payload.extend_from_slice(&i.to_le_bytes());
+        }
+        fs::write(&path, &payload).unwrap();
+
+        let pool = Arc::new(LocalFilePool::with_capacity(4));
+        // Warm the pool handle once so all threads share the same Arc<File>.
+        assert_eq!(pool.head_len(&path).unwrap(), payload.len() as u64);
+
+        let threads: Vec<_> = (0..8usize)
+            .map(|tid| {
+                let pool = Arc::clone(&pool);
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    for iter in 0..64usize {
+                        let start_word = ((tid * 97 + iter * 521) % (word_count - 1024)) as u64;
+                        let start = start_word * 4;
+                        let len = 4096u64;
+                        let end = start + len - 1;
+                        let resp = pool
+                            .read_range(&path, Some(&format!("bytes={start}-{end}")))
+                            .unwrap();
+                        assert_eq!(resp.status, StatusCode::PARTIAL_CONTENT);
+                        assert_eq!(resp.bytes.len(), len as usize);
+                        for idx in 0..(resp.bytes.len() / 4) {
+                            let expected = (start_word as u32) + (idx as u32);
+                            let base = idx * 4;
+                            assert_eq!(&resp.bytes[base..base + 4], expected.to_le_bytes());
+                        }
+                    }
+                })
+            })
+            .collect();
+        for handle in threads {
+            handle.join().expect("reader thread panicked");
+        }
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mbtiles_pool_caches_scheme_metadata_and_invalidates_on_wal_scheme_flip() {
+        let path = unique_temp_path("scheme-flip.mbtiles");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE metadata (name TEXT, value TEXT);
+                 CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);
+                 INSERT INTO metadata (name, value) VALUES ('name', 'Demo'), ('format', 'pbf'), ('scheme', 'tms');
+                 INSERT INTO tiles (zoom_level, tile_column, tile_row, tile_data) VALUES (2, 1, 0, X'746D73');
+                 INSERT INTO tiles (zoom_level, tile_column, tile_row, tile_data) VALUES (2, 1, 3, X'78797A');",
+            )
+            .unwrap();
+            // Checkpoint so initial state is committed.
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+
+        let pool = MbtilesConnectionPool::with_capacity(4);
+        let path_str = path.to_str().unwrap();
+        // TMS scheme: z=2, y=3 maps to tile_row = (4 - 1 - 3) = 0 -> b"tms".
+        assert_eq!(pool.read_tile(path_str, 2, 1, 3).unwrap(), b"tms");
+        let pooled = pool.get_or_open(path_str).unwrap();
+        assert!(!pooled.is_xyz);
+        let meta = pooled.metadata(path_str).unwrap();
+        assert_eq!(meta.name, "Demo");
+        assert_eq!(meta.scheme, "tms");
+        // Second call returns cached metadata cleanly.
+        assert_eq!(pooled.metadata(path_str).unwrap().scheme, "tms");
+
+        // Flip scheme to xyz in WAL mode; WAL sidecar changes FileIdentity and invalidates cache.
+        {
+            let writer = Connection::open(&path).unwrap();
+            writer
+                .execute(
+                    "UPDATE metadata SET value = 'xyz' WHERE name = 'scheme'",
+                    [],
+                )
+                .unwrap();
+        }
+        // XYZ scheme: z=2, y=3 maps directly to tile_row = 3 -> b"xyz".
+        assert_eq!(pool.read_tile(path_str, 2, 1, 3).unwrap(), b"xyz");
+        let refreshed = pool.get_or_open(path_str).unwrap();
+        assert!(refreshed.is_xyz);
+        assert_eq!(refreshed.metadata(path_str).unwrap().scheme, "xyz");
+
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(sqlite_wal_path(&path));
+        let mut shm = path.as_os_str().to_os_string();
+        shm.push("-shm");
+        let _ = fs::remove_file(PathBuf::from(shm));
+    }
+
+    #[test]
+    fn mbtiles_cached_metadata_preserves_per_path_fallback_name() {
+        let path = unique_temp_path("city.mbtiles");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE metadata (name TEXT, value TEXT);
+                 CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);
+                 INSERT INTO metadata (name, value) VALUES ('format', 'pbf');",
+            )
+            .unwrap();
+        }
+        let pool = MbtilesConnectionPool::with_capacity(4);
+        let pooled = pool.get_or_open(path.to_str().unwrap()).unwrap();
+        assert_eq!(pooled.metadata("/tmp/city.mbtiles").unwrap().name, "city");
+        assert_eq!(
+            pooled.metadata("/tmp/downtown.mbtiles").unwrap().name,
+            "downtown"
+        );
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    #[ignore = "micro-benchmark: run with `cargo test --release --lib bench_concurrent_positional_reads_vs_mutex_seek -- --ignored --nocapture`"]
+    fn bench_concurrent_positional_reads_vs_mutex_seek() {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let path = unique_temp_path("bench-range.cog");
+        let file_size = 16 * 1024 * 1024usize;
+        let payload: Vec<u8> = (0u8..=255).cycle().take(file_size).collect();
+        fs::write(&path, &payload).unwrap();
+
+        let thread_count = 8usize;
+        let reads_per_thread = 500usize;
+        let chunk_len = 64 * 1024u64;
+        let max_offset = (file_size as u64) - chunk_len;
+
+        // Baseline: previous `read_file_slice` implementation (single Mutex<File>
+        // holding the lock across seek + Vec allocation + take(len).read_to_end).
+        let mutex_file = Arc::new(Mutex::new(File::open(&path).unwrap()));
+        let mutex_start = Instant::now();
+        let handles: Vec<_> = (0..thread_count)
+            .map(|tid| {
+                let f = Arc::clone(&mutex_file);
+                std::thread::spawn(move || {
+                    let mut total = 0usize;
+                    for i in 0..reads_per_thread {
+                        let offset = (((tid * 131_071 + i * 65_537) as u64) % max_offset) & !4095;
+                        let mut guard = f.lock().unwrap();
+                        guard.seek(SeekFrom::Start(offset)).unwrap();
+                        let mut buf = Vec::with_capacity(chunk_len as usize);
+                        Read::by_ref(&mut *guard)
+                            .take(chunk_len)
+                            .read_to_end(&mut buf)
+                            .unwrap();
+                        total += buf[0] as usize;
+                    }
+                    total
+                })
+            })
+            .collect();
+        let baseline_sum: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();
+        let baseline_elapsed = mutex_start.elapsed();
+
+        // Optimized: lock-free Arc<File> positional reads via read_file_slice.
+        let arc_file = Arc::new(File::open(&path).unwrap());
+        let lockfree_start = Instant::now();
+        let handles: Vec<_> = (0..thread_count)
+            .map(|tid| {
+                let f = Arc::clone(&arc_file);
+                std::thread::spawn(move || {
+                    let mut total = 0usize;
+                    for i in 0..reads_per_thread {
+                        let offset = (((tid * 131_071 + i * 65_537) as u64) % max_offset) & !4095;
+                        let bytes = read_file_slice(&f, offset, chunk_len).unwrap();
+                        total += bytes[0] as usize;
+                    }
+                    total
+                })
+            })
+            .collect();
+        let opt_sum: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();
+        let opt_elapsed = lockfree_start.elapsed();
+
+        assert_eq!(baseline_sum, opt_sum);
+        let total_mb =
+            (thread_count * reads_per_thread) as f64 * (chunk_len as f64) / (1024.0 * 1024.0);
+        let base_ms = baseline_elapsed.as_secs_f64() * 1000.0;
+        let opt_ms = opt_elapsed.as_secs_f64() * 1000.0;
+        eprintln!(
+            "Concurrent range read bench ({} threads x {} x 64 KiB = {:.0} MiB): mutex={:.2}ms ({:.0} MiB/s), lock-free={:.2}ms ({:.0} MiB/s), speedup={:.2}x",
+            thread_count,
+            reads_per_thread,
+            total_mb,
+            base_ms,
+            total_mb / baseline_elapsed.as_secs_f64(),
+            opt_ms,
+            total_mb / opt_elapsed.as_secs_f64(),
+            base_ms / opt_ms.max(0.001)
+        );
+        let _ = fs::remove_file(&path);
     }
 }

@@ -2,58 +2,55 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
-  MAX_SESSION_LOG_STORAGE_BYTES,
+  appendBoundedSessionLog,
   normalizeMode,
   parseStoredChat,
-  SESSION_LOG_LIMIT,
+  parseStoredSessionLog,
 } from "@geolibre/collab-core";
-import { chunkBytes, joinBytes, type DocStorage } from "@geolibre/collab-core/crdt-relay";
+import {
+  chunkBytes,
+  joinBytes,
+  type DocCheckpoint,
+  type DocStorage,
+} from "@geolibre/collab-core/crdt-relay";
 import type {
   CollabChatMessage,
   CollabInvite,
   CollaborationMode,
+  SessionDocumentStats,
   SessionLogEntry,
 } from "@geolibre/collab-core";
 
-const ENCODER = new TextEncoder();
-
-/**
- * Parse a stored session log defensively: a corrupt or non-array value yields
- * an empty log rather than throwing, matching the Worker's
- * `parseStoredSessionLog`.
- */
-function parseStoredSessionLog(raw: string | null | undefined): SessionLogEntry[] {
-  if (typeof raw !== "string" || !raw) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as SessionLogEntry[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-export interface StoredSession {
+export interface SessionMetadata {
   id: string;
   hostToken: string;
   mode: CollaborationMode;
   requireIdentity: boolean;
   lockedLayerIds: string[];
   rev: number;
-  snapshot: unknown | null;
-  chat: CollabChatMessage[];
+  createdAt: number;
   updatedAt: number;
 }
 
-interface SessionRow {
+export interface StoredSession extends SessionMetadata {
+  snapshot: unknown | null;
+  chat: CollabChatMessage[];
+}
+
+interface SessionMetadataRow {
   id: string;
   host_token: string;
   mode: string;
   require_identity?: number;
   locked_layer_ids?: string;
   rev: number;
+  created_at?: number | null;
+  updated_at: number;
+}
+
+interface SessionRow extends SessionMetadataRow {
   snapshot: string | null;
   chat: string;
-  updated_at: number;
 }
 
 function parseJson<T>(raw: string | null, fallback: T): T {
@@ -82,6 +79,7 @@ export class SessionStore {
         rev INTEGER NOT NULL DEFAULT 0,
         snapshot TEXT,
         chat TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER,
         updated_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS collab_invites (
@@ -119,6 +117,14 @@ export class SessionStore {
         value BLOB NOT NULL,
         PRIMARY KEY (session_id, kind, entry, part)
       );
+      CREATE TABLE IF NOT EXISTS collab_doc_checkpoints (
+        session_id TEXT PRIMARY KEY,
+        snapshot BLOB NOT NULL,
+        created_at INTEGER NOT NULL,
+        rev INTEGER,
+        base_bytes INTEGER NOT NULL,
+        compaction_count INTEGER NOT NULL DEFAULT 1
+      );
     `);
     // The op-level document (#3530): kind 'base' holds the compacted state
     // and kind 'log' the updates since, each split into row-sized parts.
@@ -142,17 +148,37 @@ export class SessionStore {
     if (!columns.includes("rev")) {
       this.db.exec("ALTER TABLE collab_sessions ADD COLUMN rev INTEGER NOT NULL DEFAULT 0");
     }
+    if (!columns.includes("created_at")) {
+      this.db.exec("ALTER TABLE collab_sessions ADD COLUMN created_at INTEGER");
+    }
+    // Backfill existing sessions once so created_at stays stable across later updates.
+    this.db.exec("UPDATE collab_sessions SET created_at = updated_at WHERE created_at IS NULL");
+    const checkpointColumns = (
+      this.db.prepare("PRAGMA table_info(collab_doc_checkpoints)").all() as { name: string }[]
+    ).map((c) => c.name);
+    if (!checkpointColumns.includes("compaction_count")) {
+      this.db.exec(
+        "ALTER TABLE collab_doc_checkpoints ADD COLUMN compaction_count INTEGER NOT NULL DEFAULT 1",
+      );
+    }
   }
 
   create(id: string, hostToken: string, mode: CollaborationMode, requireIdentity = false): boolean {
+    const now = Date.now();
     const result = this.db
       .prepare(
         `INSERT OR IGNORE INTO collab_sessions
-          (id, host_token, mode, require_identity, locked_layer_ids, rev, snapshot, chat, updated_at)
-         VALUES (?, ?, ?, ?, '[]', 0, NULL, '[]', ?)`,
+          (id, host_token, mode, require_identity, locked_layer_ids, rev, snapshot, chat, created_at, updated_at)
+         VALUES (?, ?, ?, ?, '[]', 0, NULL, '[]', ?, ?)`,
       )
-      .run(id, hostToken, mode, requireIdentity ? 1 : 0, Date.now());
+      .run(id, hostToken, mode, requireIdentity ? 1 : 0, now, now);
     return result.changes === 1;
+  }
+
+  /** Check whether a session exists without loading or parsing any payload columns. */
+  exists(id: string): boolean {
+    const row = this.db.prepare("SELECT 1 FROM collab_sessions WHERE id = ?").get(id);
+    return row !== undefined;
   }
 
   /** Read the host credential without loading or parsing the project snapshot. */
@@ -161,6 +187,46 @@ export class SessionStore {
       | { host_token: string }
       | undefined;
     return row?.host_token ?? null;
+  }
+
+  /**
+   * Read lightweight session metadata without loading or JSON-parsing the
+   * legacy snapshot or chat history columns.
+   */
+  getMetadata(id: string): SessionMetadata | null {
+    const row = this.db
+      .prepare(
+        `SELECT id, host_token, mode, require_identity, locked_layer_ids, rev, created_at, updated_at
+         FROM collab_sessions WHERE id = ?`,
+      )
+      .get(id) as unknown as SessionMetadataRow | undefined;
+    if (!row) return null;
+    return {
+      id: row.id,
+      hostToken: row.host_token,
+      mode: normalizeMode(row.mode),
+      requireIdentity: row.require_identity === 1,
+      lockedLayerIds: parseJson<string[]>(row.locked_layer_ids ?? null, []),
+      rev: row.rev ?? 0,
+      createdAt: row.created_at ?? row.updated_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  /** Read only the stored chat history for a session. */
+  getChat(id: string): CollabChatMessage[] {
+    const row = this.db.prepare("SELECT chat FROM collab_sessions WHERE id = ?").get(id) as
+      | { chat: string }
+      | undefined;
+    return parseStoredChat(row?.chat);
+  }
+
+  /** Read only the legacy whole-project snapshot column for migration. */
+  getLegacySnapshot(id: string): unknown | null {
+    const row = this.db.prepare("SELECT snapshot FROM collab_sessions WHERE id = ?").get(id) as
+      | { snapshot: string | null }
+      | undefined;
+    return row ? parseJson<unknown | null>(row.snapshot, null) : null;
   }
 
   get(id: string): StoredSession | null {
@@ -177,6 +243,7 @@ export class SessionStore {
       rev: row.rev ?? 0,
       snapshot: parseJson<unknown | null>(row.snapshot, null),
       chat: parseStoredChat(row.chat),
+      createdAt: row.created_at ?? row.updated_at,
       updatedAt: row.updated_at,
     };
   }
@@ -251,17 +318,129 @@ export class SessionStore {
           throw error;
         }
       },
-      replace: (base) => {
+      replace: (base, checkpoint) => {
         db.exec("BEGIN");
         try {
           db.prepare("DELETE FROM collab_doc_chunks WHERE session_id = ?").run(sessionId);
           chunkBytes(base).forEach((part, index) => insert.run(sessionId, "base", 0, index, part));
+          if (checkpoint) {
+            db.prepare(
+              `INSERT OR REPLACE INTO collab_doc_checkpoints
+                (session_id, snapshot, created_at, rev, base_bytes, compaction_count)
+               VALUES (?, ?, ?, ?, ?, ?)`,
+            ).run(
+              sessionId,
+              checkpoint.snapshot,
+              checkpoint.createdAt,
+              checkpoint.rev ?? null,
+              checkpoint.baseBytes,
+              checkpoint.compactionCount ?? 1,
+            );
+          }
           db.exec("COMMIT");
         } catch (error) {
           db.exec("ROLLBACK");
           throw error;
         }
       },
+      loadCheckpoint: () => {
+        const row = db
+          .prepare(
+            "SELECT snapshot, created_at, rev, base_bytes, compaction_count FROM collab_doc_checkpoints WHERE session_id = ?",
+          )
+          .get(sessionId) as
+          | {
+              snapshot: Uint8Array;
+              created_at: number;
+              rev: number | null;
+              base_bytes: number;
+              compaction_count: number;
+            }
+          | undefined;
+        if (!row) return null;
+        return {
+          snapshot: new Uint8Array(row.snapshot),
+          createdAt: row.created_at,
+          ...(row.rev !== null ? { rev: row.rev } : {}),
+          baseBytes: row.base_bytes,
+          compactionCount: Number(row.compaction_count) || 0,
+        };
+      },
+      saveCheckpoint: (checkpoint: DocCheckpoint) => {
+        db.prepare(
+          `INSERT OR REPLACE INTO collab_doc_checkpoints
+            (session_id, snapshot, created_at, rev, base_bytes, compaction_count)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).run(
+          sessionId,
+          checkpoint.snapshot,
+          checkpoint.createdAt,
+          checkpoint.rev ?? null,
+          checkpoint.baseBytes,
+          checkpoint.compactionCount ?? 1,
+        );
+      },
+    };
+  }
+
+  /**
+   * Read persisted document size and checkpoint telemetry from SQLite metadata
+   * without hydrating the Yjs document or loading chunk BLOBs into memory.
+   */
+  getDocStorageStats(sessionId: string): SessionDocumentStats {
+    const chunkRows = this.db
+      .prepare(
+        `SELECT kind, COUNT(DISTINCT entry) AS entries, COALESCE(SUM(LENGTH(value)), 0) AS bytes
+         FROM collab_doc_chunks
+         WHERE session_id = ?
+         GROUP BY kind`,
+      )
+      .all(sessionId) as { kind: string; entries: number; bytes: number }[];
+    let baseBytes = 0;
+    let logBytes = 0;
+    let logEntries = 0;
+    for (const row of chunkRows) {
+      if (row.kind === "base") {
+        baseBytes = Number(row.bytes) || 0;
+      } else if (row.kind === "log") {
+        logBytes = Number(row.bytes) || 0;
+        logEntries = Number(row.entries) || 0;
+      }
+    }
+    const checkpointRow = this.db
+      .prepare(
+        `SELECT created_at, rev, base_bytes, compaction_count, LENGTH(snapshot) AS snapshot_bytes
+         FROM collab_doc_checkpoints
+         WHERE session_id = ?`,
+      )
+      .get(sessionId) as
+      | {
+          created_at: number;
+          rev: number | null;
+          base_bytes: number;
+          compaction_count: number;
+          snapshot_bytes: number;
+        }
+      | undefined;
+    const legacyRow = this.db
+      .prepare("SELECT snapshot IS NOT NULL AS has_legacy FROM collab_sessions WHERE id = ?")
+      .get(sessionId) as { has_legacy: number } | undefined;
+    const totalBytes = baseBytes + logBytes;
+    return {
+      baseBytes,
+      logBytes,
+      logEntries,
+      totalBytes,
+      compactionCount: checkpointRow ? Number(checkpointRow.compaction_count) || 0 : 0,
+      hasDocument: totalBytes > 0 || legacyRow?.has_legacy === 1,
+      checkpoint: checkpointRow
+        ? {
+            createdAt: checkpointRow.created_at,
+            ...(checkpointRow.rev !== null ? { rev: checkpointRow.rev } : {}),
+            baseBytes: checkpointRow.base_bytes,
+            ySnapshotBytes: Number(checkpointRow.snapshot_bytes) || 0,
+          }
+        : null,
     };
   }
 
@@ -436,21 +615,11 @@ export class SessionStore {
   appendSessionLog(sessionId: string, entry: SessionLogEntry): void {
     // Intentionally mirror the Worker's capped JSON format for small self-hosted
     // relays. Only appends and host log requests load it; per-frame session reads
-    // stay separate. Higher-throughput relays should use per-entry rows and byte
-    // counters to avoid rewriting the log.
-    const log = this.getSessionLog(sessionId);
-    log.push(entry);
-    // Bound by count AND serialized bytes: `join` entries carry an identity of
-    // unbounded size, so the count cap alone cannot bound the stored value.
-    let trimmed = log.slice(-SESSION_LOG_LIMIT);
-    let byteLen = ENCODER.encode(JSON.stringify(trimmed)).length;
-    while (trimmed.length > 1 && byteLen > MAX_SESSION_LOG_STORAGE_BYTES) {
-      byteLen -= ENCODER.encode(JSON.stringify(trimmed[0])).length + 1;
-      trimmed = trimmed.slice(1);
-    }
+    // stay separate. Uses O(n) single-pass trimming from @geolibre/collab-core.
+    const { serialized } = appendBoundedSessionLog(this.getSessionLog(sessionId), entry);
     this.db
       .prepare("INSERT OR REPLACE INTO collab_session_logs (session_id, log) VALUES (?, ?)")
-      .run(sessionId, JSON.stringify(trimmed));
+      .run(sessionId, serialized);
   }
 
   /**
@@ -471,6 +640,7 @@ export class SessionStore {
       this.db.prepare("DELETE FROM collab_blocked_keys WHERE session_id = ?").run(id);
       this.db.prepare("DELETE FROM collab_session_logs WHERE session_id = ?").run(id);
       this.db.prepare("DELETE FROM collab_doc_chunks WHERE session_id = ?").run(id);
+      this.db.prepare("DELETE FROM collab_doc_checkpoints WHERE session_id = ?").run(id);
       this.db.exec("COMMIT");
     } catch (err) {
       this.db.exec("ROLLBACK");
@@ -493,6 +663,7 @@ export class SessionStore {
           this.db.prepare("DELETE FROM collab_blocked_keys WHERE session_id = ?").run(row.id);
           this.db.prepare("DELETE FROM collab_session_logs WHERE session_id = ?").run(row.id);
           this.db.prepare("DELETE FROM collab_doc_chunks WHERE session_id = ?").run(row.id);
+          this.db.prepare("DELETE FROM collab_doc_checkpoints WHERE session_id = ?").run(row.id);
         }
       }
       this.db.exec("COMMIT");

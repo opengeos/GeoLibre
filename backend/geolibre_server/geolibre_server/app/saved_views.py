@@ -31,7 +31,7 @@ import re
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from fastapi import HTTPException
 
@@ -40,6 +40,7 @@ from .caller_identity import CallerIdentity
 SAVED_VIEWS_FILE_ENV = "GEOLIBRE_SAVED_VIEWS_FILE"
 SAVED_VIEWS_JSON_ENV = "GEOLIBRE_SAVED_VIEWS"
 POSTGIS_REQUIRE_VIEW_ENV = "GEOLIBRE_POSTGIS_REQUIRE_VIEW"
+MSSQL_REQUIRE_VIEW_ENV = "GEOLIBRE_MSSQL_REQUIRE_VIEW"
 ROW_HASH_SECRET_ENV = "GEOLIBRE_ROW_HASH_SECRET"
 
 VIEW_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -47,6 +48,11 @@ VIEW_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _MAX_PREDICATE_DEPTH = 8
 _MAX_PREDICATE_NODES = 64
 _MAX_IN_LIST_ITEMS = 1000
+# SQL Server enforces a hard limit of 2,100 parameters per statement. Cap
+# compiled T-SQL view predicates below that so reads (TOP + bbox) and batched
+# write verifications/deletes always stay within budget.
+MSSQL_MAX_STATEMENT_PARAMS = 2000
+MSSQL_MAX_PREDICATE_PARAMS = 1900
 _MAX_GEOMETRY_POSITIONS = 100_000
 _MAX_FILE_CACHE_ENTRIES = 8
 
@@ -123,11 +129,29 @@ class SavedViewStore:
     @property
     def effective_require_view(self) -> bool:
         """Return True when global view enforcement is active via config or env."""
-        return self.require_view or _env_flag(POSTGIS_REQUIRE_VIEW_ENV)
+        return self.effective_require_view_for(POSTGIS_REQUIRE_VIEW_ENV)
 
-    def requires_view_for(self, schema_name: str, table: str) -> bool:
+    def effective_require_view_for(self, env_var: str = POSTGIS_REQUIRE_VIEW_ENV) -> bool:
+        """Return True when global view enforcement is active for *env_var*.
+
+        ``require_view`` in the JSON store preserves its historical PostGIS-only
+        scope so existing PostGIS-only configs do not unexpectedly block SQL Server
+        layers unless ``GEOLIBRE_MSSQL_REQUIRE_VIEW=1`` (or ``require_view_for_tables``)
+        explicitly opts SQL Server in.
+        """
+        if env_var == POSTGIS_REQUIRE_VIEW_ENV:
+            return self.require_view or _env_flag(env_var)
+        return _env_flag(env_var)
+
+    def requires_view_for(
+        self,
+        schema_name: str,
+        table: str,
+        *,
+        require_view_env: str = POSTGIS_REQUIRE_VIEW_ENV,
+    ) -> bool:
         """Return True when direct unfiltered access to *schema_name.table* is disallowed."""
-        if self.effective_require_view:
+        if self.effective_require_view_for(require_view_env):
             return True
         return f"{schema_name}.{table}" in self.require_view_for_tables
 
@@ -719,8 +743,9 @@ def resolve_saved_view(
     table: str,
     geometry_column: Optional[str] = None,
     caller: Optional[CallerIdentity] = None,
+    require_view_env: str = POSTGIS_REQUIRE_VIEW_ENV,
 ) -> Optional[SavedViewDefinition]:
-    """Resolve and validate the active saved view for a PostGIS request.
+    """Resolve and validate the active saved view for a database request.
 
     Enforces ``require_view`` / ``require_view_for_tables`` when *view_name* is
     omitted, and verifies that a named view exists, authorizes *caller* against
@@ -731,7 +756,7 @@ def resolve_saved_view(
     cleaned_name = view_name.strip() if isinstance(view_name, str) else ""
 
     if not cleaned_name:
-        if store.requires_view_for(schema_name, table):
+        if store.requires_view_for(schema_name, table, require_view_env=require_view_env):
             raise HTTPException(
                 status_code=403,
                 detail=(
@@ -1061,6 +1086,311 @@ def compile_view_predicate(
         params.append(caller.user)
 
     combined = sql.SQL(" AND ").join(clauses) if clauses else None
+    summary = build_view_filter_summary(view, is_exempt=is_exempt)
+    return CompiledViewPredicate(
+        clause=combined,
+        params=tuple(params),
+        is_exempt=is_exempt,
+        allowed_fields=allowed_fields,
+        filter_summary=summary,
+    )
+
+
+def validate_features_against_view(
+    features: list[dict],
+    *,
+    view: SavedViewDefinition,
+    compiled_view: CompiledViewPredicate,
+    table_columns: set[str],
+    primary_key: str,
+    caller: Any,
+) -> None:
+    """Reject submitted features that tamper with disallowed fields or creator ownership."""
+    for feature in features:
+        props = feature.get("properties") or {}
+        if not isinstance(props, dict):
+            continue
+        if view.own_features_only and not compiled_view.is_exempt:
+            assert caller is not None
+            if view.creator_column in props and props[view.creator_column] != caller.user:
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        f"Cannot set or modify creator column '{view.creator_column}' in "
+                        f"own-features-only saved view '{view.name}'."
+                    ),
+                )
+        if compiled_view.allowed_fields is not None:
+            for key in props:
+                if (
+                    key in table_columns
+                    and key != primary_key
+                    and key not in compiled_view.allowed_fields
+                ):
+                    if (
+                        view.own_features_only
+                        and not compiled_view.is_exempt
+                        and caller is not None
+                        and key == view.creator_column
+                        and props[key] == caller.user
+                    ):
+                        continue
+                    raise HTTPException(
+                        status_code=403,
+                        detail=(f"Field '{key}' is not writable through saved view '{view.name}'."),
+                    )
+
+
+# ---------------------------------------------------------------------------
+# T-SQL (SQL Server / Azure SQL) predicate compilation
+# ---------------------------------------------------------------------------
+
+
+def _quote_tsql_ident(name: str) -> str:
+    return "[" + name.replace("]", "]]") + "]"
+
+
+def _compile_tsql_predicate(node: dict[str, Any], params: list[Any]) -> str:
+    """Compile a validated predicate AST into parameterized T-SQL with ``?`` bindings."""
+    op = node["op"]
+    if op in ("and", "or"):
+        joiner = " AND " if op == "and" else " OR "
+        compiled = [_compile_tsql_predicate(child, params) for child in node["conditions"]]
+        return "(" + joiner.join(compiled) + ")"
+    if op == "not":
+        inner = _compile_tsql_predicate(node["condition"], params)
+        return f"(NOT {inner})"
+
+    col = _quote_tsql_ident(node["field"])
+    if op == "is_null":
+        return f"({col} IS NULL)"
+    if op == "is_not_null":
+        return f"({col} IS NOT NULL)"
+    if op in ("in", "not_in"):
+        values = node["value"]
+        placeholders = ", ".join("?" for _ in values)
+        params.extend(values)
+        sql_op = "IN" if op == "in" else "NOT IN"
+        return f"({col} {sql_op} ({placeholders}))"
+    if op == "ilike":
+        params.append(node["value"])
+        return f"(LOWER({col}) LIKE LOWER(?))"
+
+    op_sql_map = {
+        "eq": "=",
+        "neq": "<>",
+        "gt": ">",
+        "gte": ">=",
+        "lt": "<",
+        "lte": "<=",
+        "like": "LIKE",
+    }
+    params.append(node["value"])
+    return f"({col} {op_sql_map[op]} ?)"
+
+
+def _ring_signed_area(ring: list[tuple[float, float]]) -> float:
+    area = 0.0
+    for idx in range(len(ring) - 1):
+        x1, y1 = ring[idx]
+        x2, y2 = ring[idx + 1]
+        area += (x1 * y2) - (x2 * y1)
+    return 0.5 * area
+
+
+def _orient_ring(ring: list[tuple[float, float]], *, ccw: bool) -> list[tuple[float, float]]:
+    area = _ring_signed_area(ring)
+    if ccw and area < 0:
+        return list(reversed(ring))
+    if not ccw and area > 0:
+        return list(reversed(ring))
+    return ring
+
+
+def _format_wkt_ring(
+    raw_ring: list[list[float]],
+    *,
+    orient_for_geography: bool,
+    is_exterior: bool,
+    transform_point: Optional[Callable[[float, float], tuple[float, float]]] = None,
+) -> str:
+    points = [(float(pos[0]), float(pos[1])) for pos in raw_ring]
+    if transform_point is not None:
+        points = [transform_point(x, y) for x, y in points]
+    if orient_for_geography:
+        points = _orient_ring(points, ccw=is_exterior)
+    return "(" + ", ".join(f"{x} {y}" for x, y in points) + ")"
+
+
+def geojson_filter_to_wkt(
+    geometry: dict[str, Any],
+    *,
+    column_type: str = "geometry",
+    transform_point: Optional[Callable[[float, float], tuple[float, float]]] = None,
+) -> str:
+    """Serialize a validated GeoJSON Polygon or MultiPolygon clip geometry to WKT."""
+    orient_geog = column_type == "geography"
+    geom_type = geometry["type"]
+    coords = geometry["coordinates"]
+    if geom_type == "Polygon":
+        rings = [
+            _format_wkt_ring(
+                ring,
+                orient_for_geography=orient_geog,
+                is_exterior=(idx == 0),
+                transform_point=transform_point,
+            )
+            for idx, ring in enumerate(coords)
+        ]
+        return f"POLYGON({', '.join(rings)})"
+    if geom_type == "MultiPolygon":
+        polys = []
+        for poly in coords:
+            rings = [
+                _format_wkt_ring(
+                    ring,
+                    orient_for_geography=orient_geog,
+                    is_exterior=(idx == 0),
+                    transform_point=transform_point,
+                )
+                for idx, ring in enumerate(poly)
+            ]
+            polys.append(f"({', '.join(rings)})")
+        return f"MULTIPOLYGON({', '.join(polys)})"
+    raise _config_error(f"unsupported spatial filter geometry type: {geom_type!r}")
+
+
+def _default_bbox_wkt(
+    bbox: tuple[float, float, float, float],
+    srid: int,
+    column_type: str,
+) -> tuple[str, int]:
+    min_x, min_y, max_x, max_y = bbox
+    if column_type == "geography" and (max_x - min_x) >= 180.0:
+        # Subdivide wide longitude spans so SQL Server geography does not reject
+        # an antipodal or >180-degree great-circle edge.
+        steps = max(2, int(math.ceil((max_x - min_x) / 90.0)))
+        xs = [min_x + (max_x - min_x) * (i / steps) for i in range(steps + 1)]
+        bottom = [(x, min_y) for x in xs]
+        top = [(x, max_y) for x in reversed(xs)]
+        ring = [*bottom, *top, (min_x, min_y)]
+    else:
+        ring = [
+            (min_x, min_y),
+            (max_x, min_y),
+            (max_x, max_y),
+            (min_x, max_y),
+            (min_x, min_y),
+        ]
+    coords = ", ".join(f"{x} {y}" for x, y in ring)
+    return f"POLYGON(({coords}))", srid
+
+
+def compile_tsql_view_predicate(
+    view: SavedViewDefinition,
+    table_info: dict[str, Any],
+    caller: Optional[CallerIdentity],
+    *,
+    bbox_wkt_builder: Optional[
+        Callable[[tuple[float, float, float, float], int, str], tuple[str, int]]
+    ] = None,
+    geometry_wkt_builder: Optional[Callable[[dict[str, Any], int, str], tuple[str, int]]] = None,
+) -> CompiledViewPredicate:
+    """Validate *view* against *table_info* and compile parameterized T-SQL predicates.
+
+    Mirrors :func:`compile_view_predicate` for SQL Server / Azure SQL using
+    bracket-quoted identifiers, ``?`` parameter placeholders, ``LOWER(col) LIKE
+    LOWER(?)`` for ``ilike``, and ``[geom].STIntersects(type::STGeomFromText(?, ?)) = 1``
+    for spatial filters.
+    """
+    available_columns = set(table_info["columns"])
+    table_label = f"{view.schema_name}.{view.table}"
+
+    if view.where is not None:
+        referenced: set[str] = set()
+        _collect_predicate_fields(view.where, referenced)
+        missing = sorted(referenced - available_columns)
+        if missing:
+            raise _config_error(
+                f"view '{view.name}' references unknown column(s) on {table_label}: "
+                + ", ".join(missing)
+            )
+
+    allowed_fields: Optional[frozenset[str]] = None
+    if view.fields is not None:
+        missing_fields = sorted(set(view.fields) - available_columns)
+        if missing_fields:
+            raise _config_error(
+                f"view '{view.name}' field allowlist references unknown column(s) on "
+                f"{table_label}: " + ", ".join(missing_fields)
+            )
+        allowed_fields = frozenset(view.fields)
+
+    is_exempt = False
+    if view.own_features_only:
+        if view.creator_column not in available_columns:
+            raise _config_error(
+                f"view '{view.name}' creator_column '{view.creator_column}' does not exist on "
+                f"{table_label}"
+            )
+        if caller is None:
+            raise HTTPException(
+                status_code=401,
+                detail=(
+                    f"Authentication is required to access own-features-only saved view "
+                    f"'{view.name}'."
+                ),
+            )
+        is_exempt = caller.has_any_role(view.exempt_roles)
+
+    clauses: list[str] = []
+    params: list[Any] = []
+    geom = _quote_tsql_ident(table_info["geometry_column"])
+    srid = int(table_info["srid"])
+    column_type = str(table_info.get("column_type", "geometry"))
+    spatial_type = "geography" if column_type == "geography" else "geometry"
+
+    if view.where is not None:
+        clauses.append(_compile_tsql_predicate(view.where, params))
+
+    if view.spatial_filter is not None:
+        if view.spatial_filter.bbox is not None:
+            builder = bbox_wkt_builder or _default_bbox_wkt
+            envelope_wkt, envelope_srid = builder(view.spatial_filter.bbox, srid, column_type)
+            clauses.append(f"({geom}.STIntersects({spatial_type}::STGeomFromText(?, ?)) = 1)")
+            params.extend((envelope_wkt, envelope_srid))
+        if view.spatial_filter.geometry is not None:
+            if geometry_wkt_builder is not None:
+                clip_wkt, clip_srid = geometry_wkt_builder(
+                    view.spatial_filter.geometry, srid, column_type
+                )
+            else:
+                clip_wkt, clip_srid = (
+                    geojson_filter_to_wkt(view.spatial_filter.geometry, column_type=column_type),
+                    srid,
+                )
+            clauses.append(f"({geom}.STIntersects({spatial_type}::STGeomFromText(?, ?)) = 1)")
+            params.extend((clip_wkt, clip_srid))
+
+    if view.own_features_only and not is_exempt:
+        assert caller is not None
+        creator_col = _quote_tsql_ident(view.creator_column)
+        # Compare as UTF-16 VARBINARY so ownership matching is always exact
+        # (case-sensitive and trailing-space-sensitive) regardless of SQL Server
+        # database/column collation.
+        clauses.append(
+            f"(CAST(CAST({creator_col} AS NVARCHAR(MAX)) AS VARBINARY(MAX)) "
+            "= CAST(CAST(? AS NVARCHAR(MAX)) AS VARBINARY(MAX)))"
+        )
+        params.append(caller.user)
+
+    if len(params) > MSSQL_MAX_PREDICATE_PARAMS:
+        raise _config_error(
+            f"view '{view.name}' compiles to {len(params)} SQL Server parameters, "
+            f"exceeding the {MSSQL_MAX_PREDICATE_PARAMS}-parameter limit"
+        )
+
+    combined = " AND ".join(clauses) if clauses else None
     summary = build_view_filter_summary(view, is_exempt=is_exempt)
     return CompiledViewPredicate(
         clause=combined,

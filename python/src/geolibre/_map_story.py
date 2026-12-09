@@ -6,6 +6,7 @@ from typing import Any
 
 from . import authoring as _authoring
 from ._layer import Layer as Layer
+from .project.models import _MODEL_UNSET
 
 
 class _MapStoryMixin:
@@ -351,3 +352,120 @@ class _MapStoryMixin:
             lambda p: result.update(_authoring.set_print_layout(p, reset=reset, **settings))
         )
         return result
+
+    def add_model(
+        self,
+        name: str,
+        *,
+        steps: list[dict[str, Any]] | None = None,
+        graph: dict[str, Any] | None = None,
+        model_id: str | None = None,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Add a reusable Model Builder processing pipeline to the project.
+
+        Args:
+            name: Human-readable model name.
+            steps: Optional linear chain of processing steps.
+            graph: Optional Model Builder node-and-edge graph.
+            model_id: Optional explicit model id; a UUID by default.
+            overwrite: Replace an existing model with the same id.
+
+        Returns:
+            The stored ``ProcessingModel`` dict.
+        """
+        result: dict[str, Any] = {}
+        self._update_project(
+            lambda p: result.update(
+                _authoring.add_model(
+                    p, name, steps=steps, graph=graph, model_id=model_id, overwrite=overwrite
+                )
+            )
+        )
+        return result
+
+    def remove_model(self, model: str | int) -> None:
+        """Remove a saved processing model by id, name, or 0-based index."""
+        self._update_project(lambda p: _authoring.remove_model(p, model))
+
+    def list_models(self) -> list[dict[str, Any]]:
+        """Return the project's saved Model Builder processing models."""
+        return _authoring.model_summary(self.project)
+
+    def add_app_parameter(
+        self,
+        param_id: str,
+        param_type: str,
+        *,
+        label: str | None = None,
+        description: str | None = None,
+        value: Any = _MODEL_UNSET,
+        default_value: Any = _MODEL_UNSET,
+        min_value: float | None = None,
+        max_value: float | None = None,
+        step: float | None = None,
+        unit: str | None = None,
+        options: list[Any] | None = None,
+        min_date: str | None = None,
+        max_date: str | None = None,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Add a reactive ``appParameters`` control to the project.
+
+        Args:
+            param_id: Stable parameter identifier (referenced as ``{{id}}``).
+            param_type: ``"number"``, ``"select"``, ``"boolean"``,
+                ``"date-range"``, or ``"aoi"``.
+            label: Optional control label.
+            description: Optional helper caption.
+            value: Active parameter value.
+            default_value: Default/reset value.
+            min_value: Minimum bound for ``"number"`` parameters.
+            max_value: Maximum bound for ``"number"`` parameters.
+            step: Positive increment for ``"number"`` parameters.
+            unit: Unit suffix for ``"number"`` parameters.
+            options: Option list for ``"select"`` parameters.
+            min_date: Earliest ISO date for ``"date-range"`` parameters.
+            max_date: Latest ISO date for ``"date-range"`` parameters.
+            overwrite: Replace an existing parameter with the same id.
+
+        Returns:
+            The stored ``AppParameter`` dict.
+        """
+        result: dict[str, Any] = {}
+        self._update_project(
+            lambda p: result.update(
+                _authoring.add_app_parameter(
+                    p,
+                    param_id,
+                    param_type,
+                    label=label,
+                    description=description,
+                    value=value,
+                    default_value=default_value,
+                    min_value=min_value,
+                    max_value=max_value,
+                    step=step,
+                    unit=unit,
+                    options=options,
+                    min_date=min_date,
+                    max_date=max_date,
+                    overwrite=overwrite,
+                )
+            )
+        )
+        return result
+
+    def set_app_parameters(self, parameters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Replace the project's ``appParameters`` controls with a validated list."""
+        result: list[dict[str, Any]] = []
+        self._update_project(lambda p: result.extend(_authoring.set_app_parameters(p, parameters)))
+        return result
+
+    def remove_app_parameter(self, param_id: str) -> None:
+        """Remove a reactive ``appParameters`` control by id."""
+        self._update_project(lambda p: _authoring.remove_app_parameter(p, param_id))
+
+    def list_app_parameters(self) -> list[dict[str, Any]]:
+        """Return the project's ``appParameters`` controls."""
+        return _authoring.app_parameter_summary(self.project)

@@ -475,21 +475,111 @@ function ringArea(ring: Position[]): number {
   return total / 2;
 }
 
-/** Drop vertices that sit on a straight run (pixel-edge rings are axis-aligned). */
-function simplifyRing(ring: Position[]): Position[] {
-  const pts = ring.slice(0, -1);
-  const out: Position[] = [];
-  const n = pts.length;
+/**
+ * Split a closed grid-vertex trail into simple (non-self-touching) rings.
+ *
+ * Pinched holes (for example two diagonal holes or a hole touching an exterior
+ * corner) revisit a saddle vertex; peeling each loop at its repeated vertex
+ * preserves every directed edge and yields simple non-crossing cycles.
+ */
+function splitIntoSimpleRings(trail: number[]): number[][] {
+  const out: number[][] = [];
+  const stack: number[] = [];
+  const indexOf = new Map<number, number>();
+  for (let i = 0; i < trail.length - 1; i += 1) {
+    const v = trail[i];
+    const prevIdx = indexOf.get(v);
+    if (prevIdx !== undefined) {
+      const cycle = stack.slice(prevIdx);
+      cycle.push(v);
+      out.push(cycle);
+      for (let j = prevIdx + 1; j < stack.length; j += 1) {
+        indexOf.delete(stack[j]);
+      }
+      stack.length = prevIdx + 1;
+    } else {
+      indexOf.set(v, stack.length);
+      stack.push(v);
+    }
+  }
+  if (stack.length >= 3) {
+    stack.push(stack[0]);
+    out.push(stack);
+  }
+  return out;
+}
+
+/**
+ * Drop intermediate collinear vertices from a closed integer-grid ring.
+ *
+ * Used to shrink exterior shells before repeated hole containment scans without
+ * altering axis-aligned vertical edge crossings. Hole rings are kept unsimplified
+ * so `holeInteriorPoint` can step off a unit grid edge.
+ */
+function simplifyGridRing(ring: readonly number[], stride: number): number[] {
+  const n = ring.length - 1;
+  if (n < 4) return [...ring];
+  const out: number[] = [];
   for (let i = 0; i < n; i += 1) {
-    const prev = pts[(i - 1 + n) % n];
-    const cur = pts[i];
-    const next = pts[(i + 1) % n];
-    const collinear =
-      (prev[0] === cur[0] && cur[0] === next[0]) || (prev[1] === cur[1] && cur[1] === next[1]);
-    if (!collinear) out.push(cur);
+    const prev = ring[(i - 1 + n) % n];
+    const cur = ring[i];
+    const next = ring[(i + 1) % n];
+    const pr = Math.floor(prev / stride);
+    const pc = prev - pr * stride;
+    const cr = Math.floor(cur / stride);
+    const cc = cur - cr * stride;
+    const nr = Math.floor(next / stride);
+    const nc = next - nr * stride;
+    if ((pc === cc && cc === nc) || (pr === cr && cr === nr)) continue;
+    out.push(cur);
   }
   out.push(out[0]);
   return out;
+}
+
+/**
+ * Exact ray-casting test for a half-integer pixel-center point `(px, py)`
+ * against a closed axis-aligned integer-grid ring.
+ */
+function pointInGridRing(px: number, py: number, ring: readonly number[], stride: number): boolean {
+  let inside = false;
+  for (let i = 0; i + 1 < ring.length; i += 1) {
+    const v0 = ring[i];
+    const v1 = ring[i + 1];
+    const r0 = Math.floor(v0 / stride);
+    const c0 = v0 - r0 * stride;
+    const r1 = Math.floor(v1 / stride);
+    if (r0 !== r1 && r0 > py !== r1 > py && c0 > px) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/** Compute an exact half-integer point strictly inside a CW hole ring in grid space. */
+function holeInteriorPoint(ring: readonly number[], stride: number): [number, number] {
+  const v0 = ring[0];
+  const v1 = ring[1];
+  const r0 = Math.floor(v0 / stride);
+  const c0 = v0 - r0 * stride;
+  const r1 = Math.floor(v1 / stride);
+  const c1 = v1 - r1 * stride;
+  const dc = c1 - c0;
+  const dr = r1 - r0;
+  // Each boundary edge keeps the region pixel on its left in y-down space, so
+  // stepping half a pixel to the right lands on the center of an interior hole pixel.
+  return [(c0 + c1) / 2 - dr * 0.5, (r0 + r1) / 2 + dc * 0.5];
+}
+
+function geometryExteriorArea(geometry: Polygon | MultiPolygon): number {
+  if (geometry.type === "Polygon") {
+    return Math.abs(ringArea(geometry.coordinates[0]));
+  }
+  let total = 0;
+  for (const poly of geometry.coordinates) {
+    total += Math.abs(ringArea(poly[0]));
+  }
+  return total;
 }
 
 /**
@@ -584,7 +674,7 @@ export function polygonizeRaster(
     }
   }
 
-  const features: Feature<Polygon>[] = [];
+  const features: Feature<Polygon | MultiPolygon>[] = [];
   const toWorld = (v: number): Position => {
     const row = Math.floor(v / V);
     const col = v - row * V;
@@ -606,53 +696,132 @@ export function polygonizeRaster(
       else outgoing.set(e.from, [k]);
     });
     const used = new Uint8Array(list.length);
-    const rings: number[][] = [];
+    const simpleGridRings: number[][] = [];
     for (let start = 0; start < list.length; start += 1) {
       if (used[start]) continue;
-      const ring = [list[start].from];
+      const trail = [list[start].from];
       let k = start;
       while (!used[k]) {
         used[k] = 1;
         const e = list[k];
-        ring.push(e.to);
+        trail.push(e.to);
         const cands = (outgoing.get(e.to) ?? []).filter((j) => !used[j]);
         if (!cands.length) break;
         if (cands.length === 1) {
           k = cands[0];
           continue;
         }
-        // Saddle vertex: 8-connectivity crosses to the diagonal pixel (right
-        // turn), 4-connectivity keeps to the current pixel (left turn).
+        // Saddle vertex (four boundary edges meeting at a grid vertex): always
+        // take the left turn in y-down space (cross < 0) so we stay on the
+        // current pixel corner and never cross diagonally into a figure-8 shell.
+        // Any pinched hole trail that revisits a saddle vertex is peeled into
+        // simple rings by splitIntoSimpleRings below.
         const [dx, dy] = dir(e.from, e.to);
         const pick = cands.find((j) => {
           const [nx, ny] = dir(list[j].from, list[j].to);
-          const cross = dx * ny - dy * nx; // > 0: right turn in y-down space
-          return cross > 0;
+          const cross = dx * ny - dy * nx; // < 0: left turn in y-down space
+          return cross < 0;
         });
         k = pick ?? cands[0];
       }
-      rings.push(ring);
-    }
-    const worldRings = rings.map((ring) => simplifyRing(ring.map(toWorld)));
-    // In world (y-up) space the exterior is counter-clockwise (positive area).
-    let exteriorIndex = 0;
-    for (let i = 1; i < worldRings.length; i += 1) {
-      if (Math.abs(ringArea(worldRings[i])) > Math.abs(ringArea(worldRings[exteriorIndex]))) {
-        exteriorIndex = i;
+      for (const simple of splitIntoSimpleRings(trail)) {
+        simpleGridRings.push(simple);
       }
     }
-    const exterior = worldRings[exteriorIndex];
-    const holes = worldRings.filter((_, i) => i !== exteriorIndex);
+
+    // Classify simple rings by signed area in world (y-up) space:
+    // exterior shells are counter-clockwise (area > 0), holes are clockwise (area < 0).
+    const exteriors: {
+      gridRing: number[];
+      worldRing: Position[];
+      area: number;
+      minC: number;
+      maxC: number;
+      minR: number;
+      maxR: number;
+      holes: Position[][];
+    }[] = [];
+    const holes: { gridRing: number[]; worldRing: Position[] }[] = [];
+
+    for (const gridRing of simpleGridRings) {
+      const simplifiedGrid = simplifyGridRing(gridRing, V);
+      const worldRing = simplifiedGrid.map(toWorld);
+      const area = ringArea(worldRing);
+      if (area > 0) {
+        let minC = Infinity;
+        let maxC = -Infinity;
+        let minR = Infinity;
+        let maxR = -Infinity;
+        for (let i = 0; i < simplifiedGrid.length - 1; i += 1) {
+          const v = simplifiedGrid[i];
+          const r = Math.floor(v / V);
+          const c = v - r * V;
+          if (c < minC) minC = c;
+          if (c > maxC) maxC = c;
+          if (r < minR) minR = r;
+          if (r > maxR) maxR = r;
+        }
+        exteriors.push({
+          gridRing: simplifiedGrid,
+          worldRing,
+          area,
+          minC,
+          maxC,
+          minR,
+          maxR,
+          holes: [],
+        });
+      } else if (area < 0) {
+        // Keep unsimplified unit-edge grid ring so holeInteriorPoint steps onto an exact hole pixel.
+        holes.push({ gridRing, worldRing });
+      }
+    }
+
+    if (exteriors.length === 0) continue;
+
+    // Assign each hole to the smallest-area exterior shell that contains it
+    // (handles islands inside holes inside larger outer shells).
+    if (exteriors.length === 1) {
+      for (const hole of holes) {
+        exteriors[0].holes.push(hole.worldRing);
+      }
+    } else {
+      for (const hole of holes) {
+        const [px, py] = holeInteriorPoint(hole.gridRing, V);
+        let bestIdx = -1;
+        let bestArea = Infinity;
+        for (let i = 0; i < exteriors.length; i += 1) {
+          const ext = exteriors[i];
+          if (px < ext.minC || px > ext.maxC || py < ext.minR || py > ext.maxR) continue;
+          if (ext.area < bestArea && pointInGridRing(px, py, ext.gridRing, V)) {
+            bestIdx = i;
+            bestArea = ext.area;
+          }
+        }
+        if (bestIdx !== -1) {
+          exteriors[bestIdx].holes.push(hole.worldRing);
+        }
+      }
+      exteriors.sort((a, b) => b.area - a.area);
+    }
+
     const firstPixel = lab;
+    const geometry: Polygon | MultiPolygon =
+      exteriors.length === 1
+        ? { type: "Polygon", coordinates: [exteriors[0].worldRing, ...exteriors[0].holes] }
+        : {
+            type: "MultiPolygon",
+            coordinates: exteriors.map((ext) => [ext.worldRing, ...ext.holes]),
+          };
     features.push({
       type: "Feature",
       properties: { [field]: band[firstPixel] },
-      geometry: { type: "Polygon", coordinates: [exterior, ...holes] },
+      geometry,
     });
   }
   // Largest first (stable), matching the sidecar's draw-order fix (#3335).
   const sorted = features
-    .map((f, i) => ({ f, i, a: Math.abs(ringArea(f.geometry.coordinates[0])) }))
+    .map((f, i) => ({ f, i, a: geometryExteriorArea(f.geometry) }))
     .sort((x, y) => y.a - x.a || x.i - y.i)
     .map((x) => x.f);
   const member = crsMember(rasterEpsg(raster));

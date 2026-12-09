@@ -1,6 +1,7 @@
 //! Bounded buffering for native downloads whose callers supply a size limit.
 use std::io::Read;
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn read_limited_body(
     reader: impl Read,
     content_length: Option<u64>,
@@ -19,6 +20,34 @@ pub fn read_limited_body(
         .map_err(|error| format!("Could not read response body: {error}"))?;
     if bytes.len() as u64 > max_bytes {
         return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+/// Stream an async `reqwest::Response` body into memory while enforcing
+/// `max_bytes` both from `Content-Length` (if declared) and incrementally as
+/// chunks arrive (for chunked or inaccurate `Content-Length` responses).
+pub async fn read_limited_response_body(
+    mut response: reqwest::Response,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    let too_large = || format!("Response exceeds the {max_bytes}-byte download limit");
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes)
+    {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("Could not read response body: {error}"))?
+    {
+        if (chunk.len() as u64) > max_bytes.saturating_sub(bytes.len() as u64) {
+            return Err(too_large());
+        }
+        bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
 }

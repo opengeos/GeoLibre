@@ -531,11 +531,38 @@ let activePopupContainer: HTMLElement | null = null;
 let activePopupAnnotationId: string | null = null;
 let activePopupLngLat: maplibregl.LngLat | null = null;
 let activePopupMap: maplibregl.Map | null = null;
+let activePopupViewportSize: { width: number; height: number } | null = null;
+let activePopupResizeObserver: ResizeObserver | null = null;
+let activePopupLastStyle: { visible: boolean; left: number; top: number } | null = null;
+
+function measurePopupViewportSize(map: maplibregl.Map): { width: number; height: number } {
+  const container = map.getCanvasContainer();
+  const cw = container.clientWidth;
+  const ch = container.clientHeight;
+  if (cw > 0 && ch > 0) {
+    return { width: cw, height: ch };
+  }
+  const rect = container.getBoundingClientRect();
+  return {
+    width: cw || rect.width,
+    height: ch || rect.height,
+  };
+}
+
+function handlePopupViewportResize(): void {
+  activePopupViewportSize = null;
+  repositionElementPopup();
+}
 
 function closeElementPopup(): void {
+  if (activePopupResizeObserver) {
+    activePopupResizeObserver.disconnect();
+    activePopupResizeObserver = null;
+  }
   if (activePopupMap) {
     activePopupMap.off("move", repositionElementPopup);
     activePopupMap.off("render", repositionElementPopup);
+    activePopupMap.off("resize", handlePopupViewportResize);
     activePopupMap = null;
   }
   if (activePopupContainer) {
@@ -544,19 +571,19 @@ function closeElementPopup(): void {
   }
   activePopupAnnotationId = null;
   activePopupLngLat = null;
+  activePopupViewportSize = null;
+  activePopupLastStyle = null;
 }
 
 function computePopupPosition(
   map: maplibregl.Map,
   lngLat: maplibregl.LngLat,
+  viewportSize?: { width: number; height: number },
 ): { left: number; top: number } | null {
   const point = map.project(lngLat);
   if (!isValidProjectedPoint(point)) return null;
 
-  const container = map.getCanvasContainer();
-  const canvasRect = container.getBoundingClientRect();
-  const width = container.clientWidth || canvasRect.width;
-  const height = container.clientHeight || canvasRect.height;
+  const { width, height } = viewportSize ?? measurePopupViewportSize(map);
 
   if (width > 0 && (point.x < 0 || point.x > width)) return null;
   if (height > 0 && (point.y < 0 || point.y > height)) return null;
@@ -575,14 +602,28 @@ function computePopupPosition(
 function repositionElementPopup(): void {
   const map = activePopupMap ?? boundMap;
   if (!map || !activePopupContainer || !activePopupLngLat) return;
-  const pos = computePopupPosition(map, activePopupLngLat);
+  if (!activePopupViewportSize) {
+    activePopupViewportSize = measurePopupViewportSize(map);
+  }
+  const pos = computePopupPosition(map, activePopupLngLat, activePopupViewportSize);
   if (!pos) {
-    activePopupContainer.style.display = "none";
+    if (!activePopupLastStyle || activePopupLastStyle.visible) {
+      activePopupContainer.style.display = "none";
+      activePopupLastStyle = { visible: false, left: 0, top: 0 };
+    }
     return;
   }
-  activePopupContainer.style.display = "";
-  activePopupContainer.style.left = `${pos.left}px`;
-  activePopupContainer.style.top = `${pos.top}px`;
+  if (
+    !activePopupLastStyle ||
+    !activePopupLastStyle.visible ||
+    activePopupLastStyle.left !== pos.left ||
+    activePopupLastStyle.top !== pos.top
+  ) {
+    activePopupContainer.style.display = "";
+    activePopupContainer.style.left = `${pos.left}px`;
+    activePopupContainer.style.top = `${pos.top}px`;
+    activePopupLastStyle = { visible: true, left: pos.left, top: pos.top };
+  }
 }
 
 function showElementPopup(map: maplibregl.Map, lngLat: maplibregl.LngLat, feature: Feature): void {
@@ -597,7 +638,11 @@ function showElementPopup(map: maplibregl.Map, lngLat: maplibregl.LngLat, featur
   const rawImageUrl = typeof props.imageUrl === "string" ? props.imageUrl.trim() : "";
   const imageUrl = isSafePopupUrl(rawImageUrl, true) ? rawImageUrl : "";
 
-  const pos = computePopupPosition(map, lngLat);
+  activePopupViewportSize = measurePopupViewportSize(map);
+  const pos = computePopupPosition(map, lngLat, activePopupViewportSize);
+  activePopupLastStyle = pos
+    ? { visible: true, left: pos.left, top: pos.top }
+    : { visible: false, left: 0, top: 0 };
 
   const container = document.createElement("div");
   container.className = "geolibre-element-popup-card";
@@ -675,11 +720,28 @@ function showElementPopup(map: maplibregl.Map, lngLat: maplibregl.LngLat, featur
     container.appendChild(desc);
   }
 
-  map.getCanvasContainer().appendChild(container);
+  const canvasContainer = map.getCanvasContainer();
+  canvasContainer.appendChild(container);
   activePopupContainer = container;
   activePopupMap = map;
   map.on("move", repositionElementPopup);
   map.on("render", repositionElementPopup);
+  map.on("resize", handlePopupViewportResize);
+  if (typeof ResizeObserver !== "undefined") {
+    activePopupResizeObserver = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      if (entry && (entry.contentRect.width > 0 || entry.contentRect.height > 0)) {
+        activePopupViewportSize = {
+          width: entry.contentRect.width,
+          height: entry.contentRect.height,
+        };
+      } else {
+        activePopupViewportSize = null;
+      }
+      repositionElementPopup();
+    });
+    activePopupResizeObserver.observe(canvasContainer);
+  }
 }
 
 const activeImageMarkers = new Map<string, AnnotationMarker>();

@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
 import type { Feature, FeatureCollection } from "geojson";
-import { DEFAULT_LAYER_STYLE, setActiveEllipsoidId, type GeoLibreLayer } from "@geolibre/core";
+import {
+  DEFAULT_LAYER_STYLE,
+  clearVectorDatasets,
+  featureCollectionToGeoArrow,
+  registerVectorDataset,
+  setActiveEllipsoidId,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import {
   VECTOR_TOOLS,
   STATISTICS_TOOLS,
@@ -99,6 +106,7 @@ function installFakeWorker() {
 afterEach(() => {
   // A clean run parks its worker; drop it so the next test spawns its own.
   disposeVectorToolWorker();
+  clearVectorDatasets();
   if (originalWorker === undefined) delete (globalThis as { Worker?: typeof Worker }).Worker;
   else globalThis.Worker = originalWorker;
   setActiveEllipsoidId("earth");
@@ -270,6 +278,220 @@ describe("runAlgorithmInBackground", () => {
       assert.ok(direct.calls.some((call) => call[0] === "addResultLayer"));
     });
   }
+
+  for (const [id, parameters, expectsLayer] of [
+    ["getis-ord-gi", { field: "y", weightsType: "knn", k: 3 }, true],
+    ["average-nearest-neighbor", {}, false],
+    ["kernel-density", { bandwidth: 2, cellSize: 1 }, true],
+    [
+      "emerging-hot-spot",
+      { timeField: "ts", cellSize: 1, timeStep: 1, timeStepUnit: "days", confidence: "95" },
+      true,
+    ],
+    [
+      "composite-score",
+      {
+        fields: [
+          { field: "x", normalization: "min-max", weight: 1, direction: "higher" },
+          { field: "y", normalization: "rank", weight: 2, direction: "lower" },
+        ],
+        aggregation: "weighted-mean",
+        nullHandling: "drop",
+        scoreField: "idx",
+        scoreRange: "0-100",
+        keepComponents: true,
+      },
+      true,
+    ],
+  ] as const) {
+    it(`matches direct execution in the worker for newly offloaded statistics tool: ${id}`, async () => {
+      const tool = getStatisticsTool(id)!;
+      const sample = layer(
+        "stats-sample",
+        Array.from({ length: 20 }, (_, i) =>
+          point(i * 0.01, (i % 4) * 0.01, {
+            x: i + 1,
+            y: i < 10 ? 100 + i : 10 + (i % 3),
+            ts: `2025-01-${String((i % 5) + 1).padStart(2, "0")}`,
+          }),
+        ),
+      );
+      const params = { layer: sample.id, ...parameters };
+      const direct = recordingContext(params, [sample]);
+      await tool.run(direct.ctx);
+      installFakeWorker();
+      const background = recordingContext(params, [sample]);
+      await runAlgorithmInBackground(tool, background.ctx);
+      assert.deepEqual(background.calls, direct.calls);
+      assert.equal(spawned, 1);
+      assert.equal(
+        direct.calls.some((call) => call[0] === "addResultLayer"),
+        expectsLayer,
+      );
+    });
+  }
+
+  for (const [id, parameters, expectsLayer] of [
+    ["global-morans-i", { field: "y", weightsType: "knn", k: 3, permutations: 99 }, false],
+    ["local-morans-i", { field: "y", weightsType: "knn", k: 3, permutations: 99 }, true],
+  ] as const) {
+    it(`matches direct permutation statistics execution in the worker: ${id}`, async () => {
+      const tool = getStatisticsTool(id)!;
+      const sample = layer(
+        "moran-sample",
+        Array.from({ length: 16 }, (_, i) =>
+          point(i * 0.01, (i % 2) * 0.01, { y: i < 8 ? 100 + i : 5 + i }),
+        ),
+      );
+      const params = { layer: sample.id, ...parameters };
+      const originalRandom = Math.random;
+      const makePrng = () => {
+        let state = 123456789;
+        return () => {
+          state = (1664525 * state + 1013904223) >>> 0;
+          return state / 0x100000000;
+        };
+      };
+      try {
+        Math.random = makePrng();
+        const direct = recordingContext(params, [sample]);
+        await tool.run(direct.ctx);
+        installFakeWorker();
+        Math.random = makePrng();
+        const background = recordingContext(params, [sample]);
+        await runAlgorithmInBackground(tool, background.ctx);
+        assert.deepEqual(background.calls, direct.calls);
+        assert.equal(spawned, 1);
+        assert.equal(
+          direct.calls.some((call) => call[0] === "addResultLayer"),
+          expectsLayer,
+        );
+      } finally {
+        Math.random = originalRandom;
+      }
+    });
+  }
+
+  it("transfers GeoArrowBatch layers (inline and datasetId) in one message without GeoJSON chunking", async () => {
+    const fc: FeatureCollection = {
+      type: "FeatureCollection",
+      features: Array.from({ length: 24 }, (_, i) =>
+        point(i * 0.01, (i % 4) * 0.01, { x: i + 1, y: 2 * i + (i % 5) }),
+      ),
+    };
+    const batch = featureCollectionToGeoArrow(fc, { columnar: true })!;
+    const datasetId = registerVectorDataset(batch);
+    const geojsonLayer = layer("src", fc.features);
+    const geoarrowLayer: GeoLibreLayer = {
+      ...geojsonLayer,
+      geojson: undefined,
+      datasetId,
+    };
+
+    const tool = getStatisticsTool("getis-ord-gi")!;
+    const params = { layer: "src", field: "y", weightsType: "knn", k: 3 };
+    const direct = recordingContext(params, [geojsonLayer]);
+    await tool.run(direct.ctx);
+
+    installFakeWorker();
+    const background = recordingContext(params, [geoarrowLayer]);
+    await runAlgorithmInBackground(tool, background.ctx);
+
+    assert.deepEqual(background.calls, direct.calls);
+    assert.equal(spawned, 1);
+    assert.equal(
+      toWorker.filter((message) => message.type === "layer-features").length,
+      0,
+      "GeoArrowBatch layers should not send chunked GeoJSON layer-features messages",
+    );
+    const layerMsg = toWorker.find((message) => message.type === "layer");
+    assert.ok(layerMsg && layerMsg.type === "layer");
+    assert.ok(layerMsg.layer.geoarrow);
+    assert.equal(layerMsg.layer.geojson, undefined);
+    // Caller's typed arrays must remain intact (not detached by transfer).
+    assert.equal(batch.coordinates.length, 24 * 2);
+  });
+
+  it("runs polygon overlays on GeoArrowBatch layers in the worker matching GeoJSON direct runs", async () => {
+    const polyBatch = featureCollectionToGeoArrow(POLYS.geojson!, { columnar: true })!;
+    const clipBatch = featureCollectionToGeoArrow(CLIP.geojson!, { columnar: true })!;
+    const arrowLayers: GeoLibreLayer[] = [
+      { ...POLYS, geojson: undefined, geoarrow: polyBatch },
+      { ...CLIP, geojson: undefined, geoarrow: clipBatch },
+    ];
+    for (const toolId of ["clip", "intersection", "difference", "union"]) {
+      const tool = getVectorTool(toolId)!;
+      const params = { layer: "polys", overlay: "clip" };
+      const direct = recordingContext(params, [POLYS, CLIP]);
+      await tool.run(direct.ctx);
+      installFakeWorker();
+      toWorker = [];
+      const background = recordingContext(params, arrowLayers);
+      await runAlgorithmInBackground(tool, background.ctx);
+      assert.deepEqual(background.calls, direct.calls, toolId);
+      assert.equal(
+        toWorker.filter((m) => m.type === "layer-features").length,
+        0,
+        `${toolId} should send GeoArrowBatch without GeoJSON feature chunks`,
+      );
+      disposeVectorToolWorker();
+    }
+  });
+
+  it("keeps merge-layers working for hybrid and GeoArrow-only layers in the worker", async () => {
+    const mergeTool = getVectorTool("merge-layers")!;
+    const ptsBatch = featureCollectionToGeoArrow(POINTS.geojson!, { columnar: true })!;
+    const hybridLayer: GeoLibreLayer = { ...POINTS, geoarrow: ptsBatch };
+    const batchOnlyLayer: GeoLibreLayer = { ...POINTS, geojson: undefined, geoarrow: ptsBatch };
+    const params = { layers: ["pts", "pts2"], addSourceField: true };
+
+    const direct = recordingContext(params, [POINTS, POINTS_2]);
+    await mergeTool.run(direct.ctx);
+
+    installFakeWorker();
+    const fromHybrid = recordingContext(params, [hybridLayer, POINTS_2]);
+    await runAlgorithmInBackground(mergeTool, fromHybrid.ctx);
+    assert.deepEqual(fromHybrid.calls, direct.calls);
+
+    const fromBatchOnly = recordingContext(params, [batchOnlyLayer, POINTS_2]);
+    await runAlgorithmInBackground(mergeTool, fromBatchOnly.ctx);
+    assert.deepEqual(fromBatchOnly.calls, direct.calls);
+  });
+
+  it("preserves mixed 2D/3D coordinates when a hybrid layer has both GeoJSON and GeoArrow", async () => {
+    const mixedFc: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { kind: "two" },
+          geometry: { type: "Point", coordinates: [1, 2] },
+        },
+        {
+          type: "Feature",
+          properties: { kind: "three" },
+          geometry: { type: "Point", coordinates: [3, 4, 5] },
+        },
+      ],
+    };
+    const mixedBatch = featureCollectionToGeoArrow(mixedFc, { columnar: true })!;
+    const hybridMixed: GeoLibreLayer = {
+      ...layer("mixed", mixedFc.features),
+      geoarrow: mixedBatch,
+    };
+    const selectTool = getVectorTool("select-by-value")!;
+    const params = { layer: "mixed", field: "kind", operator: "eq", value: "two" };
+
+    const direct = recordingContext(params, [hybridMixed]);
+    await selectTool.run(direct.ctx);
+
+    installFakeWorker();
+    const workerRun = recordingContext(params, [hybridMixed]);
+    await runAlgorithmInBackground(selectTool, workerRun.ctx);
+    assert.deepEqual(workerRun.calls, direct.calls);
+    const added = workerRun.calls.find((c) => c[0] === "addResultLayer")?.[2] as FeatureCollection;
+    assert.deepEqual(added.features[0].geometry, { type: "Point", coordinates: [1, 2] });
+  });
   // A small street grid with ids, one-way-free, and a turn table that
   // prohibits one turn, so the worker run exercises the turn-rule path too.
   const streets = layer(
@@ -741,26 +963,33 @@ describe("WORKER_VECTOR_TOOL_IDS", () => {
     assert.deepEqual([...WORKER_VECTOR_TOOL_IDS].sort(), [
       "aggregate",
       "attribute-join",
+      "average-nearest-neighbor",
       "bounding-box",
       "buffer",
       "cell-sectors",
       "centroids",
       "clip",
+      "composite-score",
       "convex-hull",
       "dbscan",
       "decode-polyline",
       "detect-stops",
       "difference",
       "dissolve",
+      "emerging-hot-spot",
       "encode-polyline",
       "explode",
       "extract-vertices",
+      "getis-ord-gi",
+      "global-morans-i",
       "grid",
       "gwr",
       "hdbscan",
       "intersection",
+      "kernel-density",
       "kriging-diagnostics",
       "local-closest-facility",
+      "local-morans-i",
       "local-service-area",
       "local-shortest-path",
       "merge-layers",

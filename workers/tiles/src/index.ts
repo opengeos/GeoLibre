@@ -15,10 +15,16 @@ import {
 } from "./earthdata";
 import { handleCatalogRoute } from "./routes/catalogs";
 import { handleCctvRoute } from "./routes/cctv";
+import { coalesceStreamedResponse } from "./routes/coalesce";
 import { handleLiveFeedRoute } from "./routes/live-feeds";
 import { handleOverpass, OVERPASS_PATH } from "./routes/overpass";
 import { handlePmtilesRange, PMTILES_PATH } from "./routes/pmtiles";
-import { CORS_HEADERS, isAllowedProxyOrigin, OVERPASS_CORS_HEADERS } from "./routes/shared";
+import {
+  canonicalCacheKey,
+  CORS_HEADERS,
+  isAllowedProxyOrigin,
+  OVERPASS_CORS_HEADERS,
+} from "./routes/shared";
 
 /** Allowlisted OpenPlanetaryMap tile datasets -> their upstream base URL. */
 const DATASETS: Record<string, string> = {
@@ -66,41 +72,63 @@ async function handleOpmTile(
     return new Response("Not Found", { status: 404, headers: CORS_HEADERS });
   }
 
+  const cacheKey = canonicalCacheKey(request);
   const cache = typeof caches === "undefined" ? null : caches.default;
   if (cache) {
-    const cached = await cache.match(request);
+    const cached = await cache.match(cacheKey);
     if (cached) return cached;
   }
 
   const upstream = `${base}/${z}/${x}/${y}.png`;
-  let originResponse: Response;
-  try {
-    originResponse = await fetchAllowlistedUpstream(upstream, {
-      cf: { cacheEverything: true, cacheTtl: 86400 },
-    });
-  } catch {
-    return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
-  }
+  return coalesceStreamedResponse(
+    `opm:${dataset}/${z}/${x}/${y}`,
+    async (signal) => {
+      let originResponse: Response;
+      try {
+        originResponse = await fetchAllowlistedUpstream(upstream, {
+          cf: { cacheEverything: true, cacheTtl: 86400 },
+          signal,
+        });
+      } catch {
+        return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
+      }
 
-  const headers = new Headers(CORS_HEADERS);
-  headers.set("content-type", originResponse.headers.get("content-type") ?? "image/png");
-  headers.set("cache-control", originResponse.ok ? CACHE_CONTROL : NEGATIVE_CACHE_CONTROL);
+      const headers = new Headers(CORS_HEADERS);
+      headers.set("content-type", originResponse.headers.get("content-type") ?? "image/png");
+      headers.set("cache-control", originResponse.ok ? CACHE_CONTROL : NEGATIVE_CACHE_CONTROL);
 
-  const response = new Response(originResponse.body, {
-    status: originResponse.status,
-    headers,
-  });
-  if (cache && originResponse.status < 500 && originResponse.status !== 429) {
-    ctx.waitUntil(cache.put(request, response.clone()));
-  }
-  return response;
+      return new Response(originResponse.body, {
+        status: originResponse.status,
+        headers,
+      });
+    },
+    {
+      onBuffered(response) {
+        if (cache && response.status < 500 && response.status !== 429) {
+          ctx.waitUntil?.(cache.put(cacheKey, response));
+        }
+      },
+      onStreamError: () => new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS }),
+    },
+  );
 }
 
-function rateLimitGroup(pathname: string): string | null {
+export function rateLimitGroup(pathname: string): string | null {
   if (pathname === OVERPASS_PATH) return "overpass";
   if (pathname.startsWith("/firms/viirs/")) return "firms";
   if (pathname === "/github-raw") return "github-raw";
   if (pathname === EARTHDATA_DOWNLOAD_PATH) return "earthdata";
+  if (
+    pathname.startsWith("/celestrak/") ||
+    pathname === "/launch-library/recent" ||
+    pathname === "/opensky/states" ||
+    pathname === "/adsb-lol/military" ||
+    pathname.startsWith("/adsbdb/aircraft/") ||
+    pathname.startsWith("/transit/vehicles/")
+  ) {
+    return "live-feeds";
+  }
+  if (pathname.startsWith("/cctv/")) return "cctv";
   return null;
 }
 
