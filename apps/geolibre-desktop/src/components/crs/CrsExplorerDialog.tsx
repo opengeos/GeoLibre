@@ -446,18 +446,18 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
                 aria-label={t("crsExplorer.listLabel")}
                 className="relative h-[min(24rem,45dvh)] overflow-y-auto rounded-md border"
               >
-              {virtualized ? (
-                <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
-                  {virtualizer.getVirtualItems().map((item) =>
-                    renderRow(records[item.index], item.index, {
-                      height: item.size,
-                      transform: `translateY(${item.start}px)`,
-                    }),
-                  )}
-                </div>
-              ) : (
-                records.map((row, index) => renderRow(row, index))
-              )}
+                {virtualized ? (
+                  <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
+                    {virtualizer.getVirtualItems().map((item) =>
+                      renderRow(records[item.index], item.index, {
+                        height: item.size,
+                        transform: `translateY(${item.start}px)`,
+                      }),
+                    )}
+                  </div>
+                ) : (
+                  records.map((row, index) => renderRow(row, index))
+                )}
               </div>
             )}
           </div>
@@ -528,11 +528,7 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
                         : "crsExplorer.addFavoriteShort",
                     )}
                   </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => apply(selected)}
-                  >
+                  <Button type="button" size="sm" onClick={() => apply(selected)}>
                     {t("crsExplorer.use", { id: selected.id })}
                   </Button>
                 </div>

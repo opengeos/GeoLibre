@@ -165,7 +165,8 @@ export function CrsField(props: CrsFieldProps): ReactElement {
       : undefined;
   // These fields store a bare number and their consumers reject `EPSG:3116`, so a name for
   // prefixed text would hide that it will fail.
-  const bareNumberOnly = (valueFormat === "code" || valueFormat === "wkid") && !/^\s*\d+\s*$/.test(value);
+  const bareNumberOnly =
+    (valueFormat === "code" || valueFormat === "wkid") && !/^\s*\d+\s*$/.test(value);
   const label = bareNumberOnly
     ? null
     : known
