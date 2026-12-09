@@ -74,7 +74,8 @@ describe("CRS favorites", () => {
   });
 
   it("keeps only MAX_CRS_FAVORITES on write and on read", () => {
-    for (let code = 1000; code < 1000 + MAX_CRS_FAVORITES + 5; code += 1) toggleCrsFavorite(`EPSG:${code}`);
+    for (let code = 1000; code < 1000 + MAX_CRS_FAVORITES + 5; code += 1)
+      toggleCrsFavorite(`EPSG:${code}`);
     assert.equal(readCrsFavorites().length, MAX_CRS_FAVORITES);
     const many = Array.from({ length: MAX_CRS_FAVORITES + 50 }, (_, i) => `EPSG:${1000 + i}`);
     fakeWindow().localStorage.setItem(CRS_FAVORITES_STORAGE_KEY, JSON.stringify(many));
