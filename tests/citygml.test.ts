@@ -398,6 +398,17 @@ describe("parseCityGml", () => {
       parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof") + generated)).themes,
       undefined,
     );
+    // Nor is a texture whose rings the file doesn't hold.
+    const lost = `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>lost</app:theme>
+      <app:surfaceDataMember><app:ParameterizedTexture><app:imageURI>a.png</app:imageURI>
+      <app:target uri="#roof"><app:TexCoordList>
+      <app:textureCoordinates ring="#nowhere">0 0 1 0 1 1 0 0</app:textureCoordinates>
+      </app:TexCoordList></app:target></app:ParameterizedTexture>
+      </app:surfaceDataMember></app:Appearance></app:appearanceMember>`;
+    assert.equal(
+      parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof") + lost)).themes,
+      undefined,
+    );
     // One theme is not a choice.
     assert.equal(
       parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof"))).themes,

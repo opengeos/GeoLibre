@@ -760,6 +760,19 @@ function drawableImage(element: Element): string | undefined {
   return childText(element, "imageURI") || undefined;
 }
 
+/** Whether a texture draws: it has an image and gives some ring of the file its coordinates. */
+function drawableTexture(element: Element, byId: ReadonlyMap<string, Element>): boolean {
+  if (drawableImage(element) === undefined) return false;
+  const rings = new Map<Element, RingTexture>();
+  const stack = [element];
+  while (stack.length && rings.size === 0) {
+    const part = stack.pop()!;
+    if (nameOf(part) === "TexCoordList") readTexCoordList(part, 0, byId, rings);
+    else for (const child of childrenOf(part)) stack.push(child);
+  }
+  return rings.size > 0;
+}
+
 /** Whether surface data draws something: a theme without any is no choice. */
 function drawsSomething(
   kind: string,
@@ -767,7 +780,7 @@ function drawsSomething(
   byId: ReadonlyMap<string, Element>,
 ): boolean {
   if (kind === "X3DMaterial") return drawableMaterial(element, byId) !== null;
-  return kind === "ParameterizedTexture" && drawableImage(element) !== undefined;
+  return kind === "ParameterizedTexture" && drawableTexture(element, byId);
 }
 
 /** Whether surface data is for back faces only, which aren't drawn. */
@@ -836,7 +849,7 @@ function readTextures(
   const indices = new Map<string, number>();
   const skins = new Map<Element, RingTexture>();
   const found = data.get("ParameterizedTexture") ?? [];
-  const wanted = chosen ?? found.find((item) => drawableImage(item.element))?.theme;
+  const wanted = chosen ?? found.find((item) => drawableTexture(item.element, byId))?.theme;
   for (const { theme, element } of found) {
     const image = drawableImage(element);
     if (theme !== wanted || !image) continue;
