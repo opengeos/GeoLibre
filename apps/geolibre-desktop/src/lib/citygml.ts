@@ -11,8 +11,8 @@
  * property names (`lod2Solid` is 2). A face takes the diffuse color of the
  * `X3DMaterial` that targets it or the nearest geometry holding it, from the
  * file's first material theme, and the texture a `ParameterizedTexture` of the
- * first texture theme gives its rings; both from the theme asked for instead. An implicit geometry is its prototype placed
- * by its matrix at its reference point. A geometry given by a link (`xlink:href`)
+ * first texture theme gives its rings, or from the theme asked for instead.
+ * An implicit geometry is its prototype placed by its matrix at its reference point. A geometry given by a link (`xlink:href`)
  * to one in the same file is read where the link stands, unless its object
  * already has it at that level.
  *
@@ -704,7 +704,7 @@ function surfaceData(
       continue;
     }
     const theme = children.find((child) => nameOf(child) === "theme")?.textContent?.trim() ?? "";
-    if (theme) themes.add(theme);
+    themes.add(theme);
     for (const member of children) {
       const href = attributeOf(member, "href");
       const linked = href?.startsWith("#") ? byId.get(href.slice(1)) : undefined;
@@ -868,7 +868,8 @@ function firstSrsName(root: Element): string | undefined {
  * Read a CityGML document.
  *
  * @param source - The document.
- * @param theme - The appearance theme to draw, one of the model's `themes`; the
+ * @param theme - The appearance theme to draw, one of the model's `themes` ("" for
+ *   an appearance without one); the
  *   first theme of materials and of textures when omitted.
  * @returns The city model, in the document's coordinates and axis order.
  * @throws {CityJsonError} When the text is not a CityGML 1.0, 2.0 or 3.0 model.

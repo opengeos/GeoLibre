@@ -52,7 +52,8 @@ export function CityJsonSource() {
   const [lod, setLod] = useState("");
   const [materials, setMaterials] = useState(true);
   const [textures, setTextures] = useState(true);
-  // "" is the file's own choice: the first theme of its materials and of its textures.
+  // "" is the file's own choice (the first theme of its materials and of its textures);
+  // else the place of the theme in the model's `themes`, whose unnamed one is "".
   const [theme, setTheme] = useState("");
   // True from choosing a file until it is read: it can take seconds.
   const [reading, setReading] = useState(false);
@@ -82,7 +83,10 @@ export function CityJsonSource() {
     try {
       // The read blocks the page: let it paint "Reading…" and the disabled buttons first.
       await new Promise((resolve) => setTimeout(resolve, 50));
-      const read = await readRaw(selectedFile.raw, value || undefined);
+      const read = await readRaw(
+        selectedFile.raw,
+        value === "" ? undefined : selectedFile.model.themes?.[Number(value)],
+      );
       setSelectedFile({ ...selectedFile, ...read });
     } catch (error) {
       // The model on hand is still the previous theme's.
@@ -367,9 +371,9 @@ export function CityJsonSource() {
               onChange={(event) => void handleThemeChange(event.target.value)}
             >
               <option value="">{t("addData.cityjson.themeDefault")}</option>
-              {selectedFile.model.themes.map((item) => (
-                <option key={item} value={item}>
-                  {item}
+              {selectedFile.model.themes.map((item, index) => (
+                <option key={item} value={String(index)}>
+                  {item || t("addData.cityjson.themeUnnamed")}
                 </option>
               ))}
             </Select>

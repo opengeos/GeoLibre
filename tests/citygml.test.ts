@@ -353,6 +353,15 @@ describe("parseCityGml", () => {
     assert.deepEqual(parseCityGml(text).objects[0].geometries[0].faces[0].color, [255, 0, 0, 255]);
     // A theme the file lacks colors nothing.
     assert.equal(parseCityGml(text, "none").objects[0].geometries[0].faces[0].color, null);
+    // An appearance without a theme is a choice of its own.
+    const unnamed = model(
+      BUILDING + material("", "1 0 0", "roof") + material("winter", "0 0 1", "wall"),
+    );
+    const colorOf = (theme?: string) =>
+      parseCityGml(unnamed, theme).objects[0].geometries[0].faces[0].color;
+    assert.deepEqual(parseCityGml(unnamed).themes, ["", "winter"]);
+    assert.deepEqual(colorOf(""), [255, 0, 0, 255]);
+    assert.equal(colorOf("winter"), null);
     // One theme is not a choice.
     assert.equal(
       parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof"))).themes,
