@@ -168,7 +168,9 @@ describe("CrsExplorerDialog", () => {
     const { chosen, openChanges } = renderDialog({ constraint: { authorities: ["EPSG"] } });
     type("esri:102100");
     fireEvent.keyDown(search(), { key: "Enter" });
-    assert.deepEqual(chosen, []);
+    // A second Enter must not pick a fuzzy row either.
+    fireEvent.keyDown(search(), { key: "Enter" });
+    assert.equal(chosen.length, 0);
     assert.deepEqual(openChanges, []);
   });
 

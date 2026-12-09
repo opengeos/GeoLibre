@@ -237,7 +237,8 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
       const typed = parseCrsId(query);
       const direct = typed && registry ? crsRecordFor(registry, query) : undefined;
       if (direct && crsFieldAccepts(direct, constraint)) apply(direct);
-      else activate(records[safeActive]);
+      // A complete id the field refuses must not fall through to a fuzzy row.
+      else if (!typed) activate(records[safeActive]);
     }
   };
 
@@ -320,11 +321,7 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className="max-w-5xl"
-        aria-describedby={undefined}
-        onCloseAutoFocus={props.onCloseAutoFocus}
-      >
+      <DialogContent className="max-w-5xl" onCloseAutoFocus={props.onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{t("crsExplorer.description")}</DialogDescription>

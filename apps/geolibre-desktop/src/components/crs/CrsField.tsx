@@ -76,7 +76,8 @@ export function CrsExplorerButton(props: CrsExplorerButtonProps): ReactElement {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
-  const center = useAppStore((state) => state.mapView.center);
+  // Read when the window opens, not subscribed: the centre changes on every map move.
+  const center = useAppStore.getState().mapView.center;
   return (
     <>
       <Button

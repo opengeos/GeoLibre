@@ -1255,7 +1255,8 @@ and the document records that version. `--source <file>` reads another
   `**/crs-registry-*.js`; the generated JSON is about 690 KB. After changing
   chunking, build and check that `dist/sw.js` does not list those chunks.
 - **It is loaded on demand** (`loadCrsRegistry` in `lib/crs-registry.ts`), the
-  first time the explorer opens, and stays out of the startup bundle. Do not
+  first time the explorer opens or a table list needs system names (`useCrsRegistry`),
+  and stays out of the startup bundle. Do not
   import it statically.
 
 ## Shared dependency ranges
