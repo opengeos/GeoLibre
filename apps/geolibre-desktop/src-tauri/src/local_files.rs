@@ -5,9 +5,11 @@
 
 use crate::fs_util;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 use tauri::Manager;
 use tauri_plugin_fs::FsExt;
 
@@ -279,8 +281,72 @@ fn write_local_geojson_file_bounded(
     Ok(())
 }
 
+struct GeoJsonWriteQueueGuard {
+    key: String,
+    permit: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Drop for GeoJsonWriteQueueGuard {
+    fn drop(&mut self) {
+        // Drop the owned mutex guard first so its Arc refcount drops before
+        // checking whether any waiter still holds the per-path mutex.
+        drop(self.permit.take());
+        if let Some(map) = geojson_write_locks().lock().ok().as_deref_mut() {
+            if map
+                .get(&self.key)
+                .is_some_and(|weak| weak.strong_count() == 0)
+            {
+                map.remove(&self.key);
+            }
+        }
+    }
+}
+
+fn geojson_write_locks() -> &'static StdMutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>> {
+    static LOCKS: OnceLock<StdMutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> =
+        OnceLock::new();
+    LOCKS.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+fn geojson_write_lock_key(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    #[cfg(windows)]
+    {
+        normalized.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        normalized
+    }
+}
+
+/// Acquire a per-path FIFO lock in invocation order before dispatching the
+/// blocking GeoJSON write, so an earlier save can never overwrite a later save.
+async fn lock_geojson_write_path(path: &str) -> GeoJsonWriteQueueGuard {
+    let key = geojson_write_lock_key(path);
+    let mutex = {
+        let mut map = geojson_write_locks()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+            existing
+        } else {
+            let fresh = Arc::new(tokio::sync::Mutex::new(()));
+            map.insert(key.clone(), Arc::downgrade(&fresh));
+            fresh
+        }
+    };
+    let permit = mutex.lock_owned().await;
+    GeoJsonWriteQueueGuard {
+        key,
+        permit: Some(permit),
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn write_local_geojson_file(path: String, contents: String) -> Result<(), String> {
+    let _write_guard = lock_geojson_write_path(&path).await;
     tauri::async_runtime::spawn_blocking(move || {
         write_local_geojson_file_bounded(&path, &contents, MAX_LOCAL_GEOJSON_WRITE_BYTES)
     })
@@ -818,5 +884,46 @@ mod tests {
             .err()
             .expect("combined sibling bytes over total limit must fail");
         assert!(total_err.contains("size limit"), "{total_err}");
+    }
+
+    #[tokio::test]
+    async fn write_local_geojson_file_preserves_invocation_order_and_releases_on_error() {
+        let dir = crate::test_support::ScratchDir::new("geojson-write-order");
+        let target = dir.path().join("ordered.geojson");
+        let initial = r#"{"type":"FeatureCollection","features":[]}"#;
+        fs::write(&target, initial).unwrap();
+        let path = target.to_string_lossy().into_owned();
+
+        // Hold the per-path lock as if write A is currently executing, queue
+        // write B (invalid, must release lock on failure) and write C (valid)
+        // in order, then release A.
+        let guard_a = super::lock_geojson_write_path(&path).await;
+        let path_b = path.clone();
+        let path_c = path.clone();
+        let valid_c = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"seq":3},"geometry":null}]}"#;
+
+        let task_b = tokio::spawn(async move {
+            write_local_geojson_file(path_b, r#"{"not":"geojson"}"#.to_string()).await
+        });
+        tokio::task::yield_now().await;
+        let task_c =
+            tokio::spawn(
+                async move { write_local_geojson_file(path_c, valid_c.to_string()).await },
+            );
+        tokio::task::yield_now().await;
+
+        // Release write A so queued B runs (and fails), followed by C (succeeds).
+        drop(guard_a);
+
+        assert!(task_b.await.unwrap().is_err());
+        task_c.await.unwrap().unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), valid_c);
+        assert!(
+            !super::geojson_write_locks()
+                .lock()
+                .unwrap()
+                .contains_key(&super::geojson_write_lock_key(&path)),
+            "per-path write lock entry should be released after all saves finish"
+        );
     }
 }

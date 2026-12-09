@@ -181,7 +181,8 @@ fn install_external_plugin_archive_to_dir(
     fs::create_dir_all(plugins_dir)
         .map_err(|error| format!("Could not create plugins directory: {error}"))?;
 
-    let destination = plugins_dir.join(plugin_archive_file_name(&plugin_id));
+    let archive_name = plugin_archive_file_name(&plugin_id);
+    let destination = plugins_dir.join(&archive_name);
 
     // Reinstalling from a file already inside the plugins directory (e.g. the
     // user re-selects the installed copy) would otherwise truncate the source
@@ -204,7 +205,51 @@ fn install_external_plugin_archive_to_dir(
         .map_err(|error| format!("Could not install plugin archive: {error}"))?;
     }
 
+    // If an earlier version stored this plugin under the legacy filename
+    // mapping (for example `CON.zip` before reserved device-name prefixing or
+    // `trailing..zip` before trailing-dot stripping), remove the stale file
+    // only after the new install succeeds and its manifest confirms the same ID.
+    let legacy_name = legacy_plugin_archive_file_name(&plugin_id);
+    if legacy_name != archive_name {
+        cleanup_legacy_plugin_archive(plugins_dir, &destination, &legacy_name, &plugin_id);
+    }
+
     Ok(plugin_id)
+}
+
+#[cfg(not(feature = "mas"))]
+fn cleanup_legacy_plugin_archive(
+    plugins_dir: &Path,
+    destination: &Path,
+    legacy_name: &str,
+    expected_plugin_id: &str,
+) {
+    let legacy_path = plugins_dir.join(legacy_name);
+    let Ok(canonical_dir) = fs::canonicalize(plugins_dir) else {
+        return;
+    };
+    let Ok(canonical_legacy) = fs::canonicalize(&legacy_path) else {
+        return;
+    };
+    if !canonical_legacy.starts_with(&canonical_dir)
+        || !canonical_legacy.is_file()
+        || !is_zip_path(&canonical_legacy)
+    {
+        return;
+    }
+    if destination
+        .canonicalize()
+        .ok()
+        .is_some_and(|canonical_dest| canonical_dest == canonical_legacy)
+    {
+        return;
+    }
+    let label = canonical_legacy.to_string_lossy().into_owned();
+    if let Ok(bundle) = load_external_plugin_archive(&canonical_legacy, &label) {
+        if bundle.manifest.id == expected_plugin_id {
+            let _ = fs::remove_file(&canonical_legacy);
+        }
+    }
 }
 
 #[cfg(not(feature = "mas"))]
@@ -397,6 +442,34 @@ fn uninstall_external_plugin_archive_blocking(
         plugins_dir: plugins_dir_str,
         error: None,
     })
+}
+
+/// Previous `<id>.zip` mapping before trailing-dot trimming and Windows
+/// reserved device-name prefixing, used to clean up superseded archives on
+/// reinstall.
+#[cfg(not(feature = "mas"))]
+fn legacy_plugin_archive_file_name(id: &str) -> String {
+    let sanitized: String = id
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric()
+                || character == '-'
+                || character == '_'
+                || character == '.'
+            {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = sanitized.trim_start_matches('.');
+    let safe = if trimmed.is_empty() {
+        "plugin"
+    } else {
+        trimmed
+    };
+    format!("{safe}.zip")
 }
 
 /// Build a filesystem-safe `<id>.zip` name for an installed plugin archive.
@@ -1274,6 +1347,73 @@ mod tests {
         super::install_external_plugin_archive_to_dir(&installed.to_string_lossy(), &plugins_dir)
             .unwrap();
         assert_eq!(fs::read(&installed).unwrap(), v2_bytes);
+    }
+
+    #[cfg(all(unix, not(feature = "mas")))]
+    #[test]
+    fn reinstall_removes_matching_legacy_archive_and_preserves_unrelated_or_failed() {
+        let root = crate::test_support::ScratchDir::new("plugin-legacy-cleanup");
+        let staging_dir = root.path().join("incoming");
+        let plugins_dir = root.path().join("plugins");
+        fs::create_dir_all(&staging_dir).unwrap();
+        fs::create_dir_all(&plugins_dir).unwrap();
+
+        let make_plugin_zip = |id: &str, version: &str| {
+            let manifest = format!(
+                r#"{{"id":"{id}","name":"Plugin","version":"{version}","entry":"index.js"}}"#
+            );
+            zip_with_contents(&[
+                ("plugin.json", manifest.as_bytes()),
+                ("index.js", b"export default {};"),
+            ])
+        };
+
+        // 1. Legacy archive with matching ID `CON` is removed after v2 installs.
+        let legacy_con = plugins_dir.join("CON.zip");
+        fs::write(&legacy_con, make_plugin_zip("CON", "1.0.0")).unwrap();
+
+        // A failed install must preserve the legacy archive.
+        let broken_zip = staging_dir.join("broken.zip");
+        fs::write(&broken_zip, b"not a zip").unwrap();
+        assert!(super::install_external_plugin_archive_to_dir(
+            &broken_zip.to_string_lossy(),
+            &plugins_dir,
+        )
+        .is_err());
+        assert!(legacy_con.exists());
+
+        let con_v2 = staging_dir.join("con-v2.zip");
+        let con_v2_bytes = make_plugin_zip("CON", "2.0.0");
+        fs::write(&con_v2, &con_v2_bytes).unwrap();
+        super::install_external_plugin_archive_to_dir(&con_v2.to_string_lossy(), &plugins_dir)
+            .unwrap();
+        assert_eq!(
+            fs::read(plugins_dir.join("_CON.zip")).unwrap(),
+            con_v2_bytes
+        );
+        assert!(
+            !legacy_con.exists(),
+            "legacy CON.zip with matching plugin ID must be removed"
+        );
+
+        // 2. Legacy filename holding a different plugin ID is preserved.
+        let legacy_trailing = plugins_dir.join("trailing..zip");
+        let other_bytes = make_plugin_zip("different-id", "1.0.0");
+        fs::write(&legacy_trailing, &other_bytes).unwrap();
+        let trailing_v2 = staging_dir.join("trailing-v2.zip");
+        let trailing_v2_bytes = make_plugin_zip("trailing.", "2.0.0");
+        fs::write(&trailing_v2, &trailing_v2_bytes).unwrap();
+        super::install_external_plugin_archive_to_dir(&trailing_v2.to_string_lossy(), &plugins_dir)
+            .unwrap();
+        assert_eq!(
+            fs::read(plugins_dir.join("trailing.zip")).unwrap(),
+            trailing_v2_bytes
+        );
+        assert_eq!(
+            fs::read(&legacy_trailing).unwrap(),
+            other_bytes,
+            "legacy archive with a different manifest ID must be preserved"
+        );
     }
 
     #[cfg(all(unix, not(feature = "mas")))]

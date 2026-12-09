@@ -40,6 +40,11 @@ const MARTIN_RELEASE_BASE_URL: &str = "https://github.com/maplibre/martin/releas
 /// Pinned SHA-256 digests for the official `maplibre/martin` release assets at
 /// [`MARTIN_VERSION`]. Bump alongside `MARTIN_VERSION` from the official GitHub
 /// release asset digests.
+///
+/// Upstream `martin-v1.10.1` no longer publishes an `x86_64-apple-darwin` asset
+/// (only `aarch64-apple-darwin`, Linux `x86_64`/`aarch64` musl, and Windows
+/// `x86_64`), so Intel macOS intentionally returns an unsupported-platform error
+/// here instead of attempting a doomed 404 download.
 #[cfg(not(feature = "mas"))]
 const MARTIN_RELEASE_SHA256: &[(&str, &str)] = &[
     (
