@@ -590,10 +590,16 @@ Response: `204`.
   (tightened to the organization's `adminReauthSeconds` for organization
   administrators); stale or unattested credentials receive `401
   {"error":"reauthentication_required"}` with `WWW-Authenticate: Bearer
-  error="insufficient_user_authentication", max_age="<seconds>"`.
+  error="insufficient_user_authentication", max_age="<seconds>"`. OIDC SSO
+  sessions whose identity provider omitted `auth_time` must complete step-up
+  re-authentication via `/oauth/authorize?max_age=<seconds>` so the provider
+  attests `auth_time`. Trusted-proxy sign-ins do not carry an attested
+  authentication timestamp and therefore cannot mutate local TOTP MFA state.
 - `POST /api/account/mfa/totp/enroll` returns `503` when `GEOLIBRE_SECRET_KEYS`
   is required but not configured. Stored TOTP secrets are encrypted at rest with
-  Fernet under `GEOLIBRE_SECRET_KEYS`.
+  Fernet under `GEOLIBRE_SECRET_KEYS`, except on loopback development servers
+  that explicitly opt out with `GEOLIBRE_ALLOW_PLAINTEXT_SECRETS=1` and no key
+  configured (see "The secret encryption key" above).
 
 ### Organization identity provider
 

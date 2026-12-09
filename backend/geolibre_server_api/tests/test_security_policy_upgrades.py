@@ -745,16 +745,42 @@ def test_bounded_attempt_tracker_preserves_live_lockouts_under_spray():
         assert len(tracker._attempts) <= 10
     assert tracker.reserve(target) is None
 
-    # Releasing a 10th attempt (e.g., right password on attempt 10) restores non-locked state.
+    # Releasing a 10th attempt when _attempts is full preserves all 9 prior failures.
     other = ("other-proj", "203.0.113.5")
     for _ in range(9):
         assert tracker.reserve(other) is not None
     tenth = tracker.reserve(other)
     assert tenth is not None
     assert other in tracker._locked
+    # Fill every slot in _attempts while the 10th check is in flight.
+    for idx in range(15):
+        assert tracker.reserve((f"fill-{idx}", f"198.51.100.{idx}")) is not None
+    assert len(tracker._attempts) == 10
     tracker.release(other, tenth)
     assert other not in tracker._locked
+    assert other in tracker._attempts
     assert len(tracker._attempts[other]) == 9
+
+    # When _locked itself is full of live lockouts, new lock transitions fail
+    # closed without evicting any existing live lockout.
+    tight = BoundedAttemptTracker(
+        max_failures=2,
+        window_seconds=300.0,
+        max_keys=5,
+        max_locked_keys=2,
+        clock=lambda: now_value,
+    )
+    for k in (("p", "1"), ("p", "2")):
+        assert tight.reserve(k) is not None
+        assert tight.reserve(k) is not None
+    # Key ("p", "3") can make its 1st attempt, fails closed on reaching lock threshold,
+    # and live lockouts ("p", "1") / ("p", "2") stay locked.
+    assert tight.reserve(("p", "3")) is not None
+    assert tight.reserve(("p", "3")) is None
+    assert tight.reserve(("p", "1")) is None
+    assert tight.reserve(("p", "2")) is None
+    # Unrelated 1st-attempt keys remain unaffected.
+    assert tight.reserve(("p", "4")) is not None
 
 
 def test_mfa_mutations_reject_unattested_sso_and_proxy_sessions(
@@ -950,6 +976,51 @@ def test_reencrypt_stored_secrets_does_not_overwrite_concurrent_totp_update(tmp_
     finally:
         event.remove(engine, "before_cursor_execute", _inject_concurrent_write)
         writer_engine.dispose()
+        engine.dispose()
+
+
+def test_reencrypt_stored_secrets_raises_when_cas_retries_exhausted(tmp_path, monkeypatch):
+    from geolibre_server_api.account_lifecycle import AccountMfaTotp
+    from geolibre_server_api.secret_crypto import reencrypt_stored_secrets
+
+    db_url = f"sqlite:///{tmp_path / 'cas-exhaust.db'}"
+    clock = _Clock()
+    app = create_app(db_url, public_url=PUBLIC_URL, clock=clock.now)
+    with TestClient(app, base_url=PUBLIC_URL) as client:
+        token = account(client, "alice")
+        _enroll_and_confirm_mfa(client, auth(token), clock)
+    app.state.engine.dispose()
+
+    new_key = Fernet.generate_key().decode()
+    monkeypatch.setenv("GEOLIBRE_SECRET_KEYS", f"{new_key},{TEST_SECRET_KEY}")
+
+    class _LosingCasConnection:
+        def __init__(self, inner):
+            self._inner = inner
+            self.updates = 0
+
+        def execute(self, stmt, *args, **kwargs):
+            if getattr(stmt, "is_update", False):
+                self.updates += 1
+                return type("Res", (), {"rowcount": 0})()
+            return self._inner.execute(stmt, *args, **kwargs)
+
+        def scalar(self, stmt, *args, **kwargs):
+            return f"PLAINSECRET{self.updates}"
+
+    engine = create_engine(db_url)
+    try:
+        with engine.begin() as connection:
+            proxy = _LosingCasConnection(connection)
+            with pytest.raises(SecretKeyError, match="concurrent updates prevented rotating"):
+                reencrypt_stored_secrets(
+                    proxy,
+                    AccountMfaTotp.__table__,
+                    AccountMfaTotp.__table__.c.secret_b32,
+                    pk_column=AccountMfaTotp.__table__.c.account_id,
+                )
+            assert proxy.updates == 3
+    finally:
         engine.dispose()
 
 

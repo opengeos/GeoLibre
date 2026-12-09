@@ -207,9 +207,42 @@ def upgrade_sqlite_schema(bind) -> None:
             existing = {column["name"] for column in inspector.get_columns(table_name)}
             for column_name, column_type in columns:
                 if column_name not in existing:
-                    connection.execute(
-                        text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}")
-                    )
+                    if (
+                        table_name == "oauth_authorization_codes"
+                        and column_name == "requested_max_age"
+                    ):
+                        # Explicitly begin a SQLite transaction when none is active so
+                        # adding the column and invalidating pre-upgrade pending
+                        # consent interactions commit or roll back atomically.
+                        driver_conn = connection.connection.driver_connection
+                        started_tx = False
+                        try:
+                            if not getattr(driver_conn, "in_transaction", False):
+                                connection.exec_driver_sql("BEGIN")
+                                started_tx = True
+                            connection.execute(
+                                text(
+                                    f"ALTER TABLE {table_name} "
+                                    f"ADD COLUMN {column_name} {column_type}"
+                                )
+                            )
+                            connection.execute(
+                                text(
+                                    "UPDATE oauth_authorization_codes "
+                                    "SET consumed_at = CAST(strftime('%s', 'now') AS INTEGER) "
+                                    "WHERE approved_at IS NULL AND consumed_at IS NULL"
+                                )
+                            )
+                            if started_tx:
+                                connection.exec_driver_sql("COMMIT")
+                        except Exception:
+                            if started_tx:
+                                connection.exec_driver_sql("ROLLBACK")
+                            raise
+                    else:
+                        connection.execute(
+                            text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}")
+                        )
             if table_name == "projects" and "organization_id" not in existing:
                 connection.execute(
                     text(
@@ -219,16 +252,6 @@ def upgrade_sqlite_schema(bind) -> None:
                 )
             if table_name == "projects" and "created_by_id" not in existing:
                 connection.execute(text("UPDATE projects SET created_by_id = owner_id"))
-            if table_name == "oauth_authorization_codes" and "requested_max_age" not in existing:
-                # Invalidate pending pre-upgrade consent interactions so none can
-                # resume without their original requested_max_age constraint.
-                connection.execute(
-                    text(
-                        "UPDATE oauth_authorization_codes "
-                        "SET consumed_at = CAST(strftime('%s', 'now') AS INTEGER) "
-                        "WHERE approved_at IS NULL AND consumed_at IS NULL"
-                    )
-                )
         if "projects" in tables:
             connection.execute(
                 text(

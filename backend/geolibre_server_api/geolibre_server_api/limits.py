@@ -215,8 +215,10 @@ class BoundedAttemptTracker:
     Non-locked keys (fewer than ``max_failures`` attempts inside
     ``window_seconds``) live in ``_attempts`` (bounded by ``max_keys``). Once a
     key reaches ``max_failures`` attempts it moves to ``_locked`` (bounded by
-    ``max_locked_keys``) so spraying unrelated keys into ``_attempts`` can
-    neither reset live lockouts nor block unrelated legitimate projects.
+    ``max_locked_keys``). Spraying unrelated low-failure keys into ``_attempts``
+    neither resets live lockouts nor blocks unrelated projects; if ``_locked``
+    itself saturates with unexpired lockouts, new lock transitions fail closed
+    (returning ``None``) instead of evicting any live lockout.
     """
 
     def __init__(
@@ -259,7 +261,13 @@ class BoundedAttemptTracker:
 
             updated = [*recent, stamp]
             if len(updated) >= self._max_failures:
-                self._store_locked(key, updated, cutoff)
+                if not self._store_locked(key, updated, cutoff):
+                    # Preserve the pre-existing failures without evicting any live lockout.
+                    if recent:
+                        if len(self._attempts) >= self._max_keys:
+                            self._evict_attempts(cutoff)
+                        self._attempts[key] = recent
+                    return None
             else:
                 if len(self._attempts) >= self._max_keys:
                     self._evict_attempts(cutoff)
@@ -284,11 +292,12 @@ class BoundedAttemptTracker:
                     del self._locked[key]
                 elif len(locked) < self._max_failures:
                     del self._locked[key]
-                    if len(self._attempts) < self._max_keys:
-                        self._attempts[key] = locked
+                    if len(self._attempts) >= self._max_keys:
+                        self._evict_attempts(self._clock() - self._window_seconds)
+                    self._attempts[key] = locked
 
-    def _store_locked(self, key: tuple[str, str], stamps: list[float], cutoff: float) -> None:
-        """Record a locked key without evicting live lockouts unless _locked is full."""
+    def _store_locked(self, key: tuple[str, str], stamps: list[float], cutoff: float) -> bool:
+        """Record a locked key, failing closed if _locked is full of live lockouts."""
         if key not in self._locked and len(self._locked) >= self._max_locked_keys:
             expired = [
                 other
@@ -298,9 +307,9 @@ class BoundedAttemptTracker:
             for other in expired:
                 del self._locked[other]
             if len(self._locked) >= self._max_locked_keys:
-                soonest = min(self._locked, key=lambda k: self._locked[k][0])
-                del self._locked[soonest]
+                return False
         self._locked[key] = stamps
+        return True
 
     def _evict_attempts(self, cutoff: float) -> None:
         """Drop expired non-locked entries first, then oldest low-count entries."""

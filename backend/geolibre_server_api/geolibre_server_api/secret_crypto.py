@@ -309,6 +309,11 @@ def reencrypt_stored_secrets(connection: Connection, table, column, pk_column=No
                 rewritten += 1
                 break
             value = connection.scalar(select(type_coerce(column, Text)).where(key_col == row_id))
+        else:
+            raise SecretKeyError(
+                f"concurrent updates prevented rotating {table.name} row {row_id!r}; "
+                "retry startup or migration once concurrent writers settle"
+            )
     if rewritten:
         logger.info("encrypted or re-keyed %d stored secret(s)", rewritten)
     return rewritten

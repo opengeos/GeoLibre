@@ -139,20 +139,35 @@ def upgrade() -> None:
 
     if inspector.has_table("oauth_authorization_codes"):
         if "requested_max_age" not in _column_names(inspector, "oauth_authorization_codes"):
-            op.add_column(
-                "oauth_authorization_codes",
-                sa.Column("requested_max_age", sa.Integer(), nullable=True),
+            # On SQLite, explicitly open a driver transaction when none is active
+            # so adding requested_max_age and invalidating pre-upgrade pending
+            # consent interactions commit or roll back atomically.
+            driver_conn = (
+                bind.connection.driver_connection if bind.dialect.name == "sqlite" else None
             )
-            # Invalidate pending pre-upgrade consent interactions so none can
-            # resume without their original requested_max_age constraint.
-            bind.execute(
-                sa.text(
-                    "UPDATE oauth_authorization_codes "
-                    "SET consumed_at = :now_ts "
-                    "WHERE approved_at IS NULL AND consumed_at IS NULL"
-                ),
-                {"now_ts": int(time.time())},
-            )
+            started_tx = False
+            try:
+                if driver_conn is not None and not getattr(driver_conn, "in_transaction", False):
+                    bind.exec_driver_sql("BEGIN")
+                    started_tx = True
+                op.add_column(
+                    "oauth_authorization_codes",
+                    sa.Column("requested_max_age", sa.Integer(), nullable=True),
+                )
+                bind.execute(
+                    sa.text(
+                        "UPDATE oauth_authorization_codes "
+                        "SET consumed_at = :now_ts "
+                        "WHERE approved_at IS NULL AND consumed_at IS NULL"
+                    ),
+                    {"now_ts": int(time.time())},
+                )
+                if started_tx:
+                    bind.exec_driver_sql("COMMIT")
+            except Exception:
+                if started_tx:
+                    bind.exec_driver_sql("ROLLBACK")
+                raise
 
     if not has_mfa_table:
         return
