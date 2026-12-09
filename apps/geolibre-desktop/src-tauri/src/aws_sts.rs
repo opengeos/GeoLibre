@@ -18,6 +18,7 @@ const STS_VERSION: &str = "2011-06-15";
 const ROLE_SESSION_SECONDS: u32 = 3600;
 const METADATA_TIMEOUT_MS: u64 = 1500;
 const STS_TIMEOUT_SECS: u64 = 20;
+const MAX_METADATA_BODY_BYTES: u64 = 1024 * 1024;
 
 /// Credentials as the STS and metadata endpoints return them.
 #[derive(Debug, Clone, PartialEq)]
@@ -453,18 +454,35 @@ fn instance_metadata_credentials() -> Result<RoleCredentials, String> {
     }
     let base = env_value("AWS_EC2_METADATA_SERVICE_ENDPOINT")
         .unwrap_or_else(|| "http://169.254.169.254".to_string());
+    instance_metadata_credentials_from(&base)
+}
+
+fn instance_metadata_credentials_from(base: &str) -> Result<RoleCredentials, String> {
     let base = base.trim_end_matches('/');
     let client = http_client(Duration::from_millis(METADATA_TIMEOUT_MS))?;
     let not_on_ec2 = |_| {
         "No EC2 instance metadata service answered; GeoLibre is not running on EC2.".to_string()
     };
-    let token = client
+    let token_response = client
         .put(format!("{base}/latest/api/token"))
         .header("x-aws-ec2-metadata-token-ttl-seconds", "21600")
         .send()
-        .map_err(not_on_ec2)?
-        .text()
-        .map_err(|error| error.to_string())?;
+        .map_err(not_on_ec2)?;
+    if !token_response.status().is_success() {
+        return Err(format!(
+            "The instance metadata service refused the IMDSv2 token request ({}).",
+            token_response.status()
+        ));
+    }
+    let token_len = token_response.content_length();
+    let token_bytes =
+        crate::http_body::read_limited_body(token_response, token_len, MAX_METADATA_BODY_BYTES)?;
+    let token = String::from_utf8(token_bytes)
+        .map_err(|error| format!("IMDSv2 token is not valid UTF-8: {error}"))?;
+    let token = token.trim().to_string();
+    if token.is_empty() {
+        return Err("The instance metadata service returned an empty IMDSv2 token.".to_string());
+    }
     let get = |path: &str| -> Result<String, String> {
         let response = client
             .get(format!("{base}{path}"))
@@ -477,7 +495,11 @@ fn instance_metadata_credentials() -> Result<RoleCredentials, String> {
                 response.status()
             ));
         }
-        response.text().map_err(|error| error.to_string())
+        let content_length = response.content_length();
+        let bytes =
+            crate::http_body::read_limited_body(response, content_length, MAX_METADATA_BODY_BYTES)?;
+        String::from_utf8(bytes)
+            .map_err(|error| format!("Metadata response is not valid UTF-8: {error}"))
     };
     let roles = get("/latest/meta-data/iam/security-credentials/")?;
     let role = roles
@@ -653,5 +675,84 @@ mod tests {
         assert!(session_name(None).starts_with("geolibre-"));
         assert_eq!(uri_encode("a b/+="), "a%20b%2F%2B%3D");
         assert!(validate_region("evil.com/x#").is_err());
+    }
+
+    #[test]
+    fn imdsv2_rejects_non_2xx_token_response_before_fetching_credentials() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_server = Arc::clone(&hits);
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                hits_server.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let response =
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden";
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+
+        let err = instance_metadata_credentials_from(&format!("http://{addr}")).unwrap_err();
+        server.join().unwrap();
+        assert!(err.contains("403"), "{err}");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "must not issue follow-up metadata GET after failed IMDSv2 token fetch"
+        );
+    }
+
+    #[test]
+    fn imdsv2_accepts_2xx_token_and_parses_role_credentials() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let responses = [
+                ("PUT /latest/api/token", "200 OK", "imds-token-123"),
+                (
+                    "GET /latest/meta-data/iam/security-credentials/",
+                    "200 OK",
+                    "GeoLibreRole\n",
+                ),
+                (
+                    "GET /latest/meta-data/iam/security-credentials/GeoLibreRole",
+                    "200 OK",
+                    r#"{"AccessKeyId":"ASIA123","SecretAccessKey":"SECRET","Token":"TOK","Expiration":"2026-01-01T00:00:00Z"}"#,
+                ),
+            ];
+            for (expected_prefix, status, body) in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(
+                    req.starts_with(expected_prefix),
+                    "expected {expected_prefix}, got {req}"
+                );
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let creds = instance_metadata_credentials_from(&format!("http://{addr}")).unwrap();
+        server.join().unwrap();
+        assert_eq!(creds.access_key_id, "ASIA123");
+        assert_eq!(creds.secret_access_key, "SECRET");
+        assert_eq!(creds.session_token.as_deref(), Some("TOK"));
     }
 }

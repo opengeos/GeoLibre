@@ -570,21 +570,97 @@ fn credentials_from_process_output(
 }
 
 #[cfg(not(feature = "mas"))]
-fn run_process(mut command: std::process::Command) -> Result<Vec<u8>, String> {
-    let output = command
+const CREDENTIAL_PROCESS_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(not(feature = "mas"))]
+const MAX_CREDENTIAL_PROCESS_OUTPUT_BYTES: u64 = 1024 * 1024;
+#[cfg(not(feature = "mas"))]
+const CREDENTIAL_PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+#[cfg(not(feature = "mas"))]
+fn read_bounded_pipe<R: std::io::Read + Send + 'static>(
+    stream: R,
+) -> std::thread::JoinHandle<Result<Vec<u8>, String>> {
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        let mut buf = Vec::new();
+        stream
+            .take(MAX_CREDENTIAL_PROCESS_OUTPUT_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|error| error.to_string())?;
+        if buf.len() as u64 > MAX_CREDENTIAL_PROCESS_OUTPUT_BYTES {
+            return Err(format!(
+                "process output exceeded the {MAX_CREDENTIAL_PROCESS_OUTPUT_BYTES}-byte limit"
+            ));
+        }
+        Ok(buf)
+    })
+}
+
+#[cfg(not(feature = "mas"))]
+fn run_process_with_timeout(
+    mut command: std::process::Command,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
+    crate::child_process::hide_console_window(&mut command);
+    let mut child = command
         .stdin(std::process::Stdio::null())
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+
+    let stdout_handle = child.stdout.take().map(read_bounded_pipe);
+    let stderr_handle = child.stderr.take().map(read_bounded_pipe);
+
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("timed out after {}ms", timeout.as_millis().max(1)));
+                }
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                std::thread::sleep(remaining.min(CREDENTIAL_PROCESS_POLL_INTERVAL));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error.to_string());
+            }
+        }
+    };
+
+    let stdout = match stdout_handle {
+        Some(handle) => handle
+            .join()
+            .map_err(|_| "credential process stdout reader panicked".to_string())??,
+        None => Vec::new(),
+    };
+    let stderr = match stderr_handle {
+        Some(handle) => handle
+            .join()
+            .map_err(|_| "credential process stderr reader panicked".to_string())??,
+        None => Vec::new(),
+    };
+
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr);
         let message = stderr.trim();
         return Err(if message.is_empty() {
-            format!("exited with {}", output.status)
+            format!("exited with {status}")
         } else {
             message.chars().take(500).collect()
         });
     }
-    Ok(output.stdout)
+    Ok(stdout)
+}
+
+#[cfg(not(feature = "mas"))]
+fn run_process(command: std::process::Command) -> Result<Vec<u8>, String> {
+    run_process_with_timeout(command, CREDENTIAL_PROCESS_TIMEOUT)
 }
 
 /// Runs a profile's `credential_process` through the platform shell, as the
@@ -1407,5 +1483,24 @@ aws_session_token=token-scratch
         assert!(validate_region("us-east-1").is_ok());
         assert!(validate_region("evil.com/x").is_err());
         assert!(validate_region("").is_err());
+    }
+
+    #[cfg(all(unix, not(feature = "mas")))]
+    #[test]
+    fn credential_process_enforces_timeout_and_captures_output() {
+        let mut ok_cmd = std::process::Command::new("sh");
+        ok_cmd.args(["-c", "printf '{\"ok\":true}'"]);
+        let out = run_process_with_timeout(ok_cmd, Duration::from_secs(5)).unwrap();
+        assert_eq!(out, br#"{"ok":true}"#);
+
+        let mut fail_cmd = std::process::Command::new("sh");
+        fail_cmd.args(["-c", "echo 'denied' >&2; exit 2"]);
+        let err = run_process_with_timeout(fail_cmd, Duration::from_secs(5)).unwrap_err();
+        assert!(err.contains("denied"), "{err}");
+
+        let mut slow_cmd = std::process::Command::new("sh");
+        slow_cmd.args(["-c", "sleep 10"]);
+        let err = run_process_with_timeout(slow_cmd, Duration::from_millis(80)).unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
     }
 }

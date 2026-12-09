@@ -140,12 +140,25 @@ fn install_external_plugin_archive_blocking(
     app: &tauri::AppHandle,
     source_path: String,
 ) -> Result<String, String> {
-    if !is_safe_absolute_path(&source_path) {
+    let plugins_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("Could not resolve app data directory: {error}"))?
+        .join("plugins");
+    install_external_plugin_archive_to_dir(&source_path, &plugins_dir)
+}
+
+#[cfg(not(feature = "mas"))]
+fn install_external_plugin_archive_to_dir(
+    source_path: &str,
+    plugins_dir: &Path,
+) -> Result<String, String> {
+    if !is_safe_absolute_path(source_path) {
         return Err(format!(
             "Refusing to install \"{source_path}\": plugin path must be an absolute local path"
         ));
     }
-    let source = PathBuf::from(&source_path);
+    let source = PathBuf::from(source_path);
     if !is_zip_path(&source) {
         return Err("Plugin file must be a .zip archive".to_string());
     }
@@ -162,15 +175,10 @@ fn install_external_plugin_archive_blocking(
     // Validate the archive up front by loading it the same way the startup scan
     // does; this rejects a malformed manifest, a missing/oversized entry, or an
     // unsafe asset path before any file is written.
-    let bundle = load_external_plugin_archive(&canonical_source, &source_path)?;
+    let bundle = load_external_plugin_archive(&canonical_source, source_path)?;
     let plugin_id = bundle.manifest.id;
 
-    let plugins_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("Could not resolve app data directory: {error}"))?
-        .join("plugins");
-    fs::create_dir_all(&plugins_dir)
+    fs::create_dir_all(plugins_dir)
         .map_err(|error| format!("Could not create plugins directory: {error}"))?;
 
     let destination = plugins_dir.join(plugin_archive_file_name(&plugin_id));
@@ -183,8 +191,17 @@ fn install_external_plugin_archive_blocking(
         .ok()
         .is_some_and(|to| canonical_source == to);
     if !same_file {
-        fs::copy(&canonical_source, &destination)
-            .map_err(|error| format!("Could not install plugin archive: {error}"))?;
+        crate::fs_util::copy_file_atomic(
+            &canonical_source,
+            &destination,
+            crate::fs_util::AtomicWriteOptions {
+                create_parents: false,
+                owner_only_unix: true,
+                sync: true,
+                preserve_permissions: None,
+            },
+        )
+        .map_err(|error| format!("Could not install plugin archive: {error}"))?;
     }
 
     Ok(plugin_id)
@@ -405,13 +422,14 @@ fn plugin_archive_file_name(id: &str) -> String {
             }
         })
         .collect();
-    let trimmed = sanitized.trim_start_matches('.');
-    let safe = if trimmed.is_empty() {
-        "plugin"
-    } else {
-        trimmed
-    };
-    format!("{safe}.zip")
+    let trimmed = sanitized.trim_start_matches('.').trim_end_matches('.');
+    if trimmed.is_empty() {
+        return "plugin.zip".to_string();
+    }
+    if crate::fs_util::is_windows_reserved_device_name(trimmed) {
+        return format!("_{trimmed}.zip");
+    }
+    format!("{trimmed}.zip")
 }
 
 #[cfg(not(feature = "mas"))]
@@ -1068,7 +1086,7 @@ mod tests {
             "geolibre-read-asset-dir-test-{}",
             std::process::id()
         ));
-        fs::create_dir_all(&dir.join("assets")).unwrap();
+        fs::create_dir_all(dir.join("assets")).unwrap();
         fs::write(dir.join("assets/conn.json"), b"{\"host\":\"db\"}").unwrap();
         let bytes = read_directory_plugin_asset_bytes(&dir, "assets/conn.json").unwrap();
         assert_eq!(bytes, b"{\"host\":\"db\"}");
@@ -1209,6 +1227,53 @@ mod tests {
         assert_eq!(plugin_archive_file_name("..hidden"), "hidden.zip");
         // A name that sanitizes away entirely falls back to a fixed stem.
         assert_eq!(plugin_archive_file_name("..."), "plugin.zip");
+        // Windows reserved device names are prefixed so `<id>.zip` stays valid.
+        assert_eq!(plugin_archive_file_name("CON"), "_CON.zip");
+        assert_eq!(plugin_archive_file_name("nul.v1"), "_nul.v1.zip");
+        assert_eq!(plugin_archive_file_name("COM3"), "_COM3.zip");
+        assert_eq!(plugin_archive_file_name("lpt9.ext"), "_lpt9.ext.zip");
+        assert_eq!(plugin_archive_file_name("trailing."), "trailing.zip");
+    }
+
+    #[cfg(not(feature = "mas"))]
+    #[test]
+    fn installs_plugin_archive_atomically_and_replaces_existing() {
+        let root = crate::test_support::ScratchDir::new("plugin-atomic-install");
+        let staging_dir = root.path().join("incoming");
+        let plugins_dir = root.path().join("plugins");
+        fs::create_dir_all(&staging_dir).unwrap();
+
+        let make_plugin_zip = |version: &str| {
+            let manifest = format!(
+                r#"{{"id":"demo-plugin","name":"Demo","version":"{version}","entry":"index.js"}}"#
+            );
+            zip_with_contents(&[
+                ("plugin.json", manifest.as_bytes()),
+                ("index.js", b"export default {};"),
+            ])
+        };
+
+        let v1 = staging_dir.join("demo-v1.zip");
+        let v1_bytes = make_plugin_zip("1.0.0");
+        fs::write(&v1, &v1_bytes).unwrap();
+        let id = super::install_external_plugin_archive_to_dir(&v1.to_string_lossy(), &plugins_dir)
+            .unwrap();
+        assert_eq!(id, "demo-plugin");
+        let installed = plugins_dir.join("demo-plugin.zip");
+        assert_eq!(fs::read(&installed).unwrap(), v1_bytes);
+        assert_eq!(fs::read_dir(&plugins_dir).unwrap().count(), 1);
+
+        let v2 = staging_dir.join("demo-v2.zip");
+        let v2_bytes = make_plugin_zip("2.0.0");
+        fs::write(&v2, &v2_bytes).unwrap();
+        super::install_external_plugin_archive_to_dir(&v2.to_string_lossy(), &plugins_dir).unwrap();
+        assert_eq!(fs::read(&installed).unwrap(), v2_bytes);
+        assert_eq!(fs::read_dir(&plugins_dir).unwrap().count(), 1);
+
+        // Reinstalling from the already-installed path is a safe no-op.
+        super::install_external_plugin_archive_to_dir(&installed.to_string_lossy(), &plugins_dir)
+            .unwrap();
+        assert_eq!(fs::read(&installed).unwrap(), v2_bytes);
     }
 
     #[cfg(all(unix, not(feature = "mas")))]

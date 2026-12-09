@@ -10,6 +10,8 @@ use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 
 const OPEN_PROJECT_FILES_EVENT: &str = "open-project-files";
+/// Maximum bytes `read_project_file` will read into memory over the IPC bridge.
+const MAX_PROJECT_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Default)]
 pub(crate) struct PendingProjectPaths(pub(crate) Mutex<VecDeque<String>>);
@@ -146,24 +148,7 @@ pub(crate) fn take_pending_project_paths(
 /// real project. Byte-oriented like `is_allowed_local_vector_path` so Windows
 /// paths behave the same on any host.
 pub(crate) fn is_allowed_project_path(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    let is_separator = |byte: u8| byte == b'/' || byte == b'\\';
-
-    // Reject UNC paths ("\\server\share" and "//server/share").
-    if bytes.len() >= 2 && is_separator(bytes[0]) && is_separator(bytes[1]) {
-        return false;
-    }
-
-    let is_posix_absolute = bytes.first() == Some(&b'/');
-    let is_windows_drive = bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && is_separator(bytes[2]);
-    if !is_posix_absolute && !is_windows_drive {
-        return false;
-    }
-
-    if path.split(['/', '\\']).any(|segment| segment == "..") {
+    if !crate::local_files::is_safe_absolute_path(path) {
         return false;
     }
 
@@ -171,9 +156,8 @@ pub(crate) fn is_allowed_project_path(path: &str) -> bool {
     lower.ends_with(".geolibre") || lower.ends_with(".geolibre.json")
 }
 
-#[tauri::command]
-pub(crate) fn read_project_file(path: String) -> Result<String, String> {
-    if !is_allowed_project_path(&path) {
+fn read_project_file_bounded(path: &str, max_bytes: u64) -> Result<String, String> {
+    if !is_allowed_project_path(path) {
         return Err(format!(
             "Refusing to read \"{path}\": a project file must be an absolute local path whose name ends in .geolibre or .geolibre.json"
         ));
@@ -184,7 +168,7 @@ pub(crate) fn read_project_file(path: String) -> Result<String, String> {
     // extension is re-checked (not the full guard): `canonicalize` yields a
     // `\\?\C:\…` verbatim path on Windows, which the UNC check would reject.
     let canonical =
-        fs::canonicalize(&path).map_err(|error| format!("Could not read project file: {error}"))?;
+        fs::canonicalize(path).map_err(|error| format!("Could not read project file: {error}"))?;
     let resolved_raw = canonical.to_string_lossy();
     if crate::local_files::is_unc_resolved_path(&resolved_raw) {
         return Err(format!(
@@ -202,7 +186,17 @@ pub(crate) fn read_project_file(path: String) -> Result<String, String> {
     if !meta.is_file() {
         return Err(format!("Refusing to read \"{path}\": not a regular file"));
     }
-    fs::read_to_string(&canonical).map_err(|error| format!("Could not read project file: {error}"))
+    crate::fs_util::read_to_string_bounded(&canonical, max_bytes)
+        .map_err(|error| format!("Could not read project file: {error}"))
+}
+
+#[tauri::command]
+pub(crate) async fn read_project_file(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read_project_file_bounded(&path, MAX_PROJECT_FILE_BYTES)
+    })
+    .await
+    .map_err(|error| format!("Could not read project file: {error}"))?
 }
 
 #[cfg(test)]
@@ -336,5 +330,25 @@ mod tests {
             "/home/u/.config/gcloud/application_default_credentials.json"
         ));
         assert!(!is_allowed_project_path("C:\\Users\\u\\map.json"));
+    }
+
+    #[tokio::test]
+    async fn read_project_file_reads_async_and_enforces_size_cap() {
+        let root = crate::test_support::ScratchDir::new("project-file-cap");
+        let project = root.path().join("map.geolibre.json");
+        let payload = r#"{"version":1,"layers":[]}"#;
+        std::fs::write(&project, payload).unwrap();
+        let path = project.to_string_lossy().into_owned();
+
+        assert_eq!(
+            super::read_project_file(path.clone()).await.unwrap(),
+            payload
+        );
+        assert_eq!(
+            super::read_project_file_bounded(&path, payload.len() as u64).unwrap(),
+            payload
+        );
+        let err = super::read_project_file_bounded(&path, (payload.len() - 1) as u64).unwrap_err();
+        assert!(err.contains("size limit"), "{err}");
     }
 }

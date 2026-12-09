@@ -11,6 +11,17 @@ use std::path::{Path, PathBuf};
 use tauri::Manager;
 use tauri_plugin_fs::FsExt;
 
+/// Maximum bytes `read_local_file` will transfer across the IPC bridge.
+/// Larger vector files should stream through DuckDB or the local-vector tile protocol.
+const MAX_LOCAL_VECTOR_FILE_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum bytes `write_local_geojson_file` will read or write when replacing a
+/// local GeoJSON layer source.
+const MAX_LOCAL_GEOJSON_WRITE_BYTES: u64 = 256 * 1024 * 1024;
+/// Maximum bytes read for any single shapefile sidecar in `read_shapefile_siblings`.
+const MAX_SHAPEFILE_SIBLING_FILE_BYTES: u64 = 128 * 1024 * 1024;
+/// Maximum combined bytes read across all shapefile sidecars in one call.
+const MAX_SHAPEFILE_SIBLINGS_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+
 /// Local vector file extensions the restore path may re-read (lowercased, no
 /// dot). Mirrors `VECTOR_FILE_DIALOG_EXTENSIONS` in `file-io/paths.ts`; keep the two
 /// in step.
@@ -103,15 +114,14 @@ pub(crate) fn canonical_local_path_string(canonical: &Path) -> Result<String, St
 /// arbitrary files or network shares. Bytes are returned as a raw IPC response
 /// (an `ArrayBuffer` on the JS side) so a large GeoJSON does not pay the cost
 /// of a JSON number array.
-#[tauri::command]
-pub(crate) fn read_local_file(path: String) -> Result<tauri::ipc::Response, String> {
-    if !is_allowed_local_vector_path(&path) {
+fn read_local_file_bounded(path: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+    if !is_allowed_local_vector_path(path) {
         return Err(format!(
             "Refusing to read \"{path}\": not an absolute local vector file path"
         ));
     }
     let canonical =
-        fs::canonicalize(&path).map_err(|error| format!("Could not read local file: {error}"))?;
+        fs::canonicalize(path).map_err(|error| format!("Could not read local file: {error}"))?;
     let resolved = canonical.to_string_lossy();
     if is_unc_resolved_path(&resolved) {
         return Err(format!(
@@ -126,9 +136,18 @@ pub(crate) fn read_local_file(path: String) -> Result<tauri::ipc::Response, Stri
     if !canonical.is_file() {
         return Err(format!("Refusing to read \"{path}\": not a file"));
     }
-    fs::read(&canonical)
-        .map(tauri::ipc::Response::new)
+    fs_util::read_file_bounded(&canonical, max_bytes)
         .map_err(|error| format!("Could not read local file: {error}"))
+}
+
+#[tauri::command]
+pub(crate) async fn read_local_file(path: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        read_local_file_bounded(&path, MAX_LOCAL_VECTOR_FILE_BYTES)
+    })
+    .await
+    .map_err(|error| format!("Could not read local file: {error}"))??;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 /// Whether `path` names a GeoJSON file the attribute write-back may overwrite:
@@ -194,14 +213,22 @@ pub(crate) fn is_unc_resolved_path(resolved: &str) -> bool {
 /// the command cannot clobber arbitrary JSON. The contents go to a temporary
 /// file beside the target, which takes the target's permissions and is renamed
 /// over it, so a failed write never leaves the source half-written.
-#[tauri::command]
-pub(crate) fn write_local_geojson_file(path: String, contents: String) -> Result<(), String> {
-    if !is_allowed_geojson_write_path(&path) {
+fn write_local_geojson_file_bounded(
+    path: &str,
+    contents: &str,
+    max_bytes: u64,
+) -> Result<(), String> {
+    if !is_allowed_geojson_write_path(path) {
         return Err(format!(
             "Refusing to write \"{path}\": not an absolute local GeoJSON file path"
         ));
     }
-    let canonical = fs::canonicalize(&path)
+    if contents.len() as u64 > max_bytes {
+        return Err(format!(
+            "Refusing to write \"{path}\": edited GeoJSON exceeds the {max_bytes}-byte size limit"
+        ));
+    }
+    let canonical = fs::canonicalize(path)
         .map_err(|error| format!("Could not save to source file: {error}"))?;
     // The full `is_safe_absolute_path` guard can't be re-run on the resolved
     // path, because `canonicalize` yields a `\\?\C:\…` verbatim path on
@@ -228,8 +255,8 @@ pub(crate) fn write_local_geojson_file(path: String, contents: String) -> Result
             "Refusing to write: the edited layer is not a GeoJSON FeatureCollection".into(),
         );
     }
-    let existing =
-        fs::read(&canonical).map_err(|error| format!("Could not save to source file: {error}"))?;
+    let existing = fs_util::read_file_bounded(&canonical, max_bytes)
+        .map_err(|error| format!("Could not save to source file: {error}"))?;
     if !is_geojson_feature_collection(&existing) {
         return Err(format!(
             "Refusing to write \"{path}\": the file is not a GeoJSON FeatureCollection"
@@ -250,6 +277,15 @@ pub(crate) fn write_local_geojson_file(path: String, contents: String) -> Result
     )
     .map_err(|error| format!("Could not save to source file: {error}"))?;
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn write_local_geojson_file(path: String, contents: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        write_local_geojson_file_bounded(&path, &contents, MAX_LOCAL_GEOJSON_WRITE_BYTES)
+    })
+    .await
+    .map_err(|error| format!("Could not save to source file: {error}"))?
 }
 
 /// Add one GeoTIFF to the asset-protocol scope. The filesystem and asset scopes
@@ -378,14 +414,17 @@ pub(crate) struct ShapefileSibling {
 /// mixed-case base names), and each sidecar is returned under the `.shp`'s base
 /// name with a lowercased extension so the registered names line up. Missing
 /// siblings are skipped; an unreadable directory yields an empty list.
-#[tauri::command]
-pub(crate) fn read_shapefile_siblings(path: String) -> Result<Vec<ShapefileSibling>, String> {
-    if !is_safe_absolute_path(&path) || !path.to_ascii_lowercase().ends_with(".shp") {
+fn read_shapefile_siblings_bounded(
+    path: &str,
+    max_file_bytes: u64,
+    max_total_bytes: u64,
+) -> Result<Vec<ShapefileSibling>, String> {
+    if !is_safe_absolute_path(path) || !path.to_ascii_lowercase().ends_with(".shp") {
         return Err(format!(
             "Refusing to read siblings for \"{path}\": not an absolute local shapefile path"
         ));
     }
-    let canonical_shp = match fs::canonicalize(&path) {
+    let canonical_shp = match fs::canonicalize(path) {
         Ok(canonical) => canonical,
         Err(_) => return Ok(Vec::new()),
     };
@@ -402,7 +441,7 @@ pub(crate) fn read_shapefile_siblings(path: String) -> Result<Vec<ShapefileSibli
     let Some(canonical_stem) = canonical_shp.file_stem().and_then(|stem| stem.to_str()) else {
         return Ok(Vec::new());
     };
-    let Some(requested_stem) = Path::new(&path).file_stem().and_then(|stem| stem.to_str()) else {
+    let Some(requested_stem) = Path::new(path).file_stem().and_then(|stem| stem.to_str()) else {
         return Ok(Vec::new());
     };
     let entries = match fs::read_dir(canonical_parent) {
@@ -410,6 +449,7 @@ pub(crate) fn read_shapefile_siblings(path: String) -> Result<Vec<ShapefileSibli
         Err(_) => return Ok(Vec::new()),
     };
     let mut siblings = Vec::new();
+    let mut total_bytes: u64 = 0;
     for entry in entries.flatten() {
         let entry_path = entry.path();
         let (Some(entry_stem), Some(extension)) = (
@@ -449,14 +489,38 @@ pub(crate) fn read_shapefile_siblings(path: String) -> Result<Vec<ShapefileSibli
         {
             continue;
         }
-        if let Ok(data) = fs::read(&canonical_entry) {
-            siblings.push(ShapefileSibling {
-                name: format!("{requested_stem}.{extension}"),
-                data,
-            });
+        let remaining_total = max_total_bytes.saturating_sub(total_bytes);
+        let read_limit = max_file_bytes.min(remaining_total);
+        match fs_util::read_file_bounded(&canonical_entry, read_limit) {
+            Ok(data) => {
+                total_bytes = total_bytes.saturating_add(data.len() as u64);
+                siblings.push(ShapefileSibling {
+                    name: format!("{requested_stem}.{extension}"),
+                    data,
+                });
+            }
+            Err(crate::app_error::AppError::InvalidInput(message)) => {
+                return Err(format!(
+                    "Could not read shapefile sibling \"{requested_stem}.{extension}\": {message}"
+                ));
+            }
+            Err(_) => {}
         }
     }
     Ok(siblings)
+}
+
+#[tauri::command]
+pub(crate) async fn read_shapefile_siblings(path: String) -> Result<Vec<ShapefileSibling>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read_shapefile_siblings_bounded(
+            &path,
+            MAX_SHAPEFILE_SIBLING_FILE_BYTES,
+            MAX_SHAPEFILE_SIBLINGS_TOTAL_BYTES,
+        )
+    })
+    .await
+    .map_err(|error| format!("Could not read shapefile siblings: {error}"))?
 }
 
 /// Whether `path` is a safe absolute local path: an absolute POSIX (`/...`) or
@@ -485,7 +549,9 @@ pub(crate) fn is_safe_absolute_path(path: &str) -> bool {
 mod tests {
     use super::{
         hidden_drop_paths, is_allowed_geojson_write_path, is_allowed_local_vector_path,
-        is_safe_absolute_path, is_unc_resolved_path, write_local_geojson_file,
+        is_safe_absolute_path, is_unc_resolved_path, read_local_file_bounded,
+        read_shapefile_siblings_bounded, write_local_geojson_file,
+        write_local_geojson_file_bounded,
     };
     use std::env;
     use std::fs;
@@ -531,8 +597,8 @@ mod tests {
         assert!(!is_unc_resolved_path("/home/user/parks.geojson"));
     }
 
-    #[test]
-    fn write_local_geojson_file_replaces_an_existing_file_only() {
+    #[tokio::test]
+    async fn write_local_geojson_file_replaces_an_existing_file_only() {
         let dir = std::env::temp_dir().join(format!("geolibre-write-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let old = r#"{"type":"FeatureCollection","features":[]}"#;
@@ -541,21 +607,27 @@ mod tests {
         fs::write(&target, old).unwrap();
         let path = target.to_string_lossy().into_owned();
 
-        write_local_geojson_file(path.clone(), new.into()).unwrap();
+        write_local_geojson_file(path.clone(), new.into())
+            .await
+            .unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), new);
         // Only the target remains: the temporary file was renamed over it.
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 
         // Contents that are not a FeatureCollection are refused, including a
         // FeatureCollection without a `features` array.
-        assert!(write_local_geojson_file(path.clone(), r#"{"a":1}"#.into()).is_err());
+        assert!(write_local_geojson_file(path.clone(), r#"{"a":1}"#.into())
+            .await
+            .is_err());
         assert!(write_local_geojson_file(
             path.clone(),
             r#"{"type":"FeatureCollection","features":"x"}"#.into()
         )
+        .await
         .is_err());
         assert!(
             write_local_geojson_file(path.clone(), r#"{"type":"FeatureCollection"}"#.into())
+                .await
                 .is_err()
         );
         // ...or one whose features are not all Feature objects.
@@ -563,13 +635,14 @@ mod tests {
             path.clone(),
             r#"{"type":"FeatureCollection","features":[null]}"#.into()
         )
+        .await
         .is_err());
         assert_eq!(fs::read_to_string(&target).unwrap(), new);
         assert_eq!(fs::read_to_string(&target).unwrap(), new);
 
         // A missing file is not created.
         let missing = dir.join("missing.geojson").to_string_lossy().into_owned();
-        assert!(write_local_geojson_file(missing, new.into()).is_err());
+        assert!(write_local_geojson_file(missing, new.into()).await.is_err());
         assert!(!dir.join("missing.geojson").exists());
 
         // An existing `.json` file that is not GeoJSON (a config file, say) is
@@ -577,14 +650,16 @@ mod tests {
         let config = dir.join("settings.json");
         fs::write(&config, r#"{"theme":"dark"}"#).unwrap();
         let config_path = config.to_string_lossy().into_owned();
-        assert!(write_local_geojson_file(config_path, new.into()).is_err());
+        assert!(write_local_geojson_file(config_path, new.into())
+            .await
+            .is_err());
         assert_eq!(fs::read_to_string(&config).unwrap(), r#"{"theme":"dark"}"#);
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
-    #[test]
-    fn write_local_geojson_file_keeps_the_target_permissions() {
+    #[tokio::test]
+    async fn write_local_geojson_file_keeps_the_target_permissions() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("geolibre-perm-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -596,6 +671,7 @@ mod tests {
             target.to_string_lossy().into_owned(),
             r#"{"type":"FeatureCollection","features":[]}"#.into(),
         )
+        .await
         .unwrap();
         assert_eq!(
             fs::metadata(&target).unwrap().permissions().mode() & 0o777,
@@ -667,8 +743,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn read_local_file_and_siblings_reject_symlink_escapes() {
+    #[tokio::test]
+    async fn read_local_file_and_siblings_reject_symlink_escapes() {
         let dir = std::env::temp_dir().join(format!(
             "geolibre-symlink-guard-{}-{}",
             std::process::id(),
@@ -682,7 +758,7 @@ mod tests {
         std::fs::write(&secret, b"secret").unwrap();
         let link = dir.join("evil.geojson");
         std::os::unix::fs::symlink(&secret, &link).unwrap();
-        let err = match super::read_local_file(link.to_string_lossy().into_owned()) {
+        let err = match super::read_local_file(link.to_string_lossy().into_owned()).await {
             Ok(_) => panic!("symlink to non-vector file must fail"),
             Err(err) => err,
         };
@@ -692,12 +768,55 @@ mod tests {
         std::fs::write(&shp, b"shp").unwrap();
         let dbf_link = dir.join("roads.dbf");
         std::os::unix::fs::symlink(&secret, &dbf_link).unwrap();
-        let siblings = super::read_shapefile_siblings(shp.to_string_lossy().into_owned()).unwrap();
+        let siblings = super::read_shapefile_siblings(shp.to_string_lossy().into_owned())
+            .await
+            .unwrap();
         assert!(
             siblings.is_empty(),
             "symlinked non-sidecar sibling must be skipped"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_file_and_sibling_reads_enforce_size_caps() {
+        let dir = crate::test_support::ScratchDir::new("local-file-caps");
+        let geojson = dir.path().join("layer.geojson");
+        let fc = r#"{"type":"FeatureCollection","features":[]}"#;
+        fs::write(&geojson, fc).unwrap();
+        let geojson_path = geojson.to_string_lossy().into_owned();
+
+        assert_eq!(
+            read_local_file_bounded(&geojson_path, fc.len() as u64).unwrap(),
+            fc.as_bytes()
+        );
+        let err = read_local_file_bounded(&geojson_path, (fc.len() - 1) as u64).unwrap_err();
+        assert!(err.contains("size limit"), "{err}");
+
+        let write_err =
+            write_local_geojson_file_bounded(&geojson_path, fc, (fc.len() - 1) as u64).unwrap_err();
+        assert!(write_err.contains("size limit"), "{write_err}");
+
+        let shp = dir.path().join("roads.shp");
+        let dbf = dir.path().join("roads.dbf");
+        let prj = dir.path().join("roads.prj");
+        fs::write(&shp, b"shp").unwrap();
+        fs::write(&dbf, b"123456").unwrap();
+        fs::write(&prj, b"123456").unwrap();
+        let shp_path = shp.to_string_lossy().into_owned();
+
+        let siblings = read_shapefile_siblings_bounded(&shp_path, 6, 12).unwrap();
+        assert_eq!(siblings.len(), 2);
+
+        let per_file_err = read_shapefile_siblings_bounded(&shp_path, 5, 100)
+            .err()
+            .expect("oversized sibling must fail");
+        assert!(per_file_err.contains("size limit"), "{per_file_err}");
+
+        let total_err = read_shapefile_siblings_bounded(&shp_path, 10, 10)
+            .err()
+            .expect("combined sibling bytes over total limit must fail");
+        assert!(total_err.contains("size limit"), "{total_err}");
     }
 }
