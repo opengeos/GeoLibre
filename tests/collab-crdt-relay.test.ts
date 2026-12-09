@@ -12,14 +12,20 @@ import {
   DOC_COMPACT_LOG_ENTRIES,
   joinBytes,
   RelayDoc,
+  type DocCheckpoint,
   type DocStorage,
 } from "../packages/collab-core/src/crdt-relay";
 
 /** In-memory `DocStorage` that records what the relay persisted. */
-function memoryStorage(): DocStorage & { base: Uint8Array | null; log: Uint8Array[] } {
+function memoryStorage(): DocStorage & {
+  base: Uint8Array | null;
+  log: Uint8Array[];
+  checkpoint: DocCheckpoint | null;
+} {
   const storage = {
     base: null as Uint8Array | null,
     log: [] as Uint8Array[],
+    checkpoint: null as DocCheckpoint | null,
     load: () => ({ base: storage.base, log: [...storage.log] }),
     append: (update: Uint8Array) => {
       storage.log.push(update);
@@ -27,6 +33,10 @@ function memoryStorage(): DocStorage & { base: Uint8Array | null; log: Uint8Arra
     replace: (base: Uint8Array) => {
       storage.base = base;
       storage.log = [];
+    },
+    loadCheckpoint: () => storage.checkpoint,
+    saveCheckpoint: (checkpoint: DocCheckpoint) => {
+      storage.checkpoint = checkpoint;
     },
   };
   return storage;
@@ -237,15 +247,117 @@ describe("RelayDoc", () => {
     assert.deepEqual(relay.project.fields.get("comments"), [{ id: "c1" }]);
   });
 
-  it("compacts the log into a base state once it grows", () => {
+  it("compacts the log into a base state once it grows and writes a compact Y.Snapshot checkpoint", () => {
     const storage = memoryStorage();
-    const relay = new RelayDoc({ storage });
+    let rev = 0;
+    const relay = new RelayDoc({
+      storage,
+      onUpdate: () => {
+        rev += 1;
+      },
+      getRev: () => rev,
+    });
     for (let i = 0; i < DOC_COMPACT_LOG_ENTRIES + 5; i += 1) {
       relay.setField("projectName", `Rev ${i}`);
     }
     assert.ok(storage.base);
     assert.ok(storage.log.length < DOC_COMPACT_LOG_ENTRIES);
+    assert.ok(storage.checkpoint, "compaction persisted a compact Y.Snapshot checkpoint");
+    assert.ok(storage.checkpoint.snapshot.length > 0);
+    assert.ok(
+      storage.checkpoint.snapshot.length < storage.base.length,
+      "Y.Snapshot marker is more compact than the full base update",
+    );
+    const decoded = Y.decodeSnapshot(storage.checkpoint.snapshot);
+    assert.ok(decoded.sv.size > 0);
+
+    const stats = relay.getDocStats();
+    assert.equal(stats.hasDocument, true);
+    assert.ok(stats.compactionCount >= 1);
+    assert.equal(stats.checkpoint?.ySnapshotBytes, storage.checkpoint.snapshot.length);
+    assert.equal(stats.checkpoint?.baseBytes, storage.base.length);
+
+    // A second explicit compaction increments compactionCount and persists it.
+    const countBefore = stats.compactionCount;
+    relay.compact(rev);
+    assert.equal(relay.getDocStats().compactionCount, countBefore + 1);
+    assert.equal(storage.checkpoint.compactionCount, countBefore + 1);
+
     const reopened = new RelayDoc({ storage });
     assert.equal(reopened.materialize().projectName, `Rev ${DOC_COMPACT_LOG_ENTRIES + 4}`);
+    assert.ok(reopened.getCheckpoint(), "checkpoint reloads from storage");
+    assert.equal(reopened.getDocStats().compactionCount, countBefore + 1);
+    assert.equal(
+      reopened.getDocStats().checkpoint?.ySnapshotBytes,
+      storage.checkpoint.snapshot.length,
+    );
+  });
+
+  it("encodes JSON and binary snapshots that reconstruct the exact project", () => {
+    const storage = memoryStorage();
+    const relay = new RelayDoc({ storage });
+    relay.writeSnapshot(project("Checkpoint Map"), "host");
+
+    const snap = relay.encodeSnapshot({ rev: 3, now: 123456, compact: true });
+    assert.equal(snap.encoding, "yjs-update-v1");
+    assert.equal(snap.rev, 3);
+    assert.equal(snap.createdAt, 123456);
+    assert.ok(snap.byteLength > 0);
+    assert.ok(snap.ySnapshotBytes > 0);
+    assert.ok(deepEqual(snap.project, project("Checkpoint Map")));
+    assert.ok(storage.checkpoint, "compact: true creates a checkpoint");
+
+    // Reconstruct from JSON base64 update.
+    const fromJson = new ProjectDoc();
+    Y.applyUpdate(fromJson.doc, Buffer.from(snap.update, "base64"));
+    assert.ok(deepEqual(fromJson.read(), project("Checkpoint Map")));
+
+    // Reconstruct from raw binary update.
+    const binary = relay.encodeBinarySnapshot();
+    const fromBin = new ProjectDoc();
+    Y.applyUpdate(fromBin.doc, binary);
+    assert.ok(deepEqual(fromBin.read(), project("Checkpoint Map")));
+
+    // Compact Y.Snapshot decodes cleanly.
+    const ySnap = Y.decodeSnapshot(Buffer.from(snap.ySnapshot, "base64"));
+    assert.ok(ySnap.sv.size > 0);
+  });
+
+  it("commits base and checkpoint atomically and keeps in-memory stats unchanged if storage.replace throws", () => {
+    const storage = memoryStorage();
+    let failReplace = false;
+    let replaceWithCheckpointCalls = 0;
+    const atomicStorage = {
+      ...storage,
+      replace(base: Uint8Array, checkpoint?: NonNullable<typeof storage.checkpoint>) {
+        if (failReplace) throw new Error("disk full");
+        if (checkpoint) replaceWithCheckpointCalls += 1;
+        storage.base = base;
+        storage.log.length = 0;
+        if (checkpoint) storage.checkpoint = checkpoint;
+      },
+    };
+    const relay = new RelayDoc({ storage: atomicStorage });
+    relay.writeSnapshot(project("Before Failure"), "host");
+    const statsBefore = relay.getDocStats();
+    assert.equal(statsBefore.compactionCount, 0);
+    assert.equal(statsBefore.checkpoint, null);
+    assert.ok(statsBefore.logEntries > 0);
+
+    // Failed compaction must not mutate compactionCount, checkpoint, or byte counters.
+    failReplace = true;
+    assert.throws(() => relay.compact(1), /disk full/);
+    assert.deepEqual(relay.getDocStats(), statsBefore);
+    assert.equal(storage.loadCheckpoint?.(), null);
+
+    // Subsequent compaction commits base + checkpoint together in replace().
+    failReplace = false;
+    relay.compact(1);
+    assert.equal(replaceWithCheckpointCalls, 1);
+    const statsAfter = relay.getDocStats();
+    assert.equal(statsAfter.compactionCount, 1);
+    assert.equal(statsAfter.logEntries, 0);
+    assert.ok(statsAfter.checkpoint);
+    assert.equal(storage.loadCheckpoint?.()?.compactionCount, 1);
   });
 });
