@@ -216,6 +216,16 @@ export function connect(
   let disconnected = false;
   let hasConnectedOnce = false;
   let isReady = false;
+  let lastReadySource: MessageEventSource | null = null;
+  let loadSeenBeforeReady = false;
+  let awaitingLoadAfterReady = false;
+  try {
+    if (iframe.contentDocument?.readyState === "complete") {
+      loadSeenBeforeReady = true;
+    }
+  } catch {
+    // Cross-origin iframe; track load and ready ordering from events.
+  }
   const pending = new Map<string, Pending>();
   const readyWaiters = new Set<ReadyWaiter>();
   const listeners = new Map<EventName, Set<(payload: never) => void>>();
@@ -375,10 +385,24 @@ export function connect(
 
   const handleIframeLoad = () => {
     if (disconnected) return;
-    if (hasConnectedOnce) {
-      isReady = false;
-      failPending(new Error("The GeoLibre iframe reloaded"));
+    const currentTarget = iframe.contentWindow;
+    if (!hasConnectedOnce) {
+      loadSeenBeforeReady = true;
+      sendPing();
+      return;
     }
+    // If the frame already posted `ready` before its `load` event fired
+    // (for example, module code mounted before subresources finished loading),
+    // treat the trailing `load` on that same window as completing the current
+    // handshake rather than tearing down active commands.
+    if (awaitingLoadAfterReady && currentTarget !== null && currentTarget === lastReadySource) {
+      awaitingLoadAfterReady = false;
+      return;
+    }
+    isReady = false;
+    loadSeenBeforeReady = true;
+    awaitingLoadAfterReady = false;
+    failPending(new Error("The GeoLibre iframe reloaded"));
     sendPing();
   };
 
@@ -405,6 +429,9 @@ export function connect(
       const reloaded = hasConnectedOnce;
       hasConnectedOnce = true;
       isReady = true;
+      lastReadySource = event.source;
+      awaitingLoadAfterReady = !loadSeenBeforeReady;
+      loadSeenBeforeReady = false;
       if (!reloaded) {
         resolveReady();
       } else {

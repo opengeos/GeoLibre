@@ -277,9 +277,16 @@ describe("RelayDoc", () => {
     assert.equal(stats.checkpoint?.ySnapshotBytes, storage.checkpoint.snapshot.length);
     assert.equal(stats.checkpoint?.baseBytes, storage.base.length);
 
+    // A second explicit compaction increments compactionCount and persists it.
+    const countBefore = stats.compactionCount;
+    relay.compact(rev);
+    assert.equal(relay.getDocStats().compactionCount, countBefore + 1);
+    assert.equal(storage.checkpoint.compactionCount, countBefore + 1);
+
     const reopened = new RelayDoc({ storage });
     assert.equal(reopened.materialize().projectName, `Rev ${DOC_COMPACT_LOG_ENTRIES + 4}`);
     assert.ok(reopened.getCheckpoint(), "checkpoint reloads from storage");
+    assert.equal(reopened.getDocStats().compactionCount, countBefore + 1);
     assert.equal(
       reopened.getDocStats().checkpoint?.ySnapshotBytes,
       storage.checkpoint.snapshot.length,

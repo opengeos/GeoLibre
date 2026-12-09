@@ -122,7 +122,8 @@ export class SessionStore {
         snapshot BLOB NOT NULL,
         created_at INTEGER NOT NULL,
         rev INTEGER,
-        base_bytes INTEGER NOT NULL
+        base_bytes INTEGER NOT NULL,
+        compaction_count INTEGER NOT NULL DEFAULT 1
       );
     `);
     // The op-level document (#3530): kind 'base' holds the compacted state
@@ -149,6 +150,14 @@ export class SessionStore {
     }
     if (!columns.includes("created_at")) {
       this.db.exec("ALTER TABLE collab_sessions ADD COLUMN created_at INTEGER");
+    }
+    const checkpointColumns = (
+      this.db.prepare("PRAGMA table_info(collab_doc_checkpoints)").all() as { name: string }[]
+    ).map((c) => c.name);
+    if (!checkpointColumns.includes("compaction_count")) {
+      this.db.exec(
+        "ALTER TABLE collab_doc_checkpoints ADD COLUMN compaction_count INTEGER NOT NULL DEFAULT 1",
+      );
     }
   }
 
@@ -321,7 +330,7 @@ export class SessionStore {
       loadCheckpoint: () => {
         const row = db
           .prepare(
-            "SELECT snapshot, created_at, rev, base_bytes FROM collab_doc_checkpoints WHERE session_id = ?",
+            "SELECT snapshot, created_at, rev, base_bytes, compaction_count FROM collab_doc_checkpoints WHERE session_id = ?",
           )
           .get(sessionId) as
           | {
@@ -329,6 +338,7 @@ export class SessionStore {
               created_at: number;
               rev: number | null;
               base_bytes: number;
+              compaction_count: number;
             }
           | undefined;
         if (!row) return null;
@@ -337,19 +347,21 @@ export class SessionStore {
           createdAt: row.created_at,
           ...(row.rev !== null ? { rev: row.rev } : {}),
           baseBytes: row.base_bytes,
+          compactionCount: Number(row.compaction_count) || 0,
         };
       },
       saveCheckpoint: (checkpoint: DocCheckpoint) => {
         db.prepare(
           `INSERT OR REPLACE INTO collab_doc_checkpoints
-            (session_id, snapshot, created_at, rev, base_bytes)
-           VALUES (?, ?, ?, ?, ?)`,
+            (session_id, snapshot, created_at, rev, base_bytes, compaction_count)
+           VALUES (?, ?, ?, ?, ?, ?)`,
         ).run(
           sessionId,
           checkpoint.snapshot,
           checkpoint.createdAt,
           checkpoint.rev ?? null,
           checkpoint.baseBytes,
+          checkpoint.compactionCount ?? 1,
         );
       },
     };
@@ -381,7 +393,7 @@ export class SessionStore {
     }
     const checkpointRow = this.db
       .prepare(
-        `SELECT created_at, rev, base_bytes, LENGTH(snapshot) AS snapshot_bytes
+        `SELECT created_at, rev, base_bytes, compaction_count, LENGTH(snapshot) AS snapshot_bytes
          FROM collab_doc_checkpoints
          WHERE session_id = ?`,
       )
@@ -390,6 +402,7 @@ export class SessionStore {
           created_at: number;
           rev: number | null;
           base_bytes: number;
+          compaction_count: number;
           snapshot_bytes: number;
         }
       | undefined;
@@ -402,7 +415,7 @@ export class SessionStore {
       logBytes,
       logEntries,
       totalBytes,
-      compactionCount: checkpointRow ? 1 : 0,
+      compactionCount: checkpointRow ? Number(checkpointRow.compaction_count) || 0 : 0,
       hasDocument: totalBytes > 0 || legacyRow?.has_legacy === 1,
       checkpoint: checkpointRow
         ? {

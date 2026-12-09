@@ -277,7 +277,20 @@ describe("Host-authenticated snapshot, checkpoints, and stats endpoints", () => 
       fromBin.destroy();
     }
 
-    // Close relay and restart on same SQLite DB; verify snapshot + checkpoint persist with 0 peers.
+    // Trigger a second compaction so compactionCount reaches 2 and verify live vs cold stats match.
+    const secondCompactRes = await fetch(
+      `${first.http}/sessions/${created.sessionId}/snapshot?checkpoint=1`,
+      { headers: authHeaders },
+    );
+    assert.equal(secondCompactRes.status, 200);
+    const liveStatsRes = await fetch(`${first.http}/sessions/${created.sessionId}/stats`, {
+      headers: authHeaders,
+    });
+    assert.equal(liveStatsRes.status, 200);
+    const liveStats = (await liveStatsRes.json()) as SessionStats;
+    assert.equal(liveStats.document.compactionCount, 2);
+
+    // Close relay and restart on same SQLite DB; verify snapshot + checkpoint + compactionCount persist with 0 peers.
     host.close();
     await first.relay.close();
     cleanups.splice(cleanups.indexOf(first.relay.close), 1);
@@ -291,6 +304,11 @@ describe("Host-authenticated snapshot, checkpoints, and stats endpoints", () => 
     assert.equal(afterRestartStats.peers.active, 0);
     assert.equal(afterRestartStats.document.hasDocument, true);
     assert.equal(afterRestartStats.document.logEntries, 0);
+    assert.equal(
+      afterRestartStats.document.compactionCount,
+      liveStats.document.compactionCount,
+      "cold stats must report the same persisted compactionCount as live RelayDoc",
+    );
     assert.ok(afterRestartStats.document.baseBytes > 0);
     assert.ok(afterRestartStats.document.checkpoint, "checkpoint persisted across restart");
     assert.equal(afterRestartStats.document.checkpoint?.rev, 1);

@@ -210,7 +210,10 @@ export class CollabSession extends DurableObject<Env> {
             created_at: number;
             rev: number | null;
             base_bytes: number;
-          }>("SELECT snapshot, created_at, rev, base_bytes FROM collab_doc_checkpoint WHERE id = 1")
+            compaction_count: number;
+          }>(
+            "SELECT snapshot, created_at, rev, base_bytes, compaction_count FROM collab_doc_checkpoint WHERE id = 1",
+          )
           .toArray();
         const row = rows[0];
         if (!row) return null;
@@ -219,18 +222,20 @@ export class CollabSession extends DurableObject<Env> {
           createdAt: row.created_at,
           ...(row.rev !== null ? { rev: row.rev } : {}),
           baseBytes: row.base_bytes,
+          compactionCount: Number(row.compaction_count) || 0,
         };
       },
       saveCheckpoint: (checkpoint: DocCheckpoint) => {
         this.ensureTables();
         sql.exec(
           `INSERT OR REPLACE INTO collab_doc_checkpoint
-            (id, snapshot, created_at, rev, base_bytes)
-           VALUES (1, ?, ?, ?, ?)`,
+            (id, snapshot, created_at, rev, base_bytes, compaction_count)
+           VALUES (1, ?, ?, ?, ?, ?)`,
           checkpoint.snapshot.slice().buffer,
           checkpoint.createdAt,
           checkpoint.rev ?? null,
           checkpoint.baseBytes,
+          checkpoint.compactionCount ?? 1,
         );
       },
     };
@@ -259,9 +264,10 @@ export class CollabSession extends DurableObject<Env> {
         created_at: number;
         rev: number | null;
         base_bytes: number;
+        compaction_count: number;
         snapshot_bytes: number;
       }>(
-        "SELECT created_at, rev, base_bytes, LENGTH(snapshot) AS snapshot_bytes FROM collab_doc_checkpoint WHERE id = 1",
+        "SELECT created_at, rev, base_bytes, compaction_count, LENGTH(snapshot) AS snapshot_bytes FROM collab_doc_checkpoint WHERE id = 1",
       )
       .toArray()[0];
     const legacyChunks =
@@ -278,7 +284,7 @@ export class CollabSession extends DurableObject<Env> {
       logBytes,
       logEntries,
       totalBytes,
-      compactionCount: checkpointRow ? 1 : 0,
+      compactionCount: checkpointRow ? Number(checkpointRow.compaction_count) || 0 : 0,
       hasDocument: totalBytes > 0 || hasLegacyKv,
       checkpoint: checkpointRow
         ? {
@@ -392,8 +398,17 @@ export class CollabSession extends DurableObject<Env> {
       "CREATE TABLE IF NOT EXISTS collab_doc_log (entry INTEGER NOT NULL, part INTEGER NOT NULL, value BLOB NOT NULL, PRIMARY KEY (entry, part))",
     );
     this.ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS collab_doc_checkpoint (id INTEGER PRIMARY KEY CHECK (id = 1), snapshot BLOB NOT NULL, created_at INTEGER NOT NULL, rev INTEGER, base_bytes INTEGER NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS collab_doc_checkpoint (id INTEGER PRIMARY KEY CHECK (id = 1), snapshot BLOB NOT NULL, created_at INTEGER NOT NULL, rev INTEGER, base_bytes INTEGER NOT NULL, compaction_count INTEGER NOT NULL DEFAULT 1)",
     );
+    const checkpointCols = this.ctx.storage.sql
+      .exec<{ name: string }>("PRAGMA table_info(collab_doc_checkpoint)")
+      .toArray()
+      .map((c) => c.name);
+    if (!checkpointCols.includes("compaction_count")) {
+      this.ctx.storage.sql.exec(
+        "ALTER TABLE collab_doc_checkpoint ADD COLUMN compaction_count INTEGER NOT NULL DEFAULT 1",
+      );
+    }
     this.ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS collab_invites (token TEXT PRIMARY KEY, role TEXT NOT NULL, created_at INTEGER NOT NULL, max_uses INTEGER, use_count INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0)",
     );

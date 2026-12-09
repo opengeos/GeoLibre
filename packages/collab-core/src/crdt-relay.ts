@@ -60,6 +60,8 @@ export interface DocCheckpoint {
   rev?: number;
   /** Encoded base-state byte size at checkpoint time. */
   baseBytes: number;
+  /** Total persisted compaction count for this document. */
+  compactionCount?: number;
 }
 
 /** JSON-serializable snapshot returned by host-authenticated snapshot endpoints. */
@@ -238,6 +240,7 @@ export class RelayDoc {
 
     const { base, log } = this.storage.load();
     this.checkpoint = this.storage.loadCheckpoint?.() ?? null;
+    this.compactionCount = this.checkpoint?.compactionCount ?? (this.checkpoint ? 1 : 0);
     // A corrupt row must not lock every joiner out of the session: skip what
     // cannot be read and keep the rest (the next compaction rewrites it).
     if (base) {
@@ -458,6 +461,7 @@ export class RelayDoc {
       createdAt: now,
       ...(rev !== undefined ? { rev } : {}),
       baseBytes: this.baseBytes,
+      compactionCount: this.compactionCount,
     };
     this.checkpoint = checkpoint;
     this.storage.saveCheckpoint?.(checkpoint);

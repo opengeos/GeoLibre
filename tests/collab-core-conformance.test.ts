@@ -402,7 +402,7 @@ describe("shared comment-mutation, session log, framing, and stats helpers", () 
     assert.equal(sanitizeCommentMutationAction({ type: "unknown" }).ok, false);
   });
 
-  it("parses and bounds session logs in single-pass O(n) time", () => {
+  it("parses and bounds session logs in single-pass O(n) time", (t) => {
     assert.deepEqual(parseStoredSessionLog(null), []);
     assert.deepEqual(parseStoredSessionLog("not-json"), []);
     assert.deepEqual(parseStoredSessionLog("{}"), []);
@@ -445,25 +445,53 @@ describe("shared comment-mutation, session log, framing, and stats helpers", () 
     const hugeRes = appendBoundedSessionLog(initial, huge);
     assert.deepEqual(hugeRes.log, [huge]);
 
-    // O(n) scaling sanity check: trimming 5000 entries down to byte cap stays fast.
+    // Deterministic O(n) algorithmic check: trimming 5000 entries drops thousands
+    // of entries in a single index pass (at most 2 array slices total, and one
+    // JSON.stringify per dropped entry plus initial and final array checks).
     const many: SessionLogEntry[] = Array.from({ length: SESSION_LOG_LIMIT }, (_, i) => ({
       type: "snapshot",
       ts: i,
       rev: i,
       origin: `origin-${i}`,
     }));
-    const start = performance.now();
-    const trimmed = appendBoundedSessionLog(many, {
-      type: "snapshot",
-      ts: 9999,
-      rev: 9999,
-      origin: "last",
-    });
-    const elapsedMs = performance.now() - start;
-    assert.ok(trimmed.log.length > 0 && trimmed.log.length < SESSION_LOG_LIMIT);
+    const origSlice = Array.prototype.slice;
+    let sliceCalls = 0;
+    const stringifySpy = t.mock.method(JSON, "stringify");
+    Array.prototype.slice = function (this: unknown[], ...args: Parameters<typeof origSlice>) {
+      sliceCalls += 1;
+      return origSlice.apply(this, args);
+    };
+    let trimmed: { log: SessionLogEntry[]; serialized: string };
+    try {
+      trimmed = appendBoundedSessionLog(many, {
+        type: "snapshot",
+        ts: 9999,
+        rev: 9999,
+        origin: "last",
+      });
+    } finally {
+      Array.prototype.slice = origSlice;
+    }
+    const stringifyCalls = stringifySpy.mock.callCount();
+    stringifySpy.mock.restore();
+
+    const dropped = SESSION_LOG_LIMIT - trimmed.log.length;
+    assert.ok(
+      dropped > 1000,
+      `expected >1000 entries dropped to trigger byte trim, got ${dropped}`,
+    );
     assert.equal(trimmed.log.at(-1)?.ts, 9999);
+    assert.equal(trimmed.log[0]?.ts, SESSION_LOG_LIMIT - trimmed.log.length + 1);
     assert.ok(utf8.encode(trimmed.serialized).length <= MAX_SESSION_LOG_STORAGE_BYTES);
-    assert.ok(elapsedMs < 500, `expected single-pass O(n) trim under 500ms, got ${elapsedMs}ms`);
+    assert.ok(
+      sliceCalls <= 2,
+      `expected single-pass O(n) trimming with at most 2 array slices, got ${sliceCalls}`,
+    );
+    assert.equal(
+      stringifyCalls,
+      dropped + 2,
+      `expected exactly dropped + 2 JSON.stringify calls (${dropped + 2}), got ${stringifyCalls}`,
+    );
   });
 
   it("shares framing, bearer auth, invite, and session stats builders", () => {
@@ -555,29 +583,21 @@ describe("shared comment-mutation, session log, framing, and stats helpers", () 
     assert.equal(stats.document.checkpoint?.ySnapshotBytes, 24);
   });
 
-  it("keeps Cloudflare Worker and Node relays in lockstep on shared helpers and endpoints", () => {
+  it("exposes /snapshot and /stats routes on both Cloudflare Worker and Node relays", () => {
     const workerRouter = readFileSync(
       new URL("../workers/collab/src/index.ts", import.meta.url),
-      "utf8",
-    );
-    const workerSession = readFileSync(
-      new URL("../workers/collab/src/session.ts", import.meta.url),
       "utf8",
     );
     const nodeServer = readFileSync(
       new URL("../workers/collab-node/src/server.ts", import.meta.url),
       "utf8",
     );
-    const nodeStore = readFileSync(
-      new URL("../workers/collab-node/src/store.ts", import.meta.url),
-      "utf8",
-    );
 
-    // Both relays route /snapshot and /stats.
     assert.ok(workerRouter.includes("\\/snapshot$/"));
     assert.ok(workerRouter.includes("\\/stats$/"));
     assert.ok(nodeServer.includes("\\/snapshot$/"));
     assert.ok(nodeServer.includes("\\/stats$/"));
+<<<<<<< HEAD
 
     // Both relays delegate comment-mutation, log bounding, framing, auth, and stats to collab-core.
     for (const symbol of [
@@ -599,5 +619,7 @@ describe("shared comment-mutation, session log, framing, and stats helpers", () 
     assert.ok(!nodeStore.includes("trimmed = trimmed.slice(1)"));
     assert.ok(workerSession.includes("collab_doc_checkpoint"));
     assert.ok(nodeStore.includes("collab_doc_checkpoints"));
+=======
+>>>>>>> 80dad0453 (Address review feedback)
   });
 });

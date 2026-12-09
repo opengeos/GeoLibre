@@ -1017,7 +1017,9 @@ function collectProjectDiagnostics(
         return;
       }
       seenRunIds.add(id);
-      const migrated = LEGACY_H3_PROCESSING_TOOL_IDS[toolId];
+      const migrated = Object.hasOwn(LEGACY_H3_PROCESSING_TOOL_IDS, toolId)
+        ? LEGACY_H3_PROCESSING_TOOL_IDS[toolId]
+        : undefined;
       if (migrated) {
         warn(
           "legacy-migrated",
@@ -1788,7 +1790,9 @@ export function normalizeProcessingHistory(value: unknown): ProcessingRun[] | nu
       candidate.parameters && typeof candidate.parameters === "object"
         ? { ...(candidate.parameters as Record<string, unknown>) }
         : {};
-    const migrated = LEGACY_H3_PROCESSING_TOOL_IDS[toolId];
+    const migrated = Object.hasOwn(LEGACY_H3_PROCESSING_TOOL_IDS, toolId)
+      ? LEGACY_H3_PROCESSING_TOOL_IDS[toolId]
+      : undefined;
     if (migrated) {
       toolId = migrated;
       if (parameters.dggsType == null) parameters = { ...parameters, dggsType: "h3" };

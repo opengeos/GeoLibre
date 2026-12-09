@@ -379,4 +379,68 @@ describe("@geolibre/embed client", () => {
 
     client.disconnect();
   });
+
+  it("does not falsely reset active commands when load fires after ready on initial boot or fast reload", async () => {
+    const host = new HostWindow();
+    (globalThis as { window?: unknown }).window = host;
+
+    const iframeTarget = new EventTarget();
+    const sent1: Array<{ message: Record<string, unknown>; origin: string }> = [];
+    const sent2: Array<{ message: Record<string, unknown>; origin: string }> = [];
+    const frameWindow1 = {
+      postMessage(message: Record<string, unknown>, origin: string) {
+        sent1.push({ message, origin });
+      },
+    };
+    const frameWindow2 = {
+      postMessage(message: Record<string, unknown>, origin: string) {
+        sent2.push({ message, origin });
+      },
+    };
+    let currentFrame: unknown = frameWindow1;
+    Object.defineProperty(iframeTarget, "contentWindow", {
+      get: () => currentFrame,
+      configurable: true,
+    });
+    const iframe = iframeTarget as unknown as HTMLIFrameElement;
+
+    const dispatchFrom = (source: unknown, type: string, payload: Record<string, unknown>) => {
+      const event = new Event("message");
+      Object.defineProperties(event, {
+        data: { value: { v: EMBED_API_VERSION, source: EMBED_API_SOURCE, type, payload } },
+        origin: { value: "https://app.test" },
+        source: { value: source },
+      });
+      host.dispatchEvent(event);
+    };
+
+    // Case 1: Initial ready arrives before initial iframe load.
+    const connecting = connect(iframe, { origin: "https://app.test", requestTimeoutMs: 2000 });
+    dispatchFrom(frameWindow1, "ready", { version: "3.13.0" });
+    const client = await connecting;
+
+    const firstCommand = client.listLayers();
+    const firstReqId = sent1.at(-1)!.message.requestId;
+    // Trailing initial load event for frameWindow1 must NOT reject firstCommand.
+    iframeTarget.dispatchEvent(new Event("load"));
+    dispatchFrom(frameWindow1, "ack", { requestId: firstReqId, ok: true, result: [] });
+    assert.deepEqual(await firstCommand, []);
+
+    // Case 2: Fast reload where frameWindow2 posts ready before its load event fires.
+    currentFrame = frameWindow2;
+    dispatchFrom(frameWindow2, "ready", { version: "3.13.1" });
+    const afterFastReload = client.getRenderer();
+    const fastReqId = sent2.at(-1)!.message.requestId;
+    // Trailing load event for frameWindow2 must NOT reject afterFastReload.
+    iframeTarget.dispatchEvent(new Event("load"));
+    dispatchFrom(frameWindow2, "ack", { requestId: fastReqId, ok: true, result: "maplibre" });
+    assert.equal(await afterFastReload, "maplibre");
+
+    // Case 3: Subsequent real reload (load fires again after frameWindow2 already loaded) DOES reset.
+    const staleBeforeThirdReload = client.getViewport();
+    iframeTarget.dispatchEvent(new Event("load"));
+    await assert.rejects(staleBeforeThirdReload, /reloaded/i);
+
+    client.disconnect();
+  });
 });

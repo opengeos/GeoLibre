@@ -2494,4 +2494,53 @@ describe("parseProjectWithDiagnostics", () => {
     // Normalized project matches parseProject() identically.
     assert.deepEqual(result.project, parseProject(JSON.stringify(raw)));
   });
+
+  it("does not treat Object.prototype keys in processingHistory.toolId as legacy H3 migrations", () => {
+    const raw = {
+      version: "3.13.0",
+      name: "Prototype Key Safety",
+      mapView: { center: [0, 0], zoom: 2, bearing: 0, pitch: 0 },
+      processingHistory: [
+        {
+          id: "run-ctor",
+          kind: "vector",
+          toolId: "constructor",
+          toolName: "Constructor",
+          engine: "js",
+          parameters: {},
+          startedAt: "2026-01-01T00:00:00Z",
+          status: "success",
+        },
+        {
+          id: "run-toString",
+          kind: "vector",
+          toolId: "toString",
+          toolName: "ToString",
+          engine: "js",
+          parameters: {},
+          startedAt: "2026-01-01T00:00:00Z",
+          status: "success",
+        },
+        {
+          id: "run-proto",
+          kind: "vector",
+          toolId: "__proto__",
+          toolName: "Proto",
+          engine: "js",
+          parameters: {},
+          startedAt: "2026-01-01T00:00:00Z",
+          status: "success",
+        },
+      ],
+    };
+
+    const result = parseProjectWithDiagnostics(JSON.stringify(raw));
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.deepEqual(result.warnings, []);
+    assert.deepEqual(
+      result.project.processingHistory?.map((run) => run.toolId),
+      ["constructor", "toString", "__proto__"],
+    );
+  });
 });
