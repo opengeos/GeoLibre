@@ -337,6 +337,21 @@ describe("parseCityGml", () => {
     assert.equal(read.objects[1].geometries[0].faces[0].color, null);
   });
 
+  it("colors faces from the theme asked for, and lists the themes", () => {
+    const material = (theme: string, color: string, target: string) =>
+      `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>${theme}</app:theme>` +
+      `<app:surfaceDataMember><app:X3DMaterial><app:diffuseColor>${color}</app:diffuseColor>` +
+      `<app:target>#${target}</app:target></app:X3DMaterial></app:surfaceDataMember>` +
+      `</app:Appearance></app:appearanceMember>`;
+    const text = model(
+      BUILDING + material("summer", "1 0 0", "roof") + material("winter", "0 0 1", "wall"),
+    );
+    const read = parseCityGml(text, "winter");
+    assert.deepEqual(read.themes, ["summer", "winter"]);
+    assert.equal(read.objects[0].geometries[0].faces[0].color, null);
+    assert.deepEqual(read.objects[1].geometries[0].faces[0].color, [0, 0, 255, 255]);
+  });
+
   it("keeps the surface of an implicit geometry, a linked reference point and a missing matrix", () => {
     const shape =
       `<core:relativeGMLGeometry><gml:MultiSurface><gml:surfaceMember>` +

@@ -29,6 +29,8 @@ interface SelectedCityJson {
   model: CityJsonModel;
   /** The texture images, when the source is a ZIP. */
   images?: CityTextureImages;
+  /** The file as read, to read it again under another appearance theme. */
+  raw: string | Uint8Array;
 }
 
 /**
@@ -50,6 +52,8 @@ export function CityJsonSource() {
   const [lod, setLod] = useState("");
   const [materials, setMaterials] = useState(true);
   const [textures, setTextures] = useState(true);
+  // "" is the file's own choice: the first theme of its materials and of its textures.
+  const [theme, setTheme] = useState("");
   // True from choosing a file until it is read: it can take seconds.
   const [reading, setReading] = useState(false);
   // The dialog renders on every progress step: walk the model once.
@@ -62,6 +66,29 @@ export function CityJsonSource() {
     () => !!selectedFile && cityJsonHasMaterials(selectedFile.model),
     [selectedFile],
   );
+
+  const readRaw = async (raw: string | Uint8Array, appearance?: string) =>
+    typeof raw === "string"
+      ? { model: await readCityModel(raw, t, appearance) }
+      : await readCityArchive(raw, t, appearance);
+
+  // The theme colors and textures the faces as they are read: read the file again.
+  const handleThemeChange = async (value: string) => {
+    if (!selectedFile) return;
+    source.setError(null);
+    setTheme(value);
+    setReading(true);
+    try {
+      // The read blocks the page: let it paint "Reading…" and the disabled buttons first.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const read = await readRaw(selectedFile.raw, value || undefined);
+      setSelectedFile({ ...selectedFile, ...read });
+    } catch (error) {
+      source.setError(errorMessage(error, t("addData.cityjson.error.read")));
+    } finally {
+      setReading(false);
+    }
+  };
 
   const handleChooseFile = async () => {
     source.setError(null);
@@ -80,19 +107,21 @@ export function CityJsonSource() {
       setLod("");
       setMaterials(true);
       setTextures(true);
-      let read: { model: CityJsonModel; images?: CityTextureImages };
+      setTheme("");
+      let raw: string | Uint8Array;
       if (result.data) {
-        read = await readCityArchive(new Uint8Array(result.data), t);
+        raw = new Uint8Array(result.data);
       } else {
         if (!result.text) throw new Error(t("addData.cityjson.error.fileMissing"));
         if (exceedsByteLimit(result.text, CITYJSON_MAX_BYTES)) {
           throw new Error(t("addData.cityjson.error.tooLarge"));
         }
-        read = { model: await readCityModel(result.text, t) };
+        raw = result.text;
       }
+      const read = await readRaw(raw);
       // A CRS typed for the previous file doesn't apply to this one.
       if (selectedFile) setSourceCrs("");
-      setSelectedFile({ path: result.path, ...read });
+      setSelectedFile({ path: result.path, raw, ...read });
       source.setLayerName((current) =>
         current.trim() && current !== defaultName
           ? current
@@ -140,8 +169,9 @@ export function CityJsonSource() {
       }
       throw error;
     }
-    if (isZipData(bytes)) return { path, ...(await readCityArchive(bytes, t)) };
-    return { path, model: await readCityModel(new TextDecoder().decode(bytes), t) };
+    if (isZipData(bytes)) return { path, raw: bytes, ...(await readCityArchive(bytes, t)) };
+    const raw = new TextDecoder().decode(bytes);
+    return { path, raw, model: await readCityModel(raw, t) };
   };
 
   const addCityModel = async (signal: AbortSignal) => {
@@ -322,6 +352,26 @@ export function CityJsonSource() {
             />
             {t("addData.cityjson.textures")}
           </label>
+        ) : null}
+
+        {display === "surfaces" && mode === "file" && selectedFile?.model.themes ? (
+          <div className="space-y-1.5">
+            <Label htmlFor="cityjson-theme">{t("addData.cityjson.theme")}</Label>
+            <Select
+              id="cityjson-theme"
+              value={theme}
+              disabled={source.isSubmitting || reading}
+              onChange={(event) => void handleThemeChange(event.target.value)}
+            >
+              <option value="">{t("addData.cityjson.themeDefault")}</option>
+              {selectedFile.model.themes.map((item) => (
+                <option key={item} value={item}>
+                  {item}
+                </option>
+              ))}
+            </Select>
+            <p className="text-xs text-muted-foreground">{t("addData.cityjson.themeHelp")}</p>
+          </div>
         ) : null}
 
         <div className="space-y-1.5">

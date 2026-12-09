@@ -692,6 +692,7 @@ interface SurfaceData {
 function surfaceData(
   root: Element,
   byId: ReadonlyMap<string, Element>,
+  themes: Set<string>,
 ): Map<string, SurfaceData[]> {
   const found = new Map<string, SurfaceData[]>();
   const stack = [root];
@@ -703,6 +704,7 @@ function surfaceData(
       continue;
     }
     const theme = children.find((child) => nameOf(child) === "theme")?.textContent?.trim() ?? "";
+    if (theme) themes.add(theme);
     for (const member of children) {
       const href = attributeOf(member, "href");
       const linked = href?.startsWith("#") ? byId.get(href.slice(1)) : undefined;
@@ -730,17 +732,19 @@ function isBackOnly(element: Element): boolean {
 }
 
 /**
- * The colors the `X3DMaterial`s of the first theme give their targets. A
- * material for back faces only is left out.
+ * The colors the `X3DMaterial`s of a theme, the first one by default, give their
+ * targets. A material for back faces only is left out.
  */
 function readColors(
   data: ReadonlyMap<string, SurfaceData[]>,
   byId: ReadonlyMap<string, Element>,
+  chosen?: string,
 ): Map<Element, CityColor> {
   const colors = new Map<Element, CityColor>();
   const materials = data.get("X3DMaterial") ?? [];
+  const wanted = chosen ?? materials[0]?.theme;
   for (const { theme, element } of materials) {
-    if (theme !== materials[0].theme || isBackOnly(element)) continue;
+    if (theme !== wanted || isBackOnly(element)) continue;
     const diffuse = numbers(childText(element, "diffuseColor") ?? "0.8 0.8 0.8");
     if (diffuse?.length !== 3) continue;
     const color = materialColor(
@@ -782,22 +786,24 @@ function readTexCoordList(
 }
 
 /**
- * The images and textured rings of the first theme's `ParameterizedTexture`s.
- * Every image of that theme is kept, whether or not a ring takes it.
+ * The images and textured rings of a theme's `ParameterizedTexture`s, the first
+ * theme by default. Every image of that theme is kept, whether or not a ring takes it.
  * A texture for back faces only is left out, as are generated coordinates
  * (`TexCoordGen`) and georeferenced textures.
  */
 function readTextures(
   data: ReadonlyMap<string, SurfaceData[]>,
   byId: ReadonlyMap<string, Element>,
+  chosen?: string,
 ): { textures: CityTexture[]; skins: Map<Element, RingTexture> } {
   const textures: CityTexture[] = [];
   const indices = new Map<string, number>();
   const skins = new Map<Element, RingTexture>();
   const found = data.get("ParameterizedTexture") ?? [];
+  const wanted = chosen ?? found[0]?.theme;
   for (const { theme, element } of found) {
     const image = childText(element, "imageURI");
-    if (theme !== found[0].theme || isBackOnly(element) || !image) continue;
+    if (theme !== wanted || isBackOnly(element) || !image) continue;
     const wrap = childText(element, "wrapMode") || null;
     const key = JSON.stringify([image, wrap]);
     let index = indices.get(key);
@@ -861,11 +867,13 @@ function firstSrsName(root: Element): string | undefined {
 /**
  * Read a CityGML document.
  *
- * @param text - The document.
+ * @param source - The document.
+ * @param theme - The appearance theme to draw, one of the model's `themes`; the
+ *   first theme of materials and of textures when omitted.
  * @returns The city model, in the document's coordinates and axis order.
  * @throws {CityJsonError} When the text is not a CityGML 1.0, 2.0 or 3.0 model.
  */
-export function parseCityGml(source: string): CityJsonModel {
+export function parseCityGml(source: string, theme?: string): CityJsonModel {
   // An XML declaration must come first, so anything before it is dropped.
   const text = source.replace(/^\uFEFF?\s+/, "").replace(/^\uFEFF/, "");
   const head = text.slice(0, 64 * 1024);
@@ -887,14 +895,15 @@ export function parseCityGml(source: string): CityJsonModel {
   }
 
   const byId = indexIds(root);
-  const appearances = surfaceData(root, byId);
-  const { textures, skins } = readTextures(appearances, byId);
+  const themes = new Set<string>();
+  const appearances = surfaceData(root, byId, themes);
+  const { textures, skins } = readTextures(appearances, byId, theme);
   const reading: Reading = {
     drafts: [],
     links: [],
     instances: [],
     byId,
-    colors: readColors(appearances, byId),
+    colors: readColors(appearances, byId, theme),
     skins,
     skipped: { instances: 0, invalidObjects: 0, invalidGeometries: 0, textures: false },
     unnamed: 0,
@@ -937,6 +946,7 @@ export function parseCityGml(source: string): CityJsonModel {
     referenceSystem: srsName || null,
     objects,
     ...(textures.length ? { textures } : {}),
+    ...(themes.size > 1 ? { themes: [...themes] } : {}),
     coordinatesLookGeographic: geographic,
     skipped: reading.skipped,
   };

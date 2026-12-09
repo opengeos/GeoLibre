@@ -87,6 +87,8 @@ export interface CityJsonModel {
   objects: CityObject[];
   /** The document's images, by the index a face's texture gives; null for one without an image. */
   textures?: (CityTexture | null)[];
+  /** The appearance themes a CityGML file defines, when it has more than one. */
+  themes?: string[];
   /** True when every vertex and placed instance point fits longitude/latitude bounds. */
   coordinatesLookGeographic: boolean;
   skipped: CityJsonSkipped;

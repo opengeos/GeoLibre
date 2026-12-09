@@ -52,11 +52,15 @@ function translated<T>(read: () => T, t: TFunction): T {
 }
 
 /** Read a CityJSON or CityGML document, with its errors translated. */
-export async function readCityModel(text: string, t: TFunction): Promise<CityJsonModel> {
+export async function readCityModel(
+  text: string,
+  t: TFunction,
+  theme?: string,
+): Promise<CityJsonModel> {
   // A CityGML model keeps the file's axis order here: the order to use
   // depends on the coordinate system in effect, known only when it is added.
   return translated(
-    () => (/^\uFEFF?\s*</.test(text) ? parseCityGml(text) : parseCityJson(text)),
+    () => (/^\uFEFF?\s*</.test(text) ? parseCityGml(text, theme) : parseCityJson(text)),
     t,
   );
 }
@@ -68,9 +72,10 @@ export async function readCityModel(text: string, t: TFunction): Promise<CityJso
 export async function readCityArchive(
   bytes: Uint8Array,
   t: TFunction,
+  theme?: string,
 ): Promise<{ model: CityJsonModel; images: CityTextureImages }> {
   const { entry, text } = translated(() => readArchiveModel(bytes, CITYJSON_MAX_BYTES), t);
-  const model = await readCityModel(text, t);
+  const model = await readCityModel(text, t, theme);
   return { model, images: translated(() => readArchiveImages(bytes, entry, model), t) };
 }
 
