@@ -16,6 +16,7 @@ export type CoverageBounds = readonly [number, number, number, number];
 export const COVERAGE_STEP_DEGREES = 2;
 
 function span(from: number, to: number, step: number): number[] {
+  if (!(step > 0)) throw new RangeError(`step must be positive, got ${step}`);
   const count = Math.max(1, Math.ceil(Math.abs(to - from) / step));
   // The last vertex is `to` itself: interpolating can land a hair off it.
   return Array.from({ length: count + 1 }, (_, i) =>

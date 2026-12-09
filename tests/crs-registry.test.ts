@@ -152,6 +152,9 @@ describe("searchCrsRegistry", () => {
     // The prefix removed is the one that matched, not an earlier look-alike.
     assert.deepEqual(ids(searchCrsRegistry(registry, { text: "xepsg:3857 epsg:3857" })), []);
     assert.deepEqual(ids(searchCrsRegistry(registry, { text: "wgs epsg:3857" })), ["EPSG:3857"]);
+    assert.deepEqual(ids(searchCrsRegistry(registry, { text: "urn:ogc:def:crs:EPSG::3857" })), [
+      "EPSG:3857",
+    ]);
     // A longer word is not a prefix.
     assert.deepEqual(searchCrsRegistry(registry, { text: "epsgx" }), []);
   });

@@ -72,3 +72,10 @@ describe("coverageFeature on bounds that are not whole numbers", () => {
     assert.ok(ring.some(([lng, lat]) => lng === -6 && lat === 4.92));
   });
 });
+
+describe("coverageFeature step", () => {
+  it("refuses a step that is not positive", () => {
+    assert.throws(() => coverageFeature([0, 0, 1, 1], 0), RangeError);
+    assert.throws(() => coverageFeature([0, 0, 1, 1], Number.NaN), RangeError);
+  });
+});

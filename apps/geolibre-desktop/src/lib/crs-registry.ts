@@ -253,7 +253,8 @@ export function searchCrsRegistry(
   const authorities = options.authorities?.length ? new Set(options.authorities) : null;
   const point = options.coversPoint ?? null;
 
-  let text = (options.text ?? "").toLowerCase();
+  // A pasted URN (`urn:ogc:def:crs:EPSG::3116`) reads like `epsg:3116`, as in parseCrsId.
+  let text = (options.text ?? "").toLowerCase().replace(/^urn:ogc:def:crs:/, "");
   // `esri 102100`, `esri:102100`, `epsg3116`, `epsg wgs` and a bare `esri:` all name an
   // authority, not a word. No name or area is searched for it: a system called
   // "EPSG Arctic Regional zone A1" is still found by `epsg arctic`.

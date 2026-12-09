@@ -22,8 +22,13 @@ import { fileURLToPath } from "node:url";
 
 /** Authorities kept, in the order the catalog stores them. */
 export const AUTHORITIES = ["EPSG", "ESRI"];
-/** `crs.json` kind names kept. */
-const KIND_NAMES = { geographic_2d: 0, projected: 1 };
+/** The kinds kept, in the order the rows index them. */
+const KINDS = ["geographic", "projected"];
+/** `crs.json` kind names kept, as indexes into `KINDS`. */
+const KIND_NAMES = {
+  geographic_2d: KINDS.indexOf("geographic"),
+  projected: KINDS.indexOf("projected"),
+};
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUTPUT = path.join(root, "apps/geolibre-desktop/src/data/crs-registry.json");
@@ -76,7 +81,7 @@ function assemble(rows, source) {
     // and projection method names, referenced by index from each `crs` row:
     // `[authority, code, kind, area, method, name]` with -1 for none.
     authorities: AUTHORITIES,
-    kinds: ["geographic", "projected"],
+    kinds: KINDS,
     areas: outAreas,
     methods: outMethods,
     crs,
@@ -105,9 +110,13 @@ export function buildRegistryFromCatalog(catalog, info = {}) {
     }
     const name = typeof entry.area_name === "string" ? entry.area_name : "";
     const bounds = cleanBounds(entry.bounds);
+    const code = Number(entry.code);
+    if (!Number.isInteger(code)) {
+      throw new Error(`${entry.authority} entry "${entry.name}" has no numeric code in crs.json`);
+    }
     rows.push({
       authority: AUTHORITIES.indexOf(entry.authority),
-      code: Number(entry.code),
+      code,
       kind: KIND_NAMES[entry.kind],
       name: entry.name,
       area: name || bounds ? { name, bounds } : null,
@@ -127,9 +136,8 @@ async function readSource(sourceArg) {
   try {
     return { data: await readFile(file), path: file };
   } catch (error) {
-    throw new Error(
-      `Could not read ${file}: run \`npm install\` to get terrio-crs (${error.message})`,
-    );
+    const hint = sourceArg ? "" : ": run `npm install` to get terrio-crs";
+    throw new Error(`Could not read ${file}${hint} (${error.message})`);
   }
 }
 

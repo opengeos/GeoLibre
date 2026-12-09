@@ -100,3 +100,12 @@ describe("the committed crs-registry.json", () => {
     assert.equal(committed, `${JSON.stringify(buildRegistryFromCatalog(catalog, { version }))}\n`);
   });
 });
+
+describe("buildRegistryFromCatalog on a bad entry", () => {
+  it("fails on a code that is not a number rather than writing null", () => {
+    assert.throws(
+      () => buildRegistryFromCatalog([entry({ code: "x", name: "Bad" })]),
+      /no numeric code/,
+    );
+  });
+});
