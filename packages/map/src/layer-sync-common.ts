@@ -527,8 +527,22 @@ export function moveLayer(map: maplibregl.Map, id: string, beforeId?: string): v
   if (!map.getLayer(id)) return;
 
   try {
-    if (beforeId && beforeId !== id && map.getLayer(beforeId)) {
-      map.moveLayer(id, beforeId);
+    const targetBeforeId =
+      beforeId && beforeId !== id && map.getLayer(beforeId) ? beforeId : undefined;
+    const order = typeof map.getLayersOrder === "function" ? map.getLayersOrder() : undefined;
+    if (order) {
+      const idx = order.indexOf(id);
+      if (idx !== -1) {
+        if (targetBeforeId) {
+          const beforeIdx = order.indexOf(targetBeforeId);
+          if (beforeIdx !== -1 && idx + 1 === beforeIdx) return;
+        } else if (idx === order.length - 1) {
+          return;
+        }
+      }
+    }
+    if (targetBeforeId) {
+      map.moveLayer(id, targetBeforeId);
       return;
     }
     map.moveLayer(id);

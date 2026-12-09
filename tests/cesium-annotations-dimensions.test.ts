@@ -397,6 +397,85 @@ describe("maplibreAnnotationsPlugin on Cesium control facade (#3741)", () => {
     assert.equal(fixture.facade.listens("render"), true, "pin marker still listens while mounted");
   });
 
+  it("caches popup viewport size across render/move frames and refreshes on resize", () => {
+    let pinProjected: { x: number; y: number } = { x: 400, y: 300 };
+    fixture.state.projectLngLat = () => pinProjected;
+
+    const canvasContainer = fixture.facade.getCanvasContainer();
+    let rectCalls = 0;
+    let viewportWidth = 800;
+    let viewportHeight = 600;
+    Object.defineProperty(canvasContainer, "clientWidth", {
+      configurable: true,
+      get: () => 0,
+    });
+    Object.defineProperty(canvasContainer, "clientHeight", {
+      configurable: true,
+      get: () => 0,
+    });
+    canvasContainer.getBoundingClientRect = () => {
+      rectCalls += 1;
+      return {
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        right: viewportWidth,
+        bottom: viewportHeight,
+        width: viewportWidth,
+        height: viewportHeight,
+        toJSON: () => ({}),
+      } as DOMRect;
+    };
+
+    const pin = pinFeature(new maplibregl.LngLat(0, 0), "Cached", "No reflow", "#ef4444");
+    useAppStore.getState().addLayer({
+      id: "annotations-cache",
+      name: "Annotations",
+      type: "geojson",
+      source: { type: "geojson" },
+      visible: true,
+      opacity: 1,
+      style: { ...DEFAULT_LAYER_STYLE, simpleStyleEnabled: true },
+      metadata: { sourceKind: ANNOTATIONS_SOURCE_KIND },
+      geojson: { type: "FeatureCollection", features: [pin] },
+    });
+
+    maplibreAnnotationsPlugin.activate(fixture.app);
+    const pinEl = fixture.parent.querySelector<HTMLElement>(".geolibre-pin-marker");
+    assert.ok(pinEl);
+    pinEl.click();
+
+    const popup = fixture.parent.querySelector<HTMLElement>(".geolibre-element-popup-card");
+    assert.ok(popup);
+    assert.equal(popup.style.left, "300px");
+    assert.equal(popup.style.top, "312px");
+    assert.equal(rectCalls, 1, "measures viewport once when opening popup");
+
+    // Repeated move and render events reuse cached dimensions with zero layout reflows.
+    for (let i = 0; i < 20; i += 1) {
+      pinProjected = { x: 200 + i * 10, y: 200 + i * 5 };
+      fixture.postRender.raiseEvent();
+      fixture.facade.fire("move");
+    }
+    assert.equal(rectCalls, 1, "zero extra getBoundingClientRect calls during pan/render");
+    assert.equal(popup.style.left, "290px");
+    assert.equal(popup.style.top, "307px");
+
+    // Shrink viewport and fire resize: cache invalidates, re-measures once, and clamps popup.
+    viewportWidth = 420;
+    viewportHeight = 360;
+    pinProjected = { x: 400, y: 300 };
+    fixture.facade.fire("resize");
+    assert.equal(rectCalls, 2, "re-measures once on resize");
+    assert.equal(popup.style.left, "210px", "clamped within resized 420px width");
+    assert.equal(popup.style.top, "110px", "flipped above anchor within resized 360px height");
+
+    // Subsequent renders after resize again avoid getBoundingClientRect.
+    fixture.postRender.raiseEvent();
+    assert.equal(rectCalls, 2);
+  });
+
   it("guards arrowFeatures against off-screen and non-finite projected endpoints", () => {
     const start = new maplibregl.LngLat(0, 0);
     const end = new maplibregl.LngLat(1, 0);

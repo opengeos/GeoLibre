@@ -4,7 +4,10 @@ import {
   extrusionBaseValue,
   extrusionColorValue,
   extrusionHeightValue,
+  getGeoArrowColumnValue,
   heatmapRampColors,
+  isColumnValueValid,
+  isGeoArrowBatch,
   lineWidthValue,
   scaleByOpacity as scaleOpacityValue,
   simpleStyleNumberValue,
@@ -18,6 +21,7 @@ import {
   vectorLineColorValue,
   vectorOutlineColorValue,
   vectorStrokeWidthValue,
+  type GeoArrowBatch,
   type LayerStyle,
 } from "@geolibre/core";
 import type { ExpressionSpecification, PropertyValueSpecification } from "maplibre-gl";
@@ -219,6 +223,12 @@ export function heatmapColorRampExpression(colors: readonly string[]): Expressio
   return expression as ExpressionSpecification;
 }
 
+export type HeatmapWeightData =
+  | { features?: readonly { properties?: Record<string, unknown> | null }[] }
+  | GeoArrowBatch;
+
+const heatmapWeightMaxCache = new WeakMap<object, Map<string, number | null>>();
+
 /**
  * The largest positive value of a layer's heatmap weight field, which
  * {@link heatmapPaint} divides every weight by.
@@ -228,27 +238,76 @@ export function heatmapColorRampExpression(colors: readonly string[]): Expressio
  * (millions) painted the whole surface the top color at any intensity
  * (GeoLibre#3471). Scaling into 0..1 by the field maximum (QGIS's automatic
  * "maximum value") makes the heaviest point weigh what an unweighted point
- * does, leaving intensity to tune the look. Recomputed on every call (one pass
- * over the features), so an in-place property edit can never leave it stale.
+ * does, leaving intensity to tune the look. Results are memoized per features
+ * array or {@link GeoArrowBatch} object and weight property name.
  *
  * @param style - The layer style (reads `heatmapWeightProperty`).
- * @param geojson - The layer's in-memory features, when it has them.
+ * @param data - The layer's in-memory GeoJSON or GeoArrow features, when it has them.
  * @returns The field maximum, or `null` with no weight field, no in-memory
  *   features, or no positive value (the raw weight is used then).
  */
 export function heatmapWeightMax(
   style: LayerStyle,
-  geojson: { features?: readonly { properties?: Record<string, unknown> | null }[] } | undefined,
+  data: HeatmapWeightData | null | undefined,
 ): number | null {
   const property = styleValue(style, "heatmapWeightProperty").trim();
-  const features = geojson?.features;
-  if (property === "" || !Array.isArray(features)) return null;
-  let max = 0;
-  for (const feature of features) {
-    const value = heatmapWeightNumber(feature?.properties?.[property]);
-    if (Number.isFinite(value) && value > max) max = value;
+  if (property === "" || !data || typeof data !== "object") return null;
+
+  const cacheKey: object | null = isGeoArrowBatch(data)
+    ? data
+    : "features" in data && Array.isArray(data.features)
+      ? data.features
+      : null;
+  if (!cacheKey) return null;
+
+  let byProperty = heatmapWeightMaxCache.get(cacheKey);
+  if (byProperty?.has(property)) {
+    return byProperty.get(property) ?? null;
   }
-  return max > 0 ? max : null;
+
+  let max = 0;
+  if (isGeoArrowBatch(data)) {
+    if (data.columns) {
+      const colIdx = data.columns.names.indexOf(property);
+      if (colIdx !== -1) {
+        const col = data.columns.columns[colIdx];
+        if (col.kind === "int32" || col.kind === "float64") {
+          const { values, nulls } = col;
+          for (let i = 0; i < data.featureCount; i += 1) {
+            if (!isColumnValueValid(nulls, i)) continue;
+            const value = values[i];
+            if (Number.isFinite(value) && value > max) max = value;
+          }
+        } else {
+          for (let i = 0; i < data.featureCount; i += 1) {
+            const value = heatmapWeightNumber(getGeoArrowColumnValue(col, i));
+            if (Number.isFinite(value) && value > max) max = value;
+          }
+        }
+      }
+    } else if (data.properties) {
+      for (let i = 0; i < data.properties.length; i += 1) {
+        const value = heatmapWeightNumber(data.properties[i]?.[property]);
+        if (Number.isFinite(value) && value > max) max = value;
+      }
+    }
+  } else {
+    const features = (
+      data as { features: readonly { properties?: Record<string, unknown> | null }[] }
+    ).features;
+    for (const feature of features) {
+      const value = heatmapWeightNumber(feature?.properties?.[property]);
+      if (Number.isFinite(value) && value > max) max = value;
+    }
+  }
+
+  const result = max > 0 ? max : null;
+  if (!byProperty) {
+    byProperty = new Map();
+    heatmapWeightMaxCache.set(cacheKey, byProperty);
+  }
+  byProperty.set(property, result);
+  return result;
 }
 
 /**

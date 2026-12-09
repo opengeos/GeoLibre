@@ -5,6 +5,7 @@ import {
   labelFieldTextField,
   ruleBasedVisibilityFilter,
   DEFAULT_LAYER_STYLE,
+  resolveLayerGeoArrow,
   resolveLayerTileAddress,
   styleValue,
   type GeoLibreLayer,
@@ -245,7 +246,11 @@ export function compileMapboxLayer(
           type: "heatmap",
           filter: withFilter(plainPoint),
           paint: mapboxPaint(
-            heatmapPaint(style, layer.opacity, heatmapWeightMax(style, layer.geojson)),
+            heatmapPaint(
+              style,
+              layer.opacity,
+              heatmapWeightMax(style, layer.geojson ?? resolveLayerGeoArrow(layer)),
+            ),
           ),
         } as LayerSpecification,
       ];

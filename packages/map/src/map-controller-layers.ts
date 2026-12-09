@@ -2,8 +2,10 @@
 // The MapController layer chain is documented in map-controller.ts.
 
 import {
+  getActiveEllipsoid,
   localizeBasemapTextField,
   mapZoomStepOutputs,
+  resolveLayerGeoArrow,
   styleValue,
   type GeoLibreLayer,
 } from "@geolibre/core";
@@ -25,6 +27,8 @@ import {
   styleValuesEqual,
   syncLayer,
 } from "./layer-sync";
+import { isExternalNativeLayer } from "./layer-sync-external";
+import { isVectorControlLayer } from "./layer-sync-external-paint";
 import { blendModeSignature, syncLayerBlendModes } from "./layer-blend-modes";
 import { pmtilesLineDecorationLayerIds } from "./pmtiles-layer";
 import { getDynamicPaintProperty, setDynamicPaintProperty } from "./dynamic-style-property";
@@ -358,6 +362,7 @@ export class MapControllerLayers extends MapControllerStyle {
         }
       }
     }
+    this.resetLayerSyncCache();
     this.syncLayers(this.syncedLayers);
   }
 
@@ -385,6 +390,10 @@ export class MapControllerLayers extends MapControllerStyle {
   syncLayers(layers: GeoLibreLayer[]): void {
     if (!this.isStyleReady() || !this.map) return;
     const map = this.map;
+    if (this.syncedMapInstance !== map) {
+      this.resetLayerSyncCache();
+      this.syncedMapInstance = map;
+    }
 
     const nextIds = layers.map((l) => l.id);
     const nextIdSet = new Set(nextIds);
@@ -396,9 +405,56 @@ export class MapControllerLayers extends MapControllerStyle {
     const survivingSourceIds = externalSourceIdsFor(layers);
     for (const id of this.layerIds) {
       if (!nextIdSet.has(id)) {
+        this.syncedLayerSnapshots.delete(id);
         removeLayerFromMap(map, id, previousLayers.get(id), survivingSourceIds);
       }
     }
+
+    const sameOrder =
+      nextIds.length === this.layerIds.length &&
+      nextIds.every((id, index) => id === this.layerIds[index]);
+    const ellipsoidId = getActiveEllipsoid().id;
+    let structureChangedAbove = false;
+
+    const isImmediatelyBeforeInOrder = (
+      order: readonly string[],
+      layerId: string,
+      beforeId: string | undefined,
+    ): boolean => {
+      const idx = order.indexOf(layerId);
+      if (idx === -1) return false;
+      if (!beforeId) return idx === order.length - 1;
+      const beforeIdx = order.indexOf(beforeId);
+      return beforeIdx !== -1 && idx + 1 === beforeIdx;
+    };
+
+    const nativeSpanFor = (
+      layer: GeoLibreLayer,
+    ): { firstNativeLayerId: string | undefined; lastNativeLayerId: string | undefined } => {
+      const styleIds = this.getStoryStyleLayerIds(layer).filter((id) => Boolean(map.getLayer(id)));
+      if (styleIds.length === 0) {
+        return { firstNativeLayerId: undefined, lastNativeLayerId: undefined };
+      }
+      if (styleIds.length === 1) {
+        return { firstNativeLayerId: styleIds[0], lastNativeLayerId: styleIds[0] };
+      }
+      const order = typeof map.getLayersOrder === "function" ? map.getLayersOrder() : undefined;
+      if (!order) {
+        return {
+          firstNativeLayerId: styleIds[0],
+          lastNativeLayerId: styleIds[styleIds.length - 1],
+        };
+      }
+      const idSet = new Set(styleIds);
+      let firstNativeLayerId: string | undefined;
+      let lastNativeLayerId: string | undefined;
+      for (const id of order) {
+        if (!idSet.has(id)) continue;
+        if (firstNativeLayerId === undefined) firstNativeLayerId = id;
+        lastNativeLayerId = id;
+      }
+      return { firstNativeLayerId, lastNativeLayerId };
+    };
 
     // Top-down (`layers` is bottom-to-top, so the last entry is the topmost).
     // Each layer is placed *beneath* the first style layer belonging to a layer
@@ -412,7 +468,55 @@ export class MapControllerLayers extends MapControllerStyle {
     // so the wrong stack is what the viewer keeps looking at. See
     // opengeos/GeoLibre#1404.
     for (let index = layers.length - 1; index >= 0; index -= 1) {
-      syncLayer(map, layers[index], this.getBeforeStyleLayerId(layers, index));
+      const layer = layers[index];
+      const beforeId = this.getBeforeStyleLayerId(layers, index);
+      const prev = this.syncedLayerSnapshots.get(layer.id);
+      const external = isExternalNativeLayer(layer) || isVectorControlLayer(layer);
+      const geoarrow = resolveLayerGeoArrow(layer);
+      const zoomDependent = hasZoomDependentClusterFilter([layer]) || hasLineGapLabels([layer]);
+      const zoom = zoomDependent ? map.getZoom() : undefined;
+
+      if (
+        !external &&
+        prev &&
+        prev.layer === layer &&
+        prev.beforeId === beforeId &&
+        prev.geoarrow === geoarrow &&
+        prev.ellipsoidId === ellipsoidId &&
+        prev.zoom === zoom &&
+        (prev.firstNativeLayerId === undefined || Boolean(map.getLayer(prev.firstNativeLayerId)))
+      ) {
+        if (sameOrder && !structureChangedAbove) {
+          continue;
+        }
+        const order = typeof map.getLayersOrder === "function" ? map.getLayersOrder() : undefined;
+        if (
+          order &&
+          (prev.lastNativeLayerId === undefined ||
+            isImmediatelyBeforeInOrder(order, prev.lastNativeLayerId, beforeId))
+        ) {
+          continue;
+        }
+      }
+
+      syncLayer(map, layer, beforeId);
+      const { firstNativeLayerId, lastNativeLayerId } = nativeSpanFor(layer);
+      if (
+        !prev ||
+        prev.firstNativeLayerId !== firstNativeLayerId ||
+        prev.lastNativeLayerId !== lastNativeLayerId
+      ) {
+        structureChangedAbove = true;
+      }
+      this.syncedLayerSnapshots.set(layer.id, {
+        layer,
+        beforeId,
+        geoarrow,
+        ellipsoidId,
+        zoom,
+        firstNativeLayerId,
+        lastNativeLayerId,
+      });
     }
     this.layerIds = nextIds;
     this.syncedLayers = layers;
@@ -526,6 +630,7 @@ export class MapControllerLayers extends MapControllerStyle {
 
     if (!this.styleReloadHandler) {
       this.styleReloadHandler = () => {
+        this.resetLayerSyncCache();
         if (!this.styleLoadHandler) this.syncLayers(this.syncedLayers);
       };
       this.map.on("style.load", this.styleReloadHandler);

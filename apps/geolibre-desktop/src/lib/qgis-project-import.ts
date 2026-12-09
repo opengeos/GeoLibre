@@ -12,7 +12,8 @@ import {
   type MapViewState,
 } from "@geolibre/core";
 import { importStyleText, qgisLengthToPixels } from "@geolibre/map/style-import";
-import { strFromU8, unzipSync } from "fflate";
+import { strFromU8 } from "fflate";
+import { unzipBoundedSync, ZipLimitError } from "./bounded-unzip";
 import type { FeatureCollection } from "geojson";
 import {
   createWmsTileUrl,
@@ -706,15 +707,15 @@ function qgisProjectXml(data: ArrayBuffer | Uint8Array | string, sourcePath: str
   if (sourcePath.toLowerCase().endsWith(".qgs")) return strFromU8(bytes);
   let entries: Record<string, Uint8Array>;
   try {
-    entries = unzipSync(bytes, {
-      filter: (entry) => {
-        if (entry.originalSize > MAX_QGS_BYTES) {
-          throw new Error("The QGIS project is too large to import safely.");
-        }
-        return entry.name.toLowerCase().endsWith(".qgs");
-      },
+    entries = unzipBoundedSync(bytes, {
+      maxEntryBytes: MAX_QGS_BYTES,
+      maxTotalBytes: MAX_QGS_BYTES,
+      filter: (entry) => entry.name.toLowerCase().endsWith(".qgs"),
     });
   } catch (error) {
+    if (error instanceof ZipLimitError) {
+      throw new Error("The QGIS project is too large to import safely.");
+    }
     if (error instanceof Error && error.message.includes("too large to import safely")) throw error;
     throw new Error("Could not read the compressed QGIS project.");
   }

@@ -638,7 +638,11 @@ function applyHeatmapPointLayer(ctx: VectorRenderContext): void {
         layer,
         hasTextMarkers ? nonTextMarkerPointFilter : pointGeometryFilter,
       ),
-      paint: heatmapPaint(layer.style, opacity, heatmapWeightMax(layer.style, layer.geojson)),
+      paint: heatmapPaint(
+        layer.style,
+        opacity,
+        heatmapWeightMax(layer.style, layer.geojson ?? resolveLayerGeoArrow(layer)),
+      ),
       layout: { visibility },
     },
     beforeId,

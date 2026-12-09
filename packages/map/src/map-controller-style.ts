@@ -241,6 +241,7 @@ export class MapControllerStyle extends MapControllerControls {
    */
   private beginStyleSwap(): void {
     this.styleReady = false;
+    this.resetLayerSyncCache();
     this.basemapOriginalPaintValues.clear();
     this.basemapOriginalTextFields.clear();
     this.removeLayerControl();

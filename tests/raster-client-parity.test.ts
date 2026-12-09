@@ -211,19 +211,68 @@ describe("raster client parity with the rasterio sidecar", () => {
       const { geojson } = polygonizeRaster(toRaster(c.input!), c.params);
       const expected = c.expected as FeatureCollection;
       assert.deepEqual((geojson as { crs?: unknown }).crs, (expected as { crs?: unknown }).crs);
-      const canon = (fc: FeatureCollection) =>
-        fc.features
-          .map((f) => {
-            const poly = f.geometry as Polygon;
-            const [outer, ...holes] = poly.coordinates.map((r) => ringKey(r));
-            return `${f.properties!.value}|${outer}/${holes.sort().join("/")}`;
-          })
-          .sort();
-      assert.deepEqual(canon(geojson), canon(expected));
+      assert.equal(geojson.features.length, expected.features.length);
+
+      const hasRepeatedVertex = (ring: Position[]) => {
+        const seen = new Set<string>();
+        for (let i = 0; i < ring.length - 1; i += 1) {
+          const k = `${Math.round(ring[i][0] * 1e6)},${Math.round(ring[i][1] * 1e6)}`;
+          if (seen.has(k)) return true;
+          seen.add(k);
+        }
+        return false;
+      };
+      const polygonsOf = (geom: Feature["geometry"]): Position[][][] =>
+        geom.type === "MultiPolygon" ? geom.coordinates : [(geom as Polygon).coordinates];
+      const exteriorArea = (geom: Feature["geometry"]) =>
+        polygonsOf(geom).reduce((sum, poly) => sum + Math.abs(shoelace(poly[0])), 0);
+      const netArea = (geom: Feature["geometry"]) =>
+        polygonsOf(geom).reduce(
+          (sum, poly) => sum + poly.reduce((acc, ring) => acc + shoelace(ring), 0),
+          0,
+        );
+
+      // Every ring emitted by polygonizeRaster must be simple (no bow-tie self-touching).
+      for (const f of geojson.features) {
+        for (const poly of polygonsOf(f.geometry)) {
+          for (const ring of poly) {
+            assert.equal(hasRepeatedVertex(ring), false, "emitted ring must be simple");
+          }
+        }
+      }
+
+      // Simple GDAL polygons match ring-for-ring; 8-connected bow-ties are
+      // decomposed into OGC-valid MultiPolygons covering the exact same area.
+      const simpleKey = (f: Feature) => {
+        const poly = f.geometry as Polygon;
+        const [outer, ...holes] = poly.coordinates.map((r) => ringKey(r));
+        return `${f.properties!.value}|${outer}/${holes.sort().join("/")}`;
+      };
+      const expectedSimple: string[] = [];
+      const actualSimple: string[] = [];
+      const expectedBowtieAreas: string[] = [];
+      const actualMultiAreas: string[] = [];
+
+      for (const f of expected.features) {
+        const poly = f.geometry as Polygon;
+        if (poly.coordinates.some(hasRepeatedVertex)) {
+          expectedBowtieAreas.push(`${f.properties!.value}|${Math.round(netArea(f.geometry))}`);
+        } else {
+          expectedSimple.push(simpleKey(f));
+        }
+      }
+      for (const f of geojson.features) {
+        if (f.geometry.type === "MultiPolygon") {
+          actualMultiAreas.push(`${f.properties!.value}|${Math.round(netArea(f.geometry))}`);
+        } else {
+          actualSimple.push(simpleKey(f));
+        }
+      }
+      assert.deepEqual(actualSimple.sort(), expectedSimple.sort());
+      assert.deepEqual(actualMultiAreas.sort(), expectedBowtieAreas.sort());
+
       // Largest-first order: areas must be non-increasing like the sidecar's.
-      const areas = geojson.features.map((f) =>
-        Math.abs(shoelace((f.geometry as Polygon).coordinates[0])),
-      );
+      const areas = geojson.features.map((f) => exteriorArea(f.geometry));
       for (let i = 1; i < areas.length; i += 1) assert.ok(areas[i] <= areas[i - 1] + 1e-6);
     });
   }

@@ -1,11 +1,9 @@
-/// <reference path="./turf-jsts.d.ts" />
 import bboxPolygon from "@turf/bbox-polygon";
 import bbox from "@turf/bbox";
 import centroid from "@turf/centroid";
 import convex from "@turf/convex";
 import { featureCollection, polygon as turfPolygon } from "@turf/helpers";
 import intersect from "@turf/intersect";
-import jsts from "@turf/jsts";
 import mask from "@turf/mask";
 import type {
   Feature,
@@ -23,21 +21,7 @@ import {
   splitPolygonalAtAntimeridian,
   styleValue,
 } from "@geolibre/core";
-import { projectBufferGeometry } from "@geolibre/core/geodesic";
-
-const { BufferOp, GeoJSONReader, GeoJSONWriter } = jsts;
-const jstsReader = new GeoJSONReader();
-const jstsWriter = new GeoJSONWriter();
-
-function jstsPlanarBuffer(
-  projected: Geometry,
-  distanceMeters: number,
-  steps: number,
-): Geometry | null {
-  const geom = jstsReader.read(projected);
-  const buffered = BufferOp.bufferOp(geom, distanceMeters, steps);
-  return jstsWriter.write(buffered);
-}
+import { bufferGeometryEllipsoidalRaw } from "./ellipsoidal-buffer";
 
 function turfIntersectPolygons(
   subject: Position[][],
@@ -57,7 +41,7 @@ export function bufferGeometryEllipsoidal(
   distanceMeters: number,
   options?: { steps?: number; ellipsoid?: Ellipsoid },
 ): Polygon | MultiPolygon | null {
-  const raw = projectBufferGeometry(geometry, distanceMeters, jstsPlanarBuffer, options);
+  const raw = bufferGeometryEllipsoidalRaw(geometry, distanceMeters, options);
   if (!raw) return null;
   const referenceLon = contiguousCenterLongitude(geometry) ?? 0;
   const split = splitPolygonalAtAntimeridian(raw, referenceLon, turfIntersectPolygons);

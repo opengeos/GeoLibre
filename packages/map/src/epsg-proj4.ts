@@ -1,10 +1,10 @@
-// Offline EPSG code → proj4 definition lookup, shared by the map CRS
-// (map-crs.ts), the desktop WMS tile
-// reprojection (wms-projected.ts) and GML reprojection (gml-projection.ts).
-// The EPSG tables come from geotiff-geokeys-to-proj4; both it and proj4 are
-// loaded on first use, so a session that never needs them never pays for them.
+// Offline EPSG code and CRS string -> proj4 definition lookup, shared by the
+// map CRS (map-crs.ts), desktop WMS/GML/CityJSON reprojection, and client-side
+// processing tools (@geolibre/processing). The EPSG tables come from
+// geotiff-geokeys-to-proj4; both it and proj4 are loaded on first use, so a
+// session that never needs them never pays for them.
 
-import { normalizeProj4Definition } from "@geolibre/core";
+import { normalizeProj4Definition } from "@geolibre/core/worker-safe";
 import type proj4Type from "proj4";
 
 /** A resolved EPSG CRS. */
@@ -26,7 +26,20 @@ export interface EpsgProjection {
   proj4: typeof proj4Type;
 }
 
-const cache = new Map<number, Promise<EpsgProjection | null>>();
+/** A resolved CRS definition string (EPSG code, CRS84, or raw PROJ string). */
+export interface ResolvedCrs {
+  /** Normalized proj4 definition string (with any `+axis` stripped so coordinates are east-first). */
+  definition: string;
+  /** The loaded proj4 instance. */
+  proj4: typeof proj4Type;
+}
+
+const EPSG_RE = /^EPSG\s*:\s*(\d+)$/i;
+const CRS84_RE = /^(?:OGC:)?CRS84$/i;
+const MAX_CRS_CACHE_ENTRIES = 128;
+
+const epsgCache = new Map<number, Promise<EpsgProjection | null>>();
+const crsCache = new Map<string, Promise<ResolvedCrs | null>>();
 
 /**
  * Resolve an EPSG code from the bundled tables, or null when the tables do not
@@ -38,7 +51,7 @@ const cache = new Map<number, Promise<EpsgProjection | null>>();
  * @returns The projection, or null for an unknown code.
  */
 export function resolveEpsgProjection(code: number): Promise<EpsgProjection | null> {
-  let projection = cache.get(code);
+  let projection = epsgCache.get(code);
   if (!projection) {
     projection = (async () => {
       const [{ toProj4 }, { default: proj4 }] = await Promise.all([
@@ -85,7 +98,66 @@ export function resolveEpsgProjection(code: number): Promise<EpsgProjection | nu
       console.warn(`Could not resolve EPSG:${code} to a projection`, error);
       return null;
     });
-    cache.set(code, projection);
+    epsgCache.set(code, projection);
   }
   return projection;
+}
+
+/**
+ * Resolve a CRS string (such as `"EPSG:3857"`, `"EPSG:32617"`, `"CRS84"`, or a
+ * raw PROJ string) into a proj4 definition validated against WGS84.
+ *
+ * @param crsInput - CRS authority code or PROJ definition string.
+ * @returns The resolved definition and proj4 instance, or null if unsupported.
+ */
+export function resolveCrsDefinition(crsInput: string): Promise<ResolvedCrs | null> {
+  const trimmed = crsInput.trim();
+  if (!trimmed) return Promise.resolve(null);
+  const cacheKey = trimmed.toUpperCase().startsWith("EPSG")
+    ? trimmed.replace(/\s+/g, "").toUpperCase()
+    : trimmed;
+
+  const existing = crsCache.get(cacheKey);
+  if (existing) {
+    // Refresh recency for LRU eviction.
+    crsCache.delete(cacheKey);
+    crsCache.set(cacheKey, existing);
+    return existing;
+  }
+
+  const pending = (async (): Promise<ResolvedCrs | null> => {
+    if (CRS84_RE.test(trimmed) || cacheKey === "EPSG:4326") {
+      const { default: proj4 } = await import("proj4");
+      return { definition: "EPSG:4326", proj4 };
+    }
+    if (cacheKey === "EPSG:3857" || cacheKey === "EPSG:900913" || cacheKey === "EPSG:102100") {
+      const { default: proj4 } = await import("proj4");
+      return { definition: "EPSG:3857", proj4 };
+    }
+
+    const epsgMatch = EPSG_RE.exec(trimmed);
+    if (epsgMatch) {
+      const resolved = await resolveEpsgProjection(Number(epsgMatch[1]));
+      return resolved ? { definition: resolved.definition, proj4: resolved.proj4 } : null;
+    }
+
+    const { default: proj4 } = await import("proj4");
+    const definition = normalizeProj4Definition(trimmed);
+    try {
+      proj4(definition, "EPSG:4326");
+    } catch {
+      return null;
+    }
+    return { definition, proj4 };
+  })().catch((error) => {
+    console.warn(`Could not resolve CRS "${trimmed}" to a projection`, error);
+    return null;
+  });
+
+  if (crsCache.size >= MAX_CRS_CACHE_ENTRIES) {
+    const oldest = crsCache.keys().next().value;
+    if (oldest !== undefined) crsCache.delete(oldest);
+  }
+  crsCache.set(cacheKey, pending);
+  return pending;
 }
