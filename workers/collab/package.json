@@ -2,13 +2,17 @@
   "name": "geolibre-collab-worker",
   "version": "0.0.0",
   "private": true,
-  "devDependencies": {
-    "@cloudflare/workers-types": "^4.20260610.1",
-    "wrangler": "^4.99.0"
-  },
+  "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@geolibre/collab-core": "*"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261122.2",
+    "wrangler": "^4.171.0"
   }
 }

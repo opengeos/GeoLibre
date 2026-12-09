@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  DEFAULT_LAYER_STYLE,
   DEFAULT_LEGEND_CONFIG,
   type GeoLibreLayer,
   type LayerStyle,
@@ -10,10 +11,13 @@ import {
   applyLegendConfig,
   buildLegend,
   legendEditorRows,
+  MAX_CATEGORY_SWATCHES,
+  panelLegendRowKey,
   reorderLegendEntry,
   setLegendItemLabel,
   toggleLegendItemHidden,
 } from "../apps/geolibre-desktop/src/lib/print-legend";
+import { legendRowKey, MAX_LEGEND_ROWS } from "../apps/geolibre-desktop/src/lib/auto-legend";
 
 function config(overrides: Partial<LegendConfig> = {}): LegendConfig {
   return { ...DEFAULT_LEGEND_CONFIG, order: [], overrides: {}, ...overrides };
@@ -32,6 +36,226 @@ function makeLayer(overrides: Partial<GeoLibreLayer>): GeoLibreLayer {
     ...overrides,
   } as unknown as GeoLibreLayer;
 }
+
+function polygonGeojson(): NonNullable<GeoLibreLayer["geojson"]> {
+  return {
+    type: "FeatureCollection",
+    features: [
+      {
+        type: "Feature",
+        properties: { count: 10 },
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [0, 0],
+              [1, 0],
+              [1, 1],
+              [0, 1],
+              [0, 0],
+            ],
+          ],
+        },
+      },
+    ],
+  };
+}
+
+describe("buildLegend geometry generators", () => {
+  it("lists a fixed-size generated centroid after the parent geometry", () => {
+    const [entry] = buildLegend([
+      makeLayer({
+        name: "Regions",
+        geojson: polygonGeojson(),
+        metadata: { geometryType: "polygon" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          geometryGenerator: "centroid",
+          geometryGeneratorFillColor: "#f59e0b",
+          geometryGeneratorCircleRadius: 7,
+        },
+      }),
+    ]);
+
+    assert.deepEqual(entry.swatches, [
+      { color: DEFAULT_LAYER_STYLE.fillColor, label: "Regions" },
+      { color: "#f59e0b", label: "Centroids", size: 7 },
+    ]);
+  });
+
+  it("lists an attribute-sized generated centroid ramp with localized labels", () => {
+    const [entry] = buildLegend(
+      [
+        makeLayer({
+          geojson: polygonGeojson(),
+          metadata: { geometryType: "polygon" },
+          style: {
+            ...DEFAULT_LAYER_STYLE,
+            geometryGenerator: "centroid",
+            geometryGeneratorFillColor: "#ef4444",
+            geometryGeneratorSizeProperty: "count",
+            geometryGeneratorSizeMinValue: 0,
+            geometryGeneratorSizeMaxValue: 100,
+            geometryGeneratorSizeMinRadius: 4,
+            geometryGeneratorSizeMaxRadius: 24,
+          },
+        }),
+      ],
+      { labels: { centroid: "Centroides" } },
+    );
+
+    assert.deepEqual(
+      entry.swatches.slice(1).map((swatch) => [swatch.label, swatch.size, swatch.color]),
+      [
+        ["Centroides (count): 0", 4, "#ef4444"],
+        ["Centroides (count): 50", 14, "#ef4444"],
+        ["Centroides (count): 100", 24, "#ef4444"],
+      ],
+    );
+  });
+
+  it("lists generated polygon types and omits renderer-suppressed generators", () => {
+    for (const [geometryGenerator, expectedLabel] of [
+      ["bounding-box", "Bounding boxes"],
+      ["convex-hull", "Convex hulls"],
+      ["buffer", "Buffers"],
+    ] as const) {
+      const [entry] = buildLegend([
+        makeLayer({
+          geojson: polygonGeojson(),
+          metadata: { geometryType: "polygon" },
+          style: {
+            ...DEFAULT_LAYER_STYLE,
+            geometryGenerator,
+            geometryGeneratorFillColor: "#22c55e",
+          },
+        }),
+      ]);
+      assert.deepEqual(entry.swatches.at(-1), {
+        color: "#22c55e",
+        label: expectedLabel,
+      });
+    }
+
+    const base = makeLayer({
+      geojson: polygonGeojson(),
+      metadata: { geometryType: "polygon" },
+      style: { ...DEFAULT_LAYER_STYLE, geometryGenerator: "centroid" },
+    });
+    for (const candidate of [
+      { ...base, style: { ...base.style, extrusionEnabled: true } },
+      { ...base, timeFilter: ["==", ["get", "year"], 2026] },
+      { ...base, embedFilter: ["==", ["get", "kind"], "active"] },
+      { ...base, metadata: { ...base.metadata, externalDeckLayer: true } },
+      { ...base, metadata: { ...base.metadata, nativeLayerIds: ["external-fill"] } },
+      {
+        ...base,
+        metadata: {
+          ...base.metadata,
+          sourceKind: "maplibre-gl-vector",
+          customLayerType: "fill",
+          nativeLayerIds: [],
+        },
+      },
+      {
+        ...base,
+        style: {
+          ...base.style,
+          geometryGenerator: "buffer" as const,
+          geometryGeneratorBufferDistance: 0,
+          geometryGeneratorBufferProperty: "",
+        },
+      },
+      {
+        ...base,
+        style: {
+          ...base.style,
+          vectorStyleMode: "rule-based" as const,
+          vectorRules: [
+            {
+              id: "active",
+              label: "Active",
+              filter: '["==", ["get", "kind"], "active"]',
+              color: "#22c55e",
+              isElse: false,
+            },
+            {
+              id: "else",
+              label: "Other",
+              filter: "",
+              color: "#94a3b8",
+              isElse: true,
+              enabled: false,
+            },
+          ],
+        },
+      },
+    ]) {
+      const [entry] = buildLegend([candidate]);
+      assert.equal(entry.swatches.length, 1);
+    }
+  });
+});
+
+describe("buildLegend rule-based swatches", () => {
+  it("lists drawable rules plus the else rule, skipping disabled and group rules", () => {
+    const legend = buildLegend([
+      makeLayer({
+        id: "a",
+        name: "Zones",
+        style: {
+          vectorStyleMode: "rule-based",
+          vectorRules: [
+            {
+              id: "g",
+              label: "Group",
+              filter: '["==", ["get", "class"], "zone"]',
+              color: "#111111",
+              isElse: false,
+            },
+            {
+              id: "parks",
+              label: "Parks",
+              filter: '["==", ["get", "TYPE"], "park"]',
+              color: "#00ff00",
+              isElse: false,
+              parentId: "g",
+            },
+            {
+              id: "off",
+              label: "Hidden",
+              filter: '["==", ["get", "TYPE"], "x"]',
+              color: "#0000ff",
+              isElse: false,
+              enabled: false,
+            },
+            { id: "e", label: "", filter: "", color: "#cccccc", isElse: true },
+          ],
+        } as unknown as LayerStyle,
+      }),
+    ]);
+    assert.equal(legend.length, 1);
+    assert.deepEqual(legend[0].swatches, [
+      { color: "#00ff00", label: "Parks", panelRowIndex: 0 },
+      { color: "#cccccc", label: "Other", panelRowIndex: 1 },
+    ]);
+  });
+
+  it("falls back to the single fill swatch when no rule draws", () => {
+    const legend = buildLegend([
+      makeLayer({
+        id: "a",
+        name: "Zones",
+        style: {
+          vectorStyleMode: "rule-based",
+          fillColor: "#123456",
+          vectorRules: [],
+        } as unknown as LayerStyle,
+      }),
+    ]);
+    assert.deepEqual(legend[0].swatches, [{ color: "#123456" }]);
+  });
+});
 
 describe("buildLegend", () => {
   it("omits hidden layers", () => {
@@ -80,6 +304,208 @@ describe("buildLegend", () => {
     assert.equal(legend[0].swatches[0].color, "#ff0000");
   });
 
+  it("carries a built-in marker (in its marker color) for a marker-enabled point layer", () => {
+    const legend = buildLegend([
+      makeLayer({
+        name: "Stations",
+        style: {
+          vectorStyleMode: "single",
+          fillColor: "#ffffff",
+          markerEnabled: true,
+          markerShape: "star",
+          markerColor: "#ff8800",
+        } as LayerStyle,
+      }),
+    ]);
+    assert.equal(legend[0].swatches.length, 1);
+    // The swatch uses the marker color (not the white fill) and carries the shape.
+    assert.equal(legend[0].swatches[0].color, "#ff8800");
+    assert.deepEqual(legend[0].swatches[0].marker, { shape: "star", color: "#ff8800" });
+  });
+
+  it("carries the SVG on a custom marker so the legend can draw the icon", () => {
+    const svg = "<svg><circle r='4'/></svg>";
+    const legend = buildLegend([
+      makeLayer({
+        name: "Bees",
+        style: {
+          vectorStyleMode: "single",
+          markerEnabled: true,
+          markerShape: "custom",
+          markerColor: "#3b82f6",
+          markerSvg: svg,
+        } as LayerStyle,
+      }),
+    ]);
+    assert.deepEqual(legend[0].swatches[0].marker, {
+      shape: "custom",
+      color: "#3b82f6",
+      svg,
+    });
+  });
+
+  it("falls back to the fill swatch when a custom marker has no SVG markup", () => {
+    const legend = buildLegend([
+      makeLayer({
+        name: "Empty",
+        style: {
+          vectorStyleMode: "single",
+          fillColor: "#112233",
+          markerEnabled: true,
+          markerShape: "custom",
+          markerSvg: "   ",
+        } as LayerStyle,
+      }),
+    ]);
+    assert.equal(legend[0].swatches[0].color, "#112233");
+    assert.equal(legend[0].swatches[0].marker, undefined);
+  });
+
+  it("draws a marker layer's proportional size ramp with the marker", () => {
+    const svg = "https://example.com/bee.svg";
+    const legend = buildLegend([
+      makeLayer({
+        name: "Ruchers",
+        metadata: { geometryType: "point" },
+        style: {
+          vectorStyleMode: "single",
+          fillColor: "#3388ff",
+          markerEnabled: true,
+          markerShape: "custom",
+          markerColor: "#3b82f6",
+          markerSvg: svg,
+          proportionalSizeEnabled: true,
+          proportionalSizeProperty: "nb_ruches",
+          proportionalSizeMinValue: 1,
+          proportionalSizeMaxValue: 86,
+          proportionalSizeMinRadius: 4,
+          proportionalSizeMaxRadius: 24,
+        } as LayerStyle,
+      }),
+    ]);
+    // Three sized rows, each carrying the marker the map scales through
+    // icon-size, rather than a plain circle (GH discussion #1711).
+    assert.deepEqual(
+      legend[0].swatches.map((swatch) => [swatch.size, swatch.marker?.shape, swatch.marker?.svg]),
+      [
+        [4, "custom", svg],
+        [14, "custom", svg],
+        [24, "custom", svg],
+      ],
+    );
+  });
+
+  it("keeps a line layer's proportional stroke ramp markerless", () => {
+    const legend = buildLegend([
+      makeLayer({
+        name: "Rivers",
+        metadata: { geometryType: "line" },
+        style: {
+          vectorStyleMode: "single",
+          fillColor: "#3388ff",
+          markerEnabled: true,
+          markerShape: "star",
+          markerColor: "#ff8800",
+          proportionalSizeEnabled: true,
+          proportionalSizeProperty: "flow",
+          proportionalSizeMinValue: 0,
+          proportionalSizeMaxValue: 100,
+          proportionalSizeMinRadius: 1,
+          proportionalSizeMaxRadius: 8,
+        } as LayerStyle,
+      }),
+    ]);
+    assert.equal(legend[0].swatches.length, 3);
+    assert.ok(legend[0].swatches.every((swatch) => swatch.marker === undefined));
+  });
+
+  it("leaves non-marker layers with a plain fill swatch and no marker", () => {
+    const legend = buildLegend([
+      makeLayer({
+        name: "Plain",
+        style: {
+          vectorStyleMode: "single",
+          fillColor: "#123456",
+          markerEnabled: false,
+          markerShape: "star",
+        } as LayerStyle,
+      }),
+    ]);
+    assert.equal(legend[0].swatches[0].color, "#123456");
+    assert.equal(legend[0].swatches[0].marker, undefined);
+  });
+
+  it("suppresses the marker when the point renderer is not single (cluster/heatmap)", () => {
+    const legend = buildLegend([
+      makeLayer({
+        name: "Clustered",
+        style: {
+          vectorStyleMode: "single",
+          fillColor: "#123456",
+          markerEnabled: true,
+          markerShape: "star",
+          markerColor: "#ff8800",
+          pointRenderer: "cluster",
+        } as unknown as LayerStyle,
+      }),
+    ]);
+    // The map draws clustered circles, not markers, so the legend falls back to
+    // the fill swatch with no marker (mirrors the layer-sync render gate).
+    assert.equal(legend[0].swatches[0].color, "#123456");
+    assert.equal(legend[0].swatches[0].marker, undefined);
+  });
+
+  it("keeps the marker on the primary swatch of a marker + diagram multi-swatch entry", () => {
+    const pointGeojson = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [0, 0] },
+          properties: { votes_a: 1 },
+        },
+      ],
+    } as GeoJSON.FeatureCollection;
+    const style = {
+      vectorStyleMode: "single",
+      markerEnabled: true,
+      markerShape: "star",
+      markerColor: "#ff8800",
+      diagramType: "pie",
+      diagramFields: [{ property: "votes_a", color: "#111111" }],
+    } as unknown as LayerStyle;
+    const base = buildLegend([
+      makeLayer({ id: "m", name: "Marker+Diagram", geojson: pointGeojson, style }),
+    ]);
+    // Multi-swatch entry: marker primary + one diagram swatch.
+    assert.equal(base[0].swatches.length, 2);
+    assert.deepEqual(base[0].swatches[0].marker, { shape: "star", color: "#ff8800" });
+    // applyLegendConfig's multi-swatch rebuild must not drop the marker.
+    const applied = applyLegendConfig(base, config());
+    assert.deepEqual(applied[0].swatches[0].marker, { shape: "star", color: "#ff8800" });
+    // The editor's per-class row must preview the marker too.
+    const rows = legendEditorRows(base, config());
+    const primaryClass = rows.find((r) => r.kind === "class");
+    assert.deepEqual(primaryClass?.marker, { shape: "star", color: "#ff8800" });
+  });
+
+  it("surfaces the entry marker on the editor row for a single-symbol point layer", () => {
+    const base = buildLegend([
+      makeLayer({
+        id: "pts",
+        name: "Points",
+        style: {
+          vectorStyleMode: "single",
+          markerEnabled: true,
+          markerShape: "triangle",
+          markerColor: "#00aa55",
+        } as LayerStyle,
+      }),
+    ]);
+    const rows = legendEditorRows(base, config());
+    assert.deepEqual(rows[0].marker, { shape: "triangle", color: "#00aa55" });
+  });
+
   it("expands graduated symbology into ramp swatches with labels", () => {
     const legend = buildLegend([
       makeLayer({
@@ -99,9 +525,150 @@ describe("buildLegend", () => {
     assert.equal(legend[0].swatches[1].label, "≥ 100");
   });
 
-  it("caps ramp swatches at six samples", () => {
+  const polygonGeojson = {
+    type: "FeatureCollection",
+    features: [
+      {
+        type: "Feature",
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [0, 0],
+              [1, 0],
+              [1, 1],
+              [0, 0],
+            ],
+          ],
+        },
+        properties: { votes_a: 1, votes_b: 2, youth: 3 },
+      },
+    ],
+  } as GeoJSON.FeatureCollection;
+
+  it("appends a labeled swatch per diagram attribute after the base symbology", () => {
+    const legend = buildLegend([
+      makeLayer({
+        name: "Election",
+        geojson: polygonGeojson,
+        style: {
+          vectorStyleMode: "single",
+          fillColor: "#ff0000",
+          diagramType: "pie",
+          diagramFields: [
+            { property: "votes_a", color: "#111111" },
+            { property: "votes_b", color: "#222222" },
+            { property: "", color: "#333333" },
+          ],
+        } as LayerStyle,
+      }),
+    ]);
+    assert.equal(legend[0].swatches.length, 3);
+    assert.equal(legend[0].swatches[0].color, "#ff0000");
+    assert.deepEqual(legend[0].swatches[1], {
+      color: "#111111",
+      label: "votes_a",
+    });
+    assert.deepEqual(legend[0].swatches[2], {
+      color: "#222222",
+      label: "votes_b",
+    });
+  });
+
+  it("omits diagram swatches when the point renderer suppresses diagrams", () => {
+    const pointGeojson = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [0, 0] },
+          properties: { votes_a: 1 },
+        },
+      ],
+    } as GeoJSON.FeatureCollection;
+    const diagramStyle = {
+      vectorStyleMode: "single",
+      fillColor: "#ff0000",
+      pointRenderer: "cluster",
+      diagramType: "pie",
+      diagramFields: [{ property: "votes_a", color: "#111111" }],
+    } as LayerStyle;
+    const legend = buildLegend([
+      makeLayer({ name: "Stations", geojson: pointGeojson, style: diagramStyle }),
+    ]);
+    assert.equal(legend[0].swatches.length, 1);
+    assert.equal(legend[0].swatches[0].color, "#ff0000");
+
+    // A stale cluster renderer on a layer that is no longer point-only must
+    // not suppress the swatches (mirrors the render gate).
+    const mixedGeojson = {
+      type: "FeatureCollection",
+      features: [
+        ...pointGeojson.features,
+        {
+          type: "Feature",
+          geometry: {
+            type: "LineString",
+            coordinates: [
+              [0, 0],
+              [1, 1],
+            ],
+          },
+          properties: { votes_a: 2 },
+        },
+      ],
+    } as GeoJSON.FeatureCollection;
+    const mixed = buildLegend([
+      makeLayer({ name: "Mixed", geojson: mixedGeojson, style: diagramStyle }),
+    ]);
+    assert.equal(mixed[0].swatches.length, 2);
+  });
+
+  it("appends diagram swatches after graduated ramp swatches", () => {
+    const legend = buildLegend([
+      makeLayer({
+        name: "Population",
+        geojson: polygonGeojson,
+        style: {
+          vectorStyleMode: "graduated",
+          vectorStyleStops: [
+            { value: 0, color: "#eef" },
+            { value: 100, color: "#88a" },
+          ],
+          diagramType: "bar",
+          diagramFields: [{ property: "youth", color: "#444444" }],
+        } as LayerStyle,
+      }),
+    ]);
+    assert.equal(legend[0].swatches.length, 3);
+    assert.deepEqual(legend[0].swatches[2], {
+      color: "#444444",
+      label: "youth",
+    });
+  });
+
+  it("caps graduated ramp swatches at six samples", () => {
     const stops = Array.from({ length: 12 }, (_, i) => ({
       value: i,
+      color: `#0000${(i % 10).toString()}0`,
+    }));
+    const legend = buildLegend([
+      makeLayer({
+        name: "Many",
+        style: {
+          vectorStyleMode: "graduated",
+          vectorStyleStops: stops,
+        } as LayerStyle,
+      }),
+    ]);
+    assert.equal(legend[0].swatches.length, 6);
+  });
+
+  it("lists every categorized class rather than sampling six (GH #1608)", () => {
+    // Categories are nominal, so a sampled subset silently drops values the
+    // reader has no way to infer from the rows that survive.
+    const stops = Array.from({ length: 14 }, (_, i) => ({
+      value: `class-${i.toString()}`,
       color: `#0000${(i % 10).toString()}0`,
     }));
     const legend = buildLegend([
@@ -113,7 +680,37 @@ describe("buildLegend", () => {
         } as LayerStyle,
       }),
     ]);
-    assert.equal(legend[0].swatches.length, 6);
+    assert.equal(legend[0].swatches.length, 14);
+    assert.deepEqual(
+      legend[0].swatches.map((s) => s.label),
+      stops.map((s) => s.value),
+    );
+  });
+
+  it("elides categorized classes at the same point as the on-map auto legend", () => {
+    // print-legend cannot import auto-legend (auto-legend imports print-legend),
+    // so the cap is a hand-kept copy. If the two drift, the printed legend and
+    // the on-map legend silently disagree about where a long class list stops.
+    assert.equal(MAX_CATEGORY_SWATCHES, MAX_LEGEND_ROWS);
+  });
+
+  it("elides the tail of a runaway categorized class list", () => {
+    const stops = Array.from({ length: 140 }, (_, i) => ({
+      value: `class-${i.toString()}`,
+      color: "#000000",
+    }));
+    const legend = buildLegend([
+      makeLayer({
+        name: "Runaway",
+        style: {
+          vectorStyleMode: "categorized",
+          vectorStyleStops: stops,
+        } as LayerStyle,
+      }),
+    ]);
+    assert.equal(legend[0].swatches.length, 100);
+    assert.equal(legend[0].swatches[0].label, "class-0");
+    assert.equal(legend[0].swatches[99].label, "class-99");
   });
 
   it("gives raster and service layers a single neutral swatch", () => {
@@ -183,18 +780,12 @@ describe("applyLegendConfig", () => {
   });
 
   it("renames an entry via a label override", () => {
-    const result = applyLegendConfig(
-      base,
-      config({ overrides: { top: { label: "Renamed" } } }),
-    );
+    const result = applyLegendConfig(base, config({ overrides: { top: { label: "Renamed" } } }));
     assert.equal(result[0].name, "Renamed");
   });
 
   it("hides an entry flagged hidden", () => {
-    const result = applyLegendConfig(
-      base,
-      config({ overrides: { top: { hidden: true } } }),
-    );
+    const result = applyLegendConfig(base, config({ overrides: { top: { hidden: true } } }));
     assert.deepEqual(
       result.map((e) => e.name),
       ["Bottom"],
@@ -240,18 +831,12 @@ describe("applyLegendConfig", () => {
   });
 
   it("trims surrounding whitespace from a rendered label", () => {
-    const result = applyLegendConfig(
-      base,
-      config({ overrides: { top: { label: "  Spaced  " } } }),
-    );
+    const result = applyLegendConfig(base, config({ overrides: { top: { label: "  Spaced  " } } }));
     assert.equal(result[0].name, "Spaced");
   });
 
   it("treats a whitespace-only label as no override", () => {
-    const result = applyLegendConfig(
-      base,
-      config({ overrides: { top: { label: "   " } } }),
-    );
+    const result = applyLegendConfig(base, config({ overrides: { top: { label: "   " } } }));
     assert.equal(result[0].name, "Top");
   });
 
@@ -316,16 +901,10 @@ describe("legendEditorRows", () => {
   it("keeps a raw override (with spaces) in the editor but falls back when blank", () => {
     const base = buildLegend([makeLayer({ id: "a", name: "A" })]);
     // A non-blank override is shown verbatim so the input can hold spaces.
-    const spaced = legendEditorRows(
-      base,
-      config({ overrides: { a: { label: "My label " } } }),
-    );
+    const spaced = legendEditorRows(base, config({ overrides: { a: { label: "My label " } } }));
     assert.equal(spaced[0].label, "My label ");
     // A whitespace-only override is treated as no override (shows the default).
-    const blank = legendEditorRows(
-      base,
-      config({ overrides: { a: { label: "   " } } }),
-    );
+    const blank = legendEditorRows(base, config({ overrides: { a: { label: "   " } } }));
     assert.equal(blank[0].label, "A");
   });
 });
@@ -362,5 +941,213 @@ describe("legend config mutations", () => {
   it("ignores a move past the ends", () => {
     const unchanged = reorderLegendEntry(config(), ["top", "bottom"], "top", "up");
     assert.deepEqual(unchanged.order, []);
+  });
+});
+
+describe("buildLegend proportional size", () => {
+  it("emits a three-step size ramp for a point layer with proportional sizing", () => {
+    const legend = buildLegend([
+      makeLayer({
+        id: "apiaries",
+        name: "Apiaries",
+        metadata: { geometryType: "point" },
+        style: {
+          vectorStyleMode: "single",
+          fillColor: "#3b82f6",
+          proportionalSizeEnabled: true,
+          proportionalSizeProperty: "nb_ruches",
+          proportionalSizeMinValue: 2,
+          proportionalSizeMaxValue: 48,
+          proportionalSizeMinRadius: 4,
+          proportionalSizeMaxRadius: 24,
+        } as unknown as LayerStyle,
+      }),
+    ]);
+    assert.equal(legend.length, 1);
+    assert.deepEqual(
+      legend[0].swatches.map((swatch) => [swatch.label, swatch.size, swatch.color]),
+      [
+        ["2", 4, "#3b82f6"],
+        ["25", 14, "#3b82f6"],
+        ["48", 24, "#3b82f6"],
+      ],
+    );
+  });
+
+  it("omits the size ramp for polygon layers", () => {
+    const legend = buildLegend([
+      makeLayer({
+        id: "zones",
+        name: "Zones",
+        metadata: { geometryType: "polygon" },
+        style: {
+          vectorStyleMode: "single",
+          fillColor: "#22c55e",
+          proportionalSizeEnabled: true,
+          proportionalSizeProperty: "area",
+          proportionalSizeMinValue: 0,
+          proportionalSizeMaxValue: 100,
+          proportionalSizeMinRadius: 4,
+          proportionalSizeMaxRadius: 24,
+        } as unknown as LayerStyle,
+      }),
+    ]);
+    assert.deepEqual(legend[0].swatches, [{ color: "#22c55e" }]);
+  });
+
+  it("preserves sizes through applyLegendConfig", () => {
+    const base = buildLegend([
+      makeLayer({
+        id: "pts",
+        name: "Points",
+        metadata: { geometryType: "point" },
+        style: {
+          vectorStyleMode: "single",
+          fillColor: "#111111",
+          proportionalSizeEnabled: true,
+          proportionalSizeProperty: "pop",
+          proportionalSizeMinValue: 0,
+          proportionalSizeMaxValue: 100,
+          proportionalSizeMinRadius: 4,
+          proportionalSizeMaxRadius: 12,
+        } as unknown as LayerStyle,
+      }),
+    ]);
+    const applied = applyLegendConfig(base, config());
+    assert.deepEqual(
+      applied[0].swatches.map((swatch) => swatch.size),
+      [4, 8, 12],
+    );
+  });
+
+  it("pairs sampled graduated colors with sizes from the same displayed stops", () => {
+    // More than MAX_RAMP_SWATCHES (6) classes: sampling must keep each
+    // displayed color/label paired with the size for that same stop, not an
+    // index into the unsampled list.
+    const stops = Array.from({ length: 10 }, (_, index) => ({
+      value: index * 10,
+      color: `#${(index * 25).toString(16).padStart(2, "0")}0000`,
+    }));
+    const legend = buildLegend([
+      makeLayer({
+        id: "many",
+        name: "Many classes",
+        metadata: { geometryType: "point" },
+        style: {
+          vectorStyleMode: "graduated",
+          vectorStyleProperty: "pop",
+          vectorStyleStops: stops,
+          fillColor: "#ffffff",
+          proportionalSizeEnabled: true,
+          proportionalSizeProperty: "pop",
+          proportionalSizeMinValue: 0,
+          proportionalSizeMaxValue: 90,
+          proportionalSizeMinRadius: 4,
+          proportionalSizeMaxRadius: 22,
+        } as unknown as LayerStyle,
+      }),
+    ]);
+    assert.equal(legend[0].swatches.length, 6);
+    // Even sample of 10 → values 0,20,40,50,70,90. Sizes use midpoints between
+    // consecutive displayed stops (open-ended top class at its lower bound).
+    const sizeAt = (value: number) => 4 + (value / 90) * 18;
+    assert.deepEqual(
+      legend[0].swatches.map((swatch) => [swatch.label, swatch.size]),
+      [
+        ["≥ 0", sizeAt(10)],
+        ["≥ 20", sizeAt(30)],
+        ["≥ 40", sizeAt(45)],
+        ["≥ 50", sizeAt(60)],
+        ["≥ 70", sizeAt(80)],
+        ["≥ 90", sizeAt(90)],
+      ],
+    );
+  });
+});
+
+describe("print legend follows the on-map Legend panel's class names (#3471)", () => {
+  const graduated = (stopCount: number) =>
+    makeLayer({
+      style: {
+        vectorStyleMode: "graduated",
+        vectorStyleProperty: "median_income",
+        vectorStyleStops: Array.from({ length: stopCount }, (_, index) => ({
+          value: index * 1000,
+          color: "#000000",
+        })),
+      } as LayerStyle,
+    });
+
+  it("keys the panel rows the way the on-map legend does", () => {
+    assert.equal(panelLegendRowKey("layer-1", 2), legendRowKey("layer-1", 2));
+  });
+
+  it("prints a class renamed in the on-map Legend panel", () => {
+    const base = buildLegend([graduated(3)]);
+    const legendConfig = config({
+      overrides: { [legendRowKey("layer-1", 1)]: { label: "Middle income" } },
+    });
+    const applied = applyLegendConfig(base, legendConfig);
+    assert.deepEqual(
+      applied[0].swatches.map((swatch) => swatch.label),
+      ["≥ 0", "Middle income", "≥ 2000"],
+    );
+    const editorRow = legendEditorRows(base, legendConfig).find((row) => row.key === "layer-1::1");
+    assert.equal(editorRow?.defaultLabel, "Middle income");
+    assert.equal(editorRow?.label, "Middle income");
+  });
+
+  it("lets a Print Layout rename win over the panel's", () => {
+    const applied = applyLegendConfig(
+      buildLegend([graduated(3)]),
+      config({
+        overrides: {
+          [legendRowKey("layer-1", 1)]: { label: "Panel name" },
+          "layer-1::1": { label: "Print name" },
+        },
+      }),
+    );
+    assert.equal(applied[0].swatches[1].label, "Print name");
+  });
+
+  it("maps sampled graduated swatches back to their own panel rows", () => {
+    const base = buildLegend([graduated(10)]);
+    // Ten classes sample to six print swatches; the last is the panel's row 9.
+    assert.equal(base[0].swatches.length, 6);
+    assert.equal(base[0].swatches.at(-1)?.panelRowIndex, 9);
+    const applied = applyLegendConfig(
+      base,
+      config({ overrides: { [legendRowKey("layer-1", 9)]: { label: "Top" } } }),
+    );
+    assert.equal(applied[0].swatches.at(-1)?.label, "Top");
+  });
+
+  it("ignores panel row names while the layer has a hand-authored panel entry", () => {
+    const applied = applyLegendConfig(
+      buildLegend([graduated(3)]),
+      config({
+        overrides: { [legendRowKey("layer-1", 1)]: { label: "Custom item" } },
+        customEntries: { "layer-1": { items: [] } },
+      }),
+    );
+    assert.equal(applied[0].swatches[1].label, "≥ 1000");
+  });
+
+  it("prints the class labels set in the Style panel", () => {
+    const legend = buildLegend([
+      makeLayer({
+        style: {
+          vectorStyleMode: "categorized",
+          vectorStyleStops: [
+            { value: "a", color: "#111111", label: "Alpha" },
+            { value: "b", color: "#222222" },
+          ],
+        } as LayerStyle,
+      }),
+    ]);
+    assert.deepEqual(
+      legend[0].swatches.map((swatch) => swatch.label),
+      ["Alpha", "b"],
+    );
   });
 });

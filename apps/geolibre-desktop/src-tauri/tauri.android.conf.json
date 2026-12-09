@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "GeoLibre",
+  "identifier": "org.geolibre.app",
+  "bundle": {
+    "android": {
+      "versionCode": 3013000
+    },
+    "resources": [],
+    "fileAssociations": []
+  },
+  "plugins": {
+    "deep-link": {
+      "mobile": [
+        {
+          "scheme": ["geo"],
+          "appLink": false
+        }
+      ]
+    }
+  }
+}

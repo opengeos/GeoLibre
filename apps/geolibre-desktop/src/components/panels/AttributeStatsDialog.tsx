@@ -10,11 +10,16 @@ import {
 } from "@geolibre/ui";
 import { Copy } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import type { ChartRow } from "../../lib/attribute-charts";
 import {
   computeFieldStats,
   formatStatValue,
+  resolveStatsScope,
+  statsScopeAvailability,
   type FieldStats,
+  type StatsScope,
 } from "../../lib/attribute-stats";
 
 interface AttributeStatsDialogProps {
@@ -24,35 +29,44 @@ interface AttributeStatsDialogProps {
   rows: ChartRow[];
   /** Rows matching the table's current search filter (a subset of `rows`). */
   filteredRows: ChartRow[];
+  /** Rows matching the layer's current feature selection (a subset of `rows`). */
+  selectedRows: ChartRow[];
   columns: string[];
   layerName: string;
 }
 
-type StatsScope = "all" | "filtered";
+/** Neither narrowed scope, for while the dialog is closed. */
+const NO_SCOPES = { hasFilter: false, hasSelection: false };
 
 /**
  * One-click field statistics summary for the attribute table: pick a field and
  * read its count / nulls / min / max / mean / median / std / sum / unique
  * (numeric) or count / nulls / unique / most-frequent values (text). When a
- * search filter is active the scope can switch between all features and the
- * filtered subset. The computation lives in `attribute-stats`; this only renders
- * it.
+ * search filter or a feature selection narrows the table, the scope can switch
+ * between all features and that subset. The computation lives in
+ * `attribute-stats`; this only renders it.
  */
 export function AttributeStatsDialog({
   open,
   onOpenChange,
   rows,
   filteredRows,
+  selectedRows,
   columns,
   layerName,
 }: AttributeStatsDialogProps) {
+  const { t } = useTranslation();
   const [field, setField] = useState("");
   const [scope, setScope] = useState<StatsScope>("all");
   const [copied, setCopied] = useState(false);
 
-  // A filter is active (and worth offering as a scope) only when it actually
-  // narrows the row set; otherwise the two scopes would be identical.
-  const hasFilter = filteredRows.length !== rows.length;
+  // Which narrowed scopes to offer. Only worth working out while the dialog is
+  // open: the parent keeps it mounted and feeds it rows whenever any analysis
+  // dialog is open, and the overlap check walks the rows.
+  const { hasFilter, hasSelection } = useMemo(
+    () => (open ? statsScopeAvailability(rows, filteredRows, selectedRows) : NO_SCOPES),
+    [open, rows, filteredRows, selectedRows],
+  );
 
   // Seed the field picker when the dialog opens. Keyed on `open` only: `columns`
   // gets a fresh identity every parent render, so depending on it here would
@@ -65,13 +79,17 @@ export function AttributeStatsDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // Fall back to "all" when the active filter clears while the dialog is open,
-  // so the scope select never points at an option that is no longer offered.
-  useEffect(() => {
-    if (!hasFilter) setScope("all");
-  }, [hasFilter]);
+  const activeScope = resolveStatsScope(scope, { hasFilter, hasSelection });
 
-  const scopedRows = scope === "filtered" && hasFilter ? filteredRows : rows;
+  // Follow the resolved scope back into state when a transient scope disappears
+  // while the dialog is open, so the select never points at an option that is no
+  // longer offered.
+  useEffect(() => {
+    if (activeScope !== scope) setScope(activeScope);
+  }, [activeScope, scope]);
+
+  const scopedRows =
+    activeScope === "filtered" ? filteredRows : activeScope === "selected" ? selectedRows : rows;
 
   const stats = useMemo<FieldStats | null>(() => {
     if (!open || !field) return null;
@@ -80,10 +98,13 @@ export function AttributeStatsDialog({
 
   const copySummary = () => {
     if (!stats || !field) return;
-    const lines = statRows(stats).map(([label, value]) => `${label}\t${value}`);
-    const header = `Field statistics — ${field}${
-      scope === "filtered" ? " (filtered)" : ""
-    }`;
+    const lines = statRows(stats, t).map(([label, value]) => `${label}\t${value}`);
+    const header =
+      activeScope === "filtered"
+        ? t("attributeStats.copyHeaderFiltered", { field })
+        : activeScope === "selected"
+          ? t("attributeStats.copyHeaderSelected", { field })
+          : t("attributeStats.copyHeader", { field });
     void navigator.clipboard
       ?.writeText([header, ...lines].join("\n"))
       .then(() => setCopied(true))
@@ -94,21 +115,21 @@ export function AttributeStatsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Field statistics</DialogTitle>
+          <DialogTitle>{t("attributeStats.title")}</DialogTitle>
           <DialogDescription>
-            {`Summary statistics for a field in "${layerName}".`}
+            {t("attributeStats.description", { layer: layerName })}
           </DialogDescription>
         </DialogHeader>
 
         {columns.length === 0 ? (
           <p className="py-6 text-center text-sm text-muted-foreground">
-            This layer has no fields to summarize.
+            {t("attributeStats.noFields")}
           </p>
         ) : (
           <div className="grid gap-3 py-1">
             <div className="flex flex-wrap items-end gap-3">
               <div className="grid gap-1.5">
-                <Label htmlFor="stats-field">Field</Label>
+                <Label htmlFor="stats-field">{t("attributeStats.field")}</Label>
                 <Select
                   id="stats-field"
                   className="w-52"
@@ -125,47 +146,58 @@ export function AttributeStatsDialog({
                   ))}
                 </Select>
               </div>
-              {hasFilter ? (
+              {hasFilter || hasSelection ? (
                 <div className="grid gap-1.5">
-                  <Label htmlFor="stats-scope">Scope</Label>
+                  <Label htmlFor="stats-scope">{t("attributeStats.scope")}</Label>
                   <Select
                     id="stats-scope"
                     className="w-44"
-                    value={scope}
+                    value={activeScope}
                     onChange={(event) => {
                       setScope(event.target.value as StatsScope);
                       setCopied(false);
                     }}
                   >
                     <option value="all">
-                      All features ({rows.length.toLocaleString()})
+                      {t("attributeStats.scopeAll", { total: rows.length.toLocaleString() })}
                     </option>
-                    <option value="filtered">
-                      Filtered ({filteredRows.length.toLocaleString()})
-                    </option>
+                    {hasFilter ? (
+                      <option value="filtered">
+                        {t("attributeStats.scopeFiltered", {
+                          total: filteredRows.length.toLocaleString(),
+                        })}
+                      </option>
+                    ) : null}
+                    {hasSelection ? (
+                      <option value="selected">
+                        {t("attributeStats.scopeSelected", {
+                          total: selectedRows.length.toLocaleString(),
+                        })}
+                      </option>
+                    ) : null}
                   </Select>
                 </div>
               ) : null}
             </div>
 
-            <StatsReadout stats={stats} />
+            <StatsReadout stats={stats} t={t} />
           </div>
         )}
 
         <div className="flex items-center justify-end gap-2">
           {copied ? (
-            <span className="mr-auto text-xs text-muted-foreground">
-              Copied to clipboard.
+            <span className="me-auto text-xs text-muted-foreground">
+              {t("attributeStats.copiedToClipboard")}
             </span>
           ) : null}
           {stats ? (
             <Button variant="outline" onClick={copySummary}>
               <Copy className="h-4 w-4" />
-              Copy
+              {t("attributeStats.copy")}
             </Button>
           ) : null}
           <Button variant="outline" onClick={() => onOpenChange(false)}>
-            Close
+            {t("common.close")}
           </Button>
         </div>
       </DialogContent>
@@ -174,38 +206,38 @@ export function AttributeStatsDialog({
 }
 
 /** The label/value pairs shown for a field, in display order. */
-function statRows(stats: FieldStats): [string, string][] {
+function statRows(stats: FieldStats, t: TFunction): [string, string][] {
   if (stats.kind === "numeric") {
     return [
-      ["Count", stats.count.toLocaleString()],
-      ["Nulls", stats.nulls.toLocaleString()],
+      [t("attributeStats.stat.count"), stats.count.toLocaleString()],
+      [t("attributeStats.stat.nulls"), stats.nulls.toLocaleString()],
       ...(stats.nonNumeric > 0
-        ? ([["Non-numeric", stats.nonNumeric.toLocaleString()]] as [
+        ? ([[t("attributeStats.stat.nonNumeric"), stats.nonNumeric.toLocaleString()]] as [
             string,
             string,
           ][])
         : []),
-      ["Unique", stats.unique.toLocaleString()],
-      ["Min", formatStatValue(stats.min)],
-      ["Max", formatStatValue(stats.max)],
-      ["Mean", formatStatValue(stats.mean)],
-      ["Median", formatStatValue(stats.median)],
-      ["Std dev", formatStatValue(stats.std)],
-      ["Sum", formatStatValue(stats.sum)],
+      [t("attributeStats.stat.unique"), stats.unique.toLocaleString()],
+      [t("attributeStats.stat.min"), formatStatValue(stats.min)],
+      [t("attributeStats.stat.max"), formatStatValue(stats.max)],
+      [t("attributeStats.stat.mean"), formatStatValue(stats.mean)],
+      [t("attributeStats.stat.median"), formatStatValue(stats.median)],
+      [t("attributeStats.stat.std"), formatStatValue(stats.std)],
+      [t("attributeStats.stat.sum"), formatStatValue(stats.sum)],
     ];
   }
   return [
-    ["Count", stats.count.toLocaleString()],
-    ["Nulls", stats.nulls.toLocaleString()],
-    ["Unique", stats.unique.toLocaleString()],
+    [t("attributeStats.stat.count"), stats.count.toLocaleString()],
+    [t("attributeStats.stat.nulls"), stats.nulls.toLocaleString()],
+    [t("attributeStats.stat.unique"), stats.unique.toLocaleString()],
   ];
 }
 
-function StatsReadout({ stats }: { stats: FieldStats | null }) {
+function StatsReadout({ stats, t }: { stats: FieldStats | null; t: TFunction }) {
   if (!stats) {
     return (
       <p className="py-6 text-center text-sm text-muted-foreground">
-        No values to summarize.
+        {t("attributeStats.noValues")}
       </p>
     );
   }
@@ -213,7 +245,7 @@ function StatsReadout({ stats }: { stats: FieldStats | null }) {
   return (
     <div className="grid gap-3">
       <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5 rounded-md border bg-background p-3 sm:grid-cols-3">
-        {statRows(stats).map(([label, value]) => (
+        {statRows(stats, t).map(([label, value]) => (
           <div key={label} className="flex flex-col">
             <dt className="text-xs text-muted-foreground">{label}</dt>
             <dd className="font-mono text-sm tabular-nums">{value}</dd>
@@ -224,10 +256,10 @@ function StatsReadout({ stats }: { stats: FieldStats | null }) {
       {stats.kind === "text" ? (
         <div className="grid gap-1.5">
           <span className="text-xs font-medium text-muted-foreground">
-            Most frequent values
+            {t("attributeStats.mostFrequent")}
           </span>
           {stats.top.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No populated values.</p>
+            <p className="text-sm text-muted-foreground">{t("attributeStats.noPopulated")}</p>
           ) : (
             <ul className="rounded-md border bg-background">
               {stats.top.map(({ value, count }) => (

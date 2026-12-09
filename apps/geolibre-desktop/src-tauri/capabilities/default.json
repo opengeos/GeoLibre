@@ -5,17 +5,67 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
+    {
+      "comment": "The unsaved-changes guard on the title-bar close (GeoLibre#2809, hooks/useWindowCloseGuard.ts). Once the webview listens for close-requested, Tauri holds every close open and the page must destroy the window itself, which core:default does not grant.",
+      "identifier": "core:window:allow-destroy"
+    },
+    "deep-link:allow-get-current",
     "dialog:default",
     "fs:default",
+    "fs:allow-read-dir",
+    {
+      "comment": "Range reads of a dropped .zip, so a plugin file handler (GeoLibre#3283, lib/plugin-file-drop.ts) can see its entry list without the whole archive being loaded. The fs scope still applies: this reads no path that fs:allow-read-file cannot.",
+      "identifier": "fs:allow-open"
+    },
+    "fs:allow-read",
+    "fs:allow-seek",
     "fs:allow-read-file",
+    "fs:allow-stat",
     "fs:allow-read-text-file",
     "fs:allow-write-file",
     "fs:allow-write-text-file",
+    "fs:allow-watch",
+    "fs:allow-unwatch",
+    "geolocation:allow-check-permissions",
+    "geolocation:allow-request-permissions",
+    "geolocation:allow-get-current-position",
+    "geolocation:allow-watch-position",
+    "geolocation:allow-clear-watch",
+    {
+      "comment": "External Bluetooth GNSS receivers in the Android app (GeoLibre#3397, lib/nmea-source.ts). The commands exist only on Android; elsewhere the plugin registers no handler and the UI never calls them.",
+      "identifier": "gnss-bluetooth:default"
+    },
+    {
+      "comment": "Cleanup of the temporary GeoJSON the sidecar writes when a File Geodatabase layer is added (GdbSource); scoped to exactly that filename pattern so nothing else becomes deletable.",
+      "identifier": "fs:allow-remove",
+      "allow": [{ "path": "$TEMP/geolibre-gdb-*.geojson" }]
+    },
+    {
+      "comment": "Restorable copies of the startup project (GeoLibre#1948). On Android a project picked from device storage is a content:// URI whose read grant dies with the process, so the startup restore has nothing to reopen; GeoLibre keeps its own copy here instead. Only a scope entry is needed, no new command permission: `mkdir` is already granted by `fs:default` (its `create-app-specific-dirs` set), and `read_text_file`/`write_text_file` by the entries above. It must be `fs:scope` rather than a path on those entries because an fs permission's scope applies only to the commands that permission grants, so `fs:default`'s app-directory scope reaches `read_text_file` but not `mkdir` or `write_text_file` (the app's other writes are to paths a dialog just added to the runtime scope) — without this the copies fail with \"forbidden path\". Two entries because the directory itself is the mkdir target and its files are the read/write targets. See lib/startup-project-snapshot.ts.",
+      "identifier": "fs:scope",
+      "allow": [
+        { "path": "$APPLOCALDATA/startup-projects" },
+        { "path": "$APPLOCALDATA/startup-projects/*" }
+      ]
+    },
     {
       "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "http://*" }, { "url": "https://*" }]
+    },
+    {
+      "comment": "Hosts routed through the native HTTP client to bypass WebView network restrictions. The loopback scope is only the GeoLibre sidecar port (lib/sidecar-fetch.ts). Geocoding, Share, GeoLens, and the assistant's TypeSafe fast path (lib/assistant/typesafe-fetch.ts, which has no browser route at all because api.typesafe.ai refuses the app origin) use the remaining HTTPS hosts; keep those scopes in sync with their fetch adapters. Any custom/self-hosted service falls back to browser fetch.",
+      "identifier": "http:default",
       "allow": [
-        { "url": "http://*" },
-        { "url": "https://*" }
+        { "url": "http://127.0.0.1:8765/*" },
+        { "url": "https://nominatim.openstreetmap.org/*" },
+        { "url": "https://api.geocode.earth/*" },
+        { "url": "https://geocode.arcgis.com/*" },
+        { "url": "https://api.mapbox.com/*" },
+        { "url": "https://maps.googleapis.com/*" },
+        { "url": "https://www.cartociudad.es/*" },
+        { "url": "https://share.geolibre.app/*" },
+        { "url": "https://datasets.geolibre.app/*" },
+        { "url": "https://api.typesafe.ai/*" }
       ]
     }
   ]

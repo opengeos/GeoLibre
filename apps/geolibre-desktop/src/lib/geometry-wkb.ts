@@ -118,9 +118,7 @@ function writeGeometry(writer: ByteWriter, geometry: Geometry): void {
       for (const child of geometry.geometries) writeGeometry(writer, child);
       break;
     default:
-      throw new Error(
-        `Unsupported geometry type for WKB: ${(geometry as Geometry).type}`,
-      );
+      throw new Error(`Unsupported geometry type for WKB: ${(geometry as Geometry).type}`);
   }
 }
 
@@ -129,6 +127,161 @@ export function encodeWkb(geometry: Geometry): Uint8Array {
   const writer = new ByteWriter();
   writeGeometry(writer, geometry);
   return writer.bytes();
+}
+
+/**
+ * Decode a standalone WKB (Well-Known Binary) buffer into a GeoJSON geometry.
+ *
+ * The inverse of {@link encodeWkb}, used to read GeoPackage geometry blobs
+ * without GDAL (see `gpkg-reader.ts`) and to decode the raw WKB the DuckDB
+ * vector loader falls back to for surface geometries (TIN / PolyhedralSurface /
+ * Triangle, codes 15-17) that DuckDB Spatial's own WKB reader rejects — the
+ * encoding GDAL produces for ESRI MultiPatch shapefiles (issue #1121). Those
+ * surfaces have no GeoJSON equivalent, so each is exposed as a MultiPolygon (or
+ * Polygon, for a lone Triangle). Handles mixed byte order, ISO WKB
+ * dimensionality (Z/M, where the type code is offset by 1000/2000/3000) and the
+ * PostGIS EWKB Z/M/SRID high-bit flags. The M ordinate is dropped; Z is kept so
+ * a `[x, y, z]` position survives. Throws on the curved geometry types
+ * (CircularString and friends, codes 8-12) that GeoJSON cannot represent.
+ *
+ * @param bytes The WKB buffer (no GeoPackage header).
+ * @returns The decoded GeoJSON geometry.
+ */
+export function decodeWkb(bytes: Uint8Array): Geometry {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 0;
+
+  function readGeometry(): Geometry {
+    const little = view.getUint8(offset) === 1;
+    offset += 1;
+    const rawType = view.getUint32(offset, little);
+    offset += 4;
+
+    // PostGIS EWKB encodes Z/M/SRID in the high bits; ISO WKB encodes Z/M by
+    // offsetting the type code (1000 = Z, 2000 = M, 3000 = ZM). Support both so
+    // any standards-conformant GeoPackage geometry blob decodes.
+    const hasEwkbZ = (rawType & 0x80000000) !== 0;
+    const hasEwkbM = (rawType & 0x40000000) !== 0;
+    const hasSrid = (rawType & 0x20000000) !== 0;
+    const baseType = rawType & 0xffff;
+    const isoGroup = Math.floor((baseType % 4000) / 1000);
+    const code = baseType % 1000;
+    const hasZ = hasEwkbZ || isoGroup === 1 || isoGroup === 3;
+    const hasM = hasEwkbM || isoGroup === 2 || isoGroup === 3;
+
+    // An EWKB SRID prefix precedes the coordinates; skip it (the layer CRS is
+    // taken from the GeoPackage metadata, not the per-geometry SRID).
+    if (hasSrid) offset += 4;
+
+    const readPosition = (): Position => {
+      const x = view.getFloat64(offset, little);
+      offset += 8;
+      const y = view.getFloat64(offset, little);
+      offset += 8;
+      let z: number | undefined;
+      if (hasZ) {
+        z = view.getFloat64(offset, little);
+        offset += 8;
+      }
+      if (hasM) offset += 8; // M is not represented in GeoJSON.
+      return z === undefined ? [x, y] : [x, y, z];
+    };
+
+    const readPositions = (): Position[] => {
+      const count = view.getUint32(offset, little);
+      offset += 4;
+      const positions: Position[] = [];
+      for (let i = 0; i < count; i += 1) positions.push(readPosition());
+      return positions;
+    };
+
+    const readRings = (): Position[][] => {
+      const count = view.getUint32(offset, little);
+      offset += 4;
+      const rings: Position[][] = [];
+      for (let i = 0; i < count; i += 1) rings.push(readPositions());
+      return rings;
+    };
+
+    const readChildren = (): Geometry[] => {
+      const count = view.getUint32(offset, little);
+      offset += 4;
+      const children: Geometry[] = [];
+      for (let i = 0; i < count; i += 1) children.push(readGeometry());
+      return children;
+    };
+
+    switch (code) {
+      case 1:
+        return { type: "Point", coordinates: readPosition() };
+      case 2:
+        return { type: "LineString", coordinates: readPositions() };
+      case 3:
+        return { type: "Polygon", coordinates: readRings() };
+      case 4: {
+        const points = readChildren();
+        return {
+          type: "MultiPoint",
+          coordinates: points.map((p) => (p as { coordinates: Position }).coordinates),
+        };
+      }
+      case 5: {
+        const lines = readChildren();
+        return {
+          type: "MultiLineString",
+          coordinates: lines.map((l) => (l as { coordinates: Position[] }).coordinates),
+        };
+      }
+      case 6: {
+        const polygons = readChildren();
+        return {
+          type: "MultiPolygon",
+          coordinates: polygons.map((p) => (p as { coordinates: Position[][] }).coordinates),
+        };
+      }
+      case 7:
+        return { type: "GeometryCollection", geometries: readChildren() };
+      case 15: {
+        // PolyhedralSurface: a set of polygon patches. GeoJSON has no surface
+        // type, so expose the patches as a MultiPolygon (each patch keeps its
+        // own header, so readChildren decodes them like the members of a
+        // MultiPolygon).
+        const patches = readChildren();
+        return {
+          type: "MultiPolygon",
+          coordinates: patches.map((patch) => (patch as { coordinates: Position[][] }).coordinates),
+        };
+      }
+      case 16: {
+        // TIN (Triangulated Irregular Network): a set of Triangle patches, the
+        // encoding GDAL emits for an ESRI MultiPatch shapefile (3D buildings).
+        // Each triangle decodes to a Polygon (case 17), so the surface becomes a
+        // MultiPolygon that MapLibre/deck.gl can render (issue #1121).
+        const triangles = readChildren();
+        return {
+          type: "MultiPolygon",
+          coordinates: triangles.map(
+            (triangle) => (triangle as { coordinates: Position[][] }).coordinates,
+          ),
+        };
+      }
+      case 17:
+        // Triangle: WKB-encoded exactly like a Polygon (rings of positions).
+        // Spec-wise it is a single 4-vertex ring, but the bytes are read as a
+        // Polygon without enforcing that, matching the ring loop for any polygon.
+        return { type: "Polygon", coordinates: readRings() };
+      default:
+        // Codes 8-12 are the curved geometries (CircularString, CompoundCurve,
+        // CurvePolygon, MultiCurve, MultiSurface) that GeoJSON cannot represent.
+        throw new Error(
+          `Unsupported WKB geometry type ${code}${
+            code >= 8 && code <= 12 ? " (curved geometries are not supported)" : ""
+          }.`,
+        );
+    }
+  }
+
+  return readGeometry();
 }
 
 export interface BoundingBox {
@@ -156,10 +309,7 @@ export function extendBoundingBox(box: BoundingBox, geometry: Geometry): void {
 }
 
 /** Invoke `visit` for every coordinate position in a geometry. */
-export function walkPositions(
-  geometry: Geometry,
-  visit: (position: Position) => void,
-): void {
+export function walkPositions(geometry: Geometry, visit: (position: Position) => void): void {
   switch (geometry.type) {
     case "Point":
       visit(geometry.coordinates);
@@ -173,9 +323,7 @@ export function walkPositions(
       geometry.coordinates.forEach((part) => part.forEach(visit));
       break;
     case "MultiPolygon":
-      geometry.coordinates.forEach((polygon) =>
-        polygon.forEach((ring) => ring.forEach(visit)),
-      );
+      geometry.coordinates.forEach((polygon) => polygon.forEach((ring) => ring.forEach(visit)));
       break;
     case "GeometryCollection":
       geometry.geometries.forEach((child) => walkPositions(child, visit));

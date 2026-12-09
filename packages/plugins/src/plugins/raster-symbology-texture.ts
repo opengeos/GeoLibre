@@ -1,14 +1,12 @@
-import { useAppStore } from "@geolibre/core";
+import { type GeoLibreLayer, useAppStore } from "@geolibre/core";
 import { createColormapTexture } from "@developmentseed/deck.gl-raster/gpu-modules";
-import {
-  type AutoStats,
-  computeAutoStats,
-  loadGeoTIFF,
-} from "maplibre-gl-raster";
+import type { AutoStats } from "maplibre-gl-raster";
 import {
   COLORMAP_TEXTURE_WIDTH,
+  RASTER_MIN_CUSTOM_COLORS,
   type RasterBandStats,
   type RasterSymbology,
+  buildContinuousColormapRgba,
   buildSteppedColormapRgba,
   savedRasterSymbology,
 } from "./raster-symbology";
@@ -16,10 +14,12 @@ import {
   RASTER_SOURCE_KIND,
   isRasterControlStoreLayer,
   isRasterStoreSyncSuspended,
+  savedRasterState,
 } from "./raster-layer-sync";
+import { colormapColors, warmColormapColors } from "./colormap-colors";
 
 // These types mirror undocumented private members of the maplibre-gl-raster
-// LayerManager (verified against v0.2.0) and the deck.gl-raster Colormap
+// LayerManager (re-verified against v0.12.0) and the deck.gl-raster Colormap
 // module name (deck.gl-raster v0.7.0). Access is feature-detected and falls
 // back to a no-op rather than throwing -- re-verify these names AND the
 // "colormap" module name when bumping either dependency.
@@ -44,19 +44,53 @@ type RasterLayerManager = {
 type ControlWithManager = {
   _layerManager?: RasterLayerManager;
   getRaster?: (id: string) => RasterInfoLike | undefined;
+  getEngine?: () => string;
+  setEngine?: (engine: "maplibre-gl-raster") => void;
 };
 type RasterInfoLike = {
-  source?:
-    | { kind: "url"; url: string }
-    | { kind: "file"; fileName: string; objectUrl: string };
+  source?: { kind: "url"; url: string } | { kind: "file"; fileName: string; objectUrl: string };
 };
 
 type ClassificationEntry = {
   symbology: RasterSymbology;
-  /** Cache key for the built texture (breaks + ramp + reversed). */
+  state: ReturnType<typeof savedRasterState>;
+  /** Whether the ramp is reversed (from `rasterState.reversed`); baked into
+   * the injected texture. */
+  reversed: boolean;
+  /** Cache key for the built texture (breaks + ramp + colors + opacity + reverse). */
   key: string;
   texture?: GpuTexture;
 };
+
+/** Whether a symbology carries a usable custom color ramp. */
+function hasCustomColors(symbology: RasterSymbology): boolean {
+  return (symbology.customColors?.length ?? 0) >= RASTER_MIN_CUSTOM_COLORS;
+}
+
+/** Whether classification, custom colors or value opacity needs a GPU texture. */
+function needsTexture(symbology: RasterSymbology): boolean {
+  return symbology.classified || hasCustomColors(symbology) || !!symbology.classOpacities;
+}
+
+/** Reads `rasterState.reversed` from a store layer's metadata. */
+function readRasterReversed(layer: GeoLibreLayer): boolean {
+  const raw = layer.metadata.rasterState;
+  return (
+    !!raw &&
+    typeof raw === "object" &&
+    !Array.isArray(raw) &&
+    (raw as Record<string, unknown>).reversed === true
+  );
+}
+
+/** Reads the persisted raster render mode, defaulting like the control. */
+function readRasterMode(layer: GeoLibreLayer): string {
+  const raw = layer.metadata.rasterState;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "rgb";
+  return typeof (raw as Record<string, unknown>).mode === "string"
+    ? String((raw as Record<string, unknown>).mode)
+    : "rgb";
+}
 
 // Per-layer classification state and built GPU textures. Module-global to
 // match the single mounted raster control (see maplibre-raster.ts).
@@ -69,17 +103,35 @@ const statsCache = new Map<string, AutoStats>();
 const statsInflight = new Map<string, AbortController>();
 let storeUnsubscribe: (() => void) | null = null;
 
-function symbologyKey(symbology: RasterSymbology): string {
-  return JSON.stringify([symbology.breaks, symbology.ramp, symbology.reversed]);
+function symbologyKey(
+  symbology: RasterSymbology,
+  reversed: boolean,
+  state: ReturnType<typeof savedRasterState>,
+): string {
+  return JSON.stringify([
+    symbology.classified,
+    // The renderer's value window only reaches the continuous branch (it maps
+    // texture columns back to data values for opacity). A stepped colormap
+    // ignores it, so leaving it out of the key keeps rescale / stretch / gamma
+    // edits from needlessly rebuilding a classified layer's GPU texture.
+    symbology.classified ? null : [state.rescale, state.stretch, state.gamma],
+    symbology.breaks,
+    symbology.ramp,
+    symbology.customColors ?? null,
+    symbology.classOpacities ?? null,
+    reversed,
+  ]);
 }
 
 /**
- * Installs the per-layer classification injection on a raster control. Wraps
- * the LayerManager's `_renderTileFor` so that a classified single-band layer
- * renders through the unchanged upstream pipeline (composite / nodata /
- * rescale / stretch) but samples a custom stepped colormap texture instead of
- * the shared named-colormap sprite. Idempotent and feature-detected: if the
- * private surface is missing it warns once and leaves the control untouched.
+ * Installs the per-layer symbology injection on a raster control. Wraps the
+ * LayerManager's `_renderTileFor` so a single-band layer renders through the
+ * unchanged upstream pipeline (composite / nodata / rescale / stretch) but,
+ * when classified, using a custom ramp or range opacity, samples a GeoLibre-built colormap
+ * texture instead of the shared named-colormap sprite (reversal baked in).
+ * Built-in continuous ramps without range opacity use the upstream control.
+ * Idempotent and feature-detected: if the private surface is missing it warns
+ * once and leaves the control untouched.
  *
  * @param control - The mounted maplibre-gl-raster control.
  */
@@ -102,9 +154,11 @@ export function installRasterClassification(control: unknown): void {
     manager._renderTileFor = (layer: RasterLayerLike): RenderTileFn => {
       const renderTile = originalRenderTileFor(layer);
       const entry = entries.get(layer.id);
+      // Plain named ramps pass through; range opacity also needs a texture.
       if (
         layer.state?.mode !== "single" ||
-        !entry?.symbology.classified ||
+        !entry ||
+        !needsTexture(entry.symbology) ||
         !manager._device
       ) {
         return renderTile;
@@ -115,10 +169,12 @@ export function installRasterClassification(control: unknown): void {
         if (!Array.isArray(pipeline)) return result;
         const texture = ensureTexture(manager, entry);
         if (!texture) return result;
-        // Swap ONLY the trailing colormap module's texture; every other
-        // module (composite, nodata, rescale, stretch, gamma) is reused as
-        // built upstream, so nodata transparency and the rescale window
-        // behave identically to the named-colormap path.
+        // Swap ONLY the trailing colormap module's texture; every other module
+        // (composite, nodata, rescale, stretch, gamma) is reused as built
+        // upstream, so nodata transparency and the rescale window behave
+        // identically to the named-colormap path. Any reversal is already baked
+        // into the injected texture, so the shader uniform must stay false or
+        // the two cancel out.
         const patched = pipeline.map((mod) =>
           mod?.module?.name === "colormap"
             ? {
@@ -127,9 +183,6 @@ export function installRasterClassification(control: unknown): void {
                   ...mod.props,
                   colormapTexture: texture,
                   colormapIndex: 0,
-                  // The reversal is already baked into the texture's class
-                  // colors (buildSteppedColormapRgba), so the shader uniform
-                  // must stay false or the two cancel out.
                   reversed: false,
                 },
               }
@@ -144,19 +197,36 @@ export function installRasterClassification(control: unknown): void {
   subscribeToStore();
 }
 
-function ensureTexture(
-  manager: RasterLayerManager,
-  entry: ClassificationEntry,
-): GpuTexture | null {
-  const key = symbologyKey(entry.symbology);
+function ensureTexture(manager: RasterLayerManager, entry: ClassificationEntry): GpuTexture | null {
+  const key = symbologyKey(entry.symbology, entry.reversed, entry.state);
   if (entry.texture && entry.key === key) return entry.texture;
   entry.texture?.destroy?.();
   try {
-    const rgba = buildSteppedColormapRgba(
-      entry.symbology.breaks,
-      entry.symbology.ramp,
-      entry.symbology.reversed,
-    );
+    const { classified, breaks, ramp, customColors, classOpacities } = entry.symbology;
+    const reversed = entry.reversed;
+    // Resolve both named and custom colors for the injected texture. Sprite
+    // ramps may need warming; reconcile invalidates the fallback when ready.
+    const custom =
+      customColors && customColors.length >= RASTER_MIN_CUSTOM_COLORS ? customColors : undefined;
+    const rgba = classified
+      ? buildSteppedColormapRgba(
+          breaks,
+          ramp,
+          reversed,
+          custom ?? colormapColors(ramp) ?? undefined,
+          classOpacities,
+        )
+      : buildContinuousColormapRgba(
+          custom ?? colormapColors(ramp) ?? ["#000000", "#ffffff"],
+          reversed,
+          {
+            breaks,
+            classOpacities,
+            range: entry.state.rescale?.[0],
+            stretch: entry.state.stretch,
+            gamma: entry.state.gamma,
+          },
+        );
     // The DOM ImageData ctor types its buffer as ArrayBuffer (not the wider
     // ArrayBufferLike the Uint8ClampedArray generic carries); the runtime
     // buffer is a plain ArrayBuffer, so narrow it for the type checker.
@@ -165,10 +235,7 @@ function ensureTexture(
       COLORMAP_TEXTURE_WIDTH,
       1,
     );
-    entry.texture = createColormapTexture(
-      manager._device as never,
-      imageData,
-    ) as GpuTexture;
+    entry.texture = createColormapTexture(manager._device as never, imageData) as GpuTexture;
     entry.key = key;
     return entry.texture;
   } catch (error) {
@@ -186,7 +253,8 @@ function ensureTexture(
  * @param control - The mounted raster control (for `_rebuild`).
  */
 function reconcile(control: unknown): void {
-  const manager = (control as ControlWithManager)._layerManager;
+  const rasterControl = control as ControlWithManager;
+  const manager = rasterControl._layerManager;
   if (!manager) return;
 
   const layers = useAppStore.getState().layers;
@@ -199,7 +267,8 @@ function reconcile(control: unknown): void {
     const symbology = savedRasterSymbology(layer);
     const existing = entries.get(layer.id);
 
-    if (!symbology || !symbology.classified) {
+    // Drop stale textures when the layer returns to a plain named ramp.
+    if (!symbology || !needsTexture(symbology)) {
       if (existing) {
         existing.texture?.destroy?.();
         entries.delete(layer.id);
@@ -208,14 +277,50 @@ function reconcile(control: unknown): void {
       continue;
     }
 
-    const key = symbologyKey(symbology);
+    // Discrete and custom colormaps are injected into the deck.gl GPU
+    // pipeline. The alternate WASM and TiTiler engines bypass that pipeline,
+    // so leaving either selected makes the UI report classification while the
+    // map still draws a continuous ramp. Move to the renderer that can honor
+    // the requested symbology; the control's engine picker updates with it.
+    if (
+      readRasterMode(layer) === "single" &&
+      rasterControl.getEngine?.() !== "maplibre-gl-raster" &&
+      typeof rasterControl.setEngine === "function"
+    ) {
+      rasterControl.setEngine("maplibre-gl-raster");
+    }
+
+    // Reverse lives on rasterState (the control renders it for built-in ramps;
+    // the injected texture bakes it here for classified / custom).
+    const reversed = readRasterReversed(layer);
+    const state = savedRasterState(layer);
+    const key = symbologyKey(symbology, reversed, state);
     if (!existing) {
-      entries.set(layer.id, { symbology, key });
+      entries.set(layer.id, { symbology, reversed, state, key });
       changed = true;
     } else if (existing.key !== key) {
       existing.symbology = symbology;
+      existing.state = state;
+      existing.reversed = reversed;
       // Texture rebuilt lazily on next render via ensureTexture's key check.
       changed = true;
+    }
+
+    // An injected sprite colormap (named, not a built-in ramp, no custom
+    // colors) needs its colors sampled from the renderer's sprite. Warm the
+    // cache and, once the colors arrive, drop the stale fallback texture and
+    // re-render. symbologyKey can't see the async colors, so invalidate here.
+    if (!hasCustomColors(symbology) && colormapColors(symbology.ramp) === null) {
+      const id = layer.id;
+      const ramp = symbology.ramp;
+      void warmColormapColors(ramp).then((colors) => {
+        if (!colors) return;
+        const current = entries.get(id);
+        if (!current || current.symbology.ramp !== ramp) return;
+        current.texture?.destroy?.();
+        current.texture = undefined;
+        manager._rebuild?.();
+      });
     }
   }
 
@@ -305,9 +410,7 @@ function bandStatsFromAuto(stats: AutoStats, band: number): RasterBandStats | nu
   // Only fall back to the averaged global block when per-band stats are
   // unavailable entirely; if the per-band map exists but lacks this band,
   // the global average would be wrong for it, so report unknown instead.
-  const perBand = stats.perBand
-    ? (stats.perBand.get(band) ?? null)
-    : stats.global;
+  const perBand = stats.perBand ? (stats.perBand.get(band) ?? null) : stats.global;
   if (!perBand) return null;
   return {
     min: perBand.min,
@@ -319,41 +422,41 @@ function bandStatsFromAuto(stats: AutoStats, band: number): RasterBandStats | nu
 /**
  * Fetches (and caches) a band's min/max/histogram for classification breaks,
  * reading the GeoTIFF via the same loader the control uses. Aborts any prior
- * in-flight request for the layer. File-backed rasters use the session blob
- * URL and are unavailable after a project reload (no URL persisted).
+ * in-flight request for the layer.
  *
- * @param control - The mounted raster control.
+ * For a locally-produced (file-backed) raster the control's source snapshot may
+ * not expose a URL, so callers can pass `fallbackUrl` (the layer's session blob
+ * URL, `metadata.localBytesUrl`) to read the bytes directly.
+ *
  * @param layerId - The layer id.
  * @param band - The 1-indexed band to summarize.
+ * @param fallbackUrl - A blob/URL to read when the control has no source URL.
  * @returns The band statistics, or null when the source is unavailable.
  */
 export async function getRasterBandStats(
   layerId: string,
   band: number,
+  fallbackUrl?: string | null,
 ): Promise<RasterBandStats | null> {
   const cached = statsCache.get(layerId);
   if (cached) return bandStatsFromAuto(cached, band);
 
-  const info = (currentControl as ControlWithManager | null)?.getRaster?.(
-    layerId,
-  );
-  const url = sourceUrl(info);
+  const info = (currentControl as ControlWithManager | null)?.getRaster?.(layerId);
+  const url = sourceUrl(info) ?? fallbackUrl ?? null;
   if (!url) return null;
 
   statsInflight.get(layerId)?.abort();
   const controller = new AbortController();
   statsInflight.set(layerId, controller);
   try {
+    const { computeAutoStats, loadGeoTIFF } = await import("maplibre-gl-raster");
     const tiff = await loadGeoTIFF(url);
     const auto = await computeAutoStats(tiff, controller.signal);
     statsCache.set(layerId, auto);
     return bandStatsFromAuto(auto, band);
   } catch (error) {
     if (!controller.signal.aborted) {
-      console.warn(
-        `[GeoLibre] Failed to compute raster statistics for layer "${layerId}"`,
-        error,
-      );
+      console.warn(`[GeoLibre] Failed to compute raster statistics for layer "${layerId}"`, error);
     }
     return null;
   } finally {

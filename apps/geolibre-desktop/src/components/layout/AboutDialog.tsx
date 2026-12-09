@@ -8,31 +8,42 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@geolibre/ui";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { CheckCircle2, ExternalLink, Info, Map, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { useAppStore } from "@geolibre/core";
+import { openExternalLink } from "../../lib/open-external";
+import {
+  APP_VERSION,
+  checkDesktopSignedUpdate,
+  compareVersions,
+  fetchLatestRelease,
+  formatVersion,
+  installDesktopSignedUpdate,
+  isDesktopSignedUpdateInstalling,
+  IS_STORE_BUILD,
+  UPDATE_URL,
+  UpdateCheckError,
+} from "../../lib/updates";
+import { ReleaseNotes } from "./ReleaseNotes";
+import { UpdateInstructions } from "./UpdateInstructions";
 
 const LINKS = [
   {
-    label: "Home page",
+    labelKey: "about.homePage",
     href: "https://geolibre.app",
   },
   {
-    label: "GitHub repository",
+    labelKey: "about.githubRepository",
     href: "https://github.com/opengeos/GeoLibre",
   },
-];
-
-const UPDATE_URL = "https://geolibre.app/downloads/";
-const LATEST_RELEASE_URL =
-  "https://api.github.com/repos/opengeos/GeoLibre/releases/latest";
-const APP_VERSION = __GEOLIBRE_VERSION__;
+  {
+    labelKey: "about.thirdPartyLicenses",
+    href: "https://github.com/opengeos/GeoLibre/blob/main/docs/third-party-licenses.md",
+  },
+] as const;
 
 type UpdateStatus = "idle" | "checking" | "current" | "available" | "error";
-
-interface GitHubRelease {
-  tag_name?: unknown;
-}
 
 interface AboutDialogProps {
   checkForUpdatesRequest?: number;
@@ -45,42 +56,6 @@ interface AboutDialogProps {
   showLabels?: boolean;
 }
 
-function isTauri(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
-async function openExternalLink(url: string) {
-  if (isTauri()) {
-    await openUrl(url);
-    return;
-  }
-  window.open(url, "_blank", "noopener,noreferrer");
-}
-
-function parseVersion(version: string): [number, number, number] | null {
-  const match = version.trim().match(/^v?(\d+)\.(\d+)\.(\d+)$/);
-  if (!match) return null;
-
-  return [Number(match[1]), Number(match[2]), Number(match[3])];
-}
-
-function compareVersions(currentVersion: string, latestVersion: string): number {
-  const current = parseVersion(currentVersion);
-  const latest = parseVersion(latestVersion);
-  if (!current || !latest) return 0;
-
-  for (let index = 0; index < current.length; index += 1) {
-    if (current[index] !== latest[index]) return current[index] - latest[index];
-  }
-
-  return 0;
-}
-
-function formatVersion(version: string): string {
-  const trimmedVersion = version.trim();
-  return trimmedVersion.startsWith("v") ? trimmedVersion : `v${trimmedVersion}`;
-}
-
 export function AboutDialog({
   checkForUpdatesRequest = 0,
   open,
@@ -91,10 +66,17 @@ export function AboutDialog({
   iconClassName,
   showLabels = true,
 }: AboutDialogProps) {
+  const { t } = useTranslation();
   const [internalOpen, setInternalOpen] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
+  const [latestNotes, setLatestNotes] = useState<string>("");
+  const [latestUrl, setLatestUrl] = useState<string>(UPDATE_URL);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [signedUpdateAvailable, setSignedUpdateAvailable] = useState(false);
+  const [installingSignedUpdate, setInstallingSignedUpdate] = useState(() =>
+    isDesktopSignedUpdateInstalling(),
+  );
   const abortRef = useRef<AbortController | null>(null);
   const handledCheckForUpdatesRequestRef = useRef(0);
   const wasOpenRef = useRef(false);
@@ -105,60 +87,116 @@ export function AboutDialog({
   const resetUpdateState = useCallback(() => {
     setUpdateStatus("idle");
     setLatestVersion(null);
+    setLatestNotes("");
+    setLatestUrl(UPDATE_URL);
     setUpdateError(null);
+    setSignedUpdateAvailable(false);
+    setInstallingSignedUpdate(isDesktopSignedUpdateInstalling());
   }, []);
 
+  const describeUpdateError = useCallback(
+    (error: unknown): string => {
+      if (error instanceof UpdateCheckError) {
+        switch (error.code) {
+          case "rateLimit":
+            return t("updates.error.rateLimit");
+          case "http":
+            return t("updates.error.http", { status: error.status });
+          case "noTag":
+            return t("updates.error.noTag");
+          case "network":
+          default:
+            return t("updates.error.network");
+        }
+      }
+      // Non-UpdateCheckError (an unexpected failure): reuse the network message
+      // rather than duplicating the generic header string shown above it.
+      return t("updates.error.network");
+    },
+    [t],
+  );
+
   const handleCheckForUpdates = async () => {
+    // Belt-and-braces: the Store build hides every trigger for this flow; this
+    // guard ensures it never reaches out to GitHub even if one slips through
+    // (policy 10.2.5).
+    if (IS_STORE_BUILD) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     setUpdateStatus("checking");
     setLatestVersion(null);
+    setLatestNotes("");
+    setLatestUrl(UPDATE_URL);
     setUpdateError(null);
 
-    try {
-      const response = await fetch(LATEST_RELEASE_URL, {
-        headers: {
-          Accept: "application/vnd.github+json",
-          "X-GitHub-Api-Version": "2022-11-28",
-        },
-        signal: controller.signal,
-      });
+    const [releaseResult, signedResult] = await Promise.allSettled([
+      fetchLatestRelease(controller.signal),
+      checkDesktopSignedUpdate(),
+    ]);
+    if (controller.signal.aborted) return;
 
-      if (!response.ok) {
-        if (
-          response.status === 403 &&
-          response.headers.get("X-RateLimit-Remaining") === "0"
-        ) {
-          throw new Error(
-            "GitHub rate limit exceeded. Please try again later.",
-          );
-        }
-        throw new Error(`GitHub returned ${response.status}.`);
-      }
+    const signed = signedResult.status === "fulfilled" ? signedResult.value : null;
+    const hasSignedUpdate = Boolean(signed?.configured && signed.available);
 
-      const release = (await response.json()) as GitHubRelease;
-      if (typeof release.tag_name !== "string" || !release.tag_name.trim()) {
-        throw new Error("The latest release does not include a version tag.");
-      }
-
-      const nextLatestVersion = formatVersion(release.tag_name);
-
-      setLatestVersion(nextLatestVersion);
+    if (releaseResult.status === "fulfilled") {
+      const release = releaseResult.value;
+      const useSignedMetadata = Boolean(hasSignedUpdate && signed?.version);
+      const displayVersion = useSignedMetadata ? formatVersion(signed!.version!) : release.version;
+      const versionsMatch =
+        !useSignedMetadata || compareVersions(displayVersion, release.version) === 0;
+      const displayNotes = useSignedMetadata
+        ? signed!.notes || (versionsMatch ? release.notes : "")
+        : release.notes;
+      setLatestVersion(displayVersion);
+      setLatestNotes(displayNotes);
+      setLatestUrl(versionsMatch ? release.url : UPDATE_URL);
+      setSignedUpdateAvailable(hasSignedUpdate);
       setUpdateStatus(
-        compareVersions(APP_VERSION, nextLatestVersion) < 0
+        compareVersions(APP_VERSION, displayVersion) < 0 || hasSignedUpdate
           ? "available"
           : "current",
       );
+      return;
+    }
+
+    const error = releaseResult.reason;
+    if (error instanceof Error && error.name === "AbortError") return;
+
+    if (hasSignedUpdate && signed?.version) {
+      setLatestVersion(formatVersion(signed.version));
+      setLatestNotes(signed.notes ?? "");
+      setLatestUrl(UPDATE_URL);
+      setSignedUpdateAvailable(true);
+      setUpdateStatus("available");
+      return;
+    }
+
+    console.error("Failed to check for updates", error);
+    setUpdateStatus("error");
+    setUpdateError(describeUpdateError(error));
+  };
+
+  const handleInstallSignedUpdate = async () => {
+    if (IS_STORE_BUILD || installingSignedUpdate || isDesktopSignedUpdateInstalling()) return;
+    const isDirty = useAppStore.getState().isDirty;
+    const confirmKey = isDirty ? "updates.confirmInstallDirty" : "updates.confirmInstall";
+    if (typeof window !== "undefined" && !window.confirm(t(confirmKey))) {
+      return;
+    }
+    setInstallingSignedUpdate(true);
+    setUpdateError(null);
+    try {
+      const installed = await installDesktopSignedUpdate();
+      if (!installed) {
+        setInstallingSignedUpdate(false);
+        setSignedUpdateAvailable(false);
+        setUpdateError(t("updates.noSignedUpdateAvailable"));
+      }
     } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") return;
-      console.error("Failed to check for updates", error);
-      setUpdateStatus("error");
-      setUpdateError(
-        error instanceof Error
-          ? error.message
-          : "Could not check for updates.",
-      );
+      console.error("Failed to install signed desktop update", error);
+      setUpdateError(t("updates.installSignedError"));
+      setInstallingSignedUpdate(false);
     }
   };
 
@@ -200,12 +238,10 @@ export function AboutDialog({
             className={buttonClassName}
             variant="ghost"
             size={buttonSize}
-            aria-label="About"
+            aria-label={t("about.trigger")}
           >
-            <Info className={iconClassName ?? "h-3.5 w-3.5 sm:mr-1"} />
-            {showLabels ? (
-              <span className="hidden sm:inline">About</span>
-            ) : null}
+            <Info className={iconClassName ?? "h-3.5 w-3.5 sm:me-1"} />
+            {showLabels ? <span className="hidden sm:inline">{t("about.trigger")}</span> : null}
           </Button>
         </DialogTrigger>
       ) : null}
@@ -213,105 +249,160 @@ export function AboutDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Map className="h-5 w-5 text-primary" />
-            About GeoLibre
+            {t("about.title")}
           </DialogTitle>
-          <DialogDescription>
-            GeoLibre is a lightweight cloud-native desktop GIS.
-          </DialogDescription>
+          <DialogDescription>{t("about.description")}</DialogDescription>
         </DialogHeader>
         <div className="space-y-3 text-sm">
           <div className="flex items-center justify-between rounded-md border bg-muted/30 px-3 py-2">
-            <span className="text-muted-foreground">Version</span>
+            <span className="text-muted-foreground">{t("about.version")}</span>
             <span className="font-mono text-foreground">v{APP_VERSION}</span>
           </div>
-          <Button
-            className="w-full justify-between"
-            disabled={updateStatus === "checking"}
-            onClick={() => void handleCheckForUpdates()}
-            type="button"
-            variant="outline"
-          >
-            <span className="inline-flex items-center gap-2">
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${
-                  updateStatus === "checking" ? "animate-spin" : ""
-                }`}
-              />
-              {updateStatus === "checking"
-                ? "Checking for updates"
-                : "Check for updates"}
-            </span>
-          </Button>
-          {updateStatus !== "idle" && updateStatus !== "checking" ? (
-            <div className="rounded-md border bg-muted/30 px-3 py-2">
-              {updateStatus === "current" ? (
-                <div className="flex items-center gap-2 text-foreground">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-primary" />
-                  <span>
-                    You are up to date
-                    {latestVersion ? ` (${latestVersion}).` : "."}
-                  </span>
-                </div>
-              ) : null}
-              {updateStatus === "available" ? (
-                <div className="space-y-2">
-                  <div className="text-foreground">
-                    {latestVersion ?? "A new version"} is available. You are
-                    running {`v${APP_VERSION}`}.
-                  </div>
-                  <Button
-                    className="w-full justify-between"
-                    onClick={() => void openExternalLink(UPDATE_URL)}
-                    type="button"
-                    variant="default"
-                  >
-                    <span>Download update</span>
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              ) : null}
-              {updateStatus === "error" ? (
-                <div className="space-y-2">
-                  <div className="text-foreground">
-                    Could not check for updates.
-                  </div>
-                  {updateError ? (
-                    <div className="text-xs text-muted-foreground">
-                      {updateError}
+          {/* The Microsoft Store build omits the entire in-app update flow
+              so the app updates only through the Store (policy 10.2.5). */}
+          {!IS_STORE_BUILD && (
+            <>
+              <Button
+                className="w-full justify-between"
+                disabled={updateStatus === "checking"}
+                onClick={() => void handleCheckForUpdates()}
+                type="button"
+                variant="outline"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${updateStatus === "checking" ? "animate-spin" : ""}`}
+                  />
+                  {updateStatus === "checking"
+                    ? t("about.checking")
+                    : updateStatus === "error"
+                      ? t("about.tryAgain")
+                      : t("about.checkForUpdates")}
+                </span>
+              </Button>
+              {updateStatus !== "idle" && updateStatus !== "checking" ? (
+                <div className="rounded-md border bg-muted/30 px-3 py-2">
+                  {updateStatus === "current" ? (
+                    <div className="flex items-center gap-2 text-foreground">
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>
+                        {latestVersion
+                          ? t("about.upToDate", { version: latestVersion })
+                          : t("about.upToDateNoVersion")}
+                      </span>
                     </div>
                   ) : null}
-                  <Button
-                    className="w-full justify-between"
-                    onClick={() => void openExternalLink(UPDATE_URL)}
-                    type="button"
-                    variant="outline"
-                  >
-                    <span>View downloads</span>
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </Button>
+                  {updateStatus === "available" ? (
+                    <div className="space-y-3">
+                      <div className="font-medium text-foreground">
+                        {t("updates.available.title", {
+                          version: latestVersion ?? t("updates.available.fallback"),
+                        })}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        {t("updates.available.summary", {
+                          current: `v${APP_VERSION}`,
+                        })}
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                          {t("updates.changelogTitle")}
+                        </div>
+                        <ReleaseNotes notes={latestNotes} />
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                          {t("updates.stepsTitle")}
+                        </div>
+                        <UpdateInstructions />
+                      </div>
+                      {signedUpdateAvailable ? (
+                        <Button
+                          className="w-full justify-between"
+                          disabled={installingSignedUpdate}
+                          onClick={() => void handleInstallSignedUpdate()}
+                          type="button"
+                          variant="default"
+                        >
+                          <span>
+                            {installingSignedUpdate
+                              ? t("updates.installingSigned")
+                              : t("updates.installSigned")}
+                          </span>
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${installingSignedUpdate ? "animate-spin" : ""}`}
+                          />
+                        </Button>
+                      ) : null}
+                      {updateError ? (
+                        <div className="text-xs text-destructive">{updateError}</div>
+                      ) : null}
+                      <Button
+                        className="w-full justify-between"
+                        onClick={() => void openExternalLink(latestUrl)}
+                        type="button"
+                        variant={signedUpdateAvailable ? "outline" : "default"}
+                      >
+                        <span>{t("updates.download")}</span>
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  ) : null}
+                  {updateStatus === "error" ? (
+                    <div className="space-y-2">
+                      <div className="text-foreground">{t("updates.error.message")}</div>
+                      {updateError ? (
+                        <div className="text-xs text-muted-foreground">{updateError}</div>
+                      ) : null}
+                      {/* Group the hint with its button and divide it from the error
+                          message above so the two muted lines do not read as one. */}
+                      <div className="space-y-1.5 border-t pt-2">
+                        <div className="text-xs text-muted-foreground">
+                          {t("updates.error.viewDownloadsHint")}
+                        </div>
+                        <Button
+                          className="w-full justify-between"
+                          onClick={() => void openExternalLink(UPDATE_URL)}
+                          type="button"
+                          variant="outline"
+                        >
+                          <span>{t("updates.error.viewDownloads")}</span>
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
+            </>
+          )}
+          <div className="space-y-2 border-t pt-3">
+            <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              {t("about.generalSectionTitle")}
             </div>
-          ) : null}
-          {LINKS.map((link) => (
-            <a
-              key={link.href}
-              className="flex items-center justify-between rounded-md border px-3 py-2 text-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-              href={link.href}
-              onClick={(event) => {
-                event.preventDefault();
-                void openExternalLink(link.href);
-              }}
-              rel="noreferrer"
-              target="_blank"
-            >
-              <span>{link.label}</span>
-              <span className="inline-flex items-center gap-2 text-muted-foreground">
-                {link.href.replace(/^https?:\/\//, "")}
-                <ExternalLink className="h-3.5 w-3.5" />
-              </span>
-            </a>
-          ))}
+            {LINKS.map((link) => (
+              <a
+                key={link.href}
+                className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                href={link.href}
+                onClick={(event) => {
+                  event.preventDefault();
+                  void openExternalLink(link.href);
+                }}
+                rel="noreferrer"
+                target="_blank"
+              >
+                <span className="shrink-0">{t(link.labelKey)}</span>
+                {/* Long URLs wrap anywhere so the dialog never scrolls sideways. */}
+                <span className="inline-flex min-w-0 items-center gap-2 text-end text-muted-foreground">
+                  <span className="min-w-0 [overflow-wrap:anywhere]">
+                    {link.href.replace(/^https?:\/\//, "")}
+                  </span>
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                </span>
+              </a>
+            ))}
+          </div>
         </div>
       </DialogContent>
     </Dialog>

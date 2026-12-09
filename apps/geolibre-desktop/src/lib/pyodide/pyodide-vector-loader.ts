@@ -1,6 +1,7 @@
 import type { VectorToolRequest, VectorToolResult } from "@geolibre/processing";
 import vectorOpsSource from "./vector_ops.generated.py?raw";
 import { getPyodideIndexUrl } from "./pyodide-config";
+import { pythonErrorMessage } from "./pyodide-error";
 
 // In-browser GeoPandas/Shapely vector engine, backed by Pyodide running in a
 // classic Web Worker. Mirrors the memoized-singleton pattern of
@@ -58,6 +59,13 @@ function workerUrl(): string {
 }
 
 function createHandle(): Promise<WorkerHandle> {
+  // Resolve the indexURL *before* creating the worker: it throws in a build
+  // with external CDNs disabled and no VITE_PYODIDE_INDEX_URL mirror. Thrown
+  // from the postMessage call below instead, it would escape synchronously
+  // after the worker exists — leaking it until the init timer fires ~2 min
+  // later, and rejecting a `ready` promise that was never returned to anyone
+  // (an unhandled rejection).
+  const indexURL = getPyodideIndexUrl();
   const worker = new Worker(workerUrl());
   const ready = new Promise<void>((resolve, reject) => {
     // A fatal worker failure (failed init, or a crash after init): tear down
@@ -82,8 +90,7 @@ function createHandle(): Promise<WorkerHandle> {
     // Bound the one-time runtime download/init so a hung or unreachable CDN
     // cannot leave the dialog spinning forever; clears once the worker is ready.
     initTimer = setTimeout(() => {
-      const message =
-        "Timed out loading the Python runtime. Check your connection and try again.";
+      const message = "Timed out loading the Python runtime. Check your connection and try again.";
       failWorker(message);
       reject(new Error(message));
     }, PYODIDE_INIT_TIMEOUT_MS);
@@ -109,7 +116,8 @@ function createHandle(): Promise<WorkerHandle> {
           break;
         }
         case "error": {
-          const message = data.message || "Pyodide error";
+          // A Python exception arrives as its full traceback; keep the message.
+          const message = pythonErrorMessage(data.message || "Pyodide error");
           if (data.id === undefined) {
             // An init failure (no run id): tear down and fail any in-flight runs.
             failWorker(message);
@@ -136,7 +144,7 @@ function createHandle(): Promise<WorkerHandle> {
 
   worker.postMessage({
     type: "init",
-    indexURL: getPyodideIndexUrl(),
+    indexURL,
     vectorOpsSource,
   });
 

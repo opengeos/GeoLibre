@@ -6,36 +6,59 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  # Rebuild once the Android release build has attached its APKs, so the
+  # F-Droid repository under /fdroid/repo picks up the new version right away
+  # instead of on the next push to main (the build job skips other runs).
+  workflow_run:
+    workflows: [Android]
+    types: [completed]
 
 permissions:
   contents: read
   pages: write
   id-token: write
 
-concurrency:
-  group: pages-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build:
     name: Build website and demo
+    # From the Android workflow, rebuild only after a successful release build;
+    # manual Android runs attach no release assets.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'release')
+    # Job-level, so a run whose build is skipped (a manual Android run) never
+    # joins the group and cannot cancel a real rebuild. Push and
+    # release-triggered builds share one group: the newer run cancels the
+    # older, so the newest build is the one that deploys last.
+    concurrency:
+      group: pages-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements-docs.txt
+          cache-dependency-path: |
+            requirements-docs.txt
+            apps/geolibre-desktop/jupyterlite/requirements.txt
 
       - name: Install documentation dependencies
         run: python -m pip install -r requirements-docs.txt
 
+      - name: Install JupyterLite build dependencies
+        # Lets the web build's `prebuild` hook generate the self-hosted
+        # JupyterLite site (served in the Notebook panel); without these the step
+        # skips and the demo's notebook 404s on the published site.
+        run: python -m pip install -r apps/geolibre-desktop/jupyterlite/requirements.txt
+
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: lts/*
           cache: npm
@@ -44,24 +67,182 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Resolve the analytics measurement ID
+        id: analytics
+        # One validated value for both builds below. A bare `!= ''` test would
+        # hand the documentation `provider: google` for anything non-empty,
+        # including a value the app's own resolveAnalyticsId rejects (a GTM
+        # container id, a stray quote), leaving the site loading a tag that
+        # reports nowhere. Same shape the app enforces, so a mistyped repository
+        # variable fails here instead: see MEASUREMENT_ID_PATTERN in
+        # apps/geolibre-desktop/src/lib/analytics.ts.
+        env:
+          # Accepted as either a repository variable or a secret, the way
+          # VITE_MAPILLARY_ACCESS_TOKEN is below: a GA4 measurement ID is public
+          # by construction (it ships in the page source), so a variable is the
+          # natural home, but it is a reasonable thing to have typed into the
+          # secrets page and there is no reason to reject it there. Supplied as
+          # a secret it is masked in this job's log, so the step reports "***"
+          # rather than the ID.
+          RAW_MEASUREMENT_ID: ${{ secrets.GEOLIBRE_GA_MEASUREMENT_ID || vars.GEOLIBRE_GA_MEASUREMENT_ID }}
+          EVENT_NAME: ${{ github.event_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Trim the ends only, the way the app's own resolveAnalyticsId does.
+          # Deleting *all* whitespace would quietly repair "G-AB CD1234" into a
+          # value that passes, which is the paste error this step exists to
+          # catch. The bash regex matches the whole string, so an embedded
+          # newline fails it rather than matching one line of several.
+          id=$(printf '%s' "${RAW_MEASUREMENT_ID:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:lower:]' '[:upper:]')
+          if [ -n "$id" ] && [[ ! $id =~ ^G-[A-Z0-9]{4,24}$ ]]; then
+            echo "::error::GEOLIBRE_GA_MEASUREMENT_ID is not a GA4 measurement ID (G-...)."
+            exit 1
+          fi
+          # A pull_request run builds the same site as a check but publishes
+          # nothing, and analytics from an unpublished build would be noise.
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            id=""
+          fi
+          if [ -n "$id" ]; then
+            echo "Analytics enabled for $id."
+            provider=google
+          else
+            echo "Analytics disabled (no measurement ID for this run)."
+            provider=""
+          fi
+          {
+            echo "measurement_id=$id"
+            echo "provider=$provider"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build web demo
         run: npm run build -w geolibre-desktop
         env:
           GEOLIBRE_APP_BASE: ./
           VITE_GEE_OAUTH_CLIENT_ID: ${{ secrets.VITE_GEE_OAUTH_CLIENT_ID }}
+          # Protomaps API key, baked into the client bundle so the New map
+          # dialog can offer Protomaps basemaps. When unset, those options are
+          # hidden (see getProtomapsStyleUrl in @geolibre/core).
+          VITE_PROTOMAPS_API_KEY: ${{ secrets.VITE_PROTOMAPS_API_KEY }}
+          # Google Photorealistic 3D Tiles and Google Street View use the same
+          # Maps key. Prefer the Vite-prefixed secret name, but also pass the
+          # bare name below so vite.config.ts can expose local/CI test setups.
+          VITE_GOOGLE_MAPS_API_KEY: ${{ secrets.VITE_GOOGLE_MAPS_API_KEY }}
+          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
+          # Mapillary access token, baked into the client bundle so the
+          # Mapillary/Street View plugins work without each visitor pasting a
+          # token. It ends up publicly readable in the served JS, so it is not a
+          # true secret; a repo variable works as well as a secret here.
+          VITE_MAPILLARY_ACCESS_TOKEN: ${{ secrets.VITE_MAPILLARY_ACCESS_TOKEN || vars.VITE_MAPILLARY_ACCESS_TOKEN }}
+          # Cesium Ion access token, baked into the client bundle so the 3D
+          # globe gets Cesium World Terrain and Ion World Imagery without every
+          # visitor pasting their own token into Settings. Ion tokens are meant
+          # to ship in client code, so this is public by design -- scope the
+          # token to just the assets the demo needs. A user's own token, entered
+          # in Settings -> Environment Variables, still overrides it at runtime.
+          # Prefer the VITE_-prefixed secret; the bare name is bridged into it by
+          # vite.config.ts, the same shape as the Google Maps key above.
+          VITE_CESIUM_TOKEN: ${{ secrets.VITE_CESIUM_TOKEN }}
+          CESIUM_TOKEN: ${{ secrets.CESIUM_TOKEN }}
           # Public relay URL (baked into the client bundle), not a secret. Lights
           # up live collaboration; requires the workers/collab relay to be
           # deployed (see docs/collaboration.md).
           VITE_GEOLIBRE_COLLAB_URL: wss://collab.geolibre.app
+          # Google Analytics measurement ID for the demo app served under
+          # geolibre.app/demo/, so it reports to the same stream as the
+          # documentation pages around it. Empty (the default, including on
+          # every fork and on pull_request runs) ships no tracker; see the
+          # resolve step above and analytics.ts.
+          VITE_GEOLIBRE_GA_MEASUREMENT_ID: ${{ steps.analytics.outputs.measurement_id }}
 
       - name: Build documentation
-        run: mkdocs build --strict --site-dir site
+        run: zensical build --strict
+        env:
+          # Same measurement ID for the documentation itself. `provider` is a
+          # separate variable the theme keys its analytics partial off; it is
+          # derived by the resolve step rather than configured, so setting the
+          # one repository variable GEOLIBRE_GA_MEASUREMENT_ID turns the whole
+          # site on. See the extra.analytics block in mkdocs.yml.
+          GEOLIBRE_ANALYTICS_PROVIDER: ${{ steps.analytics.outputs.provider }}
+          GEOLIBRE_GA_MEASUREMENT_ID: ${{ steps.analytics.outputs.measurement_id }}
 
       - name: Add web demo to site
         run: |
           mkdir -p site/demo
           cp -R apps/geolibre-desktop/dist/. site/demo/
           test -f site/demo/index.html
+          test -f site/demo/jupyterlite/lab/index.html
+
+      - name: Download release APKs for the F-Droid repository
+        # Self-hosted F-Droid repository at geolibre.app/fdroid/repo, serving
+        # the signed APKs of the latest release (see packaging/fdroid-repo).
+        # Skipped on pull requests and wherever the signing secrets are absent
+        # (forks), so the rest of the site still builds and deploys. Otherwise
+        # GitHub API errors, or no release with both APKs, fail the step instead
+        # of skipping: a skip publishes the site without /fdroid/repo, and a
+        # half-read release list could fall back to an older release.
+        id: fdroid_apks
+        # Only main publishes the repository, so a manual run on another
+        # branch never hands the index key to a modified copy of these steps.
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_SIGNING_KEY: ${{ secrets.FDROID_REPO_KEYSTORE != '' && secrets.FDROID_REPO_KEYSTORE_PASSWORD != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$HAS_SIGNING_KEY" != "true" ]; then
+            echo "::notice::F-Droid repository signing secrets are not set; skipping /fdroid/repo."
+            exit 0
+          fi
+          # The newest published release that carries both APKs (a release
+          # whose Android build is still running has none yet). Captured into
+          # variables so a failed gh call stops the step under set -e.
+          # Newest first by publication date (gh lists by creation date).
+          candidates=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 10 --json tagName,publishedAt --jq 'sort_by(.publishedAt) | reverse | .[].tagName')
+          tag=""
+          while IFS= read -r candidate; do
+            [ -n "$candidate" ] || continue
+            assets=$(gh release view "$candidate" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            if grep -qx 'geolibre-android-arm64.apk' <<<"$assets" && grep -qx 'geolibre-android-arm.apk' <<<"$assets"; then
+              tag="$candidate"
+              break
+            fi
+          done <<<"$candidates"
+          if [ -z "$tag" ]; then
+            # Fail rather than skip: the Pages artifact replaces the whole
+            # site, so a skip would take /fdroid/repo offline. A failure keeps
+            # the previous deploy live.
+            echo "::error::None of the last 10 releases has both Android APKs."
+            exit 1
+          fi
+          echo "Publishing the APKs of $tag."
+          apk_dir="$RUNNER_TEMP/fdroid-apks"
+          mkdir -p "$apk_dir"
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -D "$apk_dir" \
+            -p geolibre-android-arm64.apk -p geolibre-android-arm.apk
+          test -f "$apk_dir/geolibre-android-arm64.apk"
+          test -f "$apk_dir/geolibre-android-arm.apk"
+          # The release date becomes the "added" date in the index.
+          published=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json publishedAt --jq .publishedAt)
+          touch -d "$published" "$apk_dir"/*.apk
+          echo "dir=$apk_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Install fdroidserver
+        # Its own step, so package build scripts never see the signing key.
+        if: steps.fdroid_apks.outputs.dir != ''
+        run: python -m pip install fdroidserver==2.4.6
+
+      - name: Add F-Droid repository to site
+        # Only this step sees the index signing key.
+        if: steps.fdroid_apks.outputs.dir != ''
+        env:
+          FDROID_REPO_KEYSTORE: ${{ secrets.FDROID_REPO_KEYSTORE }}
+          FDROID_REPO_KEYSTORE_PASSWORD: ${{ secrets.FDROID_REPO_KEYSTORE_PASSWORD }}
+          APK_DIR: ${{ steps.fdroid_apks.outputs.dir }}
+        shell: bash
+        run: scripts/build-fdroid-repo.sh "$APK_DIR" site/fdroid/repo
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
@@ -70,9 +251,16 @@ jobs:
 
   deploy:
     name: Deploy to GitHub Pages
-    if: github.event_name != 'pull_request'
+    # Only main deploys: a manual run on another branch skips the F-Droid
+    # steps, and deploying its site would take /fdroid/repo offline.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
+    # Deploys run one at a time and in order; never cancel one in flight.
+    concurrency:
+      group: pages-deploy-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

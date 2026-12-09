@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Iterable
 from typing import Any, Callable, Optional
 
 WGS84 = "EPSG:4326"
@@ -33,6 +34,20 @@ _DISTANCE_UNITS = {
     "meters": 1.0,
     "miles": 1609.344,
 }
+
+# Which side of a feature's boundary the buffer keeps. Mirrors the `side`
+# parameter of the client-side buffer tool in packages/processing.
+_BUFFER_SIDES = ("outside", "inside", "both")
+
+
+# Strings both engines read as a boolean parameter, matched case-insensitively
+# after stripping. Plain truthiness cannot be shared with the client: `bool([])`
+# is False while JavaScript's `Boolean([])` is true, and a checkbox that arrived
+# as the *string* "false" (a query string, a CSV batch row, a replayed history
+# entry) is truthy in both languages, which is the opposite of what the caller
+# meant. Spelling the accepted words out keeps the two engines on one reading.
+_TRUE_STRINGS = frozenset({"true", "1", "yes", "on"})
+_FALSE_STRINGS = frozenset({"", "false", "0", "no", "off"})
 
 
 class VectorInputTooLarge(ValueError):
@@ -81,7 +96,7 @@ def _load_gdf(geojson: Optional[dict], label: str) -> Any:
     return gdf
 
 
-def _to_feature_collection(gdf) -> dict:
+def _to_feature_collection(gdf: Any) -> dict:
     """Serialize a GeoDataFrame back to a GeoJSON FeatureCollection dict."""
     # GeoPandas only emits valid GeoJSON in WGS84; reproject if needed.
     if gdf.crs is not None and gdf.crs.to_epsg() != 4326:
@@ -89,34 +104,206 @@ def _to_feature_collection(gdf) -> dict:
     return json.loads(gdf.to_json())
 
 
-def _buffer(geojson, overlay, parameters) -> tuple[dict, list[str]]:
+def _require_finite_bounds(bounds: Any, message: str) -> None:
+    """Raise ValueError when total_bounds coordinates contain NaN/Infinity."""
+    if not all(math.isfinite(v) for v in bounds):
+        raise ValueError(message)
+
+
+def _estimate_metric_crs(gdf: Any) -> Any:
+    """Estimate a local metric (UTM) CRS, guarding against antimeridian crossings.
+
+    ``estimate_utm_crs`` picks a zone from the mean of the layer's
+    ``total_bounds`` longitudes, so a layer spanning the antimeridian (features
+    at, say, +179° and -179°) centers near 0° longitude — the opposite side of
+    the planet — and metric results come out severely distorted.
+
+    The >180° span is a heuristic, and deliberately measured layer-wide to match
+    the granularity of what it guards: a layer already split into individually
+    non-crossing features still yields the same wrong zone, so a per-geometry
+    test would wave it through. The cost of that choice is that a single feature
+    genuinely spanning over 180° of longitude without touching the dateline is
+    rejected as well.
+    """
+    _require_finite_bounds(
+        gdf.total_bounds, "Input layer contains no valid geometry coordinates to project"
+    )
+    minx, _, maxx, _ = gdf.total_bounds
+    span = maxx - minx
+    if span > 180.0:
+        raise ValueError(
+            f"Input layer crosses the antimeridian (longitude span > 180°, "
+            f"got {span:.1f}°). Split the geometry at the dateline into "
+            "per-hemisphere layers, or reproject to an explicit projected CRS, "
+            "before running metric operations."
+        )
+    return gdf.estimate_utm_crs()
+
+
+def _boolean_param(raw: Any) -> Optional[bool]:
+    """Read a checkbox parameter the way the client's ``booleanParam`` does.
+
+    Args:
+        raw: The raw parameter value as it arrived from the caller.
+
+    Returns:
+        The boolean — an absent or ``None`` value is the unchecked default, a
+        JSON boolean passes through, a finite number is its zero/non-zero
+        truthiness, and a string must be one of :data:`_TRUE_STRINGS` /
+        :data:`_FALSE_STRINGS` — or ``None`` when the value is not a boolean at
+        all (a list, a dict, NaN), so the caller rejects it rather than pick a
+        coercion the client engine does not share.
+    """
+    if raw is None:
+        return False
+    # `bool` first: it is an `int` subclass, so the numeric branch would swallow it.
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        try:
+            finite = math.isfinite(raw)
+        except OverflowError:
+            # `json.loads` keeps an arbitrarily large integer exact, and
+            # `math.isfinite` raises converting it to a float. The same literal
+            # reaches the client as `Infinity`, which `booleanParam` refuses, so
+            # refuse it here too rather than fail the request as a 500.
+            return None
+        return raw != 0 if finite else None
+    if isinstance(raw, str):
+        text = raw.strip().lower()
+        if text in _TRUE_STRINGS:
+            return True
+        if text in _FALSE_STRINGS:
+            return False
+        return None
+    return None
+
+
+# Every tool handler below shares the signature
+# ``(geojson, overlay, parameters) -> (feature_collection, messages)`` so they
+# can be dispatched uniformly (see _DISPATCH). Single-layer tools accept but
+# ignore ``overlay``; two-layer tools (clip/overlay/union/joins) read it.
+def _buffer(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
+    """Buffer each feature by a distance applied in a local metric (UTM) CRS.
+
+    Reads ``distance`` (in ``units``: kilometers/meters/miles) and ``side``
+    (``outside`` grows each feature, ``inside`` shrinks it, ``both`` keeps the
+    zone within the distance on either side of its boundary) from
+    ``parameters``, buffers in the estimated UTM CRS so the offset is in
+    real-world meters, then reprojects back to WGS84. Direction is carried by
+    ``side``, so a negative distance is still rejected.
+
+    With ``dissolve`` set, the buffers are merged into a single attribute-less
+    feature with the overlaps between them dissolved away.
+    """
+    gpd = _import_geopandas()
     gdf = _load_gdf(geojson, "Input layer")
-    distance = float(parameters.get("distance", 1) or 0)
-    units = str(parameters.get("units", "kilometers"))
+    # An absent parameter and an explicit JSON `null` both take the default, for
+    # all three of units/side/distance — `str(None)` would otherwise reach the
+    # lookup below as the unit "None". The client reads `null` the same way, so
+    # a caller that omits a field and one that nulls it get the same buffer.
+    raw_units = parameters.get("units")
+    units = "kilometers" if raw_units is None else str(raw_units)
+    # An explicitly *empty* side is not a missing one: it falls through to the
+    # unknown-side check below, the way an empty `units` reaches the unit lookup
+    # and is rejected there. Direction is a deliberate choice, so a caller that
+    # sends a blank one gets an error rather than a silent grow.
+    raw_side = parameters.get("side")
+    side = "outside" if raw_side is None else str(raw_side)
     factor = _DISTANCE_UNITS.get(units)
     if factor is None:
         raise ValueError(f"Unknown unit '{units}'. Accepted: {list(_DISTANCE_UNITS)}")
+    if side not in _BUFFER_SIDES:
+        raise ValueError(f"Unknown buffer side '{side}'. Accepted: {list(_BUFFER_SIDES)}")
+    # Checked before the distance, so a call with a bad dissolve flag and a bad
+    # distance reports the same first error from both engines.
+    dissolve_result = _boolean_param(parameters.get("dissolve"))
+    if dissolve_result is None:
+        raise ValueError("Buffer dissolve must be true or false")
+    # Parse the distance only after `units` and `side`, so a call with several
+    # bad parameters reports the same *first* error here as on the client (whose
+    # `bufferTool.run` checks them in this order). Converting earlier would let
+    # an unparseable distance pre-empt both checks above.
+    raw_distance = parameters.get("distance")
+    if raw_distance is None:
+        raw_distance = 1
+    # A distance must be a number or a numeric string. `or 0` below reads every
+    # other falsy value (False, [], {}) as 0 while raising on a non-empty list,
+    # where JavaScript coerces the same values to 0/1/5 — so the type is checked
+    # before the value, giving both engines one reading to share. `bool` is
+    # excluded explicitly because it is an `int` subclass in Python.
+    if isinstance(raw_distance, bool) or not isinstance(raw_distance, (int, float, str)):
+        raise ValueError("Buffer distance must be a finite number")
+    try:
+        distance = float(raw_distance or 0)
+    except (TypeError, ValueError, OverflowError) as exc:
+        # Surface the tool's own message rather than `float`'s raw "could not
+        # convert string to float: 'abc'", which the client never produces.
+        # OverflowError joins them for an integer too large to convert: the same
+        # literal is `Infinity` on the client, which rejects it the same way.
+        raise ValueError("Buffer distance must be a finite number") from exc
+    if not math.isfinite(distance):
+        # `json.loads` accepts NaN/Infinity, so a raw request payload can carry
+        # one. NaN in particular compares False against every bound below and
+        # would reach Shapely, which buffers each geometry away to nothing.
+        raise ValueError("Buffer distance must be a finite number")
     meters = distance * factor
     if meters < 0:
-        # The UI enforces a non-negative distance; keep the server consistent
-        # rather than silently performing an inward (erosion) buffer.
-        raise ValueError("Buffer distance must be >= 0")
+        # Direction belongs to `side`; keep the server consistent with the UI's
+        # non-negative distance rather than silently accepting a second way to
+        # ask for an inward (erosion) buffer.
+        raise ValueError("Buffer distance must be >= 0; use 'side' to buffer inward")
     # Buffer in a local metric CRS so the distance is in real-world meters,
     # then reproject the result back to WGS84.
-    metric_crs = gdf.estimate_utm_crs()
+    metric_crs = _estimate_metric_crs(gdf)
     projected = gdf.to_crs(metric_crs)
-    projected["geometry"] = projected.geometry.buffer(meters)
-    return (
-        _to_feature_collection(projected),
-        [f"Buffered {len(gdf)} feature(s) by {distance} {units}"],
-    )
+    if side == "inside":
+        geometry = projected.geometry.buffer(-meters)
+    elif side == "both":
+        # The band across the boundary: grown shape minus eroded shape. For a
+        # feature with no interior left to erode (a point, a line, a polygon
+        # thinner than 2 x distance) the eroded shape is empty and the
+        # difference is the grown shape, which is exactly the band.
+        geometry = projected.geometry.buffer(meters).difference(projected.geometry.buffer(-meters))
+    else:
+        geometry = projected.geometry.buffer(meters)
+    projected = projected.assign(geometry=geometry)
+    # An inward buffer can consume a feature entirely, and on a point or line it
+    # always does. Shapely answers with an empty geometry, which serializes to a
+    # ring-less polygon that no renderer can draw; drop those instead. `isna`
+    # rather than `notna`: GeoSeries.notna warns when the series holds empty
+    # geometries, which is precisely the case being filtered here.
+    kept = projected[~(projected.geometry.isna() | projected.geometry.is_empty)]
+    messages = [f"Buffered {len(kept)} feature(s) by {distance} {units} ({side})"]
+    if len(kept) < len(projected):
+        # Deliberately not "the inward buffer": an outward buffer can also drop a
+        # feature when the input geometry is already empty or invalid.
+        messages.append(f"Dropped {len(projected) - len(kept)} feature(s) the buffer left empty")
+    result = kept
+    if dissolve_result and len(kept):
+        try:
+            merged = kept.geometry.union_all()
+        except Exception as exc:  # noqa: BLE001 - any GEOS failure is bad input
+            raise ValueError("Unable to dissolve the buffered features") from exc
+        if merged.is_empty:
+            raise ValueError("Unable to dissolve the buffered features")
+        # The merged ring belongs to no single input feature, so it carries no
+        # attributes — the client engine's union drops them the same way.
+        result = gpd.GeoDataFrame(geometry=[merged], crs=kept.crs)
+        messages.append(f"Dissolved {len(kept)} buffer(s) into 1 feature")
+    return _to_feature_collection(result), messages
 
 
-def _centroids(geojson, overlay, parameters) -> tuple[dict, list[str]]:
+def _centroids(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
+    """Replace each feature with its centroid (computed in a local metric CRS)."""
     gdf = _load_gdf(geojson, "Input layer")
     # Compute centroids in a local metric CRS (like _buffer) so the result is
     # accurate for large or elongated features, then reproject back to WGS84.
-    metric_crs = gdf.estimate_utm_crs()
+    metric_crs = _estimate_metric_crs(gdf)
     projected = gdf.to_crs(metric_crs)
     result = projected.copy()
     result["geometry"] = projected.geometry.centroid
@@ -124,7 +311,10 @@ def _centroids(geojson, overlay, parameters) -> tuple[dict, list[str]]:
     return _to_feature_collection(result), [f"Computed {len(result)} centroid(s)"]
 
 
-def _convex_hull(geojson, overlay, parameters) -> tuple[dict, list[str]]:
+def _convex_hull(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
+    """Compute the single convex hull enclosing every input feature."""
     gpd = _import_geopandas()
     gdf = _load_gdf(geojson, "Input layer")
     hull = gdf.geometry.union_all().convex_hull
@@ -132,7 +322,10 @@ def _convex_hull(geojson, overlay, parameters) -> tuple[dict, list[str]]:
     return _to_feature_collection(result), ["Computed convex hull"]
 
 
-def _dissolve(geojson, overlay, parameters) -> tuple[dict, list[str]]:
+def _dissolve(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
+    """Merge features into one geometry, optionally grouped by ``field``."""
     gdf = _load_gdf(geojson, "Input layer")
     field = str(parameters.get("field", "") or "").strip()
     if field and field not in gdf.columns:
@@ -147,31 +340,56 @@ def _dissolve(geojson, overlay, parameters) -> tuple[dict, list[str]]:
     )
 
 
-def _bounding_box(geojson, overlay, parameters) -> tuple[dict, list[str]]:
+def _bounding_box(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
+    """Compute the axis-aligned bounding box of all features as one polygon."""
     gpd = _import_geopandas()
     from shapely.geometry import box  # noqa: PLC0415
 
     gdf = _load_gdf(geojson, "Input layer")
+    _require_finite_bounds(
+        gdf.total_bounds, "Input layer contains no valid geometry to compute a bounding box"
+    )
     minx, miny, maxx, maxy = gdf.total_bounds
     result = gpd.GeoDataFrame(geometry=[box(minx, miny, maxx, maxy)], crs=WGS84)
     return _to_feature_collection(result), ["Computed bounding box"]
 
 
-def _simplify(geojson, overlay, parameters) -> tuple[dict, list[str]]:
+def _simplify(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
+    """Reduce vertex count with Douglas-Peucker (``tolerance`` in degrees)."""
     gdf = _load_gdf(geojson, "Input layer")
     # Tolerance is in degrees (the geometry stays in WGS84), matching the UI
     # label and the client engine. Do not introduce a metric-projected path
     # here without also reinterpreting the tolerance unit.
-    tolerance = float(parameters.get("tolerance", 0.01) or 0)
+    raw_tolerance = parameters.get("tolerance", 0.01)
+    if raw_tolerance is None:
+        raw_tolerance = 0.01
+    if isinstance(raw_tolerance, bool):
+        raise ValueError("Simplify tolerance must be a finite, non-negative number")
+    try:
+        tolerance = float(raw_tolerance)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Simplify tolerance must be a finite, non-negative number") from exc
+    if not math.isfinite(tolerance) or tolerance < 0:
+        raise ValueError("Simplify tolerance must be a finite, non-negative number")
     result = gdf.copy()
     result["geometry"] = gdf.geometry.simplify(tolerance)
     return (
         _to_feature_collection(result),
-        [f"Simplified {len(result)} feature(s) (tolerance {tolerance})"],
+        [f"Simplified {len(result)} feature(s) (tolerance {tolerance} degrees)"],
     )
 
 
-def _overlay_op(geojson, overlay, parameters, how: str) -> tuple[dict, list[str]]:
+def _overlay_op(
+    geojson: Optional[dict],
+    overlay: Optional[dict],
+    parameters: dict[str, Any],
+    how: str,
+) -> tuple[dict, list[str]]:
+    """Run a two-layer GeoPandas overlay (``how``: intersection/difference)."""
     gpd = _import_geopandas()
     left = _load_gdf(geojson, "Input layer")
     right = _load_gdf(overlay, "Overlay layer")
@@ -184,14 +402,96 @@ def _overlay_op(geojson, overlay, parameters, how: str) -> tuple[dict, list[str]
     )
 
 
-def _clip(geojson, overlay, parameters) -> tuple[dict, list[str]]:
+def _clip(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
+    """Clip the input layer to the overlay layer's geometry."""
     gpd = _import_geopandas()
     left = _load_gdf(geojson, "Input layer")
     right = _load_gdf(overlay, "Overlay layer")
     clipped = gpd.clip(left, right)
-    return _to_feature_collection(clipped), [
-        f"Clip: produced {len(clipped)} feature(s)"
-    ]
+    return _to_feature_collection(clipped), [f"Clip: produced {len(clipped)} feature(s)"]
+
+
+# Suffix a join tool gives a join field whose name clashes with an input field;
+# mirrors the client's JOIN_FIELD_SUFFIX and GeoPandas' sjoin rsuffix.
+_JOIN_FIELD_SUFFIX = "_right"
+
+
+def _join_field_output_names(
+    input_keys: Iterable[str], join_keys: Iterable[str], reserved: Iterable[str] = ()
+) -> dict[str, str]:
+    """Output name for each join field so no two columns differ only in case.
+
+    Mirrors the client's ``joinFieldOutputNames``. DuckDB treats column names
+    case-insensitively, so a join that keeps both ``NAME`` and ``name`` yields a
+    layer the SQL workspace cannot query (issue #3514). A join field that exactly
+    matches an input field keeps its name (the input value wins); one that
+    matches an input field, or an earlier join field, only case-insensitively is
+    renamed ``<name>_right`` (then ``<name>_right_2``, ...).
+
+    Args:
+        input_keys: Every property name on the input (target) features.
+        join_keys: Join-layer property names in first-seen order.
+        reserved: Names no join field may take in any casing, such as the
+            ``index_right`` column ``gpd.sjoin`` adds itself.
+
+    Returns:
+        A mapping from each join key to its output name.
+    """
+    input_set = set(input_keys)
+    taken = {key.lower() for key in input_set} | {key.lower() for key in reserved}
+    names: dict[str, str] = {}
+    for key in join_keys:
+        if key in names:
+            continue
+        if key in input_set:
+            names[key] = key
+            continue
+        name = key
+        if name.lower() in taken:
+            name = f"{key}{_JOIN_FIELD_SUFFIX}"
+            n = 2
+            while name.lower() in taken:
+                name = f"{key}{_JOIN_FIELD_SUFFIX}_{n}"
+                n += 1
+        taken.add(name.lower())
+        names[key] = name
+    return names
+
+
+def _dedupe_columns_case_insensitive(columns: Iterable[str], keep: Iterable[str] = ()) -> list[str]:
+    """Rename later columns that repeat an earlier one ignoring case.
+
+    A safety net after ``gpd.sjoin``: its own ``_left``/``_right`` suffixes can
+    land on a name another column already has in a different case. It also
+    renames a case-only clash that was already on the input layer (``name``
+    next to ``NAME`` becomes ``name_2``), which the client engine leaves as
+    is; either output loads in the SQL workspace, which dedupes on register.
+
+    Args:
+        columns: Column names in output order.
+        keep: Names that are never renamed (such as the active geometry
+            column); they claim their name before any other column.
+
+    Returns:
+        The names with each case-insensitive repeat suffixed ``_2``, ``_3``, ...
+    """
+    keep_set = set(keep)
+    taken: set[str] = {name.lower() for name in keep_set}
+    out: list[str] = []
+    for column in columns:
+        if column in keep_set:
+            out.append(column)
+            continue
+        name = column
+        n = 2
+        while name.lower() in taken:
+            name = f"{column}_{n}"
+            n += 1
+        taken.add(name.lower())
+        out.append(name)
+    return out
 
 
 # Spatial-join predicates exposed by the UI (a safe subset of the predicates
@@ -201,15 +501,20 @@ _SJOIN_PREDICATES = {"intersects", "within", "contains"}
 _SJOIN_HOW = {"inner", "left"}
 
 
-def _spatial_join(geojson, overlay, parameters) -> tuple[dict, list[str]]:
+def _spatial_join(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
+    """Join overlay attributes onto input features by a spatial ``predicate``.
+
+    ``predicate`` is one of intersects/within/contains and ``how`` is inner or
+    left; an empty overlay keeps every input feature (left) or none (inner).
+    """
     gpd = _import_geopandas()
     # Validate parameters before loading the layers so an unknown predicate/how
     # surfaces its actionable message instead of a generic load error.
     predicate = str(parameters.get("predicate", "intersects") or "intersects")
     if predicate not in _SJOIN_PREDICATES:
-        raise ValueError(
-            f"Unknown predicate '{predicate}'. Accepted: {sorted(_SJOIN_PREDICATES)}"
-        )
+        raise ValueError(f"Unknown predicate '{predicate}'. Accepted: {sorted(_SJOIN_PREDICATES)}")
     how = str(parameters.get("how", "inner") or "inner")
     if how not in _SJOIN_HOW:
         raise ValueError(f"Unknown join type '{how}'. Accepted: {sorted(_SJOIN_HOW)}")
@@ -224,10 +529,20 @@ def _spatial_join(geojson, overlay, parameters) -> tuple[dict, list[str]]:
             [f"Spatial join: produced {len(result)} feature(s)"],
         )
     right = _load_gdf(overlay, "Join layer")
+    # sjoin suffixes exact name clashes _left/_right but keeps `NAME` and `name`
+    # side by side; rename case-only clashes first (issue #3514).
+    left_columns = [c for c in left.columns if c != left.geometry.name]
+    right_columns = [c for c in right.columns if c != right.geometry.name]
+    # Reserve the index column sjoin adds, which it refuses to overwrite.
+    renames = _join_field_output_names(
+        left_columns, right_columns, reserved=("index_left", "index_right")
+    )
+    right = right.rename(columns={k: v for k, v in renames.items() if k != v})
     joined = gpd.sjoin(left, right, predicate=predicate, how=how)
     # sjoin appends an "index_right" bookkeeping column; drop it so the output
     # carries only the two layers' real attributes.
     joined = joined.drop(columns=["index_right"], errors="ignore")
+    joined.columns = _dedupe_columns_case_insensitive(joined.columns, keep=(joined.geometry.name,))
     return (
         _to_feature_collection(joined),
         [f"Spatial join: produced {len(joined)} feature(s)"],
@@ -324,7 +639,10 @@ def _match_value(value: Any, operator: str, raw: str) -> bool:
     return False
 
 
-def _select_by_value(geojson, overlay, parameters) -> tuple[dict, list[str]]:
+def _select_by_value(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
+    """Filter features by an attribute ``field``/``operator``/``value`` test."""
     # Pure attribute filter on the raw GeoJSON properties (no geometry), so it
     # produces byte-identical results to the client engine and needs no GeoPandas.
     if not geojson or not geojson.get("features"):
@@ -334,9 +652,7 @@ def _select_by_value(geojson, overlay, parameters) -> tuple[dict, list[str]]:
         raise ValueError("A field is required")
     operator = str(parameters.get("operator", "eq") or "eq")
     if operator not in _VALUE_OPERATORS:
-        raise ValueError(
-            f"Unknown operator '{operator}'. Accepted: {sorted(_VALUE_OPERATORS)}"
-        )
+        raise ValueError(f"Unknown operator '{operator}'. Accepted: {sorted(_VALUE_OPERATORS)}")
     raw_param = parameters.get("value", "")
     raw = "" if raw_param is None else str(raw_param)
     if operator not in ("is-null", "is-not-null") and raw == "":
@@ -346,9 +662,7 @@ def _select_by_value(geojson, overlay, parameters) -> tuple[dict, list[str]]:
     # GeoJSON): is-empty matches everything, the rest match nothing. _match_value
     # handles the missing value per feature; mirrors the client engine.
     selected = [
-        f
-        for f in features
-        if _match_value((f.get("properties") or {}).get(field), operator, raw)
+        f for f in features if _match_value((f.get("properties") or {}).get(field), operator, raw)
     ]
     fc = {"type": "FeatureCollection", "features": selected}
     return (
@@ -357,13 +671,19 @@ def _select_by_value(geojson, overlay, parameters) -> tuple[dict, list[str]]:
     )
 
 
-def _select_by_location(geojson, overlay, parameters) -> tuple[dict, list[str]]:
+def _select_by_location(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
+    """Select input features by spatial relationship to the filter layer.
+
+    ``predicate`` is one of intersects/within/contains/disjoint; an empty
+    filter layer selects everything for disjoint and nothing otherwise.
+    """
     gpd = _import_geopandas()
     predicate = str(parameters.get("predicate", "intersects") or "intersects")
     if predicate not in _SELECT_LOCATION_PREDICATES:
         raise ValueError(
-            f"Unknown predicate '{predicate}'. "
-            f"Accepted: {sorted(_SELECT_LOCATION_PREDICATES)}"
+            f"Unknown predicate '{predicate}'. Accepted: {sorted(_SELECT_LOCATION_PREDICATES)}"
         )
     left = _load_gdf(geojson, "Input layer")
     # `total` is every input feature (matching the client's input.features.length
@@ -417,7 +737,9 @@ def _attribute_join_key(value: Any) -> Optional[str]:
     return _value_to_string(value)
 
 
-def _attribute_join(geojson, overlay, parameters) -> tuple[dict, list[str]]:
+def _attribute_join(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
     """Attach a join layer's attributes onto each input feature by a key field.
 
     A pure attribute (non-spatial) join on the raw GeoJSON properties (geometry
@@ -434,9 +756,7 @@ def _attribute_join(geojson, overlay, parameters) -> tuple[dict, list[str]]:
         raise ValueError("A join key field is required")
     how = str(parameters.get("how", "left") or "left")
     if how not in _ATTRIBUTE_JOIN_HOW:
-        raise ValueError(
-            f"Unknown join type '{how}'. Accepted: {sorted(_ATTRIBUTE_JOIN_HOW)}"
-        )
+        raise ValueError(f"Unknown join type '{how}'. Accepted: {sorted(_ATTRIBUTE_JOIN_HOW)}")
     fields_raw = parameters.get("fields")
     requested_fields = None
     if isinstance(fields_raw, str) and fields_raw.strip():
@@ -465,13 +785,9 @@ def _attribute_join(geojson, overlay, parameters) -> tuple[dict, list[str]]:
         selected_fields = [f for f in requested_fields if f in join_key_set]
         missing = [f for f in requested_fields if f not in join_key_set]
         if missing:
-            messages.append(
-                "Note: join field(s) not found and skipped: " + ", ".join(missing)
-            )
+            messages.append("Note: join field(s) not found and skipped: " + ", ".join(missing))
         if not selected_fields:
-            raise ValueError(
-                "None of the requested join fields exist in the join layer"
-            )
+            raise ValueError("None of the requested join fields exist in the join layer")
     else:
         # Default: every join field except the key (which would just duplicate
         # the target key column).
@@ -480,8 +796,7 @@ def _attribute_join(geojson, overlay, parameters) -> tuple[dict, list[str]]:
         # warn so the user isn't left thinking a silent no-op succeeded.
         if join_features and not selected_fields:
             messages.append(
-                "Note: no fields to bring over "
-                "(join layer only contains the key column)"
+                "Note: no fields to bring over (join layer only contains the key column)"
             )
 
     # First-match lookup: when several join rows share a key, the first wins.
@@ -496,7 +811,14 @@ def _attribute_join(geojson, overlay, parameters) -> tuple[dict, list[str]]:
         if key not in lookup:
             lookup[key] = props
 
-    null_fill = {f: None for f in selected_fields}
+    # Rename brought-over fields that clash case-insensitively with a target
+    # field, so the output never carries both `NAME` and `name` (issue #3514).
+    input_keys: dict[str, None] = {}
+    for feature in geojson["features"]:
+        if isinstance(feature, dict):
+            input_keys.update(dict.fromkeys(feature.get("properties") or {}))
+    output_names = _join_field_output_names(input_keys, selected_fields)
+    null_fill = {output_names[f]: None for f in selected_fields}
     input_features = geojson["features"]
     results = []
     matched = 0
@@ -526,7 +848,7 @@ def _attribute_join(geojson, overlay, parameters) -> tuple[dict, list[str]]:
         matched += 1
         # .get returns None for a key absent from this particular join row,
         # matching the client's null fill for a schemaless join layer.
-        picked = {f: join_props.get(f) for f in selected_fields}
+        picked = {output_names[f]: join_props.get(f) for f in selected_fields}
         # Target attributes win on name collisions with brought-over fields.
         picked.update(props)
         out = {
@@ -545,7 +867,10 @@ def _attribute_join(geojson, overlay, parameters) -> tuple[dict, list[str]]:
     return fc, messages
 
 
-def _union(geojson, overlay, parameters) -> tuple[dict, list[str]]:
+def _union(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
+    """Merge both layers into a single dissolved geometry."""
     gpd = _import_geopandas()
     left = _load_gdf(geojson, "Input layer")
     right = _load_gdf(overlay, "Overlay layer")
@@ -559,7 +884,9 @@ def _union(geojson, overlay, parameters) -> tuple[dict, list[str]]:
     return _to_feature_collection(result), ["Union: produced 1 feature"]
 
 
-def _reproject(geojson, overlay, parameters) -> tuple[dict, list[str]]:
+def _reproject(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
     """Reinterpret a layer's coordinates as a source CRS and transform to WGS84.
 
     GeoLibre stores and displays every vector layer as WGS84 GeoJSON, so the
@@ -590,7 +917,9 @@ def _reproject(geojson, overlay, parameters) -> tuple[dict, list[str]]:
     )
 
 
-def _explode(geojson, overlay, parameters) -> tuple[dict, list[str]]:
+def _explode(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
     """Split multipart geometries into single-part features (multi -> single)."""
     gdf = _load_gdf(geojson, "Input layer")
     # index_parts=False keeps a flat index so the output is a plain list of
@@ -607,7 +936,9 @@ def _explode(geojson, overlay, parameters) -> tuple[dict, list[str]]:
 _AGGREGATE_STATS = {"count", "sum", "mean", "min", "max", "median"}
 
 
-def _aggregate(geojson, overlay, parameters) -> tuple[dict, list[str]]:
+def _aggregate(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
     """Dissolve geometries by an attribute and attach a per-group summary stat.
 
     Mirrors GeoPandas ``dissolve(by=...)`` for the geometry merge plus a
@@ -629,17 +960,13 @@ def _aggregate(geojson, overlay, parameters) -> tuple[dict, list[str]]:
         raise ValueError(f"Group field '{group_field}' not found in layer attributes.")
     statistic = str(parameters.get("statistic", "count") or "count")
     if statistic not in _AGGREGATE_STATS:
-        raise ValueError(
-            f"Unknown statistic '{statistic}'. Accepted: {sorted(_AGGREGATE_STATS)}"
-        )
+        raise ValueError(f"Unknown statistic '{statistic}'. Accepted: {sorted(_AGGREGATE_STATS)}")
     stat_field = str(parameters.get("stat_field", "") or "").strip()
     if statistic != "count":
         if not stat_field:
             raise ValueError(f"A statistic field is required for '{statistic}'")
         if stat_field not in gdf.columns or stat_field == geom_col:
-            raise ValueError(
-                f"Statistic field '{stat_field}' not found in layer attributes."
-            )
+            raise ValueError(f"Statistic field '{stat_field}' not found in layer attributes.")
     # Restrict to polygons to match the client engine (and the tool's polygon-only
     # layer picker), so a mixed-geometry layer can't make the two engines count
     # different features per group.
@@ -665,10 +992,7 @@ def _aggregate(geojson, overlay, parameters) -> tuple[dict, list[str]]:
     # assignment stays correct even if either call's group ordering changes.
     result[out_col] = values.reindex(result.index)
     result = result.reset_index()
-    message = (
-        f"Aggregated {len(gdf)} feature(s) into {len(result)} group(s) "
-        f"by '{group_field}'"
-    )
+    message = f"Aggregated {len(gdf)} feature(s) into {len(result)} group(s) by '{group_field}'"
     # Mirror the client's "(N skipped, not polygons)" note for mixed-geometry input.
     if skipped:
         message += f" ({skipped} skipped, not polygons)"
@@ -679,9 +1003,7 @@ def _aggregate(geojson, overlay, parameters) -> tuple[dict, list[str]]:
 _SMOOTH_MAX_ITERATIONS = 10
 
 
-def _chaikin_point(
-    a: list[float], b: list[float], wa: float
-) -> list[float]:
+def _chaikin_point(a: list[float], b: list[float], wa: float) -> list[float]:
     """Interpolate the point a fraction ``wa`` from ``a`` toward ``b``.
 
     ``wa = 0.75`` lands closer to ``a``. Z/elevation is carried through and
@@ -727,6 +1049,7 @@ def _chaikin(points: list[list[float]], closed: bool) -> list[list[float]]:
 
 
 def _smooth_line(coords: list[list[float]], iterations: int) -> list[list[float]]:
+    """Apply ``iterations`` Chaikin passes to an open line's coordinates."""
     pts = [list(p[:3]) for p in coords]
     for _ in range(iterations):
         pts = _chaikin(pts, False)
@@ -734,11 +1057,8 @@ def _smooth_line(coords: list[list[float]], iterations: int) -> list[list[float]
 
 
 def _smooth_ring(ring: list[list[float]], iterations: int) -> list[list[float]]:
-    closed = (
-        len(ring) > 1
-        and ring[0][0] == ring[-1][0]
-        and ring[0][1] == ring[-1][1]
-    )
+    """Apply ``iterations`` Chaikin passes to a polygon ring (re-closed)."""
+    closed = len(ring) > 1 and ring[0][0] == ring[-1][0] and ring[0][1] == ring[-1][1]
     pts = [list(p[:3]) for p in (ring[:-1] if closed else ring)]
     for _ in range(iterations):
         pts = _chaikin(pts, True)
@@ -774,8 +1094,7 @@ def _smooth_geometry(geometry: dict, iterations: int) -> dict:
         return {
             "type": gtype,
             "coordinates": [
-                [_smooth_ring(ring, iterations) for ring in poly]
-                for poly in coords or []
+                [_smooth_ring(ring, iterations) for ring in poly] for poly in coords or []
             ],
         }
     if gtype == "GeometryCollection":
@@ -783,15 +1102,14 @@ def _smooth_geometry(geometry: dict, iterations: int) -> dict:
         # passing through; point members fall to the pass-through below.
         return {
             "type": gtype,
-            "geometries": [
-                _smooth_geometry(g, iterations)
-                for g in geometry.get("geometries", [])
-            ],
+            "geometries": [_smooth_geometry(g, iterations) for g in geometry.get("geometries", [])],
         }
     return geometry
 
 
-def _smooth(geojson, overlay, parameters) -> tuple[dict, list[str]]:
+def _smooth(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
     """Round the corners of line/polygon features with Chaikin's algorithm.
 
     Works directly on the GeoJSON coordinates (no GeoPandas) so it produces
@@ -836,8 +1154,7 @@ def _smooth(geojson, overlay, parameters) -> tuple[dict, list[str]]:
         if gtype in _smoothable:
             smoothed += 1
         elif gtype == "GeometryCollection" and any(
-            g.get("type") in _smoothable
-            for g in geometry.get("geometries", [])
+            g.get("type") in _smoothable for g in geometry.get("geometries", [])
         ):
             # Only count a collection that actually has a line/polygon member;
             # a points-only collection passes through unchanged.
@@ -856,7 +1173,9 @@ def _smooth(geojson, overlay, parameters) -> tuple[dict, list[str]]:
     return fc, [f"Smoothed {smoothed} feature(s) with {iterations} iteration(s)"]
 
 
-def _voronoi(geojson, overlay, parameters) -> tuple[dict, list[str]]:
+def _voronoi(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
     """Build a Voronoi diagram or Delaunay triangulation from a point layer."""
     gpd = _import_geopandas()
     from shapely.geometry import MultiPoint, box  # noqa: PLC0415
@@ -878,6 +1197,9 @@ def _voronoi(geojson, overlay, parameters) -> tuple[dict, list[str]]:
             points.extend(list(geom.geoms))
     if len(points) < 3:
         raise ValueError("Voronoi / Delaunay needs at least 3 points")
+    # NaN slips past every bounds comparison below, so reject it explicitly.
+    if any(not (math.isfinite(point.x) and math.isfinite(point.y)) for point in points):
+        raise ValueError("Input points must have finite coordinates")
     multipoint = MultiPoint(points)
     # Both diagrams are undefined for collinear/coincident points (a zero-area
     # bounding box); bail with a clear message rather than a degenerate result.
@@ -894,20 +1216,35 @@ def _voronoi(geojson, overlay, parameters) -> tuple[dict, list[str]]:
         # collinear points still yield no triangle with area, so report that.
         if not triangles:
             raise ValueError(
-                "Could not triangulate — the points are collinear "
-                "(no triangle has area)"
+                "Could not triangulate — the points are collinear (no triangle has area)"
             )
         result = gpd.GeoDataFrame(geometry=triangles, crs=WGS84)
-        message = (
-            f"Delaunay: produced {len(triangles)} triangle(s) "
-            f"from {len(points)} point(s)"
-        )
+        message = f"Delaunay: produced {len(triangles)} triangle(s) from {len(points)} point(s)"
         return _to_feature_collection(result), [message]
     # Clip the (otherwise unbounded outer) cells to the points' bbox expanded by a
-    # 10% margin, matching the client, so they get a finite extent.
+    # 10% margin, matching the client, clamped to WGS84 bounds so coordinates
+    # stay within valid geographic domain. Guard against antimeridian crossings.
+    # Out-of-range points would clamp the envelope to a sliver that no longer
+    # contains them, so reject those up front.
+    if minx < -180.0 or maxx > 180.0 or miny < -90.0 or maxy > 90.0:
+        raise ValueError(
+            "Input points must use valid WGS84 coordinates "
+            "(longitude in [-180, 180], latitude in [-90, 90])"
+        )
     dx = maxx - minx
+    if dx > 180.0:
+        raise ValueError(
+            f"Input points cross the antimeridian (longitude span > 180°, "
+            f"got {dx:.1f}°). Split the layer at the dateline into "
+            "per-hemisphere layers, or reproject to a local projected CRS, "
+            "before running Voronoi."
+        )
     dy = maxy - miny
-    envelope = box(minx - dx * 0.1, miny - dy * 0.1, maxx + dx * 0.1, maxy + dy * 0.1)
+    env_minx = max(-180.0, minx - dx * 0.1)
+    env_maxx = min(180.0, maxx + dx * 0.1)
+    env_miny = max(-90.0, miny - dy * 0.1)
+    env_maxy = min(90.0, maxy + dy * 0.1)
+    envelope = box(env_minx, env_miny, env_maxx, env_maxy)
     diagram = voronoi_diagram(multipoint, envelope=envelope)
     cells = [cell.intersection(envelope) for cell in diagram.geoms]
     # Clipping a cell whose edge coincides with the envelope can yield a
@@ -919,12 +1256,151 @@ def _voronoi(geojson, overlay, parameters) -> tuple[dict, list[str]]:
         if not cell.is_empty and cell.geom_type in ("Polygon", "MultiPolygon")
     ]
     if not cells:
-        raise ValueError(
-            "Could not build a Voronoi diagram — the points are collinear"
-        )
+        raise ValueError("Could not build a Voronoi diagram — the points are collinear")
     result = gpd.GeoDataFrame(geometry=cells, crs=WGS84)
     message = f"Voronoi: produced {len(cells)} cell(s) from {len(points)} point(s)"
     return _to_feature_collection(result), [message]
+
+
+def _first_coordinate(geom: Any) -> Optional[tuple[float, float]]:
+    """Return the first (x, y) coordinate of a geometry, or None if empty.
+
+    Used to anchor a validity-error marker when :func:`explain_validity` does
+    not include a problem location. Works on invalid geometry (no GEOS
+    operations that require validity).
+
+    Args:
+        geom: Any Shapely geometry.
+
+    Returns:
+        The first coordinate as ``(x, y)``, or ``None`` for empty geometry.
+    """
+    if geom is None or geom.is_empty:
+        return None
+    if geom.geom_type == "Point":
+        return (geom.x, geom.y)
+    if geom.geom_type in ("LineString", "LinearRing"):
+        x, y = geom.coords[0][:2]
+        return (x, y)
+    if geom.geom_type == "Polygon":
+        x, y = geom.exterior.coords[0][:2]
+        return (x, y)
+    for part in getattr(geom, "geoms", []):
+        found = _first_coordinate(part)
+        if found is not None:
+            return found
+    return None
+
+
+def _validity_anchor(reason: str, geom: Any) -> Optional[tuple[float, float]]:
+    """Choose a marker location for an invalid geometry.
+
+    Prefers the ``[x y]`` location embedded in a GEOS
+    :func:`~shapely.validation.explain_validity` message (e.g.
+    ``"Self-intersection[2 2]"``); falls back to the geometry's first
+    coordinate.
+
+    Args:
+        reason: The ``explain_validity`` message.
+        geom: The invalid Shapely geometry.
+
+    Returns:
+        The marker ``(x, y)``, or ``None`` when no coordinate exists at all.
+    """
+    import re  # noqa: PLC0415 - tiny stdlib import, keep local like the engines
+
+    match = re.search(r"\[([-+0-9.eE]+)\s+([-+0-9.eE]+)\]", reason)
+    if match:
+        try:
+            return (float(match.group(1)), float(match.group(2)))
+        except ValueError:
+            pass
+    return _first_coordinate(geom)
+
+
+def _check_validity(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
+    """Report features with invalid geometry as a marker point layer.
+
+    Mirrors the client tool: each invalid feature produces one point feature
+    with ``feature_index`` and a ``detail`` message. Unlike the DuckDB client
+    engine (a bare valid/invalid verdict), Shapely's ``explain_validity``
+    supplies the reason and, when GEOS embeds one, the problem location.
+    """
+    from shapely.validation import explain_validity  # noqa: PLC0415
+
+    gdf = _load_gdf(geojson, "Input layer")
+    markers: list[dict] = []
+    missing = 0
+    invalid = 0
+    for index, geom in enumerate(gdf.geometry):
+        if geom is None or geom.is_empty:
+            missing += 1
+            continue
+        if geom.is_valid:
+            continue
+        # Count the feature as invalid even when no marker location can be
+        # resolved, so the summary never understates the problem.
+        invalid += 1
+        reason = explain_validity(geom)
+        anchor = _validity_anchor(reason, geom)
+        if anchor is None:
+            continue
+        markers.append(
+            {
+                "type": "Feature",
+                "properties": {"feature_index": index, "detail": reason},
+                "geometry": {"type": "Point", "coordinates": list(anchor)},
+            }
+        )
+    checked = len(gdf) - missing
+    message = f"Checked {checked} feature(s): {invalid} invalid"
+    if missing:
+        message += f", {missing} without geometry"
+    messages = [message]
+    if invalid == 0:
+        messages.append("No invalid geometries found")
+    return {"type": "FeatureCollection", "features": markers}, messages
+
+
+def _fix_geometries(
+    geojson: Optional[dict], overlay: Optional[dict], parameters: dict[str, Any]
+) -> tuple[dict, list[str]]:
+    """Repair invalid geometries with ``make_valid``; valid features pass through.
+
+    A repair that raises or produces empty geometry leaves the original
+    geometry unchanged (and is counted), matching the client tool's behavior.
+    """
+    from shapely.validation import make_valid  # noqa: PLC0415
+
+    gdf = _load_gdf(geojson, "Input layer")
+    fixed = 0
+    unfixable = 0
+
+    def _repair(geom: Any) -> Any:
+        nonlocal fixed, unfixable
+        if geom is None or geom.is_empty or geom.is_valid:
+            return geom
+        try:
+            repaired = make_valid(geom)
+        except Exception:  # noqa: BLE001 - keep the original geometry
+            unfixable += 1
+            return geom
+        if repaired is None or repaired.is_empty:
+            unfixable += 1
+            return geom
+        fixed += 1
+        return repaired
+
+    gdf["geometry"] = gdf.geometry.apply(_repair)
+    if fixed == 0 and unfixable == 0:
+        message = "All geometries are already valid — nothing to fix"
+    else:
+        message = f"Fixed {fixed} invalid geometr{'y' if fixed == 1 else 'ies'}"
+        if unfixable:
+            message += f"; {unfixable} could not be repaired and were left unchanged"
+    return _to_feature_collection(gdf), [message]
 
 
 # tool_id -> handler(geojson, overlay, parameters) -> (feature_collection, messages)
@@ -948,6 +1424,8 @@ _DISPATCH: dict[str, Callable[..., tuple[dict, list[str]]]] = {
     "aggregate": _aggregate,
     "smooth": _smooth,
     "voronoi": _voronoi,
+    "check-validity": _check_validity,
+    "fix-geometries": _fix_geometries,
 }
 
 

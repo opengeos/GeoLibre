@@ -8,7 +8,14 @@ import {
   setMaxHistoryFeatureCount,
   trimHistoryBySize,
 } from "../packages/core/src/history";
-import { clearHistory, redo, undo, useAppStore } from "../packages/core/src/store";
+import {
+  clearHistory,
+  redo,
+  registerProjectRestoreHistory,
+  undo,
+  useAppStore,
+  withoutHistory,
+} from "../packages/core/src/store";
 import { createEmptyProject } from "../packages/core/src/project";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -18,7 +25,7 @@ describe("leadingDebounce", () => {
     const calls: number[] = [];
     const fn = leadingDebounce(
       (n: number) => calls.push(n),
-      () => 0
+      () => 0,
     );
     fn(1);
     fn(2);
@@ -30,7 +37,7 @@ describe("leadingDebounce", () => {
     const calls: number[] = [];
     const fn = leadingDebounce(
       (n: number) => calls.push(n),
-      () => 20
+      () => 20,
     );
     fn(1); // leading edge -> fires
     fn(2); // within window -> suppressed
@@ -47,7 +54,7 @@ describe("leadingDebounce", () => {
     const calls: number[] = [];
     const fn = leadingDebounce(
       (n: number) => calls.push(n),
-      () => 1000
+      () => 1000,
     );
     fn(1); // leading edge -> fires
     fn(2); // within window -> suppressed
@@ -155,6 +162,49 @@ describe("store history tracking", () => {
     useAppStore.getState().setPointerCoords([1, 2]);
     useAppStore.getState().setAttributeFilter("abc");
     assert.equal(pastLen(), before);
+  });
+});
+
+describe("project restore history", () => {
+  beforeEach(() => {
+    setHistoryCoalesceMs(0);
+    useAppStore.getState().newProject({ name: "reset" });
+  });
+
+  it("undoes and redoes a whole-project snapshot restore", () => {
+    const before = createEmptyProject("Before restore");
+    const after = createEmptyProject("Restored snapshot");
+    useAppStore.getState().loadProject(after, null, { rememberRecent: false, presenting: false });
+    registerProjectRestoreHistory(
+      before,
+      "/tmp/before.geolibre.json",
+      after,
+      "/tmp/before.geolibre.json",
+    );
+
+    undo();
+    assert.equal(useAppStore.getState().projectName, "Before restore");
+    assert.equal(useAppStore.getState().projectPath, "/tmp/before.geolibre.json");
+    assert.equal(useAppStore.getState().isDirty, true);
+
+    redo();
+    assert.equal(useAppStore.getState().projectName, "Restored snapshot");
+    assert.equal(useAppStore.getState().projectPath, "/tmp/before.geolibre.json");
+    assert.equal(useAppStore.getState().isDirty, true);
+  });
+
+  it("invalidates restore redo when a normal edit follows undo", () => {
+    const before = createEmptyProject("Before restore");
+    const after = createEmptyProject("Restored snapshot");
+    useAppStore.getState().loadProject(after, null, { rememberRecent: false, presenting: false });
+    registerProjectRestoreHistory(before, null, after);
+
+    undo();
+    useAppStore.getState().setBasemapOpacity(0.5);
+    redo();
+
+    assert.equal(useAppStore.getState().projectName, "Before restore");
+    assert.equal(useAppStore.getState().basemapOpacity, 0.5);
   });
 });
 
@@ -336,6 +386,48 @@ describe("undo/redo behavior", () => {
     assert.equal(useAppStore.getState().selectedLayerId, null);
   });
 
+  it("brings back a removed layer's widgets and legend entries on undo", () => {
+    const a = useAppStore.getState().addGeoJsonLayer("A", emptyFC);
+    useAppStore.getState().addWidget({ id: "w1", layerId: a, type: "histogram", field: "v" });
+    useAppStore
+      .getState()
+      .setLegend({ ...useAppStore.getState().legend, overrides: { [a]: { label: "Alpha" } } });
+    useAppStore.getState().removeLayer(a);
+    assert.equal(useAppStore.getState().widgets.length, 0);
+    assert.deepEqual(useAppStore.getState().legend.overrides, {});
+
+    undo();
+    assert.deepEqual(
+      useAppStore.getState().widgets.map((w) => w.id),
+      ["w1"],
+    );
+    assert.deepEqual(useAppStore.getState().legend.overrides, { [a]: { label: "Alpha" } });
+  });
+
+  it("records a legend edit as its own undo step", () => {
+    useAppStore.getState().setLegend({ ...useAppStore.getState().legend, title: "Before" });
+    useAppStore.getState().setLegend({ ...useAppStore.getState().legend, title: "After" });
+    undo();
+    assert.equal(useAppStore.getState().legend.title, "Before");
+  });
+
+  it("scrubs pane visibility and Print Layout blocks left pointing at a layer undo removed", () => {
+    useAppStore.getState().setMapGrid(1, 2);
+    const a = useAppStore.getState().addGeoJsonLayer("A", emptyFC);
+    // Untracked sections that reference A, as a snapshot layer restore leaves them.
+    useAppStore.setState((s) => ({
+      secondaryMapViews: s.secondaryMapViews.map((pane) => ({
+        ...pane,
+        layerVisibility: { [a]: false },
+      })),
+      printLayout: { ...s.printLayout, tableLayerId: a, showDataTable: true },
+    }));
+    undo(); // removes A
+    assert.deepEqual(useAppStore.getState().secondaryMapViews[0].layerVisibility, {});
+    assert.equal(useAppStore.getState().printLayout.tableLayerId, "");
+    assert.equal(useAppStore.getState().printLayout.showDataTable, false);
+  });
+
   it("resets the coalesce window when history is cleared mid-burst", () => {
     setHistoryCoalesceMs(50); // non-zero so a burst window is active
     useAppStore.getState().addGeoJsonLayer("A", emptyFC); // opens the window
@@ -363,5 +455,103 @@ describe("undo/redo behavior", () => {
     useAppStore.getState().loadProject(createEmptyProject("loaded"));
     assert.equal(pastLen(), 0);
     assert.equal(futureLen(), 0);
+  });
+
+  it("tracks nesting depth in withoutHistory and cancels active coalesce bursts on outermost entry", () => {
+    setHistoryCoalesceMs(50);
+    try {
+      const id = useAppStore.getState().addGeoJsonLayer("A", emptyFC);
+      assert.equal(pastLen(), 1);
+      withoutHistory(() => {
+        withoutHistory(() => {
+          useAppStore.getState().setLayerOpacity(id, 0.7);
+        });
+        // Inner withoutHistory must not prematurely resume recording.
+        useAppStore.getState().setLayerOpacity(id, 0.5);
+      });
+      assert.equal(pastLen(), 1);
+      // Outermost withoutHistory cancelled the prior coalesce window so the
+      // next user edit records its own step instead of rolling back the
+      // unrecorded change on undo.
+      useAppStore.getState().setLayerOpacity(id, 0.4);
+      assert.equal(pastLen(), 2);
+      undo();
+      assert.equal(useAppStore.getState().layers[0].opacity, 0.5);
+    } finally {
+      setHistoryCoalesceMs(0);
+    }
+  });
+
+  it("prunes dangling selectedFeatureIds on a surviving layer after undo", () => {
+    const id = useAppStore.getState().addGeoJsonLayer("Pts", {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          id: "f1",
+          properties: {},
+          geometry: { type: "Point", coordinates: [0, 0] },
+        },
+      ],
+    });
+    useAppStore.getState().updateLayer(id, {
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            id: "f1",
+            properties: {},
+            geometry: { type: "Point", coordinates: [0, 0] },
+          },
+          {
+            type: "Feature",
+            id: "f2",
+            properties: {},
+            geometry: { type: "Point", coordinates: [1, 1] },
+          },
+        ],
+      },
+    });
+    useAppStore.getState().selectFeatures(["f1", "f2"], "f2");
+    undo();
+    assert.deepEqual(useAppStore.getState().selectedFeatureIds, ["f1"]);
+    assert.equal(useAppStore.getState().selectedFeatureId, "f1");
+  });
+});
+
+describe("trimHistoryBySize with inline image payloads", () => {
+  /** A snapshot holding one image layer whose source is a data URL of `bytes`. */
+  function imageSnapshot(bytes: number, seed = "a") {
+    return { layers: [{ source: { url: `data:image/png;base64,${seed.repeat(bytes)}` } }] };
+  }
+
+  it("charges a data URL against the budget", () => {
+    // A NetCDF grid baked to pixels holds a whole PNG on `source.url`, which the
+    // feature-count heuristic alone would score as free.
+    const past = [imageSnapshot(100_000, "a"), imageSnapshot(100_000, "b")];
+    // 100k chars each at 200 bytes per equivalent is 500 units apiece.
+    assert.equal(trimHistoryBySize(past, 10_000).length, 2);
+    assert.equal(trimHistoryBySize(past, 600).length, 1);
+  });
+
+  it("charges an unchanged URL once across snapshots", () => {
+    // Editing something else must not evict history just because an image layer
+    // is present; the same URL repeated is one payload.
+    const url = `data:image/png;base64,${"a".repeat(100_000)}`;
+    const past = [
+      { layers: [{ source: { url } }] },
+      { layers: [{ source: { url } }] },
+      { layers: [{ source: { url } }] },
+    ];
+    assert.equal(trimHistoryBySize(past, 600).length, 3);
+  });
+
+  it("ignores a non-inline source url", () => {
+    const past = [
+      { layers: [{ source: { url: "https://example.com/a.png" } }] },
+      { layers: [{ source: { url: "https://example.com/b.png" } }] },
+    ];
+    assert.equal(trimHistoryBySize(past, 0).length, 2);
   });
 });

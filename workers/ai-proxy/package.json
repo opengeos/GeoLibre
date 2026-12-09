@@ -1,0 +1,17 @@
+{
+  "name": "geolibre-ai-proxy-worker",
+  "version": "0.0.0",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "types": "wrangler types",
+    "deploy:dry-run": "wrangler deploy --dry-run"
+  },
+  "dependencies": {
+    "@cfworker/json-schema": "^4.1.8",
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0"
+  }
+}

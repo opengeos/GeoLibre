@@ -1,606 +1,133 @@
 import {
-  DEFAULT_LAYER_STYLE,
-  type GeoLibreLayer,
-  type LayerStyle,
+  layerHasZCoordinates,
+  materializeLayerGeoJson,
+  resolveLayerGeoArrow,
   shouldUseTiledRendering,
   styleValue,
+  type GeoLibreLayer,
 } from "@geolibre/core";
-import { addProtocol, config } from "maplibre-gl";
-import type maplibregl from "maplibre-gl";
-import { PMTiles, Protocol } from "pmtiles";
-import {
-  ensureGeoJsonVtProtocol,
-  geojsonVtTileUrl,
-  hasGeoJsonVtSource,
-  registerGeoJsonVtSource,
-  TILE_MAX_ZOOM,
-  TILE_SOURCE_LAYER,
-  unregisterGeoJsonVtSource,
-} from "./geojson-vt-protocol";
+import { pmtilesLineDecorationLayerId } from "./pmtiles-layer";
+import { hasZoomDependentClusterFilter } from "./cluster-input";
+import type * as maplibregl from "maplibre-gl";
+import { unregisterPMTilesArchive } from "./pmtiles-archive";
+import { unregisterGeoJsonVtSource } from "./geojson-vt-protocol";
 import {
   circleLayerId,
   clusterCountLayerId,
   clusterLayerId,
-  detectGeometryProfile,
   fillExtrusionLayerId,
   fillLayerId,
+  generatorCircleLayerId,
+  generatorFillLayerId,
+  generatorLineLayerId,
+  generatorSourceId,
   heatmapLayerId,
+  invertedFillLayerId,
+  invertedSourceId,
+  labelLayerId,
+  labelSourceId,
+  lineDecorationLayerId,
   lineLayerId,
+  markerLayerId,
   sourceId,
   textLayerId,
 } from "./geojson-loader";
+import { classifyLayer, hasLayerKindSupport, unhandledLayerKind } from "./layer-kind";
+import { MAPLIBRE_SUPPORTED_LAYER_KINDS } from "./maplibre-layer-kinds";
 import { isPlaceholderLayer } from "./placeholders";
+import { getActiveMapCrs } from "./active-map-crs";
 import {
-  circlePaint,
-  clusterCirclePaint,
-  fillExtrusionPaint,
-  fillPaint,
-  heatmapPaint,
-  linePaint,
-  rasterPaint,
-} from "./style-mapper";
+  managedZoomRangeLayerIds,
+  stringSource,
+  forgetGeoJsonSourceClusterState,
+  getExternalNativeLayerIds,
+  getExternalSourceIds,
+} from "./layer-sync-common";
+import {
+  isVectorControlLayer,
+  externalExtrusionLayerId,
+  overriddenRadiusNativeLayerIds,
+} from "./layer-sync-external-paint";
+import {
+  removeStalePMTilesLineDecorations,
+  getPMTilesSourceLayers,
+} from "./layer-sync-external-tiles";
+import {
+  isExternalNativeLayer,
+  syncExternalNativeLayer,
+  appliedBridgeState,
+} from "./layer-sync-external";
+import { syncGeoJsonLayer, syncGeoJsonVtLayer } from "./layer-sync-vector-render";
+import {
+  syncRasterTileLayer,
+  syncVideoLayer,
+  syncImageLayer,
+  syncVectorTileLayer,
+  syncMbtilesLayer,
+  mbtilesAllStyleLayerIds,
+  vectorTileLayerId,
+  vectorTileLineLayerId,
+  vectorTileCircleLayerId,
+  vectorTileAllStyleLayerIds,
+} from "./layer-sync-tiles";
+export {
+  isCornerCoordinates,
+  mbtilesFillLayerId,
+  mbtilesExtrusionLayerId,
+  mbtilesLineLayerId,
+  mbtilesCircleLayerId,
+  mbtilesStyleLayerIds,
+  mbtilesAllStyleLayerIds,
+  vectorTileLayerId,
+  vectorTileLineLayerId,
+  vectorTileCircleLayerId,
+  vectorTileStyleLayerIds,
+} from "./layer-sync-tiles";
+export { hasLineGapLabels } from "./layer-sync-labels";
+export { setExternalDeckLayerOrderHandler } from "./layer-sync-external";
+export { externalExtrusionLayerId } from "./layer-sync-external-paint";
+export { hasPendingExternalNativeFilters } from "./layer-sync-native-filters";
+export {
+  styleLayerZoomRange,
+  intersectZoomRange,
+  invalidateTextFontForMapStyle,
+  textFontForMapStyle,
+  styleValuesEqual,
+  externalSourceIdsFor,
+} from "./layer-sync-common";
 
-const WMS_PROXY_PATH = "/__geolibre_wms_proxy";
-const PMTILES_PROTOCOL = "pmtiles";
-const PMTILES_PROTOCOL_GLOBAL_KEY = "__geolibrePMTilesProtocol";
-const MIN_LAYER_ZOOM = DEFAULT_LAYER_STYLE.minZoom;
-const MAX_LAYER_ZOOM = DEFAULT_LAYER_STYLE.maxZoom;
-const TEXT_MARKER_SHAPE = "text_marker";
-const GEOMAN_SHAPE_PROPERTY = "__gm_shape";
-const GEOMAN_TEXT_PROPERTY = "__gm_text";
+// Existing importers (MapController, tests) read it from here.
+export { hasZoomDependentClusterFilter };
 
-const pointGeometryFilter: maplibregl.FilterSpecification = [
-  "match",
-  ["geometry-type"],
-  ["Point", "MultiPoint"],
-  true,
-  false,
-];
-
-const textMarkerShapeFilter: maplibregl.FilterSpecification = [
-  "any",
-  ["==", ["get", GEOMAN_SHAPE_PROPERTY], TEXT_MARKER_SHAPE],
-  ["==", ["get", "shape"], TEXT_MARKER_SHAPE],
-];
-
-const textMarkerFilter: maplibregl.FilterSpecification = [
-  "all",
-  pointGeometryFilter,
-  textMarkerShapeFilter,
-];
-
-const nonTextMarkerPointFilter: maplibregl.FilterSpecification = [
-  "all",
-  pointGeometryFilter,
-  ["!", textMarkerShapeFilter],
-];
-
-/**
- * Filter for the unclustered-point circle layer in cluster mode: every feature
- * without a `point_count`, excluding text markers when present so they render
- * only through the symbol layer rather than also as plain circles.
- */
-function unclusteredPointFilter(
-  hasTextMarkers: boolean,
-): maplibregl.FilterSpecification {
-  if (!hasTextMarkers) return ["!", ["has", "point_count"]];
-  return [
-    "all",
-    ["!", ["has", "point_count"]],
-    nonTextMarkerPointFilter,
-  ] as maplibregl.FilterSpecification;
-}
-
-// Native layer ids whose zoom range GeoLibre has taken over. A pristine external
-// layer keeps its source-declared range, but once the user sets a non-default
-// range we keep applying the style range on every sync, including a later reset
-// back to the full [0, 24] window.
-const managedZoomRangeLayerIds = new Set<string>();
-
-function clampLayerZoom(value: number, fallback: number): number {
-  if (!Number.isFinite(value)) return fallback;
-  return Math.min(MAX_LAYER_ZOOM, Math.max(MIN_LAYER_ZOOM, value));
-}
-
-function styleLayerZoomRange(style: LayerStyle): {
-  maxzoom: number;
-  minzoom: number;
-} {
-  const minzoom = clampLayerZoom(styleValue(style, "minZoom"), MIN_LAYER_ZOOM);
-  const maxzoom = clampLayerZoom(styleValue(style, "maxZoom"), MAX_LAYER_ZOOM);
-  return {
-    minzoom: Math.min(minzoom, maxzoom),
-    maxzoom: Math.max(minzoom, maxzoom),
-  };
-}
-
-// Intersect a native layer's source-declared zoom range with the user-configured
-// style range, taking the tighter bound on each end. This keeps a tile
-// service's zoom floor/ceiling intact while still letting the user narrow the
-// window from the Style panel. When the two ranges do not overlap the bounds
-// are swapped so MapLibre never receives an inverted (minzoom > maxzoom) range.
-function intersectZoomRange(
-  nativeSpec: { minzoom?: number; maxzoom?: number },
-  style: LayerStyle,
-): { minzoom: number; maxzoom: number } {
-  const styleRange = styleLayerZoomRange(style);
-  const minzoom = Math.max(
-    nativeSpec.minzoom ?? MIN_LAYER_ZOOM,
-    styleRange.minzoom,
-  );
-  const maxzoom = Math.min(
-    nativeSpec.maxzoom ?? MAX_LAYER_ZOOM,
-    styleRange.maxzoom,
-  );
-  return {
-    minzoom: Math.min(minzoom, maxzoom),
-    maxzoom: Math.max(minzoom, maxzoom),
-  };
-}
-
-export function syncLayer(
-  map: maplibregl.Map,
-  layer: GeoLibreLayer,
-  beforeId?: string,
-): void {
-  if (isExternalNativeLayer(layer)) {
+export function syncLayer(map: maplibregl.Map, layer: GeoLibreLayer, beforeId?: string): void {
+  if (isExternalNativeLayer(layer) || isVectorControlLayer(layer)) {
     syncExternalNativeLayer(map, layer, beforeId);
     return;
   }
 
   if (isPlaceholderLayer(layer)) return;
 
-  if (layer.type === "geojson" && layer.geojson) {
-    if (shouldUseTiledRendering(layer.geojson)) {
-      syncGeoJsonVtLayer(map, layer, beforeId);
-    } else {
-      syncGeoJsonLayer(map, layer, beforeId);
-    }
-    return;
-  }
-
-  if (
-    layer.type === "raster" ||
-    layer.type === "wms" ||
-    layer.type === "wmts" ||
-    layer.type === "xyz"
-  ) {
-    syncRasterTileLayer(map, layer, beforeId);
-    return;
-  }
-
-  if (layer.type === "vector-tiles") {
-    syncVectorTileLayer(map, layer, beforeId);
-    return;
-  }
-
-  if (layer.type === "mbtiles") {
-    syncMbtilesLayer(map, layer, beforeId);
-    return;
-  }
-
-  if (layer.type === "video") {
-    syncVideoLayer(map, layer, beforeId);
-    return;
-  }
-}
-
-function isExternalNativeLayer(layer: GeoLibreLayer): boolean {
-  return getExternalNativeLayerIds(layer).length > 0;
-}
-
-function syncExternalNativeLayer(
-  map: maplibregl.Map,
-  layer: GeoLibreLayer,
-  beforeId?: string,
-): void {
-  const nativeLayerIds = getExternalNativeLayerIds(layer);
-  if (isPMTilesExternalLayer(layer)) {
-    ensurePMTilesExternalLayer(map, layer, nativeLayerIds, beforeId);
-  }
-
-  // Custom render layers (e.g. 3D Tiles) manage their own visibility, opacity,
-  // and zoom behavior through the control that registered them, so the standard
-  // visibility/paint/zoom-range sync below must be skipped — only ordering is
-  // handled here.
-  if (isExternalCustomLayer(layer)) {
-    for (const nativeLayerId of nativeLayerIds) {
-      moveLayer(map, nativeLayerId, beforeId);
-    }
-    return;
-  }
-
-  if (isWaybackExternalRasterLayer(layer)) {
-    syncWaybackExternalRasterLayer(map, layer, nativeLayerIds, beforeId);
-    return;
-  }
-
-  if (isBasemapControlRasterLayer(layer)) {
-    syncBasemapControlRasterLayer(map, layer, nativeLayerIds, beforeId);
-    return;
-  }
-
-  if (isWebServiceTileRasterLayer(layer)) {
-    syncWebServiceTileRasterLayer(map, layer, nativeLayerIds, beforeId);
-    return;
-  }
-
-  ensureExternalGeoJsonNativeLayer(map, layer, nativeLayerIds, beforeId);
-
-  const nativeFillLayerSpecs = nativeLayerIds
-    .map((nativeLayerId) => getStyleLayerSpec(map, nativeLayerId))
-    .filter(isFillStyleLayerSpec);
-
-  if (
-    layer.style.extrusionEnabled &&
-    nativeFillLayerSpecs.length > 0 &&
-    !controlOwnsPaint(layer)
-  ) {
-    for (const nativeLayerId of nativeLayerIds) {
-      setNativeLayerVisibility(map, nativeLayerId, "none");
-    }
-
-    for (const fillLayerSpec of nativeFillLayerSpecs) {
-      const extrusionLayerId = externalExtrusionLayerId(fillLayerSpec.id);
-      ensureLayer(
-        map,
-        extrusionLayerId,
-        {
-          id: extrusionLayerId,
-          type: "fill-extrusion",
-          source: fillLayerSpec.source,
-          "source-layer": fillLayerSpec["source-layer"],
-          filter: fillLayerSpec.filter,
-          ...intersectZoomRange(fillLayerSpec, layer.style),
-          paint: fillExtrusionPaint(layer.style, layer.opacity),
-          layout: { visibility: layer.visible ? "visible" : "none" },
-        },
-        beforeId,
-      );
-    }
-    return;
-  }
-
-  for (const nativeLayerId of nativeLayerIds) {
-    removeIfExists(map, externalExtrusionLayerId(nativeLayerId));
-  }
-
-  for (const nativeLayerId of nativeLayerIds) {
-    const nativeLayer = map.getLayer(nativeLayerId);
-    if (!nativeLayer) continue;
-
-    setNativeLayerVisibility(
-      map,
-      nativeLayerId,
-      layer.visible ? "visible" : "none",
-    );
-
-    if (!controlOwnsPaint(layer)) {
-      setExternalNativeLayerPaint(map, nativeLayerId, nativeLayer.type, layer);
-    }
-    // External layers carry their own zoom range from the control or tile
-    // service that registered them, so we leave a pristine layer's native range
-    // alone. Once the user moves off the defaults GeoLibre owns the range and
-    // keeps applying it, so a later reset to the full [0, 24] window still takes
-    // effect rather than stranding the layer at the narrowed range.
-    const zoomRange = styleLayerZoomRange(layer.style);
-    const isDefaultRange =
-      zoomRange.minzoom === MIN_LAYER_ZOOM &&
-      zoomRange.maxzoom === MAX_LAYER_ZOOM;
-    if (!isDefaultRange) {
-      managedZoomRangeLayerIds.add(nativeLayerId);
-    }
-    if (managedZoomRangeLayerIds.has(nativeLayerId)) {
-      setLayerZoomRange(map, nativeLayerId, zoomRange);
-    }
-
-    moveLayer(map, nativeLayerId, beforeId);
-  }
-}
-
-function ensureExternalGeoJsonNativeLayer(
-  map: maplibregl.Map,
-  layer: GeoLibreLayer,
-  nativeLayerIds: string[],
-  beforeId?: string,
-): void {
-  if (!layer.geojson) return;
-
-  if (nativeLayerIds.length === 0) {
-    console.warn(
-      `[layer-sync] external native GeoJSON layer "${layer.id}" has no nativeLayerIds; skipping native layer creation`,
-    );
-    return;
-  }
-
-  const nativeSourceId =
-    getExternalSourceIds(layer)[0] ??
-    stringSource(layer.source.sourceId) ??
-    sourceIdFromNativeLayerId(nativeLayerIds[0]) ??
-    sourceId(layer.id);
-
-  // Always refresh the source so re-registration with new geojson data takes
-  // effect, then short-circuit only the layer creation when the native layers
-  // already exist.
-  if (!map.getSource(nativeSourceId)) {
-    map.addSource(nativeSourceId, {
-      type: "geojson",
-      data: layer.geojson,
-    });
-  } else {
-    (map.getSource(nativeSourceId) as maplibregl.GeoJSONSource).setData(
-      layer.geojson,
-    );
-  }
-
-  if (nativeLayerIds.every((id) => map.getLayer(id))) return;
-
-  const visibility = layer.visible ? "visible" : "none";
-  const zoomRange = styleLayerZoomRange(layer.style);
-  const geometryType = stringMetadata(layer.metadata.geometryType);
-  const symbolLayer = layer.metadata.symbolLayer === true;
-  const profile = detectGeometryProfile(layer.geojson);
-  const primaryLayerId = nativeLayerIds[0];
-
-  // Each registration is rendered with a single representative native layer
-  // (the first nativeLayerId), chosen by the dominant geometry below. A
-  // FeatureCollection mixing geometry types only renders the representative
-  // one; callers that need every type drawn should register one entry per
-  // geometry type (one nativeLayerId each).
-  if (symbolLayer) {
-    ensureLayer(
-      map,
-      primaryLayerId,
-      {
-        id: primaryLayerId,
-        type: "symbol",
-        source: nativeSourceId,
-        ...zoomRange,
-        layout: {
-          "text-allow-overlap": true,
-          // Literal glyph rendered at every feature as a sprite-free point
-          // marker (an asterisk, not a property lookup). Symbol registrations
-          // here carry no label field, so this is intentional placeholder text.
-          "text-field": "*",
-          "text-ignore-placement": true,
-          "text-size": Math.max(8, styleValue(layer.style, "circleRadius") * 2.5),
-          visibility,
-        },
-        paint: {
-          "text-color": styleValue(layer.style, "fillColor"),
-          "text-halo-color": styleValue(layer.style, "strokeColor"),
-          "text-halo-width": styleValue(layer.style, "strokeWidth"),
-          "text-opacity": layer.opacity,
-        },
-      },
-      beforeId,
-    );
-    return;
-  }
-
-  if (geometryType === "point" || profile.hasPoint) {
-    ensureLayer(
-      map,
-      primaryLayerId,
-      {
-        id: primaryLayerId,
-        type: "circle",
-        source: nativeSourceId,
-        ...zoomRange,
-        filter: ["match", ["geometry-type"], ["Point", "MultiPoint"], true, false],
-        paint: circlePaint(layer.style, layer.opacity),
-        layout: { visibility },
-      },
-      beforeId,
-    );
-    return;
-  }
-
-  if (geometryType === "line" || profile.hasLine || profile.hasPolygon) {
-    ensureLayer(
-      map,
-      primaryLayerId,
-      {
-        id: primaryLayerId,
-        type: "line",
-        source: nativeSourceId,
-        ...zoomRange,
-        filter: [
-          "match",
-          ["geometry-type"],
-          ["LineString", "MultiLineString", "Polygon", "MultiPolygon"],
-          true,
-          false,
-        ],
-        paint: linePaint(layer.style, layer.opacity),
-        layout: { visibility },
-      },
-      beforeId,
-    );
-  }
-}
-
-function sourceIdFromNativeLayerId(layerId: string | undefined): string | null {
-  return layerId ? `${layerId}-source` : null;
-}
-
-function isPMTilesExternalLayer(layer: GeoLibreLayer): boolean {
-  return (
-    layer.type === "pmtiles" &&
-    layer.metadata.sourceKind === "pmtiles-url" &&
-    layer.metadata.externalNativeLayer === true
-  );
-}
-
-function isExternalCustomLayer(layer: GeoLibreLayer): boolean {
-  return typeof layer.metadata.customLayerType === "string";
-}
-
-// External controls that paint their native layers with data-driven MapLibre
-// expressions (selection-based color, radius, opacity, ...) cannot express that
-// paint through GeoLibre's flat per-layer style. They opt in with this flag so
-// the sync below keeps managing visibility, zoom range, and ordering while
-// leaving the control's own paint untouched. Unlike `customLayerType`, which
-// drops the layer onto an ordering-only path, these layers still respond to the
-// panel's show/hide and reorder controls.
-function controlOwnsPaint(layer: GeoLibreLayer): boolean {
-  return layer.metadata.controlOwnsPaint === true;
-}
-
-function ensurePMTilesExternalLayer(
-  map: maplibregl.Map,
-  layer: GeoLibreLayer,
-  nativeLayerIds: string[],
-  beforeId?: string,
-): void {
-  const rawUrl = stringSource(layer.source.url) ?? layer.sourcePath;
-  const sourceId = getPMTilesSourceId(layer);
-  if (!rawUrl || !sourceId) return;
-
-  ensurePMTilesProtocol(rawUrl);
-
-  if (!map.getSource(sourceId)) {
-    const tileUrl = normalizePMTilesUrl(rawUrl);
-    if (getPMTilesTileType(layer) === "raster") {
-      map.addSource(sourceId, {
-        type: "raster",
-        url: tileUrl,
-        tileSize: 256,
-      });
-    } else {
-      map.addSource(sourceId, {
-        type: "vector",
-        url: tileUrl,
-      });
-    }
-  }
-
-  if (getPMTilesTileType(layer) === "raster") {
-    ensureLayer(
-      map,
-      nativeLayerIds[0] ?? `${sourceId}-raster`,
-      {
-        id: nativeLayerIds[0] ?? `${sourceId}-raster`,
-        type: "raster",
-        source: sourceId,
-        ...styleLayerZoomRange(layer.style),
-        paint: rasterPaint(layer.style, layer.opacity),
-        layout: { visibility: layer.visible ? "visible" : "none" },
-      },
-      beforeId,
-    );
-    return;
-  }
-
-  const sourceLayers = getPMTilesRenderableSourceLayers(
-    layer,
-    sourceId,
-    nativeLayerIds,
-  );
-
-  if (sourceLayers.length === 0) {
-    // Vector tile sources require a `source-layer` on every layer. With no
-    // known source layer there is nothing valid to render, so skip rather
-    // than add a layer MapLibre would reject at runtime.
-    return;
-  }
-
-  for (const sourceLayer of sourceLayers) {
-    const fillId = getPMTilesNativeLayerId(
-      nativeLayerIds,
-      pmtilesVectorLayerId(sourceId, sourceLayer, "fill"),
-    );
-    const lineId = getPMTilesNativeLayerId(
-      nativeLayerIds,
-      pmtilesVectorLayerId(sourceId, sourceLayer, "line"),
-    );
-    const circleId = getPMTilesNativeLayerId(
-      nativeLayerIds,
-      pmtilesVectorLayerId(sourceId, sourceLayer, "circle"),
-    );
-
-    ensureLayer(
-      map,
-      fillId,
-      {
-        id: fillId,
-        type: "fill",
-        source: sourceId,
-        "source-layer": sourceLayer,
-        ...styleLayerZoomRange(layer.style),
-        filter: ["==", ["geometry-type"], "Polygon"],
-        paint: fillPaint(layer.style, layer.opacity),
-        layout: { visibility: layer.visible ? "visible" : "none" },
-      },
-      beforeId,
-    );
-
-    ensureLayer(
-      map,
-      lineId,
-      {
-        id: lineId,
-        type: "line",
-        source: sourceId,
-        "source-layer": sourceLayer,
-        ...styleLayerZoomRange(layer.style),
-        filter: [
-          "any",
-          ["==", ["geometry-type"], "LineString"],
-          ["==", ["geometry-type"], "Polygon"],
-        ],
-        paint: linePaint(layer.style, layer.opacity),
-        layout: { visibility: layer.visible ? "visible" : "none" },
-      },
-      beforeId,
-    );
-
-    ensureLayer(
-      map,
-      circleId,
-      {
-        id: circleId,
-        type: "circle",
-        source: sourceId,
-        "source-layer": sourceLayer,
-        ...styleLayerZoomRange(layer.style),
-        filter: ["==", ["geometry-type"], "Point"],
-        paint: circlePaint(layer.style, layer.opacity),
-        layout: { visibility: layer.visible ? "visible" : "none" },
-      },
-      beforeId,
-    );
-  }
-}
-
-function ensurePMTilesProtocol(url: string): void {
-  const protocol = getSharedPMTilesProtocol();
-
-  // Register the same instance we add archives to so MapLibre routes tile
-  // requests through it. isMapLibreProtocolRegistered() reflects MapLibre's
-  // live state, so this also re-registers after setStyle() clears protocols.
-  if (!isMapLibreProtocolRegistered()) {
-    addProtocol(PMTILES_PROTOCOL, protocol.tile);
-  }
-
-  protocol.add(new PMTiles(stripPMTilesProtocol(url)));
-}
-
-function getSharedPMTilesProtocol(): Protocol {
-  const globalScope = globalThis as typeof globalThis & {
-    [PMTILES_PROTOCOL_GLOBAL_KEY]?: Protocol;
-  };
-  if (!globalScope[PMTILES_PROTOCOL_GLOBAL_KEY]) {
-    globalScope[PMTILES_PROTOCOL_GLOBAL_KEY] = new Protocol();
-  }
-  return globalScope[PMTILES_PROTOCOL_GLOBAL_KEY];
-}
-
-function isMapLibreProtocolRegistered(): boolean {
-  return Boolean(
-    (
-      config as {
-        REGISTERED_PROTOCOLS?: Record<string, unknown>;
+  const kind = classifyLayer(layer);
+  // The plugin kinds are drawn by a plugin control (the ArcGIS, Zarr, LiDAR,
+  // splat, 3D Tiles, COG, vector-file, DuckDB and deck.gl controls), which
+  // registers its own native or deck.gl layers; the store record alone gives
+  // layer-sync nothing to add. An unknown type is not drawn either.
+  if (!hasLayerKindSupport(MAPLIBRE_SUPPORTED_LAYER_KINDS, kind, "native")) return;
+  switch (kind) {
+    case "geojson": {
+      const geoarrow = resolveLayerGeoArrow(layer);
+      if (!layer.geojson && !geoarrow) return;
+      // 3D Z-value rendering hands the layer to the shared deck.gl overlay
+      // (deckgl-viz plugin), which honors coordinate Z values that MapLibre's
+      // flat 2D layers ignore. Drop any MapLibre rendering so the layer is not
+      // drawn twice; toggling back off re-adds it through the paths below.
+      // Data without real Z coordinates keeps the normal 2D render even if the
+      // flag is set (e.g. a saved flag after a tool dropped the Z values), so
+      // the flag never leaves a layer invisible; the Z scan is cached per
+      // GeoJSON object.
+      if (styleValue(layer.style, "elevation3dEnabled") === true && layerHasZCoordinates(layer)) {
+        removeLayerFromMap(map, layer.id, layer);
+        return;
       }
     ).REGISTERED_PROTOCOLS?.[PMTILES_PROTOCOL],
   );
@@ -2066,107 +1593,31 @@ function ensureLayer(
       if (JSON.stringify(current ?? null) !== JSON.stringify(spec.filter ?? null)) {
         map.setFilter(id, spec.filter);
       }
-    }
-    setLayerZoomRange(map, id, {
-      minzoom: spec.minzoom,
-      maxzoom: spec.maxzoom,
-    });
-    moveLayer(map, id, beforeId);
-    return;
-  }
-  const validBeforeId =
-    beforeId && map.getLayer(beforeId) ? beforeId : undefined;
-  map.addLayer(spec, validBeforeId);
-}
-
-function setLayerZoomRange(
-  map: maplibregl.Map,
-  id: string,
-  range: { minzoom?: number; maxzoom?: number },
-): void {
-  const minzoom = range.minzoom ?? MIN_LAYER_ZOOM;
-  const maxzoom = range.maxzoom ?? MAX_LAYER_ZOOM;
-  const current = map.getLayer(id) as
-    | { minzoom?: number; maxzoom?: number }
-    | undefined;
-  // setLayerZoomRange invalidates MapLibre's style internally, so skip no-op
-  // calls. syncLayer runs this for every layer on every pass.
-  if (current?.minzoom === minzoom && current?.maxzoom === maxzoom) {
-    return;
-  }
-  try {
-    map.setLayerZoomRange(id, minzoom, maxzoom);
-  } catch (error) {
-    // Custom layers from external controls do not support zoom range updates,
-    // so that failure is expected and ignored. Surface anything else (e.g. an
-    // error on a GeoLibre-owned layer) so a real invariant violation is not
-    // silently swallowed.
-    if (map.getLayer(id)?.type !== "custom") {
-      console.warn("[GeoLibre] setLayerZoomRange failed for layer", id, error);
-    }
-  }
-}
-
-function removeIfExists(map: maplibregl.Map, id: string): void {
-  if (map.getLayer(id)) map.removeLayer(id);
-}
-
-/**
- * Read a GeoJSON source's clustering config from the current style, or null if
- * the source doesn't exist yet (or isn't a GeoJSON source). Used to decide
- * whether a cluster toggle requires recreating the source.
- */
-function geojsonSourceClusterState(
-  map: maplibregl.Map,
-  src: string,
-): { cluster: boolean; radius: number; maxZoom: number } | null {
-  const spec = map.getStyle()?.sources?.[src];
-  if (!spec || spec.type !== "geojson") return null;
-  const clusterSpec = spec as {
-    cluster?: boolean;
-    clusterRadius?: number;
-    clusterMaxZoom?: number;
-  };
-  return {
-    cluster: Boolean(clusterSpec.cluster),
-    radius:
-      typeof clusterSpec.clusterRadius === "number"
-        ? clusterSpec.clusterRadius
-        : DEFAULT_LAYER_STYLE.clusterRadius,
-    maxZoom:
-      typeof clusterSpec.clusterMaxZoom === "number"
-        ? clusterSpec.clusterMaxZoom
-        : DEFAULT_LAYER_STYLE.clusterMaxZoom,
-  };
-}
-
-/** Remove every style layer a GeoJSON layer can own (all renderer variants). */
-function removeGeoJsonRenderLayers(map: maplibregl.Map, layerId: string): void {
-  for (const id of [
-    fillLayerId(layerId),
-    fillExtrusionLayerId(layerId),
-    lineLayerId(layerId),
-    circleLayerId(layerId),
-    heatmapLayerId(layerId),
-    clusterLayerId(layerId),
-    clusterCountLayerId(layerId),
-    textLayerId(layerId),
-  ]) {
-    removeIfExists(map, id);
-  }
-}
-
-function moveLayer(map: maplibregl.Map, id: string, beforeId?: string): void {
-  if (!map.getLayer(id)) return;
-
-  try {
-    if (beforeId && beforeId !== id && map.getLayer(beforeId)) {
-      map.moveLayer(id, beforeId);
       return;
     }
-    map.moveLayer(id);
-  } catch {
-    // Reordering can race style reloads; the next sync pass will retry.
+    case "raster-tiles":
+      syncRasterTileLayer(map, layer, beforeId);
+      return;
+    case "vector-tiles":
+      // Web Mercator tiles: not drawn on a map in another CRS (map-crs.ts).
+      if (!getActiveMapCrs(map)) syncVectorTileLayer(map, layer, beforeId);
+      return;
+    case "tile-archive":
+      // A PMTiles archive is drawn by its plugin control (registered above as
+      // an external native layer) or is a placeholder; MBTiles is read here,
+      // except on a map in another CRS, which its Web Mercator tiles miss.
+      if (layer.type === "mbtiles" && !getActiveMapCrs(map)) syncMbtilesLayer(map, layer, beforeId);
+      return;
+    case "video":
+      syncVideoLayer(map, layer, beforeId);
+      return;
+    case "image":
+      syncImageLayer(map, layer, beforeId);
+      return;
+    default:
+      // Unreachable: a kind the table calls native without a case above is a
+      // compile error here.
+      unhandledLayerKind(kind, undefined);
   }
 }
 
@@ -2174,11 +1625,22 @@ export function removeLayerFromMap(
   map: maplibregl.Map,
   layerId: string,
   layer?: GeoLibreLayer,
+  survivingSourceIds?: ReadonlySet<string>,
 ): void {
+  // Drop cached paint-bridge state so a later layer reusing this id never
+  // skips a fresh opacity/visibility apply against a new bridge.
+  appliedBridgeState.delete(layerId);
+  // Ownership is recorded per map, so this is safe (and needed) even when the caller has no layer.
+  removeStalePMTilesLineDecorations(map, layerId);
   for (const id of [
     ...getExternalNativeLayerIds(layer),
     ...getExternalNativeLayerIds(layer).map(externalExtrusionLayerId),
     ...(layer ? mbtilesAllStyleLayerIds(layer) : []),
+    ...(layer?.type === "pmtiles"
+      ? getPMTilesSourceLayers(layer).map((sourceLayer) =>
+          pmtilesLineDecorationLayerId(layerId, sourceLayer),
+        )
+      : []),
     fillLayerId(layerId),
     fillExtrusionLayerId(layerId),
     lineLayerId(layerId),
@@ -2187,8 +1649,16 @@ export function removeLayerFromMap(
     clusterLayerId(layerId),
     clusterCountLayerId(layerId),
     textLayerId(layerId),
+    markerLayerId(layerId),
+    labelLayerId(layerId),
+    invertedFillLayerId(layerId),
+    lineDecorationLayerId(layerId),
+    generatorFillLayerId(layerId),
+    generatorLineLayerId(layerId),
+    generatorCircleLayerId(layerId),
     `layer-${layerId}-raster`,
     `layer-${layerId}-video`,
+    `layer-${layerId}-image`,
     ...(layer ? vectorTileAllStyleLayerIds(layer) : []),
     vectorTileCircleLayerId(layerId),
     vectorTileLineLayerId(layerId),
@@ -2197,27 +1667,64 @@ export function removeLayerFromMap(
   ]) {
     if (map.getLayer(id)) map.removeLayer(id);
   }
-  for (const src of [...getExternalSourceIds(layer), sourceId(layerId)]) {
-    if (src && map.getSource(src)) map.removeSource(src);
+  // An archive's source layers share one source, so it goes only once nothing draws from it. The
+  // store half covers a layer that survives this sync; the map half covers its siblings inside one
+  // — deleting a folder removes its children in a single pass, and MapLibre reports removing a
+  // source still under a style layer as an error the user can do nothing about.
+  const stillInUse = survivingSourceIds ?? new Set<string>();
+  // Only an external source can be shared — the derived ids below are this layer's alone — so the
+  // map is asked at most once, and only when a shareable source is actually up for removal. Walked
+  // layer by layer rather than read from `getStyle()`, which serializes the whole document.
+  const shareable = new Set(getExternalSourceIds(layer));
+  let drawnSources: Set<string> | undefined;
+  const stillDrawn = (src: string): boolean => {
+    drawnSources ??= new Set(
+      map
+        .getLayersOrder()
+        .map((styleLayerId) => map.getLayer(styleLayerId)?.source)
+        .filter((source): source is string => typeof source === "string"),
+    );
+    return drawnSources.has(src);
+  };
+  for (const src of [
+    ...getExternalSourceIds(layer),
+    sourceId(layerId),
+    labelSourceId(layerId),
+    invertedSourceId(layerId),
+    generatorSourceId(layerId),
+  ]) {
+    if (!src || stillInUse.has(src) || !map.getSource(src)) continue;
+    if (shareable.has(src) && stillDrawn(src)) continue;
+    map.removeSource(src);
+    forgetGeoJsonSourceClusterState(map, src);
+  }
+  // Drop radius-override tracking for the removed layer's native ids so a
+  // later layer reusing an id never inherits a stale restore.
+  const overriddenRadiusIds = overriddenRadiusNativeLayerIds.get(map);
+  if (overriddenRadiusIds) {
+    for (const id of getExternalNativeLayerIds(layer)) {
+      overriddenRadiusIds.delete(id);
+    }
+  }
+  const managedIds = managedZoomRangeLayerIds.get(map);
+  if (managedIds) {
+    for (const id of getExternalNativeLayerIds(layer)) {
+      managedIds.delete(id);
+    }
   }
   // Free any client-side tile index built for this layer's tiled render path.
-  unregisterGeoJsonVtSource(layerId);
-}
-
-function getExternalNativeLayerIds(layer?: GeoLibreLayer): string[] {
-  const nativeLayerIds = layer?.metadata.nativeLayerIds;
-  return Array.isArray(nativeLayerIds)
-    ? nativeLayerIds.filter((id): id is string => typeof id === "string")
-    : [];
-}
-
-function getExternalSourceIds(layer?: GeoLibreLayer): string[] {
-  const sourceIds = layer?.metadata.sourceIds;
-  if (Array.isArray(sourceIds)) {
-    return sourceIds.filter((id): id is string => typeof id === "string");
+  unregisterGeoJsonVtSource(layerId, map);
+  // Free an in-memory PMTiles archive (an offline basemap extract) this layer
+  // referenced; a no-op for remote pmtiles:// URLs.
+  //
+  // Refcounted the way the shared source above is: a split archive is several layers reading one
+  // set of bytes, so freeing them when the first child goes would leave its siblings resolving
+  // tiles against a protocol entry that no longer exists.
+  if (layer?.type === "pmtiles") {
+    const url = stringSource(layer.source.url) ?? layer.sourcePath;
+    const heldByASibling = getExternalSourceIds(layer).some(
+      (src) => stillInUse.has(src) || stillDrawn(src),
+    );
+    if (typeof url === "string" && !heldByASibling) unregisterPMTilesArchive(url);
   }
-
-  return typeof layer?.metadata.sourceId === "string"
-    ? [layer.metadata.sourceId]
-    : [];
 }

@@ -1,0 +1,13 @@
+GeoLibre is a free and open-source, lightweight, cloud-native GIS platform for visualizing, exploring, and analyzing geospatial data while keeping your data local and private.
+
+Features on Android:
+- Interactive 2D and 3D maps powered by MapLibre GL JS, deck.gl, and Cesium
+- Open local and remote geospatial formats including GeoJSON, Shapefile, GeoPackage, FlatGeobuf, GeoParquet, Cloud Optimized GeoTIFF (COG), PMTiles, MBTiles, Zarr, KML/KMZ, GPX, and 3D Tiles
+- Direct read-only PostGIS vector tile layers over PostgreSQL connections (ST_AsMVT)
+- Native offline basemap package storage for PMTiles and MBTiles extracts
+- Field Collection and GPS tracking using Android's standard location framework (no Google Play Services required) plus external Bluetooth GNSS receiver support
+- Geoprocessing with the Whitebox WebAssembly toolbox (1,000+ tools), client-side Turf.js / Pyodide vector tools, DuckDB-WASM and PGlite/PostGIS SQL workspaces, and an in-app Python console
+- Attribute table inspection, symbology and styling, measurement on the ellipsoid, geocoding, story maps, and built-in plugins
+- Handles geo: links from other apps to jump directly to coordinates
+
+GeoLibre is MIT-licensed and contains no ads, no analytics, and no proprietary Google Play Services libraries. Tools that require a local desktop Python sidecar process are hidden automatically on mobile.

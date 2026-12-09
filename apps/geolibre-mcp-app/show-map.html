@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GeoLibre map preview</title>
+  </head>
+  <body>
+    <main id="preview-shell" aria-label="GeoLibre map preview">
+      <div id="map" role="application" aria-label="Interactive map"></div>
+      <div id="toolbar" role="toolbar" aria-label="Map inspection tools" hidden></div>
+      <aside id="inspector-panel" class="preview-drawer preview-layers-panel" role="region" aria-label="Layers" hidden></aside>
+      <aside id="bookmarks-panel" class="preview-drawer preview-bookmarks-panel" role="region" aria-label="Bookmarks" hidden></aside>
+      <aside id="legend-panel" class="preview-drawer preview-legend-panel" role="region" aria-label="Legend" hidden></aside>
+      <section id="status" role="region" aria-label="Preview status and notices" hidden></section>
+      <div id="sr-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+    </main>
+    <section id="network-consent" role="dialog" aria-modal="true" aria-labelledby="consent-title" aria-describedby="consent-description consent-privacy consent-scope" hidden></section>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

@@ -91,12 +91,46 @@ const GEOAGENT_SELECT_FIXES = `
   background: #2f8f85;
   color: #fff;
 }
+
+/* Dark theme: retarget the light literals above onto the app's design tokens. */
+.dark .geoagent-panel select,
+.dark .geoagent-panel select option {
+  background-color: hsl(var(--background));
+  color: hsl(var(--foreground));
+  color-scheme: dark;
+}
+
+.dark .geoagent-panel .geoagent-select-proxy {
+  background-color: hsl(var(--background));
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' stroke='%23cbd5e1' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  border-color: hsl(var(--input));
+  color: hsl(var(--foreground));
+}
+
+.dark .geoagent-select-menu {
+  background: hsl(var(--popover));
+  border-color: hsl(var(--border));
+  box-shadow: 0 8px 18px rgb(0 0 0 / 0.45);
+  color: hsl(var(--popover-foreground));
+}
+
+.dark .geoagent-select-menu button {
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+}
+
+.dark .geoagent-select-menu button:hover,
+.dark .geoagent-select-menu button.is-active {
+  background: hsl(var(--accent));
+}
+
+.dark .geoagent-select-menu button.is-selected {
+  background: #2f8f85;
+  color: #fff;
+}
 `;
 
-if (
-  typeof document !== "undefined" &&
-  !document.getElementById(GEOAGENT_STYLE_ID)
-) {
+if (typeof document !== "undefined" && !document.getElementById(GEOAGENT_STYLE_ID)) {
   const style = document.createElement("style");
   style.id = GEOAGENT_STYLE_ID;
   style.textContent = GEOAGENT_SELECT_FIXES;
@@ -106,26 +140,18 @@ if (
 const closeGeoAgentSelectMenu = () => {
   document.querySelector(`.${GEOAGENT_SELECT_MENU_CLASS}`)?.remove();
   document
-    .querySelectorAll<HTMLButtonElement>(
-      `.${GEOAGENT_SELECT_PROXY_CLASS}.is-open`,
-    )
+    .querySelectorAll<HTMLButtonElement>(`.${GEOAGENT_SELECT_PROXY_CLASS}.is-open`)
     .forEach((button) => {
       button.classList.remove("is-open");
       button.setAttribute("aria-expanded", "false");
     });
 };
 
-const syncGeoAgentSelectProxy = (
-  select: HTMLSelectElement,
-  button: HTMLButtonElement,
-) => {
+const syncGeoAgentSelectProxy = (select: HTMLSelectElement, button: HTMLButtonElement) => {
   button.textContent = select.options[select.selectedIndex]?.text ?? "";
 };
 
-const openGeoAgentSelectMenu = (
-  select: HTMLSelectElement,
-  button: HTMLButtonElement,
-) => {
+const openGeoAgentSelectMenu = (select: HTMLSelectElement, button: HTMLButtonElement) => {
   closeGeoAgentSelectMenu();
   syncGeoAgentSelectProxy(select, button);
 
@@ -147,7 +173,11 @@ const openGeoAgentSelectMenu = (
       item.classList.add("is-selected", "is-active");
       item.setAttribute("aria-selected", "true");
     }
-    item.addEventListener("click", () => {
+    item.addEventListener("click", (event) => {
+      // The menu lives on document.body, outside the GeoAgent panel, so let the
+      // click reach neither the document-level menu closer nor the upstream
+      // control's click-outside handler (which would collapse the panel).
+      event.stopPropagation();
       select.value = option.value;
       select.dispatchEvent(new Event("change", { bubbles: true }));
       syncGeoAgentSelectProxy(select, button);
@@ -157,9 +187,7 @@ const openGeoAgentSelectMenu = (
     menu.appendChild(item);
   });
 
-  const items = Array.from(
-    menu.querySelectorAll<HTMLButtonElement>("button"),
-  );
+  const items = Array.from(menu.querySelectorAll<HTMLButtonElement>("button"));
   menu.addEventListener("keydown", (event) => {
     const current = items.indexOf(document.activeElement as HTMLButtonElement);
     if (event.key === "ArrowDown") {
@@ -211,9 +239,7 @@ const enhanceGeoAgentSelect = (select: HTMLSelectElement) => {
     if (event.key === "Escape") closeGeoAgentSelectMenu();
   });
 
-  select.addEventListener("change", () =>
-    syncGeoAgentSelectProxy(select, button),
-  );
+  select.addEventListener("change", () => syncGeoAgentSelectProxy(select, button));
   select.classList.add("is-proxied");
   select.insertAdjacentElement("afterend", button);
 };

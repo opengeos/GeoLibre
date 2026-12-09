@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { RASTER_TOOLS, getRasterTool } from "@geolibre/processing";
+import { RASTER_TOOLS, getRasterTool, supportsClientRaster } from "@geolibre/processing";
 
 const EXPECTED_IDS = [
   "hillshade",
@@ -15,9 +15,19 @@ const EXPECTED_IDS = [
   "interpolate",
   "zonal",
   "raster-calc",
+  "spectral-index",
   "reclassify",
   "mosaic",
   "focal",
+  "change-difference",
+  "ndvi-change",
+  "transition-matrix",
+  "sar-db",
+  "speckle-filter",
+  "sar-rgb",
+  "flood-map",
+  "cut-fill",
+  "building-shadows",
 ];
 
 describe("raster tools registry", () => {
@@ -42,10 +52,7 @@ describe("raster tools registry", () => {
     for (const tool of RASTER_TOOLS) {
       assert.ok(tool.inputFilters.length > 0, `${tool.id} has input filters`);
       assert.ok(tool.outputFilters.length > 0, `${tool.id} has output filters`);
-      assert.ok(
-        tool.defaultOutputName.length > 0,
-        `${tool.id} has a default output name`,
-      );
+      assert.ok(tool.defaultOutputName.length > 0, `${tool.id} has a default output name`);
     }
   });
 
@@ -56,6 +63,21 @@ describe("raster tools registry", () => {
         tool.defaultOutputName.endsWith(expectedExt),
         `${tool.id} default output ends with ${expectedExt}`,
       );
+    }
+  });
+
+  it("gives every tool a browser engine that the client dispatcher knows", () => {
+    for (const tool of RASTER_TOOLS) {
+      assert.equal(tool.supportsClient, true, `${tool.id} supports the client engine`);
+      assert.equal(supportsClientRaster(tool.id), true, `${tool.id} is in CLIENT_RASTER_TOOL_IDS`);
+    }
+  });
+
+  it("marks only the change detection, SAR and 3D terrain tools as browser-only", () => {
+    for (const tool of RASTER_TOOLS) {
+      const browserOnly =
+        tool.group === "Change Detection" || tool.group === "SAR" || tool.group === "3D Terrain";
+      assert.equal(Boolean(tool.clientOnly), browserOnly, `${tool.id} clientOnly`);
     }
   });
 });

@@ -1,92 +1,243 @@
+import {
+  DEFAULT_EFFECTS_SETTINGS,
+  normalizeEffectsSettings,
+  effectsSettingsEqual,
+  type EffectsSettings,
+} from "../effects-settings";
+export {
+  DEFAULT_EFFECTS_SETTINGS,
+  HALO_EXTENT_MIN,
+  HALO_EXTENT_MAX,
+  HALO_OPACITY_MIN,
+  HALO_OPACITY_MAX,
+  normalizeEffectsSettings,
+  type EffectsSettings,
+} from "../effects-settings";
+import { EFFECTS_PLUGIN_ID } from "../plugin-ids";
+export { EFFECTS_PLUGIN_ID } from "../plugin-ids";
+import { builtInPluginProperties } from "../builtin-plugin-metadata";
+import type { CesiumSceneHandle } from "@geolibre/map";
 import type { Map as MapLibreMap } from "maplibre-gl";
+import { getActiveEllipsoid } from "@geolibre/core";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
+import { drawRealSky, loadSky } from "./maplibre-effects-sky";
+import { getStyleMap } from "./style-map";
 
 /**
  * GeoLibre atmosphere & particle effects plugin.
  *
- * Stacks a few transparent Canvas 2D overlays over the MapLibre globe to give
- * it a sense of place in space: a deep-space backdrop, a parallax starfield,
+ * Stacks transparent Canvas 2D layers behind the MapLibre globe to give it a
+ * sense of place in space: a deep-space backdrop, the real night sky,
  * occasional comets (shooting stars), and an atmospheric halo aligned to the
- * projected globe limb. The effects only render in globe projection at low
- * zoom and fade out as you zoom in, so they never interfere with normal map
- * work. A toolbar toggle turns the whole stack on or off, and the on/off state
- * is saved with the project.
+ * projected globe. The effects render only while the map is in globe projection,
+ * so they never interfere with normal map work. A toolbar toggle turns the
+ * whole stack on or off, and the on/off state is saved with the project.
  *
  * The technique and visual design are adapted, with thanks, from Leonel Dias's
  * article "Globe atmosphere, halo, and comets":
  * https://leoneljdias.github.io/posts/globe-atmosphere-halo-comets/
  * — specifically the layered Canvas 2D approach, the halo gradient stops and
  * "screen" blend, and the starfield/comet parameters. Re-implemented for
- * GeoLibre's plugin lifecycle (single on-top canvas that punches out the globe
- * silhouette so the effects show only around the globe regardless of the active
- * basemap).
+ * GeoLibre's plugin lifecycle (background canvases behind the MapLibre canvas
+ * so the effects show through the globe projection's transparent space without
+ * masking the map).
  *
- * The silhouette is recovered by sampling the *rendered* globe limb (see
- * {@link getGlobeEllipse}) and fitting an ellipse, rather than projecting a fixed
- * great-circle limb from the map center. Under MapLibre's perspective globe the
- * visible silhouette is an ellipse that is smaller than the 90° limb and offset
- * from the screen center under pitch, so the fitted ellipse keeps the halo and
- * punch-out hugging the globe at any zoom, pitch, and bearing.
+ * On the Cesium globe (issue #2287) nothing is painted: Cesium has a sky box
+ * (the stars), a sky atmosphere (the halo), and a background colour (deep
+ * space) of its own, and the plugin drives those instead — see
+ * {@link CesiumEffectsEngine} and {@link cesiumAtmosphereShifts}.
  */
 
-export const EFFECTS_PLUGIN_ID = "maplibre-atmosphere-effects";
+const EFFECTS_MAP_CLASS = "geolibre-effects-map";
+const EFFECTS_OVERLAY_STYLE_ID = "geolibre-effects-maplibre-overlays";
+const MAP_CANVAS_Z_INDEX = "4";
+const CONTROL_CONTAINER_Z_INDEX = "5";
+const MAPLIBRE_OVERLAY_Z_INDEX = "6";
+// All DOM markers (e.g. Geoman's draw/edit vertex handles, plus any custom
+// `new Marker()` the app adds) live in the canvas container and normally paint
+// above the map canvas. Raising the map canvas to MAP_CANVAS_Z_INDEX would
+// otherwise bury them — invisible and unclickable, so a drawn polygon's vertices
+// vanish and you can't click the first one to close it.
+//
+// Intentionally tied to the control container's z-index: that clears the canvas
+// while the control container — a later sibling of the canvas container in
+// MapLibre's DOM — wins the equal-z-index tie and keeps controls on top. Raising
+// CONTROL_CONTAINER_Z_INDEX later moves markers with it, which is the desired
+// coupling. The rule below is a plain class selector (no `!important`), so a
+// marker that needs its own stacking can still set an inline z-index via
+// `Marker#setZIndex()`.
+const MARKER_Z_INDEX = CONTROL_CONTAINER_Z_INDEX;
 
-// Effects are fully visible at/below ZOOM_FADE_START and fully hidden at/above
-// ZOOM_FADE_END, with a linear fade between (the reference gates around zoom
-// 3.5 — we fade across it so the transition is not abrupt).
-const ZOOM_FADE_START = 2.5;
-const ZOOM_FADE_END = 4.5;
+// maplibre-gl-lidar renders its point clouds into an overlaid deck.gl canvas
+// that it parks in the canvas container, right after the map canvas (see
+// opengeos/GeoLibre#2530). That wrapper has no z-index of its own, so raising
+// the map canvas would bury the point cloud entirely. Give it the canvas's own
+// z-index: equal z-index plus a later DOM position keeps it above the basemap,
+// while markers and the control container -- both one step higher -- stay above
+// the points, which is what the issue asked for.
+//
+// The class is copied from the package's DECK_CANVAS_CLASS instead of imported.
+// maplibre-gl-lidar builds into its own lazy chunk, and importing even this one
+// string pulls that ~0.6 MB chunk onto the startup path. A rename upstream
+// would silently un-fix the stacking; tests/effects-settings.test.ts builds its
+// expected selector from the package export, so it fails on a rename.
+const LIDAR_CANVAS_CLASS = "maplibre-gl-lidar-canvas";
+const OVERLAID_DECK_CANVAS_Z_INDEX = MAP_CANVAS_Z_INDEX;
 
-// Roughly one star per this many CSS pixels of starfield area.
-const STAR_AREA_PER_STAR = 900;
-// Extra margin (CSS px) around the viewport for the starfield so a small
-// parallax translation never exposes an unpainted edge.
-const STARFIELD_MARGIN = 80;
-// Pixels of parallax drift applied per degree of map-center movement.
-const PARALLAX_PX_PER_DEGREE = 0.6;
+/**
+ * The stylesheet that keeps MapLibre's own overlays in the right order once the
+ * map canvas is raised. Exported so the ordering can be asserted without a DOM.
+ *
+ * @returns The CSS injected while the effects engine is attached.
+ */
+export function effectsOverlayCss(): string {
+  return `
+      .${EFFECTS_MAP_CLASS} .maplibregl-boxzoom,
+      .${EFFECTS_MAP_CLASS} .mapboxgl-boxzoom {
+        z-index: ${MAPLIBRE_OVERLAY_Z_INDEX};
+      }
+      .${EFFECTS_MAP_CLASS} .maplibregl-marker,
+      .${EFFECTS_MAP_CLASS} .mapboxgl-marker {
+        z-index: ${MARKER_Z_INDEX};
+      }
+      .${EFFECTS_MAP_CLASS} .${LIDAR_CANVAS_CLASS} {
+        z-index: ${OVERLAID_DECK_CANVAS_Z_INDEX};
+      }
+    `;
+}
 
-// Halo radial gradient — color stops are fractions of the gradient span, which
-// runs from the globe edge out to HALO_RADIUS_SCALE × the globe radius.
-const HALO_RADIUS_SCALE = 2.8;
-// The 2D overlay edge and the WebGL globe edge are rasterized independently, so
-// a hard punch-out at the limb leaves a thin seam wherever the two disagree by a
-// sub-pixel — the dark space gradient bleeds onto the globe rim (a dark line) or
-// the page background shows through (a light one), most visible on HiDPI
-// displays. Rather than insetting the punch-out (which drapes dark space over a
-// zoom-proportional band of the globe that the faded high-zoom halo can't
-// repaint), feather its edge: the destination-out alpha is solid out to
-// PUNCH_FADE_INNER × the limb and ramps to zero by PUNCH_FADE_OUTER × the limb.
-// The globe is revealed in full, and the soft edge straddling the limb hides the
-// sub-pixel mismatch without a visible band. Fractions of the fitted limb, so
-// the feather stays a roughly constant share of the rim at every zoom.
-const PUNCH_FADE_INNER = 0.99;
-const PUNCH_FADE_OUTER = 1.012;
-// Globe-silhouette sampling: rays cast from the projected map center, each
-// bisected to the rendered limb. The silhouette is a conic (a circle top-down,
-// an ellipse under pitch), so a handful of rays over-determine the 3-parameter
-// ellipse fit; the bisection depth pins each limb crossing to sub-pixel.
-const SILHOUETTE_RAYS = 24;
-const SILHOUETTE_BISECTIONS = 18;
-// A screen point is "on the globe" when it round-trips through unproject→project
-// to within this many pixels; points off the globe clamp to the limb and miss by
-// tens to hundreds of pixels, so the threshold is not sensitive.
-const ON_GLOBE_TOLERANCE_PX = 1;
-const HALO_STOPS: Array<[number, string]> = [
-  [0.0, "rgba(200, 235, 255, 1.0)"],
-  [0.03, "rgba(130, 200, 250, 0.6)"],
-  [0.08, "rgba(70, 150, 230, 0.35)"],
-  [0.18, "rgba(40, 100, 200, 0.15)"],
-  [0.35, "rgba(25, 65, 160, 0.06)"],
-  [0.6, "rgba(15, 40, 110, 0.02)"],
-  [1.0, "rgba(10, 25, 70, 0.0)"],
+const HALO_SAMPLE_COUNT = 16;
+// Keep decorative canvas work from competing with MapLibre on high-refresh displays.
+const EFFECTS_FRAME_MS = 1000 / 60;
+// How often a still globe redraws the sky to follow sidereal time.
+const SKY_REFRESH_MS = 60_000;
+
+export function nextEffectsFrameTime(timestamp: number, lastFrameTime: number): number | null {
+  return timestamp - lastFrameTime + 0.1 < EFFECTS_FRAME_MS ? null : timestamp;
+}
+
+// Halo radial gradient as a *shape* independent of the chosen color: each stop
+// is [offset, alpha, shade] where offset is the fraction of the gradient span
+// (globe edge → haloExtent × radius), alpha is the base opacity, and shade
+// blends the base color toward white (positive) or black (negative). The
+// defaults reproduce the original light-blue glow when applied to the default
+// haloColor (#4d9fe6): a bright near-white rim falling off to a faint dark blue.
+const HALO_STOP_SHAPE: Array<[number, number, number]> = [
+  [0.0, 1.0, 0.7],
+  [0.03, 0.6, 0.32],
+  [0.08, 0.35, 0.0],
+  [0.18, 0.15, -0.2],
+  [0.35, 0.06, -0.4],
+  [0.6, 0.02, -0.55],
+  [1.0, 0.0, -0.7],
 ];
 
-interface Star {
-  x: number;
-  y: number;
-  size: number;
-  alpha: number;
-  glow: boolean;
+// The space backdrop runs from spaceColor at the center to this much darker at
+// the edge, matching the original #0c1b33 → #081222 falloff.
+const SPACE_EDGE_DARKEN = 0.33;
+
+interface Rgb {
+  r: number;
+  g: number;
+  b: number;
+}
+
+/**
+ * Parse `#rgb`/`#rrggbb` into RGB. Inputs reaching here are already validated by
+ * normalizeEffectsSettings, so `fallback` is only for defensive use; pass the
+ * caller's own default (halo vs space) so a corrupt value degrades to the right
+ * neutral color rather than always to halo blue.
+ */
+function parseHex(hex: string, fallback: Rgb = { r: 77, g: 159, b: 230 }): Rgb {
+  const value = hex.trim().replace(/^#/, "");
+  const expanded =
+    value.length === 3
+      ? value
+          .split("")
+          .map((c) => c + c)
+          .join("")
+      : value;
+  if (!/^[0-9a-fA-F]{6}$/.test(expanded)) return fallback;
+  return {
+    r: parseInt(expanded.slice(0, 2), 16),
+    g: parseInt(expanded.slice(2, 4), 16),
+    b: parseInt(expanded.slice(4, 6), 16),
+  };
+}
+
+/** Blend `rgb` toward white (shade > 0) or black (shade < 0) by |shade|. */
+function shadeRgb({ r, g, b }: Rgb, shade: number): Rgb {
+  const target = shade >= 0 ? 255 : 0;
+  const t = Math.min(1, Math.abs(shade));
+  return {
+    r: Math.round(r + (target - r) * t),
+    g: Math.round(g + (target - g) * t),
+    b: Math.round(b + (target - b) * t),
+  };
+}
+
+function rgba({ r, g, b }: Rgb, alpha: number): string {
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+/** Hue (degrees, [0, 360)) and saturation ([0, 1]) of an RGB colour. */
+function hueSaturation({ r, g, b }: Rgb): { hue: number; saturation: number } {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const delta = max - min;
+  if (delta === 0) return { hue: 0, saturation: 0 };
+  let hue: number;
+  if (max === rn) hue = ((gn - bn) / delta) % 6;
+  else if (max === gn) hue = (bn - rn) / delta + 2;
+  else hue = (rn - gn) / delta + 4;
+  hue = (hue * 60 + 360) % 360;
+  const lightness = (max + min) / 2;
+  const saturation = delta / (1 - Math.abs(2 * lightness - 1));
+  return { hue, saturation };
+}
+
+/** What the Cesium branch sets on `scene.skyAtmosphere` for one settings object. */
+export interface CesiumAtmosphereShifts {
+  /** Whether the atmosphere draws at all (`haloOpacity` of 0 hides it). */
+  show: boolean;
+  /** `SkyAtmosphere.hueShift`: a fraction of the colour wheel, in [−0.5, 0.5]. */
+  hueShift: number;
+  /** `SkyAtmosphere.saturationShift`, in [−1, 1]. */
+  saturationShift: number;
+  /** `SkyAtmosphere.brightnessShift`, in [−1, 0]; 0 is Cesium's stock brightness. */
+  brightnessShift: number;
+}
+
+/**
+ * Translate the halo settings into Cesium's atmosphere controls.
+ *
+ * Cesium's atmosphere is a physically-based Rayleigh blue rather than a
+ * gradient the plugin paints, so the halo colour cannot be applied directly;
+ * it is expressed as *shifts* from the stock look. The default halo colour is
+ * taken as the reference, so a project with default settings gets Cesium's
+ * stock atmosphere (all shifts 0) and a re-tinted halo shifts the hue and
+ * saturation by the same amount it differs from that default. The halo
+ * opacity dims the atmosphere (a `brightnessShift` toward −1) and hides it
+ * entirely at 0. `haloExtent` has no analogue — the extent of Cesium's
+ * atmosphere is set by the scattering model — and is ignored on the globe.
+ */
+export function cesiumAtmosphereShifts(settings: EffectsSettings): CesiumAtmosphereShifts {
+  const reference = hueSaturation(parseHex(DEFAULT_EFFECTS_SETTINGS.haloColor));
+  const halo = hueSaturation(parseHex(settings.haloColor));
+  // Shortest way round the wheel, as a fraction of a full turn.
+  let hueDelta = (halo.hue - reference.hue) / 360;
+  if (hueDelta > 0.5) hueDelta -= 1;
+  if (hueDelta < -0.5) hueDelta += 1;
+  const opacity = Math.min(1, Math.max(0, settings.haloOpacity));
+  return {
+    show: opacity > 0,
+    hueShift: halo.saturation === 0 ? 0 : hueDelta,
+    saturationShift: halo.saturation - reference.saturation,
+    brightnessShift: opacity - 1,
+  };
 }
 
 interface Comet {
@@ -95,8 +246,15 @@ interface Comet {
   len: number;
   speed: number;
   angle: number;
+  alpha: number;
   life: number;
   maxLife: number;
+}
+
+interface GlobeCircle {
+  x: number;
+  y: number;
+  radius: number;
 }
 
 export interface GlobeEllipse {
@@ -110,116 +268,77 @@ export interface GlobeEllipse {
   angle: number;
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
 function isGlobeProjection(map: MapLibreMap): boolean {
   // getProjection is available on MapLibre globe-capable versions; guard so an
   // older host or a thrown getter simply disables the effect instead of
   // breaking the render loop.
   try {
+    // MapLibre reports `{ type }`, mapbox-gl `{ name }`.
     const projection = (
-      map as unknown as { getProjection?: () => { type?: string } | undefined }
+      map as unknown as {
+        getProjection?: () => { type?: string; name?: string } | undefined;
+      }
     ).getProjection?.();
-    return projection?.type === "globe";
+    return (projection?.type ?? projection?.name) === "globe";
   } catch {
     return false;
   }
 }
 
-/**
- * Is this screen point on the rendered globe?
- *
- * MapLibre's `unproject` clamps points outside the globe to the nearest limb
- * location, so an off-globe pixel does not round-trip back to itself through
- * `project`. On-globe pixels round-trip to within a pixel; off-globe pixels miss
- * by tens to hundreds of pixels. This is the only signal we have for the
- * *rendered* silhouette, which (under perspective + pitch) is neither the
- * geometric 90° limb nor centered on the projected map center.
- */
-function isOnGlobe(map: MapLibreMap, x: number, y: number): boolean {
-  const back = map.project(map.unproject([x, y]));
-  return Math.hypot(back.x - x, back.y - y) <= ON_GLOBE_TOLERANCE_PX;
-}
+function getGeoglifyGlobeCircle(map: MapLibreMap): GlobeCircle {
+  const center = map.getCenter();
+  const lngRad = (center.lng * Math.PI) / 180;
+  const latRad = (center.lat * Math.PI) / 180;
+  const points: Array<{ x: number; y: number }> = [];
 
-/**
- * Distance from (cx,cy) along (dx,dy) to the globe limb, by bisection.
- *
- * Assumes the start point is on the globe; expands until a point is off-globe,
- * then bisects the on/off boundary. `maxR` caps the search so a globe larger
- * than the search window (very rare in the effect's low-zoom range) terminates.
- *
- * `seedR` is the previous frame's limb radius. During a pan/zoom the limb moves
- * little between frames, so starting the doubling phase there usually brackets
- * the limb in zero or one steps instead of climbing from 8px — the bisection
- * still pins it to sub-pixel regardless. `lo = 0` (the on-globe center) stays a
- * valid lower bound whether the seed lands inside or outside the limb.
- */
-function rayToLimb(
-  map: MapLibreMap,
-  cx: number,
-  cy: number,
-  dx: number,
-  dy: number,
-  maxR: number,
-  seedR: number,
-): number {
-  let lo = 0;
-  let hi = seedR > 0 ? Math.min(seedR, maxR) : 8;
-  while (hi < maxR && isOnGlobe(map, cx + dx * hi, cy + dy * hi)) {
-    lo = hi;
-    hi *= 2;
-  }
-  if (hi > maxR) hi = maxR;
-  for (let i = 0; i < SILHOUETTE_BISECTIONS; i++) {
-    const mid = (lo + hi) / 2;
-    if (isOnGlobe(map, cx + dx * mid, cy + dy * mid)) lo = mid;
-    else hi = mid;
-  }
-  return lo;
-}
-
-/**
- * The rendered globe silhouette as a screen-space ellipse.
- *
- * Casts {@link SILHOUETTE_RAYS} rays from the projected map center (always
- * inside the silhouette) out to the rendered limb, then fits an ellipse to those
- * limb points. The silhouette of a sphere under a pinhole camera is exactly a
- * conic — a circle when viewed top-down, an ellipse under pitch — so {@link
- * fitEllipse} recovers the center, axes, and rotation exactly. This tracks the
- * globe under any zoom, pitch, and bearing, unlike a fixed great-circle limb
- * measured from the map center. `seedRadius` (the previous frame's limb radius,
- * or 0) just speeds up the ray search. Returns null when the globe is off-screen
- * or larger than the search window.
- */
-function getGlobeEllipse(
-  map: MapLibreMap,
-  seedRadius: number,
-): GlobeEllipse | null {
-  const center = map.project(map.getCenter());
-  const cx = center.x;
-  const cy = center.y;
-  if (!Number.isFinite(cx) || !Number.isFinite(cy)) return null;
-  if (!isOnGlobe(map, cx, cy)) return null;
-
-  const canvas = map.getCanvas();
-  const maxR = Math.max(canvas.clientWidth, canvas.clientHeight) * 8;
-
-  const pts: Array<[number, number]> = [];
-  for (let i = 0; i < SILHOUETTE_RAYS; i++) {
-    const a = (i / SILHOUETTE_RAYS) * 2 * Math.PI;
-    const dx = Math.cos(a);
-    const dy = Math.sin(a);
-    const r = rayToLimb(map, cx, cy, dx, dy, maxR, seedRadius);
-    // A ray that never leaves the globe within the window means the globe is
-    // larger than 8× the viewport (vanishingly rare before the effect fades at
-    // zoom ≈ 4.5). The clustered points would fit a huge bogus ellipse, so bail.
-    if (r >= maxR) return null;
-    pts.push([cx + dx * r, cy + dy * r]);
+  for (let i = 0; i < HALO_SAMPLE_COUNT; i++) {
+    const bearing = (i / HALO_SAMPLE_COUNT) * Math.PI * 2;
+    const angularDistance = Math.PI / 2;
+    const sampleLat = Math.asin(
+      Math.sin(latRad) * Math.cos(angularDistance) +
+        Math.cos(latRad) * Math.sin(angularDistance) * Math.cos(bearing),
+    );
+    const sampleLng =
+      lngRad +
+      Math.atan2(
+        Math.sin(bearing) * Math.sin(angularDistance) * Math.cos(latRad),
+        Math.cos(angularDistance) - Math.sin(latRad) * Math.sin(sampleLat),
+      );
+    const projected = map.project([(sampleLng * 180) / Math.PI, (sampleLat * 180) / Math.PI]);
+    if (Number.isFinite(projected.x) && Number.isFinite(projected.y)) {
+      points.push(projected);
+    }
   }
 
-  return fitEllipse(pts);
+  if (points.length < 3) {
+    const projectedCenter = map.project(center);
+    const projectedEdge = map.project([center.lng + 90, 0]);
+    return {
+      x: projectedCenter.x,
+      y: projectedCenter.y,
+      radius: Math.max(
+        Math.hypot(projectedCenter.x - projectedEdge.x, projectedCenter.y - projectedEdge.y),
+        1,
+      ),
+    };
+  }
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const point of points) {
+    minX = Math.min(minX, point.x);
+    maxX = Math.max(maxX, point.x);
+    minY = Math.min(minY, point.y);
+    maxY = Math.max(maxY, point.y);
+  }
+
+  return {
+    x: (minX + maxX) / 2,
+    y: (minY + maxY) / 2,
+    radius: Math.max(maxX - minX, maxY - minY) / 2,
+  };
 }
 
 /**
@@ -236,9 +355,7 @@ function getGlobeEllipse(
  * ∇ = 0; this solves for the center rather than assuming it. Returns null for a
  * degenerate (non-elliptical) fit — collinear or fewer than five points.
  */
-export function fitEllipse(
-  pts: ReadonlyArray<readonly [number, number]>,
-): GlobeEllipse | null {
+export function fitEllipse(pts: ReadonlyArray<readonly [number, number]>): GlobeEllipse | null {
   if (pts.length < 5) return null;
 
   // Shift origin to the sample bounding-box center: it lies inside the ellipse,
@@ -346,14 +463,22 @@ function solveLinear(m: number[][], b: number[]): number[] | null {
  */
 class EffectsEngine {
   private readonly map: MapLibreMap;
+  private globeProjection: boolean;
+  private readonly mapRoot: HTMLElement | null;
   private readonly spaceCanvas: HTMLCanvasElement;
+  private readonly starsCanvas: HTMLCanvasElement;
+  private readonly cometCanvas: HTMLCanvasElement;
   private readonly haloCanvas: HTMLCanvasElement;
   private readonly spaceCtx: CanvasRenderingContext2D;
+  private readonly starsCtx: CanvasRenderingContext2D;
+  private readonly cometCtx: CanvasRenderingContext2D;
   private readonly haloCtx: CanvasRenderingContext2D;
+  private readonly mapCanvas: HTMLCanvasElement;
+  private readonly previousMapCanvasZIndex: string;
+  private readonly controlContainer: HTMLElement | null;
+  private readonly previousControlContainerZIndex: string;
+  private readonly overlayStyle: HTMLStyleElement;
 
-  private starfield: HTMLCanvasElement | null = null;
-  private starfieldOriginLng = 0;
-  private starfieldOriginLat = 0;
   private comets: Comet[] = [];
   // Cached space-background gradient; only depends on size, so rebuilt on resize.
   private spaceGradient: CanvasGradient | null = null;
@@ -361,50 +486,96 @@ class EffectsEngine {
   private width = 0;
   private height = 0;
   private dpr = 1;
-
-  // Cached globe silhouette. Fitting it costs many project/unproject round-trips.
-  // It changes on every camera change — so once per frame during an animated
-  // pan/zoom, since MapLibre fires "move" each frame — but a dirty flag (set by
-  // move/resize) skips the recompute on comet/starfield-only frames where the
-  // camera is stationary.
-  private globeEllipse: GlobeEllipse | null = null;
-  private ellipseDirty = true;
-  // Last fitted mean limb radius, fed back as the ray-search seed so the next
-  // recompute (e.g. the next frame of a drag) brackets the limb almost immediately.
-  private lastLimbRadius = 0;
+  private starsDirty = true;
+  // One stable callback, so the redraws asked for while the sky data loads
+  // collapse into one entry in loadSky's pending set.
+  private readonly onSkyLoaded = (): void => {
+    if (this.destroyed) return;
+    this.starsDirty = true;
+    if (!document.hidden) this.start();
+  };
+  private spaceDirty = true;
+  private haloDirty = true;
+  private settings: EffectsSettings;
 
   private rafId: number | null = null;
+  private cometTimer: number | null = null;
+  private skyTimer: number | null = null;
+  private lastFrameTime = -Infinity;
   private destroyed = false;
 
-  constructor(map: MapLibreMap) {
+  constructor(map: MapLibreMap, settings: EffectsSettings) {
     this.map = map;
-    this.spaceCanvas = this.createCanvas(0);
-    this.haloCanvas = this.createCanvas(1, "screen");
+    this.globeProjection = isGlobeProjection(map);
+    this.settings = settings;
+    this.mapCanvas = map.getCanvas();
+    // Either 2D engine: mapbox-gl names the same elements with its own prefix,
+    // and missing its control container would leave every control buried
+    // under the raised map canvas.
+    this.mapRoot = this.mapCanvas.closest(".maplibregl-map, .mapboxgl-map");
+    this.previousMapCanvasZIndex = this.mapCanvas.style.zIndex;
+    this.controlContainer =
+      this.mapRoot?.querySelector<HTMLElement>(
+        ".maplibregl-control-container, .mapboxgl-control-container",
+      ) ?? null;
+    this.previousControlContainerZIndex = this.controlContainer?.style.zIndex ?? "";
+    this.overlayStyle = this.ensureOverlayStyle();
+    this.spaceCanvas = this.createCanvas(0, "space");
+    this.starsCanvas = this.createCanvas(1, "stars");
+    this.cometCanvas = this.createCanvas(2, "comets");
+    this.haloCanvas = this.createCanvas(3, "halo");
     this.spaceCtx = this.spaceCanvas.getContext("2d")!;
+    this.starsCtx = this.starsCanvas.getContext("2d")!;
+    this.cometCtx = this.cometCanvas.getContext("2d")!;
     this.haloCtx = this.haloCanvas.getContext("2d")!;
 
     const container = map.getCanvasContainer();
     container.appendChild(this.spaceCanvas);
+    container.appendChild(this.starsCanvas);
+    container.appendChild(this.cometCanvas);
     container.appendChild(this.haloCanvas);
+    this.mapRoot?.classList.add(EFFECTS_MAP_CLASS);
+    this.mapCanvas.style.zIndex = MAP_CANVAS_Z_INDEX;
+    if (this.controlContainer) {
+      this.controlContainer.style.zIndex = CONTROL_CONTAINER_Z_INDEX;
+    }
 
     this.handleResize = this.handleResize.bind(this);
     this.handleVisibility = this.handleVisibility.bind(this);
     this.handleMapChange = this.handleMapChange.bind(this);
+    this.handleRender = this.handleRender.bind(this);
     this.tick = this.tick.bind(this);
 
     map.on("resize", this.handleResize);
     // "move" already fires for pan, zoom, pitch, and rotate, so it covers every
     // camera change; no separate "zoom" listener is needed.
     map.on("move", this.handleMapChange);
+    // Direct setProjection calls do not emit a camera move.
+    map.on("projectiontransition", this.handleMapChange);
+    map.on("render", this.handleRender);
     document.addEventListener("visibilitychange", this.handleVisibility);
 
     this.handleResize();
     this.start();
   }
 
-  /** The map this engine is bound to (used to detect a map re-init). */
-  getMapInstance(): MapLibreMap {
-    return this.map;
+  /** Whether this engine drives `map` (used to detect a map re-init). */
+  drives(map: unknown): boolean {
+    return map === this.map;
+  }
+
+  /**
+   * Swap in new appearance settings. The space gradient is size-cached, so drop
+   * it to rebuild with the new color on the next frame. Restart the loop in
+   * case it idled (settings can change while the map sits still in globe mode).
+   */
+  applySettings(settings: EffectsSettings): void {
+    this.settings = settings;
+    this.spaceGradient = null;
+    this.spaceDirty = true;
+    this.starsDirty = true;
+    this.haloDirty = true;
+    if (!document.hidden) this.start();
   }
 
   destroy(): void {
@@ -412,14 +583,36 @@ class EffectsEngine {
     this.stop();
     this.map.off("resize", this.handleResize);
     this.map.off("move", this.handleMapChange);
+    this.map.off("projectiontransition", this.handleMapChange);
+    this.map.off("render", this.handleRender);
     document.removeEventListener("visibilitychange", this.handleVisibility);
+    this.mapCanvas.style.zIndex = this.previousMapCanvasZIndex;
+    if (this.controlContainer) {
+      this.controlContainer.style.zIndex = this.previousControlContainerZIndex;
+    }
+    this.mapRoot?.classList.remove(EFFECTS_MAP_CLASS);
+    this.overlayStyle.remove();
     this.spaceCanvas.remove();
+    this.starsCanvas.remove();
+    this.cometCanvas.remove();
     this.haloCanvas.remove();
   }
 
-  private createCanvas(zIndex: number, blendMode?: string): HTMLCanvasElement {
+  private ensureOverlayStyle(): HTMLStyleElement {
+    const existing = document.getElementById(EFFECTS_OVERLAY_STYLE_ID);
+    if (existing instanceof HTMLStyleElement) return existing;
+
+    const style = document.createElement("style");
+    style.id = EFFECTS_OVERLAY_STYLE_ID;
+    style.textContent = effectsOverlayCss();
+    document.head.appendChild(style);
+    return style;
+  }
+
+  private createCanvas(zIndex: number, layer: string): HTMLCanvasElement {
     const canvas = document.createElement("canvas");
     canvas.className = "geolibre-effects-canvas";
+    canvas.dataset.effectsLayer = layer;
     canvas.style.position = "absolute";
     canvas.style.top = "0";
     canvas.style.left = "0";
@@ -427,11 +620,6 @@ class EffectsEngine {
     // collapses to 0 height, so a percentage height would resolve to 0.
     canvas.style.pointerEvents = "none";
     canvas.style.zIndex = String(zIndex);
-    // The halo screen-blends against the layers below it (space canvas + map)
-    // at the compositor level. This must be a CSS blend on the element: a 2D
-    // context `globalCompositeOperation` would only blend against this canvas's
-    // own pixels, which are cleared transparent each frame (i.e. a no-op).
-    if (blendMode) canvas.style.mixBlendMode = blendMode;
     return canvas;
   }
 
@@ -443,12 +631,22 @@ class EffectsEngine {
     }
   }
 
-  // A move restarts a loop that stopped because the effects had faded out.
-  // MapLibre's "move" fires for pan, zoom, pitch, and rotate, so this also marks
-  // the cached silhouette stale on any camera change.
+  // A move invalidates the camera-dependent layers and wakes the idle loop.
+  // MapLibre's "move" fires for pan, zoom, pitch, and rotate.
   private handleMapChange(): void {
-    this.ellipseDirty = true;
+    this.starsDirty = true;
+    this.haloDirty = true;
     if (!document.hidden) this.start();
+  }
+
+  private handleRender(): void {
+    // Mapbox has no projectiontransition event, but setProjection schedules a
+    // render. Only a changed projection wakes the effects, so unrelated map
+    // frames never invalidate the cached canvases.
+    const globe = isGlobeProjection(this.map);
+    if (globe === this.globeProjection) return;
+    this.globeProjection = globe;
+    this.handleMapChange();
   }
 
   private handleResize(): void {
@@ -456,12 +654,9 @@ class EffectsEngine {
     const mapCanvas = this.map.getCanvas();
     this.width = mapCanvas.clientWidth;
     this.height = mapCanvas.clientHeight;
-    // Cap the backing-store scale at 2× — beyond that the overlay canvases cost
-    // more to clear/redraw each frame than the extra crispness is worth for a
-    // soft glow, so 3×+ displays render the effect (not the map) at 2×.
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.dpr = window.devicePixelRatio || 1;
 
-    for (const ctx of [this.spaceCtx, this.haloCtx]) {
+    for (const ctx of [this.spaceCtx, this.starsCtx, this.cometCtx, this.haloCtx]) {
       const canvas = ctx.canvas;
       canvas.style.width = `${this.width}px`;
       canvas.style.height = `${this.height}px`;
@@ -469,9 +664,11 @@ class EffectsEngine {
       canvas.height = Math.round(this.height * this.dpr);
       ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     }
-    this.starfield = null; // regenerate at the new size on the next frame
     this.spaceGradient = null; // rebuild for the new dimensions
-    this.ellipseDirty = true; // silhouette depends on viewport size
+    this.starsDirty = true;
+    this.spaceDirty = true;
+    this.haloDirty = true;
+    if (!document.hidden) this.start();
   }
 
   private start(): void {
@@ -480,141 +677,74 @@ class EffectsEngine {
   }
 
   private stop(): void {
-    if (this.rafId === null) return;
-    window.cancelAnimationFrame(this.rafId);
+    if (this.rafId !== null) window.cancelAnimationFrame(this.rafId);
     this.rafId = null;
+    if (this.cometTimer !== null) window.clearTimeout(this.cometTimer);
+    this.cometTimer = null;
+    if (this.skyTimer !== null) window.clearTimeout(this.skyTimer);
+    this.skyTimer = null;
+    this.lastFrameTime = -Infinity;
+  }
+
+  /**
+   * The real sky turns with sidereal time (a quarter degree a minute), so a
+   * globe left still redraws the stars once a minute rather than freezing them.
+   */
+  private scheduleSkyRefresh(): void {
+    if (this.skyTimer !== null) return;
+    this.skyTimer = window.setTimeout(() => {
+      this.skyTimer = null;
+      if (this.destroyed || document.hidden || !isGlobeProjection(this.map)) return;
+      this.starsDirty = true;
+      this.start();
+    }, SKY_REFRESH_MS);
+  }
+
+  private scheduleComet(): void {
+    if (this.cometTimer !== null) return;
+    // Same geometric waiting-time distribution as a 0.5% chance per 60 Hz
+    // frame, without polling or touching any canvases between comets.
+    const frames = Math.floor(Math.log(1 - Math.random()) / Math.log(0.995)) + 1;
+    this.cometTimer = window.setTimeout(() => {
+      this.cometTimer = null;
+      if (this.destroyed || document.hidden || !isGlobeProjection(this.map)) return;
+      this.comets.push(this.spawnComet());
+      this.start();
+    }, frames * EFFECTS_FRAME_MS);
   }
 
   private clear(): void {
     this.spaceCtx.clearRect(0, 0, this.width, this.height);
+    this.cometCtx.clearRect(0, 0, this.width, this.height);
     this.haloCtx.clearRect(0, 0, this.width, this.height);
   }
 
-  private alphaForZoom(): number {
-    const zoom = this.map.getZoom();
-    if (zoom <= ZOOM_FADE_START) return 1;
-    if (zoom >= ZOOM_FADE_END) return 0;
-    return 1 - (zoom - ZOOM_FADE_START) / (ZOOM_FADE_END - ZOOM_FADE_START);
-  }
-
-  private ensureStarfield(): void {
-    if (this.starfield) return;
-    const center = this.map.getCenter();
-    this.starfieldOriginLng = center.lng;
-    this.starfieldOriginLat = center.lat;
-
-    const fieldWidth = this.width + STARFIELD_MARGIN * 2;
-    const fieldHeight = this.height + STARFIELD_MARGIN * 2;
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(fieldWidth * this.dpr);
-    canvas.height = Math.round(fieldHeight * this.dpr);
-    const ctx = canvas.getContext("2d")!;
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-
-    const count = Math.round((fieldWidth * fieldHeight) / STAR_AREA_PER_STAR);
-    for (let i = 0; i < count; i++) {
-      const star = this.makeStar(fieldWidth, fieldHeight);
-      this.drawStar(ctx, star);
-    }
-    this.starfield = canvas;
-  }
-
-  private makeStar(fieldWidth: number, fieldHeight: number): Star {
-    const size = Math.random() * 1.3 + 0.2;
-    const alpha = Math.random() * 0.6 + 0.15;
-    return {
-      x: Math.random() * fieldWidth,
-      y: Math.random() * fieldHeight,
-      size,
-      alpha,
-      glow: size > 1.1,
+  private drawStarfield(): void {
+    if (this.width <= 0 || this.height <= 0) return;
+    const ctx = this.starsCtx;
+    ctx.clearRect(0, 0, this.width, this.height);
+    // Until the sky data arrives (a chunk of its own) the backdrop is empty; the
+    // load redraws the stars.
+    const layers = {
+      stars: this.settings.showStars,
+      milkyWay: this.settings.showMilkyWay,
+      constellations: this.settings.showConstellations,
     };
-  }
-
-  private drawStar(ctx: CanvasRenderingContext2D, star: Star): void {
-    // ~20% of stars get a faint blue (hue 220) or warm (hue 40) tint; the rest
-    // are white.
-    let color = `rgba(255, 255, 255, ${star.alpha})`;
-    if (Math.random() > 0.8) {
-      color =
-        Math.random() > 0.5
-          ? `hsla(220, 70%, 80%, ${star.alpha})`
-          : `hsla(40, 80%, 80%, ${star.alpha})`;
-    }
-    if (star.glow) {
-      const glow = ctx.createRadialGradient(
-        star.x,
-        star.y,
-        0,
-        star.x,
-        star.y,
-        star.size * 3,
-      );
-      glow.addColorStop(0, color);
-      glow.addColorStop(1, "rgba(255, 255, 255, 0)");
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.arc(star.x, star.y, star.size * 3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(star.x, star.y, star.size, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  private drawStarfield(alpha: number): void {
-    this.ensureStarfield();
-    if (!this.starfield) return;
+    if (!layers.stars && !layers.milkyWay && !layers.constellations) return;
     const center = this.map.getCenter();
-    let offsetX = clamp(
-      (center.lng - this.starfieldOriginLng) * PARALLAX_PX_PER_DEGREE,
-      -STARFIELD_MARGIN,
-      STARFIELD_MARGIN,
-    );
-    let offsetY = clamp(
-      (center.lat - this.starfieldOriginLat) * PARALLAX_PX_PER_DEGREE,
-      -STARFIELD_MARGIN,
-      STARFIELD_MARGIN,
-    );
-    // When drift reaches the margin, regenerate so the field re-centers without
-    // ever revealing an unpainted edge.
-    if (
-      Math.abs(offsetX) >= STARFIELD_MARGIN ||
-      Math.abs(offsetY) >= STARFIELD_MARGIN
-    ) {
-      this.starfield = null;
-      this.ensureStarfield();
-      offsetX = 0;
-      offsetY = 0;
+    if (!drawRealSky(ctx, this.width, this.height, center, this.map.getBearing(), layers)) {
+      loadSky(this.onSkyLoaded);
     }
-
-    const field = this.starfield;
-    if (!field) return;
-    this.spaceCtx.save();
-    this.spaceCtx.globalAlpha = alpha;
-    this.spaceCtx.drawImage(
-      field,
-      -STARFIELD_MARGIN + offsetX,
-      -STARFIELD_MARGIN + offsetY,
-      this.width + STARFIELD_MARGIN * 2,
-      this.height + STARFIELD_MARGIN * 2,
-    );
-    this.spaceCtx.restore();
   }
 
-  private updateAndDrawComets(alpha: number): void {
-    // One comet at a time, spawned with ~0.5% probability per frame.
-    if (this.comets.length === 0 && Math.random() < 0.005) {
-      this.comets.push(this.spawnComet());
-    }
-
-    const ctx = this.spaceCtx;
+  private updateAndDrawComets(frameScale: number): void {
+    const ctx = this.cometCtx;
     const survivors: Comet[] = [];
     for (const comet of this.comets) {
-      comet.x += Math.cos(comet.angle) * comet.speed;
-      comet.y += Math.sin(comet.angle) * comet.speed;
-      comet.life += 1;
+      comet.life += frameScale;
+      comet.x += Math.cos(comet.angle) * comet.speed * frameScale;
+      comet.y += Math.sin(comet.angle) * comet.speed * frameScale;
+      comet.alpha = 1 - comet.life / comet.maxLife;
 
       const offscreen =
         comet.x < -comet.len ||
@@ -624,16 +754,11 @@ class EffectsEngine {
       if (comet.life >= comet.maxLife || offscreen) continue;
       survivors.push(comet);
 
-      // Smooth fade in and out across the comet's lifetime.
-      const lifeAlpha =
-        Math.sin((comet.life / comet.maxLife) * Math.PI) * 0.9 * alpha;
-      if (lifeAlpha <= 0) continue;
-
       const tailX = comet.x - Math.cos(comet.angle) * comet.len;
       const tailY = comet.y - Math.sin(comet.angle) * comet.len;
       const gradient = ctx.createLinearGradient(tailX, tailY, comet.x, comet.y);
       gradient.addColorStop(0, "rgba(255, 255, 255, 0)");
-      gradient.addColorStop(1, `rgba(255, 255, 255, ${lifeAlpha})`);
+      gradient.addColorStop(1, `rgba(255, 255, 255, ${comet.alpha})`);
       ctx.strokeStyle = gradient;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -641,7 +766,7 @@ class EffectsEngine {
       ctx.lineTo(comet.x, comet.y);
       ctx.stroke();
 
-      ctx.fillStyle = `rgba(200, 220, 255, ${0.5 * lifeAlpha})`;
+      ctx.fillStyle = `rgba(200, 220, 255, ${0.5 * comet.alpha})`;
       ctx.beginPath();
       ctx.arc(comet.x, comet.y, 2, 0, Math.PI * 2);
       ctx.fill();
@@ -650,49 +775,19 @@ class EffectsEngine {
   }
 
   private spawnComet(): Comet {
-    // Enter from the top; angle points down, randomly leaning left or right.
-    const leanRight = Math.random() < 0.5;
-    const base = Math.PI * 0.15 + Math.random() * Math.PI * 0.3;
     return {
       x: Math.random() * this.width,
-      y: Math.random() * this.height * 0.4,
-      len: 150 + Math.random() * 200,
-      speed: 6 + Math.random() * 8,
-      angle: leanRight ? base : Math.PI - base,
+      y: Math.random() * this.height,
+      len: Math.random() * 200 + 150,
+      speed: Math.random() * 8 + 6,
+      angle: Math.random() * Math.PI * 2,
+      alpha: 1,
       life: 0,
-      maxLife: 80 + Math.random() * 40,
+      maxLife: Math.random() * 40 + 80,
     };
   }
 
-  private punchOutGlobe(disc: GlobeEllipse): void {
-    // Remove the deep-space layer over the globe silhouette so the real basemap
-    // globe shows through. Work in the ellipse's normalized frame (unit circle =
-    // limb) so the radial alpha ramp maps to an ellipse under pitch, and feather
-    // the edge across the limb so no hard seam shows against the WebGL globe.
-    const ctx = this.spaceCtx;
-    ctx.save();
-    ctx.globalCompositeOperation = "destination-out";
-    ctx.translate(disc.cx, disc.cy);
-    ctx.rotate(disc.angle);
-    ctx.scale(disc.rx, disc.ry);
-    const gradient = ctx.createRadialGradient(
-      0,
-      0,
-      PUNCH_FADE_INNER,
-      0,
-      0,
-      PUNCH_FADE_OUTER,
-    );
-    gradient.addColorStop(0, "rgba(0, 0, 0, 1)"); // fully remove space (globe shows)
-    gradient.addColorStop(1, "rgba(0, 0, 0, 0)"); // leave space intact beyond the limb
-    ctx.fillStyle = gradient;
-    ctx.beginPath();
-    ctx.arc(0, 0, PUNCH_FADE_OUTER, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  private drawSpaceBackground(alpha: number): void {
+  private drawSpaceBackground(): void {
     const ctx = this.spaceCtx;
     if (!this.spaceGradient) {
       const gradient = ctx.createRadialGradient(
@@ -703,88 +798,106 @@ class EffectsEngine {
         this.height / 2,
         Math.max(this.width, this.height) * 0.75,
       );
-      gradient.addColorStop(0, "#0c1b33");
-      gradient.addColorStop(1, "#081222");
+      const space = parseHex(this.settings.spaceColor, { r: 12, g: 27, b: 51 });
+      gradient.addColorStop(0, rgba(space, 1));
+      gradient.addColorStop(1, rgba(shadeRgb(space, -SPACE_EDGE_DARKEN), 1));
       this.spaceGradient = gradient;
     }
     ctx.save();
-    ctx.globalAlpha = alpha;
     ctx.fillStyle = this.spaceGradient;
     ctx.fillRect(0, 0, this.width, this.height);
     ctx.restore();
   }
 
-  private drawHalo(disc: GlobeEllipse, alpha: number): void {
+  private drawHalo(disc: GlobeCircle): void {
+    const { haloExtent, haloOpacity } = this.settings;
+    if (disc.radius < 5 || haloOpacity <= 0 || haloExtent <= 1) return;
     const ctx = this.haloCtx;
+    const base = parseHex(this.settings.haloColor);
+    const outerRadius = disc.radius * haloExtent;
+    // A steeply pitched globe can project a silhouette sample behind the
+    // horizon to a non-finite point — mapbox-gl does, at the pitches the Flight
+    // Simulator flies at — and the under-three-points fallback in
+    // getGeoglifyGlobeCircle projects without checking. `createRadialGradient`
+    // throws on a non-finite argument, which would take the whole render loop
+    // down with it, so skip the halo for that frame instead. `radius < 5` above
+    // does not catch it: every comparison with NaN is false.
+    if (!Number.isFinite(disc.x) || !Number.isFinite(disc.y) || !Number.isFinite(outerRadius))
+      return;
     ctx.save();
-    // Work in a normalized space where the silhouette is the unit circle: shift
-    // to the center, rotate to the ellipse axes, then scale by the semi-axes.
-    // A circular radial gradient and annulus drawn here map to an ellipse that
-    // hugs the globe at any pitch — the halo thickens along the major axis, as a
-    // real atmospheric rim does under perspective.
-    ctx.translate(disc.cx, disc.cy);
-    ctx.rotate(disc.angle);
-    ctx.scale(disc.rx, disc.ry);
-
-    // Start the glow just inside the limb (matching the punch-out feather) so the
-    // bright inner stops sit over the soft edge and blend onto the rim, leaving
-    // no gap between the globe and the glow.
     const gradient = ctx.createRadialGradient(
-      0,
-      0,
-      PUNCH_FADE_INNER,
-      0,
-      0,
-      HALO_RADIUS_SCALE,
+      disc.x,
+      disc.y,
+      disc.radius,
+      disc.x,
+      disc.y,
+      outerRadius,
     );
-    for (const [stop, color] of HALO_STOPS) {
-      gradient.addColorStop(stop, color);
+    for (const [stop, alpha, shade] of HALO_STOP_SHAPE) {
+      gradient.addColorStop(stop, rgba(shadeRgb(base, shade), alpha * haloOpacity));
     }
-    // The screen blend is applied via the canvas element's mix-blend-mode
-    // (set in createCanvas); here we just paint the gradient normally.
-    ctx.globalAlpha = alpha;
+    ctx.globalCompositeOperation = "screen";
     ctx.fillStyle = gradient;
-    // Paint only the annulus around the limb (outer ring CW, inner ring CCW
-    // cancels the winding in the hole — nonzero rule), so the rim glows without
-    // washing out the globe disc.
     ctx.beginPath();
-    ctx.arc(0, 0, HALO_RADIUS_SCALE, 0, Math.PI * 2, false);
-    ctx.arc(0, 0, PUNCH_FADE_INNER, 0, Math.PI * 2, true);
+    ctx.arc(disc.x, disc.y, outerRadius, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
 
-  private tick(): void {
+  private tick(timestamp: number): void {
     this.rafId = null;
     if (this.destroyed) return;
 
-    this.clear();
+    const nextFrameTime = nextEffectsFrameTime(timestamp, this.lastFrameTime);
+    if (nextFrameTime === null) {
+      this.start();
+      return;
+    }
+    const elapsed = Number.isFinite(this.lastFrameTime)
+      ? Math.min(nextFrameTime - this.lastFrameTime, EFFECTS_FRAME_MS * 2)
+      : EFFECTS_FRAME_MS;
+    this.lastFrameTime = nextFrameTime;
 
-    const alpha = isGlobeProjection(this.map) ? this.alphaForZoom() : 0;
-    if (alpha <= 0) {
-      // Faded out / not globe: idle without burning frames. A later move/zoom
-      // (handleMapChange) restarts the loop when the globe comes back.
+    if (!isGlobeProjection(this.map)) {
+      this.clear();
+      this.starsCtx.clearRect(0, 0, this.width, this.height);
+      this.spaceDirty = this.starsDirty = this.haloDirty = true;
+      this.comets = [];
+      this.stop();
+      // Not globe: idle without burning frames. A later move (handleMapChange)
+      // restarts the loop when the globe comes back.
       return;
     }
 
-    if (this.ellipseDirty) {
-      this.globeEllipse = getGlobeEllipse(this.map, this.lastLimbRadius);
-      if (this.globeEllipse) {
-        this.lastLimbRadius =
-          (this.globeEllipse.rx + this.globeEllipse.ry) / 2;
-      }
-      this.ellipseDirty = false;
+    if (this.spaceDirty) {
+      this.drawSpaceBackground();
+      this.spaceDirty = false;
     }
-    const disc = this.globeEllipse;
-    this.drawSpaceBackground(alpha);
-    this.drawStarfield(alpha);
-    this.updateAndDrawComets(alpha);
-    if (disc) {
-      this.punchOutGlobe(disc);
-      this.drawHalo(disc, alpha);
+    if (this.starsDirty) {
+      this.drawStarfield();
+      this.starsDirty = false;
+    }
+    if (this.comets.length > 0) {
+      this.cometCtx.clearRect(0, 0, this.width, this.height);
+      this.updateAndDrawComets(elapsed / EFFECTS_FRAME_MS);
+    }
+    // The atmospheric halo is Earth-only — other celestial bodies (Moon, Mars,
+    // Pluto, …) are airless or don't share Earth's blue glow, so we keep the
+    // space backdrop, starfield, and comets but skip the halo for them.
+    if (this.haloDirty) {
+      this.haloCtx.clearRect(0, 0, this.width, this.height);
+      if (getActiveEllipsoid().id === "earth") {
+        this.drawHalo(getGeoglifyGlobeCircle(this.map));
+      }
+      this.haloDirty = false;
     }
 
-    this.start();
+    if (this.comets.length > 0) this.start();
+    else {
+      this.lastFrameTime = -Infinity;
+      this.scheduleComet();
+      this.scheduleSkyRefresh();
+    }
   }
 }
 
@@ -795,21 +908,163 @@ class EffectsEngine {
  * manager via the project's `activePluginIds`, so no per-plugin project state
  * is needed here. On by default.
  */
-let engine: EffectsEngine | null = null;
+/** The scene state the globe engine overwrites, captured for restoration. */
+interface SavedSkyState {
+  skyBoxShow: boolean | undefined;
+  atmosphereShow: boolean | undefined;
+  hueShift: number;
+  saturationShift: number;
+  brightnessShift: number;
+  backgroundColor: unknown;
+}
+
+/**
+ * The globe engine: Cesium's own stars, atmosphere, and space backdrop, driven
+ * from the same settings as the 2D canvases. Nothing is painted, so there is
+ * no animation loop; {@link applySettings} writes the scene state and the
+ * globe draws it. {@link destroy} restores what it changed.
+ */
+class CesiumEffectsEngine {
+  private readonly saved: SavedSkyState;
+  private destroyed = false;
+
+  constructor(
+    private readonly globe: CesiumSceneHandle,
+    settings: EffectsSettings,
+  ) {
+    const { Cesium, scene } = globe;
+    this.saved = {
+      skyBoxShow: scene.skyBox?.show,
+      atmosphereShow: scene.skyAtmosphere?.show,
+      hueShift: scene.skyAtmosphere?.hueShift ?? 0,
+      saturationShift: scene.skyAtmosphere?.saturationShift ?? 0,
+      brightnessShift: scene.skyAtmosphere?.brightnessShift ?? 0,
+      backgroundColor: Cesium.Color.clone(scene.backgroundColor),
+    };
+    this.applySettings(settings);
+  }
+
+  /** Whether this engine drives `viewer`, so a reattach can skip an unchanged one. */
+  drives(viewer: unknown): boolean {
+    return viewer === this.globe.viewer;
+  }
+
+  private live(): boolean {
+    return !this.destroyed && !this.globe.viewer.isDestroyed();
+  }
+
+  applySettings(settings: EffectsSettings): void {
+    if (!this.live()) return;
+    const { Cesium, scene } = this.globe;
+    const shifts = cesiumAtmosphereShifts(settings);
+    if (scene.skyBox) scene.skyBox.show = true;
+    if (scene.skyAtmosphere) {
+      scene.skyAtmosphere.show = shifts.show;
+      scene.skyAtmosphere.hueShift = shifts.hueShift;
+      scene.skyAtmosphere.saturationShift = shifts.saturationShift;
+      scene.skyAtmosphere.brightnessShift = shifts.brightnessShift;
+    }
+    scene.backgroundColor = Cesium.Color.fromCssColorString(settings.spaceColor);
+    this.globe.requestRender();
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    if (this.globe.viewer.isDestroyed()) return;
+    const { scene } = this.globe;
+    const { saved } = this;
+    if (scene.skyBox && saved.skyBoxShow !== undefined) scene.skyBox.show = saved.skyBoxShow;
+    if (scene.skyAtmosphere) {
+      if (saved.atmosphereShow !== undefined) scene.skyAtmosphere.show = saved.atmosphereShow;
+      scene.skyAtmosphere.hueShift = saved.hueShift;
+      scene.skyAtmosphere.saturationShift = saved.saturationShift;
+      scene.skyAtmosphere.brightnessShift = saved.brightnessShift;
+    }
+    scene.backgroundColor = saved.backgroundColor as typeof scene.backgroundColor;
+    this.globe.requestRender();
+  }
+}
+
+/**
+ * The globe with the effects switched off: no stars, no atmosphere, a flat
+ * dark backdrop — the same bare look the 2D map has without the plugin.
+ *
+ * Cesium draws its sky box and atmosphere by default, so an *inactive* plugin
+ * has to switch them off explicitly or "off" would look identical to the
+ * default "on"; and because both engines are rebuilt on a renderer swap, this
+ * is applied whenever the host restores an inactive plugin, not only when the
+ * user toggles it off.
+ */
+function applyCesiumEffectsOff(globe: CesiumSceneHandle): void {
+  if (globe.viewer.isDestroyed()) return;
+  const { Cesium, scene } = globe;
+  if (scene.skyBox) scene.skyBox.show = false;
+  if (scene.skyAtmosphere) scene.skyAtmosphere.show = false;
+  scene.backgroundColor = Cesium.Color.fromCssColorString(DEFAULT_EFFECTS_SETTINGS.spaceColor);
+  globe.requestRender();
+}
+
+let engine: EffectsEngine | CesiumEffectsEngine | null = null;
+// Live appearance settings, shared by the engine and the Controls-menu UI.
+// Kept at module scope so they survive the engine being torn down and rebuilt
+// (map re-init, toggle off/on) and so applyProjectState can stage them before
+// the engine exists.
+let currentSettings: EffectsSettings = { ...DEFAULT_EFFECTS_SETTINGS };
+
+/** The primary globe, when the primary map is a Cesium globe. */
+function primaryGlobe(app: GeoLibreAppAPI): CesiumSceneHandle | null {
+  const globe = app.getCesiumScene?.() ?? null;
+  return globe?.primary ? globe : null;
+}
 
 function attachEngine(app: GeoLibreAppAPI): boolean {
-  const map = app.getMap?.();
-  if (!map) return false;
+  // Either 2D engine takes the overlay branch (the effects are DOM canvases
+  // positioned through `project`, which mapbox-gl shares); only a globe
+  // primary takes the Cesium one.
+  const map = getStyleMap(app);
+  const globe = map ? null : primaryGlobe(app);
+  const target = map ?? globe?.viewer ?? null;
+  if (!target) return false;
   // A map re-init hands back a different MapLibreMap instance; tear down the
   // engine bound to the old map (its canvases/listeners) before rebinding.
-  if (engine && engine.getMapInstance() !== map) detachEngine();
-  if (!engine) engine = new EffectsEngine(map);
+  if (engine && !engine.drives(target)) detachEngine();
+  if (!engine) {
+    engine = map
+      ? new EffectsEngine(map, currentSettings)
+      : new CesiumEffectsEngine(globe!, currentSettings);
+  }
   return true;
 }
 
-function detachEngine(): void {
+/** Current atmosphere appearance settings (a copy callers may freely mutate). */
+export function getEffectsSettings(): EffectsSettings {
+  return { ...currentSettings };
+}
+
+/**
+ * Update the atmosphere appearance and push it to the live engine if running.
+ * Input is normalized, so partial or out-of-range values are safe. Returns true
+ * when the settings actually changed (callers persist only on a real change).
+ */
+export function setEffectsSettings(next: Partial<EffectsSettings>): boolean {
+  const normalized = normalizeEffectsSettings(
+    { ...currentSettings, ...next },
+    DEFAULT_EFFECTS_SETTINGS,
+  );
+  if (effectsSettingsEqual(normalized, currentSettings)) return false;
+  currentSettings = normalized;
+  engine?.applySettings(currentSettings);
+  return true;
+}
+
+function detachEngine(app?: GeoLibreAppAPI): void {
   engine?.destroy();
   engine = null;
+  // On the globe "off" is a state to apply, not merely the absence of the
+  // engine (see applyCesiumEffectsOff).
+  const globe = app && !getStyleMap(app) ? primaryGlobe(app) : null;
+  if (globe) applyCesiumEffectsOff(globe);
 }
 
 /**
@@ -821,16 +1076,39 @@ function detachEngine(): void {
  * after restoring plugin state — mirroring `restoreRasterLayers` — to bridge
  * that gap. Idempotent: safe to call on every project load / map reinit.
  */
-export function restoreEffects(app: GeoLibreAppAPI, active: boolean): void {
+export function restoreEffects(app: GeoLibreAppAPI, active: boolean, settings?: unknown): void {
+  // Apply the project's saved appearance (or defaults when absent) before
+  // attaching. restoreProjectState only invokes applyProjectState when the
+  // project actually carries effects settings, so a project saved with the
+  // default look would otherwise inherit the previously open project's colors;
+  // resetting here keeps the in-memory appearance in step with what loaded.
+  const next = normalizeEffectsSettings(settings, DEFAULT_EFFECTS_SETTINGS);
+  if (!effectsSettingsEqual(next, currentSettings)) {
+    currentSettings = next;
+    engine?.applySettings(currentSettings);
+  }
   if (active) attachEngine(app);
-  else detachEngine();
+  else detachEngine(app);
 }
 
 export const maplibreEffectsPlugin: GeoLibrePlugin = {
-  id: EFFECTS_PLUGIN_ID,
-  name: "Atmosphere Effects",
-  version: "1.0.0",
-  activeByDefault: true,
+  ...builtInPluginProperties("maplibre-atmosphere-effects"),
+
   activate: (app: GeoLibreAppAPI) => attachEngine(app),
-  deactivate: (_app: GeoLibreAppAPI) => detachEngine(),
+  deactivate: (app: GeoLibreAppAPI) => detachEngine(app),
+  // Persist the appearance only when it differs from the defaults, so untouched
+  // projects don't carry an effects settings blob.
+  getProjectState: () =>
+    effectsSettingsEqual(currentSettings, DEFAULT_EFFECTS_SETTINGS)
+      ? undefined
+      : { ...currentSettings },
+  applyProjectState: (_app: GeoLibreAppAPI, state: unknown) => {
+    // A project without saved settings (state === undefined) resets to defaults,
+    // matching how applyProjectState is invoked with resetMissingSettings.
+    const next = normalizeEffectsSettings(state, DEFAULT_EFFECTS_SETTINGS);
+    if (effectsSettingsEqual(next, currentSettings)) return false;
+    currentSettings = next;
+    engine?.applySettings(currentSettings);
+    return true;
+  },
 };

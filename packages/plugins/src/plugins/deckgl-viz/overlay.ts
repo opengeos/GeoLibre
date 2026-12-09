@@ -1,39 +1,40 @@
-import { type GeoLibreLayer, useAppStore } from "@geolibre/core";
+import {
+  applyStoryLayerOpacity,
+  type GeoLibreLayer,
+  styleValue,
+  useAppStore,
+} from "@geolibre/core";
 import type { Layer } from "@deck.gl/core";
-import type { MapboxOverlay } from "@deck.gl/mapbox";
 import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../../types";
 import { ensureMercatorProjection } from "../map-projection-utils";
 import {
-  type DeckVizBuildContext,
-  getDeckVizLayerDef,
-} from "./registry";
+  ensureSharedDeckOverlay,
+  setSharedDeckLayers,
+  pickSharedDeckObject,
+} from "../shared-deck-overlay";
+import { isCesiumHost } from "../style-map";
+import { buildDiagramLayers, isDiagramLayer } from "./diagrams";
+import { buildElevation3dLayers, identifyElevation3dObject, isElevation3dLayer } from "./elevation";
+import { type DeckVizBuildContext, getDeckVizLayerDef } from "./registry";
 import { deckVizRows, isDeckVizLayer, readDeckVizConfig } from "./store-layer";
 
 /**
- * Owns the single deck.gl overlay that renders every Deck.gl Layer in the
- * store. Mirrors the store-subscription pattern of the raster overlay: the
- * store is the source of truth, this module rebuilds the overlay's layer list
+ * Renders every Deck.gl Layer in the store, plus ordinary vector layers whose
+ * style enables 3D Z-value rendering (see ./elevation.ts), into the shared
+ * interleaved deck overlay (../shared-deck-overlay.ts) under the "deckviz"
+ * source. The store is the source of truth: this module rebuilds its layer list
  * whenever the layer set, visibility, or opacity changes, and drives an
- * animation clock for animated layer types (Trips).
+ * animation clock for animated layer types (Trips). The shared overlay owns the
+ * single MapboxOverlay so these layers coexist with Google 3D Tiles and the COG
+ * raster overlay instead of clobbering deck.gl's per-map Deck (see #1149).
  */
 
 // Data-time units advanced per real second for animated layers.
 const ANIMATION_SPEED = 60;
 
-let overlay: MapboxOverlay | null = null;
-let overlayMounted = false;
 let storeUnsubscribe: (() => void) | null = null;
 let deckGL: GeoLibreDeckGL | null = null;
 let appRef: GeoLibreAppAPI | null = null;
-// The map the current overlay is bound to; on map re-init a new overlay is
-// created and re-attached, mirroring restoreDirections.
-let boundMap: unknown;
-
-// Bounds the lazy-mount retry so a restore that races map init still mounts
-// (the store subscription only fires on layer-set changes), without spinning
-// forever if the map never becomes ready.
-const MAX_MOUNT_RETRIES = 120;
-let mountRetries = 0;
 
 let rafHandle: number | null = null;
 // Signature of the current animated-layer set; when it changes the loop length
@@ -72,6 +73,19 @@ export function restoreDeckViz(app: GeoLibreAppAPI, active: boolean): void {
   void ensureDeckVizOverlay(app);
 }
 
+// 3D elevation layers own no MapLibre style layer, so the map's Identify asks
+// for them through this bridge, as it does for DuckDB layers.
+if (typeof window !== "undefined") {
+  (window as Window & { __GEOLIBRE_ELEVATION_3D__?: unknown }).__GEOLIBRE_ELEVATION_3D__ =
+    Object.freeze({
+      identifyLayerAtPoint: (layerId: string, point: { x: number; y: number }) => {
+        const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
+        if (!layer || !isElevation3dLayer(layer)) return null;
+        return identifyElevation3dObject(layer, pickSharedDeckObject(layerId, point)?.object);
+      },
+    });
+}
+
 // Serialises concurrent setup calls (plugin activate() and the shell's restore
 // hook can both fire before the first getDeckGL() resolves) so two overlays are
 // never created for the same map.
@@ -87,106 +101,187 @@ function ensureDeckVizOverlay(app: GeoLibreAppAPI): Promise<void> {
 
 async function runEnsureDeckVizOverlay(app: GeoLibreAppAPI): Promise<void> {
   appRef = app;
+  // CesiumLayerSync renders deckgl-viz and 3D-elevation layers natively on the
+  // Cesium globe; skip initializing deck.gl or subscribing to the store there.
+  if (isCesiumHost(app)) {
+    deactivateDeckViz(app);
+    return;
+  }
   if (!app.getDeckGL) return;
   deckGL ??= await app.getDeckGL();
 
-  const map = app.getMap?.() ?? null;
-  if (overlay && boundMap === map) {
-    // Already bound to this map; just refresh the rendered layers.
-    renderDeckVizLayers();
-    return;
-  }
-
-  // First attach, or the map was reinitialised (e.g. a projection/globe
-  // toggle). Drop the stale overlay before building a fresh one so its widget
-  // container cannot leak onto the new map.
-  if (overlay && overlayMounted) {
-    try {
-      app.removeMapControl(overlay);
-    } catch (error) {
-      // The old map may already be gone; surface anything unexpected.
-      console.debug("[GeoLibre] deckgl-viz: overlay cleanup", error);
-    }
-  }
-  boundMap = map;
-  overlay = new deckGL.mapbox.MapboxOverlay({ interleaved: false, layers: [] });
-  overlayMounted = false;
+  // The shared overlay owns the single interleaved MapboxOverlay and its map
+  // binding (including rebind on a globe/projection toggle); this module only
+  // supplies the "deckviz" layer list.
+  await ensureSharedDeckOverlay(app);
   storeUnsubscribe ??= useAppStore.subscribe((state, previous) => {
-    if (state.layers !== previous.layers) renderDeckVizLayers();
+    // Story playback fades layers outside the store's `layers` (see
+    // `ui.storymapLayerOpacity`), so those fades rebuild the overlay too.
+    if (
+      state.layers !== previous.layers ||
+      // 3D elevation layers draw their own selection highlight.
+      ((state.selectedLayerId !== previous.selectedLayerId ||
+        state.selectedFeatureId !== previous.selectedFeatureId ||
+        state.selectedFeatureIds !== previous.selectedFeatureIds) &&
+        state.layers.some(isElevation3dLayer)) ||
+      state.ui.storymapLayerOpacity !== previous.ui.storymapLayerOpacity ||
+      // ArcgisCanvas publishes its camera when the native view becomes stationary.
+      (appRef?.getArcgisView?.() &&
+        state.mapView !== previous.mapView &&
+        state.layers.some(isDiagramLayer))
+    ) {
+      renderDeckVizLayers();
+    }
   });
   renderDeckVizLayers();
 }
 
 /**
- * Tears down the overlay and store subscription. Store layers are left intact
- * so re-activation (or a project still holding them) re-renders.
+ * Tears down the store subscription and clears this module's contribution to
+ * the shared overlay. Store layers are left intact so re-activation (or a
+ * project still holding them) re-renders.
  *
- * @param app - The host application API.
+ * @param _app - The host application API (unused; the shared overlay owns the
+ *   MapboxOverlay lifecycle).
  */
-export function deactivateDeckViz(app: GeoLibreAppAPI): void {
+export function deactivateDeckViz(_app: GeoLibreAppAPI): void {
   storeUnsubscribe?.();
   storeUnsubscribe = null;
   stopAnimation();
-  overlay?.setProps({ layers: [] });
-  if (overlay && overlayMounted) {
-    app.removeMapControl(overlay);
-  }
-  overlay = null;
-  overlayMounted = false;
-  boundMap = undefined;
-  // Reset so a session that exhausted the retries can re-mount after
-  // reactivation.
-  mountRetries = 0;
+  syncViewListeners(null);
+  setSharedDeckLayers("deckviz", []);
+}
+
+// The map the diagram view listeners are attached to. Diagram layers with a
+// min-zoom or decluttering need a rebuild when the view settles (the deck
+// layer list itself is view-independent otherwise).
+type ViewListenerMap = {
+  on: (event: string, handler: () => void) => unknown;
+  off: (event: string, handler: () => void) => unknown;
+};
+let viewListenerMap: ViewListenerMap | null = null;
+const handleViewChange = (): void => renderDeckVizLayers();
+
+function syncViewListeners(target: ViewListenerMap | null): void {
+  if (viewListenerMap === target) return;
+  viewListenerMap?.off("zoomend", handleViewChange);
+  viewListenerMap?.off("moveend", handleViewChange);
+  viewListenerMap = target;
+  target?.on("zoomend", handleViewChange);
+  target?.on("moveend", handleViewChange);
 }
 
 function renderDeckVizLayers(): void {
-  if (!overlay || !deckGL || !appRef) return;
+  if (!deckGL || !appRef) return;
 
-  const vizLayers = useAppStore.getState().layers.filter(isDeckVizLayer);
+  const state = useAppStore.getState();
+  // Fold the active story presentation's fades into each layer's opacity so
+  // diagrams and 3D geometry follow a chapter like the MapLibre layers do
+  // (discussion #2326). Untouched layers keep their identity, so the
+  // FeatureCollection-keyed atlas/elevation caches still hit; with no fades
+  // recorded (the common case, including every animation frame outside a
+  // presentation) the store array is used as-is rather than copied.
+  const storyOpacity = state.ui.storymapLayerOpacity;
+  const storeLayers =
+    Object.keys(storyOpacity).length === 0
+      ? state.layers
+      : state.layers.map((layer) => applyStoryLayerOpacity(layer, storyOpacity));
+  // A hidden or fully faded layer has nothing to draw, so it is left out of
+  // every decision below: it must not keep the animation loop, the Mercator
+  // projection, or the diagram view listeners alive on its own.
+  const renderableLayers = storeLayers.filter((layer) => layer.visible && layer.opacity > 0);
+  const vizLayers = renderableLayers.filter(isDeckVizLayer);
+  const diagramLayers = renderableLayers.filter(isDiagramLayer);
+  const hasRenderableLayers =
+    vizLayers.length > 0 || diagramLayers.length > 0 || renderableLayers.some(isElevation3dLayer);
+
+  if (!hasRenderableLayers) {
+    setSharedDeckLayers("deckviz", []);
+    stopAnimation();
+    syncViewListeners(null);
+    return;
+  }
 
   // The deck.gl overlay renders in a Mercator viewport and does not align with
-  // MapLibre's globe projection, so force Mercator while deck layers are shown
-  // (same contract as the DuckDB deck overlay).
-  if (vizLayers.length > 0) {
-    ensureMercatorProjection(appRef.getMap?.());
-  }
-
-  // Mount lazily: the map must be ready for addMapControl to succeed. Retry on
-  // the next animation frame so a project restore that races map init does not
-  // depend on a later store change to mount.
-  if (!overlayMounted) {
-    if (vizLayers.length === 0) return;
-    // Add at top-left: MapboxOverlay's overlaid canvas is positioned `left:0`
-    // to fill the map, which only aligns when its control container is the
-    // left corner. The host's addControl otherwise defaults to top-right,
-    // pushing the canvas a full map-width to the right (off screen).
-    if (!appRef.addMapControl(overlay, "top-left")) {
-      if (mountRetries < MAX_MOUNT_RETRIES) {
-        mountRetries += 1;
-        requestAnimationFrame(() => renderDeckVizLayers());
-      }
-      return;
-    }
-    mountRetries = 0;
-    overlayMounted = true;
-  }
+  // either engine's globe projection, so force Mercator while deck layers are
+  // shown (same contract as the DuckDB deck overlay). `getMap` is MapLibre-only;
+  // on the Mapbox renderer the overlay is bound to the Mapbox map instead.
+  // ArcGIS hosts deck.gl itself; a null map skips the projection switch.
+  // engine-audit-allow: arcgis-null-map
+  const map = appRef.getMap?.() ?? appRef.getMapboxMap?.() ?? null;
+  ensureMercatorProjection(map);
 
   const contexts = vizLayers
-    .filter((layer) => layer.visible)
     .map((layer) => buildContext(layer))
     .filter((entry): entry is RenderEntry => entry !== null);
 
   const currentTime = updateAnimationClock(contexts);
+  const contextById = new Map(contexts.map((entry) => [entry.id, entry]));
 
+  // Diagram layers need the live view for their min-zoom gate and optional
+  // screen-space decluttering, and a rebuild when the view settles. Both
+  // Style Spec maps expose getZoom/project/on/off; ArcGIS exposes zoom/toScreen
+  // and uses the settled camera store subscription above.
+  const arcgis = appRef.getArcgisView?.();
+  const diagramOptions = {
+    zoom: map?.getZoom() ?? (arcgis ? state.mapView.zoom : undefined),
+    viewKey: arcgis ? JSON.stringify(state.mapView) : undefined,
+    project: map
+      ? (position: [number, number]) => map.project(position)
+      : arcgis
+        ? (position: [number, number]) =>
+            arcgis.toScreen({
+              type: "point",
+              x: position[0],
+              y: position[1],
+              spatialReference: { wkid: 4326 },
+            }) ?? { x: Number.NaN, y: Number.NaN }
+        : null,
+  };
+  syncViewListeners(
+    diagramLayers.some(
+      (layer) =>
+        styleValue(layer.style, "diagramMinZoom") > 0 ||
+        styleValue(layer.style, "diagramDeclutter"),
+    )
+      ? (map as ViewListenerMap | null)
+      : null,
+  );
+
+  // Walk the store order (first-is-top) so deck-viz layers, 3D Z-value vector
+  // layers, and feature diagrams interleave exactly as the Layers panel shows
+  // them.
   const deckLayers: Layer[] = [];
-  for (const entry of contexts) {
+  for (const layer of renderableLayers) {
+    const entry = contextById.get(layer.id);
     try {
-      deckLayers.push(
-        entry.def.build(deckGL, entry.id, {
-          ...entry.ctx,
-          currentTime,
-        }),
-      );
+      // Diagrams go first so the final reverse() puts them on top of the same
+      // layer's other deck rendering (e.g. its 3D Z-value geometry).
+      if (isDiagramLayer(layer)) {
+        deckLayers.push(...buildDiagramLayers(deckGL, layer, diagramOptions));
+      }
+      if (entry) {
+        deckLayers.push(
+          entry.def.build(deckGL, entry.id, {
+            ...entry.ctx,
+            currentTime,
+          }),
+        );
+      } else if (
+        // eslint-disable-next-line local/no-renderer-kind-checks -- the ArcGIS deck bridge cannot draw elevation layers
+        appRef.getMapRenderer?.() !== "arcgis" &&
+        isElevation3dLayer(layer)
+      ) {
+        const selectedIds =
+          layer.id !== state.selectedLayerId
+            ? []
+            : state.selectedFeatureIds.length > 0
+              ? state.selectedFeatureIds
+              : state.selectedFeatureId
+                ? [state.selectedFeatureId]
+                : [];
+        deckLayers.push(...buildElevation3dLayers(deckGL, layer, selectedIds));
+      }
     } catch (error) {
       console.warn("[GeoLibre] deckgl-viz: failed to build layer", error);
     }
@@ -195,7 +290,7 @@ function renderDeckVizLayers(): void {
   // Reverse so the topmost layer in the panel draws last (on top), matching the
   // store's first-is-top ordering.
   deckLayers.reverse();
-  overlay.setProps({ layers: deckLayers });
+  setSharedDeckLayers("deckviz", deckLayers);
 
   if (animationRange > 0) startAnimation();
   else stopAnimation();
@@ -229,9 +324,7 @@ function buildContext(layer: GeoLibreLayer): RenderEntry | null {
       : config.style.lineWidth,
   };
   const ctx: DeckVizBuildContext = {
-    rows: isGeoJson
-      ? undefined
-      : (deckVizRows(layer) as DeckVizBuildContext["rows"]),
+    rows: isGeoJson ? undefined : (deckVizRows(layer) as DeckVizBuildContext["rows"]),
     geojson: isGeoJson ? layer.geojson : undefined,
     fieldMapping: config.fieldMapping,
     style,

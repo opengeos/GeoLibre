@@ -1,12 +1,8 @@
-import {
-  DEFAULT_LAYER_STYLE,
-  type GeoLibreLayer,
-  useAppStore,
-} from "@geolibre/core";
-import {
+import { DEFAULT_LAYER_STYLE, type GeoLibreLayer, useAppStore } from "@geolibre/core";
+import type {
   PluginControl,
-  type PluginControlOptions,
-  type VisualizeOptions,
+  PluginControlOptions,
+  VisualizeOptions,
 } from "maplibre-gl-earth-engine";
 import type { GeoLibreAppAPI, GeoLibreMapControlPosition } from "../types";
 import {
@@ -66,10 +62,7 @@ function earthEngineOptions(): Omit<PluginControlOptions, "position"> {
     panelWidth: 420,
     // Evaluated when the control is first created (not at module load) so a
     // deep link or storage value present at open time is picked up.
-    projectId: projectValue(
-      importMetaEnv().VITE_GEE_PROJECT_ID,
-      STORAGE_PREFIX,
-    ),
+    projectId: projectValue(importMetaEnv().VITE_GEE_PROJECT_ID, STORAGE_PREFIX),
     storagePrefix: STORAGE_PREFIX,
     title: "Earth Engine",
   };
@@ -78,6 +71,11 @@ function earthEngineOptions(): Omit<PluginControlOptions, "position"> {
 let earthEngineControl: PluginControl | null = null;
 let earthEngineControlMounted = false;
 let earthEngineControlVisible = false;
+// Bumped by closeEarthEnginePanel so an open still awaiting the package import
+// does not mount the control after the panel was closed.
+let earthEngineOpenGeneration = 0;
+// True while an open is waiting for the package import, before the panel shows.
+let earthEngineOpenPending = false;
 let earthEngineStoreUnsubscribe: (() => void) | null = null;
 let syncingEarthEngineControlToStore = false;
 let syncingEarthEngineStoreToControl = false;
@@ -85,10 +83,25 @@ const earthEnginePanelListeners = new Set<() => void>();
 const syncedEarthEngineControls = new WeakSet<PluginControl>();
 
 export function openEarthEnginePanel(app: GeoLibreAppAPI): void {
-  void openStandaloneEarthEngineControl(app);
+  earthEngineOpenPending = true;
+  openStandaloneEarthEngineControl(app)
+    .catch((error: unknown) => {
+      // The control's package is fetched on first open; offline this can fail.
+      console.error("[GeoLibre] Failed to open the Earth Engine panel", error);
+      setEarthEngineControlVisible(false);
+    })
+    .finally(() => {
+      earthEngineOpenPending = false;
+    });
 }
 
 export function toggleEarthEnginePanel(app: GeoLibreAppAPI): void {
+  if (earthEngineOpenPending && !earthEngineControl) {
+    // A second press while the package is still loading cancels that open.
+    earthEngineOpenGeneration += 1;
+    earthEngineOpenPending = false;
+    return;
+  }
   if (earthEngineControlVisible) {
     hideEarthEngineControl(earthEngineControl);
     return;
@@ -97,6 +110,8 @@ export function toggleEarthEnginePanel(app: GeoLibreAppAPI): void {
 }
 
 export function closeEarthEnginePanel(app: GeoLibreAppAPI): void {
+  earthEngineOpenGeneration += 1;
+  earthEngineOpenPending = false;
   earthEngineStoreUnsubscribe?.();
   earthEngineStoreUnsubscribe = null;
   if (earthEngineControl && earthEngineControlMounted) {
@@ -116,17 +131,19 @@ export function subscribeEarthEnginePanel(listener: () => void): () => void {
   return () => earthEnginePanelListeners.delete(listener);
 }
 
-async function openStandaloneEarthEngineControl(
-  app: GeoLibreAppAPI,
-): Promise<boolean> {
-  earthEngineControl ??= new GeoLibreEarthEngineControl(earthEngineOptions());
+async function openStandaloneEarthEngineControl(app: GeoLibreAppAPI): Promise<boolean> {
+  if (!earthEngineControl) {
+    const generation = earthEngineOpenGeneration;
+    const EarthEngineControl = await loadEarthEngineControlClass();
+    // The panel was closed while the package loaded.
+    if (generation !== earthEngineOpenGeneration) return false;
+    // Another open may have created the control while the package loaded.
+    earthEngineControl ??= new EarthEngineControl(earthEngineOptions());
+  }
   wireEarthEngineLayerSync(earthEngineControl);
 
   if (!earthEngineControlMounted) {
-    const added = app.addMapControl(
-      earthEngineControl,
-      EARTH_ENGINE_CONTROL_POSITION,
-    );
+    const added = app.addMapControl(earthEngineControl, EARTH_ENGINE_CONTROL_POSITION);
     if (!added) {
       earthEngineControl = null;
       earthEngineControlMounted = false;
@@ -140,68 +157,89 @@ async function openStandaloneEarthEngineControl(
     showEarthEngineControl(earthEngineControl);
     earthEngineControl?.expand();
     wireEarthEngineCloseButton(earthEngineControl);
-    if (earthEngineControl)
-      syncEarthEngineControlLayersToStore(earthEngineControl);
+    if (earthEngineControl) syncEarthEngineControlLayersToStore(earthEngineControl);
   }, 0);
   preloadEarthEngineAuthLibrary();
   return true;
 }
 
-class GeoLibreEarthEngineControl extends PluginControl {
-  async authenticate(
-    projectId?: string,
-    oauthClientId?: string,
-  ): Promise<void> {
-    const isTauriAuth = shouldUseTauriEarthEngineOAuth();
-    if (isTauriAuth) {
-      const activeOAuthClientId = oauthClientIdValue(
-        oauthClientId || activeOAuthClientIdFromControl(this),
-      );
-      const existingToken = tokenFromControlOptions(this);
-      if (existingToken?.accessToken) {
+type EarthEngineControlClass = new (
+  options: Omit<PluginControlOptions, "position">,
+) => PluginControl;
+
+let earthEngineControlClass: Promise<EarthEngineControlClass> | null = null;
+
+/**
+ * Loads maplibre-gl-earth-engine and builds the GeoLibre control subclass.
+ *
+ * The package is about 1.7 MB, so it is imported only when the panel first
+ * opens rather than at app startup.
+ *
+ * @returns The GeoLibre Earth Engine control class.
+ */
+function loadEarthEngineControlClass(): Promise<EarthEngineControlClass> {
+  if (earthEngineControlClass) return earthEngineControlClass;
+  earthEngineControlClass = import("maplibre-gl-earth-engine").then(({ PluginControl }) => {
+    class GeoLibreEarthEngineControl extends PluginControl {
+      override async authenticate(projectId?: string, oauthClientId?: string): Promise<void> {
+        const isTauriAuth = shouldUseTauriEarthEngineOAuth();
+        if (isTauriAuth) {
+          const activeOAuthClientId = oauthClientIdValue(
+            oauthClientId || activeOAuthClientIdFromControl(this),
+          );
+          const existingToken = tokenFromControlOptions(this);
+          if (existingToken?.accessToken) {
+            try {
+              clearEarthEngineFunctionInfo();
+              await super.authenticate(projectId, activeOAuthClientId);
+            } finally {
+              await closeTauriOauthPopups();
+            }
+            return;
+          }
+
+          const token = await authenticateEarthEngine(activeOAuthClientId);
+          if (token?.accessToken) {
+            await closeTauriOauthPopups();
+            applyTokenToControlOptions(this, token);
+            try {
+              clearEarthEngineFunctionInfo();
+              await super.authenticate(projectId, activeOAuthClientId);
+            } finally {
+              await closeTauriOauthPopups();
+            }
+            return;
+          }
+        }
+
+        // The base implementation consumes options.accessToken when present
+        // (no second OAuth prompt) and still handles project ID persistence,
+        // ee.initialize, and status updates.
         try {
           clearEarthEngineFunctionInfo();
-          await super.authenticate(projectId, activeOAuthClientId);
+          await super.authenticate(projectId, oauthClientId);
         } finally {
-          await closeTauriOauthPopups();
+          if (isTauriAuth) await closeTauriOauthPopups();
         }
-        return;
       }
 
-      const token = await authenticateEarthEngine(activeOAuthClientId);
-      if (token?.accessToken) {
-        await closeTauriOauthPopups();
-        applyTokenToControlOptions(this, token);
-        try {
-          clearEarthEngineFunctionInfo();
-          await super.authenticate(projectId, activeOAuthClientId);
-        } finally {
-          await closeTauriOauthPopups();
-        }
-        return;
+      override async loadAsset(assetId: string, vis: VisualizeOptions): Promise<void> {
+        clearEarthEngineFunctionInfo();
+        await super.loadAsset(assetId, vis);
+      }
+
+      override async runScript(script: string, vis: VisualizeOptions): Promise<void> {
+        clearEarthEngineFunctionInfo();
+        await super.runScript(script, vis);
       }
     }
-
-    // The base implementation consumes options.accessToken when present
-    // (no second OAuth prompt) and still handles project ID persistence,
-    // ee.initialize, and status updates.
-    try {
-      clearEarthEngineFunctionInfo();
-      await super.authenticate(projectId, oauthClientId);
-    } finally {
-      if (isTauriAuth) await closeTauriOauthPopups();
-    }
-  }
-
-  async loadAsset(assetId: string, vis: VisualizeOptions): Promise<void> {
-    clearEarthEngineFunctionInfo();
-    await super.loadAsset(assetId, vis);
-  }
-
-  async runScript(script: string, vis: VisualizeOptions): Promise<void> {
-    clearEarthEngineFunctionInfo();
-    await super.runScript(script, vis);
-  }
+    return GeoLibreEarthEngineControl;
+  });
+  // Drop a failed load (e.g. offline) so the next open retries the import.
+  earthEngineControlClass.catch(() => {
+    earthEngineControlClass = null;
+  });
+  return earthEngineControlClass;
 }
 
 function activeOAuthClientIdFromControl(control: PluginControl): string {
@@ -214,9 +252,7 @@ function activeOAuthClientIdFromControl(control: PluginControl): string {
   );
 }
 
-function tokenFromControlOptions(
-  control: PluginControl,
-): TauriEarthEngineOAuthToken | null {
+function tokenFromControlOptions(control: PluginControl): TauriEarthEngineOAuthToken | null {
   const options = (control as unknown as EarthEngineControlInternals)._options;
   if (!options?.accessToken) return null;
 
@@ -261,8 +297,7 @@ function wireEarthEngineLayerSync(control: PluginControl): void {
     };
   }
 
-  const originalApplyLayerVisibility =
-    methods._applyLayerVisibility?.bind(control);
+  const originalApplyLayerVisibility = methods._applyLayerVisibility?.bind(control);
   if (originalApplyLayerVisibility) {
     methods._applyLayerVisibility = (layer) => {
       originalApplyLayerVisibility(layer);
@@ -348,9 +383,7 @@ function syncEarthEngineControlLayersToStore(control: PluginControl): void {
 
     for (const controlLayer of controlLayers) {
       const layer = createEarthEngineStoreLayer(controlLayer);
-      const existing = useAppStore
-        .getState()
-        .layers.find((current) => current.id === layer.id);
+      const existing = useAppStore.getState().layers.find((current) => current.id === layer.id);
 
       if (existing) {
         if (
@@ -378,9 +411,7 @@ function syncEarthEngineControlLayersToStore(control: PluginControl): void {
   }
 }
 
-function createEarthEngineStoreLayer(
-  controlLayer: EarthEngineLoadedLayer,
-): GeoLibreLayer {
+function createEarthEngineStoreLayer(controlLayer: EarthEngineLoadedLayer): GeoLibreLayer {
   return {
     id: controlLayer.id,
     name: controlLayer.name,
@@ -418,26 +449,16 @@ function isEarthEngineStoreLayer(layer: GeoLibreLayer): boolean {
   );
 }
 
-function earthEngineControlLayers(
-  control: PluginControl,
-): EarthEngineLoadedLayer[] {
+function earthEngineControlLayers(control: PluginControl): EarthEngineLoadedLayer[] {
   const layers = (control as unknown as EarthEngineControlInternals)._layers;
   return Array.isArray(layers) ? layers : [];
 }
 
-function removeEarthEngineControlLayer(
-  control: PluginControl,
-  layerId: string,
-): void {
-  (control as unknown as EarthEngineControlMethods)._removeManagedLayer?.(
-    layerId,
-  );
+function removeEarthEngineControlLayer(control: PluginControl, layerId: string): void {
+  (control as unknown as EarthEngineControlMethods)._removeManagedLayer?.(layerId);
 }
 
-function applyEarthEngineLayerOpacity(
-  control: PluginControl,
-  layer: EarthEngineLoadedLayer,
-): void {
+function applyEarthEngineLayerOpacity(control: PluginControl, layer: EarthEngineLoadedLayer): void {
   (control as unknown as EarthEngineControlMethods)._applyLayerOpacity?.(layer);
 }
 
@@ -445,9 +466,7 @@ function applyEarthEngineLayerVisibility(
   control: PluginControl,
   layer: EarthEngineLoadedLayer,
 ): void {
-  (control as unknown as EarthEngineControlMethods)._applyLayerVisibility?.(
-    layer,
-  );
+  (control as unknown as EarthEngineControlMethods)._applyLayerVisibility?.(layer);
 }
 
 function renderEarthEngineLayersList(control: PluginControl): void {
@@ -457,9 +476,7 @@ function renderEarthEngineLayersList(control: PluginControl): void {
 function wireEarthEngineCloseButton(control: PluginControl | null): void {
   const panel = earthEnginePanelElement(control);
   applyEarthEnginePanelClass(panel);
-  const closeButton = panel?.querySelector<HTMLElement>(
-    ".plugin-control-close",
-  );
+  const closeButton = panel?.querySelector<HTMLElement>(".plugin-control-close");
   if (!closeButton || closeButton.dataset.geolibreCloseWired === "true") {
     return;
   }
@@ -489,15 +506,11 @@ function applyEarthEnginePanelClass(panel: HTMLElement | undefined): void {
   panel?.classList.add(EARTH_ENGINE_PANEL_CLASS);
 }
 
-function earthEngineContainerElement(
-  control: PluginControl | null,
-): HTMLElement | undefined {
+function earthEngineContainerElement(control: PluginControl | null): HTMLElement | undefined {
   return (control as unknown as EarthEngineControlInternals | null)?._container;
 }
 
-function earthEnginePanelElement(
-  control: PluginControl | null,
-): HTMLElement | undefined {
+function earthEnginePanelElement(control: PluginControl | null): HTMLElement | undefined {
   return (control as unknown as EarthEngineControlInternals | null)?._panel;
 }
 

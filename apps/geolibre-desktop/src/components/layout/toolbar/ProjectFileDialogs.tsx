@@ -1,0 +1,512 @@
+import { useAppStore } from "@geolibre/core";
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  Label,
+} from "@geolibre/ui";
+import { Loader2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { TFunction } from "i18next";
+import { useTranslation } from "react-i18next";
+import type {
+  RemoteSharedProjectTarget,
+  ProjectFileActions,
+} from "../../../hooks/useProjectFileActions";
+import {
+  fetchSharedProjectVersions,
+  shareHostLabel,
+  ShareUploadError,
+  type SharedProjectVersion,
+} from "../../../lib/share-geolibre";
+import {
+  resolveShareRequestToken,
+  ShareOAuthError,
+  shareOAuthErrorKey,
+  supportsShareOAuth,
+} from "../../../lib/share-oauth";
+import { RemoteSignInDialog } from "./RemoteSignInDialog";
+import { SaveTemplateDialog } from "../SaveTemplateDialog";
+import { EmbedVectorDataDialog } from "./EmbedVectorDataDialog";
+import { ArcgisImportReportDialog } from "./ArcgisImportReportDialog";
+import { QgisImportReportDialog } from "./QgisImportReportDialog";
+import { SaveLayerEditsDialog } from "./SaveLayerEditsDialog";
+
+interface ProjectFileDialogsProps {
+  projectFiles: ProjectFileActions;
+}
+
+/** The project-file dialogs: the save-before-close prompt, Open-from-URL, the error dialog, the save-name prompt, and the env-var strip prompt. */
+export function ProjectFileDialogs({ projectFiles }: ProjectFileDialogsProps) {
+  const { t } = useTranslation();
+
+  // The save-name prompt is cleared to null synchronously on submit/cancel,
+  // before the dialog's exit animation finishes. Keep the last non-null copy so
+  // its title/label text stays put through the close transition instead of
+  // flashing blank.
+  const lastSaveNamePrompt = useRef<typeof projectFiles.saveNamePrompt>(null);
+  if (projectFiles.saveNamePrompt) {
+    lastSaveNamePrompt.current = projectFiles.saveNamePrompt;
+  }
+  const saveNameLabels = projectFiles.saveNamePrompt ?? lastSaveNamePrompt.current;
+
+  return (
+    <>
+      <Dialog
+        open={projectFiles.droppedProjectPrompt !== null}
+        onOpenChange={(open: boolean) => {
+          if (!open) void projectFiles.resolveDroppedProjectPrompt("cancel");
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{t("toolbar.fileDrop.savePromptTitle")}</DialogTitle>
+            <DialogDescription>{t("toolbar.fileDrop.savePromptDescription")}</DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              disabled={projectFiles.droppedProjectSaving}
+              onClick={() => void projectFiles.resolveDroppedProjectPrompt("cancel")}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={projectFiles.droppedProjectSaving}
+              onClick={() => void projectFiles.resolveDroppedProjectPrompt("discard")}
+            >
+              {t("newProject.doNotSave")}
+            </Button>
+            <Button
+              disabled={projectFiles.droppedProjectSaving}
+              onClick={() => void projectFiles.resolveDroppedProjectPrompt("save")}
+            >
+              {t("common.save")}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={projectFiles.windowClosePromptOpen}
+        onOpenChange={(open: boolean) => {
+          if (!open) void projectFiles.resolveWindowClosePrompt("cancel");
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{t("toolbar.windowClose.savePromptTitle")}</DialogTitle>
+            <DialogDescription>{t("toolbar.windowClose.savePromptDescription")}</DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              disabled={projectFiles.windowCloseSaving}
+              onClick={() => void projectFiles.resolveWindowClosePrompt("cancel")}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={projectFiles.windowCloseSaving}
+              onClick={() => void projectFiles.resolveWindowClosePrompt("discard")}
+            >
+              {t("newProject.doNotSave")}
+            </Button>
+            <Button
+              disabled={projectFiles.windowCloseSaving}
+              onClick={() => void projectFiles.resolveWindowClosePrompt("save")}
+            >
+              {t("common.save")}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={projectFiles.projectUrlDialogOpen}
+        onOpenChange={projectFiles.handleProjectUrlDialogOpenChange}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{t("toolbar.item.openProjectFromUrl")}</DialogTitle>
+            <DialogDescription>{t("toolbar.item.openProjectFromUrlDesc")}</DialogDescription>
+          </DialogHeader>
+          <form className="space-y-4" onSubmit={projectFiles.handleOpenFromUrl}>
+            <div className="space-y-2">
+              <Label htmlFor="project-url">{t("toolbar.item.projectUrl")}</Label>
+              <Input
+                id="project-url"
+                placeholder="https://example.com/project.geolibre.json"
+                value={projectFiles.projectUrl}
+                onChange={(event) => {
+                  projectFiles.setProjectUrl(event.target.value);
+                  projectFiles.setProjectUrlError(null);
+                }}
+              />
+              {projectFiles.projectUrlError ? (
+                <p className="text-xs text-destructive">{projectFiles.projectUrlError}</p>
+              ) : null}
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => projectFiles.setProjectUrlDialogOpen(false)}
+              >
+                {t("common.cancel")}
+              </Button>
+              <Button type="submit" disabled={projectFiles.projectUrlLoading}>
+                {projectFiles.projectUrlLoading
+                  ? t("toolbar.item.opening")
+                  : t("toolbar.item.open")}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={projectFiles.arcgisMapPrompt !== null}
+        onOpenChange={(open: boolean) => {
+          if (!open) projectFiles.settleArcgisMapPrompt(null);
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{t("toolbar.item.arcgisChooseMapTitle")}</DialogTitle>
+            <DialogDescription>
+              {t("toolbar.item.arcgisChooseMapDescription", {
+                fileName: projectFiles.arcgisMapPrompt?.fileName ?? "",
+              })}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex max-h-72 flex-col gap-2 overflow-y-auto">
+            {projectFiles.arcgisMapPrompt?.maps.map((map) => (
+              <Button
+                key={map.index}
+                variant="outline"
+                className="justify-start"
+                onClick={() => projectFiles.settleArcgisMapPrompt(map.index)}
+              >
+                {map.name || t("toolbar.item.arcgisUnnamedMap", { number: map.index + 1 })}
+              </Button>
+            ))}
+          </div>
+          <div className="flex justify-end">
+            <Button variant="outline" onClick={() => projectFiles.settleArcgisMapPrompt(null)}>
+              {t("common.cancel")}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <ArcgisImportReportDialog report={projectFiles.arcgisImportReport} />
+      <Dialog
+        open={projectFiles.actionError !== null}
+        onOpenChange={(open: boolean) => {
+          if (!open) projectFiles.setActionError(null);
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{t("toolbar.item.somethingWentWrong")}</DialogTitle>
+            <DialogDescription>{projectFiles.actionError}</DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end">
+            <Button onClick={() => projectFiles.setActionError(null)}>
+              {t("toolbar.item.dismiss")}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <SharedProjectVersionsDialog
+        target={projectFiles.remoteSaveWarning}
+        onClose={projectFiles.clearRemoteSaveWarning}
+        onOpenVersion={(rawUrl, token) =>
+          projectFiles.openProjectFromShareUrl(rawUrl, { authToken: token, asCopy: true })
+        }
+      />
+      <QgisImportReportDialog projectFiles={projectFiles} />
+      <Dialog
+        open={projectFiles.layerStyleImportResult !== null}
+        onOpenChange={(open: boolean) => {
+          if (!open) projectFiles.setLayerStyleImportResult(null);
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{t("toolbar.item.layerStylesImported")}</DialogTitle>
+            <DialogDescription>
+              {t("toolbar.item.layerStylesImportedSummary", {
+                count: projectFiles.layerStyleImportResult?.restyled.length ?? 0,
+                file: projectFiles.layerStyleImportResult?.fileName ?? "",
+              })}
+            </DialogDescription>
+          </DialogHeader>
+          {(projectFiles.layerStyleImportResult?.restyled.length ?? 0) > 0 && (
+            <ul className="max-h-40 list-disc space-y-1 overflow-y-auto ps-5 text-sm">
+              {projectFiles.layerStyleImportResult?.restyled.map((name, index) => (
+                <li key={`${index}-${name}`}>{name}</li>
+              ))}
+            </ul>
+          )}
+          {(projectFiles.layerStyleImportResult?.unused.length ?? 0) > 0 && (
+            <div className="space-y-1">
+              <p className="text-sm text-muted-foreground">
+                {t("toolbar.item.layerStylesUnused", {
+                  count: projectFiles.layerStyleImportResult?.unused.length ?? 0,
+                })}
+              </p>
+              <ul className="max-h-32 list-disc space-y-1 overflow-y-auto ps-5 text-sm text-muted-foreground">
+                {projectFiles.layerStyleImportResult?.unused.map((name) => (
+                  <li key={name}>{name}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div className="flex justify-end">
+            <Button onClick={() => projectFiles.setLayerStyleImportResult(null)}>
+              {t("common.ok")}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={projectFiles.saveNamePrompt !== null}
+        onOpenChange={(open: boolean) => {
+          if (!open) projectFiles.cancelSaveNamePrompt();
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{saveNameLabels?.title}</DialogTitle>
+            <DialogDescription>{saveNameLabels?.description}</DialogDescription>
+          </DialogHeader>
+          <form className="space-y-4" onSubmit={projectFiles.submitSaveNamePrompt}>
+            <div className="space-y-2">
+              <Label htmlFor="save-project-name">{saveNameLabels?.label}</Label>
+              <Input
+                id="save-project-name"
+                autoFocus
+                placeholder={saveNameLabels?.placeholder}
+                value={projectFiles.saveNameInput}
+                onChange={(event) => projectFiles.setSaveNameInput(event.target.value)}
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => projectFiles.cancelSaveNamePrompt()}
+              >
+                {t("common.cancel")}
+              </Button>
+              <Button type="submit" disabled={!projectFiles.saveNameInput.trim()}>
+                {t("common.save")}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+      <RemoteSignInDialog
+        prompt={projectFiles.remoteSignInPrompt}
+        onSettle={projectFiles.settleRemoteSignInPrompt}
+      />
+      <Dialog
+        open={projectFiles.credentialStripPrompt !== null}
+        onOpenChange={(open: boolean) => {
+          if (!open) projectFiles.resolveCredentialStripPrompt("cancel");
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{t("settings.env.stripPromptTitle")}</DialogTitle>
+            <DialogDescription>
+              {t("settings.env.stripPromptDesc", {
+                count: projectFiles.credentialStripPrompt?.count ?? 0,
+              })}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              onClick={() => projectFiles.resolveCredentialStripPrompt("cancel")}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => projectFiles.resolveCredentialStripPrompt("keep")}
+            >
+              {t("settings.env.keepButton")}
+            </Button>
+            <Button onClick={() => projectFiles.resolveCredentialStripPrompt("strip")}>
+              {t("settings.env.stripButton")}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <EmbedVectorDataDialog
+        prompt={projectFiles.embedVectorDataPrompt}
+        exportingEditedCopiesZip={projectFiles.exportingEditedCopiesZip}
+        onResolve={projectFiles.resolveEmbedVectorDataPrompt}
+        onExportEditedCopiesZip={projectFiles.handleExportEditedCopiesZip}
+      />
+      <SaveLayerEditsDialog
+        open={projectFiles.saveLayerEditsDialogOpen}
+        onOpenChange={projectFiles.setSaveLayerEditsDialogOpen}
+        onSaveSelected={projectFiles.handleSaveSelectedLayerEdits}
+        onExportGeojsonZip={projectFiles.handleExportGeojsonZip}
+        onSaveCopiesToFolder={projectFiles.handleSaveLayerCopiesToFolder}
+      />
+      <SaveTemplateDialog
+        open={projectFiles.saveTemplateDialogOpen}
+        onOpenChange={projectFiles.setSaveTemplateDialogOpen}
+        getProject={() => {
+          const { project } = projectFiles.buildCurrentProject();
+          const currentName = useAppStore.getState().projectName;
+          return { project, defaultProjectName: currentName };
+        }}
+      />
+    </>
+  );
+}
+
+/** Credential failures read as sign-in guidance rather than a raw code. */
+function historyErrorMessage(caught: unknown, t: TFunction): string {
+  if (caught instanceof ShareOAuthError) return t(shareOAuthErrorKey(caught.code));
+  if (caught instanceof ShareUploadError && caught.code === "unauthorized") {
+    return t(
+      supportsShareOAuth() ? "gallery.errorUnauthorizedOAuth" : "gallery.errorUnauthorized",
+      { shareHost: shareHostLabel() },
+    );
+  }
+  return caught instanceof Error ? caught.message : t("toolbar.item.serverHistoryError");
+}
+
+function SharedProjectVersionsDialog({
+  target,
+  onClose,
+  onOpenVersion,
+}: {
+  target: RemoteSharedProjectTarget | null;
+  onClose: () => void;
+  /** Resolves false when nothing was loaded (the user kept pending attribute drafts). */
+  onOpenVersion: (rawUrl: string, token: string) => Promise<boolean | void>;
+}) {
+  const { t } = useTranslation();
+  const [versions, setVersions] = useState<SharedProjectVersion[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+
+  const handleClose = () => {
+    setShowHistory(false);
+    onClose();
+  };
+
+  useEffect(() => {
+    if (!target || !showHistory) return;
+    const controller = new AbortController();
+    setVersions([]);
+    setError(null);
+    setLoading(true);
+    // OAuth access token when signed in, else the personal-token fallback.
+    void resolveShareRequestToken(target.token, target.baseUrl)
+      .then((token) =>
+        fetchSharedProjectVersions({
+          token,
+          projectId: target.id,
+          baseUrl: target.baseUrl,
+          signal: controller.signal,
+        }),
+      )
+      .then((items) => {
+        if (!controller.signal.aborted) setVersions(items);
+      })
+      .catch((caught) => {
+        if (!controller.signal.aborted) setError(historyErrorMessage(caught, t));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [target, showHistory, t]);
+
+  return (
+    <Dialog open={target !== null} onOpenChange={(open: boolean) => !open && handleClose()}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>
+            {t(
+              showHistory
+                ? "toolbar.item.serverHistoryTitle"
+                : "toolbar.item.sharedSaveWarningTitle",
+            )}
+          </DialogTitle>
+          <DialogDescription>
+            {t(
+              showHistory
+                ? "toolbar.item.serverHistoryDescription"
+                : "toolbar.item.sharedSaveWarningDescription",
+            )}
+          </DialogDescription>
+        </DialogHeader>
+        {!showHistory ? null : loading ? (
+          <p className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            {t("toolbar.item.loadingServerHistory")}
+          </p>
+        ) : error ? (
+          <p className="text-sm text-destructive">{error}</p>
+        ) : versions.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{t("toolbar.item.emptyServerHistory")}</p>
+        ) : (
+          <ul className="max-h-72 divide-y overflow-y-auto rounded-md border">
+            {versions.map((version) => (
+              <li key={version.number} className="flex items-center gap-3 p-3 text-sm">
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium">
+                    {t("toolbar.item.serverVersion", { version: version.number })}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {version.createdAt
+                      ? new Date(version.createdAt).toLocaleString()
+                      : t("toolbar.item.serverVersionDateUnknown")}
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    if (!target) return;
+                    void resolveShareRequestToken(target.token, target.baseUrl)
+                      .then((token) => onOpenVersion(version.rawUrl, token))
+                      .then((loaded) => {
+                        if (loaded !== false) handleClose();
+                      })
+                      .catch((caught) => setError(historyErrorMessage(caught, t)));
+                  }}
+                >
+                  {t("gallery.openCopy")}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button variant={showHistory ? "default" : "outline"} onClick={handleClose}>
+            {t("toolbar.item.dismiss")}
+          </Button>
+          {!showHistory ? (
+            <Button onClick={() => setShowHistory(true)}>
+              {t("toolbar.item.openServerHistory")}
+            </Button>
+          ) : null}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

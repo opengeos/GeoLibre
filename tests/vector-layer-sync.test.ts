@@ -2,12 +2,26 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
   DEFAULT_LAYER_STYLE,
+  createEmptyProject,
+  projectFromStore,
   type GeoLibreLayer,
   useAppStore,
 } from "@geolibre/core";
-import type { VectorLayerInfo, VectorLayerStyle } from "maplibre-gl-vector";
+import type {
+  VectorControl,
+  VectorLayerInfo,
+  VectorLayerOptions,
+  VectorLayerStyle,
+} from "maplibre-gl-vector";
+import { embedEditedGeometry } from "../apps/geolibre-desktop/src/lib/edited-geometry-save";
+import {
+  preserveUnsavedVectorLayers,
+  replayVectorLayer,
+} from "../packages/plugins/src/plugins/maplibre-vector";
+import { STAC_ASSET_ACCESS_METADATA_KEY } from "../packages/plugins/src/plugins/stac-signing";
 import {
   createVectorStoreLayer,
+  isEmbeddableLocalVectorLayer,
   isVectorControlStoreLayer,
   removeVectorStoreLayers,
   resetVectorStoreSyncSuspension,
@@ -60,10 +74,7 @@ function vectorInfo(patch: Partial<VectorLayerInfo> = {}): VectorLayerInfo {
  * getState is a static snapshot of options.collapsed: tests exercising
  * event-driven expand/collapse transitions need a stateful fake instead.
  */
-function fakeControl(
-  infos: VectorLayerInfo[] = [],
-  options: { collapsed?: boolean } = {},
-) {
+function fakeControl(infos: VectorLayerInfo[] = [], options: { collapsed?: boolean } = {}) {
   const calls: { method: string; args: unknown[] }[] = [];
   const control: VectorSyncableControl = {
     getState: () => ({ collapsed: options.collapsed ?? true }),
@@ -73,8 +84,7 @@ function fakeControl(
       calls.push({ method: "setLayerOpacity", args: [id, opacity] }),
     setLayerVisibility: (id, visible) =>
       calls.push({ method: "setLayerVisibility", args: [id, visible] }),
-    setLayerStyle: (id, style) =>
-      calls.push({ method: "setLayerStyle", args: [id, style] }),
+    setLayerStyle: (id, style) => calls.push({ method: "setLayerStyle", args: [id, style] }),
   };
   return { control, calls };
 }
@@ -92,11 +102,94 @@ function otherStoreLayer(id = "unrelated"): GeoLibreLayer {
   };
 }
 
+describe("isEmbeddableLocalVectorLayer", () => {
+  it("flags a browser-picked local file (no URL, no reload path)", () => {
+    const layer = createVectorStoreLayer(
+      vectorInfo({ source: { kind: "file", fileName: "local.gpkg" } }),
+    );
+    assert.equal(isEmbeddableLocalVectorLayer(layer), true);
+  });
+
+  it("excludes a URL-backed layer", () => {
+    const layer = createVectorStoreLayer(vectorInfo());
+    assert.equal(isEmbeddableLocalVectorLayer(layer), false);
+  });
+
+  it("includes a desktop path-backed layer (so a shared copy keeps its data)", () => {
+    const layer = createVectorStoreLayer(
+      vectorInfo({
+        source: {
+          kind: "file",
+          fileName: "countries.gpkg",
+          path: "/home/user/countries.gpkg",
+        },
+      }),
+    );
+    // It can reload from its path on the same machine, but an embedded/shared
+    // copy still needs its data for a machine that lacks the file.
+    assert.equal(isEmbeddableLocalVectorLayer(layer), true);
+  });
+
+  it("excludes a non-vector-control layer", () => {
+    const layer = createVectorStoreLayer(
+      vectorInfo({ source: { kind: "file", fileName: "local.gpkg" } }),
+    );
+    const plainLayer = { ...layer, metadata: {} };
+    assert.equal(isEmbeddableLocalVectorLayer(plainLayer), false);
+  });
+});
+
+describe("preserveUnsavedVectorLayers", () => {
+  afterEach(() => useAppStore.setState({ layers: [] }));
+
+  it("reads a browser-picked layer out of the departing control and skips the rest", async () => {
+    const collection = { type: "FeatureCollection" as const, features: [] };
+    const infos = [
+      vectorInfo({ id: "picked", source: { kind: "file", fileName: "picked.gpkg" } }),
+      vectorInfo({
+        id: "streamed",
+        source: { kind: "file", fileName: "streamed.parquet" },
+        ingestMode: "stream",
+      }),
+      vectorInfo({
+        id: "on-disk",
+        source: { kind: "file", fileName: "disk.gpkg", path: "/home/user/disk.gpkg" },
+      }),
+      vectorInfo({ id: "remote" }),
+    ];
+    useAppStore.setState({
+      layers: [
+        ...infos.map((info) => createVectorStoreLayer(info)),
+        {
+          ...createVectorStoreLayer(
+            vectorInfo({ id: "embedded", source: { kind: "file", fileName: "e.gpkg" } }),
+          ),
+          geojson: collection,
+        },
+        otherStoreLayer(),
+      ],
+    });
+    const read: string[] = [];
+    await preserveUnsavedVectorLayers({
+      getLayer: (id) => infos.find((info) => info.id === id),
+      getLayerGeoJSON: async (id) => {
+        read.push(id);
+        return collection;
+      },
+    });
+    assert.deepEqual(read, ["picked"]);
+    const byId = new Map(useAppStore.getState().layers.map((layer) => [layer.id, layer]));
+    assert.equal(byId.get("picked")?.geojson, collection);
+    assert.equal(byId.get("streamed")?.geojson, undefined);
+    assert.equal(byId.get("on-disk")?.geojson, undefined);
+    assert.equal(byId.get("remote")?.geojson, undefined);
+    assert.equal(byId.get("embedded")?.geojson, collection);
+  });
+});
+
 describe("createVectorStoreLayer", () => {
   it("mirrors a URL layer as an external custom layer", () => {
-    const layer = createVectorStoreLayer(
-      vectorInfo({ opacity: 0.5, visible: false }),
-    );
+    const layer = createVectorStoreLayer(vectorInfo({ opacity: 0.5, visible: false }));
 
     assert.equal(layer.id, "vector-1");
     assert.equal(layer.name, "countries");
@@ -107,16 +200,15 @@ describe("createVectorStoreLayer", () => {
     assert.equal(layer.sourcePath, "https://example.com/countries.geojson");
     assert.equal(layer.metadata.externalNativeLayer, true);
     assert.equal(layer.metadata.customLayerType, "fill");
-    assert.equal(layer.metadata.identifiable, false);
+    // Identify (and so the Style panel's Popup design) owns feature inspection
+    // for these layers; the control's own attribute popup is off by default.
+    assert.equal(layer.metadata.identifiable, true);
     assert.equal(layer.metadata.panelCollapsed, true);
     assert.equal(layer.metadata.sourceKind, "maplibre-gl-vector");
     assert.equal(layer.metadata.vectorSource, "url");
     assert.equal(layer.metadata.featureCount, 258);
     // layer-sync orders these real MapLibre style layers directly.
-    assert.deepEqual(layer.metadata.nativeLayerIds, [
-      "vector-1-fill",
-      "vector-1-outline",
-    ]);
+    assert.deepEqual(layer.metadata.nativeLayerIds, ["vector-1-fill", "vector-1-outline"]);
     assert.deepEqual(layer.metadata.sourceIds, ["vector-1-source"]);
     // fitLayer falls back to metadata.bounds for zoom-to-layer.
     assert.deepEqual(layer.metadata.bounds, [-180, -90, 180, 90]);
@@ -124,11 +216,8 @@ describe("createVectorStoreLayer", () => {
   });
 
   it("maps geometry categories onto custom layer types", () => {
-    const typeFor = (
-      geometryType: VectorLayerInfo["geometryType"],
-    ): unknown =>
-      createVectorStoreLayer(vectorInfo({ geometryType })).metadata
-        .customLayerType;
+    const typeFor = (geometryType: VectorLayerInfo["geometryType"]): unknown =>
+      createVectorStoreLayer(vectorInfo({ geometryType })).metadata.customLayerType;
 
     assert.equal(typeFor("point"), "circle");
     assert.equal(typeFor("line"), "line");
@@ -149,8 +238,27 @@ describe("createVectorStoreLayer", () => {
     assert.equal(layer.source.url, undefined);
     assert.equal(layer.sourcePath, "local.gpkg");
     assert.equal(layer.metadata.vectorSource, "file");
+    assert.equal("localFileReloadable" in layer.metadata, false);
     assert.equal("bounds" in layer.metadata, false);
     assert.equal("featureCount" in layer.metadata, false);
+  });
+
+  it("persists a desktop file's absolute path and marks it reloadable", () => {
+    const layer = createVectorStoreLayer(
+      vectorInfo({
+        source: {
+          kind: "file",
+          fileName: "countries.gpkg",
+          path: "/home/user/data/countries.gpkg",
+        },
+      }),
+    );
+
+    // The absolute path (not the bare name) is persisted so restore can
+    // re-read the file from disk, and the flag tells restore it can.
+    assert.equal(layer.sourcePath, "/home/user/data/countries.gpkg");
+    assert.equal(layer.metadata.localFileReloadable, true);
+    assert.equal(layer.metadata.vectorSource, "file");
   });
 
   it("marks tile-rendered layers as vector-tiles", () => {
@@ -158,6 +266,42 @@ describe("createVectorStoreLayer", () => {
 
     assert.equal(layer.type, "vector-tiles");
     assert.equal(layer.source.type, "vector");
+  });
+
+  it("exposes attribute field names in metadata for the Style panel", () => {
+    const layer = createVectorStoreLayer(vectorInfo({ fields: ["name", "continent", "pop_est"] }));
+
+    assert.deepEqual(layer.metadata.fields, ["name", "continent", "pop_est"]);
+  });
+
+  it("omits metadata.fields when the control reports none", () => {
+    const layer = createVectorStoreLayer(vectorInfo({ fields: undefined }));
+    assert.equal("fields" in layer.metadata, false);
+  });
+
+  it("seeds the panel labels from the control's label style", () => {
+    const layer = createVectorStoreLayer(
+      vectorInfo({
+        style: vectorStyle({
+          labelField: "name",
+          labelSize: 18,
+          labelColor: "#ff0000",
+          labelPlacement: "line",
+        }),
+      }),
+    );
+
+    assert.equal(layer.style.labels.enabled, true);
+    assert.equal(layer.style.labels.field, "name");
+    assert.equal(layer.style.labels.size, 18);
+    assert.equal(layer.style.labels.color, "#ff0000");
+    assert.equal(layer.style.labels.placement, "line");
+  });
+
+  it("leaves labels disabled when the control has no label field", () => {
+    const layer = createVectorStoreLayer(vectorInfo());
+    assert.equal(layer.style.labels.enabled, false);
+    assert.equal(layer.style.labels.field, "");
   });
 
   it("persists the load and style state", () => {
@@ -274,10 +418,7 @@ describe("syncVectorLayersToStore", () => {
 
   it("adds store layers for control layers, leaving others alone", () => {
     useAppStore.getState().addLayer(otherStoreLayer());
-    const { control } = fakeControl([
-      vectorInfo(),
-      vectorInfo({ id: "vector-2", name: "cities" }),
-    ]);
+    const { control } = fakeControl([vectorInfo(), vectorInfo({ id: "vector-2", name: "cities" })]);
 
     syncVectorLayersToStore(control);
 
@@ -288,6 +429,45 @@ describe("syncVectorLayersToStore", () => {
     assert.ok(layers.some((layer) => layer.id === "unrelated"));
   });
 
+  it("preserves geometry edits through control synchronization without repeated updates", () => {
+    const { control } = fakeControl([vectorInfo()]);
+    syncVectorLayersToStore(control);
+    const layer = useAppStore.getState().layers[0];
+    const edited = { type: "FeatureCollection" as const, features: [] };
+    useAppStore.getState().updateLayer(layer.id, {
+      geojson: edited,
+      metadata: { ...layer.metadata, geometryEdited: true },
+    });
+    syncVectorLayersToStore(control);
+    const after = useAppStore.getState().layers;
+    assert.equal(after[0].metadata.geometryEdited, true);
+    assert.equal(after[0].geojson, edited);
+    syncVectorLayersToStore(control);
+    assert.equal(useAppStore.getState().layers, after);
+  });
+
+  it("drops stale edits when a vector source is replaced under the same id", () => {
+    syncVectorLayersToStore(fakeControl([vectorInfo()]).control);
+    const old = useAppStore.getState().layers[0];
+    useAppStore.getState().updateLayer(old.id, {
+      geojson: { type: "FeatureCollection", features: [] },
+      metadata: { ...old.metadata, geometryEdited: true },
+    });
+    const url = "https://example.com/replacement.geojson";
+    syncVectorLayersToStore(fakeControl([vectorInfo({ source: { kind: "url", url } })]).control);
+    const layer = useAppStore.getState().layers[0];
+    assert.equal(layer.metadata.geometryEdited, undefined);
+    assert.equal(layer.geojson, undefined);
+    const project = createEmptyProject();
+    const saved = projectFromStore({
+      ...project,
+      projectName: project.name,
+      layers: [embedEditedGeometry(layer)],
+    });
+    assert.equal(saved.layers[0].source.url, url);
+    assert.equal(saved.layers[0].metadata.embeddedGeoJSON, undefined);
+  });
+
   it("removes store layers whose vector layers are gone", () => {
     const { control } = fakeControl([vectorInfo()]);
     syncVectorLayersToStore(control);
@@ -295,6 +475,40 @@ describe("syncVectorLayersToStore", () => {
 
     syncVectorLayersToStore(fakeControl([]).control);
     assert.equal(useAppStore.getState().layers.length, 0);
+  });
+
+  // Restore replays each layer of a multi-layer container independently, so one
+  // unreachable feed used to delete those layers from the project outright
+  // (opengeos/GeoLibre discussion #1757). A failed replay is not a removal.
+  it("keeps preserved layers the control does not have", () => {
+    const { control } = fakeControl([vectorInfo(), vectorInfo({ id: "vector-2", name: "cities" })]);
+    syncVectorLayersToStore(control);
+    assert.equal(useAppStore.getState().layers.length, 2);
+
+    // vector-2 failed to replay: absent from the control, but still the user's.
+    syncVectorLayersToStore(fakeControl([vectorInfo()]).control, {
+      preserveLayerIds: new Set(["vector-2"]),
+    });
+
+    assert.deepEqual(
+      useAppStore.getState().layers.map((layer) => layer.id),
+      ["vector-1", "vector-2"],
+    );
+  });
+
+  it("still prunes layers outside the preserved set", () => {
+    const { control } = fakeControl([vectorInfo(), vectorInfo({ id: "vector-2", name: "cities" })]);
+    syncVectorLayersToStore(control);
+
+    // Only vector-2 failed; vector-1 was genuinely removed at the control.
+    syncVectorLayersToStore(fakeControl([]).control, {
+      preserveLayerIds: new Set(["vector-2"]),
+    });
+
+    assert.deepEqual(
+      useAppStore.getState().layers.map((layer) => layer.id),
+      ["vector-2"],
+    );
   });
 
   it("refreshes changed fields but preserves panel renames", () => {
@@ -322,22 +536,57 @@ describe("syncVectorLayersToStore", () => {
     assert.equal(layer.type, "vector-tiles");
   });
 
+  it("keeps STAC access metadata across repeated syncs", () => {
+    const access = {
+      catalogUrl: "https://planetarycomputer.microsoft.com/api/stac/v1/",
+      collectionId: "private-parquet",
+      href: "https://example.blob.core.windows.net/private-parquet/data.parquet",
+    };
+    const signedSource = {
+      kind: "url" as const,
+      url: `${access.href}?sp=r&sig=old`,
+    };
+    syncVectorLayersToStore(fakeControl([vectorInfo({ source: signedSource })]).control);
+    const layer = useAppStore.getState().layers[0];
+    useAppStore.getState().updateLayer(layer.id, {
+      metadata: { ...layer.metadata, [STAC_ASSET_ACCESS_METADATA_KEY]: access },
+    });
+
+    syncVectorLayersToStore(
+      fakeControl([vectorInfo({ source: signedSource, opacity: 0.4 })]).control,
+    );
+
+    assert.deepEqual(
+      useAppStore.getState().layers[0].metadata[STAC_ASSET_ACCESS_METADATA_KEY],
+      access,
+    );
+    assert.equal(useAppStore.getState().layers[0].source.url, access.href);
+    assert.equal(useAppStore.getState().layers[0].sourcePath, access.href);
+
+    syncVectorLayersToStore(
+      fakeControl([
+        vectorInfo({
+          source: {
+            kind: "url",
+            url: "https://example.blob.core.windows.net/private-parquet/different.parquet",
+          },
+        }),
+      ]).control,
+    );
+    assert.equal(
+      useAppStore.getState().layers[0].metadata[STAC_ASSET_ACCESS_METADATA_KEY],
+      undefined,
+    );
+  });
+
   it("refreshes the saved panel collapsed state", () => {
     const { control } = fakeControl([vectorInfo()]);
     syncVectorLayersToStore(control);
-    assert.equal(
-      useAppStore.getState().layers[0].metadata.panelCollapsed,
-      true,
-    );
+    assert.equal(useAppStore.getState().layers[0].metadata.panelCollapsed, true);
 
-    syncVectorLayersToStore(
-      fakeControl([vectorInfo()], { collapsed: false }).control,
-    );
+    syncVectorLayersToStore(fakeControl([vectorInfo()], { collapsed: false }).control);
 
-    assert.equal(
-      useAppStore.getState().layers[0].metadata.panelCollapsed,
-      false,
-    );
+    assert.equal(useAppStore.getState().layers[0].metadata.panelCollapsed, false);
   });
 
   it("flips panelCollapsed on store layers when an expand event syncs", () => {
@@ -362,17 +611,11 @@ describe("syncVectorLayersToStore", () => {
     };
 
     syncVectorLayersToStore(control);
-    assert.equal(
-      useAppStore.getState().layers[0].metadata.panelCollapsed,
-      true,
-    );
+    assert.equal(useAppStore.getState().layers[0].metadata.panelCollapsed, true);
 
     expand();
 
-    assert.equal(
-      useAppStore.getState().layers[0].metadata.panelCollapsed,
-      false,
-    );
+    assert.equal(useAppStore.getState().layers[0].metadata.panelCollapsed, false);
   });
 
   it("does not touch an existing layer when nothing changed", () => {
@@ -385,6 +628,28 @@ describe("syncVectorLayersToStore", () => {
     syncVectorLayersToStore(fakeControl([vectorInfo()]).control);
 
     assert.equal(useAppStore.getState().layers[0], before);
+  });
+
+  it("drops a loaded embeddedGeoJSON blob on sync (re-materialized at save)", () => {
+    // embeddedGeoJSON is not kept live in the store: a project loads it, restore
+    // replays it into the control, and this sync then replaces the layer's
+    // metadata without it. The web Save flow re-materializes it from the control
+    // (getLayerGeoJSON), so the stale loaded blob must not survive here.
+    const info = vectorInfo({
+      source: { kind: "file", fileName: "local.geojson" },
+    });
+    const { control } = fakeControl([info]);
+    syncVectorLayersToStore(control);
+    useAppStore.getState().updateLayer("vector-1", {
+      metadata: {
+        ...useAppStore.getState().layers[0].metadata,
+        embeddedGeoJSON: { type: "FeatureCollection" as const, features: [] },
+      },
+    });
+
+    syncVectorLayersToStore(fakeControl([info]).control);
+
+    assert.equal("embeddedGeoJSON" in useAppStore.getState().layers[0].metadata, false);
   });
 
   it("does nothing while sync is suspended", () => {
@@ -470,18 +735,34 @@ describe("wireVectorStoreSync", () => {
       heatmapIntensity: 1,
       clusterRadius: 50,
       clusterMaxZoom: 14,
+      // Label fields default through from DEFAULT_LAYER_STYLE.labels; labelField
+      // is empty because labels start disabled.
+      labelField: "",
+      labelSize: 13,
+      labelColor: "#111827",
+      labelHaloColor: "#ffffff",
+      labelHaloWidth: 1.5,
+      labelPlacement: "point",
+      labelAllowOverlap: false,
+      labelNumberFormat: false,
+      labelNumberDecimals: 0,
+      labelNumberLocale: "",
+      // Extrusion fields default through from DEFAULT_LAYER_STYLE; the height is
+      // the chosen property scaled (default property "height", scale 1) and the
+      // color resolves to a flat value so its expression field is undefined.
+      extrusionEnabled: false,
+      extrusionColor: "#3b82f6",
+      extrusionColorExpression: undefined,
+      extrusionOpacity: 0.8,
+      extrusionHeight: ["*", ["to-number", ["get", "height"], 0], 1],
+      extrusionBase: 0,
     };
-    assert.deepEqual(calls, [
-      { method: "setLayerStyle", args: ["vector-1", expectedStyle] },
-    ]);
+    assert.deepEqual(calls, [{ method: "setLayerStyle", args: ["vector-1", expectedStyle] }]);
 
     // The control-seed style is kept in sync so a saved project restores the
     // edited colors (restoreVectorLayers seeds addData from vectorState.style).
     const stored = useAppStore.getState().layers[0];
-    assert.deepEqual(
-      (stored.metadata.vectorState as { style: unknown }).style,
-      expectedStyle,
-    );
+    assert.deepEqual((stored.metadata.vectorState as { style: unknown }).style, expectedStyle);
   });
 
   it("pushes the point renderer (heatmap/cluster) through the control", () => {
@@ -564,6 +845,90 @@ describe("wireVectorStoreSync", () => {
     assert.equal(reverted.circleColorExpression, undefined);
   });
 
+  it("pushes a Show-labels toggle through the control", () => {
+    const { control, calls } = fakeControl([vectorInfo()]);
+    syncVectorLayersToStore(control);
+    wireVectorStoreSync(control);
+
+    useAppStore.getState().setLayerStyle("vector-1", {
+      labels: {
+        ...DEFAULT_LAYER_STYLE.labels,
+        enabled: true,
+        field: "name",
+        size: 18,
+      },
+    });
+
+    assert.equal(calls.length, 1);
+    const pushed = calls[0].args[1] as VectorLayerStyle;
+    assert.equal(pushed.labelField, "name");
+    assert.equal(pushed.labelSize, 18);
+  });
+
+  it("pushes the label number format through the control", () => {
+    const { control, calls } = fakeControl([
+      vectorInfo({ style: vectorStyle({ labelField: "pop" }) }),
+    ]);
+    syncVectorLayersToStore(control);
+    wireVectorStoreSync(control);
+
+    // A GeoParquet layer is rendered by the control, not by layer-sync, so the
+    // number-format settings only reach the map through this mapping.
+    useAppStore.getState().setLayerStyle("vector-1", {
+      labels: {
+        ...DEFAULT_LAYER_STYLE.labels,
+        enabled: true,
+        field: "pop",
+        numberFormatEnabled: true,
+        numberDecimals: 2,
+        numberLocale: "de-DE",
+      },
+    });
+
+    assert.equal(calls.length, 1);
+    const pushed = calls[0].args[1] as VectorLayerStyle;
+    assert.equal(pushed.labelNumberFormat, true);
+    assert.equal(pushed.labelNumberDecimals, 2);
+    assert.equal(pushed.labelNumberLocale, "de-DE");
+  });
+
+  it("seeds the panel number format from the control's label style", () => {
+    const { control } = fakeControl([
+      vectorInfo({
+        style: vectorStyle({
+          labelField: "pop",
+          labelNumberFormat: true,
+          labelNumberDecimals: 3,
+          labelNumberLocale: "en-US",
+        }),
+      }),
+    ]);
+    syncVectorLayersToStore(control);
+
+    const layer = useAppStore.getState().layers[0];
+    assert.equal(layer.style.labels.numberFormatEnabled, true);
+    assert.equal(layer.style.labels.numberDecimals, 3);
+    assert.equal(layer.style.labels.numberLocale, "en-US");
+  });
+
+  it("clears the control label field when labels are disabled", () => {
+    const { control, calls } = fakeControl([
+      vectorInfo({ style: vectorStyle({ labelField: "name" }) }),
+    ]);
+    syncVectorLayersToStore(control);
+    wireVectorStoreSync(control);
+
+    // The layer was seeded with labels on; turning the checkbox off must push an
+    // empty labelField so the control removes its symbol layer.
+    useAppStore.getState().setLayerStyle("vector-1", {
+      labels: { ...DEFAULT_LAYER_STYLE.labels, enabled: false, field: "name" },
+    });
+
+    assert.equal(calls.length, 1);
+    const pushed = calls[0].args[1] as VectorLayerStyle;
+    assert.equal(pushed.labelField, "");
+  });
+
   it("does not touch the control for GeoLibre-only style fields", () => {
     const { control, calls } = fakeControl([vectorInfo()]);
     syncVectorLayersToStore(control);
@@ -611,6 +976,307 @@ describe("wireVectorStoreSync", () => {
   });
 });
 
+describe("wireVectorStoreSync with layer groups", () => {
+  beforeEach(() => {
+    useAppStore.setState({ layers: [], layerGroups: [] });
+  });
+
+  afterEach(() => {
+    unwireVectorStoreSync();
+    resetVectorStoreSyncSuspension();
+    useAppStore.setState({ layerGroups: [] });
+  });
+
+  it("multiplies the layer and parent group opacities", () => {
+    const { control, calls } = fakeControl([vectorInfo({ opacity: 0.5 })]);
+    syncVectorLayersToStore(control);
+    wireVectorStoreSync(control);
+
+    const groupId = useAppStore.getState().addLayerGroup("Group 1", ["vector-1"]);
+    calls.length = 0;
+    useAppStore.getState().setLayerGroupOpacity(groupId, 0.4);
+
+    assert.deepEqual(calls, [{ method: "setLayerOpacity", args: ["vector-1", 0.2] }]);
+  });
+
+  it("updates the control from both opacity sliders in a nested group chain", () => {
+    const { control, calls } = fakeControl([vectorInfo()]);
+    syncVectorLayersToStore(control);
+    wireVectorStoreSync(control);
+
+    const childId = useAppStore.getState().addLayerGroup("Child", ["vector-1"]);
+    const parentId = useAppStore.getState().addLayerGroup("Parent");
+    useAppStore.getState().moveLayerGroupToGroup(childId, parentId);
+    calls.length = 0;
+
+    useAppStore.getState().setLayerGroupOpacity(childId, 0.5);
+    assert.deepEqual(calls, [{ method: "setLayerOpacity", args: ["vector-1", 0.5] }]);
+
+    calls.length = 0;
+    useAppStore.getState().setLayerGroupOpacity(parentId, 0.4);
+    assert.deepEqual(calls, [{ method: "setLayerOpacity", args: ["vector-1", 0.2] }]);
+
+    calls.length = 0;
+    useAppStore.getState().setLayerGroupOpacity(childId, 0.25);
+    assert.deepEqual(calls, [{ method: "setLayerOpacity", args: ["vector-1", 0.1] }]);
+  });
+
+  it("keeps the layer opacity when the control echoes a group fold", () => {
+    const { control } = fakeControl([vectorInfo()]);
+    syncVectorLayersToStore(control);
+    wireVectorStoreSync(control);
+
+    const groupId = useAppStore.getState().addLayerGroup("Group 1", ["vector-1"]);
+    useAppStore.getState().setLayerGroupOpacity(groupId, 0.4);
+
+    syncVectorLayersToStore(fakeControl([vectorInfo({ opacity: 0.4 })]).control);
+
+    assert.equal(useAppStore.getState().layers[0].opacity, 1);
+  });
+
+  it("keeps the layer visibility when the control echoes a group fold", () => {
+    const { control } = fakeControl([vectorInfo()]);
+    syncVectorLayersToStore(control);
+    wireVectorStoreSync(control);
+
+    const groupId = useAppStore.getState().addLayerGroup("Group 1", ["vector-1"]);
+    useAppStore.getState().setLayerGroupVisibility(groupId, false);
+
+    syncVectorLayersToStore(fakeControl([vectorInfo({ visible: false })]).control);
+
+    assert.equal(useAppStore.getState().layers[0].visible, true);
+  });
+
+  it("records a control-side opacity edit made under a faded group", () => {
+    const { control } = fakeControl([vectorInfo({ opacity: 0.5 })]);
+    syncVectorLayersToStore(control);
+    wireVectorStoreSync(control);
+
+    const groupId = useAppStore.getState().addLayerGroup("Group 1", ["vector-1"]);
+    useAppStore.getState().setLayerGroupOpacity(groupId, 0.4);
+
+    const edited = fakeControl([vectorInfo({ opacity: 0.9 })]);
+    syncVectorLayersToStore(edited.control);
+
+    assert.equal(useAppStore.getState().layers[0].opacity, 0.9);
+    assert.equal(edited.calls.length, 1);
+    assert.equal(edited.calls[0].method, "setLayerOpacity");
+    assert.equal(edited.calls[0].args[0], "vector-1");
+    assert.ok(Math.abs((edited.calls[0].args[1] as number) - 0.36) < 1e-9);
+  });
+
+  it("reapplies a hidden parent after a control-side visibility edit", () => {
+    const { control } = fakeControl([vectorInfo()]);
+    syncVectorLayersToStore(control);
+    wireVectorStoreSync(control);
+
+    const groupId = useAppStore.getState().addLayerGroup("Group 1", ["vector-1"]);
+    useAppStore.getState().setLayerGroupVisibility(groupId, false);
+
+    const edited = fakeControl([vectorInfo({ visible: true })]);
+    syncVectorLayersToStore(edited.control);
+
+    assert.equal(useAppStore.getState().layers[0].visible, true);
+    assert.deepEqual(edited.calls, [{ method: "setLayerVisibility", args: ["vector-1", false] }]);
+  });
+
+  it("hides and shows a vector through a nested parent group", () => {
+    const { control, calls } = fakeControl([vectorInfo()]);
+    syncVectorLayersToStore(control);
+    wireVectorStoreSync(control);
+
+    const childId = useAppStore.getState().addLayerGroup("Child", ["vector-1"]);
+    const parentId = useAppStore.getState().addLayerGroup("Parent");
+    useAppStore.getState().moveLayerGroupToGroup(childId, parentId);
+    calls.length = 0;
+
+    useAppStore.getState().setLayerGroupVisibility(parentId, false);
+    useAppStore.getState().setLayerGroupVisibility(parentId, true);
+
+    assert.deepEqual(calls, [
+      { method: "setLayerVisibility", args: ["vector-1", false] },
+      { method: "setLayerVisibility", args: ["vector-1", true] },
+    ]);
+  });
+});
+
+describe("replayVectorLayer with layer groups", () => {
+  const groups = new Map([
+    [
+      "child-group",
+      {
+        id: "child-group",
+        name: "Child",
+        parentId: "parent-group",
+        collapsed: false,
+        visible: true,
+        opacity: 0.5,
+      },
+    ],
+    [
+      "parent-group",
+      {
+        id: "parent-group",
+        name: "Parent",
+        collapsed: false,
+        visible: false,
+        opacity: 0.25,
+      },
+    ],
+  ]);
+  const embedded = {
+    type: "FeatureCollection" as const,
+    features: [],
+  };
+  const cases = [
+    {
+      name: "URL",
+      info: vectorInfo(),
+      source: "https://example.com/countries.geojson",
+      options: {},
+    },
+    {
+      name: "local file",
+      info: vectorInfo({
+        source: {
+          kind: "file",
+          fileName: "countries.geojson",
+          path: "/data/countries.geojson",
+        },
+      }),
+      source: new File([""], "countries.geojson", { type: "application/geo+json" }),
+      options: { localPath: "/data/countries.geojson" },
+    },
+    {
+      name: "embedded GeoJSON",
+      info: vectorInfo({
+        source: { kind: "file", fileName: "countries.geojson" },
+      }),
+      source: embedded,
+      options: {},
+    },
+  ] as const;
+
+  beforeEach(() => {
+    unwireVectorStoreSync();
+    useAppStore.setState({ layers: [], layerGroups: [] });
+  });
+
+  afterEach(() => {
+    unwireVectorStoreSync();
+    resetVectorStoreSyncSuspension();
+    useAppStore.setState({ layers: [], layerGroups: [] });
+  });
+
+  for (const restoreCase of cases) {
+    it(`restores folded opacity and visibility for a ${restoreCase.name} source`, async () => {
+      const layer = {
+        ...createVectorStoreLayer(restoreCase.info),
+        groupId: "child-group",
+        opacity: 0.8,
+        visible: true,
+      };
+      useAppStore.setState({ layers: [layer], layerGroups: [...groups.values()] });
+      let addDataCall:
+        | {
+            source: unknown;
+            options: VectorLayerOptions | undefined;
+          }
+        | undefined;
+      const control = {
+        addData: async (source: unknown, options?: VectorLayerOptions) => {
+          addDataCall = { source, options };
+          return restoreCase.info;
+        },
+      } as unknown as VectorControl;
+
+      await replayVectorLayer(control, layer, restoreCase.source, groups, restoreCase.options);
+
+      assert.ok(addDataCall);
+      assert.equal(addDataCall.source, restoreCase.source);
+      assert.equal(addDataCall.options?.opacity, 0.1);
+      assert.equal(addDataCall.options?.visible, false);
+
+      // The control's first post-restore snapshot echoes the folded render
+      // values. The child's own settings must remain ready for its groups to
+      // be shown or unfaded later.
+      syncVectorLayersToStore(
+        fakeControl([
+          {
+            ...restoreCase.info,
+            opacity: 0.1,
+            visible: false,
+          },
+        ]).control,
+      );
+      assert.equal(useAppStore.getState().layers[0].opacity, 0.8);
+      assert.equal(useAppStore.getState().layers[0].visible, true);
+    });
+  }
+
+  it("replays materialized GeoJSON with its effective format instead of the original file format", async () => {
+    const info = vectorInfo({
+      format: "geopackage",
+      source: { kind: "file", fileName: "countries.gpkg" },
+    });
+    const layer = createVectorStoreLayer(info);
+    const cases = [
+      { source: embedded, expectedFormat: "geojson" },
+      {
+        source: new File([JSON.stringify(embedded)], "countries.geojson", {
+          type: "application/geo+json",
+        }),
+        expectedFormat: "geojson",
+      },
+      {
+        source: new File(["geopackage"], "countries.gpkg"),
+        expectedFormat: "geopackage",
+      },
+    ];
+
+    for (const restoreCase of cases) {
+      let addDataOptions: VectorLayerOptions | undefined;
+      const control = {
+        addData: async (_source: unknown, options?: VectorLayerOptions) => {
+          addDataOptions = options;
+          return info;
+        },
+      } as unknown as VectorControl;
+
+      await replayVectorLayer(control, layer, restoreCase.source, groups);
+
+      assert.equal((layer.metadata.vectorState as { format?: string }).format, "geopackage");
+      assert.equal(addDataOptions?.format, restoreCase.expectedFormat);
+    }
+  });
+
+  it("clears restored render tracking after group overrides are removed", async () => {
+    const info = vectorInfo();
+    const layer = {
+      ...createVectorStoreLayer(info),
+      groupId: "child-group",
+      opacity: 0.8,
+      visible: true,
+    };
+    useAppStore.setState({ layers: [layer], layerGroups: [...groups.values()] });
+    const control = {
+      addData: async () => info,
+    } as unknown as VectorControl;
+    await replayVectorLayer(control, layer, "https://example.com/countries.geojson", groups);
+
+    // With the groups gone, this genuine edit needs no render override. It
+    // clears the old folded value (0.1) from the echo tracker.
+    useAppStore.setState({ layerGroups: [] });
+    syncVectorLayersToStore(fakeControl([vectorInfo({ opacity: 0.6 })]).control);
+    assert.equal(useAppStore.getState().layers[0].opacity, 0.6);
+
+    // Returning to the former folded value is still a genuine edit and must
+    // reach the child's store state instead of being swallowed as an echo.
+    syncVectorLayersToStore(fakeControl([vectorInfo({ opacity: 0.1 })]).control);
+    assert.equal(useAppStore.getState().layers[0].opacity, 0.1);
+  });
+});
+
 describe("removeVectorStoreLayers", () => {
   beforeEach(() => {
     useAppStore.setState({ layers: [] });
@@ -637,6 +1303,40 @@ describe("removeVectorStoreLayers", () => {
 });
 
 describe("savedVectorState", () => {
+  it("persists and restores the label number format across a reload", () => {
+    // savedVectorState feeds restoreVectorLayers, so a field missing from
+    // savedVectorStyle is a setting silently lost when the project is reopened.
+    const layer = createVectorStoreLayer(
+      vectorInfo({
+        style: vectorStyle({
+          labelField: "pop",
+          labelNumberFormat: true,
+          labelNumberDecimals: 2,
+          labelNumberLocale: "de-DE",
+        }),
+      }),
+    );
+
+    const restored = savedVectorState(layer);
+    assert.equal(restored.style?.labelNumberFormat, true);
+    assert.equal(restored.style?.labelNumberDecimals, 2);
+    assert.equal(restored.style?.labelNumberLocale, "de-DE");
+  });
+
+  it("drops an out-of-range decimals value from a hand-edited project file", () => {
+    for (const bad of [2.5, -1, 99, Number.NaN, "2"]) {
+      const layer = createVectorStoreLayer(
+        vectorInfo({ style: vectorStyle({ labelField: "pop" }) }),
+      );
+      // Reach past the typed builder the way a hand-edited project file would.
+      (layer.metadata.vectorState as { style: Record<string, unknown> }).style.labelNumberDecimals =
+        bad;
+
+      const restored = savedVectorState(layer);
+      assert.equal(restored.style?.labelNumberDecimals, undefined, String(bad));
+    }
+  });
+
   it("round-trips the state persisted by createVectorStoreLayer", () => {
     const layer = createVectorStoreLayer(
       vectorInfo({
@@ -663,13 +1363,7 @@ describe("savedVectorState", () => {
     // A saved categorized/graduated style persists a color expression in
     // vectorState.style; restore must hand it back so the control seeds the
     // expression and the reopened project renders the data-driven colors.
-    const matchExpr = [
-      "match",
-      ["to-string", ["get", "continent"]],
-      "Asia",
-      "#ff0000",
-      "#3388ff",
-    ];
+    const matchExpr = ["match", ["to-string", ["get", "continent"]], "Asia", "#ff0000", "#3388ff"];
     const layer = createVectorStoreLayer(vectorInfo());
     (layer.metadata.vectorState as Record<string, unknown>).style = {
       ...vectorStyle(),
@@ -683,6 +1377,47 @@ describe("savedVectorState", () => {
     assert.deepEqual(restored.circleColorExpression, matchExpr);
     // No lineColorExpression was persisted, so none is restored.
     assert.equal("lineColorExpression" in restored, false);
+  });
+
+  it("restores attribute label fields from the persisted style", () => {
+    const layer = createVectorStoreLayer(vectorInfo());
+    (layer.metadata.vectorState as Record<string, unknown>).style = {
+      ...vectorStyle(),
+      labelField: "name",
+      labelSize: 18,
+      labelColor: "#ff0000",
+      labelHaloColor: "#000000",
+      labelHaloWidth: 2,
+      labelPlacement: "line",
+      labelAllowOverlap: true,
+    };
+
+    const restored = savedVectorState(layer).style;
+    assert.ok(restored != null);
+    assert.equal(restored.labelField, "name");
+    assert.equal(restored.labelSize, 18);
+    assert.equal(restored.labelColor, "#ff0000");
+    assert.equal(restored.labelHaloColor, "#000000");
+    assert.equal(restored.labelHaloWidth, 2);
+    assert.equal(restored.labelPlacement, "line");
+    assert.equal(restored.labelAllowOverlap, true);
+  });
+
+  it("drops a malformed label field from a hand-edited project file", () => {
+    const layer = createVectorStoreLayer(vectorInfo());
+    (layer.metadata.vectorState as Record<string, unknown>).style = {
+      fillColor: "#123456",
+      labelField: "x".repeat(201),
+      labelPlacement: "diagonal",
+      labelHaloWidth: -3,
+    };
+
+    const restored = savedVectorState(layer).style;
+    assert.ok(restored != null);
+    assert.equal(restored.fillColor, "#123456");
+    assert.equal("labelField" in restored, false);
+    assert.equal("labelPlacement" in restored, false);
+    assert.equal("labelHaloWidth" in restored, false);
   });
 
   it("drops a malformed color expression without throwing", () => {
@@ -746,5 +1481,79 @@ describe("savedVectorState", () => {
     const layer = createVectorStoreLayer(vectorInfo());
     delete layer.metadata.vectorState;
     assert.deepEqual(savedVectorState(layer), {});
+  });
+
+  it("restores 3D extrusion fields from the persisted style", () => {
+    const heightExpr = ["*", ["to-number", ["get", "height"], 0], 2];
+    const colorExpr = ["match", ["to-string", ["get", "kind"]], "tower", "#ff0000", "#3388ff"];
+    const layer = createVectorStoreLayer(vectorInfo());
+    (layer.metadata.vectorState as Record<string, unknown>).style = {
+      ...vectorStyle(),
+      extrusionEnabled: true,
+      extrusionColor: "#abcdef",
+      extrusionColorExpression: colorExpr,
+      extrusionOpacity: 0.6,
+      extrusionBase: 3,
+      extrusionHeight: heightExpr,
+    };
+
+    const restored = savedVectorState(layer).style;
+    assert.ok(restored != null);
+    assert.equal(restored.extrusionEnabled, true);
+    assert.equal(restored.extrusionColor, "#abcdef");
+    assert.deepEqual(restored.extrusionColorExpression, colorExpr);
+    assert.equal(restored.extrusionOpacity, 0.6);
+    assert.equal(restored.extrusionBase, 3);
+    assert.deepEqual(restored.extrusionHeight, heightExpr);
+  });
+
+  it("restores a data-driven extrusion base expression", () => {
+    const baseExpr = ["*", ["to-number", ["get", "level"], 0], 3.5];
+    const layer = createVectorStoreLayer(vectorInfo());
+    (layer.metadata.vectorState as Record<string, unknown>).style = {
+      ...vectorStyle(),
+      extrusionEnabled: true,
+      extrusionBase: baseExpr,
+    };
+    assert.deepEqual(savedVectorState(layer).style?.extrusionBase, baseExpr);
+  });
+
+  it("restores a flat numeric extrusion height", () => {
+    const layer = createVectorStoreLayer(vectorInfo());
+    (layer.metadata.vectorState as Record<string, unknown>).style = {
+      ...vectorStyle(),
+      extrusionEnabled: true,
+      extrusionHeight: 12,
+    };
+
+    const restored = savedVectorState(layer).style;
+    assert.ok(restored != null);
+    assert.equal(restored.extrusionHeight, 12);
+  });
+
+  it("drops malformed extrusion fields from a hand-edited project file", () => {
+    const circular: unknown[] = [];
+    circular.push(circular);
+    const layer = createVectorStoreLayer(vectorInfo());
+    (layer.metadata.vectorState as Record<string, unknown>).style = {
+      fillColor: "#123456",
+      // MapLibre clamps a negative height/base to 0, so both are rejected.
+      extrusionHeight: -50,
+      extrusionBase: -10,
+      // Opacity must be a 0-1 fraction.
+      extrusionOpacity: 5,
+      // A circular array cannot serialize, so the height expression is dropped.
+      extrusionColorExpression: circular,
+      extrusionColor: `#${"f".repeat(200)}`,
+    };
+
+    const restored = savedVectorState(layer).style;
+    assert.ok(restored != null);
+    assert.equal(restored.fillColor, "#123456");
+    assert.equal("extrusionHeight" in restored, false);
+    assert.equal("extrusionBase" in restored, false);
+    assert.equal("extrusionOpacity" in restored, false);
+    assert.equal("extrusionColorExpression" in restored, false);
+    assert.equal("extrusionColor" in restored, false);
   });
 });

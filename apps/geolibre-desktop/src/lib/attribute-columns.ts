@@ -1,4 +1,9 @@
 import {
+  currentEditorIdentity,
+  editorTrackingFieldNames,
+  isMaintainedEditorTrackingField,
+  materializeLayerGeoJson,
+  stampFeaturePropertiesEditorTracking,
   styleValue,
   type GeoLibreLayer,
   type LayerStyle,
@@ -9,6 +14,7 @@ import {
   compileExpression,
   type CalcOutputType,
 } from "./attribute-expression";
+import { formatAttributeValue } from "./vector-csv";
 
 /**
  * Per-layer attribute-table column settings, persisted under
@@ -37,6 +43,7 @@ const COLUMN_SETTINGS_KEY = "columnSettings";
 const STYLE_FIELD_KEYS = [
   "vectorStyleProperty",
   "extrusionHeightProperty",
+  "extrusionBaseProperty",
 ] as const satisfies ReadonlyArray<keyof LayerStyle>;
 
 function stringArray(value: unknown): string[] | undefined {
@@ -46,9 +53,7 @@ function stringArray(value: unknown): string[] | undefined {
 }
 
 /** Read the layer's column settings, tolerating missing/malformed metadata. */
-export function getColumnSettings(
-  layer?: GeoLibreLayer | null,
-): ColumnSettings {
+export function getColumnSettings(layer?: GeoLibreLayer | null): ColumnSettings {
   const raw = layer?.metadata?.[COLUMN_SETTINGS_KEY];
   if (!raw || typeof raw !== "object") return {};
   const settings = raw as ColumnSettings;
@@ -74,10 +79,7 @@ function normalizeSettings(settings: ColumnSettings): ColumnSettings | null {
  * to `updateLayer` (which replaces metadata wholesale). Removes the key when the
  * settings are empty.
  */
-function metadataWithSettings(
-  layer: GeoLibreLayer,
-  next: ColumnSettings,
-): Record<string, unknown> {
+function metadataWithSettings(layer: GeoLibreLayer, next: ColumnSettings): Record<string, unknown> {
   const metadata = { ...(layer.metadata ?? {}) };
   const normalized = normalizeSettings(next);
   if (normalized) metadata[COLUMN_SETTINGS_KEY] = normalized;
@@ -90,10 +92,7 @@ function metadataWithSettings(
  * to columns that still exist), then any newly-discovered columns in their
  * discovery order. Includes hidden columns.
  */
-export function orderColumns(
-  discovered: string[],
-  settings: ColumnSettings,
-): string[] {
+export function orderColumns(discovered: string[], settings: ColumnSettings): string[] {
   const known = new Set(discovered);
   const seen = new Set<string>();
   const result: string[] = [];
@@ -113,19 +112,13 @@ export function orderColumns(
 }
 
 /** Ordered columns with hidden ones removed — what the table renders. */
-export function visibleColumns(
-  discovered: string[],
-  settings: ColumnSettings,
-): string[] {
+export function visibleColumns(discovered: string[], settings: ColumnSettings): string[] {
   const hidden = new Set(settings.hidden ?? []);
   return orderColumns(discovered, settings).filter((key) => !hidden.has(key));
 }
 
 /** Ordered columns that are currently hidden. */
-export function hiddenColumns(
-  discovered: string[],
-  settings: ColumnSettings,
-): string[] {
+export function hiddenColumns(discovered: string[], settings: ColumnSettings): string[] {
   const hidden = new Set(settings.hidden ?? []);
   return orderColumns(discovered, settings).filter((key) => hidden.has(key));
 }
@@ -156,10 +149,7 @@ function renameFieldInGeojson(
   };
 }
 
-function deleteFieldInGeojson(
-  geojson: FeatureCollection,
-  key: string,
-): FeatureCollection {
+function deleteFieldInGeojson(geojson: FeatureCollection, key: string): FeatureCollection {
   return {
     ...geojson,
     features: geojson.features.map((feature) => {
@@ -204,11 +194,7 @@ function defaultValueForType(type: NewColumnType, raw: string): unknown {
   return trimmed;
 }
 
-function renameFieldInStyle(
-  style: LayerStyle,
-  oldKey: string,
-  newKey: string,
-): LayerStyle {
+function renameFieldInStyle(style: LayerStyle, oldKey: string, newKey: string): LayerStyle {
   let next = style;
   for (const key of STYLE_FIELD_KEYS) {
     if (styleValue(style, key) === oldKey) next = { ...next, [key]: newKey };
@@ -237,10 +223,7 @@ function renameKeyInSettings(
   };
 }
 
-function removeKeyFromSettings(
-  settings: ColumnSettings,
-  key: string,
-): ColumnSettings {
+function removeKeyFromSettings(settings: ColumnSettings, key: string): ColumnSettings {
   return {
     hidden: settings.hidden?.filter((entry) => entry !== key),
     order: settings.order?.filter((entry) => entry !== key),
@@ -252,10 +235,7 @@ function removeKeyFromSettings(
  * ordering. When no explicit order exists, return the settings untouched and let
  * discovery order place the (last-added) key last on its own.
  */
-function appendKeyToOrder(
-  settings: ColumnSettings,
-  key: string,
-): ColumnSettings {
+function appendKeyToOrder(settings: ColumnSettings, key: string): ColumnSettings {
   if (!settings.order?.length) return settings;
   return { ...settings, order: [...settings.order, key] };
 }
@@ -276,23 +256,21 @@ export function addColumn(
   rawDefault: string,
 ): Partial<GeoLibreLayer> | null {
   const name = rawName.trim();
-  if (!layer.geojson || layer.geojson.features.length === 0 || !name) {
+  const sourceGeojson = materializeLayerGeoJson(layer);
+  if (!sourceGeojson || sourceGeojson.features.length === 0 || !name) {
     return null;
   }
   if (discovered.includes(name)) return null; // would clobber another column
   const value = defaultValueForType(type, rawDefault);
   const settings = getColumnSettings(layer);
   return {
-    geojson: addFieldInGeojson(layer.geojson, name, value),
+    geojson: addFieldInGeojson(sourceGeojson, name, value),
     metadata: metadataWithSettings(layer, appendKeyToOrder(settings, name)),
   };
 }
 
 /** The id the attribute table uses for a feature: its own id, else its index. */
-function featureKey(
-  feature: FeatureCollection["features"][number],
-  index: number,
-): string {
+function featureKey(feature: FeatureCollection["features"][number], index: number): string {
   return String(feature.id ?? index);
 }
 
@@ -330,12 +308,18 @@ export function calculateField(
   outputType: CalcOutputType,
   targetFeatureIds?: ReadonlySet<string>,
 ): FieldCalculationResult | { error: string } | null {
-  if (!layer.geojson || layer.geojson.features.length === 0) return null;
+  const sourceGeojson = materializeLayerGeoJson(layer);
+  if (!sourceGeojson || sourceGeojson.features.length === 0) return null;
 
   const target = rawTargetName.trim();
   if (!target) return null;
   if (createField && discovered.includes(target)) return null; // would clobber
   if (!createField && !discovered.includes(target)) return null; // nothing to set
+  // A maintained tracking column is written by the app, not by the user: a
+  // calculated value would be overwritten by the next edit's stamp, and the
+  // column would stop meaning what its name says. The UI already hides these
+  // from the target picker; this is the guard for a hand-typed new-field name.
+  if (isMaintainedEditorTrackingField(target, layer.editorTracking)) return null;
 
   let compiled;
   try {
@@ -350,12 +334,25 @@ export function calculateField(
   let evaluated = 0;
   let errors = 0;
 
-  const features = layer.geojson.features.map((feature, index) => {
-    const inScope =
-      scoped === null || scoped.has(featureKey(feature, index));
+  // One identity and timestamp for the whole run: a calculation is a single
+  // edit, however many features it touches. Gated on the resolved field names
+  // rather than `enabled` alone, so a config a hand-edited project or an older
+  // client left unusable reads as "not tracked" here exactly as it already does
+  // in the attribute table, instead of throwing out of the click that ran this.
+  const stampOptions = editorTrackingFieldNames(layer.editorTracking)
+    ? {
+        config: layer.editorTracking,
+        userIdentity: currentEditorIdentity(),
+        timestamp: new Date().toISOString(),
+      }
+    : null;
+
+  const features = sourceGeojson.features.map((feature, index) => {
+    const inScope = scoped === null || scoped.has(featureKey(feature, index));
     if (!inScope) {
       // Out-of-scope feature on a new field: seed null so the column exists for
-      // every feature. An existing field is left exactly as it was.
+      // every feature. An existing field is left exactly as it was. Seeding a
+      // null is not an edit to that feature's attributes, so it is not stamped.
       if (!createField) return feature;
       return {
         ...feature,
@@ -366,17 +363,23 @@ export function calculateField(
     const props = (feature.properties ?? {}) as Record<string, unknown>;
     let value: unknown;
     try {
-      value = coerceComputedValue(compiled.evaluate(props, index), outputType);
+      value = coerceComputedValue(compiled.evaluate(props, index, feature.geometry), outputType);
       evaluated += 1;
     } catch {
       value = null;
       evaluated += 1;
       errors += 1;
     }
-    return { ...feature, properties: { ...props, [target]: value } };
+    const properties = { ...props, [target]: value };
+    return {
+      ...feature,
+      properties: stampOptions
+        ? stampFeaturePropertiesEditorTracking(properties, "update", stampOptions)
+        : properties,
+    };
   });
 
-  const geojson: FeatureCollection = { ...layer.geojson, features };
+  const geojson: FeatureCollection = { ...sourceGeojson, features };
   const settings = getColumnSettings(layer);
   const patch: Partial<GeoLibreLayer> = createField
     ? {
@@ -386,6 +389,28 @@ export function calculateField(
     : { geojson };
 
   return { patch, evaluated, errors };
+}
+
+/**
+ * Moves a field's hidden/excluded flag to its new name, or drops it.
+ *
+ * `fieldVisibility` is keyed by field name, so a rename that left the entry
+ * behind would let an excluded field reach every export under its new name
+ * until the user excluded it again.
+ *
+ * @param fieldVisibility The layer's current per-field visibility map.
+ * @param oldKey The field being renamed or deleted.
+ * @param newKey The field's new name, or `null` when the field is deleted.
+ * @returns The updated map, or the input itself when it has no entry for `oldKey`.
+ */
+function moveFieldVisibilityKey(
+  fieldVisibility: GeoLibreLayer["fieldVisibility"],
+  oldKey: string,
+  newKey: string | null,
+): GeoLibreLayer["fieldVisibility"] {
+  if (!fieldVisibility || !Object.hasOwn(fieldVisibility, oldKey)) return fieldVisibility;
+  const { [oldKey]: visibility, ...rest } = fieldVisibility;
+  return newKey === null ? rest : { ...rest, [newKey]: visibility };
 }
 
 /**
@@ -401,45 +426,50 @@ export function renameColumn(
   rawNewKey: string,
 ): Partial<GeoLibreLayer> | null {
   const newKey = rawNewKey.trim();
-  if (!layer.geojson || !newKey || newKey === oldKey) return null;
+  const sourceGeojson = materializeLayerGeoJson(layer);
+  if (!sourceGeojson || !newKey || newKey === oldKey) return null;
   if (!discovered.includes(oldKey)) return null; // nothing to rename
   if (discovered.includes(newKey)) return null; // would clobber another column
+  // Renaming a maintained tracking column detaches the data from the config
+  // that names it: the next stamp recreates the configured name and the renamed
+  // copy is orphaned. Rename it in the layer's Editor Tracking settings, which
+  // is what the attribute table's disabled menu item points at.
+  if (isMaintainedEditorTrackingField(oldKey, layer.editorTracking)) return null;
   const settings = getColumnSettings(layer);
+  const fieldVisibility = moveFieldVisibilityKey(layer.fieldVisibility, oldKey, newKey);
   return {
-    geojson: renameFieldInGeojson(layer.geojson, oldKey, newKey),
+    geojson: renameFieldInGeojson(sourceGeojson, oldKey, newKey),
     style: renameFieldInStyle(layer.style, oldKey, newKey),
-    metadata: metadataWithSettings(
-      layer,
-      renameKeyInSettings(settings, oldKey, newKey),
-    ),
+    metadata: metadataWithSettings(layer, renameKeyInSettings(settings, oldKey, newKey)),
+    ...(fieldVisibility !== layer.fieldVisibility ? { fieldVisibility } : {}),
   };
 }
 
 /** Destructive removal of a property key from every feature. */
-export function deleteColumn(
-  layer: GeoLibreLayer,
-  key: string,
-): Partial<GeoLibreLayer> | null {
-  if (!layer.geojson) return null;
+export function deleteColumn(layer: GeoLibreLayer, key: string): Partial<GeoLibreLayer> | null {
+  const sourceGeojson = materializeLayerGeoJson(layer);
+  if (!sourceGeojson) return null;
   // Mirror renameColumn's guard: a key absent from every feature is a no-op, so
   // don't return a patch that would touch style/settings without changing data.
-  const keyExists = layer.geojson.features.some(
+  const keyExists = sourceGeojson.features.some(
     (feature) => feature.properties != null && key in feature.properties,
   );
   if (!keyExists) return null;
+  // Same reason as renameColumn: the next stamp would recreate the column the
+  // config names, so deleting it here only discards the history it held.
+  if (isMaintainedEditorTrackingField(key, layer.editorTracking)) return null;
   const settings = getColumnSettings(layer);
+  const fieldVisibility = moveFieldVisibilityKey(layer.fieldVisibility, key, null);
   return {
-    geojson: deleteFieldInGeojson(layer.geojson, key),
+    geojson: deleteFieldInGeojson(sourceGeojson, key),
     style: clearFieldInStyle(layer.style, key),
     metadata: metadataWithSettings(layer, removeKeyFromSettings(settings, key)),
+    ...(fieldVisibility !== layer.fieldVisibility ? { fieldVisibility } : {}),
   };
 }
 
 /** Toggle a column's visibility (view-only metadata change). */
-export function toggleColumnHidden(
-  layer: GeoLibreLayer,
-  key: string,
-): Partial<GeoLibreLayer> {
+export function toggleColumnHidden(layer: GeoLibreLayer, key: string): Partial<GeoLibreLayer> {
   const settings = getColumnSettings(layer);
   const hidden = new Set(settings.hidden ?? []);
   if (hidden.has(key)) hidden.delete(key);
@@ -473,10 +503,7 @@ export function moveColumn(
   const visible = full.filter((entry) => !hidden.has(entry));
   const visibleIndex = visible.indexOf(key);
   if (visibleIndex < 0) return null;
-  const neighbor =
-    direction === "left"
-      ? visible[visibleIndex - 1]
-      : visible[visibleIndex + 1];
+  const neighbor = direction === "left" ? visible[visibleIndex - 1] : visible[visibleIndex + 1];
   if (neighbor === undefined) return null;
 
   const next = [...full];
@@ -486,4 +513,167 @@ export function moveColumn(
   return {
     metadata: metadataWithSettings(layer, { ...settings, order: next }),
   };
+}
+
+/**
+ * The type a column holds, taken from the first feature that has a value for it.
+ *
+ * An individual cell that is null says nothing about its column, and typing into
+ * one used to store a string — so a number column with an empty cell silently
+ * became mixed. That reads fine locally but is rejected by anything with a real
+ * schema behind it (a PostGIS-backed dataset answers "a value is incompatible
+ * with a column's type or constraints"), and it corrupts sorting and styling for
+ * plain files too.
+ */
+export function inferColumnTypes(
+  rows: readonly (Record<string, unknown> | null | undefined)[],
+): Map<string, string> {
+  const types = new Map<string, string>();
+  for (const properties of rows) {
+    if (!properties) continue;
+    for (const [key, value] of Object.entries(properties)) {
+      if (value == null || types.has(key)) continue;
+      types.set(key, typeof value);
+    }
+  }
+  return types;
+}
+
+/**
+ * Which of `columns` hold numbers, judged like {@link inferColumnTypes} by each
+ * column's first non-null value. It looks only at the given columns and stops
+ * each one at its first value, so it stays cheap when the rows are rebuilt on
+ * every render (DuckDB query layers); only an all-null column reads every row,
+ * and then just that one property.
+ */
+export function numericColumnSet(
+  rows: readonly { properties: Record<string, unknown> }[],
+  columns: readonly string[],
+): Set<string> {
+  const numeric = new Set<string>();
+  for (const column of columns) {
+    for (const { properties } of rows) {
+      const value = properties[column];
+      if (value == null) continue;
+      if (typeof value === "number") numeric.add(column);
+      break;
+    }
+  }
+  return numeric;
+}
+
+/**
+ * Significant digits kept when a fractional number is shown in the attribute
+ * table. A double carries 15–17 significant decimal digits, and only the first
+ * 15 always survive a round trip (C's `DBL_DIG`); the digits past that are the
+ * binary-to-decimal noise behind `0.1 + 0.2` reading `0.30000000000000004`.
+ * Rounding to significant digits rather than to a fixed number of decimals
+ * keeps small values such as `0.0000025` visible instead of showing `0`.
+ */
+const DISPLAY_SIGNIFICANT_DIGITS = 15;
+
+/**
+ * From here up, 15 significant digits no longer cover a number's integer part,
+ * so it is shown with its integer digits and no fraction (a double this large
+ * resolves no finer than about 0.1 anyway) rather than having them rounded off.
+ */
+const WHOLE_DIGITS_FROM = 10 ** DISPLAY_SIGNIFICANT_DIGITS;
+
+const numberFormatCache = new Map<
+  string,
+  { integer: Intl.NumberFormat; fraction: Intl.NumberFormat }
+>();
+
+function numberFormatsFor(locale: string | undefined) {
+  const key = locale ?? "";
+  let formats = numberFormatCache.get(key);
+  if (!formats) {
+    const make = (options: Intl.NumberFormatOptions) => {
+      // No thousands separators, as in QGIS: a year (2024), an OBJECTID or a
+      // FIPS code stored as a number must not read as 2,024. The locale still
+      // picks the decimal separator and digits.
+      const withoutGrouping = { ...options, useGrouping: false };
+      try {
+        return new Intl.NumberFormat(locale, withoutGrouping);
+      } catch {
+        // An unknown tag (i18next's "cimode", a malformed ?locale=) throws a
+        // RangeError; fall back to the runtime's default locale.
+        return new Intl.NumberFormat(undefined, withoutGrouping);
+      }
+    };
+    formats = {
+      // Integers print every digit, so IDs and counts are never rounded.
+      integer: make({ maximumFractionDigits: 0 }),
+      fraction: make({ maximumSignificantDigits: DISPLAY_SIGNIFICANT_DIGITS }),
+    };
+    numberFormatCache.set(key, formats);
+  }
+  return formats;
+}
+
+/**
+ * The text the attribute table shows for a cell, or `null` when the value is
+ * null or missing so the table can render a distinct NULL marker (an empty
+ * string stays an empty string). Finite numbers are rounded for display only,
+ * with the active locale's decimal separator and no grouping; every other value
+ * reads as {@link formatAttributeValue} writes it. Sorting, filtering, editing
+ * and export keep working on the raw value.
+ */
+export function formatAttributeCellText(value: unknown, locale?: string): string | null {
+  if (value == null) return null;
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const formats = numberFormatsFor(locale);
+    // `-0` is an integer, and Intl would print its sign.
+    const number = value === 0 ? 0 : value;
+    const whole = Number.isInteger(number) || Math.abs(number) >= WHOLE_DIGITS_FROM;
+    return (whole ? formats.integer : formats.fraction).format(number);
+  }
+  return formatAttributeValue(value);
+}
+
+function valueMatchesQuery(value: unknown, queryLower: string, seen: WeakSet<object>): boolean {
+  if (value == null) return false;
+  if (typeof value === "string") return value.toLowerCase().includes(queryLower);
+  if (typeof value === "bigint") return value.toString().includes(queryLower);
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value).toLowerCase().includes(queryLower);
+  }
+  if (value instanceof Date) {
+    return !Number.isNaN(value.getTime()) && value.toISOString().toLowerCase().includes(queryLower);
+  }
+  if (typeof value === "object") {
+    if (seen.has(value)) return false;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (valueMatchesQuery(item, queryLower, seen)) return true;
+      }
+      return false;
+    }
+    for (const nested of Object.values(value)) {
+      if (valueMatchesQuery(nested, queryLower, seen)) return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Case-insensitive substring search across a feature's attribute values.
+ * Handles DuckDB BigInt values and nested objects/arrays without crashing like
+ * raw `JSON.stringify(properties)`, and matches primitive values only (never
+ * property keys or JSON punctuation).
+ */
+export function attributeValuesMatchQuery(
+  properties: Record<string, unknown> | null | undefined,
+  queryLower: string,
+): boolean {
+  if (!queryLower) return true;
+  if (!properties) return false;
+  const seen = new WeakSet<object>();
+  seen.add(properties);
+  for (const value of Object.values(properties)) {
+    if (valueMatchesQuery(value, queryLower, seen)) return true;
+  }
+  return false;
 }

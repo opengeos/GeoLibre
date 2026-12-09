@@ -93,12 +93,54 @@ const BASEMAP_SELECT_FIXES = `
   background: #2563eb;
   color: #fff;
 }
+
+/* Dark theme: retarget the light literals above onto the app's design tokens.
+   The menu is appended to <body>, so it is matched by .dark on <html>. */
+.dark .basemap-control-panel .basemap-control-select,
+.dark .basemap-control-panel .basemap-control-select option {
+  background-color: hsl(var(--background));
+  color: hsl(var(--foreground));
+  color-scheme: dark;
+}
+
+.dark .basemap-control-panel .basemap-select-proxy {
+  background-color: hsl(var(--background));
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' stroke='%23cbd5e1' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  border-color: hsl(var(--border));
+  color: hsl(var(--foreground));
+}
+
+.dark .basemap-control-panel .basemap-select-proxy:focus-visible,
+.dark .basemap-control-panel .basemap-select-proxy.is-open {
+  border-color: hsl(var(--ring));
+  box-shadow: 0 0 0 3px hsl(var(--ring) / 0.3);
+}
+
+.dark .basemap-select-menu {
+  background: hsl(var(--popover));
+  border-color: hsl(var(--border));
+  box-shadow: 0 8px 18px rgb(0 0 0 / 0.45);
+  color: hsl(var(--popover-foreground));
+}
+
+.dark .basemap-select-menu button {
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+}
+
+.dark .basemap-select-menu button:hover,
+.dark .basemap-select-menu button:focus-visible {
+  background: hsl(var(--accent));
+  outline: none;
+}
+
+.dark .basemap-select-menu button.is-selected {
+  background: #2563eb;
+  color: #fff;
+}
 `;
 
-if (
-  typeof document !== "undefined" &&
-  !document.getElementById(BASEMAP_STYLE_ID)
-) {
+if (typeof document !== "undefined" && !document.getElementById(BASEMAP_STYLE_ID)) {
   const style = document.createElement("style");
   style.id = BASEMAP_STYLE_ID;
   style.textContent = BASEMAP_SELECT_FIXES;
@@ -113,26 +155,18 @@ const closeBasemapSelectMenu = () => {
   openMenu?.remove();
   openMenu = null;
   document
-    .querySelectorAll<HTMLButtonElement>(
-      `.${BASEMAP_SELECT_PROXY_CLASS}.is-open`,
-    )
+    .querySelectorAll<HTMLButtonElement>(`.${BASEMAP_SELECT_PROXY_CLASS}.is-open`)
     .forEach((button) => {
       button.classList.remove("is-open");
       button.setAttribute("aria-expanded", "false");
     });
 };
 
-const syncBasemapSelectProxy = (
-  select: HTMLSelectElement,
-  button: HTMLButtonElement,
-) => {
+const syncBasemapSelectProxy = (select: HTMLSelectElement, button: HTMLButtonElement) => {
   button.textContent = select.options[select.selectedIndex]?.text ?? "";
 };
 
-const openBasemapSelectMenu = (
-  select: HTMLSelectElement,
-  button: HTMLButtonElement,
-) => {
+const openBasemapSelectMenu = (select: HTMLSelectElement, button: HTMLButtonElement) => {
   closeBasemapSelectMenu();
   syncBasemapSelectProxy(select, button);
 
@@ -165,9 +199,7 @@ const openBasemapSelectMenu = (
     menu.appendChild(item);
   });
 
-  const items = Array.from(
-    menu.querySelectorAll<HTMLButtonElement>("button"),
-  );
+  const items = Array.from(menu.querySelectorAll<HTMLButtonElement>("button"));
   menu.addEventListener("click", (event) => event.stopPropagation());
   menu.addEventListener("keydown", (event) => {
     const current = items.indexOf(document.activeElement as HTMLButtonElement);
@@ -226,18 +258,14 @@ const enhanceBasemapSelect = (select: HTMLSelectElement) => {
     if (event.key === "Escape") closeBasemapSelectMenu();
   });
 
-  select.addEventListener("change", () =>
-    syncBasemapSelectProxy(select, button),
-  );
+  select.addEventListener("change", () => syncBasemapSelectProxy(select, button));
   select.classList.add("is-proxied");
   select.insertAdjacentElement("afterend", button);
 };
 
 const enhanceBasemapSelects = () => {
   document
-    .querySelectorAll<HTMLSelectElement>(
-      ".basemap-control-panel .basemap-control-select",
-    )
+    .querySelectorAll<HTMLSelectElement>(".basemap-control-panel .basemap-control-select")
     .forEach(enhanceBasemapSelect);
 };
 

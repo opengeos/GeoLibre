@@ -6,7 +6,10 @@
  * already builds for both GeoJSON and DuckDB query layers.
  */
 
-export type ChartType = "histogram" | "scatter" | "bar" | "line" | "box";
+import type { IndicatorAggregation } from "@geolibre/core";
+import { typicalRange } from "./typical-range";
+
+export type ChartType = "histogram" | "scatter" | "bar" | "line" | "box" | "pie";
 
 /** A row as seen by the chart helpers — only its property bag matters. */
 export interface ChartRow {
@@ -21,6 +24,8 @@ export const DEFAULT_HISTOGRAM_BINS = 10;
 export const MAX_CATEGORY_CARDINALITY = 50;
 /** The bar chart renders at most this many categories (top-N by value). */
 export const MAX_BAR_CATEGORIES = 20;
+/** The pie chart renders at most this many slices; the rest fold into "(other)". */
+export const MAX_PIE_SLICES = 8;
 
 /**
  * Parse a value into a finite number, or null when it cannot be one. Numeric
@@ -39,6 +44,222 @@ export function toFiniteNumber(value: unknown): number | null {
 }
 
 /**
+ * Test whether a stored field value contributes to numeric type inference.
+ * Only explicit numeric values qualify. Callers handling string-only data
+ * sources adapt their analysis rows with {@link coerceNumericStringRows} first.
+ */
+export function isNumericFieldValue(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/** True when a string encodes an integer with meaningful leading zeroes. */
+function hasLeadingZeroes(value: string): boolean {
+  return /^[+-]?0\d+$/.test(value.trim());
+}
+
+/** True for common delimited-text headers that conventionally hold identifiers. */
+function isIdentifierFieldName(key: string): boolean {
+  const normalized = key.replace(/([a-z\d])([A-Z])/g, "$1_$2").toLowerCase();
+  if (/(^|[\s_-])(id|fid|code|fips|zip|zipcode|postal)([\s_-]|$)/.test(normalized)) {
+    return true;
+  }
+  const compact = normalized.replace(/[\s_-]/g, "");
+  return (
+    /^(geo|object|feature|row)id\d*$/.test(compact) ||
+    /^(state|county|place)fp\d*$/.test(compact) ||
+    /^(tract|block)ce\d*$/.test(compact)
+  );
+}
+
+/**
+ * Convert numeric-looking strings in analysis rows without changing the source
+ * data. String-oriented sources use this adapter because measurements may be
+ * stored as text even though summaries should treat them as numeric. Since the
+ * values carry no declared field types, common identifier headers and integer
+ * strings with leading zeroes remain text.
+ *
+ * The decision is per column, not per value: a column is converted only when its
+ * numeric-looking values would carry it past the same threshold the summaries
+ * apply (at least two of them, and at least half of the populated rows). A
+ * mostly-free-text column holding a stray `"3.0"` therefore keeps that cell
+ * verbatim, so its distinct-value counts and top-value labels stay faithful to
+ * what the file says.
+ */
+export function coerceNumericStringRows(rows: ChartRow[]): ChartRow[] {
+  const textKeys = new Set<string>();
+  const populatedCounts = new Map<string, number>();
+  const numericCounts = new Map<string, number>();
+  for (const row of rows) {
+    for (const [key, value] of Object.entries(row.properties)) {
+      if (value == null || value === "") continue;
+      populatedCounts.set(key, (populatedCounts.get(key) ?? 0) + 1);
+      if (typeof value === "string" && (isIdentifierFieldName(key) || hasLeadingZeroes(value))) {
+        textKeys.add(key);
+        continue;
+      }
+      // Values already stored as numbers count toward the threshold too, since
+      // they are what the summaries will see after this pass.
+      const countsAsNumeric =
+        isNumericFieldValue(value) || (typeof value === "string" && toFiniteNumber(value) !== null);
+      if (countsAsNumeric) numericCounts.set(key, (numericCounts.get(key) ?? 0) + 1);
+    }
+  }
+
+  const numericKeys = new Set<string>();
+  for (const [key, numeric] of numericCounts) {
+    if (textKeys.has(key)) continue;
+    if (numeric >= 2 && numeric >= (populatedCounts.get(key) ?? 0) / 2) numericKeys.add(key);
+  }
+  if (numericKeys.size === 0) return rows;
+
+  return rows.map((row) => {
+    let properties: Record<string, unknown> | null = null;
+    for (const [key, value] of Object.entries(row.properties)) {
+      if (!numericKeys.has(key) || typeof value !== "string") continue;
+      const numeric = toFiniteNumber(value);
+      if (numeric === null) continue;
+      properties ??= { ...row.properties };
+      properties[key] = numeric;
+    }
+    return properties ? { ...row, properties } : row;
+  });
+}
+
+/**
+ * Narrow whole-layer analysis rows to the features named by `featureIds`.
+ *
+ * The analysis rows come from {@link coerceNumericStringRows} over the entire
+ * layer, so they line up index for index with the source rows they were built
+ * from. Picking out of that array — rather than re-coercing the subset — is what
+ * keeps a field's numeric/text inference identical no matter which statistics
+ * scope (all / filtered / selected) is showing: the threshold is always measured
+ * against the full layer.
+ *
+ * @param analysisRows The coerced rows for the whole layer.
+ * @param sourceRows The rows those were built from, same length and order.
+ * @param featureIds The features to keep.
+ * @returns The coerced rows for those features, in layer order.
+ */
+export function pickAnalysisRows(
+  analysisRows: ChartRow[],
+  sourceRows: { featureId: string }[],
+  featureIds: ReadonlySet<string>,
+): ChartRow[] {
+  return analysisRows.filter((_, index) => featureIds.has(sourceRows[index].featureId));
+}
+
+/**
+ * The distinct non-empty values of a category field, sorted for display. Used
+ * by the selector widget to build its list of value chips.
+ *
+ * @param rows The rows to read, each carrying its own property bag.
+ * @param key The category field to collect values from.
+ * @returns The sorted distinct values, with blank, whitespace-only, and nullish
+ *   entries dropped.
+ */
+export function distinctCategoryValues(rows: ChartRow[], key: string): string[] {
+  const values = new Set<string>();
+  for (const row of rows) {
+    // Keep the original spelling as the chip label, but treat an all-whitespace
+    // value as blank so it cannot render as an empty, unlabelled chip.
+    const value = String(row.properties[key] ?? "");
+    if (value.trim() !== "") values.add(value);
+  }
+  return Array.from(values).sort((a, b) => a.localeCompare(b));
+}
+
+/** One selector widget's active choice: a category field and the values picked
+ * from it. An empty `values` list means the selector is not filtering. */
+export interface CategorySelection {
+  field: string;
+  values: string[];
+}
+
+/**
+ * Narrow rows to those matching every active selection. Values within one
+ * selection are OR-ed (a multi-select picking Africa and Asia keeps both), and
+ * separate selections are AND-ed (a continent selector and an income selector
+ * together keep only rows satisfying both). Selections with no values are
+ * ignored, so an untouched selector never hides anything.
+ *
+ * @param rows The rows to narrow.
+ * @param selections The active selections to apply.
+ * @returns The matching rows, or the original array when nothing is selected.
+ */
+export function filterRowsBySelections(
+  rows: ChartRow[],
+  selections: CategorySelection[],
+): ChartRow[] {
+  const active = selections.filter((selection) => selection.values.length > 0);
+  if (active.length === 0) return rows;
+  // Compare against the same string form distinctCategoryValues produces, so a
+  // numeric or boolean category matches the chip the user actually clicked.
+  const matchers = active.map((selection) => ({
+    field: selection.field,
+    values: new Set(selection.values),
+  }));
+  return rows.filter((row) =>
+    matchers.every((matcher) => matcher.values.has(String(row.properties[matcher.field] ?? ""))),
+  );
+}
+
+// One collator for every text comparison: a bare localeCompare re-resolves the
+// locale on each call, and a sort makes O(n log n) of them.
+const textCollator = new Intl.Collator();
+
+/**
+ * Order rows by one property for the dashboard list widget. Two finite-number
+ * values (numeric strings included) compare numerically, anything else as
+ * locale-aware text, and in a column mixing the two every number sorts before
+ * every text value. Rows with no value for the field (null, undefined or a
+ * blank string) always sort last, whichever the direction, so a descending
+ * "top N" never leads with empty cells.
+ *
+ * @param rows The rows to order; the array itself is not mutated.
+ * @param field The property to sort by; empty leaves the order unchanged.
+ * @param direction "asc" for smallest first, "desc" for largest first.
+ * @returns A sorted copy, or the original array when no field is given.
+ */
+export function sortRowsByField(
+  rows: ChartRow[],
+  field: string | undefined,
+  direction: "asc" | "desc",
+): ChartRow[] {
+  if (!field) return rows;
+  const sign = direction === "asc" ? 1 : -1;
+  const isMissing = (value: unknown) =>
+    value === null || value === undefined || (typeof value === "string" && value.trim() === "");
+  return [...rows].sort((a, b) => {
+    const av = a.properties[field];
+    const bv = b.properties[field];
+    const aMissing = isMissing(av);
+    const bMissing = isMissing(bv);
+    if (aMissing || bMissing) return aMissing === bMissing ? 0 : aMissing ? 1 : -1;
+    const an = toFiniteNumber(av);
+    const bn = toFiniteNumber(bv);
+    if (an !== null && bn !== null) return sign * (an - bn);
+    // In a mixed column numbers come before text either way; comparing a
+    // number against text as strings would make the order non-transitive.
+    if (an !== null || bn !== null) return an !== null ? -1 : 1;
+    return sign * textCollator.compare(String(av), String(bv));
+  });
+}
+
+/**
+ * The columns a dashboard list widget offers, numeric fields first and then the
+ * rest, each listed once. `categoryColumnOptions` falls back to every column
+ * (numeric ones included), so concatenating the two lists naively shows the
+ * numeric fields twice.
+ *
+ * @param numeric The layer's numeric columns.
+ * @param category The layer's category column options.
+ * @returns The de-duplicated column list, order preserved.
+ */
+export function listColumnOptions(numeric: string[], category: string[]): string[] {
+  return [...new Set([...numeric, ...category])];
+}
+
+/**
  * Columns suitable for charting: a key counts as numeric when it has at least
  * two finite-number values and those make up at least half of its non-null
  * values (so an id-like column of mostly strings with a stray number is
@@ -52,7 +273,7 @@ export function numericColumns(rows: ChartRow[], columns: string[]): string[] {
       const raw = row.properties[key];
       if (raw == null || raw === "") continue;
       nonNull += 1;
-      if (toFiniteNumber(raw) !== null) numeric += 1;
+      if (isNumericFieldValue(raw)) numeric += 1;
     }
     return numeric >= 2 && numeric >= nonNull / 2;
   });
@@ -62,10 +283,43 @@ export function numericColumns(rows: ChartRow[], columns: string[]): string[] {
 export function numericValues(rows: ChartRow[], key: string): number[] {
   const values: number[] = [];
   for (const row of rows) {
-    const next = toFiniteNumber(row.properties[key]);
-    if (next !== null) values.push(next);
+    const value = row.properties[key];
+    if (isNumericFieldValue(value)) values.push(value);
   }
   return values;
+}
+
+/** Compute the indicator value from layer data and an aggregation. Returns
+ * null when there is no numeric data to aggregate. Count works on any layer. */
+export function computeIndicator(
+  rows: ChartRow[],
+  field: string | undefined,
+  aggregation: IndicatorAggregation,
+): number | null {
+  if (aggregation === "count") {
+    return rows.length;
+  }
+  if (!field) return null;
+  // Reuse the shared coercion so numeric strings count, as they do in the charts.
+  const values = numericValues(rows, field);
+  if (values.length === 0) return null;
+  switch (aggregation) {
+    case "sum":
+      return values.reduce((a, b) => a + b, 0);
+    case "mean":
+      return values.reduce((a, b) => a + b, 0) / values.length;
+    case "min":
+      return values.reduce((a, b) => Math.min(a, b), Infinity);
+    case "max":
+      return values.reduce((a, b) => Math.max(a, b), -Infinity);
+    case "median": {
+      const sorted = [...values].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    }
+    default:
+      return null;
+  }
 }
 
 export interface HistogramBin {
@@ -78,22 +332,48 @@ export interface HistogramBin {
 
 export interface HistogramResult {
   bins: HistogramBin[];
+  /** The span the equal-width bins cover (the 1st–99th percentile when clipped). */
   min: number;
   max: number;
-  /** How many values were binned. */
+  /** How many values were binned, overflow bins included. */
   total: number;
-  /** The tallest bin's count, for scaling the y axis. */
+  /** The tallest bin's count (overflow bins included), for scaling the y axis. */
   maxCount: number;
+  /**
+   * Values below `min`, from the field's true minimum. Present only when
+   * outliers clipped the bins to the typical range (see
+   * {@link HistogramOptions.clipOutliers}) and some value lies below it.
+   */
+  underflow?: HistogramBin;
+  /** Values above `max`, up to the field's true maximum. As {@link underflow}. */
+  overflow?: HistogramBin;
+}
+
+export interface HistogramOptions {
+  /**
+   * Span the bins over the 1st–99th percentile when a few outliers would
+   * otherwise crowd every typical value into one bar (#3455), gathering the
+   * values beyond it into {@link HistogramResult.underflow} and
+   * {@link HistogramResult.overflow}. Values without outliers bin over their
+   * exact extent either way.
+   */
+  clipOutliers?: boolean;
 }
 
 /**
  * Bin a set of values into `binCount` equal-width buckets. Returns null when
  * there are no values. When every value is identical (min === max) a single
  * bin holding them all is returned, avoiding a zero-width divide.
+ *
+ * With `clipOutliers`, the buckets span the values' typical range instead of
+ * their extent when outliers stretch it (see `typicalRange`), and the values
+ * beyond it are counted in an underflow and an overflow bin, so the counts
+ * still add up to `total`.
  */
 export function computeHistogram(
   values: number[],
   binCount: number,
+  options: HistogramOptions = {},
 ): HistogramResult | null {
   if (values.length === 0) return null;
 
@@ -114,6 +394,14 @@ export function computeHistogram(
     };
   }
 
+  const range = options.clipOutliers ? typicalRange(values) : null;
+  const extentMin = min;
+  const extentMax = max;
+  if (range?.clipped) {
+    min = range.low;
+    max = range.high;
+  }
+
   const requested = Math.trunc(binCount);
   // Clamp a finite request into range (so 0 → 1, not the default); fall back to
   // the default only for a non-finite request (NaN/Infinity).
@@ -126,19 +414,30 @@ export function computeHistogram(
     x1: i === count - 1 ? max : min + (i + 1) * width,
     count: 0,
   }));
+  let below = 0;
+  let above = 0;
 
   for (const value of values) {
-    // Clamp so the maximum value lands in the last bin rather than index `count`.
-    const index = Math.min(count - 1, Math.floor((value - min) / width));
-    bins[index].count += 1;
+    if (value < min) {
+      below += 1;
+    } else if (value > max) {
+      above += 1;
+    } else {
+      // Clamp so the maximum value lands in the last bin rather than index `count`.
+      const index = Math.min(count - 1, Math.floor((value - min) / width));
+      bins[index].count += 1;
+    }
   }
 
-  let maxCount = 0;
+  let maxCount = Math.max(below, above);
   for (const bin of bins) {
     if (bin.count > maxCount) maxCount = bin.count;
   }
 
-  return { bins, min, max, total: values.length, maxCount };
+  const result: HistogramResult = { bins, min, max, total: values.length, maxCount };
+  if (below > 0) result.underflow = { x0: extentMin, x1: min, count: below };
+  if (above > 0) result.overflow = { x0: max, x1: extentMax, count: above };
+  return result;
 }
 
 export interface ScatterPoint {
@@ -179,9 +478,9 @@ export function computeScatter(
   let yMin = 0;
   let yMax = 0;
   for (const row of rows) {
-    const x = toFiniteNumber(row.properties[xKey]);
-    const y = toFiniteNumber(row.properties[yKey]);
-    if (x === null || y === null) continue;
+    const x = row.properties[xKey];
+    const y = row.properties[yKey];
+    if (!isNumericFieldValue(x) || !isNumericFieldValue(y)) continue;
     if (all.length === 0) {
       xMin = xMax = x;
       yMin = yMax = y;
@@ -259,6 +558,18 @@ export function categoricalColumns(
   });
 }
 
+/**
+ * Every field that can label a chart category, with detected low-cardinality
+ * fields first so the automatic selection remains useful. Unique labels such
+ * as names and IDs must stay available for explicitly configured charts.
+ */
+export function categoryColumnOptions(rows: ChartRow[], columns: string[]): string[] {
+  const preferred = categoricalColumns(rows, columns);
+  if (preferred.length === 0) return columns;
+  const preferredSet = new Set(preferred);
+  return [...preferred, ...columns.filter((column) => !preferredSet.has(column))];
+}
+
 export type BarAggregation = "count" | "sum" | "mean";
 
 export interface BarDatum {
@@ -295,18 +606,15 @@ export function computeBar(
   valueKey: string | null,
   maxBars: number = MAX_BAR_CATEGORIES,
 ): BarResult | null {
-  const groups = new Map<
-    string,
-    { count: number; sum: number; numericCount: number }
-  >();
+  const groups = new Map<string, { count: number; sum: number; numericCount: number }>();
   for (const row of rows) {
     const raw = row.properties[categoryKey];
     const label = raw == null || raw === "" ? "(blank)" : String(raw);
     const group = groups.get(label) ?? { count: 0, sum: 0, numericCount: 0 };
     group.count += 1;
     if (aggregation !== "count" && valueKey) {
-      const value = toFiniteNumber(row.properties[valueKey]);
-      if (value !== null) {
+      const value = row.properties[valueKey];
+      if (isNumericFieldValue(value)) {
         group.sum += value;
         group.numericCount += 1;
       }
@@ -336,6 +644,84 @@ export function computeBar(
     if (bar.value < minValue) minValue = bar.value;
   }
   return { bars, maxValue, minValue, truncated: Math.max(0, all.length - bars.length) };
+}
+
+export interface PieSlice {
+  label: string;
+  /** The slice's share of the whole (count, or summed value). */
+  value: number;
+  /** How many rows fell into this slice. */
+  count: number;
+}
+
+export interface PieResult {
+  slices: PieSlice[];
+  /** Sum of every slice value (the whole the slices divide). */
+  total: number;
+  /** Rows folded into the trailing "(other)" slice (0 when none). */
+  otherCount: number;
+}
+
+/**
+ * Group rows by a category field into pie slices. `count` tallies rows per
+ * category; any other aggregation sums the finite values of `valueKey`. Because
+ * a pie shows parts of a whole, only positive contributions are kept (negative
+ * or zero sums are dropped). Slices are sorted by value descending and capped at
+ * `maxSlices`; the remainder is merged into a single "(other)" slice rather than
+ * dropped. Null/blank category values bucket as "(blank)". Returns null when no
+ * positive slice survives.
+ */
+export function computePie(
+  rows: ChartRow[],
+  categoryKey: string,
+  aggregation: BarAggregation,
+  valueKey: string | null,
+  maxSlices: number = MAX_PIE_SLICES,
+): PieResult | null {
+  const groups = new Map<string, { count: number; sum: number }>();
+  for (const row of rows) {
+    const raw = row.properties[categoryKey];
+    const label = raw == null || raw === "" ? "(blank)" : String(raw);
+    const group = groups.get(label) ?? { count: 0, sum: 0 };
+    group.count += 1;
+    if (aggregation !== "count" && valueKey) {
+      const value = row.properties[valueKey];
+      if (isNumericFieldValue(value)) group.sum += value;
+    }
+    groups.set(label, group);
+  }
+  if (groups.size === 0) return null;
+
+  const all = [...groups.entries()]
+    .map(([label, group]) => ({
+      label,
+      value: aggregation === "count" ? group.count : group.sum,
+      count: group.count,
+    }))
+    .filter((slice) => slice.value > 0);
+  if (all.length === 0) return null;
+  all.sort((a, b) => b.value - a.value);
+
+  // Floor at 2 so there is always a named slice plus the overflow bucket; a
+  // limit of 1 would put every row under "(other)", which is meaningless.
+  const limit = Math.max(2, maxSlices);
+  let slices: PieSlice[] = all;
+  let otherCount = 0;
+  if (all.length > limit) {
+    const head = all.slice(0, limit - 1);
+    const tail = all.slice(limit - 1);
+    const otherValue = tail.reduce((sum, slice) => sum + slice.value, 0);
+    otherCount = tail.reduce((sum, slice) => sum + slice.count, 0);
+    // Avoid a duplicate label (and a React key collision) if the data already
+    // has a real "(other)" category among the shown slices.
+    const foldLabel = head.some((slice) => slice.label === "(other)")
+      ? "(other categories)"
+      : "(other)";
+    slices = [...head, { label: foldLabel, value: otherValue, count: otherCount }];
+  }
+  const total = slices.reduce((sum, slice) => sum + slice.value, 0);
+  if (total <= 0) return null;
+  return { slices, total, otherCount };
 }
 
 export interface LinePoint {
@@ -368,8 +754,8 @@ export function computeLine(rows: ChartRow[], key: string): LineResult | null {
   let max = -Infinity;
   let index = 0;
   for (const row of rows) {
-    const value = toFiniteNumber(row.properties[key]);
-    if (value !== null) {
+    const value = row.properties[key];
+    if (isNumericFieldValue(value)) {
       points.push({ index, value });
       if (value < min) min = value;
       if (value > max) max = value;

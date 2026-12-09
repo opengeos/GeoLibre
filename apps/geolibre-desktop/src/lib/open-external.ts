@@ -14,8 +14,21 @@ export async function openExternalLink(url: string): Promise<void> {
     return;
   }
   if (isTauri()) {
-    await openUrl(url);
+    // openUrl is async and can reject (e.g. the OS has no registered browser).
+    // Call sites fire-and-forget with `void`, so log here rather than let the
+    // rejection surface as an unhandled promise.
+    try {
+      await openUrl(url);
+    } catch (error) {
+      console.warn("[GeoLibre] failed to open external link", error);
+    }
     return;
   }
-  window.open(url, "_blank", "noopener,noreferrer");
+  // window.open from this click (a user gesture) is normally allowed, but a
+  // strict popup blocker can still return null; log it so the dead click is
+  // debuggable rather than silent.
+  const opened = window.open(url, "_blank", "noopener,noreferrer");
+  if (!opened) {
+    console.warn("[GeoLibre] failed to open external link (popup blocked?)");
+  }
 }

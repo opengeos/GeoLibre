@@ -1,8 +1,5 @@
-import {
-  DEFAULT_LAYER_STYLE,
-  useAppStore,
-  type GeoLibreLayer,
-} from "@geolibre/core";
+import { builtInPluginProperties } from "../builtin-plugin-metadata";
+import { DEFAULT_LAYER_STYLE, useAppStore, type GeoLibreLayer } from "@geolibre/core";
 import {
   DEFAULT_LAYER_ID,
   DEFAULT_SOURCE_ID,
@@ -14,80 +11,89 @@ import {
   type EsriWaybackRelease,
 } from "maplibre-gl-esri-wayback";
 import type { LayerSpecification } from "maplibre-gl";
-import type {
-  GeoLibreAppAPI,
-  GeoLibreMapControlPosition,
-  GeoLibrePlugin,
-} from "../types";
+import { pluginDisplayTitle } from "../plugin-i18n";
+import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
+import { mountMapControlInPanel, unmountMapControlFromPanel } from "./dockable-map-control";
+import { getControlMap } from "./style-map";
 
-let esriWaybackPosition: GeoLibreMapControlPosition = "top-left";
+const PANEL_ID = "esri-wayback-panel";
 
 const ESRI_WAYBACK_OPTIONS = {
+  // Not used for layout (the dock owns placement); the control still reads it
+  // when it builds its hidden toggle.
+  position: "top-left",
   collapsed: false,
   title: "Esri Wayback",
   panelWidth: 340,
   className: "geolibre-esri-wayback-control",
   metadataOnClick: true,
-} satisfies Omit<EsriWaybackControlOptions, "position">;
+} satisfies EsriWaybackControlOptions;
 
 let esriWaybackControl: EsriWaybackControl | null = null;
 let releaseChangeHandler: EsriWaybackControlEventHandler | null = null;
 let stateChangeHandler: EsriWaybackControlEventHandler | null = null;
+let unregisterPanel: (() => void) | null = null;
 
 export const maplibreEsriWaybackPlugin: GeoLibrePlugin = {
-  id: "maplibre-gl-esri-wayback",
-  name: "Esri Wayback",
-  version: "0.1.0",
-  activate: (app: GeoLibreAppAPI) => {
-    if (!esriWaybackControl) {
-      esriWaybackControl = new EsriWaybackControl(
-        getEsriWaybackControlOptions(),
-      );
-      attachStoreSync(esriWaybackControl);
-    }
+  ...builtInPluginProperties("maplibre-gl-esri-wayback"),
 
-    const added = app.addMapControl(esriWaybackControl, esriWaybackPosition);
-    if (!added) {
-      detachStoreSync(esriWaybackControl);
-      esriWaybackControl = null;
+  // The upstream control adds raster sources/layers through the shared Style
+  // Spec API; the engine adopts them under their native ids on Mapbox. On
+  // ArcGIS and the Cesium globe the control's style is only recorded and the
+  // engine draws the store records, whose `url` is a tile template.
+
+  activate: (app: GeoLibreAppAPI) => {
+    if (!getControlMap(app) || !app.registerRightPanel || !app.openRightPanel) return false;
+    unregisterPanel = app.registerRightPanel({
+      id: PANEL_ID,
+      title: pluginDisplayTitle(app, "maplibre-gl-esri-wayback", "Historical imagery"),
+      dock: "replace-style",
+      defaultWidth: 340,
+      deactivatePluginOnClose: true,
+      render: (container) => {
+        const control = new EsriWaybackControl({ ...ESRI_WAYBACK_OPTIONS });
+        attachStoreSync(control);
+        const unmount = mountMapControlInPanel(app, control, container, () => {
+          detachStoreSync(control);
+          app.closeRightPanel?.(PANEL_ID);
+        });
+        if (!unmount) return;
+        esriWaybackControl = control;
+        control.expand();
+        // Defer past the control's first release load so the store mirrors the
+        // selected release rather than an empty state.
+        setTimeout(() => {
+          if (esriWaybackControl !== control) return;
+          syncCurrentWaybackLayer(control);
+          syncPersistentWaybackLayers(control);
+        }, 0);
+        return () => {
+          releaseControl();
+          unmount();
+        };
+      },
+    });
+    if (!app.openRightPanel(PANEL_ID)) {
+      unregisterPanel();
+      unregisterPanel = null;
       return false;
     }
-    setTimeout(() => {
-      esriWaybackControl?.expand();
-      syncCurrentWaybackLayer(esriWaybackControl);
-      syncPersistentWaybackLayers(esriWaybackControl);
-    }, 0);
   },
   deactivate: (app: GeoLibreAppAPI) => {
-    if (!esriWaybackControl) return;
-    detachStoreSync(esriWaybackControl);
-    app.removeMapControl(esriWaybackControl);
-    esriWaybackControl = null;
+    releaseControl();
+    app.closeRightPanel?.(PANEL_ID);
+    unregisterPanel?.();
+    unregisterPanel = null;
     removeCurrentWaybackStoreLayer();
-  },
-  getMapControlPosition: () => esriWaybackPosition,
-  setMapControlPosition: (
-    app: GeoLibreAppAPI,
-    position: GeoLibreMapControlPosition,
-  ) => {
-    esriWaybackPosition = position;
-    if (!esriWaybackControl) return;
-    app.removeMapControl(esriWaybackControl);
-    const added = app.addMapControl(esriWaybackControl, esriWaybackPosition);
-    if (!added) {
-      detachStoreSync(esriWaybackControl);
-      esriWaybackControl = null;
-      return false;
-    }
-    setTimeout(() => esriWaybackControl?.expand(), 0);
   },
 };
 
-function getEsriWaybackControlOptions(): EsriWaybackControlOptions {
-  return {
-    ...ESRI_WAYBACK_OPTIONS,
-    position: esriWaybackPosition,
-  };
+/** Detach the live control from the store sync and the docked panel. */
+function releaseControl(): void {
+  if (!esriWaybackControl) return;
+  detachStoreSync(esriWaybackControl);
+  unmountMapControlFromPanel(esriWaybackControl);
+  esriWaybackControl = null;
 }
 
 function attachStoreSync(control: EsriWaybackControl): void {
@@ -108,18 +114,37 @@ function detachStoreSync(control: EsriWaybackControl): void {
   }
 }
 
-function syncCurrentWaybackLayer(
-  control: EsriWaybackControl | null,
-): void {
+// Esri's usage terms require crediting the World Imagery (Wayback) tiles. The
+// upstream control adds its raster source without an `attribution`, so set one
+// so MapLibre's attribution control shows it (see applyWaybackAttribution).
+const ESRI_WAYBACK_ATTRIBUTION =
+  'Powered by <a href="https://www.esri.com/" target="_blank" rel="noreferrer">Esri</a> — Esri, Maxar, Earthstar Geographics, and the GIS User Community';
+
+type WaybackMap = NonNullable<ReturnType<EsriWaybackControl["getMap"]>>;
+
+/**
+ * Attach Esri's attribution to a Wayback raster source and refresh the map's
+ * attribution control. The upstream control owns the source and adds it without
+ * an `attribution`, so we set it on the live source (which the attribution
+ * control reads) and fire a `sourcedata` metadata event — the control only
+ * re-reads attributions on source-metadata/style changes, never on tile loads.
+ */
+function applyWaybackAttribution(map: WaybackMap, sourceId: string): void {
+  const source = map.getSource(sourceId) as unknown as { attribution?: string } | undefined;
+  if (!source || source.attribution === ESRI_WAYBACK_ATTRIBUTION) return;
+  source.attribution = ESRI_WAYBACK_ATTRIBUTION;
+  map.fire("sourcedata", { sourceDataType: "metadata", sourceId });
+}
+
+function syncCurrentWaybackLayer(control: EsriWaybackControl | null): void {
   const map = control?.getMap();
   const release = control?.getState().selectedRelease;
   if (!map?.getLayer(DEFAULT_LAYER_ID) || !release) return;
+  applyWaybackAttribution(map, DEFAULT_SOURCE_ID);
   addOrUpdateWaybackStoreLayer(createCurrentWaybackStoreLayer(release));
 }
 
-function syncPersistentWaybackLayers(
-  control: EsriWaybackControl | null,
-): void {
+function syncPersistentWaybackLayers(control: EsriWaybackControl | null): void {
   const map = control?.getMap();
   const state = control?.getState();
   if (!map || !state) return;
@@ -128,12 +153,12 @@ function syncPersistentWaybackLayers(
   for (const styleLayer of map.getStyle().layers ?? []) {
     if (!styleLayer.id.startsWith(`${PERSISTENT_LAYER_PREFIX}-`)) continue;
     activePersistentIds.add(styleLayer.id);
+    const persistentSourceId = getStyleLayerSourceId(styleLayer);
+    if (persistentSourceId) applyWaybackAttribution(map, persistentSourceId);
     const release = state.releases.find(
       (item) => getPersistentWaybackLayerId(item) === styleLayer.id,
     );
-    addOrUpdateWaybackStoreLayer(
-      createPersistentWaybackStoreLayer(styleLayer, release),
-    );
+    addOrUpdateWaybackStoreLayer(createPersistentWaybackStoreLayer(styleLayer, release));
   }
 
   const store = useAppStore.getState();
@@ -174,8 +199,7 @@ function shouldUpdateWaybackStoreLayer(
   return (
     existingLayer.name !== nextLayer.name ||
     existingLayer.sourcePath !== nextLayer.sourcePath ||
-    JSON.stringify(existingLayer.metadata) !==
-      JSON.stringify(nextLayer.metadata) ||
+    JSON.stringify(existingLayer.metadata) !== JSON.stringify(nextLayer.metadata) ||
     JSON.stringify(existingLayer.source) !== JSON.stringify(nextLayer.source)
   );
 }
@@ -187,9 +211,7 @@ function removeCurrentWaybackStoreLayer(): void {
   }
 }
 
-function createCurrentWaybackStoreLayer(
-  release: EsriWaybackRelease,
-): GeoLibreLayer {
+function createCurrentWaybackStoreLayer(release: EsriWaybackRelease): GeoLibreLayer {
   return createWaybackStoreLayer({
     id: DEFAULT_LAYER_ID,
     name: `Esri Wayback ${release.releaseDateLabel}`,
@@ -254,14 +276,10 @@ function createWaybackStoreLayer(options: {
 }
 
 function getStyleLayerSourceId(layer: LayerSpecification): string | undefined {
-  return "source" in layer && typeof layer.source === "string"
-    ? layer.source
-    : undefined;
+  return "source" in layer && typeof layer.source === "string" ? layer.source : undefined;
 }
 
 function layerNameFromPersistentWaybackId(layerId: string): string {
-  const label = layerId
-    .replace(`${PERSISTENT_LAYER_PREFIX}-`, "")
-    .replaceAll("-", " ");
+  const label = layerId.replace(`${PERSISTENT_LAYER_PREFIX}-`, "").replaceAll("-", " ");
   return label ? `Esri Wayback ${label}` : "Esri Wayback";
 }

@@ -1,162 +1,714 @@
-mod earth_engine_oauth;
+mod app_error;
+mod arcgis_http;
+mod aws_credentials;
+mod aws_sts;
+#[cfg(not(feature = "mas"))]
+mod child_process;
+mod deep_links;
+mod deployment;
+mod desktop_updater;
+mod fs_util;
+mod gnss_tcp;
+// Native Bluetooth LE GNSS receivers for desktop builds (GeoLibre#3827).
+// Compiled out on mobile (Android uses tauri-plugin-gnss-bluetooth) and in the
+// Mac App Store (`mas`) build so no Bluetooth sandbox entitlement is needed.
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    feature = "desktop-ble",
+    not(feature = "mas")
+))]
+mod gnss_ble;
+#[cfg(not(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    feature = "desktop-ble",
+    not(feature = "mas")
+)))]
+mod gnss_ble {
+    use crate::gnss_tcp::{GnssNativeError, GnssStreamEvent};
 
-use earth_engine_oauth::{
-    poll_earth_engine_oauth, start_earth_engine_oauth, EarthEngineOAuthState,
-};
-use flate2::read::{GzDecoder, ZlibDecoder};
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::collections::HashSet;
+    const UNAVAILABLE: &str =
+        "Desktop Bluetooth LE GNSS receivers are not available in this build of GeoLibre.";
+
+    #[derive(Default)]
+    pub struct GnssBleState;
+
+    impl GnssBleState {
+        pub fn shutdown_all(&self) {}
+    }
+
+    #[tauri::command]
+    pub async fn gnss_ble_scan(_duration_ms: Option<u64>) -> Result<serde_json::Value, GnssNativeError> {
+        Err(GnssNativeError::new("UNAVAILABLE", UNAVAILABLE))
+    }
+
+    #[tauri::command]
+    pub async fn gnss_ble_connect(
+        _address: String,
+        _channel: tauri::ipc::Channel<GnssStreamEvent>,
+    ) -> Result<serde_json::Value, GnssNativeError> {
+        Err(GnssNativeError::new("UNAVAILABLE", UNAVAILABLE))
+    }
+
+    #[tauri::command]
+    pub async fn gnss_ble_disconnect(_id: u32) -> Result<(), String> {
+        Ok(())
+    }
+}
+mod guarded_http;
+mod http_client;
+mod image_scope;
+mod in_flight;
+mod jupyter;
+mod linux_fontconfig;
+mod linux_webkit;
+// Live MCP command relay served by the shell itself (no sidecar or Jupyter),
+// so every desktop build, the Mac App Store one included, can be driven by the
+// MCP server's live tools. Mobile apps have no MCP client to serve.
+#[cfg(desktop)]
+mod live_relay;
+#[cfg(mobile)]
+mod live_relay {
+    pub(crate) mod commands {
+        const UNAVAILABLE: &str = "Live MCP is only available in GeoLibre Desktop.";
+
+        #[tauri::command]
+        pub(crate) fn live_relay_set_access(enabled: bool) -> Result<(), String> {
+            // Turning it off is a no-op here; the app syncs the (default off)
+            // setting at every launch and must not see an error for that.
+            if enabled {
+                Err(UNAVAILABLE.to_string())
+            } else {
+                Ok(())
+            }
+        }
+
+        #[tauri::command]
+        pub(crate) fn live_relay_subscribe() -> Result<(), String> {
+            Err(UNAVAILABLE.to_string())
+        }
+
+        #[tauri::command]
+        pub(crate) fn live_relay_unsubscribe() {}
+
+        #[tauri::command]
+        pub(crate) fn live_relay_result(_frame: String) -> Result<(), String> {
+            Err(UNAVAILABLE.to_string())
+        }
+    }
+}
+mod local_files;
+mod local_media_protocol;
+mod local_vector_tiles;
+mod martin;
+mod mbtiles;
+mod native_document_copies;
+mod offline_extraction_jobs;
+mod offline_mbtiles;
+mod offline_package_commands;
+mod offline_packages;
+mod ogc_process_http;
+mod plugin_http;
+mod plugins_io;
+mod port_reclaim;
+#[cfg(not(feature = "mas"))]
+mod process_lifetime;
+mod project_launch;
+mod remote_download;
+#[cfg(test)]
+mod test_support;
+#[cfg(not(feature = "mas"))]
+mod uv_bootstrap;
+// Earth Engine sign-in uses Google's OAuth loopback-redirect flow, which binds
+// a listener on 127.0.0.1 to accept the browser's redirect. Accepting an
+// inbound connection requires the `com.apple.security.network.server`
+// entitlement, which App Review rejects for an app that otherwise only makes
+// outgoing requests (guideline 2.4.5, submission 76036eca). Both Apple App
+// Store targets therefore compile the whole flow out and hide the Earth Engine
+// UI, so no Apple build ever binds a listening socket: the `mas` (macOS) build,
+// and iOS — which ships through the same review pipeline and has no way to
+// justify a listener either. Every other target (Developer ID macOS, Windows,
+// Linux, Android, web) keeps it. See docs/mac-app-store.md.
+#[cfg(not(any(feature = "mas", target_os = "ios")))]
+mod earth_engine_oauth;
+// App Store stub, mirroring the `native_duckdb` pattern below: the commands stay
+// in the handler list (so a stale panel state or an external plugin gets a clear
+// message instead of an "unknown command" error) but no socket is ever bound.
+#[cfg(any(feature = "mas", target_os = "ios"))]
+mod earth_engine_oauth {
+    const UNAVAILABLE: &str =
+        "Earth Engine sign-in is not available in the App Store build of GeoLibre.";
+
+    #[tauri::command]
+    pub fn start_earth_engine_oauth(_client_id: String) -> Result<serde_json::Value, String> {
+        Err(UNAVAILABLE.to_string())
+    }
+
+    #[tauri::command]
+    pub fn poll_earth_engine_oauth(_state_id: String) -> Result<Option<serde_json::Value>, String> {
+        Err(UNAVAILABLE.to_string())
+    }
+}
+// Sign in with ChatGPT for the AI Assistant: an OAuth loopback listener like
+// Earth Engine's (so never in an Apple App Store build), with the refresh token
+// in the OS keychain (so desktop only).
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(feature = "mas")
+))]
+mod chatgpt_auth;
+#[cfg(not(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(feature = "mas")
+)))]
+mod chatgpt_auth {
+    const UNAVAILABLE: &str = "Sign in with ChatGPT is not available in this build of GeoLibre.";
+
+    #[derive(Default)]
+    pub struct ChatGptAuthState;
+
+    #[tauri::command]
+    pub fn chatgpt_status() -> Result<serde_json::Value, String> {
+        Err(UNAVAILABLE.to_string())
+    }
+
+    #[tauri::command]
+    pub fn chatgpt_sign_in_start() -> Result<serde_json::Value, String> {
+        Err(UNAVAILABLE.to_string())
+    }
+
+    #[tauri::command]
+    pub fn chatgpt_sign_in_poll() -> Result<serde_json::Value, String> {
+        Err(UNAVAILABLE.to_string())
+    }
+
+    #[tauri::command]
+    pub fn chatgpt_sign_in_cancel() {}
+
+    #[tauri::command]
+    pub fn chatgpt_sign_out() -> Result<serde_json::Value, String> {
+        Err(UNAVAILABLE.to_string())
+    }
+
+    #[tauri::command]
+    pub fn chatgpt_request() -> Result<(), String> {
+        Err(UNAVAILABLE.to_string())
+    }
+
+    #[tauri::command]
+    pub fn chatgpt_request_cancel() {}
+}
+#[cfg(feature = "native-duckdb")]
+mod native_duckdb;
+#[cfg(not(feature = "native-duckdb"))]
+mod native_duckdb {
+    #[tauri::command]
+    pub async fn count_native_vector_file_features(
+        _path: String,
+        _layer: Option<String>,
+        _override_source_crs: Option<String>,
+        _bbox: Option<[f64; 4]>,
+    ) -> Result<usize, String> {
+        Err("Native DuckDB is not enabled in this build.".to_string())
+    }
+
+    #[tauri::command]
+    pub async fn load_native_vector_file(
+        _path: String,
+        _layer: Option<String>,
+        _override_source_crs: Option<String>,
+        _bbox: Option<[f64; 4]>,
+    ) -> Result<serde_json::Value, String> {
+        Err("Native DuckDB is not enabled in this build.".to_string())
+    }
+
+    #[tauri::command]
+    pub async fn load_native_vector_file_binary(
+        _path: String,
+        _layer: Option<String>,
+        _override_source_crs: Option<String>,
+        _bbox: Option<[f64; 4]>,
+        _format: Option<String>,
+    ) -> Result<tauri::ipc::Response, String> {
+        Err("Native DuckDB is not enabled in this build.".to_string())
+    }
+}
+
+// The `mas` (Mac App Store) feature builds for the App Sandbox, where the app
+// may neither download executable code (guideline 2.5.2) nor spawn it. DuckDB
+// loads its spatial extension as unsigned native code at runtime, so the two
+// features can never be combined.
+#[cfg(all(feature = "mas", feature = "native-duckdb"))]
+compile_error!("the `mas` (Mac App Store) build must not enable `native-duckdb`: DuckDB loads its spatial extension as unsigned native code at runtime, which App Sandbox and App Store guideline 2.5.2 forbid.");
+
+mod http_body;
+// In-process PostGIS vector tiles (ST_AsMVT) for Android/iOS, which cannot run
+// the Martin tile server (GeoLibre#2091). Outbound connections only: no
+// listening socket and no spawned process, so every build target can carry it.
+mod postgis_tiles;
+// OS credential store across all platforms: macOS/iOS Keychain, Windows
+// Credential Manager, Linux Secret Service, and encrypted AES-256-GCM vault on
+// Android (issue #1667, #3570).
+mod secure_store;
+mod sidecar;
+
+#[cfg(not(any(feature = "mas", target_os = "ios")))]
+use earth_engine_oauth::EarthEngineOAuthState;
+use earth_engine_oauth::{poll_earth_engine_oauth, start_earth_engine_oauth};
+use std::collections::VecDeque;
 use std::env;
-use std::fs::{self, File};
-use std::io::{Cursor, Read};
-use std::net::TcpListener;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+use std::path::Path;
+#[cfg(desktop)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::thread;
-use std::time::Duration;
 use tauri::Manager;
 
+// OAuth popups are a desktop-only, multi-window concept; Android/iOS have no
+// equivalent, and `WebviewWindowBuilder::{on_new_window, window_features}` do
+// not exist on the mobile runtime.
+#[cfg(desktop)]
 static POPUP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-const MARTIN_VERSION: &str = "martin-v1.10.1";
-const MARTIN_RELEASE_BASE_URL: &str = "https://github.com/maplibre/martin/releases/download";
-const MARTIN_START_ATTEMPTS: usize = 3;
-const MARTIN_HEALTH_ATTEMPTS: usize = 30;
-const SIDECAR_HEALTH_ATTEMPTS: usize = 180;
-const SIDECAR_PORT: u16 = 8765;
-const UV_INSTALL_BASE_URL: &str = "https://astral.sh/uv";
-const REMOTE_TILE_TIMEOUT_SECS: u64 = 8;
-const REMOTE_TILE_CONNECT_TIMEOUT_SECS: u64 = 4;
-const URL_RESOLVE_TIMEOUT_SECS: u64 = 15;
-
-#[cfg(unix)]
-const SIGTERM: i32 = 15;
-#[cfg(unix)]
-const SIGKILL: i32 = 9;
-
-#[cfg(unix)]
-unsafe extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
-}
-
-struct MartinServerState {
-    process: Mutex<Option<MartinProcess>>,
-}
-
-struct SidecarServerState {
-    process: Mutex<Option<SidecarProcess>>,
-}
-
-struct MartinProcess {
-    child: Child,
-}
-
-struct SidecarProcess {
-    child: Child,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ExternalPluginManifest {
-    id: String,
-    name: String,
-    version: String,
-    entry: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    style: Option<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ExternalPluginBundle {
-    archive_name: String,
-    manifest: ExternalPluginManifest,
-    entry_source: String,
-    style_source: Option<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ExternalPluginBundleError {
-    archive_name: String,
-    message: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ExternalPluginBundleLoadResult {
-    plugins_directories: Vec<String>,
-    bundles: Vec<ExternalPluginBundle>,
-    errors: Vec<ExternalPluginBundleError>,
-}
-
-impl SidecarProcess {
-    fn terminate(&mut self) {
-        terminate_sidecar_child(&mut self.child);
-    }
-}
-
-impl Drop for MartinProcess {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for SidecarProcess {
-    fn drop(&mut self) {
-        self.terminate();
-    }
-}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    configure_linux_webkit();
+    linux_webkit::configure_linux_webkit();
 
-    tauri::Builder::default()
+    let pending_project_paths = project_launch::PendingProjectPaths(Mutex::new(VecDeque::from(
+        project_launch::project_paths_from_args(
+            env::args_os().skip(1),
+            &project_launch::current_working_directory(),
+        ),
+    )));
+    let builder = tauri::Builder::default();
+
+    // Windows and Linux deliver a file-association launch by starting another
+    // process with the document path in argv. Keep one workspace and forward
+    // that path to it. Register this first, as required by the plugin.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+        let paths = project_launch::project_paths_from_args(
+            args.into_iter().skip(1).map(std::ffi::OsString::from),
+            Path::new(&cwd),
+        );
+        project_launch::enqueue_project_paths(app, paths);
+        project_launch::focus_main_window(app);
+    }));
+
+    let builder = builder
+        .manage(pending_project_paths)
+        .manage(image_scope::SelectedImagePaths::default())
+        .manage(arcgis_http::ArcGISRequests::default())
+        .manage(plugin_http::PluginHttpRequests::default())
+        .manage(remote_download::RemoteDownloads::default())
+        .manage(local_media_protocol::LocalMediaPools::default())
+        .manage(offline_package_commands::NativeOfflinePackages::default())
+        .register_asynchronous_uri_scheme_protocol("mbtiles", |ctx, request, responder| {
+            local_media_protocol::handle_mbtiles_protocol(
+                ctx.app_handle().clone(),
+                request,
+                responder,
+            );
+        })
+        .register_asynchronous_uri_scheme_protocol("local-pmtiles", |ctx, request, responder| {
+            local_media_protocol::handle_range_media_protocol(
+                ctx.app_handle().clone(),
+                request,
+                responder,
+                &[".pmtiles"],
+                "application/octet-stream",
+            );
+        })
+        .register_asynchronous_uri_scheme_protocol("local-cog", |ctx, request, responder| {
+            local_media_protocol::handle_range_media_protocol(
+                ctx.app_handle().clone(),
+                request,
+                responder,
+                &[".tif", ".tiff"],
+                "image/tiff",
+            );
+        })
+        .register_asynchronous_uri_scheme_protocol("local-lidar", |ctx, request, responder| {
+            local_media_protocol::handle_range_media_protocol(
+                ctx.app_handle().clone(),
+                request,
+                responder,
+                &[".copc.laz", ".laz", ".las", ".ply", ".ept.json", "ept.json"],
+                "application/octet-stream",
+            );
+        })
+        .register_asynchronous_uri_scheme_protocol("local-vector", |ctx, request, responder| {
+            local_vector_tiles::handle_local_vector_protocol(
+                ctx.app_handle().clone(),
+                request,
+                responder,
+            );
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        // Runs before persisted-scope's setup hook so legacy photo grants are
+        // removed before its synchronous restore can delay window creation.
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("photo-scope-cleanup")
+                .setup(|app, _api| {
+                    image_scope::prune_persisted_image_scopes(app);
+                    Ok(())
+                })
+                .build(),
+        )
+        // Must init after the fs plugin: it restores previously-granted fs
+        // scope (e.g. Browser-panel pinned folders) so they survive a restart.
+        //
+        // SECURITY / SCOPE NOTE (deliberate, maintainer-approved): this persists
+        // *every* dialog-granted fs scope for the life of the install, not just
+        // Browser-panel folder pins — "Open Vector File", "Open Raster", "Save
+        // Project As", etc. also extend fs scope to the picked path, and all of
+        // those now survive a restart. There is also no per-path "forget", so
+        // unpinning a folder in the Browser panel removes the UI pin but does
+        // not revoke its (persisted) read scope. Accepted for durable pins;
+        // revisit if a narrower per-source scope or a revoke path is wanted.
+        .plugin(tauri_plugin_persisted_scope::init())
+        .plugin(tauri_plugin_geolocation::init())
+        .plugin(tauri_plugin_gnss_bluetooth::init())
+        .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_opener::init())
-        .manage(EarthEngineOAuthState::default())
-        .manage(MartinServerState {
+        .plugin(tauri_plugin_deep_link::init());
+
+    let context = tauri::generate_context!();
+
+    // Signed desktop auto-updater for non-Store desktop builds. The plugin
+    // panics during app build when `plugins.updater` is missing or invalid
+    // (its `pubkey` is required), so only register it when its own config
+    // deserializer accepts the block. Otherwise the update commands report
+    // `configured: false` (issue #3631).
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        feature = "desktop-updater",
+        not(feature = "mas")
+    ))]
+    let builder = {
+        let configured =
+            desktop_updater::updater_plugin_configured(context.config().plugins.0.get("updater"));
+        let builder = builder.manage(desktop_updater::DesktopUpdaterEnabled(configured));
+        if configured {
+            builder.plugin(tauri_plugin_updater::Builder::new().build())
+        } else {
+            builder
+        }
+    };
+
+    // The Earth Engine OAuth loopback listener is compiled out of the Apple App
+    // Store builds (see the module gate at the top of this file); the stub
+    // commands are stateless, so the state goes with it.
+    #[cfg(not(any(feature = "mas", target_os = "ios")))]
+    let builder = builder.manage(EarthEngineOAuthState::default());
+
+    // The AWS SSO device sign-in is HTTPS plus a cache file, so it runs in
+    // every build, the App Store one included (which has no AWS CLI fallback).
+    let builder = builder.manage(aws_credentials::AwsSsoLoginState::default());
+
+    // The ChatGPT sign-in (and the requests it authorizes) for the AI Assistant.
+    let builder = builder.manage(chatgpt_auth::ChatGptAuthState::default());
+
+    // Pools for the in-process PostGIS tile renderer, created on first connect.
+    let builder = builder.manage(postgis_tiles::PostgisTilesState::default());
+
+    // Live GNSS NMEA connections over TCP (all targets) and desktop BLE.
+    let builder = builder
+        .manage(gnss_tcp::GnssTcpState::default())
+        .manage(gnss_ble::GnssBleState::default());
+
+    // The plugin bundles the asset read may serve from; external plugins are
+    // compiled out of the MAS build, so the state goes with them.
+    #[cfg(not(feature = "mas"))]
+    let builder = builder.manage(plugins_io::LoadedPluginBundles::default());
+
+    // The Martin/sidecar/Jupyter process managers exist only where the commands
+    // that spawn those processes do; the MAS build compiles both out together.
+    #[cfg(not(feature = "mas"))]
+    let builder = builder
+        .manage(martin::MartinServerState {
             process: Mutex::new(None),
+            lifecycle: Mutex::new(()),
+            generation: std::sync::atomic::AtomicU64::new(0),
         })
-        .manage(SidecarServerState {
+        .manage(sidecar::SidecarServerState {
             process: Mutex::new(None),
+            lifecycle: Mutex::new(()),
+            generation: std::sync::atomic::AtomicU64::new(0),
         })
+        .manage(jupyter::JupyterServerState {
+            process: Mutex::new(None),
+            token: Mutex::new(None),
+            startup: Mutex::new(()),
+            generation: std::sync::atomic::AtomicU64::new(0),
+        });
+
+    let app = builder
         .invoke_handler(tauri::generate_handler![
+            offline_package_commands::prepare_native_offline_extraction,
+            offline_package_commands::cancel_native_offline_extraction,
+            offline_package_commands::inspect_native_mbtiles_source,
+            offline_package_commands::extract_native_mbtiles_package,
+            offline_package_commands::list_native_offline_packages,
+            offline_package_commands::save_native_offline_package,
+            offline_package_commands::verify_native_offline_package,
+            offline_package_commands::update_native_offline_package,
+            offline_package_commands::delete_native_offline_package,
             close_oauth_popups,
-            ensure_martin_binary,
-            fetch_url_bytes,
-            load_external_plugin_bundles,
-            read_project_file,
-            resolve_url_redirect,
-            read_mbtiles_metadata,
-            read_mbtiles_tile,
-            start_martin_server,
-            stop_martin_server,
-            start_geolibre_sidecar,
-            stop_geolibre_sidecar,
+            native_duckdb::count_native_vector_file_features,
+            martin::ensure_martin_binary,
+            guarded_http::fetch_url_bytes,
+            guarded_http::fetch_url_response,
+            ogc_process_http::ogc_process_http_request,
+            arcgis_http::fetch_arcgis_response,
+            arcgis_http::cancel_arcgis_request,
+            plugin_http::plugin_http_request,
+            plugin_http::cancel_plugin_http_request,
+            remote_download::download_remote_file,
+            remote_download::cancel_remote_download,
+            remote_download::pick_download_folder,
+            remote_download::write_file_to_folder,
+            remote_download::take_cached_download,
+            aws_credentials::aws_list_profiles,
+            aws_credentials::aws_resolve_credentials,
+            aws_credentials::aws_sso_login_start,
+            aws_credentials::aws_sso_login_poll,
+            plugins_io::install_external_plugin_archive,
+            plugins_io::list_installed_plugin_archives,
+            plugins_io::uninstall_external_plugin_archive,
+            native_duckdb::load_native_vector_file,
+            native_duckdb::load_native_vector_file_binary,
+            desktop_updater::check_desktop_update,
+            desktop_updater::install_desktop_update,
+            plugins_io::load_external_plugin_bundles,
+            plugins_io::read_external_plugin_asset,
+            image_scope::pick_image_paths,
+            image_scope::read_selected_image,
+            deployment::read_admin_profile,
+            deployment::read_deployment_policy,
+            deployment::is_machine_deployment_policy,
+            deployment::read_allowed_file,
+            read_env_vars,
+            project_launch::take_pending_project_paths,
+            native_document_copies::initialize_native_document_copies,
+            local_files::allow_raster_asset,
+            local_files::sandbox_hidden_drop_paths,
+            local_files::read_local_file,
+            local_files::write_local_geojson_file,
+            project_launch::read_project_file,
+            local_files::read_shapefile_siblings,
+            guarded_http::resolve_url_redirect,
+            mbtiles::read_mbtiles_metadata,
+            mbtiles::read_mbtiles_tile,
+            martin::start_martin_server,
+            martin::stop_martin_server,
+            sidecar::start_geolibre_sidecar,
+            sidecar::stop_geolibre_sidecar,
+            jupyter::start_jupyter_server,
+            jupyter::stop_jupyter_server,
+            live_relay::commands::live_relay_set_access,
+            live_relay::commands::live_relay_subscribe,
+            live_relay::commands::live_relay_unsubscribe,
+            live_relay::commands::live_relay_result,
             start_earth_engine_oauth,
-            poll_earth_engine_oauth
+            poll_earth_engine_oauth,
+            chatgpt_auth::chatgpt_status,
+            chatgpt_auth::chatgpt_sign_in_start,
+            chatgpt_auth::chatgpt_sign_in_poll,
+            chatgpt_auth::chatgpt_sign_in_cancel,
+            chatgpt_auth::chatgpt_sign_out,
+            chatgpt_auth::chatgpt_request,
+            chatgpt_auth::chatgpt_request_cancel,
+            secure_store::secure_store_get_many,
+            secure_store::secure_store_seal,
+            secure_store::secure_store_set,
+            secure_store::secure_store_delete,
+            postgis_tiles::postgis_tiles_list_sources,
+            postgis_tiles::postgis_tiles_source_info,
+            postgis_tiles::postgis_tiles_tile,
+            postgis_tiles::postgis_tiles_disconnect,
+            gnss_tcp::gnss_tcp_connect,
+            gnss_tcp::gnss_tcp_disconnect,
+            gnss_ble::gnss_ble_scan,
+            gnss_ble::gnss_ble_connect,
+            gnss_ble::gnss_ble_disconnect
         ])
+        // A new document in a webview hydrates credentials again, so give it
+        // back its one startup read (secure_store.rs, issue #2858).
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                secure_store::reset_read_gate(webview.label());
+                // A reloaded document has lost its relay listener; it
+                // subscribes again once its settings load.
+                #[cfg(desktop)]
+                if let Some(relay) = webview.try_state::<live_relay::commands::LiveRelayState>() {
+                    relay.0.unsubscribe(webview.label());
+                }
+            }
+        })
+        .on_window_event(|window, event| {
+            #[cfg(desktop)]
+            if let tauri::WindowEvent::Destroyed = event {
+                if let Some(relay) = window.try_state::<live_relay::commands::LiveRelayState>() {
+                    relay.0.unsubscribe(window.label());
+                }
+            }
+            #[cfg(mobile)]
+            let _ = (window, event);
+        })
         .setup(|app| {
+            #[cfg(desktop)]
+            app.manage(live_relay::commands::state(app.handle()));
             create_main_window(app)?;
+            // Nothing on Linux claims the OAuth callback scheme for us.
+            // `tauri-bundler` writes `Exec=` into the bundled .desktop with no
+            // field code, so `xdg-open org.geolibre.desktop:/oauth/callback?...`
+            // starts the app with an empty argv and the authorization code is
+            // dropped on the floor; an AppImage installs no .desktop at all.
+            // Registering at runtime writes a `%u`-qualified handler entry and
+            // makes it the scheme default, which covers deb, rpm, AppImage and
+            // the AUR/COPR repackages alike (#2667). Off the main thread: this
+            // shells out to update-desktop-database and xdg-mime, and window
+            // creation must not wait on them.
+            #[cfg(target_os = "linux")]
+            deep_links::spawn_deep_link_registration(app);
+            // The portable zip has no installer step, so nothing registers the
+            // OAuth callback scheme and a sign-in link from the browser never
+            // reaches the app (#2667). `build-portable.ps1` drops a marker next
+            // to the exe; that build always claims the scheme, per user, at
+            // runtime. The bare `geolibre-desktop_windows_x64.exe` release
+            // asset has no installer or marker either, so any other non-MSIX
+            // build claims it too when no live handler exists (#3042). NSIS/MSI
+            // register it at install time, so their handler is live and left
+            // alone, and MSIX declares it in the package manifest and
+            // virtualizes HKCU writes.
+            #[cfg(windows)]
+            if deep_links::windows_deep_link_needs_registration() {
+                deep_links::spawn_deep_link_registration(app);
+            }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running GeoLibre Desktop");
+        .build(context)
+        .expect("error while building GeoLibre Desktop");
+
+    app.run(|app, event| {
+        #[cfg(all(feature = "mas", not(target_os = "macos")))]
+        let _ = (&app, &event);
+        // Close any active GNSS TCP or BLE receiver streams on exit.
+        if let tauri::RunEvent::Exit = event {
+            if let Some(tcp) = app.try_state::<gnss_tcp::GnssTcpState>() {
+                tcp.shutdown_all();
+            }
+            if let Some(ble) = app.try_state::<gnss_ble::GnssBleState>() {
+                ble.shutdown_all();
+            }
+        }
+        // Close the Live MCP listener and withdraw its discovery file.
+        #[cfg(desktop)]
+        if let tauri::RunEvent::Exit = event {
+            if let Some(relay) = app.try_state::<live_relay::commands::LiveRelayState>() {
+                relay.0.shutdown();
+            }
+        }
+        #[cfg(not(feature = "mas"))]
+        if let tauri::RunEvent::Exit = event {
+            let martin = app.state::<martin::MartinServerState>();
+            martin
+                .generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            take_and_drop(&martin.process);
+
+            let sidecar = app.state::<sidecar::SidecarServerState>();
+            sidecar
+                .generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            take_and_drop(&sidecar.process);
+
+            let jupyter = app.state::<jupyter::JupyterServerState>();
+            jupyter
+                .generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            take_and_drop(&jupyter.process);
+        }
+        // macOS delivers associated files as native open events instead
+        // of argv. Queue them through the same path as a second desktop launch.
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = event {
+            let paths = project_launch::project_paths_from_args(
+                urls.into_iter()
+                    .filter_map(|url| url.to_file_path().ok())
+                    .map(std::ffi::OsString::from),
+                Path::new("/"),
+            );
+            project_launch::enqueue_project_paths(app, paths);
+            project_launch::focus_main_window(app);
+        }
+    });
 }
 
+#[cfg(not(feature = "mas"))]
+fn take_and_drop<T>(slot: &Mutex<Option<T>>) {
+    if let Ok(mut guard) = slot.lock() {
+        let taken = guard.take();
+        drop(guard);
+        drop(taken);
+    }
+}
+
+/// The only environment variable names `read_env_vars` will ever return. This
+/// is a hard, server-side boundary: external plugins and any other JavaScript
+/// run in the same (unsandboxed) webview can `invoke("read_env_vars", …)` with
+/// arbitrary names, so the allowlist cannot live in the frontend alone or a
+/// malicious caller could exfiltrate unrelated shell secrets (SSH_AUTH_SOCK,
+/// GITHUB_TOKEN, ambient cloud credentials, …). Kept in sync with
+/// `OS_ENV_VAR_NAMES` in `apps/geolibre-desktop/src/lib/assistant/provider.ts`
+/// — the `assistant-os-env` test parses this list and asserts the two match.
+const ALLOWED_ENV_VARS: &[&str] = &[
+    "GEOLIBRE_ASSISTANT_PROVIDER",
+    "GEOLIBRE_ASSISTANT_MODEL",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "OPENROUTER_MODEL",
+    "AI_GATEWAY_API_KEY",
+    "AI_GATEWAY_MODEL",
+    "TRUSTEDROUTER_API_KEY",
+    "TRUSTEDROUTER_MODEL",
+    "OLLAMA_BASE_URL",
+    "OLLAMA_MODEL",
+    "OPENAI_COMPATIBLE_BASE_URL",
+    "OPENAI_COMPATIBLE_API_KEY",
+    "OPENAI_COMPATIBLE_MODEL",
+    "TAVILY_API_KEY",
+    "JEV_API_KEY",
+];
+
+/// Read the AI Assistant's allowlisted variables from the OS environment.
+///
+/// Only names in `ALLOWED_ENV_VARS` that the caller requests are returned,
+/// and only when present and non-empty, so the desktop app never leaks the full
+/// process environment — nor any variable outside the allowlist — into the
+/// webview. This lets the assistant source provider API keys from the user's
+/// system/shell environment instead of the project file (issue #1141), keeping
+/// secrets out of the saved `.geolibre.json`.
 #[tauri::command]
-fn read_project_file(path: String) -> Result<String, String> {
-    fs::read_to_string(&path).map_err(|error| format!("Could not read project file: {error}"))
+fn read_env_vars(names: Vec<String>) -> std::collections::HashMap<String, String> {
+    names
+        .into_iter()
+        .filter(|name| ALLOWED_ENV_VARS.contains(&name.as_str()))
+        .filter_map(|name| {
+            let value = env::var(&name).ok()?;
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some((name, trimmed.to_string()))
+            }
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -177,1549 +729,6 @@ fn close_oauth_popups(app: tauri::AppHandle) {
     }
 }
 
-#[tauri::command]
-async fn fetch_url_bytes(url: String) -> Result<Vec<u8>, String> {
-    tauri::async_runtime::spawn_blocking(move || fetch_url_bytes_blocking(url))
-        .await
-        .map_err(|error| format!("Tile fetch task failed: {error}"))?
-}
-
-fn fetch_url_bytes_blocking(url: String) -> Result<Vec<u8>, String> {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err("Only HTTP and HTTPS URLs can be fetched".to_string());
-    }
-
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(REMOTE_TILE_TIMEOUT_SECS))
-        .connect_timeout(Duration::from_secs(REMOTE_TILE_CONNECT_TIMEOUT_SECS))
-        .user_agent("GeoLibre Desktop")
-        .build()
-        .map_err(|error| format!("Could not create HTTP client: {error}"))?;
-
-    let response = client
-        .get(&url)
-        .send()
-        .map_err(|error| format!("Request failed: {error}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("Request failed with status {status}"));
-    }
-
-    response
-        .bytes()
-        .map(|bytes| bytes.to_vec())
-        .map_err(|error| format!("Could not read response body: {error}"))
-}
-
-#[tauri::command]
-async fn load_external_plugin_bundles(
-    app: tauri::AppHandle,
-    additional_plugin_directories: Vec<String>,
-) -> Result<ExternalPluginBundleLoadResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        load_external_plugin_bundles_blocking(&app, additional_plugin_directories)
-    })
-    .await
-    .map_err(|error| format!("External plugin scan task failed: {error}"))?
-}
-
-fn load_external_plugin_bundles_blocking(
-    app: &tauri::AppHandle,
-    additional_plugin_directories: Vec<String>,
-) -> Result<ExternalPluginBundleLoadResult, String> {
-    let plugins_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("Could not resolve app data directory: {error}"))?
-        .join("plugins");
-
-    fs::create_dir_all(&plugins_dir)
-        .map_err(|error| format!("Could not create plugins directory: {error}"))?;
-
-    let mut plugin_dirs = Vec::new();
-    let mut seen_dirs = HashSet::new();
-    for directory in additional_plugin_directories {
-        let directory = directory.trim();
-        if directory.is_empty() {
-            continue;
-        }
-        let path = PathBuf::from(directory);
-        let key = normalize_path_key(&path);
-        if seen_dirs.insert(key) {
-            plugin_dirs.push(path);
-        }
-    }
-    if seen_dirs.insert(normalize_path_key(&plugins_dir)) {
-        plugin_dirs.push(plugins_dir);
-    }
-
-    let mut bundles = Vec::new();
-    let mut errors = Vec::new();
-    for plugin_dir in &plugin_dirs {
-        scan_external_plugin_directory(plugin_dir, &mut bundles, &mut errors);
-    }
-
-    Ok(ExternalPluginBundleLoadResult {
-        plugins_directories: plugin_dirs
-            .iter()
-            .map(|path| path.to_string_lossy().to_string())
-            .collect(),
-        bundles,
-        errors,
-    })
-}
-
-fn normalize_path_key(path: &Path) -> String {
-    // Canonicalize so symlinks and case differences on case-insensitive file
-    // systems (Windows, macOS) dedupe to one key; fall back to the raw path
-    // when it does not exist yet.
-    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    canonical.to_string_lossy().replace('\\', "/")
-}
-
-fn scan_external_plugin_directory(
-    plugin_dir: &Path,
-    bundles: &mut Vec<ExternalPluginBundle>,
-    errors: &mut Vec<ExternalPluginBundleError>,
-) {
-    if !plugin_dir.exists() {
-        // User-configured development directories may not exist yet; the app
-        // data plugins directory is always created before scanning. Skip
-        // silently instead of warning on every startup.
-        return;
-    }
-
-    if plugin_dir.join("plugin.json").is_file() {
-        let bundle_name = plugin_dir.to_string_lossy().to_string();
-        match load_external_plugin_directory(plugin_dir, &bundle_name) {
-            Ok(bundle) => bundles.push(bundle),
-            Err(message) => errors.push(ExternalPluginBundleError {
-                archive_name: bundle_name,
-                message,
-            }),
-        }
-        return;
-    }
-
-    let mut entries = match fs::read_dir(plugin_dir) {
-        Ok(entries) => entries.filter_map(Result::ok).collect::<Vec<_>>(),
-        Err(error) => {
-            errors.push(ExternalPluginBundleError {
-                archive_name: plugin_dir.to_string_lossy().to_string(),
-                message: format!("Could not read plugins directory: {error}"),
-            });
-            return;
-        }
-    };
-    entries.sort_by_key(|entry| entry.file_name().to_string_lossy().to_string());
-
-    for entry in entries {
-        let path = entry.path();
-        // Resolve through path metadata rather than the directory entry so
-        // symlinked zips and plugin directories are followed, not skipped.
-        let metadata = match path.metadata() {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                errors.push(ExternalPluginBundleError {
-                    archive_name: path.to_string_lossy().to_string(),
-                    message: format!("Could not inspect plugin entry: {error}"),
-                });
-                continue;
-            }
-        };
-
-        if metadata.is_file() && is_zip_path(&path) {
-            let bundle_name = path.to_string_lossy().to_string();
-            match load_external_plugin_archive(&path, &bundle_name) {
-                Ok(bundle) => bundles.push(bundle),
-                Err(message) => errors.push(ExternalPluginBundleError {
-                    archive_name: bundle_name,
-                    message,
-                }),
-            }
-        } else if metadata.is_dir() && path.join("plugin.json").is_file() {
-            let bundle_name = path.to_string_lossy().to_string();
-            match load_external_plugin_directory(&path, &bundle_name) {
-                Ok(bundle) => bundles.push(bundle),
-                Err(message) => errors.push(ExternalPluginBundleError {
-                    archive_name: bundle_name,
-                    message,
-                }),
-            }
-        }
-    }
-}
-
-fn is_zip_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
-}
-
-fn load_external_plugin_archive(
-    path: &Path,
-    archive_name: &str,
-) -> Result<ExternalPluginBundle, String> {
-    let file = File::open(path).map_err(|error| format!("Could not open zip: {error}"))?;
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|error| format!("Could not read zip: {error}"))?;
-    let manifest_text = read_zip_text_entry(&mut archive, "plugin.json", "plugin manifest")?;
-    let manifest: ExternalPluginManifest = serde_json::from_str(&manifest_text)
-        .map_err(|error| format!("Could not parse plugin.json: {error}"))?;
-    validate_external_plugin_manifest(&manifest)?;
-
-    let entry_source = read_zip_text_entry(&mut archive, &manifest.entry, "plugin entry")?;
-    let style_source = match manifest.style.as_deref() {
-        Some(style) => Some(read_zip_text_entry(&mut archive, style, "plugin style")?),
-        None => None,
-    };
-
-    Ok(ExternalPluginBundle {
-        archive_name: archive_name.to_string(),
-        manifest,
-        entry_source,
-        style_source,
-    })
-}
-
-fn load_external_plugin_directory(
-    path: &Path,
-    archive_name: &str,
-) -> Result<ExternalPluginBundle, String> {
-    let manifest_text = read_fs_text_entry(path, "plugin.json", "plugin manifest")?;
-    let manifest: ExternalPluginManifest = serde_json::from_str(&manifest_text)
-        .map_err(|error| format!("Could not parse plugin.json: {error}"))?;
-    validate_external_plugin_manifest(&manifest)?;
-
-    let entry_source = read_fs_text_entry(path, &manifest.entry, "plugin entry")?;
-    let style_source = match manifest.style.as_deref() {
-        Some(style) => Some(read_fs_text_entry(path, style, "plugin style")?),
-        None => None,
-    };
-
-    Ok(ExternalPluginBundle {
-        archive_name: archive_name.to_string(),
-        manifest,
-        entry_source,
-        style_source,
-    })
-}
-
-fn read_fs_text_entry(root: &Path, entry_name: &str, label: &str) -> Result<String, String> {
-    let entry_path = root.join(entry_name);
-    if !entry_path.is_file() {
-        return Err(format!(
-            "Could not read {label} '{entry_name}': file does not exist"
-        ));
-    }
-
-    let file = File::open(&entry_path)
-        .map_err(|error| format!("Could not read {label} '{entry_name}': {error}"))?;
-    let mut text = String::new();
-    file.take(MAX_PLUGIN_ENTRY_BYTES + 1)
-        .read_to_string(&mut text)
-        .map_err(|error| format!("Could not read {label} '{entry_name}' as UTF-8: {error}"))?;
-    if text.len() as u64 > MAX_PLUGIN_ENTRY_BYTES {
-        return Err(format!(
-            "{label} '{entry_name}' exceeds the {}-MB size limit",
-            MAX_PLUGIN_ENTRY_BYTES / (1024 * 1024)
-        ));
-    }
-    Ok(text)
-}
-
-const MAX_PLUGIN_ENTRY_BYTES: u64 = 50 * 1024 * 1024;
-
-fn read_zip_text_entry<R: Read + std::io::Seek>(
-    archive: &mut zip::ZipArchive<R>,
-    entry_name: &str,
-    label: &str,
-) -> Result<String, String> {
-    let entry = archive
-        .by_name(entry_name)
-        .map_err(|error| format!("Could not read {label} '{entry_name}': {error}"))?;
-    if entry.is_dir() {
-        return Err(format!("{label} '{entry_name}' must be a file"));
-    }
-
-    // Cap the actual bytes read instead of trusting the zip header size,
-    // which a hand-crafted archive can spoof.
-    let mut text = String::new();
-    entry
-        .take(MAX_PLUGIN_ENTRY_BYTES + 1)
-        .read_to_string(&mut text)
-        .map_err(|error| format!("Could not read {label} '{entry_name}' as UTF-8: {error}"))?;
-    if text.len() as u64 > MAX_PLUGIN_ENTRY_BYTES {
-        return Err(format!(
-            "{label} '{entry_name}' exceeds the {}-MB size limit",
-            MAX_PLUGIN_ENTRY_BYTES / (1024 * 1024)
-        ));
-    }
-    Ok(text)
-}
-
-fn validate_external_plugin_manifest(manifest: &ExternalPluginManifest) -> Result<(), String> {
-    validate_required_manifest_string("id", &manifest.id)?;
-    validate_required_manifest_string("name", &manifest.name)?;
-    validate_required_manifest_string("version", &manifest.version)?;
-    validate_required_manifest_string("entry", &manifest.entry)?;
-    validate_external_plugin_path("entry", &manifest.entry)?;
-    if !manifest.entry.ends_with(".js") && !manifest.entry.ends_with(".mjs") {
-        return Err("entry must point to a .js or .mjs file".to_string());
-    }
-
-    if let Some(description) = manifest.description.as_deref() {
-        validate_optional_manifest_string("description", description)?;
-    }
-    if let Some(style) = manifest.style.as_deref() {
-        validate_optional_manifest_string("style", style)?;
-        validate_external_plugin_path("style", style)?;
-        if !style.ends_with(".css") {
-            return Err("style must point to a .css file".to_string());
-        }
-    }
-
-    Ok(())
-}
-
-fn validate_required_manifest_string(field: &str, value: &str) -> Result<(), String> {
-    if value.trim().is_empty() {
-        return Err(format!("{field} must not be empty"));
-    }
-    if value.trim() != value {
-        return Err(format!(
-            "{field} must not have leading or trailing whitespace"
-        ));
-    }
-    Ok(())
-}
-
-fn validate_optional_manifest_string(field: &str, value: &str) -> Result<(), String> {
-    if value.trim() != value {
-        return Err(format!(
-            "{field} must not have leading or trailing whitespace"
-        ));
-    }
-    Ok(())
-}
-
-fn validate_external_plugin_path(field: &str, value: &str) -> Result<(), String> {
-    if value.starts_with('/') {
-        return Err(format!("{field} must be a relative path"));
-    }
-    if value.contains('\\') {
-        return Err(format!("{field} must use forward slashes"));
-    }
-    if value.contains(':') {
-        return Err(format!(
-            "{field} must not contain drive letters or ':' characters"
-        ));
-    }
-    if value
-        .split('/')
-        .any(|part| part.is_empty() || part == "." || part == "..")
-    {
-        return Err(format!(
-            "{field} must not contain empty, '.', or '..' segments"
-        ));
-    }
-    Ok(())
-}
-
-#[tauri::command]
-async fn resolve_url_redirect(url: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || resolve_url_redirect_blocking(url))
-        .await
-        .map_err(|error| format!("URL resolve task failed: {error}"))?
-}
-
-fn resolve_url_redirect_blocking(url: String) -> Result<String, String> {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err("Only HTTP and HTTPS URLs can be resolved".to_string());
-    }
-
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(URL_RESOLVE_TIMEOUT_SECS))
-        .connect_timeout(Duration::from_secs(REMOTE_TILE_CONNECT_TIMEOUT_SECS))
-        .user_agent("GeoLibre Desktop")
-        .build()
-        .map_err(|error| format!("Could not create HTTP client: {error}"))?;
-
-    if let Ok(head_response) = client.head(&url).send() {
-        if has_xyz_placeholders(head_response.url().as_str()) {
-            return Ok(head_response.url().to_string());
-        }
-    }
-
-    let response = client
-        .get(&url)
-        .header("accept", "application/json, text/plain;q=0.9, */*;q=0.8")
-        .send()
-        .map_err(|error| format!("Request failed: {error}"))?;
-    if has_xyz_placeholders(response.url().as_str()) {
-        return Ok(response.url().to_string());
-    }
-
-    let body = response
-        .text()
-        .map_err(|error| format!("Could not read response body: {error}"))?;
-
-    resolved_url_from_body(&body).ok_or_else(|| "Could not resolve URL".to_string())
-}
-
-fn has_xyz_placeholders(url: &str) -> bool {
-    let normalized = url.to_ascii_lowercase();
-    (normalized.contains("{z}") || normalized.contains("%7bz%7d"))
-        && (normalized.contains("{x}") || normalized.contains("%7bx%7d"))
-        && (normalized.contains("{y}") || normalized.contains("%7by%7d"))
-}
-
-fn resolved_url_from_body(body: &str) -> Option<String> {
-    let trimmed = body.trim();
-    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-        return Some(trimmed.to_string());
-    }
-
-    let value: Value = serde_json::from_str(trimmed).ok()?;
-    resolved_url_from_json(&value)
-}
-
-fn resolved_url_from_json(value: &Value) -> Option<String> {
-    if let Some(url) = value.as_str() {
-        return http_url(url);
-    }
-
-    let object = value.as_object()?;
-    for key in ["url", "tileUrl", "tile_url"] {
-        if let Some(url) = object.get(key).and_then(Value::as_str).and_then(http_url) {
-            return Some(url);
-        }
-    }
-
-    object
-        .get("tiles")
-        .and_then(Value::as_array)
-        .and_then(|tiles| tiles.first())
-        .and_then(Value::as_str)
-        .and_then(http_url)
-}
-
-fn http_url(url: &str) -> Option<String> {
-    if url.starts_with("https://") || url.starts_with("http://") {
-        Some(url.to_string())
-    } else {
-        None
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MartinBinaryInfo {
-    path: String,
-    downloaded: bool,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MartinServerInfo {
-    base_url: String,
-    binary_path: String,
-    port: u16,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SidecarServerInfo {
-    base_url: String,
-    port: u16,
-}
-
-#[tauri::command]
-fn ensure_martin_binary(app: tauri::AppHandle) -> Result<MartinBinaryInfo, String> {
-    ensure_martin_binary_path(&app)
-}
-
-#[tauri::command]
-async fn start_martin_server(
-    app: tauri::AppHandle,
-    connection_string: String,
-    default_srid: Option<String>,
-) -> Result<MartinServerInfo, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        start_martin_server_blocking(app, connection_string, default_srid)
-    })
-    .await
-    .map_err(|error| format!("Could not join Martin startup task: {error}"))?
-}
-
-fn start_martin_server_blocking(
-    app: tauri::AppHandle,
-    connection_string: String,
-    default_srid: Option<String>,
-) -> Result<MartinServerInfo, String> {
-    if connection_string.trim().is_empty() {
-        return Err("Enter a PostgreSQL connection string.".to_string());
-    }
-
-    let binary = ensure_martin_binary_path(&app)?;
-    let state = app.state::<MartinServerState>();
-    {
-        let process = state
-            .process
-            .lock()
-            .map_err(|_| "Could not lock Martin process state.".to_string())?;
-        if process.is_some() {
-            return Err(
-                "A Martin server is already running. Stop it before starting a new one."
-                    .to_string(),
-            );
-        }
-    }
-
-    let mut last_error = "Could not start Martin.".to_string();
-    for _ in 0..MARTIN_START_ATTEMPTS {
-        match spawn_martin_server(
-            &binary.path,
-            connection_string.trim(),
-            default_srid.as_deref(),
-        ) {
-            Ok(info) => {
-                let mut process = state
-                    .process
-                    .lock()
-                    .map_err(|_| "Could not lock Martin process state.".to_string())?;
-                if process.is_some() {
-                    drop(info.process);
-                    return Err(
-                        "A Martin server is already running. Stop it before starting a new one."
-                            .to_string(),
-                    );
-                }
-                *process = Some(info.process);
-                return Ok(MartinServerInfo {
-                    base_url: info.base_url,
-                    binary_path: binary.path,
-                    port: info.port,
-                });
-            }
-            Err(error) => {
-                last_error = error;
-            }
-        }
-    }
-
-    Err(last_error)
-}
-
-#[tauri::command]
-fn stop_martin_server(state: tauri::State<MartinServerState>) -> Result<(), String> {
-    let mut process = state
-        .process
-        .lock()
-        .map_err(|_| "Could not lock Martin process state.".to_string())?;
-    *process = None;
-    Ok(())
-}
-
-#[tauri::command]
-async fn start_geolibre_sidecar(app: tauri::AppHandle) -> Result<SidecarServerInfo, String> {
-    tauri::async_runtime::spawn_blocking(move || start_geolibre_sidecar_blocking(app))
-        .await
-        .map_err(|error| format!("Could not join sidecar startup task: {error}"))?
-}
-
-fn start_geolibre_sidecar_blocking(app: tauri::AppHandle) -> Result<SidecarServerInfo, String> {
-    let base_url = sidecar_base_url();
-    let state = app.state::<SidecarServerState>();
-    {
-        let mut process = state
-            .process
-            .lock()
-            .map_err(|_| "Could not lock sidecar process state.".to_string())?;
-        if let Some(sidecar) = process.as_mut() {
-            if sidecar
-                .child
-                .try_wait()
-                .map_err(|error| format!("Could not inspect sidecar process: {error}"))?
-                .is_none()
-            {
-                return Ok(SidecarServerInfo {
-                    base_url,
-                    port: SIDECAR_PORT,
-                });
-            }
-            *process = None;
-        }
-    }
-
-    if sidecar_health_is_ready(&base_url) {
-        return Ok(SidecarServerInfo {
-            base_url,
-            port: SIDECAR_PORT,
-        });
-    }
-
-    let uv = ensure_managed_uv(&app)?;
-    let project_dir = sidecar_project_dir(&app)?;
-    let runtime_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("Could not resolve app data directory: {error}"))?
-        .join("runtime");
-
-    let mut command = Command::new(&uv);
-    command
-        .arg("run")
-        .arg("--project")
-        .arg(&project_dir)
-        // The AI segmentation `/ml` endpoints proxy to samgeo-api from inside
-        // this main sidecar process and need `httpx`, which lives in the `ml`
-        // extra. Unlike whitebox/conversion (separate managed venvs), ml has no
-        // lazy bootstrap, so the extra must be synced into the sidecar env here.
-        .arg("--extra")
-        .arg("ml")
-        .arg("uvicorn")
-        .arg("geolibre_server.app.main:app")
-        .arg("--host")
-        .arg("127.0.0.1")
-        .arg("--port")
-        .arg(SIDECAR_PORT.to_string())
-        .current_dir(&project_dir)
-        .env("GEOLIBRE_UV", &uv)
-        .env("GEOLIBRE_RUNTIME_DIR", &runtime_dir)
-        .env("UV_CACHE_DIR", runtime_dir.join("uv-cache"))
-        .env("UV_PYTHON_INSTALL_DIR", runtime_dir.join("uv-python"))
-        .env("UV_PROJECT_ENVIRONMENT", runtime_dir.join("sidecar-server"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    configure_sidecar_process(&mut command);
-
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("Could not start GeoLibre sidecar: {error}"))?;
-
-    if let Err(error) = wait_for_sidecar_health(&base_url, &mut child) {
-        terminate_sidecar_child(&mut child);
-        return Err(error);
-    }
-
-    let _ = child.stdout.take();
-    let _ = child.stderr.take();
-
-    let mut process = state
-        .process
-        .lock()
-        .map_err(|_| "Could not lock sidecar process state.".to_string())?;
-    if process.is_some() {
-        let mut duplicate = SidecarProcess { child };
-        duplicate.terminate();
-    } else {
-        *process = Some(SidecarProcess { child });
-    }
-
-    Ok(SidecarServerInfo {
-        base_url,
-        port: SIDECAR_PORT,
-    })
-}
-
-#[tauri::command]
-async fn stop_geolibre_sidecar(app: tauri::AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || stop_geolibre_sidecar_blocking(app))
-        .await
-        .map_err(|error| format!("Could not join sidecar stop task: {error}"))?
-}
-
-fn stop_geolibre_sidecar_blocking(app: tauri::AppHandle) -> Result<(), String> {
-    let state = app.state::<SidecarServerState>();
-    {
-        let mut process = state
-            .process
-            .lock()
-            .map_err(|_| "Could not lock sidecar process state.".to_string())?;
-        // SidecarProcess::Drop calls terminate() automatically, so taking the
-        // value out is enough to tear down the child. Calling terminate() here
-        // as well would double-signal the (possibly recycled) process group.
-        let taken = process.take();
-        drop(process); // release the MutexGuard before the 250 ms SIGTERM grace
-        drop(taken); // terminate() runs here, outside the lock
-    }
-
-    let base_url = sidecar_base_url();
-    if sidecar_health_is_ready(&base_url) {
-        request_sidecar_shutdown(&base_url);
-        wait_for_sidecar_stop(&base_url);
-    }
-    if sidecar_health_is_ready(&base_url) {
-        terminate_sidecar_listeners_on_port(SIDECAR_PORT)?;
-        wait_for_sidecar_stop(&base_url);
-    }
-    if sidecar_health_is_ready(&base_url) {
-        return Err(format!(
-            "GeoLibre sidecar is still running on port {SIDECAR_PORT}."
-        ));
-    }
-    Ok(())
-}
-
-fn sidecar_base_url() -> String {
-    format!("http://127.0.0.1:{SIDECAR_PORT}")
-}
-
-fn sidecar_health_is_ready(base_url: &str) -> bool {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_millis(500))
-        .build();
-    let Ok(client) = client else {
-        return false;
-    };
-    client
-        .get(format!("{base_url}/health"))
-        .send()
-        .map(|response| response.status().is_success())
-        .unwrap_or(false)
-}
-
-fn request_sidecar_shutdown(base_url: &str) {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_millis(500))
-        .build();
-    if let Ok(client) = client {
-        let _ = client.post(format!("{base_url}/shutdown")).send();
-    }
-}
-
-fn wait_for_sidecar_stop(base_url: &str) {
-    for _ in 0..20 {
-        if !sidecar_health_is_ready(base_url) {
-            return;
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
-}
-
-fn wait_for_sidecar_health(base_url: &str, child: &mut Child) -> Result<(), String> {
-    for _ in 0..SIDECAR_HEALTH_ATTEMPTS {
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|error| format!("Could not inspect sidecar process: {error}"))?
-        {
-            let output = read_child_output(child);
-            return Err(if output.trim().is_empty() {
-                format!("GeoLibre sidecar exited before it was ready: {status}")
-            } else {
-                format!("GeoLibre sidecar exited before it was ready: {output}")
-            });
-        }
-
-        if sidecar_health_is_ready(base_url) {
-            return Ok(());
-        }
-
-        thread::sleep(Duration::from_secs(1));
-    }
-
-    Err("GeoLibre sidecar did not become ready in time.".to_string())
-}
-
-fn configure_sidecar_process(command: &mut Command) {
-    configure_sidecar_process_impl(command);
-}
-
-#[cfg(unix)]
-fn configure_sidecar_process_impl(command: &mut Command) {
-    use std::os::unix::process::CommandExt;
-
-    command.process_group(0);
-}
-
-#[cfg(not(unix))]
-fn configure_sidecar_process_impl(_command: &mut Command) {}
-
-fn terminate_sidecar_child(child: &mut Child) {
-    terminate_sidecar_process_group(child);
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-#[cfg(unix)]
-fn terminate_sidecar_process_group(child: &mut Child) {
-    // Guard the negation: a PID that wrapped to a non-positive i32 would make
-    // `kill` target process group 0 (the caller's own group, including the
-    // Tauri parent) or overflow on i32::MIN.
-    let Some(process_group) = i32::try_from(child.id())
-        .ok()
-        .filter(|pid| *pid > 0)
-        .and_then(|pid| pid.checked_neg())
-    else {
-        return;
-    };
-    let _ = unsafe { kill(process_group, SIGTERM) };
-    thread::sleep(Duration::from_millis(250));
-    let _ = unsafe { kill(process_group, SIGKILL) };
-}
-
-#[cfg(not(unix))]
-fn terminate_sidecar_process_group(_child: &mut Child) {}
-
-#[cfg(target_os = "linux")]
-fn terminate_sidecar_listeners_on_port(port: u16) -> Result<(), String> {
-    let inodes = listening_tcp_inodes(port)?;
-    if inodes.is_empty() {
-        return Ok(());
-    }
-
-    let mut pids = HashSet::new();
-    for entry in fs::read_dir("/proc").map_err(|error| format!("Could not read /proc: {error}"))? {
-        let entry = entry.map_err(|error| format!("Could not read /proc entry: {error}"))?;
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|value| value.parse::<i32>().ok())
-        else {
-            continue;
-        };
-        if process_has_socket(pid, &inodes)? && is_geolibre_sidecar_process(pid) {
-            pids.insert(pid);
-        }
-    }
-
-    for pid in &pids {
-        terminate_pid(*pid, SIGTERM);
-    }
-    thread::sleep(Duration::from_millis(250));
-    for pid in &pids {
-        terminate_pid(*pid, SIGKILL);
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn terminate_sidecar_listeners_on_port(_port: u16) -> Result<(), String> {
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn listening_tcp_inodes(port: u16) -> Result<HashSet<String>, String> {
-    let mut inodes = HashSet::new();
-    collect_listening_tcp_inodes("/proc/net/tcp", port, &mut inodes)?;
-    collect_listening_tcp_inodes("/proc/net/tcp6", port, &mut inodes)?;
-    Ok(inodes)
-}
-
-#[cfg(target_os = "linux")]
-fn collect_listening_tcp_inodes(
-    path: &str,
-    port: u16,
-    inodes: &mut HashSet<String>,
-) -> Result<(), String> {
-    let content =
-        fs::read_to_string(path).map_err(|error| format!("Could not read {path}: {error}"))?;
-    let expected_port = format!("{port:04X}");
-    for line in content.lines().skip(1) {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() <= 9 || fields[3] != "0A" {
-            continue;
-        }
-        let Some(local_port) = fields[1].rsplit_once(':').map(|(_, value)| value) else {
-            continue;
-        };
-        if local_port.eq_ignore_ascii_case(&expected_port) {
-            inodes.insert(fields[9].to_string());
-        }
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn process_has_socket(pid: i32, inodes: &HashSet<String>) -> Result<bool, String> {
-    let fd_dir = format!("/proc/{pid}/fd");
-    let Ok(entries) = fs::read_dir(&fd_dir) else {
-        return Ok(false);
-    };
-    for entry in entries {
-        let Ok(entry) = entry else {
-            continue; // process may have exited between the /proc scan and this read
-        };
-        let Ok(target) = fs::read_link(entry.path()) else {
-            continue;
-        };
-        let target = target.to_string_lossy();
-        if let Some(inode) = target
-            .strip_prefix("socket:[")
-            .and_then(|value| value.strip_suffix(']'))
-        {
-            if inodes.contains(inode) {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
-}
-
-#[cfg(target_os = "linux")]
-fn is_geolibre_sidecar_process(pid: i32) -> bool {
-    let path = format!("/proc/{pid}/cmdline");
-    let Ok(command_line) = fs::read(path) else {
-        return false;
-    };
-    let command_line = String::from_utf8_lossy(&command_line);
-    command_line.contains("geolibre_server.app.main")
-        || command_line.contains("geolibre_server/app")
-}
-
-#[cfg(unix)]
-fn terminate_pid(pid: i32, signal: i32) {
-    let _ = unsafe { kill(pid, signal) };
-}
-
-fn sidecar_project_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    if let Ok(path) = env::var("GEOLIBRE_SIDECAR_PROJECT_DIR") {
-        return validate_sidecar_project_dir(PathBuf::from(path));
-    }
-
-    if let Ok(resource_dir) = app.path().resource_dir() {
-        if let Ok(path) =
-            validate_sidecar_project_dir(resource_dir.join("backend").join("geolibre_server"))
-        {
-            return Ok(path);
-        }
-        if let Ok(path) = validate_sidecar_project_dir(resource_dir.join("geolibre_server")) {
-            return Ok(path);
-        }
-    }
-
-    validate_sidecar_project_dir(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("backend")
-            .join("geolibre_server"),
-    )
-}
-
-fn validate_sidecar_project_dir(path: PathBuf) -> Result<PathBuf, String> {
-    let path = path
-        .canonicalize()
-        .map_err(|error| format!("Could not resolve sidecar project path: {error}"))?;
-    if path.join("pyproject.toml").exists() {
-        Ok(path)
-    } else {
-        Err(format!(
-            "Could not find GeoLibre sidecar project at {}",
-            path.display()
-        ))
-    }
-}
-
-fn ensure_managed_uv(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    if let Ok(path) = env::var("GEOLIBRE_UV") {
-        let path = PathBuf::from(path);
-        if path.exists() {
-            return Ok(path);
-        }
-    }
-
-    if let Some(path) = find_executable_on_path(uv_executable_name()) {
-        return Ok(path);
-    }
-
-    install_managed_uv(app)
-}
-
-fn install_managed_uv(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let uv_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("Could not resolve app data directory: {error}"))?
-        .join("runtime")
-        .join("uv-bin");
-    let uv = uv_dir.join(uv_executable_name());
-    if uv.exists() {
-        return Ok(uv);
-    }
-
-    fs::create_dir_all(&uv_dir)
-        .map_err(|error| format!("Could not create uv cache directory: {error}"))?;
-    let script = download_uv_installer(app)?;
-    let mut command = if cfg!(target_os = "windows") {
-        let mut command = Command::new("powershell");
-        command
-            .arg("-NoProfile")
-            .arg("-ExecutionPolicy")
-            .arg("Bypass")
-            .arg("-File")
-            .arg(&script);
-        command
-    } else {
-        let mut command = Command::new("sh");
-        command.arg(&script);
-        command
-    };
-    let output = command
-        .env("UV_UNMANAGED_INSTALL", &uv_dir)
-        .output()
-        .map_err(|error| format!("Could not run uv installer: {error}"))?;
-    let _ = fs::remove_file(script);
-    if !output.status.success() {
-        let detail = String::from_utf8_lossy(if output.stderr.is_empty() {
-            &output.stdout
-        } else {
-            &output.stderr
-        });
-        return Err(format!("uv installer failed: {detail}"));
-    }
-    if !uv.exists() {
-        return Err(format!("uv installer did not create {}", uv.display()));
-    }
-    Ok(uv)
-}
-
-fn download_uv_installer(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let url = if cfg!(target_os = "windows") {
-        format!("{UV_INSTALL_BASE_URL}/install.ps1")
-    } else {
-        format!("{UV_INSTALL_BASE_URL}/install.sh")
-    };
-    let response = reqwest::blocking::Client::builder()
-        .user_agent("GeoLibre Desktop")
-        .build()
-        .map_err(|error| format!("Could not create HTTP client: {error}"))?
-        .get(url)
-        .send()
-        .map_err(|error| format!("Could not download uv installer: {error}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("uv installer download failed with status {status}"));
-    }
-    let extension = if cfg!(target_os = "windows") {
-        "ps1"
-    } else {
-        "sh"
-    };
-    let installer_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| format!("Could not resolve app cache directory: {error}"))?
-        .join("installers");
-    fs::create_dir_all(&installer_dir)
-        .map_err(|error| format!("Could not create installer cache directory: {error}"))?;
-    let script = installer_dir.join(format!("uv-install.{extension}"));
-    fs::write(
-        &script,
-        response
-            .bytes()
-            .map_err(|error| format!("Could not read uv installer: {error}"))?,
-    )
-    .map_err(|error| format!("Could not write uv installer: {error}"))?;
-    Ok(script)
-}
-
-fn uv_executable_name() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "uv.exe"
-    } else {
-        "uv"
-    }
-}
-
-fn find_executable_on_path(name: &str) -> Option<PathBuf> {
-    let path = env::var_os("PATH")?;
-    env::split_paths(&path)
-        .map(|directory| directory.join(name))
-        .find(|candidate| candidate.is_file() && is_executable(candidate))
-}
-
-#[cfg(unix)]
-fn is_executable(path: &std::path::Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    path.metadata()
-        .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn is_executable(_path: &std::path::Path) -> bool {
-    true
-}
-
-fn ensure_martin_binary_path(app: &tauri::AppHandle) -> Result<MartinBinaryInfo, String> {
-    let asset_name = martin_asset_name()?;
-    let executable_name = martin_executable_name();
-    let martin_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("Could not resolve app data directory: {error}"))?
-        .join("martin")
-        .join(MARTIN_VERSION)
-        .join(
-            asset_name
-                .trim_end_matches(".tar.gz")
-                .trim_end_matches(".zip"),
-        );
-    let binary_path = martin_dir.join(executable_name);
-    let temp_binary_path = martin_dir.join(format!("{executable_name}.download"));
-
-    if binary_path.exists() {
-        return Ok(MartinBinaryInfo {
-            path: binary_path.to_string_lossy().to_string(),
-            downloaded: false,
-        });
-    }
-
-    fs::create_dir_all(&martin_dir)
-        .map_err(|error| format!("Could not create Martin cache directory: {error}"))?;
-    let _ = fs::remove_file(&temp_binary_path);
-    let archive = download_martin_asset(asset_name)?;
-    if let Err(error) = extract_martin_binary(&archive, asset_name, &temp_binary_path)
-        .and_then(|_| make_executable(&temp_binary_path))
-        .and_then(|_| {
-            fs::rename(&temp_binary_path, &binary_path)
-                .map_err(|error| format!("Could not install Martin binary: {error}"))
-        })
-    {
-        let _ = fs::remove_file(&temp_binary_path);
-        return Err(error);
-    }
-
-    Ok(MartinBinaryInfo {
-        path: binary_path.to_string_lossy().to_string(),
-        downloaded: true,
-    })
-}
-
-fn martin_asset_name() -> Result<&'static str, String> {
-    if cfg!(target_os = "linux") && cfg!(target_arch = "x86_64") {
-        return Ok("martin-x86_64-unknown-linux-musl.tar.gz");
-    }
-    if cfg!(target_os = "linux") && cfg!(target_arch = "aarch64") {
-        return Ok("martin-aarch64-unknown-linux-musl.tar.gz");
-    }
-    if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
-        return Ok("martin-aarch64-apple-darwin.tar.gz");
-    }
-    if cfg!(target_os = "macos") && cfg!(target_arch = "x86_64") {
-        return Ok("martin-x86_64-apple-darwin.tar.gz");
-    }
-    if cfg!(target_os = "windows") && cfg!(target_arch = "x86_64") {
-        return Ok("martin-x86_64-pc-windows-msvc.zip");
-    }
-
-    Err("No Martin binary release is available for this platform.".to_string())
-}
-
-fn martin_executable_name() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "martin.exe"
-    } else {
-        "martin"
-    }
-}
-
-fn download_martin_asset(asset_name: &str) -> Result<Vec<u8>, String> {
-    let url = format!("{MARTIN_RELEASE_BASE_URL}/{MARTIN_VERSION}/{asset_name}");
-    let response = reqwest::blocking::Client::builder()
-        .user_agent("GeoLibre Desktop")
-        .build()
-        .map_err(|error| format!("Could not create HTTP client: {error}"))?
-        .get(url)
-        .send()
-        .map_err(|error| format!("Could not download Martin: {error}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("Martin download failed with status {status}"));
-    }
-
-    response
-        .bytes()
-        .map(|bytes| bytes.to_vec())
-        .map_err(|error| format!("Could not read Martin download: {error}"))
-}
-
-fn extract_martin_binary(
-    archive: &[u8],
-    asset_name: &str,
-    binary_path: &Path,
-) -> Result<(), String> {
-    if asset_name.ends_with(".zip") {
-        extract_martin_binary_from_zip(archive, binary_path)
-    } else {
-        extract_martin_binary_from_tar_gz(archive, binary_path)
-    }
-}
-
-fn extract_martin_binary_from_tar_gz(archive: &[u8], binary_path: &Path) -> Result<(), String> {
-    let decoder = GzDecoder::new(Cursor::new(archive));
-    let mut archive = tar::Archive::new(decoder);
-    let executable_name = martin_executable_name();
-    let entries = archive
-        .entries()
-        .map_err(|error| format!("Could not read Martin archive: {error}"))?;
-
-    for entry in entries {
-        let mut entry = entry.map_err(|error| format!("Could not read Martin archive: {error}"))?;
-        let path = entry
-            .path()
-            .map_err(|error| format!("Could not read Martin archive path: {error}"))?;
-        if path.file_name().and_then(|name| name.to_str()) != Some(executable_name) {
-            continue;
-        }
-
-        copy_archive_entry_to_path(&mut entry, binary_path)?;
-        return Ok(());
-    }
-
-    Err("Martin archive did not contain the expected executable.".to_string())
-}
-
-fn extract_martin_binary_from_zip(archive: &[u8], binary_path: &Path) -> Result<(), String> {
-    let reader = Cursor::new(archive);
-    let mut archive = zip::ZipArchive::new(reader)
-        .map_err(|error| format!("Could not read Martin zip: {error}"))?;
-    let executable_name = martin_executable_name();
-
-    for index in 0..archive.len() {
-        let mut file = archive
-            .by_index(index)
-            .map_err(|error| format!("Could not read Martin zip entry: {error}"))?;
-        let path = PathBuf::from(file.name());
-        if path.file_name().and_then(|name| name.to_str()) != Some(executable_name) {
-            continue;
-        }
-
-        copy_archive_entry_to_path(&mut file, binary_path)?;
-        return Ok(());
-    }
-
-    Err("Martin zip did not contain the expected executable.".to_string())
-}
-
-fn copy_archive_entry_to_path<R: Read>(reader: &mut R, path: &Path) -> Result<(), String> {
-    let mut output =
-        File::create(path).map_err(|error| format!("Could not create Martin binary: {error}"))?;
-    if let Err(error) = std::io::copy(reader, &mut output) {
-        let _ = fs::remove_file(path);
-        return Err(format!("Could not extract Martin binary: {error}"));
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn make_executable(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let mut permissions = fs::metadata(path)
-        .map_err(|error| format!("Could not read Martin binary permissions: {error}"))?
-        .permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(path, permissions)
-        .map_err(|error| format!("Could not mark Martin executable: {error}"))
-}
-
-#[cfg(not(unix))]
-fn make_executable(_path: &Path) -> Result<(), String> {
-    Ok(())
-}
-
-struct SpawnedMartinServer {
-    base_url: String,
-    port: u16,
-    process: MartinProcess,
-}
-
-fn spawn_martin_server(
-    binary_path: &str,
-    connection_string: &str,
-    default_srid: Option<&str>,
-) -> Result<SpawnedMartinServer, String> {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .map_err(|error| format!("Could not reserve a local Martin port: {error}"))?;
-    let port = listener
-        .local_addr()
-        .map(|address| address.port())
-        .map_err(|error| format!("Could not read local Martin port: {error}"))?;
-    let listen_address = format!("127.0.0.1:{port}");
-    let base_url = format!("http://127.0.0.1:{port}");
-    let mut command = Command::new(binary_path);
-    command
-        .arg("-l")
-        .arg(&listen_address)
-        .env("DATABASE_URL", connection_string)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    if let Some(default_srid) = default_srid
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        command.env("DEFAULT_SRID", default_srid);
-    }
-
-    drop(listener);
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("Could not start Martin: {error}"))?;
-
-    if let Err(error) = wait_for_martin_health(&base_url, &mut child) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(error);
-    }
-
-    let _ = child.stdout.take();
-    let _ = child.stderr.take();
-
-    Ok(SpawnedMartinServer {
-        base_url,
-        port,
-        process: MartinProcess { child },
-    })
-}
-
-fn wait_for_martin_health(base_url: &str, child: &mut Child) -> Result<(), String> {
-    let health_url = format!("{base_url}/health");
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_millis(500))
-        .build()
-        .map_err(|error| format!("Could not create HTTP client: {error}"))?;
-
-    for _ in 0..MARTIN_HEALTH_ATTEMPTS {
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|error| format!("Could not inspect Martin process: {error}"))?
-        {
-            let output = read_child_output(child);
-            return Err(if output.trim().is_empty() {
-                format!("Martin exited before it was ready: {status}")
-            } else {
-                format!("Martin exited before it was ready: {output}")
-            });
-        }
-
-        if client
-            .get(&health_url)
-            .send()
-            .map(|response| response.status().is_success())
-            .unwrap_or(false)
-        {
-            return Ok(());
-        }
-
-        thread::sleep(Duration::from_millis(100));
-    }
-
-    Err("Martin did not become ready in time.".to_string())
-}
-
-fn read_child_output(child: &mut Child) -> String {
-    let mut output = String::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        let _ = stdout.read_to_string(&mut output);
-    }
-    if let Some(mut stderr) = child.stderr.take() {
-        let _ = stderr.read_to_string(&mut output);
-    }
-    output
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MbtilesMetadata {
-    name: String,
-    format: String,
-    tile_type: String,
-    source_layers: Vec<String>,
-    min_zoom: Option<i64>,
-    max_zoom: Option<i64>,
-    bounds: Option<[f64; 4]>,
-    center: Option<[f64; 3]>,
-    scheme: String,
-}
-
-#[tauri::command]
-fn read_mbtiles_metadata(path: String) -> Result<MbtilesMetadata, String> {
-    let connection = open_mbtiles(&path)?;
-    let metadata = read_metadata_rows(&connection)?;
-    let fallback_name = Path::new(&path)
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .unwrap_or("MBTiles Layer")
-        .to_string();
-    let format = metadata
-        .get("format")
-        .map(|value| value.to_ascii_lowercase())
-        .unwrap_or_else(|| "pbf".to_string());
-    let tile_type = match format.as_str() {
-        "pbf" | "mvt" | "protobuf" => "vector",
-        _ => "raster",
-    }
-    .to_string();
-
-    Ok(MbtilesMetadata {
-        name: metadata
-            .get("name")
-            .filter(|value| !value.trim().is_empty())
-            .cloned()
-            .unwrap_or(fallback_name),
-        format,
-        tile_type,
-        source_layers: read_vector_source_layers(metadata.get("json")),
-        min_zoom: metadata
-            .get("minzoom")
-            .and_then(|value| value.parse::<i64>().ok()),
-        max_zoom: metadata
-            .get("maxzoom")
-            .and_then(|value| value.parse::<i64>().ok()),
-        bounds: metadata.get("bounds").and_then(|value| parse_bounds(value)),
-        center: metadata.get("center").and_then(|value| parse_center(value)),
-        scheme: metadata
-            .get("scheme")
-            .map(|value| value.to_ascii_lowercase())
-            .unwrap_or_else(|| "tms".to_string()),
-    })
-}
-
-#[tauri::command]
-fn read_mbtiles_tile(path: String, z: u32, x: u32, y: u32) -> Result<Vec<u8>, String> {
-    let connection = open_mbtiles(&path)?;
-    let scheme = read_metadata_value(&connection, "scheme")?
-        .map(|value| value.to_ascii_lowercase())
-        .unwrap_or_else(|| "tms".to_string());
-    let tile_row = if scheme == "xyz" {
-        i64::from(y)
-    } else {
-        let row_count = 1_i64
-            .checked_shl(z)
-            .ok_or_else(|| "Tile zoom level is too large".to_string())?;
-        row_count - 1 - i64::from(y)
-    };
-    if tile_row < 0 {
-        return Ok(Vec::new());
-    }
-
-    let tile_data = connection
-        .query_row(
-            "SELECT tile_data FROM tiles WHERE zoom_level = ?1 AND tile_column = ?2 AND tile_row = ?3",
-            params![i64::from(z), i64::from(x), tile_row],
-            |row| row.get::<_, Vec<u8>>(0),
-        )
-        .optional()
-        .map_err(|error| format!("Could not read MBTiles tile: {error}"))?;
-
-    Ok(tile_data
-        .map(decompress_tile_data)
-        .transpose()?
-        .unwrap_or_default())
-}
-
-fn open_mbtiles(path: &str) -> Result<Connection, String> {
-    if !Path::new(path).exists() {
-        return Err("The selected MBTiles file does not exist".to_string());
-    }
-
-    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|error| format!("Could not open MBTiles file: {error}"))
-}
-
-fn read_metadata_rows(
-    connection: &Connection,
-) -> Result<std::collections::HashMap<String, String>, String> {
-    let mut statement = connection
-        .prepare("SELECT name, value FROM metadata")
-        .map_err(|error| format!("Could not read MBTiles metadata: {error}"))?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(|error| format!("Could not query MBTiles metadata: {error}"))?;
-
-    let mut metadata = std::collections::HashMap::new();
-    for row in rows {
-        let (name, value) =
-            row.map_err(|error| format!("Could not parse MBTiles metadata: {error}"))?;
-        metadata.insert(name.to_ascii_lowercase(), value);
-    }
-    Ok(metadata)
-}
-
-fn read_metadata_value(connection: &Connection, name: &str) -> Result<Option<String>, String> {
-    connection
-        .query_row(
-            "SELECT value FROM metadata WHERE lower(name) = lower(?1)",
-            [name],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|error| format!("Could not read MBTiles metadata: {error}"))
-}
-
-fn read_vector_source_layers(json: Option<&String>) -> Vec<String> {
-    let Some(json) = json else {
-        return Vec::new();
-    };
-    let Ok(value) = serde_json::from_str::<Value>(json) else {
-        return Vec::new();
-    };
-    value
-        .get("vector_layers")
-        .and_then(Value::as_array)
-        .map(|layers| {
-            layers
-                .iter()
-                .filter_map(|layer| layer.get("id").and_then(Value::as_str))
-                .map(ToString::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn parse_bounds(value: &str) -> Option<[f64; 4]> {
-    let values = parse_number_list(value);
-    if values.len() != 4 {
-        return None;
-    }
-    Some([values[0], values[1], values[2], values[3]])
-}
-
-fn parse_center(value: &str) -> Option<[f64; 3]> {
-    let values = parse_number_list(value);
-    if values.len() < 2 {
-        return None;
-    }
-    Some([values[0], values[1], values.get(2).copied().unwrap_or(0.0)])
-}
-
-fn parse_number_list(value: &str) -> Vec<f64> {
-    value
-        .split(',')
-        .filter_map(|part| part.trim().parse::<f64>().ok())
-        .collect()
-}
-
-fn decompress_tile_data(data: Vec<u8>) -> Result<Vec<u8>, String> {
-    if data.starts_with(&[0x1f, 0x8b]) {
-        let mut decoder = GzDecoder::new(data.as_slice());
-        let mut decoded = Vec::new();
-        decoder
-            .read_to_end(&mut decoded)
-            .map_err(|error| format!("Could not decompress gzip tile: {error}"))?;
-        return Ok(decoded);
-    }
-
-    if data.len() > 2 && data[0] == 0x78 {
-        let mut decoder = ZlibDecoder::new(data.as_slice());
-        let mut decoded = Vec::new();
-        if decoder.read_to_end(&mut decoded).is_ok() {
-            return Ok(decoded);
-        }
-    }
-
-    Ok(data)
-}
-
 fn create_main_window(app: &mut tauri::App) -> tauri::Result<()> {
     let window_config = app
         .config()
@@ -1728,17 +737,25 @@ fn create_main_window(app: &mut tauri::App) -> tauri::Result<()> {
         .first()
         .cloned()
         .expect("GeoLibre Desktop requires a main window config");
-    let app_handle = app.handle().clone();
 
-    tauri::WebviewWindowBuilder::from_config(app, &window_config)?
-        .on_new_window(move |url, features| {
+    let builder = tauri::WebviewWindowBuilder::from_config(app, &window_config)?;
+
+    // Only desktop opens OAuth flows in child windows; on mobile they navigate
+    // in-page (or via the system browser), so skip the new-window handler.
+    #[cfg(desktop)]
+    let builder = {
+        let app_handle = app.handle().clone();
+        builder.on_new_window(move |url, features| {
             create_oauth_popup_window(app_handle.clone(), url, features)
         })
-        .build()?;
+    };
+
+    builder.build()?;
 
     Ok(())
 }
 
+#[cfg(desktop)]
 fn create_oauth_popup_window(
     app_handle: tauri::AppHandle,
     url: tauri::Url,
@@ -1746,10 +763,17 @@ fn create_oauth_popup_window(
 ) -> tauri::webview::NewWindowResponse<tauri::Wry> {
     let popup_id = POPUP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let child_app_handle = app_handle.clone();
-    let window = tauri::WebviewWindowBuilder::new(
+    let blank_url: tauri::Url = match "about:blank".parse() {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("OAuth popup: could not parse blank URL: {error}");
+            return tauri::webview::NewWindowResponse::Deny;
+        }
+    };
+    let window = match tauri::WebviewWindowBuilder::new(
         &app_handle,
         format!("oauthPopup{popup_id}"),
-        tauri::WebviewUrl::External("about:blank".parse().expect("valid blank URL")),
+        tauri::WebviewUrl::External(blank_url),
     )
     .window_features(features)
     .title(url.as_str())
@@ -1760,25 +784,13 @@ fn create_oauth_popup_window(
         let _ = window.set_title(&title);
     })
     .build()
-    .expect("failed to create OAuth popup window");
+    {
+        Ok(window) => window,
+        Err(error) => {
+            eprintln!("OAuth popup: failed to create popup window: {error}");
+            return tauri::webview::NewWindowResponse::Deny;
+        }
+    };
 
     tauri::webview::NewWindowResponse::Create { window }
 }
-
-#[cfg(target_os = "linux")]
-fn configure_linux_webkit() {
-    // WebKitGTK's DMABUF renderer can fail to allocate GBM buffers on some
-    // Linux graphics stacks, leaving the Tauri window blank. Only set the
-    // default when unset so an explicit user/distributor value wins.
-    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-    }
-    // Prefer portal-backed native dialogs on Linux. This avoids GTK/GIO file
-    // metadata warnings that can appear around file and folder pickers.
-    if std::env::var_os("GTK_USE_PORTAL").is_none() {
-        std::env::set_var("GTK_USE_PORTAL", "1");
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn configure_linux_webkit() {}

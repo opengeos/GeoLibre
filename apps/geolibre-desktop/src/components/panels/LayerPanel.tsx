@@ -1,6 +1,6 @@
 import {
-  type DragEvent as ReactDragEvent,
-  type MouseEvent as ReactMouseEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type RefObject,
   Fragment,
   useCallback,
@@ -8,85 +8,86 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { isDuckDBQueryLayer, useAppStore } from "@geolibre/core";
-import type { GeoLibreLayer, LayerGroup } from "@geolibre/core";
 import {
-  canEditLayerGeometry,
-  reloadVectorControlLayer,
-} from "@geolibre/plugins";
-import type { MapController } from "@geolibre/map";
-import { isPlaceholderLayer, placeholderMessage } from "@geolibre/map";
+  BLANK_BASEMAP,
+  DEFAULT_BASEMAP,
+  getLayerFeatureCount,
+  getPlanetaryBasemapById,
+  getPlanetaryBasemapByStyleUrl,
+  PLANET_SWITCHER_OPTIONS,
+  normalizeArcgisWkid,
+  useAppStore,
+  layerGroupDepth,
+  layerGroupMoveability,
+  layerGroupSortability,
+  layerPanelGroupHeaders,
+} from "@geolibre/core";
+import type { EllipsoidId, GeoLibreLayer, LayerGroup } from "@geolibre/core";
+import { BASEMAP_CONTROL_PLUGIN_ID } from "@geolibre/plugins/plugin-ids";
 import {
-  Button,
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
-  Input,
-  Label,
-  ScrollArea,
-  Separator,
-  Select,
-  Slider,
-} from "@geolibre/ui";
+  getTemporalLayersVersion,
+  subscribeTemporalLayers,
+} from "@geolibre/plugins/temporal-layers";
+import { arcgisSceneMode, rendererCapabilities, type MapEngine } from "@geolibre/map";
+import { getIsMobileViewport } from "../../hooks/useIsMobileViewport";
+import { useSideSheet } from "../../hooks/useSideSheet";
+import type { ThemeMode } from "../../hooks/useThemeMode";
+import { usePluginRegistry } from "../../hooks/usePlugins";
+import { useDesktopSettingsStore } from "../../hooks/useDesktopSettings";
+import { useLayoutOptions } from "../../hooks/useLayoutOptions";
+import { entryMenuOffered } from "../../lib/deployment-gates";
+import { isMobile } from "../../lib/is-mobile";
+import { masHidesDataSource } from "../../lib/mas-build";
 import {
-  ChevronDown,
-  ChevronRight,
-  ChevronUp,
-  Download,
-  Eye,
-  EyeOff,
-  Folder,
-  FolderMinus,
-  FolderOpen,
-  FolderPlus,
-  GripVertical,
-  Info,
-  Layers,
-  MoreHorizontal,
-  MousePointerClick,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Pencil,
-  PencilRuler,
-  RefreshCw,
-  Table2,
-  TableProperties,
-  Timer,
-  Trash2,
-  ZoomIn,
-} from "lucide-react";
+  activeInterfaceProfile,
+  isDataSourceVisible,
+  isMenuVisible,
+  isPluginVisible,
+} from "../../lib/ui-profile";
+import { Button, ScrollArea, Separator } from "@geolibre/ui";
+import { Layers, PanelLeftOpen } from "lucide-react";
+import { PasteStyleDialog } from "./PasteStyleDialog";
+import { participantCanEditLayer } from "../../lib/collab-protocol";
+import type { CollaborationApi } from "../../hooks/useCollaboration";
+import { BasemapPickerDialog } from "./BasemapPickerDialog";
+import { LayerPanelPlaceSearch } from "./LayerPanelPlaceSearch";
+import { AppControlsPanel } from "./AppControlsPanel";
+import { useMapCapabilities } from "../../hooks/useMapCapabilities";
 import {
-  getLayerRefreshConfig,
-  isRefreshableLayer,
-  isVectorControlRefreshLayer,
-  MIN_REFRESH_INTERVAL_MS,
-  refreshGeoJsonLayer,
-  setLayerRefreshConfig,
-} from "../../lib/layer-refresh";
+  ADD_DATA_DIALOG_SOURCES,
+  BACKGROUND_SELECTION_ID,
+  emptyLayersHintKey,
+} from "./layer-panel/layer-panel-utils";
+import { BackgroundAppearanceDialog, BackgroundLayerRow } from "./layer-panel/BackgroundLayerRow";
+import { BindTimeSliderDialog } from "./layer-panel/BindTimeSliderDialog";
+import type { LayerActionsMenuShared } from "./layer-panel/LayerActionsMenu";
+import { LayerGroupHeader } from "./layer-panel/LayerGroupHeader";
+import { LayerHoverControls } from "./layer-panel/LayerHoverControls";
+import { LayerMetadataDialog, useLayerMetadataDialog } from "./layer-panel/LayerMetadataDialog";
+import { LayerPanelHeader } from "./layer-panel/LayerPanelHeader";
+import { LayerRow } from "./layer-panel/LayerRow";
 import {
-  exportVectorLayer,
-  geojsonVectorSourceId,
-  resolveLayerGeojson,
-  sanitizeExportFileName,
-  shapefileFieldWarnings,
-  type VectorExportFormat,
-} from "../../lib/vector-export";
+  RefreshSettingsDialog,
+  useRefreshSettingsDialog,
+} from "./layer-panel/RefreshSettingsDialog";
+import { RemoveLayerDialog } from "./layer-panel/RemoveLayerDialog";
+import { useLayerActions } from "./layer-panel/useLayerActions";
+import { useLayerDragAndDrop } from "./layer-panel/useLayerDragAndDrop";
+import type { LayerRefresh } from "./layer-panel/useLayerRefresh";
+import { useLayerRename } from "./layer-panel/useLayerRename";
+import { useLayerSelection } from "./layer-panel/useLayerSelection";
+import { useTimeSliderBinding } from "./layer-panel/useTimeSliderBinding";
+import { setLayersPanelCollapsed } from "../../lib/layer-panel-collapse";
 
 interface LayerPanelProps {
-  mapControllerRef: RefObject<MapController | null>;
-  onResizeStart: (event: ReactMouseEvent<HTMLDivElement>) => void;
+  themeMode: ThemeMode;
+  mapControllerRef: RefObject<MapEngine | null>;
+  refresh: LayerRefresh;
+  collaborationApi?: CollaborationApi;
+  onResizeStart: (event: ReactPointerEvent<HTMLDivElement>) => void;
   /** Id of the layer currently in a geometry-edit session, or null. */
   geometryEditLayerId: string | null;
   /** Toggle in-place geometry editing for a layer (toggling off saves). */
@@ -95,149 +96,316 @@ interface LayerPanelProps {
   onCancelGeometryEdit: () => void;
   /** Materialize a DuckDB query layer into an editable GeoJSON layer. */
   onMaterializeDuckDBLayer: (layer: GeoLibreLayer) => void;
-}
-
-const BACKGROUND_SELECTION_ID = "__geolibre-background__";
-
-const REFRESH_INTERVAL_OPTIONS = [
-  { label: "Off", intervalMs: 0 },
-  { label: "15 seconds", intervalMs: 15_000 },
-  { label: "30 seconds", intervalMs: 30_000 },
-  { label: "1 minute", intervalMs: 60_000 },
-  { label: "5 minutes", intervalMs: 5 * 60_000 },
-  { label: "15 minutes", intervalMs: 15 * 60_000 },
-];
-const CUSTOM_REFRESH_INTERVAL_VALUE = "custom";
-const REFRESH_STATUS_DURATION_MS = 4_000;
-
-type LayerRefreshStatus = {
-  type: "refreshing" | "success" | "error" | "warning";
-  message: string;
-};
-
-type LayerRefreshTimer = {
-  intervalMs: number;
-  timer: number;
-};
-
-function layerTypeLabel(layer: GeoLibreLayer): string {
-  if (layer.type === "geojson" || layer.type === "vector-tiles") {
-    return "vector";
-  }
-  return layer.type;
-}
-
-function refreshIntervalOptionValue(intervalMs: number): string {
-  if (
-    REFRESH_INTERVAL_OPTIONS.some((option) => option.intervalMs === intervalMs)
-  ) {
-    return String(intervalMs);
-  }
-  return CUSTOM_REFRESH_INTERVAL_VALUE;
-}
-
-function customRefreshIntervalSeconds(intervalMs: number): string {
-  if (intervalMs <= 0) return "";
-  return String(Math.round(intervalMs / 1000));
-}
-
-function parseCustomRefreshIntervalMs(value: string): number | null {
-  const seconds = Number(value);
-  if (!Number.isFinite(seconds) || seconds <= 0) return null;
-  return Math.max(MIN_REFRESH_INTERVAL_MS, Math.round(seconds * 1000));
-}
-
-function hasNativeIdentifyLayers(layer: GeoLibreLayer): boolean {
-  if (layer.metadata.identifiable === false) return false;
-
-  return (
-    Array.isArray(layer.metadata.nativeLayerIds) &&
-    layer.metadata.nativeLayerIds.length > 0
-  );
-}
-
-function isMobileViewport(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    window.matchMedia("(max-width: 767px)").matches
-  );
+  /** Open the floating Add Raster Layer panel for advanced raster styling. */
+  onOpenRasterStylePanel: () => void;
+  /**
+   * Select the target layer and expand the built-in Style panel. Left undefined
+   * when that panel is hidden (Settings → "Show Style panel"), which also hides
+   * the menu item — the panel is not mounted then, so the request would be
+   * dropped rather than queued.
+   */
+  onOpenStylePanel?: () => void;
+  /**
+   * Open the floating Extract Subset panel for a COG/WMS/XYZ layer, letting the
+   * user draw a bounding box and export a clipped GeoTIFF.
+   */
+  onOpenRasterSubset: (layer: GeoLibreLayer) => void;
+  /**
+   * When this flips to `true` the panel collapses to its thin rail (it is not
+   * unmounted). Used to clear room for a story map presentation; the user can
+   * still expand it again, and the prior state is restored when it flips off.
+   */
+  autoCollapse?: boolean;
+  /**
+   * Controlled collapse state for the shared left-sidebar (`replace-layers`)
+   * mode. When defined, the panel's own collapse state is ignored and the parent
+   * fully owns expand/collapse (the buttons call {@link onCollapsedChange} and
+   * `autoCollapse` no longer applies). Mirrors StylePanel. Leave undefined for
+   * the standalone panel.
+   */
+  collapsed?: boolean;
+  /** Notify the parent of a collapse/expand request in controlled mode. */
+  onCollapsedChange?: (collapsed: boolean) => void;
+  /**
+   * In the shared left-sidebar mode, suppress the panel's own collapsed rail:
+   * when collapsed the panel renders nothing because a single shared rail (owned
+   * by the host) lists the Layers entry instead of two adjacent rails.
+   */
+  hideOwnRail?: boolean;
 }
 
 export function LayerPanel({
+  themeMode,
   mapControllerRef,
+  refresh,
+  collaborationApi,
   onResizeStart,
   geometryEditLayerId,
   onToggleGeometryEdit,
   onCancelGeometryEdit,
   onMaterializeDuckDBLayer,
+  onOpenRasterStylePanel,
+  onOpenStylePanel,
+  onOpenRasterSubset,
+  autoCollapse = false,
+  collapsed: controlledCollapsed,
+  onCollapsedChange,
+  hideOwnRail = false,
 }: LayerPanelProps) {
-  const { t } = useTranslation();
+  const { i18n, t } = useTranslation();
+  const isBeginnerProfile = useDesktopSettingsStore(
+    (s) => activeInterfaceProfile(s.desktopSettings.uiProfile) === "beginner",
+  );
+  const uiProfile = useDesktopSettingsStore((s) => s.desktopSettings.uiProfile);
+  // The empty-panel hint names the Add data and Plugins menus, so it follows
+  // the same gate TopToolbar applies before rendering them.
+  const deploymentCapabilities = useAppStore((s) => s.deploymentCapabilities);
+  const { viewer } = useLayoutOptions();
+  const emptyHintKey = emptyLayersHintKey({
+    beginner: isBeginnerProfile,
+    canAddData: entryMenuOffered("addData", {
+      viewer,
+      capabilities: deploymentCapabilities,
+      menuVisible: isMenuVisible(uiProfile, "addData"),
+    }),
+    // The hint names Plugins → Basemaps, so the profile must also list that plugin.
+    canAddBasemaps:
+      entryMenuOffered("plugins", {
+        viewer,
+        capabilities: deploymentCapabilities,
+        menuVisible: isMenuVisible(uiProfile, "plugins"),
+      }) && isPluginVisible(uiProfile, BASEMAP_CONTROL_PLUGIN_ID),
+  });
+
+  const compactLayerList = useDesktopSettingsStore(
+    (s) => s.desktopSettings.layout.compactLayerList,
+  );
+  // Same visibility rules the Add Data menu applies (profile, Mac App Store,
+  // and the mobile-only database rule); the user agent is stable for the
+  // session, so evaluate it once.
+  const mobile = useMemo(() => isMobile(), []);
+  // PMTiles, raster and Zarr are added through their own panels where those
+  // can mount, so the Add Data group lists their forms only where they cannot.
+  const controlLayerPanels = useAppStore(
+    (s) => rendererCapabilities(s.primaryRenderer).controlLayerPanels,
+  );
+  const addDataGroupSources = useMemo(
+    () =>
+      ADD_DATA_DIALOG_SOURCES.filter(
+        (entry) =>
+          isDataSourceVisible(uiProfile, entry.id) &&
+          (!["pmtiles", "raster", "zarr"].includes(entry.id) || !controlLayerPanels) &&
+          !((entry.id === "postgres" || entry.id === "mssql") && mobile) &&
+          !masHidesDataSource(entry.id),
+      ),
+    [uiProfile, mobile, controlLayerPanels],
+  );
   const layers = useAppStore((s) => s.layers);
   const layerGroups = useAppStore((s) => s.layerGroups);
-  const addLayerGroup = useAppStore((s) => s.addLayerGroup);
-  const removeLayerGroup = useAppStore((s) => s.removeLayerGroup);
-  const renameLayerGroup = useAppStore((s) => s.renameLayerGroup);
-  const setLayerGroupVisibility = useAppStore((s) => s.setLayerGroupVisibility);
-  const setLayerGroupOpacity = useAppStore((s) => s.setLayerGroupOpacity);
-  const toggleLayerGroupCollapsed = useAppStore(
-    (s) => s.toggleLayerGroupCollapsed,
+  // The 3D globe draws a subset of the layer kinds MapLibre does, so rows it
+  // cannot render are flagged while it owns the primary map area (#2217).
+  // eslint-disable-next-line local/no-renderer-kind-checks -- selects the engine's layer support table
+  const cesiumPrimary = useAppStore((s) => s.primaryRenderer === "cesium");
+  // Likewise the Mapbox engine only compiles native Mapbox sources, so a layer
+  // it rejects (a MapLibre custom protocol, deck.gl, COG, ...) is flagged here
+  // rather than only reported by the map's error banner once it is visible.
+  // eslint-disable-next-line local/no-renderer-kind-checks -- selects the engine's layer support table
+  const mapboxPrimary = useAppStore((s) => s.primaryRenderer === "mapbox");
+  const arcgisScene = useAppStore(
+    (s) =>
+      arcgisSceneMode(
+        s.preferences.map.projection,
+        s.preferences.map.terrainEnabled,
+        normalizeArcgisWkid(s.preferences.map.arcgisWkid) !== undefined,
+      ) !== "2d",
   );
-  const moveLayerToGroup = useAppStore((s) => s.moveLayerToGroup);
-  const reorderLayerGroup = useAppStore((s) => s.reorderLayerGroup);
+  // Same for the ArcGIS view's support table.
+  // eslint-disable-next-line local/no-renderer-kind-checks -- selects the engine's layer support table
+  const arcgisPrimary = useAppStore((s) => s.primaryRenderer === "arcgis");
+  // The subset panel draws its extract box on the map surface, so it needs an
+  // engine the user can draw on — not merely "not the globe".
+  const capabilities = useMapCapabilities(mapControllerRef);
+  const setLayerGroupVisibility = useAppStore((s) => s.setLayerGroupVisibility);
   const selectedLayerId = useAppStore((s) => s.selectedLayerId);
   const selectLayer = useAppStore((s) => s.selectLayer);
+  const selectedFeatureCount = useAppStore((s) => s.selectedFeatureIds.length);
+  // Select by Location needs a second layer to compare against (see EditMenu).
+  const hasTwoSelectableLayers = useAppStore(
+    (s) => s.layers.filter((layer) => getLayerFeatureCount(layer) > 0).length >= 2,
+  );
   const identifyLayerId = useAppStore((s) => s.identifyLayerId);
-  const setIdentifyLayer = useAppStore((s) => s.setIdentifyLayer);
   const basemapVisible = useAppStore((s) => s.basemapVisible);
-  const basemapOpacity = useAppStore((s) => s.basemapOpacity);
   const setBasemapVisible = useAppStore((s) => s.setBasemapVisible);
-  const setBasemapOpacity = useAppStore((s) => s.setBasemapOpacity);
+  const applyPlanetaryBasemap = useAppStore((s) => s.applyPlanetaryBasemap);
+  const restoreEarthBasemap = useAppStore((s) => s.restoreEarthBasemap);
+  const basemapStyleUrl = useAppStore((s) =>
+    // eslint-disable-next-line local/no-renderer-kind-checks -- Mapbox keeps its own persisted style URL
+    s.primaryRenderer === "mapbox"
+      ? (s.preferences.map.mapboxStyleUrl ?? s.basemapStyleUrl)
+      : s.basemapStyleUrl,
+  );
+  // The body the switcher reflects, derived from the active *basemap* — not the
+  // ellipsoid, which Settings lets diverge from the basemap (e.g. Mars scale
+  // under an Earth style). Any planetary basemap resolves to its body: the
+  // Moon/Mars mosaics (from this switcher or the full picker) and Earth's own
+  // imagery. A normal Earth basemap (e.g. Liberty) resolves to nothing, so
+  // nothing is selected until a planetary basemap is applied.
+  const selectedPlanet = getPlanetaryBasemapByStyleUrl(basemapStyleUrl)?.ellipsoidId;
+  // The Earth basemap to fall back to when a planet is deselected — the last one
+  // active while no planet was selected (e.g. Liberty). Tracked in a ref so it
+  // survives the planet round-trip. Starts undefined (not seeded from the mount
+  // value, which could be a planetary basemap if the panel mounted while off
+  // Earth) and is only ever set to a genuine Earth basemap by the guard below,
+  // so a deselect never restores a planetary sentinel.
+  const previousEarthBasemap = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!selectedPlanet) previousEarthBasemap.current = basemapStyleUrl;
+  }, [selectedPlanet, basemapStyleUrl]);
   const setLayerVisibility = useAppStore((s) => s.setLayerVisibility);
-  const setLayerOpacity = useAppStore((s) => s.setLayerOpacity);
-  const reorderLayer = useAppStore((s) => s.reorderLayer);
-  const moveLayer = useAppStore((s) => s.moveLayer);
-  const removeLayer = useAppStore((s) => s.removeLayer);
+  const copiedLayerStyle = useAppStore((s) => s.copiedLayerStyle);
   const updateLayer = useAppStore((s) => s.updateLayer);
-  const setAttributeTableOpen = useAppStore((s) => s.setAttributeTableOpen);
-  const [editingLayerId, setEditingLayerId] = useState<string | null>(null);
-  const [editingName, setEditingName] = useState("");
-  const [metadataLayer, setMetadataLayer] = useState<GeoLibreLayer | null>(
-    null,
+  const collaboration = useAppStore((s) => s.collaboration);
+  const selfParticipant = useMemo(() => {
+    if (!collaboration.isActive || !collaboration.clientId) return null;
+    return collaboration.participants.find((p) => p.clientId === collaboration.clientId) ?? null;
+  }, [collaboration.isActive, collaboration.clientId, collaboration.participants]);
+
+  const canEditLayer = useCallback(
+    (layerId: string): boolean => {
+      if (!collaboration.isActive) return true;
+      if (collaborationApi?.canEditLayer) return collaborationApi.canEditLayer(layerId);
+      if (!selfParticipant) {
+        if (collaboration.role === "host") return true;
+        return (
+          collaboration.mode === "co-edit" &&
+          !(collaboration.lockedLayerIds ?? []).includes(layerId)
+        );
+      }
+      return participantCanEditLayer(
+        selfParticipant,
+        collaboration.mode,
+        layerId,
+        collaboration.lockedLayerIds ?? [],
+      );
+    },
+    [
+      collaboration.isActive,
+      collaboration.role,
+      collaboration.mode,
+      collaboration.lockedLayerIds,
+      selfParticipant,
+      collaborationApi,
+    ],
   );
-  const [layerPendingRemoval, setLayerPendingRemoval] =
-    useState<GeoLibreLayer | null>(null);
-  const [refreshSettingsLayerId, setRefreshSettingsLayerId] = useState<
-    string | null
-  >(null);
-  const [refreshStatuses, setRefreshStatuses] = useState<
-    Record<string, LayerRefreshStatus>
-  >({});
-  const [refreshIntervalChoice, setRefreshIntervalChoice] = useState("0");
-  const [customRefreshSeconds, setCustomRefreshSeconds] = useState("");
-  const [isCollapsed, setIsCollapsed] = useState(isMobileViewport);
-  const [draggedLayerId, setDraggedLayerId] = useState<string | null>(null);
-  const [dropTargetLayerId, setDropTargetLayerId] = useState<string | null>(
-    null,
+
+  const [basemapPickerOpen, setBasemapPickerOpen] = useState(false);
+  const [backgroundAppearanceOpen, setBackgroundAppearanceOpen] = useState(false);
+  const metadata = useLayerMetadataDialog();
+  const [layerPendingRemoval, setLayerPendingRemoval] = useState<GeoLibreLayer | null>(null);
+  // The layer a pasted style is destined for, or null when the box is closed. Keyed by id
+  // rather than a boolean so text pasted for one layer can never land on another.
+  const [pasteStyleLayerId, setPasteStyleLayerId] = useState<string | null>(null);
+  // A layer becomes temporal when its renderer finishes resolving a time axis
+  // (a Zarr cube loads its `time` coordinate asynchronously), which happens
+  // outside the store, so the menu subscribes to the adapter registry to offer
+  // "Bind to Time Slider" as soon as one appears.
+  useSyncExternalStore(subscribeTemporalLayers, getTemporalLayersVersion, getTemporalLayersVersion);
+  const { isActive: isPluginActive, toggle: togglePlugin } = usePluginRegistry();
+  const [internalCollapsed, setInternalCollapsed] = useState(getIsMobileViewport);
+  // In the shared left-sidebar mode the parent owns collapse (controlled);
+  // otherwise the panel manages it locally. `setIsCollapsed` routes to whichever
+  // owner applies so every existing call site keeps working.
+  const isControlled = controlledCollapsed !== undefined;
+  const isCollapsed = isControlled ? controlledCollapsed : internalCollapsed;
+
+  const setIsCollapsed = useCallback(
+    (value: boolean) => {
+      if (isControlled) onCollapsedChange?.(value);
+      else setInternalCollapsed(value);
+    },
+    [isControlled, onCollapsedChange],
   );
-  const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(
-    null,
-  );
-  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
-  const [editingGroupName, setEditingGroupName] = useState("");
-  // Ending a rename (commit or cancel) clears the editing state, which
-  // unmounts the focused input. React then delivers that input's onBlur (the
-  // browser's native blur on the removed element) to commitRename from the
-  // pre-update closure, which would re-commit the edit. This ref, read
-  // synchronously by commitRename, suppresses that stray blur commit. It is
-  // reset in beginRename so a flag left set by a cancel whose blur never fired
-  // cannot leak into the next rename session.
-  const suppressBlurCommitRef = useRef(false);
-  // Same stray-blur guard as suppressBlurCommitRef, for the group rename input.
-  const suppressGroupBlurCommitRef = useRef(false);
-  const refreshingLayerIdsRef = useRef(new Set<string>());
-  const refreshTimersRef = useRef(new Map<string, LayerRefreshTimer>());
-  const refreshStatusTimersRef = useRef(new Map<string, number>());
+  // Collapse to the rail when `autoCollapse` flips on (a story map starts
+  // presenting), and restore the prior expand/collapse state when it flips back
+  // off. Both act only on the transition so the user can still toggle the panel
+  // manually while `autoCollapse` stays on. `internalCollapsed` is in the deps
+  // only to keep the captured value fresh; the guards make pure collapse changes
+  // a no-op while `autoCollapse` is stable. Mirrors StylePanel's behavior. The
+  // ref starts as null (not `autoCollapse`) so a mount with `autoCollapse`
+  // already true reads as a null→true transition and still collapses. Skipped in
+  // controlled mode, where the parent (shared rail) owns collapse.
+  // Publish the collapse state for Export as HTML (see layer-panel-collapse).
+  useEffect(() => {
+    setLayersPanelCollapsed(isCollapsed);
+    return () => setLayersPanelCollapsed(false);
+  }, [isCollapsed]);
+  // On a narrow viewport, fold back to the rail when Style opens after us.
+  useSideSheet("layers", isCollapsed, setIsCollapsed);
+  const prevAutoCollapse = useRef<boolean | null>(null);
+  const collapsedBeforeAuto = useRef(internalCollapsed);
+  useEffect(() => {
+    if (isControlled) return;
+    const wasAuto = prevAutoCollapse.current;
+    prevAutoCollapse.current = autoCollapse;
+    if (autoCollapse && !wasAuto) {
+      collapsedBeforeAuto.current = internalCollapsed;
+      setInternalCollapsed(true);
+    } else if (!autoCollapse && wasAuto) {
+      setInternalCollapsed(collapsedBeforeAuto.current);
+    }
+  }, [autoCollapse, internalCollapsed, isControlled]);
   const visibleLayers = useMemo(() => [...layers].reverse(), [layers]);
+  const selection = useLayerSelection({ layers, visibleLayers, selectedLayerId, selectLayer });
+  // Delete opens the removal prompt for the selected layer. Bound to the
+  // expanded panel (not the document) so the key only acts while focus is in
+  // the layer list, never on the map, the attribute table or other panels.
+  // React keydowns bubble through portals, so menus and dialogs opened from
+  // the panel are excluded alongside text fields.
+  const handlePanelKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (
+      event.key !== "Delete" ||
+      event.defaultPrevented ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    ) {
+      return;
+    }
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (
+      target.closest(
+        '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"], input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]',
+      )
+    ) {
+      return;
+    }
+    const layer = layers.find((candidate) => candidate.id === selectedLayerId);
+    if (!layer || !canEditLayer(layer.id)) return;
+    event.preventDefault();
+    setLayerPendingRemoval(layer);
+  };
+  const drag = useLayerDragAndDrop({
+    layers,
+    visibleLayers,
+    selectedLayerIds: selection.selectedLayerIds,
+    selectedMoveIds: selection.selectedMoveIds,
+    selectOnlyLayer: selection.selectOnlyLayer,
+  });
+  const rename = useLayerRename(layers, layerGroups);
+  const actions = useLayerActions({
+    mapControllerRef,
+    canEditLayer,
+    setRefreshStatuses: refresh.setRefreshStatuses,
+    clearRefreshStatusTimer: refresh.clearRefreshStatusTimer,
+    scheduleStatusClear: refresh.scheduleStatusClear,
+    markMssqlRefreshRequired: refresh.markMssqlRefreshRequired,
+    isPluginActive,
+    togglePlugin,
+  });
+  const binding = useTimeSliderBinding({ layers, mapControllerRef });
+  const refreshSettings = useRefreshSettingsDialog(layers);
   // Group lookup + the top-most member of each group in display order. Members
   // are kept contiguous in `layers`, so the first occurrence walking the
   // reversed list is where the group's header is drawn inline. Memoized so they
@@ -246,717 +414,149 @@ export function LayerPanel({
     () => new Map(layerGroups.map((g) => [g.id, g] as const)),
     [layerGroups],
   );
-  const firstMemberIdByGroup = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const layer of visibleLayers) {
-      if (layer.groupId && !map.has(layer.groupId)) {
-        map.set(layer.groupId, layer.id);
-      }
-    }
-    return map;
-  }, [visibleLayers]);
-  // Empty folders have no member to anchor them, so they render pinned at the
-  // top of the panel where they are easy to drop layers into.
-  const emptyGroups = useMemo(
-    () => layerGroups.filter((g) => !firstMemberIdByGroup.has(g.id)),
-    [layerGroups, firstMemberIdByGroup],
+  const groupDepth = useCallback(
+    (group: LayerGroup) => layerGroupDepth(group, groupById),
+    [groupById],
   );
-  const refreshSettingsLayer = refreshSettingsLayerId
-    ? (layers.find((layer) => layer.id === refreshSettingsLayerId) ?? null)
-    : null;
-  const refreshSettingsConfig = refreshSettingsLayer
-    ? getLayerRefreshConfig(refreshSettingsLayer)
-    : null;
-  const refreshSettingsIntervalMs = refreshSettingsConfig
-    ? refreshSettingsConfig.enabled
-      ? refreshSettingsConfig.intervalMs
-      : 0
-    : null;
+  const hasCollapsedAncestor = useCallback(
+    (group: LayerGroup) => {
+      let parentId = group.parentId;
+      const visited = new Set([group.id]);
+      while (parentId && !visited.has(parentId)) {
+        visited.add(parentId);
+        const parent = groupById.get(parentId);
+        if (!parent) return false;
+        if (parent.collapsed) return true;
+        parentId = parent.parentId;
+      }
+      return false;
+    },
+    [groupById],
+  );
+  const groupMoveTargets = useCallback(
+    (group: LayerGroup) =>
+      layerGroups.filter((candidate) => {
+        if (candidate.id === group.id) return false;
+        let parentId: string | undefined = candidate.parentId;
+        const visited = new Set<string>();
+        while (parentId && !visited.has(parentId)) {
+          if (parentId === group.id) return false;
+          visited.add(parentId);
+          parentId = groupById.get(parentId)?.parentId;
+        }
+        return true;
+      }),
+    [groupById, layerGroups],
+  );
+  // Every group header — the group a row belongs to, the organizers above it
+  // whose layers all live in child groups, and the folders holding no layer at
+  // all — comes from one core walk, anchored to the layer row it is drawn
+  // above. Deriving them together is what keeps a nested folder below the
+  // parent it sits in, and lets an empty folder keep its spot relative to its
+  // siblings when one of them gains a layer (GeoLibre#1739).
+  const groupHeaders = useMemo(
+    () => layerPanelGroupHeaders(layers, layerGroups),
+    [layers, layerGroups],
+  );
+  const groupMoveability = useMemo(
+    () => layerGroupMoveability(layers, layerGroups),
+    [layers, layerGroups],
+  );
+  const groupSortability = useMemo(
+    () => layerGroupSortability(layers, layerGroups, i18n.language),
+    [layers, layerGroups, i18n.language],
+  );
+
   const backgroundSelected = selectedLayerId === BACKGROUND_SELECTION_ID;
+  const blankBackgroundActive = basemapStyleUrl === BLANK_BASEMAP;
   const allLayersVisible =
-    basemapVisible && layers.every((layer) => layer.visible);
+    basemapVisible &&
+    layers.every((layer) => layer.visible) &&
+    layerGroups.every((group) => group.visible);
   const toggleAllLayers = () => {
     const nextVisible = !allLayersVisible;
     for (const layer of layers) {
       setLayerVisibility(layer.id, nextVisible);
     }
+    for (const group of layerGroups) {
+      setLayerGroupVisibility(group.id, nextVisible);
+    }
     setBasemapVisible(nextVisible);
   };
-  const draggedDisplayIndex = draggedLayerId
-    ? visibleLayers.findIndex((layer) => layer.id === draggedLayerId)
-    : -1;
-  const customRefreshIntervalMs = parseCustomRefreshIntervalMs(
-    customRefreshSeconds,
-  );
 
-  const resetDragState = () => {
-    setDraggedLayerId(null);
-    setDropTargetLayerId(null);
-    setDropTargetGroupId(null);
-  };
-
-  const beginGroupRename = (group: LayerGroup) => {
-    // Clear any flag left set by a prior cancel/commit whose blur never fired,
-    // so it cannot swallow the first commit of this rename session.
-    suppressGroupBlurCommitRef.current = false;
-    setEditingGroupId(group.id);
-    setEditingGroupName(group.name);
-  };
-
-  const commitGroupRename = () => {
-    if (suppressGroupBlurCommitRef.current || !editingGroupId) {
-      suppressGroupBlurCommitRef.current = false;
+  // Toggle a celestial body in the switcher (like Google Earth's planet
+  // dropdown). Selecting a body applies its basemap and syncs the ellipsoid;
+  // deselecting the active body returns to Earth and restores the basemap that
+  // was showing before (e.g. Liberty).
+  const togglePlanet = (body: EllipsoidId, selected: boolean) => {
+    if (!selected) {
+      restoreEarthBasemap(previousEarthBasemap.current ?? DEFAULT_BASEMAP);
       return;
     }
-    // Suppress the onBlur that fires when clearing editing state unmounts the
-    // input, so the edit is not committed a second time from the stale closure.
-    suppressGroupBlurCommitRef.current = true;
-    const trimmed = editingGroupName.trim();
-    const current = layerGroups.find((g) => g.id === editingGroupId);
-    if (trimmed && current && trimmed !== current.name) {
-      renameLayerGroup(editingGroupId, trimmed);
-    }
-    setEditingGroupId(null);
-    setEditingGroupName("");
-  };
-
-  const cancelGroupRename = () => {
-    suppressGroupBlurCommitRef.current = true;
-    setEditingGroupId(null);
-    setEditingGroupName("");
-  };
-
-  const handleCreateGroup = () => {
-    const id = addLayerGroup();
-    // Open the new (empty) folder's name for editing right away.
-    const group = useAppStore
-      .getState()
-      .layerGroups.find((g) => g.id === id);
-    if (group) beginGroupRename(group);
-  };
-
-  const beginRename = (layer: GeoLibreLayer) => {
-    // Clear any flag left set by a prior cancel/commit whose blur never fired,
-    // so it cannot swallow the first commit of this rename session.
-    suppressBlurCommitRef.current = false;
-    setEditingLayerId(layer.id);
-    setEditingName(layer.name);
-  };
-
-  const commitRename = () => {
-    if (suppressBlurCommitRef.current || !editingLayerId) {
-      suppressBlurCommitRef.current = false;
-      return;
-    }
-    // Suppress the onBlur that fires when clearing editing state unmounts the
-    // input, so the edit is not committed a second time from the stale closure.
-    suppressBlurCommitRef.current = true;
-    const trimmed = editingName.trim();
-    const current = layers.find((l) => l.id === editingLayerId);
-    if (trimmed && current && trimmed !== current.name) {
-      updateLayer(editingLayerId, { name: trimmed });
-    }
-    setEditingLayerId(null);
-    setEditingName("");
-  };
-
-  const cancelRename = () => {
-    suppressBlurCommitRef.current = true;
-    setEditingLayerId(null);
-    setEditingName("");
-  };
-
-  const clearRefreshStatusTimer = useCallback((layerId: string) => {
-    const timer = refreshStatusTimersRef.current.get(layerId);
-    if (!timer) return;
-    window.clearTimeout(timer);
-    refreshStatusTimersRef.current.delete(layerId);
-  }, []);
-
-  const scheduleStatusClear = useCallback(
-    (layerId: string) => {
-      clearRefreshStatusTimer(layerId);
-      const timer = window.setTimeout(() => {
-        refreshStatusTimersRef.current.delete(layerId);
-        setRefreshStatuses((current) => {
-          // Keep in-flight statuses; only fade finished success/error notes.
-          if (!current[layerId] || current[layerId].type === "refreshing") {
-            return current;
-          }
-          const next = { ...current };
-          delete next[layerId];
-          return next;
-        });
-      }, REFRESH_STATUS_DURATION_MS);
-      refreshStatusTimersRef.current.set(layerId, timer);
-    },
-    [clearRefreshStatusTimer],
-  );
-
-  const handleRefreshLayer = useCallback(
-    async (layer: GeoLibreLayer, automatic = false) => {
-      if (refreshingLayerIdsRef.current.has(layer.id)) return;
-
-      refreshingLayerIdsRef.current.add(layer.id);
-      clearRefreshStatusTimer(layer.id);
-      setRefreshStatuses((current) => ({
-        ...current,
-        [layer.id]: {
-          type: "refreshing",
-          message: automatic ? "Auto refreshing..." : "Refreshing...",
-        },
-      }));
-
-      try {
-        if (isVectorControlRefreshLayer(layer)) {
-          const info = await reloadVectorControlLayer(layer.id);
-          if (!info) {
-            // The control is unavailable (panel never opened, or torn down
-            // and not yet replayed) or no longer knows this layer id.
-            // Automatic ticks fire on a timer the user didn't initiate, so
-            // skip silently and clear the transient note instead of surfacing
-            // an error every interval until the control comes back.
-            if (automatic) {
-              setRefreshStatuses((current) => {
-                if (!current[layer.id]) return current;
-                const next = { ...current };
-                delete next[layer.id];
-                return next;
-              });
-              return;
-            }
-            throw new Error(
-              "Could not refresh this layer. Try re-opening the Add Vector Layer panel.",
-            );
-          }
-          // reloadLayer fires `layerupdated`, which drives
-          // syncVectorLayersToStore to persist the refreshed featureCount (and
-          // bounds) into the store. We intentionally don't call updateLayer
-          // here: the metadata write is handled by that event, and a second
-          // write would risk clobbering the synced values. `info` feeds only
-          // the toast below.
-          const featureCount =
-            typeof info.featureCount === "number" ? info.featureCount : null;
-          setRefreshStatuses((current) => ({
-            ...current,
-            [layer.id]: {
-              type: "success",
-              message:
-                featureCount === null
-                  ? "Refreshed."
-                  : `Refreshed ${featureCount.toLocaleString()} features.`,
-            },
-          }));
-          scheduleStatusClear(layer.id);
-          return;
-        }
-        const { geojson, featureCount } = await refreshGeoJsonLayer(layer);
-        const latest = useAppStore
-          .getState()
-          .layers.find((candidate) => candidate.id === layer.id);
-        if (!latest) return;
-
-        updateLayer(layer.id, {
-          geojson,
-          metadata: {
-            ...latest.metadata,
-            featureCount,
-          },
-        });
-
-        setRefreshStatuses((current) => ({
-          ...current,
-          [layer.id]: {
-            type: "success",
-            message: `Refreshed ${featureCount.toLocaleString()} features.`,
-          },
-        }));
-        scheduleStatusClear(layer.id);
-      } catch (error) {
-        const message =
-          error instanceof Error
-            ? error.message
-            : "Could not refresh this layer.";
-        setRefreshStatuses((current) => ({
-          ...current,
-          [layer.id]: {
-            type: "error",
-            message,
-          },
-        }));
-        scheduleStatusClear(layer.id);
-      } finally {
-        refreshingLayerIdsRef.current.delete(layer.id);
-      }
-    },
-    [clearRefreshStatusTimer, scheduleStatusClear, updateLayer],
-  );
-
-  const handleExportLayer = useCallback(
-    async (layer: GeoLibreLayer, format: VectorExportFormat) => {
-      clearRefreshStatusTimer(layer.id);
-      try {
-        const geojson = await resolveLayerGeojson(
-          layer,
-          mapControllerRef.current?.getMap() ?? undefined,
-        );
-        if (!geojson) {
-          // A source-backed (Add Vector Layer) layer whose features could not be
-          // read is usually a not-yet-ready map source, not a layer that lacks
-          // features, so the two cases get different diagnostics.
-          const message =
-            geojsonVectorSourceId(layer) !== null
-              ? "Layer data is not ready yet. Try again in a moment."
-              : "Export requires a vector layer with features.";
-          setRefreshStatuses((current) => ({
-            ...current,
-            [layer.id]: { type: "error", message },
-          }));
-          scheduleStatusClear(layer.id);
-          return;
-        }
-        const savedPath = await exportVectorLayer(
-          geojson,
-          format,
-          sanitizeExportFileName(layer.name),
-        );
-        // A null path means the user cancelled the save dialog, so no note.
-        if (savedPath !== null) {
-          // Surface Shapefile field-name limitations so renamed/merged
-          // attributes do not come as a surprise to QGIS/ArcGIS users.
-          const warnings =
-            format === "shapefile" ? shapefileFieldWarnings(geojson) : [];
-          setRefreshStatuses((current) => ({
-            ...current,
-            [layer.id]:
-              warnings.length > 0
-                ? {
-                    type: "warning",
-                    message: `Layer exported. ${warnings.join(" ")}`,
-                  }
-                : { type: "success", message: "Layer exported." },
-          }));
-          scheduleStatusClear(layer.id);
-        }
-      } catch (error) {
-        const message =
-          error instanceof Error
-            ? error.message
-            : "Could not export this layer.";
-        setRefreshStatuses((current) => ({
-          ...current,
-          [layer.id]: { type: "error", message },
-        }));
-        scheduleStatusClear(layer.id);
-      }
-    },
-    [clearRefreshStatusTimer, mapControllerRef, scheduleStatusClear],
-  );
-
-  // Read through a ref inside interval callbacks so long-lived timers never
-  // capture a stale handleRefreshLayer closure.
-  const handleRefreshLayerRef = useRef(handleRefreshLayer);
-  useEffect(() => {
-    handleRefreshLayerRef.current = handleRefreshLayer;
-  }, [handleRefreshLayer]);
-
-  useEffect(() => {
-    if (
-      refreshSettingsLayerId &&
-      !layers.some((layer) => layer.id === refreshSettingsLayerId)
-    ) {
-      setRefreshSettingsLayerId(null);
-    }
-
-    if (
-      editingLayerId &&
-      !layers.some((layer) => layer.id === editingLayerId)
-    ) {
-      setEditingLayerId(null);
-      setEditingName("");
-    }
-
-    const layerIds = new Set(layers.map((layer) => layer.id));
-    for (const id of refreshStatusTimersRef.current.keys()) {
-      if (!layerIds.has(id)) clearRefreshStatusTimer(id);
-    }
-    setRefreshStatuses((current) => {
-      let changed = false;
-      const next = { ...current };
-      for (const id of Object.keys(next)) {
-        if (!layerIds.has(id)) {
-          delete next[id];
-          changed = true;
-        }
-      }
-      return changed ? next : current;
-    });
-  }, [clearRefreshStatusTimer, editingLayerId, layers, refreshSettingsLayerId]);
-
-  useEffect(() => {
-    if (refreshSettingsIntervalMs === null) {
-      setRefreshIntervalChoice("0");
-      setCustomRefreshSeconds("");
-      return;
-    }
-
-    setRefreshIntervalChoice(
-      refreshIntervalOptionValue(refreshSettingsIntervalMs),
-    );
-    setCustomRefreshSeconds(
-      refreshIntervalOptionValue(refreshSettingsIntervalMs) ===
-        CUSTOM_REFRESH_INTERVAL_VALUE
-        ? customRefreshIntervalSeconds(refreshSettingsIntervalMs)
-        : "",
-    );
-  }, [refreshSettingsLayerId, refreshSettingsIntervalMs]);
-
-  useEffect(() => {
-    const activeLayerIds = new Set<string>();
-
-    for (const layer of layers) {
-      const config = getLayerRefreshConfig(layer);
-      if (!config.enabled || !isRefreshableLayer(layer)) continue;
-
-      activeLayerIds.add(layer.id);
-      const existing = refreshTimersRef.current.get(layer.id);
-      if (existing?.intervalMs === config.intervalMs) continue;
-
-      if (existing) window.clearInterval(existing.timer);
-      const timer = window.setInterval(() => {
-        const latest = useAppStore
-          .getState()
-          .layers.find((candidate) => candidate.id === layer.id);
-        if (!latest) return;
-
-        const latestConfig = getLayerRefreshConfig(latest);
-        if (!latestConfig.enabled || !isRefreshableLayer(latest)) return;
-        void handleRefreshLayerRef.current(latest, true);
-      }, config.intervalMs);
-
-      refreshTimersRef.current.set(layer.id, {
-        intervalMs: config.intervalMs,
-        timer,
-      });
-    }
-
-    for (const [id, entry] of refreshTimersRef.current) {
-      if (activeLayerIds.has(id)) continue;
-      window.clearInterval(entry.timer);
-      refreshTimersRef.current.delete(id);
-    }
-  }, [layers]);
-
-  useEffect(() => {
-    return () => {
-      for (const entry of refreshTimersRef.current.values()) {
-        window.clearInterval(entry.timer);
-      }
-      refreshTimersRef.current.clear();
-      for (const timer of refreshStatusTimersRef.current.values()) {
-        window.clearTimeout(timer);
-      }
-      refreshStatusTimersRef.current.clear();
-    };
-  }, []);
-
-  const setRefreshInterval = useCallback(
-    (layer: GeoLibreLayer, intervalMs: number) => {
-      // Read the latest layer from the store so a concurrent refresh's
-      // metadata (e.g. featureCount) is not overwritten by a stale snapshot.
-      const latest =
-        useAppStore
-          .getState()
-          .layers.find((candidate) => candidate.id === layer.id) ?? layer;
-      updateLayer(
-        layer.id,
-        setLayerRefreshConfig(latest, {
-          enabled: intervalMs > 0,
-          intervalMs,
-        }),
-      );
-    },
-    [updateLayer],
-  );
-
-  const handleLayerDragStart = (
-    event: ReactDragEvent<HTMLElement>,
-    layerId: string,
-  ) => {
-    event.stopPropagation();
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", layerId);
-    setDraggedLayerId(layerId);
-  };
-
-  const handleLayerDragOver = (
-    event: ReactDragEvent<HTMLDivElement>,
-    layerId: string,
-  ) => {
-    if (!draggedLayerId || draggedLayerId === layerId) return;
-    event.preventDefault();
-    event.stopPropagation();
-    event.dataTransfer.dropEffect = "move";
-    setDropTargetLayerId(layerId);
-    setDropTargetGroupId(null);
-  };
-
-  const handleLayerDrop = (
-    event: ReactDragEvent<HTMLDivElement>,
-    layerId: string,
-    displayIndex: number,
-  ) => {
-    if (!draggedLayerId || draggedLayerId === layerId) {
-      resetDragState();
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    const dragged = layers.find((l) => l.id === draggedLayerId);
-    const target = layers.find((l) => l.id === layerId);
-    const draggedGroupId = dragged?.groupId ?? null;
-    const targetGroupId = target?.groupId ?? null;
-    if (draggedGroupId === targetGroupId) {
-      // Same group (or both top-level): a plain reorder keeps contiguity.
-      moveLayer(draggedLayerId, layers.length - 1 - displayIndex);
-    } else {
-      // Crossing a group boundary: adopt the target's group and land next to it.
-      moveLayerToGroup(draggedLayerId, targetGroupId, layerId);
-    }
-    resetDragState();
-  };
-
-  const handleGroupHeaderDragOver = (
-    event: ReactDragEvent<HTMLDivElement>,
-    groupId: string,
-  ) => {
-    if (!draggedLayerId) return;
-    event.preventDefault();
-    event.stopPropagation();
-    event.dataTransfer.dropEffect = "move";
-    setDropTargetGroupId(groupId);
-    setDropTargetLayerId(null);
-  };
-
-  const handleGroupHeaderDrop = (
-    event: ReactDragEvent<HTMLDivElement>,
-    groupId: string,
-  ) => {
-    if (!draggedLayerId) {
-      resetDragState();
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    moveLayerToGroup(draggedLayerId, groupId);
-    resetDragState();
+    const option = PLANET_SWITCHER_OPTIONS.find((o) => o.ellipsoidId === body);
+    const basemap = option && getPlanetaryBasemapById(option.basemapId);
+    if (basemap) applyPlanetaryBasemap(basemap);
   };
 
   const renderGroupHeader = (group: LayerGroup) => {
-    const isDropTarget = dropTargetGroupId === group.id;
-    // Empty folders have no members in the flat `layers` array, so
-    // reorderLayerGroup cannot move them; disable the reorder actions for them.
-    const canReorderGroup = firstMemberIdByGroup.has(group.id);
+    if (hasCollapsedAncestor(group)) return null;
     return (
-      <div
-        data-group-header=""
-        data-testid="layer-group-header"
-        data-group-name={group.name}
-        className={`rounded-md border p-2 transition-colors ${
-          isDropTarget
-            ? "border-primary bg-primary/10"
-            : "border-border bg-muted/30 hover:border-muted-foreground/40"
-        }`}
-        onDragOver={(e) => handleGroupHeaderDragOver(e, group.id)}
-        onDrop={(e) => handleGroupHeaderDrop(e, group.id)}
-      >
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            className="rounded p-0.5 text-muted-foreground hover:bg-muted"
-            title={
-              group.collapsed
-                ? t("layers.expandGroup")
-                : t("layers.collapseGroup")
-            }
-            aria-label={
-              group.collapsed
-                ? t("layers.expandGroup")
-                : t("layers.collapseGroup")
-            }
-            aria-expanded={!group.collapsed}
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleLayerGroupCollapsed(group.id);
-            }}
-          >
-            {group.collapsed ? (
-              <ChevronRight className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5" />
-            )}
-          </button>
-          <button
-            type="button"
-            className="rounded p-0.5 hover:bg-muted"
-            title={group.visible ? t("layers.hideGroup") : t("layers.showGroup")}
-            aria-label={
-              group.visible ? t("layers.hideGroup") : t("layers.showGroup")
-            }
-            onClick={(e) => {
-              e.stopPropagation();
-              setLayerGroupVisibility(group.id, !group.visible);
-            }}
-          >
-            {group.visible ? (
-              <Eye className="h-3.5 w-3.5" />
-            ) : (
-              <EyeOff className="h-3.5 w-3.5 text-muted-foreground" />
-            )}
-          </button>
-          {group.collapsed ? (
-            <Folder className="h-3.5 w-3.5 text-muted-foreground" />
-          ) : (
-            <FolderOpen className="h-3.5 w-3.5 text-muted-foreground" />
-          )}
-          {editingGroupId === group.id ? (
-            <input
-              autoFocus
-              type="text"
-              className="flex-1 min-w-0 rounded border border-input bg-background px-1 py-0.5 text-sm font-semibold outline-none focus:ring-1 focus:ring-ring"
-              value={editingGroupName}
-              aria-label={t("layers.renameNamed", { name: group.name })}
-              onChange={(e) => setEditingGroupName(e.target.value)}
-              onClick={(e: ReactMouseEvent) => e.stopPropagation()}
-              onFocus={(e) => e.currentTarget.select()}
-              onBlur={commitGroupRename}
-              onKeyDown={(e) => {
-                e.stopPropagation();
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  commitGroupRename();
-                } else if (e.key === "Escape") {
-                  e.preventDefault();
-                  cancelGroupRename();
-                }
-              }}
-            />
-          ) : (
-            <span
-              className="flex-1 truncate text-sm font-semibold"
-              title={t("layers.doubleClickToRename")}
-              onDoubleClick={(e: ReactMouseEvent) => {
-                e.stopPropagation();
-                beginGroupRename(group);
-              }}
-            >
-              {group.name}
-            </span>
-          )}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7"
-                title={t("layers.groupActions")}
-                aria-label={t("layers.groupActions")}
-                onClick={(e: ReactMouseEvent) => e.stopPropagation()}
-              >
-                <MoreHorizontal className="h-3.5 w-3.5" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="end"
-              onClick={(e: ReactMouseEvent) => e.stopPropagation()}
-            >
-              <DropdownMenuItem
-                onSelect={(e: Event) => {
-                  e.preventDefault();
-                  beginGroupRename(group);
-                }}
-              >
-                <Pencil className="mr-2 h-3.5 w-3.5" />
-                {t("layers.renameGroup")}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={!canReorderGroup}
-                onSelect={(e: Event) => {
-                  e.preventDefault();
-                  reorderLayerGroup(group.id, "up");
-                }}
-              >
-                <ChevronUp className="mr-2 h-3.5 w-3.5" />
-                {t("layers.moveGroupUp")}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={!canReorderGroup}
-                onSelect={(e: Event) => {
-                  e.preventDefault();
-                  reorderLayerGroup(group.id, "down");
-                }}
-              >
-                <ChevronDown className="mr-2 h-3.5 w-3.5" />
-                {t("layers.moveGroupDown")}
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onSelect={(e: Event) => {
-                  e.preventDefault();
-                  removeLayerGroup(group.id);
-                }}
-              >
-                <FolderMinus className="mr-2 h-3.5 w-3.5" />
-                {t("layers.ungroupKeepLayers")}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                className="text-destructive"
-                onSelect={(e: Event) => {
-                  e.preventDefault();
-                  removeLayerGroup(group.id, { removeChildren: true });
-                }}
-              >
-                <Trash2 className="mr-2 h-3.5 w-3.5" />
-                {t("layers.deleteGroupAndLayers")}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-        {!group.collapsed && (
-          <div className="mt-2 flex items-center gap-1">
-            <span className="text-[10px] text-muted-foreground">
-              {t("layers.groupOpacity")}
-            </span>
-            <Slider
-              aria-label={t("layers.groupOpacityAria", { name: group.name })}
-              className="flex-1"
-              min={0}
-              max={1}
-              step={0.05}
-              value={[group.opacity]}
-              onValueChange={([v]: number[]) =>
-                setLayerGroupOpacity(group.id, v ?? group.opacity)
-              }
-              onClick={(e: ReactMouseEvent) => e.stopPropagation()}
-            />
-          </div>
-        )}
-      </div>
+      <LayerGroupHeader
+        group={group}
+        depth={groupDepth(group)}
+        isDropTarget={drag.dropTargetGroupId === group.id}
+        moveability={groupMoveability.get(group.id)}
+        sortability={groupSortability.get(group.id)}
+        moveTargets={groupMoveTargets(group)}
+        addDataGroupSources={addDataGroupSources}
+        rename={rename}
+      />
     );
   };
 
+  // What every row's actions menu shares; the per-row flags are derived in the row.
+  const menu: LayerActionsMenuShared = {
+    mapControllerRef,
+    collaboration,
+    collaborationApi,
+    layers,
+    layerGroups,
+    selectedLayerId,
+    selectedFeatureCount,
+    hasTwoSelectableLayers,
+    copiedLayerStyle,
+    canDrawOnMap: capabilities.onMapDrawing,
+    selectedMoveIds: selection.selectedMoveIds,
+    actions,
+    handleRefreshLayer: refresh.handleRefreshLayer,
+    toggleWatchLayer: refresh.toggleWatchLayer,
+    openBindTimeSliderDialog: binding.openBindTimeSliderDialog,
+    beginRename: rename.beginRename,
+    setRefreshSettingsLayerId: refreshSettings.setRefreshSettingsLayerId,
+    setPasteStyleLayerId,
+    onToggleGeometryEdit,
+    onMaterializeDuckDBLayer,
+    onOpenRasterStylePanel,
+    onOpenStylePanel,
+    onOpenRasterSubset,
+  };
+
   if (isCollapsed) {
+    // In the shared left-sidebar mode the host renders a single rail listing
+    // Layers alongside the plugin panel, so the panel shows nothing of its own
+    // when collapsed (avoids two adjacent rails).
+    if (hideOwnRail) return null;
     return (
       <aside
-        aria-label="Layers (collapsed)"
-        className="flex h-11 w-full shrink-0 items-center gap-2 border-b bg-card px-2 md:h-auto md:w-11 md:flex-col md:border-b-0 md:border-r md:py-2"
+        aria-label={t("layers.panelCollapsedLabel")}
+        className="flex h-11 w-full shrink-0 items-center gap-2 border-b bg-card px-2 md:h-auto md:w-11 md:flex-col md:border-b-0 md:border-e md:py-2"
       >
         <Button
           variant="ghost"
           size="icon"
           className="h-8 w-8"
-          title="Expand layers"
-          aria-label="Expand layers"
+          title={t("layers.expand")}
+          aria-label={t("layers.expand")}
           onClick={() => setIsCollapsed(false)}
         >
           <PanelLeftOpen className="h-4 w-4" />
@@ -964,7 +564,7 @@ export function LayerPanel({
         <div className="flex items-center gap-2 text-muted-foreground md:mt-3 md:flex-col">
           <Layers className="h-4 w-4" />
           <span className="text-[10px] font-semibold uppercase tracking-wide md:[writing-mode:vertical-rl] md:rotate-180">
-            Layers
+            {t("sharedRail.layers")}
           </span>
         </div>
       </aside>
@@ -972,826 +572,168 @@ export function LayerPanel({
   }
 
   return (
+    // The two named rows do not have to match the child count: the header takes
+    // the `auto` row, the layer list takes `minmax(0, 1fr)`, and the separator
+    // and place search below it fall into implicit auto rows (the dialogs and
+    // menus after them render through Radix portals, so they take no row at
+    // all). Only the list sits in the flexible row, which is what makes it the
+    // part that shrinks and scrolls once the panel reaches its max height — so
+    // a new direct child added here must not displace the ScrollArea from the
+    // second in-flow position.
     <aside
-      aria-label="Layers"
-      className="relative flex max-h-[min(24rem,42vh)] supports-[max-height:1dvh]:max-h-[min(24rem,42dvh)] w-full shrink-0 flex-col border-b bg-card md:max-h-none md:w-[var(--layer-panel-width)] md:border-b-0 md:border-r"
+      aria-label={t("sharedRail.layers")}
+      onKeyDown={handlePanelKeyDown}
+      className="relative grid max-h-[min(24rem,42vh)] supports-[max-height:1dvh]:max-h-[min(24rem,42dvh)] w-full shrink-0 grid-rows-[auto_minmax(0,1fr)] border-b bg-card max-md:absolute max-md:inset-x-0 max-md:top-0 max-md:z-30 max-md:shadow-xl md:max-h-none md:w-[var(--layer-panel-width)] md:border-b-0 md:border-e"
     >
       <div
         role="separator"
         aria-orientation="vertical"
-        aria-label="Resize Layers panel"
-        className="absolute -right-1 top-0 z-20 hidden h-full w-2 cursor-col-resize select-none border-r border-transparent hover:border-primary md:block"
-        onMouseDown={onResizeStart}
+        aria-label={t("layers.resizePanel")}
+        className="absolute -end-1 top-0 z-20 hidden h-full w-2 cursor-col-resize touch-none select-none border-e border-transparent hover:border-primary md:block"
+        onPointerDown={onResizeStart}
       />
-      <div className="flex items-center justify-between border-b px-3 py-1.5">
-        <span className="text-sm font-semibold">Layers</span>
-        <div className="flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-7 w-7"
-            title={t("layers.newGroup")}
-            aria-label={t("layers.newGroup")}
-            onClick={handleCreateGroup}
-          >
-            <FolderPlus className="h-4 w-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-7 w-7"
-            title={allLayersVisible ? "Hide all layers" : "Show all layers"}
-            aria-label={
-              allLayersVisible ? "Hide all layers" : "Show all layers"
-            }
-            onClick={toggleAllLayers}
-          >
-            {allLayersVisible ? (
-              <Eye className="h-4 w-4" />
-            ) : (
-              <EyeOff className="h-4 w-4 text-muted-foreground" />
-            )}
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-7 w-7"
-            title="Collapse layers"
-            aria-label="Collapse layers"
-            onClick={() => setIsCollapsed(true)}
-          >
-            <PanelLeftClose className="h-4 w-4" />
-          </Button>
-        </div>
+      <div>
+        <LayerPanelHeader
+          mapControllerRef={mapControllerRef}
+          selectedPlanet={selectedPlanet}
+          togglePlanet={togglePlanet}
+          isPluginActive={isPluginActive}
+          togglePlugin={togglePlugin}
+          onCreateGroup={rename.handleCreateGroup}
+          allLayersVisible={allLayersVisible}
+          onToggleAllLayers={toggleAllLayers}
+          geometryEditLayerId={geometryEditLayerId}
+          identifyLayerId={identifyLayerId}
+          onCollapse={() => setIsCollapsed(true)}
+        />
+        <LayerHoverControls className="border-b px-3 py-1.5" />
       </div>
-      <ScrollArea className="flex-1">
-        <div className="space-y-1 p-2">
-          {layers.length === 0 && (
-            <p className="px-2 py-4 text-xs text-muted-foreground">
-              No data layers. Add data from the toolbar.
-            </p>
-          )}
-          {emptyGroups.map((group) => (
-            <Fragment key={group.id}>{renderGroupHeader(group)}</Fragment>
-          ))}
+      <ScrollArea
+        className="min-h-0 [&_[data-radix-scroll-area-viewport]]:touch-pan-y [&_[data-radix-scroll-area-viewport]]:overscroll-contain [&_[data-radix-scroll-area-viewport]>div]:block! [&_[data-radix-scroll-area-viewport]>div]:w-full! [&_[data-radix-scroll-area-viewport]>div]:min-w-0!"
+        // Radix measures scroll content with an injected display:table
+        // wrapper. Opt this viewport into block sizing so long layer names
+        // cannot establish a wider min-content table. The panel's minmax(0, 1fr)
+        // content row constrains overflowing cards without making short lists fill
+        // the mobile panel's maximum height. `-webkit-overflow-scrolling` is not
+        // set here: Radix already injects it for every viewport, and it is a
+        // legacy iOS property that does nothing on the Android WebView this fix
+        // targets.
+      >
+        {layers.length === 0 && (
+          <p className="px-4 pb-2 pt-6 text-xs text-muted-foreground">{t(emptyHintKey)}</p>
+        )}
+        {/* Rows, group headers and the Background card are listitems carrying
+            their nesting depth as aria-level. */}
+        <div
+          data-layer-list=""
+          role="list"
+          aria-label={t("sharedRail.layers")}
+          className={`w-full min-w-0 p-2 ${compactLayerList ? "space-y-0.5" : "space-y-1"}`}
+        >
           {visibleLayers.map((layer, displayIndex) => {
-            const group = layer.groupId
-              ? groupById.get(layer.groupId)
-              : undefined;
-            const isFirstOfGroup = group
-              ? firstMemberIdByGroup.get(group.id) === layer.id
-              : false;
+            const group = layer.groupId ? groupById.get(layer.groupId) : undefined;
             const groupCollapsed = group?.collapsed ?? false;
-            const canIdentify =
-              layer.type === "geojson" ||
-              isDuckDBQueryLayer(layer) ||
-              (layer.type === "wms" &&
-                typeof layer.source.layers === "string" &&
-                Boolean(layer.source.layers.trim()) &&
-                Boolean(
-                  (typeof layer.source.url === "string" &&
-                    layer.source.url.trim()) ||
-                    layer.sourcePath,
-                )) ||
-              layer.type === "vector-tiles" ||
-              (layer.type === "mbtiles" &&
-                layer.metadata.tileType === "vector") ||
-              hasNativeIdentifyLayers(layer);
-            const identifyActive = identifyLayerId === layer.id;
-            const canEditGeometry = canEditLayerGeometry(layer);
-            const geometryEditActive = geometryEditLayerId === layer.id;
-            const geometryEditElsewhere =
-              geometryEditLayerId !== null && !geometryEditActive;
-            const canMaterializeDuckDB =
-              isDuckDBQueryLayer(layer) &&
-              typeof layer.metadata.query === "string";
-            // The attribute table reads features from geojson layers (including
-            // Add Vector Layer geojson-mode) and DuckDB query layers.
-            const canOpenAttributeTable =
-              layer.type === "geojson" || isDuckDBQueryLayer(layer);
-            // Export writes the layer's GeoJSON features to disk; only
-            // geojson-backed vector layers carry those features.
-            const canExportLayer = layer.type === "geojson";
-            const canRefresh = isRefreshableLayer(layer);
-            const refreshConfig = getLayerRefreshConfig(layer);
-            const refreshStatus = refreshStatuses[layer.id];
-            const isRefreshing = refreshStatus?.type === "refreshing";
+            const groupAncestorCollapsed = group ? hasCollapsedAncestor(group) : false;
             return (
               <Fragment key={layer.id}>
-                {isFirstOfGroup && group && renderGroupHeader(group)}
-                {!groupCollapsed && (
-              <div
-                data-layer-card=""
-                data-testid="layer-row"
-                data-layer-name={layer.name}
-                className={`relative rounded-md border p-2 transition-colors ${
-                  selectedLayerId === layer.id
-                    ? "border-primary bg-primary/5"
-                    : "border-border bg-background hover:border-muted-foreground/40 hover:bg-muted/20"
-                } ${draggedLayerId === layer.id ? "opacity-50" : ""} ${
-                  group ? "ml-4" : ""
-                }`}
-                onDragOver={(e) => handleLayerDragOver(e, layer.id)}
-                onDrop={(e) => handleLayerDrop(e, layer.id, displayIndex)}
-                onDragEnd={resetDragState}
-                onClick={() => selectLayer(layer.id)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") selectLayer(layer.id);
-                }}
-                role="button"
-                tabIndex={0}
-              >
-                {dropTargetLayerId === layer.id &&
-                  draggedDisplayIndex > displayIndex && (
-                    <div className="pointer-events-none absolute -top-1 left-2 right-2 h-1 rounded-full bg-primary shadow-[0_0_0_2px_hsl(var(--background))]" />
-                  )}
-                {dropTargetLayerId === layer.id &&
-                  draggedDisplayIndex >= 0 &&
-                  draggedDisplayIndex < displayIndex && (
-                    <div className="pointer-events-none absolute -bottom-1 left-2 right-2 h-1 rounded-full bg-primary shadow-[0_0_0_2px_hsl(var(--background))]" />
-                  )}
-                <div className="flex items-center gap-1">
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    draggable
-                    title="Drag to reorder"
-                    aria-label={`Drag ${layer.name} to reorder`}
-                    className="cursor-grab rounded p-0.5 text-muted-foreground hover:bg-muted active:cursor-grabbing"
-                    onClick={(e: ReactMouseEvent) => e.stopPropagation()}
-                    onDragStart={(e) => handleLayerDragStart(e, layer.id)}
-                  >
-                    <GripVertical className="h-3.5 w-3.5" />
-                  </span>
-                  <button
-                    type="button"
-                    className="rounded p-0.5 hover:bg-muted"
-                    title={layer.visible ? "Hide layer" : "Show layer"}
-                    aria-label={layer.visible ? "Hide layer" : "Show layer"}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setLayerVisibility(layer.id, !layer.visible);
-                    }}
-                  >
-                    {layer.visible ? (
-                      <Eye className="h-3.5 w-3.5" />
-                    ) : (
-                      <EyeOff className="h-3.5 w-3.5 text-muted-foreground" />
-                    )}
-                  </button>
-                  {editingLayerId === layer.id ? (
-                    <input
-                      autoFocus
-                      type="text"
-                      className="flex-1 min-w-0 rounded border border-input bg-background px-1 py-0.5 text-sm font-medium outline-none focus:ring-1 focus:ring-ring"
-                      value={editingName}
-                      aria-label={`Rename ${layer.name}`}
-                      onChange={(e) => setEditingName(e.target.value)}
-                      onClick={(e: ReactMouseEvent) => e.stopPropagation()}
-                      onFocus={(e) => e.currentTarget.select()}
-                      onBlur={commitRename}
-                      onKeyDown={(e) => {
-                        e.stopPropagation();
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          commitRename();
-                        } else if (e.key === "Escape") {
-                          e.preventDefault();
-                          cancelRename();
-                        }
-                      }}
-                    />
-                  ) : (
-                    <span
-                      className="flex-1 truncate text-sm font-medium"
-                      title="Double-click to rename"
-                      onDoubleClick={(e: ReactMouseEvent) => {
-                        e.stopPropagation();
-                        beginRename(layer);
-                      }}
-                    >
-                      {layer.name}
-                    </span>
-                  )}
-                  <span className="text-[10px] uppercase text-muted-foreground">
-                    {layerTypeLabel(layer)}
-                  </span>
-                </div>
-                {isPlaceholderLayer(layer) && (
-                  <p className="mt-1 text-[10px] text-amber-600">
-                    {placeholderMessage(layer)}
-                  </p>
-                )}
-                {refreshStatus && (
-                  <p
-                    className={`mt-1 text-[10px] ${
-                      refreshStatus.type === "error"
-                        ? "text-destructive"
-                        : refreshStatus.type === "success"
-                          ? "text-emerald-600"
-                          : refreshStatus.type === "warning"
-                            ? "text-amber-600"
-                            : "text-muted-foreground"
-                    }`}
-                  >
-                    {refreshStatus.message}
-                  </p>
-                )}
-                {geometryEditActive && (
-                  <div className="mt-1 flex items-center gap-1 rounded-sm bg-primary/10 px-1.5 py-1">
-                    <PencilRuler className="h-3 w-3 text-primary" />
-                    <span className="flex-1 text-[10px] font-medium text-primary">
-                      Editing geometry
-                    </span>
-                    <Button
-                      variant="default"
-                      size="sm"
-                      className="h-6 px-2 text-[10px]"
-                      title="Save geometry edits"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleGeometryEdit(layer.id);
-                      }}
-                    >
-                      Save
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="h-6 px-2 text-[10px]"
-                      title="Discard geometry edits"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onCancelGeometryEdit();
-                      }}
-                    >
-                      Cancel
-                    </Button>
-                  </div>
-                )}
-                <div className="mt-2 flex items-center gap-1">
-                  <span className="text-[10px] text-muted-foreground">
-                    Opacity
-                  </span>
-                  <Slider
-                    aria-label={`Opacity for ${layer.name}`}
-                    className="flex-1"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={[layer.opacity]}
-                    onValueChange={([v]: number[]) =>
-                      setLayerOpacity(layer.id, v ?? layer.opacity)
-                    }
-                    onClick={(e: ReactMouseEvent) => e.stopPropagation()}
+                {groupHeaders.aboveLayer.get(layer.id)?.map((header) => (
+                  <Fragment key={header.id}>{renderGroupHeader(header)}</Fragment>
+                ))}
+                {!groupCollapsed && !groupAncestorCollapsed && (
+                  <LayerRow
+                    layer={layer}
+                    displayIndex={displayIndex}
+                    group={group}
+                    groupById={groupById}
+                    groupDepth={groupDepth}
+                    selected={selection.selectedLayerIds.has(layer.id)}
+                    dragged={drag.draggedLayerId === layer.id}
+                    dropTarget={drag.dropTargetLayerId === layer.id}
+                    draggedDisplayIndex={drag.draggedDisplayIndex}
+                    onPointerDown={drag.handlePointerDown}
+                    onPointerMove={drag.handlePointerMove}
+                    onPointerUp={drag.handlePointerUp}
+                    onPointerCancel={drag.resetDragState}
+                    onSelect={selection.handleLayerSelection}
+                    editing={rename.editingLayerId === layer.id}
+                    editingName={rename.editingName}
+                    setEditingName={rename.setEditingName}
+                    commitRename={rename.commitRename}
+                    cancelRename={rename.cancelRename}
+                    transientRefreshStatus={refresh.refreshStatuses[layer.id]}
+                    identifyLayerId={identifyLayerId}
+                    geometryEditLayerId={geometryEditLayerId}
+                    onToggleGeometryEdit={onToggleGeometryEdit}
+                    onCancelGeometryEdit={onCancelGeometryEdit}
+                    cesiumPrimary={cesiumPrimary}
+                    mapboxPrimary={mapboxPrimary}
+                    arcgisPrimary={arcgisPrimary}
+                    arcgisScene={arcgisScene}
+                    deckOverlay={capabilities.deckOverlay}
+                    canEditLayer={canEditLayer}
+                    onOpenMetadata={metadata.openMetadata}
+                    onRequestRemove={setLayerPendingRemoval}
+                    menu={menu}
                   />
-                </div>
-                <div className="mt-2 flex gap-1">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7"
-                    title="Move up"
-                    aria-label="Move up"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      reorderLayer(layer.id, "up");
-                    }}
-                  >
-                    <ChevronUp className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7"
-                    title="Move down"
-                    aria-label="Move down"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      reorderLayer(layer.id, "down");
-                    }}
-                  >
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7"
-                    title="Zoom to layer"
-                    aria-label="Zoom to layer"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      mapControllerRef.current?.fitLayer(layer);
-                    }}
-                  >
-                    <ZoomIn className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className={`h-7 w-7 ${
-                      identifyActive
-                        ? "border border-primary bg-primary text-primary-foreground shadow-xs hover:bg-primary/90 hover:text-primary-foreground"
-                        : ""
-                    }`}
-                    title={
-                      canIdentify
-                        ? identifyActive
-                          ? "Deactivate identify"
-                          : "Identify features"
-                        : "Identify is only available for vector and WMS layers"
-                    }
-                    aria-label={
-                      canIdentify
-                        ? identifyActive
-                          ? "Deactivate identify"
-                          : "Identify features"
-                        : "Identify is only available for vector and WMS layers"
-                    }
-                    disabled={!canIdentify || geometryEditActive}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (!canIdentify) return;
-                      selectLayer(layer.id);
-                      setIdentifyLayer(identifyActive ? null : layer.id);
-                    }}
-                  >
-                    <MousePointerClick className="h-3.5 w-3.5" />
-                  </Button>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className={`h-7 w-7 ${
-                          refreshConfig.enabled
-                            ? "border border-primary text-primary"
-                            : ""
-                        }`}
-                        title="Layer actions"
-                        aria-label="Layer actions"
-                        onClick={(e: ReactMouseEvent) => e.stopPropagation()}
-                      >
-                        <MoreHorizontal className="h-3.5 w-3.5" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent
-                      align="end"
-                      onClick={(e: ReactMouseEvent) => e.stopPropagation()}
-                    >
-                      {/* Rename is always available — name is a display-only
-                          label, so no per-layer-type guard is needed here.
-                          preventDefault keeps the menu's default close from
-                          racing autoFocus on the rename input. */}
-                      <DropdownMenuItem
-                        onSelect={(e: Event) => {
-                          e.preventDefault();
-                          beginRename(layer);
-                        }}
-                      >
-                        <Pencil className="mr-2 h-3.5 w-3.5" />
-                        Rename
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        onSelect={(e: Event) => {
-                          e.preventDefault();
-                          addLayerGroup(undefined, [layer.id]);
-                        }}
-                      >
-                        <FolderPlus className="mr-2 h-3.5 w-3.5" />
-                        {t("layers.newGroupFromLayer")}
-                      </DropdownMenuItem>
-                      {layerGroups.length > 0 && (
-                        <DropdownMenuSub>
-                          <DropdownMenuSubTrigger>
-                            <Folder className="h-3.5 w-3.5" />
-                            {t("layers.moveToGroup")}
-                          </DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent>
-                            {layerGroups.map((g) => (
-                              <DropdownMenuItem
-                                key={g.id}
-                                disabled={layer.groupId === g.id}
-                                onSelect={(e: Event) => {
-                                  e.preventDefault();
-                                  moveLayerToGroup(layer.id, g.id);
-                                }}
-                              >
-                                {g.name}
-                              </DropdownMenuItem>
-                            ))}
-                          </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                      )}
-                      {layer.groupId && (
-                        <DropdownMenuItem
-                          onSelect={(e: Event) => {
-                            e.preventDefault();
-                            moveLayerToGroup(layer.id, null);
-                          }}
-                        >
-                          <FolderMinus className="mr-2 h-3.5 w-3.5" />
-                          {t("layers.removeFromGroup")}
-                        </DropdownMenuItem>
-                      )}
-                      <DropdownMenuSeparator />
-                      {canMaterializeDuckDB && (
-                        <>
-                          <DropdownMenuItem
-                            onSelect={(e: Event) => {
-                              e.preventDefault();
-                              onMaterializeDuckDBLayer(layer);
-                            }}
-                          >
-                            <Table2 className="mr-2 h-3.5 w-3.5" />
-                            Materialize to editable layer
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                        </>
-                      )}
-                      {(canEditGeometry || geometryEditActive) && (
-                        <DropdownMenuItem
-                          disabled={geometryEditElsewhere}
-                          onSelect={(e: Event) => {
-                            e.preventDefault();
-                            selectLayer(layer.id);
-                            if (identifyActive) setIdentifyLayer(null);
-                            onToggleGeometryEdit(layer.id);
-                          }}
-                        >
-                          <PencilRuler className="mr-2 h-3.5 w-3.5" />
-                          {geometryEditActive
-                            ? "Finish editing geometry"
-                            : "Edit geometry"}
-                        </DropdownMenuItem>
-                      )}
-                      {canOpenAttributeTable && (
-                        <DropdownMenuItem
-                          onSelect={(e: Event) => {
-                            e.preventDefault();
-                            selectLayer(layer.id);
-                            setAttributeTableOpen(true);
-                          }}
-                        >
-                          <TableProperties className="mr-2 h-3.5 w-3.5" />
-                          Open attribute table
-                        </DropdownMenuItem>
-                      )}
-                      {canExportLayer && (
-                        <DropdownMenuSub>
-                          <DropdownMenuSubTrigger>
-                            <Download className="h-3.5 w-3.5" />
-                            Export
-                          </DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent>
-                            <DropdownMenuItem
-                              onSelect={(e: Event) => {
-                                e.preventDefault();
-                                void handleExportLayer(layer, "geojson");
-                              }}
-                            >
-                              GeoJSON
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              onSelect={(e: Event) => {
-                                e.preventDefault();
-                                void handleExportLayer(layer, "geoparquet");
-                              }}
-                            >
-                              GeoParquet
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              onSelect={(e: Event) => {
-                                e.preventDefault();
-                                void handleExportLayer(layer, "geopackage");
-                              }}
-                            >
-                              GeoPackage
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              onSelect={(e: Event) => {
-                                e.preventDefault();
-                                void handleExportLayer(layer, "shapefile");
-                              }}
-                            >
-                              Shapefile (zipped)
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              onSelect={(e: Event) => {
-                                e.preventDefault();
-                                void handleExportLayer(layer, "csv");
-                              }}
-                            >
-                              CSV (attributes only)
-                            </DropdownMenuItem>
-                          </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                      )}
-                      <DropdownMenuItem
-                        disabled={!canRefresh || isRefreshing}
-                        onSelect={(e: Event) => {
-                          e.preventDefault();
-                          void handleRefreshLayer(layer);
-                        }}
-                      >
-                        <RefreshCw
-                          className={`mr-2 h-3.5 w-3.5 ${
-                            isRefreshing ? "animate-spin" : ""
-                          }`}
-                        />
-                        Refresh
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        disabled={!canRefresh}
-                        onSelect={(e: Event) => {
-                          e.preventDefault();
-                          setRefreshSettingsLayerId(layer.id);
-                        }}
-                      >
-                        <Timer className="mr-2 h-3.5 w-3.5" />
-                        {refreshConfig.enabled
-                          ? "Auto refresh on"
-                          : "Auto refresh"}
-                      </DropdownMenuItem>
-                      {!canRefresh && (
-                        <>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem disabled>
-                            WFS and GeoJSON URLs only
-                          </DropdownMenuItem>
-                        </>
-                      )}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7"
-                    title="Metadata"
-                    aria-label="Metadata"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setMetadataLayer(layer);
-                    }}
-                  >
-                    <Info className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7 text-destructive"
-                    title="Remove layer"
-                    aria-label="Remove layer"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setLayerPendingRemoval(layer);
-                    }}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              </div>
                 )}
               </Fragment>
             );
           })}
-          <div
-            data-layer-card=""
-            className={`rounded-md border p-2 transition-colors ${
-              backgroundSelected
-                ? "border-primary bg-primary/5"
-                : "border-border bg-background hover:border-muted-foreground/40 hover:bg-muted/20"
-            }`}
-            onClick={() => selectLayer(BACKGROUND_SELECTION_ID)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") selectLayer(BACKGROUND_SELECTION_ID);
-            }}
-            role="button"
-            tabIndex={0}
-          >
-            <div className="flex items-center gap-1">
-              <span
-                title="Background cannot be reordered"
-                className="rounded p-0.5 text-muted-foreground/50"
-              >
-                <GripVertical className="h-3.5 w-3.5" />
-              </span>
-              <button
-                type="button"
-                className="rounded p-0.5 hover:bg-muted"
-                title={basemapVisible ? "Hide background" : "Show background"}
-                aria-label={
-                  basemapVisible ? "Hide background" : "Show background"
-                }
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setBasemapVisible(!basemapVisible);
-                }}
-              >
-                {basemapVisible ? (
-                  <Eye className="h-3.5 w-3.5" />
-                ) : (
-                  <EyeOff className="h-3.5 w-3.5 text-muted-foreground" />
-                )}
-              </button>
-              <Layers className="h-3.5 w-3.5 text-muted-foreground" />
-              <span className="flex-1 truncate text-sm font-medium">
-                Background
-              </span>
-              <span className="text-[10px] uppercase text-muted-foreground">
-                basemap
-              </span>
-            </div>
-            <div className="mt-2 flex items-center gap-1">
-              <span className="text-[10px] text-muted-foreground">Opacity</span>
-              <Slider
-                aria-label="Basemap opacity"
-                className="flex-1"
-                min={0}
-                max={1}
-                step={0.05}
-                value={[basemapOpacity]}
-                onValueChange={([v]: number[]) => setBasemapOpacity(v ?? basemapOpacity)}
-                onClick={(e: ReactMouseEvent) => e.stopPropagation()}
-              />
-            </div>
-          </div>
+          {/* Headers placed below the last layer row: the panel has no layer
+              left to anchor them above. */}
+          {groupHeaders.bottom.map((group) => (
+            <Fragment key={group.id}>{renderGroupHeader(group)}</Fragment>
+          ))}
+          <BackgroundLayerRow
+            selected={backgroundSelected}
+            basemapVisible={basemapVisible}
+            blankBackgroundActive={blankBackgroundActive}
+            onOpenBasemapPicker={() => setBasemapPickerOpen(true)}
+            onOpenAppearance={() => setBackgroundAppearanceOpen(true)}
+          />
         </div>
       </ScrollArea>
+      <AppControlsPanel
+        mapControllerRef={mapControllerRef}
+        editable
+        className="max-h-[min(22rem,42vh)] overflow-y-auto"
+      />
       <Separator />
-      <p className="p-2 text-[10px] text-muted-foreground">
-        Advanced formats: see docs/roadmap.md
-      </p>
-      <Dialog
-        open={!!refreshSettingsLayerId}
-        onOpenChange={(open: boolean) => {
-          if (!open) setRefreshSettingsLayerId(null);
+      <LayerPanelPlaceSearch mapControllerRef={mapControllerRef} />
+      <BasemapPickerDialog open={basemapPickerOpen} onOpenChange={setBasemapPickerOpen} />
+      <BackgroundAppearanceDialog
+        open={backgroundAppearanceOpen}
+        onOpenChange={setBackgroundAppearanceOpen}
+        themeMode={themeMode}
+      />
+      <BindTimeSliderDialog binding={binding} />
+      <RefreshSettingsDialog
+        settings={refreshSettings}
+        setRefreshInterval={refresh.setRefreshInterval}
+        setRefreshFailurePolicy={refresh.setRefreshFailurePolicy}
+      />
+      <LayerMetadataDialog
+        metadata={metadata}
+        getMap={() => mapControllerRef.current?.getMap() ?? undefined}
+      />
+      <RemoveLayerDialog layer={layerPendingRemoval} onClose={() => setLayerPendingRemoval(null)} />
+      <PasteStyleDialog
+        open={pasteStyleLayerId !== null}
+        onOpenChange={(open) => {
+          if (!open) setPasteStyleLayerId(null);
         }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>
-              {refreshSettingsLayer?.name ?? "Layer"} Auto Refresh
-            </DialogTitle>
-            <DialogDescription>
-              Reload this layer from its source on a fixed interval.
-            </DialogDescription>
-          </DialogHeader>
-          {refreshSettingsLayer && (
-            <div className="space-y-3">
-              <Label htmlFor="layer-refresh-interval">Interval</Label>
-              <Select
-                id="layer-refresh-interval"
-                value={refreshIntervalChoice}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setRefreshIntervalChoice(value);
-                  if (value === CUSTOM_REFRESH_INTERVAL_VALUE) {
-                    const current = getLayerRefreshConfig(refreshSettingsLayer);
-                    setCustomRefreshSeconds(
-                      customRefreshIntervalSeconds(current.intervalMs),
-                    );
-                    return;
-                  }
-                  setCustomRefreshSeconds("");
-                  setRefreshInterval(refreshSettingsLayer, Number(value));
-                }}
-              >
-                {REFRESH_INTERVAL_OPTIONS.map((option) => (
-                  <option key={option.intervalMs} value={option.intervalMs}>
-                    {option.label}
-                  </option>
-                ))}
-                <option value={CUSTOM_REFRESH_INTERVAL_VALUE}>Custom</option>
-              </Select>
-              {refreshIntervalChoice === CUSTOM_REFRESH_INTERVAL_VALUE && (
-                <div className="space-y-2">
-                  <Label htmlFor="layer-refresh-custom-seconds">
-                    Custom interval (seconds)
-                  </Label>
-                  <div className="flex gap-2">
-                    <Input
-                      id="layer-refresh-custom-seconds"
-                      type="number"
-                      min="1"
-                      step="1"
-                      value={customRefreshSeconds}
-                      onChange={(event) =>
-                        setCustomRefreshSeconds(event.target.value)
-                      }
-                      onKeyDown={(event) => {
-                        if (
-                          event.key !== "Enter" ||
-                          !refreshSettingsLayer ||
-                          !customRefreshIntervalMs
-                        ) {
-                          return;
-                        }
-                        setRefreshInterval(
-                          refreshSettingsLayer,
-                          customRefreshIntervalMs,
-                        );
-                      }}
-                    />
-                    <Button
-                      type="button"
-                      disabled={!customRefreshIntervalMs}
-                      onClick={() => {
-                        if (!customRefreshIntervalMs) return;
-                        setRefreshInterval(
-                          refreshSettingsLayer,
-                          customRefreshIntervalMs,
-                        );
-                      }}
-                    >
-                      Apply
-                    </Button>
-                  </div>
-                  {!customRefreshIntervalMs && customRefreshSeconds.trim() && (
-                    <p className="text-xs text-destructive">
-                      Enter a positive number of seconds.
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-          <div className="flex justify-end">
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => setRefreshSettingsLayerId(null)}
-            >
-              Close
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
-      <Dialog
-        open={!!metadataLayer}
-        onOpenChange={(open: boolean) => {
-          if (!open) setMetadataLayer(null);
+        onApply={(imported) => {
+          if (!pasteStyleLayerId) return;
+          const latest = useAppStore
+            .getState()
+            .layers.find((candidate) => candidate.id === pasteStyleLayerId);
+          // Removed while the box was open — the dialog closes rather than styling a layer that is
+          // no longer there.
+          if (!latest) return;
+          updateLayer(pasteStyleLayerId, { style: imported.apply(latest.style) });
+          actions.noteImportedStyle(pasteStyleLayerId, imported.warnings);
         }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{metadataLayer?.name} Metadata</DialogTitle>
-            <DialogDescription>
-              Layer metadata and source information
-            </DialogDescription>
-          </DialogHeader>
-          <ScrollArea className="max-h-80">
-            <pre className="whitespace-pre-wrap break-all text-xs">
-              {metadataLayer &&
-                JSON.stringify(
-                  {
-                    ...metadataLayer.metadata,
-                    sourcePath: metadataLayer.sourcePath,
-                  },
-                  null,
-                  2,
-                )}
-            </pre>
-          </ScrollArea>
-        </DialogContent>
-      </Dialog>
-      <Dialog
-        open={!!layerPendingRemoval}
-        onOpenChange={(open: boolean) => {
-          if (!open) setLayerPendingRemoval(null);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Remove layer?</DialogTitle>
-            <DialogDescription>
-              This removes {layerPendingRemoval?.name ?? "this layer"} from the
-              project and map.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => setLayerPendingRemoval(null)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              onClick={() => {
-                if (!layerPendingRemoval) return;
-                removeLayer(layerPendingRemoval.id);
-                setLayerPendingRemoval(null);
-              }}
-            >
-              Remove
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      />
     </aside>
   );
 }

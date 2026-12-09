@@ -54,6 +54,7 @@ const CSV_HEADERS = [
   "rotateAnimation",
   "onChapterEnter",
   "onChapterExit",
+  "durationSeconds",
 ] as const;
 
 /**
@@ -79,12 +80,14 @@ export function serializeStoryMapCsv(storymap: StoryMap): string {
         String(c.location.center[0]),
         String(c.location.center[1]),
         String(c.location.zoom),
-        String(c.location.pitch),
-        String(c.location.bearing),
+        // An absent pitch/bearing is an empty cell, not the string "undefined".
+        String(c.location.pitch ?? ""),
+        String(c.location.bearing ?? ""),
         c.mapAnimation,
         String(c.rotateAnimation),
         JSON.stringify(c.onChapterEnter),
         JSON.stringify(c.onChapterExit),
+        String(c.durationSeconds ?? ""),
       ]
         .map(csvEscape)
         .join(","),
@@ -106,10 +109,7 @@ export function serializeStoryMapCsv(storymap: StoryMap): string {
  * @returns A normalized story map.
  * @throws If the CSV has no data rows or no valid chapters.
  */
-export function parseStoryMapCsv(
-  text: string,
-  base?: StoryMap | null,
-): StoryMap {
+export function parseStoryMapCsv(text: string, base?: StoryMap | null): StoryMap {
   const rows = parseCsvRows(text);
   if (rows.length < 2) {
     throw new Error("The CSV has no chapter rows.");
@@ -153,6 +153,8 @@ export function parseStoryMapCsv(
         },
         mapAnimation: get("mapanimation").trim() || "flyTo",
         rotateAnimation: bool("rotateanimation"),
+        // An absent/blank cell means the default, not Number("") === 0.
+        durationSeconds: get("durationseconds").trim() ? Number(get("durationseconds")) : undefined,
         onChapterEnter: jsonArray("onchapterenter"),
         onChapterExit: jsonArray("onchapterexit"),
       };

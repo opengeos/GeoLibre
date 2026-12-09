@@ -1,3 +1,4 @@
+import { builtInPluginProperties } from "../builtin-plugin-metadata";
 import {
   buildTileUrl,
   NasaEarthdataControl,
@@ -7,11 +8,10 @@ import {
   type NasaEarthdataEventHandler,
 } from "maplibre-gl-nasa-earthdata";
 import { useAppStore, type GeoLibreLayer } from "@geolibre/core";
-import type {
-  GeoLibreAppAPI,
-  GeoLibreMapControlPosition,
-  GeoLibrePlugin,
-} from "../types";
+import { pluginDisplayTitle } from "../plugin-i18n";
+import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
+import { mountMapControlInPanel, unmountMapControlFromPanel } from "./dockable-map-control";
+import { getControlMap } from "./style-map";
 import {
   createWebServiceStoreSync,
   layerTypeForTiles,
@@ -25,7 +25,7 @@ const SOURCE_KIND = "nasa-earthdata";
 // Matches the control's native source/layer id scheme (`nasa-gibs-<key>`).
 const NATIVE_ID_PREFIX = "nasa-gibs-";
 
-let nasaEarthdataPosition: GeoLibreMapControlPosition = "top-left";
+const PANEL_ID = "nasa-earthdata-panel";
 
 const NASA_EARTHDATA_OPTIONS = {
   collapsed: false,
@@ -36,6 +36,7 @@ const NASA_EARTHDATA_OPTIONS = {
 
 let nasaEarthdataControl: NasaEarthdataControl | null = null;
 let controlEventHandler: NasaEarthdataEventHandler | null = null;
+let unregisterPanel: (() => void) | null = null;
 
 // GIBS catalog entries seen in layeradd events, keyed by GIBS layer id. The
 // control state alone does not carry the catalog data needed to rebuild
@@ -43,20 +44,13 @@ let controlEventHandler: NasaEarthdataEventHandler | null = null;
 const gibsLayerCache = new Map<string, GibsLayer>();
 
 function instanceKey(entry: WebServiceLayerEntry): string {
-  return (
-    stringMetadata(entry.metadata?.nasaKey) ??
-    entry.id.slice(NATIVE_ID_PREFIX.length)
-  );
+  return stringMetadata(entry.metadata?.nasaKey) ?? entry.id.slice(NATIVE_ID_PREFIX.length);
 }
 
-function addedLayerStateFromStoreLayer(
-  layer: GeoLibreLayer,
-): AddedLayerState | null {
+function addedLayerStateFromStoreLayer(layer: GeoLibreLayer): AddedLayerState | null {
   const key =
     stringMetadata(layer.metadata.nasaKey) ??
-    (layer.id.startsWith(NATIVE_ID_PREFIX)
-      ? layer.id.slice(NATIVE_ID_PREFIX.length)
-      : undefined);
+    (layer.id.startsWith(NATIVE_ID_PREFIX) ? layer.id.slice(NATIVE_ID_PREFIX.length) : undefined);
   if (!key) return null;
   // Instance keys for time-enabled layers are `<gibsId>@<date>`.
   const gibsId = stringMetadata(layer.metadata.nasaLayerId) ?? key.split("@")[0];
@@ -102,9 +96,7 @@ const nasaEarthdataAdapter: WebServiceAdapter<NasaEarthdataControl> = {
       const id = `${NATIVE_ID_PREFIX}${added.key}`;
       const gibs = gibsLayerCache.get(added.id);
       const native = readNativeRasterSource(map, id);
-      const tiles =
-        native?.tiles ??
-        (gibs ? [buildTileUrl(gibs, added.date)] : storeTiles(id));
+      const tiles = native?.tiles ?? (gibs ? [buildTileUrl(gibs, added.date)] : storeTiles(id));
       if (!tiles || tiles.length === 0) continue;
       entries.push({
         id,
@@ -140,15 +132,10 @@ const nasaEarthdataAdapter: WebServiceAdapter<NasaEarthdataControl> = {
     control.setLayerVisibility(instanceKey(entry), visible);
   },
   adopt: (control, layers) => {
-    const existingKeys = new Set(
-      control.getState().addedLayers.map((added) => added.key),
-    );
+    const existingKeys = new Set(control.getState().addedLayers.map((added) => added.key));
     const restored = layers
       .map(addedLayerStateFromStoreLayer)
-      .filter(
-        (state): state is AddedLayerState =>
-          state !== null && !existingKeys.has(state.key),
-      );
+      .filter((state): state is AddedLayerState => state !== null && !existingKeys.has(state.key));
     if (restored.length === 0) return;
     // setState reconciles addedLayers against the map, deferring until the
     // GIBS capabilities have loaded when necessary.
@@ -161,9 +148,7 @@ const nasaEarthdataAdapter: WebServiceAdapter<NasaEarthdataControl> = {
 // Tile URL recorded in the store layer, used when neither the native source
 // nor the catalog cache is available yet (e.g. right after a project load).
 function storeTiles(layerId: string): string[] | null {
-  const layer = useAppStore
-    .getState()
-    .layers.find((candidate) => candidate.id === layerId);
+  const layer = useAppStore.getState().layers.find((candidate) => candidate.id === layerId);
   const tileUrl = layer ? stringMetadata(layer.metadata.tileUrl) : undefined;
   return tileUrl ? [tileUrl] : null;
 }
@@ -171,51 +156,68 @@ function storeTiles(layerId: string): string[] | null {
 const nasaEarthdataStoreSync = createWebServiceStoreSync(nasaEarthdataAdapter);
 
 export const maplibreNasaEarthdataPlugin: GeoLibrePlugin = {
-  id: "maplibre-gl-nasa-earthdata",
-  name: "NASA Earthdata",
-  version: "0.1.2",
+  ...builtInPluginProperties("maplibre-gl-nasa-earthdata"),
+
+  // The control's raster layers are mirrored into store layers; on ArcGIS and
+  // the Cesium globe its style is only recorded and the engine draws those
+  // store layers.
+
   activate: (app: GeoLibreAppAPI) => {
+    if (!getControlMap(app) || !app.registerRightPanel || !app.openRightPanel) return false;
     if (!nasaEarthdataControl) {
-      nasaEarthdataControl = new NasaEarthdataControl(
-        getNasaEarthdataControlOptions(),
-      );
+      nasaEarthdataControl = new NasaEarthdataControl(getNasaEarthdataControlOptions());
     }
 
-    const added = app.addMapControl(nasaEarthdataControl, nasaEarthdataPosition);
-    if (!added) {
+    const activeControl = nasaEarthdataControl;
+    unregisterPanel = app.registerRightPanel({
+      id: PANEL_ID,
+      title: pluginDisplayTitle(app, "maplibre-gl-nasa-earthdata", "NASA Earthdata"),
+      dock: "replace-style",
+      defaultWidth: 360,
+      deactivatePluginOnClose: true,
+      render: (container) => {
+        const unmount = mountMapControlInPanel(app, activeControl, container, () =>
+          app.closeRightPanel?.(PANEL_ID),
+        );
+        if (!unmount) return;
+        nasaEarthdataStoreSync.attach(activeControl);
+        activeControl.expand();
+        return () => {
+          nasaEarthdataStoreSync.detach();
+          unmount();
+        };
+      },
+    });
+    if (!app.openRightPanel(PANEL_ID)) {
+      unregisterPanel();
+      unregisterPanel = null;
       nasaEarthdataControl = null;
       return false;
     }
-    nasaEarthdataStoreSync.attach(nasaEarthdataControl);
-    setTimeout(() => nasaEarthdataControl?.expand(), 0);
   },
   deactivate: (app: GeoLibreAppAPI) => {
     if (!nasaEarthdataControl) return;
     nasaEarthdataStoreSync.detach();
-    app.removeMapControl(nasaEarthdataControl);
+    unmountMapControlFromPanel(nasaEarthdataControl);
+    app.closeRightPanel?.(PANEL_ID);
+    unregisterPanel?.();
+    unregisterPanel = null;
     nasaEarthdataControl = null;
-  },
-  getMapControlPosition: () => nasaEarthdataPosition,
-  setMapControlPosition: (
-    app: GeoLibreAppAPI,
-    position: GeoLibreMapControlPosition,
-  ) => {
-    nasaEarthdataPosition = position;
-    if (!nasaEarthdataControl) return;
-    app.removeMapControl(nasaEarthdataControl);
-    const added = app.addMapControl(nasaEarthdataControl, nasaEarthdataPosition);
-    if (!added) {
-      nasaEarthdataStoreSync.detach();
-      nasaEarthdataControl = null;
-      return false;
-    }
-    setTimeout(() => nasaEarthdataControl?.expand(), 0);
   },
 };
 
-function getNasaEarthdataControlOptions(): NasaEarthdataControlOptions {
+/**
+ * Options the plugin builds the NASA Earthdata control with.
+ *
+ * @internal Exported for tests.
+ * @returns The control options.
+ */
+export function getNasaEarthdataControlOptions(): NasaEarthdataControlOptions {
   return {
     ...NASA_EARTHDATA_OPTIONS,
-    position: nasaEarthdataPosition,
+    position: "top-left",
+    // Panel adds probe GIBS first so a default date with no tiles falls back
+    // to the newest date that has imagery (issue #3259).
+    defaultDateFallback: true,
   };
 }

@@ -1,13 +1,9 @@
 import {
-  DEFAULT_PROJECT_PREFERENCES,
-  GEOCODING_PROVIDERS,
-  getGeocodingProvider,
-  normalizeGeocodingProviderId,
-  PROJECT_VERSION,
+  overlayStoredPreferenceCredentials,
+  changedPreferenceCredentials,
   useAppStore,
-  type MapPreferences,
+  type MapProjection,
   type ProjectPreferences,
-  type RuntimeEnvironmentVariable,
 } from "@geolibre/core";
 import {
   Button,
@@ -28,56 +24,160 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
-  Input,
-  Label,
-  Select,
 } from "@geolibre/ui";
-import type { MapController } from "@geolibre/map";
+import type { MapEngine } from "@geolibre/map";
 import {
+  Bot,
   Braces,
-  Crosshair,
-  Eye,
-  EyeOff,
-  FolderCog,
+  Cloud,
+  DownloadCloud,
+  FolderOpen,
   Languages,
   Locate,
   MapPinned,
   LayoutPanelTop,
-  PanelLeft,
-  PanelRight,
-  Plus,
-  RotateCcw,
-  Settings,
-  TableProperties,
-  Type,
-  Trash2,
-  TriangleAlert,
+  PackageCheck,
+  Palette,
   Puzzle,
+  Settings,
+  SlidersHorizontal,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type RefObject } from "react";
-import { Trans, useTranslation } from "react-i18next";
+import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useTranslation } from "react-i18next";
 import {
-  DEFAULT_DESKTOP_LAYOUT_SETTINGS,
+  EXPERIENCE_LEVELS,
+  TOUCH_UI_MODES,
   useDesktopSettingsStore,
-  type DesktopSettings,
   type DesktopLayoutSettings,
+  type ExperienceLevel,
+  type TouchUiMode,
+  type UiProfileSettings,
 } from "../../hooks/useDesktopSettings";
+import { useDeploymentPolicyRevision } from "../../hooks/useDeploymentPolicy";
 import { useLanguage } from "../../hooks/useLanguage";
+import { BROWSER_PANEL_ID } from "../../hooks/useRegisterBrowserPanel";
+import { COMMENTS_PANEL_ID } from "../../hooks/useRegisterCommentsPanel";
+import { useRightPanelState } from "../../hooks/useRightPanels";
+import type { ThemeMode } from "../../hooks/useThemeMode";
+import { getDeploymentPolicyRevision } from "../../lib/deployment-env";
+import { isTauri } from "../../lib/is-tauri";
+import { isDesktopRuntime } from "../../lib/is-mobile";
+import { applyRightPanelVisibility } from "../../lib/persisted-right-panel";
+import { THEME_SCHEMES, type ThemeScheme } from "../../lib/theme-schemes";
+import {
+  getLastReconciledDeploymentPolicyRevision,
+  getUiProfilePolicyRevision,
+  isUiProfileReconcilePending,
+  subscribeUiProfilePolicyRevision,
+  subscribeUiProfileReconcilePending,
+} from "../../lib/ui-profile-reconcile";
+import { IS_MAS_BUILD } from "../../lib/build-flags";
+import { IS_STORE_BUILD } from "../../lib/updates";
+import { ensureStartupProjectSnapshot } from "../../lib/tauri-io";
+import {
+  INTERFACE_PROFILES,
+  activeInterfaceProfile,
+  isMenuItemVisible,
+  presetHiddenSets,
+} from "../../lib/ui-profile";
+import type { RuntimeEnv } from "../../lib/assistant/provider";
+import { loadOsEnvVars, readOsEnv } from "../../lib/assistant/os-env";
+import { normalizeS3DefaultLocation } from "../../lib/s3-connections";
+import {
+  projectCredentialsInKeychain,
+  rememberProjectCredentials,
+} from "../../lib/project-credentials";
+import { AiSection } from "./settings/AiSection";
+import { AppearanceSection, updateSavedThemeScheme } from "./settings/AppearanceSection";
+import { CloudStorageSettingsSection } from "./settings/CloudStorageSettingsSection";
+import { EnvironmentSection } from "./settings/EnvironmentSection";
+import { GeocodingSection } from "./settings/GeocodingSection";
+import { InterfaceSection } from "./settings/InterfaceSection";
+import { LanguageSection } from "./settings/LanguageSection";
+import { LayoutSection } from "./settings/LayoutSection";
+import { GeoEditorSection } from "./settings/GeoEditorSection";
+import { MapSection } from "./settings/MapSection";
+import { StartupSection } from "./settings/StartupSection";
+import { UpdatesSection } from "./settings/UpdatesSection";
+import {
+  clonePreferences,
+  cloneDesktopSettings,
+  normalizePreferences,
+  validateEnvironmentVariables,
+  type DraftDesktopSettings,
+  type DraftPreferences,
+  type ProfilePlugin,
+} from "./settings/settings-draft";
+import {
+  SettingsDraftProvider,
+  type SettingsDraftContextValue,
+} from "./settings/SettingsDraftContext";
+import { useLanguagePack } from "./settings/useLanguagePack";
+import {
+  commitLocatorPortalApprovals,
+  discardStagedLocatorApprovals,
+} from "../../lib/geocoding-auth";
 
-type SettingsSection =
+export type SettingsSection =
+  | "language"
   | "map"
+  | "geoEditor"
   | "layout"
+  | "appearance"
+  | "interface"
   | "geocoding"
+  | "ai"
   | "environment"
-  | "project";
+  | "cloudStorage"
+  | "updates"
+  | "startup";
+
+/** A field a deep-link can ask Settings to focus once the section renders. */
+export type SettingsFocusTarget =
+  | "shareToken"
+  | "cesiumToken"
+  | "mapboxToken"
+  | "arcgisKey"
+  | "accentColor";
+
+/** Window event letting any panel open Settings at a given section (no prop-drilling). */
+export const OPEN_SETTINGS_EVENT = "geolibre:open-settings";
+
+/**
+ * Open the Settings dialog at `section` from anywhere in the app, optionally
+ * focusing a specific field once that section renders (e.g. the Share dialog
+ * deep-links into Environment Variables and focuses the share token input).
+ */
+export function openSettingsSection(
+  section: SettingsSection,
+  options?: { focus?: SettingsFocusTarget },
+): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent(OPEN_SETTINGS_EVENT, {
+      detail: { section, focus: options?.focus },
+    }),
+  );
+}
+
+/** A plugin offered as a visibility toggle in the Interface section. */
+export type { ProfilePlugin };
 
 interface SettingsDialogProps {
   buttonClassName?: string;
   buttonSize?: "default" | "sm" | "lg" | "icon" | null;
   iconClassName?: string;
-  mapControllerRef: RefObject<MapController | null>;
+  mapControllerRef: RefObject<MapEngine | null>;
   showLabels?: boolean;
   onOpenManagePlugins: () => void;
+  /** Toggleable plugins for the Interface (UI profile) section (issue #500). */
+  profilePlugins: ProfilePlugin[];
+  /** Current light/dark mode, surfaced as toggles in Appearance (issue #716). */
+  themeMode: ThemeMode;
+  /** Flip the light/dark mode; the Appearance cards drive the same toggle. */
+  onToggleThemeMode: () => void;
+  /** Whether to render the toolbar dropdown trigger. Set false in mobile shell mode. */
+  renderTrigger?: boolean;
 }
 
 const SECTION_ITEMS: Array<{
@@ -85,154 +185,46 @@ const SECTION_ITEMS: Array<{
   labelKey: `settings.section.${SettingsSection}`;
   icon: typeof MapPinned;
 }> = [
+  { id: "language", labelKey: "settings.section.language", icon: Languages },
   { id: "map", labelKey: "settings.section.map", icon: MapPinned },
+  { id: "geoEditor", labelKey: "settings.section.geoEditor", icon: SlidersHorizontal },
   { id: "layout", labelKey: "settings.section.layout", icon: LayoutPanelTop },
+  {
+    id: "appearance",
+    labelKey: "settings.section.appearance",
+    icon: Palette,
+  },
+  {
+    id: "interface",
+    labelKey: "settings.section.interface",
+    icon: SlidersHorizontal,
+  },
   { id: "geocoding", labelKey: "settings.section.geocoding", icon: Locate },
+  { id: "ai", labelKey: "settings.section.ai", icon: Bot },
   {
     id: "environment",
     labelKey: "settings.section.environment",
     icon: Braces,
   },
-  { id: "project", labelKey: "settings.section.project", icon: FolderCog },
+  { id: "cloudStorage", labelKey: "settings.section.cloudStorage", icon: Cloud },
+  {
+    id: "updates",
+    labelKey: "settings.section.updates",
+    icon: DownloadCloud,
+  },
+  { id: "startup", labelKey: "settings.section.startup", icon: FolderOpen },
 ];
 
-const VARIABLE_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-// Draft env vars carry a stable client-side id so React can key the rows by
-// identity. Keying by array index reuses input DOM state (focus, cursor)
-// across the wrong item after a mid-list delete.
-interface DraftEnvironmentVariable extends RuntimeEnvironmentVariable {
-  id: string;
-}
-
-interface DraftPreferences {
-  map: MapPreferences;
-  environmentVariables: DraftEnvironmentVariable[];
-  geocoding: ProjectPreferences["geocoding"];
-}
-
-interface DraftDesktopSettings {
-  layout: DesktopLayoutSettings;
-  shareToken: string;
-}
-
-function createDraftId(): string {
-  return typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? crypto.randomUUID()
-    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
-
-function clonePreferences(preferences: ProjectPreferences): DraftPreferences {
-  return {
-    map: { ...preferences.map },
-    environmentVariables: preferences.environmentVariables.map((variable) => ({
-      ...variable,
-      id: createDraftId(),
-    })),
-    geocoding: {
-      ...preferences.geocoding,
-      apiKeys: { ...preferences.geocoding.apiKeys },
-    },
-  };
-}
-
-function cloneDesktopSettings(settings: DesktopSettings): DraftDesktopSettings {
-  return {
-    layout: { ...settings.layout },
-    shareToken: settings.shareToken,
-  };
-}
-
-function normalizeBounds(
-  bounds: MapPreferences["bounds"],
-): MapPreferences["bounds"] {
-  const west = clamp(bounds[0], -180, 180);
-  const south = clamp(bounds[1], -85, 85);
-  const east = clamp(bounds[2], -180, 180);
-  const north = clamp(bounds[3], -85, 85);
-  if (west >= east || south >= north) {
-    return DEFAULT_PROJECT_PREFERENCES.map.bounds;
-  }
-
-  return [west, south, east, north];
-}
-
-function clamp(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) return min;
-  return Math.min(max, Math.max(min, value));
-}
-
-function roundCoordinate(value: number): number {
-  return Number(value.toFixed(6));
-}
-
-function normalizePreferences(
-  preferences: ProjectPreferences,
-): ProjectPreferences {
-  const minZoom = clamp(preferences.map.minZoom, 0, 24);
-  const maxZoom = Math.max(minZoom, clamp(preferences.map.maxZoom, 0, 24));
-  return {
-    map: {
-      ...preferences.map,
-      bounds: normalizeBounds(preferences.map.bounds),
-      minZoom,
-      maxZoom,
-      maxPitch: clamp(preferences.map.maxPitch, 0, 85),
-    },
-    environmentVariables: preferences.environmentVariables
-      .map((variable) => ({
-        key: variable.key.trim(),
-        value: variable.value,
-        enabled: variable.enabled,
-      }))
-      .filter((variable) => variable.key.length > 0),
-    geocoding: normalizeGeocodingPreferences(preferences.geocoding),
-  };
-}
-
-function normalizeGeocodingPreferences(
-  geocoding: ProjectPreferences["geocoding"],
-): ProjectPreferences["geocoding"] {
-  const providerId = normalizeGeocodingProviderId(geocoding.providerId);
-  // Keep only non-empty keys so the saved project does not carry blank entries.
-  const apiKeys: Record<string, string> = {};
-  for (const [id, key] of Object.entries(geocoding.apiKeys)) {
-    if (key.trim()) apiKeys[id] = key.trim();
-  }
-  return {
-    providerId,
-    apiKeys,
-    forwardEndpoint: geocoding.forwardEndpoint?.trim() || undefined,
-    reverseEndpoint: geocoding.reverseEndpoint?.trim() || undefined,
-    email: geocoding.email?.trim() || undefined,
-  };
-}
-
-// Returned as a code (not a message) so the user-facing string is resolved
-// through i18n at the call site, where `t` is in scope.
-type EnvironmentValidationError =
-  | { kind: "pattern" }
-  | { kind: "duplicate"; name: string };
-
-function validateEnvironmentVariables(
-  variables: RuntimeEnvironmentVariable[],
-): EnvironmentValidationError | null {
-  const keys = new Set<string>();
-
-  for (const variable of variables) {
-    const key = variable.key.trim();
-    if (!key) continue;
-    if (!VARIABLE_NAME_PATTERN.test(key)) {
-      return { kind: "pattern" };
-    }
-    if (keys.has(key)) {
-      return { kind: "duplicate", name: key };
-    }
-    keys.add(key);
-  }
-
-  return null;
-}
+// The menu-item id that gates each Settings section, mirroring the dropdown.
+// Sections without an entry (Layout, Interface) always show so the profile UI
+// stays reachable.
+const SECTION_GATE: Partial<Record<SettingsSection, string>> = {
+  map: "settings.mapPreferences",
+  geoEditor: "settings.mapPreferences",
+  geocoding: "settings.geocoding",
+  environment: "settings.environment",
+  cloudStorage: "settings.cloudStorage",
+};
 
 export function SettingsDialog({
   buttonClassName,
@@ -241,57 +233,282 @@ export function SettingsDialog({
   mapControllerRef,
   showLabels = true,
   onOpenManagePlugins,
+  profilePlugins,
+  themeMode,
+  onToggleThemeMode,
+  renderTrigger = true,
 }: SettingsDialogProps) {
   const { t } = useTranslation();
-  const {
-    language,
-    options: languageOptions,
-    setLanguage,
-  } = useLanguage();
+  const { language, options: languageOptions, setLanguage } = useLanguage();
   const preferences = useAppStore((s) => s.preferences);
   const setPreferences = useAppStore((s) => s.setPreferences);
   const desktopSettings = useDesktopSettingsStore((s) => s.desktopSettings);
-  const setDesktopSettings = useDesktopSettingsStore(
-    (s) => s.setDesktopSettings,
+  const setDesktopSettings = useDesktopSettingsStore((s) => s.setDesktopSettings);
+  const deploymentPolicyRevision = useDeploymentPolicyRevision();
+  const uiProfilePolicyRevision = useSyncExternalStore(
+    subscribeUiProfilePolicyRevision,
+    getUiProfilePolicyRevision,
+    getUiProfilePolicyRevision,
   );
-  const projectName = useAppStore((s) => s.projectName);
-  const projectPath = useAppStore((s) => s.projectPath);
-  const setProjectName = useAppStore((s) => s.setProjectName);
+  const uiProfileReconcilePending = useSyncExternalStore(
+    subscribeUiProfileReconcilePending,
+    isUiProfileReconcilePending,
+    isUiProfileReconcilePending,
+  );
+  const lastReconciledDeploymentPolicyRevision = getLastReconciledDeploymentPolicyRevision();
+  const uiProfileEditingSuspended =
+    uiProfileReconcilePending ||
+    (lastReconciledDeploymentPolicyRevision !== null &&
+      lastReconciledDeploymentPolicyRevision !== deploymentPolicyRevision);
+  const syncedUiProfilePolicyRevisionRef = useRef<number>(getUiProfilePolicyRevision());
+  const syncedDeploymentPolicyRevisionRef = useRef<number>(getDeploymentPolicyRevision());
+  // Visibility of the Settings dropdown items under the active UI profile. The
+  // Language/Layout/Interface entries are always shown so the profile UI stays
+  // reachable.
+  const showSettingsItem = (id: string) => isMenuItemVisible(desktopSettings.uiProfile, id);
   const [open, setOpen] = useState(false);
   const [section, setSection] = useState<SettingsSection>("map");
-  const [draftPreferences, setDraftPreferences] = useState<DraftPreferences>(
-    () => clonePreferences(preferences),
+  const languagePack = useLanguagePack(open, language);
+  // Browser and Comments are dockable right panels: the registry owns whether
+  // they are on screen and `registerPersistedRightPanel` mirrors that into
+  // `layout.browserPanelVisible` / `layout.commentsPanelVisible`, so the toggle
+  // no longer resets on every launch (#1935). Because the mirror is the single
+  // writer, moving the panel is all these controls have to do: the setting
+  // follows, so the two can never disagree about what the checkbox should say.
+  const rightPanelState = useRightPanelState();
+  const browserPanelOpen = rightPanelState.visibleIds.includes(BROWSER_PANEL_ID);
+  const commentsPanelOpen = rightPanelState.visibleIds.includes(COMMENTS_PANEL_ID);
+  const toggleBrowserPanel = (show: boolean) => applyRightPanelVisibility(BROWSER_PANEL_ID, show);
+  const toggleCommentsPanel = (show: boolean) => applyRightPanelVisibility(COMMENTS_PANEL_ID, show);
+  // A field a deep-link asked us to focus once its section renders; cleared
+  // after the focus lands so a later open without a focus request stays put.
+  const [pendingFocus, setPendingFocus] = useState<SettingsFocusTarget | null>(null);
+  const shareTokenInputRef = useRef<HTMLInputElement>(null);
+  const cesiumTokenInputRef = useRef<HTMLInputElement>(null);
+  const mapboxTokenInputRef = useRef<HTMLInputElement>(null);
+  const arcgisKeyInputRef = useRef<HTMLInputElement>(null);
+  // The native color input in the Appearance pane. The accent-color dropdown's
+  // "Custom" entry deep-links here so picking a custom color is reachable
+  // without a third-level menu (#718).
+  const customColorInputRef = useRef<HTMLInputElement>(null);
+  // The nav button for the active section. Focus follows the active section so
+  // the focus ring never strands on a different item than the visible pane
+  // (Safari keeps focus on the previously focused button after a mouse click,
+  // so the ring would otherwise stay on the first item, see #713).
+  const activeSectionButtonRef = useRef<HTMLButtonElement>(null);
+  // After the deep-link effect focuses its target field and clears
+  // `pendingFocus`, the nav-focus effect re-runs (pendingFocus is in its deps)
+  // and would steal focus back. This guards exactly that one re-run so the
+  // deep-linked field keeps focus (#720 review).
+  const skipNextNavFocusRef = useRef(false);
+  // A gated section is dropped from the nav, but `section` can still point at one
+  // (its initial value is "map"), so render the first visible section instead to
+  // never expose gated content to a restricted profile.
+  const isSectionVisible = (id: SettingsSection) => {
+    // Automated update checks run in the desktop build only, so the section is
+    // hidden on the web where its controls would be inert.
+    if (id === "updates" && !isTauri()) return false;
+    // The Microsoft Store build has no in-app update flow to configure (policy
+    // 10.2.5), so its settings section is dropped entirely.
+    if (id === "updates" && IS_STORE_BUILD) return false;
+    const gate = SECTION_GATE[id];
+    return gate ? showSettingsItem(gate) : true;
+  };
+  const effectiveSection: SettingsSection = isSectionVisible(section)
+    ? section
+    : // "interface" has no gate, so it is always a valid, visible fallback.
+      (SECTION_ITEMS.find((item) => isSectionVisible(item.id))?.id ?? "interface");
+  // The preferences (with stored credentials filled in) the draft is seeded
+  // from, so saving writes only the credentials the user actually changed.
+  const [initialCredentialPreferences] = useState(() =>
+    overlayStoredPreferenceCredentials(preferences),
   );
-  const [draftDesktopSettings, setDraftDesktopSettings] =
-    useState<DraftDesktopSettings>(() => cloneDesktopSettings(desktopSettings));
-  const [draftProjectName, setDraftProjectName] = useState(projectName);
+  const [draftPreferences, setDraftPreferences] = useState<DraftPreferences>(() =>
+    clonePreferences(initialCredentialPreferences),
+  );
+  const [draftDesktopSettings, setDraftDesktopSettings] = useState<DraftDesktopSettings>(() =>
+    cloneDesktopSettings(desktopSettings, initialCredentialPreferences),
+  );
+  const seededCredentialPreferencesRef = useRef<ProjectPreferences>(initialCredentialPreferences);
   const [error, setError] = useState<string | null>(null);
+  // Live map projection, captured when the dialog opens. The Globe projection
+  // lets the map drift slightly past restricted bounds, so we warn users to
+  // switch to Mercator before capturing the current view (see #505).
+  const [liveProjection, setLiveProjection] = useState<MapProjection | null>(null);
   // Ids of variables whose value is temporarily revealed; values are masked
   // by default so secrets are not shown on screen.
-  const [revealedValueIds, setRevealedValueIds] = useState<Set<string>>(
-    () => new Set(),
-  );
-  const enabledVariableCount = useMemo(
-    () =>
-      draftPreferences.environmentVariables.filter(
-        (variable) => variable.enabled && variable.key.trim(),
-      ).length,
-    [draftPreferences.environmentVariables],
-  );
+  const [revealedValueIds, setRevealedValueIds] = useState<Set<string>>(() => new Set());
+  // The AI profile being edited in the AI section. Null when no profile is
+  // selected (the user sees the profile list). Seeded to the first existing
+  // profile when the dialog opens.
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  // Whether the user is creating a new profile (transient — no id yet).
+  const [isCreatingProfile, setIsCreatingProfile] = useState(false);
+  // Read OS keys here because the dialog mounts before the app-root cache is
+  // populated; state keeps the field badges current after the async read.
+  const [osEnv, setOsEnv] = useState<RuntimeEnv>(() => readOsEnv());
+  useEffect(() => {
+    let cancelled = false;
+    loadOsEnvVars().then((env) => {
+      if (!cancelled) setOsEnv(env);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-  // Seed the draft from the store only when the dialog opens. Depending on
-  // preferences/projectName would reset in-progress edits if the store changed
-  // while the dialog is open (e.g. a slow ?url= project finishes loading).
+  // Keep the Interface draft aligned whenever policy reconciliation finishes
+  // writing a UI profile (synchronously or after an async admin-profile load)
+  // while the dialog is open, without resetting on unrelated settings writes.
   useEffect(() => {
     if (!open) return;
-    setDraftPreferences(clonePreferences(useAppStore.getState().preferences));
+    const storedUiProfile = useDesktopSettingsStore.getState().desktopSettings.uiProfile;
+    syncedUiProfilePolicyRevisionRef.current = uiProfilePolicyRevision;
+    syncedDeploymentPolicyRevisionRef.current =
+      getLastReconciledDeploymentPolicyRevision() ?? getDeploymentPolicyRevision();
+    setDraftDesktopSettings((prev) => ({
+      ...prev,
+      uiProfile: storedUiProfile,
+    }));
+  }, [open, uiProfilePolicyRevision]);
+
+  // Seed the draft from the store only when the dialog opens. Depending on
+  // preferences would reset in-progress edits if the store changed while the
+  // dialog is open (e.g. a slow ?url= project finishes loading).
+  useEffect(() => {
+    // Locator approvals staged by Check service belong to one opening of the
+    // dialog: only its Save grants them (see geocoding-auth.ts).
+    discardStagedLocatorApprovals();
+    if (!open) {
+      // Clear so the stale projection can't flash the Globe hint for a frame
+      // on the next open before this effect re-reads it.
+      setLiveProjection(null);
+      // Drop any pending focus request too: if the dialog closes before the
+      // focus RAF fires, a leftover target would otherwise fire on a later
+      // open that never asked for it.
+      setPendingFocus(null);
+      return;
+    }
+    const storePreferences = overlayStoredPreferenceCredentials(useAppStore.getState().preferences);
+    seededCredentialPreferencesRef.current = storePreferences;
+    syncedUiProfilePolicyRevisionRef.current = getUiProfilePolicyRevision();
+    syncedDeploymentPolicyRevisionRef.current = getDeploymentPolicyRevision();
+    setDraftPreferences(clonePreferences(storePreferences));
     setDraftDesktopSettings(
-      cloneDesktopSettings(useDesktopSettingsStore.getState().desktopSettings),
+      cloneDesktopSettings(useDesktopSettingsStore.getState().desktopSettings, storePreferences),
     );
-    setDraftProjectName(useAppStore.getState().projectName);
+    // Show the profile list by default (do not auto-select a profile for editing).
+    setEditingProfileId(null);
+    setIsCreatingProfile(false);
     setRevealedValueIds(new Set());
     setError(null);
-  }, [open]);
+    setLiveProjection(mapControllerRef.current?.readProjection() ?? null);
+  }, [open, mapControllerRef]);
+
+  // Let other panels deep-link into a specific Settings section (e.g. the AI
+  // Assistant onboarding card opens the AI Providers section to add credentials).
+  useEffect(() => {
+    const onOpenSettings = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          section?: SettingsSection;
+          focus?: SettingsFocusTarget;
+        }>
+      ).detail;
+      // setSection before setOpen so the section is already in state when React
+      // renders the open dialog (effectiveSection derives from it at render
+      // time). Only honor the request when the active UI profile actually shows
+      // that section; otherwise effectiveSection would silently fall back to
+      // another tab. The profile is read fresh (not via the effect's closure) so
+      // a profile change after mount is respected.
+      const requested = detail?.section;
+      // Stays false unless a requested section is actually navigated to, so a
+      // focus request without a (shown) section can't strand on whatever tab
+      // happens to be active.
+      let sectionShown = false;
+      if (requested) {
+        const gate = SECTION_GATE[requested];
+        const profile = useDesktopSettingsStore.getState().desktopSettings.uiProfile;
+        sectionShown = !gate || isMenuItemVisible(profile, gate);
+        if (sectionShown) setSection(requested);
+      }
+      // Only queue the focus when its target section is actually shown, so the
+      // request can't strand on a tab the profile hid.
+      setPendingFocus(detail?.focus && sectionShown ? detail.focus : null);
+      setOpen(true);
+    };
+    window.addEventListener(OPEN_SETTINGS_EVENT, onOpenSettings);
+    return () => window.removeEventListener(OPEN_SETTINGS_EVENT, onOpenSettings);
+  }, []);
+
+  // Focus a deep-linked field once its section has rendered. The token input
+  // only mounts when the Environment section is active, so this waits for the
+  // section to settle rather than focusing on open.
+  useEffect(() => {
+    const input =
+      pendingFocus === "shareToken"
+        ? shareTokenInputRef
+        : pendingFocus === "cesiumToken"
+          ? cesiumTokenInputRef
+          : pendingFocus === "mapboxToken"
+            ? mapboxTokenInputRef
+            : pendingFocus === "arcgisKey"
+              ? arcgisKeyInputRef
+              : null;
+    if (!open || !input) return;
+    if (effectiveSection !== "environment") return;
+    const id = window.requestAnimationFrame(() => {
+      input.current?.focus();
+      input.current?.select();
+      // Set the guard BEFORE clearing pendingFocus: the clear re-runs the
+      // nav-focus effect, and because this write is synchronous and lexically
+      // first, the ref is already true when that run reads it, so it skips and
+      // leaves focus on the field we just focused.
+      skipNextNavFocusRef.current = true;
+      setPendingFocus(null);
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [open, pendingFocus, effectiveSection]);
+
+  // Focus (and try to open) the custom-color picker when the accent-color
+  // dropdown deep-links into the Appearance pane. The input only mounts while
+  // the custom scheme is active, so wait for the section to settle first (#718).
+  useEffect(() => {
+    if (!open || pendingFocus !== "accentColor") return;
+    if (effectiveSection !== "appearance") return;
+    const id = window.requestAnimationFrame(() => {
+      const input = customColorInputRef.current;
+      input?.focus();
+      // Pop the native picker straight away when the browser allows it; if the
+      // user gesture has lapsed it throws, leaving the focused input as the
+      // fallback rather than a dead end.
+      try {
+        input?.showPicker();
+      } catch {
+        // No transient user activation; the focused input is enough.
+      }
+      skipNextNavFocusRef.current = true;
+      setPendingFocus(null);
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [open, pendingFocus, effectiveSection]);
+
+  // Keep the focus ring on the active section's nav button. Without this the
+  // ring strands on whichever button was focused when the dialog opened (the
+  // first one, or where a click left it on Safari) while the highlight and pane
+  // move to the selected section (#713). Skipped while a deep-link focus is
+  // pending so it does not steal focus from the field that request targets.
+  useEffect(() => {
+    if (!open || pendingFocus) return;
+    if (skipNextNavFocusRef.current) {
+      skipNextNavFocusRef.current = false;
+      return;
+    }
+    const id = window.requestAnimationFrame(() => {
+      activeSectionButtonRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [open, pendingFocus, effectiveSection]);
 
   const toggleValueVisibility = (id: string) => {
     setRevealedValueIds((current) => {
@@ -305,114 +522,6 @@ export function SettingsDialog({
     });
   };
 
-  const updateMapPreferences = (patch: Partial<MapPreferences>) => {
-    setDraftPreferences((current) => ({
-      ...current,
-      map: { ...current.map, ...patch },
-    }));
-    setError(null);
-  };
-
-  const updateBoundsValue = (index: number, value: number) => {
-    // Ignore a cleared field (valueAsNumber is NaN) so it does not silently
-    // become an edge-of-range value on save; the last valid value is kept.
-    if (!Number.isFinite(value)) return;
-    setDraftPreferences((current) => {
-      const bounds: MapPreferences["bounds"] = [...current.map.bounds];
-      bounds[index] = value;
-      return {
-        ...current,
-        map: { ...current.map, bounds },
-      };
-    });
-    setError(null);
-  };
-
-  const updateEnvironmentVariable = (
-    index: number,
-    patch: Partial<RuntimeEnvironmentVariable>,
-  ) => {
-    setDraftPreferences((current) => ({
-      ...current,
-      environmentVariables: current.environmentVariables.map((variable, i) =>
-        i === index ? { ...variable, ...patch } : variable,
-      ),
-    }));
-    setError(null);
-  };
-
-  const addEnvironmentVariable = () => {
-    setDraftPreferences((current) => ({
-      ...current,
-      environmentVariables: [
-        ...current.environmentVariables,
-        { id: createDraftId(), key: "", value: "", enabled: true },
-      ],
-    }));
-    setSection("environment");
-    setError(null);
-  };
-
-  const removeEnvironmentVariable = (index: number) => {
-    setDraftPreferences((current) => ({
-      ...current,
-      environmentVariables: current.environmentVariables.filter(
-        (_, i) => i !== index,
-      ),
-    }));
-    setError(null);
-  };
-
-  const applyCurrentViewBounds = () => {
-    const bounds = mapControllerRef.current?.readView().bbox;
-    if (!bounds) {
-      setError(t("settings.map.errorBoundsUnavailable"));
-      return;
-    }
-    updateMapPreferences({
-      restrictBounds: true,
-      bounds: [
-        roundCoordinate(bounds[0]),
-        roundCoordinate(bounds[1]),
-        roundCoordinate(bounds[2]),
-        roundCoordinate(bounds[3]),
-      ],
-    });
-  };
-
-  const resetMapPreferences = () => {
-    updateMapPreferences(DEFAULT_PROJECT_PREFERENCES.map);
-  };
-
-  const updateGeocoding = (
-    patch: Partial<ProjectPreferences["geocoding"]>,
-  ) => {
-    setDraftPreferences((current) => ({
-      ...current,
-      geocoding: { ...current.geocoding, ...patch },
-    }));
-    setError(null);
-  };
-
-  const updateGeocodingApiKey = (providerId: string, value: string) => {
-    setDraftPreferences((current) => ({
-      ...current,
-      geocoding: {
-        ...current.geocoding,
-        apiKeys: { ...current.geocoding.apiKeys, [providerId]: value },
-      },
-    }));
-    setError(null);
-  };
-
-  const updateDraftLayoutSettings = (patch: Partial<DesktopLayoutSettings>) => {
-    setDraftDesktopSettings((current) => ({
-      ...current,
-      layout: { ...current.layout, ...patch },
-    }));
-    setError(null);
-  };
-
   const updateSavedLayoutSettings = (patch: Partial<DesktopLayoutSettings>) => {
     // Read the latest state synchronously so rapid successive toggles do not
     // overwrite each other with a stale render-closure snapshot.
@@ -423,22 +532,34 @@ export function SettingsDialog({
     });
   };
 
-  const resetLayoutSettings = () => {
-    updateDraftLayoutSettings(DEFAULT_DESKTOP_LAYOUT_SETTINGS);
+  // Live updates from the Settings dropdown's Interface submenu (not the draft,
+  // which only the dialog commits on Save). Reads the latest state so rapid
+  // toggles do not clobber each other.
+  const updateSavedUiProfile = (patch: Partial<UiProfileSettings>) => {
+    const current = useDesktopSettingsStore.getState().desktopSettings;
+    setDesktopSettings({
+      ...current,
+      uiProfile: { ...current.uiProfile, ...patch },
+    });
   };
 
-  const updateShareToken = (value: string) => {
-    // Kept in the draft and only committed on Save, so editing the token and
-    // then closing the dialog without saving discards the change (a secret
-    // field should not persist on every keystroke).
-    setDraftDesktopSettings((current) => ({ ...current, shareToken: value }));
+  const applySavedExperiencePreset = (level: ExperienceLevel) => {
+    const sets = presetHiddenSets(
+      level,
+      profilePlugins.map((plugin) => plugin.id),
+    );
+    updateSavedUiProfile({ enabled: true, level, ...sets });
+  };
+
+  // "Custom" counterpart for the Settings dropdown: opt into custom mode while
+  // preserving the existing hidden lists (issue #592).
+  const applySavedCustomProfile = () => {
+    updateSavedUiProfile({ enabled: true, level: null });
   };
 
   const saveSettings = () => {
     const normalized = normalizePreferences(draftPreferences);
-    const validationError = validateEnvironmentVariables(
-      normalized.environmentVariables,
-    );
+    const validationError = validateEnvironmentVariables(normalized.environmentVariables);
     if (validationError) {
       setError(
         validationError.kind === "duplicate"
@@ -449,17 +570,83 @@ export function SettingsDialog({
       return;
     }
 
-    const nextProjectName = draftProjectName.trim() || "Untitled Project";
-    if (nextProjectName !== projectName) setProjectName(nextProjectName);
+    if (projectCredentialsInKeychain()) {
+      // Before setPreferences: the cache update is synchronous, so a cleared
+      // value is gone before the runtime env re-projects. The store keeps the
+      // plaintext until a project save moves it out, so a failed keychain
+      // write never loses the value: that save falls back to the prompt.
+      void rememberProjectCredentials(
+        changedPreferenceCredentials(seededCredentialPreferencesRef.current, normalized),
+      );
+    }
     setPreferences(normalized);
+    commitLocatorPortalApprovals(normalized.geocoding.locators ?? []);
+    // When a level preset is still active, recompute its hidden lists from the
+    // current plugin registry at save time. The draft was snapshotted when the
+    // dialog opened, so this picks up any external plugins that loaded since
+    // (and keeps the result identical to applying the preset). A custom profile
+    // (level === null) carries the user's explicit toggles through unchanged.
+    const liveUiProfile = useDesktopSettingsStore.getState().desktopSettings.uiProfile;
+    const draftProfile = draftDesktopSettings.uiProfile;
+    // Never overwrite the live UI profile with a draft captured before an
+    // active or pending policy reconciliation has been synced into the dialog.
+    const uiProfileStale =
+      syncedUiProfilePolicyRevisionRef.current !== getUiProfilePolicyRevision() ||
+      syncedDeploymentPolicyRevisionRef.current !== getDeploymentPolicyRevision() ||
+      isUiProfileReconcilePending();
+    const committedUiProfile =
+      liveUiProfile.locked || uiProfileStale
+        ? liveUiProfile
+        : draftProfile.level !== null
+          ? {
+              ...draftProfile,
+              ...presetHiddenSets(
+                draftProfile.level,
+                profilePlugins.map((plugin) => plugin.id),
+              ),
+            }
+          : draftProfile;
     // Plugin sources are managed live in the Manage Plugins dialog; preserve the
     // current store values and only update the layout from this dialog.
     setDesktopSettings({
       ...useDesktopSettingsStore.getState().desktopSettings,
       layout: draftDesktopSettings.layout,
       shareToken: draftDesktopSettings.shareToken,
+      cesiumIonToken: draftDesktopSettings.cesiumIonToken,
+      mapboxAccessToken: draftDesktopSettings.mapboxAccessToken,
+      arcgisApiKey: draftDesktopSettings.arcgisApiKey,
+      aiProfiles: draftDesktopSettings.aiProfiles,
+      defaultAiProfileId: draftDesktopSettings.defaultAiProfileId,
+      s3Connections: draftDesktopSettings.s3Connections,
+      s3DefaultLocation: normalizeS3DefaultLocation(draftDesktopSettings.s3DefaultLocation),
+      uiProfile: committedUiProfile,
+      updates: draftDesktopSettings.updates,
+      startup: draftDesktopSettings.startup,
     });
+    // On Android the project behind the preference just saved is reachable only
+    // until this process ends, so keep a copy the next launch can open
+    // (GeoLibre#1948). A no-op on every other platform.
+    void ensureStartupProjectSnapshot(
+      draftDesktopSettings.startup,
+      useAppStore.getState().recentProjects,
+    );
+    // The dockable panels are the one layout row nothing renders from the store:
+    // the registry owns what is on screen, so move it to match what was just
+    // saved (a no-op for a panel already there, so an untouched Save cannot
+    // collapse one the user had expanded).
+    applyRightPanelVisibility(BROWSER_PANEL_ID, draftDesktopSettings.layout.browserPanelVisible);
+    applyRightPanelVisibility(COMMENTS_PANEL_ID, draftDesktopSettings.layout.commentsPanelVisible);
     setOpen(false);
+  };
+
+  const draftContext: SettingsDraftContextValue = {
+    draftPreferences,
+    setDraftPreferences,
+    draftDesktopSettings,
+    setDraftDesktopSettings,
+    setError,
+    revealedValueIds,
+    toggleValueVisibility,
   };
 
   const renderSectionButton = (item: (typeof SECTION_ITEMS)[number]) => {
@@ -467,10 +654,11 @@ export function SettingsDialog({
     return (
       <Button
         key={item.id}
+        ref={effectiveSection === item.id ? activeSectionButtonRef : undefined}
         className="justify-start"
         size="sm"
         type="button"
-        variant={section === item.id ? "secondary" : "ghost"}
+        variant={effectiveSection === item.id ? "secondary" : "ghost"}
         onClick={() => {
           setSection(item.id);
           setError(null);
@@ -484,164 +672,376 @@ export function SettingsDialog({
 
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            className={buttonClassName}
-            variant="ghost"
-            size={buttonSize}
-            aria-label={t("settings.title")}
-          >
-            <Settings className={iconClassName} />
-            {showLabels ? (
-              <span className="hidden sm:inline">{t("settings.title")}</span>
-            ) : null}
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="w-56">
-          <DropdownMenuLabel>{t("settings.title")}</DropdownMenuLabel>
-          <DropdownMenuSeparator />
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>
-              <Languages className="mr-2 h-3.5 w-3.5" />
-              {t("language.label")}
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="w-44">
-              <DropdownMenuRadioGroup
-                value={language}
-                onValueChange={setLanguage}
-              >
-                {languageOptions.map((option) => (
-                  <DropdownMenuRadioItem
-                    key={option.code}
-                    value={option.code}
-                  >
-                    {option.nativeName === option.englishName
-                      ? option.nativeName
-                      : `${option.nativeName} (${option.englishName})`}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onSelect={() => {
-              setSection("map");
-              setOpen(true);
-            }}
-          >
-            <MapPinned className="mr-2 h-3.5 w-3.5" />
-            {t("settings.menu.mapPreferences")}
-          </DropdownMenuItem>
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>
-              <LayoutPanelTop className="mr-2 h-3.5 w-3.5" />
-              {t("settings.section.layout")}
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="geolibre-layout-submenu w-40 sm:w-72">
-              <DropdownMenuCheckboxItem
-                checked={desktopSettings.layout.toolbarLabels}
-                onCheckedChange={(checked: boolean) =>
-                  updateSavedLayoutSettings({ toolbarLabels: checked === true })
-                }
-                onSelect={(event: Event) => event.preventDefault()}
-              >
-                {t("settings.layout.showToolbarLabels")}
-              </DropdownMenuCheckboxItem>
-              <DropdownMenuCheckboxItem
-                checked={desktopSettings.layout.showProjectInfo}
-                onCheckedChange={(checked: boolean) =>
-                  updateSavedLayoutSettings({
-                    showProjectInfo: checked === true,
-                  })
-                }
-                onSelect={(event: Event) => event.preventDefault()}
-              >
-                {t("settings.layout.showProjectInfo")}
-              </DropdownMenuCheckboxItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuCheckboxItem
-                checked={desktopSettings.layout.layerPanelVisible}
-                onCheckedChange={(checked: boolean) =>
-                  updateSavedLayoutSettings({
-                    layerPanelVisible: checked === true,
-                  })
-                }
-                onSelect={(event: Event) => event.preventDefault()}
-              >
-                {t("settings.layout.showLayersPanel")}
-              </DropdownMenuCheckboxItem>
-              <DropdownMenuCheckboxItem
-                checked={desktopSettings.layout.stylePanelVisible}
-                onCheckedChange={(checked: boolean) =>
-                  updateSavedLayoutSettings({
-                    stylePanelVisible: checked === true,
-                  })
-                }
-                onSelect={(event: Event) => event.preventDefault()}
-              >
-                {t("settings.layout.showStylePanel")}
-              </DropdownMenuCheckboxItem>
-              <DropdownMenuCheckboxItem
-                checked={desktopSettings.layout.attributePanelVisible}
-                onCheckedChange={(checked: boolean) =>
-                  updateSavedLayoutSettings({
-                    attributePanelVisible: checked === true,
-                  })
-                }
-                onSelect={(event: Event) => event.preventDefault()}
-              >
-                {t("settings.layout.showAttributePanel")}
-              </DropdownMenuCheckboxItem>
-              <DropdownMenuSeparator />
+      {renderTrigger ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              className={buttonClassName}
+              variant="ghost"
+              size={buttonSize}
+              aria-label={t("settings.title")}
+            >
+              <Settings className={iconClassName} />
+              {showLabels ? <span className="hidden sm:inline">{t("settings.title")}</span> : null}
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-56">
+            <DropdownMenuLabel>{t("settings.title")}</DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <Languages className="h-3.5 w-3.5" />
+                {t("language.label")}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-max">
+                <DropdownMenuRadioGroup value={language} onValueChange={setLanguage}>
+                  {languageOptions.map((option) => (
+                    <DropdownMenuRadioItem key={option.code} value={option.code}>
+                      {option.nativeName === option.englishName
+                        ? option.nativeName
+                        : `${option.nativeName} (${option.englishName})`}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() => {
+                    setSection("language");
+                    setOpen(true);
+                  }}
+                >
+                  <PackageCheck className="me-2 h-3.5 w-3.5" />
+                  {t("settings.languagePack.manage")}
+                </DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSeparator />
+            {showSettingsItem("settings.mapPreferences") && (
               <DropdownMenuItem
                 onSelect={() => {
-                  setSection("layout");
+                  setSection("map");
                   setOpen(true);
                 }}
               >
-                {t("settings.menu.layoutSettings")}
+                <MapPinned className="me-2 h-3.5 w-3.5" />
+                {t("settings.menu.mapPreferences")}
               </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuLabel className="px-2 py-1 text-xs font-normal text-muted-foreground">
-                {t("settings.menu.urlOverrideNote")}
-              </DropdownMenuLabel>
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-          <DropdownMenuItem
-            onSelect={() => {
-              setSection("geocoding");
-              setOpen(true);
-            }}
-          >
-            <Locate className="mr-2 h-3.5 w-3.5" />
-            {t("settings.menu.geocoding")}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            onSelect={() => {
-              setSection("environment");
-              setOpen(true);
-            }}
-          >
-            <Braces className="mr-2 h-3.5 w-3.5" />
-            {t("settings.menu.environmentVariables")}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            onSelect={() => {
-              setSection("project");
-              setOpen(true);
-            }}
-          >
-            <FolderCog className="mr-2 h-3.5 w-3.5" />
-            {t("settings.menu.projectSettings")}
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => onOpenManagePlugins()}>
-            <Puzzle className="mr-2 h-3.5 w-3.5" />
-            {t("settings.menu.managePlugins")}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+            )}
+            {showSettingsItem("settings.mapPreferences") && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  setSection("geoEditor");
+                  setOpen(true);
+                }}
+              >
+                <SlidersHorizontal className="me-2 h-3.5 w-3.5" />
+                {t("settings.section.geoEditor")}
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <LayoutPanelTop className="h-3.5 w-3.5" />
+                {t("settings.section.layout")}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="geolibre-layout-submenu w-40 sm:w-72">
+                <DropdownMenuCheckboxItem
+                  checked={desktopSettings.layout.toolbarLabels}
+                  onCheckedChange={(checked: boolean) =>
+                    updateSavedLayoutSettings({ toolbarLabels: checked === true })
+                  }
+                  onSelect={(event: Event) => event.preventDefault()}
+                >
+                  {t("settings.layout.showToolbarLabels")}
+                </DropdownMenuCheckboxItem>
+                <DropdownMenuCheckboxItem
+                  checked={desktopSettings.layout.showProjectInfo}
+                  onCheckedChange={(checked: boolean) =>
+                    updateSavedLayoutSettings({
+                      showProjectInfo: checked === true,
+                    })
+                  }
+                  onSelect={(event: Event) => event.preventDefault()}
+                >
+                  {t("settings.layout.showProjectInfo")}
+                </DropdownMenuCheckboxItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuCheckboxItem
+                  checked={desktopSettings.layout.layerPanelVisible}
+                  onCheckedChange={(checked: boolean) =>
+                    updateSavedLayoutSettings({
+                      layerPanelVisible: checked === true,
+                    })
+                  }
+                  onSelect={(event: Event) => event.preventDefault()}
+                >
+                  {t("settings.layout.showLayersPanel")}
+                </DropdownMenuCheckboxItem>
+                <DropdownMenuCheckboxItem
+                  checked={desktopSettings.layout.stylePanelVisible}
+                  onCheckedChange={(checked: boolean) =>
+                    updateSavedLayoutSettings({
+                      stylePanelVisible: checked === true,
+                    })
+                  }
+                  onSelect={(event: Event) => event.preventDefault()}
+                >
+                  {t("settings.layout.showStylePanel")}
+                </DropdownMenuCheckboxItem>
+                <DropdownMenuCheckboxItem
+                  checked={browserPanelOpen}
+                  onCheckedChange={(checked: boolean) => toggleBrowserPanel(checked === true)}
+                  onSelect={(event: Event) => event.preventDefault()}
+                >
+                  {t("settings.layout.showBrowserPanel")}
+                </DropdownMenuCheckboxItem>
+                <DropdownMenuCheckboxItem
+                  checked={commentsPanelOpen}
+                  onCheckedChange={(checked: boolean) => toggleCommentsPanel(checked === true)}
+                  onSelect={(event: Event) => event.preventDefault()}
+                >
+                  {t("settings.layout.showCommentsPanel")}
+                </DropdownMenuCheckboxItem>
+                <DropdownMenuCheckboxItem
+                  checked={desktopSettings.layout.bottomPanelsUnderMap}
+                  onCheckedChange={(checked: boolean) =>
+                    updateSavedLayoutSettings({
+                      bottomPanelsUnderMap: checked === true,
+                    })
+                  }
+                  onSelect={(event: Event) => event.preventDefault()}
+                >
+                  {t("settings.layout.bottomPanelsUnderMap")}
+                </DropdownMenuCheckboxItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel className="px-2 py-1 text-xs font-medium text-muted-foreground">
+                  {t("settings.layout.touchUi")}
+                </DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  value={desktopSettings.layout.touchUiMode}
+                  onValueChange={(value) =>
+                    updateSavedLayoutSettings({ touchUiMode: value as TouchUiMode })
+                  }
+                >
+                  {TOUCH_UI_MODES.map((mode) => (
+                    <DropdownMenuRadioItem
+                      key={mode}
+                      value={mode}
+                      onSelect={(event: Event) => event.preventDefault()}
+                    >
+                      {t(`settings.layout.touchUiMode.${mode}`)}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() => {
+                    setSection("layout");
+                    setOpen(true);
+                  }}
+                >
+                  {t("settings.menu.layoutSettings")}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel className="px-2 py-1 text-xs font-normal text-muted-foreground">
+                  {t("settings.menu.urlOverrideNote")}
+                </DropdownMenuLabel>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <Palette className="h-3.5 w-3.5" />
+                {t("settings.section.appearance")}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-56">
+                <DropdownMenuLabel className="px-2 py-1 text-xs font-normal text-muted-foreground">
+                  {t("settings.appearance.accentColor")}
+                </DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  value={desktopSettings.theme.scheme}
+                  onValueChange={(value: string) => updateSavedThemeScheme(value as ThemeScheme)}
+                >
+                  {THEME_SCHEMES.map((scheme) => (
+                    <DropdownMenuRadioItem
+                      key={scheme.id}
+                      value={scheme.id}
+                      onSelect={(event: Event) => event.preventDefault()}
+                    >
+                      <span
+                        aria-hidden
+                        className="me-2 h-3.5 w-3.5 shrink-0 rounded-full border"
+                        style={{ backgroundColor: scheme.swatch }}
+                      />
+                      {t(scheme.labelKey)}
+                    </DropdownMenuRadioItem>
+                  ))}
+                  <DropdownMenuRadioItem
+                    value="custom"
+                    onSelect={() => {
+                      // Selecting "Custom" from the menu would otherwise be a dead
+                      // end, so open the Appearance pane and jump to its color
+                      // picker instead of nesting a third-level menu (#718).
+                      updateSavedThemeScheme("custom");
+                      setSection("appearance");
+                      setOpen(true);
+                      setPendingFocus("accentColor");
+                    }}
+                  >
+                    <span
+                      aria-hidden
+                      className="me-2 h-3.5 w-3.5 shrink-0 rounded-full border"
+                      style={{ backgroundColor: desktopSettings.theme.customColor }}
+                    />
+                    {t("settings.appearance.custom")}
+                  </DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() => {
+                    setSection("appearance");
+                    setOpen(true);
+                  }}
+                >
+                  {t("settings.menu.appearanceSettings")}
+                </DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                {t("settings.section.interface")}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-56">
+                <DropdownMenuLabel className="px-2 py-1 text-xs font-normal text-muted-foreground">
+                  {t("settings.interface.presets")}
+                </DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  value={activeInterfaceProfile(desktopSettings.uiProfile)}
+                  onValueChange={(value: string) => {
+                    // The three presets recompute hidden lists; "custom" opts into
+                    // custom mode while keeping the current lists. EXPERIENCE_LEVELS
+                    // excludes "custom", so this guard keeps any stray value from
+                    // reaching presetHiddenSets. Keep EXPERIENCE_LEVELS in sync with
+                    // the selectable preset entries of INTERFACE_PROFILES.
+                    if ((EXPERIENCE_LEVELS as readonly string[]).includes(value)) {
+                      applySavedExperiencePreset(value as ExperienceLevel);
+                    } else if (value === "custom") {
+                      applySavedCustomProfile();
+                    }
+                  }}
+                >
+                  {INTERFACE_PROFILES.map((option) => (
+                    <DropdownMenuRadioItem
+                      key={option}
+                      value={option}
+                      // "custom" lights up automatically when the user hand-edits
+                      // an item, and is also directly selectable to keep the current
+                      // configuration while switching into custom mode.
+                      disabled={desktopSettings.uiProfile.locked || uiProfileEditingSuspended}
+                      onSelect={(event: Event) => event.preventDefault()}
+                    >
+                      {t(`settings.interface.level.${option}`)}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() => {
+                    setSection("interface");
+                    setOpen(true);
+                  }}
+                >
+                  {t("settings.menu.interfaceSettings")}
+                </DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            {showSettingsItem("settings.geocoding") && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  setSection("geocoding");
+                  setOpen(true);
+                }}
+              >
+                <Locate className="me-2 h-3.5 w-3.5" />
+                {t("settings.menu.geocoding")}
+              </DropdownMenuItem>
+            )}
+            {showSettingsItem("settings.ai") && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  setSection("ai");
+                  setOpen(true);
+                }}
+              >
+                <Bot className="me-2 h-3.5 w-3.5" />
+                {t("settings.menu.ai")}
+              </DropdownMenuItem>
+            )}
+            {showSettingsItem("settings.environment") && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  setSection("environment");
+                  setOpen(true);
+                }}
+              >
+                <Braces className="me-2 h-3.5 w-3.5" />
+                {t("settings.menu.environmentVariables")}
+              </DropdownMenuItem>
+            )}
+            {showSettingsItem("settings.cloudStorage") && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  setSection("cloudStorage");
+                  setOpen(true);
+                }}
+              >
+                <Cloud className="me-2 h-3.5 w-3.5" />
+                {t("settings.menu.cloudStorage")}
+              </DropdownMenuItem>
+            )}
+            {/* Share the same gate as the in-dialog nav/pane so the Store build
+              (and the web build) hide this shortcut too — otherwise it would
+              open the dialog on a fallback section. */}
+            {isSectionVisible("updates") && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  setSection("updates");
+                  setOpen(true);
+                }}
+              >
+                <DownloadCloud className="me-2 h-3.5 w-3.5" />
+                {t("settings.menu.updates")}
+              </DropdownMenuItem>
+            )}
+            {isSectionVisible("startup") && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  setSection("startup");
+                  setOpen(true);
+                }}
+              >
+                <FolderOpen className="me-2 h-3.5 w-3.5" />
+                {t("settings.menu.startupSettings")}
+              </DropdownMenuItem>
+            )}
+            {/* The Mac App Store build has no plugin marketplace (external
+              plugin installs are not allowed there), so its entry point is
+              dropped; composed with the profile gate like the Store build's
+              updates check. */}
+            {!IS_MAS_BUILD && showSettingsItem("settings.managePlugins") && (
+              <DropdownMenuItem onSelect={() => onOpenManagePlugins()}>
+                <Puzzle className="me-2 h-3.5 w-3.5" />
+                {t("settings.menu.managePlugins")}
+              </DropdownMenuItem>
+            )}
+            {showSettingsItem("settings.styleManager") && (
+              <DropdownMenuItem onSelect={() => useAppStore.getState().setStyleManagerOpen(true)}>
+                <Palette className="me-2 h-3.5 w-3.5" />
+                {t("settings.menu.styleManager")}
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent
           className="max-h-[min(88vh,760px)] max-w-3xl"
@@ -651,637 +1051,92 @@ export function SettingsDialog({
             <DialogTitle>{t("settings.title")}</DialogTitle>
             <DialogDescription>{t("settings.description")}</DialogDescription>
           </DialogHeader>
-          <div className="grid min-h-0 grid-cols-1 md:grid-cols-[12rem_1fr]">
-            <nav className="flex gap-1 border-b p-3 md:flex-col md:border-b-0 md:border-r">
-              {SECTION_ITEMS.map(renderSectionButton)}
+          <div className="grid min-h-0 min-w-0 grid-cols-1 md:grid-cols-[12rem_1fr]">
+            <nav className="flex min-w-0 gap-1 overflow-x-auto border-b p-3 md:flex-col md:overflow-x-visible md:border-b-0 md:border-e">
+              {SECTION_ITEMS.filter((item) => isSectionVisible(item.id)).map(renderSectionButton)}
             </nav>
-            <div className="min-h-0 overflow-y-auto p-6">
-              {section === "map" ? (
-                <div className="space-y-5">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <h3 className="text-sm font-semibold">
-                        {t("settings.map.constraintsTitle")}
-                      </h3>
-                      <p className="text-xs text-muted-foreground">
-                        {t("settings.map.constraintsDescription")}
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={resetMapPreferences}
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      {t("common.reset")}
-                    </Button>
-                  </div>
-                  <label className="flex items-center gap-2 text-sm">
-                    <input
-                      className="h-4 w-4"
-                      type="checkbox"
-                      checked={draftPreferences.map.restrictBounds}
-                      onChange={(event) =>
-                        updateMapPreferences({
-                          restrictBounds: event.target.checked,
-                        })
-                      }
-                    />
-                    {t("settings.map.restrictBounds")}
-                  </label>
-                  <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                    {(
-                      [
-                        ["settings.map.west", 0, -180, 180],
-                        ["settings.map.south", 1, -85, 85],
-                        ["settings.map.east", 2, -180, 180],
-                        ["settings.map.north", 3, -85, 85],
-                      ] as const
-                    ).map(([labelKey, index, min, max]) => (
-                      <div key={labelKey} className="space-y-1.5">
-                        <Label htmlFor={`settings-bounds-${index}`}>
-                          {t(labelKey)}
-                        </Label>
-                        <Input
-                          id={`settings-bounds-${index}`}
-                          type="number"
-                          min={min}
-                          max={max}
-                          step="0.000001"
-                          value={draftPreferences.map.bounds[index as number]}
-                          onChange={(event) =>
-                            updateBoundsValue(
-                              index as number,
-                              event.target.valueAsNumber,
-                            )
+            <div className="min-h-0 min-w-0 overflow-y-auto p-6">
+              <SettingsDraftProvider value={draftContext}>
+                {effectiveSection === "language" ? (
+                  <LanguageSection languagePack={languagePack} />
+                ) : null}
+                {effectiveSection === "map" ? (
+                  <MapSection mapControllerRef={mapControllerRef} liveProjection={liveProjection} />
+                ) : null}
+                {effectiveSection === "geoEditor" ? <GeoEditorSection /> : null}
+                {effectiveSection === "layout" ? <LayoutSection /> : null}
+                {effectiveSection === "appearance" ? (
+                  <AppearanceSection
+                    themeMode={themeMode}
+                    onToggleThemeMode={onToggleThemeMode}
+                    customColorInputRef={customColorInputRef}
+                  />
+                ) : null}
+                {effectiveSection === "interface" ? (
+                  <InterfaceSection
+                    profilePlugins={profilePlugins}
+                    reconciling={uiProfileEditingSuspended}
+                  />
+                ) : null}
+                {effectiveSection === "geocoding" ? <GeocodingSection /> : null}
+                {effectiveSection === "ai" ? (
+                  <AiSection
+                    osEnv={osEnv}
+                    editingProfileId={editingProfileId}
+                    setEditingProfileId={setEditingProfileId}
+                    isCreatingProfile={isCreatingProfile}
+                    setIsCreatingProfile={setIsCreatingProfile}
+                    onOpenStartupSettings={
+                      isDesktopRuntime() && isSectionVisible("startup")
+                        ? () => {
+                            setEditingProfileId(null);
+                            setIsCreatingProfile(false);
+                            setSection("startup");
+                            setError(null);
                           }
-                        />
-                      </div>
-                    ))}
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={applyCurrentViewBounds}
-                  >
-                    <Crosshair className="h-3.5 w-3.5" />
-                    {t("settings.map.useCurrentView")}
-                  </Button>
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="settings-min-zoom">
-                        {t("settings.map.minZoom")}
-                      </Label>
-                      <Input
-                        id="settings-min-zoom"
-                        type="number"
-                        min={0}
-                        max={24}
-                        step={0.25}
-                        value={draftPreferences.map.minZoom}
-                        onChange={(event) =>
-                          updateMapPreferences({
-                            minZoom: event.target.valueAsNumber,
-                          })
-                        }
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="settings-max-zoom">
-                        {t("settings.map.maxZoom")}
-                      </Label>
-                      <Input
-                        id="settings-max-zoom"
-                        type="number"
-                        min={0}
-                        max={24}
-                        step={0.25}
-                        value={draftPreferences.map.maxZoom}
-                        onChange={(event) =>
-                          updateMapPreferences({
-                            maxZoom: event.target.valueAsNumber,
-                          })
-                        }
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="settings-max-pitch">
-                        {t("settings.map.maxPitch")}
-                      </Label>
-                      <Input
-                        id="settings-max-pitch"
-                        type="number"
-                        min={0}
-                        max={85}
-                        step={1}
-                        value={draftPreferences.map.maxPitch}
-                        onChange={(event) =>
-                          updateMapPreferences({
-                            maxPitch: event.target.valueAsNumber,
-                          })
-                        }
-                      />
-                    </div>
-                  </div>
-                  <label className="flex items-center gap-2 text-sm">
-                    <input
-                      className="h-4 w-4"
-                      type="checkbox"
-                      checked={draftPreferences.map.renderWorldCopies}
-                      onChange={(event) =>
-                        updateMapPreferences({
-                          renderWorldCopies: event.target.checked,
-                        })
-                      }
-                    />
-                    {t("settings.map.renderWorldCopies")}
-                  </label>
-                </div>
-              ) : null}
-              {section === "layout" ? (
-                <div className="space-y-5">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <h3 className="text-sm font-semibold">
-                        {t("settings.layout.title")}
-                      </h3>
-                      <p className="text-xs text-muted-foreground">
-                        {t("settings.layout.description")}
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={resetLayoutSettings}
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      {t("common.reset")}
-                    </Button>
-                  </div>
-                  <div className="space-y-3">
-                    <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      {t("settings.layout.toolbar")}
-                    </h4>
-                    <label className="flex items-center gap-3 rounded-md border p-3 text-sm">
-                      <input
-                        className="h-4 w-4"
-                        type="checkbox"
-                        checked={draftDesktopSettings.layout.toolbarLabels}
-                        onChange={(event) =>
-                          updateDraftLayoutSettings({
-                            toolbarLabels: event.target.checked,
-                          })
-                        }
-                      />
-                      <Type className="h-4 w-4 text-muted-foreground" />
-                      <span>{t("settings.layout.showToolbarLabels")}</span>
-                    </label>
-                    <label className="flex items-center gap-3 rounded-md border p-3 text-sm">
-                      <input
-                        className="h-4 w-4"
-                        type="checkbox"
-                        checked={draftDesktopSettings.layout.showProjectInfo}
-                        onChange={(event) =>
-                          updateDraftLayoutSettings({
-                            showProjectInfo: event.target.checked,
-                          })
-                        }
-                      />
-                      <FolderCog className="h-4 w-4 text-muted-foreground" />
-                      <span>{t("settings.layout.showProjectInfoToolbar")}</span>
-                    </label>
-                  </div>
-                  <div className="space-y-3">
-                    <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      {t("settings.layout.panels")}
-                    </h4>
-                    <label className="flex items-center gap-3 rounded-md border p-3 text-sm">
-                      <input
-                        className="h-4 w-4"
-                        type="checkbox"
-                        checked={draftDesktopSettings.layout.layerPanelVisible}
-                        onChange={(event) =>
-                          updateDraftLayoutSettings({
-                            layerPanelVisible: event.target.checked,
-                          })
-                        }
-                      />
-                      <PanelLeft className="h-4 w-4 text-muted-foreground" />
-                      <span>{t("settings.layout.showLayersPanel")}</span>
-                    </label>
-                    <label className="flex items-center gap-3 rounded-md border p-3 text-sm">
-                      <input
-                        className="h-4 w-4"
-                        type="checkbox"
-                        checked={draftDesktopSettings.layout.stylePanelVisible}
-                        onChange={(event) =>
-                          updateDraftLayoutSettings({
-                            stylePanelVisible: event.target.checked,
-                          })
-                        }
-                      />
-                      <PanelRight className="h-4 w-4 text-muted-foreground" />
-                      <span>{t("settings.layout.showStylePanel")}</span>
-                    </label>
-                    <label className="flex items-center gap-3 rounded-md border p-3 text-sm">
-                      <input
-                        className="h-4 w-4"
-                        type="checkbox"
-                        checked={
-                          draftDesktopSettings.layout.attributePanelVisible
-                        }
-                        onChange={(event) =>
-                          updateDraftLayoutSettings({
-                            attributePanelVisible: event.target.checked,
-                          })
-                        }
-                      />
-                      <TableProperties className="h-4 w-4 text-muted-foreground" />
-                      <span>{t("settings.layout.showAttributePanel")}</span>
-                    </label>
-                  </div>
-                  <div className="rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
-                    {t("settings.layout.urlParamsNote")}
-                  </div>
-                </div>
-              ) : null}
-              {section === "geocoding" ? (
-                <div className="space-y-5">
-                  <div className="space-y-1">
-                    <h3 className="text-sm font-semibold">
-                      {t("settings.geocoding.title")}
-                    </h3>
-                    <p className="text-xs text-muted-foreground">
-                      {t("settings.geocoding.description")}
-                    </p>
-                  </div>
-                  {(() => {
-                    const provider = getGeocodingProvider(
-                      draftPreferences.geocoding.providerId,
-                    );
-                    const apiKeyId = `geocoding-api-key-${provider.id}`;
-                    const apiKeyRevealed = revealedValueIds.has(apiKeyId);
-                    return (
-                      <div className="space-y-4">
-                        <div className="space-y-1.5">
-                          <Label className="text-xs">
-                            {t("settings.geocoding.provider")}
-                          </Label>
-                          <Select
-                            value={provider.id}
-                            onChange={(event) =>
-                              updateGeocoding({
-                                providerId: event.target.value,
-                              })
-                            }
-                          >
-                            {GEOCODING_PROVIDERS.map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.label}
-                              </option>
-                            ))}
-                          </Select>
-                          <p className="text-xs text-muted-foreground">
-                            {provider.requiresApiKey
-                              ? t("settings.geocoding.requiresKey")
-                              : provider.acceptsApiKey
-                                ? t("settings.geocoding.optionalKey")
-                                : t("settings.geocoding.noKey")}
-                          </p>
-                          {provider.browserCorsRestricted ? (
-                            <p className="text-xs text-amber-600 dark:text-amber-500">
-                              {t("settings.geocoding.corsNote")}
-                            </p>
-                          ) : null}
-                        </div>
-
-                        {provider.acceptsApiKey ? (
-                          <div className="space-y-1.5">
-                            <Label className="text-xs" htmlFor="geocoding-key">
-                              {t("settings.geocoding.apiKey")}
-                            </Label>
-                            <div className="flex items-center gap-2">
-                              <Input
-                                id="geocoding-key"
-                                type={apiKeyRevealed ? "text" : "password"}
-                                autoComplete="off"
-                                spellCheck={false}
-                                value={
-                                  draftPreferences.geocoding.apiKeys[
-                                    provider.id
-                                  ] ?? ""
-                                }
-                                onChange={(event) =>
-                                  updateGeocodingApiKey(
-                                    provider.id,
-                                    event.target.value,
-                                  )
-                                }
-                                placeholder={t(
-                                  "settings.geocoding.apiKeyPlaceholder",
-                                )}
-                              />
-                              <Button
-                                type="button"
-                                size="icon"
-                                variant="ghost"
-                                onClick={() => toggleValueVisibility(apiKeyId)}
-                                aria-label={t("settings.geocoding.toggleApiKey")}
-                              >
-                                {apiKeyRevealed ? (
-                                  <EyeOff className="h-3.5 w-3.5" />
-                                ) : (
-                                  <Eye className="h-3.5 w-3.5" />
-                                )}
-                              </Button>
-                            </div>
-                            <p className="text-xs text-amber-600 dark:text-amber-500">
-                              {t("settings.geocoding.secretsWarning")}
-                            </p>
-                          </div>
-                        ) : null}
-
-                        <div className="space-y-1.5">
-                          <Label
-                            className="text-xs"
-                            htmlFor="geocoding-forward"
-                          >
-                            {t("settings.geocoding.forwardEndpoint")}
-                          </Label>
-                          <Input
-                            id="geocoding-forward"
-                            value={
-                              draftPreferences.geocoding.forwardEndpoint ?? ""
-                            }
-                            onChange={(event) =>
-                              updateGeocoding({
-                                forwardEndpoint: event.target.value,
-                              })
-                            }
-                            placeholder={provider.defaultForwardEndpoint}
-                          />
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <Label
-                            className="text-xs"
-                            htmlFor="geocoding-reverse"
-                          >
-                            {t("settings.geocoding.reverseEndpoint")}
-                          </Label>
-                          <Input
-                            id="geocoding-reverse"
-                            value={
-                              draftPreferences.geocoding.reverseEndpoint ?? ""
-                            }
-                            onChange={(event) =>
-                              updateGeocoding({
-                                reverseEndpoint: event.target.value,
-                              })
-                            }
-                            placeholder={provider.defaultReverseEndpoint}
-                          />
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <Label className="text-xs" htmlFor="geocoding-email">
-                            {t("settings.geocoding.email")}
-                          </Label>
-                          <Input
-                            id="geocoding-email"
-                            type="email"
-                            value={draftPreferences.geocoding.email ?? ""}
-                            onChange={(event) =>
-                              updateGeocoding({ email: event.target.value })
-                            }
-                            placeholder={t(
-                              "settings.geocoding.emailPlaceholder",
-                            )}
-                          />
-                          <p className="text-xs text-muted-foreground">
-                            {t("settings.geocoding.emailHint")}
-                          </p>
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </div>
-              ) : null}
-              {section === "environment" ? (
-                <div className="space-y-5">
-                  <div className="space-y-2">
-                    <h3 className="text-sm font-semibold">
-                      {t("settings.env.tokenTitle")}
-                    </h3>
-                    <p className="text-xs text-muted-foreground">
-                      <Trans
-                        i18nKey="settings.env.tokenDescription"
-                        components={{
-                          tokenLink: (
-                            <a
-                              className="underline"
-                              href="https://share.geolibre.app/settings"
-                              target="_blank"
-                              rel="noreferrer noopener"
-                            />
-                          ),
-                        }}
-                      />
-                    </p>
-                    <Input
-                      aria-label={t("settings.env.tokenTitle")}
-                      type="password"
-                      autoComplete="new-password"
-                      placeholder={t("settings.env.tokenPlaceholder")}
-                      value={draftDesktopSettings.shareToken}
-                      onChange={(event) => updateShareToken(event.target.value)}
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      {t("settings.env.tokenStorageNote")}
-                    </p>
-                  </div>
-                  <div className="flex items-center justify-between gap-3 border-t pt-5">
-                    <div>
-                      <h3 className="text-sm font-semibold">
-                        {t("settings.env.variablesTitle")}
-                      </h3>
-                      <p className="text-xs text-muted-foreground">
-                        {t("settings.env.variablesCount", {
-                          count: enabledVariableCount,
-                        })}
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={addEnvironmentVariable}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      {t("common.add")}
-                    </Button>
-                  </div>
-                  <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
-                    <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span>{t("settings.env.secretsWarning")}</span>
-                  </div>
-                  {draftPreferences.environmentVariables.length === 0 ? (
-                    <div className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
-                      {t("settings.env.empty")}
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {draftPreferences.environmentVariables.map(
-                        (variable, index) => {
-                          const variableName =
-                            variable.key ||
-                            t("settings.env.variableFallback");
-                          return (
-                          <div
-                            key={variable.id}
-                            className="grid grid-cols-[1.25rem_minmax(7rem,1fr)_minmax(7rem,1fr)_2rem_2rem] items-center gap-2"
-                          >
-                            <input
-                              aria-label={t("settings.env.enableAria", {
-                                name: variableName,
-                              })}
-                              className="h-4 w-4"
-                              type="checkbox"
-                              checked={variable.enabled}
-                              onChange={(event) =>
-                                updateEnvironmentVariable(index, {
-                                  enabled: event.target.checked,
-                                })
-                              }
-                            />
-                            <Input
-                              aria-label={t("settings.env.nameAria")}
-                              placeholder={t("settings.env.namePlaceholder")}
-                              value={variable.key}
-                              onChange={(event) =>
-                                updateEnvironmentVariable(index, {
-                                  key: event.target.value,
-                                })
-                              }
-                            />
-                            <Input
-                              aria-label={t("settings.env.valueAria")}
-                              placeholder={t("settings.env.valuePlaceholder")}
-                              type={
-                                revealedValueIds.has(variable.id)
-                                  ? "text"
-                                  : "password"
-                              }
-                              autoComplete="off"
-                              value={variable.value}
-                              onChange={(event) =>
-                                updateEnvironmentVariable(index, {
-                                  value: event.target.value,
-                                })
-                              }
-                            />
-                            <Button
-                              aria-label={
-                                revealedValueIds.has(variable.id)
-                                  ? t("settings.env.hideValueAria", {
-                                      name: variableName,
-                                    })
-                                  : t("settings.env.showValueAria", {
-                                      name: variableName,
-                                    })
-                              }
-                              className="h-8 w-8"
-                              type="button"
-                              size="icon"
-                              variant="ghost"
-                              onClick={() => toggleValueVisibility(variable.id)}
-                            >
-                              {revealedValueIds.has(variable.id) ? (
-                                <EyeOff className="h-3.5 w-3.5" />
-                              ) : (
-                                <Eye className="h-3.5 w-3.5" />
-                              )}
-                            </Button>
-                            <Button
-                              aria-label={t("settings.env.removeAria", {
-                                name: variableName,
-                              })}
-                              className="h-8 w-8"
-                              type="button"
-                              size="icon"
-                              variant="ghost"
-                              onClick={() => removeEnvironmentVariable(index)}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                          );
-                        },
-                      )}
-                    </div>
-                  )}
-                </div>
-              ) : null}
-              {section === "project" ? (
-                <div className="space-y-5">
-                  <div>
-                    <h3 className="text-sm font-semibold">
-                      {t("settings.project.title")}
-                    </h3>
-                    <p className="text-xs text-muted-foreground">
-                      {t("settings.project.description")}
-                    </p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="settings-project-name">
-                      {t("settings.project.name")}
-                    </Label>
-                    <Input
-                      id="settings-project-name"
-                      value={draftProjectName}
-                      onChange={(event) =>
-                        setDraftProjectName(event.target.value)
-                      }
-                    />
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-1.5">
-                      <Label>{t("settings.project.file")}</Label>
-                      <div className="min-h-9 truncate rounded-md border bg-muted px-3 py-2 text-sm text-muted-foreground">
-                        {projectPath ?? t("settings.project.notSaved")}
-                      </div>
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label>{t("settings.project.format")}</Label>
-                      <div className="min-h-9 rounded-md border bg-muted px-3 py-2 text-sm text-muted-foreground">
-                        {PROJECT_VERSION}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              ) : null}
+                        : undefined
+                    }
+                  />
+                ) : null}
+                {effectiveSection === "cloudStorage" ? <CloudStorageSettingsSection /> : null}
+                {effectiveSection === "environment" ? (
+                  <EnvironmentSection
+                    shareTokenInputRef={shareTokenInputRef}
+                    cesiumTokenInputRef={cesiumTokenInputRef}
+                    mapboxTokenInputRef={mapboxTokenInputRef}
+                    arcgisKeyInputRef={arcgisKeyInputRef}
+                  />
+                ) : null}
+                {effectiveSection === "startup" ? (
+                  <StartupSection mapControllerRef={mapControllerRef} />
+                ) : null}
+                {effectiveSection === "updates" ? <UpdatesSection /> : null}
+              </SettingsDraftProvider>
             </div>
           </div>
           {error ? (
-            <div className="border-t px-6 py-2 text-sm text-destructive">
-              {error}
-            </div>
+            <div className="border-t px-6 py-2 text-sm text-destructive">{error}</div>
           ) : null}
-          <div className="flex justify-end gap-2 border-t px-6 py-4">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setOpen(false)}
-            >
-              {t("common.cancel")}
-            </Button>
-            <Button type="button" onClick={saveSettings}>
-              {t("settings.saveButton")}
-            </Button>
-          </div>
+          {effectiveSection === "language" ? (
+            <div className="flex justify-end border-t px-6 py-4">
+              <Button type="button" onClick={() => setOpen(false)}>
+                {t("common.close")}
+              </Button>
+            </div>
+          ) : effectiveSection === "ai" && (editingProfileId || isCreatingProfile) ? (
+            <div className="border-t px-6 py-4 text-center text-xs text-muted-foreground">
+              {t("settings.ai.profileEditSaveHint")}
+            </div>
+          ) : (
+            <div className="flex justify-end gap-2 border-t px-6 py-4">
+              <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+                {t("common.cancel")}
+              </Button>
+              <Button type="button" onClick={saveSettings}>
+                {t("settings.saveButton")}
+              </Button>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </>

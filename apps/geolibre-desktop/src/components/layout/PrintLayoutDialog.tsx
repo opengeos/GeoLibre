@@ -1,95 +1,76 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { DEFAULT_LEGEND_CONFIG, useAppStore } from "@geolibre/core";
-import type { MapController } from "@geolibre/map";
+import { useAppStore, useLayersWhen } from "@geolibre/core";
+import type { MapEngine } from "@geolibre/map";
 import {
-  Button,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
-  Input,
-  Label,
-  Select,
   Separator,
 } from "@geolibre/ui";
+import type { LayoutOptions } from "../../lib/print-layout";
+import { canGeoreferencePrint } from "../../lib/print-layout-export";
+import { substituteAtlasTokens } from "../../lib/print-atlas";
+import { useMapCapabilities } from "../../hooks/useMapCapabilities";
 import {
-  ArrowDown,
-  ArrowUp,
-  Eye,
-  EyeOff,
-  FileImage,
-  FileText,
-  RefreshCw,
-  RotateCcw,
-} from "lucide-react";
+  CONTROLS_MAX_WIDTH,
+  CONTROLS_MIN_WIDTH,
+  createPrintLayoutState,
+  printLayoutReducer,
+} from "./print-layout/state";
+import { useDialogResize } from "./print-layout/useDialogResize";
+import { useLegendModel } from "./print-layout/useLegendModel";
+import { useMapCapture } from "./print-layout/useMapCapture";
+import { useLayoutOptions } from "./print-layout/useLayoutOptions";
+import { useAtlasSeries } from "./print-layout/useAtlasSeries";
+import { useDataBlocks } from "./print-layout/useDataBlocks";
 import {
-  drawLayout,
-  pageDimensionsMm,
-  PAPER_SIZES,
-  type LayoutOptions,
-  type Orientation,
-  type PaperSizeId,
-} from "../../lib/print-layout";
-import {
-  applyLegendConfig,
-  buildLegend,
-  captureMapImage,
-  exportLayoutPdf,
-  exportLayoutPng,
-  legendEditorRows,
-  reorderLegendEntry,
-  setLegendItemLabel,
-  toggleLegendItemHidden,
-  type CapturedMap,
-} from "../../lib/print-layout-export";
+  useAtlasAutoDrive,
+  useAtlasCapture,
+  useLayerSelectionDefaults,
+} from "./print-layout/useAtlasDrive";
+import { useScaleControl } from "./print-layout/useScaleControl";
+import { useExtentDrawing } from "./print-layout/useExtentDrawing";
+import { usePreviewCanvas } from "./print-layout/usePreviewCanvas";
+import { useInsetMap } from "./print-layout/useInsetMap";
+import { useExportActions } from "./print-layout/useExportActions";
+import { TitleEditor } from "./print-layout/TitleEditor";
+import { PageEditor } from "./print-layout/PageEditor";
+import { MapFrameEditor } from "./print-layout/MapFrameEditor";
+import { MapScaleEditor } from "./print-layout/MapScaleEditor";
+import { PrintExtentEditor } from "./print-layout/PrintExtentEditor";
+import { AtlasEditor } from "./print-layout/AtlasEditor";
+import { ElementToggles } from "./print-layout/ElementToggles";
+import { CustomLegendEditor } from "./print-layout/CustomLegendEditor";
+import { ColorbarEditor } from "./print-layout/ColorbarEditor";
+import { DataTableEditor } from "./print-layout/DataTableEditor";
+import { DataChartEditor } from "./print-layout/DataChartEditor";
+import { FooterEditor } from "./print-layout/FooterEditor";
+import { PageBorderEditor } from "./print-layout/PageBorderEditor";
+import { InfoBlockEditor } from "./print-layout/InfoBlockEditor";
+import { LegendEditor } from "./print-layout/LegendEditor";
+import { InsetMapEditor } from "./print-layout/InsetMapEditor";
+import { MapGridEditor } from "./print-layout/MapGridEditor";
+import { PreviewPane } from "./print-layout/PreviewPane";
+import { ExportActions } from "./print-layout/ExportActions";
 
 interface PrintLayoutDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  mapControllerRef: React.RefObject<MapController | null>;
-}
-
-const PREVIEW_LONG_EDGE = 560;
-
-function sanitizeFilename(name: string): string {
-  // Keep letters and digits from any script (\p{L}\p{N}) so non-Latin project
-  // names are not stripped to the fallback.
-  const cleaned = name
-    .trim()
-    .replace(/[^\p{L}\p{N} _-]+/gu, "")
-    .replace(/\s+/g, "-");
-  return cleaned || "map-layout";
-}
-
-interface ToggleFieldProps {
-  id: string;
-  label: string;
-  checked: boolean;
-  onChange: (next: boolean) => void;
-}
-
-/** A labelled checkbox row for toggling a map element on or off. */
-function ToggleField({ id, label, checked, onChange }: ToggleFieldProps) {
-  return (
-    <label htmlFor={id} className="flex cursor-pointer items-center gap-2 text-sm">
-      <input
-        id={id}
-        type="checkbox"
-        className="h-4 w-4 accent-primary"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-      />
-      {label}
-    </label>
-  );
+  mapControllerRef: React.RefObject<MapEngine | null>;
 }
 
 /**
  * Print Layout composer dialog: captures the current map view and composes it
  * with a title, legend, scale bar, north arrow, and footer onto a chosen paper
- * size, then exports the result to PNG or PDF.
+ * or screen size, then exports the result to PNG, PDF, or SVG.
+ *
+ * The composer's state lives in one reducer (`print-layout/state.ts`); each
+ * page element has its own editor under `print-layout/`, and the map-side
+ * work (capture, atlas drive, scale, extent drawing, export) lives in hooks
+ * there too. This component wires them together.
  */
 export function PrintLayoutDialog({
   open,
@@ -97,450 +78,416 @@ export function PrintLayoutDialog({
   mapControllerRef,
 }: PrintLayoutDialogProps) {
   const { t } = useTranslation();
-  const layers = useAppStore((s) => s.layers);
+  // Layers are only read while the dialog is open; it stays mounted closed (to
+  // keep the layout being composed) without re-rendering on layer edits.
+  const layers = useLayersWhen(open);
   const projectName = useAppStore((s) => s.projectName);
   const legendConfig = useAppStore((s) => s.legend);
   const setLegendConfig = useAppStore((s) => s.setLegend);
-
-  const [title, setTitle] = useState("");
-  const [subtitle, setSubtitle] = useState("");
-  const [paperSize, setPaperSize] = useState<PaperSizeId>("a4");
-  const [orientation, setOrientation] = useState<Orientation>("landscape");
-  const [showTitle, setShowTitle] = useState(true);
-  const [showLegend, setShowLegend] = useState(true);
-  const [showScaleBar, setShowScaleBar] = useState(true);
-  const [showNorthArrow, setShowNorthArrow] = useState(true);
-  const [showFooter, setShowFooter] = useState(true);
-  const [footerText, setFooterText] = useState("");
-  const [captured, setCaptured] = useState<CapturedMap | null>(null);
-  const [exporting, setExporting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const previewRef = useRef<HTMLCanvasElement | null>(null);
-  const wasOpenRef = useRef(false);
-
-  const baseLegend = useMemo(() => buildLegend(layers), [layers]);
-  const legend = useMemo(
-    () => applyLegendConfig(baseLegend, legendConfig),
-    [baseLegend, legendConfig],
+  // Follow the map's scale-bar unit preference so the printed bar matches the
+  // on-screen one (metric / imperial / nautical).
+  const scaleUnit = useAppStore((s) => s.preferences.map.scaleUnit);
+  // The project's zoom limits. An engine without a MapLibre map exposes none of
+  // its own, but `applyMapPreferences` feeds it these (clamped to [0, 24], the
+  // range every engine accepts), so they are what its camera can reach.
+  const prefMinZoom = useAppStore((s) => s.preferences.map.minZoom);
+  const prefMaxZoom = useAppStore((s) => s.preferences.map.maxZoom);
+  const setPrintLayout = useAppStore((s) => s.setPrintLayout);
+  // The composer's settings belong to the project, so the controls start from
+  // what it was saved with. Read once per mount: the dialog is remounted on
+  // every project load (see the `key` at its render site), which is what makes
+  // an opened project's layout reach these controls instead of the previous
+  // project's (GeoLibre discussion #1992).
+  const [state, dispatch] = useReducer(printLayoutReducer, undefined, () =>
+    createPrintLayoutState(useAppStore.getState().printLayout),
   );
-  const editorRows = useMemo(
-    () => legendEditorRows(baseLegend, legendConfig),
-    [baseLegend, legendConfig],
-  );
-  const entryIdsInOrder = useMemo(
-    () =>
-      editorRows.filter((r) => r.kind === "entry").map((r) => r.layerId),
-    [editorRows],
-  );
+  const { layout, captured, mapFit, atlasBusy, exporting } = state;
+  const { captureMode, extentBbox } = layout;
 
-  const moveEntry = useCallback(
-    (layerId: string, direction: "up" | "down") => {
-      setLegendConfig(
-        reorderLegendEntry(legendConfig, entryIdsInOrder, layerId, direction),
-      );
-    },
-    [legendConfig, entryIdsInOrder, setLegendConfig],
+  // Atlas / map series: one page per coverage-layer feature (GH #1291).
+  const renderer = useAppStore((s) => s.primaryRenderer);
+  // Atlas drives the live camera of a flat map (print-atlas-camera): a Style
+  // Spec map's own (a MapLibre or Mapbox globe included), or the engine's on
+  // a flat ArcGIS view; the ArcGIS SceneView and the Cesium globe have none.
+  const mapCapabilities = useMapCapabilities(mapControllerRef);
+  const projection = useAppStore((s) => s.preferences.map.projection);
+  const atlasRendererSupported =
+    mapCapabilities.flatProjection && (mapCapabilities.styleSpec || projection !== "globe");
+  const atlasEnabled = layout.atlasEnabled && atlasRendererSupported;
+  // Mirror of atlasActive (derived further down) for the dialog-open effect,
+  // which is declared before those derivations exist.
+  const atlasActiveRef = useRef(false);
+
+  const { dialogRef, resizeCleanupRef, startDialogResize, startSplitterResize } = useDialogResize(
+    dispatch,
+    state.controlsWidth,
   );
+  const { legend, editorRows, markerIcons, entryIdsInOrder, moveEntry } = useLegendModel(
+    layers,
+    legendConfig,
+    setLegendConfig,
+    t,
+  );
+  const capture = useMapCapture({
+    open,
+    mapControllerRef,
+    captureMode,
+    extentBbox,
+    dispatch,
+    atlasActiveRef,
+    resizeCleanupRef,
+    t,
+  });
+  const { recapture, showEnginePreview } = capture;
 
-  const recapture = useCallback(() => {
-    const map = mapControllerRef.current?.getMap();
-    if (!map) {
-      setError("Map is not ready yet. Try again in a moment.");
-      setCaptured(null);
-      return;
-    }
-    try {
-      setCaptured(captureMapImage(map));
-      setError(null);
-    } catch {
-      setError("Could not capture the map image.");
-      setCaptured(null);
-    }
-  }, [mapControllerRef]);
-
-  // Capture the map and seed defaults only on the closed -> open transition, so
-  // a background project-name change while the dialog is open does not replace
-  // the snapshot the user is composing.
+  // Push composer edits into the project so Save writes them and reopening the
+  // project restores them. `layout` is the project's `PrintLayoutConfig` as-is,
+  // and `setPrintLayout` ignores a config equal to the one already stored, so
+  // this effect's first run (which replays exactly what the controls were
+  // seeded with) does not mark the project dirty.
   useEffect(() => {
-    if (open && !wasOpenRef.current) {
-      setError(null);
-      setTitle((prev) => prev || (projectName ?? "").trim());
-      setFooterText(
-        (prev) =>
-          prev || `Created with GeoLibre · ${new Date().toLocaleDateString()}`,
-      );
-      recapture();
-    }
-    wasOpenRef.current = open;
-  }, [open, projectName, recapture]);
+    setPrintLayout(layout);
+  }, [layout, setPrintLayout]);
 
+  const {
+    options: baseOptions,
+    isMmPage,
+    currentRatio,
+  } = useLayoutOptions({
+    layout,
+    projectName,
+    scaleUnit,
+    legend,
+    legendConfig,
+    markerIcons,
+    captured,
+    mapFit,
+    t,
+  });
+
+  // ---- Atlas (map series) derivations (GH #1291) ----
+  const atlas = useAtlasSeries({
+    open,
+    layers,
+    layout,
+    atlasEnabled,
+    atlasIndex: state.atlasIndex,
+    mapControllerRef,
+  });
+  const { atlasActive, atlasTokenCtx, clampedAtlasIndex } = atlas;
+  atlasActiveRef.current = atlasActive;
+
+  // ---- Data blocks: attribute table + chart on the page (GH #1324) ----
+  const blocks = useDataBlocks({
+    layout,
+    atlas,
+    atlasEnabled,
+    atlasViewBounds: state.atlasViewBounds,
+    t,
+  });
+  const { displayDataBlocks } = blocks;
+
+  // Options with this page's atlas tokens resolved, fed to the preview, the
+  // clipboard copy, and the single-page exports; the inputs keep the raw
+  // template so the tokens stay editable.
+  const resolvedOptions = useMemo<LayoutOptions>(() => {
+    const withBlocks = { ...baseOptions, ...displayDataBlocks };
+    return atlasTokenCtx
+      ? {
+          ...withBlocks,
+          title: substituteAtlasTokens(baseOptions.title, atlasTokenCtx),
+          subtitle: substituteAtlasTokens(baseOptions.subtitle, atlasTokenCtx),
+          footerText: substituteAtlasTokens(baseOptions.footerText, atlasTokenCtx),
+        }
+      : withBlocks;
+  }, [baseOptions, displayDataBlocks, atlasTokenCtx]);
+  const insetState = useInsetMap(open, layout, resolvedOptions, captured);
+  const { inset } = insetState;
+  const displayOptions = useMemo<LayoutOptions>(
+    () => (inset ? { ...resolvedOptions, inset } : resolvedOptions),
+    [resolvedOptions, inset],
+  );
   const options = useMemo<LayoutOptions>(
-    () => ({
-      title,
-      subtitle,
-      paperSize,
-      orientation,
-      showTitle,
-      showLegend,
-      showScaleBar,
-      showNorthArrow,
-      showFooter,
-      footerText,
-      legend,
-      legendTitle: legendConfig.title,
-      legendGroupByLayer: legendConfig.groupByLayer,
-      metersPerPixel: captured?.metersPerPixel ?? 0,
-      bearingDeg: captured?.bearingDeg ?? 0,
-      mapImage: captured?.image ?? null,
-      mapImageWidth: captured?.width ?? 0,
-      mapImageHeight: captured?.height ?? 0,
-    }),
-    [
-      title,
-      subtitle,
-      paperSize,
-      orientation,
-      showTitle,
-      showLegend,
-      showScaleBar,
-      showNorthArrow,
-      showFooter,
-      footerText,
-      legend,
-      legendConfig,
-      captured,
-    ],
+    () => (inset ? { ...baseOptions, inset } : baseOptions),
+    [baseOptions, inset],
   );
 
-  // Redraw the preview whenever the layout options change.
-  useEffect(() => {
-    if (!open) return;
-    const canvas = previewRef.current;
-    if (!canvas) return;
-    const { widthMm, heightMm } = pageDimensionsMm(
-      options.paperSize,
-      options.orientation,
-    );
-    const aspect = widthMm / heightMm;
-    const pw = aspect >= 1 ? PREVIEW_LONG_EDGE : Math.round(PREVIEW_LONG_EDGE * aspect);
-    const ph = aspect >= 1 ? Math.round(PREVIEW_LONG_EDGE / aspect) : PREVIEW_LONG_EDGE;
-    canvas.width = pw;
-    canvas.height = ph;
-    drawLayout(canvas, options);
-  }, [open, options]);
+  const canGeoPdf = useMemo(() => canGeoreferencePrint(options), [options]);
+  const { captureAtlasPage, goToAtlasPage, goToAtlasPageRef } = useAtlasCapture({
+    mapControllerRef,
+    layout,
+    atlas,
+    atlasBusy,
+    options,
+    showEnginePreview,
+    wasOpenRef: capture.wasOpenRef,
+    dispatch,
+    t,
+  });
+  useLayerSelectionDefaults({
+    open,
+    layout,
+    atlasEnabled,
+    atlasLayers: atlas.atlasLayers,
+    dispatch,
+  });
+  useAtlasAutoDrive({
+    open,
+    layout,
+    atlasEnabled,
+    atlas,
+    atlasIndex: state.atlasIndex,
+    isMmPage,
+    goToAtlasPageRef,
+    dispatch,
+  });
 
-  const handleExport = async (kind: "png" | "pdf") => {
-    if (!captured) {
-      setError("Capture the map before exporting.");
-      return;
-    }
-    setExporting(true);
-    setError(null);
-    try {
-      const base = sanitizeFilename(title || projectName || "map-layout");
-      if (kind === "png") {
-        await exportLayoutPng(options, `${base}.png`);
-      } else {
-        await exportLayoutPdf(options, `${base}.pdf`);
-      }
-    } catch {
-      setError(`Failed to export ${kind.toUpperCase()}.`);
-    } finally {
-      setExporting(false);
-    }
-  };
+  // A drawn extent fixes the ground area, so zooming would not reach the
+  // requested denominator (it changes the crop size inversely); only allow
+  // manual scale entry in viewport mode.
+  const scaleEditable = Boolean(captured) && captureMode !== "extent";
+  const { applyScale, scaleFocusedRef } = useScaleControl({
+    mapControllerRef,
+    captureMode,
+    currentRatio,
+    prefMinZoom,
+    prefMaxZoom,
+    recapture,
+    idleRecaptureRef: capture.idleRecaptureRef,
+    idleFallbackRef: capture.idleFallbackRef,
+    dispatch,
+    t,
+  });
+  const { handleDrawExtent, handleClearExtent, setMode } = useExtentDrawing({
+    mapControllerRef,
+    options,
+    onOpenChange,
+    recapture,
+    captureMode,
+    extentBbox,
+    showEnginePreview,
+    enginePreviewRef: capture.enginePreviewRef,
+    drawingRef: capture.drawingRef,
+    drawAbortRef: capture.drawAbortRef,
+    dispatch,
+  });
+  const { previewRef, previewBoxRef, arrangeFrame } = usePreviewCanvas(open, displayOptions);
+  const actions = useExportActions({
+    insetReady: insetState.ready,
+    layout,
+    projectName,
+    captured,
+    exporting,
+    atlasBusy,
+    options,
+    displayOptions,
+    atlas,
+    blocks,
+    captureAtlasPage,
+    copiedTimeoutRef: capture.copiedTimeoutRef,
+    onOpenChange,
+    dispatch,
+    t,
+  });
 
+  const { dialogSize, controlsWidth } = state;
+  const editorProps = { layout, dispatch };
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-5xl">
+    <Dialog open={open} onOpenChange={actions.handleDialogOpenChange}>
+      <DialogContent
+        ref={dialogRef}
+        className="max-w-5xl"
+        style={
+          dialogSize
+            ? {
+                width: dialogSize.width,
+                height: dialogSize.height,
+                maxWidth: "none",
+              }
+            : undefined
+        }
+        bodyClassName={
+          dialogSize ? "flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-4 sm:p-6" : undefined
+        }
+        resizeHandle={
+          <div
+            role="separator"
+            aria-label={t("printLayout.resizeDialog")}
+            onPointerDown={startDialogResize}
+            // eslint-disable-next-line local/no-physical-tailwind -- the resize grip's drag math and cursor are physical (bottom-right).
+            className="absolute bottom-0 right-0 z-10 hidden h-5 w-5 cursor-nwse-resize touch-none select-none text-muted-foreground hover:text-foreground md:block"
+            title={t("printLayout.resizeDialog")}
+          >
+            <svg viewBox="0 0 16 16" className="h-full w-full" aria-hidden="true">
+              <path
+                d="M11 15L15 11M6 15L15 6"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              />
+            </svg>
+          </div>
+        }
+      >
         <DialogHeader>
-          <DialogTitle>Print Layout</DialogTitle>
-          <DialogDescription>
-            Compose a print-ready map with a title, legend, scale bar, and north
-            arrow, then export it to PNG or PDF.
-          </DialogDescription>
+          <DialogTitle>{t("printLayout.title")}</DialogTitle>
+          <DialogDescription>{t("printLayout.description")}</DialogDescription>
         </DialogHeader>
 
-        <div className="grid gap-6 md:grid-cols-[320px_1fr]">
+        <div
+          className={`grid min-h-0 grid-cols-1 gap-6 md:gap-2 md:[grid-template-columns:var(--pl-cols)] ${
+            dialogSize ? "flex-1" : ""
+          }`}
+          style={
+            {
+              "--pl-cols": `${controlsWidth}px 10px minmax(0,1fr)`,
+            } as React.CSSProperties
+          }
+        >
           {/* Controls */}
-          <div className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="layout-title">Title</Label>
-              <Input
-                id="layout-title"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Map title"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="layout-subtitle">Subtitle</Label>
-              <Input
-                id="layout-subtitle"
-                value={subtitle}
-                onChange={(e) => setSubtitle(e.target.value)}
-                placeholder="Optional subtitle"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="layout-paper">Paper size</Label>
-                <Select
-                  id="layout-paper"
-                  value={paperSize}
-                  onChange={(e) => setPaperSize(e.target.value as PaperSizeId)}
-                >
-                  {PAPER_SIZES.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="layout-orientation">Orientation</Label>
-                <Select
-                  id="layout-orientation"
-                  value={orientation}
-                  onChange={(e) =>
-                    setOrientation(e.target.value as Orientation)
-                  }
-                >
-                  <option value="portrait">Portrait</option>
-                  <option value="landscape">Landscape</option>
-                </Select>
-              </div>
-            </div>
+          <div
+            className={`min-w-0 space-y-4 overflow-y-auto pe-1 ${
+              dialogSize ? "h-full" : "max-h-[60vh]"
+            }`}
+          >
+            <TitleEditor {...editorProps} projectName={projectName} />
 
             <Separator />
 
-            <div className="space-y-2">
-              <p className="text-sm font-medium">Map elements</p>
-              <ToggleField
-                id="el-title"
-                label="Title block"
-                checked={showTitle}
-                onChange={setShowTitle}
+            <PageEditor {...editorProps} pageBackgroundDraft={state.pageBackgroundDraft} />
+            <MapFrameEditor {...editorProps} mapBackgroundDraft={state.mapBackgroundDraft} />
+            {isMmPage && (
+              <MapScaleEditor
+                dispatch={dispatch}
+                scaleDraft={state.scaleDraft}
+                scaleNotice={state.scaleNotice}
+                scaleEditable={scaleEditable}
+                currentRatio={currentRatio}
+                scaleFocusedRef={scaleFocusedRef}
+                applyScale={applyScale}
               />
-              <ToggleField
-                id="el-legend"
-                label="Legend"
-                checked={showLegend}
-                onChange={setShowLegend}
-              />
-              <ToggleField
-                id="el-scale"
-                label="Scale bar"
-                checked={showScaleBar}
-                onChange={setShowScaleBar}
-              />
-              <ToggleField
-                id="el-north"
-                label="North arrow"
-                checked={showNorthArrow}
-                onChange={setShowNorthArrow}
-              />
-              <ToggleField
-                id="el-footer"
-                label="Footer"
-                checked={showFooter}
-                onChange={setShowFooter}
-              />
-            </div>
-
-            {showFooter && (
-              <div className="space-y-1.5">
-                <Label htmlFor="layout-footer">Footer text</Label>
-                <Input
-                  id="layout-footer"
-                  value={footerText}
-                  onChange={(e) => setFooterText(e.target.value)}
-                />
-              </div>
             )}
+            <PrintExtentEditor
+              captureMode={captureMode}
+              extentBbox={extentBbox}
+              drawingExtent={state.drawingExtent}
+              renderer={renderer}
+              onDrawExtent={handleDrawExtent}
+              onClearExtent={handleClearExtent}
+              onSetMode={setMode}
+            />
 
-            {showLegend && (
-              <>
-                <Separator />
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <p className="text-sm font-medium">
-                      {t("printLayout.legend.section")}
-                    </p>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() =>
-                        setLegendConfig({ ...DEFAULT_LEGEND_CONFIG })
-                      }
-                    >
-                      <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
-                      {t("common.reset")}
-                    </Button>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="legend-title">
-                      {t("printLayout.legend.titleLabel")}
-                    </Label>
-                    <Input
-                      id="legend-title"
-                      value={legendConfig.title}
-                      placeholder={t("printLayout.legend.defaultTitle")}
-                      onChange={(e) =>
-                        setLegendConfig({
-                          ...legendConfig,
-                          title: e.target.value,
-                        })
-                      }
-                    />
-                  </div>
-                  <ToggleField
-                    id="legend-group"
-                    label={t("printLayout.legend.groupByLayer")}
-                    checked={legendConfig.groupByLayer}
-                    onChange={(next) =>
-                      setLegendConfig({ ...legendConfig, groupByLayer: next })
-                    }
-                  />
+            <Separator />
 
-                  {editorRows.length === 0 ? (
-                    <p className="text-sm text-muted-foreground">
-                      {t("printLayout.legend.empty")}
-                    </p>
-                  ) : (
-                    <div className="max-h-56 space-y-1 overflow-auto rounded-md border p-2">
-                      {editorRows.map((row) => {
-                        const entryIndex = entryIdsInOrder.indexOf(row.layerId);
-                        return (
-                          <div
-                            key={row.key}
-                            className={`flex items-center gap-1.5 ${
-                              row.kind === "class" ? "pl-5" : ""
-                            } ${row.hidden ? "opacity-50" : ""}`}
-                          >
-                            {row.kind === "entry" ? (
-                              <div className="flex flex-col">
-                                <button
-                                  type="button"
-                                  aria-label={t("printLayout.legend.moveUp")}
-                                  className="text-muted-foreground hover:text-foreground disabled:opacity-30"
-                                  disabled={entryIndex <= 0}
-                                  onClick={() => moveEntry(row.layerId, "up")}
-                                >
-                                  <ArrowUp className="h-3 w-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label={t("printLayout.legend.moveDown")}
-                                  className="text-muted-foreground hover:text-foreground disabled:opacity-30"
-                                  disabled={
-                                    entryIndex >= entryIdsInOrder.length - 1
-                                  }
-                                  onClick={() => moveEntry(row.layerId, "down")}
-                                >
-                                  <ArrowDown className="h-3 w-3" />
-                                </button>
-                              </div>
-                            ) : (
-                              <span className="w-3 shrink-0" />
-                            )}
-                            {row.color ? (
-                              <span
-                                className="h-3.5 w-3.5 shrink-0 rounded-sm border"
-                                style={{ backgroundColor: row.color }}
-                              />
-                            ) : (
-                              <span className="w-3.5 shrink-0" />
-                            )}
-                            <Input
-                              className="h-7 flex-1 text-sm"
-                              value={row.label}
-                              placeholder={
-                                row.defaultLabel ||
-                                t("printLayout.legend.labelPlaceholder")
-                              }
-                              onChange={(e) =>
-                                setLegendConfig(
-                                  setLegendItemLabel(
-                                    legendConfig,
-                                    row.key,
-                                    e.target.value,
-                                    row.defaultLabel,
-                                  ),
-                                )
-                              }
-                            />
-                            <button
-                              type="button"
-                              aria-label={
-                                row.hidden
-                                  ? t("printLayout.legend.showEntry")
-                                  : t("printLayout.legend.hideEntry")
-                              }
-                              className="shrink-0 text-muted-foreground hover:text-foreground"
-                              onClick={() =>
-                                setLegendConfig(
-                                  toggleLegendItemHidden(legendConfig, row.key),
-                                )
-                              }
-                            >
-                              {row.hidden ? (
-                                <EyeOff className="h-4 w-4" />
-                              ) : (
-                                <Eye className="h-4 w-4" />
-                              )}
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              </>
+            <AtlasEditor
+              {...editorProps}
+              atlas={atlas}
+              atlasEnabled={atlasEnabled}
+              atlasRendererSupported={atlasRendererSupported}
+              atlasBusy={atlasBusy}
+              atlasScaleNotice={state.atlasScaleNotice}
+              isMmPage={isMmPage}
+            />
+
+            <Separator />
+
+            <ElementToggles {...editorProps} />
+            {layout.showCustomLegend && (
+              <CustomLegendEditor
+                {...editorProps}
+                legendDict={state.legendDict}
+                legendDictError={state.legendDictError}
+              />
+            )}
+            {layout.showColorbar && <ColorbarEditor {...editorProps} />}
+            {layout.showDataTable && (
+              <DataTableEditor
+                {...editorProps}
+                atlasLayers={atlas.atlasLayers}
+                blocks={blocks}
+                atlasEnabled={atlasEnabled}
+              />
+            )}
+            {layout.showDataChart && (
+              <DataChartEditor {...editorProps} atlasLayers={atlas.atlasLayers} blocks={blocks} />
+            )}
+            {layout.showInset && (
+              <InsetMapEditor
+                {...editorProps}
+                hasLocation={Boolean(captured?.georef || captured?.lngLatGrid)}
+                status={insetState}
+              />
+            )}
+            {layout.showGrid && <MapGridEditor {...editorProps} options={baseOptions} />}
+            {layout.showFooter && <FooterEditor {...editorProps} />}
+            {layout.showPageBorder && <PageBorderEditor {...editorProps} />}
+            {layout.showInfoBlock && <InfoBlockEditor {...editorProps} />}
+            {layout.showLegend && (
+              <LegendEditor
+                legendConfig={legendConfig}
+                setLegendConfig={setLegendConfig}
+                editorRows={editorRows}
+                entryIdsInOrder={entryIdsInOrder}
+                markerIcons={markerIcons}
+                moveEntry={moveEntry}
+              />
             )}
           </div>
 
-          {/* Preview */}
-          <div className="flex flex-col items-center justify-start gap-3">
-            <div className="flex w-full items-center justify-between">
-              <span className="text-sm text-muted-foreground">Preview</span>
-              <Button variant="ghost" size="sm" onClick={recapture}>
-                <RefreshCw className="mr-2 h-3.5 w-3.5" />
-                Recapture map
-              </Button>
-            </div>
-            <div className="flex max-h-[420px] w-full items-center justify-center overflow-auto rounded-md border bg-muted/30 p-3">
-              <canvas
-                ref={previewRef}
-                className="max-w-full shadow-md"
-                style={{ imageRendering: "auto" }}
-              />
-            </div>
-            {error && <p className="text-sm text-destructive">{error}</p>}
+          {/* Splitter between the controls and the preview */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t("printLayout.resizeControls")}
+            aria-valuenow={Math.round(controlsWidth)}
+            aria-valuemin={CONTROLS_MIN_WIDTH}
+            aria-valuemax={CONTROLS_MAX_WIDTH}
+            tabIndex={0}
+            className="group relative hidden cursor-col-resize touch-none select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-ring md:block"
+            onPointerDown={startSplitterResize}
+            onKeyDown={(e) => {
+              const step = e.shiftKey ? 32 : 8;
+              if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                dispatch({ type: "nudgeControlsWidth", delta: -step });
+              } else if (e.key === "ArrowRight") {
+                e.preventDefault();
+                dispatch({ type: "nudgeControlsWidth", delta: step });
+              }
+            }}
+          >
+            <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-border transition-colors group-hover:bg-primary" />
           </div>
+
+          <PreviewPane
+            atlas={atlas}
+            atlasBusy={atlasBusy}
+            sized={dialogSize !== null}
+            error={state.error}
+            previewRef={previewRef}
+            previewBoxRef={previewBoxRef}
+            onRecapture={() => {
+              if (atlasActive) void goToAtlasPage(clampedAtlasIndex);
+              else recapture();
+            }}
+            onGoToAtlasPage={goToAtlasPage}
+            arranging={state.arranging}
+            arrangeFrame={arrangeFrame}
+            layout={layout}
+            dispatch={dispatch}
+          />
         </div>
 
-        <div className="flex items-center justify-end gap-2 pt-2">
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            Close
-          </Button>
-          <Button
-            variant="outline"
-            disabled={exporting || !captured}
-            onClick={() => void handleExport("png")}
-          >
-            <FileImage className="mr-2 h-4 w-4" />
-            Export PNG
-          </Button>
-          <Button
-            disabled={exporting || !captured}
-            onClick={() => void handleExport("pdf")}
-          >
-            <FileText className="mr-2 h-4 w-4" />
-            Export PDF
-          </Button>
-        </div>
+        <ExportActions
+          insetReady={insetState.ready}
+          insetNeedsLocation={insetState.unavailable}
+          ui={state}
+          hasCapture={Boolean(captured)}
+          georeferenced={canGeoPdf}
+          atlasEnabled={atlasEnabled}
+          atlas={atlas}
+          actions={actions}
+        />
       </DialogContent>
     </Dialog>
   );

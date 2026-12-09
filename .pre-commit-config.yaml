@@ -1,4 +1,14 @@
 ci:
+  # pre-commit.ci (https://pre-commit.ci) runs the hooks below on every PR and
+  # auto-commits any fixes with the message below. It authenticates via its own
+  # GitHub App, so it works on fork PRs too (unlike a GITHUB_TOKEN workflow,
+  # which is read-only on fork PRs and cannot push back). It does NOT run on
+  # push to main, so auto-formatted commits never bypass PR review.
+  # `npm-build` and `eslint` are skipped: they need the full toolchain
+  # (node_modules + a build) and run via the local npm scripts in dev only.
+  autofix_commit_msg: "style: auto-format (ruff + oxfmt) [pre-commit.ci]"
+  autofix_prs: true
+  autoupdate_schedule: weekly
   skip: [npm-build, eslint]
 
 repos:
@@ -6,8 +16,23 @@ repos:
     rev: v6.0.0
     hooks:
       - id: check-json
+        # This E2E fixture is intentionally malformed JSON — it drives the
+        # error-handling spec that asserts the app rejects a broken drop.
+        exclude: ^e2e/fixtures/malformed\.geojson$
       - id: check-added-large-files
         args: ["--maxkb=1024", "--enforce-all"]
+        # Some files legitimately exceed the generic 1MB guard, which
+        # exists to catch an accidentally committed binary or data dump:
+        # the locale catalogs (still reviewable as source catalogs; every
+        # locale tracks en.json, so they all approach the limit together),
+        # and package-lock.json, which npm writes and which grows
+        # with the dependency tree -- raising the limit for every file in the
+        # repo just to admit it would buy a bump on every dependency wave.
+        exclude: >-
+          (?x)^(
+            apps/geolibre-desktop/src/i18n/locales/[a-z-]+\.json
+            |package-lock\.json
+          )$
       - id: check-merge-conflict
       - id: check-toml
       - id: check-yaml
@@ -16,6 +41,57 @@ repos:
       - id: mixed-line-ending
         args: ["--fix=lf"]
       - id: trailing-whitespace
+
+  # Python formatting + linting via ruff. Implemented as local hooks (rather
+  # than the astral-sh/ruff-pre-commit repo) so pre-commit works offline / behind
+  # restricted networks: pre-commit installs the pinned ruff wheel itself
+  # (language: python + additional_dependencies), so contributors need no
+  # global ruff. This pin is the single source of truth -- pre-commit.ci runs
+  # these hooks directly, so there is no separate CI pin to keep in sync.
+  # ruff-format rewrites in place (a commit with bad style fails, re-add picks
+  # up the fix); `ruff` lints with --fix for the auto-fixable rules in ruff.toml
+  # (F/I/W/E). pre-commit.ci auto-commits the rewritten files on PRs.
+  - repo: local
+    hooks:
+      # Run `ruff check --fix` BEFORE `ruff format`: lint autofixes (import
+      # sorting via I, unused-import removal via F) can change layout, and the
+      # formatter must run last so a single pre-commit pass stabilizes the file.
+      # Matches the order recommended by ruff's docs and astral-sh/ruff-pre-commit.
+      - id: ruff
+        name: ruff check
+        entry: ruff check --config ruff.toml --fix
+        language: python
+        additional_dependencies: [ruff==0.15.22]
+        types_or: [python, pyi, jupyter]
+        pass_filenames: true
+      - id: ruff-format
+        name: ruff format
+        entry: ruff format --config ruff.toml
+        language: python
+        additional_dependencies: [ruff==0.15.22]
+        # types_or alone scopes the hook: pre-commit ANDs it with `files`, so a
+        # `files` regex would only narrow it further. Covers .py, .pyi stubs,
+        # and Jupyter notebooks (ruff formats the Python cells).
+        types_or: [python, pyi, jupyter]
+        pass_filenames: true
+
+  # JS/TS/JSON/CSS/YAML/TOML formatting (oxfmt, the oxc project's formatter).
+  # All options AND ignore rules live in .oxfmtrc.json's `ignorePatterns`
+  # (oxfmt no longer needs a separate .prettierignore); .gitignore is also read.
+  - repo: local
+    hooks:
+      - id: oxfmt
+        name: oxfmt (JS/TS/JSON/CSS/YAML/TOML)
+        entry: oxfmt --write
+        language: node
+        # Single source of truth for the oxfmt version (pre-commit.ci runs
+        # this hook directly, no separate CI pin to keep in sync).
+        additional_dependencies: [oxfmt@0.59.0]
+        # ipynb is deliberately NOT here: ruff owns notebook Python cells, and
+        # oxfmt near them would fight the nbstripout hook below it.
+        # .oxfmtrc.json's ignorePatterns additionally excludes ipynb + lockfiles.
+        types_or: [ts, tsx, javascript, jsx, json, css, yaml, toml]
+        pass_filenames: true
 
   - repo: local
     hooks:
@@ -31,7 +107,19 @@ repos:
         language: system
         pass_filenames: false
 
-  - repo: https://github.com/kynan/nbstripout
-    rev: 0.9.1
+  # Strip every tracked notebook on every commit, not only notebooks included
+  # in that commit. This prevents locally executed outputs from lingering when
+  # a contributor commits an unrelated file. Note the blast radius that buys:
+  # nbstripout rewrites in place, so outputs a contributor is holding onto in
+  # an unstaged notebook are erased from the working copy by any commit at all.
+  # Narrowing this to staged files would reopen exactly the gap it closes; the
+  # tradeoff is documented in docs/contributing.md.
+  - repo: local
     hooks:
-        - id: nbstripout
+      - id: strip-notebook-outputs
+        name: strip all tracked notebook outputs
+        entry: python scripts/strip-notebook-outputs.py
+        language: python
+        additional_dependencies: [nbstripout==0.9.1]
+        pass_filenames: false
+        always_run: true

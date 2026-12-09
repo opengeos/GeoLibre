@@ -3,18 +3,60 @@ name: Release Desktop App
 on:
   release:
     types: [published]
+  # Build-only trial run, to catch a break before a tag is cut rather than
+  # after. Every step and job that writes anything outside this run (release
+  # assets, Homebrew, AUR, COPR, winget) is gated on the `release` event below,
+  # so a dispatch builds the same artifacts and publishes none of them.
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.event.release.tag_name }}
+  group: release-${{ github.event_name }}-${{ github.event.release.tag_name || github.ref }}
   cancel-in-progress: false
 
 jobs:
+  chrome-extension:
+    name: Build Chrome extension
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Chrome extension
+        run: npm run build:chrome-extension
+
+      - name: Upload Chrome extension workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: geolibre-chrome-extension
+          path: dist/geolibre-chrome-*.zip
+          if-no-files-found: error
+
+      - name: Attach Chrome extension to GitHub Release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/geolibre-chrome-*.zip
+
   build:
     name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -29,9 +71,10 @@ jobs:
             args: --no-sign
             rust-targets: ""
 
-          # macOS bundles are ad-hoc signed (bundle > macOS > signingIdentity
-          # in tauri.conf.json); users must still remove the quarantine attribute
-          # to bypass Gatekeeper. Do not pass --no-sign here.
+          # macOS bundles are Developer ID signed and notarized via the
+          # APPLE_* secrets wired into the tauri-action step below, so users can
+          # open the DMG without stripping the quarantine attribute. Do not pass
+          # --no-sign here.
           - name: macOS Apple Silicon
             os: macos-latest
             args: --target aarch64-apple-darwin
@@ -44,14 +87,13 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: lts/*
-          cache: npm
-          cache-dependency-path: package-lock.json
+          package-manager-cache: false
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -76,32 +118,76 @@ jobs:
             libxdo-dev \
             patchelf \
             rpm \
-            wget
+            wget \
+            zsync
 
       - name: Install frontend dependencies
         run: npm ci
 
       - name: Build and upload release assets
-        uses: tauri-apps/tauri-action@v0.6
+        id: tauri
+        uses: tauri-apps/tauri-action@v1.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NODE_OPTIONS: --max-old-space-size=4096
           VITE_GEE_OAUTH_CLIENT_ID: ${{ secrets.VITE_GEE_OAUTH_CLIENT_ID }}
+          # macOS Developer ID signing + notarization. The secrets only resolve
+          # to real values on macOS runners; Linux/Windows get empty strings so
+          # the credentials are never placed in their process environment.
+          # APPLE_SIGNING_IDENTITY defaults to "-" when the secret is absent
+          # (e.g. a fork without secrets) so macOS still ad-hoc signs rather
+          # than failing the build now that tauri.conf.json no longer pins it.
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && (secrets.APPLE_SIGNING_IDENTITY || '-') || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
         with:
           projectPath: apps/geolibre-desktop
-          releaseId: ${{ github.event.release.id }}
-          tagName: ${{ github.event.release.tag_name }}
+          releaseId: ${{ github.event_name == 'release' && github.event.release.id || '' }}
+          tagName: ${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
           args: ${{ matrix.args }}
           uploadPlainBinary: true
+
+      # Tauri's bundler leaves the AppImage runtime's 1 KiB `.upd_info` section
+      # zeroed, so AppImageUpdate, AppImageLauncher, AppManager and AM all
+      # report "no update information" and refuse to update the image. Fill it
+      # in and publish the matching `.zsync` so those tools fetch only the
+      # blocks that changed (~4 KiB in practice) instead of the whole ~120 MB
+      # image. The patched AppImage replaces the one tauri-action just attached:
+      # it differs only in that section, but the `.zsync` checksums have to
+      # describe the file actually being served.
+      - name: Embed AppImage update information
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          # On a release this is the tag. A trial run has none, and the script
+          # requires one: it derives the zsync glob by rewriting `_<version>_`
+          # in the bundle's file name and bails if the tag's version is not in
+          # there. Fall back to the version tauri-action actually stamped, which
+          # is what test-build.yml already feeds this same step.
+          TAG: ${{ github.event.release.tag_name || format('v{0}', steps.tauri.outputs.appVersion) }}
+          EVENT_NAME: ${{ github.event_name }}
+          ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
+        run: |
+          image="$(scripts/select-single-appimage.sh "$ARTIFACT_PATHS")"
+          scripts/embed-appimage-update-info.sh "$image"
+          if [ "$EVENT_NAME" != "release" ]; then
+            echo "::notice::Trial run: patched $image and generated its .zsync, not uploading."
+            exit 0
+          fi
+          gh release upload "$TAG" "$image" "$image.zsync" --clobber
 
       - name: Build MSIX package
         id: build_msix
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/build-msix.ps1
+        run: ./packaging/msix/build-msix.ps1
 
       - name: Upload MSIX release asset
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && github.event_name == 'release'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -110,21 +196,43 @@ jobs:
           if (-not (Test-Path $msix)) {
             throw "No MSIX package was created at '$msix'."
           }
-          gh release upload "${{ github.event.release.tag_name }}" $msix --clobber
+          gh release upload "${{ github.event.release.tag_name }}" "$msix" --clobber
+
+      - name: Build portable zip
+        id: build_portable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/portable/build-portable.ps1
+
+      - name: Upload portable zip release asset
+        if: runner.os == 'Windows' && github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $portable = "${{ steps.build_portable.outputs.portable_path }}"
+          if (-not (Test-Path $portable)) {
+            throw "No portable zip was created at '$portable'."
+          }
+          gh release upload "${{ github.event.release.tag_name }}" "$portable" --clobber
 
   homebrew:
     name: Update Homebrew cask
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The primary cask is in the official homebrew/homebrew-cask repo, which
+    # BrewTestBot auto-bumps via livecheck. This job only updates the self-hosted
+    # tap (opengeos/homebrew-geolibre), kept as a fallback.
     # Serialise tap pushes so two close releases can't race on a non-fast-forward.
     concurrency:
       group: homebrew-tap-update
       cancel-in-progress: false
     # Only update the tap for full releases, not prereleases.
-    if: ${{ !github.event.release.prerelease }}
+    if: ${{ github.event_name == 'release' && !github.event.release.prerelease }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -146,7 +254,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Check out Homebrew tap
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: opengeos/homebrew-geolibre
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
@@ -173,3 +281,158 @@ jobs:
           fi
           git commit -m "geolibre ${VERSION}"
           git push "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/opengeos/homebrew-geolibre.git" HEAD:main
+
+  aur:
+    name: Publish AUR package
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Fully isolated from the asset build and the Homebrew job: it only `needs`
+    # build for the .deb, nothing depends on it, and continue-on-error means a
+    # failed AUR push leaves the release (and its other publish targets) green.
+    continue-on-error: true
+    # Serialise AUR pushes so two close releases can't race on a non-fast-forward.
+    concurrency:
+      group: aur-publish
+      cancel-in-progress: false
+    # Only publish for full releases, not prereleases.
+    if: ${{ github.event_name == 'release' && !github.event.release.prerelease }}
+    env:
+      # Surfaced as an env var so steps can skip cleanly when the secret is
+      # absent (forks, or before the maintainer configures it).
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Render PKGBUILD from the release .deb
+        if: ${{ env.AUR_SSH_PRIVATE_KEY != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="${TAG#v}"
+          deb="GeoLibre.Desktop_${version}_amd64.deb"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$deb" --dir debs
+          sha="$(sha256sum "debs/$deb" | awk '{print $1}')"
+          mkdir -p aur
+          VERSION="$version" SHA256_AMD64="$sha" REPO="$GITHUB_REPOSITORY" \
+            scripts/render-aur-pkgbuild.sh > aur/PKGBUILD
+          echo "----- rendered PKGBUILD -----"
+          cat aur/PKGBUILD
+
+      - name: Publish to the AUR
+        if: ${{ env.AUR_SSH_PRIVATE_KEY != '' }}
+        # Pinned to a commit SHA (not a mutable tag) because this step receives
+        # the AUR SSH private key. Update deliberately when bumping the version.
+        uses: KSXGitHub/github-actions-deploy-aur@084b0d9b15415bf9cdb65d44dad1efe37a354050 # v4.2.0
+        with:
+          pkgname: geolibre-bin
+          pkgbuild: aur/PKGBUILD
+          commit_username: github-actions[bot]
+          commit_email: github-actions[bot]@users.noreply.github.com
+          ssh_private_key: ${{ env.AUR_SSH_PRIVATE_KEY }}
+          commit_message: "Update to ${{ github.event.release.tag_name }}"
+          allow_empty_commits: false
+          updpkgsums: false
+
+  copr:
+    name: Publish Fedora COPR package
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Same isolation as the AUR job: only needs build for the .rpm, nothing
+    # depends on it, continue-on-error keeps a COPR failure from reddening the
+    # release, and it skips itself when the API token is absent (forks).
+    continue-on-error: true
+    concurrency:
+      group: copr-publish
+      cancel-in-progress: false
+    if: ${{ github.event_name == 'release' && !github.event.release.prerelease }}
+    env:
+      COPR_API_TOKEN: ${{ secrets.COPR_API_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build SRPM and submit to COPR
+        if: ${{ env.COPR_API_TOKEN != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+          COPR_PROJECT: giswqs/geolibre
+        run: |
+          version="${TAG#v}"
+          # Release date (YYYY-MM-DD) for the metainfo <release> and %changelog.
+          release_date="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json publishedAt --jq '.publishedAt' | cut -dT -f1)"
+
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rpm appstream
+          pipx install copr-cli
+          # copr-cli imports `rich` but does not always declare it as a dependency.
+          pipx inject copr-cli rich
+
+          # COPR API token config from the secret. Create it with restrictive
+          # permissions atomically (umask), not chmod-after-write.
+          mkdir -p ~/.config
+          (umask 177; printf '%s\n' "$COPR_API_TOKEN" > ~/.config/copr)
+
+          mkdir -p ~/rpmbuild/SPECS ~/rpmbuild/SOURCES
+          VERSION="$version" DATE="$release_date" \
+            scripts/render-linux-metainfo.sh > ~/rpmbuild/SOURCES/org.geolibre.desktop.metainfo.xml
+          VERSION="$version" DATE="$release_date" REPO="$GITHUB_REPOSITORY" \
+            scripts/render-copr-spec.sh > ~/rpmbuild/SPECS/geolibre.spec
+          # The spec ships the project license as Source2.
+          cp LICENSE ~/rpmbuild/SOURCES/
+
+          # Validate the metainfo in CI, independently of COPR's mock build.
+          appstreamcli validate --no-net ~/rpmbuild/SOURCES/org.geolibre.desktop.metainfo.xml
+
+          # The upstream RPM is Source0; rpmbuild needs it locally to build the
+          # SRPM (it does not fetch URLs).
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "GeoLibre.Desktop-${version}-1.x86_64.rpm" --dir ~/rpmbuild/SOURCES
+          # Log the checksum of the repackaged RPM for auditability.
+          sha256sum ~/rpmbuild/SOURCES/"GeoLibre.Desktop-${version}-1.x86_64.rpm" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+          srpm="$(rpmbuild -bs ~/rpmbuild/SPECS/geolibre.spec \
+            --define "_topdir $HOME/rpmbuild" | sed -n 's/^Wrote: //p')"
+          [[ -n "$srpm" ]] || { echo "::error::rpmbuild produced no SRPM path"; exit 1; }
+          echo "Built SRPM: $srpm"
+          copr-cli build --nowait "$COPR_PROJECT" "$srpm"
+
+  winget:
+    name: Publish to winget
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Isolated like the AUR/COPR jobs: only needs build for the release assets,
+    # nothing depends on it, continue-on-error keeps a winget hiccup from
+    # failing the release, and it skips itself when WINGET_TOKEN is unset (forks,
+    # or before the maintainer configures it).
+    continue-on-error: true
+    concurrency:
+      group: winget-publish
+      cancel-in-progress: false
+    # Only publish for full releases, not prereleases.
+    if: ${{ github.event_name == 'release' && !github.event.release.prerelease }}
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - name: Submit OpenGeos.GeoLibre to winget-pkgs
+        if: ${{ env.WINGET_TOKEN != '' }}
+        # Pinned to a commit SHA (not the mutable v2 tag) because this step
+        # receives a token with access to the winget-pkgs fork. winget-releaser
+        # derives the version from the release tag and uses komac under the hood.
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+        with:
+          identifier: OpenGeos.GeoLibre
+          installers-regex: '_x64-setup\.exe$'
+          fork-user: giswqs
+          token: ${{ env.WINGET_TOKEN }}

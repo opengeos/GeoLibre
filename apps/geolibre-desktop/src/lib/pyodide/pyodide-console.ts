@@ -1,10 +1,7 @@
-import type { MapController } from "@geolibre/map";
+import type { MapEngine } from "@geolibre/map";
 import consoleApiSource from "./console_api.py?raw";
-import { getPyodideIndexUrl } from "./pyodide-config";
-import {
-  createScriptingHandlers,
-  type ScriptingDeps,
-} from "../scripting/scriptingApi";
+import { getPyodideIndexUrl, isDefaultPyodideIndexUrl } from "./pyodide-config";
+import { createScriptingHandlers, type ScriptingDeps } from "../scripting/scriptingApi";
 
 // Main-thread Pyodide runtime backing the in-app Python Console. Unlike the
 // vector-tools worker (pyodide-vector-loader.ts), this runs on the main thread on
@@ -42,6 +39,10 @@ type LoadPyodide = (options: { indexURL: string }) => Promise<PyodideAPI>;
 declare global {
   interface Window {
     loadPyodide?: LoadPyodide;
+    // Emscripten factory exposed by pyodide.asm.js. loadPyodide() dynamically
+    // `import()`s pyodide.asm.js only when this is not already a function, so
+    // pre-injecting the script (below) lets us skip that CSP-blocked import.
+    _createPyodideModule?: unknown;
   }
 }
 
@@ -70,26 +71,135 @@ function emitProgress(phase: string): void {
   for (const listener of progressListeners) listener(phase);
 }
 
+// Both this script memo and the runtimePromise singleton below are intentionally
+// not keyed on indexURL: `getPyodideIndexUrl()` is stable for the app's lifetime,
+// so the console always resolves the same URL. Runtime mirror-switching is out of
+// scope; supporting it would mean rebuilding the whole runtime, not just rekeying
+// this promise.
 let scriptPromise: Promise<void> | null = null;
 
-/** Inject the CDN `pyodide.js` once so `window.loadPyodide` is available. */
-function loadPyodideScript(indexURL: string): Promise<void> {
-  scriptPromise ??= new Promise<void>((resolve, reject) => {
-    if (window.loadPyodide) {
-      resolve();
-      return;
+// Generous bound on each runtime-script fetch. Large enough for the multi-MB
+// pyodide.asm.js over a slow link, small enough to escape a dead mirror.
+const SCRIPT_FETCH_TIMEOUT_MS = 60_000;
+
+/**
+ * Fetch a Pyodide runtime script and run it via a `blob:` URL, then confirm it
+ * defined the global it is supposed to.
+ *
+ * Tauri's `script-src` CSP only allows the pinned jsDelivr Pyodide path, so a custom
+ * `VITE_PYODIDE_INDEX_URL` mirror cannot be reached as a direct `<script src>`
+ * nor by Pyodide's own dynamic `import()` — but `connect-src` permits `https:`
+ * fetches and `script-src` permits `blob:`, so fetch-then-blob reaches any
+ * mirror. The vector-tools worker sidesteps the same CSP via `importScripts`;
+ * this is the main-thread equivalent, mirroring `external-plugins.ts`.
+ *
+ * @param scriptUrl - The absolute URL of the script to load.
+ * @param isReady - Predicate that returns true once the script's global is
+ *   present; used to reject a 200 HTML error page or corrupted payload (which
+ *   `onload` does not catch) so the `.catch` memo reset enables a clean retry.
+ * @param label - Human-readable name of the global, for the diagnostic message.
+ */
+async function injectScript(
+  scriptUrl: string,
+  isReady: () => boolean,
+  label: string,
+): Promise<void> {
+  if (isReady()) return;
+  // Read as an ArrayBuffer rather than text: pyodide.asm.js is the multi-MB
+  // Emscripten runtime, and decoding it to a (UTF-16) JS string before copying
+  // it into the Blob would roughly triple its peak memory footprint. The Blob
+  // is fed straight to a <script src>, so the raw bytes are all we need.
+  let source: ArrayBuffer;
+  // Bound the fetch so a hung or misconfigured mirror surfaces an error (and
+  // the caller's memo reset enables a retry) instead of an infinite spinner.
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), SCRIPT_FETCH_TIMEOUT_MS);
+  try {
+    const response = await fetch(scriptUrl, { signal: controller.signal });
+    // The timeout only guards against a dead/unresponsive mirror, which is
+    // disproven the moment headers arrive. Clear it here so a slow but live
+    // mirror isn't aborted partway through the multi-MB asm.js body download.
+    clearTimeout(timeout);
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
     }
-    const script = document.createElement("script");
-    script.src = `${indexURL}pyodide.js`;
-    script.onload = () => resolve();
-    // The shared `.catch` below owns resetting scriptPromise on failure; remove
-    // the dead element so a retry doesn't leave orphan <script> tags in <head>.
-    script.onerror = () => {
-      script.remove();
-      reject(new Error("Failed to load the Pyodide runtime script."));
-    };
-    document.head.appendChild(script);
-  }).catch((error) => {
+    source = await response.arrayBuffer();
+  } catch (cause) {
+    throw new Error(`Failed to load the Pyodide runtime script from ${scriptUrl}.`, { cause });
+  } finally {
+    // Idempotent; covers a fetch that rejects before the clear above.
+    clearTimeout(timeout);
+  }
+  const blobUrl = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = blobUrl;
+      // The script's globals persist once it has executed, so the element is
+      // dead weight afterwards; remove it on every path to keep the DOM clean
+      // (and so a retry never leaves orphan <script> tags).
+      script.onload = () => {
+        script.remove();
+        if (isReady()) {
+          resolve();
+          return;
+        }
+        reject(
+          new Error(
+            `Pyodide script loaded but ${label} is not defined; the content at ${scriptUrl} may be incorrect.`,
+          ),
+        );
+      };
+      // `onerror` fires when the browser fails to load the blob resource, not
+      // when the executed script throws (those reach window.onerror); word the
+      // message as a load failure accordingly.
+      script.onerror = () => {
+        script.remove();
+        reject(new Error(`Failed to load the injected Pyodide runtime script from ${scriptUrl}.`));
+      };
+      document.head.appendChild(script);
+    });
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+}
+
+/**
+ * Load Pyodide's two entry scripts once so the runtime can initialize from any
+ * `indexURL`, including a self-hosted mirror, under Tauri's CSP.
+ *
+ * `pyodide.js` defines `window.loadPyodide`. For a custom mirror we then also
+ * pre-inject `pyodide.asm.js` (which defines `globalThis._createPyodideModule`)
+ * because `loadPyodide()` otherwise dynamically `import()`s that file from
+ * `indexURL`, and that import is blocked by `script-src` for a non-whitelisted
+ * mirror. Pyodide skips the import when `_createPyodideModule` is already a
+ * function, so the pre-injected blob short-circuits it. The default jsDelivr CDN
+ * is already in `script-src`, so we skip the asm.js pre-injection there and let
+ * Pyodide's own (cache-aware, streaming) import run, keeping the common path
+ * unchanged. Pyodide's remaining assets (wasm, lockfile, wheels) load via
+ * `fetch`, allowed by `connect-src`, so passing `indexURL` to
+ * `loadPyodide({ indexURL })` resolves them unchanged.
+ */
+function loadPyodideScript(indexURL: string): Promise<void> {
+  scriptPromise ??= (async () => {
+    await injectScript(
+      `${indexURL}pyodide.js`,
+      () => typeof window.loadPyodide === "function",
+      "window.loadPyodide",
+    );
+    if (isDefaultPyodideIndexUrl(indexURL)) return;
+    // Custom mirror only. Pyodide 0.27.x's loadPyodide() does a dynamic
+    // import() of pyodide.asm.js solely when globalThis._createPyodideModule is
+    // not already a function, so pre-defining it via the blob path
+    // short-circuits that CSP-blocked import. This hinges on an
+    // Emscripten/Pyodide internal: re-verify it still holds whenever
+    // PYODIDE_VERSION in pyodide-config.ts is bumped.
+    await injectScript(
+      `${indexURL}pyodide.asm.js`,
+      () => typeof window._createPyodideModule === "function",
+      "window._createPyodideModule",
+    );
+  })().catch((error) => {
     scriptPromise = null;
     throw error;
   });
@@ -151,20 +261,14 @@ export function initConsoleRuntime(deps: ScriptingDeps): Promise<PyodideAPI> {
 // `append` closure. Chaining each run after the previous keeps captures isolated.
 let runQueue: Promise<unknown> = Promise.resolve();
 
-export function runConsoleCode(
-  deps: ScriptingDeps,
-  source: string,
-): Promise<ConsoleRunResult> {
+export function runConsoleCode(deps: ScriptingDeps, source: string): Promise<ConsoleRunResult> {
   const result = runQueue.then(() => runConsoleCodeImpl(deps, source));
   // Keep the chain alive even if a run rejects (it shouldn't — impl catches).
   runQueue = result.catch(() => undefined);
   return result;
 }
 
-async function runConsoleCodeImpl(
-  deps: ScriptingDeps,
-  source: string,
-): Promise<ConsoleRunResult> {
+async function runConsoleCodeImpl(deps: ScriptingDeps, source: string): Promise<ConsoleRunResult> {
   const pyodide = await initConsoleRuntime(deps);
   let output = "";
   const append = (text: string) => {
@@ -183,11 +287,7 @@ async function runConsoleCodeImpl(
       // Destroy the proxy even if toString() throws, or it leaks the underlying
       // Python object and its JS reference.
       try {
-        append(
-          typeof proxy.toString === "function"
-            ? proxy.toString()
-            : String(result),
-        );
+        append(typeof proxy.toString === "function" ? proxy.toString() : String(result));
       } finally {
         if (typeof proxy.destroy === "function") proxy.destroy();
       }
@@ -229,8 +329,6 @@ export async function completeConsoleCode(
 }
 
 /** Convenience for the panel: pull a controller accessor into the deps shape. */
-export function consoleDeps(
-  getController: () => MapController | null,
-): ScriptingDeps {
+export function consoleDeps(getController: () => MapEngine | null): ScriptingDeps {
   return { getController };
 }

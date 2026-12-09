@@ -1,30 +1,170 @@
 {
   "name": "@geolibre/map",
-  "version": "1.2.0",
-  "private": true,
+  "version": "3.13.0",
+  "description": "Headless MapLibre layer synchronization and style engine from GeoLibre",
+  "keywords": [
+    "geolibre",
+    "geospatial",
+    "gis",
+    "headless",
+    "maplibre",
+    "pmtiles"
+  ],
+  "homepage": "https://geolibre.app",
+  "bugs": "https://github.com/opengeos/GeoLibre/issues",
+  "license": "MIT",
+  "author": "Qiusheng Wu",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/opengeos/GeoLibre",
+    "directory": "packages/map"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./headless": "./src/headless.ts",
+    "./globe-fit-bounds": "./src/globe-fit-bounds.ts",
+    "./derived-geometry": "./src/derived-geometry.ts",
+    "./pmtiles-layer": "./src/pmtiles-layer.ts",
+    "./style-import": "./src/style-import.ts",
+    "./style-export": "./src/mapbox-style-export.ts",
+    "./style-layer-ids": "./src/style-layer-ids.ts",
+    "./tile-request-headers": "./src/tile-request-headers.ts",
+    "./layer-labels": "./src/layer-labels.ts",
+    "./map-capture": "./src/map-capture.ts",
+    "./arcgis-sdk": "./src/arcgis-sdk.ts",
+    "./zarr-source": "./src/zarr-source.ts",
+    "./kerchunk-reference-store": "./src/kerchunk-reference-store.ts",
+    "./arcgis-control-adapters": "./src/arcgis-control-adapters.ts",
+    "./epsg-proj4": "./src/epsg-proj4.ts",
+    "./geojson-source-data": "./src/geojson-source-data.ts"
+  },
+  "publishConfig": {
+    "main": "./dist/headless.mjs",
+    "types": "./dist/headless.d.mts",
+    "exports": {
+      ".": {
+        "types": "./dist/headless.d.mts",
+        "import": "./dist/headless.mjs"
+      },
+      "./headless": {
+        "types": "./dist/headless.d.mts",
+        "import": "./dist/headless.mjs"
+      },
+      "./globe-fit-bounds": {
+        "types": "./dist/globe-fit-bounds.d.mts",
+        "import": "./dist/globe-fit-bounds.mjs"
+      },
+      "./derived-geometry": {
+        "types": "./dist/derived-geometry.d.mts",
+        "import": "./dist/derived-geometry.mjs"
+      },
+      "./pmtiles-layer": {
+        "types": "./dist/pmtiles-layer.d.mts",
+        "import": "./dist/pmtiles-layer.mjs"
+      },
+      "./style-import": {
+        "types": "./dist/style-import.d.mts",
+        "import": "./dist/style-import.mjs"
+      },
+      "./style-export": {
+        "types": "./dist/mapbox-style-export.d.mts",
+        "import": "./dist/mapbox-style-export.mjs"
+      },
+      "./style-layer-ids": {
+        "types": "./dist/style-layer-ids.d.mts",
+        "import": "./dist/style-layer-ids.mjs"
+      },
+      "./tile-request-headers": {
+        "types": "./dist/tile-request-headers.d.mts",
+        "import": "./dist/tile-request-headers.mjs"
+      },
+      "./layer-labels": {
+        "types": "./dist/layer-labels.d.mts",
+        "import": "./dist/layer-labels.mjs"
+      },
+      "./map-capture": {
+        "types": "./dist/map-capture.d.mts",
+        "import": "./dist/map-capture.mjs"
+      },
+      "./arcgis-sdk": {
+        "types": "./dist/arcgis-sdk.d.mts",
+        "import": "./dist/arcgis-sdk.mjs"
+      },
+      "./zarr-source": {
+        "types": "./dist/zarr-source.d.mts",
+        "import": "./dist/zarr-source.mjs"
+      },
+      "./kerchunk-reference-store": {
+        "types": "./dist/kerchunk-reference-store.d.mts",
+        "import": "./dist/kerchunk-reference-store.mjs"
+      },
+      "./arcgis-control-adapters": {
+        "types": "./dist/arcgis-control-adapters.d.mts",
+        "import": "./dist/arcgis-control-adapters.mjs"
+      },
+      "./epsg-proj4": {
+        "types": "./dist/epsg-proj4.d.mts",
+        "import": "./dist/epsg-proj4.mjs"
+      },
+      "./geojson-source-data": {
+        "types": "./dist/geojson-source-data.d.mts",
+        "import": "./dist/geojson-source-data.mjs"
+      }
+    },
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsdown src/headless.ts src/globe-fit-bounds.ts src/derived-geometry.ts src/pmtiles-layer.ts src/style-import.ts src/mapbox-style-export.ts src/style-layer-ids.ts src/tile-request-headers.ts src/layer-labels.ts src/map-capture.ts src/arcgis-sdk.ts src/arcgis-control-adapters.ts src/zarr-source.ts src/kerchunk-reference-store.ts src/epsg-proj4.ts src/geojson-source-data.ts --format esm --dts"
   },
   "dependencies": {
+    "@cesium/core": "^0.1.1",
+    "@cesium/engine": "^26.7.0",
+    "@cesium/widgets": "^16.3.3",
     "@geolibre/core": "*",
-    "@maplibre/geojson-vt": "^6.1.0",
-    "@maplibre/vt-pbf": "^4.3.0",
-    "@turf/bbox": "^7.3.5",
-    "@turf/helpers": "^7.3.5",
-    "maplibre-gl": "^5.24.0",
-    "maplibre-gl-layer-control": "^0.14.1",
-    "pmtiles": "^4.4.1",
-    "react": "^19.2.7",
-    "react-dom": "^19.2.7"
+    "@maplibre/geojson-vt": "^7.0.1",
+    "@maplibre/vt-pbf": "^4.3.2",
+    "@protomaps/basemaps": "^5.7.2",
+    "@turf/bbox": "^7.5.1",
+    "@turf/bbox-polygon": "^7.5.1",
+    "@turf/boolean-intersects": "^7.5.1",
+    "@turf/centroid": "^7.5.1",
+    "@turf/convex": "^7.5.1",
+    "@turf/helpers": "^7.5.1",
+    "@turf/intersect": "^7.5.1",
+    "@turf/jsts": "^2.7.2",
+    "@turf/mask": "^7.5.1",
+    "cesium": "^1.148.1",
+    "cog-tiler-wasm": "^0.6.1",
+    "copc": "^0.0.9",
+    "fast-xml-parser": "^5.12.1",
+    "geotiff": "^3.0.5",
+    "geotiff-geokeys-to-proj4": "^2026.11.15",
+    "icechunk-js": "^0.7.1",
+    "laz-perf": "^0.0.7",
+    "mapbox-gl": "3.36.1",
+    "maplibre-gl": "6.21.0",
+    "maplibre-gl-layer-control": "^0.20.0",
+    "pmtiles": "^4.5.0",
+    "proj4": "^2.23.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "satellite.js": "^7.2.0",
+    "zarr-cesium": "^0.4.6",
+    "zarrita": "^0.7.7"
   },
   "devDependencies": {
     "@types/geojson": "^7946.0.16",
-    "@types/react": "^19.2.17",
-    "@types/react-dom": "^19.2.3",
-    "typescript": "^6.0.3"
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "tsdown": "^0.23.8",
+    "typescript": "^7.0.2"
   },
   "peerDependencies": {
     "react": "^19.0.0",

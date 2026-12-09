@@ -1,526 +1,272 @@
 # GeoLibre
 
-[![live demo](https://img.shields.io/badge/Live-demo-green.svg)](https://viewer.geolibre.app/?url=https://share.geolibre.app/giswqs/3d-tiles.geolibre.json)
+[![Launch GeoLibre Web](https://img.shields.io/badge/Launch-GeoLibre%20Web-green.svg)](https://web.geolibre.app/)
 [![GeoLibre shared project](https://img.shields.io/badge/GeoLibre-share-green.svg)](https://share.geolibre.app)
 [![GeoLibre plugins](https://img.shields.io/badge/GeoLibre-plugins-green.svg)](https://plugins.geolibre.app)
 [![image](https://img.shields.io/pypi/v/geolibre.svg)](https://pypi.python.org/pypi/geolibre)
+[![R package](https://img.shields.io/badge/R-package-276DC3?logo=r&logoColor=white)](https://r.geolibre.app/)
 [![image](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/opengeos/GeoLibre/blob/main/python/examples/getting-started.ipynb)
 [![image](https://img.shields.io/conda/vn/conda-forge/geolibre.svg)](https://anaconda.org/conda-forge/geolibre)
 [![Conda Recipe](https://img.shields.io/badge/recipe-geolibre-green.svg)](https://github.com/conda-forge/geolibre-feedstock)
-[![Open in CodeSandbox](https://img.shields.io/badge/Open%20in-CodeSandbox-blue?logo=codesandbox)](https://codesandbox.io/p/github/opengeos/geolibre)
-[![Open in StackBlitz](https://img.shields.io/badge/Open%20in-StackBlitz-blue?logo=stackblitz)](https://stackblitz.com/github/opengeos/geolibre)
+[![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-GeoLibre-0078D4?logo=windows)](https://apps.microsoft.com/detail/9nwt67rv531x)
+[![Mac App Store](https://img.shields.io/badge/Mac%20App%20Store-GeoLibre-0D96F6?logo=apple&logoColor=white)](https://apps.apple.com/app/geolibre-desktop/id6796848769)
+[![App Store](https://img.shields.io/badge/App%20Store-GeoLibre-0D96F6?logo=appstore&logoColor=white)](https://apps.apple.com/app/geolibre/id6796039674)
+[![Google Play](https://img.shields.io/badge/Google%20Play-GeoLibre-01875F?logo=googleplay&logoColor=white)](https://play.google.com/store/apps/details?id=org.geolibre.app)
+[![Chrome Web Store](https://img.shields.io/badge/Chrome%20Web%20Store-GeoLibre-4285F4?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/open-data-in-geolibre/joinecgbfoldanidcoakpjgkbaceaooj)
+[![AUR version](https://img.shields.io/aur/version/geolibre-bin?logo=archlinux&label=AUR)](https://aur.archlinux.org/packages/geolibre-bin)
+[![FlatPark](https://img.shields.io/badge/FlatPark-GeoLibre-4A90D9?logo=flatpak)](https://flatpark.org/apps/app.geolibre.GeoLibre/)
 [![image](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-
-
-A lightweight, cloud-native GIS platform for visualizing, exploring, and analyzing geospatial data across desktop and web environments, with a responsive layout for mobile screens.
-
-GeoLibre is built with **Tauri v2**, **React**, **TypeScript**, **MapLibre GL JS**, **DuckDB-WASM Spatial**, and **deck.gl**. The same workspace runs as a native desktop app, in any modern web browser, and adapts responsively to mobile and small screens.
-
-[![GeoLibre demo showing 3D Tiles rendered on a MapLibre map](https://files.opengeos.org/GeoLibre-demo.webp)](https://viewer.geolibre.app/?url=https://share.geolibre.app/giswqs/3d-tiles.geolibre.json)
-
-**Video tutorial:** [GeoLibre 1.0: A Free, Open-Source Cloud-Native GIS That Runs Anywhere (Browser, Desktop & Jupyter)](https://youtu.be/87Cm0QagtxI)
-
-## Features (v1.2)
-
-- Runs across desktop (Tauri), web (browser), and mobile or small screens, with a responsive layout that adapts menus, dialogs, and panels, plus per-panel visibility through Layout settings
-- MapLibre map workspace with OpenFreeMap basemaps, blank background support, and toggleable navigation, fullscreen, geolocation, globe, terrain, scale, attribution, and logo controls
-- Load local vector layers supported by DuckDB-WASM Spatial, including common formats such as GeoJSON, GeoParquet, GeoPackage, Shapefile, FlatGeobuf, KML/KMZ, GML, delimited text, GPX, and OpenStreetMap PBF extracts (parsed in-browser with osmix)
-- Reproject vector layers to EPSG:4326 on load and split dragged GPX files into named waypoint, track, and route layers
-- Add Data menu for XYZ tiles, WMS, WFS, GeoJSON URLs, vector tiles, COG and GeoTIFF rasters, Cloud-Optimized NetCDF/HDF (via kerchunk references), MBTiles, ArcGIS FeatureServer and VectorTileServer layers, PMTiles, Zarr, LiDAR, 3D Tiles (including authenticated tilesets via custom request headers), Gaussian splats, glTF/GLB 3D models placed at coordinates, and georeferenced video overlays
-- Deck.gl Layer builder for composing deck.gl overlays from uploaded files or remote URLs
-- Cloud data integrations through the Planetary Computer and Earth Engine panels, the Overture Maps plugin, and federal Web Services plugins
-- Manual and automatic refresh for WFS, GeoJSON URL, and Add Vector Layer URL layers
-- Layer panel for visibility, opacity, reordering, rename, zoom-to-layer, identify, labels, open attribute table, export, and remove actions
-- Live style panel with single, categorized, graduated, and expression symbology (fill, stroke, opacity, circle radius), plus point heatmap and clustering renderers — all including for Add Vector Layer point layers
-- Attribute table with filtering, sorting, resize controls, feature highlighting, optional zoom to selected features, add-field and field-calculator tools, a Charts panel (histogram, scatter, bar, line, box), column management (rename, delete, hide/show, reorder), and export to GeoJSON/GeoParquet/CSV
-- SQL Workspace for running DuckDB Spatial SQL against loaded layers, local files, and remote URLs, with sample queries, query history, and adding results to the map or exporting them, plus an in-browser PostGIS SQL engine via PGlite
-- Multiple DuckDB SQL query-result layers with identify, selection, and attribute table support
-- Controls menu with Measure, Bookmark, Minimap, and View State tools, a Search panel, and a Print menu with a print layout composer that exports the map to PNG or PDF
-- Command palette (`Ctrl`/`Cmd` + `K`) that searches and runs menu and toolbar actions across Add Data, Processing, Controls, Plugins, and Help, global keyboard shortcuts for New/Open/Save/Save As, and a `?` shortcuts cheat sheet
-- Conversion menu for Vector to GeoParquet/FlatGeobuf/PMTiles, CSV to GeoParquet, and Raster to COG; GeoParquet and CSV conversions run in the browser with DuckDB-WASM, while FlatGeobuf, PMTiles, and COG require the optional Python sidecar
-- Whitebox toolbox with batch tools run against a selected input directory
-- Vector menu with common geometry tools (buffer, centroids, convex hull, dissolve, bounding box, simplify, clip, intersection, difference, union, spatial join, attribute join, select by value, select by location) that run in the browser with Turf.js, an optional GeoPandas sidecar engine for every tool, and an in-browser GeoPandas engine via Pyodide (no server, same results as the sidecar)
-- Raster menu with common raster tools (hillshade, slope, aspect, reproject, resample, clip by extent, clip by mask layer, polygonize, contour) backed by a rasterio Python sidecar, with a file path in and a file path out
-- AI Segmentation (SamGeo) that turns imagery into vector features with [segment-geospatial](https://github.com/opengeos/segment-geospatial) and Meta's SAM 3 — text prompts ("trees", "buildings") or automatic segmentation, proxied to a separate `samgeo-api` model server (GPU recommended)
-- H3 tools to create hexagonal grids over an extent and bin point layers into H3 cells
-- Undo/redo for layer and style operations
-- Drag and drop vector and GeoTIFF/COG raster files onto the map to add them as layers
-- Project menu to create, open, save, and Save As `.geolibre.json` projects
-- Desktop diagnostics panel, update check, and MSIX packaging support
-- Plugin system with basemap, layer control, MapLibre components, swipe, street view, Overture Maps, LiDAR, GeoAgent, and GeoEditor integrations, including configurable control positions and external plugin manifests; external plugins can render on the host's shared deck.gl instance via `app.getDeckGL()`
-- Time Slider plugin for animating time series raster and vector data
-- Atmosphere Effects plugin that renders a deep-space backdrop, parallax starfield, comets, and an atmospheric halo around the globe at low zoom (technique adapted from [Leonel Dias](https://leoneljdias.github.io/posts/globe-atmosphere-halo-comets/))
-- Directions plugin for interactive routing via [maplibre-gl-directions](https://github.com/maplibre/maplibre-gl-directions): click the map to add waypoints, drag to reposition, and click a waypoint to remove it (uses the public OSRM demo server, driving only)
-- External plugin zip loading from the app data plugins directory and local development plugin directories
-- Bundled drop-in plugins under `public/plugins/<id>/` that bake into both the web and desktop builds and load automatically with no manifest URL
-- Browser deployment with Docker, embed-friendly URL parameters, and a `maponly` chrome-free mode
-- Installable, offline-capable Progressive Web App (PWA) build
-- Internationalization framework with react-i18next and per-build translation catalogs, plus a `?locale`/`?lang` query parameter to set the embed language
-- Accessibility pass with axe-checked screens, keyboard navigation, and screen-reader labels
-- App-wide, section, and plugin React error boundaries that contain failures and keep the rest of the workspace usable
-- Python package (`geolibre`) that embeds the full app in Jupyter notebooks as an [anywidget](https://anywidget.dev), with an expanded leafmap-style API covering more Add Data layer types and two-way project sync
-- Optional Python FastAPI sidecar for heavier processing workflows
-
-## Prerequisites
-
-- **Node.js** 22+
-- **Rust** toolchain ([rustup](https://rustup.rs/)) for Tauri desktop builds
-- Linux: `webkit2gtk`, `libayatana-appindicator` (see [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/))
-
-## Install
-
-Prebuilt desktop installers for Linux, Windows, and macOS are published on the
-[Releases](https://github.com/opengeos/GeoLibre/releases) page. On macOS you can
-install and update with Homebrew:
-
-```bash
-brew tap opengeos/geolibre
-brew trust --cask opengeos/geolibre/geolibre
-brew install --cask geolibre
-xattr -dr com.apple.quarantine "/Applications/GeoLibre Desktop.app"
-```
-
-`brew trust` is a one-time approval for the non-official tap (skip it on
-Homebrew older than 5.1). The `xattr` step is required because the app is ad-hoc
-signed but not notarized by Apple (Homebrew removed the `--no-quarantine` flag in
-5.1). See [Downloads](docs/downloads.md) for details and the manual install
-steps.
-
-To build from source instead:
-
-```bash
-git clone https://github.com/opengeos/GeoLibre.git
-cd GeoLibre
-npm install
-```
-
-Bun users can run `bun install`. The root `trustedDependencies` list allows the known install scripts for `core-js`, `@google/genai`, and `protobufjs`.
-
-## Update
-
-To update an existing source checkout to the latest version, pull the changes, reinstall dependencies (in case `package.json` changed), and rebuild:
-
-```bash
-cd /path/to/GeoLibre   # your GeoLibre checkout
-git pull origin main
-npm install            # or: bun install
-```
-
-If you run a production build, rebuild afterwards with `npm run build` (web) or `npm run tauri:build` (desktop). If you work from the dev servers (`npm run dev` or `npm run tauri:dev`), the `git pull` and `npm install` above are enough — just restart the dev server to pick up the changes.
-
-## Run (web dev, map in browser)
-
-```bash
-npm run dev
-```
-
-Open http://localhost:5173. The map and browser vector import support local vector files that DuckDB-WASM Spatial can read, including common formats such as GeoJSON, GeoParquet, GeoPackage, Shapefile, FlatGeobuf, KML/KMZ, and GML, with direct handling for GeoJSON, zipped Shapefiles, and KMZ archives. You can choose files from Add Vector Layer or drag them onto the app. GeoTIFF/COG rasters can also be dragged onto the map to add them as raster layers. Desktop filesystem dialogs, local MBTiles, and local raster file reads require Tauri.
-
-## Run with Docker
-
-Build and run the browser version of GeoLibre:
-
-```bash
-docker build -t geolibre .
-docker run --rm -p 8080:80 geolibre
-```
-
-Open http://localhost:8080. The Docker image serves the production Vite build with nginx. Desktop-only features such as Tauri filesystem dialogs, local MBTiles, local raster file reads, and project save/open require the desktop app.
-
-### Bundled conversion sidecar
-
-The image also bundles the Python conversion/Whitebox sidecar (uvicorn) and
-reverse-proxies it at `/sidecar`, so the browser reaches it same-origin with no
-CORS or separate process to manage. `/conversion/status` is reachable at
-`http://localhost:8080/sidecar/conversion/status`.
-
-- **Vector → GeoParquet** and **CSV → GeoParquet** run in the browser with
-  DuckDB-WASM and need no sidecar.
-- **Vector → FlatGeobuf**, **Vector → PMTiles**, and **Raster → COG** use the
-  sidecar. These read a file **path on the sidecar's filesystem**, so from a
-  pure browser they currently work for files mounted into the container (a
-  browser cannot hand the container an absolute path); upload-based input is a
-  planned follow-up. The desktop app passes real local paths, so all
-  conversions work there.
-- **PMTiles** and **Whitebox** are **amd64-only** in the container —
-  `freestiler` and `whitebox-workflows` publish no linux/arm64 wheels. On arm64
-  the other conversions still work; those two report unavailable.
-
-Because the sidecar is reachable same-origin, conversion reads/writes are
-confined to `GEOLIBRE_CONVERSION_ROOTS` (default `/data` in the image). Mount
-your files there:
-
-```bash
-docker run --rm -p 8080:80 -v "$PWD/data:/data" geolibre
-```
-
-Set `GEOLIBRE_DISABLE_SIDECAR=1` to run nginx only (the original web-only
-behavior):
-
-```bash
-docker run --rm -p 8080:80 -e GEOLIBRE_DISABLE_SIDECAR=1 geolibre
-```
-
-The published image is available from GitHub Container Registry:
-
-```bash
-docker pull ghcr.io/opengeos/geolibre:latest
-docker run --rm -p 8080:80 ghcr.io/opengeos/geolibre:latest
-```
-
-For deployments under a URL subpath, pass `GEOLIBRE_APP_BASE` at build time:
-
-```bash
-docker build --build-arg GEOLIBRE_APP_BASE=/geolibre/ -t geolibre .
-```
-
-The container always serves the app from its root path. The build argument only sets the URL prefix that the app expects, so subpath deployments also require a reverse proxy in front of the container that strips the prefix before forwarding requests (for example, nginx `proxy_pass http://geolibre/;` with a trailing slash).
-
-## SQL Workspace
-
-The SQL Workspace runs DuckDB SQL (with the Spatial extension loaded, so `ST_*` functions are available) directly in the browser against your loaded layers and remote data. Open it from the Processing menu.
-
-- **Query loaded layers.** Every vector layer with in-memory features is exposed as a table; the queryable table names are listed at the top of the dialog.
-- **Read files and URLs.** Use `read_parquet()`, `read_csv_auto()`, `read_json_auto()`, or `ST_Read()`. A bare URL or path after `FROM`/`JOIN` (for example `SELECT * FROM https://host/data.parquet`) is auto-wrapped in the matching reader. Remote files are streamed over HTTP range requests, so large datasets are not downloaded in full.
-- **Sample queries.** A dropdown of ready-to-run examples (attribute-only, aggregate, and spatial queries) against a public sample dataset, plus a per-layer "sample query for layer" dropdown.
-- **Query history.** Recently run queries are saved (in `localStorage`) and can be reloaded from the History dropdown.
-- **Results and export.** Results show in a grid (capped for display; the full result is kept for export). When a query returns a geometry column, you can add the result to the map as a new layer (with an optional custom **layer name**) or export it as CSV or GeoParquet.
-
-```sql
-SELECT NAME, CONTINENT, POP_EST, geom
-FROM https://data.source.coop/giswqs/opengeos/countries.parquet
-WHERE POP_EST > 50000000
-ORDER BY POP_EST DESC;
-```
-
-Only a single statement is supported per run. Cloud object-store URLs (`s3://`, `gs://`, `az://`) are transparently rewritten to their public HTTPS equivalents, so they work for anonymous / public datasets.
-
-## Vector tools
-
-The **Processing → Vector** menu opens a single Vector tools dialog with common geometry operations that run against your loaded GeoJSON layers. Pick a tool, choose the input layer (and an overlay layer for the two-layer tools), set the parameters, and the result is added to the map as a new layer.
-
-- **Geometry tools.** **Buffer** (by a distance in kilometers, meters, or miles), **Centroids** (one centroid point per feature), **Convex hull** (a single polygon enclosing all features), **Dissolve** (merge polygons, optionally grouped by an attribute field), **Bounding box** (the rectangular envelope of all features), and **Simplify** (Douglas-Peucker vertex reduction).
-- **Overlay tools.** **Clip** (clip the input to an overlay layer, keeping input attributes), **Intersection**, **Difference**, and **Union** between two polygon layers.
-- **Join tools.** **Spatial join** (attach a join layer's attributes to each input feature by a spatial relationship — intersects, within, or contains — with an inner or left join, for any geometry type) and **Attribute join** (attach a join table's attributes by a matching key field, no geometry — e.g. join census stats to boundary polygons — choosing which fields to bring over, with an inner or left join).
-- **Select tools.** **Select by value** (extract features whose attribute matches a condition — =, ≠, >, ≥, <, ≤, contains, starts with, is empty/not empty) and **Select by location** (extract features by their spatial relationship to a second layer — intersects, within, contains, or disjoint) into new layers.
-- **Three engines.** Every tool runs fully in the browser with [Turf.js](https://turfjs.org/), so no sidecar is required. Every tool can also run on the optional GeoPandas sidecar for projection-aware results; when the sidecar is unavailable the dialog falls back to the client engine. A third **Python (Pyodide)** engine runs the same GeoPandas/Shapely code as the sidecar but **entirely in the browser** via [Pyodide](https://pyodide.org) — no server, so it works on the web build too. The first run lazily downloads the Python runtime from a CDN (override with `VITE_PYODIDE_INDEX_URL` to self-host for offline use); results match the sidecar because both share one `vector_ops.py`.
-
-To enable the sidecar engine, install the optional `vector` extra (it is not bundled by default to keep the sidecar small):
-
-```bash
-# install the vector extras (GeoPandas, Shapely)
-pip install -e "backend/geolibre_server[vector]"
-# run it
-geolibre-server   # or: uvicorn geolibre_server.app.main:app --host 127.0.0.1 --port 8765
-```
-
-## Raster tools
-
-The **Processing → Raster** menu opens a single Raster tools dialog with common raster operations. Because raster processing cannot run in the browser, these tools run on the Python sidecar (rasterio) with a file path in and a file path out: pick a tool, choose an input raster and an output file, set the parameters, and run the job.
-
-- **Terrain.** **Hillshade**, **Slope** (degrees or percent), and **Aspect** from an elevation model.
-- **Reproject.** **Reproject** to a target CRS and **Resample** to a new pixel size, with selectable resampling (nearest, bilinear, cubic).
-- **Clip.** **Clip by extent** (a bounding box in the raster's CRS) and **Clip by mask layer** (a GeoJSON mask, reprojected to the raster automatically).
-- **Raster to vector.** **Polygonize** (vector polygons grouped by pixel value) and **Contour** (contour lines from an elevation model), written as GeoJSON.
-- **Vector to raster.** **Interpolation (IDW / Kriging)** turns a point layer's numeric attribute into a continuous raster surface via inverse distance weighting or ordinary kriging.
-
-The tools share the conversion sidecar job runner. Install the optional `raster` extra (rasterio is also pulled in by the `conversion` extra):
-
-```bash
-# install the raster extras (rasterio, numpy, contourpy)
-pip install -e "backend/geolibre_server[raster]"
-# run it
-geolibre-server   # or: uvicorn geolibre_server.app.main:app --host 127.0.0.1 --port 8765
-```
-
-## AI segmentation
-
-The **Processing → AI Segmentation** dialog turns imagery into vector features with [segment-geospatial](https://github.com/opengeos/segment-geospatial) (SamGeo) and Meta's **SAM 3** model: choose a GeoTIFF, type a text prompt (e.g. "trees", "buildings", "water") or run automatic segmentation, and the resulting polygons are added as a new layer.
-
-The model stack does not run inside the sidecar. The sidecar exposes a thin `/ml` reverse-proxy in front of a separate `samgeo-api` server (the REST server shipped with `segment-geospatial`), which runs SAM 3 and returns GeoJSON. A CUDA GPU is strongly recommended.
-
-```bash
-# install the model server (in an env with a working PyTorch build)
-pip install "segment-geospatial[api,samgeo3]"
-# install the sidecar's ml extra (just an HTTP client; models live in samgeo-api)
-pip install -e "backend/geolibre_server[ml]"
-```
-
-`samgeo-api` is launched on demand when it's on the `PATH`, or point the sidecar at an existing server with `GEOLIBRE_ML_SAMGEO_URL=http://127.0.0.1:8000`. See [docs/user-guide/segmentation.md](docs/user-guide/segmentation.md) for details. Uses SAM 3.
-
-## Embed the demo
-
-The browser demo supports URL parameters for iframe-friendly layouts.
-
-Open a project by URL:
-
-<https://viewer.geolibre.app/?url=https://share.geolibre.app/giswqs/3d-tiles.geolibre.json>
-
-Supported query parameters:
-
-| Parameter    | Example                                                  | Description                                                                                                                 |
-| ------------ | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `url`        | `url=https://share.geolibre.app/giswqs/3d-tiles.geolibre.json` | Loads a `.geolibre.json` project from a public URL.                                                                         |
-| `layout`     | `layout=compact`                                         | Uses the compact embed layout with icon-only toolbar buttons and hidden project metadata. `embed` and `iframe` are aliases. |
-| `toolbar`    | `toolbar=icons`                                          | Shows icon-only toolbar buttons without enabling the full compact layout.                                                   |
-| `panels`     | `panels=none`                                            | Hides the Layers, Style, and Attribute table panels. `hidden`, `hide`, and `off` are aliases.                               |
-| `hidePanels` | `hidePanels=true`                                        | Alternative way to hide the Layers, Style, and Attribute table panels.                                                      |
-| `maponly`    | `maponly`                                                | Hides all chrome (toolbar menu, Layers/Style/Attribute panels, and status bar), leaving only the map. The bare flag or any of `true`, `1`, `yes`, `on` enable it. |
-| `theme`      | `theme=dark`                                             | Sets the initial color theme on load, overriding the OS preference. Accepts `dark` or `light`; the in-app toggle still works afterwards. |
-
-Use compact mode for narrow embeds. This shows icon-only toolbar buttons and hides project metadata:
-
-```text
-https://viewer.geolibre.app/?url=https://share.geolibre.app/giswqs/3d-tiles.geolibre.json&layout=compact
-```
-
-Hide the Layers, Style, and Attribute table panels for map-focused embeds:
-
-```text
-https://viewer.geolibre.app/?url=https://share.geolibre.app/giswqs/3d-tiles.geolibre.json&layout=compact&panels=none
-```
-
-Use `toolbar=icons` when you only want icon-only toolbar buttons. `panels=hidden`, `panels=hide`, `panels=off`, and `hidePanels=true` are accepted aliases for hiding panels.
-
-For a fully chrome-free, map-only embed, use `maponly`. It hides the toolbar menu, all panels, and the status bar:
-
-```text
-https://viewer.geolibre.app/?url=https://share.geolibre.app/giswqs/3d-tiles.geolibre.json&maponly
-```
-
-## Python package (Jupyter)
-
-GeoLibre ships a Python package that embeds the **full** GeoLibre app (menus,
-panels, processing tools) in a Jupyter notebook cell as an
-[anywidget](https://anywidget.dev), with a leafmap-style API. State syncs both
-ways through a single `.geolibre.json` project, so data you add from Python
-appears in the UI, and edits you make in the UI are readable back from Python.
-
-```bash
-pip install geolibre
-```
-
-Or with conda:
-
-```bash
-conda install -c conda-forge geolibre
-```
-
-```python
-from geolibre import Map
-
-m = Map(center=(-100, 40), zoom=4)
-m.add_geojson("https://example.com/data.geojson", name="Data")
-m.add_tile_layer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", name="OpenStreetMap")
-m.add_cog("https://example.com/dem.tif", name="DEM")
-m  # the full GeoLibre UI renders in the cell
-```
-
-Read state edited in the UI, and round-trip projects:
-
-```python
-m.to_project()["mapView"]["center"]   # reflects the live UI view after panning
-m.save_project("my-map.geolibre.json")
-Map().load_project("my-map.geolibre.json")
-```
-
-The package source lives in [`python/`](python/), and the bundled web app is
-built into the wheel by `npm run build:embed`. The interactive widget works in
-local Jupyter, VS Code, Google Colab (its built-in port proxy is used
-automatically), and JupyterHub / remote servers (through a Jupyter Server
-extension bundled with the wheel and auto-enabled on install, so managed hubs
-work without `jupyter-server-proxy`; pass `Map(server_proxy=True)` on non-Hub
-remote setups). See the [Python package guide](docs/python.md) for the full API.
-
-## Environment variables
-
-The Street View plugin can use Google Street View and Mapillary imagery. Create `apps/geolibre-desktop/.env.local` and set one or both provider credentials:
-
-```env
-VITE_GOOGLE_MAPS_API_KEY=your_google_maps_api_key
-VITE_MAPILLARY_ACCESS_TOKEN=your_mapillary_access_token
-```
-
-For Google Street View, enable the Maps Embed API for the key in Google Cloud. For Mapillary, create an app in the Mapillary developer dashboard and use its client access token.
-
-The optional **Python (Pyodide)** vector engine loads its runtime from the public jsDelivr CDN by default. To self-host it for offline or production use, point it at a mirrored copy of the Pyodide distribution:
-
-```env
-VITE_PYODIDE_INDEX_URL=https://your-host/pyodide/v0.27.7/full/
-```
-
-Restart `npm run dev` or `npm run tauri:dev` after changing these values. Vite only exposes variables with the `VITE_` prefix to the frontend.
-
-## Run (desktop)
-
-```bash
-npm run tauri:dev
-```
-
-## Build
-
-```bash
-npm run build
-npm run tauri:build
-```
-
-Where to find the output:
-
-- **Web build** — static files in `apps/geolibre-desktop/dist/`. Serve this directory with any static web server (or the Docker image above).
-- **Desktop installers** — `apps/geolibre-desktop/src-tauri/target/release/bundle/`, with per-platform subfolders: `deb/`, `rpm/`, and `appimage/` on Linux; `msi/` and `nsis/` on Windows; `dmg/` and `macos/` on macOS. The unbundled executable is in `apps/geolibre-desktop/src-tauri/target/release/`. On Linux, `npm run tauri:build` builds `deb` and `rpm` by default; passing `--bundles` replaces that default selection rather than adding to it, so list every format you want, for example `npm run tauri:build -- --bundles deb,rpm,appimage` for all three.
-
-## Quality checks
-
-Run the fast TypeScript unit tests:
-
-```bash
-npm run test:frontend
-```
-
-Run the full local quality gate:
-
-```bash
-npm run ci
-```
-
-## Optional Python sidecar
-
-```bash
-cd backend/geolibre_server
-python -m venv .venv && source .venv/bin/activate
-pip install -e .
-uvicorn geolibre_server.app.main:app --host 127.0.0.1 --port 8765
-```
-
-### Conversion tools (Processing → Conversion)
-
-The **Processing → Conversion** menu (Vector → GeoParquet / FlatGeobuf,
-CSV → GeoParquet, Vector → PMTiles, Raster → COG) talks to this sidecar at
-`http://127.0.0.1:8765`. **Vector → GeoParquet** and **CSV → GeoParquet** also
-run fully in the browser with DuckDB-WASM and need no sidecar; the others
-require it.
-
-To use them from the **web** build, start the sidecar and serve the app from
-`localhost:5173` (CORS is restricted to that origin and the Tauri origins):
-
-```bash
-# install the conversion extras (DuckDB, rio-cogeo, freestiler)
-pip install -e "backend/geolibre_server[conversion]"
-# run it
-geolibre-server   # or: uvicorn geolibre_server.app.main:app --host 127.0.0.1 --port 8765
-```
-
-The sidecar self-bootstraps a managed runtime on first use; set
-`GEOLIBRE_CONVERSION_PYTHON=$(which python)` to reuse the current environment
-instead. See [backend/geolibre_server/README.md](backend/geolibre_server/README.md)
-for details.
-
-## Repository layout
-
-```
-apps/geolibre-desktop   # Tauri + React app
-packages/core           # Types, store, project format
-packages/map            # MapLibre integration
-packages/ui             # Tailwind + shadcn/ui
-packages/plugins        # Plugin API
-packages/processing     # Algorithm registry
-backend/geolibre_server # FastAPI sidecar
-python/                 # geolibre Python package (Jupyter anywidget)
-docs/                   # Architecture & API docs
-```
-
-## Add a plugin
-
-Built-in plugins live in `packages/plugins/src/plugins/` and are registered by the desktop app in `apps/geolibre-desktop/src/hooks/usePlugins.ts`. Map control plugins can expose a control position through `getMapControlPosition()` and `setMapControlPosition()` so the Plugins menu can move them between map corners.
-
-For external plugin development, start from the [GeoLibre plugin template](https://github.com/opengeos/geolibre-plugin-template). It includes a `plugin.json` manifest, a GeoLibre plugin wrapper entry point, and a `package:geolibre` script that creates a zip file for the desktop app data `plugins/` directory. During development, Settings → Manage Plugins can scan an additional local plugin directory, including an unpacked bundle folder such as the template's `geolibre-plugin/` directory, or a hosted `plugin.json` manifest URL. See the [Plugin API](docs/plugin-api.md) for the external plugin contract.
-
-To bake an external plugin into the build so it loads automatically — with no Settings entry and no manifest URL — drop its built folder into `apps/geolibre-desktop/public/plugins/<plugin-id>/` (the same `plugin.json` + `dist/` a manifest URL would serve). The `bundledPlugins()` Vite plugin discovers it at build time and the app loads it through the normal external-plugin path. The same folder serves both the web build and the desktop build (which ships the same frontend), so one drop-in covers both. Private plugin bundles are git-ignored under that folder and copied in at build/deploy time. See the [Plugin API](docs/plugin-api.md#bundled-plugins-baked-into-the-build) for details and the security model.
-
-1. Create a plugin file in `packages/plugins/src/plugins/`.
-
-```typescript
-import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
-
-export const myPlugin: GeoLibrePlugin = {
-  id: "my-plugin",
-  name: "My Plugin",
-  version: "0.1.0",
-  activate: (app: GeoLibreAppAPI) => {
-    app.setBasemap("https://example.com/style.json");
-  },
-  deactivate: () => {},
-};
-```
-
-2. Export it from `packages/plugins/src/index.ts`.
-
-```typescript
-export { myPlugin } from "./plugins/my-plugin";
-```
-
-3. Register it in `apps/geolibre-desktop/src/hooks/usePlugins.ts`.
-
-```typescript
-import { myPlugin } from "@geolibre/plugins";
-
-manager.registerAll([
-  maplibreLayerControlPlugin,
-  maplibreGeoAgentPlugin,
-  maplibreGeoEditorPlugin,
-  myPlugin,
-]);
-```
-
-Plugins can use the app API to change basemaps, add GeoJSON layers, or attach MapLibre controls. For a MapLibre control plugin, add the package dependency, import its CSS in `apps/geolibre-desktop/src/main.tsx`, then call `app.addMapControl(control, "top-left")` in `activate()` and `app.removeMapControl(control)` in `deactivate()`.
-
-Built-in MapLibre controls such as Navigation, Fullscreen, Geolocate, Globe, Terrain, Scale, Attribution, and Logo are toggled from the desktop app's Controls menu. The same menu also opens Search, a standalone place search panel backed by the Components plugin. Keep project-specific controls such as Layer Control and Components in the plugin menu when they use the plugin API or need plugin lifecycle behavior.
-
-The Components plugin wraps `maplibre-gl-components` controls and wires their layer events into the GeoLibre store. It provides Add Data shortcuts for FlatGeobuf, PMTiles, Zarr, LiDAR, and Gaussian splats, while raster COG and GeoTIFF layers can also be added through the standard Add Raster Layer dialog.
-
-If a third-party MapLibre control needs app-specific styling fixes, add scoped overrides in `apps/geolibre-desktop/src/index.css` instead of editing files in `node_modules`. Keep selectors limited to the plugin control class. For example, GeoEditor toolbar buttons need a local override because MapLibre's default control button CSS can override their flex centering:
-
-```css
-.geo-editor-control .geo-editor-tool-button {
-  align-items: center;
-  display: flex !important;
-  justify-content: center;
-  line-height: 0;
-  padding: 0;
-}
-
-.geo-editor-control .geo-editor-tool-button svg {
-  display: block;
-  flex: 0 0 auto;
-  margin: 0;
-}
-```
-
-Run checks before submitting changes:
-
-```bash
-npm run build
-pre-commit run --all-files
-```
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.20785400.svg)](https://doi.org/10.5281/zenodo.20785400)
+
+A free and open-source, lightweight, cloud-native GIS platform for visualizing, exploring, and analyzing geospatial data. It runs everywhere you do, in the web browser, on the desktop, on mobile, and inside Jupyter notebooks, all while keeping your data local and private.
+
+It also ships **1,000+ geoprocessing tools** that run *entirely in your browser* on WebAssembly — terrain, hydrology, LiDAR, remote sensing, and vector analysis with no server, no install, and no data ever leaving your machine.
+
+GeoLibre is built with **Tauri v2**, **React**, **TypeScript**, **MapLibre GL JS**, **DuckDB-WASM Spatial**, and **deck.gl**. The same workspace runs as a native desktop app, native Android and iOS apps, in any modern web browser, and adapts responsively to mobile and small screens.
+
+One project can be viewed through **four rendering engines**: MapLibre GL JS (the
+default), Mapbox GL JS, CesiumJS, or the ArcGIS Maps SDK for JavaScript. Switch
+the primary map from **View → Rendering engine**, or mix engines in synchronized
+split panes, without duplicating the project or its layers. See the
+[rendering-engine guide](https://geolibre.app/user-guide/rendering-engines/) for
+capabilities, credentials, and current compatibility.
+
+- **[Launch GeoLibre Web](https://web.geolibre.app/)** — the full app in your browser, nothing to install
+- **[Download the desktop app](https://geolibre.app/downloads/)** — Windows, macOS, and Linux installers
+- **[Get it on the Mac App Store](https://apps.apple.com/app/geolibre-desktop/id6796848769)** — the sandboxed macOS build
+- **[Get it on the App Store](https://apps.apple.com/app/geolibre/id6796039674)** — the native iOS app for iPhone and iPad
+- **[Get it on Google Play](https://play.google.com/store/apps/details?id=org.geolibre.app)** — the native Android app
+- **[Get the Chrome extension](https://chromewebstore.google.com/detail/open-data-in-geolibre/joinecgbfoldanidcoakpjgkbaceaooj)** — open datasets you find on any webpage in GeoLibre
+- **[Use the Python package](https://geolibre.app/python/)** — embed and control the full app in Jupyter notebooks
+- **[Use the R package](https://r.geolibre.app/)** — build interactive maps in RStudio, Quarto, R Markdown, and Shiny
+- **[1,000+ geoprocessing tools](https://geolibre.app/user-guide/processing/#whitebox-toolbox)** — the full toolbox, in the browser
+- **[Get started](https://geolibre.app/getting-started/)** — install, run from source, and configure
+- **[Features](https://geolibre.app/features/)** — the complete feature list
+- **[Rendering engines](https://geolibre.app/user-guide/rendering-engines/)** — compare MapLibre, Mapbox, Cesium, and ArcGIS and learn how to switch or combine them.
+- **[Open data gallery](https://geolibre.app/gallery/)** — 106 live projects built from public open data, grouped by theme: health, natural hazards, climate, oceans and water, nature, transport, cities, energy, space, history and culture, society and economy, and food.
+
+## Statement of need
+
+Working with geospatial data usually means installing and maintaining a desktop GIS on every machine, or moving data and computation onto a hosted cloud platform behind an account. Both are barriers in teaching and workshops, in the field, on locked-down institutional computers, and whenever data are sensitive. GeoLibre is a GIS that opens from a URL, reads cloud-native formats (e.g., COG, GeoParquet, PMTiles, FlatGeobuf, Zarr, STAC) in place, runs its analysis on your own device by default (an optional, self-hosted Python sidecar can take over some tools), and saves the whole map as an open, documented project file that anyone can reopen, share, or keep under version control.
+
+It is built for researchers and students who need to inspect and analyze geospatial data without setting up a software environment, for instructors who need every participant on the same working tool within minutes, and for data scientists who want an interactive GIS tied to their Python or R code. See [GeoLibre vs. other GIS platforms](https://geolibre.app/comparison/) for how it relates to QGIS, ArcGIS, kepler.gl, and others.
+
+## Installation
+
+| Where | How |
+| --- | --- |
+| Web browser | Open [web.geolibre.app](https://web.geolibre.app/). Nothing to install. |
+| Windows, macOS, Linux | Installers and package managers on the [Downloads](https://geolibre.app/downloads/) page, or the Microsoft Store, Mac App Store, AUR, and Flatpak links above. |
+| Android and iOS | Google Play and the App Store (links above). |
+| Python and Jupyter | `pip install geolibre` or `conda install -c conda-forge geolibre`; optional extras such as `geolibre[all]` are described in the [Python guide](https://geolibre.app/python/). |
+| R | See the [R package](https://r.geolibre.app/) website. |
+| From source | `git clone https://github.com/opengeos/GeoLibre.git && cd GeoLibre && npm install && npm run dev` (Node.js 22+; the desktop build also needs Rust). See [Run from source](https://geolibre.app/getting-started/#run-from-source). |
+| Docker / self-hosting | See [Run with Docker](https://geolibre.app/getting-started/#run-with-docker) and [Self-hosting](https://geolibre.app/self-hosting/). |
+
+JavaScript dependencies are pinned in `package-lock.json` and installed by `npm install`; Python dependencies are declared in `python/pyproject.toml` and `backend/geolibre_server/pyproject.toml`.
+
+## Demos
+
+**Click any screenshot to open it at full resolution, or any animation to play the full-quality video.**
+
+### 3D Tiles
+
+[![GeoLibre demo showing 3D Tiles rendered on a MapLibre map](https://assets.geolibre.app/images/GeoLibre-demo.webp)](https://assets.geolibre.app/images/GeoLibre-demo.webp)
+
+[Open the live project](https://share.geolibre.app/giswqs/3d-tiles)
+
+### NYC buildings and subways
+
+Manhattan building footprints extruded in 3D and colored by construction era, with the MTA subway lines and stations on top and a legend generated automatically from the layers' symbology.
+
+[![Manhattan buildings extruded in 3D and colored by construction era, with MTA subway lines and stations and an auto-generated legend](https://assets.geolibre.app/images/nyc-buildings.webp)](https://assets.geolibre.app/images/nyc-buildings.webp)
+
+The animation below runs the Time Slider along the buildings' construction year, from 1850 to 2025, so Manhattan fills in era by era. Click it to play the full-quality video.
+
+[![Animation of Manhattan buildings appearing by construction year as the Time Slider advances from 1850 to 2025](https://assets.geolibre.app/demos/nyc-buildings-gif.gif)](https://assets.geolibre.app/demos/nyc-buildings.webm)
+
+[Open the live project](https://share.geolibre.app/giswqs/manhattan-buildings-through-time)
+
+### Planetary basemaps
+
+GeoLibre is not limited to Earth. Planetary basemaps from OpenPlanetaryMap and USGS Astrogeology cover the Moon, Mars, Mercury, Venus, the Galilean moons (Io, Europa, Ganymede, Callisto), Titan, Pluto, and Charon, with a per-project ellipsoid so distance, area, and scale measurements match the body you are mapping. The deep-space starfield behind each globe comes from the Atmosphere Effects plugin.
+
+<table>
+  <tr>
+    <td width="33%"><a href="https://assets.geolibre.app/images/earth.webp"><img src="https://assets.geolibre.app/images/earth.webp" alt="GeoLibre globe view of Earth over a starfield backdrop"></a></td>
+    <td width="33%"><a href="https://assets.geolibre.app/images/moon.webp"><img src="https://assets.geolibre.app/images/moon.webp" alt="GeoLibre globe view of the Moon over a starfield backdrop"></a></td>
+    <td width="33%"><a href="https://assets.geolibre.app/images/mars.webp"><img src="https://assets.geolibre.app/images/mars.webp" alt="GeoLibre globe view of Mars over a starfield backdrop"></a></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Earth</b></td>
+    <td align="center"><b>Moon</b></td>
+    <td align="center"><b>Mars</b></td>
+  </tr>
+  <tr>
+    <td width="33%"><a href="https://assets.geolibre.app/images/mercury.webp"><img src="https://assets.geolibre.app/images/mercury.webp" alt="GeoLibre globe view of Mercury over a starfield backdrop"></a></td>
+    <td width="33%"><a href="https://assets.geolibre.app/images/pluto.webp"><img src="https://assets.geolibre.app/images/pluto.webp" alt="GeoLibre globe view of Pluto over a starfield backdrop"></a></td>
+    <td width="33%"><a href="https://assets.geolibre.app/images/venus.webp"><img src="https://assets.geolibre.app/images/venus.webp" alt="GeoLibre globe view of Venus over a starfield backdrop"></a></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Mercury</b></td>
+    <td align="center"><b>Pluto</b></td>
+    <td align="center"><b>Venus</b></td>
+  </tr>
+  <tr>
+    <td width="33%"><a href="https://assets.geolibre.app/images/europa.webp"><img src="https://assets.geolibre.app/images/europa.webp" alt="GeoLibre globe view of Europa over a starfield backdrop"></a></td>
+    <td width="33%"><a href="https://assets.geolibre.app/images/callisto.webp"><img src="https://assets.geolibre.app/images/callisto.webp" alt="GeoLibre globe view of Callisto over a starfield backdrop"></a></td>
+    <td width="33%"><a href="https://assets.geolibre.app/images/charon.webp"><img src="https://assets.geolibre.app/images/charon.webp" alt="GeoLibre globe view of Charon over a starfield backdrop"></a></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Europa</b></td>
+    <td align="center"><b>Callisto</b></td>
+    <td align="center"><b>Charon</b></td>
+  </tr>
+</table>
+
+Switch bodies from the planet switcher in the Layers panel. See [Demos](https://geolibre.app/demos/) for more.
+
+### Video tutorials
+
+- [GeoLibre 1.0: A Free, Open-Source Cloud-Native GIS That Runs Anywhere (Browser, Desktop & Jupyter)](https://youtu.be/87Cm0QagtxI)
+- [Geoprocessing in the Browser: 700+ Free GIS Tools in GeoLibre, Zero Install](https://youtu.be/W32bIQO_nG8)
+- [Access Free High-Resolution Disaster Satellite Imagery in Your Browser](https://youtu.be/QQ9i5CTNh84)
+- [Regularize Building Footprints in the Browser with GeoLibre](https://youtu.be/xjfPYxgEEEc)
+- [GeoLibre + GeoLens: A Modern GIS Stack for Self-Hosting Geospatial Data](https://youtu.be/kQqgrxXGd4o)
+- [Create Reusable GIS Workflows with GeoLibre Model Builder and AI Assistant](https://youtu.be/dzjNKM6slgs)
+- [Mapping the 2026 Nepal Floods with Free High-Resolution Satellite Imagery](https://youtu.be/UDO1BCwOAAc)
+- [Building Cloud-Native GIS Workflows with GeoLibre](https://youtu.be/RgNoKsvZ5Hk)
+- [Image Georeferencing Using GeoLibre in the Browser](https://youtu.be/lbioujkDSG0)
+- [100 Interactive Maps from Open Data: Explore, Fork, and Build Your Own with GeoLibre](https://youtu.be/2r5OhvEa3AA)
+
+All of them, with chapters and summaries, are on the [Video Tutorials](https://geolibre.app/tutorials/videos/) page.
+
+## Geoprocessing: 1,000+ tools, zero install
+
+[![The GeoLibre Whitebox toolbox running locally with WebAssembly, listing the full catalog of 1,000+ tools with the Regularize Building Footprints tool selected](https://assets.geolibre.app/images/whitebox.webp)](https://assets.geolibre.app/images/whitebox.webp)
+
+**Processing → Whitebox Toolbox** opens a toolbox of **1,000+ geoprocessing tools** that
+execute in the browser through a WebAssembly runtime with native raster and
+vector I/O. There is no Python sidecar to install and no server to call — the
+tools, your data, and the results all stay on your machine, so the full toolbox
+is available on [GeoLibre Web](https://web.geolibre.app/), on the desktop app,
+and on Android alike.
+
+The tools come from the [Whitebox Next Gen](https://github.com/opengeos/Whitebox-Next-Gen-ArcGIS)
+suite plus GeoLibre's own WASM tools, and are browsable by category straight from
+the Processing menu:
+
+| Category | Tools | Examples |
+| --- | --- | --- |
+| **Vector** | 313 | overlays, buffers, joins, cleaning, topology, generalization |
+| **Raster** | 256 | algebra, filters, reclassification, zonal and focal statistics |
+| **Remote sensing** | 154 | spectral indices, band math, classification, change detection |
+| **Hydrology** | 100 | flow accumulation, watersheds, stream networks, depression filling |
+| **Terrain** | 99 | slope, aspect, hillshade, curvature, ruggedness, viewsheds |
+| **LiDAR** | 65 | point-cloud filtering, ground classification, DEM/DSM generation |
+| **Conversion** | 49 | format translation to cloud-native GeoParquet, PMTiles, and COG |
+| **Network** | 26 | connectivity, cost distance, and routing analysis |
+| **Projection** | 4 | reprojection for raster and vector data |
+
+Any tool is deep-linkable with a `?tool=` URL parameter that preselects it and
+pre-fills its form. See the [Processing Tools guide](https://geolibre.app/user-guide/processing/#whitebox-toolbox)
+for details, and [Geoprocessing in the Browser](https://youtu.be/W32bIQO_nG8) for
+a video walkthrough.
 
 ## Documentation
 
 Full documentation, including the User Guide and Tutorials, is published at
 **[geolibre.app](https://geolibre.app)**.
 
-- **User Guide** - a [feature-by-feature reference](https://geolibre.app/user-guide/interface/) for the interface, adding data, layers, styling, the attribute table, map controls, processing, the SQL Workspace, data integrations, plugins, settings, and embedding.
-- **Tutorials** - [hands-on, end-to-end workflows](https://geolibre.app/tutorials/): your first map, cloud-native data, vector analysis, terrain analysis, spatial SQL, and sharing and embedding.
+- **[Getting Started](https://geolibre.app/getting-started/)** - use GeoLibre on the web, desktop, Android, iOS, or in Jupyter; run it from source; run it with Docker; and configure optional credentials.
+- **[Features](https://geolibre.app/features/)** - the complete, feature-by-feature list of what GeoLibre can do today.
+- **[Demos](https://geolibre.app/demos/)** - a visual tour: 3D Tiles, 3D city data, planetary basemaps, the SQL Workspace, and embeds.
+- **[Downloads](https://geolibre.app/downloads/)** - installers and package managers for Windows, macOS, and Linux.
+- **[User Guide](https://geolibre.app/user-guide/interface/)** - a feature-by-feature reference for the interface, adding data, layers, styling, the attribute table, map controls, processing, the SQL Workspace, data integrations, plugins, settings, and embedding.
+- **[Tutorials](https://geolibre.app/tutorials/)** - hands-on, end-to-end workflows: your first map, cloud-native data, vector analysis, terrain analysis, spatial SQL, and sharing and embedding.
 - **Reference**
   - [Architecture](docs/architecture.md)
+  - [Android](docs/android.md)
+  - [iOS](docs/ios.md)
   - [Project format](docs/project-format.md)
   - [Plugin API](docs/plugin-api.md)
+  - [UI Profiles](docs/ui-profiles.md)
+  - [Internationalization](docs/i18n.md)
   - [Python package (Jupyter)](docs/python.md)
+  - [R package (RStudio, Quarto, and Shiny)](docs/r.md)
+  - [Notebook Panel](docs/notebook.md)
   - [Roadmap](docs/roadmap.md)
+  - [Contributing](docs/contributing.md)
+  - [How to Cite](docs/citation.md)
+  - [Become a Sponsor](docs/sponsor.md)
+
+## Testing
+
+Every pull request runs the test suites in continuous integration. To run them locally from a source checkout:
+
+```bash
+npm install                                          # JavaScript dependencies, needed by the npm scripts below
+npm run test:frontend                                # TypeScript unit and component tests
+pip install -e "backend/geolibre_server[test]"
+npm run test:backend                                 # Python sidecar tests (pytest)
+pip install -e "python[dev]" && (cd python && pytest)  # the geolibre Python package
+npx playwright install chromium && npm run test:e2e  # end-to-end tests against the built web app
+npm run ci                                           # the full gate CI runs
+```
+
+See [Quality checks](https://geolibre.app/contributing/#quality-checks) for what each gate covers.
+
+## Contributing and support
+
+Contributions are welcome. See the [Contributing](docs/contributing.md) guide for the development setup, repository layout, and quality gate.
+
+- **Questions:** ask in [GitHub Discussions](https://github.com/opengeos/GeoLibre/discussions).
+- **Bugs and feature requests:** open an [issue](https://github.com/opengeos/GeoLibre/issues/new/choose).
+- **Security vulnerabilities:** report them privately through [GitHub security advisories](https://github.com/opengeos/GeoLibre/security/advisories/new).
+
+See [SUPPORT.md](SUPPORT.md) for details. Everyone taking part in the project is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Sponsor
+
+GeoLibre is free and open source, and stays that way. If it is useful to you or your team, sponsorship is the most direct way to keep development, hosting, and cross-platform distribution going.
+
+- [**GitHub Sponsors**](https://github.com/sponsors/giswqs) - monthly or one-time, billed through your GitHub account.
+- [**Buy Me a Coffee**](https://buymeacoffee.com/giswqs) - a quick one-off contribution, no account required.
+
+See the [Become a Sponsor](https://geolibre.app/sponsor/) page for what sponsorship supports and for other, free ways to help.
 
 ## Acknowledgements
 
+GeoLibre is built on the free and open-source geospatial and web communities — including MapLibre GL JS, deck.gl, DuckDB-WASM Spatial, Turf.js, Tauri, React, and many more. See the full [Acknowledgements](https://geolibre.app/acknowledgements/) page for the complete list of projects and community contributors.
+
 - The **Atmosphere Effects** plugin (deep-space backdrop, parallax starfield, comets, and the globe atmosphere halo) adapts the technique and visual design from [Leonel Dias](https://leoneljdias.github.io/)'s article [*Globe atmosphere, halo, and comets*](https://leoneljdias.github.io/posts/globe-atmosphere-halo-comets/) — the layered Canvas 2D approach, the halo gradient and "screen" blend, the limb-sampling that keeps the halo aligned under pitch, and the starfield/comet parameters.
+- **Community contributors** — thanks to [**Ryanphoenix**](https://github.com/Ryanphoenix) for many valued contributions, including issue reports, feedback, and improvements.
+- **Beta testers** — thanks to [**René van der Velde**](https://github.com/renevandervelde) (Netherlands) for early testing, detailed bug reports, and feature requests.
+
+## Disclaimer
+
+GeoLibre is primarily built with [Claude Opus 5.5](https://www.anthropic.com/claude), an AI model by Anthropic, working under human direction and review. Its results are tested, but check them for your own use, and please [report](https://github.com/opengeos/GeoLibre/issues) anything that looks wrong.
+
+## Citation
+
+If you use GeoLibre in your work, please cite it. GeoLibre is archived on [Zenodo](https://zenodo.org/), which mints a DOI for every release. The concept DOI below always resolves to the latest version.
+
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.20785400.svg)](https://doi.org/10.5281/zenodo.20785400)
+
+> Wu, Q., & Hofbauer, D. (2026). GeoLibre: A lightweight, cloud-native GIS platform for visualizing, exploring, and analyzing geospatial data. Zenodo. <https://doi.org/10.5281/zenodo.20785400>
+
+You can also use GitHub's **"Cite this repository"** button (which reads [`CITATION.cff`](CITATION.cff)) to copy a ready-made APA or BibTeX entry. See the [How to Cite](https://geolibre.app/citation/) page for more formats.
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=opengeos%2Fgeolibre&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=opengeos/geolibre&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=opengeos/geolibre&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=opengeos/geolibre&type=date&legend=top-left" />
+ </picture>
+</a>
 
 ## License
 
-MIT
+[MIT](LICENSE)

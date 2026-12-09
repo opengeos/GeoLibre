@@ -1,6 +1,6 @@
 import type { FeatureCollection } from "geojson";
 
-export type BinaryVectorExportFormat = "geoparquet" | "geopackage" | "shapefile";
+export type BinaryVectorExportFormat = "geoparquet" | "geopackage" | "shapefile" | "kmz";
 
 export interface BinaryVectorExportResult {
   data: Uint8Array;
@@ -8,11 +8,18 @@ export interface BinaryVectorExportResult {
   mimeType: string;
 }
 
+/** Format-specific extras for {@link exportBinaryVectorLayer}. */
+export interface BinaryVectorExportOptions {
+  /** Parquet footer key-value metadata, written by the GeoParquet export only. */
+  parquetKeyValueMetadata?: Record<string, string>;
+}
+
 async function exportGeoParquet(
   geojson: FeatureCollection,
+  keyValueMetadata?: Record<string, string>,
 ): Promise<Uint8Array> {
   const { exportDuckDbGeoParquet } = await import("./duckdb-vector-loader");
-  return exportDuckDbGeoParquet(geojson);
+  return exportDuckDbGeoParquet(geojson, keyValueMetadata);
 }
 
 // GeoPackage and Shapefile are assembled by pure-JS writers. Neither in-browser
@@ -52,15 +59,26 @@ async function exportShapefileZip(
   });
 }
 
+/** Package a KML document as the conventional `doc.kml` entry in a KMZ file. */
+async function exportKmz(geojson: FeatureCollection, documentName: string): Promise<Uint8Array> {
+  const [{ writeKml }, { strToU8, zipSync }] = await Promise.all([
+    import("./kml-writer"),
+    import("fflate"),
+  ]);
+  return zipSync({ "doc.kml": strToU8(writeKml(geojson, documentName)) });
+}
+
 export async function exportBinaryVectorLayer(
   geojson: FeatureCollection,
   format: BinaryVectorExportFormat,
   layerName: string,
+  documentName = layerName,
+  options: BinaryVectorExportOptions = {},
 ): Promise<BinaryVectorExportResult> {
   switch (format) {
     case "geoparquet":
       return {
-        data: await exportGeoParquet(geojson),
+        data: await exportGeoParquet(geojson, options.parquetKeyValueMetadata),
         extension: "parquet",
         mimeType: "application/vnd.apache.parquet",
       };
@@ -75,6 +93,12 @@ export async function exportBinaryVectorLayer(
         data: await exportShapefileZip(geojson, layerName),
         extension: "zip",
         mimeType: "application/zip",
+      };
+    case "kmz":
+      return {
+        data: await exportKmz(geojson, documentName),
+        extension: "kmz",
+        mimeType: "application/vnd.google-earth.kmz",
       };
   }
 }

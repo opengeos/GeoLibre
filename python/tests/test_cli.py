@@ -1,0 +1,894 @@
+"""Comprehensive tests for the headless ``geolibre`` CI/CD CLI (Pillar 6.2)."""
+
+from __future__ import annotations
+
+import json
+import math
+import struct
+import zlib
+from pathlib import Path
+
+import pytest
+
+from geolibre.cli import (
+    convert_dataset,
+    diff_projects,
+    main,
+    render_project,
+    run_workflow,
+    validate_project,
+)
+from geolibre.cli.diff import compare_png_images, decode_png
+from geolibre.cli.render import _compute_layers_bbox, _project, encode_png
+
+
+def _sample_project(
+    *,
+    fill_color: str = "#2563eb",
+    extra_features: list[dict] | None = None,
+) -> dict:
+    features = [
+        {
+            "type": "Feature",
+            "id": "sf-zone",
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [
+                    [
+                        [-122.46, 37.75],
+                        [-122.40, 37.75],
+                        [-122.40, 37.80],
+                        [-122.46, 37.80],
+                        [-122.46, 37.75],
+                    ]
+                ],
+            },
+            "properties": {"name": "Downtown", "score": 85, "region": "north"},
+        },
+        {
+            "type": "Feature",
+            "id": "route-1",
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [[-122.45, 37.76], [-122.41, 37.79]],
+            },
+            "properties": {"name": "Corridor", "score": 40, "region": "north"},
+        },
+        {
+            "type": "Feature",
+            "id": "station-1",
+            "geometry": {"type": "Point", "coordinates": [-122.42, 37.78]},
+            "properties": {"name": "Ferry", "score": 95, "region": "south"},
+        },
+    ]
+    if extra_features:
+        features.extend(extra_features)
+
+    return {
+        "version": 1,
+        "name": "SF CI Test Map",
+        "appParameters": [{"id": "min_score", "value": 50}],
+        "layers": [
+            {
+                "id": "base-layer",
+                "name": "SF Features",
+                "type": "geojson",
+                "visible": True,
+                "opacity": 0.9,
+                "style": {
+                    "fillColor": fill_color,
+                    "strokeColor": "#0f172a",
+                    "circleRadius": 5,
+                },
+                "geojson": {"type": "FeatureCollection", "features": features},
+            },
+            {
+                "id": "hidden-layer",
+                "name": "Hidden",
+                "type": "geojson",
+                "visible": False,
+                "geojson": {"type": "FeatureCollection", "features": []},
+            },
+        ],
+        "processingModels": [
+            {
+                "id": "ci-model",
+                "name": "Score Filter and Buffer",
+                "steps": [
+                    {
+                        "id": "s1",
+                        "toolId": "filter",
+                        "parameters": {
+                            "layer": "base-layer",
+                            "field": "score",
+                            "operator": ">=",
+                            "value": "$param:min_score",
+                        },
+                    },
+                    {"id": "s2", "toolId": "centroids", "parameters": {}},
+                    {
+                        "id": "s3",
+                        "toolId": "buffer",
+                        "parameters": {"distance": 500, "units": "meters"},
+                    },
+                ],
+            }
+        ],
+    }
+
+
+class TestCliValidate:
+    def test_valid_project_passes(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        proj = tmp_path / "map.geolibre.json"
+        data = _sample_project()
+        # Remove empty hidden layer so strict mode passes cleanly
+        data["layers"] = [data["layers"][0]]
+        proj.write_text(json.dumps(data), encoding="utf-8")
+
+        report = validate_project(proj, strict=True)
+        assert report.passed is True
+        assert report.layer_count == 1
+        assert report.feature_count == 3
+        assert report.errors == []
+        assert report.warnings == []
+
+        code = main(["validate", str(proj), "--strict", "--json"])
+        assert code == 0
+        parsed = json.loads(capsys.readouterr().out)
+        assert parsed["passed"] is True
+
+    def test_validate_catches_errors_cycles_secrets_and_missing_files(self, tmp_path: Path) -> None:
+        assert validate_project(tmp_path / "missing.json").passed is False
+
+        bad_json = tmp_path / "bad.json"
+        bad_json.write_text("{broken", encoding="utf-8")
+        assert validate_project(bad_json).passed is False
+
+        non_obj = tmp_path / "list.json"
+        non_obj.write_text("[1,2]", encoding="utf-8")
+        assert validate_project(non_obj).passed is False
+
+        no_layers = tmp_path / "nolayers.json"
+        no_layers.write_text("{}", encoding="utf-8")
+        assert validate_project(no_layers).passed is False
+
+        broken = {
+            "layers": [
+                "not-a-dict",
+                {
+                    "id": "dup",
+                    "name": "",
+                    "type": "",
+                    "sourcePath": "does-not-exist.geojson",
+                    "derivedFrom": {"inputLayerIds": ["other"], "sourceLayerId": "missing-dep"},
+                    "geojson": {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {"type": "Feature", "geometry": None, "properties": {}},
+                            {
+                                "type": "Feature",
+                                "geometry": {"type": "Point", "coordinates": [500000, 4000000]},
+                                "properties": {"token": "ghp_1234567890abcdefghijklmno"},
+                            },
+                            {
+                                "type": "Feature",
+                                "geometry": {"type": "BogusGeom", "coordinates": []},
+                                "properties": {},
+                            },
+                        ],
+                    },
+                },
+                {
+                    "id": "dup",
+                    "name": "Duplicate",
+                    "type": "geojson",
+                    "geojson": {"type": "Feature", "geometry": None},
+                },
+                {
+                    "id": "other",
+                    "name": "Cycle Partner",
+                    "type": "geojson",
+                    "derivedFrom": {"inputLayerIds": ["dup"]},
+                    "geojson": {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "geometry": {
+                                    "type": "GeometryCollection",
+                                    "geometries": [{"type": "Point", "coordinates": [0]}],
+                                },
+                                "properties": {},
+                            }
+                        ],
+                    },
+                },
+            ]
+        }
+        broken_path = tmp_path / "broken.geolibre.json"
+        broken_path.write_text(json.dumps(broken), encoding="utf-8")
+        report = validate_project(broken_path, check_files=True)
+        codes = {issue.code for issue in report.errors}
+        assert report.passed is False
+        assert {
+            "invalid_layer",
+            "missing_layer_type",
+            "duplicate_layer_id",
+            "missing_source_file",
+            "invalid_geojson",
+            "invalid_geometry",
+            "non_wgs84_coords",
+            "missing_dag_dependency",
+            "dag_cycle",
+            "credential_leak",
+        }.issubset(codes)
+        assert any(w.code == "missing_version" for w in report.warnings)
+        assert any(w.code == "null_geometry" for w in report.warnings)
+        assert main(["validate", str(broken_path)]) == 1
+
+
+class TestCliRun:
+    def test_run_project_pipeline_and_param_overrides(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        proj = tmp_path / "pipeline.geolibre.json"
+        proj.write_text(json.dumps(_sample_project()), encoding="utf-8")
+
+        out_geojson = tmp_path / "result.geojson"
+        code = main(["run", str(proj), "-o", str(out_geojson), "--param", "min_score=80", "--json"])
+        assert code == 0
+        report = json.loads(capsys.readouterr().out)
+        assert len(report["steps_executed"]) == 3
+        assert report["output_feature_count"] == 2
+        assert report["applied_parameters"]["min_score"] == 80
+
+        fc = json.loads(out_geojson.read_text(encoding="utf-8"))
+        assert fc["type"] == "FeatureCollection"
+        assert len(fc["features"]) == 2
+        assert all(f["geometry"]["type"] == "Polygon" for f in fc["features"])
+
+        # Output as updated .geolibre.json project
+        out_proj = tmp_path / "updated.geolibre.json"
+        run_report = run_workflow(proj, output_path=out_proj, params={"min_score": 90})
+        assert run_report.output_feature_count == 1
+        updated = json.loads(out_proj.read_text(encoding="utf-8"))
+        assert any(layer["id"] == "cli-run-output" for layer in updated["layers"])
+
+    def test_run_standalone_model_all_operators(self, tmp_path: Path) -> None:
+        input_fc = tmp_path / "input.geojson"
+        input_fc.write_text(
+            json.dumps(_sample_project()["layers"][0]["geojson"]),
+            encoding="utf-8",
+        )
+        model = {
+            "id": "m1",
+            "input": "input.geojson",
+            "steps": [
+                {
+                    "id": "a",
+                    "toolId": "filter",
+                    "parameters": {"field": "name", "operator": "contains", "value": "o"},
+                },
+                {"id": "b", "toolId": "bounding_box", "parameters": {}},
+                {"id": "c", "toolId": "centroids", "parameters": {}},
+                {"id": "d", "toolId": "dissolve", "parameters": {"field": "region"}},
+            ],
+        }
+        model_path = tmp_path / "model.json"
+        model_path.write_text(json.dumps(model), encoding="utf-8")
+        rep = run_workflow(model_path)
+        assert rep.output_feature_count == 1
+        assert [s.tool_id for s in rep.steps_executed] == [
+            "filter",
+            "bounding_box",
+            "centroids",
+            "dissolve",
+        ]
+
+        # Error handling for invalid param or unknown tool
+        assert main(["run", str(model_path), "--param", "badparam"]) == 2
+        bad_model = tmp_path / "bad_model.json"
+        bad_model.write_text(
+            json.dumps(
+                {
+                    "geojson": {"type": "FeatureCollection", "features": []},
+                    "steps": [{"toolId": "nope"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert main(["run", str(bad_model)]) == 2
+
+
+class TestCliRenderAndDiff:
+    def test_render_png_svg_geopdf_and_atlas(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        proj = tmp_path / "map.geolibre.json"
+        proj.write_text(json.dumps(_sample_project()), encoding="utf-8")
+
+        png_out = tmp_path / "out.png"
+        assert (
+            main(["render", str(proj), "-o", str(png_out), "--width", "200", "--height", "150"])
+            == 0
+        )
+        capsys.readouterr()
+        assert png_out.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+        w, h, rgba = decode_png(png_out.read_bytes())
+        assert (w, h) == (200, 150)
+        assert len(rgba) == 200 * 150 * 4
+
+        svg_out = tmp_path / "out.svg"
+        svg_rep = render_project(proj, svg_out, width=300, height=200)
+        assert svg_rep.format == "svg"
+        svg_text = svg_out.read_text(encoding="utf-8")
+        assert (
+            "<svg" in svg_text
+            and "<path" in svg_text
+            and 'fill-rule="evenodd"' in svg_text
+            and "<circle" in svg_text
+        )
+
+        pdf_out = tmp_path / "out.pdf"
+        pdf_rep = render_project(
+            proj, pdf_out, width=400, height=300, bbox=(-122.5, 37.7, -122.35, 37.85)
+        )
+        assert pdf_rep.format == "geopdf"
+        pdf_bytes = pdf_out.read_bytes()
+        assert pdf_bytes.startswith(b"%PDF-1.7")
+        assert b"/Subtype /GEO" in pdf_bytes
+        assert b"/Type /PROJCS" in pdf_bytes
+        assert b"/EPSG 3857" in pdf_bytes
+        assert b'EXTENSION["PROJ4","+proj=merc +a=6378137 +b=6378137' in pdf_bytes
+        assert b'AUTHORITY["EPSG","3857"]' in pdf_bytes
+        assert b"/ExtGState" in pdf_bytes
+
+        atlas_dir = tmp_path / "atlas"
+        assert (
+            main(
+                [
+                    "render",
+                    str(proj),
+                    "-o",
+                    str(atlas_dir),
+                    "--format",
+                    "atlas",
+                    "--atlas-field",
+                    "name",
+                    "--width",
+                    "120",
+                    "--height",
+                    "90",
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        atlas_rep = json.loads(capsys.readouterr().out)
+        assert atlas_rep["format"] == "atlas"
+        manifest = json.loads((atlas_dir / "atlas-manifest.json").read_text(encoding="utf-8"))
+        assert manifest["pageCount"] == 3
+
+        # Invalid bbox / small dimensions error cleanly
+        assert main(["render", str(proj), "-o", str(png_out), "--bbox", "1,2"]) == 2
+        assert main(["render", str(proj), "-o", str(png_out), "--width", "8"]) == 2
+
+    def test_render_uses_web_mercator_aspect_ratio(self, tmp_path: Path) -> None:
+        bbox = (12.822, 37.445, 14.404, 38.815)
+        west, south, east, north = bbox
+        top_left = _project(west, north, bbox, 1000, 1000)
+        bottom_right = _project(east, south, bbox, 1000, 1000)
+        drawn_ratio = (bottom_right[0] - top_left[0]) / (bottom_right[1] - top_left[1])
+
+        south_rad = math.radians(south)
+        north_rad = math.radians(north)
+        mercator_height = math.log(
+            math.tan(math.pi / 4 + north_rad / 2) / math.tan(math.pi / 4 + south_rad / 2)
+        )
+        expected_ratio = math.radians(east - west) / mercator_height
+
+        assert drawn_ratio == pytest.approx(expected_ratio, rel=0.01)
+        assert all(
+            math.isfinite(value)
+            for point in (
+                _project(west, -90.0, (west, -90.0, east, 90.0), 1000, 1000),
+                _project(east, 90.0, (west, -90.0, east, 90.0), 1000, 1000),
+            )
+            for value in point
+        )
+        polar_bbox = _compute_layers_bbox(
+            [
+                {
+                    "geojson": {
+                        "features": [{"geometry": {"type": "Point", "coordinates": [0.0, 90.0]}}]
+                    }
+                }
+            ]
+        )
+        assert polar_bbox[1] < polar_bbox[3] <= 85.0511287798
+
+        polar_project = tmp_path / "polar.geolibre.json"
+        polar_project.write_text(
+            json.dumps(
+                {
+                    "layers": [
+                        {
+                            "geojson": {
+                                "type": "FeatureCollection",
+                                "features": [
+                                    {
+                                        "type": "Feature",
+                                        "geometry": {
+                                            "type": "Point",
+                                            "coordinates": [0.0, 90.0],
+                                        },
+                                        "properties": {},
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        polar_pdf = tmp_path / "polar.pdf"
+        render_project(polar_project, polar_pdf)
+        gpts = polar_pdf.read_bytes().split(b"/GPTS [", 1)[1].split(b"]", 1)[0].split()
+        assert float(gpts[0]) < float(gpts[2])
+
+        polar_atlas = tmp_path / "polar-atlas"
+        render_project(polar_project, polar_atlas, fmt="atlas")
+        manifest = json.loads((polar_atlas / "atlas-manifest.json").read_text(encoding="utf-8"))
+        page_bbox = manifest["pages"][0]["bbox"]
+        assert page_bbox[1] < page_bbox[3] <= 85.0511287798
+
+    def test_render_clamps_explicit_bbox(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        proj = tmp_path / "map.geolibre.json"
+        proj.write_text(json.dumps(_sample_project()), encoding="utf-8")
+
+        invalid_out = tmp_path / "invalid.png"
+        assert (
+            main(
+                [
+                    "render",
+                    str(proj),
+                    "-o",
+                    str(invalid_out),
+                    "--bbox=-10,86,10,89",
+                ]
+            )
+            == 2
+        )
+        assert (
+            "Invalid --bbox: no latitude span left after clamping south and north to "
+            "±85.0511287798° (the Web Mercator limit)." in capsys.readouterr().err
+        )
+
+        mid_latitude_collapse_out = tmp_path / "mid-latitude-collapse.png"
+        assert (
+            main(
+                [
+                    "render",
+                    str(proj),
+                    "-o",
+                    str(mid_latitude_collapse_out),
+                    "--bbox=0,10.00000000001,1,10.00000000002",
+                ]
+            )
+            == 2
+        )
+        assert (
+            "Invalid --bbox: no latitude span left after serializing south and north "
+            "to 10 decimal places." in capsys.readouterr().err
+        )
+
+        serialized_collapse_out = tmp_path / "serialized-collapse.pdf"
+        assert (
+            main(
+                [
+                    "render",
+                    str(proj),
+                    "-o",
+                    str(serialized_collapse_out),
+                    "--bbox=-0.000001,85.05112877979,0.000001,86",
+                ]
+            )
+            == 2
+        )
+        assert (
+            "Invalid --bbox: no latitude span left after serializing south and north "
+            "to 10 decimal places." in capsys.readouterr().err
+        )
+
+        assert (
+            main(
+                [
+                    "render",
+                    str(proj),
+                    "-o",
+                    str(tmp_path / "serialized-longitude-collapse.pdf"),
+                    "--bbox=0.00000000001,0,0.00000000002,1",
+                ]
+            )
+            == 2
+        )
+        assert (
+            "Invalid --bbox: no longitude span left after serializing west and east "
+            "to 10 decimal places." in capsys.readouterr().err
+        )
+
+        global_out = tmp_path / "global.png"
+        assert (
+            main(
+                [
+                    "render",
+                    str(proj),
+                    "-o",
+                    str(global_out),
+                    "--bbox=-180,-90,180,90",
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        report = json.loads(capsys.readouterr().out)
+        assert report["bbox"] == pytest.approx([-180.0, -85.0511287798, 180.0, 85.0511287798])
+
+    @pytest.mark.parametrize(
+        ("bbox", "message"),
+        [
+            (
+                "-1,-0.00000000002,1,0.00000000002",
+                "Invalid --bbox: no latitude span left after serializing south and north "
+                "to 10 decimal places.",
+            ),
+            (
+                "-0.00000000002,-1,0.00000000002,1",
+                "Invalid --bbox: no longitude span left after serializing west and east "
+                "to 10 decimal places.",
+            ),
+        ],
+    )
+    def test_render_rejects_zero_crossing_serialized_bbox(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        bbox: str,
+        message: str,
+    ) -> None:
+        proj = tmp_path / "map.geolibre.json"
+        proj.write_text(json.dumps(_sample_project()), encoding="utf-8")
+
+        assert main(["render", str(proj), "-o", str(tmp_path / "out.pdf"), f"--bbox={bbox}"]) == 2
+        assert message in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "bbox_text",
+        ["-10,-10,10,nan", "-10,-10,10,inf", "-inf,-10,10,10"],
+    )
+    def test_render_rejects_non_finite_explicit_bbox(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        bbox_text: str,
+    ) -> None:
+        proj = tmp_path / "map.geolibre.json"
+        proj.write_text(json.dumps(_sample_project()), encoding="utf-8")
+
+        assert (
+            main(
+                [
+                    "render",
+                    str(proj),
+                    "-o",
+                    str(tmp_path / "invalid.png"),
+                    f"--bbox={bbox_text}",
+                ]
+            )
+            == 2
+        )
+        assert "Invalid --bbox: values must be finite numbers." in capsys.readouterr().err
+
+    def test_geopdf_gpts_preserves_clamped_endpoint_precision(self, tmp_path: Path) -> None:
+        proj = tmp_path / "map.geolibre.json"
+        proj.write_text(json.dumps(_sample_project()), encoding="utf-8")
+        output = tmp_path / "polar.pdf"
+
+        render_project(
+            output_path=output,
+            project_path=proj,
+            bbox=(-0.000001, 85.0511287, 0.000001, 86),
+        )
+
+        gpts = output.read_bytes().split(b"/GPTS [", 1)[1].split(b"]", 1)[0]
+        assert gpts == (
+            b"85.0511287000 -0.0000010000 85.0511287798 -0.0000010000 "
+            b"85.0511287798 0.0000010000 85.0511287000 0.0000010000"
+        )
+
+    def test_structural_and_visual_png_diff(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        p1 = tmp_path / "before.geolibre.json"
+        p2 = tmp_path / "after.geolibre.json"
+        proj_before = _sample_project(fill_color="#2563eb")
+        proj_after = _sample_project(
+            fill_color="#dc2626",
+            extra_features=[
+                {
+                    "type": "Feature",
+                    "id": "extra-pt",
+                    "geometry": {"type": "Point", "coordinates": [-122.43, 37.77]},
+                    "properties": {"name": "New", "score": 70},
+                }
+            ],
+        )
+        proj_after["layers"].append(
+            {
+                "id": "new-layer",
+                "name": "Added",
+                "type": "geojson",
+                "geojson": {"type": "FeatureCollection", "features": []},
+            }
+        )
+        p1.write_text(json.dumps(proj_before), encoding="utf-8")
+        p2.write_text(json.dumps(proj_after), encoding="utf-8")
+
+        img1 = tmp_path / "before.png"
+        img2 = tmp_path / "after.png"
+        diff_img = tmp_path / "diff.png"
+        render_project(p1, img1, width=160, height=120)
+        render_project(p2, img2, width=160, height=120)
+
+        # Identical image passes with 0% diff
+        same = compare_png_images(img1, img1, tolerance=0.0)
+        assert same.passed is True
+        assert same.changed_pixels == 0
+
+        # Tight tolerance fails and writes highlighted diff PNG
+        code = main(
+            [
+                "diff",
+                str(p1),
+                str(p2),
+                "--image-before",
+                str(img1),
+                "--image-after",
+                str(img2),
+                "--diff-image",
+                str(diff_img),
+                "--tolerance",
+                "0.0001",
+                "--json",
+            ]
+        )
+        assert code == 1
+        rep = json.loads(capsys.readouterr().out)
+        assert rep["has_structural_changes"] is True
+        assert rep["added_layers"] == ["new-layer"]
+        assert rep["modified_layers"][0]["feature_delta"] == 1
+        assert rep["visual"]["changed_pixels"] > 0
+        assert rep["visual"]["passed"] is False
+        assert diff_img.exists() and diff_img.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+        # Generous tolerance passes
+        ok_rep = diff_projects(p1, p2, image_before=img1, image_after=img2, tolerance=1.0)
+        assert ok_rep.passed is True
+
+        # Verify decode_png handles filtered RGB PNGs (Sub/Up/Average/Paeth)
+        def _make_rgb_png(filter_type: int) -> bytes:
+            w, h = 4, 2
+            rows = bytearray()
+            for y in range(h):
+                rows.append(filter_type)
+                rows.extend(bytes([10, 20, 30] * w))
+            ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+
+            def _chunk(tag: bytes, payload: bytes) -> bytes:
+                return (
+                    struct.pack(">I", len(payload))
+                    + tag
+                    + payload
+                    + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+                )
+
+            return (
+                b"\x89PNG\r\n\x1a\n"
+                + _chunk(b"IHDR", ihdr)
+                + _chunk(b"IDAT", zlib.compress(bytes(rows)))
+                + _chunk(b"IEND", b"")
+            )
+
+        for ftype in (0, 1, 2, 3, 4):
+            dw, dh, drgba = decode_png(_make_rgb_png(ftype))
+            assert (dw, dh) == (4, 2)
+            assert len(drgba) == 4 * 2 * 4
+
+        # Encode/decode roundtrip check
+        buf = bytes([12, 34, 56, 255] * 16)
+        assert decode_png(encode_png(4, 4, buf))[2] == buf
+
+
+class TestCliConvert:
+    def test_convert_between_geojson_csv_tsv_and_ndjson(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        csv_in = tmp_path / "points.csv"
+        csv_in.write_text(
+            "name,lon,lat,pop\nSF,-122.4194,37.7749,870000\nNYC,-74.006,40.7128,8300000\n",
+            encoding="utf-8",
+        )
+        geojson_out = tmp_path / "points.geojson"
+        assert main(["convert", str(csv_in), str(geojson_out), "--json"]) == 0
+        rep = json.loads(capsys.readouterr().out)
+        assert rep["feature_count"] == 2
+        assert rep["input_format"] == "csv"
+        assert rep["output_format"] == "geojson"
+
+        ndjson_out = tmp_path / "points.ndjson"
+        rep2 = convert_dataset(geojson_out, ndjson_out)
+        assert rep2.feature_count == 2
+        assert len(ndjson_out.read_text(encoding="utf-8").splitlines()) == 2
+
+        tsv_out = tmp_path / "points.tsv"
+        rep3 = convert_dataset(ndjson_out, tsv_out)
+        assert rep3.feature_count == 2
+        assert "POINT (-122.4194 37.7749)" in tsv_out.read_text(encoding="utf-8")
+
+        # Round-trip WKT TSV back to GeoJSON
+        back_out = tmp_path / "back.geojson"
+        rep4 = convert_dataset(tsv_out, back_out)
+        assert rep4.feature_count == 2
+        fc = json.loads(back_out.read_text(encoding="utf-8"))
+        assert fc["features"][0]["geometry"] == {
+            "type": "Point",
+            "coordinates": [-122.4194, 37.7749],
+        }
+
+        # WKT Polygon and LineString conversion
+        wkt_csv = tmp_path / "shapes.csv"
+        wkt_csv.write_text(
+            'id,wkt\n1,"LINESTRING (0 0, 1 1)"\n2,"POLYGON ((0 0, 1 0, 1 1, 0 0))"\n',
+            encoding="utf-8",
+        )
+        shapes_out = tmp_path / "shapes.geojson"
+        assert convert_dataset(wkt_csv, shapes_out).feature_count == 2
+        shapes_fc = json.loads(shapes_out.read_text(encoding="utf-8"))
+        assert shapes_fc["features"][0]["geometry"]["type"] == "LineString"
+        assert shapes_fc["features"][1]["geometry"]["type"] == "Polygon"
+
+        # Unsupported extension errors cleanly
+        assert main(["convert", str(csv_in), str(tmp_path / "out.xyz")]) == 2
+
+
+class TestCliSecurityAndEdgeCases:
+    def test_validate_clean_preferences_and_third_party_plugin_settings(
+        self, tmp_path: Path
+    ) -> None:
+        data = _sample_project()
+        data["layers"] = [data["layers"][0]]
+        data["preferences"] = {"theme": "dark"}
+        data["plugins"] = {"settings": {"third-party-plugin": {"mode": "compact"}}}
+        proj = tmp_path / "clean.geolibre.json"
+        proj.write_text(json.dumps(data), encoding="utf-8")
+
+        report = validate_project(proj, strict=True)
+        assert report.passed is True, report.errors
+
+    def test_run_redacts_credentials_and_confines_model_input(self, tmp_path: Path) -> None:
+        data = _sample_project()
+        data["preferences"] = {
+            "environmentVariables": [{"name": "API_SECRET", "value": "topsecret", "secret": True}],
+            "geocoding": {"apiKeys": {"mapbox": "pk.secret123"}},
+        }
+        proj = tmp_path / "creds.geolibre.json"
+        proj.write_text(json.dumps(data), encoding="utf-8")
+        out_proj = tmp_path / "out.geolibre.json"
+        run_workflow(proj, output_path=out_proj)
+        written = json.loads(out_proj.read_text(encoding="utf-8"))
+        assert written["preferences"]["environmentVariables"] == []
+        assert written["preferences"]["geocoding"]["apiKeys"] == {}
+
+        # Model input path traversal and absolute paths are rejected
+        for bad_input in ("/etc/passwd", "../outside.geojson"):
+            model_path = tmp_path / "bad-model.json"
+            model_path.write_text(json.dumps({"input": bad_input, "steps": []}), encoding="utf-8")
+            with pytest.raises(ValueError):
+                run_workflow(model_path)
+
+    def test_run_multi_model_layer_selection_and_small_polygon_centroid(
+        self, tmp_path: Path
+    ) -> None:
+        from geolibre.cli.run import _polygon_area_centroid
+
+        # Tiny positive net area (< 1e-12) still preserves net centroid
+        tiny_ring = [[0.0, 0.0], [1e-7, 0.0], [1e-7, 1e-7], [0.0, 1e-7], [0.0, 0.0]]
+        res = _polygon_area_centroid([tiny_ring])
+        assert res is not None and res[0] > 0.0
+        assert abs(res[1] - 5e-8) < 1e-12 and abs(res[2] - 5e-8) < 1e-12
+
+        # Multi-model project selects each model's own named layer
+        proj_data = {
+            "version": 1,
+            "layers": [
+                {
+                    "id": "layer-a",
+                    "name": "A",
+                    "type": "geojson",
+                    "geojson": {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "geometry": {"type": "Point", "coordinates": [0, 0]},
+                                "properties": {"tag": "a"},
+                            }
+                        ],
+                    },
+                },
+                {
+                    "id": "layer-b",
+                    "name": "B",
+                    "type": "geojson",
+                    "geojson": {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "geometry": {"type": "Point", "coordinates": [1, 1]},
+                                "properties": {"tag": "b"},
+                            },
+                            {
+                                "type": "Feature",
+                                "geometry": {"type": "Point", "coordinates": [2, 2]},
+                                "properties": {"tag": "b"},
+                            },
+                        ],
+                    },
+                },
+            ],
+            "processingModels": [
+                {
+                    "id": "m1",
+                    "steps": [
+                        {"id": "s1", "toolId": "centroids", "parameters": {"layer": "layer-a"}}
+                    ],
+                },
+                {
+                    "id": "m2",
+                    "steps": [
+                        {"id": "s2", "toolId": "centroids", "parameters": {"layer": "layer-b"}}
+                    ],
+                },
+            ],
+        }
+        proj = tmp_path / "multi.geolibre.json"
+        proj.write_text(json.dumps(proj_data), encoding="utf-8")
+        rep = run_workflow(proj)
+        assert [s.input_count for s in rep.steps_executed] == [1, 2]
+        assert rep.output_feature_count == 2
+
+    def test_decode_png_rejects_oversized_decompressed_stream(self) -> None:
+        ihdr = struct.pack(">IIBBBBB", 2, 2, 8, 6, 0, 0, 0)
+        # Declare 2x2 RGBA (expected = 2 * (1 + 8) = 18 bytes), supply 1024 zero bytes
+        oversized = zlib.compress(b"\x00" * 1024)
+
+        def _chunk(tag: bytes, payload: bytes) -> bytes:
+            return (
+                struct.pack(">I", len(payload))
+                + tag
+                + payload
+                + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+            )
+
+        bad_png = (
+            b"\x89PNG\r\n\x1a\n"
+            + _chunk(b"IHDR", ihdr)
+            + _chunk(b"IDAT", oversized)
+            + _chunk(b"IEND", b"")
+        )
+        with pytest.raises(ValueError, match="exceeds declared image dimensions"):
+            decode_png(bad_png)

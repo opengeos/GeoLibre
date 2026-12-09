@@ -1,37 +1,46 @@
+import { showGlSearchResult } from "./gl-search-result";
+import { resolveMapPixelRatio, watchMapPixelRatio } from "./mobile-pixel-ratio";
 import {
   BLANK_BASEMAP,
   DEFAULT_BASEMAP,
-  DEFAULT_PROJECT_PREFERENCES,
-  useAppStore,
+  normalizeMapCrs,
+  scaleAltitudeToActiveBody,
 } from "@geolibre/core";
 import type {
   GeoLibreLayer,
   MapPreferences,
-  MapProjection,
   MapViewState,
   StoryChapterAnimation,
   StoryChapterLocation,
 } from "@geolibre/core";
-import bbox from "@turf/bbox";
-import type { Feature, FeatureCollection, Geometry } from "geojson";
-import maplibregl from "maplibre-gl";
+import type { Point, Polygon } from "geojson";
+import * as maplibregl from "maplibre-gl";
+export { layerControlPaintToStyle, restoreControlOrder } from "./layer-control-host";
+import { unregisterAllGeoJsonVtSourcesForOwner } from "./geojson-vt-protocol";
+import { globeSafeMaxZoom } from "./globe-fit-bounds";
+import { drawExtentOnCanvas } from "./extent-drawing";
+import { captureEngineImage } from "./map-capture";
+import type { CameraIdleEvent, ExtentDrawingOptions, MapExtent } from "./map-engine";
+import { installLayerBlendModes } from "./layer-blend-modes";
+import { ensureGeneratedImageHandler } from "./generated-images";
+import { installSelectionDragGuard } from "./selection-drag-guard";
+import { installGlobePopupOcclusion } from "./globe-popup-occlusion";
+import { isMapboxStyleUrl } from "./mapbox-style";
 import {
-  LayerControl,
-  type CustomLayerAdapter,
-  type LayerState,
-} from "maplibre-gl-layer-control";
+  BLANK_BACKGROUND_LAYER_ID,
+  createBlankMapStyle,
+  defaultBlankBackgroundColor,
+  resolveMapStyle,
+} from "./basemap-style";
+// Moved to ./basemap-style; re-exported so existing importers keep working.
+export { defaultBlankBackgroundColor };
 import {
-  circleLayerId,
-  fillExtrusionLayerId,
-  fillLayerId,
-  getLayerBounds,
-  highlightCircleLayerId,
-  highlightFillLayerId,
-  highlightLineLayerId,
-  highlightSourceId,
-  lineLayerId,
-  sourceId,
-} from "./geojson-loader";
+  cameraAltitudeFromProjectedCamera,
+  installMapTransformCompat,
+  type ProjectedCameraLike,
+} from "./map-transform-compat";
+import { isInitialMapCrsFrameRequested, notifyMapCrsChange } from "./active-map-crs";
+import { transformTileRequest } from "./tile-request-headers";
 import {
   isBasemapControlRasterLayer,
   mbtilesStyleLayerIds,
@@ -44,189 +53,32 @@ const DEFAULT_PROJECTION: maplibregl.ProjectionSpecification = {
   type: "globe",
 };
 const DEFAULT_MAX_PITCH = 85;
-const BLANK_BACKGROUND_LAYER_ID = "geolibre-blank-background";
-const BLANK_BACKGROUND_COLOR = "#ffffff";
-const LAYER_CONTROL_EXCLUDED_LAYERS = [
-  BLANK_BACKGROUND_LAYER_ID,
-  highlightFillLayerId(),
-  highlightLineLayerId(),
-  highlightCircleLayerId(),
-];
-const NON_BASEMAP_STYLE_LAYER_IDS = [
-  highlightFillLayerId(),
-  highlightLineLayerId(),
-  highlightCircleLayerId(),
-];
-const OPACITY_PAINT_PROPERTIES: Record<string, string[]> = {
-  background: ["background-opacity"],
-  circle: ["circle-opacity"],
-  fill: ["fill-opacity"],
-  "fill-extrusion": ["fill-extrusion-opacity"],
-  heatmap: ["heatmap-opacity"],
-  hillshade: ["hillshade-exaggeration"],
-  line: ["line-opacity"],
-  raster: ["raster-opacity"],
-  symbol: ["icon-opacity", "text-opacity"],
-};
-const TERRAIN_SOURCE_ID = "geolibre-terrain-dem";
-const TERRAIN_SOURCE: maplibregl.RasterDEMSourceSpecification = {
-  type: "raster-dem",
-  tiles: [
-    "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png",
-  ],
-  tileSize: 256,
-  maxzoom: 15,
-  encoding: "terrarium",
-  attribution:
-    'Elevation tiles by <a href="https://registry.opendata.aws/terrain-tiles/">AWS Open Data Terrain Tiles</a>',
-};
-const TERRAIN_OPTIONS: maplibregl.TerrainSpecification = {
-  source: TERRAIN_SOURCE_ID,
-  exaggeration: 1,
-};
-const EMPTY_HIGHLIGHT: FeatureCollection = {
-  type: "FeatureCollection",
-  features: [],
-};
 
-function isCustomControllableLayer(layer: GeoLibreLayer): boolean {
-  return typeof layer.metadata.customLayerType === "string";
-}
+// Moved to ./map-engine so MapEngine can reference it without importing this
+// module; re-exported here because 80-odd files import it from map-controller.
+export type { BuiltInMapControl };
 
-function nativeLayerSuffix(layerId: string): string | undefined {
-  const suffix = layerId.split("-").pop();
-  if (!suffix) return undefined;
-  return suffix.charAt(0).toUpperCase() + suffix.slice(1);
-}
+// Shared with the other engines from ./map-engine (see the note on
+// BuiltInMapControl above); re-exported so existing importers keep working.
+export { DEFAULT_BUILT_IN_CONTROL_VISIBILITY, DEFAULT_BUILT_IN_CONTROL_POSITIONS };
 
-function vectorTileLayerSuffix(layerId: string): string | undefined {
-  if (layerId.endsWith("-vector") || layerId.endsWith("-fill")) {
-    return "Polygons";
-  }
-  if (layerId.endsWith("-vector-extrusion") || layerId.endsWith("-extrusion")) {
-    return "Extrusions";
-  }
-  if (layerId.endsWith("-line")) return "Lines";
-  if (layerId.endsWith("-circle")) return "Points";
-  return nativeLayerSuffix(layerId);
-}
-
-function createBlankMapStyle(): maplibregl.StyleSpecification {
-  return {
-    version: 8,
-    sources: {},
-    layers: [
-      {
-        id: BLANK_BACKGROUND_LAYER_ID,
-        type: "background",
-        paint: {
-          "background-color": BLANK_BACKGROUND_COLOR,
-        },
-      },
-    ],
-  };
-}
-
-function resolveMapStyle(
-  styleUrl: string | undefined,
-): string | maplibregl.StyleSpecification {
-  if (styleUrl === BLANK_BASEMAP) return createBlankMapStyle();
-  return styleUrl ?? DEFAULT_BASEMAP;
-}
-
-interface LayerControlConfig {
-  excludeLayers?: string[];
-  customLayerAdapters?: CustomLayerAdapter[];
-}
-
-interface LayerControlInternalState {
-  panel?: HTMLElement;
-  state?: {
-    layerStates?: Record<
-      string,
-      {
-        visible: boolean;
-        opacity: number;
-        name: string;
-      }
-    >;
-  };
-}
-
-interface GeoLibreLayerLabelWindow extends Window {
-  __GEOLIBRE_LAYER_LABELS__?: Record<string, string>;
-}
-
-export type BuiltInMapControl =
-  | "navigation"
-  | "fullscreen"
-  | "geolocate"
-  | "globe"
-  | "terrain"
-  | "scale"
-  | "attribution"
-  | "logo"
-  | "layer-control";
-
-export const DEFAULT_BUILT_IN_CONTROL_VISIBILITY: Record<
-  BuiltInMapControl,
-  boolean
-> = {
-  navigation: true,
-  fullscreen: true,
-  geolocate: false,
-  globe: true,
-  terrain: false,
-  scale: true,
-  attribution: true,
-  logo: false,
-  "layer-control": true,
-};
-
-export const DEFAULT_BUILT_IN_CONTROL_POSITIONS: Record<
-  BuiltInMapControl,
-  maplibregl.ControlPosition
-> = {
-  navigation: "top-right",
-  fullscreen: "top-right",
-  geolocate: "top-right",
-  globe: "top-right",
-  terrain: "top-right",
-  scale: "bottom-left",
-  attribution: "bottom-right",
-  logo: "bottom-left",
-  "layer-control": "top-right",
-};
-
-export class MapController {
-  private map: maplibregl.Map | null = null;
-  private navigationControl: maplibregl.NavigationControl | null = null;
-  private fullscreenControl: maplibregl.FullscreenControl | null = null;
-  private geolocateControl: maplibregl.GeolocateControl | null = null;
-  private globeControl: maplibregl.GlobeControl | null = null;
-  private terrainControl: maplibregl.TerrainControl | null = null;
-  private scaleControl: maplibregl.ScaleControl | null = null;
-  private attributionControl: maplibregl.AttributionControl | null = null;
-  private logoControl: maplibregl.LogoControl | null = null;
-  private layerControl: LayerControl | null = null;
-  private layerControlSignature = "";
-  private basemapStyleUrl = DEFAULT_BASEMAP;
-  private basemapVisible = true;
-  private basemapOpacity = 1;
-  private mapPreferences: MapPreferences = DEFAULT_PROJECT_PREFERENCES.map;
-  private basemapOriginalPaintValues = new Map<string, Map<string, unknown>>();
-  private syncedLayers: GeoLibreLayer[] = [];
-  private layerIds: string[] = [];
-  private styleReady = false;
-  private controlVisibility: Record<BuiltInMapControl, boolean> = {
-    ...DEFAULT_BUILT_IN_CONTROL_VISIBILITY,
-  };
-  private controlPositions: Record<
-    BuiltInMapControl,
-    maplibregl.ControlPosition
-  > = {
-    ...DEFAULT_BUILT_IN_CONTROL_POSITIONS,
-  };
+// MapController is split by concern across an inheritance chain, each layer in
+// its own module: MapControllerBase (map handle, style-layer queries) <-
+// MapControllerTerrain <- MapControllerControls (built-in controls) <-
+// MapControllerStyle (CRS and style application) <- MapControllerLayers (layer
+// sync, basemap and story opacity) <- MapControllerHighlight (identify and
+// highlight) <- MapController (init, view, camera, fits and teardown). A
+// formerly private member another layer reads is `protected`; the rest keep
+// their visibility.
+export class MapController extends MapControllerHighlight implements MapEngine {
+  /** Whether {@link clampViewToPreferences} has a clamp queued on `moveend`. */
+  private pendingViewClamp = false;
+  /**
+   * The store `mapView` objects {@link markStoreEcho} recorded, until their
+   * store sync reaches {@link applyStoreView} (issue #3083).
+   */
+  private storeEchoes = new WeakSet<MapViewState>();
+  private blankBackgroundColor: string | null = null;
 
   init(
     container: HTMLElement,
@@ -234,18 +86,43 @@ export class MapController {
       styleUrl?: string;
       mapView?: MapViewState;
       mapPreferences?: MapPreferences;
+      /**
+       * Override built-in control visibility before the controls are added.
+       * Secondary (split/grid) map panes pass `{ "layer-control": false }` so
+       * they don't mount a second layer control that would write the shared
+       * layer/basemap state back to the global store.
+       */
+      controlVisibility?: Partial<Record<BuiltInMapControl, boolean>>;
     },
   ): maplibregl.Map {
     const view = options.mapView;
+    if (options.controlVisibility) {
+      this.controlVisibility = {
+        ...this.controlVisibility,
+        ...options.controlVisibility,
+      };
+    }
     const mapPreferences = options.mapPreferences ?? this.mapPreferences;
     const minZoom = clampNumber(mapPreferences.minZoom, 0, 24);
     const maxZoom = Math.max(minZoom, clampNumber(mapPreferences.maxZoom, 0, 24));
     const maxPitch = clampNumber(mapPreferences.maxPitch, 0, DEFAULT_MAX_PITCH);
     this.mapPreferences = mapPreferences;
     this.basemapStyleUrl = options.styleUrl ?? DEFAULT_BASEMAP;
+    // A Mapbox descriptor has to be fetched and rewritten before MapLibre will
+    // take it (see applyStyleToMap), which the Map constructor cannot wait for.
+    // Start blank and apply it below, as soon as the listeners are wired — the
+    // path a project saved with a Mapbox basemap and a split-view pane both take.
+    const deferMapboxStyle = isMapboxStyleUrl(this.basemapStyleUrl);
+    // A map in a custom CRS also starts blank: its style is built once the CRS
+    // resolves (syncMapCrs below), so the Web Mercator basemap never loads.
+    const deferCrsStyle = normalizeMapCrs(mapPreferences.mapCrs) !== undefined;
+    this.crsStyleDeferred = deferCrsStyle;
     this.map = new maplibregl.Map({
       container,
-      style: resolveMapStyle(this.basemapStyleUrl),
+      style:
+        deferMapboxStyle || deferCrsStyle
+          ? createBlankMapStyle()
+          : resolveMapStyle(this.basemapStyleUrl),
       center: view?.center ?? [-100, 40],
       zoom: view?.zoom ?? 2,
       bearing: view?.bearing ?? 0,
@@ -257,119 +134,97 @@ export class MapController {
       renderWorldCopies: mapPreferences.renderWorldCopies,
       attributionControl: false,
       maplibreLogo: false,
+      // The canvases own resizing through the shared scheduler in map-resize.ts
+      // (both MapCanvas and SecondaryMapCanvas) because the container also
+      // changes when app panels open and close. Letting MapLibre listen to
+      // window.resize as well causes competing framebuffer reallocations while
+      // a browser window is dragged, briefly exposing a transparent canvas.
+      trackResize: false,
       // preserveDrawingBuffer must stay true: the Print Layout composer and any
       // future export feature reads the canvas via drawImage / toDataURL outside
       // of a render callback. Removing this causes blank captures on browsers
       // that discard the drawing buffer after compositing (most mobile GPUs).
       // Trade-off: adds one extra framebuffer copy per frame on tiled renderers.
       canvasContextAttributes: { preserveDrawingBuffer: true },
+      pixelRatio: resolveMapPixelRatio(),
+      // The map's only request transform: plugins register headers for their
+      // tile services rather than replacing it (see tile-request-headers.ts).
+      transformRequest: transformTileRequest,
     });
+    ensureGeneratedImageHandler(this.map);
+    // A leftover text selection would otherwise turn a map drag into a native
+    // drag of the selection in WebKit; see selection-drag-guard.ts.
+    this.selectionDragGuardDispose?.();
+    this.selectionDragGuardDispose = installSelectionDragGuard(this.map.getCanvasContainer());
+    this.pixelRatioWatchDispose?.();
+    this.pixelRatioWatchDispose = watchMapPixelRatio((ratio) => {
+      this.map?.setPixelRatio(ratio);
+    });
+    installGlobePopupOcclusion(maplibregl);
+    // Per-layer blend modes wrap MapLibre's render loop, so they have to be in
+    // place before the first frame. Feature-detected: an unsupported build
+    // leaves the map untouched and the Style panel hides the control.
+    installLayerBlendModes(this.map);
     // The constructor options above already apply the static constraints.
     // The transform constraint is installed by the MapCanvas effect that
     // fires on mount, so calling applyMapPreferences here would only add a
     // redundant jumpTo that can interrupt the initial camera.
     const handleStyleReady = () => {
       this.styleReady = true;
+      // Retried here because the constructor call above is a no-op if the
+      // painter does not exist yet: it leaves support undecided rather than
+      // declaring blending unavailable, and this is the "next call" that
+      // resolves it. Idempotent (the wrappers live on shared prototypes and
+      // are installed once), so the repeat costs a feature probe.
+      if (this.map) installLayerBlendModes(this.map);
       this.enforceProjection();
       this.addTerrainSource();
+      // If the Terrain control was switched on before the style finished
+      // loading, the DEM source didn't exist yet and auto-enable was deferred;
+      // now that the source is in, turn terrain on so the toggle isn't dropped.
+      if (this.terrainEnablePending) this.autoEnableTerrain();
       this.applyBasemapVisibility();
       this.applyBasemapOpacity();
+      this.applyBasemapLabelLanguage();
+      this.setBlankBackgroundColor(this.blankBackgroundColor);
       this.addLayerControl();
+      this.restoreHighlight();
     };
     this.map.on("style.load", handleStyleReady);
     this.map.once("load", handleStyleReady);
     this.map.once("idle", () => this.enforceProjection());
-    this.addNavigationControl();
+    // Plugins can add native style layers directly (outside the layer store);
+    // refresh the layer control on style changes so internal-flagged layers are
+    // excluded reactively (debounced by the host).
+    this.map.on("styledata", () => this.layerControlHost.scheduleStyleRefresh());
+    // Add the fullscreen toggle first so it anchors the top of the top-right
+    // control cluster, matching the universal placement users expect (issue
+    // #512). MapLibre stacks controls in insertion order within a corner.
     this.addFullscreenControl();
+    // Added right after fullscreen so, with both at their default top-right
+    // position, the compass stacks directly below the fullscreen toggle (the
+    // placement requested in issue #508). MapLibre orders controls by insertion
+    // within a corner.
+    this.addCompassControl();
+    this.addNavigationControl();
     this.addGeolocateControl();
     this.addGlobeControl();
     this.addTerrainControl();
     this.addScaleControl();
     this.addAttributionControl();
     this.addLogoControl();
+    this.addMaptoolkitLogoControl();
+    // Kick off the deferred Mapbox descriptor fetch now that `style.load` and
+    // `styledata` are wired, so the real style is treated exactly like a later
+    // basemap switch rather than racing the listeners above.
+    if (deferMapboxStyle) this.applyStyleToMap(this.basemapStyleUrl);
+    // Keep the project's saved view: frame the CRS only on a later switch, or
+    // when a link names a CRS and no view.
+    this.initialCrsFrame = isInitialMapCrsFrameRequested();
+    this.syncMapCrs(this.initialCrsFrame);
+    this.guardMapCrsFits(this.map);
     return this.map;
   }
-
-  getMap(): maplibregl.Map | null {
-    return this.map;
-  }
-
-  /**
-   * Fade a project layer in or out for story-map playback.
-   *
-   * Story chapters change layer opacity as the reader scrolls. This writes the
-   * MapLibre paint properties directly instead of going through the store, so
-   * playback never marks the project dirty or pushes undo history. Call
-   * {@link restoreLayerStyles} when playback ends to reset opacities.
-   *
-   * @param layerId GeoLibre store layer id to fade.
-   * @param opacity Target opacity, clamped to the 0-1 range.
-   * @param durationMs Optional transition duration in milliseconds.
-   */
-  setStoryLayerOpacity(
-    layerId: string,
-    opacity: number,
-    durationMs?: number,
-  ): void {
-    if (!this.map) return;
-    const clamped = Math.min(1, Math.max(0, opacity));
-    for (const nativeId of this.getNativeLayerIdsByLayerId(layerId)) {
-      const styleLayer = this.map.getLayer(nativeId);
-      if (!styleLayer) continue;
-      const props = OPACITY_PAINT_PROPERTIES[styleLayer.type] ?? [];
-      for (const prop of props) {
-        if (durationMs && durationMs > 0) {
-          this.map.setPaintProperty(nativeId, `${prop}-transition`, {
-            duration: durationMs,
-          });
-        }
-        this.map.setPaintProperty(nativeId, prop, clamped);
-      }
-    }
-  }
-
-  /**
-   * Re-apply layer styles from the last synced layers, undoing any direct paint
-   * changes made during story-map playback by {@link setStoryLayerOpacity}.
-   */
-  restoreLayerStyles(): void {
-    // Invalidate any pending story rotation and halt an in-flight camera move so
-    // a deferred rotateTo cannot fire after the presenter has exited.
-    this.storyCameraToken++;
-    if (this.pendingRotateHandler) {
-      this.map?.off("moveend", this.pendingRotateHandler);
-      this.pendingRotateHandler = null;
-    }
-    this.map?.stop();
-    // Clear any opacity transitions left over from playback first, otherwise the
-    // restored values animate back in (potentially over a multi-second fade).
-    if (this.map) {
-      for (const layer of this.syncedLayers) {
-        for (const nativeId of this.getNativeLayerIdsByLayerId(layer.id)) {
-          const styleLayer = this.map.getLayer(nativeId);
-          if (!styleLayer) continue;
-          for (const prop of OPACITY_PAINT_PROPERTIES[styleLayer.type] ?? []) {
-            this.map.setPaintProperty(nativeId, `${prop}-transition`, {
-              duration: 0,
-            });
-          }
-        }
-      }
-    }
-    this.syncLayers(this.syncedLayers);
-  }
-
-  /** Token guarding deferred story rotations against later chapter changes. */
-  private storyCameraToken = 0;
-  /**
-   * The rotate-on-settle `moveend` listener currently awaiting its move, kept so
-   * it can be detached deterministically (on the next chapter or on presenter
-   * exit) instead of relying solely on self-removal, which never fires for an
-   * instant move whose `moveend` precedes attachment.
-   */
-  private pendingRotateHandler:
-    | ((event: maplibregl.MapLibreEvent & { storyCameraToken?: number }) => void)
-    | null = null;
 
   /**
    * Move the camera to a story chapter view during presentation playback.
@@ -382,13 +237,18 @@ export class MapController {
    * @param location Target camera (center, zoom, pitch, bearing).
    * @param animation MapLibre camera method to use.
    * @param rotate When true, slowly rotate 180° after the move settles.
+   * @param onArrive Runs after the initial transition, before optional rotation.
    */
   applyStoryChapterCamera(
     location: StoryChapterLocation,
     animation: StoryChapterAnimation = "flyTo",
     rotate = false,
+    onArrive?: () => void,
   ): void {
-    if (!this.map) return;
+    if (!this.map) {
+      onArrive?.();
+      return;
+    }
     const map = this.map;
     // Bump the token first so any pending rotation from a prior chapter is
     // invalidated. We do NOT call map.stop() here: flyTo/easeTo already
@@ -411,19 +271,8 @@ export class MapController {
     // (Camera._afterEase), so the token survives cancellation. The
     // pendingRotateHandler cleanup above and in restoreLayerStyles is the
     // backstop should that ever change, so handlers cannot leak regardless.
-    map[animation](
-      {
-        center: location.center,
-        zoom: location.zoom,
-        pitch: location.pitch,
-        bearing: location.bearing,
-      },
-      { storyCameraToken: token },
-    );
-    if (rotate) {
-      const onMoveEnd = (
-        event: maplibregl.MapLibreEvent & { storyCameraToken?: number },
-      ) => {
+    if (rotate || onArrive) {
+      const onMoveEnd = (event: maplibregl.MapLibreEvent & { storyCameraToken?: number }) => {
         // Only detach once the token matches. Stay attached through any
         // preceding moveend (e.g. the deferred moveend of a halted prior
         // rotateTo, which carries no storyCameraToken) so we can still react to
@@ -434,14 +283,28 @@ export class MapController {
           this.pendingRotateHandler = null;
         }
         if (this.storyCameraToken !== token || !this.map) return;
-        this.map.rotateTo(this.map.getBearing() + 180, {
-          duration: 30000,
-          easing: (time) => time,
-        });
+        onArrive?.();
+        // The callback may pause playback or select another chapter.
+        if (rotate && this.storyCameraToken === token && this.map) {
+          this.map.rotateTo(this.map.getBearing() + 180, {
+            duration: 30000,
+            easing: (time) => time,
+          });
+        }
       };
       this.pendingRotateHandler = onMoveEnd;
       map.on("moveend", onMoveEnd);
     }
+    // Register first: jumpTo and reduced-motion transitions settle synchronously.
+    map[animation](
+      {
+        center: location.center,
+        zoom: location.zoom,
+        pitch: location.pitch,
+        bearing: location.bearing,
+      },
+      { storyCameraToken: token },
+    );
   }
 
   /**
@@ -450,106 +313,80 @@ export class MapController {
    * @param location Target camera (center, zoom, pitch, bearing).
    */
   flyToView(location: StoryChapterLocation): void {
-    this.map?.flyTo({
-      center: location.center,
-      zoom: location.zoom,
-      pitch: location.pitch,
-      bearing: location.bearing,
-    });
-  }
-
-  private isStyleReady(): boolean {
-    return Boolean(this.map && this.styleReady);
-  }
-
-  addControl(
-    control: maplibregl.IControl,
-    position: maplibregl.ControlPosition = "top-right",
-  ): boolean {
-    if (!this.map) return false;
-    this.map.addControl(control, position);
-    return true;
-  }
-
-  removeControl(control: maplibregl.IControl): void {
-    if (!this.map) return;
-    try {
-      this.map.removeControl(control);
-    } catch {
-      // MapLibre throws when a control has already been removed.
+    this.storyCameraToken++;
+    if (this.pendingRotateHandler) {
+      this.map?.off("moveend", this.pendingRotateHandler);
+      this.pendingRotateHandler = null;
     }
-  }
-
-  setBuiltInControlVisible(
-    control: BuiltInMapControl,
-    visible: boolean,
-  ): boolean {
-    this.controlVisibility[control] = visible;
-
-    if (visible) {
-      if (control === "navigation") return this.addNavigationControl();
-      if (control === "fullscreen") return this.addFullscreenControl();
-      if (control === "geolocate") return this.addGeolocateControl();
-      if (control === "globe") return this.addGlobeControl();
-      if (control === "terrain") return this.addTerrainControl();
-      if (control === "scale") return this.addScaleControl();
-      if (control === "attribution") return this.addAttributionControl();
-      if (control === "logo") return this.addLogoControl();
-      return this.addLayerControl();
-    }
-
-    if (control === "navigation") this.removeNavigationControl();
-    else if (control === "fullscreen") this.removeFullscreenControl();
-    else if (control === "geolocate") this.removeGeolocateControl();
-    else if (control === "globe") this.removeGlobeControl();
-    else if (control === "terrain") this.removeTerrainControl();
-    else if (control === "scale") this.removeScaleControl();
-    else if (control === "attribution") this.removeAttributionControl();
-    else if (control === "logo") this.removeLogoControl();
-    else this.removeLayerControl();
-    return true;
-  }
-
-  getBuiltInControlPosition(
-    control: BuiltInMapControl,
-  ): maplibregl.ControlPosition {
-    return this.controlPositions[control];
-  }
-
-  setBuiltInControlPosition(
-    control: BuiltInMapControl,
-    position: maplibregl.ControlPosition,
-  ): boolean {
-    this.controlPositions[control] = position;
-    if (!this.controlVisibility[control]) return true;
-
-    this.removeBuiltInControl(control);
-    return this.addBuiltInControl(control);
+    this.map?.flyTo(
+      {
+        center: location.center,
+        zoom: location.zoom,
+        pitch: location.pitch,
+        bearing: location.bearing,
+      },
+      // Tag as a story camera move (like applyStoryChapterCamera) so viewport
+      // history skips this scripted preview rather than recording it.
+      { storyCameraToken: this.storyCameraToken },
+    );
   }
 
   destroy(): void {
+    this.stopStoryCamera();
+    this.storyOpacities.clear();
+    for (const dispose of this.searchDisposers) dispose();
+    this.extentDrawingDispose?.();
     this.removeNavigationControl();
     this.removeFullscreenControl();
+    this.removeCompassControl();
     this.removeGeolocateControl();
     this.removeGlobeControl();
     this.removeTerrainControl();
+    // Bumping the generation first invalidates a COG registration still being
+    // opened, so it disposes itself instead of attaching to a destroyed map.
+    this.cogDemGeneration += 1;
+    this.cogDemRegistration?.dispose();
+    this.cogDemRegistration = null;
     this.removeScaleControl();
     this.removeAttributionControl();
     this.removeLogoControl();
-    this.removeLayerControl();
+    this.removeMaptoolkitLogoControl();
+    this.layerControlHost.destroy();
+    // A later init() loads a new style; labels cached from this one must not
+    // be restored onto it.
+    this.basemapOriginalTextFields.clear();
+    this.abortPendingMapboxStyle();
+    this.removeClusterZoomListener();
+    this.removePendingNativeFilterListener();
+    this.selectionDragGuardDispose?.();
+    this.selectionDragGuardDispose = null;
+    this.pixelRatioWatchDispose?.();
+    this.pixelRatioWatchDispose = null;
+    if (this.map) unregisterAllGeoJsonVtSourcesForOwner(this.map);
     this.map?.remove();
     this.map = null;
     this.styleReady = false;
-    this.publishLayerDisplayNames([]);
+    // A later init() starts from the default map and resolves its CRS afresh;
+    // the bump drops a resolution still in flight for this map.
+    const hadCrs = this.activeCrs !== null;
+    this.activeCrs = null;
+    this.activeCrsConverter = null;
+    this.desiredCrsId = undefined;
+    this.failedCrsId = undefined;
+    this.crsStyleDeferred = false;
+    this.crsGeneration += 1;
+    this.clearLayerDisplayNames();
+    if (hadCrs) notifyMapCrsChange();
   }
 
   setStyle(url: string): void {
     if (!this.map) return;
     this.basemapStyleUrl = url;
-    this.styleReady = false;
-    this.basemapOriginalPaintValues.clear();
-    this.removeLayerControl();
-    this.map.setStyle(resolveMapStyle(url));
+    this.applyStyleToMap(url);
+    // Switching to/from a planetary basemap changes the active body (the store's
+    // ellipsoid subscription runs first, so the singleton is already current),
+    // so redraw the scale bar for the new radius without waiting for a pan.
+    this.scaleControl?.refresh();
   }
 
   setBasemapVisible(visible: boolean): void {
@@ -564,9 +401,68 @@ export class MapController {
     this.syncLayerControlState();
   }
 
+  /**
+   * Set the language of the basemap's place labels (a BCP-47 tag), or null
+   * to keep the labels the style defines.
+   */
+  setBasemapLabelLanguage(language: string | null): void {
+    if (language === this.basemapLabelLanguage) return;
+    this.basemapLabelLanguage = language;
+    this.applyBasemapLabelLanguage();
+  }
+
+  setBlankBackgroundColor(color: string | null): void {
+    this.blankBackgroundColor = color;
+    if (this.basemapStyleUrl !== BLANK_BASEMAP || !this.map?.getLayer(BLANK_BACKGROUND_LAYER_ID))
+      return;
+    this.map.setPaintProperty(
+      BLANK_BACKGROUND_LAYER_ID,
+      "background-color",
+      color ?? defaultBlankBackgroundColor(),
+    );
+  }
+
   applyView(view: MapViewState): void {
     if (!this.map) return;
-    this.map.jumpTo(constrainMapView(view, this.mapPreferences, this.map));
+    // jumpTo stop()s drag handlers, so skip while the user is still panning.
+    if (this.map.dragPan.isActive() || this.map.dragRotate.isActive()) return;
+    this.map.jumpTo(constrainMapView(view, this.mapPreferences, this.map, this.activeCrs !== null));
+  }
+
+  /**
+   * Record `storeView`, the store's `mapView` object right after the map wrote
+   * its own view into the store, as an echo for {@link applyStoreView} to
+   * skip. Identity, not camera values, marks the echo: any other store write
+   * makes a new object, so a view set from outside always jumps even when its
+   * values match one the map reported.
+   */
+  markStoreEcho(storeView: MapViewState): void {
+    this.storeEchoes.add(storeView);
+  }
+
+  /**
+   * Apply a store view change to the map, except an echo recorded by
+   * {@link markStoreEcho}.
+   *
+   * The map was already at an echoed view, so the jump would do nothing but
+   * stop a camera move started since: a plugin's `fitBounds` begun in (or
+   * shortly after) the `moveend` that wrote it was cancelled a render later,
+   * where it stood (issue #3083). Views set from outside (project load, undo,
+   * collaboration, a synced pane) still jump.
+   */
+  applyStoreView(view: MapViewState): void {
+    if (this.storeEchoes.delete(view)) return;
+    this.storeViewSinceCrsChange = true;
+    this.applyView(view);
+  }
+
+  /**
+   * Like {@link applyView} but animates the camera (MapLibre `easeTo`) instead
+   * of jumping, for browser-style back/forward viewport navigation.
+   */
+  easeToView(view: MapViewState): void {
+    if (!this.map) return;
+    this.map.easeTo(constrainMapView(view, this.mapPreferences, this.map, this.activeCrs !== null));
   }
 
   applyMapPreferences(preferences: MapPreferences): void {
@@ -574,15 +470,8 @@ export class MapController {
     this.mapPreferences = preferences;
 
     const requestedMinZoom = clampNumber(preferences.minZoom, 0, 24);
-    const minZoom = effectiveMinZoomForPreferences(
-      preferences,
-      this.map,
-      requestedMinZoom,
-    );
-    const maxZoom = Math.max(
-      minZoom,
-      clampNumber(preferences.maxZoom, 0, 24),
-    );
+    const minZoom = effectiveMinZoomForPreferences(preferences, this.map, requestedMinZoom);
+    const maxZoom = Math.max(minZoom, clampNumber(preferences.maxZoom, 0, 24));
     const maxPitch = clampNumber(preferences.maxPitch, 0, DEFAULT_MAX_PITCH);
 
     // Lower minZoom to an intermediate value first so neither setter ever
@@ -597,11 +486,51 @@ export class MapController {
     // Reflect a changed projection preference (e.g. loading a project saved in
     // mercator) onto the live map.
     this.enforceProjection();
-    this.map.setMaxBounds(mapBoundsForPreferences(preferences));
-    this.map.setTransformConstrain(
-      createMapTransformConstraint(preferences, this.map, minZoom, maxZoom),
-    );
-    this.applyView(this.readView());
+    this.applyViewConstraints(minZoom, maxZoom);
+    this.syncMapCrs(true);
+    this.clampViewToPreferences();
+    // The ellipsoid or the scale unit can change here (Settings' dropdowns)
+    // without the basemap changing, so push the unit and redraw the body-aware
+    // scale bar now — the store's ellipsoid subscription has already updated the
+    // active-radius singleton. setUnit only stores the unit, so the single
+    // refresh() below redraws the bar once for whatever changed (unit, radius,
+    // or both).
+    this.scaleControl?.setUnit(preferences.scaleUnit);
+    this.scaleControl?.refresh();
+    // The side labels are in the scale bar's unit system, and the ellipsoid
+    // they are measured on may have changed too.
+    if (this.edgeLengthsEnabled && this.highlightedFeatures.length > 0) this.syncEdgeLengths();
+  }
+
+  /**
+   * Re-apply the current camera so the constraints {@link applyMapPreferences}
+   * just installed (min/max zoom, max pitch, max bounds) actually clamp it.
+   *
+   * `applyView` gets there by jumping, and a jump *stops* an in-flight camera
+   * animation, leaving the camera wherever that animation had reached. Map
+   * preferences do change mid-animation: loading a LiDAR point cloud flips the
+   * projection preference through the deck.gl overlays' shared mercator lock
+   * from the very `load` event the plugin fires right after starting its
+   * fly-to-the-data, so that fly-to was being cancelled before it had moved a
+   * pixel and the layer never came into view. While the camera is moving,
+   * clamp once it settles instead — the setters above already constrain the
+   * animation's own target, so nothing escapes the new limits in the meantime.
+   */
+  private clampViewToPreferences(): void {
+    if (!this.map) return;
+    if (!this.isCameraMoving()) {
+      this.applyView(this.readView());
+      return;
+    }
+    // One deferred clamp is enough however many preference changes land during
+    // the same movement, and it must not re-arm on the `moveend` its own jump
+    // fires.
+    if (this.pendingViewClamp) return;
+    this.pendingViewClamp = true;
+    this.map.once("moveend", () => {
+      this.pendingViewClamp = false;
+      this.applyView(this.readView());
+    });
   }
 
   readView(): MapViewState {
@@ -624,59 +553,157 @@ export class MapController {
     };
   }
 
-  syncLayers(layers: GeoLibreLayer[]): void {
-    if (!this.isStyleReady() || !this.map) return;
-    const map = this.map;
+  /**
+   * The camera's height above sea level in metres — Google Earth Pro's
+   * "Eye alt" (issue #1816). Corrected for the active body, since MapLibre
+   * computes it from the Earth-based Mercator scale.
+   *
+   * v6 split `Camera` out of `Map`, moving the transform to `_camera`; v5
+   * exposed it on the map itself, and 6.19 replaced the transform with a
+   * derived `projectedCamera` whose camera math is not exported. All three are
+   * read, and the whole chain is probed defensively: a MapLibre bump that
+   * drops or renames any of them should blank the readout, not throw inside a
+   * `moveend` handler.
+   */
+  readCameraAltitude(): number | null {
+    const host = this.map as
+      | {
+          _camera?: {
+            transform?: { getCameraAltitude?: () => number };
+            projectedCamera?: ProjectedCameraLike;
+          };
+          transform?: { getCameraAltitude?: () => number };
+        }
+      | undefined;
+    try {
+      const transform = host?._camera?.transform ?? host?.transform;
+      if (typeof transform?.getCameraAltitude === "function") {
+        return scaleAltitudeToActiveBody(transform.getCameraAltitude());
+      }
+      const altitude = cameraAltitudeFromProjectedCamera(host?._camera?.projectedCamera);
+      return altitude === null ? null : scaleAltitudeToActiveBody(altitude);
+    } catch {
+      return null;
+    }
+  }
 
-    const nextIds = layers.map((l) => l.id);
-    for (const id of this.layerIds) {
-      if (!nextIds.includes(id)) {
-        removeLayerFromMap(
-          map,
-          id,
-          this.syncedLayers.find((layer) => layer.id === id),
-        );
+  fitLayer(layer: GeoLibreLayer): boolean {
+    if (layer.type === "3d-tiles" && this.map) {
+      const center = tilesetCenter(layer);
+      // A center off a custom CRS's grid would be clamped to its edge (#3516):
+      // fall back to the tileset's bounds, which may still reach the grid.
+      const centerOffGrid =
+        center !== null && this.isExtentOutsideMapCrs([center[0], center[1], center[0], center[1]]);
+      if (centerOffGrid && !this.resolveLayerBounds(layer)) return false;
+      if (center && !centerOffGrid) {
+        // Tilesets only expose their center, not a native zoom range. Use a
+        // conservative floor so city-scale tilesets that render below zoom 18
+        // are not flown past into an empty viewport.
+        this.map.flyTo({
+          center: [center[0], center[1]],
+          duration: 800,
+          pitch: Math.max(this.map.getPitch(), 60),
+          zoom: Math.max(this.map.getZoom(), 14),
+        });
+        return true;
       }
     }
 
-    for (const [index, layer] of layers.entries()) {
-      syncLayer(map, layer, this.getBeforeStyleLayerId(layers, index));
+    const bounds = this.resolveLayerBounds(layer);
+    if (!bounds || !this.map) return false;
+    const minRenderZoom = this.getLayerMinRenderZoom(layer);
+    // On a map in a custom CRS, an extent off the CRS's tile grid cannot be
+    // framed: MapLibre clamps the camera to the grid edge (#3516).
+    const crsFit = this.fitInMapCrs(bounds, minRenderZoom);
+    if (crsFit !== null) return crsFit;
+    const box: [[number, number], [number, number]] = [
+      [bounds[0], bounds[1]],
+      [bounds[2], bounds[3]],
+    ];
+    // `fitBounds` is built on `cameraForBounds`, so the camera the branches
+    // below read back carries the same globe over-zoom on a hemisphere-wide
+    // extent. Apply the ceiling to it too, or a world-scale layer is compared
+    // (and flown to) at a zoom the map would never actually settle on.
+    const fitCeiling = globeSafeMaxZoom(bounds, this.getViewportSize(), FIT_BOUNDS_PADDING);
+    const cappedZoom = (zoom: number): number =>
+      fitCeiling === null ? zoom : Math.min(zoom, fitCeiling);
+
+    // Tile layers only carry data from their source `minzoom` up (e.g. an OGC
+    // API vector tileset served only at z17). Fitting the whole extent would
+    // land far below that zoom and render nothing, so when the fit is too far
+    // out, fly to the extent center at the layer's minimum render zoom instead.
+    if (minRenderZoom !== null) {
+      const camera = this.map.cameraForBounds(box, { padding: FIT_BOUNDS_PADDING });
+      if (
+        camera?.center &&
+        typeof camera.zoom === "number" &&
+        cappedZoom(camera.zoom) < minRenderZoom
+      ) {
+        this.map.flyTo({
+          center: camera.center,
+          zoom: minRenderZoom,
+          duration: 800,
+        });
+        return true;
+      }
     }
-    this.layerIds = nextIds;
-    this.syncedLayers = layers;
-    this.applyBasemapVisibility();
-    this.applyBasemapOpacity();
-    this.publishLayerDisplayNames(layers);
-    this.refreshLayerControl(layers);
-    this.syncLayerControlState();
+    // A glTF scenegraph model (e.g. a KML `<Model>`) is a 3D object: viewed
+    // straight down it is edge-on and effectively invisible (a vertical
+    // geological cross-section shows as a hairline). Frame it at a tilt so it
+    // reads as a 3D object on load, pulling back slightly so its vertical extent
+    // fits. The user can flatten the pitch afterward.
+    if (layer.metadata.customLayerType === "scenegraph") {
+      const camera = this.map.cameraForBounds(box, { padding: FIT_BOUNDS_PADDING });
+      if (camera?.center && typeof camera.zoom === "number") {
+        this.map.flyTo({
+          center: camera.center,
+          zoom: Math.max(cappedZoom(camera.zoom) - 0.75, 0),
+          pitch: 60,
+          duration: 800,
+        });
+        return true;
+      }
+    }
+    this.fitBounds(bounds);
+    return true;
   }
 
-  private styleLoadHandler: (() => void) | null = null;
-
-  waitAndSyncLayers(layers: GeoLibreLayer[]): void {
-    if (!this.map) return;
-
-    if (this.styleLoadHandler) {
-      this.map.off("style.load", this.styleLoadHandler);
-      this.map.off("load", this.styleLoadHandler);
+  /** The layer's minimum render zoom (its tile source `minzoom`), if advertised
+   * — the zoom below which a tile source shows no data. */
+  private getLayerMinRenderZoom(layer: GeoLibreLayer): number | null {
+    for (const value of [layer.source.minzoom, layer.metadata.minzoom]) {
+      if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+        return value;
+      }
     }
+    return null;
+  }
 
-    const run = () => {
-      if (this.styleLoadHandler !== run) return;
-      this.syncLayers(layers);
+  private searchDisposers = new Set<() => void>();
+
+  private extentDrawingDispose: (() => void) | null = null;
+  private selectionDragGuardDispose: (() => void) | null = null;
+  private pixelRatioWatchDispose: (() => void) | null = null;
+
+  getRenderSurface() {
+    return this.map;
+  }
+
+  getRenderStatus(): { pending: string[]; errors: string[] } {
+    const map = this.map;
+    if (!map) return { pending: [], errors: ["The map is not available"] };
+    return {
+      pending:
+        map.loaded() && map.areTilesLoaded() && !map.isMoving() ? [] : ["Map tiles and camera"],
+      errors: [],
     };
-    this.styleLoadHandler = run;
-
-    if (this.isStyleReady()) {
-      run();
-    } else {
-      this.map.once("load", run);
-    }
-    this.map.on("style.load", run);
   }
 
-  private applyBasemapVisibility(): void {
-    if (!this.isStyleReady() || !this.map) return;
+  captureImage(): Promise<Blob> {
+    return captureEngineImage(this);
+  }
+
+  onMapClick(listener: (lngLat: [number, number]) => void): () => void {
     const map = this.map;
     const occludedExtrusions = this.getOccludedExtrusionIds();
 
@@ -754,113 +781,198 @@ export class MapController {
     }
   }
 
-  getBasemapStyleLayerIds(): string[] {
-    return this.getBasemapStyleLayers().map((layer) => layer.id);
-  }
-
-  private getBasemapStyleLayers(): maplibregl.LayerSpecification[] {
-    if (!this.isStyleReady() || !this.map) return [];
+  onCameraMove(listener: () => void): () => void {
     const map = this.map;
-
-    const userStyleLayerIds = new Set(
-      this.syncedLayers.flatMap((layer) =>
-        this.getCandidateStyleLayers(layer).map(({ id }) => id),
-      ),
-    );
-    const nonBasemapStyleLayerIds = new Set(NON_BASEMAP_STYLE_LAYER_IDS);
-
-    return (map.getStyle().layers ?? []).filter(
-      (layer) =>
-        !userStyleLayerIds.has(layer.id) &&
-        !nonBasemapStyleLayerIds.has(layer.id),
-    );
+    map?.on("move", listener);
+    return () => {
+      map?.off("move", listener);
+    };
   }
 
-  private setBasemapPaintOpacity(layerId: string, property: string): void {
-    if (!this.map) return;
-
-    let originalPaintValues = this.basemapOriginalPaintValues.get(layerId);
-    if (!originalPaintValues) {
-      originalPaintValues = new Map<string, unknown>();
-      this.basemapOriginalPaintValues.set(layerId, originalPaintValues);
-    }
-    if (!originalPaintValues.has(property)) {
-      originalPaintValues.set(
-        property,
-        this.map.getPaintProperty(layerId, property),
-      );
-    }
-
-    const original = originalPaintValues.get(property);
-    const opacity =
-      this.basemapOpacity >= 1
-        ? original
-        : typeof original === "number"
-          ? original * this.basemapOpacity
-          : this.basemapOpacity;
-    try {
-      this.map.setPaintProperty(layerId, property, opacity);
-    } catch {
-      // Some third-party custom style layers may not expose paint properties.
-    }
+  onCameraIdle(listener: (event?: CameraIdleEvent) => void): () => void {
+    const map = this.map;
+    const onMoveEnd = (event: maplibregl.MapLibreEvent & { storyCameraToken?: number }) =>
+      listener({ storyCamera: event?.storyCameraToken !== undefined });
+    map?.on("moveend", onMoveEnd);
+    return () => {
+      map?.off("moveend", onMoveEnd);
+    };
   }
-
-  fitLayer(layer: GeoLibreLayer): void {
-    if (layer.type === "3d-tiles" && this.map) {
-      const center = layer.metadata.center;
-      if (
-        Array.isArray(center) &&
-        typeof center[0] === "number" &&
-        typeof center[1] === "number" &&
-        Number.isFinite(center[0]) &&
-        Number.isFinite(center[1])
-      ) {
-        // Tilesets only expose their center, not a native zoom range. Use a
-        // conservative floor so city-scale tilesets that render below zoom 18
-        // are not flown past into an empty viewport.
-        this.map.flyTo({
-          center: [center[0], center[1]],
-          duration: 800,
-          pitch: Math.max(this.map.getPitch(), 60),
-          zoom: Math.max(this.map.getZoom(), 14),
-        });
-        return;
-      }
-    }
-
-    const bounds =
-      getLayerBounds(layer) ??
-      this.getLayerMetadataBounds(layer) ??
-      this.getLayerSourceBounds(layer);
-    if (!bounds || !this.map) return;
-    this.map.fitBounds(
-      [
-        [bounds[0], bounds[1]],
-        [bounds[2], bounds[3]],
-      ],
-      { padding: 40, duration: 800 },
-    );
+  stopCamera(): void {
+    this.stopStoryCamera();
   }
-
-  fitBounds(bounds: [number, number, number, number]): void {
-    if (!this.map) return;
-    if (bounds.some((value) => !Number.isFinite(value))) return;
-    // A degenerate point-sized box cannot be fit; fly to the point instead.
-    if (bounds[0] === bounds[2] && bounds[1] === bounds[3]) {
-      this.map.flyTo({
-        center: [bounds[0], bounds[1]],
-        zoom: Math.max(this.map.getZoom(), 14),
-        duration: 800,
+  suspendNavigation(): () => void {
+    const map = this.map;
+    if (!map) return () => {};
+    const handlers = [
+      map.dragPan,
+      map.boxZoom,
+      map.dragRotate,
+      map.scrollZoom,
+      map.touchZoomRotate,
+      map.touchPitch,
+      map.doubleClickZoom,
+      map.keyboard,
+    ];
+    const enabled = handlers.map((handler) => handler.isEnabled());
+    handlers.forEach((handler) => handler.disable());
+    return () =>
+      handlers.forEach((handler, index) => {
+        if (enabled[index]) handler.enable();
       });
-      return;
-    }
-    this.map.fitBounds(
-      [
-        [bounds[0], bounds[1]],
-        [bounds[2], bounds[3]],
-      ],
-      { padding: 40, duration: 800 },
+  }
+
+  getViewBounds(): MapExtent | null {
+    const bounds = this.map?.getBounds();
+    return bounds
+      ? [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()]
+      : null;
+  }
+
+  showSearchResult(geometry: Point | Polygon): () => void {
+    const map = this.map;
+    if (!map) return () => {};
+    return showGlSearchResult(
+      map,
+      geometry,
+      (center, color) => new maplibregl.Marker({ color }).setLngLat(center).addTo(map),
+      this.searchDisposers,
     );
+  }
+
+  showExtent(_extent: MapExtent): () => void {
+    // The extraction panels draw their MapLibre overlay above custom layers.
+    return () => {};
+  }
+
+  drawExtent(options: ExtentDrawingOptions): () => void {
+    this.extentDrawingDispose?.();
+    const map = this.map;
+    if (!map) return () => {};
+    this.extentDrawingDispose = drawExtentOnCanvas(
+      map.getCanvas(),
+      (point) => {
+        const location = map.unproject([point.x, point.y]);
+        return [location.lng, location.lat];
+      },
+      () => this.suspendNavigation(),
+      options,
+    );
+    return this.extentDrawingDispose;
+  }
+
+  /**
+   * Drop a draggable pin at `lngLat` so the user can fine-tune the position of a
+   * feature that was just placed without coordinates of its own (e.g. a
+   * non-geotagged photo dropped at the map center). Every drag reports the new
+   * position through `onMove`; clicking the pin's "Done" button (label supplied
+   * by the caller so it stays translatable) removes the pin and runs `onDone`.
+   *
+   * The pin and its hint popup live outside the React tree, so the interaction
+   * survives the dialog that started it being closed. Returns a disposer that
+   * removes the pin early (e.g. if the caller needs to abort).
+   *
+   * @param lngLat - Where to drop the pin, as `[lng, lat]`.
+   * @param options - Translated labels plus the move/done callbacks.
+   * @returns A function that removes the pin and its popup.
+   */
+  startManualPlacement(
+    lngLat: [number, number],
+    options: {
+      /** Instruction shown in the pin's popup while it is draggable. */
+      hint: string;
+      /** Label for the button that finishes placement. */
+      doneLabel: string;
+      /** Called with `[lng, lat]` on every drag of the pin. */
+      onMove: (lngLat: [number, number]) => void;
+      /** Called once when the user clicks the "Done" button. */
+      onDone?: () => void;
+    },
+  ): () => void {
+    const map = this.map;
+    if (!map) return () => {};
+
+    const marker = new maplibregl.Marker({ draggable: true, color: "#ef4444" })
+      .setLngLat(lngLat)
+      .addTo(map);
+
+    const container = document.createElement("div");
+    container.className = "geolibre-placement-popup";
+    const hintText = document.createElement("p");
+    hintText.className = "geolibre-placement-popup-hint";
+    hintText.textContent = options.hint;
+    const doneButton = document.createElement("button");
+    doneButton.type = "button";
+    doneButton.className = "geolibre-placement-popup-done";
+    doneButton.textContent = options.doneLabel;
+    container.append(hintText, doneButton);
+
+    const popup = new maplibregl.Popup({
+      closeButton: false,
+      closeOnClick: false,
+      offset: 28,
+      className: "geolibre-placement-popup-root",
+    })
+      .setLngLat(lngLat)
+      .setDOMContent(container)
+      .addTo(map);
+
+    let disposed = false;
+    // The `drag` event fires once per pointer-move frame (60-120 Hz), and each
+    // call rewrites the store and re-syncs the source. Coalesce to one update
+    // per animation frame so a heavier `onMove` cannot stutter the drag.
+    let rafPending = false;
+    let dragRaf: number | null = null;
+    const cancelPendingFrame = () => {
+      if (dragRaf !== null) {
+        cancelAnimationFrame(dragRaf);
+        dragRaf = null;
+      }
+      rafPending = false;
+    };
+    const commit = () => {
+      const next = marker.getLngLat();
+      popup.setLngLat(next);
+      options.onMove([next.lng, next.lat]);
+    };
+    const handleDrag = () => {
+      if (rafPending) return;
+      rafPending = true;
+      dragRaf = requestAnimationFrame(() => {
+        dragRaf = null;
+        rafPending = false;
+        if (disposed) return;
+        commit();
+      });
+    };
+    // The final `drag` may still be sitting in a pending frame when the user
+    // releases and clicks Done; commit the release position synchronously so the
+    // photo never lands one frame stale, dropping the queued frame so it does
+    // not fire a second, identical update.
+    const handleDragEnd = () => {
+      if (disposed) return;
+      cancelPendingFrame();
+      commit();
+    };
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      cancelPendingFrame();
+      marker.off("drag", handleDrag);
+      marker.off("dragend", handleDragEnd);
+      doneButton.removeEventListener("click", handleDone);
+      popup.remove();
+      marker.remove();
+    };
+    const handleDone = () => {
+      dispose();
+      options.onDone?.();
+    };
+
+    marker.on("drag", handleDrag);
+    marker.on("dragend", handleDragEnd);
+    doneButton.addEventListener("click", handleDone);
+    return dispose;
   }
 
   /**
@@ -890,885 +1002,49 @@ export class MapController {
     });
   }
 
-  /**
-   * Query rendered features at a geographic point, for the scripting API's
-   * "identify" command. Mirrors the in-app Identify tool: it queries the same
-   * candidate style layers MapLibre renders for each layer
-   * ({@link getCandidateStyleLayers}) and falls back to property matching when a
-   * feature carries no stable id, so a Python caller gets the same hit a click
-   * would.
-   *
-   * @param lngLat Geographic point as `[lng, lat]`.
-   * @param layerId Optional store layer id to restrict the query to; omit to
-   *   query every layer at the point.
-   * @returns One entry per matched feature, topmost first.
-   */
-  identifyFeatures(
-    lngLat: [number, number],
-    layerId?: string,
-  ): Array<{
-    layerId: string;
-    featureId: string | null;
-    properties: Record<string, unknown>;
-    geometry: Geometry | null;
-  }> {
-    if (!this.map) return [];
-    const point = this.map.project(lngLat);
-    const targets = layerId
-      ? this.syncedLayers.filter((layer) => layer.id === layerId)
-      : this.syncedLayers;
-    const results: Array<{
-      layerId: string;
-      featureId: string | null;
-      properties: Record<string, unknown>;
-      geometry: Geometry | null;
-    }> = [];
-    for (const layer of targets) {
-      const styleIds = this.getNativeLayerIds(layer);
-      if (styleIds.length === 0) continue;
-      const features = this.map.queryRenderedFeatures(point, {
-        layers: styleIds,
-      });
-      for (const feature of features) {
-        results.push({
-          layerId: layer.id,
-          featureId: featureIdForLayer(layer, feature),
-          properties: (feature.properties ?? {}) as Record<string, unknown>,
-          geometry: feature.geometry ?? null,
-        });
-      }
-    }
-    return results;
+  /** Animate the map in by one zoom level, mirroring the navigation control. */
+  zoomIn(): void {
+    this.map?.zoomIn();
   }
 
-  highlightFeature(
-    layer: GeoLibreLayer | undefined,
-    featureId: string | null,
-    options: { fit?: boolean } = {},
-  ): void {
-    if (!this.isStyleReady()) return;
-
-    if (!layer?.geojson || !featureId) {
-      this.syncHighlight(EMPTY_HIGHLIGHT);
-      return;
-    }
-
-    const feature = this.findFeature(layer, featureId);
-    if (!feature?.geometry) {
-      this.syncHighlight(EMPTY_HIGHLIGHT);
-      return;
-    }
-
-    const featureCollection: FeatureCollection = {
-      type: "FeatureCollection",
-      features: [feature as Feature<Geometry>],
-    };
-    this.syncHighlight(featureCollection);
-
-    if (options.fit) {
-      this.fitFeature(featureCollection);
-    }
-  }
-
-  clearFeatureHighlight(): void {
-    this.syncHighlight(EMPTY_HIGHLIGHT);
-  }
-
-  /** Current map projection, normalized to the two values we persist. */
-  readProjection(): MapProjection {
-    return this.map?.getProjection()?.type === "mercator"
-      ? "mercator"
-      : "globe";
+  /** Animate the map out by one zoom level, mirroring the navigation control. */
+  zoomOut(): void {
+    this.map?.zoomOut();
   }
 
   /**
-   * Apply the projection from the active map preferences. Defaults to globe so
-   * projects saved before projection was persisted keep their previous look.
-   * Retries on the next idle if the style is not ready to accept it yet.
+   * Animate the map back to north-up (bearing 0), leaving the center, zoom, and
+   * pitch untouched. Mirrors MapLibre's compass-control click.
    */
-  private enforceProjection(): void {
-    if (!this.map) return;
-    const desired = this.mapPreferences.projection ?? DEFAULT_PROJECTION.type;
-    try {
-      if (this.map.getProjection()?.type === desired) return;
-      this.map.setProjection({ type: desired });
-    } catch {
-      this.map.once("idle", () => this.enforceProjection());
-    }
+  resetNorth(): void {
+    this.map?.resetNorth();
   }
 
-  private findFeature(
-    layer: GeoLibreLayer,
-    featureId: string,
-  ): Feature | undefined {
-    return layer.geojson?.features.find(
-      (feature, index) => String(feature.id ?? index) === featureId,
-    );
+  /**
+   * Animate the map back to north-up and flat (bearing 0 and pitch 0), leaving
+   * the center and zoom untouched.
+   */
+  resetNorthPitch(): void {
+    this.map?.resetNorthPitch();
   }
 
-  private fitFeature(featureCollection: FeatureCollection): void {
-    if (!this.map || featureCollection.features.length === 0) return;
-    const box = bbox(featureCollection) as [number, number, number, number];
-    // fitBounds validates the box and handles point-sized boxes.
-    this.fitBounds(box);
+  /**
+   * Animate the map back to flat (pitch 0), leaving the center, zoom, and
+   * bearing untouched. The pitch counterpart to {@link resetNorth}, so the
+   * heading and tilt can be reset independently.
+   */
+  resetPitch(): void {
+    // Match MapLibre's native resetNorth/resetNorthPitch 1s animation so the
+    // sibling orientation resets feel consistent (easeTo defaults to 300ms).
+    this.map?.easeTo({ pitch: 0, duration: 1000 });
   }
-
-  private syncHighlight(featureCollection: FeatureCollection): void {
-    if (!this.isStyleReady() || !this.map) return;
-    const map = this.map;
-
-    const source = map.getSource(highlightSourceId());
-    if (source) {
-      (source as maplibregl.GeoJSONSource).setData(featureCollection);
-    } else {
-      map.addSource(highlightSourceId(), {
-        type: "geojson",
-        data: featureCollection,
-      });
-    }
-
-    this.ensureHighlightLayer({
-      id: highlightFillLayerId(),
-      type: "fill",
-      source: highlightSourceId(),
-      filter: [
-        "match",
-        ["geometry-type"],
-        ["Polygon", "MultiPolygon"],
-        true,
-        false,
-      ],
-      paint: {
-        "fill-color": "#facc15",
-        "fill-opacity": 0.32,
-        "fill-outline-color": "#111827",
-      },
-    });
-
-    this.ensureHighlightLayer({
-      id: highlightLineLayerId(),
-      type: "line",
-      source: highlightSourceId(),
-      filter: [
-        "match",
-        ["geometry-type"],
-        ["LineString", "MultiLineString", "Polygon", "MultiPolygon"],
-        true,
-        false,
-      ],
-      paint: {
-        "line-color": "#facc15",
-        "line-width": 5,
-        "line-opacity": 0.9,
-      },
-    });
-
-    this.ensureHighlightLayer({
-      id: highlightCircleLayerId(),
-      type: "circle",
-      source: highlightSourceId(),
-      filter: [
-        "match",
-        ["geometry-type"],
-        ["Point", "MultiPoint"],
-        true,
-        false,
-      ],
-      paint: {
-        "circle-color": "#facc15",
-        "circle-radius": 9,
-        "circle-opacity": 0.95,
-        "circle-stroke-color": "#111827",
-        "circle-stroke-width": 3,
-      },
-    });
-  }
-
-  private ensureHighlightLayer(spec: maplibregl.AddLayerObject): void {
-    if (!this.map) return;
-    if (!this.map.getLayer(spec.id)) {
-      this.map.addLayer(spec);
-      return;
-    }
-    try {
-      this.map.moveLayer(spec.id);
-    } catch {
-      // Style reloads can remove layers while selection is syncing.
-    }
-  }
-
-  private addTerrainSource(): boolean {
-    if (!this.map || !this.controlVisibility.terrain || !this.isStyleReady()) {
-      return false;
-    }
-    if (this.map.getSource(TERRAIN_SOURCE_ID)) return true;
-    this.map.addSource(TERRAIN_SOURCE_ID, TERRAIN_SOURCE);
-    return true;
-  }
-
-  private addLayerControl(): boolean {
-    if (
-      !this.map ||
-      this.layerControl ||
-      !this.controlVisibility["layer-control"]
-    ) {
-      return false;
-    }
-    const layerControlConfig = this.createLayerControlConfig(this.syncedLayers);
-    this.layerControlSignature =
-      this.createLayerControlSignature(layerControlConfig);
-    this.layerControl = new LayerControl({
-      basemapStyleUrl: this.basemapStyleUrl,
-      collapsed: true,
-      panelWidth: 340,
-      panelMinWidth: 240,
-      panelMaxWidth: 450,
-      ...layerControlConfig,
-    });
-    this.map.addControl(
-      this.layerControl,
-      this.controlPositions["layer-control"],
-    );
-    this.syncLayerControlState();
-    window.setTimeout(() => this.syncLayerControlState(), 100);
-    return true;
-  }
-
-  private removeLayerControl(): void {
-    if (!this.map || !this.layerControl) return;
-    this.removeControl(this.layerControl);
-    this.layerControl = null;
-  }
-
-  private refreshLayerControl(layers: GeoLibreLayer[]): void {
-    if (
-      !this.map ||
-      !this.layerControl ||
-      !this.controlVisibility["layer-control"]
-    ) {
-      return;
-    }
-
-    const layerControlConfig = this.createLayerControlConfig(layers);
-    const nextSignature = this.createLayerControlSignature(layerControlConfig);
-    if (nextSignature === this.layerControlSignature) return;
-
-    this.removeLayerControl();
-    this.addLayerControl();
-  }
-
-  private syncLayerControlState(): void {
-    this.syncLayerControlBackgroundState();
-    this.syncLayerControlLayerStates(this.syncedLayers);
-  }
-
-  private createLayerControlConfig(
-    layers: GeoLibreLayer[],
-  ): LayerControlConfig {
-    const nativeStyleLayerIds = layers.flatMap((layer) =>
-      this.getCandidateStyleLayers(layer).map(({ id }) => id),
-    );
-    const excludeLayers = [
-      ...LAYER_CONTROL_EXCLUDED_LAYERS,
-      ...nativeStyleLayerIds,
-    ];
-    const controllableLayers = layers.filter(
-      (layer) =>
-        this.getNativeLayerIds(layer).length > 0 ||
-        isCustomControllableLayer(layer),
-    );
-
-    if (controllableLayers.length === 0) {
-      return { excludeLayers };
-    }
-
-    return {
-      excludeLayers,
-      customLayerAdapters: [
-        this.createGeoLibreLayerAdapter(controllableLayers),
-      ],
-    };
-  }
-
-  private createLayerControlSignature(config: LayerControlConfig): string {
-    // Only structural attributes belong in the signature. Opacity and
-    // visibility are managed in place by the control and persisted to the
-    // store; including them here would destroy and recreate the control
-    // (collapsing it and interrupting the drag) on every slider or checkbox
-    // interaction.
-    return JSON.stringify({
-      excluded: config.excludeLayers ?? [],
-      layers: config.customLayerAdapters?.flatMap((adapter) =>
-        adapter.getLayerIds().map((id) => {
-          const state = adapter.getLayerState(id);
-          return {
-            id,
-            name: state?.name,
-            symbol: adapter.getSymbolType?.(id),
-          };
-        }),
-      ),
-    });
-  }
-
-  private syncLayerControlBackgroundState(): void {
-    if (!this.layerControl) return;
-    const control = this.layerControl as unknown as LayerControlInternalState;
-
-    const backgroundState =
-      control.state?.layerStates?.Background ??
-      (control.state?.layerStates
-        ? (control.state.layerStates.Background = {
-            visible: this.basemapVisible,
-            opacity: this.basemapOpacity,
-            name: "Background",
-          })
-        : null);
-    if (backgroundState) {
-      backgroundState.visible = this.basemapVisible;
-      backgroundState.opacity = this.basemapOpacity;
-    }
-
-    const backgroundItem = this.getLayerControlItem("Background");
-    if (!backgroundItem) return;
-
-    this.updateLayerControlItem(backgroundItem, {
-      name: "Background",
-      visible: this.basemapVisible,
-      opacity: this.basemapOpacity,
-    });
-  }
-
-  private syncLayerControlLayerStates(layers: GeoLibreLayer[]): void {
-    if (!this.layerControl) return;
-    const control = this.layerControl as unknown as LayerControlInternalState;
-
-    for (const layer of layers) {
-      const layerState = control.state?.layerStates?.[layer.id];
-      if (layerState) {
-        layerState.visible = layer.visible;
-        layerState.opacity = layer.opacity;
-        layerState.name = layer.name;
-      }
-
-      const layerItem = this.getLayerControlItem(layer.id);
-      if (!layerItem) continue;
-      this.updateLayerControlItem(layerItem, {
-        name: layer.name,
-        visible: layer.visible,
-        opacity: layer.opacity,
-      });
-    }
-  }
-
-  private getLayerControlItem(layerId: string): HTMLElement | null {
-    const control = this.layerControl as unknown as LayerControlInternalState;
-    const items = control.panel?.querySelectorAll(".layer-control-item") ?? [];
-    return (
-      (Array.from(items).find(
-        (item) => (item as HTMLElement).dataset.layerId === layerId,
-      ) as HTMLElement | undefined) ?? null
-    );
-  }
-
-  private updateLayerControlItem(
-    item: HTMLElement,
-    state: { name: string; visible: boolean; opacity: number },
-  ): void {
-    const checkbox = item.querySelector(
-      ".layer-control-checkbox",
-    ) as HTMLInputElement | null;
-    if (checkbox) checkbox.checked = state.visible;
-
-    const opacity = item.querySelector(
-      ".layer-control-opacity",
-    ) as HTMLInputElement | null;
-    if (opacity) {
-      opacity.value = String(state.opacity);
-      opacity.title = `Opacity: ${Math.round(state.opacity * 100)}%`;
-    }
-
-    const name = item.querySelector(
-      ".layer-control-name",
-    ) as HTMLElement | null;
-    if (name) {
-      name.textContent = state.name;
-      name.title = state.name;
-    }
-  }
-
-  private createGeoLibreLayerAdapter(
-    layers: GeoLibreLayer[],
-  ): CustomLayerAdapter {
-    const layerById = new Map(layers.map((layer) => [layer.id, layer]));
-
-    return {
-      type: "geolibre",
-      getLayerIds: () => layers.map((layer) => layer.id),
-      getLayerState: (layerId) => {
-        const layer = layerById.get(layerId);
-        if (!layer) return null;
-        return {
-          visible: layer.visible,
-          opacity: layer.opacity,
-          name: layer.name,
-          isCustomLayer: true,
-          customLayerType: this.getLayerSymbolType(layer),
-        } satisfies LayerState;
-      },
-      setVisibility: (layerId, visible) => {
-        // Update the store (the source of truth) and let the layer sync
-        // pass apply the visibility change to the map, so it is not undone
-        // by the next syncLayers.
-        useAppStore.getState().setLayerVisibility(layerId, visible);
-      },
-      setOpacity: (layerId, opacity) => {
-        // Persist opacity to the layer model; syncLayer derives paint from
-        // layer.opacity, so updating the store keeps the map and UI in sync.
-        useAppStore.getState().setLayerOpacity(layerId, opacity);
-      },
-      getName: (layerId) => layerById.get(layerId)?.name ?? layerId,
-      getSymbolType: (layerId) => {
-        const layer = layerById.get(layerId);
-        return layer ? this.getLayerSymbolType(layer) : "custom";
-      },
-      getBounds: (layerId) => {
-        const layer = layerById.get(layerId);
-        if (!layer) return null;
-        // GeoJSON-backed layers derive bounds from their features; other
-        // layer types fall back to their source bounds (TileJSON) when
-        // advertised, and return null (no zoom-to-bounds) otherwise.
-        return (
-          getLayerBounds(layer) ??
-          this.getLayerMetadataBounds(layer) ??
-          this.getLayerSourceBounds(layer)
-        );
-      },
-      getNativeLayerIds: (layerId) => this.getNativeLayerIdsByLayerId(layerId),
-      removeLayer: (layerId) => {
-        // Remove the logical layer from the store; syncLayers then tears
-        // down the native sources/layers, keeping project state in sync.
-        useAppStore.getState().removeLayer(layerId);
-      },
-    };
-  }
-
-  private getNativeLayerIdsByLayerId(layerId: string): string[] {
-    const layer = this.syncedLayers.find((item) => item.id === layerId);
-    return layer ? this.getNativeLayerIds(layer) : [];
-  }
-
-  private getNativeLayerIds(layer: GeoLibreLayer): string[] {
-    return this.getCandidateStyleLayers(layer)
-      .map(({ id }) => id)
-      .filter((id) => this.map?.getLayer(id));
-  }
-
-  private getLayerSymbolType(layer: GeoLibreLayer): string {
-    const nativeLayer = this.getNativeLayerIds(layer)
-      .map((id) => this.map?.getLayer(id))
-      .find((item) => Boolean(item));
-
-    return (
-      nativeLayer?.type ??
-      (typeof layer.metadata.customLayerType === "string"
-        ? layer.metadata.customLayerType
-        : "custom")
-    );
-  }
-
-  private getLayerMetadataBounds(
-    layer: GeoLibreLayer,
-  ): [number, number, number, number] | null {
-    return (
-      this.normalizeLayerBounds(layer.source.bounds) ??
-      this.normalizeLayerBounds(layer.metadata.bounds)
-    );
-  }
-
-  private getLayerSourceBounds(
-    layer: GeoLibreLayer,
-  ): [number, number, number, number] | null {
-    for (const id of this.getLayerSourceIds(layer)) {
-      const source = this.map?.getSource(id) as
-        | { bounds?: [number, number, number, number] }
-        | undefined;
-      const bounds = this.normalizeLayerBounds(source?.bounds);
-      if (bounds) return bounds;
-    }
-    return null;
-  }
-
-  private getLayerSourceIds(layer: GeoLibreLayer): string[] {
-    const ids = new Set<string>([sourceId(layer.id)]);
-    const sourceIds = layer.metadata.sourceIds;
-    if (Array.isArray(sourceIds)) {
-      for (const id of sourceIds) {
-        if (typeof id === "string") ids.add(id);
-      }
-    }
-    if (typeof layer.metadata.sourceId === "string") {
-      ids.add(layer.metadata.sourceId);
-    }
-    return Array.from(ids);
-  }
-
-  private normalizeLayerBounds(
-    bounds: unknown,
-  ): [number, number, number, number] | null {
-    if (
-      Array.isArray(bounds) &&
-      bounds.length === 4 &&
-      bounds.every((value) => Number.isFinite(value))
-    ) {
-      return bounds as [number, number, number, number];
-    }
-    return null;
-  }
-
-  private getNamedStyleLayers(layer: GeoLibreLayer): Array<{
-    id: string;
-    name: string;
-    layer: GeoLibreLayer;
-  }> {
-    if (!this.map) return [];
-
-    const existingStyleLayers = this.getCandidateStyleLayers(layer).filter(
-      ({ id }) => this.map?.getLayer(id),
-    );
-    return existingStyleLayers.map(({ id, suffix }) => ({
-      id,
-      name:
-        existingStyleLayers.length > 1 && suffix
-          ? `${layer.name} ${suffix}`
-          : layer.name,
-      layer,
-    }));
-  }
-
-  private getBeforeStyleLayerId(
-    layers: GeoLibreLayer[],
-    layerIndex: number,
-  ): string | undefined {
-    if (!this.map) return undefined;
-
-    for (const layer of layers.slice(layerIndex + 1)) {
-      const beforeLayer = this.getCandidateStyleLayers(layer).find(({ id }) =>
-        this.map?.getLayer(id),
-      );
-      if (beforeLayer) return beforeLayer.id;
-    }
-
-    if (layerIndex >= 0) {
-      return this.getExternalBeforeStyleLayerId(layers[layerIndex]);
-    }
-
-    return undefined;
-  }
-
-  private getExternalBeforeStyleLayerId(
-    layer: GeoLibreLayer | undefined,
-  ): string | undefined {
-    if (!this.map || !layer?.beforeId) return undefined;
-    if (
-      this.getCandidateStyleLayers(layer).some(
-        ({ id }) => id === layer.beforeId,
-      )
-    ) {
-      return undefined;
-    }
-    return this.map.getLayer(layer.beforeId) ? layer.beforeId : undefined;
-  }
-
-  private getCandidateStyleLayers(layer: GeoLibreLayer): Array<{
-    id: string;
-    suffix?: string;
-  }> {
-    const nativeLayerIds = layer.metadata.nativeLayerIds;
-    if (Array.isArray(nativeLayerIds) && nativeLayerIds.length > 0) {
-      return nativeLayerIds
-        .filter((id): id is string => typeof id === "string")
-        .map((id) => ({ id, suffix: nativeLayerSuffix(id) }));
-    }
-
-    if (layer.type === "geojson") {
-      return [
-        { id: fillExtrusionLayerId(layer.id), suffix: "Extrusions" },
-        { id: fillLayerId(layer.id), suffix: "Polygons" },
-        { id: lineLayerId(layer.id), suffix: "Lines" },
-        { id: circleLayerId(layer.id), suffix: "Points" },
-      ];
-    }
-
-    if (
-      layer.type === "raster" ||
-      layer.type === "wms" ||
-      layer.type === "wmts" ||
-      layer.type === "xyz"
-    ) {
-      return [{ id: `layer-${layer.id}-raster` }];
-    }
-
-    if (layer.type === "video") {
-      return [{ id: `layer-${layer.id}-video` }];
-    }
-
-    if (layer.type === "vector-tiles") {
-      return vectorTileStyleLayerIds(layer).map((id) => ({
-        id,
-        suffix: vectorTileLayerSuffix(id),
-      }));
-    }
-
-    if (layer.type === "mbtiles") {
-      return mbtilesStyleLayerIds(layer).map((id) => ({
-        id,
-        suffix: nativeLayerSuffix(id),
-      }));
-    }
-
-    return [];
-  }
-
-  private publishLayerDisplayNames(layers: GeoLibreLayer[]): void {
-    if (typeof window === "undefined") return;
-
-    const labelWindow = window as GeoLibreLayerLabelWindow;
-    labelWindow.__GEOLIBRE_LAYER_LABELS__ = Object.fromEntries(
-      layers
-        .flatMap((layer) => this.getNamedStyleLayers(layer))
-        .map(({ id, name }) => [id, name]),
-    );
-    window.dispatchEvent(new CustomEvent("geolibre-layer-labels-change"));
-  }
-
-  private addNavigationControl(): boolean {
-    if (
-      !this.map ||
-      this.navigationControl ||
-      !this.controlVisibility.navigation
-    ) {
-      return false;
-    }
-    this.navigationControl = new maplibregl.NavigationControl();
-    this.map.addControl(
-      this.navigationControl,
-      this.controlPositions.navigation,
-    );
-    return true;
-  }
-
-  private removeNavigationControl(): void {
-    if (!this.navigationControl) return;
-    this.removeControl(this.navigationControl);
-    this.navigationControl = null;
-  }
-
-  private addFullscreenControl(): boolean {
-    if (
-      !this.map ||
-      this.fullscreenControl ||
-      !this.controlVisibility.fullscreen
-    ) {
-      return false;
-    }
-    this.fullscreenControl = new maplibregl.FullscreenControl();
-    this.map.addControl(
-      this.fullscreenControl,
-      this.controlPositions.fullscreen,
-    );
-    return true;
-  }
-
-  private removeFullscreenControl(): void {
-    if (!this.fullscreenControl) return;
-    this.removeControl(this.fullscreenControl);
-    this.fullscreenControl = null;
-  }
-
-  private addGeolocateControl(): boolean {
-    if (
-      !this.map ||
-      this.geolocateControl ||
-      !this.controlVisibility.geolocate
-    ) {
-      return false;
-    }
-    this.geolocateControl = new maplibregl.GeolocateControl({
-      positionOptions: {
-        enableHighAccuracy: true,
-      },
-      trackUserLocation: true,
-    });
-    this.map.addControl(this.geolocateControl, this.controlPositions.geolocate);
-    return true;
-  }
-
-  private removeGeolocateControl(): void {
-    if (!this.geolocateControl) return;
-    this.removeControl(this.geolocateControl);
-    this.geolocateControl = null;
-  }
-
-  private addGlobeControl(): boolean {
-    if (!this.map || this.globeControl || !this.controlVisibility.globe) {
-      return false;
-    }
-    this.globeControl = new maplibregl.GlobeControl();
-    this.map.addControl(this.globeControl, this.controlPositions.globe);
-    return true;
-  }
-
-  private removeGlobeControl(): void {
-    if (!this.globeControl) return;
-    this.removeControl(this.globeControl);
-    this.globeControl = null;
-  }
-
-  private addTerrainControl(): boolean {
-    if (!this.map || this.terrainControl || !this.controlVisibility.terrain) {
-      return false;
-    }
-    this.addTerrainSource();
-    this.terrainControl = new maplibregl.TerrainControl(TERRAIN_OPTIONS);
-    this.map.addControl(this.terrainControl, this.controlPositions.terrain);
-    return true;
-  }
-
-  private removeTerrainControl(): void {
-    if (this.map?.getTerrain()?.source === TERRAIN_SOURCE_ID) {
-      this.map.setTerrain(null);
-    }
-    if (!this.terrainControl) return;
-    this.removeControl(this.terrainControl);
-    this.terrainControl = null;
-  }
-
-  private addScaleControl(): boolean {
-    if (!this.map || this.scaleControl || !this.controlVisibility.scale) {
-      return false;
-    }
-    this.scaleControl = new maplibregl.ScaleControl({
-      maxWidth: 120,
-      unit: "metric",
-    });
-    this.map.addControl(this.scaleControl, this.controlPositions.scale);
-    return true;
-  }
-
-  private removeScaleControl(): void {
-    if (!this.scaleControl) return;
-    this.removeControl(this.scaleControl);
-    this.scaleControl = null;
-  }
-
-  private addAttributionControl(): boolean {
-    if (
-      !this.map ||
-      this.attributionControl ||
-      !this.controlVisibility.attribution
-    ) {
-      return false;
-    }
-    this.attributionControl = new maplibregl.AttributionControl({
-      compact: true,
-    });
-    this.map.addControl(
-      this.attributionControl,
-      this.controlPositions.attribution,
-    );
-    return true;
-  }
-
-  private removeAttributionControl(): void {
-    if (!this.attributionControl) return;
-    this.removeControl(this.attributionControl);
-    this.attributionControl = null;
-  }
-
-  private addLogoControl(): boolean {
-    if (!this.map || this.logoControl || !this.controlVisibility.logo) {
-      return false;
-    }
-    this.logoControl = new maplibregl.LogoControl();
-    this.map.addControl(this.logoControl, this.controlPositions.logo);
-    return true;
-  }
-
-  private removeLogoControl(): void {
-    if (!this.logoControl) return;
-    this.removeControl(this.logoControl);
-    this.logoControl = null;
-  }
-
-  private addBuiltInControl(control: BuiltInMapControl): boolean {
-    if (control === "navigation") return this.addNavigationControl();
-    if (control === "fullscreen") return this.addFullscreenControl();
-    if (control === "geolocate") return this.addGeolocateControl();
-    if (control === "globe") return this.addGlobeControl();
-    if (control === "terrain") return this.addTerrainControl();
-    if (control === "scale") return this.addScaleControl();
-    if (control === "attribution") return this.addAttributionControl();
-    if (control === "logo") return this.addLogoControl();
-    return this.addLayerControl();
-  }
-
-  private removeBuiltInControl(control: BuiltInMapControl): void {
-    if (control === "navigation") this.removeNavigationControl();
-    else if (control === "fullscreen") this.removeFullscreenControl();
-    else if (control === "geolocate") this.removeGeolocateControl();
-    else if (control === "globe") this.removeGlobeControl();
-    else if (control === "terrain") this.removeTerrainControl();
-    else if (control === "scale") this.removeScaleControl();
-    else if (control === "attribution") this.removeAttributionControl();
-    else if (control === "logo") this.removeLogoControl();
-    else this.removeLayerControl();
-  }
-}
-
-function clampNumber(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) return min;
-  return Math.min(max, Math.max(min, value));
-}
-
-function createMapTransformConstraint(
-  preferences: MapPreferences,
-  map: maplibregl.Map,
-  minZoom: number,
-  maxZoom: number,
-): Parameters<maplibregl.Map["setTransformConstrain"]>[0] {
-  return (lngLat, zoom) => {
-    const constrainedZoom = clampNumber(zoom, minZoom, maxZoom);
-    const bounds =
-      preferences.restrictBounds && normalizeMapBounds(preferences.bounds);
-    if (!bounds) {
-      return {
-        center: new maplibregl.LngLat(
-          preferences.renderWorldCopies
-            ? lngLat.lng
-            : clampNumber(lngLat.lng, -180, 180),
-          clampNumber(lngLat.lat, -85, 85),
-        ),
-        zoom: constrainedZoom,
-      };
-    }
-
-    return {
-      center: constrainCenterToVisibleBounds(
-        [lngLat.lng, lngLat.lat],
-        bounds,
-        map,
-        constrainedZoom,
-      ),
-      zoom: constrainedZoom,
-    };
-  };
 }
 
 function constrainMapView(
   view: MapViewState,
   preferences: MapPreferences,
   map: maplibregl.Map | null,
+  customCrs = false,
 ): maplibregl.JumpToOptions {
   const requestedMinZoom = clampNumber(preferences.minZoom, 0, 24);
   // Use the same effective floor the transform constraint enforces so the
@@ -1777,192 +1053,20 @@ function constrainMapView(
   const minZoom = map
     ? effectiveMinZoomForPreferences(preferences, map, requestedMinZoom)
     : requestedMinZoom;
-  const maxZoom = Math.max(
-    minZoom,
-    clampNumber(preferences.maxZoom, 0, 24),
-  );
+  const maxZoom = Math.max(minZoom, clampNumber(preferences.maxZoom, 0, 24));
 
+  // Web Mercator stops short of the poles; a custom CRS (a polar one) does not.
+  // Keyed on the CRS applied, like applyViewConstraints.
+  const maxLat = customCrs ? 90 : 85;
   return {
     center: [
-      preferences.renderWorldCopies
-        ? view.center[0]
-        : clampNumber(view.center[0], -180, 180),
-      clampNumber(view.center[1], -85, 85),
+      preferences.renderWorldCopies ? view.center[0] : clampNumber(view.center[0], -180, 180),
+      clampNumber(view.center[1], -maxLat, maxLat),
     ],
     zoom: clampNumber(view.zoom, minZoom, maxZoom),
     bearing: view.bearing,
-    pitch: clampNumber(
-      view.pitch,
-      0,
-      clampNumber(preferences.maxPitch, 0, DEFAULT_MAX_PITCH),
-    ),
+    pitch: clampNumber(view.pitch, 0, clampNumber(preferences.maxPitch, 0, DEFAULT_MAX_PITCH)),
   };
-}
-
-/**
- * Resolve a stable feature id for an identify hit. Prefers the feature's own id;
- * for a GeoJSON layer without one, matches the rendered feature back to a source
- * feature by property equality and returns its id (or array index). Mirrors the
- * in-app Identify behaviour so the scripting API reports consistent ids.
- */
-function featureIdForLayer(
-  layer: GeoLibreLayer,
-  feature: maplibregl.MapGeoJSONFeature,
-): string | null {
-  if (feature.id != null) return String(feature.id);
-  if (!layer.geojson) return null;
-  const properties = feature.properties ?? {};
-  const propertyKeys = Object.keys(properties);
-  // With no properties there is nothing to match on, so any "match" would be a
-  // fake id (the array index) that breaks if features are reordered — bail out.
-  if (propertyKeys.length === 0) return null;
-  // Match by full property-set equality (same keys and values), and only accept
-  // an UNAMBIGUOUS hit; a non-unique match returns null (no stable id), like the
-  // feature.id guard above. MapLibre re-parses object/array property values into
-  // fresh references each query, so compare those by JSON rather than identity.
-  const valuesEqual = (a: unknown, b: unknown): boolean => {
-    if (a === b) return true;
-    if (a && b && typeof a === "object" && typeof b === "object") {
-      return JSON.stringify(a) === JSON.stringify(b);
-    }
-    return false;
-  };
-  const matches = layer.geojson.features
-    .map((candidate, index) => ({ candidate, index }))
-    .filter(({ candidate }) => {
-      const candidateProperties = candidate.properties ?? {};
-      if (Object.keys(candidateProperties).length !== propertyKeys.length) {
-        return false;
-      }
-      return propertyKeys.every((key) =>
-        valuesEqual(candidateProperties[key], properties[key]),
-      );
-    });
-  if (matches.length !== 1) return null;
-  const { candidate, index } = matches[0];
-  return String(candidate.id ?? index);
-}
-
-function effectiveMinZoomForPreferences(
-  preferences: MapPreferences,
-  map: maplibregl.Map,
-  requestedMinZoom: number,
-): number {
-  const bounds =
-    preferences.restrictBounds && normalizeMapBounds(preferences.bounds);
-  if (!bounds) return requestedMinZoom;
-
-  const mercatorBounds = mercatorBoundsForLngLatBounds(bounds);
-  const widthRatio = Math.abs(mercatorBounds.east - mercatorBounds.west);
-  const heightRatio = Math.abs(mercatorBounds.south - mercatorBounds.north);
-  if (widthRatio <= 0 || heightRatio <= 0) return requestedMinZoom;
-
-  const canvas = map.getCanvas();
-  const minZoomForWidth = Math.log2(canvas.clientWidth / (512 * widthRatio));
-  const minZoomForHeight = Math.log2(canvas.clientHeight / (512 * heightRatio));
-
-  return clampNumber(
-    Math.max(requestedMinZoom, minZoomForWidth, minZoomForHeight),
-    0,
-    24,
-  );
-}
-
-function constrainCenterToVisibleBounds(
-  center: [number, number],
-  bounds: MapPreferences["bounds"],
-  map: maplibregl.Map,
-  zoom: number,
-): maplibregl.LngLat {
-  const mercatorBounds = mercatorBoundsForLngLatBounds(bounds);
-  const worldSize = 512 * 2 ** zoom;
-  const halfWidth = map.getCanvas().clientWidth / (2 * worldSize);
-  const halfHeight = map.getCanvas().clientHeight / (2 * worldSize);
-  const centerMercator = {
-    x: mercatorXFromLng(center[0]),
-    y: mercatorYFromLat(center[1]),
-  };
-  const minX = mercatorBounds.west + halfWidth;
-  const maxX = mercatorBounds.east - halfWidth;
-  const minY = mercatorBounds.north + halfHeight;
-  const maxY = mercatorBounds.south - halfHeight;
-
-  return new maplibregl.LngLat(
-    lngFromMercatorX(
-      minX <= maxX
-        ? clampNumber(centerMercator.x, minX, maxX)
-        : (mercatorBounds.west + mercatorBounds.east) / 2,
-    ),
-    latFromMercatorY(
-      minY <= maxY
-        ? clampNumber(centerMercator.y, minY, maxY)
-        : (mercatorBounds.north + mercatorBounds.south) / 2,
-    ),
-  );
-}
-
-function mercatorBoundsForLngLatBounds(bounds: MapPreferences["bounds"]): {
-  west: number;
-  south: number;
-  east: number;
-  north: number;
-} {
-  return {
-    west: mercatorXFromLng(bounds[0]),
-    south: mercatorYFromLat(bounds[1]),
-    east: mercatorXFromLng(bounds[2]),
-    north: mercatorYFromLat(bounds[3]),
-  };
-}
-
-function mercatorXFromLng(lng: number): number {
-  return (lng + 180) / 360;
-}
-
-function lngFromMercatorX(x: number): number {
-  return x * 360 - 180;
-}
-
-function mercatorYFromLat(lat: number): number {
-  const radians = (clampNumber(lat, -85, 85) * Math.PI) / 180;
-  return (
-    (1 - Math.log(Math.tan(radians) + 1 / Math.cos(radians)) / Math.PI) / 2
-  );
-}
-
-function latFromMercatorY(y: number): number {
-  return (Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 180) / Math.PI;
-}
-
-function normalizeMapBounds(
-  bounds: MapPreferences["bounds"],
-): MapPreferences["bounds"] | null {
-  const [west, south, east, north] = bounds;
-  if (![west, south, east, north].every(Number.isFinite)) return null;
-  const normalized: MapPreferences["bounds"] = [
-    clampNumber(west, -180, 180),
-    clampNumber(south, -85, 85),
-    clampNumber(east, -180, 180),
-    clampNumber(north, -85, 85),
-  ];
-  if (normalized[0] >= normalized[2] || normalized[1] >= normalized[3]) {
-    return null;
-  }
-
-  return normalized;
-}
-
-function mapBoundsForPreferences(
-  preferences: MapPreferences,
-): maplibregl.LngLatBoundsLike | null {
-  const bounds =
-    preferences.restrictBounds && normalizeMapBounds(preferences.bounds);
-  if (!bounds) return null;
-
-  return [
-    [bounds[0], bounds[1]],
-    [bounds[2], bounds[3]],
-  ];
 }
 
 export function createMapController(): MapController {

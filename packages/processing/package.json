@@ -1,37 +1,47 @@
 {
   "name": "@geolibre/processing",
-  "version": "1.2.0",
+  "version": "3.13.0",
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./parameters": "./src/parameters.ts",
+    "./output-format": "./src/output-format.ts"
   },
   "dependencies": {
+    "@bjorn3/browser_wasi_shim": "^0.4.2",
     "@geolibre/core": "*",
-    "@turf/area": "^7.3.5",
-    "@turf/bbox": "^7.3.5",
-    "@turf/tin": "^7.3.5",
-    "@turf/voronoi": "^7.3.5",
-    "@turf/boolean-contains": "^7.3.5",
-    "@turf/boolean-intersects": "^7.3.5",
-    "@turf/boolean-within": "^7.3.5",
-    "@turf/buffer": "^7.3.5",
-    "@turf/centroid": "^7.3.5",
-    "@turf/convex": "^7.3.5",
-    "@turf/difference": "^7.3.5",
-    "@turf/dissolve": "^7.3.5",
-    "@turf/envelope": "^7.3.5",
+    "@turf/bbox": "^7.5.1",
+    "@turf/boolean-contains": "^7.5.1",
+    "@turf/boolean-intersects": "^7.5.1",
+    "@turf/boolean-within": "^7.5.1",
+    "@turf/centroid": "^7.5.1",
+    "@turf/convex": "^7.5.1",
+    "@turf/difference": "^7.5.1",
+    "@turf/dissolve": "^7.5.1",
+    "@turf/envelope": "^7.5.1",
     "@turf/flatten": "^7.3.5",
-    "@turf/helpers": "^7.3.5",
-    "@turf/intersect": "^7.3.5",
-    "@turf/simplify": "^7.3.5",
-    "@turf/union": "^7.3.5",
-    "geotiff": "^3.0.5"
+    "@turf/helpers": "^7.5.1",
+    "@turf/intersect": "^7.5.1",
+    "@turf/jsts": "^2.7.2",
+    "@turf/simplify": "^7.5.1",
+    "@turf/tin": "^7.5.1",
+    "@turf/union": "^7.5.1",
+    "@turf/voronoi": "^7.5.1",
+    "a5-js": "^1.0.0",
+    "dggal": "^0.0.7",
+    "fflate": "^0.8.3",
+    "geolibre-wasm": "^1.9.0",
+    "geotiff": "^3.0.5",
+    "geotiff-geokeys-to-proj4": "^2026.11.15",
+    "onnxruntime-web": "1.31.1",
+    "proj4": "^2.23.0",
+    "s2js": "^1.44.0"
   },
   "devDependencies": {
     "@types/geojson": "^7946.0.16",
-    "typescript": "^6.0.3"
+    "typescript": "^7.0.2"
   }
 }

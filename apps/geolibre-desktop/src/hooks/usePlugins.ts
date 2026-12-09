@@ -1,65 +1,150 @@
+import { BUILT_IN_PLUGINS } from "@geolibre/plugins/builtin-plugins";
+import { builtInPluginMetadata } from "@geolibre/plugins/builtin-plugin-metadata";
+import { configureHostPluginModule as configureBuiltInPluginModule } from "../lib/configure-plugin-module";
+import { setOverpassEndpoint } from "@geolibre/plugins/osm-downloader-api";
+import { useAppStore } from "@geolibre/core";
+import { buildProjectEgressSnapshot } from "../lib/build-project-snapshot";
+import { reserveBuiltInPluginIds } from "../lib/plugin-registry";
+import { ensurePluginBlocklistLoaded, hasPluginBlocklistEntries } from "../lib/plugin-blocklist";
 import {
-  DEFAULT_LAYER_STYLE,
-  type GeoLibreLayer,
-  useAppStore,
-} from "@geolibre/core";
+  addRasterToMap,
+  readRasterWindow,
+  setRasterRenderEngine,
+} from "@geolibre/plugins/maplibre-raster";
 import {
-  maplibreBasemapControlPlugin,
-  maplibreComponentsPlugin,
-  maplibreDeckGlVizPlugin,
-  maplibreDirectionsPlugin,
-  maplibreEffectsPlugin,
-  maplibreEnviroAtlasPlugin,
-  maplibreEsriWaybackPlugin,
-  maplibreFemaWmsPlugin,
-  maplibreGeoAgentPlugin,
-  maplibreGeoEditorPlugin,
-  maplibreLayerControlPlugin,
-  maplibreLidarPlugin,
-  maplibreNasaEarthdataPlugin,
-  maplibreNationalMapPlugin,
-  maplibreOvertureMapsPlugin,
-  maplibreReverseGeocodePlugin,
-  maplibreStreetViewPlugin,
-  maplibreSwipePlugin,
-  maplibreTimeSliderPlugin,
   PluginManager,
-} from "@geolibre/plugins";
-import type { MapController } from "@geolibre/map";
-import type {
-  GeoLibreDeckGL,
-  GeoLibreExternalNativeLayerRegistration,
-  GeoLibreFileDialogOptions,
-  GeoLibreMapControlPosition,
-} from "@geolibre/plugins";
+  registerRightPanel,
+  unregisterRightPanel,
+  openRightPanel,
+  collapseRightPanel,
+  closeRightPanel,
+  getActiveRightPanel,
+  setActiveRightPanelDock,
+  getActiveRightPanelDock,
+  registerAssistantTool,
+  registerAssistantToolSpec,
+  registerAssistantGuidance,
+  registerToolbarMenu,
+  unregisterToolbarMenu,
+  registerMenuContribution,
+  unregisterMenuContribution,
+  registerFileHandler,
+  unregisterFileHandler,
+  registerFloatingPanel,
+  unregisterFloatingPanel,
+  openFloatingPanel,
+  closeFloatingPanel,
+  getOpenFloatingPanels,
+  isPluginEngineSupported,
+  setLocalizedErrorTranslator,
+} from "@geolibre/plugins/runtime";
+import {
+  openControlPanel,
+  closeControlPanel,
+  isControlPanelVisible,
+} from "@geolibre/plugins/control-panels";
+import {
+  addZarrRasterLayer,
+  queryZarrLayer,
+  setZarrLayerSelector,
+  setZarrLocalStoreProvider,
+  addLidarLayerFromUrl,
+  addLidarLayerFromBytes,
+} from "@geolibre/plugins/component-helpers";
+import {
+  buildSelectorTimeBinding,
+  registerTemporalLayer,
+  unregisterTemporalLayer,
+} from "@geolibre/plugins/temporal-layers";
+import {
+  getTimelineState,
+  isTimeSliderIdle,
+  setTimelinePlaying,
+  setTimelineTime,
+  subscribeTimeline,
+} from "@geolibre/plugins/time-slider-state";
+import { setPluginDeckLayers } from "@geolibre/plugins/shared-deck-overlay";
+import {
+  TIME_SLIDER_PLUGIN_ID,
+  SWIPE_PLUGIN_ID,
+  DIRECTIONS_PLUGIN_ID,
+  REVERSE_GEOCODE_PLUGIN_ID,
+  EFFECTS_PLUGIN_ID,
+  GEO_EDITOR_PLUGIN_ID,
+} from "@geolibre/plugins/plugin-ids";
+import { type TemporalLayerAdapter, type EffectsSettings } from "@geolibre/plugins";
+import {
+  DEFAULT_EFFECTS_SETTINGS,
+  normalizeEffectsSettings,
+  effectsSettingsEqual,
+} from "@geolibre/plugins/effects-settings";
+import { registerSentinel2CompositeProtocol } from "@geolibre/plugins/sentinel2-composite";
+import { registerStacRenderProtocol } from "@geolibre/plugins/stac-render";
+import { registerJaxaEarthProtocol } from "@geolibre/plugins/jaxa-earth-api";
+import { queryOvertureFeatures } from "@geolibre/plugins/overture-query";
+import {
+  getGeometryEditTargetLayerId,
+  getLastGeometryEditEnd,
+  subscribeGeometryEdit,
+  startLayerGeometryEdit,
+} from "@geolibre/plugins/geo-editor-state";
+import { getDeploymentPolicy, readDeploymentEnvValue } from "../lib/deployment-env";
+import type { DeploymentPolicy } from "../lib/deployment-policy";
+import { useDeploymentPolicy, useDeploymentPolicyRevision } from "./useDeploymentPolicy";
+import { evaluatePlugin, type PluginPolicyDenial } from "../lib/plugin-policy";
+import { fetchPluginRegistryShared } from "../lib/plugin-registry";
+import { bundleFromZipBytes } from "../lib/plugin-archive-unpack";
+import { CesiumEngine, getPrimaryCesiumControlHost, type MapEngine } from "@geolibre/map";
+import type { GeoLibrePlugin, GeoLibreMapControlPosition } from "@geolibre/plugins";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
-import { readDir, readFile } from "@tauri-apps/plugin-fs";
+import { readFile } from "@tauri-apps/plugin-fs";
 import type { RefObject } from "react";
-import { useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { bundledPluginManifestPaths } from "virtual:bundled-plugins";
 import {
+  assertBundleNotBlocklisted,
+  installWebPluginArchive,
+  isFilesystemPluginLoaded,
+  listInstalledDesktopPlugins,
+  listInstalledWebPlugins,
   loadExternalPlugins,
   reloadExternalUrlPlugin,
-  resolvePluginAssetUrlForLoadedPlugin,
+  uninstallDesktopPluginArchive,
+  uninstallWebPlugin,
+  unloadFilesystemPlugin,
+  unloadPolicyDeniedExternalPlugins,
   unloadRemovedUrlPlugins,
+  type HeldBackPluginBundle,
+  type InstalledWebPlugin,
+  PluginPolicyError,
 } from "../lib/external-plugins";
 import { appendDiagnostic } from "../lib/diagnostics";
-import { mergeStringLists } from "../lib/string-lists";
 import {
-  openLocalDataFileWithFallback,
-  saveTextFileWithFallback,
-} from "../lib/tauri-io";
+  arcgisAuthErrorKey,
+  arcgisLayerTokenProvider,
+  getArcGISAccessToken,
+  loadArcGISClientId,
+  normalizeArcGISPortalUrl,
+  signInToArcGIS,
+  signOutOfArcGIS,
+  useArcGISAuthStore,
+} from "../lib/arcgis-oauth";
+import { pickZarrDirectory, zarrDirectoryPickerSupported } from "../lib/zarr-directory-picker";
+import { partitionProjectPluginManifestUrls } from "../lib/plugin-trust";
+import i18n from "../i18n";
+import { pluginCredentialHost } from "../lib/plugin-credentials";
+import { setTimeSliderOpenedByBinding, shouldCloseTimeSliderDock } from "../lib/time-slider-dock";
+import { mergeStringLists } from "../lib/string-lists";
+import { saveBinaryFileWithFallback } from "../lib/tauri-io";
+import { createAppAPI as buildAppAPI, isTauriRuntime, type AppApiHost } from "../lib/app-api";
 import { useDesktopSettingsStore } from "./useDesktopSettings";
-
-const RASTER_PROXY_PATH = "/__geolibre_raster_proxy";
+import { isPluginVisible } from "../lib/ui-profile";
+import type { ActivatablePlugin } from "../lib/assistant/plugin-activation";
+import { createSettleGate } from "../lib/settle-gate";
+import { ensurePluginStylesLoaded } from "../lib/lazy-plugin-styles";
 
 /** Records a plugin failure in the diagnostics panel without crashing the app. */
-function reportPluginError(
-  pluginId: string,
-  action: string,
-  error: unknown,
-): void {
+export function reportPluginError(pluginId: string, action: string, error: unknown): void {
   const normalized = error instanceof Error ? error : new Error(String(error));
   appendDiagnostic({
     category: "runtime",
@@ -70,83 +155,361 @@ function reportPluginError(
   });
 }
 
-interface TauriRuntimeWindow extends Window {
-  __TAURI_INTERNALS__?: unknown;
+const manager = new PluginManager();
+manager.onBeforeActivate((pluginId) => {
+  void ensurePluginStylesLoaded(pluginId);
+});
+
+/**
+ * Seeds the GeoLens plugin's default server URL from the deployment settings.
+ * Called once at startup after deployment.json has been applied, not at import
+ * time, because the policy is fetched while this module loads.
+ */
+export function initGeoLensDefaultUrl(): void {
+  const configuredUrl = readDeploymentEnvValue("VITE_GEOLENS_DEFAULT_URL");
+  configureBuiltInPluginModule("geolens", {
+    "host:setGeoLensDefaultServerUrl": ({ setGeoLensDefaultServerUrl }) =>
+      setGeoLensDefaultServerUrl(configuredUrl),
+  });
 }
 
-const manager = new PluginManager();
-manager.registerAll([
-  maplibreLayerControlPlugin,
-  maplibreBasemapControlPlugin,
-  // The four web service plugins are grouped into the "Web Services"
-  // submenu, rendered where the first of them appears in this order.
-  maplibreFemaWmsPlugin,
-  maplibreNasaEarthdataPlugin,
-  maplibreEnviroAtlasPlugin,
-  maplibreNationalMapPlugin,
-  maplibreEsriWaybackPlugin,
-  maplibreTimeSliderPlugin,
-  maplibreOvertureMapsPlugin,
-  maplibreGeoAgentPlugin,
-  maplibreGeoEditorPlugin,
-  maplibreLidarPlugin,
-  maplibreStreetViewPlugin,
-  maplibreSwipePlugin,
-  maplibreEffectsPlugin,
-  maplibreDirectionsPlugin,
-  maplibreReverseGeocodePlugin,
-  maplibreDeckGlVizPlugin,
-  maplibreComponentsPlugin,
+/**
+ * Seeds the OSM downloader's Overpass endpoint from the deployment settings
+ * (`osm.overpassUrl`). Called at startup next to {@link initGeoLensDefaultUrl},
+ * once deployment.json has been applied. Unset keeps the built-in default.
+ */
+export function initOverpassEndpoint(): void {
+  setOverpassEndpoint(readDeploymentEnvValue("VITE_GEOLIBRE_OVERPASS_URL"));
+}
+
+/** Current registered plugin ids (built-in plus loaded external plugins). */
+export function getRegisteredPluginIds(): string[] {
+  return manager.list().map((plugin) => plugin.id);
+}
+
+for (const registration of BUILT_IN_PLUGINS) manager.registerLazy(registration);
+reserveBuiltInPluginIds(BUILT_IN_PLUGINS.map(({ metadata }) => metadata.id));
+
+/**
+ * Built-in plugins a `?plugin=` deep link may not activate: they send what the
+ * user clicks to a public third-party server, so they stay behind the one-time
+ * consent notice the toolbar shows (see `useConsentGatedActions`).
+ */
+const CONSENT_GATED_PLUGIN_IDS: ReadonlySet<string> = new Set([
+  DIRECTIONS_PLUGIN_ID,
+  REVERSE_GEOCODE_PLUGIN_ID,
 ]);
 
-function createExternalNativeStoreLayer(
-  registration: GeoLibreExternalNativeLayerRegistration,
-  existing?: GeoLibreLayer,
-): GeoLibreLayer {
-  const sourceIds = registration.sourceIds?.length
-    ? registration.sourceIds
-    : registration.sourceId
-      ? [registration.sourceId]
-      : [];
-  const sourceId = registration.sourceId ?? sourceIds[0];
+/** Ids of the built-in plugins a `?plugin=` deep link may activate. */
+export const DEEP_LINKABLE_PLUGIN_IDS: readonly string[] = BUILT_IN_PLUGINS.map(
+  ({ metadata }) => metadata.id,
+).filter((id) => !CONSENT_GATED_PLUGIN_IDS.has(id));
 
-  return {
-    id: registration.id,
-    name: registration.name,
-    type: registration.type ?? "geojson",
-    source: {
-      ...(registration.source ?? { type: "geojson" }),
-      ...(sourceId ? { sourceId } : {}),
-    },
-    visible: existing?.visible ?? true,
-    opacity: existing?.opacity ?? registration.opacity ?? 1,
-    style: {
-      ...DEFAULT_LAYER_STYLE,
-      ...(registration.style ?? {}),
-      ...(existing?.style ?? {}),
-    } as GeoLibreLayer["style"],
-    metadata: {
-      ...(existing?.metadata ?? {}),
-      ...(registration.metadata ?? {}),
-      externalNativeLayer: true,
-      nativeLayerIds: registration.nativeLayerIds,
-      sourceIds,
-      ...(sourceId ? { sourceId } : {}),
-    },
-    beforeId: registration.beforeId ?? existing?.beforeId,
-    geojson: registration.geojson ?? existing?.geojson,
-    sourcePath: registration.sourcePath ?? existing?.sourcePath,
-  };
+// The Timelapse plugin records the map to a video blob but cannot depend on
+// the app's Tauri I/O helpers, so the save step (native dialog under Tauri,
+// download in the browser) is injected here once at startup.
+configureBuiltInPluginModule("timelapse", {
+  "host:setTimelapseVideoSaver": ({ setTimelapseVideoSaver }) =>
+    setTimelapseVideoSaver((blob, { defaultName, extension, mimeType }) =>
+      saveBinaryFileWithFallback(blob, {
+        defaultName,
+        filters: [{ name: "Video", extensions: [extension] }],
+        browserTypes: [
+          {
+            description: "Video",
+            accept: { [mimeType.split(";")[0]]: [`.${extension}`] },
+          },
+        ],
+        mimeType,
+      }),
+    ),
+});
+
+// The point cloud annotator exports LAS files but cannot depend on the app's
+// Tauri I/O helpers, so the binary save is injected here like the timelapse's.
+configureBuiltInPluginModule("point-cloud-annotation", {
+  "host:setPointCloudAnnotationFileSaver": ({ setPointCloudAnnotationFileSaver }) =>
+    setPointCloudAnnotationFileSaver((bytes, { defaultName, extension, mimeType, description }) =>
+      saveBinaryFileWithFallback(bytes, {
+        defaultName,
+        filters: [{ name: description, extensions: [extension] }],
+        browserTypes: [{ description, accept: { [mimeType]: [`.${extension}`] } }],
+        mimeType,
+      }),
+    ),
+});
+
+// The point cloud annotator pre-labels with Whitebox LiDAR classifiers run by
+// the in-browser WASM runner, which lives in the processing package the
+// plugins package cannot import; loaded on first use to stay off startup.
+configureBuiltInPluginModule("point-cloud-annotation", {
+  "host:setPointCloudPrelabelRunner": ({ setPointCloudPrelabelRunner }) =>
+    setPointCloudPrelabelRunner(async (toolId, parameters, las) => {
+      const { runWhiteboxToolWasm } = await import("@geolibre/processing");
+      const job = await runWhiteboxToolWasm({
+        tool_id: toolId,
+        parameters,
+        layer_inputs: {
+          input: { name: "input.las", kind: "lidar_in", bytes: las },
+        },
+        tool: {
+          id: toolId,
+          params: [
+            { name: "input", kind: "lidar_in", required: true },
+            { name: "output", kind: "lidar_out", required: true },
+            ...Object.keys(parameters).map((name) => ({ name, kind: "string" })),
+          ],
+        },
+      });
+      const output = job.outputs.output;
+      if (job.status !== "succeeded" || !(output instanceof Uint8Array)) {
+        throw new Error(job.error || job.messages.slice(-1)[0] || `${toolId} failed`);
+      }
+      return output;
+    }),
+});
+
+// The point cloud annotator writes a whole local file with its saved labels
+// through the sidecar's /pointcloud job; the client lives in the processing
+// package, loaded on first use.
+configureBuiltInPluginModule("point-cloud-annotation", {
+  "host:setPointCloudLabelWriter": ({ setPointCloudLabelWriter }) =>
+    setPointCloudLabelWriter({
+      available: async () => {
+        const { fetchPointCloudStatus } = await import("@geolibre/processing");
+        try {
+          return (await fetchPointCloudStatus()).available;
+        } catch {
+          return false;
+        }
+      },
+      write: async ({ inputPath, outputPath, labels, instances }) => {
+        const { fetchConversionJob, runPointCloudApplyLabels } =
+          await import("@geolibre/processing");
+        let job = await runPointCloudApplyLabels({
+          input_path: inputPath,
+          output_path: outputPath,
+          labels,
+          instances,
+        });
+        // A long rewrite outlives a brief sidecar hiccup: retry a failed poll a
+        // few times before giving up (the job keeps running on the server).
+        let failures = 0;
+        while (job.status === "pending" || job.status === "running") {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          try {
+            job = await fetchConversionJob(job.id);
+            failures = 0;
+          } catch (error) {
+            if (++failures >= 5) throw error;
+          }
+        }
+        if (job.status !== "succeeded") {
+          throw new Error(job.error || job.messages.slice(-1)[0] || "The point cloud job failed");
+        }
+        const result = (job.result ?? {}) as {
+          points?: number;
+          relabelled?: number;
+          instanced?: number;
+        };
+        return {
+          points: result.points ?? 0,
+          relabelled: result.relabelled ?? 0,
+          instanced: result.instanced ?? 0,
+        };
+      },
+    }),
+});
+
+// The ArcGIS Portal plugin browses a signed-in portal. Sign-in lives in the
+// app (lib/arcgis-oauth.ts), so the plugin shares the session Add Data uses.
+configureBuiltInPluginModule("arcgis-portal", {
+  "host:setArcGisPortalAuth": ({ setArcGisPortalAuth }) =>
+    setArcGisPortalAuth({
+      connections: () => Object.values(useArcGISAuthStore.getState().connections),
+      subscribe: (listener) =>
+        useArcGISAuthStore.subscribe((state, previous) => {
+          if (state.connections !== previous.connections) listener();
+        }),
+      normalizePortalUrl: normalizeArcGISPortalUrl,
+      clientId: loadArcGISClientId,
+      signIn: (portalUrl, clientId) => signInToArcGIS({ portalUrl, clientId }),
+      signOut: (portal) => signOutOfArcGIS(portal),
+      getToken: getArcGISAccessToken,
+      tokenProvider: (portal) => arcgisLayerTokenProvider(portal, (key) => i18n.t(key)),
+      errorMessage: (error) => {
+        const key = arcgisAuthErrorKey(error);
+        return key ? i18n.t(key) : error instanceof Error ? error.message : String(error);
+      },
+    }),
+});
+
+// Errors that plugin library code throws for the UI (LocalizedError) translate
+// themselves through this when they are raised.
+setLocalizedErrorTranslator((key, defaultValue, params) =>
+  (i18n.t as (key: string, options: Record<string, unknown>) => string)(key, {
+    ...params,
+    defaultValue,
+  }),
+);
+
+// The Earthdata GIS plugin exports an ArcGIS service as a plain GeoTIFF but
+// cannot re-encode it: ArcGIS has no COG output (`format=cog` falls back to
+// PNG, and `format=tiff` returns a tiled file with no overviews), and the
+// plugins package owns neither the COG encoder nor the app's file dialogs. Both
+// are injected here once at startup, mirroring setTimelapseVideoSaver.
+configureBuiltInPluginModule("earthdata-gis", {
+  "host:setEarthdataCogSaver": ({ setEarthdataCogSaver }) =>
+    setEarthdataCogSaver(async (geoTiffBytes, defaultName) => {
+      // Imported on demand so the COG encoder's WASM is only fetched when a user
+      // actually downloads one.
+      const { convertGeoTiffToCog } = await import("@geolibre/processing");
+      const cogBytes = await convertGeoTiffToCog(geoTiffBytes);
+      const saved = await saveBinaryFileWithFallback(cogBytes, {
+        defaultName,
+        filters: [{ name: "Cloud Optimized GeoTIFF", extensions: ["tif"] }],
+        browserTypes: [
+          {
+            description: "Cloud Optimized GeoTIFF",
+            accept: { "image/tiff": [".tif"] },
+          },
+        ],
+        mimeType: "image/tiff",
+      });
+      return saved !== null;
+    }),
+});
+
+// The Satellite Embeddings plugin builds clipped GeoTIFFs in memory; saving
+// them needs the app's file dialogs, injected the same way.
+configureBuiltInPluginModule("satellite-embeddings", {
+  "host:setSatelliteEmbeddingsFileSaver": ({ setSatelliteEmbeddingsFileSaver }) =>
+    setSatelliteEmbeddingsFileSaver((blob, { defaultName, extension, mimeType, description }) =>
+      saveBinaryFileWithFallback(blob, {
+        defaultName,
+        filters: [{ name: description, extensions: [extension] }],
+        browserTypes: [{ description, accept: { [mimeType]: [`.${extension}`] } }],
+        mimeType,
+      }),
+    ),
+});
+
+// Sentinel-2 Explorer composites are tiles of a MapLibre protocol; register it
+// up front so a saved project's composite layers draw before the plugin opens.
+registerSentinel2CompositeProtocol();
+registerStacRenderProtocol();
+
+// JAXA Earth layers are tiles of a MapLibre protocol too; the JAXA module
+// itself loads on the first tile.
+registerJaxaEarthProtocol();
+
+// The Fields of the World plugin saves tile GeoParquet and GeoJSON files the
+// same way.
+configureBuiltInPluginModule("fields-of-the-world", {
+  "host:setFieldsOfTheWorldFileSaver": ({ setFieldsOfTheWorldFileSaver }) =>
+    setFieldsOfTheWorldFileSaver((blob, { defaultName, extension, mimeType, description }) =>
+      saveBinaryFileWithFallback(blob, {
+        defaultName,
+        filters: [{ name: description, extensions: [extension] }],
+        browserTypes: [{ description, accept: { [mimeType]: [`.${extension}`] } }],
+        mimeType,
+      }),
+    ),
+});
+
+// The Ocean Data Platform plugin saves GeoJSON files the same way.
+configureBuiltInPluginModule("ocean-data-platform", {
+  "host:setOceanDataPlatformFileSaver": ({ setOceanDataPlatformFileSaver }) =>
+    setOceanDataPlatformFileSaver((blob, { defaultName, extension, mimeType, description }) =>
+      saveBinaryFileWithFallback(blob, {
+        defaultName,
+        filters: [{ name: description, extensions: [extension] }],
+        browserTypes: [{ description, accept: { [mimeType]: [`.${extension}`] } }],
+        mimeType,
+      }),
+    ),
+});
+
+// The Zarr panel can open a store from a folder on disk, but reading a folder
+// needs a filesystem API the plugins package does not have, so the picker is
+// injected here the same way. Registered only where a folder dialog exists (the
+// desktop app, or a browser with the File System Access API); elsewhere the
+// panel shows no Browse folder button rather than one that cannot deliver.
+if (zarrDirectoryPickerSupported()) {
+  setZarrLocalStoreProvider(pickZarrDirectory);
 }
+
+// Forget that a binding opened the Time Slider dock as soon as the plugin goes
+// inactive by any route (#1512), so a later manual activation is not mistaken
+// for a binding-opened one and closed out from under the user.
+let timeSliderWasActive = false;
+manager.subscribe(() => {
+  const active = manager.isActive(TIME_SLIDER_PLUGIN_ID);
+  if (active === timeSliderWasActive) return;
+  timeSliderWasActive = active;
+  if (!active) setTimeSliderOpenedByBinding(false);
+});
 
 let externalPluginsLoaded = false;
 let externalPluginsLoadPromise: Promise<void> | null = null;
 let externalPluginsLoadKey: string | null = null;
+type ExternalPluginLoadIssueDisplay = {
+  message: string;
+  policyDenial?: PluginPolicyDenial;
+};
+let externalPluginLoadIssues = new Map<string, ExternalPluginLoadIssueDisplay>();
+let externalPluginHeldBack = new Map<string, HeldBackPluginBundle>();
 const externalPluginsListeners = new Set<() => void>();
 const EMPTY_PLUGIN_MANIFEST_URLS: string[] = [];
 
+// Closes once startup plugin activation has finished (the project restore and the
+// `?plugin=` deep link, each after any `?url=` project), so a URL load that wants
+// file handlers can wait for them. One absolute deadline covers the parts and any
+// activation still pending: a stuck startup delays the first load by at most this
+// long, and later loads not at all.
+const PLUGIN_SETTLE_TIMEOUT_MS = 15_000;
+const pluginActivationGate = createSettleGate(
+  PLUGIN_SETTLE_TIMEOUT_MS,
+  ["restore", "deepLink"],
+  () => Promise.allSettled(manager.list().map((plugin) => manager.pendingActivation(plugin.id))),
+);
+
+/** Called once the project plugin restore (and its URL parameters) has finished. */
+export function markPluginActivationSettled(): void {
+  pluginActivationGate.settle("restore");
+}
+
+/** Called once the `?plugin=` deep link has activated its plugins, or when there is none. */
+export function markPluginDeepLinkSettled(): void {
+  pluginActivationGate.settle("deepLink");
+}
+
+/**
+ * Resolves once external plugins have loaded and their startup activation has
+ * settled, or at the deadline, so the handlers they register are visible.
+ */
+export function whenPluginsSettled(): Promise<void> {
+  return pluginActivationGate.wait();
+}
+
 export function getPluginManager(): PluginManager {
   return manager;
+}
+
+export function getExternalPluginLoadIssues(): ReadonlyMap<string, ExternalPluginLoadIssueDisplay> {
+  return externalPluginLoadIssues;
+}
+
+/** Bundles the SHA-256 pin held back, by manifest URL (see HeldBackPluginBundle). */
+export function getExternalPluginHeldBack(): ReadonlyMap<string, HeldBackPluginBundle> {
+  return externalPluginHeldBack;
+}
+
+export function subscribeToExternalPluginLoads(listener: () => void): () => void {
+  // Shares the ready-state listener set so marketplace rows update for both
+  // successful loads and per-plugin load issues.
+  externalPluginsListeners.add(listener);
+  return () => externalPluginsListeners.delete(listener);
 }
 
 // Upgrade an installed external plugin in place by re-fetching its manifest URL
@@ -154,16 +517,198 @@ export function getPluginManager(): PluginManager {
 // action.
 export async function upgradeExternalPlugin(
   manifestUrl: string,
-  mapControllerRef: RefObject<MapController | null>,
+  mapControllerRef: RefObject<MapEngine | null>,
+  expectedVersion?: string,
+  expectedHash?: string,
 ): Promise<void> {
-  await reloadExternalUrlPlugin(
-    manager,
-    manifestUrl,
-    createAppAPI(mapControllerRef),
+  // Never check an update against a blocklist that is still loading.
+  await ensurePluginBlocklistLoaded();
+  const policy = getDeploymentPolicy();
+  const bundledManifestUrls = bundledPluginManifestUrls();
+  const registryManifestUrls = await registryManifestUrlsForPolicy(
+    policy,
+    [manifestUrl],
+    bundledManifestUrls,
   );
+  const source = bundledManifestUrls.includes(manifestUrl)
+    ? "bundled"
+    : registryManifestUrls.includes(manifestUrl)
+      ? "registry"
+      : "manifest-url";
+  await reloadExternalUrlPlugin(manager, manifestUrl, createAppAPI(mapControllerRef), {
+    policy,
+    source,
+    expectedVersion,
+    expectedHash,
+  });
+  // A held-back bundle that just loaded is no longer a failure.
+  if (externalPluginHeldBack.has(manifestUrl) || externalPluginLoadIssues.has(manifestUrl)) {
+    externalPluginHeldBack = new Map(externalPluginHeldBack);
+    externalPluginHeldBack.delete(manifestUrl);
+    externalPluginLoadIssues = new Map(externalPluginLoadIssues);
+    externalPluginLoadIssues.delete(manifestUrl);
+    notifyExternalPluginsListeners();
+  }
+}
+
+// Install a plugin from a local `.zip` archive (desktop only). The Rust backend
+// validates the archive and copies it into GeoLibre's app-data plugins
+// directory so it persists across restarts; the plugins directory is then
+// re-scanned so the new plugin loads without a reload. A reinstall of an
+// already-loaded plugin id is unloaded first so the updated archive replaces it
+// instead of being skipped by the loaded-source dedup. Returns the installed
+// plugin id.
+export async function installPluginArchive(
+  sourcePath: string,
+  mapControllerRef: RefObject<MapEngine | null>,
+): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error("Installing plugin archives requires the desktop app.");
+  }
+  await ensurePluginBlocklistLoaded();
+  const policy = getDeploymentPolicy();
+  // Reject sideloading before even reading the selected archive, and reject its
+  // manifest id before the install IPC can persist it in the app-data directory.
+  const sideloadDecision = evaluatePlugin("", "zip", policy);
+  if (policy?.plugins?.sideload === false && !sideloadDecision.allowed) {
+    throw new PluginPolicyError(sourcePath, sideloadDecision);
+  }
+  if (
+    policy?.plugins?.allowed !== undefined ||
+    policy?.plugins?.blocked?.length ||
+    hasPluginBlocklistEntries()
+  ) {
+    const bundle = await bundleFromZipBytes(sourcePath, await readFile(sourcePath));
+    const decision = evaluatePlugin(bundle.manifest.id, "zip", policy);
+    if (!decision.allowed) {
+      throw new PluginPolicyError(sourcePath, decision);
+    }
+    // Refuse a blocklisted release before the install persists it.
+    await assertBundleNotBlocklisted(bundle);
+  }
+  const pluginId = await invoke<string>("install_external_plugin_archive", {
+    sourcePath,
+  });
+  const app = createAppAPI(mapControllerRef);
+  const wasActive = manager.isActive(pluginId);
+  // The archive was overwritten in place for a reinstall; drop the loaded copy
+  // so the forced re-scan re-registers the updated version under the same id.
+  unloadFilesystemPlugin(manager, pluginId, app);
+  const desktopSettings = useDesktopSettingsStore.getState().desktopSettings;
+  await ensureExternalPluginsLoadedWithSettings(desktopSettings, app, {
+    force: true,
+  });
+  if (wasActive && !manager.isActive(pluginId)) {
+    try {
+      await manager.activate(pluginId, app);
+    } catch (error) {
+      reportPluginError(pluginId, "activate", error);
+    }
+  }
+  return pluginId;
+}
+
+// Install a plugin from an uploaded `.zip` in the browser (web build). The
+// archive is unpacked and validated client-side, registered immediately, and
+// persisted in IndexedDB so it reloads on the next visit. On desktop, use
+// installPluginArchive instead (it copies the zip onto disk via the backend).
+// Returns the installed plugin id.
+export async function installPluginArchiveFromFile(
+  fileName: string,
+  bytes: Uint8Array,
+  mapControllerRef: RefObject<MapEngine | null>,
+): Promise<string> {
+  const app = createAppAPI(mapControllerRef);
+  const policy = getDeploymentPolicy();
+  const pluginId = await installWebPluginArchive(manager, fileName, bytes, app, policy);
+  if (policy?.plugins?.defaultActive?.includes(pluginId)) {
+    // Re-enter the normal ready/restore cycle, just like a desktop archive
+    // install, so defaults apply only when there is no saved project state.
+    await ensureExternalPluginsLoadedWithSettings(
+      useDesktopSettingsStore.getState().desktopSettings,
+      app,
+      { force: true },
+    );
+  }
+  return pluginId;
+}
+
+// Uninstall a plugin that was installed from a `.zip` file (desktop or browser).
+export async function uninstallPluginArchiveFromFile(
+  pluginId: string,
+  mapControllerRef: RefObject<MapEngine | null>,
+): Promise<void> {
+  const app = createAppAPI(mapControllerRef);
+  if (isTauriRuntime()) {
+    await uninstallDesktopPluginArchive(manager, pluginId, app);
+    return;
+  }
+  await uninstallWebPlugin(manager, pluginId, app);
+}
+
+const archiveReloadInFlight = new Map<string, Promise<void>>();
+
+// Hot-reload a plugin installed from a `.zip` file (desktop disk or browser IndexedDB)
+// without restarting the app, preserving its active state.
+export function reloadPluginArchiveFromFile(
+  pluginId: string,
+  mapControllerRef: RefObject<MapEngine | null>,
+): Promise<void> {
+  const previous = archiveReloadInFlight.get(pluginId) ?? Promise.resolve();
+  const run = previous
+    .catch(() => {})
+    .then(async () => {
+      const app = createAppAPI(mapControllerRef);
+      let wasActive = manager.isActive(pluginId);
+      const desktopSettings = useDesktopSettingsStore.getState().desktopSettings;
+      // Run the unload inside the serialized scan queue so any in-flight scan
+      // settles before we drop the previous registration and re-read the archive.
+      await ensureExternalPluginsLoadedWithSettings(desktopSettings, app, {
+        force: true,
+        beforeScan: () => {
+          wasActive = manager.isActive(pluginId);
+          unloadFilesystemPlugin(manager, pluginId, app);
+        },
+      });
+      if (!isFilesystemPluginLoaded(pluginId)) {
+        const shadowedByOther = manager.list().some((plugin) => plugin.id === pluginId);
+        throw new Error(
+          i18n.t(
+            shadowedByOther ? "managePlugins.reloadConflict" : "managePlugins.reloadNotFound",
+            {
+              pluginId,
+            },
+          ),
+        );
+      }
+      if (wasActive && !manager.isActive(pluginId)) {
+        try {
+          const activated = await manager.activate(pluginId, app);
+          if (!activated) {
+            throw new Error(i18n.t("managePlugins.reloadReactivateFailed", { pluginId }));
+          }
+        } catch (error) {
+          reportPluginError(pluginId, "activate", error);
+          throw error;
+        }
+      }
+    });
+  const tracked = run.finally(() => {
+    if (archiveReloadInFlight.get(pluginId) === tracked) {
+      archiveReloadInFlight.delete(pluginId);
+    }
+  });
+  archiveReloadInFlight.set(pluginId, tracked);
+  return tracked;
+}
+
+// List plugins installed from a `.zip` file (desktop app-data dir or browser IndexedDB).
+export function listPluginArchivesFromFile(): Promise<InstalledWebPlugin[]> {
+  return isTauriRuntime() ? listInstalledDesktopPlugins() : listInstalledWebPlugins();
 }
 
 export function usePluginRegistry() {
+  const effectsPreviewApp = useRef<ReturnType<typeof createAppAPI> | null>(null);
   useSyncExternalStore(
     (listener) => manager.subscribe(listener),
     () => manager.getVersion(),
@@ -177,12 +722,35 @@ export function usePluginRegistry() {
     getProjectState: () => manager.getProjectState(),
     toggle: (id: string, appApi: ReturnType<typeof createAppAPI>) => {
       const before = JSON.stringify(projectPluginStateSnapshot());
+      // Layer Swipe and split view are mutually exclusive comparison modes:
+      // stacking the swipe slider over a multi-pane grid fragments the
+      // workspace (#844). The reverse direction (entering split view turns
+      // swipe off) is handled by useSwipeSplitViewExclusivity.
+      const collapseGridForSwipe = id === SWIPE_PLUGIN_ID && !manager.isActive(id);
+      const persistSettledToggle = () => {
+        if (collapseGridForSwipe && manager.isActive(id)) {
+          const { mapLayout, setMapGrid } = useAppStore.getState();
+          if (mapLayout.rows * mapLayout.cols > 1) setMapGrid(1, 1);
+        }
+        persistProjectPluginState(before);
+      };
       // Plugin controls are imperative MapLibre code, so a throw here escapes
       // React's error boundaries. Contain it so one bad plugin can't break the
       // toggle handler — surface it in diagnostics instead. Return without
       // persisting so a half-applied failure is not written to the project.
       try {
         manager.toggle(id, appApi);
+        const pending = manager.pendingActivation(id);
+        if (pending) {
+          // Wait for the actual mount before changing the layout or saving its
+          // settings. A failed or cancelled lazy import leaves the grid intact.
+          void pending
+            .then((activated) => {
+              if (activated) persistSettledToggle();
+            })
+            .catch((error: unknown) => reportPluginError(id, "toggle", error));
+          return;
+        }
       } catch (error) {
         // Known limitation: if toggle throws after a partial mutation (e.g. the
         // control attached but a later step failed), the in-memory PluginManager
@@ -191,7 +759,7 @@ export function usePluginRegistry() {
         reportPluginError(id, "toggle", error);
         return;
       }
-      persistProjectPluginState(before);
+      persistSettledToggle();
     },
     setMapControlPosition: (
       id: string,
@@ -207,31 +775,90 @@ export function usePluginRegistry() {
       }
       persistProjectPluginState(before);
     },
+    getEffectsSettings: () =>
+      normalizeEffectsSettings(
+        manager
+          .list()
+          .find(({ id }) => id === EFFECTS_PLUGIN_ID)
+          ?.getProjectState?.(),
+      ),
+    // Live preview: push the appearance change straight to the engine for an
+    // instant redraw, but do NOT persist. A color-picker drag or slider scrub
+    // fires this every frame. Reuse its app API until commit, and keep
+    // persistence out to avoid marking the
+    // project dirty and sweeping Zustand subscribers on every pixel of movement.
+    previewEffectsSettings: (next: Partial<EffectsSettings>) => {
+      // Contained like toggle/reposition: setEffectsSettings drives imperative
+      // canvas code (engine.applySettings) that can throw and escape React's
+      // error boundaries; surface it in diagnostics instead of crashing.
+      try {
+        const plugin = manager.list().find(({ id }) => id === EFFECTS_PLUGIN_ID);
+        if (!plugin?.applyProjectState)
+          throw new Error("The effects settings provider is unavailable.");
+        const settings = normalizeEffectsSettings({
+          ...normalizeEffectsSettings(plugin.getProjectState?.()),
+          ...next,
+        });
+        plugin.applyProjectState(
+          (effectsPreviewApp.current ??= createAppAPI()),
+          effectsSettingsEqual(settings, DEFAULT_EFFECTS_SETTINGS) ? undefined : settings,
+        );
+      } catch (error) {
+        reportPluginError(EFFECTS_PLUGIN_ID, "preview-effects", error);
+      }
+    },
+    // Commit: called once when an edit gesture ends (slider release, color
+    // input blur, reset, or the submenu closing). Persists only when the
+    // appearance actually differs from what the project already holds, so a
+    // no-op gesture does not flag the project dirty.
+    commitEffectsSettings: () => {
+      try {
+        const storedSettings = useAppStore.getState().projectPlugins?.settings?.[EFFECTS_PLUGIN_ID];
+        const currentSettings = manager
+          .list()
+          .find(({ id }) => id === EFFECTS_PLUGIN_ID)
+          ?.getProjectState?.();
+        if (JSON.stringify(storedSettings ?? null) === JSON.stringify(currentSettings ?? null)) {
+          return;
+        }
+        useAppStore.getState().setProjectPlugins(projectPluginStateSnapshot());
+      } catch (error) {
+        reportPluginError(EFFECTS_PLUGIN_ID, "commit-effects", error);
+      } finally {
+        effectsPreviewApp.current = null;
+      }
+    },
   };
 }
 
 // Built-in plugins are registered at module load so the toolbar can render
 // plugin menu items on the first pass. This hook additionally kicks off the
 // external plugin scan and reports whether it has finished.
-export function useExternalPluginsReady(
-  mapControllerRef: RefObject<MapController | null>,
-): boolean {
-  const desktopSettings = useDesktopSettingsStore(
-    (state) => state.desktopSettings,
+export function useExternalPluginsReady(mapControllerRef: RefObject<MapEngine | null>): boolean {
+  // Narrow subscription: only re-scan when plugin manifest URLs, plugin
+  // directories, or the active deployment policy change.
+  const pluginManifestUrls = useDesktopSettingsStore(
+    (state) => state.desktopSettings.pluginManifestUrls,
   );
-  const projectPluginManifestUrls = useAppStore(
-    (state) => state.projectPlugins?.manifestUrls ?? EMPTY_PLUGIN_MANIFEST_URLS,
+  const additionalPluginDirectories = useDesktopSettingsStore(
+    (state) => state.desktopSettings.additionalPluginDirectories,
   );
+  const deploymentPolicyRevision = useDeploymentPolicyRevision();
 
   useEffect(() => {
     // mapControllerRef is a stable ref object, so it is intentionally not a
     // dependency; createAppAPI dereferences .current lazily.
-    void ensureExternalPluginsLoadedWithSettings(
-      desktopSettings,
-      projectPluginManifestUrls,
-      createAppAPI(mapControllerRef),
-    );
-  }, [desktopSettings, projectPluginManifestUrls]);
+    //
+    // Project-supplied plugin URLs are intentionally NOT loaded here: the scan
+    // only ever fetches/imports the user's installed URLs (desktop settings) and
+    // the bundled drop-ins. Untrusted project URLs are surfaced by
+    // useProjectPluginTrust and only reach this scan after the user trusts them
+    // (which adds them to desktopSettings and re-runs this effect). See #1062.
+    const desktopSettings = useDesktopSettingsStore.getState().desktopSettings;
+    void ensureExternalPluginsLoadedWithSettings(desktopSettings, createAppAPI(mapControllerRef), {
+      cancelPending: true,
+    });
+  }, [pluginManifestUrls, additionalPluginDirectories, deploymentPolicyRevision]);
 
   return useSyncExternalStore(
     (listener) => {
@@ -243,6 +870,107 @@ export function useExternalPluginsReady(
   );
 }
 
+export interface ProjectPluginTrustState {
+  /**
+   * Project-supplied plugin manifest URLs awaiting the user's trust decision.
+   * Empty when the opened project references no untrusted plugins (its URLs are
+   * already installed or bundled), which is the common case for a user's own
+   * saved projects.
+   */
+  pendingUrls: string[];
+  /**
+   * Trust every pending URL: add it to the persisted desktop settings so it is
+   * installed like any marketplace/manual plugin. This re-runs the external
+   * plugin scan (via useExternalPluginsReady's settings dependency), which is
+   * what actually fetches and imports the now-trusted plugins.
+   */
+  trust: () => void;
+  /** Dismiss the prompt for this session without loading or persisting anything. */
+  dismiss: () => void;
+}
+
+/**
+ * Gate the plugin manifest URLs carried inside an opened project behind an
+ * explicit user trust decision (#1062).
+ *
+ * When a project is opened, its `plugins.manifestUrls` are compared against the
+ * user's installed URLs and the bundled drop-ins. Any URL that is neither is
+ * "untrusted" and is surfaced here so the shell can show a trust prompt before
+ * the plugin's code is ever fetched or imported. Trusting persists the URLs to
+ * desktop settings (which loads them); dismissing loads nothing and persists
+ * nothing. A per-session dismissed set keeps a declined URL from re-prompting
+ * on every render or when another project references the same URL.
+ */
+export function useProjectPluginTrust(): ProjectPluginTrustState {
+  const projectManifestUrls = useAppStore(
+    (state) => state.projectPlugins?.manifestUrls ?? EMPTY_PLUGIN_MANIFEST_URLS,
+  );
+  const trustedManifestUrls = useDesktopSettingsStore(
+    (state) => state.desktopSettings.pluginManifestUrls,
+  );
+  const [dismissedUrls, setDismissedUrls] = useState<ReadonlySet<string>>(() => new Set());
+  const policy = useDeploymentPolicy();
+
+  const pendingUrls = useMemo(() => {
+    const { untrusted } = partitionProjectPluginManifestUrls(
+      projectManifestUrls,
+      trustedManifestUrls,
+      bundledPluginManifestUrls(),
+      policy,
+    );
+    return untrusted.filter((url) => !dismissedUrls.has(url));
+  }, [projectManifestUrls, trustedManifestUrls, dismissedUrls, policy]);
+
+  const trust = useCallback(() => {
+    if (getDeploymentPolicy()?.plugins?.sideload === false || pendingUrls.length === 0) return;
+    const current = useDesktopSettingsStore.getState().desktopSettings;
+    useDesktopSettingsStore.getState().setDesktopSettings({
+      ...current,
+      pluginManifestUrls: mergeStringLists(current.pluginManifestUrls, pendingUrls),
+    });
+  }, [pendingUrls]);
+
+  const dismiss = useCallback(() => {
+    if (pendingUrls.length === 0) return;
+    setDismissedUrls((previous) => {
+      const next = new Set(previous);
+      for (const url of pendingUrls) next.add(url);
+      return next;
+    });
+  }, [pendingUrls]);
+
+  return { pendingUrls, trust, dismiss };
+}
+
+/**
+ * Enforces mutual exclusivity between Layer Swipe and split view (#844). The two
+ * are competing comparison tools: overlaying the swipe slider on a multi-pane
+ * grid fragments the workspace, so whenever the grid becomes multi-pane the
+ * Layer Swipe control is deactivated. The reverse direction (activating swipe
+ * collapses the grid to a single map) lives in `usePluginRegistry().toggle`.
+ *
+ * Mounted once near the app root so it covers every way into split view — the
+ * View menu, loading a project, or a plugin — not just the toolbar item.
+ */
+export function useSwipeSplitViewExclusivity(mapControllerRef: RefObject<MapEngine | null>): void {
+  const paneCount = useAppStore((state) => state.mapLayout.rows * state.mapLayout.cols);
+
+  useEffect(() => {
+    if (paneCount <= 1 || !manager.isActive(SWIPE_PLUGIN_ID)) return;
+    // Deactivate via the manager and persist, mirroring usePluginRegistry's
+    // toggle so the project records swipe as off and a stray throw from the
+    // imperative control can't escape React.
+    const before = JSON.stringify(projectPluginStateSnapshot());
+    try {
+      manager.toggle(SWIPE_PLUGIN_ID, createAppAPI(mapControllerRef));
+    } catch (error) {
+      reportPluginError(SWIPE_PLUGIN_ID, "toggle", error);
+      return;
+    }
+    persistProjectPluginState(before);
+  }, [paneCount, mapControllerRef]);
+}
+
 // Manifest URLs for plugins baked into the build under public/plugins/<id>/.
 // Resolved against the app origin and base so they fetch same-origin on both
 // the web build and the desktop build (which serves the same frontend from
@@ -250,7 +978,7 @@ export function useExternalPluginsReady(
 // load time rather than stored in Settings, so a baked-in plugin always loads
 // and cannot be removed by the user. The URL loader skips the scheme allow-list
 // applied to user/project URLs, so the desktop tauri:// origin is accepted.
-function bundledPluginManifestUrls(): string[] {
+export function bundledPluginManifestUrls(): string[] {
   if (typeof window === "undefined") return [];
   // Resolve against a base that always ends in "/" so a non-trailing-slash
   // BASE_URL (e.g. "/geolibre") cannot mangle the path into "/geolibreplugins".
@@ -262,361 +990,528 @@ function bundledPluginManifestUrls(): string[] {
   );
 }
 
-function ensureExternalPluginsLoadedWithSettings(
-  desktopSettings: ReturnType<
-    typeof useDesktopSettingsStore.getState
-  >["desktopSettings"],
-  projectPluginManifestUrls: string[],
-  app: ReturnType<typeof createAppAPI>,
-): Promise<void> {
-  const pluginManifestUrls = mergeStringLists(
-    bundledPluginManifestUrls(),
-    desktopSettings.pluginManifestUrls,
-    projectPluginManifestUrls,
-  );
-  const loadKey = JSON.stringify({
-    additionalPluginDirectories: desktopSettings.additionalPluginDirectories,
-    pluginManifestUrls,
-  });
-  if (externalPluginsLoaded && externalPluginsLoadKey === loadKey) {
-    return Promise.resolve();
+/**
+ * Installed URL settings do not retain their marketplace origin. Under a
+ * no-sideload policy, reclassify them against the current registry rather than
+ * treating a past user trust decision as deployment approval. Bundled URLs
+ * need no registry lookup; a failed lookup leaves all other URLs unapproved.
+ */
+async function registryManifestUrlsForPolicy(
+  policy: DeploymentPolicy | null,
+  manifestUrls: readonly string[],
+  bundledManifestUrls: readonly string[],
+): Promise<string[]> {
+  if (
+    policy?.plugins?.sideload !== false ||
+    !manifestUrls.some((url) => !bundledManifestUrls.includes(url))
+  ) {
+    return [];
   }
-  if (externalPluginsLoadPromise && externalPluginsLoadKey === loadKey) {
-    return externalPluginsLoadPromise;
-  }
-
-  setExternalPluginsLoaded(false);
-  externalPluginsLoadKey = loadKey;
-  // Serialize scans: loadExternalPlugins reads and writes module-level state
-  // (the loaded-plugin map) across awaits, so two in-flight scans could both
-  // pass the dedup check and double-register the same plugin. Waiting for the
-  // previous scan (which never rejects) keeps at most one scan running.
-  const previousLoad = externalPluginsLoadPromise ?? Promise.resolve();
-  const loadPromise = previousLoad
-    .then(() => {
-      // Unregister URL plugins whose manifest URL was removed from the merged
-      // list (e.g. uninstalled from the marketplace) so the Plugins menu updates
-      // and any active control is torn down without a reload. This runs after
-      // the previous scan settles so a plugin whose load was still in flight is
-      // already recorded and can be removed.
-      const unloaded = unloadRemovedUrlPlugins(manager, pluginManifestUrls, app);
-      if (unloaded.length) {
-        console.info(
-          `Unloaded external GeoLibre plugins: ${unloaded.join(", ")}`,
-        );
-      }
-      return loadExternalPlugins(
-        manager,
-        desktopSettings.additionalPluginDirectories,
-        pluginManifestUrls,
-      );
-    })
-    .then((result) => {
-      if (result.loadedPluginIds.length) {
-        console.info(
-          `Loaded external GeoLibre plugins from ${result.pluginSources.join(
-            ", ",
-          )}: ${result.loadedPluginIds.join(", ")}`,
-        );
-      }
-      for (const issue of result.issues) {
-        console.warn(
-          `Skipped external plugin archive '${issue.archiveName}': ${issue.message}`,
-        );
-      }
-    })
-    .catch((error) => {
-      console.warn("Could not load external GeoLibre plugins.", error);
-    })
-    .finally(() => {
-      // A settings change can start a new load while this one is in flight.
-      // Only the load that still owns the current key may mark plugins ready.
-      if (externalPluginsLoadKey !== loadKey) return;
-      externalPluginsLoadPromise = null;
-      setExternalPluginsLoaded(true);
-    });
-
-  externalPluginsLoadPromise = loadPromise;
-  return loadPromise;
-}
-
-export function createAppAPI(
-  mapControllerRef?: RefObject<MapController | null>,
-) {
-  const store = useAppStore.getState();
-  return {
-    setBasemap: (url: string) => store.setBasemapStyleUrl(url),
-    addGeoJsonLayer: (
-      name: string,
-      data: GeoJSON.FeatureCollection,
-      sourcePath?: string,
-    ) => {
-      const id = store.addGeoJsonLayer(name, data, sourcePath);
-      return id;
-    },
-    getActiveBasemap: () => useAppStore.getState().basemapStyleUrl,
-    onBasemapChange: (callback: (styleUrl: string) => void) =>
-      useAppStore.subscribe((state, prev) => {
-        if (state.basemapStyleUrl !== prev.basemapStyleUrl) {
-          callback(state.basemapStyleUrl);
-        }
-      }),
-    fetchArrayBuffer: fetchRemoteArrayBuffer,
-    resolvePluginAssetUrl: resolvePluginAssetUrlForLoadedPlugin,
-    fitBounds: (bounds: [number, number, number, number]) =>
-      mapControllerRef?.current?.fitBounds(bounds),
-    getMap: () => mapControllerRef?.current?.getMap() ?? null,
-    pickLocalDirectoryFiles,
-    exportTextFile: (
-      filename: string,
-      content: string,
-      options?: GeoLibreFileDialogOptions,
-    ) => {
-      const description = options?.description ?? "GeoJSON";
-      const extensions = options?.extensions ?? ["geojson", "json"];
-      const mimeType = options?.mimeType ?? "application/geo+json";
-      void saveTextFileWithFallback(content, {
-        defaultName: filename,
-        filters: [{ name: description, extensions }],
-        browserTypes: [
-          {
-            description,
-            accept: { [mimeType]: extensions.map((ext) => `.${ext}`) },
-          },
-        ],
-        mimeType,
-      }).catch((error) => {
-        console.error(`Could not export ${filename}.`, error);
-      });
-    },
-    importTextFile: (options?: GeoLibreFileDialogOptions) => {
-      const extensions = options?.extensions ?? ["json"];
-      return openLocalDataFileWithFallback({
-        filters: [{ name: options?.description ?? "JSON", extensions }],
-        accept: extensions.map((ext) => `.${ext}`).join(","),
-        readText: true,
-      }).then((result) => result?.text ?? null);
-    },
-    registerExternalNativeLayer: (
-      registration: GeoLibreExternalNativeLayerRegistration,
-    ) => {
-      const state = useAppStore.getState();
-      const existing = state.layers.find(
-        (layer) => layer.id === registration.id,
-      );
-      const layer = createExternalNativeStoreLayer(registration, existing);
-      if (existing) {
-        state.updateLayer(layer.id, layer);
-      } else {
-        state.addLayer(layer);
-      }
-    },
-    unregisterExternalNativeLayer: (id: string) => {
-      const state = useAppStore.getState();
-      if (state.layers.some((layer) => layer.id === id)) {
-        state.removeLayer(id);
-      }
-    },
-    addMapControl: (
-      control: Parameters<MapController["addControl"]>[0],
-      position?: Parameters<MapController["addControl"]>[1],
-    ) => mapControllerRef?.current?.addControl(control, position) ?? false,
-    removeMapControl: (
-      control: Parameters<MapController["removeControl"]>[0],
-    ) => mapControllerRef?.current?.removeControl(control),
-    setBuiltInMapControlVisible: (
-      control: Parameters<MapController["setBuiltInControlVisible"]>[0],
-      visible: boolean,
-    ) =>
-      mapControllerRef?.current?.setBuiltInControlVisible(control, visible) ??
-      false,
-    getBuiltInMapControlPosition: (
-      control: Parameters<MapController["getBuiltInControlPosition"]>[0],
-    ) =>
-      mapControllerRef?.current?.getBuiltInControlPosition(control) ??
-      "top-right",
-    setBuiltInMapControlPosition: (
-      control: Parameters<MapController["setBuiltInControlPosition"]>[0],
-      position: Parameters<MapController["setBuiltInControlPosition"]>[1],
-    ) =>
-      mapControllerRef?.current?.setBuiltInControlPosition(control, position) ??
-      false,
-    // Hand external plugins GeoLibre's own deck.gl modules so they render on the
-    // host's single deck.gl instance (a bundled second copy throws on the
-    // deck.gl/luma.gl version guards and fails to render). Memoized so repeated
-    // calls reuse one resolved module set.
-    getDeckGL: (() => {
-      let cached: Promise<GeoLibreDeckGL> | undefined;
-      return () =>
-        (cached ??= Promise.all([
-          import("@deck.gl/core"),
-          import("@deck.gl/layers"),
-          import("@deck.gl/aggregation-layers"),
-          import("@deck.gl/geo-layers"),
-          import("@deck.gl/mesh-layers"),
-          import("@deck.gl/mapbox"),
-        ]).then(
-          ([core, layers, aggregationLayers, geoLayers, meshLayers, mapbox]) => ({
-            core,
-            layers,
-            aggregationLayers,
-            geoLayers,
-            meshLayers,
-            mapbox,
-          }),
-        ));
-    })(),
-  };
-}
-
-async function fetchRemoteArrayBuffer(url: string): Promise<ArrayBuffer> {
-  if (isTauriRuntime() && isLocalFileReference(url)) {
-    return normalizeBytes(await readFile(localPathFromReference(url)));
-  }
-
-  if (isTauriRuntime()) {
-    try {
-      const bytes = await invoke<number[] | Uint8Array>("fetch_url_bytes", {
-        url,
-      });
-      return normalizeBytes(bytes);
-    } catch {
-      // Fall back to browser fetch for web builds and during local development.
-    }
-  }
-
-  if (isLocalDevHost() && shouldUseDevRasterProxy(url)) {
-    return fetchDevRasterProxy(url);
-  }
-
   try {
-    return await fetchArrayBuffer(url);
+    const registry = await fetchPluginRegistryShared();
+    return registry.entries
+      .filter((entry) => evaluatePlugin(entry.id, "registry", policy).allowed)
+      .map((entry) => entry.manifestUrl);
   } catch (error) {
-    if (!isLocalDevHost()) throw error;
-    return fetchDevRasterProxy(url);
+    console.warn("Could not classify installed plugins against the deployment registry.", error);
+    return [];
   }
 }
 
-async function pickLocalDirectoryFiles(): Promise<File[] | null> {
-  if (!isTauriRuntime()) return null;
-  const selected = await open({
-    directory: true,
-    multiple: false,
-    recursive: true,
-  });
-  if (typeof selected !== "string") return null;
-  return readTauriDirectoryFiles(selected);
+// Serializes every invocation of `ensureExternalPluginsLoadedWithSettings`
+// BEFORE any async blocklist or registry fetches so concurrent calls cannot
+// resolve out of order and overwrite each other's loadKey / loaded state.
+let externalPluginsCallQueue: Promise<void> = Promise.resolve();
+let activeExternalPluginsScanAbort: AbortController | null = null;
+
+function ensureExternalPluginsLoadedWithSettings(
+  desktopSettings: ReturnType<typeof useDesktopSettingsStore.getState>["desktopSettings"],
+  app: ReturnType<typeof createAppAPI>,
+  options?: { force?: boolean; cancelPending?: boolean; beforeScan?: () => void },
+): Promise<void> {
+  if (options?.cancelPending) {
+    // Abort any stalled manifest/asset fetch from an earlier scan so policy
+    // reconciliation (including unloading newly denied plugins) cannot be blocked.
+    activeExternalPluginsScanAbort?.abort();
+  }
+  const run = externalPluginsCallQueue.then(() =>
+    runEnsureExternalPluginsLoadedWithSettings(desktopSettings, app, options),
+  );
+  externalPluginsCallQueue = run.catch(() => {});
+  return run;
 }
 
-async function readTauriDirectoryFiles(rootPath: string): Promise<File[]> {
-  const rootName = localNameFromPath(rootPath) || "dataset";
-  const files: File[] = [];
-  const visited = new Set<string>();
+async function runEnsureExternalPluginsLoadedWithSettings(
+  desktopSettings: ReturnType<typeof useDesktopSettingsStore.getState>["desktopSettings"],
+  app: ReturnType<typeof createAppAPI>,
+  options?: { force?: boolean; cancelPending?: boolean; beforeScan?: () => void },
+): Promise<void> {
+  options?.beforeScan?.();
+  // Create and register the abort controller before any async preamble awaits
+  // so a policy change arriving during blocklist or registry fetches aborts
+  // this scan immediately instead of letting it proceed with a stale policy.
+  const scanAbort = new AbortController();
+  activeExternalPluginsScanAbort = scanAbort;
+  try {
+    // Only the user's installed URLs (desktop settings) and the bundled drop-ins
+    // are auto-loaded. Project-supplied URLs are deliberately excluded here so
+    // opening a project never fetches or imports third-party plugin code; they
+    // reach this scan only after the user trusts them, at which point they are in
+    // desktopSettings.pluginManifestUrls (see useProjectPluginTrust / #1062).
+    // The registry's blocklist must be in place before any plugin code loads.
+    await ensurePluginBlocklistLoaded();
+    if (scanAbort.signal.aborted) return;
+    const bundledManifestUrls = bundledPluginManifestUrls();
+    const policy = getDeploymentPolicy();
+    const additionalPluginDirectories =
+      policy?.plugins?.sideload === false ? [] : desktopSettings.additionalPluginDirectories;
+    const pluginManifestUrls = mergeStringLists(
+      bundledManifestUrls,
+      desktopSettings.pluginManifestUrls,
+    );
+    const registryManifestUrls = await registryManifestUrlsForPolicy(
+      policy,
+      desktopSettings.pluginManifestUrls,
+      bundledManifestUrls,
+    );
+    if (scanAbort.signal.aborted) return;
+    const eligibleManifestUrls =
+      policy?.plugins?.sideload === false
+        ? pluginManifestUrls.filter(
+            (url) => bundledManifestUrls.includes(url) || registryManifestUrls.includes(url),
+          )
+        : pluginManifestUrls;
+    const loadKey = JSON.stringify({
+      additionalPluginDirectories,
+      configuredPluginDirectories: desktopSettings.additionalPluginDirectories,
+      pluginManifestUrls,
+      eligibleManifestUrls,
+      policy: policy?.plugins,
+    });
+    // `force` re-scans even when the merged settings are unchanged. Installing a
+    // zip writes a new archive into the app-data plugins directory without
+    // touching the settings that make up loadKey, so the cache-key short-circuits
+    // below would otherwise skip loading the freshly installed plugin.
+    if (!options?.force && externalPluginsLoaded && externalPluginsLoadKey === loadKey) {
+      return;
+    }
+    if (!options?.force && externalPluginsLoadPromise && externalPluginsLoadKey === loadKey) {
+      return await externalPluginsLoadPromise;
+    }
 
-  async function walk(directoryPath: string, relativePrefix: string): Promise<void> {
-    if (visited.has(directoryPath)) return;
-    visited.add(directoryPath);
-    const entries = await readDir(directoryPath);
-    for (const entry of entries) {
-      const entryPath = joinLocalPath(directoryPath, entry.name);
-      const relativePath = `${relativePrefix}${entry.name}`;
-      if (entry.isDirectory) {
-        await walk(entryPath, `${relativePath}/`);
-        continue;
-      }
-      if (!entry.isFile) continue;
-      const bytes = await readFile(entryPath);
-      const file = new File([bytes], entry.name);
-      Object.defineProperty(file, "webkitRelativePath", {
-        configurable: true,
-        value: `${rootName}/${relativePath}`,
+    externalPluginLoadIssues = new Map();
+    externalPluginHeldBack = new Map();
+    notifyExternalPluginsListeners();
+    setExternalPluginsLoaded(false);
+    externalPluginsLoadKey = loadKey;
+    // Serialize scans: loadExternalPlugins reads and writes module-level state
+    // (the loaded-plugin map) across awaits, so two in-flight scans could both
+    // pass the dedup check and double-register the same plugin. Waiting for the
+    // previous scan (which never rejects) keeps at most one scan running.
+    const previousLoad = externalPluginsLoadPromise ?? Promise.resolve();
+    const loadPromise = previousLoad
+      .then(() => {
+        if (scanAbort.signal.aborted) {
+          return {
+            pluginsDirectories: [],
+            pluginSources: [],
+            loadedPluginIds: [],
+            issues: [],
+          };
+        }
+        // Remove uninstalled or no-longer-registry-approved URLs after the
+        // previous scan settles, including forced scans. Keep installed URLs'
+        // integrity pins so temporary denial cannot silently trust changed code.
+        const unloaded = [
+          ...unloadRemovedUrlPlugins(manager, eligibleManifestUrls, app, pluginManifestUrls),
+          ...unloadPolicyDeniedExternalPlugins(manager, policy, app, {
+            bundledManifestUrls,
+            registryManifestUrls,
+          }),
+        ];
+        if (unloaded.length) {
+          console.info(`Unloaded external GeoLibre plugins: ${unloaded.join(", ")}`);
+        }
+        return loadExternalPlugins(
+          manager,
+          additionalPluginDirectories,
+          pluginManifestUrls,
+          // Only manifests fetched from the bundled drop-in URLs may use
+          // activeByDefault (they are baked into the build, hence trusted).
+          {
+            bundledManifestUrls,
+            policy,
+            registryManifestUrls,
+            configuredPluginDirectories: desktopSettings.additionalPluginDirectories,
+            signal: scanAbort.signal,
+          },
+        );
+      })
+      .then((result) => {
+        if (scanAbort.signal.aborted) return;
+        externalPluginLoadIssues = new Map(
+          result.issues.map((issue) => [
+            issue.sourceUrl ?? issue.archiveName,
+            {
+              message: issue.message,
+              ...(issue.policyDenial ? { policyDenial: issue.policyDenial } : {}),
+            },
+          ]),
+        );
+        externalPluginHeldBack = new Map(
+          result.issues.flatMap((issue) =>
+            issue.heldBack && issue.sourceUrl ? [[issue.sourceUrl, issue.heldBack] as const] : [],
+          ),
+        );
+        notifyExternalPluginsListeners();
+        if (result.loadedPluginIds.length) {
+          console.info(
+            `Loaded external GeoLibre plugins from ${result.pluginSources.join(
+              ", ",
+            )}: ${result.loadedPluginIds.join(", ")}`,
+          );
+        }
+        for (const issue of result.issues) {
+          console.warn(`Skipped external plugin archive '${issue.archiveName}': ${issue.message}`);
+        }
+      })
+      .catch((error) => {
+        console.warn("Could not load external GeoLibre plugins.", error);
+      })
+      .finally(() => {
+        if (activeExternalPluginsScanAbort === scanAbort) {
+          activeExternalPluginsScanAbort = null;
+        }
+        // Always release our own promise slot when this scan settles so no
+        // completed promise is left behind, even if aborted or superseded.
+        if (externalPluginsLoadPromise === loadPromise) {
+          externalPluginsLoadPromise = null;
+        }
+        // A settings or policy change can abort this scan or start a newer load
+        // (even under the same loadKey). Never mark plugins ready for an aborted
+        // scan or while a replacement scan is still in flight.
+        if (
+          scanAbort.signal.aborted ||
+          externalPluginsLoadKey !== loadKey ||
+          externalPluginsLoadPromise !== null
+        ) {
+          return;
+        }
+        setExternalPluginsLoaded(true);
       });
-      files.push(file);
+
+    externalPluginsLoadPromise = loadPromise;
+    await loadPromise;
+  } finally {
+    if (activeExternalPluginsScanAbort === scanAbort) {
+      activeExternalPluginsScanAbort = null;
     }
   }
-
-  await walk(rootPath, "");
-  return files;
+}
+/**
+ * Bind a layer's internal time dimension to the Time Slider: persist the
+ * binding on the layer's metadata (mirroring how a vector layer's `TimeBinding`
+ * is stored, so it survives a project round-trip) and open the dock if it is not
+ * already showing.
+ *
+ * Shared by the Layers panel's "Bind to Time Slider" action and the plugin API's
+ * `registerTemporalLayer(..., { bind: true })`, so both write the same thing.
+ *
+ * @param layerId - The store layer to bind.
+ * @param adapter - Its temporal adapter, whose time values set the timeline range.
+ * @param mapControllerRef - Used to build the app API when activating the dock.
+ * @returns True when the layer was bound; false when its time axis holds no
+ *   usable timestamp, or the layer is gone.
+ */
+export function bindTemporalLayer(
+  layerId: string,
+  adapter: TemporalLayerAdapter,
+  mapControllerRef?: RefObject<MapEngine | null>,
+): boolean {
+  const binding = buildSelectorTimeBinding(adapter.dimension ?? "time", adapter.getTimeValues(), {
+    granularity: adapter.granularity,
+    displayUnits: adapter.displayUnits,
+  });
+  if (!binding) return false;
+  const store = useAppStore.getState();
+  const layer = store.layers.find((item) => item.id === layerId);
+  if (!layer) return false;
+  store.updateLayer(layerId, {
+    metadata: { ...layer.metadata, timeBinding: binding },
+    // A selector binding replaces whatever was on the layer before. Drop any
+    // transient filter a previous vector binding left behind, or it would keep
+    // hiding features alongside the adapter (matching what the vector bind
+    // dialog does when it commits).
+    timeFilter: undefined,
+  });
+  activateTimeSliderForBinding(mapControllerRef);
+  return true;
 }
 
-function joinLocalPath(parent: string, child: string): string {
-  if (parent.endsWith("/") || parent.endsWith("\\")) return `${parent}${child}`;
-  return `${parent}/${child}`;
-}
-
-function localNameFromPath(path: string): string {
-  return path.split(/[/\\]/).filter(Boolean).pop() ?? "";
-}
-
-function isLocalFileReference(value: string): boolean {
-  if (value.startsWith("file://")) return true;
-  return !/^[a-z][a-z\d+.-]*:/i.test(value);
-}
-
-function localPathFromReference(value: string): string {
-  if (!value.startsWith("file://")) return value;
-  return decodeURIComponent(new URL(value).pathname);
-}
-
-function fetchDevRasterProxy(url: string): Promise<ArrayBuffer> {
-  return fetchArrayBuffer(
-    `${RASTER_PROXY_PATH}?url=${encodeURIComponent(url)}`,
-  );
-}
-
-async function fetchArrayBuffer(url: string): Promise<ArrayBuffer> {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status} ${response.statusText}`);
+/**
+ * Open the Time Slider dock because a layer was just bound to it, and remember
+ * that the binding is what opened it so {@link useTimeSliderAutoClose} may close
+ * it again when the last binding goes away (#1512).
+ *
+ * A no-op when the dock is already showing — including when the user opened it
+ * themselves, which deliberately leaves the "opened by a binding" flag false so
+ * their dock is never taken away underneath them.
+ *
+ * Call this **after** the binding has been written to the layer's metadata, so
+ * the dock adopts it on activation.
+ *
+ * @param mapControllerRef - Used to build the app API for activation.
+ */
+export function activateTimeSliderForBinding(mapControllerRef?: RefObject<MapEngine | null>): void {
+  if (manager.isActive(TIME_SLIDER_PLUGIN_ID)) return;
+  const before = JSON.stringify(projectPluginStateSnapshot());
+  try {
+    manager.activate(TIME_SLIDER_PLUGIN_ID, createAppAPI(mapControllerRef));
+  } catch (error) {
+    // Plugin controls are imperative MapLibre code, so a throw here would escape
+    // React's error boundaries. Contain it, exactly as usePluginRegistry.toggle
+    // does, and leave the project state unwritten.
+    reportPluginError(TIME_SLIDER_PLUGIN_ID, "toggle", error);
+    return;
   }
-  return response.arrayBuffer();
+  setTimeSliderOpenedByBinding(manager.isActive(TIME_SLIDER_PLUGIN_ID));
+  persistProjectPluginState(before);
 }
 
-function isTauriRuntime(): boolean {
-  if (typeof window === "undefined") return false;
-  return Boolean((window as TauriRuntimeWindow).__TAURI_INTERNALS__);
+/**
+ * Close a binding-opened Time Slider once it has nothing left to drive (#1512).
+ *
+ * `activatePlugin` / `registerTemporalLayer({ bind: true })` open the dock when
+ * the first temporal layer appears, but nothing closed it again when the last
+ * one went away by a route other than the Layers panel's explicit "Unbind"
+ * action — removing the bound layer, or a plugin swapping a temporal dataset for
+ * a single-period one. The dock then lingered over the map, implying a timeline
+ * no layer has.
+ *
+ * Only a dock opened *by* a binding is closed; one the user opened from the
+ * Plugins menu stays put. `isTimeSliderIdle` additionally keeps it open while
+ * the dock's own raster sources or a KML `<TimeSpan>` overlay remain, since the
+ * dock is the only way to reach those.
+ *
+ * Mounted once near the app root so it covers every way a binding can
+ * disappear, not just the Layers panel.
+ */
+export function useTimeSliderAutoClose(mapControllerRef: RefObject<MapEngine | null>): void {
+  useEffect(() => {
+    // Subscribed rather than selected from the store so no component re-renders
+    // on every layer edit just to run this check.
+    const check = () => {
+      if (!shouldCloseTimeSliderDock(manager.isActive(TIME_SLIDER_PLUGIN_ID), isTimeSliderIdle)) {
+        return;
+      }
+      const before = JSON.stringify(projectPluginStateSnapshot());
+      try {
+        // Deactivating prunes the dock's own store layers, which re-enters this
+        // subscription; those passes find the dock already idle-and-closing and
+        // the plugin's own deactivate is a no-op once its control is gone.
+        manager.deactivate(TIME_SLIDER_PLUGIN_ID, createAppAPI(mapControllerRef));
+      } catch (error) {
+        reportPluginError(TIME_SLIDER_PLUGIN_ID, "toggle", error);
+        return;
+      }
+      persistProjectPluginState(before);
+    };
+    check();
+    return useAppStore.subscribe(check);
+  }, [mapControllerRef]);
+}
+
+/**
+ * The real {@link AppApiHost}: the shared plugin manager, the
+ * `@geolibre/plugins` UI registries and raster/Zarr services, and the Cesium
+ * engine hooks.
+ */
+const appApiHost: AppApiHost = {
+  openControlPanel,
+  closeControlPanel,
+  isControlPanelVisible,
+  plugins: manager,
+  projectPluginStateSnapshot,
+  persistProjectPluginState,
+  reportPluginError,
+  bindTemporalLayer,
+  buildProjectSnapshot: buildProjectEgressSnapshot,
+  credentials: pluginCredentialHost,
+  i18n,
+  getCesiumScene: (engine) => (engine instanceof CesiumEngine ? engine.getCesiumScene() : null),
+  getPrimaryCesiumControlHost,
+  addRasterToMap,
+  readRasterWindow,
+  setRasterRenderEngine,
+  addZarrRasterLayer,
+  queryZarrLayer,
+  setZarrLayerSelector,
+  registerTemporalLayer,
+  unregisterTemporalLayer,
+  getTimelineState,
+  onTimelineChange: subscribeTimeline,
+  setTimelineTime,
+  setTimelinePlaying,
+  setPluginDeckLayers,
+  queryOvertureFeatures,
+  registerRightPanel,
+  unregisterRightPanel,
+  openRightPanel,
+  collapseRightPanel,
+  closeRightPanel,
+  getActiveRightPanel,
+  setActiveRightPanelDock,
+  getActiveRightPanelDock,
+  registerAssistantTool,
+  registerAssistantToolSpec,
+  registerAssistantGuidance,
+  registerToolbarMenu,
+  unregisterToolbarMenu,
+  registerMenuContribution,
+  unregisterMenuContribution,
+  registerFileHandler,
+  unregisterFileHandler,
+  registerFloatingPanel,
+  unregisterFloatingPanel,
+  openFloatingPanel,
+  closeFloatingPanel,
+  getOpenFloatingPanels,
+  getGeometryEditTargetLayerId,
+  getLastGeometryEditEnd,
+  subscribeGeometryEdit,
+  isPluginEngineSupported,
+  maplibreGeoEditorPlugin: builtInPluginMetadata(GEO_EDITOR_PLUGIN_ID),
+  startLayerGeometryEdit,
+  addLidarLayerFromUrl,
+  addLidarLayerFromBytes,
+};
+
+/**
+ * Builds the plugin API (`GeoLibreAppAPI`) against the app's real host
+ * services. The implementation lives in `lib/app-api.ts`.
+ *
+ * @param mapControllerRef - The primary map engine, if any.
+ * @returns The host's plugin API object.
+ */
+export function createAppAPI(
+  mapControllerRef?: RefObject<MapEngine | null>,
+): ReturnType<typeof buildAppAPI> {
+  return buildAppAPI(mapControllerRef, appApiHost);
 }
 
 function setExternalPluginsLoaded(loaded: boolean): void {
   if (externalPluginsLoaded === loaded) return;
   externalPluginsLoaded = loaded;
+  notifyExternalPluginsListeners();
+}
+
+function notifyExternalPluginsListeners(): void {
   for (const listener of externalPluginsListeners) listener();
 }
-
-function isLocalDevHost(): boolean {
-  if (typeof window === "undefined") return false;
-  return ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
-}
-
-function shouldUseDevRasterProxy(url: string): boolean {
-  try {
-    const parsedUrl = new URL(url);
-    return (
-      parsedUrl.hostname === "github.com" &&
-      parsedUrl.pathname.includes("/releases/download/")
-    );
-  } catch {
-    return false;
-  }
-}
-
-function normalizeBytes(bytes: number[] | Uint8Array): ArrayBuffer {
-  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const copy = new Uint8Array(view.byteLength);
-  copy.set(view);
-  return copy.buffer;
-}
-
 // The manager's getProjectState always returns an empty manifestUrls list,
 // so the before/after snapshots both graft on the store's real list to keep
 // the no-change comparison meaningful.
 function projectPluginStateSnapshot() {
   return {
     ...manager.getProjectState(),
-    manifestUrls:
-      useAppStore.getState().projectPlugins?.manifestUrls ??
-      EMPTY_PLUGIN_MANIFEST_URLS,
+    manifestUrls: useAppStore.getState().projectPlugins?.manifestUrls ?? EMPTY_PLUGIN_MANIFEST_URLS,
   };
+}
+
+/**
+ * Activates a plugin named by a `?plugin=` deep link and records it in the
+ * project's plugin state, so a later map re-init (a basemap or renderer swap)
+ * restores it instead of closing it. The write does not mark the project dirty:
+ * opening a link is not an edit.
+ *
+ * @param pluginId - The id of a registered plugin.
+ * @param mapControllerRef - The primary map engine.
+ * @returns Whether the plugin is active afterwards.
+ */
+export async function activateDeepLinkedPlugin(
+  pluginId: string,
+  mapControllerRef: RefObject<MapEngine | null>,
+): Promise<boolean> {
+  const activated = await manager.activate(pluginId, createAppAPI(mapControllerRef));
+  if (!activated || !manager.isActive(pluginId)) return false;
+  const nextState = projectPluginStateSnapshot();
+  if (JSON.stringify(nextState) !== JSON.stringify(useAppStore.getState().projectPlugins)) {
+    useAppStore.getState().setProjectPlugins(nextState, false);
+  }
+  return true;
+}
+
+/**
+ * The installed plugins the AI Assistant may turn on: off, declaring assistant
+ * tools, supported by the current renderer, and not hidden by the UI profile
+ * (the same plugins the Plugins menu offers).
+ *
+ * @returns Each such plugin with its assistant description.
+ */
+export function listAssistantActivatablePlugins(): ActivatablePlugin[] {
+  const renderer = useAppStore.getState().primaryRenderer;
+  const { uiProfile } = useDesktopSettingsStore.getState().desktopSettings;
+  return manager.list().flatMap((plugin) =>
+    plugin.assistant &&
+    !manager.isActive(plugin.id) &&
+    isPluginEngineSupported(plugin, renderer) &&
+    isPluginVisible(uiProfile, plugin.id)
+      ? [
+          {
+            id: plugin.id,
+            name: plugin.name,
+            description: plugin.assistant.description.trim(),
+          },
+        ]
+      : [],
+  );
+}
+
+/**
+ * Turns a plugin on for the AI Assistant, as the Plugins menu does: a throw is
+ * contained in diagnostics, and the project records the plugin as on.
+ *
+ * @param pluginId - The id of a plugin from {@link listAssistantActivatablePlugins}.
+ * @param mapControllerRef - The primary map engine.
+ * @returns Whether the plugin is on afterwards.
+ */
+export async function activatePluginForAssistant(
+  pluginId: string,
+  mapControllerRef: RefObject<MapEngine | null>,
+): Promise<boolean> {
+  if (manager.isActive(pluginId)) return true;
+  const before = JSON.stringify(projectPluginStateSnapshot());
+  try {
+    const activated = await manager.activate(pluginId, createAppAPI(mapControllerRef));
+    if (!activated || !manager.isActive(pluginId)) return false;
+  } catch (error) {
+    reportPluginError(pluginId, "activate", error);
+    return false;
+  }
+  persistProjectPluginState(before);
+  return true;
+}
+
+/**
+ * Turns a plugin off for Live MCP, as the Plugins menu does: a throw is
+ * contained in diagnostics, and the project records the plugin as off.
+ *
+ * @param pluginId - The id of an installed plugin.
+ * @param mapControllerRef - The primary map engine.
+ * @returns Whether the plugin is still on afterwards.
+ */
+export async function deactivatePluginForLiveMcp(
+  pluginId: string,
+  mapControllerRef: RefObject<MapEngine | null>,
+): Promise<boolean> {
+  const before = JSON.stringify(projectPluginStateSnapshot());
+  try {
+    await manager.deactivate(pluginId, createAppAPI(mapControllerRef));
+  } catch (error) {
+    reportPluginError(pluginId, "deactivate", error);
+  }
+  persistProjectPluginState(before);
+  return manager.isActive(pluginId);
 }
 
 function persistProjectPluginState(previousJson: string): void {

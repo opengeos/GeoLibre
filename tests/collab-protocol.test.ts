@@ -1,38 +1,32 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  COLLAB_URL_ENV,
   CollabConnection,
   createSession,
   httpBaseFromWs,
   resolveCollabBaseUrl,
   sessionWsUrl,
 } from "../apps/geolibre-desktop/src/lib/collab-client";
+import { participantCanEdit } from "../apps/geolibre-desktop/src/lib/collab-protocol";
 import type {
   ClientMessage,
   ServerMessage,
 } from "../apps/geolibre-desktop/src/lib/collab-protocol";
+import type { CollaborationParticipant } from "@geolibre/core";
 
 describe("resolveCollabBaseUrl", () => {
   it("accepts a wss host", () => {
-    assert.equal(
-      resolveCollabBaseUrl("wss://collab.geolibre.app"),
-      "wss://collab.geolibre.app",
-    );
+    assert.equal(resolveCollabBaseUrl("wss://collab.geolibre.app"), "wss://collab.geolibre.app");
   });
 
   it("accepts ws on loopback for local dev", () => {
-    assert.equal(
-      resolveCollabBaseUrl("ws://127.0.0.1:8787"),
-      "ws://127.0.0.1:8787",
-    );
+    assert.equal(resolveCollabBaseUrl("ws://127.0.0.1:8787"), "ws://127.0.0.1:8787");
     assert.equal(resolveCollabBaseUrl("ws://localhost:8787"), "ws://localhost:8787");
   });
 
   it("trims a trailing slash", () => {
-    assert.equal(
-      resolveCollabBaseUrl("wss://collab.geolibre.app/"),
-      "wss://collab.geolibre.app",
-    );
+    assert.equal(resolveCollabBaseUrl("wss://collab.geolibre.app/"), "wss://collab.geolibre.app");
   });
 
   it("rejects plaintext ws on a non-loopback host", () => {
@@ -50,6 +44,25 @@ describe("resolveCollabBaseUrl", () => {
     assert.equal(resolveCollabBaseUrl(undefined), null);
     assert.equal(resolveCollabBaseUrl(""), null);
   });
+
+  // The Docker entrypoint writes this at container startup, so a prebuilt image
+  // can point at a self-hosted relay without a rebuild (GeoLibre#1684).
+  it("prefers the deployment env over the build-time env", () => {
+    assert.equal(
+      resolveCollabBaseUrl(undefined, { [COLLAB_URL_ENV]: "wss://collab.example.org" }),
+      "wss://collab.example.org",
+    );
+  });
+
+  it("refuses credentials embedded in the URL, on any scheme", () => {
+    assert.equal(resolveCollabBaseUrl("wss://user:pass@collab.example.org"), null);
+    assert.equal(resolveCollabBaseUrl("ws://user:pass@127.0.0.1:8787"), null);
+  });
+
+  it("still validates a deployment-provided value", () => {
+    assert.equal(resolveCollabBaseUrl(undefined, { [COLLAB_URL_ENV]: "ws://relay.corp" }), null);
+    assert.equal(resolveCollabBaseUrl(undefined, { [COLLAB_URL_ENV]: "  " }), null);
+  });
 });
 
 describe("url derivation", () => {
@@ -63,6 +76,72 @@ describe("url derivation", () => {
       sessionWsUrl("wss://collab.geolibre.app", "AB CD"),
       "wss://collab.geolibre.app/sessions/AB%20CD/ws",
     );
+  });
+});
+
+describe("participantCanEdit", () => {
+  const base = (over: Partial<CollaborationParticipant>): CollaborationParticipant => ({
+    clientId: "x",
+    displayName: "X",
+    color: "#000000",
+    role: "guest",
+    editOverride: null,
+    ...over,
+  });
+
+  it("always lets the host edit, regardless of mode", () => {
+    assert.equal(participantCanEdit(base({ role: "host" }), "view-only"), true);
+    assert.equal(participantCanEdit(base({ role: "host" }), "co-edit"), true);
+  });
+
+  it("follows the session mode when there is no override", () => {
+    assert.equal(participantCanEdit(base({}), "co-edit"), true);
+    assert.equal(participantCanEdit(base({}), "view-only"), false);
+  });
+
+  it("lets a host-set override win over the session mode", () => {
+    // Pinned to view-only inside an otherwise co-edit session.
+    assert.equal(participantCanEdit(base({ editOverride: false }), "co-edit"), false);
+    // Granted edit inside an otherwise view-only session.
+    assert.equal(participantCanEdit(base({ editOverride: true }), "view-only"), true);
+  });
+});
+
+describe("new protocol messages round-trip", () => {
+  it("serializes a set-participant-mode client message", () => {
+    const msg: ClientMessage = {
+      type: "set-participant-mode",
+      clientId: "guest-1",
+      canEdit: false,
+    };
+    assert.deepEqual(JSON.parse(JSON.stringify(msg)), msg);
+  });
+
+  it("serializes a chat send with an attached coordinate", () => {
+    const msg: ClientMessage = {
+      type: "chat",
+      text: "look here",
+      coordinate: { lng: -122.4, lat: 37.8 },
+    };
+    assert.deepEqual(JSON.parse(JSON.stringify(msg)), msg);
+  });
+
+  it("parses a chat broadcast server message", () => {
+    const server: ServerMessage = {
+      type: "chat",
+      message: {
+        id: "m1",
+        clientId: "c1",
+        displayName: "Alex",
+        color: "#2563eb",
+        text: "hi",
+        coordinate: null,
+        ts: 1_700_000_000_000,
+      },
+    };
+    const parsed = JSON.parse(JSON.stringify(server)) as ServerMessage;
+    assert.equal(parsed.type, "chat");
+    assert.equal(parsed.type === "chat" ? parsed.message.text : null, "hi");
   });
 });
 
@@ -87,8 +166,8 @@ describe("createSession", () => {
     });
   });
 
-  it("throws when collaboration is not configured", async () => {
-    await assert.rejects(() => createSession("co-edit", null, ok({})), /not configured/);
+  it("rejects when collaboration baseUrl is null", async () => {
+    await assert.rejects(() => createSession("co-edit", null), /Collaboration is not configured/);
   });
 
   it("throws on an unexpected response shape", async () => {
@@ -101,10 +180,7 @@ describe("createSession", () => {
   it("throws a friendly error on a non-ok status", async () => {
     const fail: typeof fetch = (async () =>
       new Response("nope", { status: 500 })) as unknown as typeof fetch;
-    await assert.rejects(
-      () => createSession("co-edit", "wss://x.example", fail),
-      /HTTP 500/,
-    );
+    await assert.rejects(() => createSession("co-edit", "wss://x.example", fail), /HTTP 500/);
   });
 });
 
@@ -168,6 +244,8 @@ describe("CollabConnection", () => {
       mode: "co-edit",
       participants: [],
       snapshot: null,
+      presence: {},
+      chat: [],
       rev: 0,
     };
     socket.emit("message", { data: JSON.stringify(welcome) });
@@ -204,5 +282,79 @@ describe("CollabConnection", () => {
     second.conn.close();
     second.holder.socket!.emit("close");
     assert.ok(second.events.includes("close:false"));
+  });
+
+  it("receives and parses comment-mutation messages", () => {
+    const { conn, holder, received } = setup();
+    conn.connect();
+    holder.socket!.readyState = FakeWebSocket.OPEN;
+
+    const mutationMsg: ServerMessage = {
+      type: "comment-mutation",
+      action: {
+        type: "add",
+        comment: {
+          id: "comm-123",
+          anchor: { type: "point", lngLat: [10, 20] },
+          author: { name: "Tester", color: "#ff0000" },
+          body: "Hello Test Comment",
+          createdAt: "2026-08-01T00:00:00.000Z",
+          resolved: false,
+          replies: [],
+        },
+      },
+    };
+
+    holder.socket!.emit("message", { data: JSON.stringify(mutationMsg) });
+    assert.equal(received.length, 1);
+    assert.equal(received[0]?.type, "comment-mutation");
+    if (received[0]?.type === "comment-mutation") {
+      assert.equal(received[0].action.type, "add");
+      assert.equal(received[0].action.comment.id, "comm-123");
+    }
+    conn.close();
+  });
+
+  it("sends comment-mutation client messages correctly", () => {
+    const { conn, holder } = setup();
+    conn.connect();
+    holder.socket!.readyState = FakeWebSocket.OPEN;
+
+    const sendMsg: ClientMessage = {
+      type: "comment-mutation",
+      action: {
+        type: "toggle-resolve",
+        commentId: "comm-456",
+        resolved: true,
+      },
+    };
+
+    conn.send(sendMsg);
+    assert.equal(holder.socket!.sent.length, 1);
+    const parsed = JSON.parse(holder.socket!.sent[0] ?? "null") as ClientMessage;
+    assert.equal(parsed.type, "comment-mutation");
+    if (parsed.type === "comment-mutation") {
+      assert.equal(parsed.action.type, "toggle-resolve");
+      assert.equal(parsed.action.commentId, "comm-456");
+    }
+    conn.close();
+  });
+
+  it("handles malformed comment-mutation actions safely", () => {
+    const { conn, holder } = setup();
+    conn.connect();
+    holder.socket!.readyState = FakeWebSocket.OPEN;
+
+    const malformedMsg = {
+      type: "comment-mutation",
+      action: {
+        type: "add",
+        comment: "not-an-object",
+      },
+    };
+
+    conn.send(malformedMsg as unknown as ClientMessage);
+    assert.equal(holder.socket!.sent.length, 1);
+    conn.close();
   });
 });

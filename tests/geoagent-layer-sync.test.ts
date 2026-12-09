@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
-import {
-  DEFAULT_LAYER_STYLE,
-  type GeoLibreLayer,
-  useAppStore,
-} from "@geolibre/core";
+import { DEFAULT_LAYER_STYLE, type GeoLibreLayer, useAppStore } from "@geolibre/core";
 import {
   createGeoAgentStoreLayer,
   geoAgentStoreLayerId,
@@ -16,15 +12,11 @@ import {
   type GeoAgentOverlayRecord,
 } from "../packages/plugins/src/plugins/geoagent-layer-sync";
 
-function overlayMap(
-  ...overlays: GeoAgentOverlayRecord[]
-): Map<string, GeoAgentOverlayRecord> {
+function overlayMap(...overlays: GeoAgentOverlayRecord[]): Map<string, GeoAgentOverlayRecord> {
   return new Map(overlays.map((overlay) => [overlay.name, overlay]));
 }
 
-function geojsonOverlay(
-  patch: Partial<GeoAgentOverlayRecord> = {},
-): GeoAgentOverlayRecord {
+function geojsonOverlay(patch: Partial<GeoAgentOverlayRecord> = {}): GeoAgentOverlayRecord {
   return {
     kind: "geojson",
     name: "Rivers",
@@ -36,9 +28,7 @@ function geojsonOverlay(
   };
 }
 
-function geeOverlay(
-  patch: Partial<GeoAgentOverlayRecord> = {},
-): GeoAgentOverlayRecord {
+function geeOverlay(patch: Partial<GeoAgentOverlayRecord> = {}): GeoAgentOverlayRecord {
   return {
     kind: "gee",
     name: "NDVI",
@@ -80,10 +70,7 @@ describe("syncGeoAgentOverlaysToStore", () => {
     assert.equal(layer.type, "geojson");
     assert.equal(layer.visible, true);
     assert.equal(layer.metadata.externalNativeLayer, true);
-    assert.deepEqual(layer.metadata.nativeLayerIds, [
-      "rivers-fill",
-      "rivers-line",
-    ]);
+    assert.deepEqual(layer.metadata.nativeLayerIds, ["rivers-fill", "rivers-line"]);
     assert.deepEqual(layer.metadata.sourceIds, ["rivers-source"]);
     assert.equal(layer.metadata.sourceKind, "geoagent-overlay");
     assert.equal(layer.metadata.geoAgentOverlayName, "Rivers");
@@ -106,11 +93,34 @@ describe("syncGeoAgentOverlaysToStore", () => {
     assert.equal(layer.type, "raster");
     assert.equal(layer.opacity, 1);
     assert.equal(layer.metadata.identifiable, false);
-    assert.equal(
-      layer.metadata.tileUrl,
-      "https://earthengine.googleapis.com/tiles/{z}/{x}/{y}",
-    );
+    assert.equal(layer.metadata.tileType, "raster");
+    assert.equal(layer.metadata.geoAgentOverlayKind, "gee");
+    assert.equal(layer.metadata.tileUrl, "https://earthengine.googleapis.com/tiles/{z}/{x}/{y}");
     assert.deepEqual(layer.metadata.nativeLayerIds, ["ndvi"]);
+  });
+
+  it("maps raster and basemap overlays to raster store layers", () => {
+    // raster and basemap share the single raster-tile branch in
+    // createGeoAgentStoreLayer (gee is covered by the Earth Engine test above).
+    // Pin that here so a future `kind` added to the union that should NOT be a
+    // raster layer fails visibly instead of silently falling through.
+    for (const kind of ["raster", "basemap"] as const) {
+      const layer = createGeoAgentStoreLayer({
+        kind,
+        name: `Overlay ${kind}`,
+        sourceIds: [`${kind}-source`],
+        layerIds: [kind],
+        url: `https://tiles.example.com/${kind}/{z}/{x}/{y}.png`,
+        attribution: "Example",
+      });
+
+      assert.equal(layer.type, "raster");
+      assert.equal(layer.opacity, 1);
+      assert.equal(layer.metadata.identifiable, false);
+      assert.equal(layer.metadata.tileType, "raster");
+      assert.equal(layer.metadata.geoAgentOverlayKind, kind);
+      assert.equal(layer.metadata.tileUrl, `https://tiles.example.com/${kind}/{z}/{x}/{y}.png`);
+    }
   });
 
   it("removes store layers whose overlays are gone, leaving others alone", () => {
@@ -123,9 +133,7 @@ describe("syncGeoAgentOverlaysToStore", () => {
     const layers = useAppStore.getState().layers;
     assert.equal(layers.length, 2);
     assert.ok(layers.some((layer) => layer.id === "unrelated"));
-    assert.ok(
-      layers.some((layer) => layer.id === geoAgentStoreLayerId("NDVI")),
-    );
+    assert.ok(layers.some((layer) => layer.id === geoAgentStoreLayerId("NDVI")));
   });
 
   it("skips markers and internal overlays", () => {
@@ -173,10 +181,7 @@ describe("syncGeoAgentOverlaysToStore", () => {
     assert.equal(layer.name, "My Rivers");
     assert.equal(layer.visible, false);
     assert.equal(layer.opacity, 0.5);
-    assert.deepEqual(layer.metadata.nativeLayerIds, [
-      "rivers-fill-2",
-      "rivers-line-2",
-    ]);
+    assert.deepEqual(layer.metadata.nativeLayerIds, ["rivers-fill-2", "rivers-line-2"]);
     assert.deepEqual(layer.metadata.sourceIds, ["rivers-source-2"]);
   });
 
@@ -195,9 +200,7 @@ describe("syncGeoAgentOverlaysToStore", () => {
         },
       ],
     };
-    syncGeoAgentOverlaysToStore(
-      overlayMap(geojsonOverlay({ data: updatedData })),
-    );
+    syncGeoAgentOverlaysToStore(overlayMap(geojsonOverlay({ data: updatedData })));
 
     const layer = useAppStore.getState().layers[0];
     assert.equal(layer.geojson, updatedData);
@@ -397,8 +400,7 @@ describe("syncGeoAgentOverlaysToStore", () => {
     const paint: Array<[string, string, unknown]> = [];
     wireGeoAgentStoreSync({
       map: {
-        getLayer: (id: string) =>
-          id === "buildings-3d" ? { type: "fill-extrusion" } : undefined,
+        getLayer: (id: string) => (id === "buildings-3d" ? { type: "fill-extrusion" } : undefined),
         setLayoutProperty: (id: string, property: string, value: unknown) => {
           layout.push([id, property, value]);
         },
@@ -461,5 +463,80 @@ describe("syncGeoAgentOverlaysToStore", () => {
     assert.equal(layer.metadata.customLayerType, "fill-extrusion");
     assert.equal(layer.opacity, 0.6);
     assert.equal(layer.metadata.geoAgentOverlayKind, "native");
+  });
+
+  it("preserves the store geojson reference for an unchanged single Feature and updates when replaced", () => {
+    const firstFeature: GeoJSON.Feature = {
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [-122.4, 37.8] },
+      properties: { name: "A" },
+    };
+    syncGeoAgentOverlaysToStore(overlayMap(geojsonOverlay({ data: firstFeature })));
+    const firstGeojson = useAppStore.getState().layers[0].geojson;
+    assert.ok(firstGeojson);
+    assert.equal(firstGeojson.features[0], firstFeature);
+
+    // Re-syncing the same Feature reference must keep the existing store wrapper.
+    syncGeoAgentOverlaysToStore(overlayMap(geojsonOverlay({ data: firstFeature })));
+    assert.equal(useAppStore.getState().layers[0].geojson, firstGeojson);
+
+    // Replacing the Feature updates the store layer.
+    const secondFeature: GeoJSON.Feature = {
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [-122.3, 37.7] },
+      properties: { name: "B" },
+    };
+    syncGeoAgentOverlaysToStore(overlayMap(geojsonOverlay({ data: secondFeature })));
+    const updatedGeojson = useAppStore.getState().layers[0].geojson;
+    assert.notEqual(updatedGeojson, firstGeojson);
+    assert.equal(updatedGeojson?.features[0], secondFeature);
+  });
+
+  it("refreshes cluster style when clusterRadius changes on an existing cluster overlay", () => {
+    const quakes: GeoJSON.FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [-122, 37] },
+          properties: {},
+        },
+      ],
+    };
+    const makeClusterOverlay = (clusterRadius: number): GeoAgentOverlayRecord => ({
+      kind: "native",
+      name: "Quakes",
+      sourceIds: ["quakes-source"],
+      layerIds: ["quakes-clusters"],
+      sourceSpecs: {
+        "quakes-source": {
+          type: "geojson",
+          data: quakes,
+          cluster: true,
+          clusterRadius,
+          clusterMaxZoom: 12,
+        },
+      },
+      layerSpecs: [
+        {
+          layer: {
+            id: "quakes-clusters",
+            type: "circle",
+            source: "quakes-source",
+            paint: { "circle-color": "#11b4da" },
+          },
+        },
+      ],
+    });
+
+    syncGeoAgentOverlaysToStore(overlayMap(makeClusterOverlay(50)));
+    assert.equal(useAppStore.getState().layers[0].style.clusterRadius, 50);
+
+    // Update only clusterRadius while keeping the same name and features.
+    syncGeoAgentOverlaysToStore(overlayMap(makeClusterOverlay(85)));
+    const updated = useAppStore.getState().layers[0];
+    assert.equal(updated.style.pointRenderer, "cluster");
+    assert.equal(updated.style.clusterRadius, 85);
+    assert.equal(updated.style.clusterMaxZoom, 12);
   });
 });

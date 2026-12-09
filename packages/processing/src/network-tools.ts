@@ -1,20 +1,38 @@
 import { featureCollection } from "@turf/helpers";
-import type { Feature, Point } from "geojson";
+import type { Feature } from "geojson";
 import {
-  type GeoLibreLayer,
   type RoutingMetric,
   type RoutingMode,
-  type RoutingPoint,
   buildIsochroneRequest,
   buildMatrixRequest,
+  RoutingRequestError,
+  buildRouteRequest,
   getRoutingConfig,
   isochroneResponseToFeatures,
   matrixResponseToFeatures,
   parseContours,
   requestIsochrone,
   requestMatrix,
+  requestRoute,
+  routeResponseToFeatures,
 } from "@geolibre/core";
+import {
+  getLayer,
+  layerToRoutingPoints,
+  layerToSequencedPoints,
+  localClosestFacilityTool,
+  localServiceAreaTool,
+  localShortestPathTool,
+} from "./local-network-tools";
 import type { ProcessingAlgorithm, ProcessingContext } from "./types";
+
+export {
+  layerToSequencedPoints,
+  localClosestFacilityTool,
+  localServiceAreaTool,
+  localShortestPathTool,
+  parseCostBreaks,
+} from "./local-network-tools";
 
 /**
  * Network-analysis processing tools (isochrones / service areas, OD cost
@@ -29,44 +47,16 @@ const MAX_ISOCHRONE_POINTS = 25;
 const MAX_ISOCHRONE_CONTOURS = 4;
 /** Cap on OD matrix cells (origins × destinations) per run. */
 const MAX_MATRIX_CELLS = 2500;
+/** Cap on waypoints per sequential route. The public FOSSGIS server enforces
+ *  `max_locations: 20` on `/route` (error_code 150), so requests above this are
+ *  rejected outright; keep the cap at that limit and truncate with a log line. */
+const MAX_ROUTE_POINTS = 20;
 
 const MODE_OPTIONS = [
   { value: "auto", label: "Driving" },
   { value: "pedestrian", label: "Walking" },
   { value: "bicycle", label: "Cycling" },
 ];
-
-function getLayer(
-  ctx: ProcessingContext,
-  paramId: string,
-): GeoLibreLayer | undefined {
-  const layerId = ctx.parameters[paramId] as string | undefined;
-  return ctx.layers.find((layer) => layer.id === layerId);
-}
-
-/**
- * Extracts routing points from a layer's Point features, deriving a stable id
- * from the feature id, an `id`/`name` property, or the feature index. Non-point
- * geometries are skipped.
- */
-function layerToRoutingPoints(layer: GeoLibreLayer | undefined): RoutingPoint[] {
-  const features = layer?.geojson?.features ?? [];
-  const points: RoutingPoint[] = [];
-  features.forEach((feature, index) => {
-    if (feature.geometry?.type !== "Point") return;
-    const [lon, lat] = (feature.geometry as Point).coordinates;
-    if (!Number.isFinite(lon) || !Number.isFinite(lat)) return;
-    const props = feature.properties ?? {};
-    const id =
-      (feature.id as string | number | undefined) ??
-      (props.id as string | number | undefined) ??
-      (props.ID as string | number | undefined) ??
-      (props.name as string | undefined) ??
-      index;
-    points.push({ id, lon, lat });
-  });
-  return points;
-}
 
 function resolveEndpoint(ctx: ProcessingContext): string {
   const param = (ctx.parameters.endpoint as string | undefined)?.trim();
@@ -76,8 +66,7 @@ function resolveEndpoint(ctx: ProcessingContext): string {
 export const isochroneTool: ProcessingAlgorithm = {
   id: "isochrone",
   name: "Isochrone / service area",
-  description:
-    "Travel-time or travel-distance reachability polygons from each point in a layer",
+  description: "Travel-time or travel-distance reachability polygons from each point in a layer",
   group: "Network",
   parameters: [
     {
@@ -144,9 +133,7 @@ export const isochroneTool: ProcessingAlgorithm = {
 
     const used = points.slice(0, MAX_ISOCHRONE_POINTS);
     if (points.length > used.length) {
-      ctx.log(
-        `Using the first ${used.length} of ${points.length} points (server-load cap).`,
-      );
+      ctx.log(`Using the first ${used.length} of ${points.length} points (server-load cap).`);
     }
 
     const features: Feature[] = [];
@@ -183,9 +170,7 @@ export const isochroneTool: ProcessingAlgorithm = {
       ctx.log("No isochrone polygons were returned.");
       return;
     }
-    ctx.log(
-      `Computed ${features.length} isochrone polygon(s) for ${used.length} point(s).`,
-    );
+    ctx.log(`Computed ${features.length} isochrone polygon(s) for ${used.length} point(s).`);
     ctx.addResultLayer?.("Isochrones", featureCollection(features));
   },
 };
@@ -251,32 +236,111 @@ export const odMatrixTool: ProcessingAlgorithm = {
         buildMatrixRequest(origins, destinations, mode),
         ctx.signal,
       );
-      const features = matrixResponseToFeatures(
-        response,
-        origins,
-        destinations,
-        { mode },
-      );
+      const features = matrixResponseToFeatures(response, origins, destinations, { mode });
       if (!features.length) {
         ctx.log("No reachable origin–destination pairs were returned.");
         return;
       }
-      ctx.log(
-        `Computed ${features.length} origin–destination pair(s) of ${cells} requested.`,
-      );
+      ctx.log(`Computed ${features.length} origin–destination pair(s) of ${cells} requested.`);
       ctx.addResultLayer?.("OD cost matrix", featureCollection(features));
     } catch (error) {
       if (ctx.signal?.aborted) return;
-      ctx.log(
-        `OD matrix failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
+      ctx.log(`OD matrix failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   },
 };
 
-export const NETWORK_TOOLS: ProcessingAlgorithm[] = [isochroneTool, odMatrixTool];
+export const sequentialRouteTool: ProcessingAlgorithm = {
+  id: "sequential-route",
+  name: "Sequential route (directions)",
+  description:
+    "Connect points in sequence along the road network into a route. Each point is snapped to the nearest road, so off-road coordinates (cell sites, sensors) still route. Order follows the chosen field (e.g. a timestamp) or the layer's feature order.",
+  group: "Network",
+  parameters: [
+    {
+      id: "layer",
+      label: "Input points",
+      type: "layer",
+      required: true,
+      geometryFilter: ["point"],
+    },
+    {
+      id: "order_field",
+      label: "Order by field (optional)",
+      type: "field",
+      fieldSource: "layer",
+      description:
+        "Sort points by this field (numbers or timestamps) before routing. Leave empty to use the layer's feature order.",
+    },
+    {
+      id: "mode",
+      label: "Travel mode",
+      type: "select",
+      default: "auto",
+      options: MODE_OPTIONS,
+    },
+    {
+      id: "endpoint",
+      label: "Routing server (Valhalla)",
+      type: "string",
+      // Left empty so the live routing config is resolved when the tool runs
+      // (or seeded by the dialog), not baked in at module-import time. See
+      // resolveEndpoint, which falls back to getRoutingConfig().endpoint.
+      default: "",
+    },
+  ],
+  run: async (ctx) => {
+    const orderField = (ctx.parameters.order_field as string | undefined)?.trim() || "";
+    const points = layerToSequencedPoints(getLayer(ctx, "layer"), orderField);
+    if (points.length < 2) {
+      ctx.log("Error: at least two point features are required to build a route");
+      return;
+    }
+    const used = points.slice(0, MAX_ROUTE_POINTS);
+    if (points.length > used.length) {
+      ctx.log(
+        `Using the first ${used.length} of ${points.length} points (server limit: ${MAX_ROUTE_POINTS} locations per request).`,
+      );
+    }
+    const mode = (ctx.parameters.mode as RoutingMode) || "auto";
+    const endpoint = resolveEndpoint(ctx);
+
+    try {
+      const response = await requestRoute(endpoint, buildRouteRequest(used, mode), ctx.signal);
+      const features = routeResponseToFeatures(response, used, { mode });
+      if (!features.length) {
+        ctx.log("No route was returned. The points may be unroutable for this travel mode.");
+        return;
+      }
+      const totalKm = features.reduce((sum, feature) => sum + feature.properties.distance_km, 0);
+      ctx.log(
+        `Built a route through ${used.length} point(s): ${features.length} leg(s), ${totalKm.toFixed(2)} km total.`,
+      );
+      ctx.addResultLayer?.("Route", featureCollection(features));
+    } catch (error) {
+      if (ctx.signal?.aborted) return;
+      const message = error instanceof Error ? error.message : String(error);
+      // A 4xx means the server rejected the request (most often "Exceeded max
+      // locations"); point the user at the actionable fix. The typed status
+      // avoids depending on the wording of the error message.
+      const isClientError =
+        error instanceof RoutingRequestError && error.status >= 400 && error.status < 500;
+      const hint = isClientError
+        ? " The routing server rejected the request — reduce the number of points or use your own server (Settings → Environment variables, VITE_ROUTING_ENDPOINT)."
+        : "";
+      ctx.log(`Routing failed: ${message}.${hint}`);
+    }
+  },
+};
+
+export const NETWORK_TOOLS: ProcessingAlgorithm[] = [
+  isochroneTool,
+  odMatrixTool,
+  sequentialRouteTool,
+  localShortestPathTool,
+  localClosestFacilityTool,
+  localServiceAreaTool,
+];
 
 export function getNetworkTool(id: string): ProcessingAlgorithm | undefined {
   return NETWORK_TOOLS.find((tool) => tool.id === id);

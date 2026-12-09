@@ -10,11 +10,13 @@ import {
   Label,
   Select,
 } from "@geolibre/ui";
-import { Check, Copy, Loader2, LogOut, Users } from "lucide-react";
+import { ArrowRight, Check, Copy, Loader2, LogOut, Users } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { CollaborationApi } from "../../hooks/useCollaboration";
+import { fetchCollabCapabilities } from "../../lib/collab-client";
+import { CollaborationParticipantRow } from "./CollaborationParticipantRow";
 
 // A small fixed palette so participant colors stay distinct and legible. Each
 // entry pairs a hex value with a human-readable name for the swatch aria-label.
@@ -41,11 +43,7 @@ interface CollaborateDialogProps {
  * Reads live session state from the store and drives it through the
  * {@link CollaborationApi} provided by `useCollaboration`.
  */
-export function CollaborateDialog({
-  open,
-  onOpenChange,
-  api,
-}: CollaborateDialogProps) {
+export function CollaborateDialog({ open, onOpenChange, api }: CollaborateDialogProps) {
   const { t } = useTranslation();
   const collaboration = useAppStore((s) => s.collaboration);
   const isActive = collaboration.isActive;
@@ -54,14 +52,31 @@ export function CollaborateDialog({
   const [color, setColor] = useState<string>(DEFAULT_COLOR);
   const [mode, setMode] = useState<CollaborationMode>("co-edit");
   const [code, setCode] = useState("");
+  // True when the dialog was opened from a `?collab=` invite link, which
+  // streamlines the layout to a single Join action (the "Start a session"
+  // controls are irrelevant to an invited participant). Cleared if the user
+  // explicitly chooses to host instead, or after a failed join, so they can
+  // still fall back to the full layout.
+  const [invited, setInvited] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<"code" | "link" | null>(null);
   const copyTimer = useRef<number | null>(null);
+  // Whether the relay can verify a sign-in. Probed when the dialog opens
+  // because the "require a signed-in account" option has to be decided before
+  // a session exists; false until the probe answers, so the option is hidden
+  // rather than briefly offered on a relay that would reject it.
+  const [identitySupported, setIdentitySupported] = useState(false);
 
   // Seed from a prior session (or a ?collab= deep link) when the dialog opens.
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      // Forget any prior invite context on close. The `?collab=` code is
+      // stripped from the URL on first read, so a later manual reopen has no
+      // invite link and should show the full layout, not the invited view.
+      setInvited(false);
+      return;
+    }
     setError(null);
     setBusy(false);
     setName((prev) => prev || collaboration.selfName);
@@ -70,12 +85,26 @@ export function CollaborateDialog({
     const fromUrl = url.searchParams.get("collab");
     if (fromUrl) {
       setCode(fromUrl);
+      setInvited(true);
       // Strip the code from the address bar (and thus history/referrer) once
       // read, so the session code doesn't linger after joining.
       url.searchParams.delete("collab");
       window.history.replaceState({}, "", url.toString());
     }
   }, [open, collaboration.selfName, collaboration.selfColor]);
+
+  // Probe relay capabilities on open. Ignored if the dialog closes first, so a
+  // slow relay can't flip the option on after the user has moved away.
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void fetchCollabCapabilities().then((caps) => {
+      if (!cancelled) setIdentitySupported(caps.identitySupported);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   useEffect(
     () => () => {
@@ -104,6 +133,8 @@ export function CollaborateDialog({
       });
   };
 
+  const [requireIdentity, setRequireIdentity] = useState(false);
+
   const handleStart = async () => {
     if (!name.trim()) {
       setError(t("collaborate.nameRequired"));
@@ -112,12 +143,15 @@ export function CollaborateDialog({
     setBusy(true);
     setError(null);
     try {
-      await api.start(name.trim(), color, mode);
+      await api.start(name.trim(), color, mode, requireIdentity);
     } catch (err) {
       // Show a localized message; keep the raw error in the console for
-      // diagnostics (collab-client throws human-readable English strings).
+      // diagnostics. When the relay sends a specific rejection reason
+      // (identity-required, forbidden, etc.) it arrives as err.message;
+      // fall back to the generic string for unexpected failures.
       console.error("[GeoLibre] Collaboration error", err);
-      setError(t("collaborate.connectFailed"));
+      const message = err instanceof Error && err.message ? err.message : undefined;
+      setError(message || t("collaborate.connectFailed"));
     } finally {
       setBusy(false);
     }
@@ -137,10 +171,10 @@ export function CollaborateDialog({
     try {
       await api.join(code.trim(), name.trim(), color);
     } catch (err) {
-      // Show a localized message; keep the raw error in the console for
-      // diagnostics (collab-client throws human-readable English strings).
       console.error("[GeoLibre] Collaboration error", err);
-      setError(t("collaborate.connectFailed"));
+      const message = err instanceof Error && err.message ? err.message : undefined;
+      setError(message || t("collaborate.connectFailed"));
+      setInvited(false);
     } finally {
       setBusy(false);
     }
@@ -168,12 +202,17 @@ export function CollaborateDialog({
             copied={copied}
             onCopy={handleCopy}
             onLeave={handleLeave}
+            onDismiss={() => onOpenChange(false)}
             onSetMode={api.setMode}
+            onSetParticipantMode={api.setParticipantMode}
+            onKickParticipant={api.kickParticipant}
+            onBlockParticipant={api.blockParticipant}
+            onSetSessionConfig={api.setSessionConfig}
             onSetFollowHost={api.setFollowHost}
           />
         ) : (
           <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-3 rounded-md border bg-muted/40 p-3">
               <div className="space-y-1.5">
                 <Label htmlFor="collab-name">{t("collaborate.displayName")}</Label>
                 <Input
@@ -188,7 +227,7 @@ export function CollaborateDialog({
               </div>
               <div className="space-y-1.5">
                 <Label>{t("collaborate.color")}</Label>
-                <div className="flex flex-wrap gap-1.5 pt-1">
+                <div className="flex flex-wrap gap-2 pt-1">
                   {COLOR_PALETTE.map((c) => (
                     <button
                       key={c.hex}
@@ -196,9 +235,6 @@ export function CollaborateDialog({
                       aria-label={c.name}
                       aria-pressed={color === c.hex}
                       onClick={() => setColor(c.hex)}
-                      // Selection is an outer ring (offset from the swatch), so
-                      // the colored circle stays the same size — a border would
-                      // inset the fill and make the selected one look smaller.
                       className={`h-6 w-6 rounded-full transition ${
                         color === c.hex
                           ? "ring-2 ring-offset-2 ring-offset-background ring-foreground"
@@ -211,65 +247,113 @@ export function CollaborateDialog({
               </div>
             </div>
 
-            <div className="space-y-2 rounded-md border p-3">
-              <p className="text-sm font-medium">
-                {t("collaborate.startHeading")}
-              </p>
-              <div className="space-y-1.5">
-                <Label htmlFor="collab-mode">{t("collaborate.mode")}</Label>
-                <Select
-                  id="collab-mode"
-                  value={mode}
-                  onChange={(e) => setMode(e.target.value as CollaborationMode)}
-                  disabled={busy}
-                >
-                  <option value="co-edit">{t("collaborate.modeCoEdit")}</option>
-                  <option value="view-only">
-                    {t("collaborate.modeViewOnly")}
-                  </option>
-                </Select>
-              </div>
-              <Button
-                type="button"
-                onClick={() => void handleStart()}
-                disabled={busy}
-                className="w-full"
-              >
-                {busy ? (
-                  <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Users className="mr-2 h-3.5 w-3.5" />
-                )}
-                {t("collaborate.start")}
-              </Button>
-            </div>
-
-            <div className="space-y-2 rounded-md border p-3">
-              <p className="text-sm font-medium">
-                {t("collaborate.joinHeading")}
-              </p>
-              <div className="flex gap-2">
-                <Input
-                  value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                  placeholder={t("collaborate.sessionCodePlaceholder")}
-                  disabled={busy}
-                  className="font-mono uppercase"
-                />
+            {invited ? (
+              <div className="space-y-3 rounded-md border p-3">
+                <div className="space-y-1">
+                  <p className="text-sm font-medium">{t("collaborate.invitedHeading")}</p>
+                  <p className="text-sm text-muted-foreground">
+                    {t("collaborate.invitedDescription")}
+                  </p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="collab-code">{t("collaborate.sessionCode")}</Label>
+                  <Input
+                    id="collab-code"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                    placeholder={t("collaborate.sessionCodePlaceholder")}
+                    disabled={busy}
+                    className="font-mono uppercase"
+                  />
+                </div>
                 <Button
                   type="button"
-                  variant="secondary"
                   onClick={() => void handleJoin()}
-                  disabled={busy}
+                  disabled={busy || !name.trim() || !code.trim()}
+                  className="w-full"
                 >
-                  {t("collaborate.join")}
+                  {busy ? (
+                    <Loader2 className="me-2 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Users className="me-2 h-3.5 w-3.5" />
+                  )}
+                  {t("collaborate.joinSession")}
                 </Button>
+                <button
+                  type="button"
+                  onClick={() => setInvited(false)}
+                  disabled={busy}
+                  className="cursor-pointer text-xs text-muted-foreground underline-offset-2 hover:underline disabled:cursor-default disabled:opacity-50"
+                >
+                  {t("collaborate.startInstead")}
+                </button>
               </div>
-            </div>
+            ) : (
+              <>
+                <div className="space-y-2 rounded-md border p-3">
+                  <p className="text-sm font-medium">{t("collaborate.startHeading")}</p>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="collab-mode">{t("collaborate.mode")}</Label>
+                    <Select
+                      id="collab-mode"
+                      value={mode}
+                      onChange={(e) => setMode(e.target.value as CollaborationMode)}
+                      disabled={busy}
+                    >
+                      <option value="co-edit">{t("collaborate.modeCoEdit")}</option>
+                      <option value="view-only">{t("collaborate.modeViewOnly")}</option>
+                    </Select>
+                  </div>
+                  {identitySupported && (
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground pt-1">
+                      <input
+                        type="checkbox"
+                        checked={requireIdentity}
+                        onChange={(e) => setRequireIdentity(e.target.checked)}
+                        disabled={busy}
+                        className="h-3.5 w-3.5 rounded border"
+                      />
+                      {(t as (key: string) => string)("collaborate.requireIdentityLabel")}
+                    </label>
+                  )}
+                  <Button
+                    type="button"
+                    onClick={() => void handleStart()}
+                    disabled={busy || !name.trim()}
+                    className="w-full"
+                  >
+                    {busy ? (
+                      <Loader2 className="me-2 h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Users className="me-2 h-3.5 w-3.5" />
+                    )}
+                    {t("collaborate.start")}
+                  </Button>
+                </div>
 
-            {/* Show local validation errors and connect failures, the latter
-                arriving asynchronously in the store (the WebSocket handshake
-                fails after this dialog's call already resolved). */}
+                <div className="space-y-2 rounded-md border p-3">
+                  <p className="text-sm font-medium">{t("collaborate.joinHeading")}</p>
+                  <div className="flex gap-2">
+                    <Input
+                      value={code}
+                      onChange={(e) => setCode(e.target.value)}
+                      placeholder={t("collaborate.sessionCodePlaceholder")}
+                      disabled={busy}
+                      className="font-mono uppercase"
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => void handleJoin()}
+                      disabled={busy || !name.trim() || !code.trim()}
+                    >
+                      {t("collaborate.join")}
+                    </Button>
+                  </div>
+                </div>
+              </>
+            )}
+
             {(error || collaboration.error) && (
               <p className="rounded-md bg-destructive/10 p-2 text-sm text-destructive">
                 {error || collaboration.error}
@@ -287,14 +371,24 @@ function ActiveSession({
   copied,
   onCopy,
   onLeave,
+  onDismiss,
   onSetMode,
+  onSetParticipantMode,
+  onKickParticipant,
+  onBlockParticipant,
+  onSetSessionConfig,
   onSetFollowHost,
 }: {
   shareLink: string;
   copied: "code" | "link" | null;
   onCopy: (kind: "code" | "link", value: string) => void;
   onLeave: () => void;
+  onDismiss: () => void;
   onSetMode: (mode: CollaborationMode) => void;
+  onSetParticipantMode: (clientId: string, canEdit: boolean) => void;
+  onKickParticipant?: (clientId: string) => void;
+  onBlockParticipant?: (clientId: string) => void;
+  onSetSessionConfig?: (config: { requireIdentity?: boolean }) => void;
   onSetFollowHost: (enabled: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -307,22 +401,16 @@ function ActiveSession({
         {collaboration.connecting ? (
           <>
             <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
-            <span className="text-muted-foreground">
-              {t("collaborate.reconnecting")}
-            </span>
+            <span className="text-muted-foreground">{t("collaborate.reconnecting")}</span>
           </>
         ) : (
           <>
             <span className="h-2 w-2 rounded-full bg-green-500" />
-            <span className="text-muted-foreground">
-              {t("collaborate.connected")}
-            </span>
+            <span className="text-muted-foreground">{t("collaborate.connected")}</span>
           </>
         )}
       </div>
 
-      {/* Cameras are independent by default; a non-host can opt to follow the
-          host's viewport (presenter mode). */}
       {!isHost && (
         <label className="flex cursor-pointer items-center gap-2 text-sm">
           <input
@@ -332,6 +420,18 @@ function ActiveSession({
             className="h-4 w-4 accent-foreground"
           />
           {t("collaborate.followHost")}
+        </label>
+      )}
+
+      {isHost && collaboration.identitySupported && (
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+          <input
+            type="checkbox"
+            checked={collaboration.requireIdentity}
+            onChange={(e) => onSetSessionConfig?.({ requireIdentity: e.target.checked })}
+            className="h-3.5 w-3.5 rounded border"
+          />
+          {(t as (key: string) => string)("collaborate.requireIdentityLabel")}
         </label>
       )}
 
@@ -375,7 +475,6 @@ function ActiveSession({
             )}
           </Button>
         </div>
-        {/* Only the host invites others, so the scan-to-join QR is host-only. */}
         {isHost && (
           <div className="flex flex-col items-center gap-1.5 pt-1">
             <div className="rounded-md bg-white p-2">
@@ -386,36 +485,29 @@ function ActiveSession({
                 title={t("collaborate.scanToJoin")}
               />
             </div>
-            <p className="text-xs text-muted-foreground">
-              {t("collaborate.scanToJoin")}
-            </p>
+            <p className="text-xs text-muted-foreground">{t("collaborate.scanToJoin")}</p>
           </div>
         )}
       </div>
 
       <div className="space-y-1.5">
-        <Label>{t("collaborate.participants", {
-          count: collaboration.participants.length,
-        })}</Label>
+        <Label>
+          {t("collaborate.participants", {
+            count: collaboration.participants.length,
+          })}
+        </Label>
         <ul className="space-y-1">
           {collaboration.participants.map((p) => (
-            <li key={p.clientId} className="flex items-center gap-2 text-sm">
-              <span
-                className="h-3 w-3 shrink-0 rounded-full"
-                style={{ backgroundColor: p.color }}
-              />
-              <span className="truncate">{p.displayName}</span>
-              {p.clientId === collaboration.clientId && (
-                <span className="text-xs text-muted-foreground">
-                  ({t("collaborate.you")})
-                </span>
-              )}
-              {p.role === "host" && (
-                <span className="rounded bg-muted px-1.5 py-0.5 text-xs">
-                  {t("collaborate.host")}
-                </span>
-              )}
-            </li>
+            <CollaborationParticipantRow
+              key={p.clientId}
+              participant={p}
+              mode={collaboration.mode}
+              isSelf={p.clientId === collaboration.clientId}
+              canManage={isHost}
+              onSetParticipantMode={onSetParticipantMode}
+              onKickParticipant={onKickParticipant}
+              onBlockParticipant={onBlockParticipant}
+            />
           ))}
         </ul>
       </div>
@@ -426,16 +518,19 @@ function ActiveSession({
         </p>
       )}
 
+      <Button type="button" className="w-full" onClick={onDismiss}>
+        {isHost || collaboration.mode === "co-edit"
+          ? t("collaborate.goToMap")
+          : t("collaborate.goToMapViewOnly")}
+        <ArrowRight className="ms-2 h-3.5 w-3.5" />
+      </Button>
+
       <div className="flex justify-between gap-2">
         {isHost ? (
           <Button
             type="button"
             variant="outline"
-            onClick={() =>
-              onSetMode(
-                collaboration.mode === "co-edit" ? "view-only" : "co-edit",
-              )
-            }
+            onClick={() => onSetMode(collaboration.mode === "co-edit" ? "view-only" : "co-edit")}
           >
             {collaboration.mode === "co-edit"
               ? t("collaborate.switchToViewOnly")
@@ -445,7 +540,7 @@ function ActiveSession({
           <span />
         )}
         <Button type="button" variant="destructive" onClick={onLeave}>
-          <LogOut className="mr-2 h-3.5 w-3.5" />
+          <LogOut className="me-2 h-3.5 w-3.5" />
           {t("collaborate.leave")}
         </Button>
       </div>

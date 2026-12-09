@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
+import logging
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 import threading
-import traceback
 import uuid
 from pathlib import Path
 from typing import Any, Callable
@@ -18,6 +19,11 @@ from typing import Any, Callable
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from geolibre_server.vector_ops import MAX_FEATURES as MAX_LAYER_FEATURES
+from geolibre_server.workers import load_worker_source, worker_path
+
+from . import conversion
+from .job_manager import JobManager
 from .runtime import (
     RUNTIME_CATALOG_TIMEOUT_SECS,
     RUNTIME_DISCOVERY_TIMEOUT_SECS,
@@ -28,10 +34,14 @@ from .runtime import (
     _runtime_cache_root,
     _runtime_setup_env,
     _subprocess_startup_kwargs,
-    _utc_now,
     _uv_executable,
     _venv_python,
 )
+from .runtime import (
+    _utc_now as _utc_now,
+)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/whitebox", tags=["whitebox"])
 WHITEBOX_RUNTIME_PACKAGE = os.environ.get(
@@ -40,6 +50,36 @@ WHITEBOX_RUNTIME_PACKAGE = os.environ.get(
 )
 WHITEBOX_PYTHON_VERSION = os.environ.get("GEOLIBRE_WHITEBOX_PYTHON_VERSION", "3.12")
 
+_ENSURE_COG_SCRIPT = load_worker_source("whitebox_ensure_cog")
+
+
+def _whitebox_run_timeout_secs() -> int:
+    """Return the wall-clock timeout for a single Whitebox tool run.
+
+    Reads ``GEOLIBRE_WHITEBOX_RUN_TIMEOUT_SECS`` so deployments can tune the
+    cap for unusually long jobs; falls back to one hour when unset or invalid.
+    """
+    raw = os.environ.get("GEOLIBRE_WHITEBOX_RUN_TIMEOUT_SECS")
+    if raw:
+        try:
+            value = int(raw)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+    return 3600
+
+
+def _try_kill(process: subprocess.Popen) -> None:
+    """Kill a subprocess, ignoring the error if it has already exited.
+
+    ``Popen.kill`` raises ``ProcessLookupError`` (a subclass of ``OSError``) on
+    some platforms when the child is already gone. Swallowing it keeps the
+    watchdog Timer callback from leaking an unhandled traceback to stderr.
+    """
+    with contextlib.suppress(OSError):
+        process.kill()
+
 
 class WhiteboxRunRequest(BaseModel):
     """Request body for a Whitebox tool run."""
@@ -47,15 +87,30 @@ class WhiteboxRunRequest(BaseModel):
     tool_id: str
     parameters: dict[str, Any] = {}
     tool: dict[str, Any] | None = None
-    layer_inputs: dict[str, dict[str, Any]] = {}
+    layer_inputs: dict[str, dict[str, Any] | list[dict[str, Any]]] = {}
     include_pro: bool = False
     tier: str = "open"
 
 
-_JOBS: dict[str, JobState] = {}
-_JOBS_LOCK = threading.Lock()
-_RUNTIME_SETUP_LOCK = threading.Lock()
 MAX_RETAINED_JOBS = 100
+# Concurrent pending/running Whitebox jobs. Finished jobs are retained up to
+# MAX_RETAINED_JOBS; in-flight work is refused with HTTP 429 once this cap is
+# hit so a burst of /run calls cannot spawn unbounded tool sessions.
+MAX_IN_FLIGHT_JOBS = 8
+MAX_JOB_MESSAGES = 500
+
+_JOB_MANAGER = JobManager(
+    busy_detail="Too many Whitebox jobs in progress; try again shortly.",
+    max_retained=MAX_RETAINED_JOBS,
+    max_in_flight=MAX_IN_FLIGHT_JOBS,
+    max_messages=MAX_JOB_MESSAGES,
+    get_jobs=lambda: _JOBS,
+    get_max_retained=lambda: MAX_RETAINED_JOBS,
+    get_max_in_flight=lambda: MAX_IN_FLIGHT_JOBS,
+)
+_JOBS: dict[str, JobState] = _JOB_MANAGER.jobs
+_JOBS_LOCK = _JOB_MANAGER.lock
+_RUNTIME_SETUP_LOCK = threading.Lock()
 
 
 def _check_python_import(python_executable: str) -> None:
@@ -78,8 +133,7 @@ def _check_python_import(python_executable: str) -> None:
         )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeBootstrapError(
-            f"{python_executable}: import timed out after "
-            f"{RUNTIME_DISCOVERY_TIMEOUT_SECS} seconds"
+            f"{python_executable}: import timed out after {RUNTIME_DISCOVERY_TIMEOUT_SECS} seconds"
         ) from exc
     if completed.returncode != 0:
         detail = (
@@ -177,23 +231,6 @@ def _runtime_import_status() -> tuple[str, str]:
     return python, "Configured Whitebox runtime is available."
 
 
-def _runtime_session_factory_script() -> str:
-    """Return Python source that constructs a Whitebox runtime session."""
-    return (
-        "import os\n"
-        "def _env_first(*names):\n"
-        "    for name in names:\n"
-        "        value=os.environ.get(name)\n"
-        "        if value not in (None, ''):\n"
-        "            return str(value)\n"
-        "    return ''\n"
-        "def _make_session(wbw, include_pro, tier):\n"
-        "    if hasattr(wbw, 'RuntimeSession'):\n"
-        "        return wbw.RuntimeSession(include_pro=include_pro, tier=tier)\n"
-        "    return None\n"
-    )
-
-
 class ExternalRuntimeSession:
     """Whitebox runtime accessed through a Python subprocess."""
 
@@ -222,35 +259,10 @@ class ExternalRuntimeSession:
             "tier": self.tier,
             **kwargs,
         }
-        runner = (
-            "import json, sys\n"
-            "try:\n"
-            "    sys.stdout.reconfigure(encoding='utf-8')\n"
-            "except Exception:\n"
-            "    pass\n"
-        )
-        runner += _runtime_session_factory_script()
-        runner += (
-            "import whitebox_workflows as wbw\n"
-            "p=json.loads(sys.argv[1])\n"
-            "include_pro=bool(p.get('include_pro', False)); tier=str(p.get('tier','open'))\n"
-            "m=p.get('method')\n"
-            "if hasattr(wbw, 'RuntimeSession'):\n"
-            "    s=_make_session(wbw, include_pro, tier)\n"
-            "    if m=='capabilities': out=s.get_runtime_capabilities_json()\n"
-            "    elif m=='catalog': out=s.list_tool_catalog_json()\n"
-            "    elif m=='metadata': out=s.get_tool_metadata_json(str(p.get('tool_id','')))\n"
-            "    else: raise RuntimeError('unknown method')\n"
-            "else:\n"
-            "    if m=='capabilities': out=wbw.get_runtime_capabilities_json_with_options(include_pro, tier)\n"
-            "    elif m=='catalog': out=wbw.list_tool_catalog_json_with_options(include_pro, tier)\n"
-            "    elif m=='metadata': out=wbw.get_tool_metadata_json_with_options(str(p.get('tool_id','')), include_pro, tier)\n"
-            "    else: raise RuntimeError('unknown method')\n"
-            "sys.stdout.write(out if isinstance(out, str) else json.dumps(out))\n"
-        )
+        runner_script = str(worker_path("whitebox_runner"))
         try:
             completed = subprocess.run(
-                [self.python_executable, "-c", runner, json.dumps(payload)],
+                [self.python_executable, runner_script, "invoke", json.dumps(payload)],
                 check=False,
                 capture_output=True,
                 text=True,
@@ -266,11 +278,7 @@ class ExternalRuntimeSession:
                 f"after {timeout} seconds"
             ) from exc
         if completed.returncode != 0:
-            detail = (
-                completed.stderr.strip()
-                or completed.stdout.strip()
-                or "unknown runtime error"
-            )
+            detail = completed.stderr.strip() or completed.stdout.strip() or "unknown runtime error"
             raise RuntimeBootstrapError(f"{self.python_executable}: {detail}")
         return completed.stdout
 
@@ -292,49 +300,39 @@ class ExternalRuntimeSession:
         args_json: str,
         callback: Callable[[Any], None] | None = None,
         working_directory: str | None = None,
+        on_process: Callable[[subprocess.Popen[str]], bool] | None = None,
     ) -> str:
-        """Run a Whitebox tool and stream progress events to a callback."""
+        """Run a Whitebox tool and stream progress events to a callback.
+
+        Args:
+            tool_id: Whitebox tool identifier.
+            args_json: JSON-encoded tool arguments.
+            callback: Receives each progress event the runner emits.
+            working_directory: Working directory for the runner subprocess.
+            on_process: Called with the runner subprocess as soon as it starts,
+                so a job can register it for cancellation. Returning True kills
+                the subprocess immediately (the job was cancelled before it
+                started).
+
+        Returns:
+            The runner's JSON result text.
+
+        Raises:
+            RuntimeBootstrapError: If the tool fails, times out or is killed.
+        """
         payload = {
             "include_pro": self.include_pro,
             "tier": self.tier,
             "tool_id": tool_id,
             "args_json": args_json,
         }
-        runner = (
-            "import base64, json, sys, traceback\n"
-            "try:\n"
-            "    sys.stdout.reconfigure(encoding='utf-8')\n"
-            "except Exception:\n"
-            "    pass\n"
-        )
-        runner += _runtime_session_factory_script()
-        runner += (
-            "import whitebox_workflows as wbw\n"
-            "p=json.loads(sys.argv[1])\n"
-            "def emit(evt):\n"
-            "    txt=evt if isinstance(evt,str) else json.dumps(evt)\n"
-            "    sys.stdout.write('__WBW_EVENT__'+base64.b64encode(txt.encode()).decode()+'\\n'); sys.stdout.flush()\n"
-            "include_pro=bool(p.get('include_pro', False)); tier=str(p.get('tier','open'))\n"
-            "tool_id=str(p.get('tool_id','')); args_json=str(p.get('args_json','{}'))\n"
-            "try:\n"
-            "    if hasattr(wbw, 'RuntimeSession'):\n"
-            "        s=_make_session(wbw, include_pro, tier)\n"
-            "        method=getattr(s, 'run_tool_json_stream', None)\n"
-            "        if callable(method): out=method(tool_id, args_json, emit)\n"
-            "        else: out=s.run_tool_json_with_progress(tool_id, args_json)\n"
-            "    elif hasattr(wbw, 'run_tool_json_stream_options'):\n"
-            "        out=wbw.run_tool_json_stream_options(tool_id, args_json, emit, include_pro, tier)\n"
-            "    else:\n"
-            "        out=wbw.run_tool_json_with_progress_options(tool_id, args_json, include_pro, tier)\n"
-            "    txt=out if isinstance(out,str) else json.dumps(out)\n"
-            "    sys.stdout.write('__WBW_RESULT__'+base64.b64encode(txt.encode()).decode()+'\\n')\n"
-            "except Exception:\n"
-            "    sys.stdout.write('__WBW_ERROR__'+base64.b64encode(traceback.format_exc().encode()).decode()+'\\n')\n"
-        )
         completed_result = ""
         errors: list[str] = []
+        timeout = _whitebox_run_timeout_secs()
+        timed_out = threading.Event()
+        runner_script = str(worker_path("whitebox_runner"))
         process = subprocess.Popen(
-            [self.python_executable, "-c", runner, json.dumps(payload)],
+            [self.python_executable, runner_script, "stream", json.dumps(payload)],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -345,36 +343,95 @@ class ExternalRuntimeSession:
             bufsize=1,
             **_subprocess_startup_kwargs(),
         )
-        if process.stdout is None:
-            raise RuntimeBootstrapError(
-                "Whitebox subprocess stdout is unexpectedly None"
-            )
-        for line in process.stdout:
-            line = line.rstrip("\r\n")
-            if line.startswith("__WBW_EVENT__"):
-                if callback:
-                    callback(
-                        base64.b64decode(line[len("__WBW_EVENT__") :]).decode(
+
+        def _on_timeout() -> None:
+            # Only flag a timeout if the process is still running: this avoids a
+            # false "timed out" when the timer fires in the narrow window after
+            # the process already exited (cleanly or with its own error) but
+            # before watchdog.cancel() runs. Gating on liveness is correct on
+            # every platform, unlike inspecting the sign of the exit code.
+            if process.poll() is None:
+                timed_out.set()
+                _try_kill(process)
+
+        # Drain stderr in a background thread: a subprocess that fills the
+        # stderr pipe buffer (~64 KB on Linux) while we are blocked reading
+        # stdout would otherwise deadlock both ends until the watchdog fires.
+        stderr_chunks: list[str] = []
+
+        def _drain_stderr() -> None:
+            if process.stderr is not None:
+                # Keep only a bounded prefix for the one-line error message, then
+                # drain and discard the rest so a tool that floods stderr can't
+                # balloon sidecar memory (and the pipe never fills).
+                stderr_chunks.append(process.stderr.read(8192))
+                process.stderr.read()
+
+        try:
+            if on_process is not None and on_process(process):
+                _try_kill(process)
+            if process.stdout is None:
+                raise RuntimeBootstrapError("Whitebox subprocess stdout is unexpectedly None")
+            stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+            stderr_thread.start()
+            # A watchdog kills the subprocess if it exceeds the deadline.
+            # ``for line in process.stdout`` blocks until the pipe closes, so a
+            # Whitebox tool that hangs without emitting further output would
+            # otherwise tie up this worker thread (and leak a child process)
+            # indefinitely; process.wait()'s own timeout cannot fire because the
+            # loop has already drained stdout.
+            watchdog = threading.Timer(timeout, _on_timeout)
+            watchdog.daemon = True
+            watchdog.start()
+            try:
+                for line in process.stdout:
+                    line = line.rstrip("\r\n")
+                    if line.startswith("__WBW_EVENT__"):
+                        if callback:
+                            callback(
+                                base64.b64decode(line[len("__WBW_EVENT__") :]).decode(
+                                    "utf-8", "replace"
+                                )
+                            )
+                    elif line.startswith("__WBW_RESULT__"):
+                        completed_result = base64.b64decode(line[len("__WBW_RESULT__") :]).decode(
                             "utf-8", "replace"
                         )
-                    )
-            elif line.startswith("__WBW_RESULT__"):
-                completed_result = base64.b64decode(
-                    line[len("__WBW_RESULT__") :]
-                ).decode("utf-8", "replace")
-            elif line.startswith("__WBW_ERROR__"):
-                errors.append(
-                    base64.b64decode(line[len("__WBW_ERROR__") :]).decode(
-                        "utf-8", "replace"
-                    )
+                    elif line.startswith("__WBW_ERROR__"):
+                        errors.append(
+                            base64.b64decode(line[len("__WBW_ERROR__") :]).decode(
+                                "utf-8", "replace"
+                            )
+                        )
+                rc = process.wait()
+            finally:
+                watchdog.cancel()
+                # Join here (not after the block) so the drain thread is always
+                # awaited even when the stdout loop raises — the bounded timeout
+                # keeps it from blocking before the outer finally kills the
+                # process on the callback-exception path.
+                stderr_thread.join(timeout=5)
+            stderr = (stderr_chunks[0] if stderr_chunks else "").strip()
+            # ``timed_out`` is only set when the watchdog killed a still-running
+            # process (see _on_timeout), so a set flag reliably means a genuine
+            # timeout regardless of the resulting exit code.
+            if timed_out.is_set():
+                raise RuntimeBootstrapError(f"Whitebox tool run timed out after {timeout} seconds")
+            if rc != 0 or errors:
+                raise RuntimeBootstrapError(
+                    "\n".join(errors) or stderr or "Whitebox runtime execution failed"
                 )
-        stderr = process.stderr.read().strip() if process.stderr else ""
-        rc = process.wait()
-        if rc != 0 or errors:
-            raise RuntimeBootstrapError(
-                "\n".join(errors) or stderr or "Whitebox runtime execution failed"
-            )
-        return completed_result or "{}"
+            return completed_result or "{}"
+        finally:
+            # Guard against leaking a still-running subprocess if an exception
+            # is raised before it exits (e.g. a callback error mid-stream).
+            # Reap the child after killing so it doesn't linger as a zombie.
+            if process.poll() is None:
+                _try_kill(process)
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
 
 
 def create_runtime_session(include_pro: bool = False, tier: str = "open"):
@@ -494,9 +551,7 @@ def _normalize_catalog_item(item: dict[str, Any]) -> dict[str, Any]:
     fixed.setdefault("category", "General")
     tier = str(fixed.get("license_tier_name") or fixed.get("license_tier") or "open")
     fixed["license_tier"] = tier.lower()
-    fixed["locked"] = bool(
-        fixed.get("locked", False) or not fixed.get("available", True)
-    )
+    fixed["locked"] = bool(fixed.get("locked", False) or not fixed.get("available", True))
     fixed["params"] = _clean_params(fixed.get("params", []))
     fixed.setdefault("defaults", {})
     return fixed
@@ -547,7 +602,7 @@ def _default_output_path(tool_id: str, parameter_name: str, kind: str) -> str:
 
 def _coerce_value(value: Any, kind: str) -> Any:
     """Coerce a frontend parameter value using its Whitebox kind."""
-    if value in {None, ""}:
+    if value is None or value == "":
         return None
     if kind == "bool":
         if isinstance(value, bool):
@@ -617,15 +672,128 @@ def _write_layer_input(param_name: str, layer: dict[str, Any], temp_paths: list[
 
     Returns:
         Path to the materialized input file.
+
+    Raises:
+        ValueError: When the layer payload is not GeoJSON, or exceeds the
+            shared feature cap used by vector/PostGIS/Sedona paths.
     """
     geojson = layer.get("geojson")
     if not isinstance(geojson, dict):
         raise ValueError(f"Layer input for {param_name} does not contain GeoJSON.")
+    features = geojson.get("features") or []
+    if isinstance(features, list) and len(features) > MAX_LAYER_FEATURES:
+        raise ValueError(
+            f"Layer input for {param_name} exceeds the {MAX_LAYER_FEATURES}-feature limit"
+        )
     folder = Path(tempfile.mkdtemp(prefix="geolibre-whitebox-input-"))
     temp_paths.append(folder)
     path = folder / f"{_safe_output_stem('input', param_name)}.geojson"
     path.write_text(json.dumps(geojson), encoding="utf-8")
     return str(path)
+
+
+def _ensure_within_roots(path_value: str) -> None:
+    """Reject a Whitebox path argument that escapes the configured roots.
+
+    No-op when ``GEOLIBRE_CONVERSION_ROOTS`` is unset (the desktop default,
+    where paths are the user's own filesystem). When it is set (the Docker/web
+    build, whose sidecar is reachable same-origin through the nginx proxy),
+    attacker-supplied ``*_in``/``*_out`` paths and batch directories are confined
+    to those roots so ``/whitebox/run`` cannot read or overwrite arbitrary
+    container files — the same confinement the conversion and raster routers
+    already enforce via :func:`_is_within_roots`.
+
+    Args:
+        path_value: A path string taken from the run request parameters.
+
+    Raises:
+        HTTPException: 403 when a root allowlist is configured and the resolved
+            path lies outside every allowlisted root.
+    """
+    # _is_within_roots returns True when no allowlist is configured, so this is a
+    # no-op on desktop and only confines paths in the Docker/web build.
+    try:
+        within_roots = conversion._is_within_roots(Path(path_value).expanduser())
+    except ValueError as error:
+        # e.g. an embedded NUL byte makes Path.resolve() raise; reject with a 403
+        # rather than letting it surface as an uncaught 500.
+        raise HTTPException(status_code=403, detail=f"Invalid path: {error}") from error
+    if not within_roots:
+        raise HTTPException(
+            status_code=403,
+            detail="Path is outside the allowed processing directories",
+        )
+
+
+def _looks_like_fs_path(value: str) -> bool:
+    """Whether a parameter value looks like a filesystem path that could escape.
+
+    A value is "escape-shaped" when it is absolute (POSIX ``/…`` or a Windows
+    drive ``C:\\…``) or contains a ``..`` parent-traversal segment. Relative
+    paths without ``..`` stay under the working directory and cannot reach
+    outside the roots, and plain scalar strings (numbers, enums, CRS codes) are
+    ignored. This lets the sandbox check key off the *value shape* rather than
+    the client-declared ``kind`` — ``request.tool`` is free-form and untrusted,
+    so a caller could mislabel a path parameter's ``kind`` to skip a kind-based
+    check while still passing a real path Whitebox will act on.
+
+    Args:
+        value: A raw string parameter value from the run request.
+
+    Returns:
+        True when the value should be confined to the allowlisted roots.
+    """
+    text = value.strip()
+    if not text:
+        return False
+    if text.startswith(("/", "\\", "~")):
+        return True
+    if len(text) >= 2 and text[1] == ":" and text[0].isascii() and text[0].isalpha():
+        return True
+    return ".." in text.replace("\\", "/").split("/")
+
+
+def _iter_string_values(value: Any):
+    """Yield every string contained directly or nested inside lists/tuples/dicts."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _iter_string_values(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _iter_string_values(item)
+
+
+def _split_multi_paths(value: str) -> list[str]:
+    """Split comma- or semicolon-delimited multi-file Whitebox parameter values."""
+    return [item.strip() for item in re.split(r"[,;]", value)]
+
+
+def _pinned_working_directory(absolute_paths: list[str]) -> str:
+    """Choose the root to pin the non-batch subprocess cwd to.
+
+    Prefer the active tenant workspace when tenant confinement is configured,
+    otherwise the allowlisted root that already contains one of the run's
+    (validated) absolute path arguments, falling back to the first root.
+    """
+    from .tenant import is_tenant_workspaces_configured, tenant_workspace_root
+
+    if is_tenant_workspaces_configured():
+        tenant_root = tenant_workspace_root()
+        if tenant_root is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Path is outside the allowed processing directories",
+            )
+        tenant_root.mkdir(parents=True, exist_ok=True)
+        return str(tenant_root)
+    for path in absolute_paths:
+        resolved = Path(path).expanduser().resolve()
+        for root in conversion._CONVERSION_ROOTS:
+            if resolved == Path(root) or resolved.is_relative_to(root):
+                return root
+    return conversion._CONVERSION_ROOTS[0]
 
 
 def _prepare_arguments(
@@ -649,13 +817,39 @@ def _prepare_arguments(
     }
     args: dict[str, Any] = {}
     working_directory: str | None = None
-    for name, value in request.parameters.items():
+    absolute_paths: list[str] = []
+    # Preserve parameter order, then append embedded-only inputs. Browser and
+    # in-memory layers intentionally have no matching filesystem parameter.
+    names = dict.fromkeys((*request.parameters, *request.layer_inputs))
+    for name in names:
+        value = request.parameters.get(name)
         spec = specs.get(str(name), {})
         kind = str(spec.get("kind") or "")
         if name in request.layer_inputs:
-            value = _write_layer_input(name, request.layer_inputs[name], temp_paths)
+            # Embedded layers are materialized to a server-owned temp file, so
+            # the caller never controls this path.
+            embedded = request.layer_inputs[name]
+            if isinstance(embedded, list):
+                value = ",".join(
+                    _write_layer_input(f"{name}_{index + 1}", layer, temp_paths)
+                    for index, layer in enumerate(embedded)
+                )
+            else:
+                value = _write_layer_input(name, embedded, temp_paths)
+        else:
+            for str_val in _iter_string_values(value):
+                members = (
+                    _split_multi_paths(str_val) if ("," in str_val or ";" in str_val) else [str_val]
+                )
+                for path_value in members:
+                    if not _looks_like_fs_path(path_value):
+                        continue
+                    _ensure_within_roots(path_value)
+                    if Path(path_value).expanduser().is_absolute():
+                        absolute_paths.append(path_value)
         batch_directory = _batch_working_directory(value, spec)
         if batch_directory:
+            _ensure_within_roots(batch_directory)
             if working_directory and working_directory != batch_directory:
                 raise ValueError("Only one Whitebox batch input directory is supported.")
             working_directory = batch_directory
@@ -668,10 +862,60 @@ def _prepare_arguments(
         kind = str(spec.get("kind") or "")
         if kind.endswith("_out") and not args.get(name) and not working_directory:
             args[name] = _default_output_path(request.tool_id, name, kind)
+
+    # When a root allowlist is configured and this is not a batch run, pin the
+    # subprocess working directory to an allowlisted root. Whitebox resolves a
+    # *relative* path argument (e.g. "out.tif" — not "escape-shaped", so it skips
+    # _ensure_within_roots) against its cwd; without this that cwd is the
+    # sidecar's own (WORKDIR /app in the Docker image), letting a relative value
+    # read or write outside GEOLIBRE_CONVERSION_ROOTS. Pinning cwd to a root
+    # keeps relative paths inside the sandbox. Set after default outputs are
+    # generated so their `not working_directory` condition still holds. The root
+    # is chosen from the run's absolute paths (so multi-root deployments resolve
+    # relative paths under the right root), falling back to the first root.
+    from .tenant import is_tenant_workspaces_configured
+
+    roots_confined = bool(conversion._CONVERSION_ROOTS) or is_tenant_workspaces_configured()
+    if working_directory is None and roots_confined:
+        working_directory = _pinned_working_directory(absolute_paths)
+
+    if working_directory is not None and roots_confined:
+        base = Path(working_directory)
+        for value in args.values():
+            for str_val in _iter_string_values(value):
+                for member in _split_multi_paths(str_val):
+                    if member and not Path(member).is_absolute():
+                        _ensure_within_roots(str(base / member))
     return args, working_directory
 
 
-def _extract_outputs(result: Any, args: dict[str, Any], tool: dict[str, Any] | None) -> dict[str, Any]:
+def _resolve_output_value(value: Any, working_directory: str | None) -> Any:
+    """Resolve an output path, expanding ``~`` and joining relative paths to ``working_directory``."""
+    if isinstance(value, str) and value.strip():
+        expanded = os.path.expanduser(value)
+        if os.path.isabs(expanded):
+            return os.path.normpath(expanded)
+        if working_directory:
+            return os.path.normpath(os.path.join(working_directory, expanded))
+        return value
+    if isinstance(value, dict) and isinstance(value.get("path"), str) and value["path"].strip():
+        expanded = os.path.expanduser(value["path"])
+        if os.path.isabs(expanded):
+            return {**value, "path": os.path.normpath(expanded)}
+        if working_directory:
+            return {
+                **value,
+                "path": os.path.normpath(os.path.join(working_directory, expanded)),
+            }
+    return value
+
+
+def _extract_outputs(
+    result: Any,
+    args: dict[str, Any],
+    tool: dict[str, Any] | None,
+    working_directory: str | None = None,
+) -> dict[str, Any]:
     """Extract output paths from runtime result JSON and output parameters."""
     outputs: dict[str, Any] = {}
     output_param_names: set[str] = set()
@@ -687,7 +931,7 @@ def _extract_outputs(result: Any, args: dict[str, Any], tool: dict[str, Any] | N
         if isinstance(raw_outputs, dict):
             for name, value in raw_outputs.items():
                 if not output_param_names or name in output_param_names:
-                    outputs[str(name)] = value
+                    outputs[str(name)] = _resolve_output_value(value, working_directory)
         elif not output_param_names:
             outputs.update(result)
 
@@ -696,18 +940,74 @@ def _extract_outputs(result: Any, args: dict[str, Any], tool: dict[str, Any] | N
             continue
         name = str(param.get("name") or "")
         if str(param.get("kind") or "").endswith("_out") and name in args:
-            outputs.setdefault(name, {"path": args[name]})
+            outputs.setdefault(name, _resolve_output_value({"path": args[name]}, working_directory))
     return outputs
+
+
+def _raster_output_paths(args: dict[str, Any], tool: dict[str, Any] | None) -> list[str]:
+    """Return existing filesystem paths declared as raster outputs."""
+    paths: list[str] = []
+    for param in (tool or {}).get("params", []):
+        if not isinstance(param, dict) or str(param.get("kind") or "") != "raster_out":
+            continue
+        value = args.get(str(param.get("name") or ""))
+        if isinstance(value, str) and value.strip() and Path(value).is_file():
+            paths.append(value)
+    return paths
+
+
+def _ensure_raster_outputs_are_cogs(
+    args: dict[str, Any],
+    tool: dict[str, Any] | None,
+    on_message: Callable[[str], None],
+    temp_paths: list[Path],
+) -> None:
+    """Convert striped Whitebox raster outputs to valid COGs in place."""
+    paths = _raster_output_paths(args, tool)
+    if not paths:
+        return
+    python = conversion._runtime_python()
+    for path in paths:
+        output_path = Path(path)
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=f".{output_path.name}.",
+            suffix=".geolibre-cog.tmp",
+            dir=output_path.parent,
+        )
+        os.close(descriptor)
+        temporary_path = Path(temporary)
+        temp_paths.append(temporary_path)
+        completed = subprocess.run(
+            [python, "-c", _ENSURE_COG_SCRIPT, path, temporary],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=_clean_env(),
+            timeout=conversion.CONVERSION_RUN_TIMEOUT_SECS,
+            **_subprocess_startup_kwargs(),
+        )
+        if completed.returncode != 0:
+            detail = completed.stderr.strip() or completed.stdout.strip()
+            raise RuntimeError(f"Could not optimize Whitebox raster output: {detail}")
+        converted = False
+        for line in completed.stdout.splitlines():
+            if not line.startswith(conversion._RESULT_MARKER):
+                continue
+            try:
+                converted = bool(
+                    json.loads(line[len(conversion._RESULT_MARKER) :]).get("converted")
+                )
+            except (json.JSONDecodeError, AttributeError):
+                pass
+        if converted:
+            on_message(f"Converted {Path(path).name} to a Cloud Optimized GeoTIFF.")
 
 
 def _job_update(job_id: str, **patch: Any) -> None:
     """Update an in-memory Whitebox job."""
-    with _JOBS_LOCK:
-        job = _JOBS[job_id]
-        data = job.model_dump()
-        data.update(patch)
-        data["updated_at"] = _utc_now()
-        _JOBS[job_id] = JobState(**data)
+    _JOB_MANAGER.update(job_id, **patch)
 
 
 def _append_job_message(job_id: str, event: Any) -> None:
@@ -717,12 +1017,45 @@ def _append_job_message(job_id: str, event: Any) -> None:
         message = parsed.get("message") or parsed.get("type") or json.dumps(parsed)
     else:
         message = str(parsed)
-    with _JOBS_LOCK:
-        job = _JOBS[job_id]
-        messages = [*job.messages, message]
-        _JOBS[job_id] = job.model_copy(
-            update={"messages": messages, "updated_at": _utc_now()}
-        )
+    _JOB_MANAGER.append_message(job_id, message)
+
+
+def _is_cancelled(job_id: str) -> bool:
+    """Return True if *job_id* has been marked for cancellation.
+
+    Args:
+        job_id: The Whitebox job id.
+
+    Returns:
+        Whether a client asked to cancel the job.
+    """
+    return _JOB_MANAGER.is_cancelled(job_id)
+
+
+def _cancel_job(job_id: str) -> None:
+    """Stop a pending or running Whitebox job; it then reports ``cancelled``.
+
+    Args:
+        job_id: The Whitebox job id.
+    """
+    _JOB_MANAGER.cancel(job_id)
+
+
+class _JobCancelled(Exception):
+    """Raised inside a job runner once the job has been cancelled."""
+
+
+def _raise_if_cancelled(job_id: str) -> None:
+    """Abort the job runner when the job has been cancelled.
+
+    Args:
+        job_id: The Whitebox job id.
+
+    Raises:
+        _JobCancelled: If a client cancelled the job.
+    """
+    if _is_cancelled(job_id):
+        raise _JobCancelled
 
 
 def _run_job(job_id: str, request: WhiteboxRunRequest) -> None:
@@ -731,6 +1064,7 @@ def _run_job(job_id: str, request: WhiteboxRunRequest) -> None:
     try:
         _job_update(job_id, status="running")
         args, working_directory = _prepare_arguments(request, temp_paths)
+        _raise_if_cancelled(job_id)
         session = create_runtime_session(
             include_pro=request.include_pro,
             tier=request.tier or "open",
@@ -740,27 +1074,44 @@ def _run_job(job_id: str, request: WhiteboxRunRequest) -> None:
             json.dumps(args),
             lambda event: _append_job_message(job_id, event),
             working_directory=working_directory,
+            on_process=lambda process: _JOB_MANAGER.register_process(job_id, process),
         )
+        _raise_if_cancelled(job_id)
         result = _parse_json_maybe(raw_result)
+        _ensure_raster_outputs_are_cogs(
+            args,
+            request.tool,
+            lambda message: _append_job_message(job_id, message),
+            temp_paths,
+        )
+        _raise_if_cancelled(job_id)
         _job_update(
             job_id,
             status="succeeded",
             result=result,
-            outputs=_extract_outputs(result, args, request.tool),
+            outputs=_extract_outputs(
+                result, args, request.tool, working_directory=working_directory
+            ),
         )
     except Exception as exc:
-        with _JOBS_LOCK:
-            current_messages = list(_JOBS[job_id].messages)
+        # A cancelled run is killed mid-stream, so the runner reports a failure;
+        # the cancellation, not that failure, is what the client asked for.
+        if isinstance(exc, _JobCancelled) or _is_cancelled(job_id):
+            _job_update(job_id, status="cancelled", error="Cancelled.")
+            return
+        # The exception (a RuntimeBootstrapError) carries the subprocess's full
+        # traceback and interpreter path; log it server-side and surface only a
+        # generic message so /run and /jobs/{id} don't leak internals to clients
+        # (the sidecar is proxied to the browser build). Streamed progress
+        # messages are preserved untouched. Matches /status, /tools, /tools/{id}.
+        logger.warning("Whitebox job %s failed", job_id, exc_info=True)
         _job_update(
             job_id,
             status="failed",
-            error=str(exc),
-            messages=[
-                *current_messages,
-                traceback.format_exc(limit=8),
-            ],
+            error="Tool execution failed. See the sidecar logs for details.",
         )
     finally:
+        _JOB_MANAGER.clear_process(job_id)
         for path in temp_paths:
             if path.is_dir():
                 shutil.rmtree(path, ignore_errors=True)
@@ -779,10 +1130,11 @@ def whitebox_status():
             "capabilities": None,
             "python": python,
         }
-    except Exception as exc:
+    except Exception:
+        logger.warning("Whitebox runtime unavailable", exc_info=True)
         return {
             "available": False,
-            "message": str(exc),
+            "message": "Whitebox runtime is unavailable",
             "capabilities": None,
             "python": None,
         }
@@ -794,7 +1146,8 @@ def whitebox_tools(include_pro: bool = False, tier: str = "open"):
     try:
         tools = _load_catalog(include_pro=include_pro, tier=tier)
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        logger.warning("Failed to load Whitebox tool catalog", exc_info=True)
+        raise HTTPException(status_code=503, detail="Whitebox tool catalog is unavailable") from exc
     return {"tools": tools, "tool_count": len(tools)}
 
 
@@ -805,26 +1158,21 @@ def whitebox_tool(tool_id: str, include_pro: bool = False, tier: str = "open"):
         session = create_runtime_session(include_pro=include_pro, tier=tier)
         metadata = _parse_json_maybe(session.get_tool_metadata_json(tool_id))
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        logger.warning("Failed to load metadata for Whitebox tool %s", tool_id, exc_info=True)
+        raise HTTPException(
+            status_code=503, detail="Whitebox tool metadata is unavailable"
+        ) from exc
     return metadata
 
 
 def _evict_finished_jobs_locked() -> None:
-    """Drop the oldest finished jobs once the retention cap is exceeded.
+    """Drop the oldest finished jobs once the retention cap is exceeded."""
+    _JOB_MANAGER.evict_finished_locked()
 
-    The caller must hold ``_JOBS_LOCK``. Running and pending jobs are never
-    evicted; only ``succeeded``/``failed`` jobs are removed, oldest first.
-    """
-    excess = len(_JOBS) - MAX_RETAINED_JOBS
-    if excess <= 0:
-        return
-    finished = [
-        job_id
-        for job_id, job in _JOBS.items()
-        if job.status in {"succeeded", "failed"}
-    ]
-    for job_id in finished[:excess]:
-        _JOBS.pop(job_id, None)
+
+def _count_in_flight_jobs_locked() -> int:
+    """Return how many jobs are pending or running. Caller must hold ``_JOBS_LOCK``."""
+    return _JOB_MANAGER.count_in_flight_locked()
 
 
 @router.post("/run")
@@ -833,31 +1181,58 @@ def whitebox_run(request: WhiteboxRunRequest):
     tool_id = request.tool_id.strip()
     if not tool_id:
         raise HTTPException(status_code=400, detail="tool_id is required")
-    job_id = str(uuid.uuid4())
-    now = _utc_now()
-    with _JOBS_LOCK:
-        _JOBS[job_id] = JobState(
-            id=job_id,
-            status="pending",
-            tool_id=tool_id,
-            created_at=now,
-            updated_at=now,
-        )
-        _evict_finished_jobs_locked()
-    thread = threading.Thread(target=_run_job, args=(job_id, request), daemon=True)
-    thread.start()
-    with _JOBS_LOCK:
-        return _JOBS[job_id]
+    # Reject oversized embedded layers before enqueueing work, matching the
+    # 413 vector/PostGIS/Sedona feature cap (defense-in-depth also lives in
+    # ``_write_layer_input``).
+    for name, value in request.layer_inputs.items():
+        layers = value if isinstance(value, list) else [value]
+        for layer in layers:
+            geojson = layer.get("geojson") if isinstance(layer, dict) else None
+            if not isinstance(geojson, dict):
+                continue
+            features = geojson.get("features") or []
+            if isinstance(features, list) and len(features) > MAX_LAYER_FEATURES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=(
+                        f"Layer input for {name} exceeds the {MAX_LAYER_FEATURES}-feature limit"
+                    ),
+                )
+    return _JOB_MANAGER.start_thread_job(tool_id, _run_job, (request,))
 
 
 @router.get("/jobs/{job_id}")
 def whitebox_job(job_id: str):
     """Return state for a Whitebox background job."""
-    with _JOBS_LOCK:
-        job = _JOBS.get(job_id)
+    job = _JOB_MANAGER.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     return job
+
+
+@router.post("/jobs/{job_id}/cancel")
+def whitebox_cancel(job_id: str):
+    """Request cancellation of a pending or running Whitebox job.
+
+    Cancelling a job that has already finished is a no-op that returns its final
+    state, so a client racing completion never sees an error. Cancellation is
+    best-effort: work already completing may still report success, and completed
+    output is not rolled back. The response is the current state; clients should
+    keep polling until a terminal state.
+
+    Args:
+        job_id: The Whitebox job id.
+
+    Returns:
+        The job's current state.
+
+    Raises:
+        HTTPException: 404 if the job is unknown (or owned by another tenant).
+    """
+    if _JOB_MANAGER.get(job_id) is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    _cancel_job(job_id)
+    return _JOB_MANAGER.get(job_id)
 
 
 def _normalize_output_path(path: str) -> str:
@@ -873,11 +1248,9 @@ def _normalize_output_path(path: str) -> str:
 
 
 def _known_output_paths() -> set[str]:
-    """Return the set of output paths produced by recorded jobs."""
+    """Return the set of output paths produced by jobs visible to the calling tenant."""
     paths: set[str] = set()
-    with _JOBS_LOCK:
-        jobs = list(_JOBS.values())
-    for job in jobs:
+    for job in _JOB_MANAGER.list_for_tenant():
         for value in job.outputs.values():
             candidate = value.get("path") if isinstance(value, dict) else value
             if isinstance(candidate, str) and candidate.strip():
@@ -909,17 +1282,26 @@ def whitebox_output(path: str):
     if Path(output_path).suffix.lower() not in {".json", ".geojson"}:
         raise HTTPException(status_code=400, detail="Only JSON outputs can be read")
     if output_path not in _known_output_paths():
-        raise HTTPException(
-            status_code=403, detail="Path is not a known Whitebox output"
+        raise HTTPException(status_code=403, detail="Path is not a known Whitebox output")
+    if conversion._CONVERSION_ROOTS:
+        # Allow server-generated default outputs under the Whitebox temp dir as
+        # well as paths confined within GEOLIBRE_CONVERSION_ROOTS.
+        default_temp_dir = Path(tempfile.gettempdir()) / "geolibre-whitebox"
+        resolved_output = Path(output_path).resolve()
+        in_default_tmp = (
+            resolved_output == default_temp_dir.resolve()
+            or resolved_output.is_relative_to(default_temp_dir.resolve())
         )
+        if not in_default_tmp and not conversion._is_within_roots(resolved_output):
+            raise HTTPException(
+                status_code=403, detail="Output path is outside the allowed directories"
+            )
     # Reject a symlinked final component before reading. Combined with the
     # O_NOFOLLOW open this closes the symlink-swap TOCTOU on POSIX; on Windows
     # it is the sole mitigation. A swapped intermediate directory is out of
     # scope (it requires write access to the output's parent directory).
     if os.path.islink(output_path):
-        raise HTTPException(
-            status_code=403, detail="Output path must not be a symbolic link"
-        )
+        raise HTTPException(status_code=403, detail="Output path must not be a symbolic link")
     try:
         return json.loads(_read_text_no_symlink(output_path))
     except FileNotFoundError as exc:

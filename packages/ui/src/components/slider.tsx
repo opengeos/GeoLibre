@@ -19,21 +19,19 @@ export const Slider = React.forwardRef<
   ) => (
     <SliderPrimitive.Root
       ref={ref}
-      className={cn(
-        "relative flex w-full touch-none select-none items-center",
-        className,
-      )}
+      className={cn("relative flex w-full touch-none select-none items-center", className)}
       {...props}
     >
       <SliderPrimitive.Track className="relative h-1.5 w-full grow overflow-hidden rounded-full bg-primary/20">
         <SliderPrimitive.Range className="absolute h-full bg-primary" />
       </SliderPrimitive.Track>
-      {/* Single-thumb only. For a range slider (multiple values) render one
-          Thumb per value and give each its own aria-label. */}
+      {/* Single-thumb only. For a closed interval use `RangeSlider`, which
+          renders one Thumb per value with its own aria-label. */}
       <SliderPrimitive.Thumb
+        data-slider-thumb=""
         aria-label={ariaLabel}
         aria-labelledby={ariaLabelledby}
-        className="block h-4 w-4 rounded-full border border-primary/50 bg-background shadow transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="relative block h-4 w-4 rounded-full border border-primary/50 bg-background shadow transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
     </SliderPrimitive.Root>
   ),

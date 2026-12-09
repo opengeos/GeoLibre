@@ -1,4 +1,4 @@
-// viewer.geolibre.app
+// viewer.geolibre.app (legacy alias)
 //
 // Serves the GeoLibre web viewer at a clean subdomain by proxying to the build
 // already published at https://geolibre.app/demo (GitHub Pages). We proxy rather
@@ -9,43 +9,34 @@
 // The viewer build uses relative asset paths, so requests map 1:1:
 //   viewer.geolibre.app/<path>?<query> -> geolibre.app/demo/<path>?<query>
 //
-// Origin redirects (e.g. trailing slash) are followed server-side so the public
-// viewer.geolibre.app URL is preserved and geolibre.app/demo is never exposed.
+// Origin redirects (e.g. trailing slash) are followed server-side only when the
+// Location stays on https://geolibre.app/demo/… — a cross-origin or off-prefix
+// redirect is refused so this worker cannot become an open proxy.
 
-const ORIGIN = "https://geolibre.app/demo";
+import { proxyViewerRequest } from "./proxy";
 
-interface Env {}
+interface Env {
+  VIEWER_RATE_LIMITER?: { limit(options: { key: string }): Promise<{ success: boolean }> };
+}
 
 export default {
-  async fetch(
-    request: Request,
-    _env: Env,
-    _ctx: ExecutionContext,
-  ): Promise<Response> {
-    const url = new URL(request.url);
-    const target = `${ORIGIN}${url.pathname}${url.search}`;
-
-    // Drop credential headers a public static-asset proxy never needs; keep the
-    // rest (e.g. Range, Accept-Encoding) so large-asset requests work.
-    const headers = new Headers(request.headers);
-    headers.delete("cookie");
-    headers.delete("authorization");
-
-    // Follow origin redirects (e.g. trailing slash) server-side to preserve the
-    // public URL. This assumes geolibre.app/demo never redirects back to
-    // viewer.geolibre.app, which would otherwise make the worker loop on itself.
-    try {
-      return await fetch(target, {
-        method: request.method,
-        headers,
-        body:
-          request.method === "GET" || request.method === "HEAD"
-            ? null
-            : request.body,
-        redirect: "follow",
-      });
-    } catch {
-      return new Response("Bad Gateway", { status: 502 });
+  async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
+    // Apply the generous per-IP ceiling (2000/min) across all paths rather than
+    // exempting client-controlled extensions, which would allow origin-flood bypasses.
+    if (env?.VIEWER_RATE_LIMITER) {
+      const key = request.headers.get("CF-Connecting-IP") ?? "anonymous";
+      try {
+        const outcome = await env.VIEWER_RATE_LIMITER.limit({ key });
+        if (!outcome.success) {
+          return new Response("Too many requests", {
+            status: 429,
+            headers: { "Retry-After": "60" },
+          });
+        }
+      } catch (err) {
+        console.warn("VIEWER_RATE_LIMITER error:", err);
+      }
     }
+    return proxyViewerRequest(request);
   },
 };

@@ -1,22 +1,15 @@
 /// <reference path="../earthengine.d.ts" />
+import { builtInPluginProperties } from "../builtin-plugin-metadata";
 
-import type {
-  GeoAgentControl,
-  GeoAgentControlOptions,
-} from "maplibre-gl-geoagent";
+import type { GeoAgentControl, GeoAgentControlOptions } from "maplibre-gl-geoagent";
 import type { Map as MapLibreMap } from "maplibre-gl";
-import {
-  authenticateWithOAuth,
-  renderEeLayer,
-  type VisualizeOptions,
-} from "maplibre-gl-earth-engine";
-import type {
-  GeoLibreAppAPI,
-  GeoLibreMapControlPosition,
-  GeoLibrePlugin,
-} from "../types";
+import type { VisualizeOptions } from "maplibre-gl-earth-engine";
+import { createPluginTranslator, pluginDisplayTitle, type PluginTranslate } from "../plugin-i18n";
+import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
+import { mountMapControlInPanel, unmountMapControlFromPanel } from "./dockable-map-control";
 import {
   removeGeoAgentStoreLayers,
+  syncGeoAgentCommandLayerState,
   syncGeoAgentOverlaysToStore,
   unwireGeoAgentStoreSync,
   wireGeoAgentStoreSync,
@@ -30,11 +23,15 @@ import {
   errorMessage,
   importMetaEnv,
   installEarthEngineFunctionInfoFallback,
+  isEarthEngineAvailable,
   oauthClientIdValue,
   preloadEarthEngineAuthLibrary,
   projectValue as earthEngineProjectValue,
   shouldUseTauriEarthEngineOAuth,
 } from "./earth-engine-auth";
+import { geoAgentMapEngine, isCesiumGeoAgentHost } from "./geoagent-map-engine";
+import { GEOAGENT_PLUGIN_ID } from "../plugin-ids";
+import { getControlMap } from "./style-map";
 
 const STORAGE_PREFIX = "geolibre.geoagent";
 
@@ -42,10 +39,7 @@ type GeoAgentControlInternals = {
   options?: GeoAgentControlOptions;
   tools?: {
     __geolibreToolRunnerPatched?: boolean;
-    addGeeRasterOverlay?: (overlay: {
-      name: string;
-      url: string;
-    }) => Promise<void>;
+    addGeeRasterOverlay?: (overlay: { name: string; url: string }) => Promise<void>;
     map?: MapLibreMap;
     overlays?: Map<string, GeoAgentOverlayRecord>;
     publishEarthEngineState?: () => void;
@@ -64,7 +58,9 @@ type GeoAgentControlInternals = {
   invalidateAgent?: () => void;
 };
 
-let geoAgentPosition: GeoLibreMapControlPosition = "top-left";
+type GeoAgentModule = typeof import("maplibre-gl-geoagent");
+
+const PANEL_ID = "geoagent-panel";
 
 const GEOAGENT_OPTIONS = {
   title: "GeoAgent + Earth Engine",
@@ -78,97 +74,177 @@ const GEOAGENT_OPTIONS = {
     projectId: projectValue(importMetaEnv().VITE_GEE_PROJECT_ID),
     includeCommunityCatalog: true,
   },
-} satisfies Omit<GeoAgentControlOptions, "position">;
+} satisfies GeoAgentControlOptions;
 
 let geoAgentControl: GeoAgentControl | null = null;
-let geoAgentControlPromise: Promise<GeoAgentControl> | null = null;
+/** The dynamic import, shared across activations: the module is engine-neutral. */
+let geoAgentModulePromise: Promise<GeoAgentModule> | null = null;
+let unregisterPanel: (() => void) | null = null;
 let geoAgentActive = false;
+// Bumped on every activation so a slow chunk load from an earlier
+// activate/deactivate cycle cannot resume and open a panel over a newer one.
+// Only the continuation whose generation still matches the latest may apply.
+let geoAgentActivationGeneration = 0;
 let earthEngineAccessTokenOverride = "";
 let earthEngineTokenTypeOverride = "Bearer";
 let earthEngineTokenExpiresInOverride = 3600;
 let geoAgentEarthEngineFunctionInfo: unknown;
 
+export { GEOAGENT_PLUGIN_ID };
+
+/**
+ * GeoAgent, hosted in GeoLibre's dockable side panel. The upstream
+ * `GeoAgentControl` still drives the agent and its map tools, but its floating
+ * shell and toolbar button are replaced by the host-owned dock (see
+ * {@link mountMapControlInPanel}).
+ */
 export const maplibreGeoAgentPlugin: GeoLibrePlugin = {
-  id: "maplibre-gl-geoagent",
-  name: "GeoAgent",
-  version: "0.4.2",
+  ...builtInPluginProperties("maplibre-gl-geoagent"),
+
+  // Both 2D engines: the tools that cannot stay on the shared Style Spec
+  // surface follow `mapEngine` (see geoAgentMapEngine). A renderer swap tears
+  // every active plugin down and re-activates it, so the rebuilt control is
+  // told the engine that is now primary.
+
   activate: (app: GeoLibreAppAPI) => {
+    if (!getControlMap(app) || !app.registerRightPanel || !app.openRightPanel) return false;
     geoAgentActive = true;
-    void mountGeoAgentControl(app);
+    // Return the load promise so the host can roll back the Plugins menu when
+    // the GeoAgent chunk fails to load (e.g. a stale chunk after a web
+    // redeploy). It resolves false when the panel never opens, instead of
+    // leaving GeoAgent marked active with no visible panel.
+    return openGeoAgentPanel(app, ++geoAgentActivationGeneration);
   },
   deactivate: (app: GeoLibreAppAPI) => {
     geoAgentActive = false;
-    unwireGeoAgentStoreSync();
-    if (geoAgentControl) {
-      app.removeMapControl(geoAgentControl);
-      geoAgentControl = null;
-    }
-    // The control's teardown already cleared its overlays from the map; drop
-    // the matching store entries so the layer panel does not list dead layers.
-    removeGeoAgentStoreLayers();
-  },
-  getMapControlPosition: () => geoAgentPosition,
-  setMapControlPosition: (
-    app: GeoLibreAppAPI,
-    position: GeoLibreMapControlPosition,
-  ) => {
-    geoAgentPosition = position;
-    if (!geoAgentControl) {
-      if (geoAgentActive) void mountGeoAgentControl(app);
-      return;
-    }
-    app.removeMapControl(geoAgentControl);
-    const added = app.addMapControl(geoAgentControl, geoAgentPosition);
-    if (!added) {
-      // removeMapControl already tore the tools (and their overlays) down;
-      // drop the now-stale sync wiring and store layers with them.
-      unwireGeoAgentStoreSync();
-      removeGeoAgentStoreLayers();
-      return false;
-    }
-    patchGeoAgentToolRunner(geoAgentControl);
-    setTimeout(() => geoAgentControl?.expand(), 0);
-    setTimeout(enhanceEarthEngineSignIn, 0);
+    if (geoAgentControl) unmountMapControlFromPanel(geoAgentControl);
+    app.closeRightPanel?.(PANEL_ID);
+    unregisterPanel?.();
+    unregisterPanel = null;
+    releaseGeoAgentControl();
   },
 };
 
-async function mountGeoAgentControl(app: GeoLibreAppAPI): Promise<void> {
-  const control = await loadGeoAgentControl();
-  if (!geoAgentActive) return;
-
-  const added = app.addMapControl(control, geoAgentPosition);
-  if (!added) {
-    if (geoAgentControl === control) geoAgentControl = null;
-    return;
+async function openGeoAgentPanel(
+  app: GeoLibreAppAPI,
+  activationGeneration: number,
+): Promise<boolean> {
+  let module: GeoAgentModule;
+  try {
+    module = await loadGeoAgentModule();
+  } catch (error) {
+    // The dynamic import failed (offline, or a chunk orphaned by a web
+    // redeploy). Clear the active flag and report the failure so the host can
+    // revert the Plugins menu rather than leaving GeoAgent stuck on "active"
+    // with no panel. Only clear the flag for the latest attempt so a stale
+    // failure does not deactivate a newer activation that is already in flight.
+    if (activationGeneration === geoAgentActivationGeneration) {
+      geoAgentActive = false;
+    }
+    // warn (not error): the stale-chunk path already records an actionable
+    // diagnostic when the project is dirty, and rollbackFailedActivation cleans
+    // up the active state, so this should not read as a fatal error.
+    console.warn("GeoAgent failed to load.", error);
+    return false;
   }
-  patchGeoAgentToolRunner(control);
-  setTimeout(() => geoAgentControl?.expand(), 0);
-  setTimeout(enhanceEarthEngineSignIn, 0);
-  preloadEarthEngineAuthLibrary();
+  // Ignore a continuation superseded by a later activate/deactivate cycle so it
+  // cannot open a stale panel on top of the current one.
+  if (!geoAgentActive || activationGeneration !== geoAgentActivationGeneration) {
+    return false;
+  }
+  if (!app.registerRightPanel || !app.openRightPanel) return false;
+
+  unregisterPanel?.();
+  unregisterPanel = app.registerRightPanel({
+    id: PANEL_ID,
+    title: pluginDisplayTitle(app, GEOAGENT_PLUGIN_ID, "GeoAgent"),
+    dock: "replace-style",
+    defaultWidth: 400,
+    deactivatePluginOnClose: true,
+    render: (container) => {
+      // Built per render rather than cached: the control bakes in the engine
+      // drawing the map when it is constructed and cannot be re-pointed, and a
+      // renderer swap re-activates the plugin and so re-renders the panel.
+      const control = new module.GeoAgentControl(getGeoAgentOptions(app));
+      // The map's own removal unmounts the control without closing the panel,
+      // and a swap to an engine that never mounts (Mapbox with no token) does
+      // not re-activate the plugin either; release the store sync and layer
+      // rows then too.
+      const release = () => {
+        if (geoAgentControl === control) releaseGeoAgentControl();
+      };
+      const unmount = mountMapControlInPanel(
+        app,
+        control,
+        container,
+        () => app.closeRightPanel?.(PANEL_ID),
+        release,
+      );
+      if (!unmount) return;
+      // The dock owns collapsing and closing; the control's own close button
+      // would otherwise hide the panel content inside an open dock.
+      control.collapse = () => {};
+      geoAgentControl = control;
+      patchGeoAgentToolRunner(control);
+      control.expand();
+      const stopSignInRelabel = enhanceEarthEngineSignIn(container, app);
+      preloadEarthEngineAuthLibrary();
+      return () => {
+        stopSignInRelabel();
+        // Unmounting runs the control's onRemove, which clears its overlays
+        // from the map; drop the matching store entries with them.
+        unmount();
+        release();
+      };
+    },
+  });
+  if (!app.openRightPanel(PANEL_ID)) {
+    unregisterPanel();
+    unregisterPanel = null;
+    geoAgentActive = false;
+    return false;
+  }
+  return true;
 }
 
-async function loadGeoAgentControl(): Promise<GeoAgentControl> {
-  if (geoAgentControl) return geoAgentControl;
+/** Drop the mounted control along with its store sync and Layers-panel rows. */
+function releaseGeoAgentControl(): void {
+  unwireGeoAgentStoreSync();
+  geoAgentControl = null;
+  removeGeoAgentStoreLayers();
+}
+
+/**
+ * Import the GeoAgent chunk, sharing one import across activations.
+ *
+ * @returns The `maplibre-gl-geoagent` module.
+ */
+function loadGeoAgentModule(): Promise<GeoAgentModule> {
   installEarthEngineFunctionInfoFallback();
-  geoAgentControlPromise ??= import("maplibre-gl-geoagent")
-    .then(({ GeoAgentControl }) => {
-      geoAgentControl ??= new GeoAgentControl(getGeoAgentOptions());
-      return geoAgentControl;
-    })
-    .finally(() => {
-      geoAgentControlPromise = null;
-    });
-  return geoAgentControlPromise;
+  geoAgentModulePromise ??= import("maplibre-gl-geoagent").catch((error: unknown) => {
+    // A rejected promise is cached like any other, so without this an import
+    // that failed once (offline, or a chunk orphaned by a redeploy) would keep
+    // rejecting every later activation until the page reloads. Forget it and
+    // the next activation retries — which is what the caller's catch, and the
+    // host-side rollback it drives, assume happens.
+    geoAgentModulePromise = null;
+    throw error;
+  });
+  return geoAgentModulePromise;
 }
 
-function getGeoAgentOptions(): GeoAgentControlOptions {
+const CESIUM_SYSTEM_PROMPT =
+  "The active map is a 3D Cesium globe. MapLibre-only setSky and custom WebGL layers are unavailable; standard GeoJSON, raster, GEE tile, image, cluster, choropleth, marker, popup, terrain, and camera tools work.";
+
+export function getGeoAgentOptions(app: GeoLibreAppAPI | null): GeoAgentControlOptions {
   return {
     ...GEOAGENT_OPTIONS,
-    position: geoAgentPosition,
+    mapEngine: geoAgentMapEngine(app),
+    ...(isCesiumGeoAgentHost(app) ? { customSystemPrompt: CESIUM_SYSTEM_PROMPT } : {}),
   };
 }
 
-function patchGeoAgentToolRunner(control: GeoAgentControl): void {
+export function patchGeoAgentToolRunner(control: GeoAgentControl): void {
   const tools = (control as unknown as GeoAgentControlInternals).tools;
   if (!tools?.runCommand || tools.__geolibreToolRunnerPatched === true) {
     return;
@@ -189,12 +265,16 @@ function patchGeoAgentToolRunner(control: GeoAgentControl): void {
           geoAgentEarthEngineFunctionInfo = captureEarthEngineFunctionInfo();
         }
       }
-      return await runCommand(command, args);
+      const result = await runCommand(command, args);
+      if (command === "set_layer_visibility" || command === "set_layer_opacity") {
+        syncGeoAgentCommandLayerState(command, recordArg(args));
+      }
+      return result;
     } finally {
       // Any command may add or remove overlays (including scripts run through
       // run_maplibre_script); mirror the registry into the store so the layer
       // panel stays in sync.
-      syncGeoAgentOverlaysToStore(tools.overlays);
+      syncGeoAgentOverlaysToStore(tools.overlays, tools.map);
     }
   };
   tools.__geolibreToolRunnerPatched = true;
@@ -202,7 +282,7 @@ function patchGeoAgentToolRunner(control: GeoAgentControl): void {
   wireGeoAgentStoreSync(tools);
   // The control recreates tools (with an empty overlay registry) on every
   // onAdd, so prune store entries left over from a previous tools instance.
-  syncGeoAgentOverlaysToStore(tools.overlays);
+  syncGeoAgentOverlaysToStore(tools.overlays, tools.map);
 }
 
 async function loadGeoAgentDatasetWithGeoLibreEarthEngine(
@@ -227,13 +307,14 @@ async function loadGeoAgentDatasetWithGeoLibreEarthEngine(
     accessToken = earthEngineAccessTokenOverride;
   }
 
+  // Loaded on first use: the package is about 1.7 MB and not needed at startup.
+  const { authenticateWithOAuth, renderEeLayer } = await import("maplibre-gl-earth-engine");
   clearEarthEngineFunctionInfo();
   await authenticateWithOAuth({
     accessToken: accessToken || undefined,
     oauthClientId,
     projectId,
-    tokenExpiresIn:
-      earthEngine.tokenExpiresIn ?? earthEngineTokenExpiresInOverride,
+    tokenExpiresIn: earthEngine.tokenExpiresIn ?? earthEngineTokenExpiresInOverride,
     tokenType: earthEngine.tokenType || earthEngineTokenTypeOverride,
   });
 
@@ -241,8 +322,7 @@ async function loadGeoAgentDatasetWithGeoLibreEarthEngine(
   tools.removeOverlay?.(layerName);
   clearEarthEngineFunctionInfo();
   const layerBaseId = geoAgentSlug(layerName);
-  const sourceId =
-    tools.uniqueSourceId?.(`${layerBaseId}-source`) ?? `${layerBaseId}-source`;
+  const sourceId = tools.uniqueSourceId?.(`${layerBaseId}-source`) ?? `${layerBaseId}-source`;
   const layerId = tools.uniqueLayerBaseId?.(layerBaseId, [""]) ?? layerBaseId;
   const result = await renderEeLayer(tools.map, assetId, vis, sourceId, layerId);
 
@@ -281,15 +361,11 @@ async function loadGeoAgentDatasetWithGeoLibreEarthEngine(
 
 function isEarthEngineToolCommand(command: string): boolean {
   return (
-    command === "initialize_earth_engine" ||
-    command.startsWith("gee_") ||
-    command.includes("_gee_")
+    command === "initialize_earth_engine" || command.startsWith("gee_") || command.includes("_gee_")
   );
 }
 
-function geoAgentEarthEngineOptions(): NonNullable<
-  GeoAgentControlOptions["earthEngine"]
-> {
+function geoAgentEarthEngineOptions(): NonNullable<GeoAgentControlOptions["earthEngine"]> {
   const control = geoAgentControl as unknown as GeoAgentControlInternals | null;
   return {
     ...GEOAGENT_OPTIONS.earthEngine,
@@ -311,15 +387,11 @@ function stringArg(args: Record<string, unknown>, key: string): string {
 function numberArg(args: Record<string, unknown>, key: string): number | undefined {
   const value = args[key];
   const numberValue =
-    typeof value === "number" || typeof value === "string"
-      ? Number(value)
-      : Number.NaN;
+    typeof value === "number" || typeof value === "string" ? Number(value) : Number.NaN;
   return Number.isFinite(numberValue) ? numberValue : undefined;
 }
 
-function geoAgentVisualizeOptions(
-  args: Record<string, unknown>,
-): VisualizeOptions {
+function geoAgentVisualizeOptions(args: Record<string, unknown>): VisualizeOptions {
   const vis: VisualizeOptions = {};
   const bands = stringArg(args, "bands") || stringArg(args, "band");
   const palette = stringArg(args, "palette");
@@ -350,17 +422,29 @@ function projectValue(envValue: unknown): string {
   return earthEngineProjectValue(envValue, STORAGE_PREFIX);
 }
 
-function enhanceEarthEngineSignIn(): void {
-  const details = document.querySelector<HTMLElement>(".geoagent-earth-engine");
-  const status = details?.querySelector<HTMLElement>(
-    ".geoagent-earth-engine-status",
-  );
-  const clientIdInput = details?.querySelector<HTMLInputElement>(
-    ".geoagent-ee-client-id",
-  );
-  const projectIdInput = details?.querySelector<HTMLInputElement>(
-    ".geoagent-ee-project-id",
-  );
+/**
+ * Add the Earth Engine Sign in button to GeoAgent's settings, labelled in the
+ * active language and re-labelled when the language changes.
+ *
+ * @param root - The panel container.
+ * @param app - The host API, for translation and locale changes.
+ * @returns A function that stops following the language.
+ */
+function enhanceEarthEngineSignIn(root: ParentNode, app: GeoLibreAppAPI): () => void {
+  const tr: PluginTranslate = createPluginTranslator(app, GEOAGENT_PLUGIN_ID);
+  const details = root.querySelector<HTMLElement>(".geoagent-earth-engine");
+  const status = details?.querySelector<HTMLElement>(".geoagent-earth-engine-status");
+  const clientIdInput = details?.querySelector<HTMLInputElement>(".geoagent-ee-client-id");
+  const projectIdInput = details?.querySelector<HTMLInputElement>(".geoagent-ee-project-id");
+  // The Apple App Store builds ship without the loopback OAuth listener that
+  // Earth Engine sign-in needs, so hide the whole section rather than render a
+  // Sign in button that can only throw. Everything inside it is Earth
+  // Engine-specific (status line, OAuth client id, project id), and this is the
+  // GeoAgent counterpart of the ProcessingMenu/TopToolbar gates.
+  if (details && !isEarthEngineAvailable()) {
+    details.hidden = true;
+    return () => {};
+  }
   if (
     !details ||
     !status ||
@@ -368,26 +452,23 @@ function enhanceEarthEngineSignIn(): void {
     !projectIdInput ||
     details.querySelector(".geolibre-ee-sign-in")
   ) {
-    return;
+    return () => {};
   }
 
   const button = document.createElement("button");
   button.className = "geolibre-ee-sign-in secondary";
   button.type = "button";
-  button.textContent = "Sign in";
+  button.textContent = tr("signIn", "Sign in");
   button.addEventListener("click", async () => {
     const oauthClientId = oauthClientIdValue(clientIdInput.value);
     clientIdInput.value = oauthClientId;
     button.disabled = true;
-    status.textContent = "Opening Google sign-in...";
+    status.textContent = tr("signInOpening", "Opening Google sign-in…");
     try {
       await authenticateEarthEngine(oauthClientId);
-      await applyEarthEngineAccessToken(
-        oauthClientId,
-        projectValue(projectIdInput.value),
-      );
+      await applyEarthEngineAccessToken(oauthClientId, projectValue(projectIdInput.value));
       void closeTauriOauthPopups();
-      status.textContent = "Earth Engine sign-in complete.";
+      status.textContent = tr("signInComplete", "Earth Engine sign-in complete.");
     } catch (error) {
       status.textContent = errorMessage(error);
     } finally {
@@ -396,6 +477,13 @@ function enhanceEarthEngineSignIn(): void {
   });
 
   status.insertAdjacentElement("beforebegin", button);
+  // The button is plain DOM built once per panel render, so a live language
+  // change would otherwise leave it in the previous language.
+  return (
+    app.onLocaleChange?.(() => {
+      button.textContent = tr("signIn", "Sign in");
+    }) ?? (() => {})
+  );
 }
 
 async function applyEarthEngineAccessToken(
@@ -428,17 +516,13 @@ async function earthEngineAccessToken(): Promise<string> {
   if (shouldUseTauriEarthEngineOAuth()) return "";
   installEarthEngineFunctionInfoFallback();
   const { default: earthEngine } = await import("@google/earthengine");
-  return (earthEngine.data?.getAuthToken?.() ?? "")
-    .replace(/^Bearer\s+/i, "")
-    .trim();
+  return (earthEngine.data?.getAuthToken?.() ?? "").replace(/^Bearer\s+/i, "").trim();
 }
 
 async function authenticateEarthEngine(oauthClientId: string): Promise<void> {
   const token = await authenticateEarthEngineForGeoLibre(oauthClientId);
   if (token?.accessToken) {
-    earthEngineAccessTokenOverride = token.accessToken
-      .replace(/^Bearer\s+/i, "")
-      .trim();
+    earthEngineAccessTokenOverride = token.accessToken.replace(/^Bearer\s+/i, "").trim();
     earthEngineTokenTypeOverride = token.tokenType || "Bearer";
     earthEngineTokenExpiresInOverride = token.expiresIn || 3600;
   }

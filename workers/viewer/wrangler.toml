@@ -2,9 +2,27 @@ name = "geolibre-viewer"
 main = "src/index.ts"
 compatibility_date = "2025-03-01"
 
-# Binds the custom domain on deploy. Because geolibre.app is managed in this
-# Cloudflare account, the DNS record and TLS certificate are provisioned
-# automatically on the first deploy.
+# viewer.geolibre.app is the original hostname and remains as a legacy alias.
+# web.geolibre.app is hosted directly by GitHub Pages; see
+# .github/workflows/web-deploy.yml in this repository.
 [[routes]]
 pattern = "viewer.geolibre.app"
 custom_domain = true
+
+[[ratelimits]]
+name = "VIEWER_RATE_LIMITER"
+namespace_id = "54704"
+
+[ratelimits.simple]
+limit = 2000
+period = 60
+
+[observability]
+enabled = true
+
+[observability.logs]
+head_sampling_rate = 0.05
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.01

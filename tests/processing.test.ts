@@ -6,6 +6,7 @@ import {
   countFeaturesAlgorithm,
   getAlgorithm,
   getVectorTool,
+  joinFieldOutputNames,
 } from "@geolibre/processing";
 import type { FeatureCollection } from "geojson";
 
@@ -50,6 +51,113 @@ describe("processing registry", () => {
     });
 
     assert.deepEqual(messages, ["Feature count: 2"]);
+  });
+
+  it("dissolves disconnected polygons into one feature per attribute value", () => {
+    const square = (x: number, group: string | number, name = `square-${x}`) => ({
+      type: "Feature" as const,
+      properties: { group, name },
+      geometry: {
+        type: "Polygon" as const,
+        coordinates: [
+          [
+            [x, 0],
+            [x + 1, 0],
+            [x + 1, 1],
+            [x, 1],
+            [x, 0],
+          ],
+        ],
+      },
+    });
+    const polygons: GeoLibreLayer = {
+      ...layer,
+      id: "polygons",
+      geojson: {
+        type: "FeatureCollection",
+        features: [square(0, 5), square(3, 5), square(6, "B")],
+      },
+    };
+    const messages: string[] = [];
+    let result: FeatureCollection | null = null;
+
+    getVectorTool("dissolve")!.run({
+      layers: [polygons],
+      parameters: { layer: "polygons", field: "group" },
+      log: (message) => messages.push(message),
+      addResultLayer: (_name, geojson) => {
+        result = geojson;
+      },
+    });
+
+    assert.equal(result!.features.length, 2);
+    const numericGroup = result!.features.find((feature) => feature.properties?.group === 5);
+    assert.equal(numericGroup?.properties?.group, 5);
+    assert.equal(numericGroup?.geometry.type, "MultiPolygon");
+    // Merged groups keep the first source feature's other attributes, matching
+    // the sidecar's GeoPandas dissolve.
+    assert.equal(numericGroup?.properties?.name, "square-0");
+    const connectedGroup = result!.features.find((feature) => feature.properties?.group === "B");
+    assert.equal(connectedGroup?.properties?.name, "square-6");
+    assert.deepEqual(messages, ["Dissolved 3 polygon(s) into 2 feature(s)"]);
+  });
+
+  it("dissolves all disconnected polygons into one feature without a field", () => {
+    const polygons: GeoLibreLayer = {
+      ...layer,
+      id: "polygons",
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            properties: { name: "first" },
+            geometry: {
+              type: "Polygon",
+              coordinates: [
+                [
+                  [0, 0],
+                  [1, 0],
+                  [1, 1],
+                  [0, 1],
+                  [0, 0],
+                ],
+              ],
+            },
+          },
+          {
+            type: "Feature",
+            properties: { name: "second" },
+            geometry: {
+              type: "Polygon",
+              coordinates: [
+                [
+                  [3, 0],
+                  [4, 0],
+                  [4, 1],
+                  [3, 1],
+                  [3, 0],
+                ],
+              ],
+            },
+          },
+        ],
+      },
+    };
+    let result: FeatureCollection | null = null;
+
+    getVectorTool("dissolve")!.run({
+      layers: [polygons],
+      parameters: { layer: "polygons" },
+      log: () => {},
+      addResultLayer: (_name, geojson) => {
+        result = geojson;
+      },
+    });
+
+    assert.equal(result!.features.length, 1);
+    assert.equal(result!.features[0].geometry.type, "MultiPolygon");
+    assert.equal(result!.features[0].properties?.name, "first");
   });
 
   it("spatially joins zone attributes onto points", () => {
@@ -128,9 +236,7 @@ describe("processing registry", () => {
       },
     });
     assert.equal(left!.features.length, 2);
-    const outside = left!.features.find(
-      (f) => f.properties?.name === "outside",
-    );
+    const outside = left!.features.find((f) => f.properties?.name === "outside");
     // Unmatched left-join rows null-fill the join columns (consistent schema,
     // mirrors the sidecar), so `region` is present and null rather than absent.
     assert.equal(outside?.properties?.region, null);
@@ -244,6 +350,226 @@ describe("processing registry", () => {
     assert.ok(logs.some((m) => m.includes("unknown predicate")));
   });
 
+  it("spatial join renames join fields that clash with input fields only by case", () => {
+    // world_countries carries NAME and world_places carries name. DuckDB column
+    // names are case-insensitive, so keeping both broke every SQL workspace
+    // query once the join output was registered (issue #3514).
+    const square = {
+      type: "Polygon" as const,
+      coordinates: [
+        [
+          [0, 0],
+          [0, 10],
+          [10, 10],
+          [10, 0],
+          [0, 0],
+        ],
+      ],
+    };
+    const countries: GeoLibreLayer = {
+      ...layer,
+      id: "countries",
+      name: "Countries",
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          { type: "Feature", properties: { NAME: "Atlantis" }, geometry: square },
+          {
+            type: "Feature",
+            properties: { NAME: "Lemuria" },
+            geometry: {
+              ...square,
+              coordinates: [square.coordinates[0].map(([x, y]) => [x + 20, y])],
+            },
+          },
+        ],
+      },
+    };
+    const places: GeoLibreLayer = {
+      ...layer,
+      id: "places",
+      name: "Places",
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            properties: { name: "Capital" },
+            geometry: { type: "Point", coordinates: [5, 5] },
+          },
+        ],
+      },
+    };
+    const tool = getVectorTool("spatial-join");
+    assert.ok(tool);
+    let out: FeatureCollection | null = null;
+    tool.run({
+      layers: [countries, places],
+      parameters: { layer: "countries", overlay: "places", predicate: "contains", how: "left" },
+      log: () => {},
+      addResultLayer: (_name, geojson) => {
+        out = geojson;
+      },
+    });
+    const props = out!.features.map((f) => f.properties);
+    assert.deepEqual(props, [
+      { NAME: "Atlantis", name_right: "Capital" },
+      // The unmatched row null-fills the renamed column, not the original name.
+      { NAME: "Lemuria", name_right: null },
+    ]);
+  });
+
+  it("attribute join renames brought-over fields that clash only by case", () => {
+    const target: GeoLibreLayer = {
+      ...layer,
+      id: "target",
+      name: "Target",
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          { type: "Feature", properties: { id: 1, NAME: "A" }, geometry: null as never },
+          { type: "Feature", properties: { id: 2, NAME: "B" }, geometry: null as never },
+        ],
+      },
+    };
+    const table: GeoLibreLayer = {
+      ...layer,
+      id: "table",
+      name: "Table",
+      geojson: {
+        type: "FeatureCollection",
+        features: [{ type: "Feature", properties: { id: 1, name: "a" }, geometry: null as never }],
+      },
+    };
+    const tool = getVectorTool("attribute-join");
+    assert.ok(tool);
+    let out: FeatureCollection | null = null;
+    tool.run({
+      layers: [target, table],
+      parameters: { layer: "target", overlay: "table", target_field: "id", join_field: "id" },
+      log: () => {},
+      addResultLayer: (_name, geojson) => {
+        out = geojson;
+      },
+    });
+    assert.deepEqual(
+      out!.features.map((f) => f.properties),
+      [
+        { name_right: "a", id: 1, NAME: "A" },
+        { name_right: null, id: 2, NAME: "B" },
+      ],
+    );
+  });
+
+  it("spatial join keeps a __proto__ property from the join layer", () => {
+    const square = {
+      type: "Polygon" as const,
+      coordinates: [
+        [
+          [0, 0],
+          [0, 10],
+          [10, 10],
+          [10, 0],
+          [0, 0],
+        ],
+      ],
+    };
+    const zones: GeoLibreLayer = {
+      ...layer,
+      id: "zones",
+      name: "Zones",
+      geojson: {
+        type: "FeatureCollection",
+        features: [{ type: "Feature", properties: { zone: "z" }, geometry: square }],
+      },
+    };
+    const pts: GeoLibreLayer = {
+      ...layer,
+      id: "pts",
+      name: "Pts",
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            properties: JSON.parse('{"__proto__":"keep"}'),
+            geometry: { type: "Point", coordinates: [5, 5] },
+          },
+        ],
+      },
+    };
+    const tool = getVectorTool("spatial-join");
+    assert.ok(tool);
+    let out: FeatureCollection | null = null;
+    tool.run({
+      layers: [zones, pts],
+      parameters: { layer: "zones", overlay: "pts", predicate: "contains" },
+      log: () => {},
+      addResultLayer: (_name, geojson) => {
+        out = geojson;
+      },
+    });
+    const props = out!.features[0].properties!;
+    assert.ok(Object.hasOwn(props, "__proto__"));
+    assert.equal(Object.getOwnPropertyDescriptor(props, "__proto__")?.value, "keep");
+  });
+
+  it("attribute join gives null for a __proto__ field a matched row lacks", () => {
+    const target: GeoLibreLayer = {
+      ...layer,
+      id: "target",
+      name: "Target",
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          { type: "Feature", properties: { id: 1 }, geometry: null as never },
+          { type: "Feature", properties: { id: 2 }, geometry: null as never },
+        ],
+      },
+    };
+    const table: GeoLibreLayer = {
+      ...layer,
+      id: "table",
+      name: "Table",
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            properties: JSON.parse('{"id":1,"__proto__":"keep"}'),
+            geometry: null as never,
+          },
+          { type: "Feature", properties: { id: 2 }, geometry: null as never },
+        ],
+      },
+    };
+    const tool = getVectorTool("attribute-join");
+    assert.ok(tool);
+    let out: FeatureCollection | null = null;
+    tool.run({
+      layers: [target, table],
+      parameters: { layer: "target", overlay: "table", target_field: "id", join_field: "id" },
+      log: () => {},
+      addResultLayer: (_name, geojson) => {
+        out = geojson;
+      },
+    });
+    const [first, second] = out!.features.map((f) => f.properties!);
+    assert.equal(Object.getOwnPropertyDescriptor(first, "__proto__")?.value, "keep");
+    // The second row has no own __proto__, so the field is null, not Object.prototype.
+    assert.equal(Object.getOwnPropertyDescriptor(second, "__proto__")?.value, null);
+  });
+
+  it("joinFieldOutputNames keeps exact matches and suffixes case-only clashes", () => {
+    const names = joinFieldOutputNames(["NAME", "name_right", "id"], ["name", "id", "Id", "pop"]);
+    assert.deepEqual(Object.fromEntries(names), {
+      name: "name_right_2",
+      id: "id",
+      Id: "Id_right",
+      pop: "pop",
+    });
+  });
+
   it("attribute-joins a table's fields onto features by a key", () => {
     const tool = getVectorTool("attribute-join");
     assert.ok(tool);
@@ -353,9 +679,7 @@ describe("processing registry", () => {
       },
     });
     assert.equal(inner!.features.length, 2);
-    const innerBarbour = inner!.features.find(
-      (f) => f.properties?.GEOID === 1003,
-    );
+    const innerBarbour = inner!.features.find((f) => f.properties?.GEOID === 1003);
     assert.equal(innerBarbour?.properties?.pop, 200);
     // Only "pop" was requested, so "label" is not brought over.
     assert.equal("label" in (innerBarbour?.properties ?? {}), false);
@@ -379,9 +703,7 @@ describe("processing registry", () => {
         blankFields = geojson;
       },
     });
-    const blankAutauga = blankFields!.features.find(
-      (f) => f.properties?.GEOID === "01001",
-    );
+    const blankAutauga = blankFields!.features.find((f) => f.properties?.GEOID === "01001");
     assert.equal(blankAutauga?.properties?.pop, 100);
     assert.equal(blankAutauga?.properties?.label, "Autauga");
   });
@@ -435,62 +757,35 @@ describe("processing registry", () => {
       fc.features.map((f) => f.properties?.name as string | undefined).sort();
 
     // Numeric comparison: pop > 15 → only beta.
-    assert.deepEqual(names(run({ field: "pop", operator: "gt", value: "15" })), [
-      "beta",
-    ]);
+    assert.deepEqual(names(run({ field: "pop", operator: "gt", value: "15" })), ["beta"]);
     // String equals.
-    assert.deepEqual(
-      names(run({ field: "name", operator: "eq", value: "alpha" })),
-      ["alpha"],
-    );
+    assert.deepEqual(names(run({ field: "name", operator: "eq", value: "alpha" })), ["alpha"]);
     // Case-insensitive contains.
-    assert.deepEqual(
-      names(run({ field: "name", operator: "contains", value: "ET" })),
-      ["beta"],
-    );
+    assert.deepEqual(names(run({ field: "name", operator: "contains", value: "ET" })), ["beta"]);
     // is-null matches both an explicit null (gamma) and a missing key (delta).
-    assert.deepEqual(names(run({ field: "pop", operator: "is-null" })), [
+    assert.deepEqual(names(run({ field: "pop", operator: "is-null" })), ["delta", "gamma"]);
+    // is-not-null is the inverse: only the features with a real pop value.
+    assert.deepEqual(names(run({ field: "pop", operator: "is-not-null" })), ["alpha", "beta"]);
+    // starts-with is case-insensitive.
+    assert.deepEqual(names(run({ field: "name", operator: "starts-with", value: "AL" })), [
+      "alpha",
+    ]);
+    // neq excludes the matched value (nulls/missing never compare equal).
+    assert.deepEqual(names(run({ field: "name", operator: "neq", value: "alpha" })), [
+      "beta",
       "delta",
       "gamma",
     ]);
-    // is-not-null is the inverse: only the features with a real pop value.
-    assert.deepEqual(names(run({ field: "pop", operator: "is-not-null" })), [
-      "alpha",
-      "beta",
-    ]);
-    // starts-with is case-insensitive.
-    assert.deepEqual(
-      names(run({ field: "name", operator: "starts-with", value: "AL" })),
-      ["alpha"],
-    );
-    // neq excludes the matched value (nulls/missing never compare equal).
-    assert.deepEqual(
-      names(run({ field: "name", operator: "neq", value: "alpha" })),
-      ["beta", "delta", "gamma"],
-    );
     // SQL-like: neq on a numeric field excludes the null (gamma) and missing
     // (delta) rows, not just the equal one.
-    assert.deepEqual(
-      names(run({ field: "pop", operator: "neq", value: "10" })),
-      ["beta"],
-    );
+    assert.deepEqual(names(run({ field: "pop", operator: "neq", value: "10" })), ["beta"]);
     // gte / lte boundary checks.
-    assert.deepEqual(names(run({ field: "pop", operator: "gte", value: "20" })), [
-      "beta",
-    ]);
-    assert.deepEqual(names(run({ field: "pop", operator: "lte", value: "10" })), [
-      "alpha",
-    ]);
+    assert.deepEqual(names(run({ field: "pop", operator: "gte", value: "20" })), ["beta"]);
+    assert.deepEqual(names(run({ field: "pop", operator: "lte", value: "10" })), ["alpha"]);
     // A field absent from every feature is schemaless all-empty, not an error:
     // eq matches nothing, is-null matches every feature.
-    assert.equal(
-      run({ field: "missing", operator: "eq", value: "x" }).features.length,
-      0,
-    );
-    assert.equal(
-      run({ field: "missing", operator: "is-null" }).features.length,
-      4,
-    );
+    assert.equal(run({ field: "missing", operator: "eq", value: "x" }).features.length, 0);
+    assert.equal(run({ field: "missing", operator: "is-null" }).features.length, 4);
 
     // A hex-looking string compares as text, not coerced to a number — matching
     // Python's float(), which rejects "0x10" (so the engines stay in sync).
@@ -523,6 +818,59 @@ describe("processing registry", () => {
     };
     assert.equal(runHex({ operator: "eq", value: "16" }), 0);
     assert.equal(runHex({ operator: "eq", value: "0x10" }), 1);
+  });
+
+  it("extracts a random subset of features", () => {
+    const tool = getVectorTool("random-extract");
+    assert.ok(tool);
+    // 10 features with distinct, ordered ids so we can check membership + order.
+    const many: GeoLibreLayer = {
+      ...layer,
+      id: "many",
+      name: "Many",
+      geojson: {
+        type: "FeatureCollection",
+        features: Array.from({ length: 10 }, (_, i) => ({
+          type: "Feature" as const,
+          properties: { idx: i },
+          geometry: { type: "Point" as const, coordinates: [i, 0] },
+        })),
+      },
+    };
+    const run = (parameters: Record<string, unknown>): FeatureCollection => {
+      let out: FeatureCollection = { type: "FeatureCollection", features: [] };
+      tool.run({
+        layers: [many],
+        parameters: { layer: "many", ...parameters },
+        log: () => {},
+        addResultLayer: (_n, g) => {
+          out = g;
+        },
+      });
+      return out;
+    };
+
+    // By count: exactly N features, all drawn from the input, no duplicates,
+    // and the input's feature order is preserved in the output.
+    const byCount = run({ method: "count", count: 3 });
+    assert.equal(byCount.features.length, 3);
+    const idxs = byCount.features.map((f) => f.properties?.idx as number);
+    assert.ok(idxs.every((i) => i >= 0 && i < 10));
+    assert.equal(new Set(idxs).size, 3);
+    assert.deepEqual(
+      idxs,
+      [...idxs].sort((a, b) => a - b),
+    );
+
+    // By percentage: 40% of 10 → 4 features.
+    assert.equal(run({ method: "percentage", percentage: 40 }).features.length, 4);
+    // 0% (and a count of 0) select nothing.
+    assert.equal(run({ method: "percentage", percentage: 0 }).features.length, 0);
+    assert.equal(run({ method: "count", count: 0 }).features.length, 0);
+    // A count larger than the input is clamped to every feature, not an error.
+    assert.equal(run({ method: "count", count: 999 }).features.length, 10);
+    // Likewise a percentage above 100 clamps to the full input.
+    assert.equal(run({ method: "percentage", percentage: 150 }).features.length, 10);
   });
 
   it("selects features by location, including disjoint", () => {
@@ -558,10 +906,7 @@ describe("processing registry", () => {
     const overlap = square("overlap", 0.5); // intersects a
     const far = square("far", 10); // disjoint from a
     // A large square that fully contains `a`, and a tiny one fully inside it.
-    const bigPoly = (
-      id: string,
-      coords: number[][],
-    ): GeoLibreLayer => ({
+    const bigPoly = (id: string, coords: number[][]): GeoLibreLayer => ({
       ...layer,
       id,
       name: id,
@@ -591,10 +936,7 @@ describe("processing registry", () => {
       [0.2, 0.2],
     ]);
 
-    const run = (
-      filter: GeoLibreLayer,
-      predicate: string,
-    ): FeatureCollection => {
+    const run = (filter: GeoLibreLayer, predicate: string): FeatureCollection => {
       let out: FeatureCollection = { type: "FeatureCollection", features: [] };
       tool.run({
         layers: [a, filter],
@@ -725,11 +1067,7 @@ describe("processing registry", () => {
       name: "Parcels",
       geojson: {
         type: "FeatureCollection",
-        features: [
-          cell("north", 10, 0),
-          cell("north", 30, 1),
-          cell("south", 5, 5),
-        ],
+        features: [cell("north", 10, 0), cell("north", 30, 1), cell("south", 5, 5)],
       },
     };
     const run = (parameters: Record<string, unknown>): FeatureCollection => {
@@ -850,7 +1188,7 @@ describe("processing registry", () => {
         ],
       },
     };
-    let allNullOut: FeatureCollection | null = null;
+    let allNullOut = null as FeatureCollection | null;
     const allNullLogs: string[] = [];
     tool.run({
       layers: [allNull],
@@ -866,23 +1204,41 @@ describe("processing registry", () => {
     assert.ok(!allNullLogs.some((m) => m.includes("requires polygon")));
   });
 
-  it("reproject defers to the Python engine on the client", () => {
+  it("reproject runs natively on the client via proj4", async () => {
     const tool = getVectorTool("reproject");
     assert.ok(tool);
     const messages: string[] = [];
-    let produced = false;
-    tool.run({
-      layers: [layer],
-      parameters: { layer: "layer-a", source_crs: "EPSG:3857" },
+    let produced: FeatureCollection | null = null;
+    const mercLayer: GeoLibreLayer = {
+      ...layer,
+      id: "layer-merc",
+      name: "Mercator Points",
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            properties: { id: 1 },
+            geometry: { type: "Point", coordinates: [-8800000, 4200000] },
+          },
+        ],
+      },
+    };
+    await tool.run({
+      layers: [mercLayer],
+      parameters: { layer: "layer-merc", source_crs: "EPSG:3857" },
       log: (m) => messages.push(m),
-      addResultLayer: () => {
-        produced = true;
+      addResultLayer: (_name, fc) => {
+        produced = fc;
       },
     });
-    // The client engine cannot reproject; it points the user at Sidecar/Pyodide
-    // and produces no layer.
-    assert.equal(produced, false);
-    assert.ok(messages.some((m) => m.includes("Python engine")));
+    assert.ok(produced, `Expected reprojected layer, logs: ${messages.join("; ")}`);
+    const pt = (produced as FeatureCollection).features[0]?.geometry;
+    assert.equal(pt?.type, "Point");
+    if (pt?.type === "Point") {
+      assert.ok(Math.abs(pt.coordinates[0] - -79.05174500251788) < 1e-6);
+      assert.ok(Math.abs(pt.coordinates[1] - 35.26535092860737) < 1e-6);
+    }
   });
 
   it("smooths polygon corners with Chaikin's algorithm", () => {
@@ -914,7 +1270,7 @@ describe("processing registry", () => {
         ],
       },
     };
-    let out: FeatureCollection | null = null;
+    let out = null as FeatureCollection | null;
     tool.run({
       layers: [square],
       parameters: { layer: "square", iterations: 1 },
@@ -924,8 +1280,7 @@ describe("processing registry", () => {
       },
     });
     assert.ok(out);
-    const ring = (out!.features[0].geometry as { coordinates: number[][][] })
-      .coordinates[0];
+    const ring = (out!.features[0].geometry as { coordinates: number[][][] }).coordinates[0];
     // One Chaikin pass on a 4-vertex closed ring yields 8 cut points + the
     // closing vertex, and stays a closed ring (more vertices than the input).
     assert.equal(ring.length, 9);
@@ -963,7 +1318,7 @@ describe("processing registry", () => {
         ],
       },
     };
-    let malformedOut: FeatureCollection | null = null;
+    let malformedOut = null as FeatureCollection | null;
     assert.doesNotThrow(() =>
       tool.run({
         layers: [malformed],
@@ -976,8 +1331,7 @@ describe("processing registry", () => {
     );
     assert.ok(malformedOut);
     assert.deepEqual(
-      (malformedOut!.features[0].geometry as { coordinates: number[][][] })
-        .coordinates,
+      (malformedOut!.features[0].geometry as { coordinates: number[][][] }).coordinates,
       [[]],
     );
 
@@ -1011,9 +1365,7 @@ describe("processing registry", () => {
         line3dOut = g;
       },
     });
-    const coords3d = (
-      line3dOut!.features[0].geometry as { coordinates: number[][] }
-    ).coordinates;
+    const coords3d = (line3dOut!.features[0].geometry as { coordinates: number[][] }).coordinates;
     // Endpoints kept; the 1/4 cut point interpolates Z: 100*0.75 + 200*0.25 = 125.
     assert.ok(coords3d.every((c) => c.length === 3));
     assert.deepEqual(coords3d[1], [0, 2.5, 125]);
@@ -1179,8 +1531,7 @@ describe("processing registry", () => {
     assert.ok(cells.features.length > 0);
     assert.ok(
       cells.features.every(
-        (f) =>
-          f.geometry.type === "Polygon" || f.geometry.type === "MultiPolygon",
+        (f) => f.geometry.type === "Polygon" || f.geometry.type === "MultiPolygon",
       ),
     );
     const triangles = run("delaunay");
@@ -1238,7 +1589,7 @@ describe("processing registry", () => {
     // same axis-aligned input...
     const runCollinear = (
       type: string,
-      feats: typeof points.geojson.features,
+      feats: NonNullable<typeof points.geojson>["features"],
     ): string[] => {
       const out: string[] = [];
       let made = false;
@@ -1267,9 +1618,7 @@ describe("processing registry", () => {
     // ...and diagonally collinear points (non-zero-area bbox) are caught by the
     // empty-result guard rather than silently producing nothing.
     assert.ok(
-      runCollinear("delaunay", [pt(0, 0), pt(1, 1), pt(2, 2)]).some((m) =>
-        m.includes("collinear"),
-      ),
+      runCollinear("delaunay", [pt(0, 0), pt(1, 1), pt(2, 2)]).some((m) => m.includes("collinear")),
     );
   });
 
@@ -1288,5 +1637,274 @@ describe("processing registry", () => {
 
     assert.deepEqual(messages, ["Bounds: [-78.000000, 35.000000, -77.000000, 36.000000]"]);
     assert.deepEqual(fittedBounds, [-78, 35, -77, 36]);
+  });
+
+  it("fits the horizontal extent of a layer whose bbox carries elevation", () => {
+    // A collection's own `bbox` member is returned verbatim, and RFC 7946 §5
+    // lets it hold six values. Read as four, the altitude would stand in for a
+    // longitude and the east edge for a latitude.
+    const messages: string[] = [];
+    let fittedBounds: [number, number, number, number] | null = null;
+
+    calculateBoundsAlgorithm.run({
+      layers: [
+        {
+          ...layer,
+          geojson: { ...(layer.geojson as FeatureCollection), bbox: [-78, 35, 0, -77, 36, 1200] },
+        },
+      ],
+      parameters: { layer: "layer-a" },
+      log: (message) => messages.push(message),
+      fitBounds: (bounds) => {
+        fittedBounds = bounds;
+      },
+    });
+
+    assert.deepEqual(messages, ["Bounds: [-78.000000, 35.000000, -77.000000, 36.000000]"]);
+    assert.deepEqual(fittedBounds, [-78, 35, -77, 36]);
+  });
+});
+
+describe("summarize within", () => {
+  const rect = (
+    west: number,
+    south: number,
+    east: number,
+    north: number,
+    properties: Record<string, unknown> = {},
+  ) => ({
+    type: "Feature" as const,
+    properties,
+    geometry: {
+      type: "Polygon" as const,
+      coordinates: [
+        [
+          [west, south],
+          [east, south],
+          [east, north],
+          [west, north],
+          [west, south],
+        ],
+      ],
+    },
+  });
+  const pt = (lon: number, lat: number, properties: Record<string, unknown> = {}) => ({
+    type: "Feature" as const,
+    properties,
+    geometry: { type: "Point" as const, coordinates: [lon, lat] },
+  });
+  const asLayer = (id: string, features: FeatureCollection["features"]): GeoLibreLayer => ({
+    ...layer,
+    id,
+    name: id,
+    geojson: { type: "FeatureCollection", features },
+  });
+  const run = (layers: GeoLibreLayer[], parameters: Record<string, unknown>) => {
+    const tool = getVectorTool("summarize-within");
+    assert.ok(tool);
+    const logs: string[] = [];
+    let result: FeatureCollection | null = null;
+    tool.run({
+      layers,
+      parameters,
+      log: (message) => logs.push(message),
+      addResultLayer: (_name, geojson) => {
+        result = geojson;
+      },
+    });
+    return { logs, result: result as FeatureCollection | null };
+  };
+
+  const tracts = asLayer("tracts", [
+    rect(0, 0, 2, 2, { name: "west" }),
+    rect(2, 0, 4, 2, { name: "east" }),
+    rect(10, 10, 11, 11, { name: "empty" }),
+  ]);
+
+  it("counts points per polygon and reduces a numeric field", () => {
+    const permits = asLayer("permits", [
+      pt(0.5, 0.5, { cost: 100 }),
+      pt(1.5, 1.5, { cost: "300" }),
+      pt(1, 1, { cost: "n/a" }),
+      pt(3, 1, { cost: 50 }),
+      pt(20, 20, { cost: 999 }),
+    ]);
+    const { result } = run([tracts, permits], {
+      layer: "tracts",
+      overlay: "permits",
+      field: "cost",
+    });
+    const byName = new Map(result!.features.map((f) => [f.properties?.name, f.properties]));
+    assert.equal(result!.features.length, 3);
+    // The text value still counts as a feature but is skipped by the stats.
+    assert.deepEqual(
+      { ...byName.get("west") },
+      {
+        name: "west",
+        count: 3,
+        sum_cost: 400,
+        mean_cost: 200,
+        min_cost: 100,
+        max_cost: 300,
+      },
+    );
+    assert.equal(byName.get("east")?.count, 1);
+    assert.equal(byName.get("east")?.sum_cost, 50);
+    // An empty polygon sums to 0 and has no mean, like Aggregate by attribute.
+    assert.equal(byName.get("empty")?.count, 0);
+    assert.equal(byName.get("empty")?.sum_cost, 0);
+    assert.equal(byName.get("empty")?.mean_cost, null);
+    // A point layer adds no coverage columns.
+    assert.equal("overlap_pct" in byName.get("west")!, false);
+  });
+
+  it("measures polygon coverage without double-counting or edge neighbours", () => {
+    const flood = asLayer("flood", [
+      // Two overlapping zones that both cover the western half of "west".
+      rect(0, 0, 1, 2, { zone: "AE" }),
+      rect(0, 0, 1, 2, { zone: "X" }),
+      // Touches "west" only along its edge at lon 2, and covers all of "east".
+      rect(2, 0, 4, 2, { zone: "A" }),
+    ]);
+    const { result } = run([tracts, flood], { layer: "tracts", overlay: "flood" });
+    const byName = new Map(result!.features.map((f) => [f.properties?.name, f.properties]));
+    const west = byName.get("west")!;
+    assert.equal(west.count, 2);
+    assert.equal(west.overlap_pct, 50);
+    // The covered half is 1° × 2° at the equator: about 24,780 km² on the WGS 84 sphere.
+    assert.ok(Math.abs((west.overlap_km2 as number) - 24780) < 250);
+    const east = byName.get("east")!;
+    assert.equal(east.count, 1);
+    assert.equal(east.overlap_pct, 100);
+    assert.equal(byName.get("empty")?.overlap_pct, 0);
+  });
+
+  it("drops slivers below the minimum overlap", () => {
+    const zones = asLayer("zones", [
+      rect(0, 0, 1, 2, { zone: "big" }),
+      // 1% of "west": a digitizing sliver along its western edge.
+      rect(-1, 0, 0.02, 2, { zone: "sliver" }),
+    ]);
+    const all = run([tracts, zones], { layer: "tracts", overlay: "zones" });
+    assert.equal(all.result!.features[0].properties?.count, 2);
+    const trimmed = run([tracts, zones], {
+      layer: "tracts",
+      overlay: "zones",
+      min_overlap_pct: 5,
+    });
+    const west = trimmed.result!.features[0].properties!;
+    assert.equal(west.count, 1);
+    assert.equal(west.overlap_pct, 50);
+    assert.ok(trimmed.logs.some((line) => line.includes("ignored 1 overlap")));
+  });
+
+  it("validates inputs and warns before replacing fields", () => {
+    const pts = asLayer("pts", [pt(1, 1, { count: 7 })]);
+    const noPolygons = run([pts, pts], { layer: "pts", overlay: "pts" });
+    assert.equal(noPolygons.result, null);
+    assert.ok(noPolygons.logs.some((line) => line.includes("no polygon features")));
+
+    const badPct = run([tracts, pts], { layer: "tracts", overlay: "pts", min_overlap_pct: 150 });
+    assert.equal(badPct.result, null);
+
+    const missing = run([tracts], { layer: "tracts", overlay: "nope" });
+    assert.equal(missing.result, null);
+
+    const clash = asLayer("clash", [rect(0, 0, 2, 2, { count: "old" })]);
+    const replaced = run([clash, pts], { layer: "clash", overlay: "pts" });
+    assert.equal(replaced.result!.features[0].properties?.count, 1);
+    assert.ok(replaced.logs.some((line) => line.includes("replacing the existing field(s) count")));
+  });
+
+  it("ignores stale bbox members from the source file", () => {
+    // Both stored boxes are far from the real geometry. Trusted, they would
+    // fail the overlap test and hide the match.
+    const tract: FeatureCollection["features"][number] = {
+      ...rect(10, 10, 12, 12, { name: "stale" }),
+      bbox: [50, 50, 51, 51],
+    };
+    const point: FeatureCollection["features"][number] = {
+      ...pt(11, 11),
+      bbox: [-50, -50, -50, -50],
+    };
+    const { result } = run([asLayer("z", [tract]), asLayer("p", [point])], {
+      layer: "z",
+      overlay: "p",
+    });
+    assert.equal(result!.features[0].properties?.count, 1);
+  });
+
+  it("reports polygon pairs it could not intersect", () => {
+    const broken: FeatureCollection["features"][number] = {
+      ...rect(0, 0, 1, 1, { zone: "bad" }),
+      // Two Turf behaviours make this reach the failure path:
+      // 1. @turf/bbox ignores the empty position and still returns [0, 0, 1, 1],
+      //    so the pair passes the bbox pre-filter instead of being dropped there.
+      // 2. polygon-clipping's input validation then rejects the ring ("not a valid
+      //    Polygon or MultiPolygon"), so intersect throws.
+      // If an upgrade changes the first, the pair never reaches the clip and this
+      // fails without the tool being wrong.
+      geometry: {
+        type: "Polygon" as const,
+        coordinates: [[[0, 0], [] as unknown as [number, number], [1, 1], [0, 0]]],
+      },
+    };
+    const { logs } = run([tracts, asLayer("broken", [broken])], {
+      layer: "tracts",
+      overlay: "broken",
+    });
+    assert.ok(logs.some((line) => line.includes("skipped 1 polygon pair(s)")));
+  });
+
+  it("skips features with a geometry type Turf cannot read", () => {
+    // Turf's bbox throws "Unknown Geometry Type" on this; it used to abort the run.
+    const bogus = {
+      type: "Feature",
+      properties: {},
+      geometry: { type: "Bogus", coordinates: [1, 1] },
+    } as unknown as FeatureCollection["features"][number];
+    const { result, logs } = run([tracts, asLayer("odd", [pt(1, 1), bogus])], {
+      layer: "tracts",
+      overlay: "odd",
+    });
+    assert.equal(result!.features[0].properties?.count, 1);
+    assert.ok(logs.some((line) => line.includes("skipped 1 feature(s)")));
+  });
+
+  it("warns when both inputs are the same layer", () => {
+    const { result, logs } = run([tracts], { layer: "tracts", overlay: "tracts" });
+    assert.ok(result);
+    assert.ok(logs.some((line) => line.includes("both inputs are the same layer")));
+  });
+
+  it("notes non-polygon features it leaves out of the result", () => {
+    const mixed = asLayer("mixed", [rect(0, 0, 2, 2, { name: "a" }), pt(5, 5), pt(6, 6)]);
+    const { result, logs } = run([mixed, asLayer("p", [pt(1, 1)])], {
+      layer: "mixed",
+      overlay: "p",
+    });
+    assert.equal(result!.features.length, 1);
+    assert.ok(logs.some((line) => line.includes("2 non-polygon feature(s)")));
+  });
+
+  it("warns when the layer to summarize is empty", () => {
+    const { result, logs } = run([tracts, asLayer("none", [])], {
+      layer: "tracts",
+      overlay: "none",
+    });
+    assert.deepEqual(
+      result!.features.map((f) => f.properties?.count),
+      [0, 0, 0],
+    );
+    assert.ok(logs.some((line) => line.includes("has no features")));
+  });
+
+  it("warns when no feature in the layer to summarize has the chosen field", () => {
+    const { logs } = run([tracts, asLayer("costs", [pt(1, 1, { cost: 5 })])], {
+      layer: "tracts",
+      overlay: "costs",
+      field: "cots",
+    });
+    assert.ok(logs.some((line) => line.includes('has a field "cots"')));
   });
 });

@@ -1,67 +1,96 @@
-import area from "@turf/area";
 import bbox from "@turf/bbox";
 import centroid from "@turf/centroid";
 import { featureCollection, polygon as turfPolygon } from "@turf/helpers";
-import type { Feature, FeatureCollection, Geometry } from "geojson";
+import type { Feature, FeatureCollection, Geometry, MultiPolygon, Polygon } from "geojson";
 import type { GeoLibreLayer } from "@geolibre/core";
-import type { ProcessingAlgorithm, ProcessingContext } from "./types";
+import {
+  centralAngle,
+  geodesicDistance,
+  geodesicRadiusBounds,
+  isLonLat,
+  latLonBoxArea,
+  withinGeodesicDistance,
+} from "@geolibre/core/geodesic";
+import {
+  getActiveEllipsoid,
+  getActiveMeanRadiusMeters,
+  horizontalBbox,
+} from "@geolibre/core/worker-safe";
+import type {
+  FieldDirection,
+  FieldNormalization,
+  FieldWeight,
+  ProcessingAlgorithm,
+  ProcessingContext,
+} from "./types";
+import {
+  DistanceMatrix,
+  dbscan,
+  empiricalVariogram,
+  fitVariogram,
+  gwr,
+  hdbscan,
+  krigingLeaveOneOut,
+  ols,
+  searchGwrBandwidth,
+  type GwrKernel,
+  type KrigingCrossValidation,
+  type VariogramFit,
+  type VariogramModel,
+} from "./spatial-models";
+import { parseTimestamp } from "./vector-tools";
 
 /**
  * Spatial Statistics processing tools (issue #342): global and local Moran's I
- * (LISA), Getis-Ord Gi* hotspot analysis, kernel density estimation, and
- * average nearest neighbor. These run entirely client-side in TypeScript — the
- * spatial-weights matrices and statistics are implemented here, with
- * conditional-permutation inference for the autocorrelation measures (matching
- * PySAL's pseudo p-value convention). They are NOT sidecar-capable.
+ * (LISA), Getis-Ord Gi* hotspot analysis, kernel density estimation, average
+ * nearest neighbor, Emerging Hot Spot Analysis over a space-time cube, and the
+ * composite score builder for suitability and index analysis. These
+ * run entirely client-side in TypeScript — the spatial-weights matrices and
+ * statistics are implemented here, with conditional-permutation inference for
+ * the autocorrelation measures (matching PySAL's pseudo p-value convention).
+ * They are NOT sidecar-capable.
  */
 
 /** O(n²)-bounded tools (weights/nearest-neighbor) cap features to stay snappy. */
 const MAX_WEIGHTS_FEATURES = 5000;
 /** Hard cap on KDE grid cells so a tiny cell size can't allocate forever. */
 const MAX_KDE_CELLS = 40000;
-/** Mean Earth radius in kilometres, for the haversine helper. */
-const EARTH_RADIUS_KM = 6371;
+/**
+ * Mean radius of the project's active body in kilometres, for the haversine
+ * helper. Read lazily so the KDE bandwidth distances are correct on the
+ * Moon/Mars, not just Earth.
+ */
+function activeMeanRadiusKm(): number {
+  return getActiveMeanRadiusMeters() / 1000;
+}
 
 const WEIGHTS_TYPE_OPTIONS = [
   { value: "knn", label: "K nearest neighbors" },
   { value: "distance", label: "Distance band" },
 ];
 
-function getLayer(
-  ctx: ProcessingContext,
-  paramId = "layer",
-): GeoLibreLayer | undefined {
+function getLayer(ctx: ProcessingContext, paramId = "layer"): GeoLibreLayer | undefined {
   const layerId = ctx.parameters[paramId] as string | undefined;
   return ctx.layers.find((layer) => layer.id === layerId);
 }
 
 /** Great-circle distance between two lon/lat points, in kilometres. */
-function haversineKm(
-  lon1: number,
-  lat1: number,
-  lon2: number,
-  lat2: number,
-): number {
+function haversineKm(lon1: number, lat1: number, lon2: number, lat2: number): number {
   const toRad = Math.PI / 180;
   const dLat = (lat2 - lat1) * toRad;
   const dLon = (lon2 - lon1) * toRad;
   const a =
     Math.sin(dLat / 2) ** 2 +
-    Math.cos(lat1 * toRad) *
-      Math.cos(lat2 * toRad) *
-      Math.sin(dLon / 2) ** 2;
-  return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(a)));
+    Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dLon / 2) ** 2;
+  return 2 * activeMeanRadiusKm() * Math.asin(Math.min(1, Math.sqrt(a)));
 }
 
 /** Standard-normal CDF via an Abramowitz-Stegun erf approximation. */
 function normalCdf(z: number): number {
-  const t = 1 / (1 + 0.3275911 * Math.abs(z) / Math.SQRT2);
+  const t = 1 / (1 + (0.3275911 * Math.abs(z)) / Math.SQRT2);
   const y =
     1 -
-    ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t -
-      0.284496736) *
-      t +
-      0.254829592) *
+    ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) *
       t *
       Math.exp(-(z * z) / 2);
   const cdfAbs = 0.5 * (1 + y);
@@ -74,22 +103,96 @@ function twoSidedP(z: number): number {
 }
 
 /**
- * Representative lon/lat for each feature (centroid for non-point geometries).
- * Returns null entries for features whose geometry can't be located.
+ * Area-weighted centroid of a polygon or multipolygon in lon/lat, holes
+ * subtracted: the planar centroid GeoDa and PySAL use. Null when the area is
+ * zero. Turf's `centroid` is the mean of the vertices, which a finely drawn
+ * stretch of boundary pulls toward itself: kilometres off for an irregular
+ * municipality, sometimes outside it, so its neighbors would be the wrong ones.
  */
-function featureCoords(
-  features: Feature[],
-): ([number, number] | null)[] {
+function polygonCentroid(geometry: Polygon | MultiPolygon): [number, number] | null {
+  const polygons = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
+  let totalArea = 0;
+  let weightedX = 0;
+  let weightedY = 0;
+  for (const rings of polygons) {
+    // Each part sums relative to its own first vertex, which keeps precision for
+    // small parts: raw lon/lat products round away most of their area.
+    const [originX, originY] = rings[0][0];
+    let signedArea = 0;
+    let sumX = 0;
+    let sumY = 0;
+    rings.forEach((ring, index) => {
+      // Shoelace sums: twice the signed area and the centroid numerators.
+      let twiceArea = 0;
+      let x = 0;
+      let y = 0;
+      for (let i = 0; i < ring.length; i++) {
+        const [lon0, lat0] = ring[i];
+        const [lon1, lat1] = ring[(i + 1) % ring.length];
+        const x0 = lon0 - originX;
+        const y0 = lat0 - originY;
+        const x1 = lon1 - originX;
+        const y1 = lat1 - originY;
+        const cross = x0 * y1 - x1 * y0;
+        twiceArea += cross;
+        x += (x0 + x1) * cross;
+        y += (y0 + y1) * cross;
+      }
+      // An outer ring adds and a hole subtracts, whichever way it winds.
+      const weight = (index === 0 ? 1 : -1) * Math.sign(twiceArea);
+      signedArea += (weight * twiceArea) / 2;
+      sumX += (weight * x) / 6;
+      sumY += (weight * y) / 6;
+    });
+    // Parts combine by area: a part's area times its centroid, back in lon/lat.
+    totalArea += signedArea;
+    weightedX += originX * signedArea + sumX;
+    weightedY += originY * signedArea + sumY;
+  }
+  if (!(Math.abs(totalArea) > 0)) return null;
+  const point: [number, number] = [weightedX / totalArea, weightedY / totalArea];
+  return Number.isFinite(point[0]) && Number.isFinite(point[1]) ? point : null;
+}
+
+/** Whether every position of a geometry is a lon/lat (see `isLonLat`). */
+function allLonLat(geometry: Geometry): boolean {
+  if (geometry.type === "GeometryCollection") return geometry.geometries.every(allLonLat);
+  const walk = (value: unknown): boolean =>
+    Array.isArray(value) && typeof value[0] === "number"
+      ? isLonLat(value as [number, number])
+      : Array.isArray(value) && value.every(walk);
+  return walk(geometry.coordinates);
+}
+
+/**
+ * Representative lon/lat for each feature: the point itself, a polygon's
+ * area-weighted centroid, or Turf's centroid for other geometries.
+ * Returns null entries for features whose geometry can't be located,
+ * including positions with a non-finite coordinate or a latitude beyond ±90°.
+ */
+function featureCoords(features: Feature[]): ([number, number] | null)[] {
   return features.map((feature) => {
     const geometry = feature.geometry;
     if (!geometry) return null;
     if (geometry.type === "Point") {
       const [lon, lat] = geometry.coordinates;
-      return Number.isFinite(lon) && Number.isFinite(lat) ? [lon, lat] : null;
+      return isLonLat([lon, lat]) ? [lon, lat] : null;
     }
     try {
+      // A vertex beyond the poles would drag the centroid too, so such a
+      // feature cannot be located. Inside the `try`, so a malformed geometry
+      // is left out as before rather than failing the tool.
+      if (!allLonLat(geometry)) return null;
+      if (geometry.type === "Polygon" || geometry.type === "MultiPolygon") {
+        try {
+          const point = polygonCentroid(geometry);
+          if (point) return isLonLat(point) ? point : null;
+        } catch {
+          // A malformed part (e.g. an empty first polygon): use Turf's centroid below.
+        }
+      }
       const [lon, lat] = centroid(feature).geometry.coordinates;
-      return Number.isFinite(lon) && Number.isFinite(lat) ? [lon, lat] : null;
+      return isLonLat([lon, lat]) ? [lon, lat] : null;
     } catch {
       return null;
     }
@@ -106,16 +209,21 @@ interface NumericSample {
   values: number[];
 }
 
-function collectNumericSample(
-  features: Feature[],
-  field: string,
-): NumericSample {
+function collectNumericSample(features: Feature[], field: string): NumericSample {
   const coords = featureCoords(features);
   const out: NumericSample = { features: [], coords: [], values: [] };
   features.forEach((feature, index) => {
     const position = coords[index];
     if (!position) return;
     const raw = feature.properties?.[field];
+    if (
+      raw === null ||
+      raw === undefined ||
+      typeof raw === "boolean" ||
+      (typeof raw === "string" && raw.trim() === "")
+    ) {
+      return;
+    }
     const value = typeof raw === "number" ? raw : Number(raw);
     if (!Number.isFinite(value)) return;
     out.features.push(feature);
@@ -125,37 +233,104 @@ function collectNumericSample(
   return out;
 }
 
-/** Neighbor index lists for a set of points (excludes self). */
-function buildNeighbors(
+/**
+ * Neighbor index lists for a set of points (excludes self), by geodesic
+ * distance on the active body's ellipsoid.
+ *
+ * The geodesic costs about twenty haversines, so each pair is first bounded
+ * from its central angle ({@link geodesicRadiusBounds}) and the geodesic is
+ * computed only where the bounds cannot decide. The result is the same as
+ * measuring every pair. The positions must pass `isLonLat`, as those from
+ * `featureCoords` do, so that every distance and bound is finite.
+ */
+export function buildNeighbors(
   coords: [number, number][],
   type: string,
   k: number,
   thresholdKm: number,
 ): number[][] {
   const n = coords.length;
+  const ellipsoid = getActiveEllipsoid();
+  const bounds = geodesicRadiusBounds(ellipsoid);
+  const { min, max } = bounds;
+  const thresholdM = thresholdKm * 1000;
+  const angles = new Float64Array(n);
+  // The k smallest upper bounds of a row, kept sorted; one buffer for all rows.
+  const kk = Math.max(0, Math.min(Math.trunc(k), n - 1));
+  if (type === "knn" && kk === 0) {
+    return Array.from({ length: n }, () => []);
+  }
+  const smallest = new Float64Array(kk);
   const neighbors: number[][] = [];
   for (let i = 0; i < n; i++) {
-    const distances: { j: number; d: number }[] = [];
+    for (let j = 0; j < n; j++) angles[j] = j === i ? 0 : centralAngle(coords[i], coords[j]);
+    if (type === "distance") {
+      const within: number[] = [];
+      for (let j = 0; j < n; j++) {
+        if (j === i) continue;
+        if (withinGeodesicDistance(coords[i], coords[j], thresholdM, ellipsoid, bounds, angles[j]))
+          within.push(j);
+      }
+      neighbors.push(within);
+      continue;
+    }
+    // The k nearest are all within the k-th smallest upper bound, so only the
+    // points whose lower bound reaches it need their geodesic distance.
+    // An insertion into the k smallest is O(k), so a row costs O(n k), not a
+    // full sort of its n - 1 bounds.
+    let count = 0;
     for (let j = 0; j < n; j++) {
       if (j === i) continue;
-      const d = haversineKm(
-        coords[i][0],
-        coords[i][1],
-        coords[j][0],
-        coords[j][1],
-      );
-      distances.push({ j, d });
+      const upper = angles[j] * max;
+      if (count === kk && upper >= smallest[kk - 1]) continue;
+      let at = count < kk ? count++ : kk - 1;
+      while (at > 0 && smallest[at - 1] > upper) {
+        smallest[at] = smallest[at - 1];
+        at--;
+      }
+      smallest[at] = upper;
     }
-    if (type === "distance") {
-      neighbors.push(
-        distances.filter((entry) => entry.d <= thresholdKm).map((e) => e.j),
-      );
-    } else {
-      distances.sort((a, b) => a.d - b.d);
-      neighbors.push(distances.slice(0, k).map((e) => e.j));
+    const cutoff = smallest[kk - 1];
+    const candidates: { j: number; d: number }[] = [];
+    for (let j = 0; j < n; j++) {
+      if (j === i || angles[j] * min > cutoff) continue;
+      candidates.push({ j, d: geodesicDistance(coords[i], coords[j], ellipsoid) });
     }
+    // Stable sort, so ties keep index order as when every pair is measured.
+    candidates.sort((a, b) => a.d - b.d);
+    neighbors.push(candidates.slice(0, k).map((e) => e.j));
   }
   return neighbors;
+}
+
+/**
+ * Mean geodesic distance in metres from each point to its nearest neighbor,
+ * with the same central-angle bounds as {@link buildNeighbors}: a point is
+ * measured only if its lower bound can beat the nearest upper bound and the
+ * nearest distance found so far.
+ */
+export function meanNearestNeighborDistance(coords: [number, number][]): number {
+  const n = coords.length;
+  const ellipsoid = getActiveEllipsoid();
+  const { min, max } = geodesicRadiusBounds(ellipsoid);
+  const angles = new Float64Array(n);
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    let bestUpper = Infinity;
+    for (let j = 0; j < n; j++) {
+      if (j === i) continue;
+      angles[j] = centralAngle(coords[i], coords[j]);
+      if (angles[j] * max < bestUpper) bestUpper = angles[j] * max;
+    }
+    let nearest = Infinity;
+    for (let j = 0; j < n; j++) {
+      if (j === i || angles[j] * min > Math.min(bestUpper, nearest)) continue;
+      const d = geodesicDistance(coords[i], coords[j], ellipsoid);
+      if (d < nearest) nearest = d;
+    }
+    sum += nearest;
+  }
+  return sum / n;
 }
 
 /** Fisher-Yates in place; uses Math.random (browser runtime, deterministic seeding not required). */
@@ -436,26 +611,20 @@ export const localMoransITool: ProcessingAlgorithm = {
       if (permutations - larger < larger) larger = permutations - larger;
       const pSim = (larger + 1) / (permutations + 1);
 
-      const quadrant =
-        z[i] > 0 ? (lag > 0 ? 1 : 4) : lag > 0 ? 2 : 3;
+      const quadrant = z[i] > 0 ? (lag > 0 ? 1 : 4) : lag > 0 ? 2 : 3;
       const isSig = pSim <= 0.05;
       if (isSig) significant++;
 
       props[`${field}_lisa_I`] = Number(localI.toFixed(6));
       props[`${field}_lisa_p`] = Number(pSim.toFixed(4));
       props[`${field}_lisa_q`] = quadrant;
-      props[`${field}_lisa_cluster`] = isSig
-        ? QUADRANT_LABEL[quadrant]
-        : "Not significant";
+      props[`${field}_lisa_cluster`] = isSig ? QUADRANT_LABEL[quadrant] : "Not significant";
     }
 
     ctx.log(
       `Local Moran's I for "${field}": ${significant} of ${n} features significant (p ≤ 0.05).`,
     );
-    ctx.addResultLayer?.(
-      `${layer.name} — LISA (${field})`,
-      featureCollection(out),
-    );
+    ctx.addResultLayer?.(`${layer.name} — LISA (${field})`, featureCollection(out));
   },
 };
 
@@ -465,11 +634,9 @@ export const localMoransITool: ProcessingAlgorithm = {
 function giBin(zScore: number): { bin: number; label: string } {
   const abs = Math.abs(zScore);
   const sign = zScore >= 0 ? "Hot spot" : "Cold spot";
-  if (abs >= 2.576)
-    return { bin: zScore >= 0 ? 3 : -3, label: `${sign} 99%` };
+  if (abs >= 2.576) return { bin: zScore >= 0 ? 3 : -3, label: `${sign} 99%` };
   if (abs >= 1.96) return { bin: zScore >= 0 ? 2 : -2, label: `${sign} 95%` };
-  if (abs >= 1.645)
-    return { bin: zScore >= 0 ? 1 : -1, label: `${sign} 90%` };
+  if (abs >= 1.645) return { bin: zScore >= 0 ? 1 : -1, label: `${sign} 90%` };
   return { bin: 0, label: "Not significant" };
 }
 
@@ -530,8 +697,7 @@ export const getisOrdTool: ProcessingAlgorithm = {
       let sumWx = 0;
       for (const j of members) sumWx += x[j];
       const numerator = sumWx - mean * w;
-      const denominator =
-        s * Math.sqrt((n * w - w * w) / (n - 1)) || Number.NaN;
+      const denominator = s * Math.sqrt((n * w - w * w) / (n - 1)) || Number.NaN;
       const zScore = numerator / denominator;
       const props = out[i].properties as Record<string, unknown>;
       if (!Number.isFinite(zScore)) {
@@ -554,10 +720,7 @@ export const getisOrdTool: ProcessingAlgorithm = {
     ctx.log(
       `Getis-Ord Gi* for "${field}": ${counts.hot} hot-spot, ${counts.cold} cold-spot features (n=${n}).`,
     );
-    ctx.addResultLayer?.(
-      `${layer.name} — Gi* (${field})`,
-      featureCollection(out),
-    );
+    ctx.addResultLayer?.(`${layer.name} — Gi* (${field})`, featureCollection(out));
   },
 };
 
@@ -584,51 +747,37 @@ export const averageNearestNeighborTool: ProcessingAlgorithm = {
       ctx.log("Error: layer has no GeoJSON data");
       return;
     }
-    const coords = featureCoords(layer.geojson.features).filter(
-      (c): c is [number, number] => c !== null,
-    );
+    const positions = featureCoords(layer.geojson.features);
+    const located = layer.geojson.features.filter((_, i) => positions[i] !== null);
+    const coords = positions.filter((c): c is [number, number] => c !== null);
     const n = coords.length;
     if (n < 2) {
       ctx.log("Error: need at least 2 points.");
       return;
     }
     if (n > MAX_WEIGHTS_FEATURES) {
-      ctx.log(
-        `Error: ${n} points exceeds the ${MAX_WEIGHTS_FEATURES}-point limit.`,
-      );
+      ctx.log(`Error: ${n} points exceeds the ${MAX_WEIGHTS_FEATURES}-point limit.`);
       return;
     }
 
     // Mean observed nearest-neighbor distance (metres).
-    let sumNn = 0;
-    for (let i = 0; i < n; i++) {
-      let nearest = Infinity;
-      for (let j = 0; j < n; j++) {
-        if (j === i) continue;
-        const d = haversineKm(
-          coords[i][0],
-          coords[i][1],
-          coords[j][0],
-          coords[j][1],
-        );
-        if (d < nearest) nearest = d;
-      }
-      sumNn += nearest * 1000;
-    }
-    const observedMean = sumNn / n;
+    const observedMean = meanNearestNeighborDistance(coords);
 
-    // Study area = bounding-box area (m²) of the input extent.
-    const [west, south, east, north] = bbox(layer.geojson);
-    const extent = turfPolygon([
-      [
-        [west, south],
-        [east, south],
-        [east, north],
-        [west, north],
-        [west, south],
-      ],
-    ]);
-    const studyArea = area(extent);
+    // Study area = bounding-box area (m²) of the input extent, over the features
+    // measured above, so one left out by `featureCoords` cannot stretch it.
+    const extentBox = horizontalBbox(bbox(featureCollection(located)));
+    if (!extentBox) {
+      ctx.log("Error: the layer has no usable extent.");
+      return;
+    }
+    const [west, south, east, north] = extentBox;
+    // The box is bounded by parallels, as Turf's formula assumed, so it is
+    // measured with the exact zone area rather than as a ring of geodesics:
+    // those would cut inside the parallels and, for an extent wider than 180°,
+    // take the short way round. It is on the active body's ellipsoid, like the
+    // distances above, so the NN ratio is meaningful off Earth too
+    // (GeoLibre#1128).
+    const studyArea = latLonBoxArea(west, south, east, north);
     if (!(studyArea > 0)) {
       ctx.log("Error: the point extent has zero area (all points coincide).");
       return;
@@ -640,11 +789,7 @@ export const averageNearestNeighborTool: ProcessingAlgorithm = {
     const zScore = (observedMean - expectedMean) / se;
     const p = twoSidedP(zScore);
     const pattern =
-      p > 0.05
-        ? "random (no significant pattern)"
-        : ratio < 1
-          ? "clustered"
-          : "dispersed";
+      p > 0.05 ? "random (no significant pattern)" : ratio < 1 ? "clustered" : "dispersed";
 
     ctx.log(`Average nearest neighbor (n=${n}):`);
     ctx.log(`  Observed mean distance: ${observedMean.toFixed(2)} m`);
@@ -661,8 +806,7 @@ export const averageNearestNeighborTool: ProcessingAlgorithm = {
 export const kernelDensityTool: ProcessingAlgorithm = {
   id: "kernel-density",
   name: "Kernel density (heatmap)",
-  description:
-    "Estimate a density surface from points as a grid of cells, using a quartic kernel.",
+  description: "Estimate a density surface from points as a grid of cells, using a quartic kernel.",
   group: "Spatial Statistics",
   parameters: [
     {
@@ -740,7 +884,12 @@ export const kernelDensityTool: ProcessingAlgorithm = {
 
     // Build a grid over the point extent, padded by one bandwidth so the
     // kernel tails near the edges are represented.
-    const [west, south, east, north] = bbox(layer.geojson);
+    const extentBox = horizontalBbox(bbox(layer.geojson));
+    if (!extentBox) {
+      ctx.log("Error: the layer has no usable extent.");
+      return;
+    }
+    const [west, south, east, north] = extentBox;
     const midLat = (south + north) / 2;
     const kmPerDegLat = 111.32;
     const kmPerDegLon = 111.32 * Math.cos((midLat * Math.PI) / 180) || 1e-6;
@@ -801,9 +950,7 @@ export const kernelDensityTool: ProcessingAlgorithm = {
     }
 
     if (!cells.length) {
-      ctx.log(
-        "No density produced — every cell is empty. Increase the bandwidth.",
-      );
+      ctx.log("No density produced — every cell is empty. Increase the bandwidth.");
       return;
     }
     // Add a normalized 0..1 density for easy styling.
@@ -823,12 +970,1805 @@ export const kernelDensityTool: ProcessingAlgorithm = {
   },
 };
 
+// -- Emerging Hot Spot Analysis (space-time cube) ----------------------------
+
+/**
+ * Milliseconds per supported time-step unit. Months/years are intentionally
+ * omitted: they are not a fixed duration, and a fishnet cube needs uniform time
+ * steps. Use days/weeks for those ranges.
+ */
+const TIME_STEP_MS: Record<string, number> = {
+  hours: 3_600_000,
+  days: 86_400_000,
+  weeks: 604_800_000,
+};
+
+/** Critical z for a two-sided test at each confidence level. */
+const CONFIDENCE_CRIT: Record<string, number> = {
+  "90": 1.645,
+  "95": 1.96,
+  "99": 2.576,
+};
+
+/** Two-sided alpha matching a confidence level, for the Mann-Kendall trend. */
+const CONFIDENCE_ALPHA: Record<string, number> = {
+  "90": 0.1,
+  "95": 0.05,
+  "99": 0.01,
+};
+
+/** Cap on space-time bins (cols × rows × time steps) to bound the Gi* sweep. */
+const MAX_STCUBE_BINS = 2_000_000;
+/** Cap on input points so aggregation can't exhaust memory. */
+const MAX_STCUBE_POINTS = 1_000_000;
+/**
+ * Cap on time steps, independent of the bins cap. `mannKendall` is O(steps²)
+ * per cell, and the bins cap alone does not bound `timeSteps` — a coarse grid
+ * with fine time granularity could push it into the millions and freeze the
+ * (synchronous) run. 1000 steps is far more than any real trend analysis needs
+ * (1000 daily steps ≈ 2.7 years) and keeps the per-cell trend test cheap.
+ */
+const MAX_STCUBE_STEPS = 1000;
+
+/**
+ * Share of a full step the trailing time step must cover to stand on its own.
+ * A shorter trailing step is folded into the one before it.
+ */
+const MIN_TRAILING_STEP_FRACTION = 0.5;
+
+/**
+ * The coarsest of whole days or whole hours that every event's offset from the
+ * earliest event is a multiple of, else 0 (continuous timestamps).
+ *
+ * Date-only data ("2025-03-04") is daily: its last timestamp stands for that
+ * whole day, not an instant, which {@link spaceTimeCubeSteps} needs to know to
+ * measure how much of the final step the data really covers. Instants that all
+ * share one time of day (every event at 03:00) look the same and also count
+ * as daily, so their trailing step reads up to a day fuller than it is.
+ *
+ * @param times Event timestamps in ms.
+ * @param minTime The earliest of `times`.
+ * @returns 86 400 000, 3 600 000, or 0.
+ */
+export function timestampResolutionMs(times: Iterable<number>, minTime: number): number {
+  let daily = true;
+  let hourly = true;
+  for (const t of times) {
+    const offset = t - minTime;
+    if (daily && offset % TIME_STEP_MS.days !== 0) daily = false;
+    if (hourly && offset % TIME_STEP_MS.hours !== 0) hourly = false;
+    if (!hourly) return 0;
+  }
+  return daily ? TIME_STEP_MS.days : TIME_STEP_MS.hours;
+}
+
+/**
+ * Number of equal time steps for a space-time cube spanning `spanMs`.
+ *
+ * Steps start at the earliest event, so the last one usually covers only the
+ * remainder of the span. A sliver of a step (a year of data in weekly steps
+ * leaves a one-day 53rd week) holds a handful of events against an otherwise
+ * empty slice, which makes every cell with a late event read as a "New Hot
+ * Spot" with the same final z-score (issue #3472). When the trailing step
+ * covers less than {@link MIN_TRAILING_STEP_FRACTION} of a step and at least
+ * two steps remain without it, it is merged into the step before (the caller
+ * clamps those events into the last kept step).
+ *
+ * @param spanMs Time from the earliest to the latest event, in ms.
+ * @param stepMs Length of one time step, in ms.
+ * @param resolutionMs How long each timestamp stands for (from
+ *   {@link timestampResolutionMs}); 0 for instants. Capped at one step.
+ * @returns The step count, whether a short trailing step was merged, and the
+ *   share of a step the trailing remainder covered.
+ */
+export function spaceTimeCubeSteps(
+  spanMs: number,
+  stepMs: number,
+  resolutionMs = 0,
+): { timeSteps: number; mergedTrailing: boolean; trailingFraction: number } {
+  const resolution = Math.min(Math.max(0, resolutionMs), stepMs);
+  // The latest event falls in the last step; how much of that step the data
+  // covers is its offset into the step plus the span its timestamp stands for.
+  const steps = Math.floor(spanMs / stepMs) + 1;
+  const covered = spanMs - (steps - 1) * stepMs + resolution;
+  const trailingFraction = Math.min(1, covered / stepMs);
+  if (steps > 2 && trailingFraction < MIN_TRAILING_STEP_FRACTION) {
+    return { timeSteps: steps - 1, mergedTrailing: true, trailingFraction };
+  }
+  return { timeSteps: steps, mergedTrailing: false, trailingFraction };
+}
+
+interface MannKendall {
+  s: number;
+  tau: number;
+  z: number;
+  p: number;
+}
+
+/**
+ * Mann-Kendall trend test on an ordered series, with the standard tie
+ * correction to the variance of S and the continuity correction on Z. Returns
+ * S, Kendall's tau (S over the number of pairs), the normal Z, and its
+ * two-sided p-value. A series shorter than 3 has no meaningful trend (Z = 0).
+ * The S sum is O(n²); callers keep n bounded (see {@link MAX_STCUBE_STEPS}).
+ */
+function mannKendall(series: number[]): MannKendall {
+  const n = series.length;
+  if (n < 3) return { s: 0, tau: 0, z: 0, p: 1 };
+  let s = 0;
+  for (let i = 0; i < n - 1; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const diff = series[j] - series[i];
+      s += diff > 0 ? 1 : diff < 0 ? -1 : 0;
+    }
+  }
+  // Tie correction: group equal values and subtract their contribution.
+  const ties = new Map<number, number>();
+  for (const v of series) ties.set(v, (ties.get(v) ?? 0) + 1);
+  let tieTerm = 0;
+  for (const t of ties.values()) tieTerm += t * (t - 1) * (2 * t + 5);
+  const varS = (n * (n - 1) * (2 * n + 5) - tieTerm) / 18;
+  let z = 0;
+  if (varS > 0) {
+    if (s > 0) z = (s - 1) / Math.sqrt(varS);
+    else if (s < 0) z = (s + 1) / Math.sqrt(varS);
+  }
+  const pairs = (n * (n - 1)) / 2;
+  const tau = pairs > 0 ? s / pairs : 0;
+  return { s, tau, z, p: twoSidedP(z) };
+}
+
+/**
+ * Classify a cell's per-time-step Gi* z-score series into an ArcGIS-style
+ * emerging-hot-spot pattern. `crit` is the significance threshold for a bin to
+ * count as a significant hot/cold spot; `mk` is the Mann-Kendall trend of the
+ * z-series; `alpha` its significance. Returns a label and a signed bin code
+ * (positive = hot family, negative = cold family, 0 = no pattern) for styling.
+ */
+export function emergingPattern(
+  zSeries: number[],
+  crit: number,
+  mk: MannKendall,
+  alpha: number,
+): { pattern: string; bin: number } {
+  const n = zSeries.length;
+  const hot = zSeries.map((z) => z >= crit);
+  const cold = zSeries.map((z) => z <= -crit);
+  const hotCount = hot.filter(Boolean).length;
+  const coldCount = cold.filter(Boolean).length;
+  const finalHot = hot[n - 1];
+  const finalCold = cold[n - 1];
+  const trendUp = mk.p < alpha && mk.s > 0;
+  const trendDown = mk.p < alpha && mk.s < 0;
+
+  // Length of the significant run ending at the final step (for New/Consecutive).
+  const trailingRun = (flags: boolean[]): number => {
+    let run = 0;
+    for (let i = flags.length - 1; i >= 0 && flags[i]; i--) run++;
+    return run;
+  };
+
+  if (finalHot) {
+    const run = trailingRun(hot);
+    // The ≥90% "persistent family" takes priority: ArcGIS defines Oscillating
+    // only for locations that are significant hot spots in < 90% of time steps,
+    // so a cell hot in ≥90% of steps stays Persistent/Intensifying/Diminishing
+    // even if it had a stray significant-cold bin earlier in its history.
+    if (hotCount / n >= 0.9) {
+      if (trendUp) return { pattern: "Intensifying Hot Spot", bin: 4 };
+      if (trendDown) return { pattern: "Diminishing Hot Spot", bin: 4 };
+      return { pattern: "Persistent Hot Spot", bin: 3 };
+    }
+    if (coldCount > 0) return { pattern: "Oscillating Hot Spot", bin: 2 };
+    if (run === 1 && hotCount === 1) return { pattern: "New Hot Spot", bin: 1 };
+    if (run === hotCount) return { pattern: "Consecutive Hot Spot", bin: 2 };
+    return { pattern: "Sporadic Hot Spot", bin: 1 };
+  }
+  if (finalCold) {
+    const run = trailingRun(cold);
+    if (coldCount / n >= 0.9) {
+      if (trendDown) return { pattern: "Intensifying Cold Spot", bin: -4 };
+      if (trendUp) return { pattern: "Diminishing Cold Spot", bin: -4 };
+      return { pattern: "Persistent Cold Spot", bin: -3 };
+    }
+    if (hotCount > 0) return { pattern: "Oscillating Cold Spot", bin: -2 };
+    if (run === 1 && coldCount === 1) return { pattern: "New Cold Spot", bin: -1 };
+    if (run === coldCount) return { pattern: "Consecutive Cold Spot", bin: -2 };
+    return { pattern: "Sporadic Cold Spot", bin: -1 };
+  }
+  // Final step is not significant: it may still be a historical hot/cold spot.
+  if (hotCount / n >= 0.9) return { pattern: "Historical Hot Spot", bin: 1 };
+  if (coldCount / n >= 0.9) return { pattern: "Historical Cold Spot", bin: -1 };
+  return { pattern: "No Pattern Detected", bin: 0 };
+}
+
+export const emergingHotSpotTool: ProcessingAlgorithm = {
+  id: "emerging-hot-spot",
+  name: "Emerging Hot Spot (space-time cube)",
+  description:
+    "Build a space-time cube from timestamped points (a fishnet grid × equal time steps) and classify each cell as a new, intensifying, persistent, diminishing, sporadic, oscillating, or historical hot/cold spot. Runs Getis-Ord Gi* per time slice, then a Mann-Kendall trend test on each cell's Gi* series. Client-side, like ArcGIS Emerging Hot Spot Analysis.",
+  group: "Spatial Statistics",
+  parameters: [
+    {
+      id: "layer",
+      label: "Point layer",
+      type: "layer",
+      required: true,
+      geometryFilter: ["point"],
+    },
+    {
+      id: "timeField",
+      label: "Time field",
+      type: "field",
+      required: true,
+      description:
+        "Timestamp per point: an ISO date/time string or an epoch (seconds or milliseconds).",
+    },
+    {
+      id: "cellSize",
+      label: "Cell size (km)",
+      type: "number",
+      default: 5,
+      min: 0,
+      step: 0.5,
+      required: true,
+      description: "Edge length of each square spatial bin, in kilometres.",
+    },
+    {
+      id: "timeStep",
+      label: "Time-step interval",
+      type: "number",
+      default: 1,
+      min: 0,
+      step: 1,
+      required: true,
+    },
+    {
+      id: "timeStepUnit",
+      label: "Time-step unit",
+      type: "select",
+      default: "days",
+      options: [
+        { value: "hours", label: "Hours" },
+        { value: "days", label: "Days" },
+        { value: "weeks", label: "Weeks" },
+      ],
+    },
+    {
+      id: "weightField",
+      label: "Weight field (optional)",
+      type: "field",
+      description:
+        "Numeric field summed per space-time bin instead of counting points; blank = count points.",
+    },
+    {
+      id: "confidence",
+      label: "Confidence level",
+      type: "select",
+      default: "95",
+      options: [
+        { value: "90", label: "90%" },
+        { value: "95", label: "95%" },
+        { value: "99", label: "99%" },
+      ],
+      description:
+        "Significance threshold for a bin to count as a hot/cold spot and for the trend.",
+    },
+  ],
+  run: (ctx) => {
+    const layer = getLayer(ctx);
+    if (!layer?.geojson) {
+      ctx.log("Error: layer has no GeoJSON data");
+      return;
+    }
+    const timeField = (ctx.parameters.timeField as string)?.trim();
+    if (!timeField) {
+      ctx.log("Error: a time field is required");
+      return;
+    }
+    const cellSizeKm = Number(ctx.parameters.cellSize);
+    const timeStep = Number(ctx.parameters.timeStep);
+    const unit = (ctx.parameters.timeStepUnit as string) || "days";
+    const stepMs = TIME_STEP_MS[unit] * timeStep;
+    if (!(cellSizeKm > 0)) {
+      ctx.log("Error: cell size must be positive.");
+      return;
+    }
+    if (!(stepMs > 0)) {
+      ctx.log("Error: time-step interval must be positive.");
+      return;
+    }
+    const weightField = (ctx.parameters.weightField as string) || "";
+    const confidence = (ctx.parameters.confidence as string) || "95";
+    const crit = CONFIDENCE_CRIT[confidence] ?? 1.96;
+    const alpha = CONFIDENCE_ALPHA[confidence] ?? 0.05;
+
+    // Collect timed points with a location, timestamp, and (optional) weight.
+    const allCoords = featureCoords(layer.geojson.features);
+    interface TimedEvent {
+      lon: number;
+      lat: number;
+      time: number;
+      weight: number;
+    }
+    const events: TimedEvent[] = [];
+    let skipped = 0;
+    layer.geojson.features.forEach((feature, index) => {
+      const position = allCoords[index];
+      const time = parseTimestamp(feature.properties?.[timeField]);
+      if (!position || time === null) {
+        skipped++;
+        return;
+      }
+      let weight = 1;
+      if (weightField) {
+        const raw = feature.properties?.[weightField];
+        const value = typeof raw === "number" ? raw : Number(raw);
+        // Count a bad weight as skipped so the end-of-run tally is accurate
+        // (a feature dropped for a missing/non-numeric weight is still dropped).
+        if (!Number.isFinite(value)) {
+          skipped++;
+          return;
+        }
+        weight = value;
+      }
+      events.push({ lon: position[0], lat: position[1], time, weight });
+    });
+    if (events.length > MAX_STCUBE_POINTS) {
+      ctx.log(
+        `Error: ${events.length} timed points exceeds the ${MAX_STCUBE_POINTS.toLocaleString()}-point limit; filter or split the layer first.`,
+      );
+      return;
+    }
+    if (events.length < 3) {
+      ctx.log(
+        `Error: need at least 3 points with a location and a parseable "${timeField}" (found ${events.length}).`,
+      );
+      return;
+    }
+
+    // Spatial extent → fishnet dimensions (km→degrees via the mid-latitude).
+    let minLon = Infinity;
+    let minLat = Infinity;
+    let maxLon = -Infinity;
+    let maxLat = -Infinity;
+    let minTime = Infinity;
+    let maxTime = -Infinity;
+    for (const e of events) {
+      if (e.lon < minLon) minLon = e.lon;
+      if (e.lon > maxLon) maxLon = e.lon;
+      if (e.lat < minLat) minLat = e.lat;
+      if (e.lat > maxLat) maxLat = e.lat;
+      if (e.time < minTime) minTime = e.time;
+      if (e.time > maxTime) maxTime = e.time;
+    }
+    // Reject only when every point shares one location (zero extent in both
+    // dimensions). A collinear set (all one longitude or one latitude) still
+    // yields a valid 1×N / N×1 fishnet — cols/rows clamp to at least 1 — so a
+    // straight transect is analyzable rather than wrongly called "coincident".
+    if (!(maxLon > minLon) && !(maxLat > minLat)) {
+      ctx.log(
+        "Error: all points share one location; a space-time cube needs points spread over space.",
+      );
+      return;
+    }
+    const midLat = (minLat + maxLat) / 2;
+    const kmPerDegLat = 111.32;
+    const kmPerDegLon = 111.32 * Math.cos((midLat * Math.PI) / 180) || 1e-6;
+    const cellLon = cellSizeKm / kmPerDegLon;
+    const cellLat = cellSizeKm / kmPerDegLat;
+    const cols = Math.max(1, Math.ceil((maxLon - minLon) / cellLon));
+    const rows = Math.max(1, Math.ceil((maxLat - minLat) / cellLat));
+    const { timeSteps, mergedTrailing, trailingFraction } = spaceTimeCubeSteps(
+      maxTime - minTime,
+      stepMs,
+      timestampResolutionMs(
+        events.map((e) => e.time),
+        minTime,
+      ),
+    );
+    if (timeSteps < 2) {
+      ctx.log(
+        "Error: the data spans fewer than 2 time steps; reduce the time-step interval so events fall into at least 2 bins.",
+      );
+      return;
+    }
+    if (timeSteps > MAX_STCUBE_STEPS) {
+      ctx.log(
+        `Error: ${timeSteps.toLocaleString()} time steps exceeds the ${MAX_STCUBE_STEPS.toLocaleString()}-step limit (the trend test is O(steps²) per cell); increase the time-step interval.`,
+      );
+      return;
+    }
+    const nCells = cols * rows;
+    if (nCells * timeSteps > MAX_STCUBE_BINS) {
+      ctx.log(
+        `Error: ${cols}×${rows} cells × ${timeSteps} time steps = ${(nCells * timeSteps).toLocaleString()} bins exceeds the ${MAX_STCUBE_BINS.toLocaleString()}-bin limit. Increase the cell size or the time-step interval.`,
+      );
+      return;
+    }
+
+    if (mergedTrailing) {
+      ctx.log(
+        `Merged a partial final time step (${Math.round(trailingFraction * 100)}% of a step) into the previous one so a short tail is not analyzed as a full step.`,
+      );
+    }
+
+    // Aggregate events into the cube: cube[step][cell] = summed count/weight.
+    const cube: Float64Array[] = Array.from({ length: timeSteps }, () => new Float64Array(nCells));
+    const cellTotal = new Float64Array(nCells);
+    // Presence is tracked separately from the summed weight: with a signed
+    // weight field (a delta, an anomaly) a cell's events can sum to zero or a
+    // negative total, so `cellTotal` alone can't tell "no events" from
+    // "events that cancelled" — and a genuine cold spot must not be dropped.
+    const cellHasEvent = new Uint8Array(nCells);
+    for (const e of events) {
+      const col = Math.min(cols - 1, Math.max(0, Math.floor((e.lon - minLon) / cellLon)));
+      const row = Math.min(rows - 1, Math.max(0, Math.floor((e.lat - minLat) / cellLat)));
+      const cell = row * cols + col;
+      const step = Math.min(timeSteps - 1, Math.max(0, Math.floor((e.time - minTime) / stepMs)));
+      cube[step][cell] += e.weight;
+      cellTotal[cell] += e.weight;
+      cellHasEvent[cell] = 1;
+    }
+
+    // Queen-contiguity neighbor offsets on the fishnet (self added in the loop).
+    const gi = Array.from({ length: timeSteps }, () => new Float64Array(nCells));
+    for (let s = 0; s < timeSteps; s++) {
+      const slice = cube[s];
+      // Gi* uses every cell in the study area, so mean/std cover empty cells too.
+      let sum = 0;
+      for (let i = 0; i < nCells; i++) sum += slice[i];
+      const mean = sum / nCells;
+      let sq = 0;
+      for (let i = 0; i < nCells; i++) sq += (slice[i] - mean) ** 2;
+      const std = Math.sqrt(sq / nCells);
+      if (std === 0) continue; // constant slice (e.g. all empty) → z = 0 everywhere
+      for (let row = 0; row < rows; row++) {
+        for (let col = 0; col < cols; col++) {
+          const i = row * cols + col;
+          let localSum = 0;
+          let w = 0;
+          for (let dr = -1; dr <= 1; dr++) {
+            const r = row + dr;
+            if (r < 0 || r >= rows) continue;
+            for (let dc = -1; dc <= 1; dc++) {
+              const c = col + dc;
+              if (c < 0 || c >= cols) continue;
+              localSum += slice[r * cols + c];
+              w += 1;
+            }
+          }
+          const denom = std * Math.sqrt((nCells * w - w * w) / (nCells - 1));
+          gi[s][i] = denom > 0 ? (localSum - mean * w) / denom : 0;
+        }
+      }
+    }
+
+    // Per cell: Mann-Kendall on the Gi* series, then emerging classification.
+    // Only cells that ever recorded an event are emitted (the meaningful ones).
+    const cells: Feature<Geometry>[] = [];
+    const patternCounts = new Map<string, number>();
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++) {
+        const i = row * cols + col;
+        if (!cellHasEvent[i]) continue;
+        const zSeries: number[] = [];
+        for (let s = 0; s < timeSteps; s++) zSeries.push(gi[s][i]);
+        const mk = mannKendall(zSeries);
+        const { pattern, bin } = emergingPattern(zSeries, crit, mk, alpha);
+        patternCounts.set(pattern, (patternCounts.get(pattern) ?? 0) + 1);
+        const cellWest = minLon + col * cellLon;
+        const cellEast = cellWest + cellLon;
+        const cellSouth = minLat + row * cellLat;
+        const cellNorth = cellSouth + cellLat;
+        cells.push(
+          turfPolygon(
+            [
+              [
+                [cellWest, cellSouth],
+                [cellEast, cellSouth],
+                [cellEast, cellNorth],
+                [cellWest, cellNorth],
+                [cellWest, cellSouth],
+              ],
+            ],
+            {
+              pattern,
+              pattern_bin: bin,
+              total: Number(cellTotal[i].toFixed(4)),
+              time_steps: timeSteps,
+              mk_tau: Number(mk.tau.toFixed(4)),
+              mk_z: Number(mk.z.toFixed(4)),
+              mk_p: Number(mk.p.toFixed(4)),
+              final_gi_z: Number(zSeries[timeSteps - 1].toFixed(4)),
+            },
+          ),
+        );
+      }
+    }
+
+    if (skipped)
+      ctx.log(`Skipped ${skipped} feature(s) with no location, parseable time, or valid weight.`);
+    ctx.log(
+      `Emerging Hot Spot: ${cols}×${rows} cells × ${timeSteps} time steps; classified ${cells.length} non-empty cell(s).`,
+    );
+    for (const [pattern, n] of [...patternCounts].sort((a, b) => b[1] - a[1])) {
+      ctx.log(`  ${pattern}: ${n}`);
+    }
+    if (!cells.length) {
+      ctx.log("No cells to classify — check the time field and cell size.");
+      return;
+    }
+    ctx.addResultLayer?.(
+      `${layer.name} — Emerging Hot Spot`,
+      featureCollection(cells) as FeatureCollection,
+    );
+  },
+};
+
+// -- Composite score ---------------------------------------------------------
+
+/**
+ * Value a component is clamped up to before entering a geometric mean.
+ *
+ * The geometric mean is zero as soon as one component is zero, and min-max
+ * normalization gives the lowest feature in a field exactly zero — without a
+ * floor, every feature that ranks last in any one field collapses onto the same
+ * zero and the low end of the map stops carrying information. Composite-indicator
+ * practice handles this by shifting the components off zero (the OECD handbook
+ * rescales to a small positive floor before geometric aggregation); 0.01 keeps
+ * the penalty severe while leaving the weakest features ranked against each
+ * other rather than tied at the bottom.
+ */
+const GEOMETRIC_FLOOR = 0.01;
+
+/** Aggregations the composite score offers. */
+const AGGREGATION_OPTIONS = [
+  { value: "weighted-mean", label: "Weighted arithmetic mean" },
+  { value: "geometric-mean", label: "Weighted geometric mean" },
+];
+
+/** What to do with a feature that has no value for one of the scored fields. */
+const NULL_HANDLING_OPTIONS = [
+  { value: "drop", label: "Drop the feature from the result" },
+  { value: "renormalize", label: "Renormalize weights over the fields it has" },
+];
+
+const SCORE_RANGE_OPTIONS = [
+  { value: "0-100", label: "0 to 100" },
+  { value: "0-1", label: "0 to 1" },
+];
+
+/** Round to `decimals` places, keeping the value a plain number. */
+function roundTo(value: number, decimals: number): number {
+  const factor = 10 ** decimals;
+  return Math.round(value * factor) / factor;
+}
+
+/**
+ * Mid-ranks (1-based) of the finite entries of `values`, aligned with the input.
+ *
+ * Ties share the average of the ranks they span — the same convention Spearman's
+ * rho and PySAL use — so equal inputs always produce equal scores regardless of
+ * their order in the file. Missing entries stay null.
+ */
+function midRanks(values: (number | null)[]): (number | null)[] {
+  const present: number[] = [];
+  values.forEach((value, index) => {
+    if (value !== null) present.push(index);
+  });
+  present.sort((a, b) => (values[a] as number) - (values[b] as number));
+  const ranks: (number | null)[] = values.map(() => null);
+  let start = 0;
+  while (start < present.length) {
+    let end = start + 1;
+    while (end < present.length && values[present[end]] === values[present[start]]) end++;
+    // Ranks are 1-based, so the block spans [start + 1, end]; its mid-rank is
+    // the average of those two endpoints.
+    const midRank = (start + 1 + end) / 2;
+    for (let i = start; i < end; i++) ranks[present[i]] = midRank;
+    start = end;
+  }
+  return ranks;
+}
+
+/**
+ * Rescale one field onto 0..1, where 1 is always the end that scores best.
+ *
+ * Every method is bounded so the components stay comparable across fields:
+ *
+ * - `min-max`: `(v - min) / (max - min)`, the plain linear rescale.
+ * - `z-score`: the standard score passed through the normal CDF, which maps the
+ *   unbounded z onto (0, 1) monotonically instead of clipping the tails.
+ * - `rank`: mid-rank scaled to `[0, 1]` as `(r - 1) / (n - 1)`, so the extremes
+ *   sit exactly on 0 and 1.
+ * - `quantile`: the Hazen plotting position `(r - 0.5) / n` of the mid-rank, an
+ *   empirical percentile that never reaches 0 or 1.
+ *
+ * A field with no spread (a single distinct value, or a single feature) has no
+ * information to contribute, so every feature gets the neutral 0.5 rather than
+ * an arbitrary 0 or 1.
+ *
+ * @param values - Field values, with null for features that have none.
+ * @param method - Normalization to apply.
+ * @param direction - `"lower"` flips the result so small inputs score high.
+ * @returns Normalized values on 0..1, null where the input was null.
+ */
+export function normalizeFieldValues(
+  values: (number | null)[],
+  method: FieldNormalization,
+  direction: FieldDirection = "higher",
+): (number | null)[] {
+  const present = values.filter((value): value is number => value !== null);
+  const n = present.length;
+  let normalized: (number | null)[];
+  if (n === 0) {
+    normalized = values.map(() => null);
+  } else if (method === "rank" || method === "quantile") {
+    const ranks = midRanks(values);
+    normalized = ranks.map((rank) => {
+      if (rank === null) return null;
+      if (method === "quantile") return (rank - 0.5) / n;
+      return n === 1 ? 0.5 : (rank - 1) / (n - 1);
+    });
+  } else if (method === "z-score") {
+    const mean = present.reduce((acc, value) => acc + value, 0) / n;
+    const variance = present.reduce((acc, value) => acc + (value - mean) ** 2, 0) / n;
+    const sd = Math.sqrt(variance);
+    normalized =
+      sd === 0
+        ? values.map((value) => (value === null ? null : 0.5))
+        : values.map((value) => (value === null ? null : normalCdf((value - mean) / sd)));
+  } else {
+    // Looped rather than spread: a composite score is not capped at
+    // MAX_WEIGHTS_FEATURES the way the weights-based tools are, and spreading a
+    // per-feature array as call arguments blows the engine's argument limit on a
+    // large layer.
+    let min = Infinity;
+    let max = -Infinity;
+    for (const value of present) {
+      if (value < min) min = value;
+      if (value > max) max = value;
+    }
+    normalized =
+      max === min
+        ? values.map((value) => (value === null ? null : 0.5))
+        : values.map((value) => (value === null ? null : (value - min) / (max - min)));
+  }
+  if (direction === "lower") {
+    return normalized.map((value) => (value === null ? null : 1 - value));
+  }
+  return normalized;
+}
+
+/** How a composite score combines its normalized components. */
+export type CompositeAggregation = "weighted-mean" | "geometric-mean";
+
+/** What a composite score does with a feature missing one of its fields. */
+export type CompositeNullHandling = "drop" | "renormalize";
+
+/** Everything {@link computeCompositeScores} needs beyond the raw values. */
+export interface CompositeScoreOptions {
+  fields: FieldWeight[];
+  aggregation: CompositeAggregation;
+  nullHandling: CompositeNullHandling;
+  /** Upper end of the output range (100 for a 0-100 index, 1 for a 0-1 one). */
+  scale: number;
+}
+
+/**
+ * How many decimals a composite score on this scale is rounded to.
+ *
+ * A 0-100 index carries its useful resolution in two; a 0-1 one needs four to
+ * say the same thing. One definition, so the summary statistics the tool logs
+ * round exactly the way the scores they describe were rounded.
+ *
+ * @param scale - Upper end of the output range.
+ * @returns The decimal count to round to.
+ */
+function scoreDecimals(scale: number): number {
+  return scale >= 100 ? 2 : 4;
+}
+
+/** Per-feature output of {@link computeCompositeScores}. */
+export interface CompositeScoreResult {
+  /** The composite score per feature, null where the feature was not scored. */
+  scores: (number | null)[];
+  /** Normalized, direction-corrected components per field, on the same scale. */
+  components: Map<string, (number | null)[]>;
+  /** Each field's weight after renormalizing the configured weights to sum to 1. */
+  weights: Map<string, number>;
+  /** Features that could not be scored (missing values under the chosen rule). */
+  unscored: number;
+}
+
+/**
+ * Normalize, weight, and combine several numeric fields into one score.
+ *
+ * Pure: it takes the raw per-field values already read off the features, so it
+ * is exercised directly by the tests without building a layer.
+ *
+ * The configured weights are relative and get renormalized to sum to 1, which is
+ * what makes the mean of the components an index on the same 0..1 scale they
+ * live on. Under `"renormalize"` null handling that happens again per feature,
+ * over the fields the feature actually has; under `"drop"` a feature missing any
+ * field scores null and the caller leaves it out of the result.
+ *
+ * @param columns - Raw field values per scored field, aligned across features.
+ * @param options - Fields with their weights, the aggregation, and null rule.
+ * @returns Scores, components, effective weights, and the unscored count.
+ */
+export function computeCompositeScores(
+  columns: Map<string, (number | null)[]>,
+  options: CompositeScoreOptions,
+): CompositeScoreResult {
+  const { fields, aggregation, nullHandling, scale } = options;
+  const featureCount = fields.length ? (columns.get(fields[0].field)?.length ?? 0) : 0;
+  // A share below zero is not a weight, and it would push the combined mean
+  // outside the [0, 1] the components live on, so the score would leave its
+  // documented range. `readFieldWeights` already clamps on the dialog's path;
+  // clamping here covers a caller reaching this exported function directly.
+  const share = (entry: FieldWeight) =>
+    Number.isFinite(entry.weight) ? Math.max(entry.weight, 0) : 0;
+  const totalWeight = fields.reduce((acc, entry) => acc + share(entry), 0);
+
+  const weights = new Map<string, number>();
+  const components = new Map<string, (number | null)[]>();
+  for (const entry of fields) {
+    // Every weight at zero carries no information; the shares stay at zero
+    // rather than becoming NaN, and every feature comes back unscored.
+    weights.set(entry.field, totalWeight > 0 ? share(entry) / totalWeight : 0);
+    components.set(
+      entry.field,
+      normalizeFieldValues(columns.get(entry.field) ?? [], entry.normalization, entry.direction),
+    );
+  }
+
+  const decimals = scoreDecimals(scale);
+  const scores: (number | null)[] = [];
+  let unscored = 0;
+  for (let index = 0; index < featureCount; index++) {
+    let weightSum = 0;
+    let arithmetic = 0;
+    let logSum = 0;
+    let missing = false;
+    for (const entry of fields) {
+      // A zero-weight field contributes nothing, so a null there is not a
+      // missing value: reading it would drop the feature over a field the
+      // user has already weighted out of the index.
+      const weight = weights.get(entry.field) as number;
+      if (weight === 0) continue;
+      const value = components.get(entry.field)?.[index] ?? null;
+      if (value === null) {
+        missing = true;
+        continue;
+      }
+      weightSum += weight;
+      arithmetic += weight * value;
+      logSum += weight * Math.log(Math.max(value, GEOMETRIC_FLOOR));
+    }
+    if ((missing && nullHandling === "drop") || weightSum === 0) {
+      scores.push(null);
+      unscored++;
+      continue;
+    }
+    // Dividing by the weight sum is what "renormalize over the fields it has"
+    // means; with every field present it is 1 and this is a plain weighted mean.
+    const combined =
+      aggregation === "geometric-mean" ? Math.exp(logSum / weightSum) : arithmetic / weightSum;
+    scores.push(roundTo(combined * scale, decimals));
+  }
+
+  for (const [field, values] of components) {
+    components.set(
+      field,
+      values.map((value) => (value === null ? null : roundTo(value * scale, decimals))),
+    );
+  }
+
+  return { scores, components, weights, unscored };
+}
+
+/** Normalization ids a stored parameter value is validated against. */
+const NORMALIZATION_VALUES: FieldNormalization[] = ["min-max", "z-score", "rank", "quantile"];
+
+/**
+ * Read the field-weight rows off a parameter value, dropping anything the
+ * dialog left half-filled. Rows arrive as plain JSON (the dialog stores them in
+ * the parameter map, and a saved History re-run replays them), so every entry is
+ * validated rather than trusted.
+ */
+function readFieldWeights(value: unknown): FieldWeight[] {
+  if (!Array.isArray(value)) return [];
+  const rows: FieldWeight[] = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object") continue;
+    const entry = raw as Partial<FieldWeight>;
+    const field = typeof entry.field === "string" ? entry.field.trim() : "";
+    if (!field) continue;
+    const weight = Number(entry.weight);
+    rows.push({
+      field,
+      normalization: NORMALIZATION_VALUES.includes(entry.normalization as FieldNormalization)
+        ? (entry.normalization as FieldNormalization)
+        : "min-max",
+      // A zero weight means "no contribution", which is what the editor's share
+      // preview already shows; only a missing or malformed weight falls back
+      // to 1. Negatives are not a meaningful share, so they read as zero too.
+      weight: Number.isFinite(weight) ? Math.max(weight, 0) : 1,
+      direction: entry.direction === "lower" ? "lower" : "higher",
+    });
+  }
+  return rows;
+}
+
+/**
+ * The number a feature property holds for scoring, or null when it holds none.
+ *
+ * Quoted numbers count (GeoJSON exported from a CSV or a database routinely
+ * carries them as strings), but a boolean or an array does not, even though
+ * both survive `Number()`.
+ *
+ * Exported because the field picker has to offer exactly the values the tools
+ * can score: sharing this one rule is what keeps the dropdown and the run from
+ * disagreeing about what "numeric" means.
+ *
+ * @param value - Raw property value off a feature.
+ * @returns The finite number it reads as, or null.
+ */
+export function numericFieldValue(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string" || value.trim() === "") return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** Read one field's values off the features, with null where there is none. */
+function fieldColumn(features: Feature[], field: string): (number | null)[] {
+  return features.map((feature) => numericFieldValue(feature.properties?.[field]));
+}
+
+export const compositeScoreTool: ProcessingAlgorithm = {
+  id: "composite-score",
+  name: "Composite score (suitability index)",
+  description:
+    "Normalize, weight, and combine several numeric fields into a single 0-100 index, then style the layer by it.",
+  group: "Spatial Statistics",
+  parameters: [
+    { id: "layer", label: "Layer", type: "layer", required: true },
+    {
+      id: "fields",
+      label: "Fields and weights",
+      type: "field-weights",
+      required: true,
+      description:
+        "Two or more numeric fields. Each gets a normalization, a relative weight, and the end of its range that scores well.",
+    },
+    {
+      id: "aggregation",
+      label: "Aggregation",
+      type: "select",
+      default: "weighted-mean",
+      options: AGGREGATION_OPTIONS,
+      description:
+        "The geometric mean lets a weak field pull the score down: a strong field cannot fully compensate for it.",
+    },
+    {
+      id: "nullHandling",
+      label: "Features missing a value",
+      type: "select",
+      required: true,
+      options: NULL_HANDLING_OPTIONS,
+      description:
+        "There is no safe default: dropping and renormalizing produce different maps, so choose which one this index means.",
+    },
+    {
+      id: "scoreField",
+      label: "Score field name",
+      type: "string",
+      default: "score",
+      description: "Name of the numeric column the score is written to.",
+    },
+    {
+      id: "scoreRange",
+      label: "Score range",
+      type: "select",
+      default: "0-100",
+      options: SCORE_RANGE_OPTIONS,
+    },
+    {
+      id: "keepComponents",
+      label: "Keep normalized components",
+      type: "boolean",
+      default: false,
+      description:
+        "Write each field's normalized value as its own column, so the score can be audited instead of taken on trust.",
+    },
+  ],
+  run: (ctx) => {
+    const layer = getLayer(ctx);
+    if (!layer?.geojson) {
+      ctx.log("Error: layer has no GeoJSON data");
+      return;
+    }
+    const fields = readFieldWeights(ctx.parameters.fields);
+    if (fields.length < 2) {
+      ctx.log("Error: choose at least two numeric fields to combine.");
+      return;
+    }
+    const seen = new Set<string>();
+    for (const entry of fields) {
+      if (seen.has(entry.field)) {
+        ctx.log(`Error: "${entry.field}" is listed more than once.`);
+        return;
+      }
+      seen.add(entry.field);
+    }
+    if (fields.every((entry) => entry.weight <= 0)) {
+      ctx.log("Error: give at least one field a weight above zero.");
+      return;
+    }
+    const nullHandling = ctx.parameters.nullHandling as CompositeNullHandling;
+    if (nullHandling !== "drop" && nullHandling !== "renormalize") {
+      ctx.log("Error: choose how features missing a value are handled.");
+      return;
+    }
+    const aggregation =
+      ctx.parameters.aggregation === "geometric-mean" ? "geometric-mean" : "weighted-mean";
+    const scale = ctx.parameters.scoreRange === "0-1" ? 1 : 100;
+    const scoreField = ((ctx.parameters.scoreField as string) || "score").trim() || "score";
+    const keepComponents = Boolean(ctx.parameters.keepComponents);
+
+    const features = layer.geojson.features;
+    // The user names the score field, so unlike the fixed names the other tools
+    // write it can collide with a column the layer already carries. The output
+    // is a copy either way, but overwriting a column silently is the trap.
+    const overwritten = [
+      scoreField,
+      ...(keepComponents ? fields.map((entry) => `${scoreField}_${entry.field}`) : []),
+    ].filter((name) => features.some((feature) => feature.properties?.[name] !== undefined));
+    if (overwritten.length) {
+      ctx.log(
+        `Note: "${overwritten.join('", "')}" already exists on this layer; ` +
+          "the output layer's copy is overwritten.",
+      );
+    }
+    const columns = new Map<string, (number | null)[]>();
+    for (const entry of fields) {
+      const column = fieldColumn(features, entry.field);
+      if (!column.some((value) => value !== null)) {
+        ctx.log(`Error: "${entry.field}" has no numeric values on this layer.`);
+        return;
+      }
+      columns.set(entry.field, column);
+    }
+
+    const { scores, components, weights, unscored } = computeCompositeScores(columns, {
+      fields,
+      aggregation,
+      nullHandling,
+      scale,
+    });
+
+    const out: Feature[] = [];
+    clone(features).forEach((feature, index) => {
+      const score = scores[index];
+      if (score === null) return;
+      const props = feature.properties as Record<string, unknown>;
+      props[scoreField] = score;
+      if (keepComponents) {
+        for (const entry of fields) {
+          props[`${scoreField}_${entry.field}`] = components.get(entry.field)?.[index] ?? null;
+        }
+      }
+      out.push(feature);
+    });
+
+    if (!out.length) {
+      ctx.log("Error: no feature had enough values to score.");
+      return;
+    }
+
+    const weightSummary = fields
+      .map(
+        (entry) =>
+          `${entry.field} ${Math.round((weights.get(entry.field) as number) * 100)}%` +
+          `${entry.direction === "lower" ? " (lower is better)" : ""}`,
+      )
+      .join(", ");
+    // One pass, no spreading: `out` holds a score per surviving feature.
+    let min = Infinity;
+    let max = -Infinity;
+    let sum = 0;
+    for (const feature of out) {
+      const score = (feature.properties as Record<string, number>)[scoreField];
+      if (score < min) min = score;
+      if (score > max) max = score;
+      sum += score;
+    }
+    const decimals = scoreDecimals(scale);
+    ctx.log(`Weights: ${weightSummary}.`);
+    ctx.log(
+      `Scored ${out.length} of ${features.length} features — ` +
+        `min ${min}, mean ${roundTo(sum / out.length, decimals)}, max ${max}.`,
+    );
+    if (unscored > 0) {
+      ctx.log(
+        nullHandling === "drop"
+          ? `${unscored} feature(s) missing a value were dropped.`
+          : `${unscored} feature(s) had no positively-weighted value and were dropped.`,
+      );
+    }
+    ctx.addResultLayer?.(`${layer.name} — ${scoreField}`, featureCollection(out), {
+      graduatedField: scoreField,
+    });
+  },
+};
+
+// -- Spatial regression (OLS / GWR) -----------------------------------------
+
+/** OLS is O(n k²); the cap only guards against pathological layers. */
+const MAX_OLS_FEATURES = 200_000;
+/** GWR keeps an n x n distance matrix and refits n local models per bandwidth. */
+const MAX_GWR_FEATURES = 1500;
+/** HDBSCAN builds a dense O(n²) minimum spanning tree. */
+const MAX_HDBSCAN_FEATURES = 5000;
+/** DBSCAN uses a grid index, so it scales much further. */
+const MAX_DBSCAN_FEATURES = 200_000;
+/** Leave-one-out kriging inverts an (n + 1)² matrix per variogram model. */
+const MAX_KRIGING_CV_FEATURES = 300;
+
+/** Great-circle distance in metres on the active body. */
+function greatCircleM(a: [number, number], b: [number, number]): number {
+  return haversineKm(a[0], a[1], b[0], b[1]) * 1000;
+}
+
+/** Splits "a, b;c" into trimmed, de-duplicated field names. */
+export function parseFieldList(value: unknown): string[] {
+  if (Array.isArray(value)) return [...new Set(value.map((v) => String(v).trim()).filter(Boolean))];
+  return [
+    ...new Set(
+      String(value ?? "")
+        .split(/[,;]/)
+        .map((part) => part.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+interface RegressionSample {
+  /** Indices into the layer's features. */
+  indices: number[];
+  coords: [number, number][];
+  y: number[];
+  x: number[][];
+}
+
+/** Features with a location and finite values for every model field. */
+function collectRegressionSample(
+  features: Feature[],
+  dependent: string,
+  explanatory: string[],
+  requireLocation = true,
+): RegressionSample {
+  const coords = requireLocation ? featureCoords(features) : [];
+  const out: RegressionSample = { indices: [], coords: [], y: [], x: [] };
+  features.forEach((feature, index) => {
+    const position = coords[index];
+    if (!position && requireLocation) return;
+    const yv = numericFieldValue(feature.properties?.[dependent]);
+    if (yv === null) return;
+    const row: number[] = [];
+    for (const field of explanatory) {
+      const v = numericFieldValue(feature.properties?.[field]);
+      if (v === null) return;
+      row.push(v);
+    }
+    out.indices.push(index);
+    if (position) out.coords.push(position);
+    out.y.push(yv);
+    out.x.push(row);
+  });
+  return out;
+}
+
+/** Reads and validates the dependent / explanatory parameters. */
+function readModelFields(
+  ctx: ProcessingContext,
+): { layer: GeoLibreLayer; dependent: string; explanatory: string[] } | null {
+  const layer = getLayer(ctx);
+  if (!layer?.geojson) {
+    ctx.log("Error: layer has no GeoJSON data");
+    return null;
+  }
+  const selected = String(ctx.parameters.dependent ?? "");
+  const dependent = layer.geojson.features.some((feature) =>
+    Object.hasOwn(feature.properties ?? {}, selected),
+  )
+    ? selected
+    : selected.trim();
+  if (!dependent) {
+    ctx.log("Error: choose the dependent variable");
+    return null;
+  }
+  const explanatory = parseFieldList(ctx.parameters.explanatory).filter((f) => f !== dependent);
+  if (!explanatory.length) {
+    ctx.log("Error: list at least one explanatory field (comma-separated)");
+    return null;
+  }
+  return { layer, dependent, explanatory };
+}
+
+/** Compact numeric formatting for log tables. */
+function fmt(value: number, digits = 6): string {
+  if (!Number.isFinite(value)) return String(value);
+  if (value !== 0 && Math.abs(value) < 1e-4) return value.toExponential(3);
+  return Number(value.toFixed(digits)).toString();
+}
+
+function pad(text: string, width: number): string {
+  return text.length >= width ? `${text} ` : text + " ".repeat(width - text.length);
+}
+
+const MODEL_FIELD_PARAMS = [
+  {
+    id: "layer",
+    label: "Layer",
+    type: "layer" as const,
+    required: true,
+    geometryFilter: ["point" as const, "polygon" as const],
+  },
+  { id: "dependent", label: "Dependent variable", type: "field" as const, required: true },
+  {
+    id: "explanatory",
+    label: "Explanatory fields",
+    type: "string" as const,
+    required: true,
+    description: "Comma-separated numeric fields, e.g. income, age, density.",
+  },
+];
+
+/** Copies of the sampled features with new properties added. */
+function withModelFields(
+  features: Feature[],
+  indices: number[],
+  fields: (row: number) => Record<string, number | string>,
+): Feature[] {
+  if (!indices.length) return [];
+  const generated = Object.keys(fields(0));
+  const sourceNames = new Set<string>();
+  for (const index of indices)
+    for (const name of Object.keys(features[index].properties ?? {})) sourceNames.add(name);
+  const reserved = new Set([...sourceNames, ...generated]);
+  const aliases = new Map<string, string>();
+  for (const name of generated) {
+    if (!sourceNames.has(name)) continue;
+    let alias = name + "_source";
+    for (let suffix = 2; reserved.has(alias); suffix++) alias = name + "_source_" + suffix;
+    reserved.add(alias);
+    aliases.set(name, alias);
+  }
+  return indices.map((featureIndex, row) => {
+    const feature = features[featureIndex];
+    const preserved: Record<string, unknown> = { ...feature.properties };
+    for (const [name, alias] of aliases)
+      if (Object.hasOwn(preserved, name)) preserved[alias] = preserved[name];
+    return { ...feature, properties: { ...preserved, ...fields(row) } };
+  });
+}
+
+export const olsRegressionTool: ProcessingAlgorithm = {
+  id: "ols-regression",
+  name: "Ordinary least squares (OLS)",
+  description:
+    "Global linear regression of a field on one or more explanatory fields: coefficients, standard errors, t and p values, R², AICc, and per-feature fitted values and residuals.",
+  group: "Spatial Regression",
+  parameters: MODEL_FIELD_PARAMS,
+  run: (ctx) => {
+    const fields = readModelFields(ctx);
+    if (!fields) return;
+    const { layer, dependent, explanatory } = fields;
+    const features = layer.geojson?.features ?? [];
+    const sample = collectRegressionSample(features, dependent, explanatory, false);
+    const n = sample.y.length;
+    if (n > MAX_OLS_FEATURES) {
+      ctx.log(`Error: ${n} features exceeds the ${MAX_OLS_FEATURES}-feature limit.`);
+      return;
+    }
+    if (n <= explanatory.length + 1) {
+      ctx.log(
+        `Error: need more than ${explanatory.length + 1} features with numeric values in every model field (found ${n}).`,
+      );
+      return;
+    }
+    const fit = ols(sample.x, sample.y);
+    if (!fit) {
+      ctx.log("Error: the explanatory fields are collinear (or constant); drop one and retry.");
+      return;
+    }
+    const names = ["Intercept", ...explanatory];
+    ctx.log(`OLS: ${dependent} ~ ${explanatory.join(" + ")} (n=${n})`);
+    ctx.log(
+      `  ${pad("Variable", 18)}${pad("Coefficient", 14)}${pad("Std. error", 14)}${pad("t", 12)}p`,
+    );
+    names.forEach((name, j) => {
+      ctx.log(
+        `  ${pad(name, 18)}${pad(fmt(fit.coefficients[j]), 14)}${pad(fmt(fit.standardErrors[j]), 14)}${pad(fmt(fit.tValues[j], 4), 12)}${fmt(fit.pValues[j], 4)}`,
+      );
+    });
+    ctx.log(`  R²: ${fmt(fit.r2, 4)}   Adjusted R²: ${fmt(fit.adjR2, 4)}`);
+    ctx.log(
+      `  F(${fit.k - 1}, ${n - fit.k}): ${fmt(fit.fStatistic, 4)}   p: ${fmt(fit.fPValue, 4)}`,
+    );
+    ctx.log(
+      `  Log-likelihood: ${fmt(fit.logLikelihood, 3)}   AIC: ${fmt(fit.aic, 3)}   AICc: ${fmt(fit.aicc, 3)}   σ: ${fmt(Math.sqrt(fit.sigma2), 4)}`,
+    );
+    if (n < features.length) {
+      ctx.log(
+        `  ${features.length - n} feature(s) without numeric values in every field were left out.`,
+      );
+    }
+    const out = withModelFields(features, sample.indices, (row) => ({
+      ols_pred: fit.fitted[row],
+      ols_resid: fit.residuals[row],
+      ols_std_resid: fit.standardizedResiduals[row],
+    }));
+    ctx.addResultLayer?.(`${layer.name} (OLS residuals)`, featureCollection(out), {
+      graduatedField: "ols_std_resid",
+    });
+  },
+};
+
+export const gwrTool: ProcessingAlgorithm = {
+  id: "gwr",
+  name: "Geographically weighted regression (GWR)",
+  description:
+    "Local regression whose coefficients vary over space, with a bisquare or Gaussian kernel and a fixed (metres) or adaptive (nearest neighbors) bandwidth, chosen by AICc when left at 0. Writes local coefficients, t values, fitted values, residuals and local R² to each feature.",
+  group: "Spatial Regression",
+  parameters: [
+    ...MODEL_FIELD_PARAMS,
+    {
+      id: "kernel",
+      label: "Kernel",
+      type: "select",
+      default: "bisquare",
+      options: [
+        { value: "bisquare", label: "Bisquare" },
+        { value: "gaussian", label: "Gaussian" },
+      ],
+    },
+    {
+      id: "bandwidthType",
+      label: "Bandwidth type",
+      type: "select",
+      default: "adaptive",
+      options: [
+        { value: "adaptive", label: "Adaptive (nearest neighbors)" },
+        { value: "fixed", label: "Fixed distance (metres)" },
+      ],
+    },
+    {
+      id: "bandwidth",
+      label: "Bandwidth (0 = optimize by AICc)",
+      type: "number",
+      default: 0,
+      min: 0,
+      description:
+        "Neighbor count for an adaptive kernel (the feature itself included), or a distance in metres for a fixed one.",
+    },
+  ],
+  run: (ctx) => {
+    const fields = readModelFields(ctx);
+    if (!fields) return;
+    const { layer, dependent, explanatory } = fields;
+    const features = layer.geojson?.features ?? [];
+    const sample = collectRegressionSample(features, dependent, explanatory);
+    const n = sample.y.length;
+    if (n < features.length)
+      ctx.log(
+        `Skipped ${features.length - n} feature(s) without a location or numeric values in every model field.`,
+      );
+    const k = explanatory.length + 1;
+    if (n > MAX_GWR_FEATURES) {
+      ctx.log(`Error: ${n} features exceeds the ${MAX_GWR_FEATURES}-feature limit for GWR.`);
+      return;
+    }
+    if (n < k + 3) {
+      ctx.log(
+        `Error: need at least ${k + 3} features with numeric values in every model field (found ${n}).`,
+      );
+      return;
+    }
+    const kernel = (
+      (ctx.parameters.kernel as string) === "gaussian" ? "gaussian" : "bisquare"
+    ) as GwrKernel;
+    const adaptive = (ctx.parameters.bandwidthType as string) !== "fixed";
+    const options = { kernel, adaptive };
+    const dm = new DistanceMatrix(n, (i, j) => greatCircleM(sample.coords[i], sample.coords[j]));
+    let bandwidth = Number(ctx.parameters.bandwidth ?? 0);
+    if (!Number.isFinite(bandwidth) || bandwidth < 0) bandwidth = 0;
+    if (adaptive && bandwidth > 0) {
+      bandwidth = Math.round(bandwidth);
+      if (bandwidth < k + 1 || bandwidth > n) {
+        ctx.log(`Error: an adaptive bandwidth must be between ${k + 1} and ${n} neighbors.`);
+        return;
+      }
+    }
+    if (bandwidth === 0) {
+      const found = searchGwrBandwidth(sample.x, sample.y, dm, options);
+      if (!Number.isFinite(found.aicc)) {
+        ctx.log(
+          "Error: no bandwidth gave a solvable model; check the explanatory fields for collinearity.",
+        );
+        return;
+      }
+      bandwidth = found.bandwidth;
+      ctx.log(
+        `Bandwidth by AICc golden-section search: ${adaptive ? `${bandwidth} neighbors` : `${fmt(bandwidth, 1)} m`} (${found.evaluations} fits).`,
+      );
+    }
+    const fit = gwr(sample.x, sample.y, dm, bandwidth, options, true);
+    if (!fit) {
+      ctx.log(
+        "Error: local inference is unavailable at this bandwidth (too few neighbors, collinear fields, or no residual degrees of freedom); widen the bandwidth.",
+      );
+      return;
+    }
+    const global = ols(sample.x, sample.y);
+    const names = ["intercept", ...explanatory];
+    ctx.log(`GWR: ${dependent} ~ ${explanatory.join(" + ")} (n=${n}, ${kernel} kernel)`);
+    ctx.log(
+      `  Bandwidth: ${adaptive ? `${bandwidth} neighbors (adaptive)` : `${fmt(bandwidth, 1)} m (fixed)`}`,
+    );
+    ctx.log(
+      `  R²: ${fmt(fit.r2, 4)}   Adjusted R²: ${fmt(fit.adjR2, 4)}   AICc: ${fmt(fit.aicc, 3)}`,
+    );
+    ctx.log(
+      `  Effective parameters tr(S): ${fmt(fit.traceS, 3)}   σ: ${fmt(Math.sqrt(fit.sigma2), 4)}   RSS: ${fmt(fit.rss, 4)}`,
+    );
+    if (global) {
+      ctx.log(
+        `  Global OLS AICc: ${fmt(global.aicc, 3)} (${fit.aicc < global.aicc - 3 ? "GWR fits better" : "no clear improvement over OLS"})`,
+      );
+    }
+    ctx.log(`  ${pad("Local coefficient", 20)}${pad("Min", 12)}${pad("Median", 12)}Max`);
+    names.forEach((name, j) => {
+      const sorted = fit.coefficients.map((b) => b[j]).sort((a, b) => a - b);
+      ctx.log(
+        `  ${pad(name, 20)}${pad(fmt(sorted[0], 4), 12)}${pad(fmt(sorted[Math.floor(sorted.length / 2)], 4), 12)}${fmt(sorted[sorted.length - 1], 4)}`,
+      );
+    });
+    const usedNames = new Set(["gwr_pred", "gwr_resid", "gwr_std_resid", "gwr_local_r2"]);
+    const uniqueName = (base: string): string => {
+      let name = base,
+        suffix = 2;
+      while (usedNames.has(name)) name = `${base}_${suffix++}`;
+      usedNames.add(name);
+      return name;
+    };
+    const outputNames = names.map((name) => ({
+      coefficient: uniqueName(`gwr_${name}`),
+      t: uniqueName(`gwr_t_${name}`),
+    }));
+    const out = withModelFields(features, sample.indices, (row) => {
+      const props: Record<string, number> = {};
+      outputNames.forEach(({ coefficient, t }, j) => {
+        props[coefficient] = fit.coefficients[row][j];
+        props[t] = fit.tValues[row][j];
+      });
+      props.gwr_pred = fit.fitted[row];
+      props.gwr_resid = fit.residuals[row];
+      props.gwr_std_resid = fit.standardizedResiduals[row];
+      props.gwr_local_r2 = fit.localR2[row];
+      return props;
+    });
+    ctx.addResultLayer?.(`${layer.name} (GWR)`, featureCollection(out), {
+      graduatedField: "gwr_local_r2",
+    });
+  },
+};
+
+// -- Density clustering (DBSCAN / HDBSCAN) -----------------------------------
+
+/** Unit-sphere-scaled 3D position: chord distances are monotone in arc length. */
+function toChordSpace(coord: [number, number], radius: number): number[] {
+  const lon = (coord[0] * Math.PI) / 180;
+  const lat = (coord[1] * Math.PI) / 180;
+  return [
+    radius * Math.cos(lat) * Math.cos(lon),
+    radius * Math.cos(lat) * Math.sin(lon),
+    radius * Math.sin(lat),
+  ];
+}
+
+/** Located features of a layer, with their coordinates. */
+function locatedFeatures(features: Feature[]): { indices: number[]; coords: [number, number][] } {
+  const coords = featureCoords(features);
+  const out = { indices: [] as number[], coords: [] as [number, number][] };
+  coords.forEach((c, i) => {
+    if (!c) return;
+    out.indices.push(i);
+    out.coords.push(c);
+  });
+  return out;
+}
+
+export const dbscanTool: ProcessingAlgorithm = {
+  id: "dbscan",
+  name: "DBSCAN clustering",
+  description:
+    "Density-based clusters: points with at least the minimum number of neighbors within the search distance seed clusters; isolated points are labelled noise (-1).",
+  group: "Density Clustering",
+  parameters: [
+    {
+      id: "layer",
+      label: "Layer",
+      type: "layer",
+      required: true,
+      geometryFilter: ["point", "polygon"],
+    },
+    {
+      id: "eps",
+      label: "Search distance (m)",
+      type: "number",
+      default: 500,
+      min: 0,
+    },
+    {
+      id: "minPoints",
+      label: "Minimum points",
+      type: "number",
+      default: 5,
+      min: 1,
+      step: 1,
+      description:
+        "Neighbors within the search distance (the point itself included) a core point needs.",
+    },
+  ],
+  run: (ctx) => {
+    const layer = getLayer(ctx);
+    if (!layer?.geojson) {
+      ctx.log("Error: layer has no GeoJSON data");
+      return;
+    }
+    const eps = Number(ctx.parameters.eps);
+    if (!(eps > 0)) {
+      ctx.log("Error: the search distance must be positive");
+      return;
+    }
+    const minPoints = Math.max(
+      1,
+      Number.isFinite(Number(ctx.parameters.minPoints ?? 5))
+        ? Math.round(Number(ctx.parameters.minPoints ?? 5))
+        : 5,
+    );
+    const features = layer.geojson.features;
+    const located = locatedFeatures(features);
+    const n = located.coords.length;
+    if (n < features.length)
+      ctx.log(`Skipped ${features.length - n} feature(s) without a location.`);
+    if (!n) {
+      ctx.log("Error: the layer has no locatable features");
+      return;
+    }
+    if (n > MAX_DBSCAN_FEATURES) {
+      ctx.log(`Error: ${n} features exceeds the ${MAX_DBSCAN_FEATURES}-feature limit.`);
+      return;
+    }
+    // Clustering in 3D chord space makes the eps test exact for great-circle
+    // distance, at any latitude and across the antimeridian.
+    const radius = getActiveMeanRadiusMeters();
+    const chordEps = 2 * radius * Math.sin(Math.min(Math.PI / 2, eps / (2 * radius)));
+    const result = dbscan(
+      located.coords.map((c) => toChordSpace(c, radius)),
+      chordEps,
+      minPoints,
+    );
+    const noise = result.labels.filter((l) => l < 0).length;
+    ctx.log(
+      `DBSCAN (search distance ${eps} m, minimum ${minPoints} points): ${result.clusterCount} cluster(s), ${noise} noise point(s) of ${n}.`,
+    );
+    const out = withModelFields(features, located.indices, (row) => ({
+      cluster: result.labels[row],
+      cluster_type: result.labels[row] < 0 ? "noise" : result.core[row] ? "core" : "border",
+    }));
+    ctx.addResultLayer?.(`${layer.name} (DBSCAN)`, featureCollection(out), {
+      graduatedField: "cluster",
+    });
+  },
+};
+
+export const hdbscanTool: ProcessingAlgorithm = {
+  id: "hdbscan",
+  name: "HDBSCAN clustering",
+  description:
+    "Hierarchical density-based clusters that adapt to varying density, with no search distance to tune: set the smallest cluster size. Writes each feature's cluster (-1 for noise) and membership probability.",
+  group: "Density Clustering",
+  parameters: [
+    {
+      id: "layer",
+      label: "Layer",
+      type: "layer",
+      required: true,
+      geometryFilter: ["point", "polygon"],
+    },
+    {
+      id: "minClusterSize",
+      label: "Minimum cluster size",
+      type: "number",
+      default: 5,
+      min: 2,
+      step: 1,
+    },
+    {
+      id: "minSamples",
+      label: "Minimum samples (0 = cluster size)",
+      type: "number",
+      default: 0,
+      min: 0,
+      step: 1,
+      description:
+        "Higher values make the clustering more conservative, labelling more points as noise.",
+    },
+  ],
+  run: (ctx) => {
+    const layer = getLayer(ctx);
+    if (!layer?.geojson) {
+      ctx.log("Error: layer has no GeoJSON data");
+      return;
+    }
+    const minClusterSize = Math.max(
+      2,
+      Number.isFinite(Number(ctx.parameters.minClusterSize ?? 5))
+        ? Math.round(Number(ctx.parameters.minClusterSize ?? 5))
+        : 5,
+    );
+    const rawSamples = Math.round(Number(ctx.parameters.minSamples ?? 0));
+    const minSamples = rawSamples > 0 ? rawSamples : minClusterSize;
+    const features = layer.geojson.features;
+    const located = locatedFeatures(features);
+    const n = located.coords.length;
+    if (n < features.length)
+      ctx.log(`Skipped ${features.length - n} feature(s) without a location.`);
+    if (minSamples > n) {
+      ctx.log(`Error: minimum samples must not exceed the ${n} locatable features.`);
+      return;
+    }
+    if (n < minClusterSize) {
+      ctx.log(`Error: need at least ${minClusterSize} locatable features (found ${n}).`);
+      return;
+    }
+    if (n > MAX_HDBSCAN_FEATURES) {
+      ctx.log(
+        `Error: ${n} features exceeds the ${MAX_HDBSCAN_FEATURES}-feature limit for HDBSCAN.`,
+      );
+      return;
+    }
+    const radius = getActiveMeanRadiusMeters();
+    const xyz = located.coords.map((c) => toChordSpace(c, radius));
+    // Arc length from the chord: cheap and exact on the sphere.
+    const dist = (i: number, j: number): number => {
+      const a = xyz[i];
+      const b = xyz[j];
+      const chord = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+      return 2 * radius * Math.asin(Math.min(1, chord / (2 * radius)));
+    };
+    const result = hdbscan(n, dist, minClusterSize, minSamples);
+    const noise = result.labels.filter((l) => l < 0).length;
+    ctx.log(
+      `HDBSCAN (minimum cluster size ${minClusterSize}, minimum samples ${minSamples}): ${result.clusterCount} cluster(s), ${noise} noise point(s) of ${n}.`,
+    );
+    const out = withModelFields(features, located.indices, (row) => ({
+      cluster: result.labels[row],
+      cluster_prob: result.probabilities[row],
+    }));
+    ctx.addResultLayer?.(`${layer.name} (HDBSCAN)`, featureCollection(out), {
+      graduatedField: "cluster",
+    });
+  },
+};
+
+// -- Kriging variogram diagnostics and cross-validation ---------------------
+
+const VARIOGRAM_MODELS: VariogramModel[] = ["spherical", "exponential", "gaussian", "linear"];
+
+export const krigingDiagnosticsTool: ProcessingAlgorithm = {
+  id: "kriging-diagnostics",
+  name: "Kriging variogram and cross-validation",
+  description:
+    "Fit a semivariogram to a point field the way the Interpolation (IDW / Kriging) raster tool does, then leave-one-out cross-validate ordinary kriging: per-point predictions, errors and standardized errors, plus RMSE and RMSSE. Compare all models to pick one.",
+  group: "Geostatistics",
+  parameters: [
+    {
+      id: "layer",
+      label: "Point layer",
+      type: "layer",
+      required: true,
+      geometryFilter: ["point"],
+    },
+    { id: "field", label: "Value field", type: "field", required: true },
+    {
+      id: "model",
+      label: "Variogram model",
+      type: "select",
+      default: "compare",
+      options: [
+        { value: "compare", label: "Compare all (keep lowest RMSE)" },
+        { value: "spherical", label: "Spherical" },
+        { value: "exponential", label: "Exponential" },
+        { value: "gaussian", label: "Gaussian" },
+        { value: "linear", label: "Linear" },
+      ],
+    },
+    {
+      id: "lags",
+      label: "Lag bins",
+      type: "number",
+      default: 12,
+      min: 3,
+      max: 50,
+      step: 1,
+    },
+    {
+      id: "maxLag",
+      label: "Maximum lag (m, 0 = full extent)",
+      type: "number",
+      default: 0,
+      min: 0,
+      description:
+        "Pairs farther apart are left out of the semivariogram. Half the extent is a common choice.",
+    },
+  ],
+  run: (ctx) => {
+    const layer = getLayer(ctx);
+    const field = String(ctx.parameters.field ?? "");
+    if (!layer?.geojson) {
+      ctx.log("Error: layer has no GeoJSON data");
+      return;
+    }
+    const sample = collectNumericSample(
+      layer.geojson.features.filter(
+        (feature) => numericFieldValue(feature.properties?.[field]) !== null,
+      ),
+      field,
+    );
+    const skipped = layer.geojson.features.length - sample.features.length;
+    if (skipped)
+      ctx.log(`Skipped ${skipped} feature(s) without a location or numeric "${field}" value.`);
+    // Duplicate locations make the kriging matrix singular: average them.
+    const byLocation = new Map<
+      string,
+      { coord: [number, number]; sum: number; count: number; features: Feature[] }
+    >();
+    sample.coords.forEach((coord, i) => {
+      const longitude = coord[0] === 180 ? -180 : coord[0];
+      const key = `${longitude},${coord[1]}`;
+      const entry = byLocation.get(key);
+      if (entry) {
+        entry.sum += sample.values[i];
+        entry.count++;
+        entry.features.push(sample.features[i]);
+      } else {
+        byLocation.set(key, {
+          coord,
+          sum: sample.values[i],
+          count: 1,
+          features: [sample.features[i]],
+        });
+      }
+    });
+    const sites = [...byLocation.values()];
+    const n = sites.length;
+    if (n < 4) {
+      ctx.log(`Error: need at least 4 distinct locations with a numeric "${field}" (found ${n}).`);
+      return;
+    }
+    if (n > MAX_KRIGING_CV_FEATURES) {
+      ctx.log(
+        `Error: ${n} locations exceeds the ${MAX_KRIGING_CV_FEATURES}-point limit for cross-validation.`,
+      );
+      return;
+    }
+    if (n < sample.values.length) {
+      ctx.log(`Averaged ${sample.values.length - n} duplicate location(s).`);
+    }
+    const z = sites.map((s) => s.sum / s.count);
+    const dist = (i: number, j: number): number => greatCircleM(sites[i].coord, sites[j].coord);
+    const lags = Math.min(50, Math.max(3, Math.round(Number(ctx.parameters.lags ?? 12)) || 12));
+    const rawMaxLag = Number(ctx.parameters.maxLag ?? 0);
+    const empirical = empiricalVariogram(n, dist, z, lags, rawMaxLag > 0 ? rawMaxLag : undefined);
+    if (!empirical.bins.length || !(empirical.maxLag > 0)) {
+      ctx.log(
+        "Error: could not build a semivariogram (all points coincide or no pairs within the maximum lag).",
+      );
+      return;
+    }
+    ctx.log(
+      `Empirical semivariogram of "${field}" (n=${n}, ${lags} lags to ${fmt(empirical.maxLag, 1)} m):`,
+    );
+    ctx.log(`  ${pad("Lag (m)", 14)}${pad("Semivariance", 16)}Pairs`);
+    for (const bin of empirical.bins) {
+      ctx.log(`  ${pad(fmt(bin.lag, 1), 14)}${pad(fmt(bin.gamma, 4), 16)}${bin.pairs}`);
+    }
+    const choice = String(ctx.parameters.model ?? "compare");
+    if (choice !== "compare" && !VARIOGRAM_MODELS.includes(choice as VariogramModel)) {
+      ctx.log("Error: choose a supported variogram model or compare.");
+      return;
+    }
+    const models = choice === "compare" ? VARIOGRAM_MODELS : [choice as VariogramModel];
+    let best: { fit: VariogramFit; cv: KrigingCrossValidation } | null = null;
+    ctx.log(
+      `  ${pad("Model", 13)}${pad("Nugget", 12)}${pad("Partial sill", 14)}${pad("Range (m)", 12)}${pad("ME", 11)}${pad("RMSE", 11)}RMSSE`,
+    );
+    for (const model of models) {
+      if (ctx.signal?.aborted) return;
+      const fit = fitVariogram(empirical.bins, model, empirical.maxLag);
+      if (!fit) continue;
+      const cv = krigingLeaveOneOut(n, dist, z, fit);
+      if (!cv) {
+        ctx.log(`  ${pad(model, 13)}singular kriging system; skipped`);
+        continue;
+      }
+      if (!cv.variances.every((value) => Number.isFinite(value) && value > 0)) {
+        ctx.log(`  ${pad(model, 13)}invalid prediction variances; skipped`);
+        continue;
+      }
+      if (!Number.isFinite(cv.rmse) || !cv.predicted.every(Number.isFinite)) {
+        ctx.log(`  ${pad(model, 13)}nonfinite predictions; skipped`);
+        continue;
+      }
+      ctx.log(
+        `  ${pad(model, 13)}${pad(fmt(fit.nugget, 4), 12)}${pad(fmt(fit.sill, 4), 14)}${pad(fmt(fit.range, 1), 12)}${pad(fmt(cv.meanError, 4), 11)}${pad(fmt(cv.rmse, 4), 11)}${fmt(cv.rmsse, 3)}`,
+      );
+      if (!best || cv.rmse < best.cv.rmse) best = { fit, cv };
+    }
+    if (!best) {
+      ctx.log("Error: no variogram model could be cross-validated");
+      return;
+    }
+    const { fit, cv } = best;
+    ctx.log(
+      `Leave-one-out cross-validation (${fit.model}): mean error ${fmt(cv.meanError, 4)}, RMSE ${fmt(cv.rmse, 4)}, mean standardized error ${fmt(cv.meanStandardizedError, 4)}, RMSSE ${fmt(cv.rmsse, 3)}, r ${fmt(cv.correlation, 3)}.`,
+    );
+    ctx.log(
+      "  Mean error near 0 means unbiased; RMSSE near 1 means the kriging variance is realistic (above 1: underestimated, below 1: overestimated).",
+    );
+    const rows = sites.flatMap((site, index) =>
+      site.features.map((feature) => ({ feature, index })),
+    );
+    const out = withModelFields(
+      rows.map((row) => row.feature),
+      rows.map((_, i) => i),
+      (row) => {
+        const i = rows[row].index;
+        return {
+          cv_observed: z[i],
+          cv_pred: cv.predicted[i],
+          cv_error: cv.errors[i],
+          cv_variance: cv.variances[i],
+          cv_std_error: cv.standardizedErrors[i],
+        };
+      },
+    );
+    ctx.addResultLayer?.(`${layer.name} (kriging cross-validation)`, featureCollection(out), {
+      graduatedField: "cv_std_error",
+    });
+  },
+};
+
 export const STATISTICS_TOOLS: ProcessingAlgorithm[] = [
   globalMoransITool,
   localMoransITool,
   getisOrdTool,
   averageNearestNeighborTool,
   kernelDensityTool,
+  emergingHotSpotTool,
+  compositeScoreTool,
+  olsRegressionTool,
+  gwrTool,
+  dbscanTool,
+  hdbscanTool,
+  krigingDiagnosticsTool,
 ];
 
 export function getStatisticsTool(id: string): ProcessingAlgorithm | undefined {
