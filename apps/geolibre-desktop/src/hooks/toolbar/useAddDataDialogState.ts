@@ -145,7 +145,8 @@ export function useAddDataDialogState(viewer: boolean): AddDataDialogState {
         if (addDataTargetGroupId) {
           const state = useAppStore.getState();
           const addedIds = state.layers
-            // A layer an import already grouped (a city model) keeps that group.
+            // Only ungrouped layers move: an import that grouped its own layers (a city model)
+            // has already nested that group in the target, and the layers must stay in it.
             .filter((layer) => !addDataInitialLayerIdsRef.current.has(layer.id) && !layer.groupId)
             .map((layer) => layer.id);
           if (addedIds.length > 0) {

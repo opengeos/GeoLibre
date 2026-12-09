@@ -177,7 +177,7 @@ function syncViewListeners(target: ViewListenerMap | null): void {
 }
 
 /** Whether two group lists draw the same: the fields `applyGroupEffects` reads. */
-function sameRenderGroups(a: readonly LayerGroup[], b: readonly LayerGroup[]): boolean {
+export function sameRenderGroups(a: readonly LayerGroup[], b: readonly LayerGroup[]): boolean {
   return (
     a === b ||
     (a.length === b.length &&

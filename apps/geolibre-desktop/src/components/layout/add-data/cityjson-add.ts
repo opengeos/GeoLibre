@@ -160,7 +160,6 @@ export async function buildCityJsonLayers(
  * @param add - Adds one layer to the project, before `beforeLayer` when set.
  * @param targetGroupId - The group the dialog was opened from, if any.
  * @param beforeLayer - The layer to insert before.
- * @returns The id of the new group, or null when none was made.
  */
 export function addCityLayers(
   layers: readonly GeoLibreLayer[],
@@ -168,7 +167,7 @@ export function addCityLayers(
   add: (layer: GeoLibreLayer) => void,
   targetGroupId: string | null = null,
   beforeLayer: string | null = null,
-): string | null {
+): void {
   for (const layer of layers) add(layer);
   const store = useAppStore.getState();
   const ids = layers.map((layer) => layer.id);
@@ -178,12 +177,11 @@ export function addCityLayers(
     if (targetGroupId) store.moveLayersToGroup(ids, targetGroupId, beforeLayer);
     const groupId = store.addLayerGroup(name, ids);
     if (targetGroupId) store.moveLayerGroupToGroup(groupId, targetGroupId);
-    return groupId;
+    return;
   }
   if (ids.length === 1 && targetGroupId) {
     store.moveLayerToGroup(ids[0], targetGroupId, beforeLayer);
   }
-  return null;
 }
 
 /** Tell what was left out of a model. */
