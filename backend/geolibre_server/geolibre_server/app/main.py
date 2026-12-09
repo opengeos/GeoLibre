@@ -15,6 +15,7 @@ import os
 import signal
 import threading
 import time
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,10 +29,11 @@ from .caller_identity import (
     set_current_caller,
 )
 from .conversion import router as conversion_router
+from .ml import aclose_http_clients, stop_child_server
 from .ml import router as ml_router
-from .ml import stop_child_server
 from .mssql import (
     MssqlWriteRolledBack,
+    close_mssql_pool,
     mssql_write_rolled_back_handler,
 )
 from .mssql import (
@@ -39,6 +41,7 @@ from .mssql import (
 )
 from .obia import router as obia_router
 from .pointcloud import router as pointcloud_router
+from .postgis import close_postgis_pool
 from .postgis import router as postgis_router
 from .raster import router as raster_router
 from .sql import router as sql_router
@@ -70,7 +73,17 @@ _SIDECAR_TOKEN_BYTES = SIDECAR_TOKEN.encode("utf-8")
 _TOKEN_EXEMPT_PATHS = frozenset({"/health"})
 
 
-app = FastAPI(title="GeoLibre Server", version=__version__)
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    try:
+        yield
+    finally:
+        await aclose_http_clients()
+        close_postgis_pool()
+        close_mssql_pool()
+
+
+app = FastAPI(title="GeoLibre Server", version=__version__, lifespan=_lifespan)
 app.add_exception_handler(MssqlWriteRolledBack, mssql_write_rolled_back_handler)
 
 
@@ -207,9 +220,11 @@ def shutdown():
     """Request graceful shutdown of the local sidecar process."""
     if os.environ.get("GEOLIBRE_DISABLE_SHUTDOWN") == "1":
         raise HTTPException(status_code=403, detail="Sidecar shutdown is disabled")
-    # Stop the launched samgeo-api child (if any) so the heavy model server
-    # does not outlive this sidecar.
+    # Stop the launched samgeo-api child (if any) and drain pooled resources so
+    # nothing outlives this sidecar.
     stop_child_server()
+    close_postgis_pool()
+    close_mssql_pool()
     threading.Thread(target=_terminate_current_process, daemon=True).start()
     return {"status": "shutting_down"}
 

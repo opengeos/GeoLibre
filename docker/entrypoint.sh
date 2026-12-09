@@ -616,7 +616,7 @@ user_header_value = _trusted_header_value("GEOLIBRE_TRUSTED_USER_HEADER", "X-Aut
 roles_header_value = _trusted_header_value("GEOLIBRE_TRUSTED_ROLES_HEADER", "X-Auth-Request-Groups", allow_underscores=False)
 
 src = open("/etc/nginx/nginx.conf.template").read()
-open("/etc/nginx/conf.d/default.conf", "w").write(
+rendered = (
     src.replace("__GEOLIBRE_SIDECAR_TOKEN__", token).replace(
         "__GEOLIBRE_TENANT_HEADER_VALUE__", tenant_header_value
     ).replace(
@@ -633,7 +633,18 @@ open("/etc/nginx/conf.d/default.conf", "w").write(
         "__GEOLIBRE_AUTH0_FRAME_SRC__", auth0_frame_src
     )
 )
+# Create the rendered config directly with mode 0640 so the embedded per-boot
+# sidecar token is never world-readable even briefly.
+conf_path = "/etc/nginx/conf.d/default.conf"
+conf_fd = os.open(conf_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+with os.fdopen(conf_fd, "w", encoding="utf-8") as conf_file:
+    os.fchmod(conf_file.fileno(), 0o640)
+    conf_file.write(rendered)
 '
+if [ "$(id -u)" = "0" ]; then
+  chown root:www-data /etc/nginx/conf.d/default.conf
+fi
+chmod 640 /etc/nginx/conf.d/default.conf
 
 AUTH_CONF=/etc/nginx/geolibre-auth.conf
 HTPASSWD=/etc/nginx/.htpasswd
@@ -697,8 +708,27 @@ elif [ "$SIDECAR_START" = "1" ]; then
   if [ -n "${GEOLIBRE_TRUSTED_USER_HEADER:-}" ] && [ -z "${GEOLIBRE_IDENTITY_JWT_SECRET:-}" ]; then
     export GEOLIBRE_TRUST_IDENTITY_HEADERS=1
   fi
-  python -m uvicorn geolibre_server.app.main:app \
-    --host 127.0.0.1 --port 8765 &
+  SIDECAR_USER="${GEOLIBRE_SIDECAR_USER:-geolibre}"
+  if [ "$(id -u)" = "0" ]; then
+    if ! id -u "$SIDECAR_USER" >/dev/null 2>&1; then
+      echo "ERROR: Sidecar user '$SIDECAR_USER' does not exist; refusing to run sidecar as root." >&2
+      exit 1
+    fi
+    SIDECAR_UID="$(id -u "$SIDECAR_USER")"
+    SIDECAR_GID="$(id -g "$SIDECAR_USER")"
+    if [ "$SIDECAR_UID" = "0" ]; then
+      echo "ERROR: GEOLIBRE_SIDECAR_USER must be a non-root user." >&2
+      exit 1
+    fi
+    SIDECAR_HOME="$(python -c 'import pwd, sys; print(pwd.getpwnam(sys.argv[1]).pw_dir)' "$SIDECAR_USER")"
+    HOME="$SIDECAR_HOME" XDG_CACHE_HOME="${SIDECAR_HOME}/.cache" \
+      setpriv --reuid="$SIDECAR_UID" --regid="$SIDECAR_GID" --init-groups --no-new-privs \
+      python -m uvicorn geolibre_server.app.main:app \
+        --host 127.0.0.1 --port 8765 &
+  else
+    python -m uvicorn geolibre_server.app.main:app \
+      --host 127.0.0.1 --port 8765 &
+  fi
 else
   echo "Sidecar disabled: neither processing:run nor data:add is granted."
 fi

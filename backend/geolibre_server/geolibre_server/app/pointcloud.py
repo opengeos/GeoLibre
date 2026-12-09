@@ -35,10 +35,11 @@ from .conversion import (
     _validate_paths,
 )
 from .runtime import (
-    RUNTIME_DISCOVERY_TIMEOUT_SECS,
     RuntimeBootstrapError,
     _clean_env,
     _subprocess_startup_kwargs,
+    invalidate_import_probe_cache,
+    probe_python_import,
 )
 
 router = APIRouter(prefix="/pointcloud", tags=["pointcloud"])
@@ -73,19 +74,14 @@ def _check_pointcloud_import(python: str) -> bool:
     Returns:
         True when ``laspy`` and ``lazrs`` import.
     """
-    try:
-        completed = subprocess.run(
-            [python, "-c", "import laspy, lazrs, numpy"],
-            check=False,
-            capture_output=True,
-            text=True,
-            env=_clean_env(),
-            timeout=RUNTIME_DISCOVERY_TIMEOUT_SECS,
-            **_subprocess_startup_kwargs(),
+    return (
+        probe_python_import(
+            python,
+            "import laspy, lazrs, numpy",
+            fallback_error="laspy / lazrs import failed",
         )
-    except subprocess.TimeoutExpired:
-        return False
-    return completed.returncode == 0
+        is None
+    )
 
 
 def _ensure_pointcloud_runtime() -> str:
@@ -117,6 +113,7 @@ def _ensure_pointcloud_runtime() -> str:
             timeout=600,
             **_subprocess_startup_kwargs(),
         )
+        invalidate_import_probe_cache(python)
         if completed.returncode != 0 or not _check_pointcloud_import(python):
             detail = (completed.stderr or completed.stdout or "").strip()[-500:]
             raise RuntimeBootstrapError(f"Could not install point cloud support: {detail}")

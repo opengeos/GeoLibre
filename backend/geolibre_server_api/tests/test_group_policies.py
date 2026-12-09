@@ -806,3 +806,55 @@ def test_alembic_0005_migration_upgrade_downgrade_and_offline_sql(tmp_path: Path
     monkeypatch.setenv("GEOLIBRE_SKIP_DDL_CREATE_ALL", "1")
     app = create_app(database_url=db_url)
     app.state.engine.dispose()
+
+
+def test_validate_deployment_policy_container_mode_and_errors():
+    from geolibre_server_api.group_policies import (
+        PolicyValidationError,
+        validate_deployment_policy,
+    )
+
+    doc = {
+        "version": 1,
+        "plugins": {
+            "registryUrl": "https://plugins.example.com/registry.json",
+            "openPanel": "inspector",
+            "fileAccess": {" local-plugin ": [" /data/a ", "/data/b"]},
+        },
+        "sharing": {
+            "shareUrl": "https://share.example.com",
+            "collabUrl": "wss://relay.example.com/ws",
+        },
+        "geolens": {"url": "https://geolens.example.com"},
+        "osm": {"overpassUrl": "https://overpass.example.com/api/interpreter"},
+    }
+    normalized = validate_deployment_policy(doc, label="GEOLIBRE_DEPLOYMENT_FILE", mode="container")
+    assert normalized["plugins"]["fileAccess"] == {"local-plugin": ["/data/a", "/data/b"]}
+    assert normalized["sharing"]["shareUrl"] == "https://share.example.com"
+
+    with pytest.raises(PolicyValidationError, match="must use https:// in the container"):
+        validate_deployment_policy(
+            {"version": 1, "osm": {"overpassUrl": "http://127.0.0.1:8080/api/interpreter"}},
+            label="GEOLIBRE_DEPLOYMENT_FILE",
+            mode="container",
+        )
+    with pytest.raises(PolicyValidationError, match="duplicate key after trimming"):
+        validate_deployment_policy(
+            {"version": 1, "plugins": {"fileAccess": {"a": ["/x"], " a ": ["/y"]}}},
+            label="GEOLIBRE_DEPLOYMENT_FILE",
+            mode="container",
+        )
+    with pytest.raises(PolicyValidationError, match="must not contain whitespace"):
+        validate_deployment_policy(
+            {"version": 1, "sharing": {"shareUrl": "https://share.example.com/a b"}},
+            label="GEOLIBRE_DEPLOYMENT_FILE",
+            mode="container",
+        )
+    with pytest.raises(PolicyValidationError, match="must not include query parameters"):
+        validate_deployment_policy(
+            {"version": 1, "geolens": {"url": "https://geolens.example.com/?k=1"}},
+            label="GEOLIBRE_DEPLOYMENT_FILE",
+            mode="container",
+        )
+    with pytest.raises(ValueError, match="Unsupported deployment policy validation mode"):
+        validate_deployment_policy({"version": 1}, mode="invalid")

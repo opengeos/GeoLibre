@@ -47,10 +47,11 @@ from .conversion import (
     _validate_input_path,
 )
 from .runtime import (
-    RUNTIME_DISCOVERY_TIMEOUT_SECS,
     RuntimeBootstrapError,
     _clean_env,
     _subprocess_startup_kwargs,
+    invalidate_import_probe_cache,
+    probe_python_import,
 )
 
 router = APIRouter(prefix="/obia", tags=["obia"])
@@ -145,19 +146,14 @@ def _check_obia_import(python: str) -> bool:
     Returns:
         True when scikit-image, scipy and rasterio import.
     """
-    try:
-        completed = subprocess.run(
-            [python, "-c", "import skimage, scipy, rasterio, numpy"],
-            check=False,
-            capture_output=True,
-            text=True,
-            env=_clean_env(),
-            timeout=RUNTIME_DISCOVERY_TIMEOUT_SECS,
-            **_subprocess_startup_kwargs(),
+    return (
+        probe_python_import(
+            python,
+            "import skimage, scipy, rasterio, numpy",
+            fallback_error="skimage / scipy / rasterio import failed",
         )
-    except subprocess.TimeoutExpired:
-        return False
-    return completed.returncode == 0
+        is None
+    )
 
 
 def _ensure_obia_runtime() -> str:
@@ -188,6 +184,7 @@ def _ensure_obia_runtime() -> str:
             timeout=900,
             **_subprocess_startup_kwargs(),
         )
+        invalidate_import_probe_cache(python)
         if completed.returncode != 0 or not _check_obia_import(python):
             detail = (completed.stderr or completed.stdout or "").strip()[-500:]
             raise RuntimeBootstrapError(f"Could not install OBIA support: {detail}")

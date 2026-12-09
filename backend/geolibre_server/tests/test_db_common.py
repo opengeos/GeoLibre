@@ -284,3 +284,110 @@ def test_require_features_uses_the_database_cap(monkeypatch) -> None:
     with pytest.raises(HTTPException) as exc:
         require_features({"features": [feature] * 3})
     assert exc.value.status_code == 413
+
+
+def test_tenant_connection_pool_isolates_tenants_and_enforces_bounds() -> None:
+    from geolibre_server.app.db_common import TenantConnectionPool
+
+    clock = {"now": 100.0}
+    created: list[dict] = []
+
+    class _Conn:
+        def __init__(self, label: str) -> None:
+            self.label = label
+            self.closed = False
+            self.rollbacks = 0
+            self.healthy = True
+
+        def rollback(self) -> None:
+            self.rollbacks += 1
+
+        def close(self) -> None:
+            self.closed = True
+
+    def factory(label: str):
+        def _make():
+            conn = _Conn(label)
+            created.append({"label": label, "conn": conn})
+            return conn
+
+        return _make
+
+    pool = TenantConnectionPool(
+        max_per_key=2,
+        max_total=3,
+        idle_ttl_seconds=10.0,
+        is_healthy=lambda c: not c.closed and c.healthy,
+        reset_conn=lambda c: c.rollback(),
+        clock=lambda: clock["now"],
+    )
+    key = TenantConnectionPool.hash_key("postgresql://user:secret@db.internal/gis")
+    assert "secret" not in key
+
+    # Same tenant reuses its own connection and runs reset_conn on release.
+    with pool.connection("tenant-a", key, factory("a1")) as c1:
+        pass
+    assert c1.rollbacks == 1 and not c1.closed
+
+    with pool.connection("tenant-a", key, factory("a2")) as c2:
+        assert c2 is c1
+
+    # Tenant B using the EXACT SAME connection key gets a separate connection.
+    with pool.connection("tenant-b", key, factory("b1")) as cb:
+        assert cb is not c1
+
+    assert pool.stats()["hits"] == 1
+    assert pool.stats()["misses"] == 2
+    assert pool.stats()["total_idle"] == 2
+
+    # Broken/errored checkout closes the connection instead of pooling it.
+    with pytest.raises(RuntimeError, match="boom"):
+        with pool.connection("tenant-a", key, factory("unused")) as c_err:
+            assert c_err is c1
+            raise RuntimeError("boom")
+    assert c1.closed
+
+    # Global max_total (3) evicts the oldest idle connection across tenants.
+    conns = []
+    for idx in range(4):
+        clock["now"] += 1.0
+        with pool.connection(f"t-{idx}", key, factory(f"c-{idx}")) as conn:
+            conns.append(conn)
+    assert pool.stats()["total_idle"] == 3
+    assert cb.closed or any(c.closed for c in conns)
+
+    # Idle TTL expires and closes stale connections on next checkout.
+    clock["now"] += 20.0
+    with pool.connection("t-3", key, factory("fresh")) as fresh:
+        assert fresh not in conns
+    assert all(c.closed for c in conns)
+
+    # close_tenant and close_all cleanly close remaining idle entries.
+    assert pool.close_tenant("t-3") == 1
+    assert fresh.closed
+    assert pool.close_all() == 0
+
+
+def test_pool_config_from_env_parses_and_falls_back(monkeypatch) -> None:
+    from geolibre_server.app.db_common import (
+        DEFAULT_DB_POOL_IDLE_TTL_SECS,
+        DEFAULT_DB_POOL_MAX_PER_KEY,
+        DEFAULT_DB_POOL_MAX_TOTAL,
+        pool_config_from_env,
+    )
+
+    monkeypatch.setenv("GEOLIBRE_DB_POOL_MAX_PER_KEY", "6")
+    monkeypatch.setenv("GEOLIBRE_DB_POOL_MAX_TOTAL", "48")
+    monkeypatch.setenv("GEOLIBRE_DB_POOL_IDLE_TTL_SECS", "120.5")
+    assert pool_config_from_env() == (6, 48, 120.5)
+
+    monkeypatch.setenv("GEOLIBRE_DB_POOL_MAX_PER_KEY", "bad")
+    monkeypatch.setenv("GEOLIBRE_DB_POOL_MAX_TOTAL", "-5")
+    monkeypatch.setenv("GEOLIBRE_DB_POOL_IDLE_TTL_SECS", "nan")
+    assert pool_config_from_env() == (
+        DEFAULT_DB_POOL_MAX_PER_KEY,
+        0,
+        DEFAULT_DB_POOL_IDLE_TTL_SECS,
+    )
+    monkeypatch.delenv("GEOLIBRE_DB_POOL_MAX_TOTAL")
+    assert pool_config_from_env()[1] == DEFAULT_DB_POOL_MAX_TOTAL

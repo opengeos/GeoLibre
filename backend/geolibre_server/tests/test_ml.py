@@ -370,3 +370,75 @@ def test_segment_rejects_oversized_chunked_stream(monkeypatch):
         headers={"content-type": "multipart/form-data; boundary=----"},
     )
     assert resp.status_code == 413
+
+
+def test_ml_reuses_pooled_async_and_sync_http_clients(monkeypatch):
+    """Repeated async and sync ML proxy calls reuse shared pooled clients and close cleanly."""
+    created_async: list = []
+    created_sync: list = []
+    closed_async: list = []
+    closed_sync: list = []
+    recorded_timeouts: list = []
+
+    class _PooledAsync:
+        def __init__(self, *args, **kwargs):
+            self.kwargs = kwargs
+            self.is_closed = False
+            created_async.append(self)
+
+        async def get(self, url, timeout=None):
+            recorded_timeouts.append(("GET", timeout))
+            return _FakeResp(content=b'{"models": {}}')
+
+        async def post(self, url, content=None, headers=None, timeout=None):
+            if hasattr(content, "__aiter__"):
+                async for _ in content:
+                    pass
+            recorded_timeouts.append(("POST", timeout))
+            return _FakeResp(content=b'{"type": "FeatureCollection", "features": []}')
+
+        async def aclose(self):
+            self.is_closed = True
+            closed_async.append(self)
+
+    class _PooledSync:
+        def __init__(self, *args, **kwargs):
+            self.kwargs = kwargs
+            self.is_closed = False
+            created_sync.append(self)
+
+        def get(self, url, timeout=None):
+            recorded_timeouts.append(("SYNC_GET", timeout))
+            return _FakeResp(content=b'{"status": "ok", "version": "2.0"}')
+
+        def close(self):
+            self.is_closed = True
+            closed_sync.append(self)
+
+    class _PooledHttpx:
+        HTTPError = _FakeHTTPError
+        AsyncClient = _PooledAsync
+        Client = _PooledSync
+
+    ml.reset_http_clients()
+    monkeypatch.setattr(ml, "_require_httpx", lambda: _PooledHttpx)
+    monkeypatch.setattr(ml, "_ensure_server", lambda: "http://backend:9")
+
+    assert ml._is_healthy("http://backend:9", timeout=2.5) is True
+    assert ml._is_healthy("http://backend:9", timeout=4.0) is True
+    assert len(created_sync) == 1
+    assert created_sync[0].kwargs.get("follow_redirects") is False
+
+    async def _run_async_calls():
+        await ml._forward_get("/models")
+        await ml._forward_get("/models")
+        assert len(created_async) == 1
+        assert created_async[0].kwargs.get("follow_redirects") is False
+        await ml.aclose_http_clients()
+
+    asyncio.run(_run_async_calls())
+    assert len(closed_async) == 1
+    assert len(closed_sync) == 1
+    assert ("GET", ml._GET_TIMEOUT_SECS) in recorded_timeouts
+    assert ("SYNC_GET", 2.5) in recorded_timeouts
+    assert ("SYNC_GET", 4.0) in recorded_timeouts

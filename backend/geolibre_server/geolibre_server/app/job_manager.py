@@ -2,16 +2,42 @@
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
+from fastapi.responses import StreamingResponse
 
 from geolibre_server.app.runtime import JobState, _utc_now
 from geolibre_server.app.tenant import get_current_tenant
+
+_TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
+_DEFAULT_SSE_HEARTBEAT_SECS = 15.0
+_DEFAULT_MAX_SUBSCRIBERS_PER_JOB = 16
+_DEFAULT_SUBSCRIBER_QUEUE_SIZE = 256
+
+
+def _format_sse_event(event: str, job: JobState) -> str:
+    return f"event: {event}\ndata: {job.model_dump_json()}\n\n"
+
+
+def _deliver_to_queue(
+    queue: asyncio.Queue[tuple[str, JobState]],
+    item: tuple[str, JobState],
+) -> None:
+    if queue.full():
+        try:
+            queue.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+    try:
+        queue.put_nowait(item)
+    except asyncio.QueueFull:
+        pass
 
 
 class JobManager:
@@ -30,6 +56,8 @@ class JobManager:
         max_retained: int = 100,
         max_in_flight: int = 8,
         max_messages: int = 500,
+        max_subscribers_per_job: int = _DEFAULT_MAX_SUBSCRIBERS_PER_JOB,
+        subscriber_queue_size: int = _DEFAULT_SUBSCRIBER_QUEUE_SIZE,
         get_jobs: Callable[[], dict[str, JobState]] | None = None,
         get_max_retained: Callable[[], int] | None = None,
         get_max_in_flight: Callable[[], int] | None = None,
@@ -39,10 +67,15 @@ class JobManager:
         self.lock = threading.Lock()
         self.processes: dict[str, subprocess.Popen[str]] = {}
         self.cancelled: set[str] = set()
+        self._subscribers: dict[
+            str, list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[tuple[str, JobState]]]]
+        ] = {}
         self.busy_detail = busy_detail
         self._max_retained = max_retained
         self._max_in_flight = max_in_flight
         self.max_messages = max_messages
+        self.max_subscribers_per_job = max_subscribers_per_job
+        self.subscriber_queue_size = subscriber_queue_size
         self._get_jobs = get_jobs
         self._get_max_retained = get_max_retained
         self._get_max_in_flight = get_max_in_flight
@@ -95,12 +128,148 @@ class JobManager:
             job = self._store().get(job_id)
             return list(job.messages) if job is not None else []
 
+    def _dispatch_subscribers(
+        self,
+        subscribers: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[tuple[str, JobState]]]],
+        event: str,
+        job: JobState,
+    ) -> None:
+        for loop, queue in subscribers:
+            if loop.is_closed():
+                continue
+            try:
+                loop.call_soon_threadsafe(_deliver_to_queue, queue, (event, job))
+            except RuntimeError:
+                pass
+
+    def subscriber_count(self, job_id: str) -> int:
+        """Return the number of active SSE subscribers attached to *job_id*."""
+        with self.lock:
+            return len(self._subscribers.get(job_id, ()))
+
+    def subscribe(
+        self,
+        job_id: str,
+        *,
+        tenant_id: str | None = None,
+    ) -> tuple[JobState, asyncio.Queue[tuple[str, JobState]] | None, Callable[[], None]] | None:
+        """Register an asyncio subscriber queue for *job_id* under tenant isolation.
+
+        Returns ``None`` when the job does not exist or belongs to another tenant.
+        When the job is already in a terminal state, returns ``(job, None, noop)``
+        so callers can emit the terminal event immediately without registering a
+        subscriber.
+        """
+        active_tenant = tenant_id if tenant_id is not None else get_current_tenant()
+        loop = asyncio.get_running_loop()
+        with self.lock:
+            if not self._visible_to_tenant_locked(job_id, active_tenant):
+                return None
+            job = self._store().get(job_id)
+            if job is None:
+                return None
+            if job.status in _TERMINAL_STATUSES:
+                return job, None, lambda: None
+            subs = self._subscribers.setdefault(job_id, [])
+            if len(subs) >= self.max_subscribers_per_job:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many active progress stream subscribers for this job.",
+                )
+            queue: asyncio.Queue[tuple[str, JobState]] = asyncio.Queue(
+                maxsize=self.subscriber_queue_size
+            )
+            entry = (loop, queue)
+            subs.append(entry)
+
+        def _unsubscribe() -> None:
+            with self.lock:
+                current = self._subscribers.get(job_id)
+                if not current:
+                    return
+                try:
+                    current.remove(entry)
+                except ValueError:
+                    pass
+                if not current:
+                    self._subscribers.pop(job_id, None)
+
+        return job, queue, _unsubscribe
+
+    async def stream_events(
+        self,
+        job_id: str,
+        *,
+        tenant_id: str | None = None,
+        request: Request | None = None,
+        heartbeat_interval: float = _DEFAULT_SSE_HEARTBEAT_SECS,
+    ) -> AsyncIterator[str]:
+        """Yield ``text/event-stream`` chunks for *job_id* until terminal or disconnect."""
+        subscription = self.subscribe(job_id, tenant_id=tenant_id)
+        if subscription is None:
+            return
+        initial_job, queue, unsubscribe = subscription
+        try:
+            if initial_job.status in _TERMINAL_STATUSES or queue is None:
+                yield _format_sse_event("complete", initial_job)
+                return
+            yield _format_sse_event("snapshot", initial_job)
+            while True:
+                if request is not None and await request.is_disconnected():
+                    return
+                try:
+                    event, updated_job = await asyncio.wait_for(
+                        queue.get(), timeout=heartbeat_interval
+                    )
+                except asyncio.TimeoutError:
+                    if request is not None and await request.is_disconnected():
+                        return
+                    yield ": heartbeat\n\n"
+                    continue
+                yield _format_sse_event(event, updated_job)
+                if updated_job.status in _TERMINAL_STATUSES:
+                    return
+        finally:
+            unsubscribe()
+
+    def make_sse_response(
+        self,
+        job_id: str,
+        *,
+        request: Request | None = None,
+        tenant_id: str | None = None,
+        heartbeat_interval: float = _DEFAULT_SSE_HEARTBEAT_SECS,
+    ) -> StreamingResponse:
+        """Build a FastAPI ``text/event-stream`` response enforcing tenant ownership."""
+        active_tenant = tenant_id if tenant_id is not None else get_current_tenant()
+        if self.get(job_id, tenant_id=active_tenant) is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return StreamingResponse(
+            self.stream_events(
+                job_id,
+                tenant_id=active_tenant,
+                request=request,
+                heartbeat_interval=heartbeat_interval,
+            ),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
     def update(self, job_id: str, **patch: Any) -> None:
         """Merge *patch* into an existing job entry and refresh ``updated_at``."""
         with self.lock:
             store = self._store()
             job = store[job_id]
-            store[job_id] = job.model_copy(update={**patch, "updated_at": _utc_now()})
+            updated = job.model_copy(update={**patch, "updated_at": _utc_now()})
+            store[job_id] = updated
+            subscribers = list(self._subscribers.get(job_id, ()))
+        if subscribers:
+            event = "complete" if updated.status in _TERMINAL_STATUSES else "status"
+            self._dispatch_subscribers(subscribers, event, updated)
 
     def append_message(self, job_id: str, message: str) -> None:
         """Append a progress line to a job's bounded message log."""
@@ -110,7 +279,11 @@ class JobManager:
             messages = [*job.messages, message]
             if len(messages) > self.max_messages:
                 messages = messages[-self.max_messages :]
-            store[job_id] = job.model_copy(update={"messages": messages, "updated_at": _utc_now()})
+            updated = job.model_copy(update={"messages": messages, "updated_at": _utc_now()})
+            store[job_id] = updated
+            subscribers = list(self._subscribers.get(job_id, ()))
+        if subscribers:
+            self._dispatch_subscribers(subscribers, "progress", updated)
 
     def is_cancelled(self, job_id: str) -> bool:
         """Return True if *job_id* has been marked for cancellation."""
@@ -167,6 +340,7 @@ class JobManager:
         for _created_at, job_id in finished[:excess]:
             store.pop(job_id, None)
             self.job_owners.pop(job_id, None)
+            self._subscribers.pop(job_id, None)
 
     def start_thread_job(
         self,
