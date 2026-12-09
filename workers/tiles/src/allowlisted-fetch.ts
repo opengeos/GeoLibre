@@ -147,23 +147,35 @@ export async function fetchAllowlistedUpstream(
   }
 
   let target = url;
-  const signal = init.signal ?? AbortSignal.timeout(DEFAULT_TILES_UPSTREAM_TIMEOUT_MS);
-  for (let hop = 0; hop <= TILES_MAX_REDIRECT_HOPS; hop++) {
-    const response = await fetchImpl(target, { ...init, signal, redirect: "manual" });
-    // Pass through non-redirect responses, including 304 Not Modified.
-    if (!REDIRECT_STATUSES.has(response.status)) {
-      return response;
+  // Scope the default timeout to the redirect loop and response headers wait,
+  // clearing it once the final response headers arrive so large streaming
+  // downloads (such as 32 MiB PMTiles ranges) are not cut off mid-body.
+  const defaultController = init.signal ? null : new AbortController();
+  const defaultTimeout = defaultController
+    ? setTimeout(() => defaultController.abort(), DEFAULT_TILES_UPSTREAM_TIMEOUT_MS)
+    : null;
+  const signal = init.signal ?? defaultController!.signal;
+
+  try {
+    for (let hop = 0; hop <= TILES_MAX_REDIRECT_HOPS; hop++) {
+      const response = await fetchImpl(target, { ...init, signal, redirect: "manual" });
+      // Pass through non-redirect responses, including 304 Not Modified.
+      if (!REDIRECT_STATUSES.has(response.status)) {
+        return response;
+      }
+      const location = response.headers.get("location");
+      if (!location) {
+        return response;
+      }
+      await response.body?.cancel().catch(() => {});
+      const next = new URL(location, target).toString();
+      if (!isAllowedTilesUpstreamUrl(next)) {
+        throw new Error(`Refused redirect to non-allowlisted upstream: ${next}`);
+      }
+      target = next;
     }
-    const location = response.headers.get("location");
-    if (!location) {
-      return response;
-    }
-    await response.body?.cancel().catch(() => {});
-    const next = new URL(location, target).toString();
-    if (!isAllowedTilesUpstreamUrl(next)) {
-      throw new Error(`Refused redirect to non-allowlisted upstream: ${next}`);
-    }
-    target = next;
+    throw new Error("Too many upstream redirects");
+  } finally {
+    if (defaultTimeout !== null) clearTimeout(defaultTimeout);
   }
-  throw new Error("Too many upstream redirects");
 }

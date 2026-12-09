@@ -151,6 +151,7 @@ export async function handlePmtilesRange(request: Request, name: string): Promis
   if (span <= PMTILES_COALESCE_MAX_BYTES) {
     return coalesceStreamedResponse(`pmtiles:${target}:${normalizedRange}`, fetchRange, {
       maxBytes: PMTILES_COALESCE_MAX_BYTES,
+      estimatedBytes: span,
       onStreamError: () => new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS }),
     });
   }

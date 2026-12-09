@@ -52,7 +52,7 @@ async function handleSourceCoop(request: Request, pathname: string): Promise<Res
     return new Response("Not Found", { status: 404, headers: CORS_HEADERS });
   }
   return coalesceStreamedResponse(
-    `catalog:${upstream}`,
+    `source-coop:${upstream}`,
     async () => {
       let originResponse: Response;
       try {
@@ -88,7 +88,7 @@ async function handleOdp(request: Request, url: URL): Promise<Response> {
     return new Response("Not Found", { status: 404, headers: CORS_HEADERS });
   }
   return coalesceStreamedResponse(
-    `catalog:${route.upstream}`,
+    `odp:${route.upstream}`,
     async () => {
       let originResponse: Response;
       try {
@@ -137,7 +137,7 @@ async function handleOamMeta(request: Request, url: URL): Promise<Response> {
   }
   const upstreamUrl = upstream.toString();
   return coalesceStreamedResponse(
-    `catalog:${upstreamUrl}`,
+    `oam:${upstreamUrl}`,
     async () => {
       let originResponse: Response;
       try {
@@ -186,7 +186,7 @@ async function handleCkanSearch(request: Request, url: URL): Promise<Response> {
   upstream.searchParams.set("start", String(start));
   const upstreamUrl = upstream.toString();
   return coalesceStreamedResponse(
-    `catalog:${upstreamUrl}`,
+    `ckan:${upstreamUrl}`,
     async () => {
       let originResponse: Response;
       try {

@@ -10,6 +10,12 @@
 
 const MAX_IN_FLIGHT_KEYS = 256;
 export const DEFAULT_COALESCE_MAX_BYTES = 4 * 1024 * 1024;
+/**
+ * Isolate-wide byte budget across all concurrently buffered coalesced responses.
+ * Keeps worst-case memory (including temporary concatenation/copy headroom)
+ * comfortably below Cloudflare Workers' 128 MiB isolate ceiling.
+ */
+export const MAX_IN_FLIGHT_BUFFER_BYTES = 24 * 1024 * 1024;
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
 export interface CoalescedResponseSnapshot {
@@ -23,10 +29,16 @@ type BufferedResult =
   | { kind: "bypass" };
 
 const inFlight = new Map<string, Promise<unknown>>();
+let inFlightReservedBytes = 0;
 
 /** Return the current number of active in-flight coalescing keys (diagnostics/tests). */
 export function inFlightCoalesceCount(): number {
   return inFlight.size;
+}
+
+/** Return the aggregate bytes currently reserved across in-flight buffers (diagnostics/tests). */
+export function inFlightCoalesceBytes(): number {
+  return inFlightReservedBytes;
 }
 
 /**
@@ -124,9 +136,10 @@ function prependChunksToReader(
 /**
  * Coalesce concurrent cold fetches for routes that return a streamed Response.
  *
- * Responses up to `maxBytes` are buffered once and served independently to
- * every concurrent waiter. Responses larger than `maxBytes` bypass buffering:
- * the leader streams the response directly without re-fetching, while any
+ * Responses up to `maxBytes` (and within the isolate-wide aggregate byte
+ * budget) are buffered once and served independently to every concurrent
+ * waiter. Responses that exceed `maxBytes` or exhaust the aggregate budget
+ * bypass buffering: the leader streams directly without re-fetching, while any
  * concurrent followers perform their own uncoalesced streaming fetch.
  */
 export async function coalesceStreamedResponse(
@@ -134,11 +147,14 @@ export async function coalesceStreamedResponse(
   producer: () => Promise<Response>,
   options: {
     maxBytes?: number;
+    estimatedBytes?: number;
+    budgetBytes?: number;
     onBuffered?: (response: Response) => void;
     onStreamError?: () => Response;
   } = {},
 ): Promise<Response> {
   const maxBytes = options.maxBytes ?? DEFAULT_COALESCE_MAX_BYTES;
+  const budgetBytes = options.budgetBytes ?? MAX_IN_FLIGHT_BUFFER_BYTES;
   const existing = inFlight.get(key) as Promise<BufferedResult> | undefined;
   if (existing) {
     const result = await existing;
@@ -148,9 +164,27 @@ export async function coalesceStreamedResponse(
     return producer();
   }
 
-  if (inFlight.size >= MAX_IN_FLIGHT_KEYS) {
+  const upfrontBytes = Math.max(0, options.estimatedBytes ?? 0);
+  if (
+    inFlight.size >= MAX_IN_FLIGHT_KEYS ||
+    upfrontBytes > maxBytes ||
+    inFlightReservedBytes + upfrontBytes > budgetBytes ||
+    (upfrontBytes === 0 && inFlightReservedBytes >= budgetBytes)
+  ) {
     return producer();
   }
+
+  let reserved = upfrontBytes;
+  inFlightReservedBytes += upfrontBytes;
+
+  const tryReserveDelta = (neededTotal: number): boolean => {
+    if (neededTotal <= reserved) return true;
+    const delta = neededTotal - reserved;
+    if (inFlightReservedBytes + delta > budgetBytes) return false;
+    inFlightReservedBytes += delta;
+    reserved += delta;
+    return true;
+  };
 
   let leaderDirectResponse: Response | null = null;
   let sharedPromise: Promise<BufferedResult> | undefined;
@@ -165,9 +199,11 @@ export async function coalesceStreamedResponse(
       }
 
       const declaredLength = Number(response.headers.get("content-length"));
-      if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-        leaderDirectResponse = response;
-        return { kind: "bypass" };
+      if (Number.isFinite(declaredLength) && declaredLength >= 0) {
+        if (declaredLength > maxBytes || !tryReserveDelta(declaredLength)) {
+          leaderDirectResponse = response;
+          return { kind: "bypass" };
+        }
       }
 
       const reader = response.body.getReader();
@@ -178,7 +214,7 @@ export async function coalesceStreamedResponse(
           const { done, value } = await reader.read();
           if (done) break;
           total += value.byteLength;
-          if (total > maxBytes) {
+          if (total > maxBytes || !tryReserveDelta(total)) {
             chunks.push(value);
             leaderDirectResponse = new Response(prependChunksToReader(chunks, reader), {
               status: response.status,
@@ -201,16 +237,25 @@ export async function coalesceStreamedResponse(
         throw err;
       }
 
-      const body = new Uint8Array(total);
-      let offset = 0;
-      for (const chunk of chunks) {
-        body.set(chunk, offset);
-        offset += chunk.byteLength;
+      let body: Uint8Array;
+      if (chunks.length === 0) {
+        body = new Uint8Array(0);
+      } else if (chunks.length === 1) {
+        body = chunks[0];
+      } else {
+        body = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          body.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
       }
       const snapshot = responseSnapshot(body, response.status, response.headers);
       options.onBuffered?.(snapshotToResponse(snapshot));
       return { kind: "buffered", snapshot };
     } finally {
+      inFlightReservedBytes = Math.max(0, inFlightReservedBytes - reserved);
+      reserved = 0;
       if (inFlight.get(key) === sharedPromise) {
         inFlight.delete(key);
       }

@@ -1,6 +1,7 @@
 name = "geolibre-tiles"
 main = "src/index.ts"
 compatibility_date = "2025-03-01"
+compatibility_flags = ["enable_request_signal"]
 
 # Every route forwards bytes or small JSON, so a tight per-request CPU cap is
 # plenty. Note: this knob only applies on paid plans.

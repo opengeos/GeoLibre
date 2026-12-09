@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { buildOsmDownloadQuery } from "../packages/plugins/src/plugins/osm-downloader-api";
 import {
   DEFAULT_TILES_UPSTREAM_TIMEOUT_MS,
@@ -16,6 +19,7 @@ import {
 import { rateLimitGroup, tilesWorker } from "../workers/tiles/src/index";
 import {
   coalesceStreamedResponse,
+  inFlightCoalesceBytes,
   inFlightCoalesceCount,
 } from "../workers/tiles/src/routes/coalesce";
 import { OVERPASS_UPSTREAM_TIMEOUT_MS } from "../workers/tiles/src/routes/overpass";
@@ -480,15 +484,59 @@ describe("Overpass split timeout budget and fallback", () => {
 });
 
 describe("default upstream fetch timeouts", () => {
-  it("attaches a default timeout signal in fetchAllowlistedUpstream when omitted", async () => {
-    let seenSignal: AbortSignal | undefined;
-    await fetchAllowlistedUpstream(`${ODP_TILE_UPSTREAM}0/0/0.pbf`, {}, async (_input, init) => {
-      seenSignal = init?.signal ?? undefined;
-      return new Response("ok", { status: 200 });
+  it("attaches a default header timeout in fetchAllowlistedUpstream without cutting off slow body reads", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let started!: () => void;
+    const stalledWaiting = new Promise<void>((resolve) => {
+      started = resolve;
     });
-    assert.ok(seenSignal instanceof AbortSignal);
-    assert.equal(seenSignal.aborted, false);
-    assert.ok(DEFAULT_TILES_UPSTREAM_TIMEOUT_MS > 0);
+    const stalled = fetchAllowlistedUpstream(`${ODP_TILE_UPSTREAM}0/0/0.pbf`, {}, (_input, init) => {
+      started();
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("Timed out", "AbortError")),
+          { once: true },
+        );
+      });
+    });
+    await stalledWaiting;
+    t.mock.timers.tick(DEFAULT_TILES_UPSTREAM_TIMEOUT_MS);
+    await assert.rejects(() => stalled, /Timed out/);
+
+    let slowSignal: AbortSignal | undefined;
+    let releaseBody!: () => void;
+    const bodyGate = new Promise<void>((resolve) => {
+      releaseBody = resolve;
+    });
+    const slowRes = await fetchAllowlistedUpstream(
+      `${ODP_TILE_UPSTREAM}0/0/1.pbf`,
+      {},
+      async (_input, init) => {
+        slowSignal = init?.signal ?? undefined;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              await bodyGate;
+              if (slowSignal?.aborted) {
+                controller.error(slowSignal.reason);
+                return;
+              }
+              controller.enqueue(new TextEncoder().encode("slow-stream-ok"));
+              controller.close();
+            },
+          }),
+          { status: 200 },
+        );
+      },
+    );
+    assert.ok(slowSignal instanceof AbortSignal);
+    // Advance past the header timeout after headers already arrived: the body
+    // must keep streaming without being aborted.
+    t.mock.timers.tick(DEFAULT_TILES_UPSTREAM_TIMEOUT_MS * 2);
+    assert.equal(slowSignal.aborted, false);
+    releaseBody();
+    assert.equal(await slowRes.text(), "slow-stream-ok");
   });
 
   it("enforces timeout and caller cancellation in viewer proxy", async (t) => {
@@ -810,5 +858,88 @@ describe("tiles singleflight request coalescing", () => {
     assert.equal(notModified.status, 304);
     assert.equal(notModified.headers.get("etag"), '"v1"');
     assert.equal(inFlightCoalesceCount(), 0);
+    assert.equal(inFlightCoalesceBytes(), 0);
+  });
+
+  it("enforces an isolate-wide aggregate buffer byte budget and releases reservations on settle and error", async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let secondCalls = 0;
+
+    // First distinct key reserves 20 bytes out of a 24-byte isolate budget.
+    const first = coalesceStreamedResponse(
+      "test:budget-1",
+      async () => {
+        await firstGate;
+        return new Response("01234567890123456789", { status: 200 });
+      },
+      { maxBytes: 24, estimatedBytes: 20, budgetBytes: 24 },
+    );
+    assert.equal(inFlightCoalesceBytes(), 20);
+
+    // Second distinct key asks for 10 bytes, which would exceed the 24-byte
+    // aggregate budget, so both concurrent callers bypass buffering cleanly.
+    const secondProducer = async () => {
+      secondCalls += 1;
+      return new Response("abcdefghij", { status: 200 });
+    };
+    const [s1, s2] = await Promise.all([
+      coalesceStreamedResponse("test:budget-2", secondProducer, {
+        maxBytes: 24,
+        estimatedBytes: 10,
+        budgetBytes: 24,
+      }),
+      coalesceStreamedResponse("test:budget-2", secondProducer, {
+        maxBytes: 24,
+        estimatedBytes: 10,
+        budgetBytes: 24,
+      }),
+    ]);
+    assert.equal(secondCalls, 2);
+    assert.equal(await s1.text(), "abcdefghij");
+    assert.equal(await s2.text(), "abcdefghij");
+    assert.equal(inFlightCoalesceBytes(), 20);
+
+    releaseFirst();
+    const firstRes = await first;
+    assert.equal(await firstRes.text(), "01234567890123456789");
+    assert.equal(inFlightCoalesceCount(), 0);
+    assert.equal(inFlightCoalesceBytes(), 0);
+
+    // Verify reservation is also released when a producer rejects.
+    await assert.rejects(
+      () =>
+        coalesceStreamedResponse(
+          "test:budget-error",
+          async () => {
+            throw new Error("boom");
+          },
+          { maxBytes: 24, estimatedBytes: 16, budgetBytes: 24 },
+        ),
+      /boom/,
+    );
+    assert.equal(inFlightCoalesceCount(), 0);
+    assert.equal(inFlightCoalesceBytes(), 0);
+  });
+
+  it("enables enable_request_signal in tiles, viewer, and ai-proxy wrangler configs", () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    const tilesWrangler = readFileSync(
+      path.join(repoRoot, "workers/tiles/wrangler.toml"),
+      "utf8",
+    );
+    const viewerWrangler = readFileSync(
+      path.join(repoRoot, "workers/viewer/wrangler.toml"),
+      "utf8",
+    );
+    const aiProxyWrangler = JSON.parse(
+      readFileSync(path.join(repoRoot, "workers/ai-proxy/wrangler.jsonc"), "utf8"),
+    ) as { compatibility_flags?: string[] };
+
+    assert.match(tilesWrangler, /enable_request_signal/);
+    assert.match(viewerWrangler, /enable_request_signal/);
+    assert.ok(aiProxyWrangler.compatibility_flags?.includes("enable_request_signal"));
   });
 });
