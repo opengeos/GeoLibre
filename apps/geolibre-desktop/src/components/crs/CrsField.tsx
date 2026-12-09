@@ -76,7 +76,8 @@ export function CrsExplorerButton(props: CrsExplorerButtonProps): ReactElement {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
-  // Read when the window opens, not subscribed: the centre changes on every map move.
+  // Read on render, which the open click triggers; not subscribed, because the centre changes
+  // on every map move.
   const center = useAppStore.getState().mapView.center;
   return (
     <>
@@ -148,6 +149,8 @@ export function CrsField(props: CrsFieldProps): ReactElement {
   const constraint: CrsFieldConstraint | undefined =
     valueFormat === "code" ? { authorities: ["EPSG"], ...props.constraint } : props.constraint;
   const { t } = useTranslation();
+  // Not subscribed on purpose: the field must not load the registry itself, so a name for a code
+  // outside the built-in list appears on the next render after the explorer has loaded it.
   const registry = getLoadedCrsRegistry();
   // A name only for a system this field can take: 102100 typed into an EPSG-only
   // box is not the ESRI system the registry would find for that number.

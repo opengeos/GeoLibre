@@ -24,14 +24,16 @@ test("finds a system by place, shows its details and fills the field", async ({
   page,
 }, testInfo) => {
   test.setTimeout(240_000);
+  // The registry data (about 700 kB) must not be fetched until the window opens: listen from the
+  // start. The few-kB module with its code loads with the app, so only a big chunk counts.
+  const registryRequests: string[] = [];
+  page.on("response", async (response) => {
+    if (!/crs-registry/.test(response.url())) return;
+    if ((await response.body()).length > 100_000) registryRequests.push(response.url());
+  });
+
   await waitForMap(page);
   await openMapSettings(page);
-
-  // The registry is large, so it must not be fetched until the window opens.
-  const registryRequests: string[] = [];
-  page.on("request", (request) => {
-    if (/crs-registry/.test(request.url())) registryRequests.push(request.url());
-  });
 
   expect(registryRequests).toEqual([]);
   await page.getByRole("button", { name: GLOBE }).click();
@@ -42,7 +44,7 @@ test("finds a system by place, shows its details and fills the field", async ({
   await explorer.getByRole("combobox", { name: "Search coordinate systems" }).fill("bogota");
   const option = explorer.getByRole("option", { name: /MAGNA-SIRGAS \/ Colombia Bogota zone/ });
   await expect(option).toBeVisible();
-  expect(registryRequests.length).toBeGreaterThan(0);
+  await expect.poll(() => registryRequests.length).toBeGreaterThan(0);
 
   // The details sheet: method, area of use and its box.
   await option.click();
