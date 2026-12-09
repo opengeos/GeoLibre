@@ -151,7 +151,10 @@ function triangulate(rings: CityFace["rings"]): number[] {
 }
 
 /** A face's texture with its triangles; null without a texture, or when it has no area. */
-function drawnTexture({ rings, texture }: CityFace): CityDrawnTexture | null {
+function drawnTexture({
+  rings,
+  texture,
+}: Pick<CityFace, "rings" | "texture">): CityDrawnTexture | null {
   if (!texture) return null;
   const triangles = triangulate(rings);
   return triangles.length ? { image: texture.index, uv: texture.uv.flat(), triangles } : null;
@@ -160,7 +163,8 @@ function drawnTexture({ rings, texture }: CityFace): CityDrawnTexture | null {
 /** Whether any face of a model has a material color. */
 export function cityJsonHasMaterials(model: CityJsonModel): boolean {
   return model.objects.some((object) =>
-    object.geometries.some((geometry) => geometry.faces.some((face) => face.color)),
+    object.geometries.some((geometry) => geometry.faces.some((face) => face.color || face.looks?.some((look) => look.color)),
+    ),
   );
 }
 
@@ -317,10 +321,16 @@ export async function cityJsonSurfacesInSlices(
     lod,
     materials,
     images,
+    theme,
     ...options
-  }: SliceOptions & { lod?: string; materials?: boolean; images?: ReadonlySet<number> } = {},
+  }: SliceOptions & {
+    lod?: string;
+    materials?: boolean;
+    images?: ReadonlySet<number>;
+    theme?: string;
+  } = {},
 ): Promise<CitySurfaces> {
-  const builder = surfaceBuilder(model, lod, materials, images);
+  const builder = surfaceBuilder(model, lod, materials, images, theme);
   await inSlices(model.objects, builder.add, options);
   return builder.result();
 }
@@ -334,6 +344,7 @@ export async function cityJsonSurfacesInSlices(
  *   when omitted.
  * @param materials - Whether to keep the faces' material colors.
  * @param images - The textures whose images are at hand; their faces keep them.
+ * @param theme - One of the model's `themes` to draw the faces under; their default look when omitted.
  * @returns The features of each surface group.
  */
 export function cityJsonSurfaces(
@@ -341,8 +352,9 @@ export function cityJsonSurfaces(
   lod?: string,
   materials?: boolean,
   images?: ReadonlySet<number>,
+  theme?: string,
 ): CitySurfaces {
-  const builder = surfaceBuilder(model, lod, materials, images);
+  const builder = surfaceBuilder(model, lod, materials, images, theme);
   for (const object of model.objects) builder.add(object);
   return builder.result();
 }
@@ -353,7 +365,10 @@ function surfaceBuilder(
   lod?: string,
   materials = true,
   images: ReadonlySet<number> = new Set(),
+  theme?: string,
 ) {
+  // A theme the model doesn't list draws the default look.
+  const themed = theme === undefined ? -1 : (model.themes?.indexOf(theme) ?? -1);
   const target = lod ? lodRank(lod) : Infinity;
   const { ranges, lowest: datum, grounds, standsInParts } = cityJsonHeights(model);
   const features = Object.fromEntries(
@@ -372,14 +387,16 @@ function surfaceBuilder(
     const colors: Partial<Record<CitySurfaceKind, (CityColor | null)[]>> = {};
     const textures: Partial<Record<CitySurfaceKind, (CityDrawnTexture | null)[]>> = {};
     for (const face of detail.faces) {
+      // The look under the theme, which holds no texture rather than the default's.
+      const { color, texture } = (themed >= 0 ? face.looks?.[themed] : undefined) ?? face;
       const rings: Position[][] = face.rings.map((ring) =>
         [...ring, ring[0]].map(([x, y, z]) => [x, y, z - datum]),
       );
       const kind = surfaceKind(object.type, face.semantic);
       (polygons[kind] ??= []).push(rings);
-      (colors[kind] ??= []).push(materials ? face.color : null);
+      (colors[kind] ??= []).push(materials ? color : null);
       (textures[kind] ??= []).push(
-        face.texture && images.has(face.texture.index) ? drawnTexture(face) : null,
+        texture && images.has(texture.index) ? drawnTexture({ rings: face.rings, texture }) : null,
       );
     }
     for (const kind of CITY_SURFACE_KINDS) {

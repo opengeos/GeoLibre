@@ -259,7 +259,10 @@ function usedTextures(model: CityJsonModel): number[] {
   const used = new Set<number>();
   for (const object of model.objects) {
     for (const geometry of object.geometries) {
-      for (const face of geometry.faces) if (face.texture) used.add(face.texture.index);
+      for (const face of geometry.faces) {
+        if (face.texture) used.add(face.texture.index);
+        for (const look of face.looks ?? []) if (look.texture) used.add(look.texture.index);
+      }
     }
   }
   return [...used].sort((a, b) => a - b);

@@ -36,6 +36,12 @@ export interface CityFaceTexture {
   uv: CityUv[][];
 }
 
+/** What a face looks like under one appearance theme. */
+export interface CityLook {
+  color: CityColor | null;
+  texture?: CityFaceTexture;
+}
+
 /** A face: its exterior ring first, then its holes. Rings are not closed. */
 export interface CityFace {
   rings: CityPoint[][];
@@ -45,6 +51,8 @@ export interface CityFace {
   color: CityColor | null;
   /** The face's texture, when every one of its points has coordinates. */
   texture?: CityFaceTexture;
+  /** Its look under each of the model's `themes`, in their order, for a file with several. */
+  looks?: CityLook[];
 }
 
 /** Red, green, blue and opacity, 0 to 255. */

@@ -3,6 +3,7 @@ import { before, describe, it } from "node:test";
 import { DOMParser } from "linkedom";
 import { type CityJsonError, isCityModelFile } from "../apps/geolibre-desktop/src/lib/cityjson";
 import { parseCityGml } from "../apps/geolibre-desktop/src/lib/citygml";
+import { cityJsonSurfaces } from "../apps/geolibre-desktop/src/lib/cityjson-surfaces";
 import { cityJsonEpsgCode } from "../apps/geolibre-desktop/src/lib/cityjson-crs";
 import { orientCityGml } from "../apps/geolibre-desktop/src/lib/citygml-crs";
 import { buildCityJsonLayers } from "../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add";
@@ -347,32 +348,76 @@ describe("parseCityGml", () => {
         `<app:X3DMaterial><app:diffuseColor>${color}</app:diffuseColor>` +
           `<app:target>#${target}</app:target></app:X3DMaterial>`,
       );
-    const colorOf = (text: string, theme?: string, object = 0) =>
-      parseCityGml(text, theme).objects[object].geometries[0].faces[0].color;
+    const looks = (text: string, object = 0) =>
+      parseCityGml(text).objects[object].geometries[0].faces[0].looks?.map((look) => look.color);
     const text = model(
       BUILDING + material("summer", "1 0 0", "roof") + material("winter", "0 0 1", "wall"),
     );
-    assert.deepEqual(parseCityGml(text).themes, ["summer", "winter"]);
-    assert.deepEqual(colorOf(text), [255, 0, 0, 255]);
-    assert.equal(colorOf(text, "winter"), null);
-    assert.deepEqual(colorOf(text, "winter", 1), [0, 0, 255, 255]);
-    // A theme the file lacks draws nothing, not the default.
-    assert.equal(colorOf(text, "none"), null);
+    const read = parseCityGml(text);
+    assert.deepEqual(read.themes, ["summer", "winter"]);
+    // The default look is the file's first theme; each face keeps its look under every theme.
+    assert.deepEqual(read.objects[0].geometries[0].faces[0].color, [255, 0, 0, 255]);
+    assert.deepEqual(looks(text), [[255, 0, 0, 255], null]);
+    assert.deepEqual(looks(text, 1), [null, [0, 0, 255, 255]]);
     // A theme written without a name is a choice of its own.
     const unnamed = model(
       BUILDING + material("", "1 0 0", "roof") + material("winter", "0 0 1", "wall"),
     );
     assert.deepEqual(parseCityGml(unnamed).themes, ["", "winter"]);
-    assert.deepEqual(colorOf(unnamed, ""), [255, 0, 0, 255]);
+    assert.deepEqual(looks(unnamed), [[255, 0, 0, 255], null]);
     // A theme that draws nothing is no choice, and the default skips it.
     const lost = material("lost", "0 0 1", "nowhere");
     assert.equal(
       parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof") + lost)).themes,
       undefined,
     );
+    const skipped = parseCityGml(model(BUILDING + lost + material("summer", "1 0 0", "roof")));
+    assert.deepEqual(skipped.objects[0].geometries[0].faces[0].color, [255, 0, 0, 255]);
+  });
+
+  it("draws the surfaces under the theme asked for, without reading the file again", () => {
+    const material = (theme: string, color: string, target: string) =>
+      `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>${theme}</app:theme>` +
+      `<app:surfaceDataMember><app:X3DMaterial><app:diffuseColor>${color}</app:diffuseColor>` +
+      `<app:target>#${target}</app:target></app:X3DMaterial></app:surfaceDataMember>` +
+      `</app:Appearance></app:appearanceMember>`;
+    const read = parseCityGml(
+      model(BUILDING + material("summer", "1 0 0", "roof") + material("winter", "0 0 1", "wall")),
+    );
+    const drawn = (theme?: string) =>
+      Object.values(cityJsonSurfaces(read, undefined, true, undefined, theme))
+        .flatMap((collection) => collection.features)
+        .flatMap((feature) => (feature.geometry as { faceColors?: unknown[] }).faceColors ?? [])
+        .filter(Boolean);
+    assert.deepEqual(drawn(), [[255, 0, 0, 255]]);
+    assert.deepEqual(drawn("summer"), [[255, 0, 0, 255]]);
+    assert.deepEqual(drawn("winter"), [[0, 0, 255, 255]]);
+    // A theme the model doesn't list draws the default look.
+    assert.deepEqual(drawn("none"), [[255, 0, 0, 255]]);
+  });
+
+  it("gives a linked face the color of the geometry that links it under each theme", () => {
+    const appearance = (theme: string, color: string) =>
+      `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>${theme}</app:theme>` +
+      `<app:surfaceDataMember><app:X3DMaterial><app:diffuseColor>${color}</app:diffuseColor>` +
+      `<app:target>#red</app:target></app:X3DMaterial></app:surfaceDataMember></app:Appearance>` +
+      `</app:appearanceMember>`;
+    const read = parseCityGml(
+      model(
+        `<core:cityObjectMember><bldg:Building gml:id="b"><bldg:lod2MultiSurface>` +
+          `<gml:MultiSurface gml:id="red"><gml:surfaceMember xlink:href="#poly"/></gml:MultiSurface>` +
+          `</bldg:lod2MultiSurface></bldg:Building></core:cityObjectMember>` +
+          `<core:cityObjectMember><bldg:Building gml:id="c"><bldg:lod1MultiSurface><gml:MultiSurface>` +
+          `<gml:surfaceMember>${polygon("poly", "0 0 0 1 0 0 1 1 0 0 0 0")}</gml:surfaceMember>` +
+          `</gml:MultiSurface></bldg:lod1MultiSurface></bldg:Building></core:cityObjectMember>` +
+          appearance("summer", "1 0 0") +
+          appearance("winter", "0 0 1"),
+      ),
+    );
+    const linked = read.objects.find((object) => object.id === "b")!.geometries[0].faces[0];
     assert.deepEqual(
-      colorOf(model(BUILDING + lost + material("summer", "1 0 0", "roof"))),
-      [255, 0, 0, 255],
+      linked.looks?.map((look) => look.color),
+      [[255, 0, 0, 255], [0, 0, 255, 255]],
     );
   });
 
@@ -591,6 +636,30 @@ describe("CityGML textures", () => {
     assert.deepEqual(read(themed("ring", "a"), themed("ring", "b")).themes, ["a", "b"]);
     assert.equal(read(themed("ring", "a"), themed("nowhere", "b")).themes, undefined);
     assert.equal(read(themed("nowhere", "a"), themed("ring", "b")).textures?.length, 1);
+  });
+
+  it("keeps a face's texture under each theme, and none where a theme has none", () => {
+    const coordinates =
+      `<app:target uri="#face"><app:TexCoordList>` +
+      `<app:textureCoordinates ring="#ring">0 0 3 0 3 3 0 0</app:textureCoordinates>` +
+      `</app:TexCoordList></app:target>`;
+    const material =
+      `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>surface</app:theme>` +
+      `<app:surfaceDataMember><app:X3DMaterial><app:diffuseColor>0 1 0</app:diffuseColor>` +
+      `<app:target>#face</app:target></app:X3DMaterial></app:surfaceDataMember>` +
+      `</app:Appearance></app:appearanceMember>`;
+    const read = parseCityGml(model(SQUARE + texture(coordinates, "gradient") + material));
+    const face = read.objects[0].geometries[0].faces[0];
+    assert.deepEqual(read.themes, ["gradient", "surface"]);
+    assert.equal(face.texture?.index, 0);
+    assert.equal(face.looks?.[0].texture?.index, 0);
+    assert.equal(face.looks?.[1].texture, undefined);
+    assert.deepEqual(face.looks?.[1].color, [0, 255, 0, 255]);
+    // Drawn under the material theme, the default's texture does not stay.
+    const surfaces = cityJsonSurfaces(read, undefined, true, new Set([0]), "surface");
+    const geometry = Object.values(surfaces).flatMap((collection) => collection.features)[0]
+      .geometry as { faceTextures?: unknown };
+    assert.equal(geometry.faceTextures, undefined);
   });
 
   it("reads an empty wrap mode as none, so the image keeps its default", () => {
