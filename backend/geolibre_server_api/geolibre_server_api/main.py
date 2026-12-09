@@ -7,9 +7,8 @@ import os
 import re
 import secrets
 import threading
-import time
 import uuid
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Callable, Literal
 from urllib.parse import quote, urlparse
@@ -89,7 +88,9 @@ from geolibre_server_api.limits import (
     DEFAULT_API_RATE,
     DEFAULT_AUTH_RATE,
     BodySizeLimitMiddleware,
+    BoundedAttemptTracker,
     RateLimitMiddleware,
+    client_rate_limit_key,
     parse_rate,
 )
 from geolibre_server_api.middleware import (
@@ -234,6 +235,7 @@ from geolibre_server_api.storage import (
 
 SHARE_ACCESS_MAX_FAILURES = 10
 SHARE_ACCESS_WINDOW_SECONDS = 300
+SHARE_ACCESS_MAX_TRACKED_KEYS = 4096
 SHARE_EXPIRY_DELTAS = {
     "24h": timedelta(hours=24),
     "7d": timedelta(days=7),
@@ -2335,6 +2337,11 @@ def create_app(
         session.delete(share)
         session.commit()
 
+    # Serialize concurrent thumbnail object+metadata writes on SQLite (where
+    # SELECT ... FOR UPDATE is a no-op and read-to-write upgrades fail fast).
+    # PostgreSQL serializes per row via FOR NO KEY UPDATE below.
+    sqlite_thumbnail_lock = threading.Lock() if is_sqlite else None
+
     @app.put("/api/groups/{group_id}/thumbnail", status_code=204)
     async def put_group_thumbnail(
         group_id: str,
@@ -2342,8 +2349,22 @@ def create_app(
         principal: AuthPrincipal = Depends(require_scope("write:projects")),
         session: Session = Depends(get_session),
     ):
-        account = principal.account
-        group = require_group_manager(session, group_id, account)
+        account_id = principal.account.id
+        # End the request-scoped dependency session before streaming or opening
+        # threadpool sessions so SQLite read locks are never held across threads.
+        await run_in_threadpool(session.close)
+
+        def _verify_group_access() -> str:
+            with sessions() as db:
+                account = db.get(Account, account_id)
+                if account is None:
+                    raise HTTPException(
+                        401, "invalid or expired token", headers=bearer_challenge("invalid_token")
+                    )
+                group = require_group_manager(db, group_id, account)
+                return group.id
+
+        verified_group_id = await run_in_threadpool(_verify_group_access)
         content_type = request.headers.get("content-type", "").split(";")[0]
         if content_type not in IMAGE_TYPES:
             raise HTTPException(422, "thumbnail must be PNG, JPEG, or WebP")
@@ -2355,17 +2376,31 @@ def create_app(
         payload = bytes(data)
 
         def _store_and_commit() -> None:
-            # Lock the group row, write the object, and issue an explicit UPDATE
-            # inside the threadpool so the event loop never blocks and concurrent
-            # uploads always persist matching bytes and thumbnail_type.
-            session.execute(
-                select(Group.id).where(Group.id == group.id).with_for_update(key_share=True)
-            )
-            object_storage.put(f"groups/{group.id}/thumbnail", payload, content_type)
-            session.execute(
-                update(Group).where(Group.id == group.id).values(thumbnail_type=content_type)
-            )
-            session.commit()
+            # Re-verify permissions under a row lock in a dedicated thread-local
+            # session so concurrent uploads serialize cleanly without blocking
+            # the asyncio loop or sharing a Session across threads.
+            lock_ctx = sqlite_thumbnail_lock if sqlite_thumbnail_lock is not None else nullcontext()
+            with lock_ctx, sessions() as db:
+                account = db.get(Account, account_id)
+                if account is None:
+                    raise HTTPException(
+                        401, "invalid or expired token", headers=bearer_challenge("invalid_token")
+                    )
+                group = db.scalar(
+                    select(Group)
+                    .where(Group.id == verified_group_id)
+                    .with_for_update(key_share=True)
+                )
+                if group is None:
+                    raise HTTPException(404, "group not found")
+                membership = group_membership(db, group.id, account.id)
+                if membership is None or membership.role not in {"owner", "manager"}:
+                    raise HTTPException(403, "group manager permission required")
+                object_storage.put(f"groups/{group.id}/thumbnail", payload, content_type)
+                db.execute(
+                    update(Group).where(Group.id == group.id).values(thumbnail_type=content_type)
+                )
+                db.commit()
 
         await run_in_threadpool(_store_and_commit)
 
@@ -3375,7 +3410,26 @@ def create_app(
         session: Session = Depends(get_session),
     ):
         """Upload a thumbnail image for one of the caller's projects."""
-        project = owned(session, session.get(Project, project_id), principal)
+        account_id = principal.account.id
+        # End the request-scoped dependency session before streaming or opening
+        # threadpool sessions so SQLite read locks are never held across threads.
+        await run_in_threadpool(session.close)
+
+        def _verify_project_access() -> str:
+            with sessions() as db:
+                account = db.get(Account, account_id)
+                if account is None:
+                    raise HTTPException(
+                        401, "invalid or expired token", headers=bearer_challenge("invalid_token")
+                    )
+                project = db.get(Project, project_id)
+                if project is None:
+                    raise HTTPException(404, "project not found")
+                if not can_manage_project(db, project, account):
+                    raise HTTPException(403, "project ownership required")
+                return project.id
+
+        verified_project_id = await run_in_threadpool(_verify_project_access)
         content_type = request.headers.get("content-type", "").split(";")[0]
         if content_type not in IMAGE_TYPES:
             raise HTTPException(422, "thumbnail must be PNG, JPEG, or WebP")
@@ -3393,19 +3447,32 @@ def create_app(
         data = b"".join(chunks)
 
         def _store_and_commit() -> None:
-            # Lock the project row, write the object, and issue an explicit UPDATE
-            # inside the threadpool so the event loop never blocks and concurrent
-            # uploads always persist matching bytes and thumbnail_type.
-            session.execute(
-                select(Project.id).where(Project.id == project.id).with_for_update(key_share=True)
-            )
-            object_storage.put(f"projects/{project.id}/thumbnail", data, content_type)
-            session.execute(
-                update(Project)
-                .where(Project.id == project.id)
-                .values(thumbnail_type=content_type, updated_at=now())
-            )
-            session.commit()
+            # Re-verify ownership under a row lock in a dedicated thread-local
+            # session so concurrent uploads serialize cleanly without blocking
+            # the asyncio loop or sharing a Session across threads.
+            lock_ctx = sqlite_thumbnail_lock if sqlite_thumbnail_lock is not None else nullcontext()
+            with lock_ctx, sessions() as db:
+                account = db.get(Account, account_id)
+                if account is None:
+                    raise HTTPException(
+                        401, "invalid or expired token", headers=bearer_challenge("invalid_token")
+                    )
+                project = db.scalar(
+                    select(Project)
+                    .where(Project.id == verified_project_id)
+                    .with_for_update(key_share=True)
+                )
+                if project is None:
+                    raise HTTPException(404, "project not found")
+                if not can_manage_project(db, project, account):
+                    raise HTTPException(403, "project ownership required")
+                object_storage.put(f"projects/{project.id}/thumbnail", data, content_type)
+                db.execute(
+                    update(Project)
+                    .where(Project.id == project.id)
+                    .values(thumbnail_type=content_type, updated_at=now())
+                )
+                db.commit()
 
         await run_in_threadpool(_store_and_commit)
 
@@ -3557,8 +3624,11 @@ def create_app(
         session.commit()
         return body
 
-    access_attempts: dict[tuple[str, str], list[float]] = {}
-    access_attempts_lock = threading.Lock()
+    access_attempt_tracker = BoundedAttemptTracker(
+        max_failures=SHARE_ACCESS_MAX_FAILURES,
+        window_seconds=SHARE_ACCESS_WINDOW_SECONDS,
+        max_keys=SHARE_ACCESS_MAX_TRACKED_KEYS,
+    )
 
     def reserve_access_attempt(key: tuple[str, str]) -> float:
         """Count one attempt against ``key`` or raise 429, atomically.
@@ -3566,29 +3636,14 @@ def create_app(
         The attempt is reserved before the password is checked so concurrent
         requests cannot all pass the limit check ahead of any recorded failure.
         """
-        stamp = time.monotonic()
-        cutoff = stamp - SHARE_ACCESS_WINDOW_SECONDS
-        with access_attempts_lock:
-            if len(access_attempts) > 1024:
-                for stale in [
-                    other
-                    for other, stamps in access_attempts.items()
-                    if not stamps or stamps[-1] <= cutoff
-                ]:
-                    del access_attempts[stale]
-            recent = [seen for seen in access_attempts.get(key, []) if seen > cutoff]
-            if len(recent) >= SHARE_ACCESS_MAX_FAILURES:
-                access_attempts[key] = recent
-                raise HTTPException(429, "too many incorrect passwords; try again later")
-            access_attempts[key] = [*recent, stamp]
+        stamp = access_attempt_tracker.reserve(key)
+        if stamp is None:
+            raise HTTPException(429, "too many incorrect passwords; try again later")
         return stamp
 
     def release_access_attempt(key: tuple[str, str], stamp: float) -> None:
         """Give back a reserved attempt that was not a wrong password."""
-        with access_attempts_lock:
-            stamps = access_attempts.get(key, [])
-            if stamp in stamps:
-                stamps.remove(stamp)
+        access_attempt_tracker.release(key, stamp)
 
     def share_access_response(
         request: Request,
@@ -3599,11 +3654,12 @@ def create_app(
     ) -> Response:
         """Return the latest content and share role once the link password checks out.
 
-        Wrong guesses are throttled per project and client address, because each
-        check costs a scrypt hash and the route is anonymous.
+        Wrong guesses are throttled per project and client address (with IPv6
+        clients normalized to their /64 prefix), because each check costs a
+        scrypt hash and the route is anonymous.
         """
         project = visible(session, project, principal)
-        key = (project.id, str(client_ip(request) or ""))
+        key = (project.id, client_rate_limit_key(client_ip(request)))
         stamp = reserve_access_attempt(key)
         try:
             project = visible_read(session, project, principal, password)

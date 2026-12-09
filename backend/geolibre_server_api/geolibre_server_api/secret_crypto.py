@@ -235,7 +235,7 @@ def is_production_url(public_url: str) -> bool:
     return host not in LOOPBACK_HOSTS
 
 
-def reencrypt_stored_secrets(connection: Connection, table, column) -> int:
+def reencrypt_stored_secrets(connection: Connection, table, column, pk_column=None) -> int:
     """Encrypt plaintext rows and move rows under older keys to the primary key.
 
     Reads and writes the raw column (bypassing :class:`EncryptedText`) so it
@@ -245,7 +245,8 @@ def reencrypt_stored_secrets(connection: Connection, table, column) -> int:
     Args:
         connection: An open connection inside a transaction.
         table: The table holding the secret.
-        column: The secret column of ``table``; the table must have an ``id``.
+        column: The secret column of ``table``.
+        pk_column: Primary-key column of ``table`` (defaults to ``table.c.id``).
 
     Returns:
         The number of rows rewritten.
@@ -254,10 +255,11 @@ def reencrypt_stored_secrets(connection: Connection, table, column) -> int:
         SecretKeyError: If no key is configured while plaintext or encrypted
             rows exist, or a stored value cannot be decrypted.
     """
+    key_col = pk_column if pk_column is not None else table.c.id
     ciphers = secret_ciphers()
     # type_coerce to plain Text skips EncryptedText's result processing.
     rows = connection.execute(
-        select(table.c.id, type_coerce(column, Text)).where(column.is_not(None)).with_for_update()
+        select(key_col, type_coerce(column, Text)).where(column.is_not(None)).with_for_update()
     ).all()
     if not rows:
         return 0
@@ -292,9 +294,7 @@ def reencrypt_stored_secrets(connection: Connection, table, column) -> int:
             plaintext = value.encode("utf-8")
         new_value = CIPHERTEXT_PREFIX + primary.encrypt(plaintext).decode("ascii")
         connection.execute(
-            update(table)
-            .where(table.c.id == row_id)
-            .values({column.name: literal(new_value, Text)})
+            update(table).where(key_col == row_id).values({column.name: literal(new_value, Text)})
         )
         rewritten += 1
     if rewritten:

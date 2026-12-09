@@ -894,7 +894,7 @@ def issue_token(
         expires_at=expires_at,
         legacy=False,
     )
-    session.add(Token(digest=digest, account_id=account.id, created_at=now()))
+    session.add(Token(digest=digest, account_id=account.id, created_at=iso_ts(now_ts)))
     # Flush the referencing table before the dependent one: there is no ORM
     # relationship between Token and PersonalTokenPolicy, so the unit of work
     # cannot order these inserts itself, and SQLite's enforced FK would reject
@@ -1254,6 +1254,7 @@ class PasswordChangeRequest(BaseModel):
     username: str = Field(max_length=39)
     current_password: str = Field(alias="currentPassword", max_length=1024)
     new_password: str = Field(alias="newPassword", max_length=1024)
+    totp_code: str | None = Field(default=None, alias="totpCode", max_length=32)
 
     model_config = {"extra": "forbid", "populate_by_name": True}
 
@@ -1412,14 +1413,28 @@ def build_identity_router() -> APIRouter:
         session: Session = Depends(get_session),
     ):
         """Change a password with the current one; works after the password expired."""
+        from geolibre_server_api.account_lifecycle import record_audit_event, verify_account_mfa
+
         now_ts = get_clock(request)()
         try:
             account = verify_password_login(
-                session, body.username, body.current_password, now_ts, allow_expired=True
+                session,
+                body.username,
+                body.current_password,
+                now_ts,
+                allow_expired=True,
+                record_success=False,
             )
         except PasswordLoginError as exc:
             status, message = LOGIN_ERRORS[exc.code]
             raise HTTPException(status, message) from None
+        mfa_ok, mfa_err = verify_account_mfa(session, account.id, body.totp_code, now_ts)
+        if not mfa_ok:
+            if mfa_err == "invalid_mfa_code":
+                record_failed_login(
+                    session, account.id, now_ts, _mfa_lockout_policy(session, account.id)
+                )
+            raise HTTPException(401, mfa_err or "mfa_required")
         if body.new_password == body.current_password:
             raise HTTPException(422, "new password must differ from the current password")
         error = password_policy_error(body.new_password, effective_policy(session, account.id))
@@ -1428,13 +1443,12 @@ def build_identity_router() -> APIRouter:
         # Lock the account row so concurrent OAuth code exchanges serialize
         # against password rotation on READ COMMITTED backends (PostgreSQL).
         session.execute(select(Account.id).where(Account.id == account.id).with_for_update())
+        record_successful_login(session, account.id, now_ts, commit=False)
         account.password_hash = password_hash(body.new_password)
         ensure_account_security(session, account.id).password_changed_at = now_ts
         # Revoke active OAuth sessions on password change so compromised or
         # stale interactive sessions cannot survive credential rotation.
         revoke_account_oauth_sessions(session, account.id, now_ts)
-        from geolibre_server_api.account_lifecycle import record_audit_event
-
         record_audit_event(
             session,
             timestamp=now_ts,
@@ -1846,6 +1860,7 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
             csrf_digest=token_digest(csrf_value),
             label=label[:100],
             interaction_expires_at=now_ts + config.interaction_ttl,
+            requested_max_age=requested_max_age,
         )
         session.add(interaction)
         session.commit()
@@ -1977,20 +1992,11 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
             return oauth_error_page(400, "invalid_request", "invalid proxy identity")
         proxy_user = identity.user if identity is not None else None
 
-        raw_form_max_age = fields.get("max_age", "").strip()
-        form_max_age: int | None = None
-        if (
-            raw_form_max_age.isascii()
-            and raw_form_max_age.isdigit()
-            and len(raw_form_max_age) <= 10
-        ):
-            parsed_max_age = int(raw_form_max_age)
-            if parsed_max_age <= 2_147_483_647:
-                form_max_age = parsed_max_age
-        form_reauth = form_max_age is not None or fields.get("reauth", "").strip().lower() in (
-            "1",
-            "true",
-        )
+        # Read requested_max_age from the persisted server-side interaction row
+        # rather than client-submitted form fields, so stripping or altering
+        # hidden inputs cannot bypass step-up re-authentication.
+        requested_max_age = interaction.requested_max_age
+        reauth_requested = requested_max_age is not None
 
         if decision == "sso":
             if identity is not None:
@@ -2008,8 +2014,8 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
                 fields.get("organization", "").strip().lower(),
                 now_ts,
                 proxy_user=proxy_user,
-                reauth=form_reauth,
-                requested_max_age=form_max_age,
+                reauth=reauth_requested,
+                requested_max_age=requested_max_age,
             )
 
         if identity is not None:
@@ -2029,8 +2035,8 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
                     label,
                     DEACTIVATED_MESSAGE,
                     proxy_user=proxy_user,
-                    reauth=form_reauth,
-                    requested_max_age=form_max_age,
+                    reauth=reauth_requested,
+                    requested_max_age=requested_max_age,
                 )
             return _approve_interaction(
                 session, interaction, account.id, label, now_ts, authenticated_at=now_ts
@@ -2051,8 +2057,8 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
                 label,
                 CONSENT_LOGIN_ERRORS[exc.code],
                 proxy_user=proxy_user,
-                reauth=form_reauth,
-                requested_max_age=form_max_age,
+                reauth=reauth_requested,
+                requested_max_age=requested_max_age,
             )
         from geolibre_server_api.account_lifecycle import verify_account_mfa
 
@@ -2076,8 +2082,8 @@ def build_oauth_router(config: OAuthConfig) -> APIRouter:
                 label,
                 mfa_message,
                 proxy_user=proxy_user,
-                reauth=form_reauth,
-                requested_max_age=form_max_age,
+                reauth=reauth_requested,
+                requested_max_age=requested_max_age,
             )
         record_successful_login(session, account.id, now_ts, commit=False)
         return _approve_interaction(

@@ -200,6 +200,80 @@ class FixedWindowLimiter:
                 del self._windows[k]
 
 
+def client_rate_limit_key(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address | None,
+) -> str:
+    """Normalize a client address for rate-limiting, masking IPv6 hosts to /64."""
+    if isinstance(address, ipaddress.IPv6Address):
+        return str(ipaddress.IPv6Network((address, 64), strict=False))
+    return str(address or "unknown")
+
+
+class BoundedAttemptTracker:
+    """Thread-safe sliding-window attempt tracker with deterministic bounded eviction.
+
+    Each key tracks recent attempt timestamps within ``window_seconds``.
+    When inserting a new key at capacity (``max_keys``), expired keys are
+    evicted first; if the map is still above the target occupancy, the
+    least-recently-active keys are evicted in insertion order to free at
+    least a tenth of capacity.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_failures: int,
+        window_seconds: float,
+        max_keys: int = 4096,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self._max_failures = max_failures
+        self._window_seconds = window_seconds
+        self._max_keys = max(1, max_keys)
+        self._clock = clock
+        self._attempts: dict[tuple[str, str], list[float]] = {}
+        self._lock = threading.Lock()
+
+    def reserve(self, key: tuple[str, str]) -> float | None:
+        """Reserve an attempt slot for ``key`` or return ``None`` if throttled."""
+        stamp = self._clock()
+        cutoff = stamp - self._window_seconds
+        with self._lock:
+            existing = self._attempts.pop(key, None)
+            recent = [seen for seen in existing if seen > cutoff] if existing else []
+            if len(recent) >= self._max_failures:
+                self._attempts[key] = recent
+                return None
+            if len(self._attempts) >= self._max_keys:
+                self._evict(cutoff)
+            self._attempts[key] = [*recent, stamp]
+        return stamp
+
+    def release(self, key: tuple[str, str], stamp: float) -> None:
+        """Return a reserved attempt slot that was not a failure."""
+        with self._lock:
+            stamps = self._attempts.get(key)
+            if not stamps:
+                return
+            if stamp in stamps:
+                stamps.remove(stamp)
+            if not stamps:
+                del self._attempts[key]
+
+    def _evict(self, cutoff: float) -> None:
+        """Drop expired entries first, then oldest active entries. Caller holds lock."""
+        stale_keys = [
+            other for other, stamps in self._attempts.items() if not stamps or stamps[-1] <= cutoff
+        ]
+        for stale in stale_keys:
+            del self._attempts[stale]
+        target = self._max_keys - max(1, self._max_keys // 10)
+        overflow = len(self._attempts) - target
+        if overflow > 0:
+            for oldest in list(islice(self._attempts, overflow)):
+                del self._attempts[oldest]
+
+
 class RateLimitMiddleware:
     """Per-client-IP rate limiting with a stricter budget for credential routes.
 
@@ -247,9 +321,7 @@ class RateLimitMiddleware:
                 "Rate limiting has no client address; requests share the unknown-client "
                 "budget. Configure the ASGI server to supply the original peer address."
             )
-        if isinstance(address, ipaddress.IPv6Address):
-            address = ipaddress.IPv6Network((address, 64), strict=False)
-        retry_after = self.limiter.hit((bucket, str(address or "unknown")), rate)
+        retry_after = self.limiter.hit((bucket, client_rate_limit_key(address)), rate)
         if retry_after is None:
             await self.app(scope, receive, send)
             return

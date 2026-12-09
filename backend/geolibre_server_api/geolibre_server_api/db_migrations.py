@@ -108,9 +108,23 @@ def postgresql_upgrade_statements() -> list[str]:
         WHERE role = 'owner' AND status = 'accepted'
         """,
         "ALTER TABLE oauth_authorization_codes ADD COLUMN IF NOT EXISTS authenticated_at INTEGER",
+        "ALTER TABLE oauth_authorization_codes ADD COLUMN IF NOT EXISTS requested_max_age INTEGER",
         "ALTER TABLE oauth_sessions ADD COLUMN IF NOT EXISTS authenticated_at INTEGER",
         "ALTER TABLE federated_identities ADD COLUMN IF NOT EXISTS claimed_username VARCHAR(255)",
         "ALTER TABLE federated_identities ADD COLUMN IF NOT EXISTS claimed_email VARCHAR(320)",
+        """
+        DO $$
+        BEGIN
+          IF EXISTS (
+            SELECT 1
+            FROM information_schema.tables
+            WHERE table_schema = current_schema()
+              AND table_name = 'account_mfa_totp'
+          ) THEN
+            ALTER TABLE account_mfa_totp ALTER COLUMN secret_b32 TYPE TEXT;
+          END IF;
+        END $$
+        """,
     ]
 
 
@@ -141,7 +155,10 @@ def upgrade_sqlite_schema(bind) -> None:
             ("claimed_username", "VARCHAR(255)"),
             ("claimed_email", "VARCHAR(320)"),
         ],
-        "oauth_authorization_codes": [("authenticated_at", "INTEGER")],
+        "oauth_authorization_codes": [
+            ("authenticated_at", "INTEGER"),
+            ("requested_max_age", "INTEGER"),
+        ],
         "oauth_sessions": [("authenticated_at", "INTEGER")],
         "projects": [
             ("organization_id", "VARCHAR(36)"),
