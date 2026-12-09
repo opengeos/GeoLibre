@@ -1368,7 +1368,7 @@ describe("MapController basemap controls", () => {
 
     // Crossing past maxZoom (exclusive in MapLibre) restores them.
     fake.setZoom(16);
-    fake.emit("zoomend");
+    fake.emit("zoom");
     assert.equal(visibilityOf(fake, "building-3d"), "visible");
 
     // Removing the raster detaches the zoom listener cleanly.
@@ -1376,6 +1376,22 @@ describe("MapController basemap controls", () => {
     fake.setZoom(12);
     fake.emit("zoom");
     assert.equal(visibilityOf(fake, "building-3d"), "visible");
+  });
+
+  it("tracks the default maxZoom 24 boundary when zooming down from 24 to 23", () => {
+    const { map, fake } = makeFakeMap(["basemap-bg"]);
+    addStyleLayer(fake, "building-3d", "fill-extrusion");
+    const controller = controllerWith(map);
+
+    // Default raster zoom range is [0, 24), so at zoom 24 it does not render.
+    fake.setZoom(24);
+    controller.syncLayers([basemapRaster("osm-standard")]);
+    assert.equal(visibilityOf(fake, "building-3d"), "visible");
+
+    // Zooming down to 23 enters [0, 24) and hides the occluded extrusion.
+    fake.setZoom(23);
+    fake.emit("zoom");
+    assert.equal(visibilityOf(fake, "building-3d"), "none");
   });
 });
 

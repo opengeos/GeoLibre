@@ -27,7 +27,7 @@ import {
   styleValuesEqual,
   syncLayer,
 } from "./layer-sync";
-import { MAX_LAYER_ZOOM, MIN_LAYER_ZOOM } from "./layer-sync-common";
+import { MIN_LAYER_ZOOM } from "./layer-sync-common";
 import { isExternalNativeLayer } from "./layer-sync-external";
 import { isVectorControlLayer } from "./layer-sync-external-paint";
 import { isBasemapControlRasterLayer } from "./layer-sync-external-tiles";
@@ -38,6 +38,12 @@ import { STORY_OPACITY_PAINT_PROPERTIES } from "./map-engine";
 import { MapControllerStyle } from "./map-controller-style";
 
 const OPACITY_PAINT_PROPERTIES = STORY_OPACITY_PAINT_PROPERTIES;
+
+type BasemapOcclusionZoomRange = {
+  minzoom: number | undefined;
+  maxzoom: number | undefined;
+  active: boolean;
+};
 
 function isZoomInRange(
   zoom: number,
@@ -147,11 +153,7 @@ export class MapControllerLayers extends MapControllerStyle {
 
   private basemapOcclusionZoomHandler: (() => void) | null = null;
 
-  private basemapOcclusionZoomRanges: Array<{
-    minzoom: number | undefined;
-    maxzoom: number | undefined;
-    active: boolean;
-  }> = [];
+  private basemapOcclusionZoomRanges: BasemapOcclusionZoomRange[] = [];
 
   private pendingNativeFilterHandler: (() => void) | null = null;
 
@@ -726,23 +728,16 @@ export class MapControllerLayers extends MapControllerStyle {
   // (e.g. building-3d) covers them visually (MapLibre's opaquePassCutoff
   // skips them for the opaque pass), but their geometry still writes depth,
   // so any 3D layer drawn later is clipped by that hidden depth (#3874).
-  // Recomputed on sync, story-opacity fades, and zoom-bound crossings so the
+  // Recomputed on sync, story-opacity fades (tracking the target opacity
+  // immediately without transition timers), and zoom-bound crossings so the
   // extrusions return once the raster is hidden, faded, out of zoom range,
   // moved below them, or removed.
   private computeBasemapExtrusionOcclusion(styleLayers: readonly maplibregl.LayerSpecification[]): {
     occluded: Set<string>;
-    zoomRanges: Array<{
-      minzoom: number | undefined;
-      maxzoom: number | undefined;
-      active: boolean;
-    }>;
+    zoomRanges: BasemapOcclusionZoomRange[];
   } {
     const occluded = new Set<string>();
-    const zoomRanges: Array<{
-      minzoom: number | undefined;
-      maxzoom: number | undefined;
-      active: boolean;
-    }> = [];
+    const zoomRanges: BasemapOcclusionZoomRange[] = [];
     if (!this.isStyleReady() || !this.map) return { occluded, zoomRanges };
 
     // Only fully opaque, visible basemap-control rasters count as occluders:
@@ -763,7 +758,7 @@ export class MapControllerLayers extends MapControllerStyle {
     }
     if (opaqueRasters.size === 0) return { occluded, zoomRanges };
 
-    const currentZoom = typeof this.map.getZoom === "function" ? this.map.getZoom() : undefined;
+    const currentZoom = this.map.getZoom();
     let rasterAbove = false;
     for (let i = styleLayers.length - 1; i >= 0; i -= 1) {
       const styleLayer = styleLayers[i];
@@ -781,13 +776,8 @@ export class MapControllerLayers extends MapControllerStyle {
         const minzoom = typeof styleLayer.minzoom === "number" ? styleLayer.minzoom : undefined;
         const maxzoom = typeof styleLayer.maxzoom === "number" ? styleLayer.maxzoom : undefined;
         const inZoomRange =
-          typeof currentZoom !== "number" ||
-          !Number.isFinite(currentZoom) ||
-          isZoomInRange(currentZoom, minzoom, maxzoom);
-        if (
-          (minzoom !== undefined && minzoom > MIN_LAYER_ZOOM) ||
-          (maxzoom !== undefined && maxzoom < MAX_LAYER_ZOOM)
-        ) {
+          !Number.isFinite(currentZoom) || isZoomInRange(currentZoom, minzoom, maxzoom);
+        if ((minzoom !== undefined && minzoom > MIN_LAYER_ZOOM) || maxzoom !== undefined) {
           zoomRanges.push({ minzoom, maxzoom, active: inZoomRange });
         }
         if (inZoomRange) rasterAbove = true;
@@ -796,13 +786,7 @@ export class MapControllerLayers extends MapControllerStyle {
     return { occluded, zoomRanges };
   }
 
-  private syncBasemapOcclusionZoomListener(
-    zoomRanges: Array<{
-      minzoom: number | undefined;
-      maxzoom: number | undefined;
-      active: boolean;
-    }>,
-  ): void {
+  private syncBasemapOcclusionZoomListener(zoomRanges: BasemapOcclusionZoomRange[]): void {
     this.basemapOcclusionZoomRanges = zoomRanges;
     if (zoomRanges.length === 0) {
       this.removeBasemapOcclusionZoomListener();
@@ -820,14 +804,12 @@ export class MapControllerLayers extends MapControllerStyle {
     };
     this.basemapOcclusionZoomHandler = handler;
     this.map.on("zoom", handler);
-    this.map.on("zoomend", handler);
   }
 
   protected removeBasemapOcclusionZoomListener(): void {
     this.basemapOcclusionZoomRanges = [];
     if (!this.basemapOcclusionZoomHandler) return;
     this.map?.off("zoom", this.basemapOcclusionZoomHandler);
-    this.map?.off("zoomend", this.basemapOcclusionZoomHandler);
     this.basemapOcclusionZoomHandler = null;
   }
 
