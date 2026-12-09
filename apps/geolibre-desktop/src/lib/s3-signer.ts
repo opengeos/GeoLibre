@@ -60,6 +60,24 @@ const credentialCache = new Map<string, CachedCredentials>();
 const signedUrlCache = new Map<string, S3SignedUrl>();
 /** Coalesces concurrent native registrations for the same cache key so overlapping reads mint one handle. */
 const pendingNativeRegistrations = new Map<string, Promise<RegisteredS3MediaObject>>();
+/** Serializes native `clear_s3_media_objects` calls ahead of subsequent registrations so clears cannot race and revoke a freshly registered handle. */
+let pendingNativeClear: Promise<void> | null = null;
+
+function scheduleNativeClear(
+  connectionId?: string,
+  invokeOptions?: { invokeFn?: S3MediaInvokeFn },
+): void {
+  const run = () =>
+    clearS3MediaObjects(connectionId, invokeOptions).then(
+      () => undefined,
+      () => undefined,
+    );
+  const next = pendingNativeClear ? pendingNativeClear.then(run) : run();
+  pendingNativeClear = next;
+  void next.finally(() => {
+    if (pendingNativeClear === next) pendingNativeClear = null;
+  });
+}
 /**
  * Region learned from S3's wrong-region errors, keyed by {@link regionKey}: the
  * same bucket name on two endpoints (AWS and a MinIO, say) is two buckets.
@@ -191,7 +209,7 @@ export function clearS3SignerCaches(): void {
   pendingNativeRegistrations.clear();
   failedRegionProbes.clear();
   if (isTauri()) {
-    void clearS3MediaObjects().catch(() => undefined);
+    scheduleNativeClear();
   }
 }
 
@@ -405,10 +423,21 @@ export function createS3Signer(
           ...(knownRegion ? { region: knownRegion } : {}),
           ttlSecs: PRESIGN_SECONDS,
         });
-        const registration = registerS3MediaObject(payload, {
-          platform: options?.platform,
-          invokeFn: options?.invokeFn,
-        });
+        const clearBarrier = pendingNativeClear;
+        const doRegister = () =>
+          registerS3MediaObject(payload, {
+            platform: options?.platform,
+            invokeFn: options?.invokeFn,
+          });
+        // Wait for any in-flight native clear before registering, and process
+        // `evictedHandles` on the shared registration promise before any caller
+        // abort signal so LRU evictions are never lost when a waiter aborts.
+        const registration = (clearBarrier ? clearBarrier.then(doRegister) : doRegister()).then(
+          (registered) => {
+            dropEvictedHandles(registered.evictedHandles);
+            return registered;
+          },
+        );
         inFlight = registration;
         if (key) {
           pendingNativeRegistrations.set(key, registration);
@@ -422,7 +451,6 @@ export function createS3Signer(
         }
       }
       const registered = await untilAborted(inFlight, signal);
-      dropEvictedHandles(registered.evictedHandles);
       if (signal?.aborted) throw abortReason(signal);
       const signed: S3SignedUrl = {
         href: registered.url,
@@ -503,7 +531,7 @@ export function createS3Signer(
         if (key.startsWith(prefix)) pendingNativeRegistrations.delete(key);
       }
       if (shouldUseNativeProtocol()) {
-        void clearS3MediaObjects(connection.id, invokeOptions).catch(() => undefined);
+        scheduleNativeClear(connection.id, invokeOptions);
       }
       // A probe signed with the refused credentials may have failed for that
       // reason alone, so let the next read probe again.
@@ -517,10 +545,20 @@ export function createS3Signer(
     },
     async presign(request, signal) {
       const generation = cacheGeneration;
-      const signed = await presignOnce(request, signal);
-      // Credentials were invalidated mid-flight (S3 refused them), so this URL
-      // carries the rejected ones: sign again with freshly resolved credentials.
-      return generation === cacheGeneration ? signed : presignOnce(request, signal);
+      try {
+        const signed = await presignOnce(request, signal);
+        // Credentials were invalidated mid-flight (S3 refused them), so this URL
+        // carries the rejected ones: sign again with freshly resolved credentials.
+        return generation === cacheGeneration ? signed : presignOnce(request, signal);
+      } catch (error) {
+        // A native registration that was cancelled by a concurrent settings
+        // clear/invalidation should retry once with the updated generation,
+        // while caller aborts and unrelated errors propagate immediately.
+        if (generation !== cacheGeneration && !signal?.aborted) {
+          return presignOnce(request, signal);
+        }
+        throw error;
+      }
     },
   };
 }

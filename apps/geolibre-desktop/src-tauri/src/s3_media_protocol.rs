@@ -25,6 +25,9 @@
 //!    handle, signs the upstream S3/MinIO request with AWS SigV4 inside Rust,
 //!    enforces SSRF guards, redirect rejection, timeouts, and body size caps,
 //!    and returns the binary response with full range and CORS headers.
+//!    Because Tauri's `UriSchemeResponder` delivers a complete `Response<Vec<u8>>`,
+//!    each response body is bounded-buffered in Rust (up to 64 MiB for ranged
+//!    reads and 256 MiB for unranged whole-object downloads) before handover.
 
 use crate::aws_credentials::{
     resolve_credentials_blocking, AwsKeysInput, AwsResolvedCredentials, AwsRoleInput,
@@ -60,6 +63,11 @@ pub(crate) const DEFAULT_MAX_UNRANGED_RESPONSE_BYTES: u64 = 256 * 1024 * 1024;
 /// Environment variable naming an optional PEM bundle of extra CA certificates
 /// (kept in sync with `guarded_http.rs` for enterprise/private HTTPS gateways).
 const HTTP_CA_CERT_ENV: &str = "GEOLIBRE_HTTP_CA_CERT";
+/// Environment variable naming an optional client certificate (PEM or PKCS#12)
+/// for mutual TLS (kept in sync with `guarded_http.rs`).
+const HTTP_CLIENT_CERT_ENV: &str = "GEOLIBRE_HTTP_CLIENT_CERT";
+/// Optional passphrase for a PKCS#12 client certificate (kept in sync with `guarded_http.rs`).
+const HTTP_CLIENT_CERT_PASSWORD_ENV: &str = "GEOLIBRE_HTTP_CLIENT_CERT_PASSWORD";
 /// Maximum number of concurrently registered object handles in a session.
 const MAX_REGISTERED_OBJECTS: usize = 512;
 /// Default lifetime of a registered object handle (12 hours).
@@ -74,8 +82,11 @@ const TOKEN_REFRESH_SKEW_MS: i64 = 60_000;
 const STATIC_CREDENTIAL_TTL: Duration = Duration::from_secs(15 * 60);
 /// Upstream HTTP connect timeout.
 const S3_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Upstream HTTP request timeout.
-const S3_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// Upstream HTTP timeout for ranged (`Range`) and `HEAD` requests.
+const S3_RANGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// Upstream HTTP timeout for unranged whole-object downloads (matches
+/// `VECTOR_DOWNLOAD_TIMEOUT_SECS` in `app-api.ts`).
+const S3_UNRANGED_REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 /// Maximum error XML body inspected from upstream S3 (64 KiB).
 const MAX_ERROR_BODY_BYTES: u64 = 64 * 1024;
 /// Default AWS region when none is provided or discovered.
@@ -371,16 +382,17 @@ fn validate_s3_target_url(
     url: &reqwest::Url,
     has_custom_endpoint: bool,
     allow_private: bool,
+    is_authenticated: bool,
 ) -> Result<(), String> {
-    match url.scheme() {
-        "https" => {}
-        "http" if has_custom_endpoint => {}
+    let is_plain_http = match url.scheme() {
+        "https" => false,
+        "http" if has_custom_endpoint => true,
         other => {
             return Err(format!(
                 "Refusing S3 target URL with unsupported scheme \"{other}\"."
             ));
         }
-    }
+    };
     if !url.username().is_empty() || url.password().is_some() {
         return Err("S3 endpoint URL must not include embedded credentials.".to_string());
     }
@@ -395,6 +407,12 @@ fn validate_s3_target_url(
             } else {
                 "Refusing private or loopback S3 endpoint without explicit opt-in.".to_string()
             });
+        }
+        if is_plain_http && is_authenticated && !is_private_or_loopback_ip(ip) {
+            return Err(
+                "Refusing to send signed S3 credentials over plaintext HTTP to a public host; use HTTPS."
+                    .to_string(),
+            );
         }
         return Ok(());
     }
@@ -425,6 +443,12 @@ fn validate_s3_target_url(
                 } else {
                     "Refusing private or loopback S3 endpoint without explicit opt-in.".to_string()
                 });
+            }
+            if is_plain_http && is_authenticated && !is_private_or_loopback_ip(addr.ip()) {
+                return Err(
+                    "Refusing to send signed S3 credentials over plaintext HTTP to a public host; use HTTPS."
+                        .to_string(),
+                );
             }
         }
         if !resolved_any {
@@ -593,6 +617,91 @@ fn extra_ca_certificates() -> Result<Vec<reqwest::Certificate>, String> {
     extra_ca_certificates_from_path(std::path::Path::new(&path))
 }
 
+enum S3ClientIdentity {
+    Pem(reqwest::Identity),
+    #[cfg(not(target_os = "android"))]
+    Pkcs12(reqwest::Identity),
+}
+
+fn client_cert_is_pkcs12(path: &std::path::Path, has_password: bool) -> bool {
+    if has_password {
+        return true;
+    }
+    matches!(
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("p12") | Some("pfx")
+    )
+}
+
+fn load_client_identity_from(
+    cert_path: Option<&std::path::Path>,
+    password: Option<&str>,
+) -> Result<Option<S3ClientIdentity>, String> {
+    let Some(path) = cert_path else {
+        if password.is_some() {
+            return Err(format!(
+                "{HTTP_CLIENT_CERT_PASSWORD_ENV} is set but {HTTP_CLIENT_CERT_ENV} is not; \
+                 set the client certificate path or unset the passphrase"
+            ));
+        }
+        return Ok(None);
+    };
+    let bytes = std::fs::read(path).map_err(|error| {
+        format!(
+            "Could not read client certificate {}: {error}",
+            path.display()
+        )
+    })?;
+    if client_cert_is_pkcs12(path, password.is_some()) {
+        #[cfg(not(target_os = "android"))]
+        {
+            let identity = reqwest::Identity::from_pkcs12_der(&bytes, password.unwrap_or(""))
+                .map_err(|error| {
+                    format!(
+                        "Could not load PKCS#12 client certificate {}: {error}",
+                        path.display()
+                    )
+                })?;
+            Ok(Some(S3ClientIdentity::Pkcs12(identity)))
+        }
+        #[cfg(target_os = "android")]
+        {
+            Err(format!(
+                "PKCS#12 client certificates are not supported on this platform: {}",
+                path.display()
+            ))
+        }
+    } else {
+        let identity = reqwest::Identity::from_pem(&bytes).map_err(|error| {
+            format!(
+                "Could not load PEM client certificate {}: {error}",
+                path.display()
+            )
+        })?;
+        Ok(Some(S3ClientIdentity::Pem(identity)))
+    }
+}
+
+fn client_identity() -> Result<Option<S3ClientIdentity>, String> {
+    let password = match std::env::var(HTTP_CLIENT_CERT_PASSWORD_ENV) {
+        Ok(value) if value.is_empty() => None,
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(format!(
+                "{HTTP_CLIENT_CERT_PASSWORD_ENV} is not valid UTF-8"
+            ));
+        }
+    };
+    let cert_path = std::env::var_os(HTTP_CLIENT_CERT_ENV)
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from);
+    load_client_identity_from(cert_path.as_deref(), password.as_deref())
+}
+
 /// Build the blocking S3 HTTP client for direct or proxied connections.
 ///
 /// Direct connections enforce [`is_blocked_s3_ip`] inside [`S3DnsResolver`] at
@@ -603,21 +712,29 @@ fn extra_ca_certificates() -> Result<Vec<reqwest::Certificate>, String> {
 /// private/loopback destinations for non-private S3 endpoints). See
 /// `docs/network-endpoints.md`.
 ///
-/// Additional CA certificates configured via `GEOLIBRE_HTTP_CA_CERT` are added
-/// on top of the OS trust store while keeping TLS verification enabled.
+/// Additional CA certificates configured via `GEOLIBRE_HTTP_CA_CERT` and mutual
+/// TLS client identities configured via `GEOLIBRE_HTTP_CLIENT_CERT` /
+/// `GEOLIBRE_HTTP_CLIENT_CERT_PASSWORD` are applied while keeping server
+/// certificate verification, destination checks, and redirect rejection active.
+/// Per-request timeouts are set on each request builder (60s for ranged/HEAD
+/// reads, 180s for unranged whole-object downloads).
 fn build_s3_http_client(allow_private: bool) -> Result<reqwest::blocking::Client, String> {
     let mut builder = reqwest::blocking::Client::builder()
         .connect_timeout(S3_CONNECT_TIMEOUT)
-        .timeout(S3_REQUEST_TIMEOUT)
         // Never follow redirects automatically: signed Authorization and
         // x-amz-security-token headers must never be sent to an unvalidated hop.
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(S3DnsResolver { allow_private }))
-        .user_agent(DEFAULT_USER_AGENT)
-        .use_rustls_tls();
+        .user_agent(DEFAULT_USER_AGENT);
     for certificate in extra_ca_certificates()? {
         builder = builder.add_root_certificate(certificate);
     }
+    builder = match client_identity()? {
+        #[cfg(not(target_os = "android"))]
+        Some(S3ClientIdentity::Pkcs12(identity)) => builder.use_native_tls().identity(identity),
+        Some(S3ClientIdentity::Pem(identity)) => builder.use_rustls_tls().identity(identity),
+        None => builder.use_rustls_tls(),
+    };
     builder
         .build()
         .map_err(|error| format!("Could not build S3 HTTP client: {error}"))
@@ -755,6 +872,9 @@ struct RegisteredObjectEntry {
     connection_id: Option<String>,
     credential_config: S3CredentialConfig,
     cached_credentials: Mutex<Option<CachedCredentials>>,
+    /// Serializes credential refreshes on this entry so concurrent range reads
+    /// coalesce onto one STS/SSO/process refresh instead of storming the provider.
+    refresh_lock: Mutex<()>,
     expires_at: Instant,
     last_used: AtomicU64,
 }
@@ -941,8 +1061,9 @@ impl S3MediaRegistry {
         let initial_cached = if credential_config.is_anonymous() {
             None
         } else {
-            let resolved = (self.inner.resolver)(&credential_config)
-                .map_err(|error| sanitize_error_message(&error, None))?;
+            let resolved = (self.inner.resolver)(&credential_config).map_err(|error| {
+                sanitize_error_with_config(&error, None, Some(&credential_config))
+            })?;
             Some(CachedCredentials {
                 creds: resolved,
                 fetched_at: Instant::now(),
@@ -966,7 +1087,12 @@ impl S3MediaRegistry {
             endpoint.as_deref(),
             request.path_style,
         )?;
-        validate_s3_target_url(&target.url, has_custom_endpoint, allow_private_endpoint)?;
+        validate_s3_target_url(
+            &target.url,
+            has_custom_endpoint,
+            allow_private_endpoint,
+            !credential_config.is_anonymous(),
+        )?;
 
         let ttl_secs = request
             .ttl_secs
@@ -989,6 +1115,7 @@ impl S3MediaRegistry {
             connection_id: connection_id.clone(),
             credential_config,
             cached_credentials: Mutex::new(initial_cached),
+            refresh_lock: Mutex::new(()),
             expires_at,
             last_used: AtomicU64::new(self.inner.tick.fetch_add(1, Ordering::Relaxed)),
         });
@@ -1114,6 +1241,7 @@ impl S3MediaRegistry {
             return Ok(None);
         }
         let refreshable = entry.credential_config.is_refreshable();
+        let started_at = Instant::now();
         if !force_refresh {
             let guard = entry
                 .cached_credentials
@@ -1125,8 +1253,29 @@ impl S3MediaRegistry {
                 }
             }
         }
-        let fresh = (self.inner.resolver)(&entry.credential_config)
-            .map_err(|error| sanitize_error_message(&error, None))?;
+        // Single-flight credential refresh on this entry so parallel COG/PMTiles
+        // range reads coalesce onto one STS/SSO/process refresh.
+        let _refresh_guard = entry
+            .refresh_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        {
+            let guard = entry
+                .cached_credentials
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(cached) = guard.as_ref() {
+                let refreshed_by_peer = cached.fetched_at >= started_at;
+                if (!force_refresh || refreshed_by_peer)
+                    && !cached.needs_refresh(refreshable, now_ms())
+                {
+                    return Ok(Some(cached.creds.clone()));
+                }
+            }
+        }
+        let fresh = (self.inner.resolver)(&entry.credential_config).map_err(|error| {
+            sanitize_error_with_config(&error, None, Some(&entry.credential_config))
+        })?;
         let mut guard = entry
             .cached_credentials
             .lock()
@@ -1212,7 +1361,11 @@ fn extract_redirected_aws_region(
         .filter(|value| validate_region(value).is_ok())
 }
 
-fn sanitize_error_message(message: &str, creds: Option<&AwsResolvedCredentials>) -> String {
+fn sanitize_error_with_config(
+    message: &str,
+    creds: Option<&AwsResolvedCredentials>,
+    config: Option<&S3CredentialConfig>,
+) -> String {
     let mut sanitized = message.to_string();
     if let Some(creds) = creds {
         if !creds.secret_access_key.is_empty() {
@@ -1226,7 +1379,23 @@ fn sanitize_error_message(message: &str, creds: Option<&AwsResolvedCredentials>)
             sanitized = sanitized.replace(token, "[REDACTED]");
         }
     }
+    if let Some(keys) = config.and_then(|cfg| cfg.keys.as_ref()) {
+        if !keys.secret_access_key.is_empty() {
+            sanitized = sanitized.replace(&keys.secret_access_key, "[REDACTED]");
+        }
+        if let Some(token) = keys
+            .session_token
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
+            sanitized = sanitized.replace(token, "[REDACTED]");
+        }
+    }
     sanitized
+}
+
+fn sanitize_error_message(message: &str, creds: Option<&AwsResolvedCredentials>) -> String {
+    sanitize_error_with_config(message, creds, None)
 }
 
 fn sanitize_safe_header_value(value: &str) -> Option<String> {
@@ -1396,11 +1565,18 @@ fn execute_s3_media_request_blocking(
         }
 
         let method_str = if is_head { "HEAD" } else { "GET" };
+        let has_range_header = forwarded.headers.iter().any(|(name, _)| *name == "range");
+        let request_timeout = if is_head || has_range_header {
+            S3_RANGE_REQUEST_TIMEOUT
+        } else {
+            S3_UNRANGED_REQUEST_TIMEOUT
+        };
         let mut upstream_req = if is_head {
             client.head(target.url.clone())
         } else {
             client.get(target.url.clone())
-        };
+        }
+        .timeout(request_timeout);
         for (name, value) in &extra_headers {
             upstream_req = upstream_req.header(*name, value);
         }
@@ -1804,21 +1980,29 @@ mod tests {
     fn enforces_ssrf_guard_and_requires_opt_in_for_private_minio() {
         // Metadata / link-local IPs are always blocked even with opt-in.
         let metadata_url = reqwest::Url::parse("http://169.254.169.254/bucket/a.tif").unwrap();
-        assert!(validate_s3_target_url(&metadata_url, true, true).is_err());
-        assert!(validate_s3_target_url(&metadata_url, true, false).is_err());
+        assert!(validate_s3_target_url(&metadata_url, true, true, true).is_err());
+        assert!(validate_s3_target_url(&metadata_url, true, false, true).is_err());
 
         let ipv6_imds = reqwest::Url::parse("http://[fd00:ec2::254]/bucket/a.tif").unwrap();
-        assert!(validate_s3_target_url(&ipv6_imds, true, true).is_err());
+        assert!(validate_s3_target_url(&ipv6_imds, true, true, true).is_err());
 
-        // Loopback MinIO requires explicit `allow_private_endpoint = true`.
+        // Loopback MinIO requires `allow_private_endpoint = true`.
         let loopback_url = reqwest::Url::parse("http://127.0.0.1:9000/bucket/a.tif").unwrap();
-        assert!(validate_s3_target_url(&loopback_url, true, false).is_err());
-        assert!(validate_s3_target_url(&loopback_url, true, true).is_ok());
+        assert!(validate_s3_target_url(&loopback_url, true, false, true).is_err());
+        assert!(validate_s3_target_url(&loopback_url, true, true, true).is_ok());
 
-        // RFC 1918 LAN MinIO also requires explicit opt-in.
+        // RFC 1918 LAN MinIO also requires `allow_private_endpoint = true`.
         let lan_url = reqwest::Url::parse("http://192.168.1.50:9000/bucket/a.tif").unwrap();
-        assert!(validate_s3_target_url(&lan_url, true, false).is_err());
-        assert!(validate_s3_target_url(&lan_url, true, true).is_ok());
+        assert!(validate_s3_target_url(&lan_url, true, false, true).is_err());
+        assert!(validate_s3_target_url(&lan_url, true, true, true).is_ok());
+
+        // Plaintext HTTP to a public IP is refused for authenticated connections,
+        // while HTTPS to the same public IP and anonymous HTTP are permitted.
+        let public_http = reqwest::Url::parse("http://93.184.216.34/bucket/a.tif").unwrap();
+        assert!(validate_s3_target_url(&public_http, true, true, true).is_err());
+        assert!(validate_s3_target_url(&public_http, true, true, false).is_ok());
+        let public_https = reqwest::Url::parse("https://93.184.216.34/bucket/a.tif").unwrap();
+        assert!(validate_s3_target_url(&public_https, true, true, true).is_ok());
     }
 
     #[test]
@@ -2700,6 +2884,123 @@ mod tests {
             missing_err.contains("Could not read CA certificate"),
             "{missing_err}"
         );
+
+        // Client identity validation (mTLS): stray password without cert path
+        // and invalid PEM fail with clear errors.
+        assert!(load_client_identity_from(None, None).unwrap().is_none());
+        let stray_pw = load_client_identity_from(None, Some("secret"))
+            .err()
+            .expect("stray password must fail");
+        assert!(
+            stray_pw.contains(HTTP_CLIENT_CERT_PASSWORD_ENV),
+            "{stray_pw}"
+        );
+        let bad_client = load_client_identity_from(Some(&bad_path), None)
+            .err()
+            .expect("invalid PEM must fail");
+        assert!(
+            bad_client.contains("Could not load PEM client certificate"),
+            "{bad_client}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redacts_configured_key_secrets_on_resolver_error_and_coalesces_refresh() {
+        use std::sync::Barrier;
+
+        let secret = "KEYS_SECRET_SHOULD_REDACT";
+        let token = "KEYS_TOKEN_SHOULD_REDACT";
+        let err_registry = S3MediaRegistry::with_resolver_and_limits(
+            4,
+            DEFAULT_MAX_RANGE_RESPONSE_BYTES,
+            DEFAULT_MAX_UNRANGED_RESPONSE_BYTES,
+            Arc::new(move |_| Err(format!("boom {secret} {token}"))),
+        );
+        let err = err_registry
+            .register(RegisterS3MediaObjectRequest {
+                bucket: "bkt".to_string(),
+                key: "a.tif".to_string(),
+                region: Some("us-east-1".to_string()),
+                endpoint: None,
+                path_style: false,
+                requester_pays: false,
+                allow_private_endpoint: false,
+                connection_id: None,
+                source: "keys".to_string(),
+                profile: None,
+                keys: Some(AwsKeysInput {
+                    access_key_id: "AKIA".to_string(),
+                    secret_access_key: secret.to_string(),
+                    session_token: Some(token.to_string()),
+                }),
+                role: None,
+                ttl_secs: None,
+            })
+            .unwrap_err();
+        assert!(!err.contains(secret), "{err}");
+        assert!(!err.contains(token), "{err}");
+
+        // Single-flight credential refresh across concurrent threads on one entry.
+        let resolve_calls = Arc::new(AtomicUsize::new(0));
+        let resolve_calls_inner = Arc::clone(&resolve_calls);
+        let registry = S3MediaRegistry::with_resolver_and_limits(
+            4,
+            DEFAULT_MAX_RANGE_RESPONSE_BYTES,
+            DEFAULT_MAX_UNRANGED_RESPONSE_BYTES,
+            Arc::new(move |_| {
+                let n = resolve_calls_inner.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+                if n > 1 {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                let expiration = if n == 1 {
+                    // Already near expiry so concurrent readers both trigger refresh.
+                    Some(now_ms() + 1_000)
+                } else {
+                    Some(now_ms() + 3_600_000)
+                };
+                Ok(test_creds(
+                    &format!("ASIA{n}"),
+                    "secret",
+                    Some(&format!("tok-{n}")),
+                    expiration,
+                ))
+            }),
+        );
+        let reg = registry
+            .register(RegisterS3MediaObjectRequest {
+                bucket: "bkt".to_string(),
+                key: "cog.tif".to_string(),
+                region: Some("us-east-1".to_string()),
+                endpoint: None,
+                path_style: false,
+                requester_pays: false,
+                allow_private_endpoint: false,
+                connection_id: None,
+                source: "profile".to_string(),
+                profile: Some("dev".to_string()),
+                keys: None,
+                role: None,
+                ttl_secs: None,
+            })
+            .unwrap();
+        let entry = registry.lookup(&reg.handle).unwrap();
+        let barrier = Arc::new(Barrier::new(4));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let reg_c = registry.clone();
+            let entry_c = Arc::clone(&entry);
+            let barrier_c = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier_c.wait();
+                reg_c.credentials_for(&entry_c, false).unwrap().unwrap()
+            }));
+        }
+        for h in handles {
+            let creds = h.join().unwrap();
+            assert_eq!(creds.session_token.as_deref(), Some("tok-2"));
+        }
+        // 1 initial registration + exactly 1 coalesced refresh for all 4 threads.
+        assert_eq!(resolve_calls.load(AtomicOrdering::SeqCst), 2);
     }
 }

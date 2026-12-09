@@ -37,11 +37,11 @@ export async function openProjectFromUrlForPlugin(
   const location = parseS3Url(sourceUrl);
   const readUrl = location ? await resolveReadableUrl(sourceUrl, signal) : sourceUrl;
   // Whether the read was actually signed or routed through a session-scoped
-  // native geolibre-s3 handle: a covered bucket whose credentials cannot be
-  // resolved falls back to the anonymous URL, which can be remembered.
+  // native geolibre-s3 handle (including one passed directly by a plugin):
+  // temporary credentials and handles are never remembered in Open Recent.
   const isNativeS3 = isNativeS3MediaUrl(readUrl);
   const credentialed =
-    readUrl !== sourceUrl && (/[?&]x-amz-signature=/i.test(readUrl) || isNativeS3);
+    isNativeS3 || (readUrl !== sourceUrl && /[?&]x-amz-signature=/i.test(readUrl));
   // The URL a later reopen can use: an `s3://` URI becomes its anonymous object
   // URL, an `http(s)` URL is kept as given (a `versionId` included), and
   // anything that depends on a temporary signature is not remembered.

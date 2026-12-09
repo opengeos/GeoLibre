@@ -433,6 +433,17 @@ describe("desktop S3 signer native protocol resolution and web fallback", () => 
       await openProjectFromUrlForPlugin("s3://private-projects/dir/map.geolibre.json");
       assert.equal(fetchedUrl, `geolibre-s3://localhost/object/${SAMPLE_HANDLE}/map.geolibre.json`);
       assert.equal(rememberedArg, null);
+
+      // A direct geolibre-s3 handle URL passed by a plugin must also never be remembered.
+      rememberedArg = "unset";
+      await openProjectFromUrlForPlugin(
+        `geolibre-s3://localhost/object/${SAMPLE_HANDLE}/direct.geolibre.json`,
+      );
+      assert.equal(
+        fetchedUrl,
+        `geolibre-s3://localhost/object/${SAMPLE_HANDLE}/direct.geolibre.json`,
+      );
+      assert.equal(rememberedArg, null);
     } finally {
       useAppStore.setState({ loadProject: originalLoadProject });
       if (previousWindow === undefined) {
@@ -446,6 +457,129 @@ describe("desktop S3 signer native protocol resolution and web fallback", () => 
       }
       globalThis.fetch = previousFetch;
     }
+  });
+
+  it("processes evictedHandles even when the last waiter aborts and orders clears before new registrations", async () => {
+    let counter = 0;
+    let releaseAbortedReg: () => void = () => undefined;
+    const abortedRegGate = new Promise<void>((resolve) => {
+      releaseAbortedReg = resolve;
+    });
+    let releaseClear: () => void = () => undefined;
+    const clearGate = new Promise<void>((resolve) => {
+      releaseClear = resolve;
+    });
+    const events: string[] = [];
+    const issuedHandles: string[] = [];
+
+    const invokeFn: S3MediaInvokeFn = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "clear_s3_media_objects") {
+        events.push("clear:start");
+        await clearGate;
+        events.push("clear:end");
+        return 1 as T;
+      }
+      if (cmd !== "register_s3_media_object") return 0 as T;
+      counter += 1;
+      const seq = counter;
+      const req = args?.request as { key: string };
+      events.push(`register:${req.key}`);
+      if (seq === 2) {
+        await abortedRegGate;
+      }
+      const handle = seq.toString(16).padStart(64, "c");
+      issuedHandles.push(handle);
+      const basename = req.key.split("/").pop() ?? "file";
+      // Registration #2 (whose waiter aborts) evicts handle #1 on completion.
+      const evictedHandles = seq === 2 ? [issuedHandles[0]] : [];
+      return {
+        handle,
+        path: `/object/${handle}/${basename}`,
+        expiresAtMs: Date.now() + 3_600_000,
+        region: "us-east-1",
+        evictedHandles,
+      } as T;
+    };
+
+    const conn = makeConnection("abort-order-conn", {
+      source: "profile",
+      buckets: ["bkt"],
+    });
+    const signer = createS3Signer(() => [conn], undefined, {
+      useNativeProtocol: true,
+      invokeFn,
+      platform: "macos",
+    });
+    registerS3UrlSigner(signer);
+
+    const urlA1 = await resolveReadableUrl("s3://bkt/a.tif");
+    const controller = new AbortController();
+    const abortedCall = resolveReadableUrl("s3://bkt/b.tif", controller.signal);
+    controller.abort();
+    await assert.rejects(abortedCall, (error: Error) => error.name === "AbortError");
+
+    // Let the aborted Rust registration complete and report handle #1 evicted.
+    releaseAbortedReg();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    // Even though the waiter for b.tif aborted, handle #1 was purged from signedUrlCache.
+    const urlA2 = await resolveReadableUrl("s3://bkt/a.tif");
+    assert.notEqual(urlA2, urlA1);
+    assert.equal(counter, 3);
+
+    // Invalidating credentials orders clear_s3_media_objects ahead of the next registration.
+    events.length = 0;
+    signer.invalidateCredentials?.({ bucket: "bkt" });
+    const afterClear = resolveReadableUrl("s3://bkt/c.tif");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(events, ["clear:start"]);
+    releaseClear();
+    await afterClear;
+    assert.deepEqual(events, ["clear:start", "clear:end", "register:c.tif"]);
+  });
+
+  it("retries native registration once when a concurrent clear cancels the first attempt", async () => {
+    let attempts = 0;
+    let triggerClear: () => void = () => undefined;
+    const clearReady = new Promise<void>((resolve) => {
+      triggerClear = resolve;
+    });
+
+    const invokeFn: S3MediaInvokeFn = async <T>(cmd: string) => {
+      if (cmd === "clear_s3_media_objects") return 0 as T;
+      attempts += 1;
+      if (attempts === 1) {
+        triggerClear();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        throw new Error("S3 media registration was cancelled because credentials were cleared.");
+      }
+      const handle = "d".repeat(64);
+      return {
+        handle,
+        path: `/object/${handle}/retry.tif`,
+        expiresAtMs: Date.now() + 3_600_000,
+        region: "us-east-1",
+        evictedHandles: [],
+      } as T;
+    };
+
+    const conn = makeConnection("retry-clear-conn", {
+      source: "profile",
+      buckets: ["bkt"],
+    });
+    const signer = createS3Signer(() => [conn], undefined, {
+      useNativeProtocol: true,
+      invokeFn,
+      platform: "macos",
+    });
+    registerS3UrlSigner(signer);
+
+    const pending = resolveReadableUrl("s3://bkt/retry.tif");
+    await clearReady;
+    signer.invalidateCredentials?.({ bucket: "bkt" });
+    const resolved = await pending;
+    assert.equal(attempts, 2);
+    assert.equal(resolved, `geolibre-s3://localhost/object/${"d".repeat(64)}/retry.tif`);
   });
 
   it("keeps browser presigned HTTPS fallback intact when not running in Tauri", async () => {
