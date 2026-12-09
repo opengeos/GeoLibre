@@ -321,6 +321,24 @@ describe("CrsField", () => {
     assert.ok(screen.getByText("WGS 84 (EPSG:4326)"));
   });
 
+  it("drops a typed EPSG prefix in a field that stores a bare number", () => {
+    const changes: string[] = [];
+    render(
+      createElement(CrsField, {
+        id: "f",
+        value: "",
+        onChange: (value: string) => changes.push(value),
+        title: "x",
+        valueFormat: "code",
+      }),
+    );
+    const input = document.getElementById("f") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "EPSG:3116" } });
+    fireEvent.change(input, { target: { value: "epsg 32618" } });
+    fireEvent.change(input, { target: { value: "ESRI:102100" } });
+    assert.deepEqual(changes, ["3116", "32618", "ESRI:102100"]);
+  });
+
   it("does not name prefixed text in a field that stores a bare number", () => {
     render(
       createElement(CrsField, {

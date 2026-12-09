@@ -19,6 +19,11 @@ const CrsExplorerDialog = lazy(() =>
   import("./CrsExplorerDialog").then((module) => ({ default: module.CrsExplorerDialog })),
 );
 
+/** `EPSG:3116` or `EPSG 3116` as `3116`; any other text unchanged. */
+function dropEpsgPrefix(text: string): string {
+  return text.replace(/^\s*EPSG\s*:*\s*(?=\d)/i, "");
+}
+
 /** How a chosen system is written into a field. */
 export type CrsValueFormat = "code" | "wkid" | "id" | "label";
 
@@ -163,17 +168,17 @@ export function CrsField(props: CrsFieldProps): ReactElement {
     builtIn && crsFieldAccepts({ authority: "EPSG", kind: builtIn.kind }, constraint)
       ? builtIn
       : undefined;
-  // These fields store a bare number and their consumers reject `EPSG:3116`, so a name for
-  // prefixed text would hide that it will fail.
-  const bareNumberOnly =
-    (valueFormat === "code" || valueFormat === "wkid") && !/^\s*\d+\s*$/.test(value);
-  const label = bareNumberOnly
-    ? null
-    : known
-      ? formatCrsRecordLabel(known)
-      : fallback
-        ? formatCrsLabel(fallback)
-        : null;
+  // These fields store a bare number and their consumers reject `EPSG:3116`: a typed or
+  // pasted prefix is dropped, and text that is not a number gets no name.
+  const bareNumberFormat = valueFormat === "code" || valueFormat === "wkid";
+  const label =
+    bareNumberFormat && !/^\s*\d+\s*$/.test(value)
+      ? null
+      : known
+        ? formatCrsRecordLabel(known)
+        : fallback
+          ? formatCrsLabel(fallback)
+          : null;
   return (
     <div className="grid gap-1">
       <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
@@ -186,7 +191,9 @@ export function CrsField(props: CrsFieldProps): ReactElement {
             placeholder ?? (valueFormat === "code" ? t("crsExplorer.codePlaceholder") : undefined)
           }
           disabled={disabled}
-          onChange={(event) => onChange(event.target.value)}
+          onChange={(event) =>
+            onChange(bareNumberFormat ? dropEpsgPrefix(event.target.value) : event.target.value)
+          }
         />
         <CrsExplorerButton
           title={title}
