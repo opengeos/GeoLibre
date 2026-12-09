@@ -110,7 +110,12 @@ export function buildRegistryFromCatalog(catalog, info = {}) {
     }
     const name = typeof entry.area_name === "string" ? entry.area_name : "";
     const bounds = cleanBounds(entry.bounds);
-    const code = Number(entry.code);
+    // `Number(null)` is 0 and `Number("")` is 0: accept only a number or a digit string.
+    const code = Number.isInteger(entry.code)
+      ? entry.code
+      : /^\d+$/.test(entry.code)
+        ? Number(entry.code)
+        : Number.NaN;
     if (!Number.isInteger(code)) {
       throw new Error(`${entry.authority} entry "${entry.name}" has no numeric code in crs.json`);
     }

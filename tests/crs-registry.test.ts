@@ -61,6 +61,7 @@ describe("parseCrsId", () => {
     assert.deepEqual(parseCrsId("epsg 3116"), { authority: "EPSG", code: 3116 });
     assert.deepEqual(parseCrsId("esri:102100"), { authority: "ESRI", code: 102100 });
     assert.deepEqual(parseCrsId("urn:ogc:def:crs:EPSG::3116"), { authority: "EPSG", code: 3116 });
+    assert.deepEqual(parseCrsId("urn:ogc:def:crs:EPSG:6.3:3116"), { authority: "EPSG", code: 3116 });
     assert.deepEqual(parseCrsId(" 4326 "), { authority: "EPSG", code: 4326 });
   });
 
@@ -152,9 +153,13 @@ describe("searchCrsRegistry", () => {
     // The prefix removed is the one that matched, not an earlier look-alike.
     assert.deepEqual(ids(searchCrsRegistry(registry, { text: "xepsg:3857 epsg:3857" })), []);
     assert.deepEqual(ids(searchCrsRegistry(registry, { text: "wgs epsg:3857" })), ["EPSG:3857"]);
-    assert.deepEqual(ids(searchCrsRegistry(registry, { text: "urn:ogc:def:crs:EPSG::3857" })), [
-      "EPSG:3857",
-    ]);
+    for (const urn of [
+      "urn:ogc:def:crs:EPSG::3857",
+      "urn:ogc:def:crs:EPSG:6.3:3857",
+      "  urn:ogc:def:crs:EPSG::3857 ",
+    ]) {
+      assert.deepEqual(ids(searchCrsRegistry(registry, { text: urn })), ["EPSG:3857"], urn);
+    }
     // A longer word is not a prefix.
     assert.deepEqual(searchCrsRegistry(registry, { text: "epsgx" }), []);
   });

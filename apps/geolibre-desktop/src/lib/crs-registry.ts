@@ -122,6 +122,18 @@ export interface ParsedCrsId {
 }
 
 /**
+ * Turn the OGC URN form, with or without its version, into `authority:code`:
+ * `urn:ogc:def:crs:EPSG::3116` and `urn:ogc:def:crs:EPSG:6.3:3116` both read
+ * `EPSG:3116`. Other text is only trimmed.
+ *
+ * @param text - Free text from a CRS field or search box.
+ * @returns The text without a URN wrapper.
+ */
+function readUrn(text: string): string {
+  return text.trim().replace(/^urn:ogc:def:crs:(\w+):[\d.]*:/i, "$1:");
+}
+
+/**
  * Read an `AUTHORITY:CODE` out of typed text: `EPSG:3116`, `epsg 3116`,
  * `esri:102100`, the URN form, or a bare number (taken as EPSG). Returns null
  * for anything else, so a half-typed field is left alone.
@@ -131,10 +143,7 @@ export interface ParsedCrsId {
  */
 export function parseCrsId(value: string | null | undefined): ParsedCrsId | null {
   if (value === null || value === undefined) return null;
-  const text = String(value)
-    .trim()
-    .toUpperCase()
-    .replace(/^URN:OGC:DEF:CRS:/, "");
+  const text = readUrn(String(value)).toUpperCase();
   const match = text.match(/^(?:(EPSG|ESRI)\s*:*\s*)?(\d{3,7})$/);
   if (!match) return null;
   const code = Number(match[2]);
@@ -253,8 +262,8 @@ export function searchCrsRegistry(
   const authorities = options.authorities?.length ? new Set(options.authorities) : null;
   const point = options.coversPoint ?? null;
 
-  // A pasted URN (`urn:ogc:def:crs:EPSG::3116`) reads like `epsg:3116`, as in parseCrsId.
-  let text = (options.text ?? "").toLowerCase().replace(/^urn:ogc:def:crs:/, "");
+  // A pasted URN reads like `epsg:3116`, as in parseCrsId.
+  let text = readUrn(options.text ?? "").toLowerCase();
   // `esri 102100`, `esri:102100`, `epsg3116`, `epsg wgs` and a bare `esri:` all name an
   // authority, not a word. No name or area is searched for it: a system called
   // "EPSG Arctic Regional zone A1" is still found by `epsg arctic`.

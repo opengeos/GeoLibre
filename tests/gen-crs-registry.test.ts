@@ -103,9 +103,20 @@ describe("the committed crs-registry.json", () => {
 
 describe("buildRegistryFromCatalog on a bad entry", () => {
   it("fails on a code that is not a number rather than writing null", () => {
-    assert.throws(
-      () => buildRegistryFromCatalog([entry({ code: "x", name: "Bad" })]),
-      /no numeric code/,
+    for (const code of ["x", null, "", false]) {
+      assert.throws(
+        () => buildRegistryFromCatalog([entry({ code, name: "Bad" })]),
+        /no numeric code/,
+        String(code),
+      );
+    }
+    const ok = buildRegistryFromCatalog([
+      entry({ code: "3116" }),
+      entry({ code: 4326 }),
+    ]) as CrsRegistryDocument;
+    assert.deepEqual(
+      ok.crs.map((row) => row[1]),
+      [3116, 4326],
     );
   });
 });
