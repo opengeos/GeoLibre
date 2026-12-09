@@ -918,6 +918,9 @@ function pwaPlugin(): Plugin[] {
     // download either during service-worker installation.
     "**/ClerkGate-*.js",
     "**/Auth0Gate-*.js",
+    // The CRS explorer's registry (~160 KB gzip): imported only when the
+    // explorer first opens, then CacheFirst-cached like the other lazy chunks.
+    "**/crs-registry-*.js",
   ];
   // Note: the 4 KB public/pyodide/pyodide-worker.js shim is intentionally left
   // in the precache (revisioned, so no stale-after-deploy risk). The heavy

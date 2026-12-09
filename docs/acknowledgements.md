@@ -43,6 +43,8 @@ many transitive dependencies they rely on).
 - [Icechunk](https://icechunk.io/) and [icechunk-js](https://github.com/EarthyScience/icechunk-js) — transactional storage for Zarr, read in the browser.
 - [H3](https://h3geo.org/) — hexagonal hierarchical spatial indexing.
 
+- [EPSG Geodetic Parameter Dataset](https://epsg.org) (IOGP) and [Esri's projection engine documentation](https://github.com/Esri/projection-engine-db-doc) — the names, areas of use, and bounding boxes behind the coordinate system explorer. They reach GeoLibre through [PROJ](https://proj.org)'s database and the catalog of [Terrio](https://github.com/opengeos/terrio) (`terrio-crs`, MIT). The EPSG data is subject to the [EPSG Dataset Terms of Use](https://epsg.org/terms-of-use.html). GeoLibre's copy is derived from that dataset, is not the EPSG Dataset itself, and is not endorsed by IOGP.
+
 ### Python sidecar and notebooks
 
 - [FastAPI](https://fastapi.tiangolo.com/), [rasterio](https://rasterio.readthedocs.io/), [GeoPandas](https://geopandas.org/), [Shapely](https://shapely.readthedocs.io/), and [pyproj](https://pyproj4.github.io/pyproj/) — the optional Python sidecar.
@@ -62,7 +64,7 @@ many transitive dependencies they rely on).
 The **Atmospheric Effects** plugin (deep-space backdrop, parallax starfield,
 comets, and the globe atmosphere halo) adapts the technique and visual design
 from [Leonel Dias](https://leoneljdias.github.io/)'s article
-[*Globe atmosphere, halo, and comets*](https://leoneljdias.github.io/posts/globe-atmosphere-halo-comets/) —
+[_Globe atmosphere, halo, and comets_](https://leoneljdias.github.io/posts/globe-atmosphere-halo-comets/) —
 the layered Canvas 2D approach, the halo gradient and "screen" blend, the
 limb-sampling that keeps the halo aligned under pitch, and the starfield/comet
 parameters.

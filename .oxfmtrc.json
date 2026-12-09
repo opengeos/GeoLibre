@@ -30,6 +30,7 @@
     "apps/geolibre-desktop/public/**",
     "apps/geolibre-desktop/src/lib/whitebox-menu-catalog.ts",
     "e2e/fixtures/malformed.geojson",
-    "tests/fixtures/raster-client-parity.json"
+    "tests/fixtures/raster-client-parity.json",
+    "apps/geolibre-desktop/src/data/crs-registry.json"
   ]
 }
