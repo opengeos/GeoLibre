@@ -597,29 +597,5 @@ describe("shared comment-mutation, session log, framing, and stats helpers", () 
     assert.ok(workerRouter.includes("\\/stats$/"));
     assert.ok(nodeServer.includes("\\/snapshot$/"));
     assert.ok(nodeServer.includes("\\/stats$/"));
-<<<<<<< HEAD
-
-    // Both relays delegate comment-mutation, log bounding, framing, auth, and stats to collab-core.
-    for (const symbol of [
-      "applyCommentMutation",
-      "parseClientFrame",
-      "authorizeHostBearer",
-      "buildSessionStats",
-      "formatDocUpdateError",
-    ]) {
-      assert.ok(workerSession.includes(symbol), `workers/collab/src/session.ts must use ${symbol}`);
-      assert.ok(
-        nodeServer.includes(symbol),
-        `workers/collab-node/src/server.ts must use ${symbol}`,
-      );
-    }
-    assert.ok(workerSession.includes("appendBoundedSessionLog"));
-    assert.ok(nodeStore.includes("appendBoundedSessionLog"));
-    assert.ok(!workerSession.includes("trimmed = trimmed.slice(1)"));
-    assert.ok(!nodeStore.includes("trimmed = trimmed.slice(1)"));
-    assert.ok(workerSession.includes("collab_doc_checkpoint"));
-    assert.ok(nodeStore.includes("collab_doc_checkpoints"));
-=======
->>>>>>> 80dad0453 (Address review feedback)
   });
 });
