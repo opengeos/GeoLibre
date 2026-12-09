@@ -8,6 +8,7 @@ import os
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, inspect, select
 
+from geolibre_server_api.account_lifecycle import AccountMfaTotp
 from geolibre_server_api.broker import BROKER_ID_PREFIX
 from geolibre_server_api.broker_models import BrokerCredential
 from geolibre_server_api.enterprise_models import OrganizationIdentityProvider
@@ -118,16 +119,24 @@ def _prepare_stored_secrets(engine, base_url: str) -> bool:
             (
                 OrganizationIdentityProvider.__table__,
                 OrganizationIdentityProvider.__table__.c.client_secret,
+                OrganizationIdentityProvider.__table__.c.id,
                 "organization identity provider secret(s)",
             ),
             (
                 BrokerCredential.__table__,
                 BrokerCredential.__table__.c.encrypted_secret,
+                BrokerCredential.__table__.c.id,
                 "broker credential secret(s)",
+            ),
+            (
+                AccountMfaTotp.__table__,
+                AccountMfaTotp.__table__.c.secret_b32,
+                AccountMfaTotp.__table__.c.account_id,
+                "account TOTP MFA secret(s)",
             ),
         )
         inspector = inspect(engine)
-        for table, column, label in secret_columns:
+        for table, column, pk_column, label in secret_columns:
             if not inspector.has_table(table.name):
                 continue
             with engine.begin() as connection:
@@ -141,7 +150,7 @@ def _prepare_stored_secrets(engine, base_url: str) -> bool:
                             "are stored. Only loopback development may "
                             "opt out with GEOLIBRE_ALLOW_PLAINTEXT_SECRETS=1"
                         )
-                reencrypt_stored_secrets(connection, table, column)
+                reencrypt_stored_secrets(connection, table, column, pk_column=pk_column)
     except SecretKeyError as exc:
         engine.dispose()
         raise RuntimeError(str(exc)) from exc

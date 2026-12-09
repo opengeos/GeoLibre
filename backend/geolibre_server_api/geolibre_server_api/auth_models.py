@@ -78,6 +78,7 @@ class OAuthAuthorizationCode(Base):
         ForeignKey("oauth_sessions.id", ondelete="SET NULL"), nullable=True
     )
     authenticated_at: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    requested_max_age: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class OAuthSession(Base):
