@@ -6,6 +6,7 @@ import {
   CRS_FAVORITES_STORAGE_KEY,
   CRS_LISTS_CHANGED_EVENT,
   CRS_RECENT_STORAGE_KEY,
+  MAX_CRS_FAVORITES,
   MAX_CRS_RECENT,
   readCrsFavorites,
   readCrsRecent,
@@ -70,6 +71,22 @@ describe("CRS favorites", () => {
     assert.deepEqual(readCrsFavorites(), []);
     fakeWindow().localStorage.setItem(CRS_FAVORITES_STORAGE_KEY, JSON.stringify({ a: 1 }));
     assert.deepEqual(readCrsFavorites(), []);
+  });
+
+  it("keeps only MAX_CRS_FAVORITES on write and on read", () => {
+    for (let code = 1000; code < 1000 + MAX_CRS_FAVORITES + 5; code += 1) toggleCrsFavorite(`EPSG:${code}`);
+    assert.equal(readCrsFavorites().length, MAX_CRS_FAVORITES);
+    const many = Array.from({ length: MAX_CRS_FAVORITES + 50 }, (_, i) => `EPSG:${1000 + i}`);
+    fakeWindow().localStorage.setItem(CRS_FAVORITES_STORAGE_KEY, JSON.stringify(many));
+    assert.equal(readCrsFavorites().length, MAX_CRS_FAVORITES);
+  });
+
+  it("reports the stored list when the write fails", () => {
+    toggleCrsFavorite("EPSG:4326");
+    fakeWindow().localStorage.setItem = () => {
+      throw new Error("quota");
+    };
+    assert.deepEqual(toggleCrsFavorite("EPSG:3857"), ["EPSG:4326"]);
   });
 
   it("works without a window (server rendering)", () => {

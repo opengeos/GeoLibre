@@ -45,7 +45,8 @@ function writeList(key: string, max: number, ids: string[]): string[] {
     window.localStorage.setItem(key, JSON.stringify(next));
     window.dispatchEvent(new Event(CRS_LISTS_CHANGED_EVENT));
   } catch {
-    // Best-effort persistence, as in readList.
+    // Best-effort persistence; report what is stored, not a change that was lost.
+    return readList(key, max);
   }
   return next;
 }
