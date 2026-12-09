@@ -139,35 +139,38 @@ function prependChunksToReader(
     if (remaining > 0) onBytesReleased(remaining);
   };
 
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      if (index < prefix.length) {
-        const chunk = prefix[index];
-        prefix[index] = undefined;
-        index += 1;
-        if (chunk) {
-          onBytesReleased(chunk.byteLength);
-          controller.enqueue(chunk);
-          return;
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        if (index < prefix.length) {
+          const chunk = prefix[index];
+          prefix[index] = undefined;
+          index += 1;
+          if (chunk) {
+            onBytesReleased(chunk.byteLength);
+            controller.enqueue(chunk);
+            return;
+          }
         }
-      }
-      try {
-        const { done, value } = await reader.read();
-        if (done) {
-          controller.close();
-        } else {
-          controller.enqueue(value);
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            controller.close();
+          } else {
+            controller.enqueue(value);
+          }
+        } catch (err) {
+          releaseRemaining();
+          throw err;
         }
-      } catch (err) {
+      },
+      async cancel(reason) {
         releaseRemaining();
-        throw err;
-      }
+        await reader.cancel(reason).catch(() => undefined);
+      },
     },
-    async cancel(reason) {
-      releaseRemaining();
-      await reader.cancel(reason).catch(() => undefined);
-    },
-  }, { highWaterMark: 0 });
+    { highWaterMark: 0 },
+  );
 }
 
 /**
