@@ -9413,8 +9413,7 @@
               "description": "Correção de brilho do solo do SAVI (0 cobertura densa → 1 solo exposto)."
             },
             "scale": {
-              "label": "Escala de reflectância",
-              "description": "Multiplicador que converte os valores de pixel em reflectância (0–1). Deixe em 1 para índices de diferença normalizada; defina-o para EVI/SAVI em imagens com DN inteiro (ex.: 0.0001 para Sentinel-2 L2A)."
+              "label": "Escala de reflectância"
             }
           }
         },

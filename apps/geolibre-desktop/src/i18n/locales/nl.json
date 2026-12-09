@@ -9413,8 +9413,7 @@
               "description": "SAVI-correctie voor bodemhelderheid (0 dichte bedekking → 1 kale bodem)."
             },
             "scale": {
-              "label": "Reflectantieschaal",
-              "description": "Vermenigvuldigingsfactor die pixelwaarden omzet naar reflectantie (0–1). Laat op 1 staan voor genormaliseerde-verschilindices; stel in voor EVI/SAVI op beelden met gehele DN-waarden (bijv. 0.0001 voor Sentinel-2 L2A)."
+              "label": "Reflectantieschaal"
             }
           }
         },

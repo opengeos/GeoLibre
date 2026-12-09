@@ -158,6 +158,74 @@ describe("Raster tools browser inputs", () => {
       useAppStore.getState().resetAppCapabilities();
     }
   });
+  it("sends the spectral index's reflectance scale and offset to the sidecar", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    useAppStore.getState().resetAppCapabilities();
+    useAppStore.setState({ processingHistory: [] });
+    const requests: { tool_id: string; parameters: Record<string, unknown> }[] = [];
+    setSidecarFetch(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/raster/status"))
+        return Response.json({ available: true, message: "Runtime available" });
+      if (url.endsWith("/raster/run")) {
+        requests.push(JSON.parse(String(init?.body)));
+        return Response.json({
+          id: "raster-spectral-job",
+          tool_id: "spectral-index",
+          status: "succeeded",
+          messages: [],
+          outputs: {},
+          created_at: "2026-01-01",
+          updated_at: "2026-01-01",
+        });
+      }
+      throw new Error(`Unexpected sidecar request ${url}`);
+    });
+    try {
+      useAppStore.getState().setRasterToolOpen("spectral-index");
+      render(createElement(RasterToolsDialog, { mapControllerRef: { current: null } }));
+      await waitFor(() =>
+        assert.equal(
+          (screen.getByRole("button", { name: "Run" }) as HTMLButtonElement).disabled,
+          false,
+        ),
+      );
+      const offset = document.getElementById("offset") as HTMLInputElement;
+      assert.equal(offset.value, "0");
+      fireEvent.change(document.getElementById("raster-input") as HTMLInputElement, {
+        target: { value: "/tmp/s2.tif" },
+      });
+      fireEvent.change(document.getElementById("raster-output") as HTMLInputElement, {
+        target: { value: "/tmp/ndvi.tif" },
+      });
+      // Raw Sentinel-2 at processing baseline 04.00 or later.
+      fireEvent.change(document.getElementById("scale") as HTMLInputElement, {
+        target: { value: "0.0001" },
+      });
+      fireEvent.change(offset, { target: { value: "-0.1" } });
+      fireEvent.click(screen.getByRole("button", { name: "Run" }));
+      await waitFor(() => assert.equal(requests.length, 1));
+      assert.equal(requests[0].tool_id, "spectral-index");
+      assert.equal(requests[0].parameters.offset, -0.1);
+      assert.equal(
+        requests[0].parameters.expression,
+        "((0.0001 * A4 - 0.1) - (0.0001 * A3 - 0.1)) / ((0.0001 * A4 - 0.1) + (0.0001 * A3 - 0.1))",
+      );
+      // History keeps the form values, not the compiled expression, so Edit &
+      // re-run restores the offset.
+      await waitFor(() =>
+        assert.equal(useAppStore.getState().processingHistory[0]?.status, "success"),
+      );
+      const recorded = useAppStore.getState().processingHistory[0].parameters;
+      assert.equal(recorded.offset, -0.1);
+      assert.equal(recorded.expression, undefined);
+    } finally {
+      cleanup();
+      setSidecarFetch(null);
+      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+      useAppStore.getState().resetAppCapabilities();
+    }
+  });
   it("keeps sidecar execution disabled when switching from SAR to a classic tool without permission", async () => {
     Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
     useAppStore.getState().revokeAppPrivilege("processing:sidecar");

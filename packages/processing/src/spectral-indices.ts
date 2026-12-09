@@ -11,7 +11,8 @@
  * Band numbers are 1-indexed to match the calculator's `A1, A2, …` references
  * and GDAL/rasterio band numbering. Sensor presets supply common band layouts;
  * the "custom" sensor lets the user map bands by hand for arbitrarily stacked
- * GeoTIFFs.
+ * GeoTIFFs. Each band is converted to reflectance as `scale * A + offset`
+ * before the formula sees it.
  */
 
 /** Canonical reflectance bands an index formula can reference. */
@@ -32,8 +33,9 @@ export interface SpectralIndex {
   /** A suggested colormap name for styling the output. */
   colormap: string;
   /**
-   * Build the band-math expression. `tok(name)` yields the (scale-applied)
-   * token for a band; `p` carries index-specific numeric params (e.g. SAVI L).
+   * Build the band-math expression. `tok(name)` yields the token for a band,
+   * already converted to reflectance (scale and offset applied); `p` carries
+   * index-specific numeric params (e.g. SAVI L).
    */
   expr: (tok: (name: BandName) => string, p: Record<string, number>) => string;
 }
@@ -104,7 +106,8 @@ export const SPECTRAL_INDICES: SpectralIndex[] = [
     range: [-1, 1],
     colormap: "RdYlGn",
     // EVI's additive constants assume surface reflectance (0–1); set the scale
-    // factor for integer-DN imagery (e.g. 0.0001 for Sentinel-2 L2A).
+    // and offset for integer-DN imagery (e.g. 0.0001 and -0.1 for Sentinel-2
+    // L2A at processing baseline 04.00 or later).
     expr: (tok) => {
       const nir = tok("nir");
       const red = tok("red");
@@ -136,11 +139,19 @@ export function getSpectralIndex(id: string): SpectralIndex | undefined {
  * Built-in sensor band layouts. Band numbers follow the most common
  * surface-reflectance stack order for each sensor; they are editable via the
  * "custom" sensor when a file is stacked differently.
+ *
+ * Presets carry band numbers only, not a reflectance scale and offset: those
+ * depend on the product and how it was processed rather than on the sensor (a
+ * Sentinel-2 scene has the -1000 DN offset only at processing baseline 04.00 or
+ * later, and a stack exported already in reflectance needs none), so they stay
+ * separate tool parameters.
  */
 export const SENSOR_PRESETS: Record<(typeof SENSOR_IDS)[number], BandLayout> = {
-  // Sentinel-2 6-band reflectance stack [B2, B3, B4, B8, B11, B12].
+  // Sentinel-2 6-band reflectance stack [B2, B3, B4, B8, B11, B12]. Raw L1C/L2A
+  // DN: scale 0.0001, offset -0.1 at processing baseline 04.00 or later, else 0.
   sentinel2: { blue: 1, green: 2, red: 3, nir: 4, swir1: 5, swir2: 6 },
-  // Landsat 8/9 (OLI) Collection 2 surface reflectance bands B1–B7.
+  // Landsat 8/9 (OLI) Collection 2 surface reflectance bands B1–B7. Level-2
+  // surface reflectance DN: scale 0.0000275, offset -0.2.
   landsat89: { blue: 2, green: 3, red: 4, nir: 5, swir1: 6, swir2: 7 },
   // NAIP 4-band imagery (no SWIR bands).
   naip: { red: 1, green: 2, blue: 3, nir: 4 },
@@ -187,10 +198,22 @@ function resolveBand(name: BandName, sensor: string, params: Record<string, unkn
 }
 
 /**
+ * The token for band `band` converted to reflectance, `scale * A<band> + offset`.
+ * The identity conversion (scale 1, offset 0) gives the bare reference, and
+ * offset 0 gives exactly the scale-only token, so the expression for data that
+ * needs no offset is unchanged. A negative offset is written as a subtraction.
+ */
+function reflectanceToken(band: number, scale: number, offset: number): string {
+  const scaled = scale === 1 ? `A${band}` : `${scale} * A${band}`;
+  if (offset === 0) return scale === 1 ? scaled : `(${scaled})`;
+  return `(${scaled} ${offset < 0 ? "-" : "+"} ${Math.abs(offset)})`;
+}
+
+/**
  * Compile a spectral index into a band-math expression from the tool's
- * parameters (`index`, `sensor`, per-band numbers, `scale`, and index-specific
- * knobs such as SAVI `L`). Throws a user-facing error if a required band is
- * missing or invalid.
+ * parameters (`index`, `sensor`, per-band numbers, the reflectance `scale` and
+ * `offset`, and index-specific knobs such as SAVI `L`). Throws a user-facing
+ * error if a required band is missing or invalid.
  */
 export function buildSpectralIndexExpression(params: Record<string, unknown>): BuiltSpectralIndex {
   const indexId = String(params.index ?? "");
@@ -200,15 +223,19 @@ export function buildSpectralIndexExpression(params: Record<string, unknown>): B
   const sensor = String(params.sensor ?? "custom");
   const scale = asNumber(params.scale) ?? 1;
   if (scale <= 0) throw new Error("Reflectance scale must be greater than 0.");
+  const offset = asNumber(params.offset) ?? 0;
 
   const used: number[] = [];
   const tok = (name: BandName): string => {
     const band = resolveBand(name, sensor, params);
     if (!used.includes(band)) used.push(band);
-    // When scale=1, s*A = A so we emit the bare reference. When scale != 1 we
-    // wrap every band uniformly — for ratio indices the scale cancels anyway;
-    // for EVI/SAVI the additive constants require true reflectance values.
-    return scale === 1 ? `A${band}` : `(${scale} * A${band})`;
+    // Every band is converted to reflectance the same way. A scale alone
+    // cancels in a normalized difference, but an offset never does: with it,
+    // (n - r) / (n + r) becomes s(n - r) / (s(n + r) + 2o). So products that
+    // store reflectance with an offset (Sentinel-2 from processing baseline
+    // 04.00, Landsat Collection 2 Level-2) need both values even for NDVI, and
+    // EVI/SAVI's additive constants need true reflectance in any case.
+    return reflectanceToken(band, scale, offset);
   };
 
   const numericParams: Record<string, number> = {};

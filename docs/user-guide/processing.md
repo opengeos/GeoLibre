@@ -285,6 +285,18 @@ on mobile; the sidecar engine requires the desktop app and its permission.
 | **Mosaic / merge** | Combine several rasters into one. |
 | **Focal statistics** | Compute a moving-window statistic (mean, min, max, …) over a raster. |
 
+**Spectral index** converts every band to reflectance before it computes the index: reflectance = **Reflectance scale** × pixel value + **Reflectance offset**. Leave them at 1 and 0 when the raster already holds reflectance (0–1). Raw products need both:
+
+| Product | Scale | Offset |
+| --- | --- | --- |
+| Sentinel-2 L1C or L2A, processing baseline 04.00 or later (`N0400` and up in the product name) | 0.0001 | -0.1 |
+| Sentinel-2 L1C or L2A, an earlier processing baseline | 0.0001 | 0 |
+| Landsat Collection 2 Level-2 surface reflectance | 0.0000275 | -0.2 |
+
+ESA introduced processing baseline 04.00 on 25 January 2022 and has used it for every product since, including its reprocessing of the older archive, so a scene acquired before 2022 can carry the offset too: go by the baseline, not the date.
+
+An offset does not cancel in a ratio, so NDVI and the other normalized differences need it as much as EVI and SAVI do. A pixel whose true reflectance is 0.05 in red and 0.40 in near-infrared has an NDVI of 0.778, but computed from the raw values it comes out as 0.538 for Sentinel-2 at baseline 04.00 and 0.412 for Landsat Collection 2.
+
 **3D terrain analysis** (browser only)
 
 | Tool | Description |
