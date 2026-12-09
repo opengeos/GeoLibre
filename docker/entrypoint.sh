@@ -721,12 +721,24 @@ elif [ "$SIDECAR_START" = "1" ]; then
       exit 1
     fi
     SIDECAR_HOME="$(python -c 'import pwd, sys; print(pwd.getpwnam(sys.argv[1]).pw_dir)' "$SIDECAR_USER")"
-    mkdir -p "${SIDECAR_HOME}/.cache"
-    chown "$SIDECAR_UID:$SIDECAR_GID" "$SIDECAR_HOME" "${SIDECAR_HOME}/.cache"
+    case "$SIDECAR_HOME" in
+      /var/lib/geolibre|/var/lib/geolibre/*|/home/*)
+        SIDECAR_CACHE="${SIDECAR_HOME}/.cache"
+        mkdir -p "$SIDECAR_CACHE"
+        chown "$SIDECAR_UID:$SIDECAR_GID" "$SIDECAR_HOME" "$SIDECAR_CACHE"
+        ;;
+      *)
+        # Never chown arbitrary system directories (e.g. /bin, /usr, /) if an
+        # operator selects an account whose home is outside dedicated user paths.
+        SIDECAR_CACHE="/tmp/geolibre-cache-${SIDECAR_UID}"
+        mkdir -p "$SIDECAR_CACHE"
+        chown "$SIDECAR_UID:$SIDECAR_GID" "$SIDECAR_CACHE"
+        ;;
+    esac
     if [ -d /data ] && ! setpriv --reuid="$SIDECAR_UID" --regid="$SIDECAR_GID" --init-groups test -w /data; then
       echo "WARNING: /data is not writable by sidecar user '$SIDECAR_USER' (uid $SIDECAR_UID); conversion outputs to /data require write access for uid/gid $SIDECAR_UID:$SIDECAR_GID." >&2
     fi
-    HOME="$SIDECAR_HOME" XDG_CACHE_HOME="${SIDECAR_HOME}/.cache" \
+    HOME="$SIDECAR_HOME" XDG_CACHE_HOME="$SIDECAR_CACHE" \
       setpriv --reuid="$SIDECAR_UID" --regid="$SIDECAR_GID" --init-groups --no-new-privs \
       python -m uvicorn geolibre_server.app.main:app \
         --host 127.0.0.1 --port 8765 &

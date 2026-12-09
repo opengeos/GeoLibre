@@ -1843,6 +1843,7 @@ def test_mssql_connection_pool_isolates_tenants_and_closes_on_disconnect(monkeyp
 
 def test_mssql_pool_discards_dropped_socket_on_checkout(monkeypatch):
     mssql.close_mssql_pool()
+    monkeypatch.setattr(mssql._MSSQL_POOL, "probe_idle_after_seconds", 0.0)
     created: list[FakeConnection] = []
 
     class _FactoryPyodbc:

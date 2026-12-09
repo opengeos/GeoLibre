@@ -269,25 +269,19 @@ class JobManager:
     ) -> StreamingResponse:
         """Build a FastAPI ``text/event-stream`` response enforcing tenant ownership and cap."""
         active_tenant = tenant_id if tenant_id is not None else get_current_tenant()
-        job = self.get(job_id, tenant_id=active_tenant)
-        if job is None:
+        # Subscribe atomically under self.lock BEFORE constructing StreamingResponse so
+        # 404 (missing/foreign tenant) and 429 (subscriber cap) are returned cleanly
+        # before 200 response headers are sent, with no TOCTOU race window.
+        subscription = self.subscribe(job_id, tenant_id=active_tenant)
+        if subscription is None:
             raise HTTPException(status_code=404, detail="Job not found")
-        # Enforce the subscriber cap eagerly before StreamingResponse sends 200
-        # headers; subscribe() re-checks under self.lock against concurrent races.
-        if (
-            job.status not in _TERMINAL_STATUSES
-            and self.subscriber_count(job_id) >= self.max_subscribers_per_job
-        ):
-            raise HTTPException(
-                status_code=429,
-                detail="Too many active progress stream subscribers for this job.",
-            )
         return StreamingResponse(
             self.stream_events(
                 job_id,
                 tenant_id=active_tenant,
                 request=request,
                 heartbeat_interval=heartbeat_interval,
+                subscription=subscription,
             ),
             media_type="text/event-stream",
             headers={

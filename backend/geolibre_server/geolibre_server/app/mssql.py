@@ -120,6 +120,9 @@ def _mssql_conn_reset(conn: Any) -> None:
         rollback()
 
 
+_MSSQL_PROBE_IDLE_AFTER_SECS = 30.0
+
+
 def _build_mssql_pool() -> TenantConnectionPool:
     max_per_key, max_total, idle_ttl = pool_config_from_env()
     return TenantConnectionPool(
@@ -128,6 +131,7 @@ def _build_mssql_pool() -> TenantConnectionPool:
         idle_ttl_seconds=idle_ttl,
         is_healthy=_mssql_conn_healthy,
         probe_on_checkout=_mssql_conn_probe,
+        probe_idle_after_seconds=_MSSQL_PROBE_IDLE_AFTER_SECS,
         reset_conn=_mssql_conn_reset,
     )
 

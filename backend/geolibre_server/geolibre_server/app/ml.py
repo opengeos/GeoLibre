@@ -181,6 +181,8 @@ async def aclose_http_clients() -> None:
             sync_client.close()
         except Exception:  # noqa: BLE001
             pass
+    # Uvicorn runs a single event loop in production; only clients bound to the
+    # active loop can be awaited here, and any foreign test loops are cleared.
     current_loop = asyncio.get_running_loop()
     for loop, (_mod, client) in async_entries:
         aclose = getattr(client, "aclose", None)

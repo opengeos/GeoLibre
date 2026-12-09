@@ -420,3 +420,66 @@ def test_tenant_connection_pool_discards_failed_checkout_probe() -> None:
     assert pool.stats()["hits"] == 0
     assert pool.stats()["misses"] == 2
     pool.close_all()
+
+
+def test_tenant_connection_pool_closes_in_flight_connection_when_key_retired() -> None:
+    from geolibre_server.app.db_common import TenantConnectionPool
+
+    class _Conn:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    pool = TenantConnectionPool()
+    key = TenantConnectionPool.hash_key("ephemeral-session")
+    conn = _Conn()
+    with pool.connection("t1", key, lambda: conn) as active:
+        assert active is conn
+        # Retire the key while the connection is still checked out (e.g. session disconnect).
+        assert pool.close_key("t1", key) == 0
+    # On release, the retired connection must be closed instead of re-pooled.
+    assert conn.closed
+    assert pool.stats()["total_idle"] == 0
+
+
+def test_tenant_connection_pool_probes_only_after_idle_threshold() -> None:
+    from geolibre_server.app.db_common import TenantConnectionPool
+
+    clock = {"now": 100.0}
+    probes = {"count": 0}
+
+    class _Conn:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    def _probe(_conn: _Conn) -> bool:
+        probes["count"] += 1
+        return True
+
+    pool = TenantConnectionPool(
+        probe_on_checkout=_probe,
+        probe_idle_after_seconds=30.0,
+        clock=lambda: clock["now"],
+    )
+    key = TenantConnectionPool.hash_key("dsn")
+    conn = _Conn()
+
+    with pool.connection("t1", key, lambda: conn):
+        pass
+    # Hot reuse (< 30s idle) skips the probe round trip.
+    clock["now"] += 5.0
+    with pool.connection("t1", key, lambda: _Conn()) as reused:
+        assert reused is conn
+    assert probes["count"] == 0
+
+    # Idle >= 30s triggers the checkout probe.
+    clock["now"] += 35.0
+    with pool.connection("t1", key, lambda: _Conn()) as reused2:
+        assert reused2 is conn
+    assert probes["count"] == 1
+    pool.close_all()
