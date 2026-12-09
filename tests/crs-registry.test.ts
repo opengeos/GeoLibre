@@ -1,0 +1,238 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { describe, it } from "node:test";
+import {
+  boundsContain,
+  buildCrsRegistry,
+  crsRecordFor,
+  formatCrsRecordLabel,
+  parseCrsId,
+  searchCrsRegistry,
+  type CrsRegistryDocument,
+} from "../apps/geolibre-desktop/src/lib/crs-registry";
+
+const REGISTRY_PATH = new URL(
+  "../apps/geolibre-desktop/src/data/crs-registry.json",
+  import.meta.url,
+);
+
+// A small registry whose answers can be checked by hand.
+const fixture: CrsRegistryDocument = {
+  version: 1,
+  source: { project: "t", file: "f" },
+  authorities: ["EPSG", "ESRI"],
+  kinds: ["geographic", "projected"],
+  areas: [
+    ["World."],
+    ["Colombia - onshore between 1°30'W and 1°30'E of Bogota.", -75.59, -2.51, -72.58, 11.82],
+    ["New Zealand - Chatham Islands", 172.5, -45, -175, -42],
+    ["Colombia - Bogota", -74.3, 4.4, -73.9, 4.9],
+  ],
+  methods: ["Transverse Mercator", "Popular Visualisation Pseudo-Mercator"],
+  crs: [
+    [0, 3116, 1, 1, 0, "MAGNA-SIRGAS / Colombia Bogota zone"],
+    [0, 3857, 1, 0, 1, "WGS 84 / Pseudo-Mercator"],
+    [0, 4326, 0, 0, -1, "WGS 84"],
+    [0, 3793, 1, 2, 0, "NZGD2000 / Chatham Islands TM 2000"],
+    [0, 4686, 0, 1, -1, "MAGNA-SIRGAS"],
+    [1, 102100, 1, 0, 1, "WGS_1984_Web_Mercator_Auxiliary_Sphere"],
+    [1, 103000, 1, -1, 0, "Unplaced projected"],
+  ],
+};
+const registry = buildCrsRegistry(fixture);
+const ids = (records: { id: string }[]) => records.map((record) => record.id);
+
+describe("buildCrsRegistry", () => {
+  it("resolves the indexes into full records", () => {
+    const record = registry.byId.get("EPSG:3116");
+    assert.equal(record?.name, "MAGNA-SIRGAS / Colombia Bogota zone");
+    assert.equal(record?.kind, "projected");
+    assert.equal(record?.method, "Transverse Mercator");
+    assert.deepEqual(record?.area?.bounds, [-75.59, -2.51, -72.58, 11.82]);
+    assert.equal(registry.byId.get("EPSG:4326")?.method, null);
+    assert.equal(registry.byId.get("ESRI:103000")?.area, null);
+    assert.equal(registry.byId.get("EPSG:4326")?.area?.bounds, null);
+  });
+});
+
+describe("parseCrsId", () => {
+  it("reads the forms people type", () => {
+    assert.deepEqual(parseCrsId("EPSG:3116"), { authority: "EPSG", code: 3116 });
+    assert.deepEqual(parseCrsId("epsg 3116"), { authority: "EPSG", code: 3116 });
+    assert.deepEqual(parseCrsId("esri:102100"), { authority: "ESRI", code: 102100 });
+    assert.deepEqual(parseCrsId("urn:ogc:def:crs:EPSG::3116"), { authority: "EPSG", code: 3116 });
+    assert.deepEqual(parseCrsId(" 4326 "), { authority: "EPSG", code: 4326 });
+  });
+
+  it("refuses anything else, so a half-typed field is left alone", () => {
+    for (const value of ["", "EPSG:", "WGS 84", "layer4326", "EPSG:4326 EPSG:3857", "12", null]) {
+      assert.equal(parseCrsId(value as string | null), null, String(value));
+    }
+  });
+});
+
+describe("crsRecordFor", () => {
+  it("finds a record from a typed value and from a number", () => {
+    assert.equal(crsRecordFor(registry, "epsg:3857")?.id, "EPSG:3857");
+    assert.equal(crsRecordFor(registry, 4326)?.id, "EPSG:4326");
+    assert.equal(crsRecordFor(registry, "esri:102100")?.id, "ESRI:102100");
+    assert.equal(crsRecordFor(registry, "EPSG:999999"), undefined);
+    assert.equal(crsRecordFor(registry, null), undefined);
+  });
+
+  it("reads a bare number as EPSG first and as an ESRI code second", () => {
+    // 102100 is no EPSG system, so a bare WKID finds the ESRI one.
+    assert.equal(crsRecordFor(registry, "102100")?.id, "ESRI:102100");
+    assert.equal(crsRecordFor(registry, 3857)?.id, "EPSG:3857");
+    // A typed authority is never second-guessed.
+    assert.equal(crsRecordFor(registry, "epsg:102100"), undefined);
+  });
+
+  it("labels a record with its id", () => {
+    assert.equal(formatCrsRecordLabel(registry.byId.get("EPSG:4326")!), "WGS 84 (EPSG:4326)");
+  });
+});
+
+describe("searchCrsRegistry", () => {
+  it("returns everything for a blank query, in registry order", () => {
+    assert.equal(searchCrsRegistry(registry, { text: "  " }).length, registry.records.length);
+  });
+
+  it("ranks an exact code first, then a code prefix, then a name hit", () => {
+    assert.equal(searchCrsRegistry(registry, { text: "3857" })[0].id, "EPSG:3857");
+    // "37" is a code prefix of 3793 only; "wgs" is a name prefix of 3857 and 4326.
+    assert.deepEqual(ids(searchCrsRegistry(registry, { text: "37" })), ["EPSG:3793"]);
+    assert.deepEqual(ids(searchCrsRegistry(registry, { text: "wgs" })).slice(0, 2), [
+      "EPSG:3857",
+      "EPSG:4326",
+    ]);
+  });
+
+  it("finds a system by the place or method it names, not only by its name", () => {
+    assert.ok(ids(searchCrsRegistry(registry, { text: "chatham" })).includes("EPSG:3793"));
+    assert.deepEqual(ids(searchCrsRegistry(registry, { text: "colombia transverse" })), [
+      "EPSG:3116",
+    ]);
+  });
+
+  it("ranks a name hit above a hit only in the area", () => {
+    // "bogota" is in 3116's name and in the area of 4686 (not in its name).
+    assert.deepEqual(ids(searchCrsRegistry(registry, { text: "bogota" })), [
+      "EPSG:3116",
+      "EPSG:4686",
+    ]);
+  });
+
+  it("requires every token to match", () => {
+    assert.deepEqual(searchCrsRegistry(registry, { text: "wgs nonsense" }), []);
+  });
+
+  it("reads an authority prefix as a filter, not as a word", () => {
+    assert.deepEqual(ids(searchCrsRegistry(registry, { text: "esri 102100" })), ["ESRI:102100"]);
+    assert.deepEqual(ids(searchCrsRegistry(registry, { text: "epsg:3857" })), ["EPSG:3857"]);
+    // The same code under the other authority is not returned.
+    assert.deepEqual(searchCrsRegistry(registry, { text: "esri:3857" }), []);
+  });
+
+  it("filters by kind and authority", () => {
+    assert.deepEqual(ids(searchCrsRegistry(registry, { kinds: ["geographic"] })), [
+      "EPSG:4326",
+      "EPSG:4686",
+    ]);
+    assert.deepEqual(ids(searchCrsRegistry(registry, { authorities: ["ESRI"] })), [
+      "ESRI:102100",
+      "ESRI:103000",
+    ]);
+  });
+
+  it("keeps only favorites when asked", () => {
+    assert.deepEqual(ids(searchCrsRegistry(registry, { onlyIds: new Set(["EPSG:4326"]) })), [
+      "EPSG:4326",
+    ]);
+    assert.deepEqual(searchCrsRegistry(registry, { onlyIds: new Set() }), []);
+  });
+
+  it("keeps only systems that cover a point, across the antimeridian too", () => {
+    assert.deepEqual(ids(searchCrsRegistry(registry, { coversPoint: [-74.1, 4.6] })), [
+      "EPSG:3116",
+      "EPSG:4686",
+    ]);
+    assert.deepEqual(ids(searchCrsRegistry(registry, { coversPoint: [-176, -43] })), ["EPSG:3793"]);
+    // A system with no box never covers a point.
+    assert.deepEqual(searchCrsRegistry(registry, { coversPoint: [0, 0], text: "unplaced" }), []);
+  });
+});
+
+describe("boundsContain", () => {
+  it("handles a box that crosses the antimeridian and an unwrapped longitude", () => {
+    const chatham = [172.5, -45, -175, -42] as const;
+    assert.equal(boundsContain(chatham, 179, -43), true);
+    assert.equal(boundsContain(chatham, -178, -43), true);
+    assert.equal(boundsContain(chatham, 182, -43), true); // 182° is -178°
+    assert.equal(boundsContain(chatham, 0, -43), false);
+    assert.equal(boundsContain(chatham, 179, -10), false);
+  });
+});
+
+describe("the generated crs-registry.json", () => {
+  const doc = JSON.parse(readFileSync(REGISTRY_PATH, "utf8")) as CrsRegistryDocument;
+  const real = buildCrsRegistry(doc);
+
+  it("is traceable to its source", () => {
+    // Read from the `terrio-crs` npm package, whose version the document records.
+    assert.equal(doc.source.project, "terrio-crs");
+    assert.ok(Boolean(doc.source.version), "the source names no package version");
+  });
+
+  it("holds well-known systems with the right name and kind", () => {
+    const expected: [string, string, string][] = [
+      ["EPSG:4326", "WGS 84", "geographic"],
+      ["EPSG:3857", "WGS 84 / Pseudo-Mercator", "projected"],
+      ["EPSG:3116", "MAGNA-SIRGAS / Colombia Bogota zone", "projected"],
+      ["EPSG:32618", "WGS 84 / UTM zone 18N", "projected"],
+      ["EPSG:27700", "OSGB36 / British National Grid", "projected"],
+    ];
+    for (const [id, name, kind] of expected) {
+      const record = real.byId.get(id);
+      assert.equal(record?.name, name, id);
+      assert.equal(record?.kind, kind, id);
+    }
+  });
+
+  it("keeps only geographic and projected systems with sane boxes", () => {
+    assert.ok(real.records.length > 6000, `only ${real.records.length} systems`);
+    for (const record of real.records) {
+      assert.ok(record.kind === "geographic" || record.kind === "projected", record.id);
+      const bounds = record.area?.bounds;
+      if (!bounds) continue;
+      const [west, south, east, north] = bounds;
+      assert.ok(south >= -90 && north <= 90 && south <= north, `${record.id} latitudes`);
+      assert.ok(west >= -180 && west <= 180 && east >= -180 && east <= 180, `${record.id} lons`);
+    }
+  });
+
+  it("gives every projected EPSG system a method", () => {
+    // Some ESRI systems (the 53xxx world projections) carry none in the source,
+    // so the explorer must not assume a method is present.
+    const missing = real.records.filter(
+      (r) => r.authority === "EPSG" && r.kind === "projected" && !r.method,
+    );
+    assert.equal(
+      missing.length,
+      0,
+      missing
+        .slice(0, 5)
+        .map((r) => r.id)
+        .join(", "),
+    );
+  });
+
+  it("has unique ids", () => {
+    assert.equal(new Set(real.records.map((record) => record.id)).size, real.records.length);
+  });
+
+  it("finds Bogota by what a person would type", () => {
+    const found = ids(searchCrsRegistry(real, { text: "bogota", kinds: ["projected"] }));
+    assert.ok(found.includes("EPSG:3116"));
+  });
+});
