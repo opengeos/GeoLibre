@@ -37,11 +37,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends nginx openssl c
 COPY docker/nginx.conf /etc/nginx/nginx.conf.template
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY docker/deployment_policy.py /usr/local/lib/geolibre/deployment_policy.py
+COPY backend/geolibre_server_api/geolibre_server_api/group_policies.py /usr/local/lib/geolibre/group_policies.py
 COPY docker/sidecar_policy.py /usr/local/lib/geolibre/sidecar_policy.py
 COPY docker/credential_broker.py /usr/local/lib/geolibre/credential_broker.py
 COPY backend/geolibre_server /opt/geolibre-server
 RUN pip install --no-cache-dir /opt/geolibre-server pytest
-RUN chmod +x /usr/local/bin/entrypoint.sh \
+RUN groupadd --gid 1000 geolibre \
+  && useradd --uid 1000 --gid 1000 --home-dir /var/lib/geolibre --create-home --shell /usr/sbin/nologin geolibre \
+  && mkdir -p /data /var/lib/geolibre/.cache \
+  && chown -R geolibre:geolibre /data /var/lib/geolibre \
+  && chmod +x /usr/local/bin/entrypoint.sh \
   && printf '# Basic Auth disabled.\n' > /etc/nginx/geolibre-auth.conf \
   && printf '# AI proxy disabled.\n' > /etc/nginx/geolibre-ai-proxy.conf \
   && printf '# Credential broker http zones disabled.\n' > /etc/nginx/geolibre-broker-http.conf \
@@ -129,6 +134,22 @@ grep -qi '^x-content-type-options: nosniff' <<<"$headers" || fail "defaults: nos
 ! container_logs defaults 2>&1 | grep -q ' from GEOLIBRE_' || fail "defaults: unexpected override log"
 ok "defaults: empty policy, headers, runtime config unchanged"
 sidecar_ready defaults
+exec_container defaults python -c '
+import os, stat
+from pathlib import Path
+
+st = os.stat("/etc/nginx/conf.d/default.conf")
+assert stat.S_IMODE(st.st_mode) == 0o640, oct(stat.S_IMODE(st.st_mode))
+uvicorn_uids = []
+for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
+    if cmdline.parent.name == str(os.getpid()):
+        continue
+    if b"uvicorn" in cmdline.read_bytes():
+        for line in (cmdline.parent / "status").read_text().splitlines():
+            if line.startswith("Uid:"):
+                uvicorn_uids.append(int(line.split()[1]))
+assert uvicorn_uids and all(uid == 1000 for uid in uvicorn_uids), uvicorn_uids
+' || fail "defaults: expected 0640 nginx config and non-root uvicorn (uid 1000)"
 status_eq defaults /sidecar/postgis/status 200
 status_eq defaults /sidecar/conversion/status 200
 

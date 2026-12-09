@@ -25,13 +25,15 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Optional
+from contextlib import contextmanager
+from typing import Any, Iterator, Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from .caller_identity import get_current_caller
 from .db_common import (
+    TenantConnectionPool,
     allowlist_from_env,
     check_optimistic_concurrency,
     db_max_features,
@@ -40,11 +42,13 @@ from .db_common import (
     json_safe,
     normalize_host,
     plan_feature_diff,
+    pool_config_from_env,
     require_features,
     row_state_hash,
     scrub_secrets,
     validate_bbox,
 )
+from .runtime import module_import_error
 from .saved_views import (
     CompiledViewPredicate,
     SavedViewDefinition,
@@ -55,7 +59,9 @@ from .saved_views import (
     resolve_effective_capabilities,
     resolve_saved_view,
     serialize_view_summary,
+    validate_features_against_view,
 )
+from .tenant import get_current_tenant
 
 router = APIRouter(prefix="/postgis", tags=["postgis"])
 logger = logging.getLogger(__name__)
@@ -70,17 +76,63 @@ _DEFAULT_POSTGRES_PORT = 5432
 _VECTOR_TILES_HINT = "Load it as vector tiles to view it read-only."
 
 
+def _pg_conn_healthy(conn: Any) -> bool:
+    return not getattr(conn, "closed", False) and not getattr(conn, "broken", False)
+
+
+def _pg_conn_probe(conn: Any) -> bool:
+    """Verify an idle pooled psycopg connection is still live before reuse."""
+    if not _pg_conn_healthy(conn):
+        return False
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+            cur.fetchone()
+        rollback = getattr(conn, "rollback", None)
+        if rollback is not None:
+            rollback()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _pg_conn_reset(conn: Any) -> None:
+    rollback = getattr(conn, "rollback", None)
+    if rollback is not None:
+        rollback()
+
+
+_POSTGIS_PROBE_IDLE_AFTER_SECS = 30.0
+
+
+def _build_postgis_pool() -> TenantConnectionPool:
+    max_per_key, max_total, idle_ttl = pool_config_from_env()
+    return TenantConnectionPool(
+        max_per_key=max_per_key,
+        max_total=max_total,
+        idle_ttl_seconds=idle_ttl,
+        is_healthy=_pg_conn_healthy,
+        probe_on_checkout=_pg_conn_probe,
+        probe_idle_after_seconds=_POSTGIS_PROBE_IDLE_AFTER_SECS,
+        reset_conn=_pg_conn_reset,
+    )
+
+
+_POSTGIS_POOL = _build_postgis_pool()
+
+
+def close_postgis_pool() -> int:
+    """Close all idle pooled PostGIS connections across all tenants."""
+    return _POSTGIS_POOL.close_all()
+
+
 def psycopg_import_error() -> Optional[str]:
     """Return the psycopg import error message, or None if it imports cleanly.
 
     Mirrors :func:`geolibre_server.vector_ops.geopandas_import_error` so callers
     can log *why* the PostGIS runtime is unavailable.
     """
-    try:
-        import psycopg  # noqa: F401
-    except Exception as exc:  # noqa: BLE001 - report any import failure
-        return str(exc)
-    return None
+    return module_import_error("psycopg")
 
 
 def _import_psycopg() -> Any:
@@ -246,6 +298,37 @@ def _is_transport_failure(message: str) -> bool:
     return any(phrase in lowered for phrase in _TRANSPORT_FAILURES)
 
 
+def _open_validated_connection(
+    cleaned_connection: str,
+    validated: Optional[tuple[str, str]],
+    psycopg: Any,
+) -> Any:
+    """Open a new psycopg connection for an already-validated DSN."""
+    try:
+        overrides: dict[str, Any] = {}
+        if validated is not None:
+            validated_hosts, validated_ports = validated
+            overrides = {
+                "host": validated_hosts,
+                "hostaddr": "",
+                "port": validated_ports,
+            }
+        return psycopg.connect(
+            cleaned_connection,
+            **overrides,
+            connect_timeout=10,
+            options=f"-c statement_timeout={_STATEMENT_TIMEOUT_MS}",
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - surface a stable, scrubbed error
+        unreachable = isinstance(exc, psycopg.OperationalError) and _is_transport_failure(str(exc))
+        raise HTTPException(
+            status_code=503 if unreachable else 400,
+            detail=f"Could not connect to PostgreSQL: {scrub_secrets(str(exc))}",
+        ) from exc
+
+
 def _connect(connection: str) -> Any:
     """Open a psycopg connection with a bounded statement timeout.
 
@@ -258,42 +341,65 @@ def _connect(connection: str) -> Any:
     Raises:
         HTTPException: The connection string is empty or the connection fails.
     """
+
+
+def _validate_connection_string(connection: str) -> tuple[str, Optional[tuple[str, int]], Any]:
+    """Validate *connection* against the PostGIS host allowlist and return parsed parts."""
     if not connection or not connection.strip():
         raise HTTPException(status_code=400, detail="connection is required")
+    cleaned = connection.strip()
     psycopg = _import_psycopg()
     try:
-        conninfo = psycopg.conninfo.conninfo_to_dict(connection.strip())
+        conninfo = psycopg.conninfo.conninfo_to_dict(cleaned)
         validated = _validate_postgis_target(conninfo)
-        # Pin libpq to the destinations that were actually validated, so a DSN
-        # spelling the parser and libpq read differently cannot drift between
-        # the check and the connect. Unrestricted mode has nothing to pin.
-        overrides: dict[str, Any] = {}
-        if validated is not None:
-            validated_hosts, validated_ports = validated
-            overrides = {
-                "host": validated_hosts,
-                "hostaddr": "",
-                "port": validated_ports,
-            }
-        return psycopg.connect(
-            connection.strip(),
-            **overrides,
-            connect_timeout=10,
-            options=f"-c statement_timeout={_STATEMENT_TIMEOUT_MS}",
-        )
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001 - surface a stable, scrubbed error
-        # Report a server that never answered (no route, refused, timed out)
-        # as 503 so clients can tell "unreachable, retry later" from a rejected
-        # login or an unknown database (400). libpq gives connect failures no
-        # SQLSTATE, so match the transport failures libpq itself reports, plus
-        # a server's (English) "not now" answers. A login refusal never matches.
         unreachable = isinstance(exc, psycopg.OperationalError) and _is_transport_failure(str(exc))
         raise HTTPException(
             status_code=503 if unreachable else 400,
             detail=f"Could not connect to PostgreSQL: {scrub_secrets(str(exc))}",
         ) from exc
+    return cleaned, validated, psycopg
+
+
+def _connect(connection: str) -> Any:
+    """Open a psycopg connection with a bounded statement timeout.
+
+    Args:
+        connection: PostgreSQL connection URI or libpq key=value string.
+
+    Returns:
+        An open ``psycopg.Connection``.
+
+    Raises:
+        HTTPException: The connection string is empty or the connection fails.
+    """
+    cleaned, validated, psycopg = _validate_connection_string(connection)
+    return _open_validated_connection(cleaned, validated, psycopg)
+
+
+_DEFAULT_CONNECT = _connect
+
+
+@contextmanager
+def _pooled_connection(connection: str) -> Iterator[Any]:
+    """Check out a tenant-isolated pooled PostGIS connection after allowlist validation."""
+    if _connect is not _DEFAULT_CONNECT:
+        with _connect(connection) as conn:
+            yield conn
+        return
+    cleaned, validated, psycopg = _validate_connection_string(connection)
+    pool_key = TenantConnectionPool.hash_key(
+        f"{cleaned}|{validated[0] if validated else '*'}|{validated[1] if validated else '*'}"
+    )
+    tenant_id = get_current_tenant()
+    with _POSTGIS_POOL.connection(
+        tenant_id,
+        pool_key,
+        lambda: _open_validated_connection(cleaned, validated, psycopg),
+    ) as conn:
+        yield conn
 
 
 def _table_info(
@@ -430,7 +536,7 @@ def postgis_tables(request: PostgisTablesRequest) -> dict[str, Any]:
     """
     _require_psycopg()
     try:
-        with _connect(request.connection) as conn:
+        with _pooled_connection(request.connection) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -594,7 +700,7 @@ def postgis_read(request: PostgisReadRequest) -> dict[str, Any]:
     compiled_view: Optional[CompiledViewPredicate] = None
 
     try:
-        with _connect(request.connection) as conn:
+        with _pooled_connection(request.connection) as conn:
             info = _resolve_view_table_info(
                 conn,
                 request.schema_name,
@@ -756,49 +862,7 @@ def _adapt_pg_value(psycopg: Any, column: str, value: Any, column_types: dict[st
     return value
 
 
-def _validate_features_against_view(
-    features: list[dict],
-    *,
-    view: SavedViewDefinition,
-    compiled_view: CompiledViewPredicate,
-    table_columns: set[str],
-    primary_key: str,
-    caller: Any,
-) -> None:
-    """Reject submitted features that tamper with disallowed fields or creator ownership."""
-    for feature in features:
-        props = feature.get("properties") or {}
-        if not isinstance(props, dict):
-            continue
-        if view.own_features_only and not compiled_view.is_exempt:
-            assert caller is not None
-            if view.creator_column in props and props[view.creator_column] != caller.user:
-                raise HTTPException(
-                    status_code=403,
-                    detail=(
-                        f"Cannot set or modify creator column '{view.creator_column}' in "
-                        f"own-features-only saved view '{view.name}'."
-                    ),
-                )
-        if compiled_view.allowed_fields is not None:
-            for key in props:
-                if (
-                    key in table_columns
-                    and key != primary_key
-                    and key not in compiled_view.allowed_fields
-                ):
-                    if (
-                        view.own_features_only
-                        and not compiled_view.is_exempt
-                        and caller is not None
-                        and key == view.creator_column
-                        and props[key] == caller.user
-                    ):
-                        continue
-                    raise HTTPException(
-                        status_code=403,
-                        detail=(f"Field '{key}' is not writable through saved view '{view.name}'."),
-                    )
+_validate_features_against_view = validate_features_against_view
 
 
 @router.post("/write")
@@ -854,7 +918,7 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
         else require_features(request.geojson)
     )
 
-    with _connect(request.connection) as conn:
+    with _pooled_connection(request.connection) as conn:
         info = _resolve_view_table_info(
             conn,
             request.schema_name,

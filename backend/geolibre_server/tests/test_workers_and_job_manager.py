@@ -448,3 +448,272 @@ def test_worker_modules_match_canonical_markers() -> None:
                 )
                 matched_any_result = True
     assert matched_any_result
+
+
+def test_job_manager_sse_stream_delivers_live_events_heartbeats_and_cleans_up() -> None:
+    import asyncio
+    import json
+
+    manager = JobManager()
+    ready = threading.Event()
+    proceed = threading.Event()
+
+    def worker(job_id: str) -> None:
+        ready.wait(timeout=5)
+        manager.update(job_id, status="running")
+        manager.append_message(job_id, "step 1/2")
+        proceed.wait(timeout=5)
+        manager.append_message(job_id, "step 2/2")
+        manager.update(job_id, status="succeeded", result={"ok": True})
+
+    job = manager.start_thread_job("demo-tool", worker, tenant_id="tenant-a")
+
+    async def _collect():
+        events: list[tuple[str, dict | None]] = []
+        saw_heartbeat = False
+        async for chunk in manager.stream_events(
+            job.id, tenant_id="tenant-a", heartbeat_interval=0.05
+        ):
+            if chunk.startswith(": heartbeat"):
+                saw_heartbeat = True
+                proceed.set()
+                continue
+            lines = [line for line in chunk.strip().splitlines() if line]
+            ev_name = lines[0].split("event: ", 1)[1]
+            payload = json.loads(lines[1].split("data: ", 1)[1])
+            events.append((ev_name, payload))
+            if ev_name == "snapshot":
+                assert manager.subscriber_count(job.id) == 1
+                ready.set()
+        return events, saw_heartbeat
+
+    events, saw_heartbeat = asyncio.run(_collect())
+    assert saw_heartbeat is True
+    assert events[0][0] == "snapshot"
+    assert "messages" in events[0][1]
+    status_events = [data for ev, data in events if ev == "status"]
+    assert any(data["status"] == "running" and "messages" not in data for data in status_events)
+    progress_events = [data for ev, data in events if ev == "progress"]
+    assert any(
+        data.get("message") == "step 1/2" and "messages" not in data for data in progress_events
+    )
+    assert events[-1][0] == "complete"
+    assert events[-1][1]["status"] == "succeeded"
+    assert events[-1][1]["messages"] == ["step 1/2", "step 2/2"]
+    assert events[-1][1]["result"] == {"ok": True}
+    # Subscriber is cleanly removed after stream completion.
+    assert manager.subscriber_count(job.id) == 0
+
+    # Re-subscribing to an already-terminal job emits complete immediately with 0 subscribers.
+    async def _collect_terminal():
+        chunks = [chunk async for chunk in manager.stream_events(job.id, tenant_id="tenant-a")]
+        return chunks
+
+    terminal_chunks = asyncio.run(_collect_terminal())
+    assert len(terminal_chunks) == 1
+    assert terminal_chunks[0].startswith("event: complete\n")
+    assert manager.subscriber_count(job.id) == 0
+
+
+def test_job_manager_sse_disconnect_cleanup_and_subscriber_cap() -> None:
+    import asyncio
+
+    manager = JobManager(max_subscribers_per_job=1)
+    state = JobState(
+        id="active-job",
+        status="running",
+        tool_id="tool-x",
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+    with manager.lock:
+        manager.jobs[state.id] = state
+        manager.job_owners[state.id] = "tenant-a"
+
+    class _DisconnectingRequest:
+        def __init__(self) -> None:
+            self.checks = 0
+
+        async def is_disconnected(self) -> bool:
+            self.checks += 1
+            return self.checks >= 2
+
+    async def _exercise():
+        # Wrong tenant sees None on subscribe.
+        assert manager.subscribe(state.id, tenant_id="tenant-b") is None
+
+        # Subscriber cap rejects second concurrent subscriber with 429.
+        sub = manager.subscribe(state.id, tenant_id="tenant-a")
+        assert sub is not None
+        _job, _q, unsub = sub
+        assert manager.subscriber_count(state.id) == 1
+        with pytest.raises(HTTPException) as exc:
+            manager.subscribe(state.id, tenant_id="tenant-a")
+        assert exc.value.status_code == 429
+        unsub()
+        assert manager.subscriber_count(state.id) == 0
+
+        # Disconnecting client exits stream_events and unsubscribes cleanly.
+        req = _DisconnectingRequest()
+        chunks = [
+            chunk
+            async for chunk in manager.stream_events(
+                state.id,
+                tenant_id="tenant-a",
+                request=req,  # type: ignore[arg-type]
+                heartbeat_interval=0.02,
+            )
+        ]
+        assert len(chunks) == 1 and chunks[0].startswith("event: snapshot\n")
+        assert manager.subscriber_count(state.id) == 0
+
+    asyncio.run(_exercise())
+
+
+def test_sse_job_stream_endpoints_enforce_tenant_isolation() -> None:
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    from geolibre_server.app import conversion, whitebox
+    from geolibre_server.app.main import app
+
+    now = "2026-01-01T00:00:00+00:00"
+    conv_job = JobState(
+        id="conv-sse-1", status="succeeded", tool_id="cog", created_at=now, updated_at=now
+    )
+    wb_job = JobState(
+        id="wb-sse-1", status="succeeded", tool_id="slope", created_at=now, updated_at=now
+    )
+    with conversion._JOB_MANAGER.lock:
+        conversion._JOB_MANAGER.jobs[conv_job.id] = conv_job
+        conversion._JOB_MANAGER.job_owners[conv_job.id] = "tenant-a"
+    with whitebox._JOB_MANAGER.lock:
+        whitebox._JOB_MANAGER.jobs[wb_job.id] = wb_job
+        whitebox._JOB_MANAGER.job_owners[wb_job.id] = "tenant-a"
+
+    try:
+        client = TestClient(app)
+        for path in (
+            f"/conversion/jobs/{conv_job.id}/stream",
+            f"/whitebox/jobs/{wb_job.id}/stream",
+        ):
+            # Cross-tenant access fails closed with 404.
+            denied = client.get(path, headers={"X-GeoLibre-Tenant": "tenant-b"})
+            assert denied.status_code == 404
+
+            # Owning tenant receives text/event-stream with complete event and no-buffering headers.
+            resp = client.get(path, headers={"X-GeoLibre-Tenant": "tenant-a"})
+            assert resp.status_code == 200
+            assert resp.headers["content-type"].startswith("text/event-stream")
+            assert resp.headers.get("x-accel-buffering") == "no"
+            assert "event: complete\n" in resp.text
+            assert '"status":"succeeded"' in resp.text
+    finally:
+        with conversion._JOB_MANAGER.lock:
+            conversion._JOB_MANAGER.jobs.pop(conv_job.id, None)
+            conversion._JOB_MANAGER.job_owners.pop(conv_job.id, None)
+        with whitebox._JOB_MANAGER.lock:
+            whitebox._JOB_MANAGER.jobs.pop(wb_job.id, None)
+            whitebox._JOB_MANAGER.job_owners.pop(wb_job.id, None)
+
+
+def test_sse_endpoint_returns_http_429_eagerly_when_subscriber_cap_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    from geolibre_server.app import conversion
+    from geolibre_server.app.main import app
+
+    now = "2026-01-01T00:00:00+00:00"
+    running_job = JobState(
+        id="conv-sse-cap", status="running", tool_id="cog", created_at=now, updated_at=now
+    )
+    monkeypatch.setattr(conversion._JOB_MANAGER, "max_subscribers_per_job", 1)
+    dummy_loop = asyncio.new_event_loop()
+    dummy_queue: asyncio.Queue = asyncio.Queue()
+    with conversion._JOB_MANAGER.lock:
+        conversion._JOB_MANAGER.jobs[running_job.id] = running_job
+        conversion._JOB_MANAGER.job_owners[running_job.id] = "tenant-a"
+        conversion._JOB_MANAGER._subscribers[running_job.id] = [(dummy_loop, dummy_queue)]
+    try:
+        client = TestClient(app)
+        resp = client.get(
+            f"/conversion/jobs/{running_job.id}/stream",
+            headers={"X-GeoLibre-Tenant": "tenant-a"},
+        )
+        assert resp.status_code == 429
+        assert "Too many active progress stream subscribers" in resp.json()["detail"]
+    finally:
+        dummy_loop.close()
+        with conversion._JOB_MANAGER.lock:
+            conversion._JOB_MANAGER._subscribers.pop(running_job.id, None)
+            conversion._JOB_MANAGER.jobs.pop(running_job.id, None)
+            conversion._JOB_MANAGER.job_owners.pop(running_job.id, None)
+
+
+def test_make_sse_response_cleans_up_subscriber_when_never_iterated() -> None:
+    import asyncio
+    import gc
+
+    jm = JobManager(max_subscribers_per_job=1)
+    now = "2026-01-01T00:00:00+00:00"
+    jm.jobs["j-leak"] = JobState(
+        id="j-leak", status="running", tool_id="cog", created_at=now, updated_at=now
+    )
+
+    async def _run() -> None:
+        resp = jm.make_sse_response("j-leak")
+        assert jm.subscriber_count("j-leak") == 1
+        del resp
+        gc.collect()
+        assert jm.subscriber_count("j-leak") == 0
+
+    asyncio.run(_run())
+
+
+def test_conversion_append_message_suppresses_raw_diagnostics_from_sse() -> None:
+    import asyncio
+
+    from geolibre_server.app import conversion
+
+    now = "2026-01-01T00:00:00+00:00"
+    job = JobState(
+        id="conv-diag-filter", status="running", tool_id="cog", created_at=now, updated_at=now
+    )
+    with conversion._JOB_MANAGER.lock:
+        conversion._JOB_MANAGER.jobs[job.id] = job
+        conversion._JOB_MANAGER.job_owners[job.id] = None
+
+    async def _run() -> None:
+        sub = conversion._JOB_MANAGER.subscribe(job.id)
+        assert sub is not None
+        _initial, queue, unsub = sub
+        assert queue is not None
+        try:
+            conversion._append_job_message(job.id, "Converting dataset")
+            conversion._append_job_message(job.id, "Traceback (most recent call last):")
+            conversion._append_job_message(job.id, '  File "/internal/app.py", line 42')
+            conversion._append_job_message(job.id, "IO Error: /secret/path missing")
+            await asyncio.sleep(0)
+            frames = []
+            while not queue.empty():
+                frames.append(queue.get_nowait()[0])
+            assert len(frames) == 1
+            assert "Converting dataset" in frames[0]
+            assert "/internal/app.py" not in "".join(frames)
+            assert "/secret/path" not in "".join(frames)
+            # Raw lines remain available in server-side snapshot_messages for failure logging.
+            assert len(conversion._JOB_MANAGER.snapshot_messages(job.id)) == 4
+        finally:
+            unsub()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        with conversion._JOB_MANAGER.lock:
+            conversion._JOB_MANAGER.jobs.pop(job.id, None)
+            conversion._JOB_MANAGER.job_owners.pop(job.id, None)

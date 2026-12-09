@@ -8,8 +8,12 @@ import json
 import math
 import os
 import re
+import threading
+import time
+from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 from fastapi import HTTPException
 
@@ -387,3 +391,392 @@ def check_optimistic_concurrency(
                 "Reload the layer and retry."
             ),
         )
+
+
+# ---------------------------------------------------------------------------
+# Bounded, tenant-partitioned DB connection pool
+# ---------------------------------------------------------------------------
+
+DB_POOL_MAX_PER_KEY_ENV = "GEOLIBRE_DB_POOL_MAX_PER_KEY"
+DB_POOL_MAX_TOTAL_ENV = "GEOLIBRE_DB_POOL_MAX_TOTAL"
+DB_POOL_IDLE_TTL_ENV = "GEOLIBRE_DB_POOL_IDLE_TTL_SECS"
+DEFAULT_DB_POOL_MAX_PER_KEY = 4
+DEFAULT_DB_POOL_MAX_TOTAL = 32
+DEFAULT_DB_POOL_IDLE_TTL_SECS = 300.0
+
+
+def pool_config_from_env() -> tuple[int, int, float]:
+    """Read optional DB pool bounds ``(max_per_key, max_total, idle_ttl_secs)``."""
+
+    def _int_env(name: str, default: int) -> int:
+        raw = os.environ.get(name, "").strip()
+        if not raw:
+            return default
+        try:
+            value = int(raw)
+        except ValueError:
+            return default
+        return max(0, value)
+
+    def _float_env(name: str, default: float) -> float:
+        raw = os.environ.get(name, "").strip()
+        if not raw:
+            return default
+        try:
+            value = float(raw)
+        except ValueError:
+            return default
+        return value if math.isfinite(value) and value >= 0 else default
+
+    return (
+        _int_env(DB_POOL_MAX_PER_KEY_ENV, DEFAULT_DB_POOL_MAX_PER_KEY),
+        _int_env(DB_POOL_MAX_TOTAL_ENV, DEFAULT_DB_POOL_MAX_TOTAL),
+        _float_env(DB_POOL_IDLE_TTL_ENV, DEFAULT_DB_POOL_IDLE_TTL_SECS),
+    )
+
+
+@dataclass
+class _PooledConnection:
+    conn: Any
+    tenant_id: Optional[str]
+    connection_key: str
+    last_used: float
+
+
+class TenantConnectionPool:
+    """Bounded, thread-safe DB connection pool strictly partitioned by tenant.
+
+    Connections are keyed by ``(tenant_id, connection_key)`` so two tenants
+    pointing at the same database host or DSN never share a connection. Idle
+    connections expire lazily after ``idle_ttl_seconds`` (enforced on
+    ``acquire``, ``release``, and ``stats`` with no background reaper thread)
+    and are evicted oldest-first when ``max_total`` is reached. Broken or dirty
+    connections are always closed rather than returned to the pool.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_per_key: int = DEFAULT_DB_POOL_MAX_PER_KEY,
+        max_total: int = DEFAULT_DB_POOL_MAX_TOTAL,
+        idle_ttl_seconds: float = DEFAULT_DB_POOL_IDLE_TTL_SECS,
+        is_healthy: Optional[Callable[[Any], bool]] = None,
+        probe_on_checkout: Optional[Callable[[Any], bool]] = None,
+        probe_idle_after_seconds: float = 0.0,
+        reset_conn: Optional[Callable[[Any], None]] = None,
+        close_conn: Optional[Callable[[Any], None]] = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.max_per_key = max(0, int(max_per_key))
+        self.max_total = max(0, int(max_total))
+        self.idle_ttl_seconds = max(0.0, float(idle_ttl_seconds))
+        self._is_healthy = is_healthy
+        self._probe_on_checkout = probe_on_checkout
+        self.probe_idle_after_seconds = max(0.0, float(probe_idle_after_seconds))
+        self._reset_conn = reset_conn
+        self._close_conn = close_conn or (lambda conn: conn.close())
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._buckets: dict[tuple[Optional[str], str], deque[_PooledConnection]] = {}
+        self._global_generation = 0
+        self._tenant_generations: dict[Optional[str], int] = {}
+        self._key_generations: dict[tuple[Optional[str], str], int] = {}
+        self._total_idle = 0
+        self._hits = 0
+        self._misses = 0
+        self._evictions = 0
+
+    @staticmethod
+    def hash_key(raw: str) -> str:
+        """Hash a raw DSN/connection key so credentials never appear in pool keys."""
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def _safe_close(self, conn: Any) -> None:
+        try:
+            self._close_conn(conn)
+        except Exception:  # noqa: BLE001 - best-effort cleanup on close
+            pass
+
+    def _evict_expired_locked(self, now: float) -> list[Any]:
+        expired: list[Any] = []
+        empty_keys: list[tuple[Optional[str], str]] = []
+        for bucket_key, bucket in self._buckets.items():
+            while bucket and (now - bucket[0].last_used) > self.idle_ttl_seconds:
+                entry = bucket.popleft()
+                self._total_idle -= 1
+                self._evictions += 1
+                expired.append(entry.conn)
+            if not bucket:
+                empty_keys.append(bucket_key)
+        for bucket_key in empty_keys:
+            self._buckets.pop(bucket_key, None)
+        return expired
+
+    def _evict_oldest_locked(self) -> Optional[Any]:
+        oldest_key: Optional[tuple[Optional[str], str]] = None
+        oldest_time: Optional[float] = None
+        for bucket_key, bucket in self._buckets.items():
+            if not bucket:
+                continue
+            head_time = bucket[0].last_used
+            if oldest_time is None or head_time < oldest_time:
+                oldest_time = head_time
+                oldest_key = bucket_key
+        if oldest_key is None:
+            return None
+        bucket = self._buckets[oldest_key]
+        entry = bucket.popleft()
+        self._total_idle -= 1
+        self._evictions += 1
+        if not bucket:
+            self._buckets.pop(oldest_key, None)
+        return entry.conn
+
+    def _current_generation_locked(
+        self, bucket_key: tuple[Optional[str], str]
+    ) -> tuple[int, int, int]:
+        return (
+            self._global_generation,
+            self._tenant_generations.get(bucket_key[0], 0),
+            self._key_generations.get(bucket_key, 0),
+        )
+
+    def _bump_tenant_generation_locked(self, tenant_id: Optional[str]) -> None:
+        if len(self._tenant_generations) >= 4096 and tenant_id not in self._tenant_generations:
+            self._global_generation += 1
+            self._tenant_generations.clear()
+            self._key_generations.clear()
+            return
+        self._tenant_generations[tenant_id] = self._tenant_generations.get(tenant_id, 0) + 1
+
+    def _bump_key_generation_locked(self, bucket_key: tuple[Optional[str], str]) -> None:
+        if len(self._key_generations) >= 4096 and bucket_key not in self._key_generations:
+            self._global_generation += 1
+            self._tenant_generations.clear()
+            self._key_generations.clear()
+            return
+        self._key_generations[bucket_key] = self._key_generations.get(bucket_key, 0) + 1
+
+    def _acquire_with_generation(
+        self,
+        tenant_id: Optional[str],
+        connection_key: str,
+        factory: Callable[[], Any],
+    ) -> tuple[Any, tuple[int, int, int]]:
+        bucket_key = (tenant_id, connection_key)
+        while True:
+            to_close: list[Any] = []
+            candidate: Any = None
+            candidate_idle_for = 0.0
+
+            with self._lock:
+                now = self._clock()
+                gen = self._current_generation_locked(bucket_key)
+                to_close.extend(self._evict_expired_locked(now))
+                bucket = self._buckets.get(bucket_key)
+                while bucket:
+                    entry = bucket.pop()
+                    self._total_idle -= 1
+                    if not bucket:
+                        self._buckets.pop(bucket_key, None)
+                    # Structural tenant isolation invariant.
+                    if entry.tenant_id != tenant_id or entry.connection_key != connection_key:
+                        to_close.append(entry.conn)
+                        continue
+                    if self._is_healthy is not None:
+                        try:
+                            healthy = bool(self._is_healthy(entry.conn))
+                        except Exception:  # noqa: BLE001
+                            healthy = False
+                        if not healthy:
+                            to_close.append(entry.conn)
+                            continue
+                    candidate = entry.conn
+                    candidate_idle_for = max(0.0, now - entry.last_used)
+                    break
+                if candidate is None:
+                    self._misses += 1
+
+            for conn in to_close:
+                self._safe_close(conn)
+
+            if candidate is None:
+                return factory(), gen
+
+            # Run any network liveness probe outside self._lock so a dropped or
+            # slow socket never blocks other tenants, skipping the probe for
+            # freshly-used connections below probe_idle_after_seconds.
+            if (
+                self._probe_on_checkout is not None
+                and candidate_idle_for >= self.probe_idle_after_seconds
+            ):
+                try:
+                    alive = bool(self._probe_on_checkout(candidate))
+                except Exception:  # noqa: BLE001
+                    alive = False
+                if not alive:
+                    self._safe_close(candidate)
+                    continue
+
+            with self._lock:
+                self._hits += 1
+            return candidate, gen
+
+    def acquire(
+        self,
+        tenant_id: Optional[str],
+        connection_key: str,
+        factory: Callable[[], Any],
+    ) -> Any:
+        """Check out a healthy connection for ``(tenant_id, connection_key)`` or create one."""
+        conn, _gen = self._acquire_with_generation(tenant_id, connection_key, factory)
+        return conn
+
+    def release(
+        self,
+        tenant_id: Optional[str],
+        connection_key: str,
+        conn: Any,
+        *,
+        broken: bool = False,
+        generation: Optional[tuple[int, int, int]] = None,
+    ) -> None:
+        """Return *conn* to the tenant's bucket, or close it if dirty/unhealthy/retired/full."""
+        if broken or self.max_per_key <= 0 or self.max_total <= 0:
+            self._safe_close(conn)
+            return
+
+        if self._is_healthy is not None:
+            try:
+                if not self._is_healthy(conn):
+                    self._safe_close(conn)
+                    return
+            except Exception:  # noqa: BLE001
+                self._safe_close(conn)
+                return
+
+        if self._reset_conn is not None:
+            try:
+                self._reset_conn(conn)
+            except Exception:  # noqa: BLE001
+                self._safe_close(conn)
+                return
+
+        bucket_key = (tenant_id, connection_key)
+        to_close: list[Any] = []
+        pooled = False
+
+        with self._lock:
+            now = self._clock()
+            to_close.extend(self._evict_expired_locked(now))
+            # If the key/tenant/pool was retired while this connection was checked
+            # out, close it instead of returning it to an unreachable bucket.
+            if generation is not None and self._current_generation_locked(bucket_key) != generation:
+                to_close.append(conn)
+            else:
+                bucket = self._buckets.get(bucket_key)
+                if bucket is not None and len(bucket) >= self.max_per_key:
+                    to_close.append(conn)
+                else:
+                    while self._total_idle >= self.max_total:
+                        evicted = self._evict_oldest_locked()
+                        if evicted is None:
+                            break
+                        to_close.append(evicted)
+                    # Re-lookup after eviction: evicting the sole entry of
+                    # bucket_key removes it from self._buckets.
+                    bucket = self._buckets.get(bucket_key)
+                    if bucket is None:
+                        bucket = deque()
+                        self._buckets[bucket_key] = bucket
+                    bucket.append(
+                        _PooledConnection(
+                            conn=conn,
+                            tenant_id=tenant_id,
+                            connection_key=connection_key,
+                            last_used=now,
+                        )
+                    )
+                    self._total_idle += 1
+                    pooled = True
+
+        for stale in to_close:
+            self._safe_close(stale)
+        if not pooled and conn not in to_close:
+            self._safe_close(conn)
+
+    @contextmanager
+    def connection(
+        self,
+        tenant_id: Optional[str],
+        connection_key: str,
+        factory: Callable[[], Any],
+    ) -> Iterator[Any]:
+        """Context manager that checks out a pooled connection and releases or closes it."""
+        conn, gen = self._acquire_with_generation(tenant_id, connection_key, factory)
+        broken = False
+        try:
+            yield conn
+        except BaseException:
+            broken = True
+            raise
+        finally:
+            self.release(tenant_id, connection_key, conn, broken=broken, generation=gen)
+
+    def close_key(self, tenant_id: Optional[str], connection_key: str) -> int:
+        """Close idle connections for ``(tenant_id, connection_key)`` and retire in-flight ones."""
+        bucket_key = (tenant_id, connection_key)
+        with self._lock:
+            self._bump_key_generation_locked(bucket_key)
+            bucket = self._buckets.pop(bucket_key, None)
+            if not bucket:
+                return 0
+            conns = [entry.conn for entry in bucket]
+            self._total_idle -= len(conns)
+        for conn in conns:
+            self._safe_close(conn)
+        return len(conns)
+
+    def close_tenant(self, tenant_id: Optional[str]) -> int:
+        """Close all idle connections belonging to *tenant_id* and retire in-flight ones."""
+        conns: list[Any] = []
+        with self._lock:
+            self._bump_tenant_generation_locked(tenant_id)
+            keys = [k for k in self._buckets if k[0] == tenant_id]
+            for key in keys:
+                bucket = self._buckets.pop(key)
+                conns.extend(entry.conn for entry in bucket)
+                self._total_idle -= len(bucket)
+        for conn in conns:
+            self._safe_close(conn)
+        return len(conns)
+
+    def close_all(self) -> int:
+        """Close every idle connection across all tenants and retire in-flight ones."""
+        conns: list[Any] = []
+        with self._lock:
+            self._global_generation += 1
+            self._tenant_generations.clear()
+            self._key_generations.clear()
+            for bucket in self._buckets.values():
+                conns.extend(entry.conn for entry in bucket)
+            self._buckets.clear()
+            self._total_idle = 0
+        for conn in conns:
+            self._safe_close(conn)
+        return len(conns)
+
+    def stats(self) -> dict[str, int]:
+        """Evict expired idle entries and return a snapshot of pool counters."""
+        with self._lock:
+            expired = self._evict_expired_locked(self._clock())
+            snapshot = {
+                "total_idle": self._total_idle,
+                "buckets": len(self._buckets),
+                "hits": self._hits,
+                "misses": self._misses,
+                "evictions": self._evictions,
+            }
+        for conn in expired:
+            self._safe_close(conn)
+        return snapshot

@@ -618,3 +618,95 @@ def test_write_refuses_a_file_changed_while_it_was_being_written(tmp_path, monke
             )
         )
     assert exc.value.status_code == 409
+
+
+@requires_geopandas
+def test_geoparquet_crs_read_from_footer_metadata_without_loading_table(
+    tmp_path, monkeypatch
+) -> None:
+    import geopandas as gpd
+    from shapely.geometry import Point
+
+    from geolibre_server.app import vector as vector_module
+
+    src = tmp_path / "projected.parquet"
+    gpd.GeoDataFrame(
+        {"name": ["a", "b"]},
+        geometry=[Point(0, 0), Point(1, 1)],
+        crs="EPSG:3857",
+    ).to_parquet(src)
+
+    # Prove _reproject_to_existing_crs does NOT call gpd.read_parquet at all.
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("read_parquet must not be called when footer geo metadata is valid")
+
+    monkeypatch.setattr(gpd, "read_parquet", _boom)
+
+    wgs84 = gpd.GeoDataFrame({"name": ["x"]}, geometry=[Point(-83.9, 35.9)], crs="EPSG:4326")
+    reprojected = vector_module._reproject_to_existing_crs(wgs84, src, is_parquet=True)
+    assert reprojected.crs.to_epsg() == 3857
+
+    # CRS=None in footer metadata also resolves without calling gpd.read_parquet.
+    no_crs_path = tmp_path / "no_crs.parquet"
+    gpd.GeoDataFrame({"name": ["a"]}, geometry=[Point(0, 0)], crs=None).to_parquet(no_crs_path)
+    kept = vector_module._reproject_to_existing_crs(wgs84, no_crs_path, is_parquet=True)
+    assert kept.crs.to_epsg() == 4326
+
+
+@requires_geopandas
+def test_geoparquet_crs_falls_back_when_footer_metadata_missing(tmp_path, monkeypatch) -> None:
+    import geopandas as gpd
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from shapely.geometry import Point
+
+    from geolibre_server.app import vector as vector_module
+
+    # Write a plain parquet file without 'geo' metadata to exercise fallback path.
+    plain = tmp_path / "plain.parquet"
+    pq.write_table(pa.table({"id": [1]}), str(plain))
+    assert vector_module._read_geoparquet_crs(plain) == (False, None)
+
+    called = {"count": 0}
+    expected_crs = gpd.GeoDataFrame(geometry=[Point(0, 0)], crs="EPSG:3857").crs
+
+    class _FakeHead:
+        crs = expected_crs
+
+    def _fake_read_parquet(path):
+        called["count"] += 1
+        assert path == str(plain)
+        return _FakeHead()
+
+    monkeypatch.setattr(gpd, "read_parquet", _fake_read_parquet)
+    wgs84 = gpd.GeoDataFrame({"name": ["x"]}, geometry=[Point(-83.9, 35.9)], crs="EPSG:4326")
+    reprojected = vector_module._reproject_to_existing_crs(wgs84, plain, is_parquet=True)
+    assert called["count"] == 1
+    assert reprojected.crs.to_epsg() == 3857
+
+
+def test_unified_path_lock_registry_is_weakref_reclaimed_and_reentrant(tmp_path) -> None:
+    import gc
+
+    from geolibre_server.app import vector as vector_module
+
+    registry = vector_module._PathLockRegistry()
+    target = tmp_path / "layer.shp"
+    target.write_bytes(b"")
+    alias = tmp_path / "sub" / ".." / "layer.shp"
+    (tmp_path / "sub").mkdir()
+
+    lock_a = registry.acquire(target)
+    lock_b = registry.acquire(alias)
+    assert lock_a is lock_b
+    assert len(registry) == 1
+
+    # Re-entering the same path lock on the same thread (vector_write -> _write_shapefile)
+    # must not deadlock.
+    with lock_a:
+        with lock_b.lock:
+            pass
+
+    del lock_a, lock_b
+    gc.collect()
+    assert len(registry) == 0

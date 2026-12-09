@@ -991,3 +991,74 @@ def test_write_enforces_layer_capabilities(live_table) -> None:
         )
     assert exc_delete.value.status_code == 403
     assert "deletion" in str(exc_delete.value.detail)
+
+
+def test_postgis_pooled_connection_isolates_tenants_on_same_dsn(monkeypatch) -> None:
+    from geolibre_server.app import postgis as postgis_module
+    from geolibre_server.app.db_common import TenantConnectionPool
+    from geolibre_server.app.tenant import reset_current_tenant, set_current_tenant
+
+    test_pool = TenantConnectionPool(
+        max_per_key=4,
+        max_total=16,
+        idle_ttl_seconds=60.0,
+        is_healthy=postgis_module._pg_conn_healthy,
+        reset_conn=postgis_module._pg_conn_reset,
+    )
+    monkeypatch.setattr(postgis_module, "_POSTGIS_POOL", test_pool)
+    monkeypatch.setenv("GEOLIBRE_POSTGIS_HOSTS", "db.example.com:5432")
+    created: list = []
+
+    class _FakePgConn:
+        def __init__(self) -> None:
+            self.closed = False
+            self.broken = False
+            self.rollbacks = 0
+
+        def rollback(self) -> None:
+            self.rollbacks += 1
+
+        def close(self) -> None:
+            self.closed = True
+
+    class _FakeConnInfo:
+        @staticmethod
+        def conninfo_to_dict(_dsn: str) -> dict[str, str]:
+            return {"host": "db.example.com", "port": "5432", "dbname": "gis"}
+
+    class _FakePsycopg:
+        OperationalError = RuntimeError
+        conninfo = _FakeConnInfo
+
+        @staticmethod
+        def connect(*_args, **_kwargs):
+            conn = _FakePgConn()
+            created.append(conn)
+            return conn
+
+    monkeypatch.setattr(postgis_module, "_import_psycopg", lambda: _FakePsycopg)
+    dsn = "postgresql://gis:secret@db.example.com:5432/gis"
+
+    try:
+        tok_a = set_current_tenant("tenant-a")
+        try:
+            with postgis_module._pooled_connection(dsn) as ca1:
+                pass
+            with postgis_module._pooled_connection(dsn) as ca2:
+                assert ca2 is ca1
+        finally:
+            reset_current_tenant(tok_a)
+
+        tok_b = set_current_tenant("tenant-b")
+        try:
+            with postgis_module._pooled_connection(dsn) as cb:
+                assert cb is not ca1
+        finally:
+            reset_current_tenant(tok_b)
+
+        assert len(created) == 2
+        assert ca1.rollbacks >= 1
+        assert postgis_module.close_postgis_pool() == 2
+        assert ca1.closed and cb.closed
+    finally:
+        test_pool.close_all()

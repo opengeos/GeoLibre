@@ -64,7 +64,7 @@ jobs:
               - "!mkdocs.yml"
               - "!requirements-docs.txt"
             containers:
-              - "{workers/collab-node/**,packages/collab-core/**,patches/**,docker/**,backend/geolibre_server/**,tests/fixtures/deployment-policy/**,schema/**,package.json,package-lock.json,scripts/apply-dependency-patches.mjs,scripts/test-entrypoint.sh,.github/workflows/ci.yml}"
+              - "{workers/collab-node/**,packages/collab-core/**,patches/**,docker/**,backend/geolibre_server/**,backend/geolibre_server_api/geolibre_server_api/group_policies.py,tests/fixtures/deployment-policy/**,schema/**,package.json,package-lock.json,scripts/apply-dependency-patches.mjs,scripts/test-entrypoint.sh,.github/workflows/ci.yml}"
             backend:
               - "{backend/**,docker/**,schema/**,tests/fixtures/**,package.json,.github/workflows/ci.yml}"
             rust:

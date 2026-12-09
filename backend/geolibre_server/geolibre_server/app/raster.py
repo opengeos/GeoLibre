@@ -14,7 +14,6 @@ desktop app disables the Run button.
 from __future__ import annotations
 
 import logging
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -34,10 +33,8 @@ from .conversion import (
     _validate_paths,
 )
 from .runtime import (
-    RUNTIME_DISCOVERY_TIMEOUT_SECS,
     RuntimeBootstrapError,
-    _clean_env,
-    _subprocess_startup_kwargs,
+    check_python_import,
 )
 
 router = APIRouter(prefix="/raster", tags=["raster"])
@@ -151,29 +148,11 @@ def _validate_extra_input(path: str, label: str, allowed_extensions: set[str] | 
 
 def _check_raster_import(python_executable: str) -> None:
     """Raise if the runtime cannot import the raster processing stack."""
-    try:
-        completed = subprocess.run(
-            [python_executable, "-c", "import rasterio, numpy, contourpy"],
-            check=False,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=_clean_env(),
-            timeout=RUNTIME_DISCOVERY_TIMEOUT_SECS,
-            **_subprocess_startup_kwargs(),
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeBootstrapError(
-            f"{python_executable}: import timed out after {RUNTIME_DISCOVERY_TIMEOUT_SECS} seconds"
-        ) from exc
-    if completed.returncode != 0:
-        detail = (
-            completed.stderr.strip()
-            or completed.stdout.strip()
-            or "rasterio / contourpy import failed"
-        )
-        raise RuntimeBootstrapError(f"{python_executable}: {detail}")
+    check_python_import(
+        python_executable,
+        "import rasterio, numpy, contourpy",
+        fallback_error="rasterio / contourpy import failed",
+    )
 
 
 @router.get("/status")

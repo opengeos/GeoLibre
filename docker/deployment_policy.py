@@ -3,14 +3,11 @@
 ``entrypoint.sh`` runs this module on every boot to write
 ``/usr/share/nginx/html/deployment.json``: the mounted ``GEOLIBRE_DEPLOYMENT_FILE``
 (or an empty ``{"version": 1}``) with environment overrides applied per field. The
-rules follow ``schema/deployment.schema.json``, which stays the source of truth, and
-are slightly stricter where the schema cannot express a rule (``version`` must be the
-integer ``1``, not ``1.0``). ``docker/tests/test_deployment_policy.py`` fails when the
-two drift.
-
-The client parser is lenient (it drops what it does not understand); this
-validator is strict, so a bad file fails the boot with an ``ERROR:`` naming the
-JSON path instead of silently serving a weaker policy.
+schema constants and strict document validator live in the canonical shared module
+(``geolibre_server_api/group_policies.py``, shipped beside this file in the
+container image) so the container entrypoint and the server-side group policy API
+never drift. ``docker/tests/test_deployment_policy.py`` fails when the validator
+and ``schema/deployment.schema.json`` drift.
 
 The env validators (``service_url``, ``read_services_file`` and friends) are shared
 with the ``geolibre-runtime-config.js`` generation in ``entrypoint.sh``, so the
@@ -19,86 +16,59 @@ env var and the policy field can never disagree about what is valid.
 The file is public. Never put secrets in it.
 """
 
+import importlib
+import importlib.util
 import json
-import math
 import os
 import re
 import sys
 from collections.abc import Mapping
+from pathlib import Path
 from urllib.parse import urlsplit
 
-CAPABILITIES = (
-    "project:edit",
-    "data:add",
-    "processing:run",
-    "export:data",
-    "plugins:install",
-    "settings:manage",
-)
-EXPERIENCE_LEVELS = ("beginner", "intermediate", "advanced")
-SERVICE_KINDS = ("wms", "wfs", "wmts", "xyz", "arcgis", "csw")
-APP_NAME_MAX = 60
-CATALOG_ENTRY_KEYS = ("id", "name", "kind", "category", "fields")
-SHARE_LOOPBACK = ("localhost", "127.0.0.1")
-LOOPBACK = ("localhost", "127.0.0.1", "::1")
-SAFE_INTEGER = 2**53 - 1
-# osm.overpassUrl / GEOLIBRE_OVERPASS_URL. The same string is the schema pattern
-# and the client parsers' regex (tests compare them), so all three layers accept
-# exactly the same values.
-_OVERPASS_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
-_OVERPASS_OCTET = r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
-OVERPASS_URL_PATTERN = (
-    r"^(?:https://(?:" + _OVERPASS_OCTET + r"(?:\." + _OVERPASS_OCTET + r"){3}"
-    # The last DNS label must contain a letter: browsers parse an all-numeric
-    # last label as IPv4 and reject the URL unless it is a valid address.
-    r"|(?:" + _OVERPASS_LABEL + r"\.)*(?=[A-Za-z0-9-]*[A-Za-z])" + _OVERPASS_LABEL + r")"
-    r"|http://(?:localhost|127\.0\.0\.1|\[::1\]))"
-    r"(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?"
-    r"(?:/[^\s?#]*)?$"
-)
 
-# Unicode whitespace characters removed by JavaScript's String.prototype.trim()
-# (ECMAScript 2024 §12.3 WhiteSpace + LineTerminator + BOM U+FEFF).
-# Used for all 'nonblank', 'ids' and 'appname' fields and service entry
-# ids/names so the Docker container validator enforces the exact same trimming
-# semantics as the client desktop parser (JS trim()).
-JS_TRIM_WHITESPACE = (
-    " \t\n\r\v\f\ufeff\u00a0\u1680\u2000\u2001\u2002\u2003\u2004"
-    "\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
-)
+def _load_policy_core():
+    """Load the canonical stdlib-compatible deployment policy validator module."""
+    here = Path(__file__).resolve().parent
+    candidates = (
+        here / "group_policies.py",
+        here.parent
+        / "backend"
+        / "geolibre_server_api"
+        / "geolibre_server_api"
+        / "group_policies.py",
+    )
+    for path in candidates:
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("_geolibre_policy_core", path)
+            if spec is not None and spec.loader is not None:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+    return importlib.import_module("geolibre_server_api.group_policies")
 
-# Section -> {field: value kind}, in schema order.
-FIELD_KINDS = {
-    "interface": {
-        "enabled": "bool",
-        "level": "level",
-        "lock": "bool",
-        "hiddenDataSources": "ids",
-        "hiddenPlugins": "ids",
-        "hiddenMenus": "ids",
-        "hiddenMenuItems": "ids",
-    },
-    "plugins": {
-        "registryUrl": "nonblank",
-        "allowed": "ids",
-        "blocked": "ids",
-        "sideload": "bool",
-        "defaultActive": "ids",
-        "openPanel": "nonblank",
-        "fileAccess": "file_access",
-    },
-    "services": {"builtins": "bool", "catalog": "catalog"},
-    "basemaps": {"regional": "bool"},
-    "sharing": {"shareUrl": "share", "collabUrl": "collab", "embedOrigins": "origins"},
-    "geolens": {"url": "geolens"},
-    "osm": {"overpassUrl": "overpass"},
-    "ai": {"enabled": "bool", "model": "nonblank"},
-    "branding": {"appName": "appname", "welcome": "bool"},
-}
-# Section -> allowed field names; capabilities is a list, not an object.
-SECTION_KEYS = {"capabilities": None, **{s: tuple(f) for s, f in FIELD_KINDS.items()}}
+
+_CORE = _load_policy_core()
+
+CAPABILITIES = _CORE.CAPABILITIES
+EXPERIENCE_LEVELS = _CORE.EXPERIENCE_LEVELS
+SERVICE_KINDS = _CORE.SERVICE_KINDS
+APP_NAME_MAX = _CORE.APP_NAME_MAX
+CATALOG_ENTRY_KEYS = _CORE.CATALOG_ENTRY_KEYS
+SHARE_LOOPBACK = _CORE.SHARE_LOOPBACK
+LOOPBACK = _CORE.LOOPBACK
+SAFE_INTEGER = _CORE.SAFE_INTEGER
+OVERPASS_URL_PATTERN = _CORE.OVERPASS_URL_PATTERN_STR
+JS_TRIM_WHITESPACE = _CORE.JS_TRIM_WHITESPACE
+FIELD_KINDS = _CORE.CONTAINER_FIELD_KINDS
+SECTION_KEYS = _CORE.SECTION_KEYS
 
 OVERRIDE_SUFFIX = " (overrides GEOLIBRE_DEPLOYMENT_FILE)"
+
+is_valid_field_value = _CORE.is_valid_field_value
+check_service_entry = _CORE.check_service_entry
+_loggable = _CORE.redact_url_for_log
+_is_origin = _CORE.is_valid_origin
 
 
 # --- Env validators shared with the runtime-config generation -----------------
@@ -118,105 +88,23 @@ def _urlsplit(name, value):
 
 
 def service_url(name, value, schemes, loopback_schemes, loopback_hosts):
-    """Validate a self-hosted service URL, or exit with an explanation.
-
-    Every caller sends a credential to the value it is given -- the share and
-    collab URLs carry a Bearer token, and a news proxy fronting a Tavily key is
-    only worth pointing at over TLS whatever it asks for -- so a plaintext scheme
-    is only allowed on loopback (development). The app applies the same rule and
-    *refuses* a value it rejects rather than falling back to the public hosted
-    service, so a value that reaches the app unvalidated becomes a silently
-    disabled feature. Failing the boot instead puts the error where an operator
-    will actually see it.
-    """
-    parsed = _urlsplit(name, value)
-    # Both checks below run before the loopback shortcut, so their guarantees hold
-    # for every accepted value. That ordering is load-bearing: urlsplit() parses
-    # ws://localhost:8080"; ... with hostname "localhost", which would match the
-    # loopback allowlist while netloc still carried the rest.
-    #
-    # Service URLs are echoed to stdout further down, so a credentialed
-    # URL would also land in the container logs.
-    if parsed.username or parsed.password:
-        raise SystemExit(f"ERROR: {name} must not embed credentials.")
-    # Character set: netloc is substituted unescaped into the double-quoted CSP
-    # add_header value in nginx.conf.template, so anything outside a hostname,
-    # port, or IPv6 literal could break out of that string and inject nginx
-    # directives. urlsplit() puts everything up to the next /, ? or # into netloc,
-    # quotes and semicolons included. Same discipline as GEOLIBRE_TRUSTED_PROXIES
-    # (parsed through ipaddress) and GEOLIBRE_AI_PROXY_URL (no path/query/fragment).
-    if re.search(r"[^A-Za-z0-9.\-:\[\]]", parsed.netloc):
-        raise SystemExit(
-            f"ERROR: {name} host may contain only letters, digits, dots, hyphens, "
-            f"colons, and brackets, not {parsed.netloc!r}."
+    """Validate a self-hosted service URL, or exit with an explanation."""
+    try:
+        return _CORE.validate_service_url(
+            name,
+            value,
+            schemes,
+            loopback_schemes,
+            loopback_hosts,
+            include_bad_value=True,
+            trailing_period=True,
         )
-    if parsed.scheme in loopback_schemes and parsed.hostname in loopback_hosts:
-        return value
-    if parsed.scheme not in schemes or not parsed.netloc:
-        allowed_hosts = "/".join(loopback_hosts)
-        raise SystemExit(
-            f"ERROR: {name} must be a {schemes[0]}:// URL "
-            f"(or {loopback_schemes[0]}:// on {allowed_hosts}), not {_loggable(value)!r}."
-        )
-    return value
-
-
-def is_valid_field_value(value):
-    """True for a catalog field value: string, boolean, or finite number.
-
-    Integers must also be within the JavaScript safe-integer range, because the
-    browser would silently round anything larger.
-    """
-    if not isinstance(value, (str, int, float, bool)):
-        return False
-    if isinstance(value, int) and not isinstance(value, bool) and abs(value) > SAFE_INTEGER:
-        return False
-    if isinstance(value, float) and not math.isfinite(value):
-        return False
-    return True
+    except _CORE.PolicyValidationError as error:
+        raise SystemExit(f"ERROR: {error}") from error
 
 
 def _invalid_json_constant(value):
     raise ValueError("non-finite JSON number")
-
-
-def check_service_entry(entry, seen_ids, problem):
-    """Validate one service catalog entry and return its normalized form.
-
-    Shared by GEOLIBRE_SERVICES_FILE and the services.catalog policy field so the
-    two can never disagree. ``problem(kind, key)`` must raise; each caller words
-    the message for its own source. ``kind`` is one of object, nonblank,
-    duplicate, kind, category or fields.
-    """
-    if not isinstance(entry, dict):
-        problem("object", None)
-    for key in ("id", "name"):
-        if not isinstance(entry.get(key), str) or not entry[key].strip(JS_TRIM_WHITESPACE):
-            problem("nonblank", key)
-    service_id = entry["id"].strip(JS_TRIM_WHITESPACE)
-    if service_id in seen_ids:
-        problem("duplicate", "id")
-    if entry.get("kind") not in SERVICE_KINDS:
-        problem("kind", "kind")
-    if "category" in entry and not isinstance(entry["category"], str):
-        problem("category", "category")
-    fields = entry.get("fields")
-    if (
-        not isinstance(fields, dict)
-        or not fields
-        or not all(is_valid_field_value(value) for value in fields.values())
-    ):
-        problem("fields", "fields")
-    seen_ids.add(service_id)
-    service = {
-        "id": service_id,
-        "name": entry["name"].strip(JS_TRIM_WHITESPACE),
-        "kind": entry["kind"],
-        "fields": fields,
-    }
-    if "category" in entry:
-        service["category"] = entry["category"]
-    return service
 
 
 def read_services_file(path):
@@ -359,46 +247,25 @@ def normalize_geolens_url(raw):
     return service_url("GEOLIBRE_GEOLENS_URL", raw, ("https",), ("http",), LOOPBACK)
 
 
+def _check_overpass_url(name, value):
+    """Apply the Overpass URL rules shared by the env var and the policy field."""
+    try:
+        return _CORE.check_overpass_url(
+            name,
+            value,
+            reject_container_http=True,
+            trailing_period=True,
+            include_bad_value=True,
+        )
+    except _CORE.PolicyValidationError as error:
+        raise SystemExit(f"ERROR: {error}") from error
+
+
 def normalize_overpass_url(raw):
-    """Validate a stripped, nonblank GEOLIBRE_OVERPASS_URL.
-
-    Args:
-        raw: The Overpass API interpreter URL from the environment.
-
-    Returns:
-        The URL unchanged when it is an https:// URL (or http:// on loopback)
-        without credentials, whitespace, a query, or a fragment.
-
-    Raises:
-        SystemExit: When the value is not an acceptable URL.
-    """
+    """Validate a stripped, nonblank GEOLIBRE_OVERPASS_URL."""
     _reject_whitespace("GEOLIBRE_OVERPASS_URL", raw)
     _check_overpass_url("GEOLIBRE_OVERPASS_URL", raw)
     return raw
-
-
-def _check_overpass_url(name, value):
-    """Apply the Overpass URL rules shared by the env var and the policy field."""
-    # A bare "?" or "#" leaves query/fragment empty, but the client still
-    # rejects the URL, so check the raw delimiters too.
-    if "?" in value or "#" in value:
-        raise SystemExit(f"ERROR: {name} must not include query parameters or a fragment.")
-    service_url(name, value, ("https",), ("http",), LOOPBACK)
-    # service_url() lowercases the scheme and allows any bracketed host; the
-    # client is stricter, so require its exact pattern for the two to agree.
-    if not re.fullmatch(OVERPASS_URL_PATTERN, value):
-        raise SystemExit(
-            f"ERROR: {name} must be a lowercase https:// URL (or http:// on "
-            "localhost/127.0.0.1/[::1]) with a DNS or IPv4 host, a port up to 65535, and a path."
-        )
-    # The pattern allows loopback http for the desktop app, but the container
-    # serves the web build, whose CSP connect-src allows https: only, and
-    # "localhost" there would mean each viewer's own machine anyway.
-    if value.startswith("http://"):
-        raise SystemExit(
-            f"ERROR: {name} must use https:// in the container: the web build's CSP "
-            "blocks plain http://, and loopback would mean each viewer's own machine."
-        )
 
 
 # --- New env parsers -----------------------------------------------------------
@@ -442,205 +309,12 @@ def fail(label, path, problem):
     raise SystemExit(f"ERROR: {label} {where}{problem}.")
 
 
-def _validate_ids(label, path, value):
-    if not isinstance(value, list):
-        fail(label, path, "must be a list of strings")
-    seen = set()
-    out = []
-    for index, item in enumerate(value):
-        if not isinstance(item, str) or not item.strip(JS_TRIM_WHITESPACE):
-            fail(label, f"{path}[{index}]", "must be a nonblank string")
-        item = item.strip(JS_TRIM_WHITESPACE)
-        if item in seen:
-            fail(label, f"{path}[{index}]", "is a duplicate after trimming")
-        seen.add(item)
-        out.append(item)
-    return out
-
-
-def _no_whitespace(label, path, value):
-    if re.search(r"\s", value):
-        fail(label, path, "must not contain whitespace")
-
-
-def _validate_catalog(label, path, value):
-    if not isinstance(value, list):
-        fail(label, path, "must be a list")
-    seen = set()
-    out = []
-    for index, entry in enumerate(value):
-        here = f"{path}[{index}]"
-        if isinstance(entry, dict):
-            for key in entry:
-                if key not in CATALOG_ENTRY_KEYS:
-                    fail(label, f"{here}.{key}", "is not a known key")
-
-        def problem(kind, key, here=here):
-            where = here if key is None else f"{here}.{key}"
-            messages = {
-                "object": "must be an object",
-                "nonblank": "must be a nonblank string",
-                "duplicate": "is a duplicate after trimming",
-                "kind": "must be one of: " + ", ".join(SERVICE_KINDS),
-                "category": "must be a string",
-                "fields": "must be a nonempty object of strings, booleans, or finite numbers "
-                "with integers within the safe-integer range",
-            }
-            fail(label, where, messages[kind])
-
-        out.append(check_service_entry(entry, seen, problem))
-    return out
-
-
-def _loggable(url):
-    """Drop any query or fragment before a URL is logged, since it may carry a token."""
-    clean = re.split(r"[?#]", url, maxsplit=1)[0]
-    return clean if clean == url else clean + "[redacted]"
-
-
-def _is_origin(item):
-    """True for "*" or a bare http(s) origin with a valid host and port, no credentials."""
-    if not isinstance(item, str):
-        return False
-    if item == "*":
-        return True
-    if not re.fullmatch(r"https?://[^/\s?#]+", item):
-        return False
-    try:
-        parsed = urlsplit(item)
-        # .port raises ValueError for a non-numeric or out-of-range (0-65535) port.
-        parsed.port
-    except ValueError:
-        return False
-    return bool(parsed.hostname) and not parsed.username and not parsed.password
-
-
-def _validate_origins(label, path, value):
-    if not isinstance(value, list):
-        fail(label, path, "must be a list")
-    out = []
-    for index, item in enumerate(value):
-        if not _is_origin(item):
-            fail(
-                label,
-                f"{path}[{index}]",
-                'must be "*" or an http(s) origin such as https://portal.example.com',
-            )
-        if item in out:
-            fail(label, f"{path}[{index}]", "is a duplicate")
-        out.append(item)
-    return out
-
-
-def _validate_file_access(label, path, value):
-    if not isinstance(value, Mapping):
-        fail(label, path, "must be an object")
-    seen_keys = set()
-    out = {}
-    for raw_key, raw_list in value.items():
-        if not isinstance(raw_key, str) or not raw_key.strip(JS_TRIM_WHITESPACE):
-            fail(label, path, "keys must be nonblank strings")
-        key = raw_key.strip(JS_TRIM_WHITESPACE)
-        if key in seen_keys:
-            fail(label, f"{path}.{key}", "is a duplicate key after trimming")
-        seen_keys.add(key)
-        out[key] = _validate_ids(label, f"{path}.{key}", raw_list)
-    return out
-
-
-def _validate_field(label, path, kind, value):
-    if kind == "bool":
-        if type(value) is not bool:
-            fail(label, path, "must be a boolean")
-        return value
-    if kind == "nonblank":
-        if not isinstance(value, str) or not value.strip(JS_TRIM_WHITESPACE):
-            fail(label, path, "must be a nonblank string")
-        return value
-    if kind == "level":
-        if value not in EXPERIENCE_LEVELS:
-            fail(label, path, "must be one of: " + ", ".join(EXPERIENCE_LEVELS))
-        return value
-    if kind == "ids":
-        return _validate_ids(label, path, value)
-    if kind == "file_access":
-        return _validate_file_access(label, path, value)
-    if kind == "catalog":
-        return _validate_catalog(label, path, value)
-    if kind == "origins":
-        return _validate_origins(label, path, value)
-    if kind == "appname":
-        if not isinstance(value, str) or not value.strip(JS_TRIM_WHITESPACE):
-            fail(label, path, "must be a nonblank string")
-        if len(value) > APP_NAME_MAX:
-            fail(label, path, f"must be at most {APP_NAME_MAX} characters")
-        return value
-    # The remaining kinds are URLs.
-    if not isinstance(value, str):
-        fail(label, path, "must be a string")
-    if kind == "share":
-        if value != "off":
-            service_url(f"{label} {path}", value, ("https",), ("http",), SHARE_LOOPBACK)
-            _no_whitespace(label, path, value)
-    elif kind == "collab":
-        service_url(f"{label} {path}", value, ("wss",), ("ws",), LOOPBACK)
-        _no_whitespace(label, path, value)
-    elif kind == "geolens":
-        if value not in ("off", "same-origin"):
-            if not value.startswith(("http://", "https://")):
-                fail(label, path, 'must be "off", "same-origin", or an http(s):// URL')
-            parsed = _urlsplit(f"{label} {path}", value)
-            if parsed.query or parsed.fragment:
-                fail(label, path, "must not include query parameters or a fragment")
-            service_url(f"{label} {path}", value, ("https",), ("http",), LOOPBACK)
-            _no_whitespace(label, path, value)
-    elif kind == "overpass":
-        _no_whitespace(label, path, value)
-        _check_overpass_url(f"{label} {path}", value)
-    return value
-
-
 def validate_policy(doc, label):
     """Validate a policy document strictly; return it normalized (without $schema)."""
-    if not isinstance(doc, dict):
-        fail(label, "", "must contain a JSON object")
-    version = doc.get("version")
-    if type(version) is not int or version != 1:
-        fail(label, "", "version must be the integer 1")
-    for key in doc:
-        if key not in ("$schema", "version", *SECTION_KEYS):
-            fail(label, key, "is not a known key")
-    if "$schema" in doc and not isinstance(doc["$schema"], str):
-        fail(label, "$schema", "must be a string")
-
-    out = {"version": 1}
-    if "capabilities" in doc:
-        value = doc["capabilities"]
-        if not isinstance(value, list):
-            fail(label, "capabilities", "must be a list")
-        capabilities = []
-        for index, item in enumerate(value):
-            if item not in CAPABILITIES:
-                fail(label, f"capabilities[{index}]", "must be one of: " + ", ".join(CAPABILITIES))
-            if item in capabilities:
-                fail(label, f"capabilities[{index}]", "is a duplicate")
-            capabilities.append(item)
-        out["capabilities"] = capabilities
-    for section, kinds in FIELD_KINDS.items():
-        if section not in doc:
-            continue
-        body = doc[section]
-        if not isinstance(body, dict):
-            fail(label, section, "must be an object")
-        for key in body:
-            if key not in kinds:
-                fail(label, f"{section}.{key}", "is not a known key")
-        out[section] = {
-            key: _validate_field(label, f"{section}.{key}", kind, body[key])
-            for key, kind in kinds.items()
-            if key in body
-        }
-    return out
+    try:
+        return _CORE.validate_deployment_policy(doc, label=label, mode="container")
+    except _CORE.PolicyValidationError as error:
+        raise SystemExit(f"ERROR: {error}") from error
 
 
 # --- Building and writing ------------------------------------------------------

@@ -16,6 +16,7 @@ HTTP status codes.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import shutil
@@ -225,12 +226,62 @@ def _write_geojson(target: Path, geojson: dict) -> int:
     return len(gdf)
 
 
+def _read_geoparquet_crs(target: Path) -> tuple[bool, Any]:
+    """Read a GeoParquet file's primary geometry CRS from Parquet footer metadata.
+
+    Avoids loading row groups or geometry columns into memory just to inspect
+    the CRS. Returns ``(True, crs)`` when the CRS was authoritatively determined
+    from the ``geo`` footer metadata (including ``None`` for omitted/null CRS),
+    or ``(False, None)`` when callers should fall back to ``geopandas.read_parquet``.
+    """
+    try:
+        import pyarrow.parquet as pq
+        import pyproj
+    except Exception:  # noqa: BLE001 - fall back when optional deps are absent
+        return False, None
+
+    try:
+        metadata = pq.read_metadata(str(target))
+        raw_geo = (metadata.metadata or {}).get(b"geo")
+        if not raw_geo:
+            return False, None
+        geo_meta = json.loads(raw_geo.decode("utf-8"))
+        if not isinstance(geo_meta, dict):
+            return False, None
+        primary_col = geo_meta.get("primary_column")
+        columns = geo_meta.get("columns")
+        if not isinstance(primary_col, str) or not isinstance(columns, dict):
+            return False, None
+        col_meta = columns.get(primary_col)
+        if not isinstance(col_meta, dict):
+            return False, None
+        if "crs" not in col_meta:
+            # Per the GeoParquet spec, an omitted CRS defaults to OGC:CRS84
+            # (WGS84 lon/lat), so no reprojection from EPSG:4326 is needed.
+            return True, None
+        crs_spec = col_meta["crs"]
+        if crs_spec is None:
+            return True, None
+        if isinstance(crs_spec, (dict, str)):
+            return True, pyproj.CRS.from_user_input(crs_spec)
+        return False, None
+    except Exception:  # noqa: BLE001 - fall back on malformed or non-standard metadata
+        return False, None
+
+
 def _reproject_to_existing_crs(gdf: Any, target: Path, *, is_parquet: bool = False) -> Any:
     """Reproject a WGS84 GeoDataFrame back into ``target``'s stored CRS when non-4326."""
-    gpd = vector_ops._import_geopandas()
-    head = gpd.read_parquet(str(target)) if is_parquet else gpd.read_file(str(target), rows=1)
-    if head.crs is not None and head.crs.to_epsg() != 4326:
-        return gdf.to_crs(head.crs)
+    crs: Any = None
+    if is_parquet:
+        resolved, crs = _read_geoparquet_crs(target)
+        if not resolved:
+            gpd = vector_ops._import_geopandas()
+            crs = gpd.read_parquet(str(target)).crs
+    else:
+        gpd = vector_ops._import_geopandas()
+        crs = gpd.read_file(str(target), rows=1).crs
+    if crs is not None and crs.to_epsg() != 4326:
+        return gdf.to_crs(crs)
     return gdf
 
 
@@ -249,29 +300,48 @@ def _write_geoparquet(target: Path, geojson: dict) -> int:
 
 
 _SHAPEFILE_STALE_INDEXES = (".qix", ".sbn", ".sbx")
-_SHAPEFILE_LOCKS_GUARD = threading.Lock()
 
 
-class _ShapefilePathLock:
-    """Weak-referenceable lock wrapper so idle per-path locks are reclaimed."""
+class _PathLock:
+    """Weak-referenceable re-entrant lock wrapper so idle per-path locks are reclaimed."""
 
     def __init__(self) -> None:
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+
+    def __enter__(self) -> _PathLock:
+        self.lock.acquire()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.lock.release()
 
 
-_SHAPEFILE_PATH_LOCKS: weakref.WeakValueDictionary[Path, _ShapefilePathLock] = (
-    weakref.WeakValueDictionary()
-)
+class _PathLockRegistry:
+    """Weak-referenced per-path lock registry keyed by resolved canonical path."""
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._locks: weakref.WeakValueDictionary[Path, _PathLock] = weakref.WeakValueDictionary()
+
+    def acquire(self, target: Path) -> _PathLock:
+        resolved = target.resolve()
+        with self._guard:
+            holder = self._locks.get(resolved)
+            if holder is None:
+                holder = _PathLock()
+                self._locks[resolved] = holder
+            return holder
+
+    def __len__(self) -> int:
+        with self._guard:
+            return len(self._locks)
 
 
-def _shapefile_path_lock(target: Path) -> _ShapefilePathLock:
-    resolved = target.resolve()
-    with _SHAPEFILE_LOCKS_GUARD:
-        holder = _SHAPEFILE_PATH_LOCKS.get(resolved)
-        if holder is None:
-            holder = _ShapefilePathLock()
-            _SHAPEFILE_PATH_LOCKS[resolved] = holder
-        return holder
+_PATH_LOCKS = _PathLockRegistry()
+
+
+def _shapefile_path_lock(target: Path) -> _PathLock:
+    return _PATH_LOCKS.acquire(target)
 
 
 def _shapefile_flock_path(resolved_target: Path) -> Path:
@@ -592,18 +662,9 @@ def _check_unchanged(target: Path, expected_sha256: str) -> None:
         )
 
 
-_SOURCE_WRITE_LOCKS: dict[str, threading.Lock] = {}
-_SOURCE_WRITE_LOCKS_GUARD = threading.Lock()
-
-
-def _source_write_lock(target: Path) -> threading.Lock:
-    """One lock per resolved path, so a hash check and its write are not interleaved."""
-    key = str(target)
-    with _SOURCE_WRITE_LOCKS_GUARD:
-        lock = _SOURCE_WRITE_LOCKS.get(key)
-        if lock is None:
-            lock = _SOURCE_WRITE_LOCKS[key] = threading.Lock()
-        return lock
+def _source_write_lock(target: Path) -> _PathLock:
+    """One weak-referenced lock per resolved path so hash check and write stay atomic."""
+    return _PATH_LOCKS.acquire(target)
 
 
 def _write_vector_source(request: WriteVectorRequest, target: Path, ext: str) -> dict:

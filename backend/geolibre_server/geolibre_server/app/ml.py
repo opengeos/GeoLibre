@@ -30,6 +30,7 @@ is missing, and the work endpoints return 503.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import shlex
@@ -39,7 +40,8 @@ import subprocess
 import threading
 import time
 import urllib.parse
-from typing import Optional
+import weakref
+from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -65,6 +67,7 @@ _LAUNCH_CMD = os.environ.get("GEOLIBRE_ML_SAMGEO_CMD", "samgeo-api")
 # server imports FastAPI/numpy at startup but loads models lazily on first
 # /segment call, so startup is fast; the budget mainly covers a cold import.
 _HEALTH_TIMEOUT_SECS = 60
+_GET_TIMEOUT_SECS = 30
 _PROXY_TIMEOUT_SECS = 1800  # model inference on large rasters can be slow
 
 # Cap concurrent segmentation proxy requests so a burst of large uploads cannot
@@ -89,6 +92,115 @@ _MAX_SEGMENT_BODY_BYTES = 100 * 1024 * 1024
 # Guards the launch-or-reuse decision for the child process.
 _child_lock = threading.Lock()
 _child: dict = {"proc": None, "url": None}
+
+# Shared HTTP client pools so repeated /ml/status, /ml/models, and /ml/segment/*
+# requests reuse TCP connections instead of opening a fresh client per call.
+# Async clients are partitioned by running event loop (via WeakKeyDictionary) so
+# a client created on one loop is never reused on another (e.g. across tests),
+# and by httpx module identity so monkeypatched test fakes never collide with
+# real httpx clients.
+_http_clients_lock = threading.Lock()
+_sync_client_state: dict[str, Any] = {"httpx": None, "client": None}
+_async_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[Any, Any]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _get_sync_client(httpx: Any) -> Any:
+    """Return a shared sync httpx.Client, or None if *httpx* has no Client class."""
+    client_cls = getattr(httpx, "Client", None)
+    if client_cls is None:
+        return None
+    stale_client = None
+    with _http_clients_lock:
+        current = _sync_client_state["client"]
+        if (
+            current is not None
+            and _sync_client_state["httpx"] is httpx
+            and not getattr(current, "is_closed", False)
+        ):
+            return current
+        stale_client = current
+        new_client = client_cls(timeout=_GET_TIMEOUT_SECS, follow_redirects=False)
+        _sync_client_state["httpx"] = httpx
+        _sync_client_state["client"] = new_client
+    if stale_client is not None:
+        try:
+            stale_client.close()
+        except Exception:  # noqa: BLE001
+            pass
+    return new_client
+
+
+def _get_async_client(httpx: Any) -> Any:
+    """Return a shared httpx.AsyncClient bound to the current running event loop."""
+    loop = asyncio.get_running_loop()
+    with _http_clients_lock:
+        entry = _async_clients.get(loop)
+        if entry is not None:
+            cached_httpx, cached_client = entry
+            if cached_httpx is httpx and not getattr(cached_client, "is_closed", False):
+                return cached_client
+        client = httpx.AsyncClient(timeout=_PROXY_TIMEOUT_SECS, follow_redirects=False)
+        _async_clients[loop] = (httpx, client)
+        return client
+
+
+def _sync_get(httpx: Any, url: str, *, timeout: float) -> Any:
+    """Issue a sync GET using the shared httpx.Client when available."""
+    client = _get_sync_client(httpx)
+    if client is not None:
+        return client.get(url, timeout=timeout)
+    return httpx.get(url, timeout=timeout)
+
+
+def close_http_clients() -> None:
+    """Close the shared sync HTTP client.
+
+    Async clients remain tracked so ``aclose_http_clients()`` can await their
+    teardown during FastAPI lifespan shutdown instead of leaking sockets.
+    """
+    with _http_clients_lock:
+        sync_client = _sync_client_state["client"]
+        _sync_client_state["httpx"] = None
+        _sync_client_state["client"] = None
+    if sync_client is not None:
+        try:
+            sync_client.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def aclose_http_clients() -> None:
+    """Asynchronously close all pooled async and sync ML HTTP clients."""
+    with _http_clients_lock:
+        sync_client = _sync_client_state["client"]
+        _sync_client_state["httpx"] = None
+        _sync_client_state["client"] = None
+        async_entries = list(_async_clients.items())
+        _async_clients.clear()
+    if sync_client is not None:
+        try:
+            sync_client.close()
+        except Exception:  # noqa: BLE001
+            pass
+    # Uvicorn runs a single event loop in production; only clients bound to the
+    # active loop can be awaited here, and any foreign test loops are cleared.
+    current_loop = asyncio.get_running_loop()
+    for loop, (_mod, client) in async_entries:
+        aclose = getattr(client, "aclose", None)
+        if aclose is not None and loop is current_loop and not getattr(client, "is_closed", False):
+            try:
+                await aclose()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def reset_http_clients() -> None:
+    """Reset pooled HTTP clients (intended for tests)."""
+    close_http_clients()
+    with _http_clients_lock:
+        _async_clients.clear()
 
 
 def _require_httpx():
@@ -145,7 +257,7 @@ def _is_healthy(base_url: str, timeout: float = 3.0) -> bool:
     """Return True if a samgeo-api server answers /health at ``base_url``."""
     try:
         httpx = _require_httpx()
-        resp = httpx.get(f"{base_url}/health", timeout=timeout)
+        resp = _sync_get(httpx, f"{base_url}/health", timeout=timeout)
         return resp.status_code == 200 and resp.json().get("status") == "ok"
     except RuntimeBootstrapError:
         # The `ml` extra (httpx) is missing: report "not reachable" rather than
@@ -278,7 +390,7 @@ def _forget_child(proc) -> None:
 
 
 def stop_child_server() -> None:
-    """Terminate a launched samgeo-api child process, if any.
+    """Terminate a launched samgeo-api child process and close pooled sync HTTP clients.
 
     Called from the sidecar's /shutdown handler so the model server does not
     outlive the sidecar.
@@ -288,6 +400,7 @@ def stop_child_server() -> None:
         _child["proc"] = None
         _child["url"] = None
     _terminate_process(proc)
+    close_http_clients()
 
 
 @router.get("/status")
@@ -315,8 +428,8 @@ def ml_status():
     if base and _is_healthy(base):
         try:
             httpx = _require_httpx()
-            version = httpx.get(f"{base}/health", timeout=5).json().get("version")
-            models = httpx.get(f"{base}/models", timeout=5).json().get("models", {})
+            version = _sync_get(httpx, f"{base}/health", timeout=5).json().get("version")
+            models = _sync_get(httpx, f"{base}/models", timeout=5).json().get("models", {})
         except Exception:  # noqa: BLE001
             version, models = None, {}
         payload.update(
@@ -368,8 +481,8 @@ async def _forward_get(path: str):
     httpx = _require_httpx()
     base = await _resolve_base()
     try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.get(f"{base}{path}")
+        client = _get_async_client(httpx)
+        resp = await client.get(f"{base}{path}", timeout=_GET_TIMEOUT_SECS)
     except httpx.HTTPError as exc:
         logger.warning(
             "samgeo-api GET %s failed: %s",
@@ -449,8 +562,13 @@ async def _forward_segment(request: Request, path: str) -> Response:
                     yield chunk
 
         try:
-            async with httpx.AsyncClient(timeout=_PROXY_TIMEOUT_SECS) as client:
-                resp = await client.post(f"{base}{path}", content=_body_iter(), headers=headers)
+            client = _get_async_client(httpx)
+            resp = await client.post(
+                f"{base}{path}",
+                content=_body_iter(),
+                headers=headers,
+                timeout=_PROXY_TIMEOUT_SECS,
+            )
         except httpx.HTTPError as exc:
             logger.warning(
                 "samgeo-api POST %s failed: %s",
