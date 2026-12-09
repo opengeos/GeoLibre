@@ -147,8 +147,9 @@ export function useAddDataDialogState(viewer: boolean): AddDataDialogState {
           const groupById = new Map(state.layerGroups.map((group) => [group.id, group]));
           // Whether the layer's group already hangs from the target: a city model nests its
           // own group there, and its layers must stay in it. Any other layer moves in.
-          const inTarget = (groupId: string | undefined) => {
+          const inTarget = (start: string | undefined) => {
             const seen = new Set<string>();
+            let groupId = start;
             while (groupId && !seen.has(groupId)) {
               if (groupId === addDataTargetGroupId) return true;
               seen.add(groupId);
