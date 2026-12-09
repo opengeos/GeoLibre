@@ -749,9 +749,15 @@ function drawableMaterial(
   return { color, targets };
 }
 
-/** The image a `ParameterizedTexture` draws; undefined when it draws nothing. */
+/**
+ * The image a `ParameterizedTexture` draws; undefined when it draws nothing: a
+ * back-face texture, one without an image, or one whose coordinates are only
+ * generated (`TexCoordGen`), which isn't read.
+ */
 function drawableImage(element: Element): string | undefined {
-  return isBackOnly(element) ? undefined : childText(element, "imageURI") || undefined;
+  const generated = findElement(element, "TexCoordGen") && !findElement(element, "TexCoordList");
+  if (isBackOnly(element) || generated) return undefined;
+  return childText(element, "imageURI") || undefined;
 }
 
 /** Whether surface data draws something: a theme without any is no choice. */
@@ -815,8 +821,9 @@ function readTexCoordList(
 }
 
 /**
- * The images and textured rings of a theme's `ParameterizedTexture`s, the first
- * theme by default. Every image of that theme is kept, whether or not a ring takes it.
+ * The images and textured rings of a theme's `ParameterizedTexture`s: the chosen
+ * theme, else the first one that draws. Every image of that theme is kept, whether
+ * or not a ring takes it.
  * A texture for back faces only is left out, as are generated coordinates
  * (`TexCoordGen`) and georeferenced textures.
  */

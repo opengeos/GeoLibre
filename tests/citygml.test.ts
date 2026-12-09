@@ -389,6 +389,15 @@ describe("parseCityGml", () => {
     // The default skips a first theme that draws nothing.
     const skipped = parseCityGml(model(BUILDING + back + material("summer", "1 0 0", "roof")));
     assert.deepEqual(skipped.objects[0].geometries[0].faces[0].color, [255, 0, 0, 255]);
+    // Nor is a texture whose coordinates are generated.
+    const generated = `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>gen</app:theme>
+      <app:surfaceDataMember><app:ParameterizedTexture><app:imageURI>a.png</app:imageURI>
+      <app:target uri="#roof"><app:TexCoordGen/></app:target></app:ParameterizedTexture>
+      </app:surfaceDataMember></app:Appearance></app:appearanceMember>`;
+    assert.equal(
+      parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof") + generated)).themes,
+      undefined,
+    );
     // One theme is not a choice.
     assert.equal(
       parseCityGml(model(BUILDING + material("summer", "1 0 0", "roof"))).themes,
