@@ -680,9 +680,9 @@ function placeInstances(reading: Reading): void {
 }
 
 /**
- * The surface data (`X3DMaterial`, `ParameterizedTexture`) of the document's
- * appearances, by theme, in document order. A member written as a link to one
- * defined elsewhere counts under the theme that links it.
+ * The surface data elements of the document's appearances, by theme, in document
+ * order; the readers keep the `X3DMaterial`s and `ParameterizedTexture`s. A member
+ * written as a link to one defined elsewhere counts under the theme that links it.
  */
 function surfaceData(root: Element, byId: ReadonlyMap<string, Element>): Map<string, Element[]> {
   const found = new Map<string, Element[]>();
