@@ -506,8 +506,9 @@ export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps
             value={crsEpsgText}
             onChange={(text) => {
               const code = parseEpsgCodeInput(text);
-              // Web Mercator is the default map, not a custom code: choosing it
-              // (it is one search away in the explorer) returns to the default.
+              // Web Mercator is the default map, not a custom code. A complete code typed or
+              // chosen returns to the default and hides this box: keeping it would send the
+              // code to the resolver below, which reports it as unknown.
               if (code !== null && normalizeMapCrs(`EPSG:${code}`) === undefined) {
                 setCustomCrs(false);
                 setCrsEpsgText("");
