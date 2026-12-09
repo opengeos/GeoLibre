@@ -2,15 +2,24 @@ import { useAppStore } from "@geolibre/core";
 import type { SourceSpec, TimeSliderConfig, TimeSliderState } from "maplibre-gl-time-slider";
 import type { GeoLibreAppAPI, GeoLibreTimelineState } from "./types";
 import { TIME_SLIDER_PLUGIN_ID } from "./plugin-ids";
-import type { TimeBinding } from "./time-slider-binding";
-import { isSelectorTimeBinding, type SelectorTimeBinding } from "./temporal-layers";
+import { pickGranularity, type TimeBinding, type TimeGranularity } from "./time-slider-binding";
+import {
+  isSelectorTimeBinding,
+  offerGranularity,
+  TIME_GRANULARITIES,
+  type SelectorTimeBinding,
+} from "./temporal-layers";
 
 type TimeSliderModule = typeof import("./plugins/maplibre-time-slider");
 type TimeSliderRuntime = Pick<
   TimeSliderModule,
   "getActiveTimeSliderControl" | "applyTimeSliderConfig"
 > &
-  Partial<Pick<TimeSliderModule, "getMountedTimeSliderControl">>;
+  Partial<Pick<TimeSliderModule, "getMountedTimeSliderControl">> & {
+    /** Re-derives the dock range from the bound layers (after an override is released). */
+    reconcileTimelineRange?: (control: NonNullable<TimeSliderRuntimeControl>) => void;
+  };
+type TimeSliderRuntimeControl = ReturnType<TimeSliderRuntime["getActiveTimeSliderControl"]>;
 let runtime: TimeSliderRuntime | undefined;
 
 /** Publish the live dock helpers after either a catalog or SDK import. */
@@ -89,6 +98,154 @@ export function setTimelinePlaying(playing: boolean): boolean {
     if (playing) control.play();
     else control.pause();
   }
+  return true;
+}
+
+const GRANULARITY_UNITS: readonly TimeGranularity[] = [
+  "second",
+  "minute",
+  "hour",
+  "day",
+  "month",
+  "year",
+];
+
+const isGranularity = (value: unknown): value is TimeGranularity =>
+  GRANULARITY_UNITS.includes(value as TimeGranularity);
+
+// Not `instanceof`, which rejects a Date from another realm (an iframe).
+const isValidDate = (value: unknown): value is Date =>
+  Object.prototype.toString.call(value) === "[object Date]" &&
+  !Number.isNaN((value as Date).getTime());
+
+// A range a plugin set with setTimelineRange, held until released. While it is
+// held the dock's own range reconciliation (from bound layers, selectors and
+// time-overlay frames) leaves the range alone. `snapshot` is the range the dock
+// had before the first override, put back on release.
+interface TimelineRangeOverride {
+  ownerPluginId: string | undefined;
+  control: NonNullable<TimeSliderRuntimeControl>;
+  snapshot: {
+    start: string;
+    end: string | undefined;
+    interval: number | undefined;
+    granularity: TimeGranularity;
+    granularities: TimeGranularity[];
+  };
+}
+let rangeOverride: TimelineRangeOverride | null = null;
+
+/** Whether a plugin currently holds the dock's range (see {@link setTimelineRange}). */
+export function hasTimelineRangeOverride(): boolean {
+  return rangeOverride !== null;
+}
+
+/**
+ * Forgets a held range without touching the dock. Called by the Time Slider
+ * plugin when the control it belongs to is attached or torn down, so a range set
+ * for one control never leaks onto the next (a project load, or reactivation).
+ */
+export function resetTimelineRangeOverride(): void {
+  rangeOverride = null;
+}
+
+/** Options of {@link setTimelineRange}, as the plugin API declares them. */
+export interface TimelineRangeRequest {
+  start: Date;
+  end: Date;
+  granularity?: string;
+  interval?: number;
+}
+
+/**
+ * Sets the Time Slider's range, and optionally its step. The range is held
+ * against the dock's own reconciliation from bound layers until
+ * {@link clearTimelineRange} or the owning plugin deactivates. Never opens the
+ * dock. When `granularity` is omitted it is derived from the span with
+ * `pickGranularity`.
+ *
+ * @param range - The new range, step unit and step size.
+ * @param ownerPluginId - The plugin the range belongs to, injected by the
+ *   plugin manager so it can be released on deactivation.
+ * @returns False, changing nothing, when the dock is not open or the request is
+ *   invalid (bad dates, `start` not before `end`, unknown unit, `interval` not a
+ *   positive integer).
+ */
+export function setTimelineRange(range: TimelineRangeRequest, ownerPluginId?: string): boolean {
+  const control = getTimelineControl();
+  if (!control || !range || !isValidDate(range.start) || !isValidDate(range.end)) return false;
+  const start = range.start.getTime();
+  const end = range.end.getTime();
+  if (start >= end) return false;
+  const granularity = range.granularity ?? pickGranularity(end - start);
+  if (!isGranularity(granularity)) return false;
+  const { interval } = range;
+  if (interval !== undefined && !(Number.isInteger(interval) && interval > 0)) return false;
+  if (!rangeOverride || rangeOverride.control !== control) {
+    const config = control.getConfig();
+    rangeOverride = {
+      ownerPluginId,
+      control,
+      snapshot: {
+        start: config.startDate,
+        end: config.endDate,
+        interval: config.interval,
+        granularity: config.granularity,
+        granularities: [...(config.granularities ?? TIME_GRANULARITIES)],
+      },
+    };
+  } else {
+    // A later call (from any plugin) takes over a held range.
+    rangeOverride.ownerPluginId = ownerPluginId;
+  }
+  // Set before the control changes, so the `statechange` it fires does not
+  // reconcile the range back from the bound layers.
+  control.setGranularities(offerGranularity(control.getConfig().granularities ?? TIME_GRANULARITIES, granularity));
+  control.setRange(new Date(start), new Date(end), interval, granularity);
+  return true;
+}
+
+/**
+ * Releases a range held by {@link setTimelineRange}: the range the dock had
+ * before is put back, then re-derived from the bound layers (when there are
+ * any). Never opens the dock.
+ *
+ * @param ownerPluginId - The calling plugin. A range another plugin holds is
+ *   left alone; omitted for a host-side release of any range.
+ * @returns True when a range held for the caller was released.
+ */
+export function clearTimelineRange(ownerPluginId?: string): boolean {
+  const held = rangeOverride;
+  if (!held || (ownerPluginId !== undefined && held.ownerPluginId !== ownerPluginId)) return false;
+  rangeOverride = null;
+  // The dock that held it may be gone (closed, or replaced by a project load).
+  if (getTimelineControl() !== held.control) return true;
+  const { snapshot } = held;
+  held.control.setGranularities(snapshot.granularities);
+  held.control.setRange(snapshot.start, snapshot.end, snapshot.interval, snapshot.granularity);
+  runtime?.reconcileTimelineRange?.(held.control);
+  return true;
+}
+
+/** Releases the range a plugin holds, when it deactivates. */
+export function releaseTimelineRangeByOwner(ownerPluginId: string): void {
+  clearTimelineRange(ownerPluginId);
+}
+
+/**
+ * Changes the Time Slider's step unit, offering it if the dock does not yet.
+ * Like a click on the dock's own unit pills it is not held: a later change to
+ * the bound layers may reset it, unless a range is held by
+ * {@link setTimelineRange}. Never opens the dock.
+ *
+ * @param granularity - "second", "minute", "hour", "day", "month" or "year".
+ * @returns False when the dock is not open or the unit is unknown.
+ */
+export function setTimelineGranularity(granularity: string): boolean {
+  const control = getTimelineControl();
+  if (!control || !isGranularity(granularity)) return false;
+  control.setGranularities(offerGranularity(control.getConfig().granularities ?? TIME_GRANULARITIES, granularity));
+  control.setGranularity(granularity);
   return true;
 }
 

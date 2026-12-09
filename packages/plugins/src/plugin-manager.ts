@@ -8,7 +8,7 @@ import {
   getAssistantToolOwnerScope,
   unregisterAssistantToolsByOwner,
 } from "./assistant-tool-registry";
-import { unsubscribeTimelineByOwner } from "./time-slider-state";
+import { releaseTimelineRangeByOwner, unsubscribeTimelineByOwner } from "./time-slider-state";
 import { unregisterFileHandlersByOwner } from "./file-handler-registry";
 import { releasePluginDeckLayers } from "./plugin-deck-layer-release";
 import { unregisterFloatingPanelsByOwner } from "./floating-panel-registry";
@@ -49,6 +49,7 @@ function releaseOwnedRegistrations(id: string): void {
   unregisterRightPanelsByOwner(id);
   unregisterFloatingPanelsByOwner(id);
   unsubscribeTimelineByOwner(id);
+  releaseTimelineRangeByOwner(id);
   releasePluginDeckLayers(id);
 }
 
@@ -1065,6 +1066,9 @@ function scopeAppToPlugin(
     !app.onTimelineChange &&
     !app.setTimelineTime &&
     !app.setTimelinePlaying &&
+    !app.setTimelineRange &&
+    !app.clearTimelineRange &&
+    !app.setTimelineGranularity &&
     !app.setDeckLayers &&
     !app.registerMapProtocol
   )
@@ -1105,6 +1109,25 @@ function scopeAppToPlugin(
   if (app.setTimelinePlaying) {
     const setPlaying = app.setTimelinePlaying;
     scoped.setTimelinePlaying = (playing) => (isLive?.() === false ? false : setPlaying(playing));
+  }
+  if (app.setTimelineRange) {
+    // Same host-side owner injection as onTimelineChange: the host holds the
+    // range for this plugin and releases it when the plugin deactivates.
+    const setRange = app.setTimelineRange as (
+      range: Parameters<NonNullable<GeoLibreAppAPI["setTimelineRange"]>>[0],
+      ownerPluginId: string,
+    ) => boolean;
+    scoped.setTimelineRange = (range) =>
+      isLive?.() === false ? false : setRange(range, pluginId);
+  }
+  if (app.clearTimelineRange) {
+    const clearRange = app.clearTimelineRange as (ownerPluginId: string) => boolean;
+    scoped.clearTimelineRange = () => (isLive?.() === false ? false : clearRange(pluginId));
+  }
+  if (app.setTimelineGranularity) {
+    const setUnit = app.setTimelineGranularity;
+    scoped.setTimelineGranularity = (granularity) =>
+      isLive?.() === false ? false : setUnit(granularity);
   }
   if (app.onTimelineChange) {
     // Same host-side owner injection as registerToolbarMenu, so the host can

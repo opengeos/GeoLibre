@@ -3,6 +3,28 @@ import { parseTimeValue, pickGranularity, type TimeGranularity } from "./time-sl
 export const TIME_GRANULARITIES: readonly TimeGranularity[] = ["hour", "day", "month", "year"];
 
 /**
+ * The units the dock should offer so that stepping by `unit` works: the control
+ * snaps back to its first listed unit when the active one is not offered, so the
+ * unit the data needs is added to `base`. A sub-hour unit also brings the next
+ * coarser sub-hour unit and `hour`, so the user can zoom out again. Units
+ * already in `base` keep their place; a copy of `base` is returned when it
+ * already offers `unit`.
+ *
+ * @param base - The units currently offered.
+ * @param unit - The stepping unit that must be offered.
+ * @returns The units to offer.
+ */
+export function offerGranularity(
+  base: readonly TimeGranularity[],
+  unit: TimeGranularity,
+): TimeGranularity[] {
+  if (base.includes(unit)) return [...base];
+  const extra: TimeGranularity[] =
+    unit === "second" ? ["second", "minute", "hour"] : unit === "minute" ? ["minute", "hour"] : [unit];
+  return [...extra.filter((item) => !base.includes(item)), ...base];
+}
+
+/**
  * Every unit the time slider understands, finest first. {@link TIME_GRANULARITIES}
  * is only the default pill set; explicit display units (and their intersection
  * across bindings) may also use the sub-hour units.

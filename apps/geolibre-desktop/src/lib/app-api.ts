@@ -182,6 +182,13 @@ export interface AppApiHost extends Pick<
   onTimelineChange: NonNullable<GeoLibrePlugins.GeoLibreAppAPI["onTimelineChange"]>;
   setTimelineTime: NonNullable<GeoLibrePlugins.GeoLibreAppAPI["setTimelineTime"]>;
   setTimelinePlaying: NonNullable<GeoLibrePlugins.GeoLibreAppAPI["setTimelinePlaying"]>;
+  /** Take the owner plugin id as a trailing argument, which the plugin manager's scope injects. */
+  setTimelineRange: (
+    range: Parameters<NonNullable<GeoLibrePlugins.GeoLibreAppAPI["setTimelineRange"]>>[0],
+    ownerPluginId?: string,
+  ) => boolean;
+  clearTimelineRange: (ownerPluginId?: string) => boolean;
+  setTimelineGranularity: NonNullable<GeoLibrePlugins.GeoLibreAppAPI["setTimelineGranularity"]>;
   /**
    * Sets one plugin's layers on the shared interleaved deck.gl overlay (see
    * `plugins/shared-deck-overlay`), creating the overlay through `app` on first use.
@@ -684,6 +691,9 @@ export function createAppAPI(
     onTimelineChange: host.onTimelineChange,
     setTimelineTime: host.setTimelineTime,
     setTimelinePlaying: host.setTimelinePlaying,
+    setTimelineRange: host.setTimelineRange,
+    clearTimelineRange: host.clearTimelineRange,
+    setTimelineGranularity: host.setTimelineGranularity,
     // The host's concrete impl takes the owner id as a trailing argument, which
     // the plugin manager's per-plugin scope injects (see scopeAppToPlugin).
     setDeckLayers: ((layers, ownerPluginId?: string) => {

@@ -1550,9 +1550,29 @@ app.setTimelineTime?.(new Date("2026-03-01T08:30:00Z"));
 
 // Play or pause. Returns false when the dock is not open.
 app.setTimelinePlaying?.(true);
+
+// Set the range, for example to step sub-hour data by the minute. `granularity`
+// ("second" | "minute" | "hour" | "day" | "month" | "year") and `interval` (a
+// positive integer number of units per step) are optional; without a
+// granularity the unit is derived from the span.
+app.setTimelineRange?.({
+  start: new Date("2026-03-01T08:00:00Z"),
+  end: new Date("2026-03-01T09:00:00Z"),
+  granularity: "minute",
+});
+
+// Change only the step unit. The dock offers the unit if it does not yet.
+app.setTimelineGranularity?.("second");
+
+// Give the range back (see "A range you set is held" below).
+app.clearTimelineRange?.();
 ```
 
-All dates are plain `Date` copies, and `granularity` is a string, so the dock control's own types are not part of the API. A subscription follows the dock across a project load, which replaces the control; whenever the dock opens or is replaced while you are subscribed, your listener is called once with its state. Closing the dock does not call it. A listener may move the timeline, but must not keep moving it on every call: after 1000 nested changes in one pass the rest are dropped with a warning. The subscription is dropped when your plugin deactivates (call the returned function earlier if you are done). After deactivation, `setTimelineTime` and `setTimelinePlaying` return false and change nothing. Typed optional for forward-compatibility; call everything with optional chaining. With a regular range, the Time Slider steps by second, minute, hour, day, month or year, so the marker lands on those steps. With an explicit date list, it steps between those dates, and the gaps can be irregular. Each step keeps its exact timestamp.
+All dates are plain `Date` copies, and `granularity` is a string, so the dock control's own types are not part of the API. A subscription follows the dock across a project load, which replaces the control; whenever the dock opens or is replaced while you are subscribed, your listener is called once with its state. Closing the dock does not call it. A listener may move the timeline, but must not keep moving it on every call: after 1000 nested changes in one pass the rest are dropped with a warning. The subscription is dropped when your plugin deactivates (call the returned function earlier if you are done). After deactivation, `setTimelineTime`, `setTimelinePlaying`, `setTimelineRange`, `setTimelineGranularity` and `clearTimelineRange` return false and change nothing. Typed optional for forward-compatibility; call everything with optional chaining. With a regular range, the Time Slider steps by second, minute, hour, day, month or year, so the marker lands on those steps. With an explicit date list, it steps between those dates, and the gaps can be irregular. Each step keeps its exact timestamp.
+
+**Step units.** When the range comes from the data (bound layers, data cubes, KML frames, `registerTemporalLayer`), the dock picks the step from the span: `second` below 5 minutes, `minute` below 2 hours, `hour` up to 2 days, `day` up to 120 days, `month` up to 3 years, `year` beyond (a single instant keeps `hour`). That keeps the track at a few hundred steps at most. The unit it needs is added to the dock's unit pills, and a sub-hour unit also adds the coarser sub-hour units and `hour` so the user can zoom out. The default pills (year, month, day) are unchanged.
+
+**A range you set is held.** `setTimelineRange` returns true once the dock has the new range, and fires `onTimelineChange` like any other change. It returns false, changing nothing, when the dock is not open, when your plugin is no longer active, or when the request is invalid (a date that is not valid, `start` not before `end`, an unknown unit, an `interval` that is not a positive integer). While the range is held, the dock does not recompute it from bound layers, data cubes or time-overlay frames, so layers that come and go do not undo it. It is released when you call `clearTimelineRange`, when another plugin calls `setTimelineRange` (the last caller holds it), or when your plugin deactivates. On release the dock gets the range it had before your first call back, then derives it from the bound layers again if there are any. A range held for a dock that is then closed or replaced (a project load) is dropped without being restored. `clearTimelineRange` returns true when a range held for your plugin was released. `setTimelineGranularity` is lighter: like a click on the dock's own unit pills it is not held, so a later change to the bound layers may reset the unit, unless a range is held.
 
 ## Activating and deactivating other plugins
 

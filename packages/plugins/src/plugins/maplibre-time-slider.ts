@@ -4,6 +4,8 @@ import {
   rehydrateTimeSliderSources as rehydrateSources,
   provideTimeSliderRuntime,
   syncTimelineControl,
+  hasTimelineRangeOverride,
+  resetTimelineRangeOverride,
 } from "../time-slider-state";
 export {
   TIME_SLIDER_SOURCE_KIND,
@@ -38,6 +40,7 @@ import {
   getTemporalLayerAdapter,
   isSelectorTimeBinding,
   nearestTimeIndex,
+  offerGranularity,
   resolveSelectorDisplayUnits,
   subscribeTemporalLayers,
   TIME_GRANULARITIES,
@@ -1276,7 +1279,11 @@ function reconcileBoundLayers(control: TimeSliderControl): void {
   const selectors = getSelectorLayers();
   const bound = getBoundLayers();
   const frames = getTimeOverlayFrames();
-  if (bound.length > 0 || selectors.length > 0 || frames.length > 0) {
+  if (hasTimelineRangeOverride()) {
+    // A plugin set the range (setTimelineRange) and holds it: leave the range,
+    // the stepping unit and the captured pre-binding range alone. They are
+    // reconciled once the override is released.
+  } else if (bound.length > 0 || selectors.length > 0 || frames.length > 0) {
     let min = Number.POSITIVE_INFINITY;
     let max = Number.NEGATIVE_INFINITY;
     let granularity: TimeGranularity =
@@ -1340,9 +1347,7 @@ function reconcileBoundLayers(control: TimeSliderControl): void {
       control.setGranularities(
         orderedDisplayUnits
           ? orderedDisplayUnits
-          : baseGranularities.includes(granularity)
-            ? baseGranularities
-            : [granularity, ...baseGranularities],
+          : offerGranularity(baseGranularities, granularity),
       );
     }
   } else {
@@ -1395,6 +1400,7 @@ function attachBindingSync(control: TimeSliderControl): () => void {
   clearBoundFilterSchedule();
   lastBoundRangeKey = null;
   preBindingRange = null;
+  resetTimelineRangeOverride();
   activeTimeWindow = null;
   lastSliderDateMs = new Date(control.getConfig().currentDate).getTime();
   if (!Number.isFinite(lastSliderDateMs)) lastSliderDateMs = null;
@@ -1475,6 +1481,7 @@ function attachBindingSync(control: TimeSliderControl): () => void {
     appliedFilterKeys.clear();
     lastBoundRangeKey = null;
     preBindingRange = null;
+    resetTimelineRangeOverride();
     activeTimeWindow = null;
     lastSliderDateMs = null;
     syncingControlDateFromWindow = false;
@@ -2239,4 +2246,5 @@ provideTimeSliderRuntime({
   getActiveTimeSliderControl,
   getMountedTimeSliderControl,
   applyTimeSliderConfig,
+  reconcileTimelineRange: reconcileBoundLayers,
 });
