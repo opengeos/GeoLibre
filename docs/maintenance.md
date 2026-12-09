@@ -1237,6 +1237,11 @@ and the document records that version. `--source <file>` reads another
   systems of EPSG and ESRI. A system the package does not list is not in the
   explorer (for example ESRI:54099, Spilhaus, is absent from `terrio-crs`
   0.3.2).
+- **Known data error:** `terrio-crs` 0.3.2 gives ESRI:102404 (UTM zone 4N, CORS96)
+  the area of use of zone 3N, so the "covers this point" filter misses it in
+  162°W-156°W ([opengeos/terrio#1593](https://github.com/opengeos/terrio/issues/1593)).
+  The file is not patched by hand: bump the package when that is fixed and
+  remove this note.
 - **`tests/crs-registry.test.ts`** pins a few well-known systems and the
   invariants the explorer relies on (unique ids, sane boxes, a method for every
   projected EPSG system), so a refresh that breaks one fails there.
