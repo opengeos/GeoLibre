@@ -2855,7 +2855,7 @@ def build_server(workspace: Workspace) -> MCPServer:
                 model_id=model_id,
                 overwrite=overwrite,
             )
-        return _summarize(file, project, model=model)
+        return _summarize(file, project, model=_project.redact_model(model))
 
     @tool()
     def remove_model(path: str, model: str | int) -> dict[str, Any]:
@@ -2946,7 +2946,7 @@ def build_server(workspace: Workspace) -> MCPServer:
                 max_date=max_date,
                 overwrite=overwrite,
             )
-        return _summarize(file, project, appParameter=param)
+        return _summarize(file, project, appParameter=_project.redact_app_parameter(param))
 
     @tool()
     def set_app_parameters(

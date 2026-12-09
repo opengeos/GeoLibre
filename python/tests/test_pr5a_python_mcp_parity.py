@@ -396,7 +396,8 @@ def test_atomic_writes_protect_export_html_live_to_image_and_render(
     assert res_png["bytes"] == len(fake_png)
     assert png_file.read_bytes() == fake_png
 
-    # Newly created atomic exports inherit umask-default mode (matching Path.write_bytes).
+    # Newly created atomic exports inherit umask-default mode (matching Path.write_bytes),
+    # while newly created project files keep owner-only 0o600 permissions.
     if os.name == "posix":
         ref_file = tmp_path / "reference.bin"
         ref_file.write_bytes(b"ref")
@@ -404,6 +405,9 @@ def test_atomic_writes_protect_export_html_live_to_image_and_render(
         fresh_html = tmp_path / "fresh.html"
         _call(server, "export_html", path=sample_project, out_path="fresh.html")
         assert stat.S_IMODE(fresh_html.stat().st_mode) == expected_mode
+        fresh_proj = tmp_path / "private_project.geolibre.json"
+        _call(server, "create_project", path="private_project.geolibre.json", name="Private")
+        assert stat.S_IMODE(fresh_proj.stat().st_mode) == 0o600
 
 
 # =============================================================================
@@ -872,6 +876,33 @@ def test_model_builder_builders_authoring_map_and_mcp(
     )
     assert replaced["model"]["name"] == "Buffer Pipeline v2"
 
+    # MCP add_model redacts credentials in its returned model payload while keeping
+    # the persisted project lossless; export_html / redact_credentials scrubs them too.
+    secret_model_res = _call(
+        server,
+        "add_model",
+        path=sample_project,
+        name="Secret Step",
+        model_id="m-sec",
+        steps=[
+            {
+                "toolId": "fetch",
+                "parameters": {
+                    "url": "https://example.com/s?token=MCPMODELSECRET",
+                    "apiKey": "MCPKEY",
+                },
+            }
+        ],
+    )
+    assert "MCPMODELSECRET" not in json.dumps(secret_model_res["model"])
+    assert "MCPKEY" not in json.dumps(secret_model_res["model"])
+    assert "MCPMODELSECRET" in (tmp_path / sample_project).read_text(encoding="utf-8")
+    _call(server, "export_html", path=sample_project, out_path="redacted_model.html")
+    exported_html = (tmp_path / "redacted_model.html").read_text(encoding="utf-8")
+    assert "MCPMODELSECRET" not in exported_html
+    assert "MCPKEY" not in exported_html
+    _call(server, "remove_model", path=sample_project, model="m-sec")
+
     listed = _call(server, "list_models", path=sample_project)
     assert len(listed["models"]) == 1
     assert listed["models"][0]["id"] == "m-buf"
@@ -1250,6 +1281,25 @@ def test_extra_edge_cases_for_network_streaming_models_and_app_params() -> None:
     assert "SUPERSECRET" not in json.dumps(authoring.model_summary(secret_proj))
     assert "KEY123" not in json.dumps(authoring.model_summary(secret_proj))
     assert "GRAPHSECRET" not in json.dumps(authoring.describe_project(secret_proj))
+
+    # redact_credentials sweeps both models and appParameters (including select options/URLs).
+    authoring.add_app_parameter(
+        secret_proj,
+        "endpoint",
+        "select",
+        options=["https://example.com/a?token=PARAMSECRET"],
+        description="Endpoint https://user:pw@example.com/api?api_key=DESCSECRET",
+    )
+    assert "PARAMSECRET" in json.dumps(secret_proj["appParameters"])
+    assert "PARAMSECRET" not in json.dumps(authoring.app_parameter_summary(secret_proj))
+    assert "DESCSECRET" not in json.dumps(authoring.app_parameter_summary(secret_proj))
+    redacted_proj = _project.redact_credentials(secret_proj)
+    redacted_dump = json.dumps(redacted_proj)
+    assert "SUPERSECRET" not in redacted_dump
+    assert "KEY123" not in redacted_dump
+    assert "GRAPHSECRET" not in redacted_dump
+    assert "PARAMSECRET" not in redacted_dump
+    assert "DESCSECRET" not in redacted_dump
 
     # date-range normalizes descending endpoints chronologically (including TZ offsets).
     rev_dates = _project.app_parameter("rev", "date-range", value=["2025-12-31", "2025-01-01"])

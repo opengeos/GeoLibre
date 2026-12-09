@@ -194,12 +194,14 @@ def write_bytes_atomic(
     payload: bytes,
     *,
     before_replace: Callable[[], None] | None = None,
+    mode: int = 0o666,
 ) -> Path:
     """Atomically write raw bytes to ``path`` via a sibling temp file and ``os.replace``.
 
-    Parent directories are created. Newly created files receive the process's
-    default umask permissions (matching ``Path.write_bytes``), while replacing
-    an existing file preserves its mode. If an error occurs before replacement
+    Parent directories are created. Newly created files use ``mode`` masked by
+    the process umask (default ``0o666``, matching ``Path.write_bytes``; pass
+    ``0o600`` for owner-only files such as saved projects), while replacing an
+    existing file preserves its mode. If an error occurs before replacement
     completes, the temporary file is unlinked and any existing destination file
     is left intact.
     """
@@ -211,7 +213,7 @@ def write_bytes_atomic(
     for _ in range(32):
         candidate = file.parent / f".{file.name}.{secrets.token_hex(8)}.tmp"
         try:
-            fd = os.open(candidate, flags, 0o666)
+            fd = os.open(candidate, flags, mode)
             temporary = candidate
             break
         except FileExistsError:
@@ -244,9 +246,10 @@ def save_project_bytes(
     """Atomically write serialized UTF-8 LF-only project bytes to disk.
 
     Always writes LF line endings (binary mode) so project files produce
-    identical SHA-256 ``projectVersion`` fingerprints across platforms.
+    identical SHA-256 ``projectVersion`` fingerprints across platforms. Newly
+    created project files default to owner-only ``0o600`` permissions.
     """
-    return write_bytes_atomic(path, payload, before_replace=before_replace)
+    return write_bytes_atomic(path, payload, before_replace=before_replace, mode=0o600)
 
 
 def save_project(path: str | Path, project: dict[str, Any]) -> Path:
@@ -3073,31 +3076,13 @@ def _resolve_model_graph_layer_refs(project: dict[str, Any], graph: dict[str, An
     _walk(graph)
 
 
-def _redact_model_graph_summary(graph: dict[str, Any]) -> None:
-    """Scrub credentials from every node's ``parameters`` in a detached model graph."""
-    for node in graph.get("nodes") or ():
-        if not isinstance(node, dict):
-            continue
-        if "parameters" in node:
-            node["parameters"] = _project.redact_layer_field(node["parameters"])
-        body = node.get("body")
-        if isinstance(body, dict):
-            _redact_model_graph_summary(body)
-
-
 def model_summary(project: dict[str, Any]) -> list[dict[str, Any]]:
     """Return a detached, credential-redacted list of saved Model Builder models."""
-    models = copy.deepcopy(
-        [model for model in project.get("models") or [] if isinstance(model, dict)]
-    )
-    for model in models:
-        for step in model.get("steps") or ():
-            if isinstance(step, dict) and "parameters" in step:
-                step["parameters"] = _project.redact_layer_field(step["parameters"])
-        graph = model.get("graph")
-        if isinstance(graph, dict):
-            _redact_model_graph_summary(graph)
-    return models
+    return [
+        _project.redact_model(model)
+        for model in project.get("models") or []
+        if isinstance(model, dict)
+    ]
 
 
 def add_model(
@@ -3195,10 +3180,12 @@ def remove_model(project: dict[str, Any], ref: str | int) -> list[dict[str, Any]
 
 
 def app_parameter_summary(project: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return a detached list of the project's ``appParameters`` controls."""
-    return copy.deepcopy(
-        [param for param in project.get("appParameters") or [] if isinstance(param, dict)]
-    )
+    """Return a detached, credential-redacted list of ``appParameters`` controls."""
+    return [
+        _project.redact_app_parameter(param)
+        for param in project.get("appParameters") or []
+        if isinstance(param, dict)
+    ]
 
 
 def add_app_parameter(
