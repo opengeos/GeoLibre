@@ -1,4 +1,5 @@
 import {
+  applyGroupEffects,
   applyStoryLayerOpacity,
   type GeoLibreLayer,
   styleValue,
@@ -119,6 +120,8 @@ async function runEnsureDeckVizOverlay(app: GeoLibreAppAPI): Promise<void> {
     // `ui.storymapLayerOpacity`), so those fades rebuild the overlay too.
     if (
       state.layers !== previous.layers ||
+      // A group's visibility and opacity fold into its layers.
+      state.layerGroups !== previous.layerGroups ||
       // 3D elevation layers draw their own selection highlight.
       ((state.selectedLayerId !== previous.selectedLayerId ||
         state.selectedFeatureId !== previous.selectedFeatureId ||
@@ -182,10 +185,12 @@ function renderDeckVizLayers(): void {
   // recorded (the common case, including every animation frame outside a
   // presentation) the store array is used as-is rather than copied.
   const storyOpacity = state.ui.storymapLayerOpacity;
-  const storeLayers =
+  const storyLayers =
     Object.keys(storyOpacity).length === 0
       ? state.layers
       : state.layers.map((layer) => applyStoryLayerOpacity(layer, storyOpacity));
+  // A hidden or faded group hides or fades the layers inside it.
+  const storeLayers = applyGroupEffects(storyLayers, state.layerGroups);
   // A hidden or fully faded layer has nothing to draw, so it is left out of
   // every decision below: it must not keep the animation loop, the Mercator
   // projection, or the diagram view listeners alive on its own.

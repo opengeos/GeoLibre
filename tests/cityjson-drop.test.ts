@@ -140,3 +140,35 @@ describe("importCityJsonDrops", () => {
     assert.equal(useAppStore.getState().layers.length, 0);
   });
 });
+
+describe("a city model with several layers", () => {
+  beforeEach(() => useAppStore.getState().newProject());
+
+  const drop = (body: string) =>
+    importCityJsonDrops(
+      [{ path: "/tmp/town.city.json", size: () => body.length, read: async () => body }],
+      { map: null, onError: (message) => assert.fail(message), t },
+    );
+
+  it("lands in one layer group named after the file", async () => {
+    const model = JSON.parse(text);
+    model.CityObjects.r = {
+      type: "Road",
+      geometry: [{ type: "MultiSurface", lod: "2", boundaries: [[[0, 1, 2]]] }],
+    };
+    await drop(JSON.stringify(model));
+    const { layers, layerGroups } = useAppStore.getState();
+    assert.ok(layers.length > 1);
+    assert.equal(layerGroups.length, 1);
+    assert.equal(layerGroups[0].name, "town");
+    assert.ok(layers.every((layer) => layer.groupId === layerGroups[0].id));
+  });
+
+  it("leaves a model with one layer loose", async () => {
+    await drop(text);
+    const { layers, layerGroups } = useAppStore.getState();
+    assert.equal(layers.length, 1);
+    assert.equal(layerGroups.length, 0);
+    assert.equal(layers[0].groupId, undefined);
+  });
+});

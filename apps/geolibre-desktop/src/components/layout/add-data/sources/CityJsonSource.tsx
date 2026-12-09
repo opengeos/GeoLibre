@@ -12,6 +12,7 @@ import {
   openLocalDataFileWithFallback,
 } from "../../../../lib/file-io/file-dialogs";
 import {
+  addCityLayers,
   buildCityJsonLayers,
   cityLayerName,
   notifyCityJsonWarnings,
@@ -159,7 +160,13 @@ export function CityJsonSource() {
         onProgress: (done, total) => setProgress({ done, total }),
       },
     );
-    for (const layer of layers) source.shell.addLayer(layer, source.beforeLayer);
+    addCityLayers(
+      layers,
+      name,
+      (layer) => source.shell.addLayer(layer, source.beforeLayer),
+      source.shell.targetGroupId,
+      source.beforeLayer,
+    );
     notifyCityJsonWarnings(name, warnings, t);
     zoomToCityLayers(layers, source.shell.mapControllerRef.current);
     source.shell.closeDialog();

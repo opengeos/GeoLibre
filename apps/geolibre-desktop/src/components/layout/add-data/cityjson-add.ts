@@ -150,6 +150,39 @@ export async function buildCityJsonLayers(
   return { layers, warnings };
 }
 
+/**
+ * Add the layers of one city model. A model with several layers (buildings,
+ * roads, vegetation...) lands in a layer group named after it; a single layer
+ * stays loose. Either goes into `targetGroupId` when one is given.
+ *
+ * @param layers - The layers built for one model.
+ * @param name - The model's name, the group's name.
+ * @param add - Adds one layer to the project, before `beforeLayer` when set.
+ * @param targetGroupId - The group the dialog was opened from, if any.
+ * @param beforeLayer - The layer to insert before.
+ * @returns The id of the new group, or null when none was made.
+ */
+export function addCityLayers(
+  layers: readonly GeoLibreLayer[],
+  name: string,
+  add: (layer: GeoLibreLayer) => void,
+  targetGroupId: string | null = null,
+  beforeLayer: string | null = null,
+): string | null {
+  for (const layer of layers) add(layer);
+  const store = useAppStore.getState();
+  const ids = layers.map((layer) => layer.id);
+  if (ids.length > 1) {
+    const groupId = store.addLayerGroup(name, ids);
+    if (targetGroupId) store.moveLayerGroupToGroup(groupId, targetGroupId);
+    return groupId;
+  }
+  if (ids.length === 1 && targetGroupId) {
+    store.moveLayerToGroup(ids[0], targetGroupId, beforeLayer);
+  }
+  return null;
+}
+
 /** Tell what was left out of a model. */
 export function notifyCityJsonWarnings(name: string, warnings: string[], t: TFunction): void {
   if (warnings.length === 0) return;
@@ -243,7 +276,7 @@ export async function importCityJsonDrops(
         { display: "surfaces", images },
       );
       if (replaced()) return 0;
-      for (const layer of layers) useAppStore.getState().addLayer(layer);
+      addCityLayers(layers, name, (layer) => useAppStore.getState().addLayer(layer));
       added.push(...layers);
       if (warnings.length) notes.push({ name, warnings });
     } catch (error) {
