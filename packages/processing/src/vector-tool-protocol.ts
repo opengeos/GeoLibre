@@ -15,10 +15,7 @@ import {
   type GeoLibreLayer,
 } from "@geolibre/core/worker-safe";
 import type { ProcessingContext, ResultLayerOptions } from "./types";
-import {
-  GEOARROW_NATIVE_WORKER_TOOL_IDS,
-  WORKER_VECTOR_TOOLS,
-} from "./vector-tool-worker-tools";
+import { GEOARROW_NATIVE_WORKER_TOOL_IDS, WORKER_VECTOR_TOOLS } from "./vector-tool-worker-tools";
 
 /** Features per chunk message. */
 export const VECTOR_TOOL_CHUNK_FEATURES = 2_000;
@@ -157,7 +154,10 @@ export function createVectorToolSession(
         ? rawLayers
         : rawLayers.map((layer) =>
             !layer.geojson && layer.geoarrow
-              ? { ...layer, geojson: geoArrowToFeatureCollection(layer.geoarrow) as FeatureCollection }
+              ? {
+                  ...layer,
+                  geojson: geoArrowToFeatureCollection(layer.geoarrow) as FeatureCollection,
+                }
               : layer,
           );
       setActiveEllipsoidId(request.ellipsoidId);

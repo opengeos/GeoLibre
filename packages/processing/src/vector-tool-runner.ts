@@ -101,11 +101,11 @@ function referencedLayers(ctx: ProcessingContext, toolId: string): VectorToolWor
  * lazily materialize any GeoArrow-only layers so direct `layer.geojson` readers
  * (e.g. `merge-layers`, joins, local network) behave identically to the worker.
  */
-function prepareInlineContext(tool: ProcessingAlgorithm, ctx: ProcessingContext): ProcessingContext {
-  if (
-    !WORKER_VECTOR_TOOL_IDS.has(tool.id) ||
-    GEOARROW_NATIVE_WORKER_TOOL_IDS.has(tool.id)
-  ) {
+function prepareInlineContext(
+  tool: ProcessingAlgorithm,
+  ctx: ProcessingContext,
+): ProcessingContext {
+  if (!WORKER_VECTOR_TOOL_IDS.has(tool.id) || GEOARROW_NATIVE_WORKER_TOOL_IDS.has(tool.id)) {
     return ctx;
   }
   let changed = false;
