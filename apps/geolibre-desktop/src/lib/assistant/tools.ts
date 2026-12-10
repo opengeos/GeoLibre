@@ -359,7 +359,9 @@ function assertLiteralReaderArguments(sql: string): void {
     }
 
     if (!closed || argTokens.length === 0) {
-      throw new Error("DuckDB reader functions in assistant SQL require plain string literal arguments.");
+      throw new Error(
+        "DuckDB reader functions in assistant SQL require plain string literal arguments.",
+      );
     }
 
     // Accept either a single plain string literal or a bracketed list of plain

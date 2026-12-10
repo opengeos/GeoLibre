@@ -316,7 +316,10 @@ function redactSingleUrlCredentials(value: string): string {
  * `{z}/{x}/{y}`.
  */
 export function redactUrlCredentials(value: string): string {
-  if (value.includes("://") && (/[\s"'<>]/.test(value) || !/^[a-z][a-z0-9+.-]*:\/\//i.test(value))) {
+  if (
+    value.includes("://") &&
+    (/[\s"'<>]/.test(value) || !/^[a-z][a-z0-9+.-]*:\/\//i.test(value))
+  ) {
     return value.replace(EMBEDDED_URL_RE, (match) => {
       const [candidate, trailing] = splitUnbalancedTrailingParens(match);
       return redactSingleUrlCredentials(candidate) + trailing;

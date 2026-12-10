@@ -162,9 +162,7 @@ describe("set_view tool", () => {
     );
     assert.throws(
       () =>
-        assertPublicSqlRemoteUrls(
-          "SELECT * FROM read_text('http' || '://127.0.0.1:8765/health')",
-        ),
+        assertPublicSqlRemoteUrls("SELECT * FROM read_text('http' || '://127.0.0.1:8765/health')"),
       /literal/i,
     );
     assert.throws(
@@ -175,7 +173,8 @@ describe("set_view tool", () => {
       /literal/i,
     );
     assert.throws(
-      () => assertPublicSqlRemoteUrls("SELECT * FROM read_parquet('hf://datasets/foo/bar.parquet')"),
+      () =>
+        assertPublicSqlRemoteUrls("SELECT * FROM read_parquet('hf://datasets/foo/bar.parquet')"),
       /http/i,
     );
     assert.doesNotThrow(() =>
