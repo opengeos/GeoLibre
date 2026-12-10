@@ -1466,8 +1466,8 @@
       "errorNoAddressColumns": "Select at least one address column.",
       "errorNoAddressesFound": "No rows had a value in the selected address column(s).",
       "geocodeStoppedTitle": "Geocoding stopped early for {{name}}",
-      "geocodeStopped_one": "The geocoder kept refusing requests (HTTP {{status}}), so {{count}} row was added without a location. Try again later.",
-      "geocodeStopped_other": "The geocoder kept refusing requests (HTTP {{status}}), so {{count}} rows were added without a location. Try again later."
+      "geocodeStopped_one": "The geocoder kept refusing requests (HTTP {{status}}), so {{count}} row was not sent and was added without a location. Try again later.",
+      "geocodeStopped_other": "The geocoder kept refusing requests (HTTP {{status}}), so {{count}} rows were not sent and were added without a location. Try again later."
     },
     "photos": {
       "defaultName": "Photos",

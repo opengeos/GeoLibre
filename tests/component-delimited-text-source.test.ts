@@ -125,7 +125,10 @@ describe("DelimitedTextSource", () => {
     // The form has closed with its log, so a notification says why.
     const warning = useNotificationStore.getState().notifications.at(-1);
     assert.equal(warning?.kind, "warning");
-    assert.match(warning?.description ?? "", /HTTP 429\), so 2 rows were added without a location/);
+    assert.match(
+      warning?.description ?? "",
+      /HTTP 429\), so 2 rows were not sent and were added without a location/,
+    );
     clearNotifications();
   });
 });
