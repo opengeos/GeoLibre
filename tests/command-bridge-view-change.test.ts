@@ -147,7 +147,11 @@ describe("DashMap front end (geolibre.js)", () => {
     };
     vm.runInNewContext(source, sandbox);
 
-    const DashMap = (sandbox.window as { geolibre: { DashMap: (p: Record<string, unknown>) => { props: Record<string, unknown> } } }).geolibre.DashMap;
+    const DashMap = (
+      sandbox.window as {
+        geolibre: { DashMap: (p: Record<string, unknown>) => { props: Record<string, unknown> } };
+      }
+    ).geolibre.DashMap;
     const el = DashMap({
       appUrl: "http://127.0.0.1:8765/",
       theme: "dark",
