@@ -113,7 +113,9 @@ export function useRuntimeEnvironmentVariables() {
     // Keys saved in the Basemaps panel (OS keychain on Tauri, localStorage on
     // the web): Protomaps unlocks the New Project / Change Basemap pickers, and
     // Mapbox acts as a fallback when Settings → Environment has no Mapbox token.
-    const savedProtomapsKey = pluginCredentialHost.get("protomaps", BASEMAP_CONTROL_PLUGIN_ID).trim();
+    const savedProtomapsKey = pluginCredentialHost
+      .get("protomaps", BASEMAP_CONTROL_PLUGIN_ID)
+      .trim();
     const savedBasemapMapboxToken = pluginCredentialHost
       .get("mapbox", BASEMAP_CONTROL_PLUGIN_ID)
       .trim();
