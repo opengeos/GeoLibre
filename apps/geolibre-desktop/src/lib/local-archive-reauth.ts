@@ -262,8 +262,7 @@ export function promptReauthorizeLocalPaths(
 ): void {
   if (unauthorizedPaths.length === 0) return;
   const preview = unauthorizedPaths.slice(0, 3).map(baseNameOf).join(", ");
-  const extra =
-    unauthorizedPaths.length > 3 ? ` (+${unauthorizedPaths.length - 3} more)` : "";
+  const extra = unauthorizedPaths.length > 3 ? ` (+${unauthorizedPaths.length - 3} more)` : "";
   const countLabel =
     unauthorizedPaths.length === 1
       ? "1 local file needs folder access to load."
