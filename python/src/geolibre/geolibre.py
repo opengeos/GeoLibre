@@ -501,6 +501,42 @@ class Map(
         """Release all server tokens currently owned by layers on this map."""
         _release_map_tokens(self._layer_tokens, self._token_owner_prefix)
 
+    def _reconcile_layer_tokens(self, incoming_layers: list[Any]) -> None:
+        """Reconcile token ownership when replacing the map's project.
+
+        Retains incoming layer tokens before releasing outgoing ones so tokens
+        shared between the previous and replacement projects stay registered.
+        """
+        incoming_by_layer: dict[str, set[tuple[str, str]]] = {}
+        for layer in incoming_layers:
+            if not isinstance(layer, dict):
+                continue
+            layer_id = layer.get("id")
+            if not isinstance(layer_id, str) or not layer_id:
+                continue
+            tokens = _layer_server_tokens(layer)
+            if tokens:
+                incoming_by_layer.setdefault(layer_id, set()).update(tokens)
+
+        # Retain incoming references first so shared tokens never drop to zero owners.
+        for layer_id, tokens in incoming_by_layer.items():
+            owner = f"{self._token_owner_prefix}:{layer_id}"
+            for kind, token in tokens:
+                retain_token(kind, token, owner)
+
+        # Release any previous (layer_id, (kind, token)) pairs no longer present.
+        previous = dict(self._layer_tokens)
+        self._layer_tokens.clear()
+        for layer_id, tokens in incoming_by_layer.items():
+            self._layer_tokens[layer_id] = set(tokens)
+        for layer_id, old_tokens in previous.items():
+            keep_tokens = incoming_by_layer.get(layer_id, set())
+            removed_tokens = old_tokens - keep_tokens
+            if removed_tokens:
+                owner = f"{self._token_owner_prefix}:{layer_id}"
+                for kind, token in removed_tokens:
+                    release_token(kind, token, owner)
+
     def _add_layer(self, layer: dict[str, Any]) -> str:
         self._update_project(lambda p: p["layers"].append(layer))
         self._retain_layer_tokens(layer)
@@ -1152,6 +1188,7 @@ class Map(
         # up disarmed anyway, just via a stray error. "all" and None survive any
         # project, as in `clear_layers`.
         self._drop_identify_layers(lambda layer_id: layer_id not in layer_ids)
+        self._reconcile_layer_tokens(project["layers"])
         self._seq += 1
         self.project = project
         if isinstance(interaction, dict):

@@ -66,9 +66,13 @@ class _PooledReader:
     path: Path
     mtime_ns: int
     size: int
+    generation: int = 0
 
 
 _reader_cache_lock = threading.Lock()
+# Monotonic generation bumped when _close_cached_readers runs so late checkins close
+# instead of repopulating a shut-down pool.
+_reader_pool_generation = 0
 # token -> list of idle _PooledReader handles, OrderedDict ordered by recency across tokens.
 _reader_cache: OrderedDict[str, list[_PooledReader]] = OrderedDict()
 
@@ -91,7 +95,9 @@ def _evict_cached_reader(token: str) -> None:
 
 def _close_cached_readers() -> None:
     """Close and clear every idle cached ``Reader`` instance across all tokens."""
+    global _reader_pool_generation
     with _reader_cache_lock:
+        _reader_pool_generation += 1
         entries = [entry for bucket in _reader_cache.values() for entry in bucket]
         _reader_cache.clear()
     for entry in entries:
@@ -115,6 +121,7 @@ def _checkout_reader(token: str, file_path: Path, reader_cls: type[Any]) -> _Poo
     stale: list[_PooledReader] = []
     chosen: _PooledReader | None = None
     with _reader_cache_lock:
+        generation = _reader_pool_generation
         bucket = _reader_cache.get(token)
         if bucket is not None:
             fresh: list[_PooledReader] = []
@@ -145,6 +152,7 @@ def _checkout_reader(token: str, file_path: Path, reader_cls: type[Any]) -> _Poo
         path=file_path,
         mtime_ns=mtime_ns,
         size=size,
+        generation=generation,
     )
 
 
@@ -162,7 +170,11 @@ def _checkin_reader(token: str, entry: _PooledReader) -> None:
     to_close: list[_PooledReader] = []
     with _lock, _reader_cache_lock:
         registered = _raster_tiles.get(token)
-        if registered is None or registered[0] != entry.path:
+        if (
+            entry.generation != _reader_pool_generation
+            or registered is None
+            or registered[0] != entry.path
+        ):
             to_close.append(entry)
         else:
             bucket = _reader_cache.get(token, [])

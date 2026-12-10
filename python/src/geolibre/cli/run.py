@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import warnings
 from collections import deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -235,6 +236,8 @@ def _execute_step(
     tool_id: str,
     features: list[dict[str, Any]],
     params: dict[str, Any],
+    *,
+    allow_merge: bool = False,
 ) -> list[dict[str, Any]]:
     normalized = tool_id.strip().lower().replace("-", "_")
 
@@ -327,8 +330,13 @@ def _execute_step(
                 f"Unsupported buffer units: '{units}' "
                 "(expected meters, kilometers, miles, or feet)."
             )
+        side = str(params.get("side") or "outside").strip().lower()
+        if side not in ("outside", "inside"):
+            raise ValueError(f"Unsupported buffer side: '{side}' (expected 'outside' or 'inside').")
+        dissolve_result = bool(params.get("dissolve", False))
         km = distance * _BUFFER_UNIT_TO_KM[units]
         radius_deg = km / 111.32
+        signed_radius = -radius_deg if side == "inside" else radius_deg
         shapely_helpers = None
         try:
             from shapely import affinity  # type: ignore[import-untyped]
@@ -350,11 +358,18 @@ def _execute_step(
                 cy = shp.centroid.y
                 cos_lat = max(0.05, math.cos(math.radians(cy)))
                 scaled = affinity_mod.scale(shp, xfact=cos_lat, yfact=1.0, origin="centroid")
-                buffered_scaled = scaled.buffer(radius_deg)
+                buffered_scaled = scaled.buffer(signed_radius)
+                if buffered_scaled.is_empty:
+                    continue
                 buffered = affinity_mod.scale(
                     buffered_scaled, xfact=1.0 / cos_lat, yfact=1.0, origin=(shp.centroid.x, cy)
                 )
                 out_geom = mapping_fn(buffered)
+            elif side == "inside":
+                raise RuntimeError(
+                    "Inward buffering (side='inside') requires shapely: "
+                    "pip install 'geolibre[vector]'"
+                )
             elif geom.get("type") == "Point":
                 coords = geom.get("coordinates")
                 if not isinstance(coords, list) or len(coords) < 2:
@@ -373,6 +388,8 @@ def _execute_step(
                     "properties": copy.deepcopy(feat.get("properties") or {}),
                 }
             )
+        if dissolve_result and out:
+            return _execute_step("dissolve", out, {})
         return out
 
     if normalized in ("dissolve", "aggregate"):
@@ -454,7 +471,7 @@ def _execute_step(
             )
         return out
 
-    if normalized in ("merge", "concat", "combine"):
+    if allow_merge and normalized in ("merge", "concat", "combine"):
         return [copy.deepcopy(feat) for feat in features]
 
     raise ValueError(f"Unsupported headless CLI tool: '{tool_id}'")
@@ -614,57 +631,98 @@ def _topological_sort_graph(
     return ordered, incoming, outgoing
 
 
+def _resolve_layer_ref(
+    ref: str,
+    layers_by_id: dict[str, dict[str, Any]],
+    layers_by_name: dict[str, list[dict[str, Any]]],
+    context: str,
+) -> dict[str, Any] | None:
+    """Resolve a layer reference by exact ID first, then unique name.
+
+    Raises:
+        ValueError: If ``ref`` matches multiple layers by name.
+    """
+    if ref in layers_by_id:
+        return layers_by_id[ref]
+    matches = layers_by_name.get(ref, [])
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValueError(
+            f"{context} references ambiguous layer name '{ref}' ({len(matches)} matches)."
+        )
+    return None
+
+
+def _should_run_graph(graph: Any, model_steps: list[dict[str, Any]]) -> bool:
+    """Return True when a model should execute via its ``graph`` rather than ``steps``.
+
+    An empty placeholder ``graph: {"nodes": []}`` falls back to linear ``steps``
+    when usable steps exist; malformed ``nodes`` values still route to the graph
+    validator so they raise instead of silently falling back.
+    """
+    if not isinstance(graph, dict) or "nodes" not in graph:
+        return False
+    raw_nodes = graph.get("nodes")
+    if isinstance(raw_nodes, list) and len(raw_nodes) == 0 and model_steps:
+        return False
+    return True
+
+
 def _resolve_input_node_features(
     node: dict[str, Any],
     *,
     layers_by_id: dict[str, dict[str, Any]],
     layers_by_name: dict[str, list[dict[str, Any]]],
     effective_params: dict[str, Any],
+    cli_overrides: dict[str, Any],
+    is_project: bool,
     default_features: list[dict[str, Any]],
     base_dir: Path,
 ) -> list[dict[str, Any]]:
     """Resolve features for a graph ``input`` node."""
     node_id = str(node["id"])
-    node_params = _resolve_param_refs(
-        node.get("parameters") if isinstance(node.get("parameters"), dict) else {},
-        effective_params,
-    )
 
-    # Allow CLI/parameter override directly targeting the input node id.
-    if node_id in effective_params:
-        override_val = effective_params[node_id]
+    # Direct CLI override targeting the input node id takes precedence before
+    # evaluating any configured binding on the node.
+    if node_id in cli_overrides:
+        override_val = cli_overrides[node_id]
         if isinstance(override_val, dict):
             return _load_geojson_input(override_val, base_dir=base_dir)
         if isinstance(override_val, str):
-            if override_val in layers_by_id:
-                feats = (layers_by_id[override_val].get("geojson") or {}).get("features")
+            ref = override_val.strip()
+            target_layer = _resolve_layer_ref(
+                ref, layers_by_id, layers_by_name, f"Input node '{node_id}'"
+            )
+            if target_layer is not None:
+                feats = (target_layer.get("geojson") or {}).get("features")
                 return copy.deepcopy(feats) if isinstance(feats, list) else []
             return _load_geojson_input(override_val, base_dir=base_dir)
 
-    raw_layer_ref = (
-        node.get("layerId")
-        if "layerId" in node
-        else node.get("layer_id")
-        if "layer_id" in node
-        else node_params.get("layer")
-    )
+    raw_params = node.get("parameters") if isinstance(node.get("parameters"), dict) else {}
+    if "layerId" in node:
+        raw_layer_ref = node.get("layerId")
+    elif "layer_id" in node:
+        raw_layer_ref = node.get("layer_id")
+    else:
+        raw_layer_ref = raw_params.get("layer")
+
     if raw_layer_ref is not None:
+        # Resolve parameter references exactly once on the selected raw binding.
         layer_ref = _resolve_param_value(raw_layer_ref, effective_params)
         if isinstance(layer_ref, dict):
             return _load_geojson_input(layer_ref, base_dir=base_dir)
         if isinstance(layer_ref, str) and layer_ref.strip():
             ref = layer_ref.strip()
-            target_layer = layers_by_id.get(ref)
-            if target_layer is None:
-                named_matches = layers_by_name.get(ref, [])
-                if len(named_matches) == 1:
-                    target_layer = named_matches[0]
+            target_layer = _resolve_layer_ref(
+                ref, layers_by_id, layers_by_name, f"Input node '{node_id}'"
+            )
             if target_layer is not None:
                 fc = target_layer.get("geojson")
                 feats = fc.get("features") if isinstance(fc, dict) else None
                 return copy.deepcopy(feats) if isinstance(feats, list) else []
             # If not in project layers, allow a relative GeoJSON path for standalone models.
-            if not layers_by_id:
+            if not is_project:
                 return _load_geojson_input(ref, base_dir=base_dir)
             raise ValueError(f"Input node '{node_id}' references unknown layer '{ref}'.")
 
@@ -672,6 +730,10 @@ def _resolve_input_node_features(
         raw_inline = node.get("input") if "input" in node else node.get("geojson")
         return _load_geojson_input(raw_inline, base_dir=base_dir)
 
+    if is_project:
+        raise ValueError(
+            f"Input node '{node_id}' is missing a 'layerId' binding (or explicit CLI override)."
+        )
     return copy.deepcopy(default_features)
 
 
@@ -681,6 +743,8 @@ def _execute_model_graph(
     layers_by_id: dict[str, dict[str, Any]],
     layers_by_name: dict[str, list[dict[str, Any]]],
     effective_params: dict[str, Any],
+    cli_overrides: dict[str, Any],
+    is_project: bool,
     default_features: list[dict[str, Any]],
     base_dir: Path,
 ) -> tuple[list[StepRunSummary], list[tuple[str, list[dict[str, Any]]]]]:
@@ -693,21 +757,32 @@ def _execute_model_graph(
 
     def _collect_incoming_by_port(nid: str) -> dict[str, list[dict[str, Any]]]:
         by_port: dict[str, list[dict[str, Any]]] = {}
-        for edge in incoming[nid]:
+        for idx, edge in enumerate(incoming[nid]):
             src = edge.get("from") if "from" in edge else edge.get("from_node")
-            from_port = str(
-                edge.get("fromPort") if "fromPort" in edge else edge.get("from_port") or "out"
+            edge_label = str(edge.get("id") or f"edge-{idx + 1}")
+            raw_from_port = edge.get("fromPort")
+            if raw_from_port is None:
+                raw_from_port = edge.get("from_port")
+            from_port = (
+                "out"
+                if raw_from_port is None or (isinstance(raw_from_port, str) and not raw_from_port)
+                else str(raw_from_port)
             )
-            to_port = str(
-                edge.get("toPort") if "toPort" in edge else edge.get("to_port") or "input"
+            raw_to_port = edge.get("toPort")
+            if raw_to_port is None:
+                raw_to_port = edge.get("to_port")
+            to_port = (
+                "input"
+                if raw_to_port is None or (isinstance(raw_to_port, str) and not raw_to_port)
+                else str(raw_to_port)
             )
             src_ports = node_outputs.get(src, {})
-            if from_port in src_ports:
-                feats = src_ports[from_port]
-            elif "out" in src_ports:
-                feats = src_ports["out"]
-            else:
-                feats = next(iter(src_ports.values()), [])
+            if from_port not in src_ports:
+                raise ValueError(
+                    f"Graph edge '{edge_label}' references unknown source port "
+                    f"'{from_port}' on node '{src}'."
+                )
+            feats = src_ports[from_port]
             by_port.setdefault(to_port, []).extend(copy.deepcopy(feats))
         return by_port
 
@@ -720,6 +795,8 @@ def _execute_model_graph(
                 layers_by_id=layers_by_id,
                 layers_by_name=layers_by_name,
                 effective_params=effective_params,
+                cli_overrides=cli_overrides,
+                is_project=is_project,
                 default_features=default_features,
                 base_dir=base_dir,
             )
@@ -748,7 +825,9 @@ def _execute_model_graph(
                 in_features = next(iter(incoming_by_port.values()))
             elif isinstance(step_params.get("layer"), str):
                 ref = step_params["layer"]
-                target_layer = layers_by_id.get(ref)
+                target_layer = _resolve_layer_ref(
+                    ref, layers_by_id, layers_by_name, f"Tool node '{node_id}'"
+                )
                 if target_layer is None:
                     raise ValueError(f"Tool node '{node_id}' references unknown layer '{ref}'.")
                 fc = target_layer.get("geojson")
@@ -757,8 +836,12 @@ def _execute_model_graph(
             else:
                 in_features = copy.deepcopy(default_features)
 
-            out_features = _execute_step(tool_id, in_features, step_params)
-            node_outputs[node_id] = {"out": out_features, "output": out_features}
+            out_features = _execute_step(tool_id, in_features, step_params, allow_merge=True)
+            node_outputs[node_id] = {
+                "out": out_features,
+                "output": out_features,
+                "result": out_features,
+            }
             tool_node_ids.append(node_id)
             summaries.append(
                 StepRunSummary(
@@ -856,12 +939,21 @@ def run_workflow(
             model_steps = (
                 [s for s in raw_steps if isinstance(s, dict)] if isinstance(raw_steps, list) else []
             )
-            if isinstance(graph, dict) and (graph.get("nodes") or not model_steps):
+            if _should_run_graph(graph, model_steps):
+                if isinstance(graph, dict) and graph.get("nodes") and model_steps:
+                    warnings.warn(
+                        f"Model '{model.get('name') or model.get('id') or 'unnamed'}' defines "
+                        "both 'graph' and 'steps'; executing 'graph' and ignoring 'steps'.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
                 g_summaries, g_outputs = _execute_model_graph(
                     graph,
                     layers_by_id=layers_by_id,
                     layers_by_name=layers_by_name,
                     effective_params=model_params,
+                    cli_overrides=overrides,
+                    is_project=True,
                     default_features=initial_features,
                     base_dir=base_dir,
                 )
@@ -871,7 +963,7 @@ def run_workflow(
                     current_features = [feat for _name, feats in g_outputs for feat in feats]
                     for out_name, out_feats in g_outputs:
                         synthetic_layer = {
-                            "id": out_name,
+                            "id": f"graph-output:{len(graph_named_outputs)}:{out_name}",
                             "name": out_name,
                             "type": "geojson",
                             "geojson": {
@@ -879,8 +971,7 @@ def run_workflow(
                                 "features": copy.deepcopy(out_feats),
                             },
                         }
-                        if out_name not in layers_by_id:
-                            layers_by_id[out_name] = synthetic_layer
+                        # Register by name only so duplicate output names trigger ambiguity checks.
                         layers_by_name.setdefault(out_name, []).append(synthetic_layer)
                 ran_any_model = True
             elif model_steps:
@@ -899,11 +990,9 @@ def run_workflow(
                     if local_idx == 0:
                         if isinstance(step_params.get("layer"), str):
                             layer_ref = step_params["layer"]
-                            target_layer = layers_by_id.get(layer_ref)
-                            if target_layer is None:
-                                named_matches = layers_by_name.get(layer_ref, [])
-                                if len(named_matches) == 1:
-                                    target_layer = named_matches[0]
+                            target_layer = _resolve_layer_ref(
+                                layer_ref, layers_by_id, layers_by_name, f"Step '{step_id}'"
+                            )
                             if target_layer is None:
                                 raise ValueError(
                                     f"Step '{step_id}' references unknown layer '{layer_ref}'."
@@ -943,12 +1032,25 @@ def run_workflow(
         graph = payload.get("graph")
         if graph is None and "nodes" in payload:
             graph = payload
-        if isinstance(graph, dict) and "nodes" in graph:
+        raw_steps = payload.get("steps")
+        standalone_steps = (
+            [s for s in raw_steps if isinstance(s, dict)] if isinstance(raw_steps, list) else []
+        )
+        if _should_run_graph(graph, standalone_steps):
+            if isinstance(graph, dict) and graph.get("nodes") and standalone_steps:
+                warnings.warn(
+                    "Model defines both 'graph' and 'steps'; "
+                    "executing 'graph' and ignoring 'steps'.",
+                    UserWarning,
+                    stacklevel=2,
+                )
             g_summaries, g_outputs = _execute_model_graph(
                 graph,
                 layers_by_id=layers_by_id,
                 layers_by_name=layers_by_name,
                 effective_params=effective_params,
+                cli_overrides=overrides,
+                is_project=False,
                 default_features=initial_features,
                 base_dir=base_dir,
             )
@@ -956,9 +1058,7 @@ def run_workflow(
             graph_named_outputs.extend(g_outputs)
             current_features = [feat for _name, feats in g_outputs for feat in feats]
         else:
-            raw_steps = payload.get("steps") or []
-            steps = [s for s in raw_steps if isinstance(s, dict)]
-            for idx, step in enumerate(steps):
+            for idx, step in enumerate(standalone_steps):
                 step_id = str(step.get("id") or f"step-{idx + 1}")
                 tool_id = str(step.get("toolId") or step.get("algorithm") or "")
                 if not tool_id:

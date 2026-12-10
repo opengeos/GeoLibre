@@ -72,6 +72,10 @@ def export_project_html(
     destination = (
         output_path if output_path is not None else _default_html_output_path(project_path)
     )
+    if destination.expanduser().resolve() == project_path.expanduser().resolve():
+        raise ValueError(
+            f"Refusing to overwrite source project file with HTML output: {destination}"
+        )
     payload = html_text.encode("utf-8")
     _authoring.write_bytes_atomic(destination, payload)
     return ExportHtmlReport(

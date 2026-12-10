@@ -35,6 +35,15 @@
     // Mirrors the anywidget front end's ready flag + onProjectChange push.
     var readyRef = React.useRef(false);
     var seqRef = React.useRef(0);
+    // Latest live project snapshot reported by the app via geolibre:state, so a
+    // chrome-only iframe reload preserves user camera/visibility edits while an
+    // explicit Python props.project update stays authoritative.
+    var liveProjectRef = React.useRef(null);
+    var lastPropsProjectRef = React.useRef(props.project);
+    if (props.project !== lastPropsProjectRef.current) {
+      lastPropsProjectRef.current = props.project;
+      liveProjectRef.current = null;
+    }
     // Latest props for the async message handler; refreshed after every render
     // (this effect is declared first, so the effects below see fresh props).
     var propsRef = React.useRef(props);
@@ -44,8 +53,10 @@
       if (!iframe || !iframe.contentWindow) return;
       seqRef.current += 1;
       iframe.contentWindow.postMessage({
-        type: "geolibre:load-project", project: propsRef.current.project,
-        trustedWidget: false, seq: seqRef.current
+        type: "geolibre:load-project",
+        project: liveProjectRef.current || propsRef.current.project,
+        trustedWidget: false,
+        seq: seqRef.current
       }, new URL(propsRef.current.appUrl).origin);
     }, []);
     var iframeSrc = props.appUrl + "index.html" + buildQuery(props);
@@ -62,6 +73,10 @@
         if (data.type === "geolibre:ready") {
           readyRef.current = true;
           sendProject();
+        } else if (data.type === "geolibre:state") {
+          if (readyRef.current && data.project) {
+            liveProjectRef.current = data.project;
+          }
         } else if (data.type === "geolibre:event") {
           var payload = data.payload;
           if (data.event === "click" && payload && Array.isArray(payload.lngLat)) {

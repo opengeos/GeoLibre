@@ -87,6 +87,8 @@ describe("useCommandBridge view-change emission", () => {
     assert.ok(idleListener);
     assert.ok(clickListener);
     (idleListener as () => void)();
+    // Identical consecutive camera-idle view is deduplicated and not re-emitted.
+    (idleListener as () => void)();
     (clickListener as (lngLat: [number, number]) => void)([-122.42, 37.78]);
 
     assert.equal(emitted.length, 2);
@@ -197,5 +199,23 @@ describe("DashMap front end (geolibre.js)", () => {
       data: { type: "geolibre:event", event: "view-change", payload: viewPayload },
     });
     assert.deepEqual(JSON.parse(JSON.stringify(propsUpdates)), [{ viewData: viewPayload }]);
+
+    // Live state reported by geolibre:state is preserved across chrome-only reloads.
+    const liveProject = { version: 1, name: "Demo", mapView: { zoom: 10 }, layers: [] };
+    onMessage({
+      source: fakeContentWindow,
+      origin: "http://127.0.0.1:8765",
+      data: { type: "geolibre:state", project: liveProject },
+    });
+    onMessage({
+      source: fakeContentWindow,
+      origin: "http://127.0.0.1:8765",
+      data: { type: "geolibre:ready" },
+    });
+    assert.equal(posted.length, 2);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify((posted[1].msg as { project: unknown }).project)),
+      liveProject,
+    );
   });
 });

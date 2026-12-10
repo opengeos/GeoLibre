@@ -33,9 +33,10 @@ IMAGE_SUFFIXES = (".png",)
 RENDER_SUFFIXES = (".png", ".svg", ".pdf")
 
 #: Extensions the server will write a converted vector dataset to.
+#: Plain ``.json`` is omitted so dataset conversion cannot overwrite arbitrary
+#: workspace JSON files or ``.geolibre.json`` projects; use ``.geojson``.
 DATASET_SUFFIXES = (
     ".geojson",
-    ".json",
     ".ndjson",
     ".geojsonl",
     ".csv",

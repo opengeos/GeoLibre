@@ -19,6 +19,7 @@ import argparse
 import base64
 import contextlib
 import functools
+import hashlib
 import inspect
 import json
 import math
@@ -221,6 +222,63 @@ def _tool_annotations(kind: str, open_world: bool, idempotent: bool | None) -> T
         idempotent_hint=kind_idempotent if idempotent is None else idempotent,
         open_world_hint=open_world,
     )
+
+
+_WGS84_CRS_ALIASES = frozenset(
+    {
+        "epsg:4326",
+        "crs84",
+        "ogc:crs84",
+        "urn:ogc:def:crs:ogc:1.3:crs84",
+        "urn:ogc:def:crs:epsg::4326",
+        "urn:ogc:def:crs:epsg:6.6:4326",
+    }
+)
+
+
+def _reject_vrt_file(file: Path) -> None:
+    """Reject GDAL/OGR VRT files by suffix or XML root element before GDAL opens them."""
+    if file.suffix.lower() == ".vrt":
+        raise ValueError(
+            "VRT files are not allowed because they can reference external paths or remote URLs."
+        )
+    try:
+        with file.open("rb") as head_fh:
+            head_bytes = head_fh.read(4096).lower()
+    except OSError:
+        return
+    if b"<vrtdataset" in head_bytes or b"<ogrvrtdatasource" in head_bytes:
+        raise ValueError(
+            "VRT datasets are not allowed because they can reference external paths or remote URLs."
+        )
+
+
+def _geojson_declared_crs(fc: dict[str, Any]) -> str | None:
+    """Extract an optional legacy GeoJSON ``crs`` name string if declared."""
+    raw = fc.get("crs")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    if isinstance(raw, dict):
+        props = raw.get("properties")
+        if isinstance(props, dict):
+            name = props.get("name") or props.get("code")
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+    return None
+
+
+def _is_wgs84_crs(crs: str) -> bool:
+    return crs.strip().lower() in _WGS84_CRS_ALIASES
+
+
+def _bound_field_name(raw_name: Any, *, max_len: int = 128) -> tuple[str, bool]:
+    """Return a bounded field name preserving uniqueness via a short hash suffix."""
+    text = str(raw_name)
+    if len(text) <= max_len:
+        return text, False
+    digest = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:8]
+    prefix_len = max(1, max_len - len(digest) - 4)
+    return f"{text[:prefix_len]}...#{digest}", True
 
 
 def build_server(workspace: Workspace) -> MCPServer:
@@ -587,6 +645,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         """
         with edit(path) as (file, project):
             src = workspace.resolve(input_file, must_exist=True)
+            _reject_vrt_file(src)
             if src.stat().st_size > authoring.MAX_PROJECT_BYTES:
                 raise ValueError(f"Vector file exceeds the 256 MB read limit: {src.name}")
             fmt_hint = (data_format or "").strip().lower()
@@ -615,6 +674,17 @@ def build_server(workspace: Workspace) -> MCPServer:
                     lat_field=lat_field,
                     layer_name=source_layer,
                 )
+                declared_crs = _geojson_declared_crs(collection) if detected == "geojson" else None
+                if declared_crs is not None and not _is_wgs84_crs(declared_crs):
+                    try:
+                        collection = authoring.read_local_vector(
+                            src, data_format="geojson", source_layer=source_layer
+                        )
+                    except (ImportError, RuntimeError) as exc:
+                        raise ValueError(
+                            f"GeoJSON file {src.name} declares non-WGS84 CRS {declared_crs!r}, "
+                            f"which requires GeoPandas for reprojection: {exc}"
+                        ) from exc
                 try:
                     encoded_size = len(
                         json.dumps(collection, allow_nan=False, separators=(",", ":")).encode(
@@ -2846,14 +2916,10 @@ def build_server(workspace: Workspace) -> MCPServer:
             Conversion summary with input/output formats and ``feature_count``.
         """
         src = workspace.resolve(input_path, must_exist=True)
+        _reject_vrt_file(src)
         if src.stat().st_size > authoring.MAX_PROJECT_BYTES:
             raise ValueError(f"Input dataset exceeds the 256 MB read limit: {src.name}")
         dst = workspace.resolve_output(output_path, suffixes=DATASET_SUFFIXES, overwrite=overwrite)
-        if dst.name.lower().endswith(".geolibre.json"):
-            raise ValueError(
-                f"Refusing to write {dst.name}: convert_dataset cannot overwrite or create "
-                "a .geolibre.json project file."
-            )
         if dst.suffix.lower() == ".shp":
             # Ensure Shapefile sidecar companion files cannot escape via symlinks.
             for sidecar_ext in (".shx", ".dbf", ".prj", ".cpg"):
@@ -2900,14 +2966,9 @@ def build_server(workspace: Workspace) -> MCPServer:
             raise ValueError("sample_rows must be an integer between 0 and 20.")
         sample_limit = max(0, min(sample_rows, 20))
         file = workspace.resolve(path, must_exist=True)
+        _reject_vrt_file(file)
         size_bytes = file.stat().st_size
         suffix = file.suffix.lower()
-
-        if suffix == ".vrt":
-            raise ValueError(
-                "Inspecting .vrt files is not allowed because VRT files can reference "
-                "external paths or remote URLs."
-            )
 
         raster_suffixes = {".tif", ".tiff", ".cog", ".img", ".jp2", ".nc"}
         if suffix in raster_suffixes:
@@ -2919,10 +2980,6 @@ def build_server(workspace: Workspace) -> MCPServer:
                     "Inspecting raster files requires rasterio: pip install 'geolibre[raster]'"
                 ) from exc
             try:
-                with file.open("rb") as head_fh:
-                    head_bytes = head_fh.read(1024)
-                if b"<vrtdataset" in head_bytes.lower():
-                    raise ValueError("Inspecting VRT datasets is not allowed.")
                 with rasterio.Env(
                     GDAL_SKIP="VRT",
                     GDAL_VRT_ENABLE_PYTHON="NO",
@@ -2982,29 +3039,38 @@ def build_server(workspace: Workspace) -> MCPServer:
         if size_bytes > authoring.MAX_PROJECT_BYTES:
             raise ValueError(f"Dataset exceeds the 256 MB inspection limit: {file.name}")
 
+        truncated_field_names = False
+
         def _truncate_sample(props: Any) -> dict[str, Any]:
+            nonlocal truncated_field_names
             if not isinstance(props, dict):
                 return {}
             out: dict[str, Any] = {}
             for idx_k, (k, v) in enumerate(props.items()):
                 if idx_k >= 50:
                     break
+                key, was_trunc = _bound_field_name(k)
+                if was_trunc:
+                    truncated_field_names = True
                 if isinstance(v, str) and len(v) > 200:
-                    out[str(k)] = v[:200] + "..."
+                    out[key] = v[:200] + "..."
                 elif isinstance(v, (dict, list)):
-                    out[str(k)] = f"<{type(v).__name__} len={len(v)}>"
+                    out[key] = f"<{type(v).__name__} len={len(v)}>"
                 else:
-                    out[str(k)] = v
+                    out[key] = v
             return out
 
         def _infer_field_types(features: list[dict[str, Any]]) -> list[dict[str, str]]:
+            nonlocal truncated_field_names
             types: dict[str, str] = {}
             for feat in features[:500]:
                 props = feat.get("properties")
                 if not isinstance(props, dict):
                     continue
                 for k, v in props.items():
-                    key = str(k)
+                    key, was_trunc = _bound_field_name(k)
+                    if was_trunc:
+                        truncated_field_names = True
                     if len(types) >= 200 and key not in types:
                         continue
                     if v is None:
@@ -3043,6 +3109,10 @@ def build_server(workspace: Workspace) -> MCPServer:
                 file, fmt, lon_field=lon_field, lat_field=lat_field, layer_name=layer_name
             )
             features = fc.get("features") or []
+            declared_crs = _geojson_declared_crs(fc) if fmt == "geojson" else None
+            crs_label = (
+                "EPSG:4326" if declared_crs is None or _is_wgs84_crs(declared_crs) else declared_crs
+            )
             geom_types = sorted(
                 {
                     str(f["geometry"]["type"])
@@ -3050,20 +3120,23 @@ def build_server(workspace: Workspace) -> MCPServer:
                     if isinstance(f.get("geometry"), dict) and f["geometry"].get("type")
                 }
             )
-            return {
+            fields_list = _infer_field_types(features)
+            samples = [_truncate_sample(f.get("properties")) for f in features[:sample_limit]]
+            payload: dict[str, Any] = {
                 "path": str(file),
                 "kind": "vector",
                 "format": fmt,
                 "sizeBytes": size_bytes,
                 "featureCount": len(features),
-                "crs": "EPSG:4326",
+                "crs": crs_label,
                 "bounds": _features_bounds(features),
                 "geometryTypes": geom_types,
-                "fields": _infer_field_types(features),
-                "sampleProperties": [
-                    _truncate_sample(f.get("properties")) for f in features[:sample_limit]
-                ],
+                "fields": fields_list,
+                "sampleProperties": samples,
             }
+            if truncated_field_names:
+                payload["truncatedFieldNames"] = True
+            return payload
 
         # GeoPandas-backed vector formats (Shapefile, GeoPackage, GeoParquet, FlatGeobuf, KML)
         vector_suffix_map = {
@@ -3132,11 +3205,14 @@ def build_server(workspace: Workspace) -> MCPServer:
             if raw_bounds is not None and all(math.isfinite(float(v)) for v in raw_bounds)
             else None
         )
-        fields = [
-            {"name": str(col), "type": str(dtype)}
-            for col, dtype in list(gdf.dtypes.items())[:200]
-            if col != geom_col
-        ]
+        fields = []
+        for col, dtype in list(gdf.dtypes.items())[:200]:
+            if col == geom_col:
+                continue
+            bounded_col, was_trunc = _bound_field_name(col)
+            if was_trunc:
+                truncated_field_names = True
+            fields.append({"name": bounded_col, "type": str(dtype)})
         sample_props: list[dict[str, Any]] = []
         if sample_limit > 0 and len(gdf) > 0:
             sample_df = (
@@ -3159,6 +3235,8 @@ def build_server(workspace: Workspace) -> MCPServer:
             "fields": fields,
             "sampleProperties": sample_props,
         }
+        if truncated_field_names:
+            result["truncatedFieldNames"] = True
         if layers_list is not None:
             result["layers"] = layers_list
         return result

@@ -663,7 +663,7 @@ app loads it when the project opens.
 - Writes are limited to `.json` (projects), `.html`/`.htm` (exports), `.png`
   (live map captures), `.png`/`.svg`/`.pdf` (headless renders), `.las`/`.laz`
   (labeled point clouds), and supported vector formats for `convert_dataset`
-  (`.geojson`, `.json`, `.ndjson`, `.geojsonl`, `.csv`, `.tsv`, `.parquet`,
+  (`.geojson`, `.ndjson`, `.geojsonl`, `.csv`, `.tsv`, `.parquet`,
   `.geoparquet`, `.fgb`, `.gpkg`, `.shp`). A bare `.json` with no name is refused.
 - Existing files are never replaced without `overwrite=True`.
 - A tool that edits an existing project first checks the file really is one.

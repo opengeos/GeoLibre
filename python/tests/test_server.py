@@ -451,3 +451,43 @@ def test_reader_pool_runs_concurrent_same_token_tiles_in_parallel_and_reuses_han
     _server._close_cached_readers()
     assert len(_server._reader_cache) == 0
     assert len(closed) == 2
+
+    # Late checkin from a pre-shutdown generation closes instead of repopulating the pool.
+    checked_out = _server._checkout_reader(token, raster.resolve(), ParallelTrackingReader)
+    _server._close_cached_readers()
+    closed_before = len(closed)
+    _server._checkin_reader(token, checked_out)
+    assert len(_server._reader_cache) == 0
+    assert len(closed) == closed_before + 1
+
+
+def test_map_load_project_reconciles_token_ownership(served, tmp_path, monkeypatch):
+    import geolibre.geolibre as gmod
+    from geolibre import Map
+
+    monkeypatch.setattr(gmod, "serve_app", lambda *_a, **_k: _server._base_url)
+    monkeypatch.setattr(gmod, "app_port", lambda: _server._port or 0)
+
+    raster = tmp_path / "shared.tif"
+    raster.write_bytes(b"tiff-bytes")
+
+    map_a = Map()
+    map_b = Map()
+    monkeypatch.setattr(map_a, "_running_on_colab", lambda: False)
+    layer_id = map_a.add_cog(raster, name="Shared")
+    url = map_a.get_layer(layer_id)._layer()["source"]["url"]
+    token = _server.extract_server_token(url)[1]
+    assert token in _server._local_files
+
+    # Loading map_a's project into map_b retains the token for map_b.
+    map_b.load_project(map_a.to_project(keep_credentials=True))
+    map_a.remove_layer(layer_id)
+    assert token in _server._local_files
+
+    # Replacing map_b's project with an empty project drops the last owner.
+    map_b.load_project(
+        {"version": 1, "name": "Empty", "mapView": {"center": [0, 0], "zoom": 2}, "layers": []}
+    )
+    assert token not in _server._local_files
+    map_a.close()
+    map_b.close()

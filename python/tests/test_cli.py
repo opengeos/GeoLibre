@@ -1263,9 +1263,9 @@ class TestCliDagExecution:
                         "toolId": "filter",
                         "parameters": {
                             "layer": "Graph Points",
-                            "field": "region",
+                            "field": "name",
                             "operator": "==",
-                            "value": "south",
+                            "value": "Downtown",
                         },
                     }
                 ],
@@ -1291,7 +1291,11 @@ class TestCliDagExecution:
         assert "Graph Points" in layer_names
         assert "CLI Output" in layer_names
         assert len(layer_names["Graph Points"]["geojson"]["features"]) == 3
-        assert len(layer_names["CLI Output"]["geojson"]["features"]) == 1
+        cli_feats = layer_names["CLI Output"]["geojson"]["features"]
+        assert len(cli_feats) == 1
+        # Downtown was a Polygon in base-layer; a Point proves the graph output was consumed.
+        assert cli_feats[0]["properties"]["name"] == "Downtown"
+        assert cli_feats[0]["geometry"]["type"] == "Point"
 
     def test_linear_model_respects_model_level_parameter_defaults_and_overrides(
         self, tmp_path: Path
@@ -1539,6 +1543,245 @@ class TestCliDagExecution:
             len(layers_by_name["CLI Output"]["geojson"]["features"]) == report.output_feature_count
         )
 
+    def test_dag_ports_input_bindings_buffer_options_and_standalone_fallback(
+        self, tmp_path: Path
+    ) -> None:
+        from geolibre.authoring import feature_bbox
+
+        # Nested GeometryCollection bounds recursion
+        nested_gc = {
+            "type": "Feature",
+            "geometry": {
+                "type": "GeometryCollection",
+                "geometries": [
+                    {
+                        "type": "GeometryCollection",
+                        "geometries": [{"type": "Point", "coordinates": [1.0, 2.0]}],
+                    }
+                ],
+            },
+            "properties": {},
+        }
+        assert feature_bbox(nested_gc) == (1.0, 2.0, 1.0, 2.0)
+
+        # Explicit null fromPort/toPort fall back cleanly; unknown explicit fromPort is rejected
+        proj_data = _sample_project()
+        proj_data["processingModels"] = [
+            {
+                "id": "null-ports",
+                "name": "Null Ports",
+                "steps": [],
+                "graph": {
+                    "nodes": [
+                        {"id": "src", "kind": "input", "x": 0, "y": 0, "layerId": "base-layer"},
+                        {
+                            "id": "cent",
+                            "kind": "tool",
+                            "x": 100,
+                            "y": 0,
+                            "toolId": "centroids",
+                            "parameters": {},
+                        },
+                        {"id": "out", "kind": "output", "x": 200, "y": 0, "name": "Out"},
+                    ],
+                    "edges": [
+                        {"id": "e1", "from": "src", "fromPort": None, "to": "cent", "toPort": None},
+                        {"id": "e2", "from": "cent", "fromPort": None, "to": "out", "toPort": None},
+                    ],
+                },
+            }
+        ]
+        null_ports_path = tmp_path / "null_ports.geolibre.json"
+        null_ports_path.write_text(json.dumps(proj_data), encoding="utf-8")
+        assert run_workflow(null_ports_path).output_feature_count == 3
+
+        proj_data["processingModels"][0]["graph"]["edges"][0]["fromPort"] = "missing"
+        null_ports_path.write_text(json.dumps(proj_data), encoding="utf-8")
+        with pytest.raises(ValueError, match="unknown source port 'missing'"):
+            run_workflow(null_ports_path)
+
+        # Direct CLI override beats unbound $param and parameter defaults do not clobber input id
+        override_proj = _sample_project()
+        override_proj["processingModels"] = [
+            {
+                "id": "override-test",
+                "name": "Override Test",
+                "parameters": [{"id": "src", "defaultValue": "not-a-file"}],
+                "steps": [],
+                "graph": {
+                    "nodes": [
+                        {
+                            "id": "src",
+                            "kind": "input",
+                            "x": 0,
+                            "y": 0,
+                            "parameters": {"layer": "$param:unbound_ref"},
+                        },
+                        {
+                            "id": "cent",
+                            "kind": "tool",
+                            "x": 100,
+                            "y": 0,
+                            "toolId": "centroids",
+                            "parameters": {},
+                        },
+                        {"id": "out", "kind": "output", "x": 200, "y": 0, "name": "Out"},
+                    ],
+                    "edges": [
+                        {
+                            "id": "e1",
+                            "from": "src",
+                            "fromPort": "out",
+                            "to": "cent",
+                            "toPort": "layer",
+                        },
+                        {
+                            "id": "e2",
+                            "from": "cent",
+                            "fromPort": "out",
+                            "to": "out",
+                            "toPort": "in",
+                        },
+                    ],
+                },
+            }
+        ]
+        override_path = tmp_path / "override.geolibre.json"
+        override_path.write_text(json.dumps(override_proj), encoding="utf-8")
+        # Direct CLI override resolves before evaluating unbound_ref
+        assert run_workflow(override_path, params={"src": "base-layer"}).output_feature_count == 3
+        # Without CLI override, parameter default 'src' does NOT hijack input node 'src'
+        with pytest.raises(ValueError, match="Unbound parameter reference"):
+            run_workflow(override_path)
+
+        # Unbound project input node without layerId raises instead of inheriting first layer
+        unbound_proj = _sample_project()
+        unbound_proj["processingModels"] = [
+            {
+                "id": "missing-layer",
+                "name": "Missing Layer",
+                "steps": [],
+                "graph": {
+                    "nodes": [
+                        {"id": "in-1", "kind": "input", "x": 0, "y": 0},
+                        {"id": "out-1", "kind": "output", "x": 100, "y": 0, "name": "Out"},
+                    ],
+                    "edges": [
+                        {
+                            "id": "e1",
+                            "from": "in-1",
+                            "fromPort": "out",
+                            "to": "out-1",
+                            "toPort": "in",
+                        }
+                    ],
+                },
+            }
+        ]
+        unbound_path = tmp_path / "unbound.geolibre.json"
+        unbound_path.write_text(json.dumps(unbound_proj), encoding="utf-8")
+        with pytest.raises(ValueError, match="missing a 'layerId' binding"):
+            run_workflow(unbound_path)
+
+        # Standalone empty graph falls back to linear steps; linear merge step is rejected
+        standalone_fallback = {
+            "input": _sample_project()["layers"][0]["geojson"],
+            "graph": {"nodes": [], "edges": []},
+            "steps": [{"id": "s1", "toolId": "centroids", "parameters": {}}],
+        }
+        sf_path = tmp_path / "standalone_fallback.json"
+        sf_path.write_text(json.dumps(standalone_fallback), encoding="utf-8")
+        assert run_workflow(sf_path).output_feature_count == 3
+
+        linear_merge = {
+            "input": _sample_project()["layers"][0]["geojson"],
+            "steps": [{"id": "s1", "toolId": "merge", "parameters": {}}],
+        }
+        lm_path = tmp_path / "linear_merge.json"
+        lm_path.write_text(json.dumps(linear_merge), encoding="utf-8")
+        with pytest.raises(ValueError, match="Unsupported headless CLI tool"):
+            run_workflow(lm_path)
+
+        # Buffer dissolve=True and side="inside"
+        pytest.importorskip("shapely")
+        from shapely.geometry import shape
+
+        buf_model = {
+            "input": {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
+                        "properties": {},
+                    },
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [0.001, 0.0]},
+                        "properties": {},
+                    },
+                ],
+            },
+            "steps": [
+                {
+                    "id": "b1",
+                    "toolId": "buffer",
+                    "parameters": {"distance": 1.0, "units": "kilometers", "dissolve": True},
+                }
+            ],
+        }
+        bm_path = tmp_path / "buf_dissolve.json"
+        bm_path.write_text(json.dumps(buf_model), encoding="utf-8")
+        assert run_workflow(bm_path).output_feature_count == 1
+
+        orig_poly = _sample_project()["layers"][0]["geojson"]["features"][0]
+        inside_model = {
+            "input": {"type": "FeatureCollection", "features": [orig_poly]},
+            "steps": [
+                {
+                    "id": "b_in",
+                    "toolId": "buffer",
+                    "parameters": {"distance": 500, "units": "meters", "side": "inside"},
+                }
+            ],
+        }
+        in_path = tmp_path / "buf_inside.json"
+        in_out = tmp_path / "buf_inside_out.geojson"
+        in_path.write_text(json.dumps(inside_model), encoding="utf-8")
+        assert run_workflow(in_path, output_path=in_out).output_feature_count == 1
+        shrunk = json.loads(in_out.read_text(encoding="utf-8"))["features"][0]
+        assert shape(shrunk["geometry"]).area < shape(orig_poly["geometry"]).area
+
+        # Duplicate graph output names are rejected as ambiguous downstream
+        ambig_proj = _sample_project()
+        ambig_proj["processingModels"] = [
+            {
+                "id": "g1",
+                "name": "G1",
+                "steps": [],
+                "graph": {
+                    "nodes": [
+                        {"id": "in1", "kind": "input", "x": 0, "y": 0, "layerId": "base-layer"},
+                        {"id": "o1", "kind": "output", "x": 100, "y": 0, "name": "Result"},
+                        {"id": "o2", "kind": "output", "x": 100, "y": 50, "name": "Result"},
+                    ],
+                    "edges": [
+                        {"id": "e1", "from": "in1", "fromPort": "out", "to": "o1", "toPort": "in"},
+                        {"id": "e2", "from": "in1", "fromPort": "out", "to": "o2", "toPort": "in"},
+                    ],
+                },
+            },
+            {
+                "id": "l2",
+                "name": "L2",
+                "steps": [{"id": "s1", "toolId": "centroids", "parameters": {"layer": "Result"}}],
+            },
+        ]
+        ambig_path = tmp_path / "ambig.geolibre.json"
+        ambig_path.write_text(json.dumps(ambig_proj), encoding="utf-8")
+        with pytest.raises(ValueError, match="ambiguous layer name 'Result'"):
+            run_workflow(ambig_path)
+
 
 class TestCliExportHtml:
     def test_export_html_generates_standalone_page(
@@ -1617,3 +1860,9 @@ class TestCliExportHtml:
             == 2
         )
         assert "Error:" in capsys.readouterr().err
+
+        # Overwriting the source project file with HTML is rejected
+        original_text = proj.read_text(encoding="utf-8")
+        assert main(["export-html", str(proj), "-o", str(proj)]) == 2
+        assert "Refusing to overwrite source project" in capsys.readouterr().err
+        assert proj.read_text(encoding="utf-8") == original_text

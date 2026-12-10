@@ -249,7 +249,12 @@ def save_project_bytes(
     Always writes LF line endings (binary mode) so project files produce
     identical SHA-256 ``projectVersion`` fingerprints across platforms. Newly
     created project files default to owner-only ``0o600`` permissions.
+
+    Raises:
+        ValueError: If ``payload`` exceeds :data:`MAX_PROJECT_BYTES`.
     """
+    if len(payload) > MAX_PROJECT_BYTES:
+        raise ValueError(f"Project exceeds the {MAX_PROJECT_BYTES // (1024 * 1024)} MB save limit")
     return write_bytes_atomic(path, payload, before_replace=before_replace, mode=0o600)
 
 
@@ -3335,18 +3340,24 @@ def flatten_positions(coords: Any, out: list[tuple[float, float]]) -> None:
 _flatten_positions = flatten_positions
 
 
+def _collect_geometry_positions(geom: Any, out: list[tuple[float, float]]) -> None:
+    """Recursively collect finite 2D positions from a GeoJSON geometry or collection."""
+    if not isinstance(geom, dict):
+        return
+    if geom.get("type") == "GeometryCollection":
+        for child in geom.get("geometries") or ():
+            _collect_geometry_positions(child, out)
+    else:
+        flatten_positions(geom.get("coordinates"), out)
+
+
 def feature_bbox(feature: dict[str, Any]) -> tuple[float, float, float, float] | None:
     """Compute the ``(minx, miny, maxx, maxy)`` bounding box of a GeoJSON feature."""
     geom = feature.get("geometry")
     if not isinstance(geom, dict):
         return None
     pts: list[tuple[float, float]] = []
-    if geom.get("type") == "GeometryCollection":
-        for child in geom.get("geometries") or ():
-            if isinstance(child, dict):
-                flatten_positions(child.get("coordinates"), pts)
-    else:
-        flatten_positions(geom.get("coordinates"), pts)
+    _collect_geometry_positions(geom, pts)
     if not pts:
         return None
     xs = [p[0] for p in pts]

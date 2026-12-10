@@ -43,8 +43,13 @@ export function attachEngineListeners(
       features: engine.identifyFeatures(lngLat) ?? [],
     });
   });
+  let lastViewKey: string | null = null;
   const unsubscribeCameraIdle = engine.onCameraIdle(() => {
-    emit("view-change", buildViewChangePayload(engine));
+    const payload = buildViewChangePayload(engine);
+    const key = JSON.stringify(payload);
+    if (key === lastViewKey) return;
+    lastViewKey = key;
+    emit("view-change", payload);
   });
   return () => {
     unsubscribeClick();

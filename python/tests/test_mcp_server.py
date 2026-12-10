@@ -1475,13 +1475,13 @@ def test_convert_dataset_converts_formats_and_enforces_overwrite_and_workspace(s
     )
     assert overwritten["feature_count"] == 2
 
-    # Refuses unsupported extension, .geolibre.json projects, and outside paths
+    # Refuses unsupported extensions, plain .json / .geolibre.json projects, and outside paths
     assert "Refusing to write" in call_error(
         server, "convert_dataset", input_path="cities.csv", output_path="cities.txt"
     )
     call(server, "create_project", path="protected.geolibre.json", name="Keep Me")
     original_project = (tmp_path / "protected.geolibre.json").read_text(encoding="utf-8")
-    assert ".geolibre.json" in call_error(
+    assert "Refusing to write" in call_error(
         server,
         "convert_dataset",
         input_path="cities.csv",
@@ -1489,21 +1489,38 @@ def test_convert_dataset_converts_formats_and_enforces_overwrite_and_workspace(s
         overwrite=True,
     )
     assert (tmp_path / "protected.geolibre.json").read_text(encoding="utf-8") == original_project
+    (tmp_path / "package.json").write_text('{"name": "app"}', encoding="utf-8")
+    assert "Refusing to write" in call_error(
+        server,
+        "convert_dataset",
+        input_path="cities.csv",
+        output_path="package.json",
+        overwrite=True,
+    )
     assert "outside this server's workspace" in call_error(
         server, "convert_dataset", input_path="/etc/hosts", output_path="out.geojson"
     )
 
 
-def test_inspect_dataset_vector_and_raster(server, tmp_path):
+def test_inspect_dataset_vector_field_bounds_crs_and_confinement(server, tmp_path):
     geojson_file = tmp_path / "points.geojson"
     long_text = "x" * 300
+    long_key_a = "k" * 200 + "_a"
+    long_key_b = "k" * 200 + "_b"
     fc = {
         "type": "FeatureCollection",
+        "crs": {"type": "name", "properties": {"name": "EPSG:3857"}},
         "features": [
             {
                 "type": "Feature",
                 "geometry": {"type": "Point", "coordinates": [-84.0, 36.0]},
-                "properties": {"name": "A", "pop": 10, "notes": long_text},
+                "properties": {
+                    "name": "A",
+                    "pop": 10,
+                    "notes": long_text,
+                    long_key_a: 1,
+                    long_key_b: 2,
+                },
             },
             {
                 "type": "Feature",
@@ -1518,13 +1535,25 @@ def test_inspect_dataset_vector_and_raster(server, tmp_path):
     assert info["kind"] == "vector"
     assert info["format"] == "geojson"
     assert info["featureCount"] == 2
+    assert info["crs"] == "EPSG:3857"
     assert info["geometryTypes"] == ["Point"]
     assert info["bounds"] == [-84.0, 35.0, -83.0, 36.0]
+    assert info["truncatedFieldNames"] is True
+    field_names = [f["name"] for f in info["fields"]]
+    assert all(len(name) <= 128 for name in field_names)
+    # Two distinct overly-long keys remain distinct after truncation
+    assert len(set(field_names)) == len(field_names)
     assert len(info["sampleProperties"]) == 1
     assert info["sampleProperties"][0]["notes"].endswith("...")
     assert len(info["sampleProperties"][0]["notes"]) == 203
 
-    # Raster inspection
+    # Workspace confinement runs without optional raster dependencies
+    assert "outside this server's workspace" in call_error(
+        server, "inspect_dataset", path="/etc/hosts"
+    )
+
+
+def test_inspect_dataset_raster(server, tmp_path):
     rasterio = pytest.importorskip("rasterio")
     np = pytest.importorskip("numpy")
     from rasterio.transform import from_bounds
@@ -1552,11 +1581,6 @@ def test_inspect_dataset_vector_and_raster(server, tmp_path):
     assert rinfo["crs"] == "EPSG:4326"
     assert rinfo["nodata"] == -9999.0
 
-    # Workspace confinement
-    assert "outside this server's workspace" in call_error(
-        server, "inspect_dataset", path="/etc/hosts"
-    )
-
 
 def test_inspect_dataset_rejects_vrt_and_disguised_vrt(server, tmp_path):
     vrt_xml = (
@@ -1571,15 +1595,11 @@ def test_inspect_dataset_rejects_vrt_and_disguised_vrt(server, tmp_path):
     )
     vrt_file = tmp_path / "evil.vrt"
     vrt_file.write_text(vrt_xml, encoding="utf-8")
-    assert ".vrt" in call_error(server, "inspect_dataset", path="evil.vrt").lower()
+    assert "vrt" in call_error(server, "inspect_dataset", path="evil.vrt").lower()
 
-    # Disguised VRT with a .tif extension is blocked by GDAL_SKIP=VRT.
-    pytest.importorskip("rasterio")
     fake_tif = tmp_path / "disguised.tif"
     fake_tif.write_text(vrt_xml, encoding="utf-8")
-    assert "Could not inspect raster file" in call_error(
-        server, "inspect_dataset", path="disguised.tif"
-    )
+    assert "vrt" in call_error(server, "inspect_dataset", path="disguised.tif").lower()
 
 
 def test_inspect_dataset_handles_non_spatial_table(server, tmp_path, monkeypatch):
@@ -1604,7 +1624,7 @@ def test_inspect_dataset_handles_non_spatial_table(server, tmp_path, monkeypatch
     ]
 
 
-def test_add_vector_file_loads_csv_and_geopackage_into_project(server, project_path, tmp_path):
+def test_add_vector_file_csv_confinement_non_finite_and_vrt(server, project_path, tmp_path):
     csv_file = tmp_path / "sites.csv"
     csv_file.write_text("site,x,y\nAlpha,-84.0,36.0\nBeta,-83.5,35.5\n", encoding="utf-8")
 
@@ -1622,7 +1642,53 @@ def test_add_vector_file_loads_csv_and_geopackage_into_project(server, project_p
     assert added["featureCount"] == 2
     assert added["layerCount"] == 1
 
-    # Also test a GeoPandas-backed format (GeoPackage)
+    # Workspace confinement on input_file
+    assert "outside this server's workspace" in call_error(
+        server, "add_vector_file", path=project_path, name="Escape", input_file="/etc/hosts"
+    )
+
+    # OGR VRT content is rejected even when disguised with a non-.vrt extension
+    ogr_vrt = (
+        "<OGRVRTDataSource><OGRVRTLayer name='x'>"
+        "<SrcDataSource>/etc/passwd</SrcDataSource>"
+        "</OGRVRTLayer></OGRVRTDataSource>"
+    )
+    (tmp_path / "evil.vrt").write_text(ogr_vrt, encoding="utf-8")
+    assert (
+        "vrt"
+        in call_error(
+            server, "add_vector_file", path=project_path, name="EvilVrt", input_file="evil.vrt"
+        ).lower()
+    )
+    (tmp_path / "disguised.gpkg").write_text(ogr_vrt, encoding="utf-8")
+    assert (
+        "vrt"
+        in call_error(
+            server,
+            "add_vector_file",
+            path=project_path,
+            name="DisguisedVrt",
+            input_file="disguised.gpkg",
+        ).lower()
+    )
+
+    # Non-finite values raise a clear descriptive error
+    nan_geojson = tmp_path / "nan.geojson"
+    nan_geojson.write_text(
+        '{"type":"FeatureCollection","features":[{"type":"Feature",'
+        '"geometry":{"type":"Point","coordinates":[0,0]},"properties":{"v":NaN}}]}',
+        encoding="utf-8",
+    )
+    assert "non-finite" in call_error(
+        server, "add_vector_file", path=project_path, name="BadNaN", input_file="nan.geojson"
+    )
+
+
+def test_add_vector_file_geopackage_and_save_project_size_guard(
+    server, project_path, tmp_path, monkeypatch
+):
+    from geolibre import authoring
+
     gpd = pytest.importorskip("geopandas")
     from shapely.geometry import Point
 
@@ -1644,20 +1710,42 @@ def test_add_vector_file_loads_csv_and_geopackage_into_project(server, project_p
     )
     assert added_gpkg["layerName"] == "Parks"
     assert added_gpkg["featureCount"] == 1
-    assert added_gpkg["layerCount"] == 2
 
-    # Workspace confinement on input_file
-    assert "outside this server's workspace" in call_error(
-        server, "add_vector_file", path=project_path, name="Escape", input_file="/etc/hosts"
-    )
-
-    # Non-finite values raise a clear descriptive error
-    nan_geojson = tmp_path / "nan.geojson"
-    nan_geojson.write_text(
-        '{"type":"FeatureCollection","features":[{"type":"Feature",'
-        '"geometry":{"type":"Point","coordinates":[0,0]},"properties":{"v":NaN}}]}',
+    # Non-WGS84 legacy GeoJSON is reprojected to EPSG:4326 rather than stored as meters
+    projected_gj = tmp_path / "mercator.geojson"
+    projected_gj.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "crs": {"type": "name", "properties": {"name": "EPSG:3857"}},
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
+                        "properties": {"name": "Origin"},
+                    }
+                ],
+            }
+        ),
         encoding="utf-8",
     )
-    assert "non-finite" in call_error(
-        server, "add_vector_file", path=project_path, name="BadNaN", input_file="nan.geojson"
+    added_proj = call(
+        server,
+        "add_vector_file",
+        path=project_path,
+        name="Mercator",
+        input_file="mercator.geojson",
     )
+    assert added_proj["featureCount"] == 1
+
+    # Enforcing MAX_PROJECT_BYTES leaves the existing project untouched on disk
+    before_bytes = (tmp_path / project_path).read_bytes()
+    monkeypatch.setattr(authoring, "MAX_PROJECT_BYTES", len(before_bytes) + 10)
+    assert "save limit" in call_error(
+        server,
+        "add_geojson_layer",
+        path=project_path,
+        name="TooBig",
+        data=json.dumps(POINT_FC),
+    )
+    assert (tmp_path / project_path).read_bytes() == before_bytes
