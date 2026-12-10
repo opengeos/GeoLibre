@@ -270,6 +270,26 @@ describe("Basemap control API keys", () => {
     typeInto(getPanel(), "basemap-control-maptiler-key", "");
     assert.equal(saved.has("maptiler"), false);
   });
+
+  it("explains where saved basemap API keys live in the API keys view", () => {
+    const saved = new Map<string, string>();
+    const { app, getPanel } = appWithCredentials(saved);
+    plugin.activate(app);
+    getPanel().querySelector<HTMLElement>("[aria-label='API keys']")?.click();
+    assert.match(
+      getPanel().querySelector(".basemap-control-settings-storage-note")?.textContent ?? "",
+      /saved in this browser's local storage, never in project files/i,
+    );
+
+    plugin.deactivate?.(app);
+    app.credentials = { ...app.credentials!, location: () => "keychain" };
+    plugin.activate(app);
+    getPanel().querySelector<HTMLElement>("[aria-label='API keys']")?.click();
+    assert.match(
+      getPanel().querySelector(".basemap-control-settings-storage-note")?.textContent ?? "",
+      /saved in your system keychain, never in project files/i,
+    );
+  });
 });
 
 describe("Basemaps control with regional basemaps disabled", () => {

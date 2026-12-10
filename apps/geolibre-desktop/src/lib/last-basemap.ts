@@ -1,10 +1,22 @@
+import { redactUrlCredentials } from "@geolibre/core";
 import { CHOSEN_REGIONAL_BASEMAP_STORAGE_KEY, LAST_BASEMAP_STORAGE_KEY } from "./storage-keys";
+
+function carriesUrlCredentials(styleUrl: string): boolean {
+  return styleUrl.length > 0 && redactUrlCredentials(styleUrl) !== styleUrl;
+}
 
 /** Read the last selected basemap. An empty string is the valid blank basemap. */
 export function readLastBasemap(storage?: Storage): string | null {
   try {
     const target = storage ?? globalThis.localStorage;
-    return target.getItem(LAST_BASEMAP_STORAGE_KEY);
+    const value = target.getItem(LAST_BASEMAP_STORAGE_KEY);
+    // Drop any legacy credential-bearing basemap URL rather than leaving a
+    // provider API key in plaintext localStorage.
+    if (value !== null && carriesUrlCredentials(value)) {
+      target.removeItem(LAST_BASEMAP_STORAGE_KEY);
+      return null;
+    }
+    return value;
   } catch {
     return null;
   }
@@ -12,6 +24,9 @@ export function readLastBasemap(storage?: Storage): string | null {
 
 /** Persist the current basemap without making storage availability app-critical. */
 export function writeLastBasemap(styleUrl: string, storage?: Storage): void {
+  // Never write a basemap URL carrying an API key or access token to plaintext
+  // localStorage (provider keys belong in the OS keychain / credential store).
+  if (carriesUrlCredentials(styleUrl)) return;
   try {
     const target = storage ?? globalThis.localStorage;
     target.setItem(LAST_BASEMAP_STORAGE_KEY, styleUrl);
@@ -29,7 +44,12 @@ export function writeLastBasemap(styleUrl: string, storage?: Storage): void {
 export function readChosenRegionalBasemap(storage?: Storage): string | null {
   try {
     const target = storage ?? globalThis.localStorage;
-    return target.getItem(CHOSEN_REGIONAL_BASEMAP_STORAGE_KEY);
+    const value = target.getItem(CHOSEN_REGIONAL_BASEMAP_STORAGE_KEY);
+    if (value !== null && carriesUrlCredentials(value)) {
+      target.removeItem(CHOSEN_REGIONAL_BASEMAP_STORAGE_KEY);
+      return null;
+    }
+    return value;
   } catch {
     return null;
   }
@@ -43,6 +63,7 @@ export function readChosenRegionalBasemap(storage?: Storage): string | null {
  * @param storage - Storage to write; defaults to `localStorage`.
  */
 export function writeChosenRegionalBasemap(styleUrl: string, storage?: Storage): void {
+  if (carriesUrlCredentials(styleUrl)) return;
   try {
     const target = storage ?? globalThis.localStorage;
     target.setItem(CHOSEN_REGIONAL_BASEMAP_STORAGE_KEY, styleUrl);

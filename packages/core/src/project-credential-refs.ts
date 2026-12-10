@@ -18,6 +18,13 @@
 
 import { GEOCODING_PROVIDERS } from "./geocoding";
 import { resolveHeaderReferences } from "./header-references";
+import {
+  environmentVariableAccount,
+  geocodingApiKeyAccount,
+  lookupProjectCredential,
+  setProjectCredentialLookup,
+  type ProjectCredentialLookup,
+} from "./project-credential-lookup";
 import { useAppStore } from "./store";
 import type {
   GeocodingPreferences,
@@ -26,34 +33,17 @@ import type {
   RuntimeEnvironmentVariable,
 } from "./types";
 
-// Account names are stable keychain data: renaming one orphans every value a
-// user already stored under it.
-export function geocodingApiKeyAccount(providerId: string): string {
-  return `project.geocoding.apiKey.${providerId}`;
-}
-
-export function environmentVariableAccount(key: string): string {
-  return `project.env.${key}`;
-}
+export {
+  environmentVariableAccount,
+  geocodingApiKeyAccount,
+  lookupProjectCredential,
+  setProjectCredentialLookup,
+  type ProjectCredentialLookup,
+};
 
 /** Rows are secret unless explicitly marked `secret: false`. */
 export function isSecretEnvironmentVariable(variable: RuntimeEnvironmentVariable): boolean {
   return variable.secret !== false;
-}
-
-export type ProjectCredentialLookup = (account: string) => string | undefined;
-
-let projectCredentialLookup: ProjectCredentialLookup | null = null;
-
-/** Install (or clear, with `null`) the source of stored project credentials. */
-export function setProjectCredentialLookup(lookup: ProjectCredentialLookup | null): void {
-  projectCredentialLookup = lookup;
-}
-
-/** The stored value for `account`, or `undefined` when none (or no lookup). */
-export function lookupProjectCredential(account: string): string | undefined {
-  const value = projectCredentialLookup?.(account);
-  return value ? value : undefined;
 }
 
 /** Fill empty geocoding API keys from the stored ones. */

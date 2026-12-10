@@ -60,6 +60,7 @@ _CREDENTIAL_QUERY_NAMES = {
     "signature",
     "pwd",
     "key",
+    "tk",
     "sig",
     "se",
     "sp",

@@ -49,6 +49,7 @@ import {
 } from "../hooks/useDesktopSettings";
 import { desktopShareSessionAccounts, hydrateDesktopShareSession } from "./share-oauth";
 import {
+  hydrateBrowserProjectCredentials,
   hydrateProjectCredentials,
   readProjectCredentialIndex,
   setProjectCredentialsWritable,
@@ -56,7 +57,10 @@ import {
 import { hydratePluginCredentials, readPluginCredentialIndex } from "./plugin-credentials";
 
 export async function hydrateDesktopCredentials(): Promise<void> {
-  if (credentialStorageLocation() !== "keychain") return;
+  if (credentialStorageLocation() !== "keychain") {
+    hydrateBrowserProjectCredentials();
+    return;
+  }
   let postgresIds: string[] | null;
   const mssqlIds = readSavedMssqlConnections().map((profile) => profile.id);
   try {
@@ -111,7 +115,7 @@ export async function hydrateDesktopCredentials(): Promise<void> {
     await resumePostgresCredentialDeletions();
     hydrateMssqlSecrets(mssqlIds, stored);
     await hydrateSettingsSecrets(stored);
-    hydrateProjectCredentials(projectAccounts, stored);
+    await hydrateProjectCredentials(projectAccounts, stored);
     await hydratePluginCredentials(pluginAccounts, stored);
   } catch (error) {
     // Unforeseen failure: fall back to a session-only state that never writes

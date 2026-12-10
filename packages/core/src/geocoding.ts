@@ -1,4 +1,5 @@
 import type { Feature, Point } from "geojson";
+import { geocodingApiKeyAccount, lookupProjectCredential } from "./project-credential-lookup";
 import { getRuntimeEnvironment } from "./runtime-env";
 import type { GeocodingLocator } from "./types";
 
@@ -1547,7 +1548,10 @@ export function resolveGeocoderConfig(input: GeocodingPreferenceInput): Geocoder
     forwardEndpoint: input.forwardEndpoint?.trim() || provider.defaultForwardEndpoint,
     reverseEndpoint: input.reverseEndpoint?.trim() || provider.defaultReverseEndpoint,
     email: input.email?.trim() || undefined,
-    apiKey: input.apiKeys?.[provider.id]?.trim() || undefined,
+    apiKey:
+      input.apiKeys?.[provider.id]?.trim() ||
+      lookupProjectCredential(geocodingApiKeyAccount(provider.id)) ||
+      undefined,
   };
 }
 

@@ -1503,6 +1503,13 @@ def test_redact_credentials_covers_map_prefs_and_no_export_layers():
     assert "embeddedGeoJSON" not in layer["metadata"]
     assert "token" not in layer["source"]["url"]
 
+    tianditu = project.redact_credentials(
+        {
+            "basemapStyleUrl": "https://t0.tianditu.gov.cn/DataServer?T=vec_w&tk=tdt-secret",
+        }
+    )
+    assert tianditu["basemapStyleUrl"] == "https://t0.tianditu.gov.cn/DataServer?T=vec_w"
+
 
 def test_assert_public_url_rejects_bad_schemes_and_special_ips(monkeypatch):
     with pytest.raises(ValueError, match="non-HTTP"):

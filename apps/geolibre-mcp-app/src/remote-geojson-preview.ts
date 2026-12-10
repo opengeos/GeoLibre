@@ -39,6 +39,7 @@ const CREDENTIAL_QUERY_NAMES = new Set([
   "signature",
   "pwd",
   "key",
+  "tk",
   "sig",
   "se",
   "sp",

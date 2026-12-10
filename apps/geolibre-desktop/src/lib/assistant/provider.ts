@@ -213,6 +213,8 @@ export interface RuntimeEnvSources {
   mapboxEnv?: Record<string, string>;
   /** Device-local ArcGIS API key as `VITE_ARCGIS_API_KEY`; project entries still win. */
   arcgisEnv?: Record<string, string>;
+  /** Device-local basemap provider credentials (e.g. Protomaps key saved in the Basemaps panel). */
+  basemapEnv?: Record<string, string>;
   /** The project's explicit Environment variables. Highest precedence. */
   projectEnv: Record<string, string>;
 }
@@ -235,6 +237,7 @@ export function mergeRuntimeEnv({
   cesiumEnv,
   mapboxEnv,
   arcgisEnv,
+  basemapEnv,
   projectEnv,
 }: RuntimeEnvSources): RuntimeEnv {
   return {
@@ -242,6 +245,7 @@ export function mergeRuntimeEnv({
     ...aiEnv,
     ...geocoderEnv,
     ...cesiumEnv,
+    ...basemapEnv,
     ...mapboxEnv,
     ...arcgisEnv,
     ...projectEnv,

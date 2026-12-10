@@ -38,6 +38,7 @@ import {
 import { formatLatLon, parseLatLon } from "../../lib/coordinates";
 import { parseGridReference } from "../../lib/grid-reference";
 import { type H3CellMatch, parseH3Cell } from "../../lib/h3-search";
+import { useProjectCredentialStore } from "../../lib/project-credentials";
 import {
   type FeatureSearchGroup,
   type FeatureSearchMatch,
@@ -150,7 +151,11 @@ export function LayerPanelPlaceSearch({
   // longer be the one it made.
   const ownedSelection = useRef<OwnedSelection | null>(null);
 
-  const geocoderConfig = useMemo(() => resolveGeocoderConfig(geocodingPrefs), [geocodingPrefs]);
+  const storedCredentials = useProjectCredentialStore((s) => s.values);
+  const geocoderConfig = useMemo(() => {
+    void storedCredentials;
+    return resolveGeocoderConfig(geocodingPrefs);
+  }, [geocodingPrefs, storedCredentials]);
   const activeLocator =
     geocoderConfig.providerId === "arcgis-locator" ? geocoderConfig.locator : undefined;
   const structuredFields = useMemo(

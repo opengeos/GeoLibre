@@ -163,6 +163,7 @@ const URL_CREDENTIAL_PARAMS = new Set(
   [
     ...PROJECT_CREDENTIAL_FIELDS.layerConfiguration,
     "key",
+    "tk",
     "sig",
     "se",
     "sp",

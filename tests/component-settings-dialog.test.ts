@@ -16,8 +16,11 @@ import { createElement } from "react";
 const { SettingsDialog, openSettingsSection } =
   await import("../apps/geolibre-desktop/src/components/layout/SettingsDialog");
 // The same post-harness import rule applies to the Tauri-backed credential module.
-const { setProjectCredentialsWritable } =
-  await import("../apps/geolibre-desktop/src/lib/project-credentials");
+const {
+  browserProjectCredentialKey,
+  hydrateBrowserProjectCredentials,
+  setProjectCredentialsWritable,
+} = await import("../apps/geolibre-desktop/src/lib/project-credentials");
 
 type Section = Parameters<typeof openSettingsSection>[0];
 
@@ -228,6 +231,46 @@ describe("SettingsDialog", () => {
     } finally {
       setProjectCredentialsWritable(false);
       delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    }
+  });
+
+  it("persists geocoding API keys to browser local storage and restores them on reopen", () => {
+    hydrateBrowserProjectCredentials();
+    try {
+      renderSettings();
+      const dialog = openAt("geocoding");
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "mapbox" } });
+      assert.match(dialog.textContent ?? "", /kept in this browser's local storage/i);
+      assert.doesNotMatch(dialog.textContent ?? "", /stored in plain text in the project file/i);
+
+      const apiKeyInput = dialog.querySelector("#geocoding-key") as HTMLInputElement;
+      fireEvent.change(apiKeyInput, { target: { value: "pk.browser-saved" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+      assert.equal(
+        window.localStorage.getItem(browserProjectCredentialKey("project.geocoding.apiKey.mapbox")),
+        "pk.browser-saved",
+      );
+
+      // Simulate reopening Chrome/Safari: reset in-memory project preferences and
+      // re-hydrate from localStorage.
+      useAppStore.setState((state) => ({
+        preferences: {
+          ...state.preferences,
+          geocoding: { ...state.preferences.geocoding, apiKeys: {} },
+        },
+      }));
+      hydrateBrowserProjectCredentials();
+
+      const reopened = openAt("geocoding");
+      fireEvent.change(within(reopened).getByRole("combobox"), { target: { value: "mapbox" } });
+      assert.equal(
+        (reopened.querySelector("#geocoding-key") as HTMLInputElement).value,
+        "pk.browser-saved",
+      );
+    } finally {
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
     }
   });
 });

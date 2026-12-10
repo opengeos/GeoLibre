@@ -110,6 +110,10 @@ describe("project credential redaction", () => {
       redactUrlCredentials("https://example.com/tiles?token=secret"),
       "https://example.com/tiles",
     );
+    assert.equal(
+      redactUrlCredentials("https://t0.tianditu.gov.cn/DataServer?T=vec_w&x={x}&y={y}&l={z}&tk=tdt-secret"),
+      "https://t0.tianditu.gov.cn/DataServer?T=vec_w&x={x}&y={y}&l={z}",
+    );
     const result = redactProjectCredentials({
       ...createEmptyProject("Survey"),
       layers: [

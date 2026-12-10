@@ -37,6 +37,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } 
 import { useTranslation } from "react-i18next";
 import { parseDelimitedTextRows } from "../../lib/delimited-text";
 import { sniffDelimiter } from "../../lib/deck-viz-input";
+import { useProjectCredentialStore } from "../../lib/project-credentials";
 import { openLocalDataFileWithFallback } from "../../lib/tauri-io";
 import { isAbortError, layerNameFromFile, sleep, type ParsedCsv } from "./geocode-dialog-helpers";
 import { GeocodeStructuredFieldsEditor } from "./GeocodeStructuredFieldsEditor";
@@ -98,17 +99,19 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
     }
   }, [open, geocodingPrefs.providerId, geocodingPrefs.locatorId, geocodingPrefs.locators]);
 
-  const config = useMemo(
-    () =>
-      resolveGeocoderConfig({
-        ...geocodingPrefs,
-        providerId,
-        ...(providerId === "arcgis-locator" && selectedLocatorId
-          ? { locatorId: selectedLocatorId }
-          : {}),
-      }),
-    [geocodingPrefs, providerId, selectedLocatorId],
-  );
+  // Subscribed so saving a geocoding API key in Settings refreshes the dialog
+  // even when the project preference keeps `apiKeys` empty.
+  const storedCredentials = useProjectCredentialStore((s) => s.values);
+  const config = useMemo(() => {
+    void storedCredentials;
+    return resolveGeocoderConfig({
+      ...geocodingPrefs,
+      providerId,
+      ...(providerId === "arcgis-locator" && selectedLocatorId
+        ? { locatorId: selectedLocatorId }
+        : {}),
+    });
+  }, [geocodingPrefs, providerId, selectedLocatorId, storedCredentials]);
   const provider = getGeocodingProvider(providerId);
   const missingApiKey = geocoderNeedsApiKey(config) && !config.apiKey;
   const missingLocator = providerId === "arcgis-locator" && !config.locator;

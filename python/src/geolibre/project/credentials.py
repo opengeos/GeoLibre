@@ -60,7 +60,7 @@ _CREDENTIAL_FIELD_NAMES = {
 # state (`sr` is a spatial reference on an ArcGIS source).
 _CREDENTIAL_URL_PARAMS = _CREDENTIAL_FIELD_NAMES | {
     _normalize_credential_name(name)
-    for name in ("key", "sig", "se", "sp", "sv", "sr", "st", "skoid")
+    for name in ("key", "tk", "sig", "se", "sp", "sv", "sr", "st", "skoid")
 }
 
 

@@ -4199,6 +4199,13 @@ html
   color: hsl(var(--popover-foreground));
 }
 
+.basemap-control-settings-storage-note {
+  margin: -4px 0 10px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: hsl(var(--muted-foreground));
+}
+
 .dark .basemap-control-settings-toggle,
 .dark .basemap-control-close,
 .dark .basemap-control-status,
@@ -4206,6 +4213,7 @@ html
 .dark .basemap-control-result-meta,
 .dark .basemap-control-result-attribution,
 .dark .basemap-control-settings-intro,
+.dark .basemap-control-settings-storage-note,
 .dark .basemap-control-provider-group-label {
   color: hsl(var(--muted-foreground));
 }

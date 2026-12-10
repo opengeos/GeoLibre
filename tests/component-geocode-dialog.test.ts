@@ -1,10 +1,21 @@
-import { act, fireEvent, mockFetch, render, screen, useAppStore, waitFor } from "./helpers/dom";
+import {
+  act,
+  fireEvent,
+  mockFetch,
+  render,
+  screen,
+  useAppStore,
+  waitFor,
+  within,
+} from "./helpers/dom";
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createElement } from "react";
 
 const { GeocodeDialog } =
   await import("../apps/geolibre-desktop/src/components/processing/GeocodeDialog");
+const { browserProjectCredentialKey, hydrateBrowserProjectCredentials } =
+  await import("../apps/geolibre-desktop/src/lib/project-credentials");
 
 /**
  * A self-hosted Nominatim, so the batch neither paces its requests nor caps its
@@ -93,5 +104,30 @@ describe("GeocodeDialog", () => {
     const layers = useAppStore.getState().layers;
     assert.equal(layers.length, 1);
     assert.equal(layers[0]!.geojson?.features.length, 1);
+  });
+
+  it("uses geocoding API keys persisted in browser localStorage", () => {
+    window.localStorage.setItem(
+      browserProjectCredentialKey("project.geocoding.apiKey.mapbox"),
+      "pk.stored-in-browser",
+    );
+    hydrateBrowserProjectCredentials();
+    try {
+      act(() => useAppStore.getState().setGeocodeOpen(true));
+      render(createElement(GeocodeDialog, { mapControllerRef: { current: null } }));
+      const dialog = screen.getByRole("dialog");
+      const providerSelect = within(dialog).getByRole("combobox");
+      fireEvent.change(providerSelect, { target: { value: "mapbox" } });
+
+      assert.doesNotMatch(dialog.textContent ?? "", /requires an API key|needs an API key/i);
+
+      // Clearing the stored key surfaces the missing-key notice reactively.
+      window.localStorage.clear();
+      act(() => hydrateBrowserProjectCredentials());
+      assert.match(dialog.textContent ?? "", /requires an API key|needs an API key/i);
+    } finally {
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
+    }
   });
 });

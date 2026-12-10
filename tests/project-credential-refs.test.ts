@@ -6,6 +6,7 @@ import {
   createEmptyProject,
   overlayStoredPreferenceCredentials,
   redactProjectCredentials,
+  resolveGeocoderConfig,
   setProjectCredentialLookup,
   resolveProjectHeaderReferences,
   splitProjectCredentials,
@@ -127,6 +128,18 @@ describe("overlayStoredPreferenceCredentials", () => {
     assert.deepEqual(
       overlaid.environmentVariables.map(({ value }) => value),
       ["stored-a", "from-file", ""],
+    );
+  });
+
+  it("resolves stored geocoding API keys in resolveGeocoderConfig when apiKeys is empty", () => {
+    withStored({ "project.geocoding.apiKey.mapbox": "stored-mapbox-key" });
+    assert.equal(
+      resolveGeocoderConfig({ providerId: "mapbox", apiKeys: {} }).apiKey,
+      "stored-mapbox-key",
+    );
+    assert.equal(
+      resolveGeocoderConfig({ providerId: "mapbox", apiKeys: { mapbox: "inline-key" } }).apiKey,
+      "inline-key",
     );
   });
 });

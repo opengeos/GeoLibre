@@ -4,14 +4,20 @@ import { describe, it } from "node:test";
 // Desktop (Tauri) runtime with an in-memory keychain. Must be in place before
 // the modules load.
 const INDEX_KEY = "geolibre.projectCredentials.accounts";
+const LEGACY_BROWSER_KEY = "geolibre.projectCredential.project.geocoding.apiKey.pelias";
 const storage = new Map<string, string>([
   [INDEX_KEY, JSON.stringify(["project.env.A", "project.env.B"])],
+  [LEGACY_BROWSER_KEY, "migrated-pelias"],
 ]);
 const keychain = new Map<string, string>([["project.env.A", "stored-a"]]);
 let failWrites = false;
 
 (globalThis as { window?: unknown }).window = {
   localStorage: {
+    get length() {
+      return storage.size;
+    },
+    key: (index: number) => [...storage.keys()][index] ?? null,
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => void storage.set(key, value),
     removeItem: (key: string) => void storage.delete(key),
@@ -51,11 +57,16 @@ const { lookupProjectCredential } = await import("@geolibre/core");
 const index = () => JSON.parse(storage.get(INDEX_KEY) ?? "null") as string[];
 
 describe("desktop project credentials", () => {
-  it("loads indexed values and drops index entries the keychain lacks", async () => {
+  it("loads indexed values, drops missing ones, and migrates browser-prefixed entries", async () => {
     await hydrateDesktopCredentials();
-    assert.deepEqual(useProjectCredentialStore.getState().values, { "project.env.A": "stored-a" });
-    assert.deepEqual(index(), ["project.env.A"]);
+    assert.deepEqual(useProjectCredentialStore.getState().values, {
+      "project.env.A": "stored-a",
+      "project.geocoding.apiKey.pelias": "migrated-pelias",
+    });
+    assert.deepEqual(index(), ["project.env.A", "project.geocoding.apiKey.pelias"]);
     assert.equal(lookupProjectCredential("project.env.A"), "stored-a");
+    assert.equal(keychain.get("project.geocoding.apiKey.pelias"), "migrated-pelias");
+    assert.equal(storage.has(LEGACY_BROWSER_KEY), false);
   });
 
   it("stores new values and deletes cleared ones", async () => {
@@ -63,7 +74,7 @@ describe("desktop project credentials", () => {
     assert.equal(stored, true);
     assert.equal(keychain.get("project.env.C"), "c");
     assert.equal(keychain.has("project.env.A"), false);
-    assert.deepEqual(index(), ["project.env.C"]);
+    assert.deepEqual(index(), ["project.geocoding.apiKey.pelias", "project.env.C"]);
   });
 
   it("reports a failed write but keeps the value for the session", async () => {

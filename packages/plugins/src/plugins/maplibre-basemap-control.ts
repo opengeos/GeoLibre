@@ -17,7 +17,7 @@ import {
   type BasemapControlOptions,
   type ManagedRasterBasemap,
 } from "maplibre-gl-basemap-control";
-import { pluginDisplayTitle } from "../plugin-i18n";
+import { createPluginTranslator, pluginDisplayTitle } from "../plugin-i18n";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
 import { installBasemapThumbnails } from "./basemap-thumbnails";
 import { mountMapControlInPanel, unmountMapControlFromPanel } from "./dockable-map-control";
@@ -216,6 +216,61 @@ function persistPanelCredentials(app: GeoLibreAppAPI, container: HTMLElement): (
   return () => container.removeEventListener("input", handleInput);
 }
 
+const STORAGE_NOTE_CLASS = "basemap-control-settings-storage-note";
+
+/**
+ * Show where the Basemaps API keys view persists credentials (OS keychain on
+ * Tauri, browser localStorage on the web). The upstream control rebuilds the
+ * panel body when switching into the API keys view, so this observes the panel
+ * container and updates the note in place.
+ */
+function attachCredentialStorageNote(app: GeoLibreAppAPI, container: HTMLElement): () => void {
+  if (!app.credentials) return () => {};
+  const t = createPluginTranslator(app, BASEMAP_CONTROL_PLUGIN_ID);
+  const noteText = () =>
+    app.credentials?.location() === "keychain"
+      ? t(
+          "apiKeysStorageKeychain",
+          "Keys entered here are saved in your system keychain, never in project files.",
+        )
+      : t(
+          "apiKeysStorageBrowser",
+          "Keys entered here are saved in this browser's local storage, never in project files. Scripts running on this site can read local storage.",
+        );
+  const syncNote = () => {
+    const intro = container.querySelector<HTMLElement>(".basemap-control-settings-intro");
+    if (!intro) return;
+    let note = container.querySelector<HTMLElement>(`.${STORAGE_NOTE_CLASS}`);
+    const text = noteText();
+    if (!note) {
+      note = container.ownerDocument.createElement("p");
+      note.className = STORAGE_NOTE_CLASS;
+      note.textContent = text;
+      intro.insertAdjacentElement("afterend", note);
+    } else if (note.textContent !== text) {
+      note.textContent = text;
+    }
+  };
+  syncNote();
+  const observer =
+    typeof MutationObserver !== "undefined"
+      ? new MutationObserver(() => {
+          syncNote();
+        })
+      : null;
+  observer?.observe(container, { childList: true, subtree: true });
+  // linkedom's click handler may not trigger a stubbed MutationObserver in
+  // unit tests, so also re-check right after a view toggle click.
+  const handleClick = () => syncNote();
+  container.addEventListener("click", handleClick);
+  const stopLocale = app.onLocaleChange?.(() => syncNote());
+  return () => {
+    observer?.disconnect();
+    container.removeEventListener("click", handleClick);
+    stopLocale?.();
+  };
+}
+
 const PANEL_ID = "basemaps-panel";
 let unregisterPanel: (() => void) | null = null;
 let removeRuntimeEnvListener: (() => void) | null = null;
@@ -297,6 +352,7 @@ export const maplibreBasemapControlPlugin: GeoLibrePlugin = {
         );
         if (!unmount) return;
         const stopPersistingCredentials = persistPanelCredentials(app, container);
+        const stopStorageNote = attachCredentialStorageNote(app, container);
         basemapControl = control;
         addRuntimeEnvListener(app);
         // Re-link raster basemap layers restored from a reopened project (or kept
@@ -328,6 +384,7 @@ export const maplibreBasemapControlPlugin: GeoLibrePlugin = {
         });
         control.expand();
         return () => {
+          stopStorageNote();
           stopPersistingCredentials();
           releaseControl();
           unmount();

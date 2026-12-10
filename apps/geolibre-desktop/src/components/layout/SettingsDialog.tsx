@@ -84,7 +84,7 @@ import type { RuntimeEnv } from "../../lib/assistant/provider";
 import { loadOsEnvVars, readOsEnv } from "../../lib/assistant/os-env";
 import { normalizeS3DefaultLocation } from "../../lib/s3-connections";
 import {
-  projectCredentialsInKeychain,
+  projectCredentialsStoredLocally,
   rememberProjectCredentials,
 } from "../../lib/project-credentials";
 import { AiSection } from "./settings/AiSection";
@@ -570,10 +570,10 @@ export function SettingsDialog({
       return;
     }
 
-    if (projectCredentialsInKeychain()) {
+    if (projectCredentialsStoredLocally()) {
       // Before setPreferences: the cache update is synchronous, so a cleared
       // value is gone before the runtime env re-projects. The store keeps the
-      // plaintext until a project save moves it out, so a failed keychain
+      // plaintext until a project save moves it out, so a failed credential
       // write never loses the value: that save falls back to the prompt.
       void rememberProjectCredentials(
         changedPreferenceCredentials(seededCredentialPreferencesRef.current, normalized),
