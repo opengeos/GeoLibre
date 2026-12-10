@@ -968,8 +968,8 @@ S2_NDVI_04_00 = (
 )
 
 
-def _write_s2_dn_stack(path: Path) -> Path:
-    """Write Sentinel-2 DN (blue, green, red, NIR) saved without a NoData value.
+def _write_s2_dn_stack(path: Path, nodata: float | None = None) -> Path:
+    """Write Sentinel-2 DN (blue, green, red, NIR), without a NoData value unless given.
 
     Pixel 0 is 0 in red and NIR, the two bands NDVI reads: the fill. Its blue
     and green are not 0, which must not matter. Pixel 1 is the worked example
@@ -998,6 +998,7 @@ def _write_s2_dn_stack(path: Path) -> Path:
         dtype="uint16",
         crs="EPSG:32633",
         transform=from_origin(500000, 4100000, 10, 10),
+        nodata=nodata,
     ) as dst:
         dst.write(bands)
     return path
@@ -1069,6 +1070,48 @@ def test_raster_calculator_computes_zero_without_the_zero_fill_mask(tmp_path: Pa
     )
     with rasterio.open(constant) as ds:
         assert ds.read(1).tolist() == [[0.5, 0.5, 0.5, 0.5]]
+
+
+@requires_rasterio
+def test_zero_fill_mask_leaves_a_declared_nodata_alone(tmp_path: Path) -> None:
+    """A raster that declares NoData marks its fill with it, so there a 0 is data."""
+    import rasterio
+
+    src = _write_s2_dn_stack(tmp_path / "s2.tif", nodata=65535)
+    out = tmp_path / "ndvi.tif"
+    _run_script(
+        _RASTER_TOOL_SCRIPTS["spectral-index"],
+        {
+            "input_path": str(src),
+            "output_path": str(out),
+            "expression": S2_NDVI_04_00,
+            "mask_zero_fill": True,
+        },
+    )
+    with rasterio.open(out) as ds:
+        ndvi = ds.read(1).astype("float64")
+    # 0 in red and NIR is a reflectance of -0.1 in both: an NDVI of 0.
+    assert ndvi[0, 0] == 0
+
+
+@requires_rasterio
+def test_zero_fill_mask_is_found_before_the_expression_runs(tmp_path: Path) -> None:
+    """``exp(A3, out=A3)`` writes into the red band, but the fill stays NoData."""
+    import rasterio
+
+    src = _write_s2_dn_stack(tmp_path / "s2.tif")
+    out = tmp_path / "calc.tif"
+    _run_script(
+        _RASTER_TOOL_SCRIPTS["raster-calc"],
+        {
+            "input_path": str(src),
+            "output_path": str(out),
+            "expression": "exp(A3, out=A3) + A4",
+            "mask_zero_fill": True,
+        },
+    )
+    with rasterio.open(out) as ds:
+        assert ds.read(1)[0, 0] == -9999
 
 
 @requires_rasterio

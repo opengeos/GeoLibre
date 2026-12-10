@@ -29,9 +29,12 @@ def main() -> None:
     # fill of a raster saved without a NoData value. Off by default, because band
     # math otherwise computes with 0 like any other value. The Spectral Index tool
     # sends it when it converts to reflectance, which would turn the fill into a
-    # valid index (with an offset, NDVI's 0 / 0 becomes 0 / (2 * offset) = 0).
+    # valid index (with an offset, NDVI's 0 / 0 becomes 0 / (2 * offset) = 0). A
+    # raster that declares NoData marks its fill with that value instead, so the
+    # mask is off when any raster the expression reads declares one.
     mask_zero_fill = params.get("mask_zero_fill") is True
     nodata = -9999.0
+    declares_nodata = {}
 
     def load_bands(path, letter, namespace, base):
         # ``base`` is None for raster A, else (shape, crs, transform) of A to validate against.
@@ -63,6 +66,7 @@ def main() -> None:
                 for i in range(1, ds.count + 1)
             ]
             profile = ds.profile.copy()
+            declares_nodata[letter] = ds.nodata is not None
         # ``A``/``B``/``C`` reference band 1; ``A1``, ``A2``, ... address each band.
         namespace[letter] = bands[0]
         for i, arr in enumerate(bands, start=1):
@@ -208,6 +212,12 @@ def main() -> None:
     read_bands = sorted(
         {node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id in band_names}
     )
+    # Find the fill before evaluating, because a call such as ``exp(A, out=A)``
+    # writes into the band arrays it reads. An expression that reads no band has
+    # no fill to find. Each band name starts with its raster's letter.
+    fill = None
+    if mask_zero_fill and read_bands and not any(declares_nodata[name[0]] for name in read_bands):
+        fill = np.logical_and.reduce([namespace[name] == 0 for name in read_bands])
 
     # Convert integer literals (excluding bools and the integer `decimals` argument
     # of `round(...)`) to float so arbitrary-precision integer chains cannot exhaust
@@ -277,9 +287,7 @@ def main() -> None:
         except ValueError:
             raise SystemExit(f"Expression produced a {result.shape} array; expected {base_shape}.")
 
-    # An expression that reads no band has no fill to find.
-    if mask_zero_fill and read_bands:
-        fill = np.logical_and.reduce([namespace[name] == 0 for name in read_bands])
+    if fill is not None:
         result = np.where(fill, np.nan, result)
 
     out = np.where(np.isfinite(result), result, nodata).astype("float32")

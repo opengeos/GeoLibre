@@ -171,7 +171,8 @@ export interface BuiltSpectralIndex {
   /**
    * True when a reflectance conversion is set (scale not 1, or offset not 0).
    * The engine then treats a pixel that is 0 in every band the expression reads
-   * as NoData. That pixel is the fill of a raster saved without a NoData value.
+   * as NoData, unless the raster declares NoData of its own. That pixel is the
+   * fill of a raster saved without a NoData value.
    * Unconverted, NDVI gives 0 / 0 there, which is NoData, but an offset makes it
    * 0 / (2 × offset): a valid 0 that reads as real data. At scale 1 and offset 0
    * this is false, so a default run computes exactly as before.
