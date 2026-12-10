@@ -458,16 +458,16 @@ export function createRelay(options: RelayOptions = {}): {
     peer: Peer,
     raw: WebSocket.RawData,
     frameBytes: number,
+    joinedAtReceive: boolean,
   ): Promise<void> {
     if (!session.peers.has(peer)) return;
-    const isJoined = peer.participant !== undefined;
-    const sizeCheck = engine.checkFrameSize(frameBytes, isJoined);
+    const sizeCheck = engine.checkFrameSize(frameBytes, joinedAtReceive);
     if (!sizeCheck.ok) {
       send(peer, sizeCheck.error);
       return;
     }
     const text = raw.toString();
-    const parsedFrame = engine.parseIncomingFrame(text, frameBytes, isJoined);
+    const parsedFrame = engine.parseIncomingFrame(text, frameBytes, joinedAtReceive);
     if (!parsedFrame.ok) {
       send(peer, parsedFrame.error);
       return;
@@ -492,7 +492,11 @@ export function createRelay(options: RelayOptions = {}): {
 
     if (message.type === "join") {
       if (peer.participant || peer.joining) return;
-      const peerCap = engine.checkPeerCapacity(participants(session).length);
+      // Consistent with the upgrade capacity gate: every connected peer in
+      // `session.peers` (joined, joining, or unjoined) holds one slot. Exclude
+      // `peer` itself because it was added to `session.peers` on upgrade.
+      const otherPeers = session.peers.has(peer) ? session.peers.size - 1 : session.peers.size;
+      const peerCap = engine.checkPeerCapacity(otherPeers);
       if (!peerCap.ok) {
         send(peer, peerCap.error);
         return;
@@ -1223,14 +1227,14 @@ export function createRelay(options: RelayOptions = {}): {
           return;
         }
         const frameBytes = rawDataByteLength(raw);
-        // Reject oversized frames from unjoined sockets before queueing or
-        // converting to string when no prior `join` is pending in the queue.
-        if (!peer.participant && !peer.joining && peer.pendingFrames === 0) {
-          const preJoinSize = engine.checkFrameSize(frameBytes, false);
-          if (!preJoinSize.ok) {
-            send(peer, preJoinSize.error);
-            return;
-          }
+        // Capture joined state at receive time so a client cannot bypass the
+        // pre-join byte cap by pipelining an oversized frame behind `join`
+        // before `join` resolves.
+        const joinedAtReceive = peer.participant !== undefined;
+        const sizeCheck = engine.checkFrameSize(frameBytes, joinedAtReceive);
+        if (!sizeCheck.ok) {
+          send(peer, sizeCheck.error);
+          return;
         }
         if (
           !engine.canAcceptPendingFrame(
@@ -1257,7 +1261,7 @@ export function createRelay(options: RelayOptions = {}): {
         peer.queue = (peer.queue ?? Promise.resolve())
           .then(() => {
             if (peer.overflowClosed) return;
-            return handleMessage(id, session, peer, raw, frameBytes);
+            return handleMessage(id, session, peer, raw, frameBytes, joinedAtReceive);
           })
           .catch(() => {
             send(peer, {

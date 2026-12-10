@@ -430,7 +430,12 @@ async function handleFirmsFeed(
       maxBytes: FIRMS_COALESCE_MAX_BYTES,
       onBuffered: (response) => {
         if (response.ok && cache) {
-          ctx.waitUntil?.(cache.put(cacheKey, response));
+          ctx.waitUntil?.(cache.put(cacheKey, response).catch(() => undefined));
+        }
+      },
+      onBypass: (response) => {
+        if (response.ok && cache) {
+          ctx.waitUntil?.(cache.put(cacheKey, response.clone()).catch(() => undefined));
         }
       },
       onStreamError: () => new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS }),

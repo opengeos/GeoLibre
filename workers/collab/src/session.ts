@@ -143,8 +143,9 @@ export class CollabSession extends DurableObject<Env> {
   // Re-established lazily after a hibernation wake; never persisted.
   private presence = new Map<string, PresenceState>();
   // Tracks sockets currently awaiting `resolveJoin` so a second `join` frame
-  // cannot race through the duplicate-join guard while identity is verifying.
-  private joiningSockets = new WeakSet<WebSocket>();
+  // cannot race through the duplicate-join guard or peer-capacity check while
+  // storage reads or identity verification are in flight.
+  private joiningSockets = new Set<WebSocket>();
 
   // The session's authoritative Yjs document, loaded on first use after each
   // wake (see `relayDocument`). `rev` mirrors the stored counter while it is.
@@ -891,6 +892,7 @@ export class CollabSession extends DurableObject<Env> {
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
+    this.joiningSockets.delete(ws);
     const rawAttachment = ws.deserializeAttachment() as RawSocketAttachment | null;
     const attachment = isJoinedAttachment(rawAttachment) ? rawAttachment : null;
     if (attachment) {
@@ -1005,6 +1007,22 @@ export class CollabSession extends DurableObject<Env> {
 
   // -- handlers ---------------------------------------------------------------
 
+  /**
+   * Count sockets currently holding a joined or in-flight joining slot so
+   * concurrent `handleJoin` calls cannot exceed `MAX_PEERS_PER_SESSION` across
+   * async storage or identity verification awaits.
+   */
+  private countActiveOrJoiningPeers(): number {
+    let count = 0;
+    for (const socket of this.ctx.getWebSockets()) {
+      const raw = socket.deserializeAttachment() as RawSocketAttachment | null;
+      if (isJoinedAttachment(raw) || this.joiningSockets.has(socket)) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   private async handleJoin(
     ws: WebSocket,
     message: Extract<ClientMessage, { type: "join" }>,
@@ -1018,7 +1036,7 @@ export class CollabSession extends DurableObject<Env> {
     ) {
       return;
     }
-    const peerCap = this.sessionEngine().checkPeerCapacity(this.attachedSockets().length);
+    const peerCap = this.sessionEngine().checkPeerCapacity(this.countActiveOrJoiningPeers());
     if (!peerCap.ok) {
       this.send(ws, peerCap.error);
       return;
@@ -1066,6 +1084,7 @@ export class CollabSession extends DurableObject<Env> {
 
       const { participant: attachment, identity, role } = joined;
       ws.serializeAttachment(attachment);
+      this.joiningSockets.delete(ws);
       await this.syncAlarm();
 
       await this.appendLog({

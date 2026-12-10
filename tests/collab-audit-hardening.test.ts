@@ -262,7 +262,9 @@ describe("Collab CRDT, AI proxy search, and Embed hardening", () => {
     assert.match(source, /isPreJoinExpired/);
     assert.match(source, /socket\.close\(4008,\s*"Join timeout"\)/);
     assert.match(source, /private logQueue:\s*Promise<void>\s*=\s*Promise\.resolve\(\)/);
+    assert.match(source, /private joiningSockets = new Set<WebSocket>\(\)/);
+    assert.match(source, /countActiveOrJoiningPeers\(\)/);
     assert.match(source, /authorizeMintInvite/);
-    assert.match(source, /checkPeerCapacity/);
+    assert.match(source, /checkPeerCapacity\(this\.countActiveOrJoiningPeers\(\)\)/);
   });
 });

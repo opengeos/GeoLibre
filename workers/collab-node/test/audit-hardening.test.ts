@@ -231,4 +231,83 @@ describe("collab-node relay hardening", () => {
 
     guest.close();
   });
+
+  it("enforces pre-join frame cap at receive time even when pipelined behind join", async () => {
+    const { http } = await start({
+      maxPreJoinFrameBytes: 256,
+      maxPeersPerSession: 2,
+    });
+    const res = await fetch(`${http}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mode: "co-edit" }),
+    });
+    const { sessionId, hostToken } = (await res.json()) as {
+      sessionId: string;
+      hostToken: string;
+    };
+    const wsUrl = `${http.replace("http://", "ws://")}/sessions/${sessionId}/ws`;
+
+    const connect = () =>
+      new Promise<WebSocket>((resolve, reject) => {
+        const ws = new WebSocket(wsUrl);
+        ws.once("open", () => resolve(ws));
+        ws.once("error", reject);
+      });
+
+    const host = await connect();
+    const guest = await connect();
+
+    // Send join immediately followed by an oversized snapshot before join resolves.
+    const received: Record<string, unknown>[] = [];
+    const bothArrived = new Promise<void>((resolve) => {
+      const onMsg = (d: WebSocket.RawData) => {
+        const msg = JSON.parse(d.toString()) as Record<string, unknown>;
+        received.push(msg);
+        if (
+          received.some((m) => m.type === "error" && m.code === "too-large") &&
+          received.some((m) => m.type === "welcome")
+        ) {
+          host.off("message", onMsg);
+          resolve();
+        }
+      };
+      host.on("message", onMsg);
+    });
+    host.send(JSON.stringify({ type: "join", displayName: "Host", color: "#000000", hostToken }));
+    host.send(
+      JSON.stringify({
+        type: "snapshot",
+        rev: 0,
+        project: { version: 1, pad: "x".repeat(400) },
+      }),
+    );
+    await bothArrived;
+
+    assert.ok(
+      received.some((m) => m.type === "error" && m.code === "too-large"),
+      "oversized frame sent before join resolves must be rejected with too-large",
+    );
+    assert.ok(
+      received.some((m) => m.type === "welcome"),
+      "valid join frame must still succeed",
+    );
+
+    // Second connected peer joining within maxPeersPerSession (2) succeeds under the unified slot cap.
+    const guestWelcome = new Promise<Record<string, unknown>>((resolve) => {
+      const onMsg = (d: WebSocket.RawData) => {
+        const msg = JSON.parse(d.toString()) as Record<string, unknown>;
+        if (msg.type === "welcome") {
+          guest.off("message", onMsg);
+          resolve(msg);
+        }
+      };
+      guest.on("message", onMsg);
+    });
+    guest.send(JSON.stringify({ type: "join", displayName: "Guest", color: "#111111" }));
+    assert.equal((await guestWelcome).type, "welcome");
+
+    host.close();
+    guest.close();
+  });
 });

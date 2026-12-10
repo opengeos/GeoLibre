@@ -1226,15 +1226,18 @@ describe("tiles singleflight request coalescing", () => {
     assert.equal(body, chunk);
   });
 
-  it("streams large FIRMS CSVs after validating only the header without buffering past the coalesce cap", async () => {
+  it("streams large FIRMS CSVs after validating only the header without buffering past the coalesce cap and still caches via waitUntil", async () => {
+    const store = installMockEdgeCache();
     const header = "latitude,longitude,bright_ti4\n";
     const row = "37.77,-122.41,310.5\n".repeat(4000); // ~80 KB per chunk
     const totalChunks = 110; // ~8.8 MB (> 8 MiB FIRMS_COALESCE_MAX_BYTES)
     const encoder = new TextEncoder();
-    let sentChunks = 0;
+    let fetches = 0;
 
-    globalThis.fetch = (async () =>
-      new Response(
+    globalThis.fetch = (async () => {
+      fetches += 1;
+      let sentChunks = 0;
+      return new Response(
         new ReadableStream<Uint8Array>({
           pull(controller) {
             if (sentChunks === 0) {
@@ -1251,21 +1254,36 @@ describe("tiles singleflight request coalescing", () => {
           },
         }),
         { status: 200 },
-      )) as typeof fetch;
+      );
+    }) as typeof fetch;
 
     const response = await tilesWorker.fetch(
-      new Request("https://tiles.geolibre.app/firms/viirs/noaa-20", {
+      new Request("https://tiles.geolibre.app/firms/viirs/noaa-20?cb=1", {
         headers: { origin: "http://localhost:5173" },
       }),
       {},
-      {} as ExecutionContext,
+      store.ctx,
     );
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("content-type"), "text/csv; charset=utf-8");
-    const text = await response.text();
+    const [text] = await Promise.all([response.text(), Promise.all(store.waitPromises)]);
     assert.ok(text.startsWith(header));
     assert.equal(text.length, header.length + row.length * totalChunks);
+    assert.equal(fetches, 1);
+    assert.deepEqual(store.putUrls, ["https://tiles.geolibre.app/firms/viirs/noaa-20"]);
     assert.equal(inFlightCoalesceBytes(), 0);
     assert.equal(inFlightCoalesceCount(), 0);
+
+    // Subsequent request hits the edge cache populated from the bypassed stream.
+    const cachedRes = await tilesWorker.fetch(
+      new Request("https://tiles.geolibre.app/firms/viirs/noaa-20?cb=2", {
+        headers: { origin: "http://localhost:5173" },
+      }),
+      {},
+      store.ctx,
+    );
+    assert.equal(cachedRes.status, 200);
+    assert.equal(fetches, 1);
+    assert.equal((await cachedRes.text()).length, text.length);
   });
 });

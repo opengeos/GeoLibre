@@ -257,6 +257,12 @@ export async function coalesceStreamedResponse(
     budgetBytes?: number;
     bodyTimeoutMs?: number;
     onBuffered?: (response: Response) => void;
+    /**
+     * Called on the leader or upfront-bypass path when a response streams
+     * directly without buffering (for example, to tee a clone into the edge
+     * cache via `ctx.waitUntil`).
+     */
+    onBypass?: (response: Response) => void;
     onStreamError?: () => Response;
   } = {},
 ): Promise<Response> {
@@ -279,7 +285,9 @@ export async function coalesceStreamedResponse(
     inFlightReservedBytes + upfrontBytes > budgetBytes ||
     (upfrontBytes === 0 && inFlightReservedBytes >= budgetBytes)
   ) {
-    return producer(undefined);
+    const direct = await producer(undefined);
+    options.onBypass?.(direct);
+    return direct;
   }
 
   let reserved = upfrontBytes;
@@ -396,5 +404,7 @@ export async function coalesceStreamedResponse(
   if (result.kind === "buffered") {
     return snapshotToResponse(result.snapshot);
   }
-  return leaderDirectResponse ?? producer(undefined);
+  const direct = leaderDirectResponse ?? (await producer(undefined));
+  options.onBypass?.(direct);
+  return direct;
 }
