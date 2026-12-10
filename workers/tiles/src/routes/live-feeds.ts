@@ -521,7 +521,10 @@ async function handleFirmsFeed(
           ctx.waitUntil?.(cache.put(cacheKey, response).catch(() => undefined));
         }
       },
-      onBypass: (response) => {
+      onBypass: (response, reason) => {
+        // Avoid cloning/teeing a stream into cache.put when the bypass happened
+        // because the isolate buffer budget is already full.
+        if (reason === "budget-full") return;
         if (response.ok && cache) {
           ctx.waitUntil?.(cache.put(cacheKey, response.clone()).catch(() => undefined));
         }

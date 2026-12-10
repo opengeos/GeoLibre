@@ -46,10 +46,14 @@ def test_capability_matrix(capabilities, denied, start):
         assert (f"location ^~ /sidecar/{prefix} {{" in guards) == (prefix in denied)
     assert guards.count("return 403") == len(denied)
     assert ("return 403" in off) == (not start)
-    for snippet in (guards, off):
-        if "return 403" in snippet:
-            assert "default_type application/json;" in snippet
-            assert '"detail":' in snippet
+    if "return 403" in guards:
+        assert "default_type application/json;" in guards
+        assert '"detail":' in guards
+    if "return 403" in off:
+        # `geolibre-sidecar-off.conf` is included inside `location ^~ /sidecar/`
+        # in docker/nginx.conf, which already sets `default_type application/json;`.
+        assert "default_type" not in off
+        assert '"detail":' in off
     for prefix in sp.UNGUARDED_PREFIXES:
         assert f"location ^~ /sidecar/{prefix} {{" not in guards
 
@@ -61,4 +65,18 @@ def test_disable_override_turns_unrestricted_sidecar_off(policy):
     _, off, start = sp.generate_snippets(policy, disabled=True)
     assert start is False
     assert "return 403" in off
-    assert "default_type application/json;" in off
+    assert "default_type" not in off
+
+
+def test_combined_sidecar_location_has_single_default_type_when_disabled():
+    nginx_conf = (ROOT / "docker" / "nginx.conf").read_text(encoding="utf-8")
+    start_idx = nginx_conf.index("location ^~ /sidecar/ {")
+    end_idx = nginx_conf.index("location = /jupyterlite {", start_idx)
+    sidecar_block = nginx_conf[start_idx:end_idx]
+
+    _, off, start = sp.generate_snippets({"version": 1}, disabled=True)
+    assert start is False
+    combined = sidecar_block.replace("include /etc/nginx/geolibre-sidecar-off.conf;", off)
+    assert combined.count("default_type") == 1
+    assert "default_type application/json;" in combined
+    assert "return 403" in combined

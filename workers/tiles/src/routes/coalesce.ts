@@ -29,9 +29,11 @@ export interface CoalescedResponseSnapshot {
   body: Uint8Array | null;
 }
 
+export type CoalesceBypassReason = "max-bytes" | "budget-full" | "max-keys";
+
 type BufferedResult =
   | { kind: "buffered"; snapshot: CoalescedResponseSnapshot }
-  | { kind: "bypass" };
+  | { kind: "bypass"; reason: CoalesceBypassReason };
 
 const inFlight = new Map<string, Promise<unknown>>();
 let inFlightReservedBytes = 0;
@@ -260,9 +262,10 @@ export async function coalesceStreamedResponse(
     /**
      * Called on the leader or upfront-bypass path when a response streams
      * directly without buffering (for example, to tee a clone into the edge
-     * cache via `ctx.waitUntil`).
+     * cache via `ctx.waitUntil`). Receives the bypass reason so callers can
+     * skip cloning when the isolate memory budget is already full.
      */
-    onBypass?: (response: Response) => void;
+    onBypass?: (response: Response, reason: CoalesceBypassReason) => void;
     onStreamError?: () => Response;
   } = {},
 ): Promise<Response> {
@@ -279,14 +282,19 @@ export async function coalesceStreamedResponse(
   }
 
   const upfrontBytes = Math.max(0, options.estimatedBytes ?? 0);
-  if (
-    inFlight.size >= MAX_IN_FLIGHT_KEYS ||
-    upfrontBytes > maxBytes ||
+  const budgetExhaustedUpfront =
     inFlightReservedBytes + upfrontBytes > budgetBytes ||
-    (upfrontBytes === 0 && inFlightReservedBytes >= budgetBytes)
-  ) {
+    (upfrontBytes === 0 && inFlightReservedBytes >= budgetBytes);
+  const exceedsMaxUpfront = upfrontBytes > maxBytes;
+  const maxKeysReached = inFlight.size >= MAX_IN_FLIGHT_KEYS;
+  if (budgetExhaustedUpfront || exceedsMaxUpfront || maxKeysReached) {
+    const reason: CoalesceBypassReason = budgetExhaustedUpfront
+      ? "budget-full"
+      : exceedsMaxUpfront
+        ? "max-bytes"
+        : "max-keys";
     const direct = await producer(undefined);
-    options.onBypass?.(direct);
+    options.onBypass?.(direct, reason);
     return direct;
   }
 
@@ -324,9 +332,11 @@ export async function coalesceStreamedResponse(
 
       const declaredLength = Number(response.headers.get("content-length"));
       if (Number.isFinite(declaredLength) && declaredLength >= 0) {
-        if (declaredLength > maxBytes || !tryReserveDelta(declaredLength)) {
+        const exceedsMax = declaredLength > maxBytes;
+        const budgetFull = !exceedsMax && !tryReserveDelta(declaredLength);
+        if (exceedsMax || budgetFull) {
           leaderDirectResponse = response;
-          return { kind: "bypass" };
+          return { kind: "bypass", reason: budgetFull ? "budget-full" : "max-bytes" };
         }
       }
 
@@ -338,7 +348,9 @@ export async function coalesceStreamedResponse(
           const { done, value } = await reader.read();
           if (done) break;
           total += value.byteLength;
-          if (total > maxBytes || !tryReserveDelta(total)) {
+          const exceedsMax = total > maxBytes;
+          const budgetFull = !exceedsMax && !tryReserveDelta(total);
+          if (exceedsMax || budgetFull) {
             chunks.push(value);
             // Keep the full retained prefix charged to the isolate budget until
             // the leader's consumer drains or cancels the returned stream.
@@ -356,7 +368,7 @@ export async function coalesceStreamedResponse(
                 headers: response.headers,
               },
             );
-            return { kind: "bypass" };
+            return { kind: "bypass", reason: budgetFull ? "budget-full" : "max-bytes" };
           }
           chunks.push(value);
         }
@@ -405,6 +417,6 @@ export async function coalesceStreamedResponse(
     return snapshotToResponse(result.snapshot);
   }
   const direct = leaderDirectResponse ?? (await producer(undefined));
-  options.onBypass?.(direct);
+  options.onBypass?.(direct, result.reason);
   return direct;
 }

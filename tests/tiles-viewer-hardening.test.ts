@@ -1368,6 +1368,23 @@ describe("tiles singleflight request coalescing", () => {
       t.mock.timers.tick(FIRMS_STREAM_TIMEOUT_MS);
       await assert.rejects(() => readAll, /FIRMS feed timed out/i);
       assert.equal(bodyCancelled, true);
+
+      // 3. Successful FIRMS bypass when isolate budget is full streams cleanly
+      // and skips cache.put so no tee buffer is allocated under memory pressure.
+      const store = installMockEdgeCache();
+      globalThis.fetch = (async () =>
+        new Response("latitude,longitude,frp\n10,20,30\n", { status: 200 })) as typeof fetch;
+      const budgetBypassRes = await tilesWorker.fetch(
+        new Request("https://tiles.geolibre.app/firms/viirs/suomi-npp", {
+          headers: { origin: "http://localhost:5173" },
+        }),
+        {},
+        store.ctx,
+      );
+      assert.equal(budgetBypassRes.status, 200);
+      assert.equal(await budgetBypassRes.text(), "latitude,longitude,frp\n10,20,30\n");
+      await Promise.all(store.waitPromises);
+      assert.deepEqual(store.putUrls, []);
     } finally {
       releaseInFlightBytes(MAX_IN_FLIGHT_BUFFER_BYTES);
     }
