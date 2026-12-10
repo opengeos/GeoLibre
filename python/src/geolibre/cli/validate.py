@@ -145,7 +145,14 @@ def _scan_secrets(value: Any, findings: list[str], path: str = "") -> None:
 
 def _scan_credential_fields(data: dict[str, Any], findings: list[str]) -> None:
     """Inspect only credential-bearing project fields without flagging benign settings."""
-    from ..project.credentials import _LAYER_CREDENTIAL_FIELDS, _redact_config, _redact_url
+    from ..project.credentials import (
+        _LAYER_CREDENTIAL_FIELDS,
+        _redact_config,
+        _redact_layer_config_field,
+        _redact_url,
+        redact_app_parameter,
+        redact_model,
+    )
 
     basemap = data.get("basemapStyleUrl")
     if isinstance(basemap, str) and _redact_url(basemap) != basemap:
@@ -183,7 +190,10 @@ def _scan_credential_fields(data: dict[str, Any], findings: list[str]) -> None:
                 continue
             lid = layer.get("id") or f"index {idx}"
             for field in _LAYER_CREDENTIAL_FIELDS:
-                if field in layer and _redact_config(layer[field]) != layer[field]:
+                if (
+                    field in layer
+                    and _redact_layer_config_field(field, layer[field]) != layer[field]
+                ):
                     findings.append(f"Credential detected in layer '{lid}' field '{field}'.")
 
     plugins = data.get("plugins")
@@ -201,6 +211,21 @@ def _scan_credential_fields(data: dict[str, Any], findings: list[str]) -> None:
 
     if "metadata" in data and _redact_config(data["metadata"]) != data["metadata"]:
         findings.append("Credential detected in top-level project metadata.")
+
+    for models_key in ("models", "processingModels"):
+        models = data.get(models_key)
+        if isinstance(models, list):
+            for idx, model in enumerate(models):
+                if isinstance(model, dict) and redact_model(model) != model:
+                    mid = model.get("id") or f"index {idx}"
+                    findings.append(f"Credential detected in {models_key} '{mid}'.")
+
+    app_params = data.get("appParameters")
+    if isinstance(app_params, list):
+        for idx, param in enumerate(app_params):
+            if isinstance(param, dict) and redact_app_parameter(param) != param:
+                pid = param.get("id") or f"index {idx}"
+                findings.append(f"Credential detected in appParameters '{pid}'.")
 
 
 def validate_project(

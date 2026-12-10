@@ -189,7 +189,7 @@ class Relay:
         """Return how many GeoLibre windows are subscribed."""
         payload = self._exchange("GET", "/status", None, timeout=2.0)
         count = payload.get("listeners")
-        if not isinstance(count, int):
+        if isinstance(count, bool) or not isinstance(count, int):
             raise LiveError("GeoLibre relay returned an unexpected status.")
         return count
 
@@ -225,7 +225,7 @@ class Relay:
         }
         payload = self._exchange("POST", "/command", body, timeout=wait + SOCKET_GRACE_SECONDS)
         delivered = payload.get("delivered")
-        if not isinstance(delivered, int) or delivered < 1:
+        if isinstance(delivered, bool) or not isinstance(delivered, int) or delivered < 1:
             raise LiveError(NOT_CONNECTED)
         if payload.get("ok") is not True:
             raise LiveError(str(payload.get("error") or "GeoLibre command failed."))
@@ -420,7 +420,7 @@ def _relay_from_sidecar_file(path: Path) -> Relay | None:
     if not isinstance(url, str) or not isinstance(token, str) or not token:
         return None
     pid = info.get("pid")
-    if not isinstance(pid, int) or not _pid_alive(pid):
+    if isinstance(pid, bool) or not isinstance(pid, int) or not _pid_alive(pid):
         return None
     socket_path: str | None = None
     if unix:
@@ -489,7 +489,7 @@ def _relay_from_connection_file(path: Path) -> Relay | None:
     if not normalized_root.endswith("/notebooks"):
         return None
     pid = info.get("pid")
-    if isinstance(pid, int) and not _pid_alive(pid):
+    if isinstance(pid, bool) or (isinstance(pid, int) and not _pid_alive(pid)):
         return None
     try:
         return Relay(_with_relay_path(url), token)
@@ -500,7 +500,7 @@ def _relay_from_connection_file(path: Path) -> Relay | None:
 def _with_relay_path(url: str) -> str:
     parsed = _require_loopback(url)
     path = parsed.path.rstrip("/")
-    if path.endswith("/geolibre/relay"):
+    if path == "/relay" or path.endswith("/geolibre/relay"):
         base = url.rstrip("/")
     else:
         base = url.rstrip("/") + "/geolibre/relay"

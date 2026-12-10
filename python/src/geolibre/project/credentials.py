@@ -60,7 +60,28 @@ _CREDENTIAL_FIELD_NAMES = {
 # state (`sr` is a spatial reference on an ArcGIS source).
 _CREDENTIAL_URL_PARAMS = _CREDENTIAL_FIELD_NAMES | {
     _normalize_credential_name(name)
-    for name in ("key", "tk", "sig", "se", "sp", "sv", "sr", "st", "skoid")
+    for name in (
+        "key",
+        "tk",
+        "sig",
+        "se",
+        "sp",
+        "sv",
+        "sr",
+        "st",
+        "skoid",
+        "sktid",
+        "skt",
+        "ske",
+        "sks",
+        "skv",
+        "scid",
+        "awsaccesskeyid",
+        "googleaccessid",
+        "access_key",
+        "secret_key",
+        "private_key",
+    )
 }
 
 
@@ -80,14 +101,16 @@ def _redact_url(value: str) -> str:
     """Strip URL userinfo and credential parameters without re-encoding it."""
 
     def keep_params(params: str) -> str:
-        return "&".join(
-            pair
-            for pair in params.split("&")
-            if pair
-            and _normalize_credential_name(name := unquote_plus(pair.split("=", 1)[0]).lower())
-            not in _CREDENTIAL_URL_PARAMS
-            and not name.startswith(("x-amz-", "x-goog-"))
-        )
+        kept: list[str] = []
+        for pair in params.split("&"):
+            if not pair:
+                continue
+            raw_name = unquote_plus(pair.split("=", 1)[0]).lower()
+            normalized = _normalize_credential_name(raw_name)
+            if normalized in _CREDENTIAL_URL_PARAMS or normalized.startswith(("xamz", "xgoog")):
+                continue
+            kept.append(pair)
+        return "&".join(kept)
 
     before_hash, separator, fragment = value.partition("#")
     base, query_separator, query = before_hash.partition("?")
@@ -109,6 +132,17 @@ def _redact_url(value: str) -> str:
     )
 
 
+def _is_coordinate_tree(value: Any, _depth: int = 0) -> bool:
+    """Return True if *value* is a nested list of finite/numeric GeoJSON coordinates."""
+    if _depth > 8:
+        return False
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return True
+    return isinstance(value, list) and all(_is_coordinate_tree(item, _depth + 1) for item in value)
+
+
 def _redact_config(value: Any, depth: int = 0) -> Any:
     """Return project configuration with credential-named fields removed."""
     if depth >= _MAX_REDACT_DEPTH:
@@ -119,10 +153,11 @@ def _redact_config(value: Any, depth: int = 0) -> Any:
         return [_redact_config(item, depth + 1) for item in value]
     if not isinstance(value, dict):
         return copy.deepcopy(value)
-    if value.get("type") in {"FeatureCollection", "Feature", "GeometryCollection"}:
-        return copy.deepcopy(value)
     result: dict[str, Any] = {}
     for key, nested in value.items():
+        if key == "coordinates" and isinstance(nested, list) and _is_coordinate_tree(nested):
+            result[key] = copy.deepcopy(nested)
+            continue
         name = _normalize_credential_name(key)
         if name in _HEADER_FIELD_NAMES and isinstance(nested, dict):
             kept = {
@@ -185,11 +220,59 @@ def redact_url(url: str) -> str:
 _LAYER_CREDENTIAL_FIELDS = ("source", "metadata", "sourcePath", "connection", "streaming")
 
 
+_GEOJSON_PAYLOAD_TYPES = frozenset({"FeatureCollection", "Feature", "GeometryCollection"})
+_GEOJSON_DATA_KEYS = frozenset(
+    {"type", "features", "geometry", "properties", "id", "bbox", "crs", "geometries", "coordinates"}
+)
+
+
+def _is_geojson_payload(value: Any) -> bool:
+    """Return True when *value* looks like a GeoJSON feature/collection payload."""
+    return isinstance(value, dict) and value.get("type") in _GEOJSON_PAYLOAD_TYPES
+
+
+def _preserve_layer_geojson_payload(value: dict[str, Any]) -> dict[str, Any]:
+    """Return a detached layer GeoJSON payload keeping feature properties intact.
+
+    Non-standard extra keys attached to the top-level GeoJSON object are still
+    swept through :func:`_redact_config`, while standard GeoJSON fields (including
+    user feature ``properties``) are preserved verbatim.
+    """
+    result: dict[str, Any] = {}
+    for key, nested in value.items():
+        if key in _GEOJSON_DATA_KEYS:
+            result[key] = copy.deepcopy(nested)
+        else:
+            name = _normalize_credential_name(key)
+            if name not in _CREDENTIAL_FIELD_NAMES:
+                result[key] = _redact_config(nested, 1)
+    return result
+
+
+def _redact_layer_config_field(field: str, value: Any) -> Any:
+    """Redact one layer config field while preserving layer GeoJSON feature data."""
+    if (
+        field == "metadata"
+        and isinstance(value, dict)
+        and _is_geojson_payload(value.get("embeddedGeoJSON"))
+    ):
+        swept = _redact_config({k: v for k, v in value.items() if k != "embeddedGeoJSON"})
+        if isinstance(swept, dict):
+            swept["embeddedGeoJSON"] = _preserve_layer_geojson_payload(value["embeddedGeoJSON"])
+            return swept
+    if field == "source" and isinstance(value, dict) and _is_geojson_payload(value.get("data")):
+        swept = _redact_config({k: v for k, v in value.items() if k != "data"})
+        if isinstance(swept, dict):
+            swept["data"] = _preserve_layer_geojson_payload(value["data"])
+            return swept
+    return _redact_config(value)
+
+
 def _sweep_layer_credentials(layer: dict[str, Any]) -> None:
     """Redact a layer's credential-bearing config fields in place."""
     for field in _LAYER_CREDENTIAL_FIELDS:
         if field in layer:
-            layer[field] = _redact_config(layer[field])
+            layer[field] = _redact_layer_config_field(field, layer[field])
 
 
 def redact_layer_field(value: Any) -> Any:
@@ -198,7 +281,7 @@ def redact_layer_field(value: Any) -> Any:
     The single-field counterpart to :func:`redact_layer`, for a read that wants
     only ``source`` and should not pay to copy an inlined GeoJSON blob first.
     """
-    return _redact_config(value)
+    return _redact_layer_config_field("source", value)
 
 
 def redact_layer(layer: dict[str, Any]) -> dict[str, Any]:
@@ -215,7 +298,10 @@ def redact_layer(layer: dict[str, Any]) -> dict[str, Any]:
 
 def _redact_model_graph(graph: dict[str, Any]) -> None:
     """Scrub credentials from every node's ``parameters`` in a detached model graph."""
-    for node in graph.get("nodes") or ():
+    nodes = graph.get("nodes")
+    if not isinstance(nodes, (list, tuple)):
+        return
+    for node in nodes:
         if not isinstance(node, dict):
             continue
         if "parameters" in node:
@@ -228,9 +314,11 @@ def _redact_model_graph(graph: dict[str, Any]) -> None:
 def redact_model(model: dict[str, Any]) -> dict[str, Any]:
     """Return a detached copy of one Model Builder record with parameters scrubbed."""
     safe = copy.deepcopy(model)
-    for step in safe.get("steps") or ():
-        if isinstance(step, dict) and "parameters" in step:
-            step["parameters"] = _redact_config(step["parameters"])
+    steps = safe.get("steps")
+    if isinstance(steps, (list, tuple)):
+        for step in steps:
+            if isinstance(step, dict) and "parameters" in step:
+                step["parameters"] = _redact_config(step["parameters"])
     graph = safe.get("graph")
     if isinstance(graph, dict):
         _redact_model_graph(graph)
@@ -316,6 +404,11 @@ def redact_credentials(
     if isinstance(models, list):
         safe["models"] = [
             redact_model(model) if isinstance(model, dict) else model for model in models
+        ]
+    processing_models = safe.get("processingModels")
+    if isinstance(processing_models, list):
+        safe["processingModels"] = [
+            redact_model(model) if isinstance(model, dict) else model for model in processing_models
         ]
     app_parameters = safe.get("appParameters")
     if isinstance(app_parameters, list):

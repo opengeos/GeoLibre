@@ -53,12 +53,13 @@ def _collect_feature_coords(geom: dict[str, Any], pts: list[tuple[float, float]]
     def walk(c: Any) -> None:
         if not isinstance(c, list) or not c:
             return
-        if isinstance(c[0], (int, float)):
-            if len(c) >= 2 and math.isfinite(c[0]) and math.isfinite(c[1]):
-                pts.append((float(c[0]), float(c[1])))
+        xy = _finite_xy(c)
+        if xy is not None:
+            pts.append(xy)
             return
         for item in c:
-            walk(item)
+            if isinstance(item, list):
+                walk(item)
 
     if geom.get("type") == "GeometryCollection":
         for child in geom.get("geometries") or ():
@@ -183,6 +184,36 @@ def _project(
     return (px, py)
 
 
+def _finite_xy(coord: Any) -> tuple[float, float] | None:
+    if not isinstance(coord, list) or len(coord) < 2:
+        return None
+    if isinstance(coord[0], bool) or isinstance(coord[1], bool):
+        return None
+    try:
+        lon, lat = float(coord[0]), float(coord[1])
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not (math.isfinite(lon) and math.isfinite(lat)):
+        return None
+    return (lon, lat)
+
+
+def _numeric_style(style: dict[str, Any], key: str, default: float) -> float:
+    raw = style.get(key, default)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return default
+    try:
+        val = float(raw)
+    except OverflowError:
+        return default
+    return val if math.isfinite(val) else default
+
+
+def _color_style(style: dict[str, Any], key: str, default: str) -> str:
+    raw = style.get(key)
+    return raw if isinstance(raw, str) and raw.strip() else default
+
+
 def _iter_primitives(
     geom: dict[str, Any],
 ) -> tuple[
@@ -196,29 +227,28 @@ def _iter_primitives(
     gtype = geom.get("type")
     coords = geom.get("coordinates")
 
-    if gtype == "Point" and isinstance(coords, list) and len(coords) >= 2:
-        points.append((float(coords[0]), float(coords[1])))
+    if gtype == "Point":
+        pt = _finite_xy(coords)
+        if pt is not None:
+            points.append(pt)
     elif gtype == "MultiPoint" and isinstance(coords, list):
-        for pt in coords:
-            if isinstance(pt, list) and len(pt) >= 2:
-                points.append((float(pt[0]), float(pt[1])))
+        for raw_pt in coords:
+            pt = _finite_xy(raw_pt)
+            if pt is not None:
+                points.append(pt)
     elif gtype == "LineString" and isinstance(coords, list):
-        lines.append(
-            [(float(c[0]), float(c[1])) for c in coords if isinstance(c, list) and len(c) >= 2]
-        )
+        pts = [pt for c in coords if (pt := _finite_xy(c)) is not None]
+        if len(pts) >= 2:
+            lines.append(pts)
     elif gtype == "MultiLineString" and isinstance(coords, list):
         for line in coords:
             if isinstance(line, list):
-                lines.append(
-                    [
-                        (float(c[0]), float(c[1]))
-                        for c in line
-                        if isinstance(c, list) and len(c) >= 2
-                    ]
-                )
+                pts = [pt for c in line if (pt := _finite_xy(c)) is not None]
+                if len(pts) >= 2:
+                    lines.append(pts)
     elif gtype == "Polygon" and isinstance(coords, list) and coords:
         rings = [
-            [(float(c[0]), float(c[1])) for c in ring if isinstance(c, list) and len(c) >= 2]
+            [pt for c in ring if (pt := _finite_xy(c)) is not None]
             for ring in coords
             if isinstance(ring, list)
         ]
@@ -229,11 +259,7 @@ def _iter_primitives(
         for poly in coords:
             if isinstance(poly, list) and poly:
                 rings = [
-                    [
-                        (float(c[0]), float(c[1]))
-                        for c in ring
-                        if isinstance(c, list) and len(c) >= 2
-                    ]
+                    [pt for c in ring if (pt := _finite_xy(c)) is not None]
                     for ring in poly
                     if isinstance(ring, list)
                 ]
@@ -446,7 +472,7 @@ def _render_png_bytes(
         opacity = float(layer.get("opacity", 1.0))
         fill_rgb = _hex_to_rgb(style.get("fillColor"), (37, 99, 235))
         stroke_rgb = _hex_to_rgb(style.get("strokeColor"), (15, 23, 42))
-        radius = max(2, min(16, int(round(float(style.get("circleRadius", 5))))))
+        radius = max(2, min(16, int(round(_numeric_style(style, "circleRadius", 5.0)))))
 
         for feat in fc.get("features") or ():
             if not isinstance(feat, dict) or not isinstance(feat.get("geometry"), dict):
@@ -528,10 +554,10 @@ def _render_svg_text(
             continue
         style = layer.get("style") if isinstance(layer.get("style"), dict) else {}
         opacity = max(0.0, min(1.0, float(layer.get("opacity", 1.0))))
-        fill = str(style.get("fillColor") or "#2563eb")
-        stroke = str(style.get("strokeColor") or "#0f172a")
-        stroke_w = float(style.get("strokeWidth", 1.5))
-        radius = float(style.get("circleRadius", 5))
+        fill = _color_style(style, "fillColor", "#2563eb")
+        stroke = _color_style(style, "strokeColor", "#0f172a")
+        stroke_w = _numeric_style(style, "strokeWidth", 1.5)
+        radius = _numeric_style(style, "circleRadius", 5.0)
 
         for feat in fc.get("features") or ():
             if not isinstance(feat, dict) or not isinstance(feat.get("geometry"), dict):

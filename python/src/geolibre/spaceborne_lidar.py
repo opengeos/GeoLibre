@@ -460,6 +460,10 @@ def read_spaceborne_lidar(
         ImportError: Without h5py / NumPy.
         ValueError: For an unsupported product or a granule with no footprints.
     """
+    if max_points is not None and (
+        isinstance(max_points, bool) or not isinstance(max_points, int) or max_points < 0
+    ):
+        raise ValueError(f"max_points must be a non-negative integer, got {max_points!r}")
     h5py, np = _require_h5py()
     path = os.fspath(source)
     with h5py.File(path, "r") as handle:
@@ -641,6 +645,23 @@ SOURCE_KIND = "spaceborne-lidar"
 FOOTPRINT_RADIUS = 3
 
 
+def _is_finite_numeric_value(value: Any) -> bool:
+    """Return True for non-boolean finite numbers or numeric strings."""
+    if isinstance(value, bool) or value is None:
+        return False
+    if isinstance(value, (int, float)):
+        try:
+            return math.isfinite(float(value))
+        except OverflowError:
+            return False
+    if isinstance(value, str):
+        try:
+            return math.isfinite(float(value))
+        except (ValueError, OverflowError):
+            return False
+    return False
+
+
 def spaceborne_lidar_layer(
     source: str | os.PathLike[str],
     name: str | None = None,
@@ -713,15 +734,13 @@ def spaceborne_lidar_layer(
     color_field = spec.primary_field if color_by is None else color_by
     if color_field:
         values = [f["properties"].get(color_field) for f in result.geojson["features"]]
-        try:
+        has_numeric = any(_is_finite_numeric_value(v) for v in values)
+        if has_numeric:
             layer_style.update(
                 _authoring.build_choropleth_style(
                     values, color_field, class_count=class_count, colormap=colormap, scheme=scheme
                 )
             )
-        except ValueError:
-            # A field with no numeric values keeps a single color.
-            pass
     layer_style.update(style)
     stem = os.path.splitext(os.path.basename(os.fspath(source)))[0]
     layer = _project.geojson_layer(name or f"{spec.id} {stem}", result.geojson, **layer_style)

@@ -191,9 +191,16 @@ def render_project_html(
     # and a model can pick an argument up from content it is reading. A
     # redacted project still carries inlined features and layer URLs.
     origin = urllib.parse.urlsplit(base_url)
-    if origin.scheme not in ("http", "https") or not origin.hostname:
-        raise ValueError(f"to_html: app_url must be an http(s) URL, got {base_url!r}")
-    origin_host = f"[{origin.hostname}]" if ":" in origin.hostname else origin.hostname
+    host = origin.hostname or ""
+    if (
+        origin.scheme not in ("http", "https")
+        or not host
+        or any(ch in host for ch in "<>\"'` \t\r\n/\\")
+    ):
+        raise ValueError(
+            f"to_html: app_url must be an http(s) URL, got {_project.redact_url(base_url)!r}"
+        )
+    origin_host = f"[{host}]" if ":" in host else host
     default_port = 80 if origin.scheme == "http" else 443
     origin_port = (
         f":{origin.port}" if origin.port is not None and origin.port != default_port else ""
@@ -273,6 +280,9 @@ def render_project_html(
     project_json = json.dumps(_project.redact_credentials(project), allow_nan=False).replace(
         "<", "\\u003c"
     )
+    # json.dumps defaults to ensure_ascii=True (escaping U+2028/U+2029); also
+    # escape "<" so the string literal cannot influence script tokenization.
+    app_origin_json = json.dumps(app_origin).replace("<", "\\u003c")
     return _HTML_EXPORT_TEMPLATE.format(
         title=_html_escape(title),
         width=_html_escape(width),
@@ -281,5 +291,5 @@ def render_project_html(
         project_json=project_json,
         # json.dumps supplies the surrounding quotes, so the template field is
         # the whole JS string literal.
-        app_origin=json.dumps(app_origin),
+        app_origin=app_origin_json,
     )

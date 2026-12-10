@@ -2163,7 +2163,10 @@ def build_server(workspace: Workspace) -> MCPServer:
                 allow_unknown=allow_unknown,
                 clear=clear,
             )
-        return _summarize(file, project, plugin=stored)
+        safe_stored = dict(stored)
+        if "state" in safe_stored:
+            safe_stored["state"] = _project._redact_config(safe_stored["state"])
+        return _summarize(file, project, plugin=safe_stored)
 
     # -- story map ------------------------------------------------------------
 

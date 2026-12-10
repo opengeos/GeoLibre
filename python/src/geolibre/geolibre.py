@@ -1165,7 +1165,8 @@ class Map(
             keep_credentials: Preserve credentials for a trusted local file.
                 Defaults to ``False`` so saved projects are safe to share.
         """
+        from . import authoring as _authoring
+
         out = pathlib.Path(path).expanduser()
-        out.parent.mkdir(parents=True, exist_ok=True)
         project = self.to_project(keep_credentials=keep_credentials)
-        out.write_text(json.dumps(project, indent=2), encoding="utf-8")
+        _authoring.save_project(out, project)

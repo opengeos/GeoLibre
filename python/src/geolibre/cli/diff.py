@@ -77,10 +77,14 @@ def decode_png(data: bytes) -> tuple[int, int, bytes]:
     idat_chunks: list[bytes] = []
     while pos + 8 <= len(data):
         length = struct.unpack(">I", data[pos : pos + 4])[0]
+        if pos + 12 + length > len(data):
+            raise ValueError("Truncated PNG chunk.")
         ctype = data[pos + 4 : pos + 8]
         payload = data[pos + 8 : pos + 8 + length]
         pos += 12 + length
         if ctype == b"IHDR":
+            if len(payload) != 13:
+                raise ValueError("Invalid PNG IHDR chunk length.")
             width, height, bit_depth, color_type, _, _, interlace = struct.unpack(
                 ">IIBBBBB", payload
             )

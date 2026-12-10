@@ -109,6 +109,8 @@ def _parse_wkt_geometry(wkt: str) -> dict[str, Any] | None:
         coords = [float(m.group(1)), float(m.group(2))]
         if m.group(3) is not None:
             coords.append(float(m.group(3)))
+        if not all(math.isfinite(c) for c in coords):
+            return None
         return {"type": "Point", "coordinates": coords}
     upper = wkt.strip().upper()
     if "(" not in wkt or ")" not in wkt:
@@ -208,8 +210,9 @@ def _read_tabular_geojson(
 
         for row_idx, row in enumerate(reader, start=2):
             geom: dict[str, Any] | None = None
-            if wkt_col and row.get(wkt_col):
-                geom = _parse_wkt_geometry(row[wkt_col])
+            raw_wkt = (row.get(wkt_col) or "").strip() if wkt_col else ""
+            if wkt_col and raw_wkt:
+                geom = _parse_wkt_geometry(raw_wkt)
                 if geom is None:
                     raise ValueError(
                         f"Unsupported or invalid WKT geometry at row {row_idx} "
@@ -217,7 +220,7 @@ def _read_tabular_geojson(
                     )
             elif (
                 wkt_col
-                and not (row.get(wkt_col) or "").strip()
+                and not raw_wkt
                 and (not lon_col or not (row.get(lon_col) or "").strip())
                 and (not lat_col or not (row.get(lat_col) or "").strip())
             ):
@@ -361,9 +364,11 @@ def convert_dataset(
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     if out_fmt == "geojson":
-        output_path.write_text(json.dumps(fc, indent=2), encoding="utf-8")
+        output_path.write_text(json.dumps(fc, indent=2, allow_nan=False), encoding="utf-8")
     elif out_fmt == "ndjson":
-        output_path.write_text("\n".join(json.dumps(f) for f in features) + "\n", encoding="utf-8")
+        output_path.write_text(
+            "\n".join(json.dumps(f, allow_nan=False) for f in features) + "\n", encoding="utf-8"
+        )
     elif out_fmt in ("csv", "tsv"):
         _write_tabular_geojson(fc, output_path, delimiter="\t" if out_fmt == "tsv" else ",")
     else:

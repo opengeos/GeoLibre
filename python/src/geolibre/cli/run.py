@@ -368,6 +368,8 @@ def _execute_step(
             if shapely_helpers is not None:
                 shape_fn, mapping_fn, affinity_mod = shapely_helpers
                 shp = shape_fn(geom)
+                if shp.is_empty:
+                    continue
                 cy = shp.centroid.y
                 cos_lat = max(0.05, math.cos(math.radians(cy)))
                 scaled = affinity_mod.scale(shp, xfact=cos_lat, yfact=1.0, origin="centroid")
@@ -398,10 +400,17 @@ def _execute_step(
 
     if normalized in ("dissolve", "aggregate"):
         group_field = params.get("field") or params.get("groupBy")
-        buckets: dict[Any, list[dict[str, Any]]] = {}
+        buckets: dict[Any, tuple[Any, list[dict[str, Any]]]] = {}
         for feat in features:
-            key = (feat.get("properties") or {}).get(group_field) if group_field else "__all__"
-            buckets.setdefault(key, []).append(feat)
+            raw_key = (feat.get("properties") or {}).get(group_field) if group_field else "__all__"
+            bucket_key: Any = (
+                ("json", json.dumps(raw_key, sort_keys=True))
+                if isinstance(raw_key, (list, dict))
+                else ("val", raw_key)
+            )
+            if bucket_key not in buckets:
+                buckets[bucket_key] = (raw_key, [])
+            buckets[bucket_key][1].append(feat)
         shapely_union = None
         try:
             from shapely.geometry import mapping, shape  # type: ignore[import-untyped]
@@ -411,7 +420,7 @@ def _execute_step(
         except ImportError:
             shapely_union = None
         out = []
-        for key, group in buckets.items():
+        for key, group in buckets.values():
             props: dict[str, Any] = {"feature_count": len(group)}
             if group_field:
                 props[str(group_field)] = key
