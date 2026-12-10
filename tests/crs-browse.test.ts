@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import {
   browsePathOf,
   buildBrowseRows,
-  placeOfArea,
+  placesOfArea,
   type BrowseRow,
 } from "../apps/geolibre-desktop/src/lib/crs-browse";
 import { buildCrsRegistry } from "../apps/geolibre-desktop/src/lib/crs-registry";
@@ -93,11 +93,48 @@ describe("buildBrowseRows", () => {
   });
 });
 
-describe("placeOfArea", () => {
+describe("placesOfArea", () => {
   it("reads only the place a name opens with", () => {
-    assert.equal(placeOfArea("Colombia - onshore between 1°30'W and 1°30'E"), "Colombia");
-    assert.equal(placeOfArea("World."), "World");
-    assert.equal(placeOfArea("Germany, Poland"), "Germany");
-    assert.equal(placeOfArea("Between 12°E and 18°E"), "Between 12°E and 18°E");
+    assert.deepEqual(placesOfArea("Colombia - onshore between 1°30'W and 1°30'E"), ["Colombia"]);
+    assert.deepEqual(placesOfArea("World."), ["World"]);
+    assert.deepEqual(placesOfArea("Germany, Poland"), ["Germany"]);
+    assert.deepEqual(placesOfArea("Between 12°E and 18°E"), ["Between 12°E and 18°E"]);
+  });
+
+  it("reads every place of a list", () => {
+    assert.deepEqual(placesOfArea("Liechtenstein; Switzerland."), ["Liechtenstein", "Switzerland"]);
+    assert.deepEqual(placesOfArea("Arabian Gulf; Qatar - offshore; Dubai."), [
+      "Arabian Gulf",
+      "Qatar",
+    ]);
+  });
+
+  it("does not take ranges or descriptions for places", () => {
+    assert.deepEqual(placesOfArea("Cambodia; Vietnam west of 108°E."), ["Cambodia"]);
+    assert.deepEqual(placesOfArea("Onshore: Bulgaria; offshore."), ["Onshore: Bulgaria"]);
+    assert.deepEqual(placesOfArea("Guam and Palau; onshore and offshore."), ["Guam and Palau"]);
+  });
+
+  it("joins the spellings of one country", () => {
+    assert.deepEqual(placesOfArea("USA - CONUS"), ["United States (USA)"]);
+    assert.deepEqual(placesOfArea("UK - offshore"), ["United Kingdom (UK)"]);
+  });
+
+  it("lists a system under both places and counts it once", () => {
+    const shared = buildCrsRegistry({
+      version: 1,
+      source: { project: "t", file: "f" },
+      authorities: ["EPSG", "ESRI"],
+      kinds: ["geographic", "projected"],
+      areas: [["Liechtenstein; Switzerland.", 5, 45, 11, 48]],
+      methods: ["Mercator"],
+      crs: [[0, 2056, 1, 0, 0, "CH1903+ / LV95"]],
+    }).records;
+    assert.deepEqual(lines(build(["place", "place/Switzerland"], shared)).slice(1), [
+      "- By place (1)",
+      "  + Liechtenstein (1)",
+      "  - Switzerland (1)",
+      "    EPSG:2056",
+    ]);
   });
 });

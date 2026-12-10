@@ -44,32 +44,48 @@ export interface BrowseLabels {
 const METHODS = "type/projected/method:";
 const NO_METHOD = "type/projected/no-method";
 
+// The registries spell these places more than one way.
+const PLACE_ALIASES: Record<string, string> = {
+  US: "United States (USA)",
+  USA: "United States (USA)",
+  UK: "United Kingdom (UK)",
+};
+
 /**
- * The place an area-of-use name opens with: the text before the first ` - `,
- * `,` or `;`, without a closing period (`Colombia - onshore ...` is Colombia,
- * `World.` is World). This reads only what the name says; it never guesses a
- * country from other words, so a name that does not open with a place is the
- * whole name.
+ * The places an area-of-use name opens with: the text before the first ` - `,
+ * split where it lists several (`Czechia; Slovakia.` is both), each up to its
+ * first `,` (`World.` is World). This reads only what the name says; it never
+ * guesses a country from other words, so a name that does not open with a place
+ * is the whole name. In text with digits or a `:`, a `;` separates ranges or a
+ * region's members rather than places, so such a name keeps its first part only.
  *
  * @param areaName - An area-of-use name.
- * @returns The leading place text.
+ * @returns The places, without repeats.
  */
-export function placeOfArea(areaName: string): string {
-  const head = areaName.split(/\s+-\s+|[,;]/)[0].trim();
-  return (head || areaName.trim()).replace(/\.$/, "");
+export function placesOfArea(areaName: string): string[] {
+  const head = areaName.split(/\s+-\s+/)[0];
+  const listed = head.split(";");
+  const parts = /[\d:]/.test(head) ? listed.slice(0, 1) : listed;
+  const places = parts
+    // After a list, "onshore and offshore" describes it and names no place.
+    .filter((part, index) => index === 0 || /^\s*\p{Lu}/u.test(part))
+    .map((part) => part.split(",")[0].trim().replace(/\.$/, ""))
+    .map((place) => PLACE_ALIASES[place] ?? place)
+    .filter(Boolean);
+  return places.length > 0 ? [...new Set(places)] : [areaName.trim()];
 }
 
 function groupBy(
   records: readonly CrsRecord[],
-  keyOf: (record: CrsRecord) => string | null,
+  keysOf: (record: CrsRecord) => readonly string[],
 ): [string, CrsRecord[]][] {
   const groups = new Map<string, CrsRecord[]>();
   for (const record of records) {
-    const key = keyOf(record);
-    if (key === null) continue;
-    const list = groups.get(key);
-    if (list) list.push(record);
-    else groups.set(key, [record]);
+    for (const key of keysOf(record)) {
+      const list = groups.get(key);
+      if (list) list.push(record);
+      else groups.set(key, [record]);
+    }
   }
   return [...groups];
 }
@@ -86,7 +102,7 @@ function typeNodes(records: readonly CrsRecord[], labels: BrowseLabels): Node[] 
   const geographic = records.filter((record) => record.kind === "geographic");
   const projected = records.filter((record) => record.kind === "projected");
   // Largest method first, so the common ones are at the top.
-  const methods: Node[] = groupBy(projected, (record) => record.method || null)
+  const methods: Node[] = groupBy(projected, (record) => (record.method ? [record.method] : []))
     .sort(([a, x], [b, y]) => y.length - x.length || a.localeCompare(b))
     .map(([method, list]) => ({
       key: `${METHODS}${method}`,
@@ -111,7 +127,7 @@ function typeNodes(records: readonly CrsRecord[], labels: BrowseLabels): Node[] 
 }
 
 function placeNodes(records: readonly CrsRecord[]): Node[] {
-  return groupBy(records, (record) => (record.area ? placeOfArea(record.area.name) : null))
+  return groupBy(records, (record) => (record.area ? placesOfArea(record.area.name) : []))
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([place, list]) => ({
       key: `place/${place}`,
@@ -177,7 +193,8 @@ export function buildBrowseRows(
     {
       key: "place",
       label: labels.byPlace,
-      count: places.reduce((total, node) => total + node.count, 0),
+      // Systems, not group totals: one that covers two places is listed in both.
+      count: records.filter((record) => record.area).length,
       children: places,
     },
   ];
