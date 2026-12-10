@@ -10,7 +10,7 @@ import {
   type SessionParticipant,
 } from "./session";
 import { parseClientFrame, tooLargeErrorMessage } from "./handlers";
-import type { ClientMessage, ErrorMessage } from "./protocol";
+import type { ClientMessage, CollabInvite, ErrorMessage } from "./protocol";
 
 export interface SessionEngineConfig {
   maxSnapshotBytes?: number;
@@ -36,6 +36,24 @@ export interface ReconcileSocketLike {
   readonly unjoinedAt: number | null;
   markUnjoined(now: number): void;
   closeForTimeout(): void;
+}
+
+export type ActiveInviteLike = Pick<CollabInvite, "revoked" | "maxUses" | "useCount">;
+
+/** Return true if an invite is still usable (not revoked and not exhausted). */
+export function isActiveCollabInvite(invite: ActiveInviteLike): boolean {
+  if (invite.revoked) return false;
+  if (invite.maxUses !== undefined && invite.useCount >= invite.maxUses) return false;
+  return true;
+}
+
+/** Count active (non-revoked, non-exhausted) invites toward `MAX_INVITES_PER_SESSION`. */
+export function countActiveInvites(invites: Iterable<ActiveInviteLike>): number {
+  let count = 0;
+  for (const invite of invites) {
+    if (isActiveCollabInvite(invite)) count += 1;
+  }
+  return count;
 }
 
 export type AlarmAction =
@@ -127,13 +145,15 @@ export class SessionEngine {
 
   authorizeMintInvite(
     participant: Pick<SessionParticipant, "role">,
-    existingInviteCount: number,
+    existingInvites: number | Iterable<ActiveInviteLike>,
   ): ErrorMessage | null {
     const forbidden = authorizeHostAction(participant, "session invites");
     if (forbidden) {
       return { type: "error", code: "forbidden", message: forbidden };
     }
-    const capacity = this.checkInviteCapacity(existingInviteCount);
+    const activeCount =
+      typeof existingInvites === "number" ? existingInvites : countActiveInvites(existingInvites);
+    const capacity = this.checkInviteCapacity(activeCount);
     return capacity.ok ? null : capacity.error;
   }
 

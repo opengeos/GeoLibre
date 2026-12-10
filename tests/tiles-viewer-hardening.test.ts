@@ -1369,7 +1369,73 @@ describe("tiles singleflight request coalescing", () => {
       await assert.rejects(() => readAll, /FIRMS feed timed out/i);
       assert.equal(bodyCancelled, true);
 
-      // 3. Successful FIRMS bypass when isolate budget is full streams cleanly
+      // 3. Slow FIRMS stream delivering chunks spaced under FIRMS_STREAM_TIMEOUT_MS
+      // resets the per-chunk idle timeout and completes cleanly past one full window.
+      let releaseChunk2!: () => void;
+      const chunk2Gate = new Promise<void>((resolve) => {
+        releaseChunk2 = resolve;
+      });
+      let releaseChunk3!: () => void;
+      const chunk3Gate = new Promise<void>((resolve) => {
+        releaseChunk3 = resolve;
+      });
+      let waitingForChunk2!: () => void;
+      const chunk2Waiting = new Promise<void>((resolve) => {
+        waitingForChunk2 = resolve;
+      });
+      let waitingForChunk3!: () => void;
+      const chunk3Waiting = new Promise<void>((resolve) => {
+        waitingForChunk3 = resolve;
+      });
+      let slowStep = 0;
+      globalThis.fetch = (async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              slowStep += 1;
+              if (slowStep === 1) {
+                controller.enqueue(validHead);
+                return;
+              }
+              if (slowStep === 2) {
+                waitingForChunk2();
+                await chunk2Gate;
+                controller.enqueue(new TextEncoder().encode("4,5,6\n"));
+                return;
+              }
+              if (slowStep === 3) {
+                waitingForChunk3();
+                await chunk3Gate;
+                controller.enqueue(new TextEncoder().encode("7,8,9\n"));
+                return;
+              }
+              controller.close();
+            },
+          }),
+          { status: 200 },
+        )) as typeof fetch;
+
+      const slowRes = await tilesWorker.fetch(
+        new Request("https://tiles.geolibre.app/firms/viirs/noaa-20", {
+          headers: { origin: "http://localhost:5173" },
+        }),
+        {},
+        {} as ExecutionContext,
+      );
+      assert.equal(slowRes.status, 200);
+      const slowTextP = slowRes.text();
+      await chunk2Waiting;
+      t.mock.timers.tick(Math.floor(FIRMS_STREAM_TIMEOUT_MS * 0.6));
+      releaseChunk2();
+      await chunk3Waiting;
+      // Elapsed time is now 1.2x FIRMS_STREAM_TIMEOUT_MS, but each chunk arrived
+      // within the per-chunk idle timeout so streaming must keep going.
+      t.mock.timers.tick(Math.floor(FIRMS_STREAM_TIMEOUT_MS * 0.6));
+      releaseChunk3();
+      const slowText = await slowTextP;
+      assert.ok(slowText.endsWith("4,5,6\n7,8,9\n"));
+
+      // 4. Successful FIRMS bypass when isolate budget is full streams cleanly
       // and skips cache.put so no tee buffer is allocated under memory pressure.
       const store = installMockEdgeCache();
       globalThis.fetch = (async () =>

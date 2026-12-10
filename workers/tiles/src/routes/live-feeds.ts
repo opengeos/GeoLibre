@@ -331,23 +331,30 @@ async function handleFirmsFeed(
   return coalesceStreamedResponse(
     `live-feed:${cacheKey.url}`,
     async (signal) => {
-      // Dedicated deadline covering upstream fetch, header-probe reads, and
-      // downstream streaming through close, error, or cancellation on both
-      // buffered and bypass/budget-full paths.
+      // Deadline covering upstream fetch and header-probe reads, then reset as a
+      // per-chunk idle timeout during downstream streaming so slow clients can
+      // finish reading large FIRMS CSVs while stalled upstreams still abort cleanly.
       const feedController = new AbortController();
-      let timerCleared = false;
+      let feedTimer: ReturnType<typeof setTimeout> | null = null;
+      let streamFinished = false;
       const clearFeedTimer = () => {
-        if (timerCleared) return;
-        timerCleared = true;
-        clearTimeout(feedTimer);
+        if (feedTimer !== null) {
+          clearTimeout(feedTimer);
+          feedTimer = null;
+        }
       };
-      const feedTimer = setTimeout(
-        () => feedController.abort(new DOMException("FIRMS feed timed out", "TimeoutError")),
-        FIRMS_STREAM_TIMEOUT_MS,
-      );
       const combinedSignal = signal
         ? AbortSignal.any([signal, feedController.signal])
         : feedController.signal;
+      const armFeedTimer = () => {
+        clearFeedTimer();
+        if (streamFinished || combinedSignal.aborted) return;
+        feedTimer = setTimeout(() => {
+          feedTimer = null;
+          feedController.abort(new DOMException("FIRMS feed timed out", "TimeoutError"));
+        }, FIRMS_STREAM_TIMEOUT_MS);
+      };
+      armFeedTimer();
 
       let originResponse: Response;
       try {
@@ -442,7 +449,13 @@ async function handleFirmsFeed(
       let index = 0;
       let streamedBytes = prefixBytes;
       let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+      const finishStream = () => {
+        streamFinished = true;
+        combinedSignal.removeEventListener("abort", onStreamAbort);
+        clearFeedTimer();
+      };
       const onStreamAbort = () => {
+        streamFinished = true;
         clearFeedTimer();
         prefixChunks.fill(undefined);
         void reader.cancel(combinedSignal.reason).catch(() => undefined);
@@ -454,11 +467,9 @@ async function handleFirmsFeed(
           // Stream already closed or errored.
         }
       };
-      const finishStream = () => {
-        combinedSignal.removeEventListener("abort", onStreamAbort);
-        clearFeedTimer();
-      };
       combinedSignal.addEventListener("abort", onStreamAbort, { once: true });
+      // Transition from fetch/header-probe deadline to the per-chunk idle timeout.
+      armFeedTimer();
 
       const validatedStream = new ReadableStream<Uint8Array>(
         {
@@ -474,6 +485,7 @@ async function handleFirmsFeed(
               prefixChunks[index] = undefined;
               index += 1;
               if (chunk) {
+                armFeedTimer();
                 controller.enqueue(chunk);
                 return;
               }
@@ -485,6 +497,7 @@ async function handleFirmsFeed(
                 controller.close();
                 return;
               }
+              armFeedTimer();
               streamedBytes += value.byteLength;
               if (streamedBytes > FIRMS_MAX_BODY_BYTES) {
                 finishStream();

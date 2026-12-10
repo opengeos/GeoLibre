@@ -737,7 +737,7 @@ export function createRelay(options: RelayOptions = {}): {
     }
 
     if (message.type === "mint-invite") {
-      const inviteError = engine.authorizeMintInvite(participant, store.getInvites(id).length);
+      const inviteError = engine.authorizeMintInvite(participant, store.getInvites(id));
       if (inviteError) {
         send(peer, inviteError);
         return;

@@ -827,8 +827,16 @@ export class CollabSession extends DurableObject<Env> {
       if (!sizeCheck.ok) this.send(ws, sizeCheck.error);
       return;
     }
-    const byteLength = ENCODER.encode(raw).length;
-    const parsedFrame = engine.parseIncomingFrame(raw, byteLength, joined);
+    // UTF-8 encodes each UTF-16 code unit into at most 3 bytes, so small
+    // frames (presence/cursor updates) skip TextEncoder allocation altogether
+    // unless their upper bound could exceed the frame cap.
+    let exactByteLength: number | null = null;
+    const upperBoundBytes = raw.length * 3;
+    const checkedBytes =
+      upperBoundBytes <= maxBytes
+        ? upperBoundBytes
+        : (exactByteLength = ENCODER.encode(raw).length);
+    const parsedFrame = engine.parseIncomingFrame(raw, checkedBytes, joined);
     if (!parsedFrame.ok) {
       this.send(ws, parsedFrame.error);
       return;
@@ -852,8 +860,13 @@ export class CollabSession extends DurableObject<Env> {
 
     switch (message.type) {
       case "snapshot":
-        // Pass the accurate UTF-8 byte length already computed above.
-        await this.handleSnapshot(ws, attachment, message, byteLength);
+        // Pass the exact UTF-8 byte length, reusing the encoded value if already computed.
+        await this.handleSnapshot(
+          ws,
+          attachment,
+          message,
+          exactByteLength ?? ENCODER.encode(raw).length,
+        );
         break;
       case "presence":
         this.handlePresence(attachment, message);
@@ -1539,7 +1552,7 @@ export class CollabSession extends DurableObject<Env> {
     attachment: SocketAttachment,
     message: Extract<ClientMessage, { type: "mint-invite" }>,
   ): void {
-    const error = this.sessionEngine().authorizeMintInvite(attachment, this.readInvites().length);
+    const error = this.sessionEngine().authorizeMintInvite(attachment, this.readInvites());
     if (error) {
       this.send(ws, error);
       return;

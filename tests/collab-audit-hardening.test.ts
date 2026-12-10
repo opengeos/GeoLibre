@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
+  countActiveInvites,
   EMPTY_SESSION_TTL_MS,
   MAX_INVITES_PER_SESSION,
   MAX_PEERS_PER_SESSION,
@@ -245,6 +246,23 @@ describe("Collab CRDT, AI proxy search, and Embed hardening", () => {
     const inviteFull = engine.authorizeMintInvite({ role: "host" }, MAX_INVITES_PER_SESSION);
     assert.equal(inviteFull?.code, "forbidden");
     assert.equal(engine.authorizeMintInvite({ role: "guest" }, 0)?.code, "forbidden");
+
+    // Revoked and exhausted invites do not count toward MAX_INVITES_PER_SESSION.
+    const smallInviteEngine = new SessionEngine({ maxInvitesPerSession: 2 });
+    const mixedInvites = [
+      { revoked: true, useCount: 0 },
+      { revoked: false, maxUses: 1, useCount: 1 },
+      { revoked: false, maxUses: 3, useCount: 1 },
+    ];
+    assert.equal(countActiveInvites(mixedInvites), 1);
+    assert.equal(smallInviteEngine.authorizeMintInvite({ role: "host" }, mixedInvites), null);
+    assert.equal(
+      smallInviteEngine.authorizeMintInvite({ role: "host" }, [
+        ...mixedInvites,
+        { revoked: false, useCount: 0 },
+      ])?.code,
+      "forbidden",
+    );
 
     assert.equal(engine.isPreJoinExpired(1000, 1000 + PRE_JOIN_TIMEOUT_MS - 1), false);
     assert.equal(engine.isPreJoinExpired(1000, 1000 + PRE_JOIN_TIMEOUT_MS), true);

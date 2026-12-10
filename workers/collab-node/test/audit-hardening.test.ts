@@ -205,6 +205,26 @@ describe("collab-node relay hardening", () => {
     assert.equal(inviteResponses[2].type, "error");
     assert.equal(inviteResponses[2].code, "forbidden");
 
+    // Revoking an active invite frees capacity to mint a replacement invite.
+    const firstToken = (inviteResponses[0].invite as { token: string }).token;
+    const revokedAndMinted = new Promise<Record<string, unknown>>((resolve) => {
+      const onMsg = (d: WebSocket.RawData) => {
+        const msg = JSON.parse(d.toString()) as Record<string, unknown>;
+        if (msg.type === "invite-revoked") {
+          host.send(JSON.stringify({ type: "mint-invite", role: "co-edit" }));
+          return;
+        }
+        if (msg.type === "invite-created" || msg.type === "error") {
+          host.off("message", onMsg);
+          resolve(msg);
+        }
+      };
+      host.on("message", onMsg);
+    });
+    host.send(JSON.stringify({ type: "revoke-invite", token: firstToken }));
+    const replacement = await revokedAndMinted;
+    assert.equal(replacement.type, "invite-created");
+
     // Second peer fills maxPeersPerSession (2); third upgrade gets rejected with HTTP 503.
     const guest = await connect();
     const thirdRejected = await new Promise<number>((resolve, reject) => {
