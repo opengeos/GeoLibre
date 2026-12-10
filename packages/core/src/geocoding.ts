@@ -1528,6 +1528,25 @@ export interface GeocodingPreferenceInput {
 }
 
 /**
+ * Whether `input` targets the built-in default endpoints for its provider.
+ * Used to keep device-stored provider API keys from being sent to (or
+ * overwritten by) custom endpoints configured in a loaded project.
+ */
+export function usesBuiltInGeocoderEndpoints(
+  input: Pick<GeocodingPreferenceInput, "providerId" | "forwardEndpoint" | "reverseEndpoint">,
+  providerIdOverride?: string,
+): boolean {
+  const provider = getGeocodingProvider(providerIdOverride ?? input.providerId);
+  if (provider.id === "arcgis-locator") return false;
+  const forwardEndpoint = input.forwardEndpoint?.trim() || provider.defaultForwardEndpoint;
+  const reverseEndpoint = input.reverseEndpoint?.trim() || provider.defaultReverseEndpoint;
+  return (
+    forwardEndpoint === provider.defaultForwardEndpoint &&
+    reverseEndpoint === provider.defaultReverseEndpoint
+  );
+}
+
+/**
  * Build a {@link GeocoderConfig} from structured project preferences. Used by
  * the geocode dialog so a per-run provider choice resolves the right endpoints
  * and API key without round-tripping through runtime env.
@@ -1556,10 +1575,7 @@ export function resolveGeocoderConfig(
   // provider's built-in endpoints, so a loaded project with a custom endpoint
   // cannot exfiltrate the user's stored key to an arbitrary host. Inline keys
   // set directly on the project still apply to custom endpoints.
-  const usesBuiltInEndpoints =
-    forwardEndpoint === provider.defaultForwardEndpoint &&
-    reverseEndpoint === provider.defaultReverseEndpoint;
-  const storedApiKey = usesBuiltInEndpoints
+  const storedApiKey = usesBuiltInGeocoderEndpoints(input, provider.id)
     ? lookup(geocodingApiKeyAccount(provider.id))?.trim()
     : undefined;
   return {

@@ -170,6 +170,7 @@ export {
   GEOCODING_PROVIDERS,
   getGeocoderConfig,
   resolveGeocoderConfig,
+  usesBuiltInGeocoderEndpoints,
   getGeocodingProvider,
   normalizeGeocodingProviderId,
   shouldThrottle,

@@ -9,7 +9,8 @@ import {
 export function CredentialStorageNotice() {
   const { t } = useTranslation();
   const error = useCredentialStorageStatus((s) => s.error);
-  const browserWriteError = useProjectCredentialStore((s) => s.browserWriteError);
+  const failedBrowserAccounts = useProjectCredentialStore((s) => s.failedBrowserAccounts);
+  const hasBrowserWriteError = Object.keys(failedBrowserAccounts).length > 0;
   const isBrowser = credentialStorageLocation() !== "keychain";
   return (
     <div className="space-y-1">
@@ -27,7 +28,7 @@ export function CredentialStorageNotice() {
           {t("settings.credentials.unavailable", { error })}
         </p>
       ) : null}
-      {isBrowser && browserWriteError ? (
+      {isBrowser && hasBrowserWriteError ? (
         <p role="alert" className="text-xs text-destructive">
           {t("settings.credentials.browserUnavailable")}
         </p>

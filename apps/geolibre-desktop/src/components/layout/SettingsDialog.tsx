@@ -1,7 +1,11 @@
 import {
-  overlayStoredPreferenceCredentials,
   changedPreferenceCredentials,
+  geocodingApiKeyAccount,
+  lookupProjectCredential,
+  normalizeGeocodingProviderId,
+  overlayStoredPreferenceCredentials,
   useAppStore,
+  usesBuiltInGeocoderEndpoints,
   type MapProjection,
   type ProjectPreferences,
 } from "@geolibre/core";
@@ -83,9 +87,12 @@ import {
 import type { RuntimeEnv } from "../../lib/assistant/provider";
 import { loadOsEnvVars, readOsEnv } from "../../lib/assistant/os-env";
 import { normalizeS3DefaultLocation } from "../../lib/s3-connections";
+import { credentialStorageLocation } from "../../lib/credential-store";
+import { notify } from "../../lib/notify";
 import {
   projectCredentialsStoredLocally,
   rememberProjectCredentials,
+  useProjectCredentialStore,
 } from "../../lib/project-credentials";
 import { AiSection } from "./settings/AiSection";
 import { AppearanceSection, updateSavedThemeScheme } from "./settings/AppearanceSection";
@@ -570,16 +577,45 @@ export function SettingsDialog({
       return;
     }
 
+    let preferencesToCommit = normalized;
     if (projectCredentialsStoredLocally()) {
-      // Before setPreferences: the cache update is synchronous, so a cleared
-      // value is gone before the runtime env re-projects. The store keeps the
-      // plaintext until a project save moves it out, so a failed credential
-      // write never loses the value: that save falls back to the prompt.
-      void rememberProjectCredentials(
-        changedPreferenceCredentials(seededCredentialPreferencesRef.current, normalized),
+      const changes = changedPreferenceCredentials(
+        seededCredentialPreferencesRef.current,
+        normalized,
       );
+      // Before setPreferences: the cache update is synchronous, so a cleared
+      // value is gone before the runtime env re-projects. On the web build,
+      // surface a toast immediately if localStorage rejects the write because
+      // the dialog closes below.
+      void rememberProjectCredentials(changes).then((stored) => {
+        if (!stored && credentialStorageLocation() === "browser") {
+          notify.warning(t("settings.credentials.browserUnavailable"));
+        }
+      });
+      // Do not copy device-stored geocoding keys into the project's inline
+      // `apiKeys` map: keeping them in device storage ensures a project with a
+      // custom endpoint cannot inherit them as inline keys on an unrelated Save.
+      // Any key whose browser write failed stays inline so a local Save still
+      // offers Keep/Strip instead of losing it.
+      const failedBrowser = useProjectCredentialStore.getState().failedBrowserAccounts;
+      const activeProviderId = normalizeGeocodingProviderId(normalized.geocoding.providerId);
+      const inlineApiKeys: Record<string, string> = {};
+      for (const [providerId, key] of Object.entries(normalized.geocoding.apiKeys)) {
+        const account = geocodingApiKeyAccount(providerId);
+        const customEndpoint =
+          providerId === activeProviderId &&
+          !usesBuiltInGeocoderEndpoints(normalized.geocoding, providerId);
+        const storedValue = lookupProjectCredential(account);
+        if (customEndpoint || failedBrowser[account] || key !== storedValue) {
+          inlineApiKeys[providerId] = key;
+        }
+      }
+      preferencesToCommit = {
+        ...normalized,
+        geocoding: { ...normalized.geocoding, apiKeys: inlineApiKeys },
+      };
     }
-    setPreferences(normalized);
+    setPreferences(preferencesToCommit);
     commitLocatorPortalApprovals(normalized.geocoding.locators ?? []);
     // When a level preset is still active, recompute its hidden lists from the
     // current plugin registry at save time. The draft was snapshotted when the

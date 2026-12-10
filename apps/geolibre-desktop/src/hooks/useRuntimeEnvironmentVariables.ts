@@ -111,17 +111,16 @@ export function useRuntimeEnvironmentVariables() {
       : {};
 
     // Keys saved in the Basemaps panel (OS keychain on Tauri, localStorage on
-    // the web): Protomaps unlocks the New Project / Change Basemap pickers, and
-    // Mapbox acts as a fallback when Settings → Environment has no Mapbox token.
+    // the web): Protomaps unlocks the New Project / Change Basemap pickers.
+    // Mapbox stays sourced from Settings → Environment (committed on Save) so
+    // typing in the Basemaps panel never destroys and recreates an active
+    // Mapbox renderer mid-keystroke.
     const savedProtomapsKey = pluginCredentialHost
       .get("protomaps", BASEMAP_CONTROL_PLUGIN_ID)
       .trim();
-    const savedBasemapMapboxToken = pluginCredentialHost
-      .get("mapbox", BASEMAP_CONTROL_PLUGIN_ID)
-      .trim();
-    const basemapEnv: Record<string, string> = {};
-    if (savedProtomapsKey) basemapEnv.VITE_PROTOMAPS_API_KEY = savedProtomapsKey;
-    if (savedBasemapMapboxToken) basemapEnv.VITE_MAPBOX_ACCESS_TOKEN = savedBasemapMapboxToken;
+    const basemapEnv: Record<string, string> = savedProtomapsKey
+      ? { VITE_PROTOMAPS_API_KEY: savedProtomapsKey }
+      : {};
 
     // Precedence (low -> high): OS env < device AI keys < geocoder < cesium <
     // basemap panel keys < mapbox/arcgis settings < explicit project Environment variables.

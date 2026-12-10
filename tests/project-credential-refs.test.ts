@@ -106,6 +106,20 @@ describe("splitProjectCredentials", () => {
     );
     assert.equal(redactProjectCredentials(project).redactedCount, 1);
   });
+
+  it("keeps an inline geocoding key on the project when using a custom endpoint", () => {
+    const original = createEmptyProject("Custom Pelias");
+    original.preferences.geocoding = {
+      providerId: "pelias",
+      apiKeys: { pelias: "internal-pelias-key", mapbox: "builtin-mapbox-key" },
+      forwardEndpoint: "https://pelias.internal/v1/search",
+    };
+
+    const { project, secrets } = splitProjectCredentials(original);
+    assert.deepEqual(secrets, { "project.geocoding.apiKey.mapbox": "builtin-mapbox-key" });
+    assert.deepEqual(project.preferences.geocoding.apiKeys, { pelias: "internal-pelias-key" });
+    assert.equal(redactProjectCredentials(project).redactedCount, 1);
+  });
 });
 
 describe("overlayStoredPreferenceCredentials", () => {

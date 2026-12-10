@@ -36,19 +36,24 @@ export const PROJECT_CREDENTIAL_BROWSER_KEY_PREFIX = "geolibre.projectCredential
 interface ProjectCredentialState {
   /** Account → stored value, for this session. */
   values: Readonly<Record<string, string>>;
-  /** Web: true when a localStorage write failed and values are session-only. */
-  browserWriteError: boolean;
+  /**
+   * Web: accounts whose latest localStorage write failed and remain
+   * session-only until a write or delete for that same account succeeds.
+   */
+  failedBrowserAccounts: Readonly<Record<string, true>>;
 }
 
 export const useProjectCredentialStore = create<ProjectCredentialState>(() => ({
   values: {},
-  browserWriteError: false,
+  failedBrowserAccounts: {},
 }));
 
 /** Desktop: false until hydration succeeds; edits then stay in memory. */
 let writable = false;
 /** Web: false when localStorage is unavailable. */
 let browserWritable = false;
+/** Web: true once the cross-tab `storage` listener is attached. */
+let storageListenerAttached = false;
 
 export function setProjectCredentialsWritable(value: boolean): void {
   writable = value;
@@ -89,6 +94,36 @@ function readBrowserProjectCredentials(): Record<string, string> {
   return found;
 }
 
+function attachBrowserStorageListener(): void {
+  if (
+    storageListenerAttached ||
+    typeof window === "undefined" ||
+    typeof window.addEventListener !== "function"
+  ) {
+    return;
+  }
+  storageListenerAttached = true;
+  window.addEventListener("storage", (event: StorageEvent) => {
+    if (credentialStorageLocation() !== "browser") return;
+    if (event.key === null) {
+      // Storage was cleared in another tab: re-read from localStorage.
+      hydrateBrowserProjectCredentials();
+      return;
+    }
+    if (!event.key.startsWith(PROJECT_CREDENTIAL_BROWSER_KEY_PREFIX)) return;
+    const account = event.key.slice(PROJECT_CREDENTIAL_BROWSER_KEY_PREFIX.length);
+    if (!account.startsWith("project.") || !isStorableCredentialAccount(account)) return;
+    useProjectCredentialStore.setState((state) => {
+      const values = { ...state.values };
+      if (event.newValue) values[account] = event.newValue;
+      else delete values[account];
+      const failedBrowserAccounts = { ...state.failedBrowserAccounts };
+      delete failedBrowserAccounts[account];
+      return { values, failedBrowserAccounts };
+    });
+  });
+}
+
 /**
  * Loads browser-stored project credentials from localStorage into memory and
  * installs the core lookup. Safe to call again (for example in tests after
@@ -104,9 +139,10 @@ export function hydrateBrowserProjectCredentials(): void {
   try {
     useProjectCredentialStore.setState({
       values: readBrowserProjectCredentials(),
-      browserWriteError: false,
+      failedBrowserAccounts: {},
     });
     browserWritable = true;
+    attachBrowserStorageListener();
   } catch {
     browserWritable = false;
   }
@@ -160,7 +196,7 @@ export function hydrateProjectCredentials(
   const present = index.filter((account) => stored[account] !== undefined);
   useProjectCredentialStore.setState({
     values: Object.fromEntries(present.map((account) => [account, stored[account]])),
-    browserWriteError: false,
+    failedBrowserAccounts: {},
   });
   if (present.length !== index.length) {
     // An indexed write that never landed (crash, failed write). Its value was
@@ -207,18 +243,20 @@ export async function rememberProjectCredentials(
     if (!browserWritable) return false;
     const storable = accounts.filter(isStorableCredentialAccount);
     let allStored = true;
+    const failedBrowserAccounts = { ...useProjectCredentialStore.getState().failedBrowserAccounts };
     for (const account of storable) {
       try {
         const key = browserProjectCredentialKey(account);
         if (changes[account]) window.localStorage.setItem(key, changes[account]);
         else window.localStorage.removeItem(key);
+        delete failedBrowserAccounts[account];
       } catch {
         allStored = false;
+        failedBrowserAccounts[account] = true;
       }
     }
-    const ok = allStored && storable.length === accounts.length;
-    useProjectCredentialStore.setState({ browserWriteError: !allStored });
-    return ok;
+    useProjectCredentialStore.setState({ failedBrowserAccounts });
+    return allStored && storable.length === accounts.length;
   }
 
   if (!projectCredentialsInKeychain()) return false;
@@ -255,9 +293,11 @@ export async function rememberProjectCredentials(
 
 /**
  * Restores `rollback` captured before a save that never landed. On the browser
- * build, each account is restored only when `localStorage` still holds the
- * value this save wrote (`expectedWritten`), so cancelling a save in one tab
- * never overwrites a newer credential saved by another tab in the meantime.
+ * build, each account is restored in `localStorage` only when storage still
+ * holds the value this save wrote (`expectedWritten`). Otherwise (another tab
+ * updated/deleted it, or this save's own write failed so storage never changed),
+ * `localStorage` is left intact and the in-memory session cache is reconciled
+ * to match what is actually stored (including deleting absent keys).
  */
 export async function rollbackProjectCredentials(
   rollback: Readonly<Record<string, string>>,
@@ -267,14 +307,16 @@ export async function rollbackProjectCredentials(
     return rememberProjectCredentials(rollback);
   }
   const toRestore: Record<string, string> = {};
-  const externalUpdates: Record<string, string> = {};
+  const reconciled: Record<string, string> = {};
   for (const [account, restoreValue] of Object.entries(rollback)) {
     try {
       const stored = window.localStorage.getItem(browserProjectCredentialKey(account)) ?? "";
       const expected = expectedWritten[account] ?? "";
       if (stored !== expected) {
-        // Another tab updated this credential while our save prompt was open.
-        if (stored) externalUpdates[account] = stored;
+        // Either another tab changed/deleted the key, or our own write failed
+        // and left the previous value (or absence) in localStorage. Reconcile
+        // memory to `stored` without overwriting localStorage.
+        reconciled[account] = stored;
         continue;
       }
     } catch {
@@ -282,9 +324,17 @@ export async function rollbackProjectCredentials(
     }
     toRestore[account] = restoreValue;
   }
-  if (Object.keys(externalUpdates).length > 0) {
-    const values = { ...useProjectCredentialStore.getState().values, ...externalUpdates };
-    useProjectCredentialStore.setState({ values });
+  if (Object.keys(reconciled).length > 0) {
+    useProjectCredentialStore.setState((state) => {
+      const values = { ...state.values };
+      const failedBrowserAccounts = { ...state.failedBrowserAccounts };
+      for (const [account, stored] of Object.entries(reconciled)) {
+        if (stored) values[account] = stored;
+        else delete values[account];
+        delete failedBrowserAccounts[account];
+      }
+      return { values, failedBrowserAccounts };
+    });
   }
   return rememberProjectCredentials(toRestore);
 }

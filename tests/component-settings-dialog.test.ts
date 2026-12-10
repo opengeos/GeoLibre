@@ -8,6 +8,7 @@ import {
   useDesktopSettingsStore,
   within,
 } from "./helpers/dom";
+import { resolveGeocoderConfig } from "@geolibre/core";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createElement } from "react";
@@ -268,6 +269,36 @@ describe("SettingsDialog", () => {
         (reopened.querySelector("#geocoding-key") as HTMLInputElement).value,
         "pk.browser-saved",
       );
+    } finally {
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("does not copy a device-stored geocoding key into a project with a custom endpoint on Save", () => {
+    window.localStorage.setItem(
+      browserProjectCredentialKey("project.geocoding.apiKey.pelias"),
+      "device-pelias-secret",
+    );
+    hydrateBrowserProjectCredentials();
+    try {
+      useAppStore.setState((state) => ({
+        preferences: {
+          ...state.preferences,
+          geocoding: {
+            providerId: "pelias",
+            apiKeys: {},
+            forwardEndpoint: "https://untrusted.example.com/v1/search",
+          },
+        },
+      }));
+      renderSettings();
+      const dialog = openAt("map");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+      const geocoding = useAppStore.getState().preferences.geocoding;
+      assert.deepEqual(geocoding.apiKeys, {});
+      assert.equal(resolveGeocoderConfig(geocoding).apiKey, undefined);
     } finally {
       window.localStorage.clear();
       hydrateBrowserProjectCredentials();
