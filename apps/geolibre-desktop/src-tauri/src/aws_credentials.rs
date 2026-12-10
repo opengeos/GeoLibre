@@ -1,9 +1,12 @@
 //! AWS credential resolution for reading private S3 data.
 //!
-//! Credentials stay strictly inside Rust: desktop object streaming uses the
-//! `geolibre-s3://` custom protocol and XML operations (`ListBuckets`,
-//! `ListObjectsV2`, bucket-region probing, connection tests) execute through
-//! native commands without returning raw secrets over IPC. This module turns a
+//! Rust-resolved ambient credentials (`profile`, `environment`, `instance`, and
+//! STS `AssumeRole`) stay strictly inside Rust and never cross IPC into the
+//! webview: desktop object streaming uses the `geolibre-s3://` custom protocol
+//! and XML operations (`ListBuckets`, `ListObjectsV2`, bucket-region probing,
+//! connection tests) execute through native commands that return only data or
+//! non-secret hints. Explicit user-entered `keys` connections from Settings are
+//! passed from the frontend to Rust for signing. This module turns a
 //! credential *source* into a set of keys, the way the AWS CLI would:
 //!
 //! - `profile`: a named profile from the shared config files
@@ -41,7 +44,7 @@ const MAX_PENDING_LOGINS: usize = 4;
 const MAX_ROLE_CHAIN: usize = 5;
 const DEFAULT_STS_REGION: &str = "us-east-1";
 
-/// Resolved credentials kept strictly inside Rust (never serialized over IPC).
+/// Resolved credentials kept strictly inside Rust (never serialized back over IPC).
 #[derive(Clone, PartialEq)]
 pub struct AwsResolvedCredentials {
     pub(crate) access_key_id: String,

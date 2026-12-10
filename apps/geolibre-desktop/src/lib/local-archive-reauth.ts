@@ -234,7 +234,7 @@ function isGeoTiffPath(filePath: string): boolean {
  */
 export async function reauthorizeLocalPaths(
   unauthorizedPaths: readonly string[],
-  onAuthorized?: () => void,
+  onAuthorized?: (authorizedPaths: string[]) => void,
   options?: LocalArchiveReauthOptions,
 ): Promise<boolean> {
   if (!isTauri() || unauthorizedPaths.length === 0 || options?.isCancelled?.()) return false;
@@ -291,8 +291,9 @@ export async function reauthorizeLocalPaths(
   const remaining = unauthorizedPaths.filter((path) => remainingSet.has(path));
 
   if (remaining.length < unauthorizedPaths.length) {
+    const newlyAuthorized = unauthorizedPaths.filter((path) => !remainingSet.has(path));
     dismissLocalArchiveReauthPrompt();
-    onAuthorized?.();
+    onAuthorized?.(newlyAuthorized);
     if (unrevokeFailed) {
       notify.warning(i18next.t("notifications.localArchiveReauthSessionOnly"), {
         dedupeKey: "local-archive-reauth-session-only",
@@ -333,7 +334,7 @@ export async function reauthorizeLocalPaths(
  */
 export function promptReauthorizeLocalPaths(
   unauthorizedPaths: readonly string[],
-  onAuthorized?: () => void,
+  onAuthorized?: (authorizedPaths: string[]) => void,
   options?: LocalArchiveReauthOptions,
 ): void {
   if (unauthorizedPaths.length === 0 || options?.isCancelled?.()) return;
@@ -370,7 +371,7 @@ export function promptReauthorizeLocalPaths(
  */
 export async function checkAndPromptLocalArchiveReauth(
   layers: readonly GeoLibreLayer[],
-  onAuthorized?: () => void,
+  onAuthorized?: (authorizedPaths: string[]) => void,
   options?: LocalArchiveReauthOptions,
 ): Promise<string[]> {
   if (!isTauri()) return [];

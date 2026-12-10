@@ -88,6 +88,7 @@ export async function addNativeRaster(
 export async function restoreNativeRasterFiles(
   reader: LocalRasterFileReader | null,
   skipPaths?: ReadonlySet<string>,
+  onlyPaths?: ReadonlySet<string>,
 ): Promise<string[]> {
   const unrestorable: string[] = [];
   const generation = useAppStore.getState().projectGeneration;
@@ -101,6 +102,7 @@ export async function restoreNativeRasterFiles(
     )
       continue;
     if (skipPaths && typeof path === "string" && skipPaths.has(path)) continue;
+    if (onlyPaths && (typeof path !== "string" || !onlyPaths.has(path))) continue;
     // An earlier iteration's read may have let the user replace the project.
     const current = () =>
       useAppStore.getState().layers.find((candidate) => candidate.id === layer.id) === layer;

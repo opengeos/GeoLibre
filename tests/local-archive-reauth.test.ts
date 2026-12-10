@@ -6,6 +6,7 @@ import {
   extractProjectLocalPaths,
   findUnauthorizedProjectLocalPaths,
 } from "../apps/geolibre-desktop/src/lib/local-archive-reauth";
+import { selectLocalFileLayersToReload } from "../apps/geolibre-desktop/src/lib/restore-local-layers";
 
 function makeLayer(id: string, patch: Partial<GeoLibreLayer>): GeoLibreLayer {
   return {
@@ -135,5 +136,45 @@ describe("local-archive-reauth", () => {
     assert.deepEqual(calls[0].args, {
       paths: ["/granted/a.gpkg", "/missing/b.mbtiles"],
     });
+  });
+
+  it("filters reloadable local file layers cleanly with skipPaths, onlyPaths, and idempotence", () => {
+    const layers: GeoLibreLayer[] = [
+      makeLayer("authorized", {
+        type: "geojson",
+        sourcePath: "/granted/roads.geojson",
+        metadata: { localFileReloadable: true },
+      }),
+      makeLayer("deferred", {
+        type: "geojson",
+        sourcePath: "/pending/parcels.geojson",
+        metadata: { localFileReloadable: true },
+      }),
+      makeLayer("alreadyLoaded", {
+        type: "geojson",
+        sourcePath: "/pending/parcels.geojson",
+        geojson: { type: "FeatureCollection", features: [] },
+        metadata: { localFileReloadable: true },
+      }),
+    ];
+
+    // Initial pass skips unauthorized paths while immediately restoring authorized ones.
+    const initial = selectLocalFileLayersToReload(layers, {
+      skipPaths: new Set(["/pending/parcels.geojson"]),
+    });
+    assert.deepEqual(
+      initial.map((l) => l.id),
+      ["authorized"],
+    );
+
+    // Re-authorization callback reloads only newly authorized unloaded layers
+    // without touching already-loaded or unrelated layers.
+    const afterAuth = selectLocalFileLayersToReload(layers, {
+      onlyPaths: new Set(["/pending/parcels.geojson"]),
+    });
+    assert.deepEqual(
+      afterAuth.map((l) => l.id),
+      ["deferred"],
+    );
   });
 });

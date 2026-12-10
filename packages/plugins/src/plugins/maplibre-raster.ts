@@ -877,13 +877,16 @@ export function restoreRasterLayers(
   options?: {
     /** Local raster paths awaiting user folder re-authorization; keep those layers in the store. */
     skipPaths?: ReadonlySet<string>;
+    /** When set, replay only local rasters whose `metadata.localFilePath` is in this set. */
+    onlyPaths?: ReadonlySet<string>;
   },
 ): void {
   const skipPaths = options?.skipPaths;
+  const onlyPaths = options?.onlyPaths;
   if (drawsCogNatively(app)) {
     void import("./native-raster-import")
       .then(({ restoreNativeRasterFiles }) =>
-        restoreNativeRasterFiles(localRasterFileReader, skipPaths),
+        restoreNativeRasterFiles(localRasterFileReader, skipPaths, onlyPaths),
       )
       .then(reportUnrestorableRasters)
       .catch(console.error);
@@ -902,7 +905,7 @@ export function restoreRasterLayers(
     // the replay stays synchronous. An await inside it would end the window
     // early, and the next control event would then prune the not-yet-replayed
     // layers out of the store.
-    const localFiles = await readLocalRasterFiles(control, skipPaths);
+    const localFiles = await readLocalRasterFiles(control, skipPaths, onlyPaths);
     const remoteSources = new Map(
       await Promise.all(
         useAppStore
@@ -986,6 +989,10 @@ export function restoreRasterLayers(
       for (const layer of useAppStore.getState().layers) {
         if (!isRasterControlStoreLayer(layer)) continue;
         if (control.getRaster(layer.id)) continue;
+        if (onlyPaths) {
+          const localPath = layer.metadata.localFilePath;
+          if (typeof localPath !== "string" || !onlyPaths.has(localPath)) continue;
+        }
 
         const storedUrl =
           typeof layer.source.url === "string" && layer.source.url ? layer.source.url : undefined;
@@ -1098,6 +1105,7 @@ export function restoreRasterLayers(
 async function readLocalRasterFiles(
   control: RasterControl,
   skipPaths?: ReadonlySet<string>,
+  onlyPaths?: ReadonlySet<string>,
 ): Promise<Map<string, File | string>> {
   const files = new Map<string, File | string>();
   const reader = localRasterFileReader;
@@ -1106,6 +1114,10 @@ async function readLocalRasterFiles(
     if (!isRasterControlStoreLayer(layer)) continue;
     if (control.getRaster(layer.id)) continue;
     if (typeof layer.source.url === "string" && layer.source.url) continue;
+    if (onlyPaths) {
+      const localPath = layer.metadata.localFilePath;
+      if (typeof localPath !== "string" || !onlyPaths.has(localPath)) continue;
+    }
     // A virtual mosaic replays from its saved tile list. It has to be a File: the control tells a
     // mosaic from a GeoTIFF by name, which a blob URL does not have.
     const mosaic = rasterMosaicOf(layer.metadata);

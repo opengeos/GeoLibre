@@ -3,6 +3,7 @@ import { afterEach, describe, it } from "node:test";
 import { registerS3UrlSigner } from "../packages/core/src/s3";
 import {
   createS3Connection,
+  isCustomNonAwsS3Endpoint,
   isS3ConnectionComplete,
   matchS3Connection,
   needsDesktopResolution,
@@ -306,6 +307,21 @@ describe("S3 ambient endpoint origin normalization", () => {
     assert.equal(normalizeS3EndpointOrigin("minio.example.com/sub"), "https://minio.example.com");
     assert.equal(normalizeS3EndpointOrigin("https://user:pass@minio.example.com"), null);
     assert.equal(normalizeS3EndpointOrigin(""), null);
+
+    // Standard AWS S3 service endpoints require `s3` or `s3-*` as the FIRST
+    // label before `.amazonaws.com`; bucket-prefixed hosts must be treated as
+    // custom endpoints so ambient credentials are not sent without opt-in.
+    assert.equal(isCustomNonAwsS3Endpoint("https://s3.amazonaws.com"), false);
+    assert.equal(isCustomNonAwsS3Endpoint("https://s3.us-west-2.amazonaws.com"), false);
+    assert.equal(isCustomNonAwsS3Endpoint("https://s3.dualstack.eu-west-1.amazonaws.com"), false);
+    assert.equal(isCustomNonAwsS3Endpoint("https://s3-fips.us-east-1.amazonaws.com"), false);
+    assert.equal(isCustomNonAwsS3Endpoint("https://s3.cn-north-1.amazonaws.com.cn"), false);
+    assert.equal(isCustomNonAwsS3Endpoint("https://attacker-bucket.s3.amazonaws.com"), true);
+    assert.equal(
+      isCustomNonAwsS3Endpoint("https://attacker-bucket.s3.us-east-1.amazonaws.com"),
+      true,
+    );
+    assert.equal(isCustomNonAwsS3Endpoint("https://minio.example.com"), true);
 
     const origins = optedInAmbientS3EndpointOrigins([
       connection("a", {

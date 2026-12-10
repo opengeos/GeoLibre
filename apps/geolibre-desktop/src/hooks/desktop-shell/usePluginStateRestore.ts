@@ -293,12 +293,35 @@ export function usePluginStateRestore({
       }
       void checkAndPromptLocalArchiveReauth(
         layers,
-        () => {
-          if (!current) return;
-          void restoreLocalFileLayers();
-          if (includeRasters) restoreRasterLayers(appAPI);
-          restoreVectorLayers(appAPI);
-          void restoreLidarLayers(appAPI, { keepCamera: true }).catch(notifyLidarRestoreFailed);
+        (authorizedPaths) => {
+          if (!current || authorizedPaths.length === 0) return;
+          const authorizedSet = new Set(authorizedPaths);
+          // Replay only layers backed by the newly authorized paths so
+          // already-restored layers are never re-run unnecessarily.
+          void restoreLocalFileLayers({ onlyPaths: authorizedSet });
+          if (includeRasters) {
+            restoreRasterLayers(appAPI, { onlyPaths: authorizedSet });
+          }
+          const currentLayers = useAppStore.getState().layers;
+          const hasAuthorizedVector = currentLayers.some(
+            (layer) =>
+              layer.type !== "lidar-url" &&
+              layer.type !== "cog" &&
+              extractProjectLocalPaths([layer]).some((p) => authorizedSet.has(p)),
+          );
+          if (hasAuthorizedVector) {
+            // `restoreVectorLayers` skips already-loaded and in-flight layer IDs.
+            restoreVectorLayers(appAPI);
+          }
+          const hasAuthorizedLidar = currentLayers.some(
+            (layer) =>
+              layer.type === "lidar-url" &&
+              extractProjectLocalPaths([layer]).some((p) => authorizedSet.has(p)),
+          );
+          if (hasAuthorizedLidar) {
+            // `restoreLidarLayers` skips already-loaded and pending point clouds.
+            void restoreLidarLayers(appAPI, { keepCamera: true }).catch(notifyLidarRestoreFailed);
+          }
         },
         { isCancelled: () => !current },
       )

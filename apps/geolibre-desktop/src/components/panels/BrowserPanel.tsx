@@ -28,6 +28,7 @@ import {
   saveTextFileWithFallback,
 } from "../../lib/tauri-io";
 import { pinFolder, unpinFolder } from "../../lib/browser-folders";
+import { notify } from "../../lib/notify";
 import { addFavorite, isFavoritableKind, removeFavorite } from "../../lib/browser-favorites";
 import { createAppAPI } from "../../hooks/usePlugins";
 import { restoreLibraryLayer } from "../../lib/restore-library-layer";
@@ -771,6 +772,14 @@ export function BrowserPanel({
       return next;
     });
     unpinFolder(path);
+    if (isTauri()) {
+      const normalized = path.replace(/[\\/]+$/, "");
+      const lastSep = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
+      const folderName = lastSep >= 0 ? normalized.slice(lastSep + 1) || path : normalized || path;
+      notify.info(t("browser.folderRevokedNextLaunch", { name: folderName }), {
+        dedupeKey: `folder-revoked:${path}`,
+      });
+    }
   };
 
   // Toggle a node's presence in the Favorites section; the favorites change

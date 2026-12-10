@@ -108,7 +108,8 @@ export function isCustomNonAwsS3Endpoint(endpoint: string): boolean {
         ? host.slice(0, -".amazonaws.com.cn".length)
         : null;
     if (!prefix) return true;
-    return !prefix.split(".").some((label) => label === "s3" || label.startsWith("s3-"));
+    const firstLabel = prefix.split(".")[0];
+    return !(firstLabel === "s3" || firstLabel.startsWith("s3-"));
   } catch {
     return true;
   }

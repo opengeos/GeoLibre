@@ -652,9 +652,11 @@ pub(crate) fn is_ambient_credential_source(source: &str) -> bool {
     matches!(source, "profile" | "environment" | "instance")
 }
 
-/// Whether `endpoint` refers to a standard HTTPS AWS S3 endpoint (including
-/// dualstack, FIPS, China partition, and VPC S3 endpoints) rather than an
-/// arbitrary custom host.
+/// Whether `endpoint` refers to a standard HTTPS AWS S3 service endpoint
+/// (`s3.amazonaws.com`, `s3.<region>.amazonaws.com`, `s3.dualstack.<region>.amazonaws.com`,
+/// `s3-fips.<region>.amazonaws.com`, `s3.<region>.amazonaws.com.cn`) rather than
+/// a custom host or a bucket-prefixed virtual-hosted endpoint (such as
+/// `attacker-bucket.s3.amazonaws.com`).
 pub(crate) fn is_standard_aws_s3_endpoint(endpoint: &str) -> bool {
     let trimmed = endpoint.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -685,7 +687,8 @@ pub(crate) fn is_standard_aws_s3_endpoint(endpoint: &str) -> bool {
     };
     prefix
         .split('.')
-        .any(|label| label == "s3" || label.starts_with("s3-"))
+        .next()
+        .is_some_and(|label| label == "s3" || label.starts_with("s3-"))
 }
 
 /// Normalize a custom S3 endpoint URL into its canonical origin
@@ -2371,7 +2374,10 @@ async fn execute_s3_signed_xml_request_with_resolver(
 }
 
 /// Execute a signed S3 XML request (`ListBuckets`, `ListObjectsV2`, etc.)
-/// natively inside Rust so raw AWS credentials never cross IPC.
+/// natively inside Rust so Rust-resolved ambient AWS credentials (`profile`,
+/// `environment`, `instance`, and STS `AssumeRole`) never cross IPC into the
+/// webview. For user-entered `keys` connections, the webview sends those keys
+/// in the request for signing.
 #[tauri::command]
 pub async fn s3_signed_xml_request(
     app: AppHandle,
@@ -2393,7 +2399,8 @@ pub async fn s3_signed_xml_request(
 }
 
 /// Probe an AWS S3 bucket's signing region inside Rust using a zero-key
-/// `ListObjectsV2` request without returning raw credentials over IPC.
+/// `ListObjectsV2` request without returning Rust-resolved ambient credentials
+/// over IPC.
 #[tauri::command]
 pub async fn s3_probe_bucket_region(
     app: AppHandle,
@@ -3754,10 +3761,21 @@ mod tests {
             "https://s3.us-west-2.amazonaws.com"
         ));
         assert!(is_standard_aws_s3_endpoint(
+            "https://s3.dualstack.eu-west-1.amazonaws.com"
+        ));
+        assert!(is_standard_aws_s3_endpoint(
             "https://s3-fips.us-east-1.amazonaws.com"
         ));
         assert!(is_standard_aws_s3_endpoint(
             "https://s3.cn-north-1.amazonaws.com.cn"
+        ));
+        // Bucket-prefixed hosts must be treated as custom endpoints so ambient
+        // credentials cannot be sent to an arbitrary bucket host without opt-in.
+        assert!(!is_standard_aws_s3_endpoint(
+            "https://attacker-bucket.s3.amazonaws.com"
+        ));
+        assert!(!is_standard_aws_s3_endpoint(
+            "https://attacker-bucket.s3.us-east-1.amazonaws.com"
         ));
         assert!(!is_standard_aws_s3_endpoint("http://s3.amazonaws.com"));
         assert!(!is_standard_aws_s3_endpoint("https://minio.example.com"));
