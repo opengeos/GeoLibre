@@ -35,7 +35,7 @@ import {
   isBasemapControlRasterLayer,
   isWaybackExternalRasterLayer,
 } from "./layer-sync-external-tiles";
-import { blendModeSignature, syncLayerBlendModes } from "./layer-blend-modes";
+import { blendModeSignature, isBlending, syncLayerBlendModes } from "./layer-blend-modes";
 import { pmtilesLineDecorationLayerIds } from "./pmtiles-layer";
 import { getDynamicPaintProperty, setDynamicPaintProperty } from "./dynamic-style-property";
 import { STORY_OPACITY_PAINT_PROPERTIES } from "./map-engine";
@@ -50,6 +50,8 @@ const OPACITY_PAINT_PROPERTIES = STORY_OPACITY_PAINT_PROPERTIES;
  * and heatmaps are not draped onto the terrain, and at high zoom they render
  * through the raster draped above them (#781, maplibre/maplibre-gl-js#7828).
  * Hiding them while an opaque raster covers them matches what 2D shows.
+ * Hidden labels also drop out of symbol collision, so a label the raster
+ * covers no longer suppresses a visible label from a layer above it.
  */
 const OCCLUDABLE_BASEMAP_LAYER_TYPES: ReadonlySet<string> = new Set([
   "fill-extrusion",
@@ -57,6 +59,15 @@ const OCCLUDABLE_BASEMAP_LAYER_TYPES: ReadonlySet<string> = new Set([
   "circle",
   "heatmap",
 ]);
+
+/**
+ * Whether a store layer is the kind of raster that can cover the vector
+ * basemap: a Basemaps-panel raster or Esri Wayback imagery. Opacity,
+ * visibility, overlays and blend modes are checked separately.
+ */
+function isBasemapOccluderCandidate(layer: GeoLibreLayer): boolean {
+  return isBasemapControlRasterLayer(layer) || isWaybackExternalRasterLayer(layer);
+}
 
 type BasemapOcclusionZoomRange = {
   minzoom: number | undefined;
@@ -290,7 +301,7 @@ export class MapControllerLayers extends MapControllerStyle {
    */
   setStoryLayerOpacity(layerId: string, opacity: number, durationMs?: number): void {
     const layer = this.applyStoryLayerOpacity(layerId, opacity, durationMs);
-    if (layer && isBasemapControlRasterLayer(layer)) {
+    if (layer && isBasemapOccluderCandidate(layer)) {
       this.applyBasemapVisibility();
     }
   }
@@ -765,13 +776,16 @@ export class MapControllerLayers extends MapControllerStyle {
     // a translucent raster (including one faded by story playback) must not
     // hide buildings. Nor must a transparent overlay (labels, traffic,
     // railways, trails): the catalog adds those at full opacity, but the style
-    // and its buildings show through everywhere they draw nothing.
+    // and its buildings show through everywhere they draw nothing. Nor must
+    // a raster with a blend mode other than normal: it mixes with what is
+    // drawn beneath it, so the basemap still contributes to the result.
     const opaqueRasters = new Set<string>();
     for (const layer of this.syncedLayers) {
       const effectiveOpacity = this.storyOpacities.get(layer.id) ?? layer.opacity;
       if (
-        !(isBasemapControlRasterLayer(layer) || isWaybackExternalRasterLayer(layer)) ||
+        !isBasemapOccluderCandidate(layer) ||
         isTransparentBasemapOverlay(layer) ||
+        isBlending(layer.style?.blendMode) ||
         !layer.visible ||
         effectiveOpacity < 1
       ) {

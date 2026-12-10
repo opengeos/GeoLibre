@@ -201,6 +201,7 @@ function makeFakeMap(initialBasemapLayers: string[] = ["basemap-bg"]): {
       getNorth: () => 50,
     }),
     getZoom: () => zoom,
+    triggerRepaint: () => {},
     getBearing: () => 0,
     getPitch: () => 0,
     getProjection: () => ({ type: "mercator" }),
@@ -1433,21 +1434,72 @@ describe("MapController basemap controls", () => {
     assert.equal(visibilityOf(fake, "road-label"), "visible");
   });
 
-  it("counts an opaque Esri Wayback raster as covering the basemap", () => {
-    const { map, fake } = makeFakeMap(["basemap-bg"]);
-    addStyleLayer(fake, "building-3d", "fill-extrusion");
-    addStyleLayer(fake, "road-label", "symbol");
-    const controller = controllerWith(map);
-    const wayback = rasterLayer("wayback-2014", {
+  const waybackRaster = (id: string): GeoLibreLayer =>
+    rasterLayer(id, {
       metadata: {
         sourceKind: "esri-wayback-persistent",
         externalNativeLayer: true,
-        nativeLayerIds: ["wayback-2014"],
-        sourceIds: ["wayback-2014-source"],
+        nativeLayerIds: [id],
+        sourceIds: [`${id}-source`],
         waybackItemUrl:
           "https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/10/{level}/{row}/{col}",
       },
     });
+
+  const occludableBasemap = (): { fake: FakeMap; controller: MapController } => {
+    const { map, fake } = makeFakeMap(["basemap-bg"]);
+    addStyleLayer(fake, "building-3d", "fill-extrusion");
+    addStyleLayer(fake, "road-label", "symbol");
+    return { fake, controller: controllerWith(map) };
+  };
+
+  const assertBasemapShown = (fake: FakeMap, message: string) => {
+    assert.equal(visibilityOf(fake, "building-3d"), "visible", `${message}: building-3d`);
+    assert.equal(visibilityOf(fake, "road-label"), "visible", `${message}: road-label`);
+  };
+
+  it("keeps the basemap visible under a translucent, hidden or lower Wayback raster", () => {
+    {
+      const { fake, controller } = occludableBasemap();
+      controller.syncLayers([{ ...waybackRaster("wayback-2014"), opacity: 0.5 }]);
+      assertBasemapShown(fake, "translucent");
+    }
+    {
+      const { fake, controller } = occludableBasemap();
+      controller.syncLayers([{ ...waybackRaster("wayback-2014"), visible: false }]);
+      assertBasemapShown(fake, "hidden");
+    }
+    {
+      const { fake, controller } = occludableBasemap();
+      controller.syncLayers([{ ...waybackRaster("wayback-2014"), beforeId: "building-3d" }]);
+      assert.ok(fake.order.indexOf("wayback-2014") < fake.order.indexOf("building-3d"));
+      assertBasemapShown(fake, "below");
+    }
+  });
+
+  it("updates Wayback occlusion when story playback fades the raster", () => {
+    const { fake, controller } = occludableBasemap();
+    controller.syncLayers([waybackRaster("wayback-2014")]);
+    assert.equal(visibilityOf(fake, "road-label"), "none");
+
+    controller.setStoryLayerOpacity("wayback-2014", 0.5, 0);
+    assertBasemapShown(fake, "faded");
+
+    controller.setStoryLayerOpacity("wayback-2014", 1, 0);
+    assert.equal(visibilityOf(fake, "road-label"), "none");
+  });
+
+  it("keeps the basemap visible under an opaque raster with a blend mode", () => {
+    for (const raster of [waybackRaster("wayback-2014"), basemapRaster("usgs-topo")]) {
+      const { fake, controller } = occludableBasemap();
+      controller.syncLayers([{ ...raster, style: { ...raster.style, blendMode: "multiply" } }]);
+      assertBasemapShown(fake, `${raster.id} multiply`);
+    }
+  });
+
+  it("counts an opaque Esri Wayback raster as covering the basemap", () => {
+    const { fake, controller } = occludableBasemap();
+    const wayback = waybackRaster("wayback-2014");
 
     controller.syncLayers([wayback]);
     assert.equal(fake.order.at(-1), "wayback-2014");
