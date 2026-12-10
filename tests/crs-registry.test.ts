@@ -305,6 +305,13 @@ describe("the generated crs-registry.json", () => {
     assert.equal(new Set(real.records.map((record) => record.id)).size, real.records.length);
   });
 
+  // Fields that store a bare number read it as EPSG first, so a number in both registries
+  // would name a different system after the round trip.
+  it("never uses one code in both EPSG and ESRI", () => {
+    const codes = real.records.map((record) => record.code);
+    assert.equal(new Set(codes).size, codes.length);
+  });
+
   it("finds Bogota by what a person would type", () => {
     const found = ids(searchCrsRegistry(real, { text: "bogota", kinds: ["projected"] }));
     assert.ok(found.includes("EPSG:3116"));
