@@ -18,7 +18,7 @@ import {
   startMartinServer,
   stopMartinServer,
 } from "../../../../lib/martin";
-import { crsDisplayName } from "../../../../lib/crs-registry";
+import { crsSridLabel } from "../../../../lib/crs-registry";
 import { useCrsRegistry } from "../../../../hooks/useCrsRegistry";
 import { CrsField } from "../../../crs/CrsField";
 import { registerPostgisConnection } from "../../../../lib/postgis-connections";
@@ -714,13 +714,7 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
               {selectedTableGeometries.map((table) => (
                 <option key={table.geometry_column} value={table.geometry_column}>
                   {table.geometry_column} ({table.geometry_type},{" "}
-                  {crsDisplayName(
-                    crsRegistry,
-                    // spatial_ref_sys holds ESRI rows too; its srid column is unique across both.
-                    crsRegistry?.byId.has(`ESRI:${table.srid}`) ? "ESRI" : "EPSG",
-                    table.srid,
-                  )}
-                  )
+                  {crsSridLabel(crsRegistry, table.srid)})
                 </option>
               ))}
             </Select>

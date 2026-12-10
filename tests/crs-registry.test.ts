@@ -8,6 +8,7 @@ import {
   crsEnterStep,
   crsFieldAccepts,
   crsRecordFor,
+  crsSridLabel,
   formatCrsRecordLabel,
   parseCrsId,
   searchCrsRegistry,
@@ -204,6 +205,15 @@ describe("crsDisplayName", () => {
     assert.equal(crsDisplayName(registry, "EPSG", 4326), "WGS 84 (EPSG:4326)");
     assert.equal(crsDisplayName(registry, "EPSG", 999999), "EPSG:999999");
     assert.equal(crsDisplayName(null, "EPSG", 4326), "EPSG:4326");
+  });
+});
+
+describe("crsSridLabel", () => {
+  it("names a database SRID by the registry that lists it, and guesses no authority otherwise", () => {
+    assert.equal(crsSridLabel(registry, 4326), "WGS 84 (EPSG:4326)");
+    assert.match(crsSridLabel(registry, 102100), /\(ESRI:102100\)$/);
+    assert.equal(crsSridLabel(registry, 999999), "SRID 999999");
+    assert.equal(crsSridLabel(null, 4326), "SRID 4326");
   });
 });
 
