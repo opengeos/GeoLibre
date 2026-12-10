@@ -31,8 +31,12 @@ export function geometryContainsPoint(
     }
     return inside;
   };
+  // Ray casting uses a half-open boundary rule: a click exactly on a top/right
+  // edge (or a shared corner) falls through and misses the feature. Treat the
+  // ring boundaries like line work so synchronous identify hits them too.
   const inPolygon = (rings: Position[][]) =>
-    rings.length > 0 && inRing(rings[0]) && !rings.slice(1).some(inRing);
+    rings.length > 0 &&
+    (rings.some(nearLine) || (inRing(rings[0]) && !rings.slice(1).some(inRing)));
   switch (geometry.type) {
     case "Point":
       return near(geometry.coordinates);
