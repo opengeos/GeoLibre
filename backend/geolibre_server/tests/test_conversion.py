@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from fastapi import HTTPException
 
-from geolibre_server.app import conversion
+from geolibre_server.app import conversion, fs_sandbox
 from geolibre_server.app.conversion import (
     _PMTILES_SCRIPT,
     _RASTER_SCRIPT,
@@ -85,7 +85,7 @@ def test_validate_input_path_rejects_gdb_outside_allowed_roots(tmp_path: Path, m
     allowed.mkdir()
     outside = tmp_path / "outside.gdb"
     outside.mkdir()
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [str(allowed.resolve())])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [str(allowed.resolve())])
     with pytest.raises(HTTPException) as excinfo:
         _validate_input_path(str(outside))
     assert excinfo.value.status_code == 403
@@ -167,7 +167,7 @@ def test_validate_paths_rejects_outside_allowed_roots(tmp_path: Path, monkeypatc
     allowed.mkdir()
     outside = tmp_path / "outside.geojson"
     outside.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [str(allowed.resolve())])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [str(allowed.resolve())])
     with pytest.raises(HTTPException) as excinfo:
         _validate_paths(str(outside), str(allowed / "out.parquet"))
     assert excinfo.value.status_code == 403
@@ -181,7 +181,7 @@ def test_validate_paths_rejects_output_outside_allowed_roots(tmp_path: Path, mon
     source.write_text("{}", encoding="utf-8")
     outside_dir = tmp_path / "outside"
     outside_dir.mkdir()
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [str(allowed.resolve())])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [str(allowed.resolve())])
     with pytest.raises(HTTPException) as excinfo:
         _validate_paths(str(source), str(outside_dir / "out.parquet"))
     assert excinfo.value.status_code == 403
@@ -193,7 +193,7 @@ def test_validate_paths_allows_within_allowed_roots(tmp_path: Path, monkeypatch)
     allowed.mkdir()
     source = allowed / "input.geojson"
     source.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [str(allowed.resolve())])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [str(allowed.resolve())])
     input_path, output_path = _validate_paths(str(source), str(allowed / "out.parquet"))
     assert input_path == str(source.resolve())
     assert output_path == str((allowed / "out.parquet").resolve())

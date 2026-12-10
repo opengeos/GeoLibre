@@ -1246,6 +1246,53 @@ def create_app(
                 return True
         return False
 
+    def require_project_move_authority(
+        session: Session,
+        project: Project,
+        principal: AuthPrincipal,
+        request: Request,
+    ) -> None:
+        """Require org-admin mutation authority (or personal ownership) to move a project."""
+        if project.organization_id is not None:
+            require_organization_admin(
+                session, project.organization_id, principal, request, mutation=True
+            )
+        elif project.owner_id != principal.account.id:
+            raise HTTPException(
+                403, "organization administrator permission required to move a project"
+            )
+
+    def lock_project_for_move(
+        session: Session,
+        project_id: str,
+        principal: AuthPrincipal,
+        request: Request,
+        *,
+        check_authority: bool = True,
+        reject_pending_transfer: bool = False,
+    ) -> Project:
+        """Lock and reload a project, checking ownership, move authority, and pending transfers."""
+        project = owned(
+            session,
+            session.scalar(
+                select(Project)
+                .where(Project.id == project_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ),
+            principal,
+        )
+        if check_authority:
+            require_project_move_authority(session, project, principal, request)
+        if reject_pending_transfer and session.scalar(
+            select(ProjectTransfer.id).where(
+                ProjectTransfer.project_id == project.id,
+                ProjectTransfer.status == "pending",
+            )
+        ):
+            raise HTTPException(409, TRANSFER_PENDING)
+        return project
+
     def can_transfer_project(session: Session, project: Project, account: Account) -> bool:
         """An organization owns its projects; only an administrator can move one."""
         if project.organization_id is not None:
@@ -2948,15 +2995,12 @@ def create_app(
                     .where(Account.id == new_owner_id)
                     .with_for_update(key_share=True)
                 )
-            project = owned(
+            project = lock_project_for_move(
                 session,
-                session.scalar(
-                    select(Project)
-                    .where(Project.id == project_id)
-                    .with_for_update()
-                    .execution_options(populate_existing=True)
-                ),
+                project_id,
                 principal,
+                request,
+                check_authority=False,
             )
             # Recompute visibility and target validation against the locked
             # project state so concurrent transitions cannot bypass share:public
@@ -2972,11 +3016,8 @@ def create_app(
                 final_organization_id,
                 (final_group_ids if "group_ids" in updates or organization_changes else []) or [],
             )
-            if final_organization_id != project.organization_id:
-                if project.organization_id:
-                    require_organization_admin(
-                        session, project.organization_id, principal, request, mutation=True
-                    )
+            if organization_changes:
+                require_project_move_authority(session, project, principal, request)
                 new_owner_id = (
                     (project.created_by_id or account.id) if project.organization_id else account.id
                 )
@@ -3220,45 +3261,20 @@ def create_app(
         """
         account = principal.account
         project = owned(session, session.get(Project, project_id), principal)
-        if project.organization_id is not None:
-            require_organization_admin(
-                session, project.organization_id, principal, request, mutation=True
-            )
-        elif project.owner_id != account.id:
-            raise HTTPException(
-                403, "organization administrator permission required to move a project"
-            )
+        require_project_move_authority(session, project, principal, request)
         if (body.username is None) == (body.organization_id is None):
             raise HTTPException(422, "provide exactly one of username or organizationId")
         timestamp = now()
 
         if body.username is not None:
             # Serialize offers and immediate organization moves on the same project.
-            project = owned(
+            project = lock_project_for_move(
                 session,
-                session.scalar(
-                    select(Project)
-                    .where(Project.id == project_id)
-                    .with_for_update()
-                    .execution_options(populate_existing=True)
-                ),
+                project_id,
                 principal,
+                request,
+                reject_pending_transfer=True,
             )
-            if project.organization_id is not None:
-                require_organization_admin(
-                    session, project.organization_id, principal, request, mutation=True
-                )
-            elif project.owner_id != account.id:
-                raise HTTPException(
-                    403, "organization administrator permission required to move a project"
-                )
-            if session.scalar(
-                select(ProjectTransfer.id).where(
-                    ProjectTransfer.project_id == project.id,
-                    ProjectTransfer.status == "pending",
-                )
-            ):
-                raise HTTPException(409, TRANSFER_PENDING)
             slug = slugify(body.slug) if body.slug else project.slug
             target = session.scalar(
                 select(Account).where(Account.username == body.username.strip().lower())
@@ -3307,31 +3323,13 @@ def create_app(
             .where(Organization.id == organization.id)
             .with_for_update(key_share=True)
         )
-        project = owned(
+        project = lock_project_for_move(
             session,
-            session.scalar(
-                select(Project)
-                .where(Project.id == project_id)
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            ),
+            project_id,
             principal,
+            request,
+            reject_pending_transfer=True,
         )
-        if project.organization_id is not None:
-            require_organization_admin(
-                session, project.organization_id, principal, request, mutation=True
-            )
-        elif project.owner_id != account.id:
-            raise HTTPException(
-                403, "organization administrator permission required to move a project"
-            )
-        if session.scalar(
-            select(ProjectTransfer.id).where(
-                ProjectTransfer.project_id == project.id,
-                ProjectTransfer.status == "pending",
-            )
-        ):
-            raise HTTPException(409, TRANSFER_PENDING)
         slug = slugify(body.slug) if body.slug else project.slug
         if project.organization_id == organization.id:
             raise HTTPException(422, "project already belongs to that owner")

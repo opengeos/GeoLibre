@@ -11,7 +11,7 @@ import pytest
 from fastapi import HTTPException
 
 from geolibre_server import sedona_ops
-from geolibre_server.app import conversion, fs_sandbox, tenant, whitebox
+from geolibre_server.app import fs_sandbox, tenant, whitebox
 from geolibre_server.app.sql import SqlRunRequest, sql_run
 from geolibre_server.sedona_ops import SqlBusyError, SqlTimeout
 
@@ -119,7 +119,7 @@ def test_legitimate_sedona_functions_still_allowed(statement: str) -> None:
     sedona_ops._validate_read_only_sql(statement)
 
 
-def test_fs_sandbox_respects_conversion_roots_and_tenant_confinement(
+def test_fs_sandbox_respects_allowed_roots_and_tenant_confinement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     allowed = tmp_path / "allowed"
@@ -128,13 +128,24 @@ def test_fs_sandbox_respects_conversion_roots_and_tenant_confinement(
     outside.mkdir()
 
     monkeypatch.delenv("GEOLIBRE_TENANT_WORKSPACES_ROOT", raising=False)
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [])
     assert fs_sandbox.is_sandbox_confined() is False
+    with pytest.raises(ValueError, match="not confined"):
+        fs_sandbox.pinned_working_directory([])
 
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [str(allowed.resolve())])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [str(allowed.resolve())])
     assert fs_sandbox.is_sandbox_confined() is True
     assert fs_sandbox.is_within_roots(allowed / "a.tif") is True
     assert fs_sandbox.is_within_roots(outside / "a.tif") is False
+
+
+def test_sedona_invalid_max_concurrent_logs_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("GEOLIBRE_SQL_MAX_CONCURRENT", "not-a-number")
+    with caplog.at_level("WARNING", logger=sedona_ops.logger.name):
+        assert sedona_ops._read_max_concurrent_queries() == 4
+    assert "not-a-number" in caplog.text
 
 
 def test_whitebox_output_enforces_tenant_workspace_when_conversion_roots_unset(
@@ -149,7 +160,7 @@ def test_whitebox_output_enforces_tenant_workspace_when_conversion_roots_unset(
     escaped_output = escape_dir / "leak.geojson"
     escaped_output.write_text('{"type": "FeatureCollection", "features": []}', encoding="utf-8")
 
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [])
     monkeypatch.setenv("GEOLIBRE_TENANT_WORKSPACES_ROOT", str(workspaces))
     token = tenant.set_current_tenant("alice")
     try:

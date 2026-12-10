@@ -66,8 +66,18 @@ def _read_max_concurrent_queries() -> int:
     try:
         value = int(raw)
     except ValueError:
+        logger.warning(
+            "Invalid GEOLIBRE_SQL_MAX_CONCURRENT=%r; falling back to default 4",
+            raw,
+        )
         return 4
-    return max(1, value)
+    if value < 1:
+        logger.warning(
+            "Invalid GEOLIBRE_SQL_MAX_CONCURRENT=%r; must be >= 1, falling back to default 4",
+            raw,
+        )
+        return 4
+    return value
 
 
 # Bound concurrent SedonaDB Rust executions across the sidecar. Because the

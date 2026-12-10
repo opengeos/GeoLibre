@@ -87,7 +87,7 @@ def test_untrusted_host_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_whitebox_path_confined_to_roots(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """Whitebox input/output paths outside the allowlisted roots are rejected."""
-    from geolibre_server.app import conversion
+    from geolibre_server.app import fs_sandbox
     from geolibre_server.app.whitebox import (
         WhiteboxRunRequest,
         _prepare_arguments,
@@ -96,7 +96,7 @@ def test_whitebox_path_confined_to_roots(monkeypatch: pytest.MonkeyPatch, tmp_pa
     # Configure a single allowlisted root (mirrors the Docker GEOLIBRE_CONVERSION_ROOTS).
     root = tmp_path / "data"
     root.mkdir()
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [str(root.resolve())])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [str(root.resolve())])
 
     tool = {
         "id": "some_raster_tool",
@@ -149,7 +149,7 @@ def test_whitebox_path_check_ignores_mislabeled_kind(
     file parameter's ``kind`` (e.g. ``"string"``) to try to skip the sandbox.
     The check keys off the value shape, so it still fires.
     """
-    from geolibre_server.app import conversion
+    from geolibre_server.app import fs_sandbox
     from geolibre_server.app.whitebox import (
         WhiteboxRunRequest,
         _prepare_arguments,
@@ -157,7 +157,7 @@ def test_whitebox_path_check_ignores_mislabeled_kind(
 
     root = tmp_path / "data"
     root.mkdir()
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [str(root.resolve())])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [str(root.resolve())])
 
     # Mislabel the real path parameter as a plain "string" kind.
     tool = {
@@ -188,12 +188,12 @@ def test_whitebox_multi_path_check_ignores_mislabeled_kind(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     """Every path-list member stays confined even when its kind is mislabeled."""
-    from geolibre_server.app import conversion
+    from geolibre_server.app import fs_sandbox
     from geolibre_server.app.whitebox import WhiteboxRunRequest, _prepare_arguments
 
     root = tmp_path / "data"
     root.mkdir()
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [str(root.resolve())])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [str(root.resolve())])
     request = WhiteboxRunRequest(
         tool_id="merge_vectors",
         parameters={"inputs": "a.geojson,/etc/passwd"},
@@ -212,7 +212,7 @@ def test_whitebox_relative_path_confined_by_cwd(monkeypatch: pytest.MonkeyPatch,
     rejected — instead the run's working directory is pinned to an allowlisted
     root so Whitebox resolves it inside the sandbox rather than the sidecar's cwd.
     """
-    from geolibre_server.app import conversion
+    from geolibre_server.app import fs_sandbox
     from geolibre_server.app.whitebox import (
         WhiteboxRunRequest,
         _prepare_arguments,
@@ -220,7 +220,7 @@ def test_whitebox_relative_path_confined_by_cwd(monkeypatch: pytest.MonkeyPatch,
 
     root = tmp_path / "data"
     root.mkdir()
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [str(root.resolve())])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [str(root.resolve())])
 
     tool = {"id": "t", "params": [{"name": "output", "kind": "raster_out"}]}
     request = WhiteboxRunRequest(
@@ -237,7 +237,7 @@ def test_whitebox_cwd_pins_to_root_of_absolute_input(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     """With multiple roots, the cwd pins to the root holding an absolute arg."""
-    from geolibre_server.app import conversion
+    from geolibre_server.app import fs_sandbox
     from geolibre_server.app.whitebox import (
         WhiteboxRunRequest,
         _prepare_arguments,
@@ -248,8 +248,8 @@ def test_whitebox_cwd_pins_to_root_of_absolute_input(
     root1 = tmp_path / "scratch"
     root1.mkdir()
     monkeypatch.setattr(
-        conversion,
-        "_CONVERSION_ROOTS",
+        fs_sandbox,
+        "ALLOWED_ROOTS",
         [str(root0.resolve()), str(root1.resolve())],
     )
 
@@ -275,7 +275,7 @@ def test_whitebox_relative_path_through_symlink_is_rejected(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     """A relative arg traversing a symlink that escapes the root is rejected."""
-    from geolibre_server.app import conversion
+    from geolibre_server.app import fs_sandbox
     from geolibre_server.app.whitebox import (
         WhiteboxRunRequest,
         _prepare_arguments,
@@ -287,7 +287,7 @@ def test_whitebox_relative_path_through_symlink_is_rejected(
     outside.mkdir()
     # A symlink inside the root pointing outside it.
     (root / "escape").symlink_to(outside)
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [str(root.resolve())])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [str(root.resolve())])
 
     tool = {"id": "t", "params": [{"name": "output", "kind": "raster_out"}]}
     request = WhiteboxRunRequest(
@@ -317,7 +317,7 @@ def test_whitebox_relative_path_list_member_through_symlink_is_rejected(
     Whitebox splits a multi-dataset arg on commas, so a safe first member must
     not shield a later member that traverses a symlink out of the root.
     """
-    from geolibre_server.app import conversion
+    from geolibre_server.app import fs_sandbox
     from geolibre_server.app.whitebox import WhiteboxRunRequest, _prepare_arguments
 
     root = tmp_path / "data"
@@ -325,7 +325,7 @@ def test_whitebox_relative_path_list_member_through_symlink_is_rejected(
     outside = tmp_path / "outside"
     outside.mkdir()
     (root / "escape").symlink_to(outside)
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [str(root.resolve())])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [str(root.resolve())])
 
     tool = {"id": "merge_vectors", "params": [{"name": "inputs", "kind": "vector_in"}]}
     request = WhiteboxRunRequest(
@@ -359,7 +359,7 @@ def test_whitebox_relative_path_list_member_through_symlink_is_rejected(
 
 def test_whitebox_null_byte_path_is_rejected(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """An embedded NUL byte yields a clean 403, not an uncaught 500."""
-    from geolibre_server.app import conversion
+    from geolibre_server.app import fs_sandbox
     from geolibre_server.app.whitebox import (
         WhiteboxRunRequest,
         _prepare_arguments,
@@ -367,7 +367,7 @@ def test_whitebox_null_byte_path_is_rejected(monkeypatch: pytest.MonkeyPatch, tm
 
     root = tmp_path / "data"
     root.mkdir()
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [str(root.resolve())])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [str(root.resolve())])
 
     tool = {"id": "t", "params": [{"name": "input", "kind": "raster_in"}]}
     request = WhiteboxRunRequest(
@@ -384,13 +384,13 @@ def test_whitebox_paths_unconfined_without_roots(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With no allowlist (desktop default), any path is accepted."""
-    from geolibre_server.app import conversion
+    from geolibre_server.app import fs_sandbox
     from geolibre_server.app.whitebox import (
         WhiteboxRunRequest,
         _prepare_arguments,
     )
 
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [])
     tool = {
         "id": "some_raster_tool",
         "params": [{"name": "input", "kind": "raster_in"}],
@@ -408,13 +408,13 @@ def test_whitebox_tilde_and_relative_output_stay_confined(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     """Tilde paths are treated as escape-shaped and relative outputs resolve under workdir."""
-    from geolibre_server.app import conversion, whitebox
+    from geolibre_server.app import fs_sandbox, whitebox
 
     root = tmp_path / "data"
     root.mkdir()
     outside = tmp_path / "outside.json"
     outside.write_text('{"secret": true}', encoding="utf-8")
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [str(root.resolve())])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [str(root.resolve())])
 
     tool = {
         "id": "t",
@@ -503,13 +503,13 @@ def test_raster_and_vector_confine_before_existence_probe(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     """Missing paths outside GEOLIBRE_CONVERSION_ROOTS return 403, not 400."""
-    from geolibre_server.app import conversion
+    from geolibre_server.app import fs_sandbox
     from geolibre_server.app.raster import _validate_extra_input
     from geolibre_server.app.vector import _validate_write_path
 
     root = tmp_path / "data"
     root.mkdir()
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [str(root.resolve())])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [str(root.resolve())])
     missing_outside = str(tmp_path / "does-not-exist.geojson")
 
     with pytest.raises(HTTPException) as raster_exc:

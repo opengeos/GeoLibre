@@ -141,8 +141,7 @@ except SystemExit as exc:
     raise SystemExit(1) from None
 """.replace("{marker}", _ERROR_MARKER)
 
-# Backwards-compatible alias for the centralized sandbox root list; tests may
-# monkeypatch ``conversion._CONVERSION_ROOTS`` and ``fs_sandbox`` honors it.
+# Backwards-compatible read alias for the centralized sandbox root list.
 _CONVERSION_ROOTS = _SANDBOX_ALLOWED_ROOTS
 
 MAX_RETAINED_JOBS = 100

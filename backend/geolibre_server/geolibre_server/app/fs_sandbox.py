@@ -9,7 +9,6 @@ confinement (``GEOLIBRE_TENANT_WORKSPACES_ROOT``) through this module.
 from __future__ import annotations
 
 import os
-import sys
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
@@ -33,16 +32,10 @@ def parse_allowed_roots(raw: str | None = None) -> list[str]:
 # reachable same-origin through the nginx proxy, cannot read or overwrite
 # arbitrary container paths.
 ALLOWED_ROOTS: list[str] = parse_allowed_roots()
-_INITIAL_ALLOWED_ROOTS = ALLOWED_ROOTS
 
 
 def allowed_roots() -> Sequence[str | Path]:
-    """Return the active allowlisted roots, honoring ``conversion._CONVERSION_ROOTS`` overrides."""
-    conversion_mod = sys.modules.get("geolibre_server.app.conversion")
-    if conversion_mod is not None:
-        override = getattr(conversion_mod, "_CONVERSION_ROOTS", None)
-        if override is not None and override is not _INITIAL_ALLOWED_ROOTS:
-            return override
+    """Return the active allowlisted sandbox roots."""
     return ALLOWED_ROOTS
 
 
@@ -232,6 +225,8 @@ def pinned_working_directory(absolute_paths: list[str]) -> str:
         tenant_root.mkdir(parents=True, exist_ok=True)
         return str(tenant_root)
     roots = allowed_roots()
+    if not roots:
+        raise ValueError("Sandbox is not confined; no working directory root is configured")
     for path in absolute_paths:
         try:
             resolved = Path(path).expanduser().resolve()

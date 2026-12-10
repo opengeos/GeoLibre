@@ -21,15 +21,19 @@ import logging
 import os
 import secrets
 import smtplib
+import ssl
 import struct
+import threading
 import uuid
-from collections.abc import Callable
+import weakref
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from email.message import EmailMessage
 from typing import Annotated, Any
 from urllib.parse import quote, urlparse
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import (
     ForeignKey,
@@ -540,6 +544,28 @@ class TotpCodeBody(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+class LifecycleDeliveryError(RuntimeError):
+    """Raised when an external lifecycle email/webhook delivery backend fails."""
+
+
+_ACCOUNT_EMAIL_LOCKS_GUARD = threading.Lock()
+_ACCOUNT_EMAIL_LOCKS: weakref.WeakValueDictionary[str, threading.Lock] = (
+    weakref.WeakValueDictionary()
+)
+
+
+@contextmanager
+def account_email_lock(account_id: str) -> Iterator[None]:
+    """Serialize email, verification, and password-reset mutations per account in-process."""
+    with _ACCOUNT_EMAIL_LOCKS_GUARD:
+        lock = _ACCOUNT_EMAIL_LOCKS.get(account_id)
+        if lock is None:
+            lock = threading.Lock()
+            _ACCOUNT_EMAIL_LOCKS[account_id] = lock
+    with lock:
+        yield
+
+
 def _env_flag(name: str, default: bool) -> bool:
     raw = os.getenv(name)
     if raw is None or not raw.strip():
@@ -584,12 +610,13 @@ def build_env_lifecycle_delivery(*, base_url: str) -> Callable[[dict[str, Any]],
                     timeout=10.0,
                 )
                 response.raise_for_status()
-            except Exception:
+            except Exception as exc:
                 logger.exception(
                     "Failed to deliver %s lifecycle token via webhook for account=%s",
                     payload.get("purpose"),
                     payload.get("accountId"),
                 )
+                raise LifecycleDeliveryError("lifecycle email delivery failed") from exc
 
         return _deliver_webhook
 
@@ -608,7 +635,10 @@ def build_env_lifecycle_delivery(*, base_url: str) -> Callable[[dict[str, Any]],
     smtp_username = os.getenv("GEOLIBRE_SMTP_USERNAME", "").strip() or None
     smtp_password = os.getenv("GEOLIBRE_SMTP_PASSWORD", "")
     default_host = urlparse(base_url).hostname or "localhost"
-    smtp_from = os.getenv("GEOLIBRE_SMTP_FROM", "").strip() or f"noreply@{default_host}"
+    raw_smtp_from = os.getenv("GEOLIBRE_SMTP_FROM", "")
+    if "\r" in raw_smtp_from or "\n" in raw_smtp_from:
+        raise ValueError("GEOLIBRE_SMTP_FROM must not contain newline characters")
+    smtp_from = raw_smtp_from.strip() or f"noreply@{default_host}"
     use_ssl = _env_flag("GEOLIBRE_SMTP_USE_SSL", False)
     use_starttls = _env_flag("GEOLIBRE_SMTP_STARTTLS", not use_ssl)
 
@@ -619,40 +649,79 @@ def build_env_lifecycle_delivery(*, base_url: str) -> Callable[[dict[str, Any]],
         purpose = str(payload.get("purpose") or "")
         token = str(payload.get("token") or "")
         expires_at = str(payload.get("expiresAt") or "")
-        message = EmailMessage()
-        message["From"] = smtp_from
-        message["To"] = str(recipient)
-        if purpose == "email_verify":
-            message["Subject"] = "Verify your GeoLibre email address"
-            message.set_content(
-                "Use this token to confirm your email address on "
-                f"{base_url}:\n\n{token}\n\nExpires at: {expires_at}\n"
-            )
-        elif purpose == "password_reset":
-            message["Subject"] = "Reset your GeoLibre password"
-            message.set_content(
-                "Use this token to reset your password on "
-                f"{base_url}:\n\n{token}\n\nExpires at: {expires_at}\n"
-            )
-        else:
-            message["Subject"] = "GeoLibre account notification"
-            message.set_content(f"Token: {token}\nExpires at: {expires_at}\n")
         try:
-            smtp_cls = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
-            with smtp_cls(smtp_host, smtp_port, timeout=10) as client:
-                if not use_ssl and use_starttls:
-                    client.starttls()
-                if smtp_username is not None:
-                    client.login(smtp_username, smtp_password)
-                client.send_message(message)
-        except Exception:
+            message = EmailMessage()
+            message["From"] = smtp_from
+            message["To"] = str(recipient)
+            if purpose == "email_verify":
+                message["Subject"] = "Verify your GeoLibre email address"
+                message.set_content(
+                    "Use this token to confirm your email address on "
+                    f"{base_url}:\n\n{token}\n\nExpires at: {expires_at}\n"
+                )
+            elif purpose == "password_reset":
+                message["Subject"] = "Reset your GeoLibre password"
+                message.set_content(
+                    "Use this token to reset your password on "
+                    f"{base_url}:\n\n{token}\n\nExpires at: {expires_at}\n"
+                )
+            else:
+                message["Subject"] = "GeoLibre account notification"
+                message.set_content(f"Token: {token}\nExpires at: {expires_at}\n")
+            tls_context = ssl.create_default_context()
+            if use_ssl:
+                with smtplib.SMTP_SSL(
+                    smtp_host, smtp_port, timeout=10, context=tls_context
+                ) as client:
+                    if smtp_username is not None:
+                        client.login(smtp_username, smtp_password)
+                    client.send_message(message)
+            else:
+                with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as client:
+                    if use_starttls:
+                        client.starttls(context=tls_context)
+                    if smtp_username is not None:
+                        client.login(smtp_username, smtp_password)
+                    client.send_message(message)
+        except Exception as exc:
             logger.exception(
                 "Failed to deliver %s lifecycle email via SMTP for account=%s",
                 purpose,
                 payload.get("accountId"),
             )
+            raise LifecycleDeliveryError("lifecycle email delivery failed") from exc
 
     return _deliver_smtp
+
+
+def _deliver_lifecycle_token_state(
+    app_state: Any,
+    *,
+    purpose: str,
+    account_id: str,
+    username: str,
+    email: str | None,
+    raw_token: str,
+    expires_at: int,
+) -> None:
+    callback = getattr(app_state, "lifecycle_delivery", None)
+    if callable(callback):
+        callback(
+            {
+                "purpose": purpose,
+                "accountId": account_id,
+                "username": username,
+                "email": email,
+                "token": raw_token,
+                "expiresAt": iso_ts(expires_at),
+            }
+        )
+    else:
+        logger.info(
+            "Issued %s lifecycle token for account=%s (no delivery handler configured)",
+            purpose,
+            account_id,
+        )
 
 
 def _deliver_lifecycle_token(
@@ -664,155 +733,40 @@ def _deliver_lifecycle_token(
     raw_token: str,
     expires_at: int,
 ) -> None:
-    callback = getattr(request.app.state, "lifecycle_delivery", None)
-    if callable(callback):
-        callback(
-            {
-                "purpose": purpose,
-                "accountId": account.id,
-                "username": account.username,
-                "email": email,
-                "token": raw_token,
-                "expiresAt": iso_ts(expires_at),
-            }
+    _deliver_lifecycle_token_state(
+        request.app.state,
+        purpose=purpose,
+        account_id=account.id,
+        username=account.username,
+        email=email,
+        raw_token=raw_token,
+        expires_at=expires_at,
+    )
+
+
+def _process_password_reset_request(app_state: Any, ident: str, now_ts: int) -> None:
+    """Look up, issue, and deliver a password reset token off the HTTP response path."""
+    delivery_args: tuple[str, str, str, str, int] | None = None
+    with app_state.session_factory() as session:
+        candidate_id = session.scalar(
+            select(Account.id).where((Account.username == ident) | (Account.email == ident))
         )
-    else:
-        logger.info(
-            "Issued %s lifecycle token for account=%s (no delivery handler configured)",
-            purpose,
-            account.id,
-        )
-
-
-def _require_recent_mfa_auth(session: Session, principal: AuthPrincipal, now_ts: int) -> None:
-    """Require a recently authenticated session before mutating TOTP MFA state."""
-    require_recent_auth(session, principal, now_ts, max_age_seconds=MFA_REAUTH_MAX_AGE_SECONDS)
-
-
-def build_lifecycle_router() -> APIRouter:
-    """Build email verification, password reset, TOTP MFA, and audit log routes."""
-    router = APIRouter()
-
-    @router.post("/api/auth/verify-email/request", status_code=202)
-    def request_email_verification(
-        request: Request,
-        principal: AuthPrincipal = Depends(required_principal),
-        session: Session = Depends(get_session),
-    ):
-        account = principal.account
-        if not account.email:
-            raise HTTPException(400, "account has no email address")
-        now_ts = get_clock(request)()
-        expires_at = now_ts + EMAIL_VERIFY_TTL_SECONDS
-        raw_token = secrets.token_urlsafe(32)
-        session.add(
-            AccountLifecycleToken(
-                id=str(uuid.uuid4()),
-                account_id=account.id,
-                purpose="email_verify",
-                token_digest=token_digest(raw_token),
-                target_email=account.email,
-                created_at=now_ts,
-                expires_at=expires_at,
+        if candidate_id is None:
+            return
+        with account_email_lock(candidate_id):
+            account = session.scalar(
+                select(Account)
+                .where(Account.id == candidate_id)
+                .with_for_update(key_share=True)
+                .execution_options(populate_existing=True)
             )
-        )
-        record_audit_event(
-            session,
-            timestamp=now_ts,
-            actor_account_id=account.id,
-            action="account.email_verify.request",
-            resource_type="account",
-            resource_id=account.id,
-        )
-        session.commit()
-        _deliver_lifecycle_token(
-            request,
-            purpose="email_verify",
-            account=account,
-            email=account.email,
-            raw_token=raw_token,
-            expires_at=expires_at,
-        )
-        return {"status": "sent", "expiresAt": iso_ts(expires_at)}
-
-    @router.post("/api/auth/verify-email/confirm")
-    def confirm_email_verification(
-        body: TokenConfirmBody,
-        request: Request,
-        session: Session = Depends(get_session),
-    ):
-        now_ts = get_clock(request)()
-        digest = token_digest(body.token)
-        row = session.scalar(
-            select(AccountLifecycleToken).where(
-                AccountLifecycleToken.token_digest == digest,
-                AccountLifecycleToken.purpose == "email_verify",
-            )
-        )
-        if row is None or row.consumed_at is not None or row.expires_at < now_ts:
-            raise HTTPException(400, "invalid or expired verification token")
-        account = session.scalar(
-            select(Account)
-            .where(Account.id == row.account_id)
-            .with_for_update(key_share=True)
-            .execution_options(populate_existing=True)
-        )
-        current_email = (account.email or "").strip().lower() if account is not None else ""
-        target_email = (row.target_email or "").strip().lower()
-        if (
-            account is None
-            or not current_email
-            or not target_email
-            or current_email != target_email
-        ):
-            raise HTTPException(400, "verification token does not match current account email")
-        updated = session.execute(
-            update(AccountLifecycleToken)
-            .where(AccountLifecycleToken.id == row.id, AccountLifecycleToken.consumed_at.is_(None))
-            .values(consumed_at=now_ts)
-        )
-        if updated.rowcount != 1:
-            session.rollback()
-            raise HTTPException(400, "verification token already used")
-        existing = session.get(AccountEmailVerification, account.id)
-        if existing is None:
-            session.add(
-                AccountEmailVerification(
-                    account_id=account.id, email=current_email, verified_at=now_ts
-                )
-            )
-        else:
-            existing.email = current_email
-            existing.verified_at = now_ts
-        record_audit_event(
-            session,
-            timestamp=now_ts,
-            actor_account_id=account.id,
-            action="account.email_verify.confirm",
-            resource_type="account",
-            resource_id=account.id,
-        )
-        session.commit()
-        return {"verified": True, "email": account.email, "verifiedAt": iso_ts(now_ts)}
-
-    @router.post("/api/auth/password-reset/request", status_code=202)
-    def request_password_reset(
-        body: PasswordResetRequestBody,
-        request: Request,
-        session: Session = Depends(get_session),
-    ):
-        """Issue a single-use password reset token without revealing account existence."""
-        ident = body.identifier.strip().lower()
-        account = session.scalar(
-            select(Account).where((Account.username == ident) | (Account.email == ident))
-        )
-        now_ts = get_clock(request)()
-        if (
-            account is not None
-            and not is_deactivated(session, account.id)
-            and account.password_hash.startswith("scrypt$")
-            and has_verified_email(session, account)
-        ):
+            if (
+                account is None
+                or is_deactivated(session, account.id)
+                or not account.password_hash.startswith("scrypt$")
+                or not has_verified_email(session, account)
+            ):
+                return
             verified_email = account.email.strip().lower()
             expires_at = now_ts + PASSWORD_RESET_TTL_SECONDS
             raw_token = secrets.token_urlsafe(32)
@@ -836,14 +790,161 @@ def build_lifecycle_router() -> APIRouter:
                 resource_id=account.id,
             )
             session.commit()
-            _deliver_lifecycle_token(
-                request,
+            delivery_args = (account.id, account.username, verified_email, raw_token, expires_at)
+
+    if delivery_args is not None:
+        account_id, username, verified_email, raw_token, expires_at = delivery_args
+        try:
+            _deliver_lifecycle_token_state(
+                app_state,
                 purpose="password_reset",
-                account=account,
+                account_id=account_id,
+                username=username,
                 email=verified_email,
                 raw_token=raw_token,
                 expires_at=expires_at,
             )
+        except Exception:
+            logger.exception(
+                "Background password reset delivery failed for account=%s",
+                account_id,
+            )
+
+
+def _require_recent_mfa_auth(session: Session, principal: AuthPrincipal, now_ts: int) -> None:
+    """Require a recently authenticated session before mutating TOTP MFA state."""
+    require_recent_auth(session, principal, now_ts, max_age_seconds=MFA_REAUTH_MAX_AGE_SECONDS)
+
+
+def build_lifecycle_router() -> APIRouter:
+    """Build email verification, password reset, TOTP MFA, and audit log routes."""
+    router = APIRouter()
+
+    @router.post("/api/auth/verify-email/request", status_code=202)
+    def request_email_verification(
+        request: Request,
+        principal: AuthPrincipal = Depends(required_principal),
+        session: Session = Depends(get_session),
+    ):
+        now_ts = get_clock(request)()
+        expires_at = now_ts + EMAIL_VERIFY_TTL_SECONDS
+        raw_token = secrets.token_urlsafe(32)
+        with account_email_lock(principal.account.id):
+            account = session.scalar(
+                select(Account)
+                .where(Account.id == principal.account.id)
+                .with_for_update(key_share=True)
+                .execution_options(populate_existing=True)
+            )
+            if account is None or not account.email or not account.email.strip():
+                raise HTTPException(400, "account has no email address")
+            target_email = account.email.strip().lower()
+            session.add(
+                AccountLifecycleToken(
+                    id=str(uuid.uuid4()),
+                    account_id=account.id,
+                    purpose="email_verify",
+                    token_digest=token_digest(raw_token),
+                    target_email=target_email,
+                    created_at=now_ts,
+                    expires_at=expires_at,
+                )
+            )
+            record_audit_event(
+                session,
+                timestamp=now_ts,
+                actor_account_id=account.id,
+                action="account.email_verify.request",
+                resource_type="account",
+                resource_id=account.id,
+            )
+            session.commit()
+        try:
+            _deliver_lifecycle_token(
+                request,
+                purpose="email_verify",
+                account=account,
+                email=target_email,
+                raw_token=raw_token,
+                expires_at=expires_at,
+            )
+        except LifecycleDeliveryError as exc:
+            raise HTTPException(502, "could not deliver verification email; please retry") from exc
+        return {"status": "sent", "expiresAt": iso_ts(expires_at)}
+
+    @router.post("/api/auth/verify-email/confirm")
+    def confirm_email_verification(
+        body: TokenConfirmBody,
+        request: Request,
+        session: Session = Depends(get_session),
+    ):
+        now_ts = get_clock(request)()
+        digest = token_digest(body.token)
+        row = session.scalar(
+            select(AccountLifecycleToken).where(
+                AccountLifecycleToken.token_digest == digest,
+                AccountLifecycleToken.purpose == "email_verify",
+            )
+        )
+        if row is None or row.consumed_at is not None or row.expires_at < now_ts:
+            raise HTTPException(400, "invalid or expired verification token")
+        with account_email_lock(row.account_id):
+            account = session.scalar(
+                select(Account)
+                .where(Account.id == row.account_id)
+                .with_for_update(key_share=True)
+                .execution_options(populate_existing=True)
+            )
+            current_email = (account.email or "").strip().lower() if account is not None else ""
+            target_email = (row.target_email or "").strip().lower()
+            if (
+                account is None
+                or not current_email
+                or not target_email
+                or current_email != target_email
+            ):
+                raise HTTPException(400, "verification token does not match current account email")
+            updated = session.execute(
+                update(AccountLifecycleToken)
+                .where(
+                    AccountLifecycleToken.id == row.id, AccountLifecycleToken.consumed_at.is_(None)
+                )
+                .values(consumed_at=now_ts)
+            )
+            if updated.rowcount != 1:
+                session.rollback()
+                raise HTTPException(400, "verification token already used")
+            existing = session.get(AccountEmailVerification, account.id)
+            if existing is None:
+                session.add(
+                    AccountEmailVerification(
+                        account_id=account.id, email=current_email, verified_at=now_ts
+                    )
+                )
+            else:
+                existing.email = current_email
+                existing.verified_at = now_ts
+            record_audit_event(
+                session,
+                timestamp=now_ts,
+                actor_account_id=account.id,
+                action="account.email_verify.confirm",
+                resource_type="account",
+                resource_id=account.id,
+            )
+            session.commit()
+            return {"verified": True, "email": account.email, "verifiedAt": iso_ts(now_ts)}
+
+    @router.post("/api/auth/password-reset/request", status_code=202)
+    def request_password_reset(
+        body: PasswordResetRequestBody,
+        request: Request,
+        background_tasks: BackgroundTasks,
+    ):
+        """Issue a single-use password reset token without revealing account existence."""
+        ident = body.identifier.strip().lower()
+        now_ts = get_clock(request)()
+        background_tasks.add_task(_process_password_reset_request, request.app.state, ident, now_ts)
         return {"status": "accepted"}
 
     @router.post("/api/auth/password-reset/confirm", status_code=204)
@@ -862,45 +963,50 @@ def build_lifecycle_router() -> APIRouter:
         )
         if row is None or row.consumed_at is not None or row.expires_at < now_ts:
             raise HTTPException(400, "invalid or expired password reset token")
-        account = session.get(Account, row.account_id, with_for_update=True)
-        if account is None or is_deactivated(session, account.id):
-            raise HTTPException(400, "account is unavailable")
-        current_email = (account.email or "").strip().lower()
-        target_email = (row.target_email or "").strip().lower()
-        if (
-            not current_email
-            or not target_email
-            or target_email != current_email
-            or not has_verified_email(session, account)
-        ):
-            raise HTTPException(400, "password reset token does not match a verified account email")
-        error = password_policy_error(body.new_password, effective_policy(session, account.id))
-        if error:
-            raise HTTPException(422, error)
-        updated = session.execute(
-            update(AccountLifecycleToken)
-            .where(AccountLifecycleToken.id == row.id, AccountLifecycleToken.consumed_at.is_(None))
-            .values(consumed_at=now_ts)
-        )
-        if updated.rowcount != 1:
-            session.rollback()
-            raise HTTPException(400, "password reset token already used")
-        account.password_hash = password_hash(body.new_password)
-        sec = ensure_account_security(session, account.id)
-        sec.password_changed_at = now_ts
-        sec.failed_login_count = 0
-        sec.locked_until = None
-        revoke_account_oauth_sessions(session, account.id, now_ts)
-        revoke_account_credentials(session, account.id, now_ts)
-        record_audit_event(
-            session,
-            timestamp=now_ts,
-            actor_account_id=account.id,
-            action="account.password_reset.confirm",
-            resource_type="account",
-            resource_id=account.id,
-        )
-        session.commit()
+        with account_email_lock(row.account_id):
+            account = session.get(Account, row.account_id, with_for_update=True)
+            if account is None or is_deactivated(session, account.id):
+                raise HTTPException(400, "account is unavailable")
+            current_email = (account.email or "").strip().lower()
+            target_email = (row.target_email or "").strip().lower()
+            if (
+                not current_email
+                or not target_email
+                or target_email != current_email
+                or not has_verified_email(session, account)
+            ):
+                raise HTTPException(
+                    400, "password reset token does not match a verified account email"
+                )
+            error = password_policy_error(body.new_password, effective_policy(session, account.id))
+            if error:
+                raise HTTPException(422, error)
+            updated = session.execute(
+                update(AccountLifecycleToken)
+                .where(
+                    AccountLifecycleToken.id == row.id, AccountLifecycleToken.consumed_at.is_(None)
+                )
+                .values(consumed_at=now_ts)
+            )
+            if updated.rowcount != 1:
+                session.rollback()
+                raise HTTPException(400, "password reset token already used")
+            account.password_hash = password_hash(body.new_password)
+            sec = ensure_account_security(session, account.id)
+            sec.password_changed_at = now_ts
+            sec.failed_login_count = 0
+            sec.locked_until = None
+            revoke_account_oauth_sessions(session, account.id, now_ts)
+            revoke_account_credentials(session, account.id, now_ts)
+            record_audit_event(
+                session,
+                timestamp=now_ts,
+                actor_account_id=account.id,
+                action="account.password_reset.confirm",
+                resource_type="account",
+                resource_id=account.id,
+            )
+            session.commit()
 
     @router.get("/api/account/mfa/totp")
     def get_mfa_totp_status(

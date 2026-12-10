@@ -1517,6 +1517,7 @@ def build_identity_router() -> APIRouter:
         from geolibre_server_api.account_lifecycle import (
             AccountEmailVerification,
             AccountLifecycleToken,
+            account_email_lock,
             record_audit_event,
         )
 
@@ -1530,53 +1531,55 @@ def build_identity_router() -> APIRouter:
             allow_trusted_proxy_step_up=True,
         )
         email = normalize_email(body.email)
-        account = session.scalar(
-            select(Account)
-            .where(Account.id == principal.account.id)
-            .with_for_update(key_share=True)
-            .execution_options(populate_existing=True)
-        )
-        assert account is not None
-        if email and session.scalar(
-            select(Account.id).where(Account.email == email, Account.id != account.id)
-        ):
-            raise HTTPException(409, "email already exists")
-        previous_email = account.email.strip().lower() if account.email else None
-        email_changed = email != previous_email
-        try:
-            account.email = email
-            session.flush()
-            if email_changed or email is None:
-                session.execute(
-                    delete(AccountEmailVerification).where(
-                        AccountEmailVerification.account_id == account.id
+        with account_email_lock(principal.account.id):
+            account = session.scalar(
+                select(Account)
+                .where(Account.id == principal.account.id)
+                .with_for_update(key_share=True)
+                .execution_options(populate_existing=True)
+            )
+            assert account is not None
+            if email and session.scalar(
+                select(Account.id).where(Account.email == email, Account.id != account.id)
+            ):
+                raise HTTPException(409, "email already exists")
+            previous_email = account.email.strip().lower() if account.email else None
+            email_changed = email != previous_email
+            try:
+                account.email = email
+                session.flush()
+                if email_changed or email is None:
+                    session.execute(
+                        delete(AccountEmailVerification).where(
+                            AccountEmailVerification.account_id == account.id
+                        )
                     )
-                )
-            if email_changed:
-                session.execute(
-                    update(AccountLifecycleToken)
-                    .where(
-                        AccountLifecycleToken.account_id == account.id,
-                        AccountLifecycleToken.purpose.in_(("email_verify", "password_reset")),
-                        AccountLifecycleToken.consumed_at.is_(None),
+                if email_changed:
+                    session.execute(
+                        update(AccountLifecycleToken)
+                        .where(
+                            AccountLifecycleToken.account_id == account.id,
+                            AccountLifecycleToken.purpose.in_(("email_verify", "password_reset")),
+                            AccountLifecycleToken.consumed_at.is_(None),
+                        )
+                        .values(consumed_at=now_ts)
                     )
-                    .values(consumed_at=now_ts)
-                )
-                record_audit_event(
-                    session,
-                    timestamp=now_ts,
-                    actor_account_id=account.id,
-                    action="account.email.update",
-                    resource_type="account",
-                    resource_id=account.id,
-                    detail={"cleared": email is None},
-                )
-            session.commit()
-        except IntegrityError:
-            session.rollback()
-            raise HTTPException(409, "email already exists") from None
+                    record_audit_event(
+                        session,
+                        timestamp=now_ts,
+                        actor_account_id=account.id,
+                        action="account.email.update",
+                        resource_type="account",
+                        resource_id=account.id,
+                        detail={"cleared": email is None},
+                    )
+                session.commit()
+            except IntegrityError:
+                session.rollback()
+                raise HTTPException(409, "email already exists") from None
+            payload = account_json(account)
         response.headers["Cache-Control"] = "private, no-store"
-        return {"account": account_json(account)}
+        return {"account": payload}
 
     @router.get("/api/users/me")
     def get_current_user(

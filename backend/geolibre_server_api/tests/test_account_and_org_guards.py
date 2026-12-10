@@ -555,9 +555,11 @@ def test_trusted_proxy_account_email_step_up_and_mfa_boundary(
 
 
 def test_env_driven_lifecycle_delivery_webhook_and_smtp(tmp_path, monkeypatch, clock) -> None:
+    import ssl
     from unittest.mock import MagicMock
 
     import httpx
+    import pytest
     from geolibre_server_api import account_lifecycle
 
     # 1) Webhook delivery auto-wired by create_app() from environment variables.
@@ -596,11 +598,27 @@ def test_env_driven_lifecycle_delivery_webhook_and_smtp(tmp_path, monkeypatch, c
         )
         assert confirm.status_code == 200
 
-    # 2) SMTP delivery auto-wired by create_app() when GEOLIBRE_SMTP_HOST is set.
+        # Failing webhook returns 502 on verify-email, but password-reset still returns 202.
+        def _failing_post(*_args, **_kwargs):
+            raise httpx.ConnectError("upstream down")
+
+        monkeypatch.setattr(httpx, "post", _failing_post)
+        assert client.post("/api/auth/verify-email/request", headers=auth(tok)).status_code == 502
+        assert (
+            client.post(
+                "/api/auth/password-reset/request",
+                json={"identifier": "hookuser@example.org"},
+            ).status_code
+            == 202
+        )
+
+    # 2) SMTP STARTTLS delivery auto-wired by create_app() with verified TLS context.
     monkeypatch.delenv("GEOLIBRE_EMAIL_WEBHOOK_URL", raising=False)
     monkeypatch.delenv("GEOLIBRE_EMAIL_WEBHOOK_TOKEN", raising=False)
     monkeypatch.setenv("GEOLIBRE_SMTP_HOST", "smtp.example.org")
     monkeypatch.setenv("GEOLIBRE_SMTP_PORT", "587")
+    monkeypatch.setenv("GEOLIBRE_SMTP_STARTTLS", "1")
+    monkeypatch.setenv("GEOLIBRE_SMTP_USE_SSL", "0")
     monkeypatch.setenv("GEOLIBRE_SMTP_USERNAME", "mailer")
     monkeypatch.setenv("GEOLIBRE_SMTP_PASSWORD", "smtp-pass")
     monkeypatch.setenv("GEOLIBRE_SMTP_FROM", "GeoLibre <noreply@example.org>")
@@ -624,8 +642,49 @@ def test_env_driven_lifecycle_delivery_webhook_and_smtp(tmp_path, monkeypatch, c
         assert req.status_code == 202
         smtp_ctor.assert_called_once_with("smtp.example.org", 587, timeout=10)
         smtp_instance.starttls.assert_called_once()
+        tls_ctx = smtp_instance.starttls.call_args.kwargs["context"]
+        assert isinstance(tls_ctx, ssl.SSLContext)
+        assert tls_ctx.verify_mode == ssl.CERT_REQUIRED
+        assert tls_ctx.check_hostname is True
         smtp_instance.login.assert_called_once_with("mailer", "smtp-pass")
         assert len(sent_messages) == 1
         assert sent_messages[0]["To"] == "smtpuser@example.org"
         assert sent_messages[0]["From"] == "GeoLibre <noreply@example.org>"
         assert "Verify your GeoLibre email address" in sent_messages[0]["Subject"]
+
+        # Failing SMTP relay returns 502 on verify-email/request.
+        smtp_instance.send_message.side_effect = OSError("relay unreachable")
+        assert client.post("/api/auth/verify-email/request", headers=auth(tok)).status_code == 502
+
+    # 3) SMTP_SSL also passes a verified TLS context.
+    monkeypatch.setenv("GEOLIBRE_SMTP_PORT", "465")
+    monkeypatch.setenv("GEOLIBRE_SMTP_USE_SSL", "1")
+    monkeypatch.setenv("GEOLIBRE_SMTP_STARTTLS", "0")
+    smtp_ssl_instance = MagicMock()
+    smtp_ssl_instance.__enter__.return_value = smtp_ssl_instance
+    smtp_ssl_ctor = MagicMock(return_value=smtp_ssl_instance)
+    monkeypatch.setattr(account_lifecycle.smtplib, "SMTP_SSL", smtp_ssl_ctor)
+    ssl_delivery = account_lifecycle.build_env_lifecycle_delivery(
+        base_url="https://share.example.org"
+    )
+    assert callable(ssl_delivery)
+    ssl_delivery(
+        {
+            "purpose": "email_verify",
+            "accountId": "acct-1",
+            "username": "u",
+            "email": "u@example.org",
+            "token": "tok-1234567890123456",
+            "expiresAt": "2026-01-01T00:00:00Z",
+        }
+    )
+    smtp_ssl_ctor.assert_called_once()
+    ssl_ctx = smtp_ssl_ctor.call_args.kwargs["context"]
+    assert isinstance(ssl_ctx, ssl.SSLContext)
+    assert ssl_ctx.verify_mode == ssl.CERT_REQUIRED
+    assert ssl_ctx.check_hostname is True
+
+    # 4) GEOLIBRE_SMTP_FROM rejects CR/LF header injection at startup.
+    monkeypatch.setenv("GEOLIBRE_SMTP_FROM", "noreply@example.org\r\nBcc: attacker@example.org")
+    with pytest.raises(ValueError, match="newline"):
+        account_lifecycle.build_env_lifecycle_delivery(base_url="https://share.example.org")
