@@ -31,7 +31,10 @@ import {
 import { MIN_LAYER_ZOOM } from "./layer-sync-common";
 import { isExternalNativeLayer } from "./layer-sync-external";
 import { isVectorControlLayer } from "./layer-sync-external-paint";
-import { isBasemapControlRasterLayer } from "./layer-sync-external-tiles";
+import {
+  isBasemapControlRasterLayer,
+  isWaybackExternalRasterLayer,
+} from "./layer-sync-external-tiles";
 import { blendModeSignature, syncLayerBlendModes } from "./layer-blend-modes";
 import { pmtilesLineDecorationLayerIds } from "./pmtiles-layer";
 import { getDynamicPaintProperty, setDynamicPaintProperty } from "./dynamic-style-property";
@@ -39,6 +42,21 @@ import { STORY_OPACITY_PAINT_PROPERTIES } from "./map-engine";
 import { MapControllerStyle } from "./map-controller-style";
 
 const OPACITY_PAINT_PROPERTIES = STORY_OPACITY_PAINT_PROPERTIES;
+
+/**
+ * Style layer types MapLibre draws live rather than into a raster stack, so
+ * an opaque raster above them can fail to cover them. Fill-extrusions write
+ * depth that clips later 3D layers (#3874). With terrain on, symbols, circles
+ * and heatmaps are not draped onto the terrain, and at high zoom they render
+ * through the raster draped above them (#781, maplibre/maplibre-gl-js#7828).
+ * Hiding them while an opaque raster covers them matches what 2D shows.
+ */
+const OCCLUDABLE_BASEMAP_LAYER_TYPES: ReadonlySet<string> = new Set([
+  "fill-extrusion",
+  "symbol",
+  "circle",
+  "heatmap",
+]);
 
 type BasemapOcclusionZoomRange = {
   minzoom: number | undefined;
@@ -702,19 +720,18 @@ export class MapControllerLayers extends MapControllerStyle {
     const map = this.map;
     const resolvedStyleLayers = styleLayers ?? map.getStyle().layers ?? [];
     const basemapLayers = this.getBasemapStyleLayers(resolvedStyleLayers);
-    const hasBasemapExtrusion = basemapLayers.some((layer) => layer.type === "fill-extrusion");
+    const hasOccludable = basemapLayers.some((layer) =>
+      OCCLUDABLE_BASEMAP_LAYER_TYPES.has(layer.type),
+    );
     const { occluded, zoomRanges } =
-      this.basemapVisible && hasBasemapExtrusion
-        ? this.computeBasemapExtrusionOcclusion(resolvedStyleLayers)
+      this.basemapVisible && hasOccludable
+        ? this.computeBasemapOcclusion(resolvedStyleLayers)
         : { occluded: new Set<string>(), zoomRanges: [] };
     this.syncBasemapOcclusionZoomListener(zoomRanges);
 
     for (const layer of basemapLayers) {
       try {
-        const visibility =
-          this.basemapVisible && !(layer.type === "fill-extrusion" && occluded.has(layer.id))
-            ? "visible"
-            : "none";
+        const visibility = this.basemapVisible && !occluded.has(layer.id) ? "visible" : "none";
         const current = map.getLayoutProperty(layer.id, "visibility");
         if (current !== visibility && !(current === undefined && visibility === "visible")) {
           map.setLayoutProperty(layer.id, "visibility", visibility);
@@ -729,11 +746,13 @@ export class MapControllerLayers extends MapControllerStyle {
   // (e.g. building-3d) covers them visually (MapLibre's opaquePassCutoff
   // skips them for the opaque pass), but their geometry still writes depth,
   // so any 3D layer drawn later is clipped by that hidden depth (#3874).
+  // With terrain on, the basemap's labels, circles and heatmaps also show
+  // through the raster at high zoom (#781); see OCCLUDABLE_BASEMAP_LAYER_TYPES.
   // Recomputed on sync, story-opacity fades (tracking the target opacity
   // immediately without transition timers), and zoom-bound crossings so the
   // extrusions return once the raster is hidden, faded, out of zoom range,
   // moved below them, or removed.
-  private computeBasemapExtrusionOcclusion(styleLayers: readonly maplibregl.LayerSpecification[]): {
+  private computeBasemapOcclusion(styleLayers: readonly maplibregl.LayerSpecification[]): {
     occluded: Set<string>;
     zoomRanges: BasemapOcclusionZoomRange[];
   } {
@@ -741,7 +760,8 @@ export class MapControllerLayers extends MapControllerStyle {
     const zoomRanges: BasemapOcclusionZoomRange[] = [];
     if (!this.isStyleReady() || !this.map) return { occluded, zoomRanges };
 
-    // Only fully opaque, visible basemap-control rasters count as occluders:
+    // Only fully opaque, visible basemap-control or Esri Wayback imagery
+    // rasters count as occluders:
     // a translucent raster (including one faded by story playback) must not
     // hide buildings. Nor must a transparent overlay (labels, traffic,
     // railways, trails): the catalog adds those at full opacity, but the style
@@ -750,7 +770,7 @@ export class MapControllerLayers extends MapControllerStyle {
     for (const layer of this.syncedLayers) {
       const effectiveOpacity = this.storyOpacities.get(layer.id) ?? layer.opacity;
       if (
-        !isBasemapControlRasterLayer(layer) ||
+        !(isBasemapControlRasterLayer(layer) || isWaybackExternalRasterLayer(layer)) ||
         isTransparentBasemapOverlay(layer) ||
         !layer.visible ||
         effectiveOpacity < 1
@@ -770,7 +790,7 @@ export class MapControllerLayers extends MapControllerStyle {
     let rasterAbove = false;
     for (let i = styleLayers.length - 1; i >= 0; i -= 1) {
       const styleLayer = styleLayers[i];
-      if (styleLayer.type === "fill-extrusion" && rasterAbove) {
+      if (OCCLUDABLE_BASEMAP_LAYER_TYPES.has(styleLayer.type) && rasterAbove) {
         occluded.add(styleLayer.id);
       }
       if (styleLayer.type === "raster" && opaqueRasters.has(styleLayer.id)) {

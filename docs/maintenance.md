@@ -479,10 +479,12 @@ enumerating placeholder names.
 catalog's transparent overlays by category (`Labels`, `Traffic`, `Transport`) and
 by provider (`waymarkedtrails`), because the catalog has no opacity flag. A
 raster it misses counts as an opaque cover at full opacity: the MapLibre map
-hides the style's 3D buildings beneath it (`computeBasemapExtrusionOcclusion`,
-#3874), and the Maptoolkit logo hides over a Maptoolkit style that still shows.
-A full basemap it matches by mistake brings #3874 back under that basemap: the
-hidden buildings stay in the depth buffer and clip later 3D layers.
+hides the style's 3D buildings, labels, circles and heatmaps beneath it
+(`computeBasemapOcclusion`, #3874, #781), and the Maptoolkit logo hides over a
+Maptoolkit style that still shows. A full basemap it matches by mistake brings
+#3874 and #781 back under that basemap: the hidden buildings stay in the depth
+buffer and clip later 3D layers, and with terrain on the labels show through the
+raster at high zoom.
 
 `tests/basemap-overlays.test.ts` checks the list against the installed catalog
 in both directions:

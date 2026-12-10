@@ -1394,6 +1394,71 @@ describe("MapController basemap controls", () => {
     assert.equal(visibilityOf(fake, "building-3d"), "none");
   });
 
+  // #781: with terrain on, MapLibre does not drape symbol, circle or heatmap
+  // layers, so at high zoom the basemap's labels render through an opaque
+  // raster above them. They must be hidden like the extrusions.
+  it("hides basemap labels, circles and heatmaps under an opaque raster basemap", () => {
+    const { map, fake } = makeFakeMap(["basemap-bg"]);
+    addStyleLayer(fake, "road-label", "symbol");
+    addStyleLayer(fake, "poi-dot", "circle");
+    addStyleLayer(fake, "poi-heat", "heatmap");
+    addStyleLayer(fake, "water", "fill");
+    const controller = controllerWith(map);
+    const raster = basemapRaster("usgs-topo");
+
+    controller.syncLayers([raster]);
+    for (const id of ["road-label", "poi-dot", "poi-heat"]) {
+      assert.equal(visibilityOf(fake, id), "none", `${id} hidden`);
+    }
+    // Draped types stay visible: the raster above covers them on terrain too.
+    assert.equal(visibilityOf(fake, "water"), "visible");
+    assert.equal(visibilityOf(fake, "basemap-bg"), "visible");
+
+    controller.syncLayers([{ ...raster, opacity: 0.5 }]);
+    for (const id of ["road-label", "poi-dot", "poi-heat"]) {
+      assert.equal(visibilityOf(fake, id), "visible", `${id} restored`);
+    }
+  });
+
+  it("keeps basemap labels above the raster basemap visible", () => {
+    const { map, fake } = makeFakeMap(["basemap-bg"]);
+    addStyleLayer(fake, "road-label", "symbol");
+    const controller = controllerWith(map);
+    const raster = basemapRaster("usgs-topo");
+    raster.beforeId = "road-label";
+
+    controller.syncLayers([raster]);
+
+    assert.ok(fake.order.indexOf("usgs-topo") < fake.order.indexOf("road-label"));
+    assert.equal(visibilityOf(fake, "road-label"), "visible");
+  });
+
+  it("counts an opaque Esri Wayback raster as covering the basemap", () => {
+    const { map, fake } = makeFakeMap(["basemap-bg"]);
+    addStyleLayer(fake, "building-3d", "fill-extrusion");
+    addStyleLayer(fake, "road-label", "symbol");
+    const controller = controllerWith(map);
+    const wayback = rasterLayer("wayback-2014", {
+      metadata: {
+        sourceKind: "esri-wayback-persistent",
+        externalNativeLayer: true,
+        nativeLayerIds: ["wayback-2014"],
+        sourceIds: ["wayback-2014-source"],
+        waybackItemUrl:
+          "https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/10/{level}/{row}/{col}",
+      },
+    });
+
+    controller.syncLayers([wayback]);
+    assert.equal(fake.order.at(-1), "wayback-2014");
+    assert.equal(visibilityOf(fake, "building-3d"), "none");
+    assert.equal(visibilityOf(fake, "road-label"), "none");
+
+    controller.syncLayers([{ ...wayback, visible: false }]);
+    assert.equal(visibilityOf(fake, "building-3d"), "visible");
+    assert.equal(visibilityOf(fake, "road-label"), "visible");
+  });
+
   // The catalog's transparent overlays (labels, traffic, railways, trails)
   // arrive at opacity 1 like every other raster, but the style and its
   // buildings show through them, so they must not count as covers.
