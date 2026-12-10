@@ -73,6 +73,7 @@ export interface ZipCentralDirectoryInfo {
 }
 
 interface ClassicEocdFields {
+  diskEntryCount: number;
   entryCount: number;
   offset: number;
   length: number;
@@ -109,14 +110,16 @@ function parseClassicEocdFields(
 
   const diskEntryCount = tailView.getUint16(eocd + 8, true);
   const entryCount = tailView.getUint16(eocd + 10, true);
-  if (diskEntryCount !== entryCount) return undefined;
   const recordOffset = tailOffset + eocd;
   const length = tailView.getUint32(eocd + 12, true);
   const offset = tailView.getUint32(eocd + 16, true);
   const needsZip64 = length === 0xffffffff || offset === 0xffffffff;
-  const maybeZip64 = needsZip64 || entryCount === 0xffff;
-  if (!maybeZip64 && entryCount === 0 && length > 0) return undefined;
-  return { entryCount, offset, length, recordOffset, needsZip64, maybeZip64 };
+  const maybeZip64 = needsZip64 || diskEntryCount === 0xffff || entryCount === 0xffff;
+  if (!maybeZip64) {
+    if (diskEntryCount !== entryCount) return undefined;
+    if (entryCount === 0 && length > 0) return undefined;
+  }
+  return { diskEntryCount, entryCount, offset, length, recordOffset, needsZip64, maybeZip64 };
 }
 
 function parseZip64LocatorBytes(locatorBytes: Uint8Array, size: number): number | undefined {
@@ -136,7 +139,7 @@ function parseZip64LocatorBytes(locatorBytes: Uint8Array, size: number): number 
 function parseZip64EocdRecord(
   zip64Bytes: Uint8Array,
   zip64Offset: number,
-  eocdOffset: number,
+  classic: ClassicEocdFields,
 ): (ZipCentralDirectoryInfo & { recordOffset: number }) | undefined {
   if (zip64Bytes.byteLength !== ZIP64_EOCD_SIZE) return undefined;
   const zip64 = viewOf(zip64Bytes);
@@ -155,7 +158,19 @@ function parseZip64EocdRecord(
   ) {
     return undefined;
   }
-  return { entryCount, offset, length, eocdOffset, recordOffset: zip64Offset };
+  const resolvedDiskCount =
+    classic.diskEntryCount === 0xffff ? diskEntryCount : classic.diskEntryCount;
+  const resolvedTotalCount = classic.entryCount === 0xffff ? entryCount : classic.entryCount;
+  if (resolvedDiskCount !== resolvedTotalCount || resolvedTotalCount !== entryCount) {
+    return undefined;
+  }
+  return {
+    entryCount,
+    offset,
+    length,
+    eocdOffset: classic.recordOffset,
+    recordOffset: zip64Offset,
+  };
 }
 
 /**
@@ -195,12 +210,12 @@ export function readZipCentralDirectoryInfo(
           resolved = parseZip64EocdRecord(
             bytes.subarray(zip64Offset, zip64Offset + ZIP64_EOCD_SIZE),
             zip64Offset,
-            classic.recordOffset,
+            classic,
           );
         }
       }
       if (!resolved) {
-        if (classic.needsZip64) continue;
+        if (classic.needsZip64 || classic.diskEntryCount !== classic.entryCount) continue;
         // When only entryCount is 0xffff and the 32-bit size/offset are non-sentinel,
         // fall back to the classic fields if no valid ZIP64 locator/record exists.
         resolved = {
@@ -292,11 +307,11 @@ export async function listZipEntryPaths(
         const zip64Offset = parseZip64LocatorBytes(locatorBytes, size);
         if (zip64Offset !== undefined) {
           const zip64Bytes = await readRange(zip64Offset, ZIP64_EOCD_SIZE);
-          resolved = parseZip64EocdRecord(zip64Bytes, zip64Offset, classic.recordOffset);
+          resolved = parseZip64EocdRecord(zip64Bytes, zip64Offset, classic);
         }
       }
       if (!resolved) {
-        if (classic.needsZip64) return undefined;
+        if (classic.needsZip64 || classic.diskEntryCount !== classic.entryCount) return undefined;
         resolved = {
           offset: classic.offset,
           length: classic.length,

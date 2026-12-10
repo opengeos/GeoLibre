@@ -297,5 +297,35 @@ describe("bounded ZIP decompression", () => {
     zcv.setUint32(46 + 12, 46, true);
     zcv.setUint32(46 + 16, 0, true);
     assert.equal(readZipCentralDirectoryInfo(zeroCountNonEmptyCd), undefined);
+
+    // 4. Valid 1-entry ZIP64 archive with classic counts (1, 0xffff) and ZIP64 counts (1, 1)
+    // resolves the 0xffff sentinel before comparing per-disk vs total entry counts.
+    const mixedCdSize = 46;
+    const mixedRecOff = mixedCdSize;
+    const mixedLocOff = mixedRecOff + 56;
+    const mixedEocdOff = mixedLocOff + 20;
+    const mixedBuf = new Uint8Array(mixedEocdOff + 22);
+    const mv = new DataView(mixedBuf.buffer);
+    mv.setUint32(0, 0x02014b50, true);
+    mv.setUint32(mixedRecOff, 0x06064b50, true);
+    mv.setBigUint64(mixedRecOff + 4, 44n, true);
+    mv.setBigUint64(mixedRecOff + 24, 1n, true);
+    mv.setBigUint64(mixedRecOff + 32, 1n, true);
+    mv.setBigUint64(mixedRecOff + 40, BigInt(mixedCdSize), true);
+    mv.setBigUint64(mixedRecOff + 48, 0n, true);
+    mv.setUint32(mixedLocOff, 0x07064b50, true);
+    mv.setUint32(mixedLocOff + 4, 0, true);
+    mv.setBigUint64(mixedLocOff + 8, BigInt(mixedRecOff), true);
+    mv.setUint32(mixedLocOff + 16, 1, true);
+    mv.setUint32(mixedEocdOff, 0x06054b50, true);
+    mv.setUint16(mixedEocdOff + 8, 1, true);
+    mv.setUint16(mixedEocdOff + 10, 0xffff, true);
+    mv.setUint32(mixedEocdOff + 12, mixedCdSize, true);
+    mv.setUint32(mixedEocdOff + 16, 0, true);
+    mv.setUint16(mixedEocdOff + 20, 0, true);
+    const mixedInfo = readZipCentralDirectoryInfo(mixedBuf);
+    assert.ok(mixedInfo);
+    assert.equal(mixedInfo.entryCount, 1);
+    assert.equal(mixedInfo.length, mixedCdSize);
   });
 });

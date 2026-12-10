@@ -185,6 +185,22 @@ describe("StaticRTree and UnitSphereKdTree", () => {
     } finally {
       setActiveEllipsoidId(prevEllipsoidId);
     }
+
+    // Large unwrapped longitudes fall back to direct geodesic checks so trig
+    // precision loss in unit-sphere embedding never drops valid neighbors.
+    const unwrappedCoords: [number, number][] = [
+      [360000000000, 10],
+      [360000000000.0003, 10],
+    ];
+    assert.deepEqual(buildNeighbors(unwrappedCoords, "distance", 0, 0.033568483624788266), [
+      [1],
+      [0],
+    ]);
+    assert.deepEqual(buildNeighbors(unwrappedCoords, "knn", 1, 0), [[1], [0]]);
+    assert.equal(
+      meanNearestNeighborDistance(unwrappedCoords),
+      geodesicDistance(unwrappedCoords[0], unwrappedCoords[1], ellipsoid),
+    );
   });
 });
 

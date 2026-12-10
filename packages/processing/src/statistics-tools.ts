@@ -296,6 +296,14 @@ function paddedSearchChordSq(maxAngleRad: number): number {
   return Math.min(4.0001, padded * padded);
 }
 
+function hasUnwrappedOrOutOfRangeCoords(coords: readonly [number, number][]): boolean {
+  for (let i = 0; i < coords.length; i += 1) {
+    const [lon, lat] = coords[i];
+    if (Math.abs(lon) > 360 || Math.abs(lat) > 90) return true;
+  }
+  return false;
+}
+
 /**
  * Neighbor index lists for a set of points (excludes self), by geodesic
  * distance on the active body's ellipsoid.
@@ -323,6 +331,34 @@ export function buildNeighbors(
   }
   if (n <= 1) {
     return Array.from({ length: n }, () => []);
+  }
+  // Large unwrapped longitudes lose sub-degree precision in unit-sphere trig
+  // embeddings; fall back to exact direct geodesic checks in that case.
+  if (hasUnwrappedOrOutOfRangeCoords(coords)) {
+    const direct: number[][] = [];
+    if (type === "distance") {
+      for (let i = 0; i < n; i += 1) {
+        const within: number[] = [];
+        for (let j = 0; j < n; j += 1) {
+          if (i === j) continue;
+          if (withinGeodesicDistance(coords[i], coords[j], thresholdM, ellipsoid, bounds)) {
+            within.push(j);
+          }
+        }
+        direct.push(within);
+      }
+      return direct;
+    }
+    for (let i = 0; i < n; i += 1) {
+      const candidates: { j: number; d: number }[] = [];
+      for (let j = 0; j < n; j += 1) {
+        if (i === j) continue;
+        candidates.push({ j, d: geodesicDistance(coords[i], coords[j], ellipsoid) });
+      }
+      candidates.sort((a, b) => a.d - b.d || a.j - b.j);
+      direct.push(candidates.slice(0, kk).map((e) => e.j));
+    }
+    return direct;
   }
   const tree = new UnitSphereKdTree(coords);
   const neighbors: number[][] = [];
@@ -377,6 +413,19 @@ export function meanNearestNeighborDistance(coords: [number, number][]): number 
   if (n === 0) return NaN;
   if (n === 1) return Infinity;
   const ellipsoid = getActiveEllipsoid();
+  if (hasUnwrappedOrOutOfRangeCoords(coords)) {
+    let sum = 0;
+    for (let i = 0; i < n; i += 1) {
+      let nearest = Infinity;
+      for (let j = 0; j < n; j += 1) {
+        if (i === j) continue;
+        const d = geodesicDistance(coords[i], coords[j], ellipsoid);
+        if (d < nearest) nearest = d;
+      }
+      sum += nearest;
+    }
+    return sum / n;
+  }
   const { min, max } = geodesicRadiusBounds(ellipsoid);
   const tree = new UnitSphereKdTree(coords);
   let sum = 0;
