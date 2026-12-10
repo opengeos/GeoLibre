@@ -374,3 +374,39 @@ export function crsFieldAccepts(
     (!constraint.authorities?.length || constraint.authorities.includes(record.authority))
   );
 }
+
+/** What Enter does in the explorer's search box. */
+export type CrsEnterStep =
+  | { action: "apply"; record: CrsRecord }
+  | { action: "activate"; record: CrsRecord }
+  | { action: "none" };
+
+/**
+ * What Enter does in the search box, in one place. `direct` is the system the typed text names
+ * as a complete id (`3116`, `esri:102100`), if any; `listed` is what the list shows after the
+ * field's constraint and the user's filters; `highlighted` is the keyboard row.
+ *
+ * | typed text            | in the list | highlighted row  | Enter                          |
+ * | --------------------- | ----------- | ---------------- | ------------------------------ |
+ * | names no system       | -           | a row            | select it, then apply it       |
+ * | names no system       | -           | none             | nothing                        |
+ * | a complete id         | no          | any              | nothing (refused or filtered)  |
+ * | a complete id         | yes         | that system      | apply it straight away         |
+ * | a complete id         | yes         | another row      | select that row, then apply it |
+ *
+ * A numeric prefix (`385`) names no system, so it is the first two rows.
+ *
+ * @param direct - The system the typed text names, or undefined.
+ * @param listed - The records the list shows.
+ * @param highlighted - The record under the keyboard highlight, or undefined.
+ * @returns The step to take.
+ */
+export function crsEnterStep(
+  direct: CrsRecord | undefined,
+  listed: readonly CrsRecord[],
+  highlighted: CrsRecord | undefined,
+): CrsEnterStep {
+  if (direct && !listed.some((record) => record.id === direct.id)) return { action: "none" };
+  if (direct && highlighted?.id === direct.id) return { action: "apply", record: direct };
+  return highlighted ? { action: "activate", record: highlighted } : { action: "none" };
+}

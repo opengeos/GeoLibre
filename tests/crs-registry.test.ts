@@ -5,6 +5,7 @@ import {
   boundsContain,
   buildCrsRegistry,
   crsDisplayName,
+  crsEnterStep,
   crsFieldAccepts,
   crsRecordFor,
   formatCrsRecordLabel,
@@ -310,6 +311,23 @@ describe("the generated crs-registry.json", () => {
   it("never uses one code in both EPSG and ESRI", () => {
     const codes = real.records.map((record) => record.code);
     assert.equal(new Set(codes).size, codes.length);
+  });
+
+  it("decides what Enter does for every row of its table", () => {
+    const get = (id: string) => real.byId.get(id)!;
+    const bogota = get("EPSG:3116");
+    const wgs = get("EPSG:4326");
+    const web = get("EPSG:3857");
+    const listed = [bogota, wgs];
+    // typed text names no system (a word or a numeric prefix)
+    assert.deepEqual(crsEnterStep(undefined, listed, wgs), { action: "activate", record: wgs });
+    assert.deepEqual(crsEnterStep(undefined, [], undefined), { action: "none" });
+    // a complete id the list does not show: refused by the field or hidden by a filter
+    assert.deepEqual(crsEnterStep(web, listed, bogota), { action: "none" });
+    assert.deepEqual(crsEnterStep(web, [], undefined), { action: "none" });
+    // a complete id in the list: straight away on its own row, the highlighted row elsewhere
+    assert.deepEqual(crsEnterStep(bogota, listed, bogota), { action: "apply", record: bogota });
+    assert.deepEqual(crsEnterStep(bogota, listed, wgs), { action: "activate", record: wgs });
   });
 
   it("finds Bogota by what a person would type", () => {

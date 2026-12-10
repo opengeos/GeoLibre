@@ -15,6 +15,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactElement } from "
 import { useTranslation } from "react-i18next";
 import { useCrsLists } from "../../hooks/useCrsLists";
 import {
+  crsEnterStep,
   crsFieldAccepts,
   crsRecordFor,
   getLoadedCrsRegistry,
@@ -261,14 +262,9 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
     } else if (event.key === "Enter") {
       event.preventDefault();
       const direct = registry ? crsRecordFor(registry, query) : undefined;
-      const highlighted = records[safeActive];
-      // A complete id the list does not show (the field refuses it, or a filter hides it)
-      // must not fall through to a neighbouring row.
-      if (direct && !records.some((record) => record.id === direct.id)) return;
-      // A complete code applies straight away, the way the field's own box would, unless
-      // the user moved the highlight to another row.
-      if (direct && highlighted?.id === direct.id) apply(direct);
-      else activate(highlighted);
+      const step = crsEnterStep(direct, records, records[safeActive]);
+      if (step.action === "apply") apply(step.record);
+      else if (step.action === "activate") activate(step.record);
     }
   };
 
