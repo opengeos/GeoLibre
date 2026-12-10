@@ -220,6 +220,15 @@ fn write_local_geojson_file_bounded(
     contents: &str,
     max_bytes: u64,
 ) -> Result<(), String> {
+    write_local_geojson_file_bounded_resolved(path, None, contents, max_bytes)
+}
+
+fn write_local_geojson_file_bounded_resolved(
+    path: &str,
+    pre_resolved: Option<&Path>,
+    contents: &str,
+    max_bytes: u64,
+) -> Result<(), String> {
     if !is_allowed_geojson_write_path(path) {
         return Err(format!(
             "Refusing to write \"{path}\": not an absolute local GeoJSON file path"
@@ -230,8 +239,11 @@ fn write_local_geojson_file_bounded(
             "Refusing to write \"{path}\": edited GeoJSON exceeds the {max_bytes}-byte size limit"
         ));
     }
-    let canonical = fs::canonicalize(path)
-        .map_err(|error| format!("Could not save to source file: {error}"))?;
+    let canonical = match pre_resolved {
+        Some(resolved) => resolved.to_path_buf(),
+        None => fs::canonicalize(path)
+            .map_err(|error| format!("Could not save to source file: {error}"))?,
+    };
     // The full `is_safe_absolute_path` guard can't be re-run on the resolved
     // path, because `canonicalize` yields a `\\?\C:\…` verbatim path on
     // Windows that it would reject. Re-check the parts a symlink or junction
@@ -308,39 +320,46 @@ fn geojson_write_locks() -> &'static StdMutex<HashMap<String, Weak<tokio::sync::
     LOCKS.get_or_init(|| StdMutex::new(HashMap::new()))
 }
 
-fn geojson_write_lock_key(path: &str) -> String {
+fn resolve_geojson_write_target(path: &str) -> (String, Option<PathBuf>) {
     // Only invoke fs::canonicalize on safe local absolute paths so a direct UNC
     // input path does not trigger SMB network I/O before
     // write_local_geojson_file_bounded rejects it.
-    let resolved = if is_safe_absolute_path(path) && !is_unc_resolved_path(path) {
-        fs::canonicalize(path)
-            .ok()
-            .or_else(|| {
+    let pre_resolved = if is_safe_absolute_path(path) && !is_unc_resolved_path(path) {
+        fs::canonicalize(path).ok()
+    } else {
+        None
+    };
+    let resolved = pre_resolved
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .or_else(|| {
+            if is_safe_absolute_path(path) && !is_unc_resolved_path(path) {
                 let p = Path::new(path);
                 let parent = p.parent().and_then(|dir| fs::canonicalize(dir).ok())?;
                 let name = p.file_name()?;
-                Some(parent.join(name))
-            })
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.to_string())
-    } else {
-        path.to_string()
-    };
+                Some(parent.join(name).to_string_lossy().into_owned())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| path.to_string());
     let normalized = resolved.replace('\\', "/");
     #[cfg(windows)]
-    {
-        normalized.to_ascii_lowercase()
-    }
+    let key = normalized.to_ascii_lowercase();
     #[cfg(not(windows))]
-    {
-        normalized
-    }
+    let key = normalized;
+    (key, pre_resolved)
+}
+
+#[cfg(test)]
+fn geojson_write_lock_key(path: &str) -> String {
+    resolve_geojson_write_target(path).0
 }
 
 /// Acquire a per-path FIFO lock in invocation order before dispatching the
 /// blocking GeoJSON write, so an earlier save can never overwrite a later save.
-async fn lock_geojson_write_path(path: &str) -> GeoJsonWriteQueueGuard {
-    let key = geojson_write_lock_key(path);
+async fn lock_geojson_write_path(path: &str) -> (GeoJsonWriteQueueGuard, Option<PathBuf>) {
+    let (key, pre_resolved) = resolve_geojson_write_target(path);
     let mutex = {
         let mut map = geojson_write_locks()
             .lock()
@@ -355,17 +374,25 @@ async fn lock_geojson_write_path(path: &str) -> GeoJsonWriteQueueGuard {
         }
     };
     let permit = mutex.lock_owned().await;
-    GeoJsonWriteQueueGuard {
-        key,
-        permit: Some(permit),
-    }
+    (
+        GeoJsonWriteQueueGuard {
+            key,
+            permit: Some(permit),
+        },
+        pre_resolved,
+    )
 }
 
 #[tauri::command]
 pub(crate) async fn write_local_geojson_file(path: String, contents: String) -> Result<(), String> {
-    let _write_guard = lock_geojson_write_path(&path).await;
+    let (_write_guard, pre_resolved) = lock_geojson_write_path(&path).await;
     tauri::async_runtime::spawn_blocking(move || {
-        write_local_geojson_file_bounded(&path, &contents, MAX_LOCAL_GEOJSON_WRITE_BYTES)
+        write_local_geojson_file_bounded_resolved(
+            &path,
+            pre_resolved.as_deref(),
+            &contents,
+            MAX_LOCAL_GEOJSON_WRITE_BYTES,
+        )
     })
     .await
     .map_err(|error| format!("Could not save to source file: {error}"))?
@@ -914,7 +941,7 @@ mod tests {
         // Hold the per-path lock as if write A is currently executing, queue
         // write B (invalid, must release lock on failure) and write C (valid)
         // in order, then release A.
-        let guard_a = super::lock_geojson_write_path(&path).await;
+        let (guard_a, _) = super::lock_geojson_write_path(&path).await;
         let path_b = path.clone();
         let path_c = path.clone();
         let valid_c = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"seq":3},"geometry":null}]}"#;
