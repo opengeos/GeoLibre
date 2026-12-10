@@ -2889,7 +2889,13 @@ def build_server(workspace: Workspace) -> MCPServer:
         size_bytes = file.stat().st_size
         suffix = file.suffix.lower()
 
-        raster_suffixes = {".tif", ".tiff", ".cog", ".vrt", ".img", ".jp2", ".nc"}
+        if suffix == ".vrt":
+            raise ValueError(
+                "Inspecting .vrt files is not allowed because VRT files can reference "
+                "external paths or remote URLs."
+            )
+
+        raster_suffixes = {".tif", ".tiff", ".cog", ".img", ".jp2", ".nc"}
         if suffix in raster_suffixes:
             try:
                 import rasterio
@@ -2899,49 +2905,63 @@ def build_server(workspace: Workspace) -> MCPServer:
                     "Inspecting raster files requires rasterio: pip install 'geolibre[raster]'"
                 ) from exc
             try:
-                with rasterio.open(file) as ds:
-                    bounds = [float(v) for v in ds.bounds]
-                    bounds_wgs84 = None
-                    if ds.crs is not None:
-                        try:
-                            bounds_wgs84 = [
-                                float(v) for v in transform_bounds(ds.crs, "EPSG:4326", *ds.bounds)
-                            ]
-                        except Exception:
-                            bounds_wgs84 = None
-                    nodata = ds.nodata
-                    if isinstance(nodata, float) and not math.isfinite(nodata):
-                        nodata = None
-                    overviews = [list(ds.overviews(i)) for i in ds.indexes]
-                    img_tags = ds.tags(ns="IMAGE_STRUCTURE")
-                    is_tiled = bool(ds.profile.get("tiled", False))
-                    is_cog = bool(
-                        str(img_tags.get("LAYOUT", "")).upper() == "COG"
-                        or (is_tiled and any(overviews))
-                    )
-                    safe_tags = {
-                        k: img_tags[k]
-                        for k in ("COMPRESSION", "INTERLEAVE", "LAYOUT", "PREDICTOR")
-                        if k in img_tags
-                    }
-                    return {
-                        "path": str(file),
-                        "kind": "raster",
-                        "format": ds.driver,
-                        "sizeBytes": size_bytes,
-                        "width": ds.width,
-                        "height": ds.height,
-                        "bandCount": ds.count,
-                        "dtypes": list(ds.dtypes),
-                        "crs": str(ds.crs) if ds.crs is not None else None,
-                        "bounds": bounds,
-                        "boundsWgs84": bounds_wgs84,
-                        "nodata": nodata,
-                        "isTiled": is_tiled,
-                        "overviews": overviews,
-                        "isCog": is_cog,
-                        "imageStructure": safe_tags,
-                    }
+                with file.open("rb") as head_fh:
+                    head_bytes = head_fh.read(1024)
+                if b"<vrtdataset" in head_bytes.lower():
+                    raise ValueError("Inspecting VRT datasets is not allowed.")
+                with rasterio.Env(
+                    GDAL_SKIP="VRT",
+                    GDAL_VRT_ENABLE_PYTHON="NO",
+                    GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
+                    GDAL_HTTP_MAX_RETRY="0",
+                    CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".none",
+                ):
+                    with rasterio.open(file) as ds:
+                        if str(ds.driver).upper() == "VRT":
+                            raise ValueError("Inspecting VRT datasets is not allowed.")
+                        bounds = [float(v) for v in ds.bounds]
+                        bounds_wgs84 = None
+                        if ds.crs is not None:
+                            try:
+                                bounds_wgs84 = [
+                                    float(v)
+                                    for v in transform_bounds(ds.crs, "EPSG:4326", *ds.bounds)
+                                ]
+                            except Exception:
+                                bounds_wgs84 = None
+                        nodata = ds.nodata
+                        if isinstance(nodata, float) and not math.isfinite(nodata):
+                            nodata = None
+                        overviews = [list(ds.overviews(i)) for i in ds.indexes]
+                        img_tags = ds.tags(ns="IMAGE_STRUCTURE")
+                        is_tiled = bool(ds.profile.get("tiled", False))
+                        is_cog = bool(
+                            str(img_tags.get("LAYOUT", "")).upper() == "COG"
+                            or (is_tiled and any(overviews))
+                        )
+                        safe_tags = {
+                            k: img_tags[k]
+                            for k in ("COMPRESSION", "INTERLEAVE", "LAYOUT", "PREDICTOR")
+                            if k in img_tags
+                        }
+                        return {
+                            "path": str(file),
+                            "kind": "raster",
+                            "format": ds.driver,
+                            "sizeBytes": size_bytes,
+                            "width": ds.width,
+                            "height": ds.height,
+                            "bandCount": ds.count,
+                            "dtypes": list(ds.dtypes),
+                            "crs": str(ds.crs) if ds.crs is not None else None,
+                            "bounds": bounds,
+                            "boundsWgs84": bounds_wgs84,
+                            "nodata": nodata,
+                            "isTiled": is_tiled,
+                            "overviews": overviews,
+                            "isCog": is_cog,
+                            "imageStructure": safe_tags,
+                        }
             except Exception as exc:
                 raise ValueError(f"Could not inspect raster file {file.name}: {exc}") from exc
 
@@ -3070,14 +3090,29 @@ def build_server(workspace: Workspace) -> MCPServer:
         except Exception as exc:
             raise ValueError(f"Could not inspect vector file {file.name}: {exc}") from exc
 
-        crs_str = str(gdf.crs) if gdf.crs is not None else None
-        geom_col = gdf.geometry.name if hasattr(gdf, "geometry") else "geometry"
+        geom_series = None
+        geom_col: str | None = None
+        try:
+            candidate_geom = gdf.geometry
+            if hasattr(candidate_geom, "geom_type"):
+                geom_series = candidate_geom
+                geom_col = getattr(candidate_geom, "name", "geometry")
+        except AttributeError:
+            geom_series = None
+            geom_col = None
+
+        raw_crs = getattr(gdf, "crs", None)
+        crs_str = str(raw_crs) if raw_crs is not None else None
         geom_types = (
-            sorted({str(gt) for gt in gdf.geometry.geom_type.dropna().unique().tolist()})
-            if len(gdf) > 0
+            sorted({str(gt) for gt in geom_series.geom_type.dropna().unique().tolist()})
+            if geom_series is not None and len(gdf) > 0
             else []
         )
-        raw_bounds = gdf.total_bounds.tolist() if len(gdf) > 0 else None
+        raw_bounds = (
+            gdf.total_bounds.tolist()
+            if geom_series is not None and len(gdf) > 0 and hasattr(gdf, "total_bounds")
+            else None
+        )
         bounds = (
             [float(v) for v in raw_bounds]
             if raw_bounds is not None and all(math.isfinite(float(v)) for v in raw_bounds)
@@ -3090,7 +3125,11 @@ def build_server(workspace: Workspace) -> MCPServer:
         ]
         sample_props: list[dict[str, Any]] = []
         if sample_limit > 0 and len(gdf) > 0:
-            sample_df = gdf.drop(columns=[geom_col], errors="ignore").head(sample_limit)
+            sample_df = (
+                gdf.drop(columns=[geom_col], errors="ignore").head(sample_limit)
+                if geom_col is not None
+                else gdf.head(sample_limit)
+            )
             records = json.loads(sample_df.to_json(orient="records", date_format="iso"))
             sample_props = [_truncate_sample(rec) for rec in records]
 

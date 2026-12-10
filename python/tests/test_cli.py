@@ -1380,6 +1380,93 @@ class TestCliDagExecution:
         cli_report = run_workflow(proj_path, params={"min_score": 30})
         assert cli_report.output_feature_count == 3
 
+    def test_unary_tool_rejects_multiple_distinct_to_ports(self, tmp_path: Path) -> None:
+        proj_data = _sample_project()
+        proj_data["processingModels"] = [
+            {
+                "id": "multi-port-reject",
+                "name": "Multi-Port Rejection",
+                "steps": [],
+                "graph": {
+                    "nodes": [
+                        {"id": "in-a", "kind": "input", "x": 0, "y": 0, "layerId": "base-layer"},
+                        {"id": "in-b", "kind": "input", "x": 0, "y": 100, "layerId": "base-layer"},
+                        {
+                            "id": "unary-cent",
+                            "kind": "tool",
+                            "x": 150,
+                            "y": 50,
+                            "toolId": "centroids",
+                            "parameters": {},
+                        },
+                        {"id": "out", "kind": "output", "x": 300, "y": 50, "name": "Result"},
+                    ],
+                    "edges": [
+                        {
+                            "id": "e1",
+                            "from": "in-a",
+                            "fromPort": "out",
+                            "to": "unary-cent",
+                            "toPort": "target",
+                        },
+                        {
+                            "id": "e2",
+                            "from": "in-b",
+                            "fromPort": "out",
+                            "to": "unary-cent",
+                            "toPort": "overlay",
+                        },
+                        {
+                            "id": "e3",
+                            "from": "unary-cent",
+                            "fromPort": "out",
+                            "to": "out",
+                            "toPort": "in",
+                        },
+                    ],
+                },
+            }
+        ]
+        proj_path = tmp_path / "multi_port.geolibre.json"
+        proj_path.write_text(json.dumps(proj_data), encoding="utf-8")
+
+        with pytest.raises(ValueError, match="multiple distinct input ports"):
+            run_workflow(proj_path)
+
+    def test_empty_graph_falls_back_to_linear_steps(self, tmp_path: Path) -> None:
+        proj_data = _sample_project()
+        proj_data["processingModels"] = [
+            {
+                "id": "empty-graph-with-steps",
+                "name": "Fallback Linear",
+                "graph": {"nodes": [], "edges": []},
+                "steps": [
+                    {
+                        "id": "s1",
+                        "toolId": "filter",
+                        "parameters": {
+                            "layer": "base-layer",
+                            "field": "score",
+                            "operator": ">=",
+                            "value": 80,
+                        },
+                    }
+                ],
+            }
+        ]
+        proj_path = tmp_path / "empty_graph_fallback.geolibre.json"
+        proj_path.write_text(json.dumps(proj_data), encoding="utf-8")
+
+        rep = run_workflow(proj_path)
+        assert [s.step_id for s in rep.steps_executed] == ["s1"]
+        assert rep.output_feature_count == 2
+
+        # Empty graph with no steps still raises a clear validation error.
+        proj_data["processingModels"][0]["steps"] = []
+        proj_path.write_text(json.dumps(proj_data), encoding="utf-8")
+        with pytest.raises(ValueError, match="non-empty list"):
+            run_workflow(proj_path)
+
 
 class TestCliExportHtml:
     def test_export_html_generates_standalone_page(

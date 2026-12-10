@@ -608,38 +608,37 @@ def release_token(kind: str, token: str, owner: str) -> bool:
     Returns:
         ``True`` if the token was unregistered because its last owner left.
     """
-    evict_tile_token: str | None = None
-    unregistered = False
+    should_unregister = False
     with _lock:
-        if kind == "local":
-            owners = _local_file_owners.get(token)
+        owners_map = (
+            _local_file_owners
+            if kind == "local"
+            else _raster_tile_owners
+            if kind == "tiles"
+            else None
+        )
+        if owners_map is not None:
+            owners = owners_map.get(token)
             if owners is not None:
                 owners.discard(owner)
                 if not owners:
-                    del _local_file_owners[token]
-                    unregistered = _local_files.pop(token, None) is not None
-        elif kind == "tiles":
-            owners = _raster_tile_owners.get(token)
-            if owners is not None:
-                owners.discard(owner)
-                if not owners:
-                    del _raster_tile_owners[token]
-                    unregistered = _raster_tiles.pop(token, None) is not None
-                    evict_tile_token = token
-    if evict_tile_token is not None:
-        _evict_cached_reader(evict_tile_token)
-    return unregistered
+                    should_unregister = True
+    if not should_unregister:
+        return False
+    return unregister_token(token, kind=kind, only_if_unowned=True)
 
 
-def unregister_token(token: str) -> bool:
-    """Unconditionally drop ``token`` from the registries and close any cached reader."""
+def unregister_token(token: str, *, kind: str | None = None, only_if_unowned: bool = False) -> bool:
+    """Drop ``token`` from the registries and close any cached readers."""
     removed_local = False
     removed_tile = False
     with _lock:
-        removed_local = _local_files.pop(token, None) is not None
-        _local_file_owners.pop(token, None)
-        removed_tile = _raster_tiles.pop(token, None) is not None
-        _raster_tile_owners.pop(token, None)
+        if kind in (None, "local") and (not only_if_unowned or not _local_file_owners.get(token)):
+            removed_local = _local_files.pop(token, None) is not None
+            _local_file_owners.pop(token, None)
+        if kind in (None, "tiles") and (not only_if_unowned or not _raster_tile_owners.get(token)):
+            removed_tile = _raster_tiles.pop(token, None) is not None
+            _raster_tile_owners.pop(token, None)
     if removed_tile:
         _evict_cached_reader(token)
     return removed_local or removed_tile

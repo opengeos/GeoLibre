@@ -689,12 +689,15 @@ def _execute_model_graph(
     named_outputs: list[tuple[str, list[dict[str, Any]]]] = []
     tool_node_ids: list[str] = []
 
-    def _collect_incoming(nid: str) -> list[dict[str, Any]]:
-        combined: list[dict[str, Any]] = []
+    def _collect_incoming_by_port(nid: str) -> dict[str, list[dict[str, Any]]]:
+        by_port: dict[str, list[dict[str, Any]]] = {}
         for edge in incoming[nid]:
             src = edge.get("from") if "from" in edge else edge.get("from_node")
             from_port = str(
                 edge.get("fromPort") if "fromPort" in edge else edge.get("from_port") or "out"
+            )
+            to_port = str(
+                edge.get("toPort") if "toPort" in edge else edge.get("to_port") or "input"
             )
             src_ports = node_outputs.get(src, {})
             if from_port in src_ports:
@@ -703,8 +706,8 @@ def _execute_model_graph(
                 feats = src_ports["out"]
             else:
                 feats = next(iter(src_ports.values()), [])
-            combined.extend(copy.deepcopy(feats))
-        return combined
+            by_port.setdefault(to_port, []).extend(copy.deepcopy(feats))
+        return by_port
 
     for node in ordered:
         node_id = str(node["id"])
@@ -732,7 +735,15 @@ def _execute_model_graph(
                 effective_params,
             )
             if incoming[node_id]:
-                in_features = _collect_incoming(node_id)
+                incoming_by_port = _collect_incoming_by_port(node_id)
+                if len(incoming_by_port) > 1:
+                    ports_list = ", ".join(sorted(incoming_by_port))
+                    raise ValueError(
+                        f"Tool node '{node_id}' ('{tool_id}') received edges targeting multiple "
+                        f"distinct input ports ({ports_list}), which is unsupported by unary "
+                        "headless tools."
+                    )
+                in_features = next(iter(incoming_by_port.values()))
             elif isinstance(step_params.get("layer"), str):
                 ref = step_params["layer"]
                 target_layer = layers_by_id.get(ref)
@@ -760,7 +771,9 @@ def _execute_model_graph(
         if kind == "output":
             if not incoming[node_id]:
                 raise ValueError(f"Output node '{node_id}' has no incoming edge.")
-            out_features = _collect_incoming(node_id)
+            out_features = [
+                feat for feats in _collect_incoming_by_port(node_id).values() for feat in feats
+            ]
             raw_name = node.get("name") or node_id
             resolved_name = str(_resolve_param_value(raw_name, effective_params))
             node_outputs[node_id] = {"in": out_features, "out": out_features}
@@ -838,7 +851,11 @@ def run_workflow(
             _collect_param_defaults(model.get("parameters"), model_params)
             model_params.update(effective_params)
             graph = model.get("graph")
-            if isinstance(graph, dict) and graph.get("nodes") is not None:
+            raw_steps = model.get("steps")
+            model_steps = (
+                [s for s in raw_steps if isinstance(s, dict)] if isinstance(raw_steps, list) else []
+            )
+            if isinstance(graph, dict) and (graph.get("nodes") or not model_steps):
                 g_summaries, g_outputs = _execute_model_graph(
                     graph,
                     layers_by_id=layers_by_id,
@@ -865,10 +882,7 @@ def run_workflow(
                             layers_by_id[out_name] = synthetic_layer
                         layers_by_name.setdefault(out_name, []).append(synthetic_layer)
                 ran_any_model = True
-            elif isinstance(model.get("steps"), list):
-                model_steps = [s for s in model["steps"] if isinstance(s, dict)]
-                if not model_steps:
-                    continue
+            elif model_steps:
                 for local_idx, step in enumerate(model_steps):
                     linear_step_counter += 1
                     step_id = str(step.get("id") or f"step-{linear_step_counter}")

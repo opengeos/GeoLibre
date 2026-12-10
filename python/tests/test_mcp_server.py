@@ -1558,6 +1558,52 @@ def test_inspect_dataset_vector_and_raster(server, tmp_path):
     )
 
 
+def test_inspect_dataset_rejects_vrt_and_disguised_vrt(server, tmp_path):
+    vrt_xml = (
+        '<VRTDataset rasterXSize="1" rasterYSize="1">'
+        '<VRTRasterBand dataType="Byte" band="1">'
+        "<SimpleSource>"
+        '<SourceFilename relativeToVRT="0">/etc/passwd</SourceFilename>'
+        "<SourceBand>1</SourceBand>"
+        "</SimpleSource>"
+        "</VRTRasterBand>"
+        "</VRTDataset>"
+    )
+    vrt_file = tmp_path / "evil.vrt"
+    vrt_file.write_text(vrt_xml, encoding="utf-8")
+    assert ".vrt" in call_error(server, "inspect_dataset", path="evil.vrt").lower()
+
+    # Disguised VRT with a .tif extension is blocked by GDAL_SKIP=VRT.
+    pytest.importorskip("rasterio")
+    fake_tif = tmp_path / "disguised.tif"
+    fake_tif.write_text(vrt_xml, encoding="utf-8")
+    assert "Could not inspect raster file" in call_error(
+        server, "inspect_dataset", path="disguised.tif"
+    )
+
+
+def test_inspect_dataset_handles_non_spatial_table(server, tmp_path, monkeypatch):
+    gpd = pytest.importorskip("geopandas")
+    pd = pytest.importorskip("pandas")
+
+    gpkg = tmp_path / "attrs.gpkg"
+    gpkg.write_bytes(b"placeholder")
+    non_spatial_df = pd.DataFrame({"code": [1, 2], "label": ["north", "south"]})
+    monkeypatch.setattr(gpd, "read_file", lambda *_a, **_k: non_spatial_df)
+
+    info = call(server, "inspect_dataset", path="attrs.gpkg")
+    assert info["kind"] == "vector"
+    assert info["featureCount"] == 2
+    assert info["crs"] is None
+    assert info["bounds"] is None
+    assert info["geometryTypes"] == []
+    assert [f["name"] for f in info["fields"]] == ["code", "label"]
+    assert info["sampleProperties"] == [
+        {"code": 1, "label": "north"},
+        {"code": 2, "label": "south"},
+    ]
+
+
 def test_add_vector_file_loads_csv_and_geopackage_into_project(server, project_path, tmp_path):
     csv_file = tmp_path / "sites.csv"
     csv_file.write_text("site,x,y\nAlpha,-84.0,36.0\nBeta,-83.5,35.5\n", encoding="utf-8")
