@@ -250,8 +250,10 @@ def _preserve_layer_geojson_payload(value: dict[str, Any]) -> dict[str, Any]:
 
 def _redact_layer_config_field(field: str, value: Any) -> Any:
     """Redact one layer config field while preserving layer GeoJSON feature data."""
-    if field == "metadata" and isinstance(value, dict) and _is_geojson_payload(
-        value.get("embeddedGeoJSON")
+    if (
+        field == "metadata"
+        and isinstance(value, dict)
+        and _is_geojson_payload(value.get("embeddedGeoJSON"))
     ):
         swept = _redact_config({k: v for k, v in value.items() if k != "embeddedGeoJSON"})
         if isinstance(swept, dict):
