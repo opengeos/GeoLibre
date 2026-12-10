@@ -219,11 +219,57 @@ def redact_url(url: str) -> str:
 _LAYER_CREDENTIAL_FIELDS = ("source", "metadata", "sourcePath", "connection", "streaming")
 
 
+_GEOJSON_PAYLOAD_TYPES = frozenset({"FeatureCollection", "Feature", "GeometryCollection"})
+_GEOJSON_DATA_KEYS = frozenset(
+    {"type", "features", "geometry", "properties", "id", "bbox", "crs", "geometries", "coordinates"}
+)
+
+
+def _is_geojson_payload(value: Any) -> bool:
+    """Return True when *value* looks like a GeoJSON feature/collection payload."""
+    return isinstance(value, dict) and value.get("type") in _GEOJSON_PAYLOAD_TYPES
+
+
+def _preserve_layer_geojson_payload(value: dict[str, Any]) -> dict[str, Any]:
+    """Return a detached layer GeoJSON payload keeping feature properties intact.
+
+    Non-standard extra keys attached to the top-level GeoJSON object are still
+    swept through :func:`_redact_config`, while standard GeoJSON fields (including
+    user feature ``properties``) are preserved verbatim.
+    """
+    result: dict[str, Any] = {}
+    for key, nested in value.items():
+        if key in _GEOJSON_DATA_KEYS:
+            result[key] = copy.deepcopy(nested)
+        else:
+            name = _normalize_credential_name(key)
+            if name not in _CREDENTIAL_FIELD_NAMES:
+                result[key] = _redact_config(nested, 1)
+    return result
+
+
+def _redact_layer_config_field(field: str, value: Any) -> Any:
+    """Redact one layer config field while preserving layer GeoJSON feature data."""
+    if field == "metadata" and isinstance(value, dict) and _is_geojson_payload(
+        value.get("embeddedGeoJSON")
+    ):
+        swept = _redact_config({k: v for k, v in value.items() if k != "embeddedGeoJSON"})
+        if isinstance(swept, dict):
+            swept["embeddedGeoJSON"] = _preserve_layer_geojson_payload(value["embeddedGeoJSON"])
+            return swept
+    if field == "source" and isinstance(value, dict) and _is_geojson_payload(value.get("data")):
+        swept = _redact_config({k: v for k, v in value.items() if k != "data"})
+        if isinstance(swept, dict):
+            swept["data"] = _preserve_layer_geojson_payload(value["data"])
+            return swept
+    return _redact_config(value)
+
+
 def _sweep_layer_credentials(layer: dict[str, Any]) -> None:
     """Redact a layer's credential-bearing config fields in place."""
     for field in _LAYER_CREDENTIAL_FIELDS:
         if field in layer:
-            layer[field] = _redact_config(layer[field])
+            layer[field] = _redact_layer_config_field(field, layer[field])
 
 
 def redact_layer_field(value: Any) -> Any:

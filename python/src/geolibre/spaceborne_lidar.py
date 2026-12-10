@@ -643,6 +643,20 @@ SOURCE_KIND = "spaceborne-lidar"
 FOOTPRINT_RADIUS = 3
 
 
+def _is_finite_numeric_value(value: Any) -> bool:
+    """Return True for non-boolean finite numbers or numeric strings."""
+    if isinstance(value, bool) or value is None:
+        return False
+    if isinstance(value, (int, float)):
+        return math.isfinite(value)
+    if isinstance(value, str):
+        try:
+            return math.isfinite(float(value))
+        except (ValueError, OverflowError):
+            return False
+    return False
+
+
 def spaceborne_lidar_layer(
     source: str | os.PathLike[str],
     name: str | None = None,
@@ -715,10 +729,7 @@ def spaceborne_lidar_layer(
     color_field = spec.primary_field if color_by is None else color_by
     if color_field:
         values = [f["properties"].get(color_field) for f in result.geojson["features"]]
-        has_numeric = any(
-            not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
-            for v in values
-        )
+        has_numeric = any(_is_finite_numeric_value(v) for v in values)
         if has_numeric:
             layer_style.update(
                 _authoring.build_choropleth_style(

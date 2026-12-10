@@ -411,3 +411,110 @@ def test_mcp_set_plugin_state_redacts_secrets(tmp_path: Path) -> None:
     assert "sk-secret-999" not in plugin_text
     assert "user:pass" not in plugin_text
     assert "token=xyz" not in plugin_text
+
+
+def test_round2_review_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import geolibre
+    import geolibre.geolibre as gmod
+    from geolibre.cli.render import _collect_feature_coords
+    from geolibre.cli.validate import validate_project
+    from geolibre.project.credentials import redact_credentials
+    from geolibre.spaceborne_lidar import _is_finite_numeric_value
+
+    monkeypatch.setattr(gmod, "serve_app", lambda _dir: "http://127.0.0.1:0")
+
+    # 1. Layer.set_style skips non-dict entries in project["layers"].
+    m = geolibre.Map()
+    m.add_geojson(
+        {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "properties": {},
+                    "geometry": {"type": "Point", "coordinates": [1.0, 2.0]},
+                }
+            ],
+        },
+        name="valid-layer",
+    )
+    lid = m.layers[0].id
+    m._update_project(lambda p: p["layers"].insert(0, None))
+    m.get_layer(lid).set_style(fillColor="#00ff00")
+    assert m.get_layer(lid).style["fillColor"] == "#00ff00"
+
+    # 2. _collect_feature_coords excludes boolean coordinates like [False, False].
+    pts: list[tuple[float, float]] = []
+    _collect_feature_coords({"type": "Point", "coordinates": [False, False]}, pts)
+    _collect_feature_coords({"type": "Point", "coordinates": [100, 40]}, pts)
+    assert pts == [(100.0, 40.0)]
+
+    # 3. validate_project allows deeply nested iterator model graphs without false credential alert.
+    body: dict[str, object] = {"nodes": [{"id": "leaf", "kind": "tool", "parameters": {"x": 1}}]}
+    for i in range(5):
+        body = {"nodes": [{"id": f"iter_{i}", "kind": "iterator", "parameters": {}, "body": body}]}
+    deep_proj = tmp_path / "deep-model.geolibre.json"
+    deep_proj.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "mapView": {"center": [0, 0], "zoom": 2},
+                "layers": [],
+                "models": [{"id": "m-deep", "name": "Deep", "graph": body}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    report = validate_project(deep_proj)
+    assert not any("Credential" in issue.message for issue in (*report.errors, *report.warnings))
+
+    # 4. Layer metadata.embeddedGeoJSON keeps feature properties (e.g. "signature")
+    # while plugins.settings still redacts credentials inside GeoJSON-shaped objects.
+    proj_geo = {
+        "version": 1,
+        "layers": [
+            {
+                "id": "v1",
+                "name": "Vector",
+                "type": "geojson",
+                "metadata": {
+                    "apiKey": "layer-meta-secret",
+                    "embeddedGeoJSON": {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "geometry": {"type": "Point", "coordinates": [0, 0]},
+                                "properties": {"signature": "S-123"},
+                            }
+                        ],
+                    },
+                },
+            }
+        ],
+        "plugins": {
+            "settings": {
+                "map-legend": {
+                    "type": "FeatureCollection",
+                    "apiKey": "plugin-secret",
+                    "features": [{"type": "Feature", "properties": {"token": "plugin-tok"}}],
+                }
+            }
+        },
+    }
+    safe = redact_credentials(proj_geo)
+    assert "apiKey" not in safe["layers"][0]["metadata"]
+    assert (
+        safe["layers"][0]["metadata"]["embeddedGeoJSON"]["features"][0]["properties"]["signature"]
+        == "S-123"
+    )
+    assert "plugin-secret" not in json.dumps(safe["plugins"])
+    assert "plugin-tok" not in json.dumps(safe["plugins"])
+
+    # 5. Spaceborne LiDAR numeric check accepts numeric strings (int64/uint64) and rejects bools.
+    assert _is_finite_numeric_value("100") is True
+    assert _is_finite_numeric_value("200.5") is True
+    assert _is_finite_numeric_value(42) is True
+    assert _is_finite_numeric_value(True) is False
+    assert _is_finite_numeric_value("nan") is False
+    assert _is_finite_numeric_value("abc") is False

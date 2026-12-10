@@ -153,7 +153,7 @@ class Layer:
 
         def _apply(project: dict[str, Any]) -> None:
             for layer in project.get("layers", []):
-                if layer.get("id") == self._id:
+                if isinstance(layer, dict) and layer.get("id") == self._id:
                     layer.setdefault("style", {}).update(style)
                     styles_map = project.get("styles")
                     if isinstance(styles_map, dict) and self._id in styles_map:

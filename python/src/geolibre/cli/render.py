@@ -53,9 +53,10 @@ def _collect_feature_coords(geom: dict[str, Any], pts: list[tuple[float, float]]
     def walk(c: Any) -> None:
         if not isinstance(c, list) or not c:
             return
-        if isinstance(c[0], (int, float)):
-            if len(c) >= 2 and math.isfinite(c[0]) and math.isfinite(c[1]):
-                pts.append((float(c[0]), float(c[1])))
+        if not isinstance(c[0], list):
+            xy = _finite_xy(c)
+            if xy is not None:
+                pts.append(xy)
             return
         for item in c:
             walk(item)
