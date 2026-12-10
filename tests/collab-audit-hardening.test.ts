@@ -284,10 +284,7 @@ describe("Collab CRDT, AI proxy search, and Embed hardening", () => {
     // Raising maxSnapshotBytes above 16 MiB scales default maxPendingFrameBytes so
     // at least one valid snapshot frame can be queued.
     const largeSnapshotEngine = new SessionEngine({ maxSnapshotBytes: 20_000_000 });
-    assert.equal(
-      largeSnapshotEngine.canAcceptPendingFrame(0, 0, 17 * 1024 * 1024, 64),
-      true,
-    );
+    assert.equal(largeSnapshotEngine.canAcceptPendingFrame(0, 0, 17 * 1024 * 1024, 64), true);
   });
 
   it("SessionEngine ignores CLOSING sockets for capacity/reclaim and expires legacy null-attachment sockets", () => {
