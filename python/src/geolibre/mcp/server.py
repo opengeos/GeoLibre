@@ -252,11 +252,13 @@ def build_server(workspace: Workspace) -> MCPServer:
         Args:
             kind: What a call does, one of :data:`TOOL_KINDS`. Required, so a
                 new tool has to be classified to register at all.
-            open_world: Whether a call reaches the network: it fetches a URL
-                itself, has the desktop load one, or runs plugin code that may.
-                Storing a URL in a project for the app to load later does not.
+            open_world: Whether any call to the tool can reach the network: it
+                fetches a URL itself, has the desktop load one, or runs plugin
+                code that may. Storing a URL in a project for the app to load
+                later does not.
             idempotent: Overrides the kind's ``idempotentHint`` for a tool it
-                does not hold for, such as one addressing its target by index.
+                does not hold for, such as one whose target is matched by index
+                or by name.
             **kwargs: Forwarded to :meth:`MCPServer.tool` unchanged, except
                 ``annotations``, which only ``kind`` and ``open_world`` set.
 

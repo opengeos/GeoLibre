@@ -529,10 +529,15 @@ its name:
 
 | Kind | Read-only | Destructive | Idempotent | What a call does |
 | --- | --- | --- | --- | --- |
-| Read | yes | no | yes | Changes nothing: `describe_project`, the `list_*` and `get_*` tools, `validate_project`, `show_map`, and the `live_*` tools that read the open map. |
+| Read | yes | no | yes | Changes nothing in the project or on the map: `describe_project`, the `list_*` and `get_*` tools, `validate_project`, `show_map`, and the `live_*` tools that read the open map. |
 | Add | no | no | no | Adds something and leaves the rest alone: a layer, legend, colorbar, chapter, bookmark, group, or widget, or a `live_run_*` tool's result layers. The same call again adds another. |
 | Update | no | no | yes | Sets or resets display and layout settings (camera, basemap, renderer, style, labels, popups, filters, print layout, visibility, order) to the values given. User data and stored content are not deleted, and the same call again changes nothing more. |
 | Destructive | no | yes | no | Can delete something, replace stored content wholesale, overwrite a file, or run code the server cannot vouch for. |
+
+The internal app-only preview tools (`visibility: ["app"]`) follow the same
+convention for the project file: `get_map_preview` opens an in-memory preview
+session without modifying the project (`read`), while `approve_map_origin`
+records user-confirmed origin consent for that preview session (`update`).
 
 The idempotent column errs on the side of "no". Several destructive tools take
 a name, a title, or an index, so the same call again can remove the next match.
@@ -565,7 +570,8 @@ whichever chapter is there next, and given a layer name while renaming,
 
 ### Tools that reach the network
 
-A tool is open-world only when a call reaches the network while it runs:
+A tool is open-world when any call to it can reach the network while it runs
+(a hint describes the tool, not one call):
 
 - **The server fetches a URL:** `add_geojson_layer`, `add_sql_query_layer`,
   and `live_add_geojson` when `data` is a URL, `add_arcgis_layer` with
