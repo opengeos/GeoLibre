@@ -549,7 +549,10 @@ describe("registry-declared publishable plugin settings", () => {
     const redactedSql = redactUrlCredentials(sql);
     assert.ok(!redactedSql.includes("SECRET_KEY"), redactedSql);
     assert.ok(redactedSql.includes("foo=1"), redactedSql);
-    assert.ok(redactedSql.includes("JOIN read_parquet('https://b.example/2.parquet')"), redactedSql);
+    assert.ok(
+      redactedSql.includes("JOIN read_parquet('https://b.example/2.parquet')"),
+      redactedSql,
+    );
 
     const project = createEmptyProject("Deep Redaction");
     project.layers = [

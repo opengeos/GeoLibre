@@ -232,7 +232,11 @@ export function computeViewshed(
       if (radiusMeters > 0 && groundDistance > radiusMeters) continue;
 
       const targetElevation = values[targetRow * width + targetCol];
-      if (targetElevation === undefined || !Number.isFinite(targetElevation) || groundDistance <= 0) {
+      if (
+        targetElevation === undefined ||
+        !Number.isFinite(targetElevation) ||
+        groundDistance <= 0
+      ) {
         continue;
       }
 

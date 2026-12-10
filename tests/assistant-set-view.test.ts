@@ -145,7 +145,8 @@ describe("set_view tool", () => {
 
   it("blocks private, metadata, and file URLs in assistant run_sql", () => {
     assert.throws(
-      () => assertPublicSqlRemoteUrls("SELECT * FROM read_json_auto('http://127.0.0.1:8765/health')"),
+      () =>
+        assertPublicSqlRemoteUrls("SELECT * FROM read_json_auto('http://127.0.0.1:8765/health')"),
       /private\/loopback/i,
     );
     assert.throws(
