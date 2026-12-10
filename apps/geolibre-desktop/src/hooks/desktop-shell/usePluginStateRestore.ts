@@ -33,6 +33,7 @@ import { restoreVectorLayers } from "@geolibre/plugins/maplibre-vector";
 import i18next from "i18next";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { notify } from "../../lib/notify";
+import { checkAndPromptLocalArchiveReauth } from "../../lib/local-archive-reauth";
 import { startupActivationSettled } from "../../lib/settle-gate";
 import { restoreLocalFileLayers } from "../../lib/restore-local-layers";
 import { restoreRemoteGeoJsonLayers } from "../../lib/restore-remote-geojson-layers";
@@ -268,6 +269,21 @@ export function usePluginStateRestore({
     // facade after a re-init/swap, since restoreProjectState skips an
     // already-active plugin.
     restoreDirections(appAPI, pluginManager.isActive(DIRECTIONS_PLUGIN_ID));
+    const triggerLocalReauthCheck = () => {
+      void checkAndPromptLocalArchiveReauth(
+        useAppStore.getState().layers,
+        () => {
+          void restoreLocalFileLayers();
+          restoreRasterLayers(appAPI);
+          restoreVectorLayers(appAPI);
+          void restoreLidarLayers(appAPI, { keepCamera: true }).catch(notifyLidarRestoreFailed);
+        },
+        { isCancelled: () => !current },
+      ).catch((error: unknown) => {
+        console.warn("[GeoLibre] Could not verify local archive scope authorization", error);
+      });
+    };
+    triggerLocalReauthCheck();
     if (!engine.capabilities.nativeMapInstance) {
       // eslint-disable-next-line local/no-renderer-kind-checks -- the globe draws COGs from the record; the 2D engines restore through the raster plugin's own per-engine path
       if (engine.kind === "mapbox" || engine.kind === "arcgis") restoreRasterLayers(appAPI);

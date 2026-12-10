@@ -9,6 +9,7 @@ import {
 } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { fetchArcGISMapServiceSublayers } from "@geolibre/plugins/arcgis-layer";
+import { invoke } from "@tauri-apps/api/core";
 import { Input, ScrollArea } from "@geolibre/ui";
 import { Search } from "lucide-react";
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
@@ -20,6 +21,7 @@ import {
 } from "../../lib/postgres-browser";
 import {
   isLoadableFilePath,
+  isTauri,
   listDirectory,
   openLocalDataFileWithFallback,
   pickLocalDirectory,
@@ -687,23 +689,24 @@ export function BrowserPanel({
     setError(null);
     try {
       const picked = await pickLocalDirectory();
-      if (picked) pinFolder(picked);
+      if (picked) {
+        if (isTauri()) {
+          void invoke("unrevoke_persisted_scope_path", { path: picked }).catch((err) => {
+            console.warn("[BrowserPanel] Failed to clear revoked scope entry", err);
+          });
+        }
+        pinFolder(picked);
+      }
     } catch (err) {
       console.error("Failed to add folder", err);
       setError(t("browser.addFolderFailed"));
     }
   };
 
-  // A pinned root folder's (×) unpins it from the Files section. Also reset the
-  // folder and any expanded descendants — clear their cached listings + fetch
-  // markers and collapse them — so re-pinning the same path re-reads from disk
-  // and expands cleanly (toggle only fetches on a collapsed→expanded change;
-  // the panel stays mounted while hidden, so this state would otherwise persist).
-  //
-  // Note: this removes the pin from the UI/localStorage but does NOT revoke the
-  // underlying fs scope the picker granted (persisted app-wide via
-  // tauri-plugin-persisted-scope, see src-tauri/src/lib.rs) — there is no clean
-  // per-path "forget". Unpin means "stop listing it here", not "revoke access".
+  // A pinned root folder's (×) unpins it from the Files section, resets cached
+  // listings and expanded descendants, and records the path as revoked in
+  // Rust (`revoke_persisted_scope_path`) so persisted-scope grants for that
+  // folder are stripped from `.persisted-scope` and `.persisted-scope-asset`.
   const removeFolder = (path: string) => {
     setError(null);
     // `path` may itself end in a separator (a normalized root: "/" or "C:\"),
@@ -740,6 +743,11 @@ export function BrowserPanel({
       return next;
     });
     unpinFolder(path);
+    if (isTauri()) {
+      void invoke("revoke_persisted_scope_path", { path }).catch((err) => {
+        console.warn("[BrowserPanel] Failed to revoke persisted scope path", err);
+      });
+    }
   };
 
   // Toggle a node's presence in the Favorites section; the favorites change

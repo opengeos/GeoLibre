@@ -39,15 +39,8 @@ pub(crate) fn terminate_jupyter_listeners_on_port(
     terminate_listeners_on_port(port, is_geolibre_jupyter_process)
 }
 
-// Known gap: still a no-op on macOS (there is no /proc, and the Windows IP
-// Helper route below does not exist either). The current session's child is
-// reaped on exit via JupyterProcess::Drop, but an orphan left by a *previous*
-// crashed session can keep holding the port, in which case the next launch
-// fails to bind and surfaces "exited before it was ready". An lsof-based
-// port-owner lookup would be needed to close this.
 #[cfg(all(
-    not(target_os = "linux"),
-    not(target_os = "windows"),
+    not(any(target_os = "linux", target_os = "windows", target_os = "macos")),
     not(feature = "mas")
 ))]
 pub(crate) fn terminate_jupyter_listeners_on_port(
@@ -444,9 +437,28 @@ pub(crate) fn terminate_sidecar_listeners_on_port(port: u16) -> Result<(), Strin
 }
 
 #[cfg(all(target_os = "macos", not(feature = "mas")))]
+pub(crate) fn terminate_jupyter_listeners_on_port(
+    port: u16,
+    _runtime_dir: &std::path::Path,
+) -> Result<(), String> {
+    let pids: HashSet<i32> = listening_tcp_pids_lsof(port)
+        .into_iter()
+        .filter(|pid| is_geolibre_jupyter_pid(*pid))
+        .collect();
+    terminate_pids(&pids, is_geolibre_jupyter_pid);
+    Ok(())
+}
+
+#[cfg(all(target_os = "macos", not(feature = "mas")))]
 fn is_geolibre_sidecar_pid(pid: i32) -> bool {
     process_command_line_ps(pid)
         .is_some_and(|command_line| is_geolibre_sidecar_command_line(&command_line))
+}
+
+#[cfg(all(target_os = "macos", not(feature = "mas")))]
+fn is_geolibre_jupyter_pid(pid: i32) -> bool {
+    process_command_line_ps(pid)
+        .is_some_and(|command_line| is_geolibre_jupyter_command_line(&command_line))
 }
 
 #[cfg(all(target_os = "macos", not(feature = "mas")))]
@@ -606,9 +618,17 @@ pub(crate) fn is_geolibre_sidecar_command_line(command_line: &str) -> bool {
     command_line.contains("geolibre_server.app.main")
 }
 
-// Recognize OUR Jupyter server (started by start_jupyter_server) by the bundled
-// config path on its command line — specific enough not to match the user's own
-// jupyter/JupyterHub processes.
+// Recognize our Jupyter server (started by start_jupyter_server) by the bundled
+// config path on its command line, specific enough not to match the user's own
+// jupyter or JupyterHub processes.
+#[cfg(any(
+    all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")),
+    test
+))]
+pub(crate) fn is_geolibre_jupyter_command_line(command_line: &str) -> bool {
+    command_line.contains("jupyter_server_config.py") && command_line.contains("geolibre_server")
+}
+
 #[cfg(all(target_os = "linux", not(feature = "mas")))]
 fn is_geolibre_jupyter_process(pid: i32) -> bool {
     let path = format!("/proc/{pid}/cmdline");
@@ -616,12 +636,15 @@ fn is_geolibre_jupyter_process(pid: i32) -> bool {
         return false;
     };
     let command_line = String::from_utf8_lossy(&command_line);
-    command_line.contains("jupyter_server_config.py") && command_line.contains("geolibre_server")
+    is_geolibre_jupyter_command_line(&command_line)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_geolibre_sidecar_command_line, path_is_under, tcp_table_port};
+    use super::{
+        is_geolibre_jupyter_command_line, is_geolibre_sidecar_command_line, path_is_under,
+        tcp_table_port,
+    };
 
     // The Windows reaper reads the local port out of a DWORD that holds it in
     // network byte order in its low word. Getting this wrong would match the
@@ -708,6 +731,26 @@ mod tests {
             "python /src/geolibre_server/app/other_server.py --port 8765"
         ));
         assert!(!is_geolibre_sidecar_command_line(""));
+    }
+
+    #[test]
+    fn recognizes_only_geolibre_jupyter_command_lines() {
+        // macOS `ps -ww -o command=` output
+        assert!(is_geolibre_jupyter_command_line(
+            "/Users/me/Library/Application Support/org.geolibre.desktop/runtime/jupyter-server/bin/python3 -m jupyter_server --config /Applications/GeoLibre.app/Contents/Resources/geolibre_server/jupyter_server_config.py --port 8766"
+        ));
+        // Linux /proc/<pid>/cmdline (NUL-separated)
+        assert!(is_geolibre_jupyter_command_line(
+            "/runtime/bin/python3\0-m\0jupyter_server\0--config\0/opt/geolibre_server/jupyter_server_config.py\0"
+        ));
+        // Unrelated user Jupyter / JupyterHub instances must never be matched.
+        assert!(!is_geolibre_jupyter_command_line(
+            "/usr/local/bin/python3 -m jupyter_server --config /Users/me/.jupyter/jupyter_server_config.py --port 8766"
+        ));
+        assert!(!is_geolibre_jupyter_command_line(
+            "/runtime/bin/python3 -m geolibre_server.app.main"
+        ));
+        assert!(!is_geolibre_jupyter_command_line(""));
     }
 
     #[cfg(all(target_os = "linux", not(feature = "mas")))]

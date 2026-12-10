@@ -400,12 +400,194 @@ pub(crate) async fn write_local_geojson_file(path: String, contents: String) -> 
     .map_err(|error| format!("Could not save to source file: {error}"))?
 }
 
+/// Maximum combined bytes inspected when verifying a GeoTIFF reference inside
+/// an imported `.qgs`/`.qgz`/`.aprx`/`.mapx` project file.
+const MAX_IMPORT_PROJECT_INSPECT_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_IMPORT_PROJECT_ZIP_ENTRIES: usize = 256;
+
+fn is_import_project_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("qgs")
+                || ext.eq_ignore_ascii_case("qgz")
+                || ext.eq_ignore_ascii_case("aprx")
+                || ext.eq_ignore_ascii_case("mapx")
+        })
+}
+
+fn unescape_project_reference(raw: &str) -> String {
+    raw.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("\\\\", "\\")
+        .replace("\\/", "/")
+}
+
+/// Check whether `text` (XML or JSON from an imported project file) contains a
+/// path reference whose canonical form equals `canonical_raster`.
+fn project_text_references_raster(text: &str, project_dir: &Path, canonical_raster: &Path) -> bool {
+    let Some(file_name) = canonical_raster.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let lower_text = text.to_ascii_lowercase();
+    let lower_name = file_name.to_ascii_lowercase();
+    if !lower_text.contains(&lower_name) {
+        return false;
+    }
+
+    // Extract candidate substrings delimited by XML tags, quotes, or newlines
+    // that mention the target filename and end with `.tif`/`.tiff`.
+    for segment in text.split(['<', '>', '"', '\'', '\r', '\n', '|']) {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() || trimmed.len() > 4096 {
+            continue;
+        }
+        let unescaped = unescape_project_reference(trimmed);
+        // Handle `source=...` or `file://...` forms inside attribute/CDATA text.
+        let candidate_raw = unescaped
+            .strip_prefix("file:///")
+            .map(|rest| {
+                #[cfg(windows)]
+                {
+                    rest.to_string()
+                }
+                #[cfg(not(windows))]
+                {
+                    format!("/{rest}")
+                }
+            })
+            .or_else(|| unescaped.strip_prefix("file://").map(str::to_string))
+            .unwrap_or(unescaped);
+        let decoded = crate::http_client::percent_decode_lossy(&candidate_raw);
+        let lower = decoded.to_ascii_lowercase();
+        if !(lower.ends_with(".tif") || lower.ends_with(".tiff")) {
+            continue;
+        }
+        let candidate_path = if Path::new(&decoded).is_absolute() {
+            PathBuf::from(&decoded)
+        } else {
+            project_dir.join(&decoded)
+        };
+        if let Ok(resolved) = fs::canonicalize(&candidate_path) {
+            if resolved == canonical_raster {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn project_file_references_raster(
+    canonical_project: &Path,
+    project_dir: &Path,
+    canonical_raster: &Path,
+) -> bool {
+    let ext = canonical_project
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if matches!(ext.as_str(), "qgs" | "mapx") {
+        let Ok(bytes) =
+            fs_util::read_file_bounded(canonical_project, MAX_IMPORT_PROJECT_INSPECT_BYTES)
+        else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        return project_text_references_raster(&text, project_dir, canonical_raster);
+    }
+    if matches!(ext.as_str(), "qgz" | "aprx") {
+        use std::io::Read;
+        let Ok(file) = fs::File::open(canonical_project) else {
+            return false;
+        };
+        let Ok(mut archive) = zip::ZipArchive::new(file) else {
+            return false;
+        };
+        let mut remaining = MAX_IMPORT_PROJECT_INSPECT_BYTES;
+        let count = archive.len().min(MAX_IMPORT_PROJECT_ZIP_ENTRIES);
+        for index in 0..count {
+            if remaining == 0 {
+                break;
+            }
+            let Ok(entry) = archive.by_index(index) else {
+                continue;
+            };
+            if entry.is_dir() {
+                continue;
+            }
+            let Ok(entry_name) = entry.name() else {
+                continue;
+            };
+            let name_lower = entry_name.to_ascii_lowercase();
+            if !(name_lower.ends_with(".qgs")
+                || name_lower.ends_with(".xml")
+                || name_lower.ends_with(".json")
+                || name_lower.ends_with(".mapx")
+                || name_lower.ends_with(".lyrx"))
+            {
+                continue;
+            }
+            let mut buf = Vec::new();
+            if entry.take(remaining).read_to_end(&mut buf).is_err() {
+                continue;
+            }
+            remaining = remaining.saturating_sub(buf.len() as u64);
+            let text = String::from_utf8_lossy(&buf);
+            if project_text_references_raster(&text, project_dir, canonical_raster) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Verify that `canonical_raster` is authorized via an imported QGIS or ArcGIS
+/// Pro project file: the project itself must be canonicalized, allowed by
+/// `is_allowed`, and `canonical_raster` must either sit under the project's
+/// canonical parent directory or be explicitly referenced inside the project.
+fn raster_authorized_by_import_project(
+    canonical_raster: &Path,
+    project_path: &str,
+    is_allowed: impl Fn(&Path) -> bool,
+) -> bool {
+    if !is_safe_absolute_path(project_path) {
+        return false;
+    }
+    let raw_project = Path::new(project_path);
+    if !is_import_project_path(raw_project) {
+        return false;
+    }
+    let Ok(canonical_project) = fs::canonicalize(raw_project) else {
+        return false;
+    };
+    let resolved_project = canonical_project.to_string_lossy().to_ascii_lowercase();
+    if is_unc_resolved_path(&resolved_project)
+        || !canonical_project.is_file()
+        || !is_import_project_path(&canonical_project)
+        || !is_allowed(&canonical_project)
+    {
+        return false;
+    }
+    let Some(project_dir) = canonical_project.parent() else {
+        return false;
+    };
+    if canonical_raster.starts_with(project_dir) {
+        return true;
+    }
+    project_file_references_raster(&canonical_project, project_dir, canonical_raster)
+}
+
 /// Add one GeoTIFF to the asset-protocol scope. The filesystem and asset scopes
 /// are separate in Tauri; dialogs and native drops grant the former, but
 /// maplibre-gl-raster fetches through the latter for range reads. A GeoTIFF
-/// referenced by an imported project -- QGIS (`.qgs`/`.qgz`) or ArcGIS Pro
-/// (`.aprx`/`.mapx`) -- is also accepted when that project file itself was
-/// explicitly selected by the user.
+/// referenced by an imported project (QGIS `.qgs`/`.qgz` or ArcGIS Pro
+/// `.aprx`/`.mapx`) is also accepted when that project file itself is in the
+/// authorized filesystem scope and the GeoTIFF either lives under the project's
+/// directory or is explicitly referenced by the project.
 #[tauri::command]
 pub(crate) fn allow_raster_asset(
     app: tauri::AppHandle,
@@ -416,20 +598,6 @@ pub(crate) fn allow_raster_asset(
     if !is_safe_absolute_path(&path) || !(lower.ends_with(".tif") || lower.ends_with(".tiff")) {
         return Err(format!(
             "Refusing to expose \"{path}\": not an absolute GeoTIFF path"
-        ));
-    }
-    let selected_import_project = import_project_path.is_some_and(|project_path| {
-        let lower = project_path.to_ascii_lowercase();
-        is_safe_absolute_path(&project_path)
-            && (lower.ends_with(".qgs")
-                || lower.ends_with(".qgz")
-                || lower.ends_with(".aprx")
-                || lower.ends_with(".mapx"))
-            && app.fs_scope().is_allowed(&project_path)
-    });
-    if !app.fs_scope().is_allowed(&path) && !selected_import_project {
-        return Err(format!(
-            "Refusing to expose \"{path}\": neither the file nor its imported project was selected by the user"
         ));
     }
     let canonical = fs::canonicalize(&path)
@@ -446,6 +614,17 @@ pub(crate) fn allow_raster_asset(
     if !(resolved.ends_with(".tif") || resolved.ends_with(".tiff")) || !canonical.is_file() {
         return Err(format!(
             "Refusing to expose \"{path}\": resolves to a non-GeoTIFF file"
+        ));
+    }
+    let scope = app.fs_scope();
+    let authorized_direct = scope.is_allowed(&canonical);
+    let authorized_by_project = !authorized_direct
+        && import_project_path.as_deref().is_some_and(|project_path| {
+            raster_authorized_by_import_project(&canonical, project_path, |p| scope.is_allowed(p))
+        });
+    if !authorized_direct && !authorized_by_project {
+        return Err(format!(
+            "Refusing to expose \"{path}\": neither the file nor its imported project authorizes access"
         ));
     }
     let allowed_path = PathBuf::from(
@@ -490,6 +669,51 @@ fn hidden_drop_paths(
         // is a different problem than the sandbox hiding the path.
         .filter(|path| is_allowed(path) && matches!(Path::new(path).try_exists(), Ok(false)))
         .collect()
+}
+
+/// Return the subset of `paths` not currently authorized in either Tauri's
+/// filesystem scope or asset-protocol scope. Checks only scope rules without
+/// touching the filesystem so out-of-scope calls never act as a file-existence
+/// oracle.
+fn unauthorized_local_paths(
+    paths: Vec<String>,
+    is_fs_allowed: impl Fn(&Path) -> bool,
+    is_asset_allowed: impl Fn(&Path) -> bool,
+) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut unauthorized = Vec::new();
+    for raw in paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || !seen.insert(trimmed.to_string()) {
+            continue;
+        }
+        if !is_safe_absolute_path(trimmed) {
+            unauthorized.push(trimmed.to_string());
+            continue;
+        }
+        let path = Path::new(trimmed);
+        if !is_fs_allowed(path) && !is_asset_allowed(path) {
+            unauthorized.push(trimmed.to_string());
+        }
+    }
+    unauthorized
+}
+
+/// Return any local paths referenced by a saved project that are not currently
+/// granted in the persisted Tauri filesystem or asset-protocol scopes, without
+/// probing disk existence for out-of-scope paths.
+#[tauri::command]
+pub(crate) fn check_local_paths_authorized(
+    app: tauri::AppHandle,
+    paths: Vec<String>,
+) -> Vec<String> {
+    let fs_scope = app.fs_scope();
+    let asset_scope = app.asset_protocol_scope();
+    unauthorized_local_paths(
+        paths,
+        |path| fs_scope.is_allowed(path),
+        |path| asset_scope.is_allowed(path),
+    )
 }
 
 /// Return the dropped paths the Flatpak sandbox cannot read, so the drop
@@ -987,5 +1211,111 @@ mod tests {
             super::geojson_write_lock_key(aliased.to_str().unwrap())
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_project_authorizes_only_descendant_or_referenced_rasters() {
+        use std::io::Write;
+        let root = crate::test_support::ScratchDir::new("raster-import-scope");
+        let project_dir = root.path().join("project");
+        let external_dir = root.path().join("external");
+        let unrelated_dir = root.path().join("unrelated");
+        fs::create_dir_all(project_dir.join("layers")).unwrap();
+        fs::create_dir_all(&external_dir).unwrap();
+        fs::create_dir_all(&unrelated_dir).unwrap();
+
+        let child_tif = project_dir.join("layers").join("local.tif");
+        let referenced_tif = external_dir.join("referenced.tif");
+        let unrelated_tif = unrelated_dir.join("secret.tif");
+        fs::write(&child_tif, b"II*\0").unwrap();
+        fs::write(&referenced_tif, b"II*\0").unwrap();
+        fs::write(&unrelated_tif, b"II*\0").unwrap();
+
+        let qgs = project_dir.join("map.qgs");
+        fs::write(
+            &qgs,
+            "<qgis><maplayer><datasource>../external/referenced.tif</datasource></maplayer></qgis>",
+        )
+        .unwrap();
+
+        let canonical_child = fs::canonicalize(&child_tif).unwrap();
+        let canonical_ref = fs::canonicalize(&referenced_tif).unwrap();
+        let canonical_unrelated = fs::canonicalize(&unrelated_tif).unwrap();
+        let qgs_str = qgs.to_string_lossy().into_owned();
+
+        // Authorized project grants descendant raster and explicitly referenced raster.
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_child,
+            &qgs_str,
+            |_| true
+        ));
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_ref,
+            &qgs_str,
+            |_| true
+        ));
+        // Unrelated raster elsewhere on disk is refused even when project is allowed.
+        assert!(!super::raster_authorized_by_import_project(
+            &canonical_unrelated,
+            &qgs_str,
+            |_| true
+        ));
+        // Unauthorized project grants nothing.
+        assert!(!super::raster_authorized_by_import_project(
+            &canonical_child,
+            &qgs_str,
+            |_| false
+        ));
+
+        // `.qgz` zip archive referencing an external raster by absolute path works too.
+        let qgz = project_dir.join("bundle.qgz");
+        {
+            let file = fs::File::create(&qgz).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("project.qgs", options).unwrap();
+            write!(
+                zip,
+                "<qgis><datasource>{}</datasource></qgis>",
+                canonical_ref.display()
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+        let qgz_str = qgz.to_string_lossy().into_owned();
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_ref,
+            &qgz_str,
+            |_| true
+        ));
+        assert!(!super::raster_authorized_by_import_project(
+            &canonical_unrelated,
+            &qgz_str,
+            |_| true
+        ));
+    }
+
+    #[test]
+    fn check_local_paths_authorized_deduplicates_and_checks_both_scopes() {
+        let paths = vec![
+            "/allowed/fs/tiles.mbtiles".to_string(),
+            "/allowed/asset/ortho.tif".to_string(),
+            "/ungranted/nonexistent/archive.pmtiles".to_string(),
+            "/ungranted/nonexistent/archive.pmtiles".to_string(),
+            "relative/path.geojson".to_string(),
+            "   ".to_string(),
+        ];
+        let missing = super::unauthorized_local_paths(
+            paths,
+            |p| p == std::path::Path::new("/allowed/fs/tiles.mbtiles"),
+            |p| p == std::path::Path::new("/allowed/asset/ortho.tif"),
+        );
+        assert_eq!(
+            missing,
+            vec![
+                "/ungranted/nonexistent/archive.pmtiles".to_string(),
+                "relative/path.geojson".to_string(),
+            ]
+        );
     }
 }

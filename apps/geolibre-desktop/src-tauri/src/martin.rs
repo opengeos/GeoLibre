@@ -423,10 +423,11 @@ fn martin_executable_name_for_asset(asset_name: &str) -> &'static str {
 #[cfg(not(feature = "mas"))]
 fn download_martin_asset(asset_name: &str) -> Result<Vec<u8>, String> {
     let url = format!("{MARTIN_RELEASE_BASE_URL}/{MARTIN_VERSION}/{asset_name}");
-    let response = reqwest::blocking::Client::builder()
+    let builder = reqwest::blocking::Client::builder()
         .user_agent(crate::http_client::DEFAULT_USER_AGENT)
         .connect_timeout(Duration::from_secs(MARTIN_CONNECT_TIMEOUT_SECS))
-        .timeout(Duration::from_secs(MARTIN_DOWNLOAD_TIMEOUT_SECS))
+        .timeout(Duration::from_secs(MARTIN_DOWNLOAD_TIMEOUT_SECS));
+    let response = crate::http_client::apply_tls_config_blocking(builder)?
         .build()
         .map_err(|error| format!("Could not create HTTP client: {error}"))?
         .get(&url)
@@ -671,11 +672,34 @@ struct SpawnedMartinServer {
 }
 
 #[cfg(not(feature = "mas"))]
+fn validate_martin_default_srid(default_srid: Option<&str>) -> Result<Option<u32>, String> {
+    let Some(trimmed) = default_srid
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    let srid = trimmed
+        .parse::<u32>()
+        .map_err(|_| format!("Invalid default SRID \"{trimmed}\": expected a positive integer."))?;
+    if srid == 0 {
+        return Err("Invalid default SRID \"0\": expected a positive integer.".to_string());
+    }
+    Ok(Some(srid))
+}
+
+#[cfg(not(feature = "mas"))]
 fn spawn_martin_server(
     binary_path: &str,
     connection_string: &str,
     default_srid: Option<&str>,
 ) -> Result<SpawnedMartinServer, String> {
+    crate::postgis_tiles::validate_postgres_connection_string(
+        connection_string,
+        crate::postgis_tiles::allow_postgres_unix_socket(),
+    )?;
+    let validated_srid = validate_martin_default_srid(default_srid)?;
+
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|error| format!("Could not reserve a local Martin port: {error}"))?;
     let port = listener
@@ -693,11 +717,8 @@ fn spawn_martin_server(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    if let Some(default_srid) = default_srid
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        command.env("DEFAULT_SRID", default_srid);
+    if let Some(srid) = validated_srid {
+        command.env("DEFAULT_SRID", srid.to_string());
     }
 
     // Martin is a console program too, and it runs for as long as the PostGIS
@@ -1064,5 +1085,18 @@ mod tests {
 
         let mut empty: Option<MartinProcess> = None;
         assert!(!martin_slot_is_busy(&mut empty));
+    }
+
+    #[test]
+    fn validates_martin_default_srid() {
+        assert_eq!(super::validate_martin_default_srid(None), Ok(None));
+        assert_eq!(super::validate_martin_default_srid(Some("  ")), Ok(None));
+        assert_eq!(
+            super::validate_martin_default_srid(Some("4326")),
+            Ok(Some(4326))
+        );
+        assert!(super::validate_martin_default_srid(Some("0")).is_err());
+        assert!(super::validate_martin_default_srid(Some("-1")).is_err());
+        assert!(super::validate_martin_default_srid(Some("EPSG:4326")).is_err());
     }
 }

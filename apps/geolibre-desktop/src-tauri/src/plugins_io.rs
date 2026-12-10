@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 #[cfg(not(feature = "mas"))]
 use tauri::Manager;
+#[cfg(not(feature = "mas"))]
+use tauri_plugin_fs::FsExt;
 
 /// Canonical paths of the plugin bundles (zip archives or directories) that
 /// the most recent `load_external_plugin_bundles` scan loaded. The asset read
@@ -145,14 +147,37 @@ fn install_external_plugin_archive_blocking(
         .app_data_dir()
         .map_err(|error| format!("Could not resolve app data directory: {error}"))?
         .join("plugins");
-    install_external_plugin_archive_to_dir(&source_path, &plugins_dir)
+    let scope = app.fs_scope();
+    let canonical_plugins_dir = fs::canonicalize(&plugins_dir).ok();
+    install_external_plugin_archive_to_dir_checked(
+        &source_path,
+        &plugins_dir,
+        |canonical| {
+            scope.is_allowed(canonical)
+                || canonical_plugins_dir
+                    .as_ref()
+                    .is_some_and(|dir| canonical.starts_with(dir))
+        },
+        crate::deployment::check_machine_plugin_policy,
+    )
 }
 
-#[cfg(not(feature = "mas"))]
+#[cfg(all(test, not(feature = "mas")))]
 fn install_external_plugin_archive_to_dir(
     source_path: &str,
     plugins_dir: &Path,
 ) -> Result<String, String> {
+    install_external_plugin_archive_to_dir_checked(source_path, plugins_dir, |_| true, |_| Ok(()))
+}
+
+#[cfg(not(feature = "mas"))]
+fn install_external_plugin_archive_to_dir_checked(
+    source_path: &str,
+    plugins_dir: &Path,
+    is_allowed_path: impl Fn(&Path) -> bool,
+    check_policy: impl Fn(Option<&str>) -> Result<(), String>,
+) -> Result<String, String> {
+    check_policy(None)?;
     if !is_safe_absolute_path(source_path) {
         return Err(format!(
             "Refusing to install \"{source_path}\": plugin path must be an absolute local path"
@@ -171,12 +196,18 @@ fn install_external_plugin_archive_to_dir(
     {
         return Err("Plugin file must resolve to a local .zip archive".to_string());
     }
+    if !is_allowed_path(&canonical_source) {
+        return Err(format!(
+            "Refusing to install \"{source_path}\": plugin archive is outside the authorized filesystem scope"
+        ));
+    }
 
     // Validate the archive up front by loading it the same way the startup scan
     // does; this rejects a malformed manifest, a missing/oversized entry, or an
     // unsafe asset path before any file is written.
     let bundle = load_external_plugin_archive(&canonical_source, source_path)?;
     let plugin_id = bundle.manifest.id;
+    check_policy(Some(&plugin_id))?;
 
     fs::create_dir_all(plugins_dir)
         .map_err(|error| format!("Could not create plugins directory: {error}"))?;
@@ -533,12 +564,23 @@ fn load_external_plugin_bundles_blocking(
         .map_err(|error| format!("Could not create plugins directory: {error}"))?;
 
     let mut errors = Vec::new();
-    let plugin_dirs = plugin_roots(additional_plugin_directories, plugins_dir, &mut errors);
+    let scope = app.fs_scope();
+    let plugin_dirs = plugin_roots_checked(
+        additional_plugin_directories,
+        plugins_dir,
+        &mut errors,
+        |dir| scope.is_allowed(dir),
+    );
 
-    let mut bundles = Vec::new();
+    let mut discovered = Vec::new();
     for plugin_dir in &plugin_dirs {
-        scan_external_plugin_directory(plugin_dir, &mut bundles, &mut errors);
+        scan_external_plugin_directory(plugin_dir, &mut discovered, &mut errors);
     }
+    let bundles = filter_bundles_by_policy(
+        discovered,
+        &mut errors,
+        crate::deployment::check_machine_plugin_policy,
+    );
     // Remember exactly what loaded, so read_external_plugin_asset can refuse
     // any source the scan did not itself find.
     app.state::<LoadedPluginBundles>().replace(
@@ -557,17 +599,38 @@ fn load_external_plugin_bundles_blocking(
     })
 }
 
-/// The deduplicated plugin root directories the startup scan walks: the
-/// user-configured additional directories first, then the app-data plugins
-/// directory.
 #[cfg(not(feature = "mas"))]
-fn plugin_roots(
+fn filter_bundles_by_policy(
+    discovered: Vec<ExternalPluginBundle>,
+    errors: &mut Vec<ExternalPluginBundleError>,
+    check_policy: impl Fn(Option<&str>) -> Result<(), String>,
+) -> Vec<ExternalPluginBundle> {
+    let mut allowed = Vec::with_capacity(discovered.len());
+    for bundle in discovered {
+        match check_policy(Some(&bundle.manifest.id)) {
+            Ok(()) => allowed.push(bundle),
+            Err(message) => errors.push(ExternalPluginBundleError {
+                archive_name: bundle.archive_name,
+                message,
+            }),
+        }
+    }
+    allowed
+}
+
+/// The deduplicated plugin root directories the startup scan walks: the
+/// user-configured additional directories first (filtered to directories
+/// authorized by `is_allowed_dir`), then the app-data plugins directory.
+#[cfg(not(feature = "mas"))]
+fn plugin_roots_checked(
     additional_plugin_directories: Vec<String>,
     plugins_dir: PathBuf,
     errors: &mut Vec<ExternalPluginBundleError>,
+    is_allowed_dir: impl Fn(&Path) -> bool,
 ) -> Vec<PathBuf> {
     let mut plugin_dirs = Vec::new();
     let mut seen_dirs = HashSet::new();
+    let canonical_plugins_dir = fs::canonicalize(&plugins_dir).ok();
     for directory in additional_plugin_directories {
         let directory = directory.trim();
         if directory.is_empty() {
@@ -582,15 +645,49 @@ fn plugin_roots(
             continue;
         }
         let path = PathBuf::from(directory);
-        let key = normalize_path_key(&path);
+        let Ok(canonical) = fs::canonicalize(&path) else {
+            errors.push(ExternalPluginBundleError {
+                archive_name: directory.to_string(),
+                message: "Plugin directory could not be resolved on disk.".to_string(),
+            });
+            continue;
+        };
+        if is_unc_resolved_path(&canonical.to_string_lossy()) || !canonical.is_dir() {
+            errors.push(ExternalPluginBundleError {
+                archive_name: directory.to_string(),
+                message: "Plugin directory must resolve to an existing local directory."
+                    .to_string(),
+            });
+            continue;
+        }
+        let is_app_plugins_dir = canonical_plugins_dir
+            .as_ref()
+            .is_some_and(|app_dir| canonical == *app_dir);
+        if !is_app_plugins_dir && !is_allowed_dir(&canonical) {
+            errors.push(ExternalPluginBundleError {
+                archive_name: directory.to_string(),
+                message: "Plugin directory is outside the authorized filesystem scope.".to_string(),
+            });
+            continue;
+        }
+        let key = normalize_path_key(&canonical);
         if seen_dirs.insert(key) {
-            plugin_dirs.push(path);
+            plugin_dirs.push(canonical);
         }
     }
     if seen_dirs.insert(normalize_path_key(&plugins_dir)) {
         plugin_dirs.push(plugins_dir);
     }
     plugin_dirs
+}
+
+#[cfg(all(test, not(feature = "mas")))]
+fn plugin_roots(
+    additional_plugin_directories: Vec<String>,
+    plugins_dir: PathBuf,
+    errors: &mut Vec<ExternalPluginBundleError>,
+) -> Vec<PathBuf> {
+    plugin_roots_checked(additional_plugin_directories, plugins_dir, errors, |_| true)
 }
 
 #[cfg(not(feature = "mas"))]
@@ -1454,5 +1551,93 @@ mod tests {
         );
         assert_eq!(roots, vec![app_dir]);
         assert_eq!(errors.len(), 3);
+    }
+
+    #[cfg(not(feature = "mas"))]
+    #[test]
+    fn install_and_scan_enforce_scope_and_deployment_policy() {
+        use std::io::Write;
+        let make_zip = |id: &str, version: &str| -> Vec<u8> {
+            let mut cursor = std::io::Cursor::new(Vec::new());
+            {
+                let mut writer = zip::ZipWriter::new(&mut cursor);
+                let opts = zip::write::SimpleFileOptions::default();
+                writer.start_file("plugin.json", opts).unwrap();
+                write!(
+                    writer,
+                    r#"{{"id":"{id}","name":"{id}","version":"{version}","entry":"index.js"}}"#
+                )
+                .unwrap();
+                writer.start_file("index.js", opts).unwrap();
+                writer
+                    .write_all(b"export default { activate() {} };")
+                    .unwrap();
+                writer.finish().unwrap();
+            }
+            cursor.into_inner()
+        };
+
+        let root = crate::test_support::ScratchDir::new("plugin-scope-policy");
+        let plugins_dir = root.path().join("plugins");
+        let staging_dir = root.path().join("staging");
+        let extra_dir = root.path().join("extra");
+        fs::create_dir_all(&plugins_dir).unwrap();
+        fs::create_dir_all(&staging_dir).unwrap();
+        fs::create_dir_all(&extra_dir).unwrap();
+
+        let archive_path = staging_dir.join("demo.zip");
+        fs::write(&archive_path, make_zip("demo-plugin", "1.0.0")).unwrap();
+
+        // Out-of-scope archive is rejected before writing.
+        let scope_err = super::install_external_plugin_archive_to_dir_checked(
+            &archive_path.to_string_lossy(),
+            &plugins_dir,
+            |_| false,
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert!(scope_err.contains("outside the authorized filesystem scope"));
+
+        // Machine policy denial blocks installation.
+        let policy_err = super::install_external_plugin_archive_to_dir_checked(
+            &archive_path.to_string_lossy(),
+            &plugins_dir,
+            |_| true,
+            |id| {
+                if id == Some("demo-plugin") {
+                    Err("blocked by machine policy".to_string())
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(policy_err.contains("blocked by machine policy"));
+
+        // Out-of-scope additional directory is excluded by plugin_roots_checked.
+        let mut errors = Vec::new();
+        let roots = super::plugin_roots_checked(
+            vec![extra_dir.to_string_lossy().into_owned()],
+            plugins_dir.clone(),
+            &mut errors,
+            |_| false,
+        );
+        assert_eq!(roots, vec![plugins_dir.clone()]);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].message.contains("authorized filesystem scope"));
+
+        // Policy filtering drops denied bundles before LoadedPluginBundles records them.
+        fs::write(extra_dir.join("demo.zip"), make_zip("demo-plugin", "1.0.0")).unwrap();
+        let mut discovered = Vec::new();
+        let mut scan_errors = Vec::new();
+        super::scan_external_plugin_directory(&extra_dir, &mut discovered, &mut scan_errors);
+        assert_eq!(discovered.len(), 1);
+        let kept = super::filter_bundles_by_policy(discovered, &mut scan_errors, |_| {
+            Err("sideload disabled".to_string())
+        });
+        assert!(kept.is_empty());
+        assert!(scan_errors
+            .iter()
+            .any(|e| e.message.contains("sideload disabled")));
     }
 }

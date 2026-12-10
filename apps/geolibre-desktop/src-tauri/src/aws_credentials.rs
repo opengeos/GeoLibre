@@ -1,8 +1,10 @@
 //! AWS credential resolution for reading private S3 data.
 //!
-//! The webview signs S3 requests itself (SigV4 presigning in
-//! `@geolibre/core`), so all this module does is turn a credential *source*
-//! into a set of keys, the way the AWS CLI would:
+//! Credentials stay strictly inside Rust: desktop object streaming uses the
+//! `geolibre-s3://` custom protocol and XML operations (`ListBuckets`,
+//! `ListObjectsV2`, bucket-region probing, connection tests) execute through
+//! native commands without returning raw secrets over IPC. This module turns a
+//! credential *source* into a set of keys, the way the AWS CLI would:
 //!
 //! - `profile`: a named profile from the shared config files
 //!   (`~/.aws/credentials`, `~/.aws/config`, or the files named by
@@ -39,20 +41,33 @@ const MAX_PENDING_LOGINS: usize = 4;
 const MAX_ROLE_CHAIN: usize = 5;
 const DEFAULT_STS_REGION: &str = "us-east-1";
 
-/// Resolved credentials returned to the webview or kept inside Rust.
-#[derive(Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+/// Resolved credentials kept strictly inside Rust (never serialized over IPC).
+#[derive(Clone, PartialEq)]
 pub struct AwsResolvedCredentials {
     pub(crate) access_key_id: String,
     pub(crate) secret_access_key: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) session_token: Option<String>,
     /// Epoch milliseconds, for temporary credentials.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) expiration: Option<i64>,
     /// The profile's (or environment's) default region.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) region: Option<String>,
+}
+
+/// Non-secret summary returned by `aws_test_credentials`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AwsCredentialsTestResult {
+    /// Trailing characters (up to 4) of the resolved access key ID.
+    pub access_key_hint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+}
+
+fn access_key_hint(access_key_id: &str) -> String {
+    let trimmed = access_key_id.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    let start = chars.len().saturating_sub(4);
+    chars[start..].iter().collect()
 }
 
 impl std::fmt::Debug for AwsResolvedCredentials {
@@ -1214,22 +1229,26 @@ pub(crate) fn resolve_credentials_blocking(
     .map(|assumed| AwsResolvedCredentials::from(assumed).with_region(base.region))
 }
 
-/// Resolves credentials from `source` (`profile`, `environment`, `instance`,
-/// or `keys` with `keys`), then assumes `role` on top when one is given. An
-/// empty profile name means `AWS_PROFILE`, else `default`.
+/// Verifies that credentials resolve for `source` (and optional `role`) inside
+/// Rust and returns only non-secret summary metadata (`accessKeyHint` and
+/// `region`), never exposing raw secret keys or session tokens over IPC.
 #[tauri::command]
-pub async fn aws_resolve_credentials(
+pub async fn aws_test_credentials(
     source: String,
     profile: Option<String>,
     keys: Option<AwsKeysInput>,
     role: Option<AwsRoleInput>,
     region: Option<String>,
-) -> Result<AwsResolvedCredentials, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+) -> Result<AwsCredentialsTestResult, String> {
+    let resolved = tauri::async_runtime::spawn_blocking(move || {
         resolve_credentials_blocking(&source, profile, keys, role, region)
     })
     .await
-    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())??;
+    Ok(AwsCredentialsTestResult {
+        access_key_hint: access_key_hint(&resolved.access_key_id),
+        region: resolved.region,
+    })
 }
 
 // ---------------------------------------------------------------------------

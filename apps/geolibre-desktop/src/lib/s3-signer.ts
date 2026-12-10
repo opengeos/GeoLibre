@@ -28,7 +28,9 @@ import {
 } from "./s3-connections";
 import {
   buildS3MediaRegistrationRequest,
+  buildS3SignedXmlRequest,
   clearS3MediaObjects,
+  executeS3SignedXmlRequest,
   extractNativeS3MediaHandle,
   registerS3MediaObject,
   type RegisteredS3MediaObject,
@@ -115,14 +117,6 @@ function connectionFingerprint(connection: S3Connection): string {
   ].join("\u0000");
 }
 
-interface NativeCredentials {
-  accessKeyId: string;
-  secretAccessKey: string;
-  sessionToken?: string;
-  expiration?: number;
-  region?: string;
-}
-
 async function resolveUncached(connection: S3Connection): Promise<ResolvedCredentials> {
   if (!isS3ConnectionComplete(connection)) {
     throw new Error(
@@ -143,29 +137,9 @@ async function resolveUncached(connection: S3Connection): Promise<ResolvedCreden
       `S3 connection "${connection.name}" uses an AWS profile, the environment, an instance role, or assumes an IAM role, which only the desktop app can do.`,
     );
   }
-  const resolved = await invoke<NativeCredentials>("aws_resolve_credentials", {
-    source: connection.source,
-    profile: connection.profile || null,
-    keys:
-      connection.source === "keys"
-        ? {
-            accessKeyId: connection.accessKeyId,
-            secretAccessKey: connection.secretAccessKey,
-            sessionToken: connection.sessionToken || null,
-          }
-        : null,
-    role: connection.roleArn
-      ? { roleArn: connection.roleArn, externalId: connection.externalId || null }
-      : null,
-    region: connection.region || null,
-  });
-  return {
-    accessKeyId: resolved.accessKeyId,
-    secretAccessKey: resolved.secretAccessKey,
-    ...(resolved.sessionToken ? { sessionToken: resolved.sessionToken } : {}),
-    ...(resolved.expiration ? { expiresAt: resolved.expiration } : {}),
-    ...(resolved.region ? { region: resolved.region } : {}),
-  };
+  throw new Error(
+    `S3 connection "${connection.name}" uses native desktop credentials that stay inside Rust; use native geolibre-s3 reads or s3_signed_xml_request instead of browser presigning.`,
+  );
 }
 
 /**
@@ -516,6 +490,44 @@ export function createS3Signer(
     connections: () =>
       getConnections().map(({ id, name, buckets }) => ({ id, name, buckets: [...buckets] })),
     fetchText,
+    ...(shouldUseNativeProtocol()
+      ? {
+          async signedXmlRequest(request: S3PresignRequest, signal?: AbortSignal) {
+            const connection = request.connectionId
+              ? (getConnections().find((candidate) => candidate.id === request.connectionId) ??
+                null)
+              : matchS3Connection(getConnections(), request.bucket);
+            if (!connection) return null;
+            if (connection.source !== "anonymous" && !isS3ConnectionComplete(connection)) {
+              throw new Error(
+                connection.source === "keys" && !connection.secretAccessKey
+                  ? `S3 connection "${connection.name}" has no access key.`
+                  : `S3 connection "${connection.name}" has an invalid role ARN.`,
+              );
+            }
+            if (signal?.aborted) throw abortReason(signal);
+            const knownRegion =
+              request.region ||
+              connection.region ||
+              (request.bucket ? bucketRegions.get(regionKey(connection, request.bucket)) : "");
+            const payload = buildS3SignedXmlRequest(connection, {
+              bucket: request.bucket,
+              key: request.key,
+              ...(knownRegion ? { region: knownRegion } : {}),
+              ...(request.query ? { query: request.query } : {}),
+            });
+            const response = await untilAborted(
+              executeS3SignedXmlRequest(payload, invokeOptions),
+              signal,
+            );
+            if (signal?.aborted) throw abortReason(signal);
+            if (response.region && request.bucket) {
+              bucketRegions.set(regionKey(connection, request.bucket), response.region);
+            }
+            return { status: response.status, body: response.body };
+          },
+        }
+      : {}),
     invalidateCredentials({ bucket, connectionId }) {
       const connection = connectionId
         ? getConnections().find((candidate) => candidate.id === connectionId)
@@ -605,8 +617,60 @@ export async function testS3Connection(connection: S3Connection): Promise<S3Conn
   const bucket = connection.buckets.find((pattern) => !pattern.includes("*"));
   if (!bucket) {
     if (connection.source === "anonymous") return { kind: "credentials", accessKeyHint: "" };
+    if (isTauri()) {
+      if (!isS3ConnectionComplete(probe)) {
+        throw new Error(
+          probe.source === "keys" && !probe.secretAccessKey
+            ? `S3 connection "${probe.name}" has no access key.`
+            : `S3 connection "${probe.name}" has an invalid role ARN.`,
+        );
+      }
+      const tested = await invoke<{ accessKeyHint: string; region?: string }>(
+        "aws_test_credentials",
+        {
+          source: probe.source,
+          profile: probe.profile || null,
+          keys:
+            probe.source === "keys"
+              ? {
+                  accessKeyId: probe.accessKeyId,
+                  secretAccessKey: probe.secretAccessKey,
+                  sessionToken: probe.sessionToken || null,
+                }
+              : null,
+          role: probe.roleArn
+            ? { roleArn: probe.roleArn, externalId: probe.externalId || null }
+            : null,
+          region: probe.region || null,
+        },
+      );
+      return { kind: "credentials", accessKeyHint: tested.accessKeyHint };
+    }
     const credentials = await resolveS3ConnectionCredentials(probe);
     return { kind: "credentials", accessKeyHint: credentials.accessKeyId.slice(-4) };
+  }
+  if (isTauri()) {
+    if (probe.source !== "anonymous" && !isS3ConnectionComplete(probe)) {
+      throw new Error(
+        probe.source === "keys" && !probe.secretAccessKey
+          ? `S3 connection "${probe.name}" has no access key.`
+          : `S3 connection "${probe.name}" has an invalid role ARN.`,
+      );
+    }
+    const payload = buildS3SignedXmlRequest(probe, {
+      bucket,
+      key: "",
+      query: { "list-type": "2", "max-keys": "1" },
+    });
+    const response = await executeS3SignedXmlRequest(payload);
+    if (response.status !== 200) {
+      const error = parseS3Error(response.body);
+      throw new Error(
+        error ? `${error.code}: ${error.message}` : `S3 answered HTTP ${response.status}.`,
+      );
+    }
+    const count = Number(response.body.match(/<KeyCount>(\d+)<\/KeyCount>/)?.[1] ?? 0);
+    return { kind: "listed", bucket, objectCount: count };
   }
   const signer = createS3Signer(() => [{ ...probe, buckets: [] }]);
   const signed = await signer.presign({

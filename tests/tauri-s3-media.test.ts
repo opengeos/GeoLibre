@@ -604,4 +604,50 @@ describe("desktop S3 signer native protocol resolution and web fallback", () => 
     );
     assert.equal(unsignedSourceUrl(url), "s3://web-private/rasters/dem.tif");
   });
+
+  it("routes desktop ListBuckets and ListObjectsV2 through s3_signed_xml_request without exposing credentials", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invokeFn: S3MediaInvokeFn = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      if (cmd === "s3_signed_xml_request") {
+        return {
+          status: 200,
+          body: "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>",
+          region: "eu-west-1",
+        } as T;
+      }
+      return 0 as T;
+    };
+
+    const profileConn = makeConnection("corp-profile", {
+      source: "profile",
+      profile: "prod",
+      buckets: ["corp-bucket"],
+      endpoint: "https://minio.corp.example",
+      allowAmbientCustomEndpoint: true,
+    });
+    const signer = createS3Signer(() => [profileConn], undefined, {
+      useNativeProtocol: true,
+      invokeFn,
+      platform: "linux",
+    });
+
+    assert.ok(signer.signedXmlRequest);
+    const resp = await signer.signedXmlRequest({
+      bucket: "corp-bucket",
+      key: "",
+      query: { "list-type": "2", prefix: "tiles/" },
+    });
+    assert.equal(resp?.status, 200);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].cmd, "s3_signed_xml_request");
+    const req = calls[0].args?.request as Record<string, unknown>;
+    assert.equal(req.bucket, "corp-bucket");
+    assert.equal(req.source, "profile");
+    assert.equal(req.allowAmbientCustomEndpoint, true);
+    assert.equal(
+      calls.some((call) => call.cmd === "aws_resolve_credentials"),
+      false,
+    );
+  });
 });

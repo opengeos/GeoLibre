@@ -29,9 +29,113 @@ use rustls::{
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, OnceCell};
-use tokio_postgres::config::SslMode;
+use tokio_postgres::config::{Host, SslMode};
 use tokio_postgres::NoTls;
 use tokio_postgres_rustls::MakeRustlsConnect;
+
+const ALLOW_POSTGRES_UNIX_SOCKET_ENV: &str = "GEOLIBRE_ALLOW_POSTGRES_UNIX_SOCKET";
+
+/// Whether local PostgreSQL Unix-domain socket connections are explicitly
+/// enabled via `GEOLIBRE_ALLOW_POSTGRES_UNIX_SOCKET=1`.
+pub(crate) fn allow_postgres_unix_socket() -> bool {
+    std::env::var(ALLOW_POSTGRES_UNIX_SOCKET_ENV).is_ok_and(|value| {
+        let trimmed = value.trim();
+        trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+    })
+}
+
+/// Validate every target host and hostaddr on a parsed PostgreSQL config:
+/// rejects link-local/cloud-metadata/unspecified/multicast IPs via
+/// [`crate::guarded_http::is_disallowed_ip`], and rejects local Unix-domain
+/// socket hosts unless `allow_unix_socket` is explicitly opted in.
+pub(crate) fn validate_postgres_config_hosts(
+    config: &tokio_postgres::Config,
+    allow_unix_socket: bool,
+) -> Result<(), String> {
+    use std::net::ToSocketAddrs;
+
+    let hosts = config.get_hosts();
+    let hostaddrs = config.get_hostaddrs();
+    if hosts.is_empty() && hostaddrs.is_empty() && !allow_unix_socket {
+        return Err(format!(
+            "PostgreSQL connection string must specify a TCP host (set {ALLOW_POSTGRES_UNIX_SOCKET_ENV}=1 to allow local Unix-domain sockets)."
+        ));
+    }
+
+    for ip in hostaddrs {
+        if crate::guarded_http::is_disallowed_ip(*ip) {
+            return Err(crate::guarded_http::SSRF_BLOCKED_MESSAGE.to_string());
+        }
+    }
+
+    let ports = config.get_ports();
+    for (idx, host) in hosts.iter().enumerate() {
+        match host {
+            Host::Tcp(name) => {
+                let trimmed = name.trim();
+                if trimmed.is_empty() || trimmed.starts_with('/') {
+                    if !allow_unix_socket {
+                        return Err(format!(
+                            "Refusing PostgreSQL Unix-domain socket host \"{trimmed}\" without explicit opt-in (set {ALLOW_POSTGRES_UNIX_SOCKET_ENV}=1)."
+                        ));
+                    }
+                    continue;
+                }
+                let bare = trimmed.trim_start_matches('[').trim_end_matches(']');
+                if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+                    if crate::guarded_http::is_disallowed_ip(ip) {
+                        return Err(crate::guarded_http::SSRF_BLOCKED_MESSAGE.to_string());
+                    }
+                    continue;
+                }
+                let port = ports.get(idx).copied().unwrap_or(5432);
+                if let Ok(addrs) = (bare, port).to_socket_addrs() {
+                    for addr in addrs {
+                        if crate::guarded_http::is_disallowed_ip(addr.ip()) {
+                            return Err(crate::guarded_http::SSRF_BLOCKED_MESSAGE.to_string());
+                        }
+                    }
+                }
+            }
+            #[cfg(unix)]
+            Host::Unix(path) => {
+                if !allow_unix_socket {
+                    return Err(format!(
+                        "Refusing PostgreSQL Unix-domain socket host \"{}\" without explicit opt-in (set {ALLOW_POSTGRES_UNIX_SOCKET_ENV}=1).",
+                        path.display()
+                    ));
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Validate a PostgreSQL connection string for Martin or PostGIS tile serving:
+/// requires a `postgres://` or `postgresql://` scheme when given a URI, parses
+/// it into a `tokio_postgres::Config`, and enforces [`validate_postgres_config_hosts`].
+#[cfg_attr(feature = "mas", allow(dead_code))]
+pub(crate) fn validate_postgres_connection_string(
+    connection: &str,
+    allow_unix_socket: bool,
+) -> Result<(), String> {
+    let trimmed = connection.trim();
+    if trimmed.is_empty() {
+        return Err("PostgreSQL connection string must not be empty.".to_string());
+    }
+    if let Some((scheme, _)) = trimmed.split_once("://") {
+        if !scheme.eq_ignore_ascii_case("postgres") && !scheme.eq_ignore_ascii_case("postgresql") {
+            return Err(format!(
+                "Unsupported PostgreSQL connection scheme \"{scheme}\"; expected postgres:// or postgresql://."
+            ));
+        }
+    }
+    let tls = TlsRequirement::from_connection_string(trimmed)?;
+    let config = tokio_postgres::Config::from_str(&tls.normalized_connection)
+        .map_err(|error| format!("Could not parse the PostgreSQL connection string: {error}"))?;
+    validate_postgres_config_hosts(&config, allow_unix_socket)
+}
 
 /// Pools kept open at once. Each is small, but a phone should not accumulate
 /// sockets for every connection string the user ever tried.
@@ -443,6 +547,7 @@ fn build_pool(connection: &str) -> Result<PoolEntry, String> {
     let tls = TlsRequirement::from_connection_string(connection)?;
     let mut config = tokio_postgres::Config::from_str(&tls.normalized_connection)
         .map_err(|error| format!("Could not parse the PostgreSQL connection string: {error}"))?;
+    validate_postgres_config_hosts(&config, allow_postgres_unix_socket())?;
     config.ssl_mode(tls.ssl_mode);
     if config.get_connect_timeout().is_none() {
         config.connect_timeout(CONNECT_TIMEOUT);
@@ -1598,5 +1703,55 @@ mod tests {
         assert!(is_prepared_statement_code("0A000"));
         assert!(!is_prepared_statement_code("42P01"));
         assert!(!is_prepared_statement_code("57014"));
+    }
+
+    #[test]
+    fn validates_postgres_target_hosts_and_unix_sockets() {
+        // Standard TCP hosts (loopback, private LAN, public) stay allowed.
+        assert!(super::validate_postgres_connection_string(
+            "postgresql://127.0.0.1:5432/gis",
+            false
+        )
+        .is_ok());
+        assert!(
+            super::validate_postgres_connection_string("postgres://10.0.0.5/gis", false).is_ok()
+        );
+        assert!(
+            super::validate_postgres_connection_string("postgresql://[::1]:5432/gis", false)
+                .is_ok()
+        );
+
+        // Non-postgres schemes are rejected.
+        let scheme_err =
+            super::validate_postgres_connection_string("http://127.0.0.1/gis", false).unwrap_err();
+        assert!(scheme_err.contains("Unsupported PostgreSQL connection scheme"));
+
+        // Link-local / cloud metadata IPs are blocked (both host and hostaddr).
+        for blocked in [
+            "postgresql://169.254.169.254:5432/gis",
+            "postgresql://[fe80::1]:5432/gis",
+            "postgresql://[fd00:ec2::254]:5432/gis",
+            "postgresql://0.0.0.0:5432/gis",
+            "host=db.example.com hostaddr=169.254.169.254 dbname=gis",
+        ] {
+            let err = super::validate_postgres_connection_string(blocked, false).unwrap_err();
+            assert_eq!(err, crate::guarded_http::SSRF_BLOCKED_MESSAGE, "{blocked}");
+        }
+
+        // Unix-domain socket paths and empty-host connections require explicit opt-in.
+        for unix_conn in [
+            "postgresql:///gis?host=/var/run/postgresql",
+            "host=/var/run/postgresql dbname=gis",
+            "dbname=gis",
+        ] {
+            assert!(
+                super::validate_postgres_connection_string(unix_conn, false).is_err(),
+                "expected Unix socket conn to be rejected by default: {unix_conn}"
+            );
+            assert!(
+                super::validate_postgres_connection_string(unix_conn, true).is_ok(),
+                "expected Unix socket conn to be allowed with opt-in: {unix_conn}"
+            );
+        }
     }
 }

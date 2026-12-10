@@ -74,6 +74,11 @@ export interface S3Connection {
   roleArn: string;
   /** External ID the role's trust policy requires, if any. */
   externalId: string;
+  /**
+   * Explicit opt-in allowing ambient AWS credentials (`profile`, `environment`,
+   * or `instance`) to sign requests against a custom non-AWS `endpoint`.
+   */
+  allowAmbientCustomEndpoint?: boolean;
 }
 
 /** Fields of {@link S3Connection} that hold secrets. */
@@ -151,6 +156,9 @@ export function normalizeS3Connections(value: unknown): S3Connection[] {
       sessionToken: text(candidate.sessionToken),
       roleArn: text(candidate.roleArn),
       externalId: text(candidate.externalId),
+      ...(candidate.allowAmbientCustomEndpoint === true
+        ? { allowAmbientCustomEndpoint: true }
+        : {}),
     });
   }
   return connections;

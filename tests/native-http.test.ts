@@ -17,9 +17,10 @@ const storage = new Map<string, string>();
 type NativeHttpModule = typeof import("../apps/geolibre-desktop/src/lib/native-http");
 let nativeHttpSuccessRecord: NativeHttpModule["nativeHttpSuccessRecord"];
 let nativeHttpFailureRecord: NativeHttpModule["nativeHttpFailureRecord"];
+let normalizeNativeBytes: NativeHttpModule["normalizeNativeBytes"];
 
 before(async () => {
-  ({ nativeHttpSuccessRecord, nativeHttpFailureRecord } =
+  ({ nativeHttpSuccessRecord, nativeHttpFailureRecord, normalizeNativeBytes } =
     await import("../apps/geolibre-desktop/src/lib/native-http"));
 });
 
@@ -110,5 +111,21 @@ describe("nativeHttpFailureRecord", () => {
     assert.ok(!record.detail?.includes("alice"));
     assert.ok(!record.detail?.includes("secret"));
     assert.ok(!record.detail?.includes("querysecret"));
+  });
+});
+
+describe("normalizeNativeBytes", () => {
+  it("normalizes ArrayBuffer, Uint8Array, and number[] responses into Uint8Array", () => {
+    const existing = new Uint8Array([1, 2, 3]);
+    assert.strictEqual(normalizeNativeBytes(existing), existing);
+
+    const buffer = new Uint8Array([10, 20, 30, 40]).buffer;
+    const fromBuffer = normalizeNativeBytes(buffer);
+    assert.ok(fromBuffer instanceof Uint8Array);
+    assert.deepEqual(Array.from(fromBuffer), [10, 20, 30, 40]);
+
+    const fromArray = normalizeNativeBytes([7, 8, 9]);
+    assert.ok(fromArray instanceof Uint8Array);
+    assert.deepEqual(Array.from(fromArray), [7, 8, 9]);
   });
 });

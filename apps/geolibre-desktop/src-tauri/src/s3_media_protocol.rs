@@ -34,8 +34,8 @@ use crate::aws_credentials::{
 };
 use crate::aws_sts::validate_region;
 use crate::guarded_http::{is_disallowed_ip, SSRF_BLOCKED_MESSAGE};
-use crate::http_body::read_limited_body;
-use crate::http_client::{percent_encode_rfc3986, DEFAULT_USER_AGENT};
+use crate::http_body::read_limited_response_body;
+use crate::http_client::{apply_tls_config_async, percent_encode_rfc3986, DEFAULT_USER_AGENT};
 use crate::local_media_protocol::{apply_cors_headers, error_response, validated_request_origin};
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
@@ -60,14 +60,11 @@ pub(crate) const DEFAULT_MAX_RANGE_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
 /// download (256 MiB, matching `guarded_http.rs` so whole-file vector downloads
 /// keep their existing size limit).
 pub(crate) const DEFAULT_MAX_UNRANGED_RESPONSE_BYTES: u64 = 256 * 1024 * 1024;
-/// Environment variable naming an optional PEM bundle of extra CA certificates
-/// (kept in sync with `guarded_http.rs` for enterprise/private HTTPS gateways).
-const HTTP_CA_CERT_ENV: &str = "GEOLIBRE_HTTP_CA_CERT";
-/// Environment variable naming an optional client certificate (PEM or PKCS#12)
-/// for mutual TLS (kept in sync with `guarded_http.rs`).
-const HTTP_CLIENT_CERT_ENV: &str = "GEOLIBRE_HTTP_CLIENT_CERT";
-/// Optional passphrase for a PKCS#12 client certificate (kept in sync with `guarded_http.rs`).
-const HTTP_CLIENT_CERT_PASSWORD_ENV: &str = "GEOLIBRE_HTTP_CLIENT_CERT_PASSWORD";
+/// Maximum response body size for signed S3 XML operations (`ListBuckets`,
+/// `ListObjectsV2`, region probes): 16 MiB.
+const MAX_XML_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+/// Timeout for signed S3 XML listing and region-probe requests.
+const S3_XML_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum number of concurrently registered object handles in a session.
 const MAX_REGISTERED_OBJECTS: usize = 512;
 /// Default lifetime of a registered object handle (12 hours).
@@ -639,115 +636,74 @@ impl reqwest::dns::Resolve for S3DnsResolver {
     }
 }
 
-fn extra_ca_certificates_from_path(
-    path: &std::path::Path,
-) -> Result<Vec<reqwest::Certificate>, String> {
-    let pem = std::fs::read(path)
-        .map_err(|error| format!("Could not read CA certificate {}: {error}", path.display()))?;
-    let certs = reqwest::Certificate::from_pem_bundle(&pem)
-        .map_err(|error| format!("Could not parse CA certificate {}: {error}", path.display()))?;
-    if certs.is_empty() {
-        return Err(format!(
-            "Could not parse CA certificate {}: file contains no PEM certificates",
-            path.display()
-        ));
-    }
-    Ok(certs)
+/// Whether `source` resolves ambient machine/session AWS credentials rather than
+/// explicit per-connection keys or anonymous access.
+pub(crate) fn is_ambient_credential_source(source: &str) -> bool {
+    matches!(source, "profile" | "environment" | "instance")
 }
 
-fn extra_ca_certificates() -> Result<Vec<reqwest::Certificate>, String> {
-    let Some(path) = std::env::var_os(HTTP_CA_CERT_ENV).filter(|value| !value.is_empty()) else {
-        return Ok(Vec::new());
-    };
-    extra_ca_certificates_from_path(std::path::Path::new(&path))
-}
-
-enum S3ClientIdentity {
-    Pem(reqwest::Identity),
-    #[cfg(not(target_os = "android"))]
-    Pkcs12(reqwest::Identity),
-}
-
-fn client_cert_is_pkcs12(path: &std::path::Path, has_password: bool) -> bool {
-    if has_password {
+/// Whether `endpoint` refers to a standard HTTPS AWS S3 endpoint (including
+/// dualstack, FIPS, China partition, and VPC S3 endpoints) rather than an
+/// arbitrary custom host.
+pub(crate) fn is_standard_aws_s3_endpoint(endpoint: &str) -> bool {
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
         return true;
     }
-    matches!(
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("p12") | Some("pfx")
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let Ok(url) = reqwest::Url::parse(&with_scheme) else {
+        return false;
+    };
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    if host == "s3.amazonaws.com" {
+        return true;
+    }
+    let aws_suffix = host
+        .strip_suffix(".amazonaws.com")
+        .or_else(|| host.strip_suffix(".amazonaws.com.cn"));
+    let Some(prefix) = aws_suffix else {
+        return false;
+    };
+    prefix
+        .split('.')
+        .any(|label| label == "s3" || label.starts_with("s3-"))
+}
+
+/// Reject pairing ambient AWS credentials (`profile`, `environment`, `instance`)
+/// with a custom non-AWS endpoint unless `allow_ambient_custom_endpoint` was
+/// explicitly opted in by a saved connection. This prevents an untrusted caller
+/// from redirecting machine or profile credentials to an attacker-controlled
+/// server.
+pub(crate) fn validate_ambient_custom_endpoint(
+    source: &str,
+    endpoint: Option<&str>,
+    allow_ambient_custom_endpoint: bool,
+) -> Result<(), String> {
+    if !is_ambient_credential_source(source) {
+        return Ok(());
+    }
+    let Some(ep) = endpoint.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(());
+    };
+    if allow_ambient_custom_endpoint || is_standard_aws_s3_endpoint(ep) {
+        return Ok(());
+    }
+    Err(
+        "Refusing to send ambient AWS credentials (profile, environment, or instance role) to a custom non-AWS endpoint without explicit opt-in."
+            .to_string(),
     )
 }
 
-fn load_client_identity_from(
-    cert_path: Option<&std::path::Path>,
-    password: Option<&str>,
-) -> Result<Option<S3ClientIdentity>, String> {
-    let Some(path) = cert_path else {
-        if password.is_some() {
-            return Err(format!(
-                "{HTTP_CLIENT_CERT_PASSWORD_ENV} is set but {HTTP_CLIENT_CERT_ENV} is not; \
-                 set the client certificate path or unset the passphrase"
-            ));
-        }
-        return Ok(None);
-    };
-    let bytes = std::fs::read(path).map_err(|error| {
-        format!(
-            "Could not read client certificate {}: {error}",
-            path.display()
-        )
-    })?;
-    if client_cert_is_pkcs12(path, password.is_some()) {
-        #[cfg(not(target_os = "android"))]
-        {
-            let identity = reqwest::Identity::from_pkcs12_der(&bytes, password.unwrap_or(""))
-                .map_err(|error| {
-                    format!(
-                        "Could not load PKCS#12 client certificate {}: {error}",
-                        path.display()
-                    )
-                })?;
-            Ok(Some(S3ClientIdentity::Pkcs12(identity)))
-        }
-        #[cfg(target_os = "android")]
-        {
-            Err(format!(
-                "PKCS#12 client certificates are not supported on this platform: {}",
-                path.display()
-            ))
-        }
-    } else {
-        let identity = reqwest::Identity::from_pem(&bytes).map_err(|error| {
-            format!(
-                "Could not load PEM client certificate {}: {error}",
-                path.display()
-            )
-        })?;
-        Ok(Some(S3ClientIdentity::Pem(identity)))
-    }
-}
-
-fn client_identity() -> Result<Option<S3ClientIdentity>, String> {
-    let password = match std::env::var(HTTP_CLIENT_CERT_PASSWORD_ENV) {
-        Ok(value) if value.is_empty() => None,
-        Ok(value) => Some(value),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(std::env::VarError::NotUnicode(_)) => {
-            return Err(format!(
-                "{HTTP_CLIENT_CERT_PASSWORD_ENV} is not valid UTF-8"
-            ));
-        }
-    };
-    let cert_path = std::env::var_os(HTTP_CLIENT_CERT_ENV)
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from);
-    load_client_identity_from(cert_path.as_deref(), password.as_deref())
-}
-
-/// Build the blocking S3 HTTP client for direct or proxied connections.
+/// Build the async S3 HTTP client for direct or proxied connections.
 ///
 /// Direct connections enforce [`is_blocked_s3_ip`] inside [`S3DnsResolver`] at
 /// connect time. System proxy settings are retained for enterprise deployments;
@@ -759,12 +715,13 @@ fn client_identity() -> Result<Option<S3ClientIdentity>, String> {
 ///
 /// Additional CA certificates configured via `GEOLIBRE_HTTP_CA_CERT` and mutual
 /// TLS client identities configured via `GEOLIBRE_HTTP_CLIENT_CERT` /
-/// `GEOLIBRE_HTTP_CLIENT_CERT_PASSWORD` are applied while keeping server
+/// `GEOLIBRE_HTTP_CLIENT_CERT_PASSWORD` are applied via
+/// [`crate::http_client::apply_tls_config_async`] while keeping server
 /// certificate verification, destination checks, and redirect rejection active.
 /// Per-request timeouts are set on each request builder (60s for ranged/HEAD
-/// reads, 180s for unranged whole-object downloads).
-fn build_s3_http_client(policy: S3DnsPolicy) -> Result<reqwest::blocking::Client, String> {
-    let mut builder = reqwest::blocking::Client::builder()
+/// reads, 180s for unranged whole-object downloads, 30s for XML operations).
+fn build_s3_async_http_client(policy: S3DnsPolicy) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
         .connect_timeout(S3_CONNECT_TIMEOUT)
         // Never follow redirects automatically: signed Authorization and
         // x-amz-security-token headers must never be sent to an unvalidated hop.
@@ -776,38 +733,28 @@ fn build_s3_http_client(policy: S3DnsPolicy) -> Result<reqwest::blocking::Client
         // routing cleartext credentials through a public-hostname proxy.
         builder = builder.no_proxy();
     }
-    for certificate in extra_ca_certificates()? {
-        builder = builder.add_root_certificate(certificate);
-    }
-    builder = match client_identity()? {
-        #[cfg(not(target_os = "android"))]
-        Some(S3ClientIdentity::Pkcs12(identity)) => builder.use_native_tls().identity(identity),
-        Some(S3ClientIdentity::Pem(identity)) => builder.use_rustls_tls().identity(identity),
-        None => builder.use_rustls_tls(),
-    };
-    builder
+    apply_tls_config_async(builder)?
         .build()
         .map_err(|error| format!("Could not build S3 HTTP client: {error}"))
 }
 
-fn s3_http_client(policy: S3DnsPolicy) -> Result<reqwest::blocking::Client, String> {
-    static PUBLIC_CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
-    static PRIVATE_CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
-    static PRIVATE_ONLY_CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> =
-        OnceLock::new();
-    static DENY_ALL_CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
+fn s3_async_http_client(policy: S3DnsPolicy) -> Result<reqwest::Client, String> {
+    static PUBLIC_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    static PRIVATE_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    static PRIVATE_ONLY_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    static DENY_ALL_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     match policy {
         S3DnsPolicy::PublicOnly => PUBLIC_CLIENT
-            .get_or_init(|| build_s3_http_client(S3DnsPolicy::PublicOnly))
+            .get_or_init(|| build_s3_async_http_client(S3DnsPolicy::PublicOnly))
             .clone(),
         S3DnsPolicy::AllowPrivate => PRIVATE_CLIENT
-            .get_or_init(|| build_s3_http_client(S3DnsPolicy::AllowPrivate))
+            .get_or_init(|| build_s3_async_http_client(S3DnsPolicy::AllowPrivate))
             .clone(),
         S3DnsPolicy::PrivateOnly => PRIVATE_ONLY_CLIENT
-            .get_or_init(|| build_s3_http_client(S3DnsPolicy::PrivateOnly))
+            .get_or_init(|| build_s3_async_http_client(S3DnsPolicy::PrivateOnly))
             .clone(),
         S3DnsPolicy::DenyAll => DENY_ALL_CLIENT
-            .get_or_init(|| build_s3_http_client(S3DnsPolicy::DenyAll))
+            .get_or_init(|| build_s3_async_http_client(S3DnsPolicy::DenyAll))
             .clone(),
     }
 }
@@ -834,6 +781,11 @@ pub struct RegisterS3MediaObjectRequest {
     /// endpoints. Ignored when `endpoint` is empty.
     #[serde(default)]
     pub allow_private_endpoint: bool,
+    /// Must be explicitly `true` (from a saved connection) before ambient AWS
+    /// credentials (`profile`, `environment`, `instance`) may sign requests
+    /// against a custom non-AWS endpoint URL.
+    #[serde(default)]
+    pub allow_ambient_custom_endpoint: bool,
     /// Optional connection ID tag so `clear_s3_media_objects` can revoke handles
     /// belonging to a single connection.
     #[serde(default)]
@@ -1070,6 +1022,11 @@ impl S3MediaRegistry {
             .endpoint
             .map(|value| value.trim().trim_end_matches('/').to_string())
             .filter(|value| !value.is_empty());
+        validate_ambient_custom_endpoint(
+            &source,
+            endpoint.as_deref(),
+            request.allow_ambient_custom_endpoint,
+        )?;
         let has_custom_endpoint = endpoint.is_some();
         // Private/loopback endpoints are only permitted when a custom endpoint
         // is configured and `allow_private_endpoint` is true (default AWS
@@ -1344,6 +1301,35 @@ impl S3MediaRegistry {
         });
         Ok(Some(fresh))
     }
+
+    async fn credentials_for_async(
+        &self,
+        entry: &Arc<RegisteredObjectEntry>,
+        force_refresh: bool,
+    ) -> Result<Option<AwsResolvedCredentials>, String> {
+        if entry.credential_config.is_anonymous() {
+            return Ok(None);
+        }
+        let refreshable = entry.credential_config.is_refreshable();
+        if !force_refresh {
+            let guard = entry
+                .cached_credentials
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(cached) = guard.as_ref() {
+                if !cached.needs_refresh(refreshable, now_ms()) {
+                    return Ok(Some(cached.creds.clone()));
+                }
+            }
+        }
+        let registry = self.clone();
+        let entry = Arc::clone(entry);
+        tauri::async_runtime::spawn_blocking(move || {
+            registry.credentials_for(&entry, force_refresh)
+        })
+        .await
+        .map_err(|error| format!("S3 credential refresh task failed: {error}"))?
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1528,7 +1514,7 @@ fn extract_forwarded_headers(request: &Request<Vec<u8>>) -> ForwardedRequestHead
     ForwardedRequestHeaders { headers }
 }
 
-fn execute_s3_media_request_blocking(
+async fn execute_s3_media_request(
     registry: &S3MediaRegistry,
     request: &Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
@@ -1580,7 +1566,10 @@ fn execute_s3_media_request_blocking(
     let mut retried_region = false;
 
     loop {
-        let creds = match registry.credentials_for(&entry, force_refresh_creds) {
+        let creds = match registry
+            .credentials_for_async(&entry, force_refresh_creds)
+            .await
+        {
             Ok(creds) => creds,
             Err(error) => {
                 return error_response(StatusCode::UNAUTHORIZED, &error, origin_ref);
@@ -1616,7 +1605,7 @@ fn execute_s3_media_request_blocking(
             creds.is_some(),
             entry.allow_private_endpoint,
         );
-        let client = match s3_http_client(dns_policy) {
+        let client = match s3_async_http_client(dns_policy) {
             Ok(client) => client,
             Err(error) => {
                 return error_response(StatusCode::INTERNAL_SERVER_ERROR, &error, origin_ref);
@@ -1675,7 +1664,7 @@ fn execute_s3_media_request_blocking(
             }
         }
 
-        let upstream_resp = match upstream_req.send() {
+        let upstream_resp = match upstream_req.send().await {
             Ok(response) => response,
             Err(error) => {
                 let message = sanitize_error_message(
@@ -1689,7 +1678,6 @@ fn execute_s3_media_request_blocking(
         let upstream_status = StatusCode::from_u16(upstream_resp.status().as_u16())
             .unwrap_or(StatusCode::BAD_GATEWAY);
         let upstream_headers = upstream_resp.headers().clone();
-        let upstream_content_length = upstream_resp.content_length();
 
         // Never follow redirects automatically. On standard AWS S3 only, retry
         // once if S3 indicates the authoritative bucket region.
@@ -1698,7 +1686,8 @@ fn execute_s3_media_request_blocking(
             let body = if is_head {
                 Vec::new()
             } else {
-                read_limited_body(upstream_resp, upstream_content_length, MAX_ERROR_BODY_BYTES)
+                read_limited_response_body(upstream_resp, MAX_ERROR_BODY_BYTES)
+                    .await
                     .unwrap_or_default()
             };
             if entry.endpoint.is_none() && !retried_region {
@@ -1731,10 +1720,11 @@ fn execute_s3_media_request_blocking(
             // Keep error XML bodies bounded independently of data caps; if an
             // upstream error page exceeds 64 KiB, discard it instead of turning
             // an upstream 4xx/5xx into 413 Payload Too Large.
-            read_limited_body(upstream_resp, upstream_content_length, MAX_ERROR_BODY_BYTES)
+            read_limited_response_body(upstream_resp, MAX_ERROR_BODY_BYTES)
+                .await
                 .unwrap_or_default()
         } else {
-            match read_limited_body(upstream_resp, upstream_content_length, response_limit) {
+            match read_limited_response_body(upstream_resp, response_limit).await {
                 Ok(bytes) => bytes,
                 Err(error) if error.contains("exceeds the") => {
                     return error_response(
@@ -1864,19 +1854,417 @@ fn execute_s3_media_request_blocking(
     }
 }
 
+#[cfg(test)]
+fn execute_s3_media_request_blocking(
+    registry: &S3MediaRegistry,
+    request: &Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
+    tauri::async_runtime::block_on(execute_s3_media_request(registry, request))
+}
+
+// ---------------------------------------------------------------------------
+// Native signed S3 XML operations (ListBuckets, ListObjectsV2, region probe)
+// ---------------------------------------------------------------------------
+
+/// Input payload for `s3_signed_xml_request` and `s3_probe_bucket_region`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct S3SignedXmlRequest {
+    /// Bucket name, or empty string for service-level `ListBuckets` (`GET /`).
+    #[serde(default)]
+    pub bucket: String,
+    /// Optional object key (normally empty for bucket listings).
+    #[serde(default)]
+    pub key: String,
+    /// Query parameters (e.g. `list-type=2`, `prefix=...`, `max-keys=200`).
+    #[serde(default)]
+    pub query: Vec<(String, String)>,
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub path_style: bool,
+    #[serde(default)]
+    pub allow_private_endpoint: bool,
+    /// Must be explicitly `true` before ambient AWS credentials (`profile`,
+    /// `environment`, `instance`) may sign requests against a custom non-AWS
+    /// endpoint URL.
+    #[serde(default)]
+    pub allow_ambient_custom_endpoint: bool,
+    pub source: String,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub keys: Option<AwsKeysInput>,
+    #[serde(default)]
+    pub role: Option<AwsRoleInput>,
+}
+
+/// Response returned by `s3_signed_xml_request` (never carries credentials).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct S3SignedXmlResponse {
+    pub status: u16,
+    pub body: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+}
+
+/// Build the target URL, `Host` header, and canonical URI for an S3 XML request
+/// (supporting empty bucket for `ListBuckets` and empty key for `ListObjectsV2`).
+fn build_s3_xml_target_url(
+    bucket: &str,
+    key: &str,
+    region: &str,
+    endpoint: Option<&str>,
+    path_style: bool,
+    query: &[(String, String)],
+) -> Result<(S3TargetUrl, String), String> {
+    if !bucket.is_empty() {
+        validate_bucket_name(bucket)?;
+    }
+    if !key.is_empty() {
+        validate_object_key(key)?;
+    }
+    let trimmed_endpoint = endpoint
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.trim_end_matches('/'));
+    validate_signing_region(region, trimmed_endpoint.is_some())?;
+
+    let encoded_key = if key.is_empty() {
+        String::new()
+    } else {
+        encode_s3_key_segments(key)
+    };
+
+    let base_url = if let Some(ep) = trimmed_endpoint {
+        let with_scheme = if ep.contains("://") {
+            ep.to_string()
+        } else {
+            format!("https://{ep}")
+        };
+        let base = reqwest::Url::parse(&with_scheme)
+            .map_err(|error| format!("Invalid custom S3 endpoint URL: {error}"))?;
+        if !base.username().is_empty() || base.password().is_some() {
+            return Err("S3 endpoint URL must not include embedded credentials.".to_string());
+        }
+        let scheme = base.scheme();
+        if scheme != "http" && scheme != "https" {
+            return Err(format!(
+                "Custom S3 endpoint must use http or https, got \"{scheme}\"."
+            ));
+        }
+        let host_header = format_host_header(&base)?;
+        let prefix = base.path().trim_end_matches('/');
+        if bucket.is_empty() {
+            format!("{scheme}://{host_header}{prefix}/")
+        } else {
+            let base_host = base.host_str().unwrap_or_default();
+            let bare = base_host.trim_start_matches('[').trim_end_matches(']');
+            let force_path_style = path_style
+                || bucket.contains('.')
+                || bare.parse::<IpAddr>().is_ok()
+                || bare.eq_ignore_ascii_case("localhost");
+            if force_path_style {
+                let encoded_bucket = percent_encode_rfc3986(bucket);
+                if encoded_key.is_empty() {
+                    format!("{scheme}://{host_header}{prefix}/{encoded_bucket}/")
+                } else {
+                    format!("{scheme}://{host_header}{prefix}/{encoded_bucket}/{encoded_key}")
+                }
+            } else if encoded_key.is_empty() {
+                format!("{scheme}://{bucket}.{host_header}{prefix}/")
+            } else {
+                format!("{scheme}://{bucket}.{host_header}{prefix}/{encoded_key}")
+            }
+        }
+    } else {
+        let host = if region == "us-east-1" {
+            "s3.amazonaws.com".to_string()
+        } else if region.starts_with("cn-") {
+            format!("s3.{region}.amazonaws.com.cn")
+        } else {
+            format!("s3.{region}.amazonaws.com")
+        };
+        if bucket.is_empty() {
+            format!("https://{host}/")
+        } else if path_style || bucket.contains('.') {
+            let encoded_bucket = percent_encode_rfc3986(bucket);
+            if encoded_key.is_empty() {
+                format!("https://{host}/{encoded_bucket}/")
+            } else {
+                format!("https://{host}/{encoded_bucket}/{encoded_key}")
+            }
+        } else if encoded_key.is_empty() {
+            format!("https://{bucket}.{host}/")
+        } else {
+            format!("https://{bucket}.{host}/{encoded_key}")
+        }
+    };
+
+    let canonical_query = canonical_query_string(query);
+    let full_url = if canonical_query.is_empty() {
+        base_url
+    } else {
+        format!("{base_url}?{canonical_query}")
+    };
+    let url = reqwest::Url::parse(&full_url)
+        .map_err(|error| format!("Could not construct S3 request URL: {error}"))?;
+    let host_header = format_host_header(&url)?;
+    let canonical_uri = if url.path().is_empty() {
+        "/".to_string()
+    } else {
+        url.path().to_string()
+    };
+    Ok((
+        S3TargetUrl {
+            url,
+            host_header,
+            canonical_uri,
+        },
+        canonical_query,
+    ))
+}
+
+async fn execute_s3_signed_xml_request_with_resolver(
+    request: S3SignedXmlRequest,
+    auto_retry_region: bool,
+    resolver: Arc<CredentialResolverFn>,
+) -> Result<S3SignedXmlResponse, String> {
+    let bucket = request.bucket.trim().to_string();
+    let key = request.key;
+    if !bucket.is_empty() {
+        validate_bucket_name(&bucket)?;
+    }
+    if !key.is_empty() {
+        validate_object_key(&key)?;
+    }
+    let source = request.source.trim().to_ascii_lowercase();
+    if !matches!(
+        source.as_str(),
+        "profile" | "environment" | "instance" | "keys" | "anonymous"
+    ) {
+        return Err(format!("Unsupported S3 credential source \"{source}\"."));
+    }
+    let endpoint = request
+        .endpoint
+        .map(|value| value.trim().trim_end_matches('/').to_string())
+        .filter(|value| !value.is_empty());
+    validate_ambient_custom_endpoint(
+        &source,
+        endpoint.as_deref(),
+        request.allow_ambient_custom_endpoint,
+    )?;
+    let has_custom_endpoint = endpoint.is_some();
+    let allow_private_endpoint = has_custom_endpoint && request.allow_private_endpoint;
+
+    let requested_region = request
+        .region
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty());
+    if let Some(region) = requested_region.as_deref() {
+        validate_signing_region(region, has_custom_endpoint)?;
+    }
+
+    let credential_config = S3CredentialConfig {
+        source,
+        profile: request
+            .profile
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
+        keys: request.keys,
+        role: request.role,
+        requested_region: requested_region.clone(),
+    };
+
+    let creds = if credential_config.is_anonymous() {
+        None
+    } else {
+        let cfg = credential_config.clone();
+        let resolved = tauri::async_runtime::spawn_blocking(move || resolver(&cfg))
+            .await
+            .map_err(|error| format!("S3 credential resolution task failed: {error}"))?
+            .map_err(|error| sanitize_error_with_config(&error, None, Some(&credential_config)))?;
+        Some(resolved)
+    };
+
+    let mut region = if bucket.is_empty() && !has_custom_endpoint {
+        requested_region.unwrap_or_else(|| DEFAULT_S3_REGION.to_string())
+    } else {
+        requested_region
+            .or_else(|| {
+                creds
+                    .as_ref()
+                    .and_then(|c| c.region.clone())
+                    .map(|value| value.trim().to_ascii_lowercase())
+                    .filter(|value| validate_signing_region(value, has_custom_endpoint).is_ok())
+            })
+            .unwrap_or_else(|| DEFAULT_S3_REGION.to_string())
+    };
+
+    let mut retried_region = false;
+    loop {
+        let (target, canonical_query) = build_s3_xml_target_url(
+            &bucket,
+            &key,
+            &region,
+            endpoint.as_deref(),
+            request.path_style,
+            &request.query,
+        )?;
+        let target_url = target.url.clone();
+        let is_authenticated = creds.is_some();
+        tauri::async_runtime::spawn_blocking(move || {
+            validate_s3_target_url(
+                &target_url,
+                has_custom_endpoint,
+                allow_private_endpoint,
+                is_authenticated,
+            )
+        })
+        .await
+        .map_err(|error| format!("S3 target validation failed: {error}"))??;
+
+        let dns_policy =
+            s3_dns_policy(target.url.scheme(), creds.is_some(), allow_private_endpoint);
+        let client = s3_async_http_client(dns_policy)?;
+        let mut upstream_req = client
+            .get(target.url.clone())
+            .timeout(S3_XML_REQUEST_TIMEOUT);
+
+        if let Some(creds_ref) = creds.as_ref() {
+            let amz_date = amz_now();
+            let signed = sign_s3_request(&S3SignInput {
+                method: "GET",
+                host: &target.host_header,
+                canonical_uri: &target.canonical_uri,
+                canonical_query: &canonical_query,
+                extra_headers: &[],
+                payload_hash: EMPTY_PAYLOAD_SHA256,
+                region: &region,
+                amz_date: &amz_date,
+                access_key_id: &creds_ref.access_key_id,
+                secret_access_key: &creds_ref.secret_access_key,
+                session_token: creds_ref.session_token.as_deref(),
+            });
+            upstream_req = upstream_req
+                .header("x-amz-date", signed.amz_date)
+                .header("x-amz-content-sha256", signed.content_sha256)
+                .header(header::AUTHORIZATION, signed.authorization);
+            if let Some(token) = creds_ref.session_token.as_deref() {
+                upstream_req = upstream_req.header("x-amz-security-token", token);
+            }
+        }
+
+        let upstream_resp = upstream_req.send().await.map_err(|error| {
+            sanitize_error_with_config(
+                &format!("S3 request failed: {error}"),
+                creds.as_ref(),
+                Some(&credential_config),
+            )
+        })?;
+        let status = upstream_resp.status().as_u16();
+        let upstream_headers = upstream_resp.headers().clone();
+        let body_bytes = read_limited_response_body(upstream_resp, MAX_XML_RESPONSE_BYTES)
+            .await
+            .map_err(|error| {
+                sanitize_error_with_config(&error, creds.as_ref(), Some(&credential_config))
+            })?;
+
+        let learned_region = if endpoint.is_none() && !bucket.is_empty() {
+            extract_redirected_aws_region(&upstream_headers, &body_bytes)
+        } else {
+            None
+        };
+
+        if auto_retry_region
+            && !retried_region
+            && matches!(status, 301 | 307 | 400)
+            && learned_region.as_deref().is_some_and(|r| r != region)
+        {
+            region = learned_region.unwrap();
+            retried_region = true;
+            continue;
+        }
+
+        let body_text = sanitize_error_with_config(
+            &String::from_utf8_lossy(&body_bytes),
+            creds.as_ref(),
+            Some(&credential_config),
+        );
+        let reported_region = learned_region.or_else(|| {
+            if status == 200 && !bucket.is_empty() {
+                Some(region.clone())
+            } else {
+                None
+            }
+        });
+        return Ok(S3SignedXmlResponse {
+            status,
+            body: body_text,
+            region: reported_region,
+        });
+    }
+}
+
+/// Execute a signed S3 XML request (`ListBuckets`, `ListObjectsV2`, etc.)
+/// natively inside Rust so raw AWS credentials never cross IPC.
+#[tauri::command]
+pub async fn s3_signed_xml_request(
+    request: S3SignedXmlRequest,
+) -> Result<S3SignedXmlResponse, String> {
+    execute_s3_signed_xml_request_with_resolver(
+        request,
+        true,
+        Arc::new(default_credential_resolver),
+    )
+    .await
+}
+
+/// Probe an AWS S3 bucket's signing region inside Rust using a zero-key
+/// `ListObjectsV2` request without returning raw credentials over IPC.
+#[tauri::command]
+pub async fn s3_probe_bucket_region(
+    mut request: S3SignedXmlRequest,
+) -> Result<Option<String>, String> {
+    if request.bucket.trim().is_empty() {
+        return Ok(Some(DEFAULT_S3_REGION.to_string()));
+    }
+    request.key = String::new();
+    request.region = Some(DEFAULT_S3_REGION.to_string());
+    request.query = vec![
+        ("list-type".to_string(), "2".to_string()),
+        ("max-keys".to_string(), "0".to_string()),
+    ];
+    let response = execute_s3_signed_xml_request_with_resolver(
+        request,
+        false,
+        Arc::new(default_credential_resolver),
+    )
+    .await?;
+    if response.status == 200 {
+        return Ok(Some(DEFAULT_S3_REGION.to_string()));
+    }
+    Ok(response.region)
+}
+
 // ---------------------------------------------------------------------------
 // Tauri protocol handler and commands
 // ---------------------------------------------------------------------------
 
-/// Handle a `geolibre-s3://` custom URI scheme request asynchronously.
+/// Handle a `geolibre-s3://` custom URI scheme request asynchronously on the
+/// Tokio async runtime without occupying a blocking thread-pool worker for
+/// network I/O.
 pub(crate) fn handle_s3_media_protocol(
     app: AppHandle,
     request: Request<Vec<u8>>,
     responder: tauri::UriSchemeResponder,
 ) {
-    tauri::async_runtime::spawn_blocking(move || {
-        let registry = app.state::<S3MediaRegistry>();
-        let response = execute_s3_media_request_blocking(&registry, &request);
+    tauri::async_runtime::spawn(async move {
+        let registry = app.state::<S3MediaRegistry>().inner().clone();
+        let response = execute_s3_media_request(&registry, &request).await;
         responder.respond(response);
     });
 }
@@ -1920,6 +2308,9 @@ pub fn clear_s3_media_objects(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http_client::{
+        extra_ca_certificates_from_path, load_client_identity_from, HTTP_CLIENT_CERT_PASSWORD_ENV,
+    };
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
@@ -2200,6 +2591,7 @@ mod tests {
                 path_style: true,
                 requester_pays: true,
                 allow_private_endpoint: true,
+                allow_ambient_custom_endpoint: true,
                 connection_id: Some("conn-1".to_string()),
                 source: "profile".to_string(),
                 profile: Some("dev".to_string()),
@@ -2373,6 +2765,7 @@ mod tests {
                 path_style: true,
                 requester_pays: false,
                 allow_private_endpoint: true,
+                allow_ambient_custom_endpoint: false,
                 connection_id: None,
                 source: "keys".to_string(),
                 profile: None,
@@ -2475,6 +2868,7 @@ mod tests {
                 path_style: true,
                 requester_pays: false,
                 allow_private_endpoint: true,
+                allow_ambient_custom_endpoint: true,
                 connection_id: Some("sso-conn".to_string()),
                 source: "profile".to_string(),
                 profile: Some("sso".to_string()),
@@ -2555,6 +2949,7 @@ mod tests {
                 path_style: true,
                 requester_pays: false,
                 allow_private_endpoint: true,
+                allow_ambient_custom_endpoint: false,
                 connection_id: None,
                 source: "keys".to_string(),
                 profile: None,
@@ -2658,6 +3053,7 @@ mod tests {
                 path_style: true,
                 requester_pays: false,
                 allow_private_endpoint: true,
+                allow_ambient_custom_endpoint: true,
                 connection_id: Some("sso".to_string()),
                 source: "profile".to_string(),
                 profile: Some("sso".to_string()),
@@ -2744,6 +3140,7 @@ mod tests {
                 path_style: true,
                 requester_pays: false,
                 allow_private_endpoint: true,
+                allow_ambient_custom_endpoint: false,
                 connection_id: None,
                 source: "keys".to_string(),
                 profile: None,
@@ -2802,6 +3199,7 @@ mod tests {
                 path_style: true,
                 requester_pays: false,
                 allow_private_endpoint: true,
+                allow_ambient_custom_endpoint: false,
                 connection_id: None,
                 source: "keys".to_string(),
                 profile: None,
@@ -2851,6 +3249,7 @@ mod tests {
             path_style: false,
             requester_pays: false,
             allow_private_endpoint: false,
+            allow_ambient_custom_endpoint: false,
             connection_id: Some(conn.to_string()),
             source: "keys".to_string(),
             profile: None,
@@ -2912,6 +3311,7 @@ mod tests {
                 path_style: false,
                 requester_pays: false,
                 allow_private_endpoint: false,
+                allow_ambient_custom_endpoint: false,
                 connection_id: Some("conn-race".to_string()),
                 source: "profile".to_string(),
                 profile: Some("dev".to_string()),
@@ -2990,6 +3390,7 @@ mod tests {
                 path_style: false,
                 requester_pays: false,
                 allow_private_endpoint: false,
+                allow_ambient_custom_endpoint: false,
                 connection_id: None,
                 source: "keys".to_string(),
                 profile: None,
@@ -3040,6 +3441,7 @@ mod tests {
                 path_style: false,
                 requester_pays: false,
                 allow_private_endpoint: false,
+                allow_ambient_custom_endpoint: false,
                 connection_id: None,
                 source: "profile".to_string(),
                 profile: Some("dev".to_string()),
@@ -3108,5 +3510,189 @@ mod tests {
             "64:ff9b::5db8:d822".parse().unwrap(),
             false
         ));
+    }
+
+    #[test]
+    fn restricts_ambient_credentials_on_custom_non_aws_endpoints() {
+        // Standard AWS S3 endpoints are permitted for ambient sources without opt-in.
+        assert!(is_standard_aws_s3_endpoint("https://s3.amazonaws.com"));
+        assert!(is_standard_aws_s3_endpoint(
+            "https://s3.us-west-2.amazonaws.com"
+        ));
+        assert!(is_standard_aws_s3_endpoint(
+            "https://s3-fips.us-east-1.amazonaws.com"
+        ));
+        assert!(is_standard_aws_s3_endpoint(
+            "https://s3.cn-north-1.amazonaws.com.cn"
+        ));
+        assert!(!is_standard_aws_s3_endpoint("http://s3.amazonaws.com"));
+        assert!(!is_standard_aws_s3_endpoint("https://minio.example.com"));
+        assert!(!is_standard_aws_s3_endpoint("http://127.0.0.1:9000"));
+        assert!(!is_standard_aws_s3_endpoint(
+            "https://evil-s3.amazonaws.com.attacker.test"
+        ));
+
+        for source in ["profile", "environment", "instance"] {
+            assert!(validate_ambient_custom_endpoint(
+                source,
+                Some("https://minio.example.com"),
+                false
+            )
+            .is_err());
+            assert!(validate_ambient_custom_endpoint(
+                source,
+                Some("https://minio.example.com"),
+                true
+            )
+            .is_ok());
+            assert!(validate_ambient_custom_endpoint(
+                source,
+                Some("https://s3.us-west-2.amazonaws.com"),
+                false
+            )
+            .is_ok());
+            assert!(validate_ambient_custom_endpoint(source, None, false).is_ok());
+        }
+        // Explicit keys and anonymous access are unaffected by the ambient guard.
+        assert!(
+            validate_ambient_custom_endpoint("keys", Some("https://minio.example.com"), false)
+                .is_ok()
+        );
+        assert!(validate_ambient_custom_endpoint(
+            "anonymous",
+            Some("https://minio.example.com"),
+            false
+        )
+        .is_ok());
+
+        // S3MediaRegistry::register enforces the guard before calling the resolver.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let registry = S3MediaRegistry::with_resolver_and_limits(
+            4,
+            DEFAULT_MAX_RANGE_RESPONSE_BYTES,
+            DEFAULT_MAX_UNRANGED_RESPONSE_BYTES,
+            Arc::new(move |_| {
+                calls_ref.fetch_add(1, AtomicOrdering::SeqCst);
+                Ok(test_creds("AKIA", "secret", None, None))
+            }),
+        );
+        let err = registry
+            .register(RegisterS3MediaObjectRequest {
+                bucket: "bkt".to_string(),
+                key: "dem.tif".to_string(),
+                region: Some("us-east-1".to_string()),
+                endpoint: Some("http://127.0.0.1:9000".to_string()),
+                path_style: true,
+                requester_pays: false,
+                allow_private_endpoint: true,
+                allow_ambient_custom_endpoint: false,
+                connection_id: None,
+                source: "instance".to_string(),
+                profile: None,
+                keys: None,
+                role: None,
+                ttl_secs: None,
+            })
+            .unwrap_err();
+        assert!(err.contains("ambient AWS credentials"), "{err}");
+        assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
+    }
+
+    #[test]
+    fn signed_xml_request_lists_buckets_and_objects_natively() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = std::thread::spawn(move || {
+            // 1. ListBuckets (GET /)
+            let (mut s1, _) = listener.accept().unwrap();
+            let (line1, h1) = read_http_request(&mut s1);
+            assert!(line1.starts_with("GET / HTTP/1.1"), "{line1}");
+            assert!(h1.contains_key("authorization"));
+            assert_eq!(
+                h1.get("x-amz-security-token").map(String::as_str),
+                Some("xml-tok")
+            );
+            let buckets_xml = "<ListAllMyBucketsResult><Buckets><Bucket><Name>geo-bucket</Name></Bucket></Buckets></ListAllMyBucketsResult>";
+            write!(
+                s1,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{buckets_xml}",
+                buckets_xml.len()
+            )
+            .unwrap();
+
+            // 2. ListObjectsV2 with query params
+            let (mut s2, _) = listener.accept().unwrap();
+            let (line2, h2) = read_http_request(&mut s2);
+            assert!(
+                line2
+                    .starts_with("GET /geo-bucket/?list-type=2&max-keys=1&prefix=data%2F HTTP/1.1"),
+                "{line2}"
+            );
+            assert!(h2.contains_key("authorization"));
+            let list_xml = "<ListBucketResult><KeyCount>1</KeyCount></ListBucketResult>";
+            write!(
+                s2,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{list_xml}",
+                list_xml.len()
+            )
+            .unwrap();
+        });
+
+        let resolver: Arc<CredentialResolverFn> =
+            Arc::new(|_| Ok(test_creds("AKIAXML", "xml-secret", Some("xml-tok"), None)));
+
+        let buckets_resp =
+            tauri::async_runtime::block_on(execute_s3_signed_xml_request_with_resolver(
+                S3SignedXmlRequest {
+                    bucket: String::new(),
+                    key: String::new(),
+                    query: Vec::new(),
+                    region: Some("us-east-1".to_string()),
+                    endpoint: Some(format!("http://{addr}")),
+                    path_style: true,
+                    allow_private_endpoint: true,
+                    allow_ambient_custom_endpoint: true,
+                    source: "profile".to_string(),
+                    profile: Some("dev".to_string()),
+                    keys: None,
+                    role: None,
+                },
+                true,
+                Arc::clone(&resolver),
+            ))
+            .unwrap();
+        assert_eq!(buckets_resp.status, 200);
+        assert!(buckets_resp.body.contains("<Name>geo-bucket</Name>"));
+
+        let list_resp =
+            tauri::async_runtime::block_on(execute_s3_signed_xml_request_with_resolver(
+                S3SignedXmlRequest {
+                    bucket: "geo-bucket".to_string(),
+                    key: String::new(),
+                    query: vec![
+                        ("prefix".to_string(), "data/".to_string()),
+                        ("list-type".to_string(), "2".to_string()),
+                        ("max-keys".to_string(), "1".to_string()),
+                    ],
+                    region: Some("us-east-1".to_string()),
+                    endpoint: Some(format!("http://{addr}")),
+                    path_style: true,
+                    allow_private_endpoint: true,
+                    allow_ambient_custom_endpoint: true,
+                    source: "profile".to_string(),
+                    profile: Some("dev".to_string()),
+                    keys: None,
+                    role: None,
+                },
+                true,
+                resolver,
+            ))
+            .unwrap();
+        assert_eq!(list_resp.status, 200);
+        assert!(list_resp.body.contains("<KeyCount>1</KeyCount>"));
+
+        server.join().unwrap();
     }
 }

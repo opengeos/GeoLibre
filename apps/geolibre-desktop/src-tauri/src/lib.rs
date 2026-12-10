@@ -369,14 +369,13 @@ pub fn run() {
         // Must init after the fs plugin: it restores previously-granted fs
         // scope (e.g. Browser-panel pinned folders) so they survive a restart.
         //
-        // SECURITY / SCOPE NOTE (deliberate, maintainer-approved): this persists
-        // *every* dialog-granted fs scope for the life of the install, not just
-        // Browser-panel folder pins — "Open Vector File", "Open Raster", "Save
-        // Project As", etc. also extend fs scope to the picked path, and all of
-        // those now survive a restart. There is also no per-path "forget", so
-        // unpinning a folder in the Browser panel removes the UI pin but does
-        // not revoke its (persisted) read scope. Accepted for durable pins;
-        // revisit if a narrower per-source scope or a revoke path is wanted.
+        // Per-path revocation: unpinning a folder in the Browser panel calls
+        // `revoke_persisted_scope_path`, which records the path in
+        // `<app_data_dir>/revoked-scopes.json` and strips matching grants from
+        // `.persisted-scope` and `.persisted-scope-asset`. The startup
+        // `photo-scope-cleanup` plugin above also prunes revoked entries before
+        // `tauri_plugin_persisted_scope` restores scopes, and re-pinning clears
+        // the revocation entry via `unrevoke_persisted_scope_path`.
         .plugin(tauri_plugin_persisted_scope::init())
         .plugin(tauri_plugin_geolocation::init())
         .plugin(tauri_plugin_gnss_bluetooth::init())
@@ -481,12 +480,14 @@ pub fn run() {
             remote_download::write_file_to_folder,
             remote_download::take_cached_download,
             aws_credentials::aws_list_profiles,
-            aws_credentials::aws_resolve_credentials,
+            aws_credentials::aws_test_credentials,
             aws_credentials::aws_sso_login_start,
             aws_credentials::aws_sso_login_poll,
             s3_media_protocol::register_s3_media_object,
             s3_media_protocol::revoke_s3_media_object,
             s3_media_protocol::clear_s3_media_objects,
+            s3_media_protocol::s3_signed_xml_request,
+            s3_media_protocol::s3_probe_bucket_region,
             plugins_io::install_external_plugin_archive,
             plugins_io::list_installed_plugin_archives,
             plugins_io::uninstall_external_plugin_archive,
@@ -498,6 +499,8 @@ pub fn run() {
             plugins_io::read_external_plugin_asset,
             image_scope::pick_image_paths,
             image_scope::read_selected_image,
+            image_scope::revoke_persisted_scope_path,
+            image_scope::unrevoke_persisted_scope_path,
             deployment::read_admin_profile,
             deployment::read_deployment_policy,
             deployment::is_machine_deployment_policy,
@@ -506,6 +509,7 @@ pub fn run() {
             project_launch::take_pending_project_paths,
             native_document_copies::initialize_native_document_copies,
             local_files::allow_raster_asset,
+            local_files::check_local_paths_authorized,
             local_files::sandbox_hidden_drop_paths,
             local_files::read_local_file,
             local_files::write_local_geojson_file,

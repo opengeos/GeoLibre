@@ -126,9 +126,12 @@ async function fetchNativeTile(url: string, signal: AbortSignal): Promise<{ data
   // A transient 5xx or 429 is retried: MapLibre would not ask for the tile
   // again until the view changes.
   const bytes = await fetchTileWithRetry(
-    () => invoke<number[] | Uint8Array>("fetch_url_bytes", { url }),
+    () => invoke<ArrayBuffer | Uint8Array | number[]>("fetch_url_bytes", { url }),
     { signal },
   );
+  if (bytes instanceof ArrayBuffer) {
+    return { data: bytes };
+  }
   const array = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   return { data: array.slice().buffer };
 }
@@ -275,7 +278,7 @@ async function resolveShortXyzUrl(url: string, signal?: AbortSignal): Promise<Re
   // extent. Read the document first so desktop CORS fallback keeps TileJSON.
   const bytes = await fetchUrlBytes(url, { context: "XYZ TileJSON" });
   signal?.throwIfAborted();
-  const text = new TextDecoder().decode(new Uint8Array(bytes)).trim();
+  const text = new TextDecoder().decode(bytes).trim();
   if (text.startsWith("{") || text.startsWith("[") || text.startsWith('"') || isHttpUrl(text)) {
     // `fetch_url_bytes` follows redirects internally but returns only bytes, so
     // the document URL is unknowable here and `url` stands in for it. A TileJSON
