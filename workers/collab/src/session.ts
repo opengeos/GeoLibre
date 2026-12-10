@@ -42,6 +42,8 @@ import {
   timingSafeEqual,
   tooLargeErrorMessage,
   toWireParticipant,
+  WS_READY_STATE_OPEN,
+  type ReconcileSocketLike,
   type SessionDocumentStats,
   type SessionParticipant,
   CRDT_FEATURE,
@@ -640,7 +642,8 @@ export class CollabSession extends DurableObject<Env> {
       if (hostToken === undefined) {
         return new Response("Unknown session", { status: 404 });
       }
-      if (!this.sessionEngine().checkPeerCapacity(this.ctx.getWebSockets().length).ok) {
+      const engine = this.sessionEngine();
+      if (!engine.checkPeerCapacity(engine.countOpenSockets(this.ctx.getWebSockets())).ok) {
         return new Response("Session is full", { status: 503 });
       }
       const pair = new WebSocketPair();
@@ -787,7 +790,10 @@ export class CollabSession extends DurableObject<Env> {
         chatCount: parseStoredChat(chat).length,
         createdAt: effectiveCreatedAt,
         updatedAt: effectiveUpdatedAt,
-        expiresAt: this.ctx.getWebSockets().length > 0 ? null : (alarm ?? null),
+        expiresAt:
+          this.sessionEngine().countOpenSockets(this.ctx.getWebSockets()) > 0
+            ? null
+            : (alarm ?? null),
       });
       return new Response(JSON.stringify(stats), {
         status: 200,
@@ -926,80 +932,71 @@ export class CollabSession extends DurableObject<Env> {
     // happens there once — delegating here would double-broadcast.
   }
 
+  private toReconcileSockets(exclude?: WebSocket): ReconcileSocketLike[] {
+    const entries: ReconcileSocketLike[] = [];
+    for (const socket of this.ctx.getWebSockets()) {
+      if (socket === exclude) continue;
+      const raw = socket.deserializeAttachment() as RawSocketAttachment | null;
+      const joined = isJoinedAttachment(raw);
+      const unjoinedAt = isUnjoinedAttachment(raw) ? raw.unjoinedAt : null;
+      entries.push({
+        readyState: socket.readyState,
+        isJoined: joined,
+        unjoinedAt,
+        markUnjoined: (now: number) => {
+          socket.serializeAttachment({ unjoinedAt: now } satisfies UnjoinedSocketAttachment);
+        },
+        closeForTimeout: () => {
+          this.send(socket, {
+            type: "error",
+            code: "bad-message",
+            message: "Join timed out.",
+          });
+          try {
+            socket.close(4008, "Join timeout");
+          } catch {
+            // Already closing; ignore.
+          }
+        },
+      });
+    }
+    return entries;
+  }
+
   async alarm(): Promise<void> {
-    const sockets = this.ctx.getWebSockets();
-    // Only reclaim if still empty; a rejoin between scheduling and firing leaves
-    // live sockets we must not orphan.
-    if (sockets.length === 0) {
+    const action = this.sessionEngine().reconcileAlarm(
+      this.toReconcileSockets(),
+      Date.now(),
+      EMPTY_SESSION_TTL_MS,
+    );
+    if (action.kind === "delete-session") {
       await this.ctx.storage.deleteAll();
       this.relayDoc = null;
       this.lastLogged.clear();
       this.rev = 0;
       return;
     }
-
-    const now = Date.now();
-    const engine = this.sessionEngine();
-    const closed = new Set<WebSocket>();
-    for (const socket of sockets) {
-      const raw = socket.deserializeAttachment() as RawSocketAttachment | null;
-      if (isUnjoinedAttachment(raw) && engine.isPreJoinExpired(raw.unjoinedAt, now)) {
-        closed.add(socket);
-        this.send(socket, {
-          type: "error",
-          code: "bad-message",
-          message: "Join timed out.",
-        });
-        try {
-          socket.close(4008, "Join timeout");
-        } catch {
-          // Already closing; ignore.
-        }
-      }
-    }
-
-    const remaining = sockets.filter((socket) => !closed.has(socket));
-    if (remaining.length === 0) {
-      // Closing the last unjoined socket leaves the session empty; arm the
-      // normal idle TTL instead of wiping the session immediately.
-      await this.ctx.storage.setAlarm(now + EMPTY_SESSION_TTL_MS);
-      return;
-    }
-
-    const unjoinedTimestamps: number[] = [];
-    for (const socket of remaining) {
-      const raw = socket.deserializeAttachment() as RawSocketAttachment | null;
-      if (isUnjoinedAttachment(raw)) {
-        unjoinedTimestamps.push(raw.unjoinedAt);
-      }
-    }
-    const nextDeadline = engine.nextPreJoinDeadline(unjoinedTimestamps);
-    if (nextDeadline !== null) {
-      await this.ctx.storage.setAlarm(nextDeadline);
+    if (action.kind === "set-alarm") {
+      await this.ctx.storage.setAlarm(action.at);
+    } else {
+      await this.ctx.storage.deleteAlarm();
     }
   }
 
   /**
-   * Reconcile the Durable Object alarm with the active sockets: arm the
-   * empty-session TTL when no sockets remain, arm the earliest pre-join
-   * deadline when unjoined sockets exist, or clear the alarm otherwise.
+   * Reconcile the Durable Object alarm with the active OPEN sockets: arm the
+   * empty-session TTL when no OPEN sockets remain, backfill legacy null
+   * attachments as unjoined and arm the earliest pre-join deadline when
+   * unjoined sockets exist, or clear the alarm otherwise.
    */
   private async syncAlarm(exclude?: WebSocket): Promise<void> {
-    const remaining = this.ctx.getWebSockets().filter((socket) => socket !== exclude);
-    if (remaining.length === 0) {
-      await this.ctx.storage.setAlarm(Date.now() + EMPTY_SESSION_TTL_MS);
-      return;
-    }
-    const unjoinedTimestamps: number[] = [];
-    for (const socket of remaining) {
-      const raw = socket.deserializeAttachment() as RawSocketAttachment | null;
-      if (isUnjoinedAttachment(raw)) {
-        unjoinedTimestamps.push(raw.unjoinedAt);
-      }
-    }
-    const nextDeadline = this.sessionEngine().nextPreJoinDeadline(unjoinedTimestamps);
-    if (nextDeadline !== null) {
-      await this.ctx.storage.setAlarm(nextDeadline);
+    const action = this.sessionEngine().computeSyncAlarm(
+      this.toReconcileSockets(exclude),
+      Date.now(),
+      EMPTY_SESSION_TTL_MS,
+    );
+    if (action.kind === "set-alarm") {
+      await this.ctx.storage.setAlarm(action.at);
     } else {
       await this.ctx.storage.deleteAlarm();
     }
@@ -1008,13 +1005,15 @@ export class CollabSession extends DurableObject<Env> {
   // -- handlers ---------------------------------------------------------------
 
   /**
-   * Count sockets currently holding a joined or in-flight joining slot so
+   * Count OPEN sockets currently holding a joined or in-flight joining slot so
    * concurrent `handleJoin` calls cannot exceed `MAX_PEERS_PER_SESSION` across
-   * async storage or identity verification awaits.
+   * async storage or identity verification awaits, while lingering CLOSING
+   * sockets do not block new joins.
    */
   private countActiveOrJoiningPeers(): number {
     let count = 0;
     for (const socket of this.ctx.getWebSockets()) {
+      if (socket.readyState !== WS_READY_STATE_OPEN) continue;
       const raw = socket.deserializeAttachment() as RawSocketAttachment | null;
       if (isJoinedAttachment(raw) || this.joiningSockets.has(socket)) {
         count += 1;

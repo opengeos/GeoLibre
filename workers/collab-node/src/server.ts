@@ -517,7 +517,10 @@ export function createRelay(options: RelayOptions = {}): {
             return store.getInvites(id).find((i) => i.token === token) ?? null;
           },
           getDurableOverride: (key) => store.getDurableOverride(id, key),
-          isStillConnected: () => session.peers.has(peer) && !peer.overflowClosed,
+          isStillConnected: () =>
+            session.peers.has(peer) &&
+            !peer.overflowClosed &&
+            peer.socket.readyState === WebSocket.OPEN,
         });
       } finally {
         peer.joining = false;

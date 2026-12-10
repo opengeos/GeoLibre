@@ -27,6 +27,24 @@ export type FrameParseResult =
 
 export type CapacityCheckResult = { ok: true } | { ok: false; error: ErrorMessage };
 
+/** Standard WebSocket OPEN readyState value shared across Workers and Node. */
+export const WS_READY_STATE_OPEN = 1;
+
+export interface ReconcileSocketLike {
+  readonly readyState: number;
+  readonly isJoined: boolean;
+  readonly unjoinedAt: number | null;
+  markUnjoined(now: number): void;
+  closeForTimeout(): void;
+}
+
+export type AlarmAction =
+  | { kind: "delete-session" }
+  | { kind: "set-alarm"; at: number }
+  | { kind: "clear-alarm" };
+
+export type SyncAlarmAction = { kind: "set-alarm"; at: number } | { kind: "clear-alarm" };
+
 /**
  * Shared protocol-bounds helper used by both the Cloudflare Durable Object
  * and Node collaboration relays so frame limits, pre-join deadlines, peer
@@ -143,5 +161,94 @@ export class SessionEngine {
     if (currentPendingFrames >= maxPendingFrames) return false;
     if (currentPendingBytes + nextFrameBytes > this.maxPendingFrameBytes) return false;
     return true;
+  }
+
+  /** Count sockets whose readyState is OPEN (excluding CLOSING/CLOSED sockets). */
+  countOpenSockets(sockets: Iterable<{ readonly readyState: number }>): number {
+    let count = 0;
+    for (const socket of sockets) {
+      if (socket.readyState === WS_READY_STATE_OPEN) count += 1;
+    }
+    return count;
+  }
+
+  /**
+   * Reconcile Durable Object sockets when an alarm fires:
+   * - Reclaim the session when no OPEN sockets remain (ignoring lingering CLOSING sockets).
+   * - Backfill `unjoinedAt` on legacy null-attachment OPEN sockets so they expire normally.
+   * - Close expired unjoined OPEN sockets and arm either the next pre-join deadline
+   *   or the empty-session TTL when closing them leaves zero OPEN sockets.
+   */
+  reconcileAlarm(
+    sockets: readonly ReconcileSocketLike[],
+    now: number,
+    emptySessionTtlMs: number,
+  ): AlarmAction {
+    const openSockets = sockets.filter((socket) => socket.readyState === WS_READY_STATE_OPEN);
+    if (openSockets.length === 0) {
+      return { kind: "delete-session" };
+    }
+
+    let remainingOpen = 0;
+    const unjoinedTimestamps: number[] = [];
+    for (const socket of openSockets) {
+      if (socket.isJoined) {
+        remainingOpen += 1;
+        continue;
+      }
+      if (socket.unjoinedAt === null) {
+        socket.markUnjoined(now);
+        remainingOpen += 1;
+        unjoinedTimestamps.push(now);
+        continue;
+      }
+      if (this.isPreJoinExpired(socket.unjoinedAt, now)) {
+        socket.closeForTimeout();
+        continue;
+      }
+      remainingOpen += 1;
+      unjoinedTimestamps.push(socket.unjoinedAt);
+    }
+
+    if (remainingOpen === 0) {
+      return { kind: "set-alarm", at: now + emptySessionTtlMs };
+    }
+    const nextDeadline = this.nextPreJoinDeadline(unjoinedTimestamps);
+    if (nextDeadline !== null) {
+      return { kind: "set-alarm", at: nextDeadline };
+    }
+    return { kind: "clear-alarm" };
+  }
+
+  /**
+   * Compute the desired Durable Object alarm state after a socket accept, join,
+   * or close, ignoring non-OPEN sockets and backfilling legacy null attachments.
+   */
+  computeSyncAlarm(
+    sockets: readonly ReconcileSocketLike[],
+    now: number,
+    emptySessionTtlMs: number,
+  ): SyncAlarmAction {
+    const openSockets = sockets.filter((socket) => socket.readyState === WS_READY_STATE_OPEN);
+    if (openSockets.length === 0) {
+      return { kind: "set-alarm", at: now + emptySessionTtlMs };
+    }
+
+    const unjoinedTimestamps: number[] = [];
+    for (const socket of openSockets) {
+      if (socket.isJoined) continue;
+      if (socket.unjoinedAt === null) {
+        socket.markUnjoined(now);
+        unjoinedTimestamps.push(now);
+      } else {
+        unjoinedTimestamps.push(socket.unjoinedAt);
+      }
+    }
+
+    const nextDeadline = this.nextPreJoinDeadline(unjoinedTimestamps);
+    if (nextDeadline !== null) {
+      return { kind: "set-alarm", at: nextDeadline };
+    }
+    return { kind: "clear-alarm" };
   }
 }

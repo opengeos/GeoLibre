@@ -216,6 +216,12 @@ def test_csrf_sec_fetch_site_guard_in_nginx_and_ai_proxy(tmp_path: Path) -> None
     assert '    "same-origin" 0;' in nginx_text
     assert '    "none" 0;' in nginx_text
     assert "if ($geolibre_csrf_blocked = 1)" in nginx_text
+    # nginx forbids `default_type` inside `if` blocks; keep it at location level.
+    assert not re.search(
+        r"if\s*\(\$geolibre_csrf_blocked\s*=\s*1\)\s*\{[^}]*default_type",
+        nginx_text,
+        flags=re.DOTALL,
+    )
 
     ai_script = _extract_entrypoint_python_block("/etc/nginx/geolibre-ai-proxy.conf")
     out_file = tmp_path / "geolibre-ai-proxy.conf"
@@ -234,8 +240,14 @@ def test_csrf_sec_fetch_site_guard_in_nginx_and_ai_proxy(tmp_path: Path) -> None
     )
     assert proc.returncode == 0, proc.stderr
     ai_conf = out_file.read_text(encoding="utf-8")
+    assert "default_type application/json;" in ai_conf
     assert "if ($geolibre_csrf_blocked = 1)" in ai_conf
     assert 'return 403 \'{"detail":"Cross-site request blocked"}\';' in ai_conf
+    assert not re.search(
+        r"if\s*\(\$geolibre_csrf_blocked\s*=\s*1\)\s*\{[^}]*default_type",
+        ai_conf,
+        flags=re.DOTALL,
+    )
     assert "set_real_ip_from" not in ai_conf
 
     for bad_host in ("https://0x7f.1", "https://0x7f.0x1", "https://127.1", "https://2130706433"):

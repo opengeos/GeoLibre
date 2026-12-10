@@ -210,8 +210,13 @@ describe("AI proxy request.signal cancellation on metered routes", () => {
           Origin: "https://geolibre.app",
           "X-GeoLibre-Instance-Token": "test-instance-token",
         },
-        body: JSON.stringify(route.body),
+        body: new TextEncoder().encode(JSON.stringify(route.body)),
       });
+      assert.equal(
+        missingType.headers.get("Content-Type"),
+        null,
+        `expected omitted Content-Type on ${route.path}`,
+      );
       const resMissing = await aiProxyWorker.fetch(missingType, createEnv());
       assert.equal(resMissing.status, 415, `expected 415 without Content-Type on ${route.path}`);
       assert.equal(resMissing.headers.get("Access-Control-Allow-Origin"), "https://geolibre.app");

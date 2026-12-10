@@ -165,8 +165,8 @@ normalized_upstream = f"https://{host_header}"
 token = os.environ["GEOLIBRE_AI_PROXY_TOKEN"]
 config = f"""
 location ^~ /ai/ {{
+    default_type application/json;
     if ($geolibre_csrf_blocked = 1) {{
-        default_type application/json;
         return 403 \x27{{"detail":"Cross-site request blocked"}}\x27;
     }}
     client_max_body_size 10m;

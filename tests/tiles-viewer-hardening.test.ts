@@ -24,10 +24,12 @@ import {
   DEFAULT_COALESCE_BODY_TIMEOUT_MS,
   inFlightCoalesceBytes,
   inFlightCoalesceCount,
+  MAX_IN_FLIGHT_BUFFER_BYTES,
   releaseInFlightBytes,
   responseSnapshot,
   tryReserveInFlightBytes,
 } from "../workers/tiles/src/routes/coalesce";
+import { FIRMS_STREAM_TIMEOUT_MS } from "../workers/tiles/src/routes/live-feeds";
 import { readResponseBytesWithLimit } from "../workers/tiles/src/routes/shared";
 import { OVERPASS_UPSTREAM_TIMEOUT_MS } from "../workers/tiles/src/routes/overpass";
 import { clearPmtilesLatestCache } from "../workers/tiles/src/routes/pmtiles";
@@ -1285,5 +1287,92 @@ describe("tiles singleflight request coalescing", () => {
     assert.equal(cachedRes.status, 200);
     assert.equal(fetches, 1);
     assert.equal((await cachedRes.text()).length, text.length);
+  });
+
+  it("enforces a deadline on stalled FIRMS header probes and bypassed streams when budget is full", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    // Fill the isolate buffer budget so coalesceStreamedResponse takes the
+    // upfront bypass path (calling producer(undefined)).
+    assert.equal(tryReserveInFlightBytes(MAX_IN_FLIGHT_BUFFER_BYTES), true);
+    try {
+      // 1. Stalled header-probe read returns 502 at FIRMS_STREAM_TIMEOUT_MS.
+      let probeStarted!: () => void;
+      const probeReading = new Promise<void>((resolve) => {
+        probeStarted = resolve;
+      });
+      let probeCancelled = false;
+      globalThis.fetch = (async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull() {
+              probeStarted();
+              return new Promise(() => {});
+            },
+            cancel() {
+              probeCancelled = true;
+            },
+          }),
+          { status: 200 },
+        )) as typeof fetch;
+
+      const probePending = tilesWorker.fetch(
+        new Request("https://tiles.geolibre.app/firms/viirs/noaa-20", {
+          headers: { origin: "http://localhost:5173" },
+        }),
+        {},
+        {} as ExecutionContext,
+      );
+      await probeReading;
+      t.mock.timers.tick(FIRMS_STREAM_TIMEOUT_MS);
+      const probeRes = await probePending;
+      assert.equal(probeRes.status, 502);
+      assert.equal(probeCancelled, true);
+
+      // 2. Stalled mid-body stream after valid CSV header errors cleanly at FIRMS_STREAM_TIMEOUT_MS.
+      let bodyStalled!: () => void;
+      const bodyWaiting = new Promise<void>((resolve) => {
+        bodyStalled = resolve;
+      });
+      let bodyCancelled = false;
+      let chunkIndex = 0;
+      const validHead = new TextEncoder().encode(
+        "latitude,longitude,frp\n" + "1,2,3\n".repeat(60),
+      );
+      globalThis.fetch = (async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (chunkIndex === 0) {
+                chunkIndex += 1;
+                controller.enqueue(validHead);
+                return;
+              }
+              bodyStalled();
+              return new Promise(() => {});
+            },
+            cancel() {
+              bodyCancelled = true;
+            },
+          }),
+          { status: 200 },
+        )) as typeof fetch;
+
+      const streamRes = await tilesWorker.fetch(
+        new Request("https://tiles.geolibre.app/firms/viirs/noaa-21", {
+          headers: { origin: "http://localhost:5173" },
+        }),
+        {},
+        {} as ExecutionContext,
+      );
+      assert.equal(streamRes.status, 200);
+      const readAll = streamRes.text();
+      await bodyWaiting;
+      t.mock.timers.tick(FIRMS_STREAM_TIMEOUT_MS);
+      await assert.rejects(() => readAll, /FIRMS feed timed out/i);
+      assert.equal(bodyCancelled, true);
+    } finally {
+      releaseInFlightBytes(MAX_IN_FLIGHT_BUFFER_BYTES);
+    }
+    assert.equal(inFlightCoalesceBytes(), 0);
   });
 });
