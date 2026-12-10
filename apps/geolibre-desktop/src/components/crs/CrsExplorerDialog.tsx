@@ -10,7 +10,7 @@ import {
   Input,
 } from "@geolibre/ui";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Search, Star } from "lucide-react";
+import { ChevronRight, Search, Star } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { useCrsLists } from "../../hooks/useCrsLists";
@@ -27,12 +27,15 @@ import {
   type CrsRegistry,
   type CrsRegistryKind,
 } from "../../lib/crs-registry";
+import { browsePathOf, buildBrowseRows } from "../../lib/crs-browse";
 import { coverageIsDrawable } from "../../lib/crs-coverage";
 import { CrsCoverageMap } from "./CrsCoverageMap";
 
 /** Row height of the list, in px: fixed so the long list can be windowed. */
 const ROW_HEIGHT = 44;
-/** Above this many records the list is windowed; a shorter one is drawn whole. */
+/** Row height of a group heading in the browse tree, in px. */
+const HEADER_HEIGHT = 32;
+/** Above this many rows the list is windowed; a shorter one is drawn whole. */
 const VIRTUALIZE_ABOVE = 100;
 
 export interface CrsExplorerDialogProps {
@@ -54,12 +57,15 @@ export interface CrsExplorerDialogProps {
   onCloseAutoFocus?: (event: Event) => void;
 }
 
+/** A row of the plain result list, shaped like the tree's system rows. */
+type ResultRow = { type: "record"; key: string; record: CrsRecord };
 type KindFilter = "all" | CrsRegistryKind;
 type AuthorityFilter = "all" | CrsAuthority;
 
 /**
  * The window for finding a coordinate reference system: search by name, code,
- * projection method or place, filters, a details sheet, favorites and recents.
+ * projection method or place, a tree to browse while nothing is searched,
+ * filters, a details sheet, favorites and recents.
  *
  * It applies its own choice (`onSelect`) and closes. `CrsExplorerButton` renders it only while
  * open, so it unmounts with its field.
@@ -68,7 +74,7 @@ type AuthorityFilter = "all" | CrsAuthority;
  */
 export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
   const { open, onOpenChange, title, initialValue, constraint, mapCenter, onSelect } = props;
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const listId = useId();
   const [loaded, setLoaded] = useState<CrsRegistry | null>(() => getLoadedCrsRegistry());
   const [loadError, setLoadError] = useState(false);
@@ -83,6 +89,7 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
   const [onlyRecent, setOnlyRecent] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const listRef = useRef<HTMLDivElement>(null);
 
   // The registry is large, so it is imported the first time the window opens.
@@ -135,12 +142,14 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
     setCoversCenter(false);
     setActiveIndex(0);
     setSelectedId(null);
+    setExpanded(new Set());
   }, [open]);
   useEffect(() => {
     if (!open || !registry || !initialValue) return;
     const current = crsRecordFor(registry, initialValue);
     if (current && crsFieldAccepts(current, constraint)) {
       setSelectedId(current.id);
+      setExpanded(new Set(browsePathOf(current)));
       highlightSelected.current = true;
     }
     // Only the first load per opening: later edits of the field must not move the selection.
@@ -187,27 +196,44 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
     mapCenter,
   ]);
 
+  // With nothing searched or narrowed to a list, 7,000 rows are no help: show the tree.
+  const rows = useMemo(
+    () =>
+      browsing
+        ? buildBrowseRows(records, expanded, {
+            byType: t("crsExplorer.tree.byType"),
+            byPlace: t("crsExplorer.tree.byPlace"),
+            geographic: t("crsExplorer.kind.geographic"),
+            projected: t("crsExplorer.kind.projected"),
+            noMethod: t("crsExplorer.tree.noMethod"),
+          })
+        : records.map((record): ResultRow => ({ type: "record", key: record.id, record })),
+    [browsing, records, expanded, t],
+  );
+
   useEffect(() => {
     if (!highlightSelected.current || !selectedId) return;
-    const index = records.findIndex((record) => record.id === selectedId);
+    const index = rows.findIndex((row) => row.type === "record" && row.record.id === selectedId);
     if (index >= 0) setActiveIndex(index);
     highlightSelected.current = false;
-  }, [records, selectedId]);
+  }, [rows, selectedId]);
 
-  const safeActive = Math.min(activeIndex, Math.max(records.length - 1, 0));
+  const safeActive = Math.min(activeIndex, Math.max(rows.length - 1, 0));
   const selected = registry && selectedId ? (registry.byId.get(selectedId) ?? null) : null;
-  const virtualized = records.length > VIRTUALIZE_ABOVE;
+  const virtualized = rows.length > VIRTUALIZE_ABOVE;
   const virtualizer = useVirtualizer({
-    count: virtualized ? records.length : 0,
+    count: virtualized ? rows.length : 0,
     getScrollElement: () => listRef.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: (index) => (rows[index]?.type === "header" ? HEADER_HEIGHT : ROW_HEIGHT),
+    // Sizes are cached per row, not per position, since opening a node shifts the rows.
+    getItemKey: (index) => rows[index]?.key ?? index,
     overscan: 8,
   });
 
   // Keep the keyboard highlight in view: focus stays in the search box, so the
   // list never scrolls to it on its own.
   useEffect(() => {
-    if (records.length === 0) return;
+    if (rows.length === 0) return;
     if (virtualized) virtualizer.scrollToIndex(safeActive, { align: "auto" });
     else
       document
@@ -215,7 +241,7 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
         ?.scrollIntoView?.({ block: "nearest" });
     // The virtualizer object is stable enough; the index is what moves.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [safeActive, virtualized, records.length]);
+  }, [safeActive, virtualized, rows.length]);
 
   // The proj4 definition of the selected EPSG system, from the tables the app already bundles.
   const [definition, setDefinition] = useState<string | null>(null);
@@ -248,33 +274,117 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
     else setSelectedId(record.id);
   };
 
+  const toggleNode = (key: string) =>
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+
+  // Left and right open, close and step through the tree, as the tree pattern does. Only
+  // in an empty search box, where they have no text to move through.
+  const onTreeArrow = (event: React.KeyboardEvent<HTMLInputElement>): boolean => {
+    if (!browsing || query !== "") return false;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+    const rtl = i18n.dir() === "rtl";
+    const openKey = rtl ? "ArrowLeft" : "ArrowRight";
+    const closeKey = rtl ? "ArrowRight" : "ArrowLeft";
+    const row = rows[safeActive];
+    if (!row || !("level" in row) || (event.key !== openKey && event.key !== closeKey)) {
+      return false;
+    }
+    event.preventDefault();
+    if (event.key === openKey) {
+      if (row.type !== "header") return true;
+      if (!row.expanded) toggleNode(row.key);
+      else setActiveIndex(safeActive + 1);
+    } else if (row.type === "header" && row.expanded) {
+      toggleNode(row.key);
+    } else {
+      for (let index = safeActive - 1; index >= 0; index--) {
+        const above = rows[index];
+        if ("level" in above && above.level < row.level) {
+          setActiveIndex(index);
+          break;
+        }
+      }
+    }
+    return true;
+  };
+
   const onSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     // Enter that confirms an input-method candidate is not a command. WebKit reports it with
     // keyCode 229 and isComposing already false.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (onTreeArrow(event)) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex(Math.min(safeActive + 1, Math.max(records.length - 1, 0)));
+      setActiveIndex(Math.min(safeActive + 1, Math.max(rows.length - 1, 0)));
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       setActiveIndex(Math.max(safeActive - 1, 0));
     } else if (event.key === "Enter") {
       event.preventDefault();
+      const row = rows[safeActive];
+      if (row?.type === "header") {
+        toggleNode(row.key);
+        return;
+      }
       const direct = registry ? crsRecordFor(registry, query) : undefined;
-      const step = crsEnterStep(direct, records, records[safeActive]);
+      const step = crsEnterStep(direct, records, row?.record);
       if (step.action === "apply") apply(step.record);
       else if (step.action === "activate") activate(step.record);
     }
   };
 
-  const renderRow = (record: CrsRecord, index: number, style?: React.CSSProperties) => {
+  const renderRow = (
+    row: (typeof rows)[number],
+    index: number,
+    style?: React.CSSProperties,
+  ): ReactElement => {
     const isActive = index === safeActive;
     const id = `${listId}-row-${index}`;
+    const indent =
+      "level" in row ? { paddingInlineStart: `${0.25 + (row.level - 1) * 0.9}rem` } : undefined;
+    if (row.type === "header") {
+      return (
+        <div
+          key={row.key}
+          id={id}
+          role="treeitem"
+          aria-level={row.level}
+          aria-posinset={row.position}
+          aria-setsize={row.size}
+          aria-expanded={row.expanded}
+          tabIndex={-1}
+          style={{ height: HEADER_HEIGHT, ...style, ...indent }}
+          className={cn(
+            "flex cursor-pointer items-center gap-1 pe-2 text-xs font-medium hover:bg-accent/60",
+            isActive && "bg-accent",
+            style && "absolute inset-x-0 top-0",
+          )}
+          // A click must not take focus from the search box, which owns the keys.
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            setActiveIndex(index);
+            toggleNode(row.key);
+          }}
+        >
+          <ChevronRight
+            className={cn("h-3.5 w-3.5 shrink-0", row.expanded ? "rotate-90" : "rtl:-scale-x-100")}
+            aria-hidden="true"
+          />
+          <span className="truncate">{row.label}</span>
+          <span className="shrink-0 tabular-nums text-muted-foreground">{row.count}</span>
+        </div>
+      );
+    }
+    const { record } = row;
     const starred = favorites.includes(record.id);
     return (
       <div
-        key={record.id}
-        style={style}
+        key={row.key}
+        style={{ ...style, ...indent }}
         className={cn(
           "flex items-center gap-1 pe-2",
           isActive && "bg-accent",
@@ -282,14 +392,18 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
           style && "absolute inset-x-0 top-0",
         )}
       >
+        {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- the role is
+            "treeitem" or "option", both interactive; the rule cannot read the ternary. */}
         <div
           id={id}
-          role="option"
+          role={browsing ? "treeitem" : "option"}
           aria-selected={selectedId === record.id}
-          aria-setsize={records.length}
-          aria-posinset={index + 1}
+          aria-level={"level" in row ? row.level : undefined}
+          aria-setsize={"size" in row ? row.size : records.length}
+          aria-posinset={"position" in row ? row.position : index + 1}
           tabIndex={-1}
           className="min-w-0 flex-1 cursor-pointer py-1 text-start text-xs hover:bg-accent/60"
+          onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             setActiveIndex(index);
             setSelectedId(record.id);
@@ -365,10 +479,9 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
                 type="text"
                 role="combobox"
                 aria-expanded
-                aria-controls={records.length > 0 ? listId : undefined}
-                aria-activedescendant={
-                  records.length > 0 ? `${listId}-row-${safeActive}` : undefined
-                }
+                aria-haspopup={browsing ? "tree" : "listbox"}
+                aria-controls={rows.length > 0 ? listId : undefined}
+                aria-activedescendant={rows.length > 0 ? `${listId}-row-${safeActive}` : undefined}
                 aria-label={t("crsExplorer.searchLabel")}
                 placeholder={t("crsExplorer.searchPlaceholder")}
                 className="ps-8"
@@ -445,21 +558,21 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
               <div
                 ref={listRef}
                 id={listId}
-                role="listbox"
+                role={browsing ? "tree" : "listbox"}
                 aria-label={t("crsExplorer.listLabel")}
                 className="relative h-[min(24rem,45dvh)] overflow-y-auto rounded-md border"
               >
                 {virtualized ? (
                   <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
                     {virtualizer.getVirtualItems().map((item) =>
-                      renderRow(records[item.index], item.index, {
+                      renderRow(rows[item.index], item.index, {
                         height: item.size,
                         transform: `translateY(${item.start}px)`,
                       }),
                     )}
                   </div>
                 ) : (
-                  records.map((row, index) => renderRow(row, index))
+                  rows.map((row, index) => renderRow(row, index))
                 )}
               </div>
             )}

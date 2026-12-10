@@ -58,6 +58,9 @@ function renderDialog(overrides: Record<string, unknown> = {}) {
 const search = () => screen.getByRole("combobox", { name: "Search coordinate systems" });
 const type = (value: string) => fireEvent.change(search(), { target: { value } });
 const optionNames = () => screen.queryAllByRole("option").map((o) => o.textContent ?? "");
+const nodeNames = () => screen.queryAllByRole("treeitem").map((o) => o.textContent ?? "");
+const activeRow = () =>
+  document.getElementById(search().getAttribute("aria-activedescendant") ?? "")?.textContent ?? "";
 
 describe("CrsExplorerDialog", () => {
   it("names exactly what the choice assigns", () => {
@@ -65,10 +68,61 @@ describe("CrsExplorerDialog", () => {
     assert.ok(screen.getByText("Coordinate system of the measured grid"));
   });
 
-  it("lists every system when nothing is typed", () => {
+  it("shows the tree when nothing is typed, and the list once something is", () => {
     renderDialog();
-    assert.equal(optionNames().length, 5);
+    assert.ok(screen.getByRole("tree"));
+    assert.deepEqual(nodeNames(), ["By type5", "By place5"]);
     assert.ok(screen.getByText("5 systems"));
+    type("w");
+    assert.equal(screen.queryByRole("tree"), null);
+    assert.ok(screen.getByRole("listbox"));
+  });
+
+  it("opens a branch by click and by the arrow keys, and closes it again", () => {
+    renderDialog();
+    const key = (name: string) => fireEvent.keyDown(search(), { key: name });
+    fireEvent.click(screen.getByRole("treeitem", { name: /By type/ }));
+    assert.deepEqual(nodeNames(), ["By type5", "Geographic1", "Projected4", "By place5"]);
+    // Down to Geographic, right opens it, right again steps into it.
+    key("ArrowDown");
+    key("ArrowRight");
+    key("ArrowRight");
+    assert.match(activeRow(), /EPSG:4326/);
+    // Left goes up to the group, then closes it.
+    key("ArrowLeft");
+    assert.match(activeRow(), /^Geographic/);
+    key("ArrowLeft");
+    assert.equal(nodeNames().length, 4);
+    assert.equal(screen.queryByRole("treeitem", { name: /EPSG:4326/ }), null);
+  });
+
+  it("opens a group with Enter and applies a system with a second Enter", () => {
+    const { chosen } = renderDialog();
+    const key = (name: string) => fireEvent.keyDown(search(), { key: name });
+    key("Enter");
+    key("ArrowDown");
+    key("Enter");
+    key("ArrowDown");
+    key("Enter");
+    assert.equal(chosen.length, 0);
+    key("Enter");
+    assert.deepEqual(
+      chosen.map((record) => record.id),
+      ["EPSG:4326"],
+    );
+  });
+
+  it("opens the tree down to the system the field already holds", () => {
+    renderDialog({ initialValue: "EPSG:3116" });
+    const held = screen.getByRole("treeitem", { name: /EPSG:3116/ });
+    assert.equal(held.getAttribute("aria-selected"), "true");
+    assert.equal(search().getAttribute("aria-activedescendant"), held.id);
+  });
+
+  it("offers no geographic branch to a field that takes only projected systems", () => {
+    renderDialog({ constraint: { kinds: ["projected"] } });
+    fireEvent.click(screen.getByRole("treeitem", { name: /By type/ }));
+    assert.deepEqual(nodeNames(), ["By type4", "Projected4", "By place4"]);
   });
 
   it("searches by a word from the area of use and ranks a name hit first", () => {
@@ -285,6 +339,7 @@ describe("CrsExplorerDialog", () => {
 
   it("tells a screen reader the size of the whole list", () => {
     renderDialog();
+    type("w");
     const options = screen.getAllByRole("option");
     assert.equal(options[1].getAttribute("aria-posinset"), "2");
     assert.equal(options[1].getAttribute("aria-setsize"), String(options.length));
