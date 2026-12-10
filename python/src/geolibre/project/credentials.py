@@ -132,13 +132,15 @@ def _redact_url(value: str) -> str:
     )
 
 
-def _is_coordinate_tree(value: Any) -> bool:
+def _is_coordinate_tree(value: Any, _depth: int = 0) -> bool:
     """Return True if *value* is a nested list of finite/numeric GeoJSON coordinates."""
+    if _depth > 8:
+        return False
     if isinstance(value, bool):
         return False
     if isinstance(value, (int, float)):
         return True
-    return isinstance(value, list) and all(_is_coordinate_tree(item) for item in value)
+    return isinstance(value, list) and all(_is_coordinate_tree(item, _depth + 1) for item in value)
 
 
 def _redact_config(value: Any, depth: int = 0) -> Any:
@@ -297,7 +299,7 @@ def redact_layer(layer: dict[str, Any]) -> dict[str, Any]:
 def _redact_model_graph(graph: dict[str, Any]) -> None:
     """Scrub credentials from every node's ``parameters`` in a detached model graph."""
     nodes = graph.get("nodes")
-    if not isinstance(nodes, list):
+    if not isinstance(nodes, (list, tuple)):
         return
     for node in nodes:
         if not isinstance(node, dict):
@@ -313,7 +315,7 @@ def redact_model(model: dict[str, Any]) -> dict[str, Any]:
     """Return a detached copy of one Model Builder record with parameters scrubbed."""
     safe = copy.deepcopy(model)
     steps = safe.get("steps")
-    if isinstance(steps, list):
+    if isinstance(steps, (list, tuple)):
         for step in steps:
             if isinstance(step, dict) and "parameters" in step:
                 step["parameters"] = _redact_config(step["parameters"])
