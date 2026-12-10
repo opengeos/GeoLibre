@@ -3,13 +3,17 @@ import centroid from "@turf/centroid";
 import { featureCollection, polygon as turfPolygon } from "@turf/helpers";
 import type { Feature, FeatureCollection, Geometry, MultiPolygon, Polygon } from "geojson";
 import {
-  centralAngle,
   geodesicDistance,
   geodesicRadiusBounds,
   isLonLat,
   latLonBoxArea,
   withinGeodesicDistance,
 } from "@geolibre/core/geodesic";
+import {
+  UnitSphereKdTree,
+  centralAngleToChordSq,
+  chordSqToCentralAngle,
+} from "./spatial-index";
 import {
   computeGeoArrowBBox,
   getActiveEllipsoid,
@@ -284,11 +288,11 @@ function collectNumericSampleFromSource(
  * Neighbor index lists for a set of points (excludes self), by geodesic
  * distance on the active body's ellipsoid.
  *
- * The geodesic costs about twenty haversines, so each pair is first bounded
- * from its central angle ({@link geodesicRadiusBounds}) and the geodesic is
- * computed only where the bounds cannot decide. The result is the same as
- * measuring every pair. The positions must pass `isLonLat`, as those from
- * `featureCoords` do, so that every distance and bound is finite.
+ * Uses a 3D unit-sphere KD-tree ({@link UnitSphereKdTree}) combined with
+ * central-angle ellipsoid bounds ({@link geodesicRadiusBounds}) to prune
+ * distant pairs before measuring exact ellipsoidal distances, preserving
+ * deterministic index-order tie-breaking. The positions must pass `isLonLat`,
+ * as those from `featureCoords` do, so every distance and bound is finite.
  */
 export function buildNeighbors(
   coords: [number, number][],
@@ -301,77 +305,91 @@ export function buildNeighbors(
   const bounds = geodesicRadiusBounds(ellipsoid);
   const { min, max } = bounds;
   const thresholdM = thresholdKm * 1000;
-  const angles = new Float64Array(n);
-  // The k smallest upper bounds of a row, kept sorted; one buffer for all rows.
   const kk = Math.max(0, Math.min(Math.trunc(k), n - 1));
   if (type === "knn" && kk === 0) {
     return Array.from({ length: n }, () => []);
   }
-  const smallest = new Float64Array(kk);
+  if (n <= 1) {
+    return Array.from({ length: n }, () => []);
+  }
+  const tree = new UnitSphereKdTree(coords);
+  const ANGLE_EPSILON = 1e-10;
+  const CHORD_SQ_EPSILON = 1e-12;
   const neighbors: number[][] = [];
-  for (let i = 0; i < n; i++) {
-    for (let j = 0; j < n; j++) angles[j] = j === i ? 0 : centralAngle(coords[i], coords[j]);
-    if (type === "distance") {
+
+  if (type === "distance") {
+    const maxAngle = thresholdM <= 0 ? 0 : thresholdM / min;
+    const maxChordSq =
+      maxAngle >= Math.PI
+        ? 4.0001
+        : centralAngleToChordSq(Math.min(Math.PI, maxAngle + ANGLE_EPSILON)) + CHORD_SQ_EPSILON;
+    for (let i = 0; i < n; i++) {
+      const candidateIndices = tree.withinChordSq(i, maxChordSq, i);
+      candidateIndices.sort((a, b) => a - b);
       const within: number[] = [];
-      for (let j = 0; j < n; j++) {
-        if (j === i) continue;
-        if (withinGeodesicDistance(coords[i], coords[j], thresholdM, ellipsoid, bounds, angles[j]))
+      for (const j of candidateIndices) {
+        if (withinGeodesicDistance(coords[i], coords[j], thresholdM, ellipsoid, bounds)) {
           within.push(j);
+        }
       }
       neighbors.push(within);
-      continue;
     }
-    // The k nearest are all within the k-th smallest upper bound, so only the
-    // points whose lower bound reaches it need their geodesic distance.
-    // An insertion into the k smallest is O(k), so a row costs O(n k), not a
-    // full sort of its n - 1 bounds.
-    let count = 0;
-    for (let j = 0; j < n; j++) {
-      if (j === i) continue;
-      const upper = angles[j] * max;
-      if (count === kk && upper >= smallest[kk - 1]) continue;
-      let at = count < kk ? count++ : kk - 1;
-      while (at > 0 && smallest[at - 1] > upper) {
-        smallest[at] = smallest[at - 1];
-        at--;
-      }
-      smallest[at] = upper;
-    }
-    const cutoff = smallest[kk - 1];
+    return neighbors;
+  }
+
+  for (let i = 0; i < n; i++) {
+    // The k-th smallest central angle gives an exact upper bound `cutoff` on
+    // the k-th smallest ellipsoidal distance. Every point that can belong to
+    // (or tie with) the true geodesic k-NN must have central angle <= cutoff / min.
+    const kthChordSq = tree.kthNearestChordSq(i, kk, i);
+    const kthAngle = chordSqToCentralAngle(kthChordSq);
+    const cutoff = kthAngle * max;
+    const maxAngle = cutoff / min;
+    const searchChordSq =
+      maxAngle >= Math.PI
+        ? 4.0001
+        : centralAngleToChordSq(Math.min(Math.PI, maxAngle + ANGLE_EPSILON)) + CHORD_SQ_EPSILON;
+    const candidateIndices = tree.withinChordSq(i, searchChordSq, i);
     const candidates: { j: number; d: number }[] = [];
-    for (let j = 0; j < n; j++) {
-      if (j === i || angles[j] * min > cutoff) continue;
+    for (const j of candidateIndices) {
       candidates.push({ j, d: geodesicDistance(coords[i], coords[j], ellipsoid) });
     }
-    // Stable sort, so ties keep index order as when every pair is measured.
-    candidates.sort((a, b) => a.d - b.d);
-    neighbors.push(candidates.slice(0, k).map((e) => e.j));
+    // Sort by exact ellipsoidal distance with deterministic index-order tie-breaking.
+    candidates.sort((a, b) => a.d - b.d || a.j - b.j);
+    neighbors.push(candidates.slice(0, kk).map((e) => e.j));
   }
   return neighbors;
 }
 
 /**
  * Mean geodesic distance in metres from each point to its nearest neighbor,
- * with the same central-angle bounds as {@link buildNeighbors}: a point is
- * measured only if its lower bound can beat the nearest upper bound and the
- * nearest distance found so far.
+ * accelerated by a 3D unit-sphere KD-tree with exact ellipsoidal verification.
  */
 export function meanNearestNeighborDistance(coords: [number, number][]): number {
   const n = coords.length;
+  if (n === 0) return NaN;
+  if (n === 1) return Infinity;
   const ellipsoid = getActiveEllipsoid();
   const { min, max } = geodesicRadiusBounds(ellipsoid);
-  const angles = new Float64Array(n);
+  const tree = new UnitSphereKdTree(coords);
+  const ANGLE_EPSILON = 1e-10;
+  const CHORD_SQ_EPSILON = 1e-12;
   let sum = 0;
   for (let i = 0; i < n; i++) {
-    let bestUpper = Infinity;
-    for (let j = 0; j < n; j++) {
-      if (j === i) continue;
-      angles[j] = centralAngle(coords[i], coords[j]);
-      if (angles[j] * max < bestUpper) bestUpper = angles[j] * max;
+    const nearestChordSq = tree.kthNearestChordSq(i, 1, i);
+    if (!Number.isFinite(nearestChordSq)) {
+      sum += Infinity;
+      continue;
     }
+    const bestUpper = chordSqToCentralAngle(nearestChordSq) * max;
+    const maxAngle = bestUpper / min;
+    const searchChordSq =
+      maxAngle >= Math.PI
+        ? 4.0001
+        : centralAngleToChordSq(Math.min(Math.PI, maxAngle + ANGLE_EPSILON)) + CHORD_SQ_EPSILON;
+    const candidateIndices = tree.withinChordSq(i, searchChordSq, i);
     let nearest = Infinity;
-    for (let j = 0; j < n; j++) {
-      if (j === i || angles[j] * min > Math.min(bestUpper, nearest)) continue;
+    for (const j of candidateIndices) {
       const d = geodesicDistance(coords[i], coords[j], ellipsoid);
       if (d < nearest) nearest = d;
     }

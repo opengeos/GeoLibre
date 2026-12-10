@@ -57,8 +57,16 @@ export function rasterTransferables(rasters: Iterable<RasterData | undefined>): 
  * @returns The buffers to transfer.
  */
 export function requestTransferables(request: RasterToolWorkerRequest): ArrayBuffer[] {
-  const { raster, rasters } = request.inputs;
-  return rasterTransferables([raster, ...Object.values(rasters ?? {})]);
+  const { raster, rasters, primaryBytes } = request.inputs;
+  const buffers = rasterTransferables([raster, ...Object.values(rasters ?? {})]);
+  if (
+    primaryBytes instanceof ArrayBuffer &&
+    primaryBytes.byteLength > 0 &&
+    !buffers.includes(primaryBytes)
+  ) {
+    buffers.push(primaryBytes);
+  }
+  return buffers;
 }
 
 /**

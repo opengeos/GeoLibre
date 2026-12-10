@@ -93,9 +93,7 @@ export function metersToLatDegrees(meters: number): number {
  *
  * Aims for roughly {@link TARGET_GRID_SPAN} pixels across the analysed square:
  * enough detail for a ridge to block a line of sight, small enough that both
- * the tile fetch and the line walk stay interactive. The walk is O(n³) in the
- * grid's side length -- a ray of up to n steps for each of n² cells -- so the
- * span, not the requested radius, is what bounds the cost.
+ * the tile fetch and the O(n²) perimeter ray cast stay interactive.
  */
 export const TARGET_GRID_SPAN = 512;
 
@@ -148,11 +146,11 @@ export interface ViewshedResult {
 /**
  * Compute which cells of a DEM are visible from an observer.
  *
- * Walks a straight line from the observer to each cell, tracking the greatest
- * slope seen so far; a cell is visible when its own slope from the observer
- * exceeds every slope along the way. This is the standard R3-style line-of-sight
- * — exact per ray, and simple enough to reason about, at the cost of resampling
- * the same near-observer cells for many rays.
+ * Casts rays from the observer to every cell on the four perimeter edges of
+ * the DEM (R2-style perimeter ray casting, O(n²) in grid side length),
+ * tracking the greatest slope seen so far along each ray. A cell is visible
+ * when its own slope from the observer strictly exceeds the running horizon
+ * slope along the ray.
  *
  * The grid is treated as uniform in latitude, while its rows come from tiles
  * uniform in Web Mercator Y. The crop compensates when locating the window
@@ -221,48 +219,45 @@ export function computeViewshed(
   };
   markVisible(clampedRow * width + clampedCol);
 
-  for (let targetRow = 0; targetRow < height; targetRow += 1) {
-    for (let targetCol = 0; targetCol < width; targetCol += 1) {
-      if (targetRow === clampedRow && targetCol === clampedCol) continue;
+  const castRay = (endCol: number, endRow: number): void => {
+    const dCol = endCol - clampedCol;
+    const dRow = endRow - clampedRow;
+    const steps = Math.max(Math.abs(dCol), Math.abs(dRow));
+    if (steps === 0) return;
 
-      const dCol = targetCol - clampedCol;
-      const dRow = targetRow - clampedRow;
-      const groundDistance = Math.hypot(dCol * cellLonMeters, dRow * cellLatMeters);
-      if (radiusMeters > 0 && groundDistance > radiusMeters) continue;
+    let maxSlope = -Infinity;
+    for (let step = 1; step <= steps; step += 1) {
+      const t = step / steps;
+      const sampleCol = Math.round(clampedCol + dCol * t);
+      const sampleRow = Math.round(clampedRow + dRow * t);
+      const distance = Math.hypot(
+        (sampleCol - clampedCol) * cellLonMeters,
+        (sampleRow - clampedRow) * cellLatMeters,
+      );
+      if (radiusMeters > 0 && distance > radiusMeters) break;
+      if (distance <= 0) continue;
 
-      const targetElevation = values[targetRow * width + targetCol];
-      if (
-        targetElevation === undefined ||
-        !Number.isFinite(targetElevation) ||
-        groundDistance <= 0
-      ) {
-        continue;
-      }
+      const idx = sampleRow * width + sampleCol;
+      const elevation = values[idx];
+      if (elevation === undefined || !Number.isFinite(elevation)) continue;
 
-      // Step along the ray one cell at a time on its dominant axis.
-      const steps = Math.max(Math.abs(dCol), Math.abs(dRow));
-      let maxSlope = -Infinity;
-      let blocked = false;
-      for (let step = 1; step < steps; step += 1) {
-        const t = step / steps;
-        const sampleCol = Math.round(clampedCol + dCol * t);
-        const sampleRow = Math.round(clampedRow + dRow * t);
-        const elevation = values[sampleRow * width + sampleCol];
-        if (elevation === undefined || !Number.isFinite(elevation)) continue;
-        const distance = Math.hypot(
-          (sampleCol - clampedCol) * cellLonMeters,
-          (sampleRow - clampedRow) * cellLatMeters,
-        );
-        if (distance <= 0) continue;
-        const slope = (elevation - drop(distance) - eyeMeters) / distance;
-        if (slope > maxSlope) maxSlope = slope;
-      }
-
-      const targetSlope = (targetElevation - drop(groundDistance) - eyeMeters) / groundDistance;
+      const slope = (elevation - drop(distance) - eyeMeters) / distance;
       // Strictly greater: a cell exactly on the horizon line is grazed, not seen.
-      blocked = targetSlope <= maxSlope;
-      if (!blocked) markVisible(targetRow * width + targetCol);
+      if (slope > maxSlope) {
+        maxSlope = slope;
+        markVisible(idx);
+      }
     }
+  };
+
+  // Cast rays to all four perimeter edges so every interior cell is visited in O(n^2) total steps.
+  for (let targetCol = 0; targetCol < width; targetCol += 1) {
+    castRay(targetCol, 0);
+    if (height > 1) castRay(targetCol, height - 1);
+  }
+  for (let targetRow = 1; targetRow < height - 1; targetRow += 1) {
+    castRay(0, targetRow);
+    if (width > 1) castRay(width - 1, targetRow);
   }
 
   return {
@@ -509,11 +504,10 @@ export async function assembleTerrainDem(
  * Compute a viewshed on a Web Worker, falling back to this thread where Workers
  * are unavailable (SSR, a test runner, a locked-down webview).
  *
- * The walk is O(n³) in the grid's side length with no yield points, so running
- * it inline freezes the tab until it finishes — several seconds at the largest
- * radius preset on modest hardware. The DEM and the visibility grid are both
- * plain typed arrays, so the round trip costs one structured clone in and one
- * transfer out.
+ * The perimeter ray cast is O(n²) in the grid's side length with no yield
+ * points, so running it off the main thread keeps the UI responsive on large
+ * DEMs. The DEM and the visibility grid are both plain typed arrays, so the
+ * round trip costs one structured clone in and one transfer out.
  *
  * Mirrors `runToolOnWorker` in `wasm-convert.ts`: one job per worker,
  * terminated on the terminal message, and no timeout — how long this takes is

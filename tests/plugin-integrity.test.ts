@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import {
+  computeLegacyPluginBundleHash,
   computePluginBundleHash,
   getPluginBundlePin,
   getPluginBundlePinVersion,
+  matchesPluginBundleHash,
   pinPluginBundle,
   removePluginBundlePin,
   verifyPluginBundleIntegrity,
@@ -50,7 +52,67 @@ describe("plugin bundle integrity pinning", () => {
     assert.equal(a, same);
     assert.notEqual(a, differentEntry);
     assert.notEqual(a, differentStyle);
-    assert.match(a, /^[0-9a-f]{64}$/);
+    assert.match(a, /^v2:[0-9a-f]{64}$/);
+  });
+
+  it("includes id, assistant, and activeByDefault in versioned v2 hashes", async () => {
+    const base = await computePluginBundleHash({
+      entrySource: "export const plugin = {}",
+      styleSource: null,
+      manifest: { id: "alpha" },
+    });
+    const differentId = await computePluginBundleHash({
+      entrySource: "export const plugin = {}",
+      styleSource: null,
+      manifest: { id: "beta" },
+    });
+    const withAssistant = await computePluginBundleHash({
+      entrySource: "export const plugin = {}",
+      styleSource: null,
+      manifest: { id: "alpha", assistant: { description: "Runs custom tool" } },
+    });
+    const withDefaultActive = await computePluginBundleHash({
+      entrySource: "export const plugin = {}",
+      styleSource: null,
+      manifest: { id: "alpha", activeByDefault: true },
+    });
+    assert.notEqual(base, differentId);
+    assert.notEqual(base, withAssistant);
+    assert.notEqual(base, withDefaultActive);
+    assert.notEqual(withAssistant, withDefaultActive);
+  });
+
+  it("verifies and upgrades legacy v1 pins and matches both v1 and v2 registry hashes", async () => {
+    const url = "https://plugins.example.com/legacy/plugin.json";
+    const bundle = {
+      entrySource: "export const plugin = {}",
+      styleSource: ".x{}",
+      manifest: { id: "legacy-plugin", assistant: { description: "helper" } },
+    };
+    const legacyHash = await computeLegacyPluginBundleHash(bundle);
+    const v2Hash = await computePluginBundleHash(bundle);
+    assert.match(legacyHash, /^[0-9a-f]{64}$/);
+    assert.match(v2Hash, /^v2:[0-9a-f]{64}$/);
+
+    assert.equal(await matchesPluginBundleHash(bundle, legacyHash), true);
+    assert.equal(await matchesPluginBundleHash(bundle, v2Hash), true);
+
+    pinPluginBundle(url, legacyHash, "1.0.0");
+    const verdict = await verifyPluginBundleIntegrity(url, bundle, "1.0.0");
+    assert.equal(verdict.status, "unchanged");
+    // Pin is upgraded in place to v2 so future manifest field changes are detected.
+    assert.equal(getPluginBundlePin(url), v2Hash);
+
+    // Changing assistant metadata now triggers a mismatch against the upgraded v2 pin.
+    const changed = await verifyPluginBundleIntegrity(
+      url,
+      {
+        ...bundle,
+        manifest: { id: "legacy-plugin", assistant: { description: "tampered" } },
+      },
+      "1.0.0",
+    );
+    assert.equal(changed.status, "changed");
   });
 
   it("pins on first use, passes when unchanged, blocks when changed", async () => {

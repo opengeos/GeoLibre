@@ -618,4 +618,17 @@ describe("registry-declared publishable plugin settings", () => {
     );
     assert.equal(redactUrlCredentials("https://h.example/x?token='SECRET'"), "https://h.example/x");
   });
+
+  it("redacts expanded Azure SAS and cloud auth URL parameters", () => {
+    const azureUrl =
+      "https://acct.blob.core.windows.net/data/file.tif?keep=1&skoid=oid&sktid=tid&skt=2026-01-01&ske=2026-01-02&sks=b&skv=2020-08-04&scid=cid";
+    assert.equal(
+      redactUrlCredentials(azureUrl),
+      "https://acct.blob.core.windows.net/data/file.tif?keep=1",
+    );
+
+    const cloudUrl =
+      "https://storage.example/obj?awsaccesskeyid=AKIA&googleaccessid=svc&access_key=ak&secret_key=sk&private_key=pk&layer=roads";
+    assert.equal(redactUrlCredentials(cloudUrl), "https://storage.example/obj?layer=roads");
+  });
 });

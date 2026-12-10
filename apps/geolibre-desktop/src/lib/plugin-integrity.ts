@@ -15,13 +15,30 @@
 
 const PIN_STORAGE_KEY = "geolibre.pluginBundlePins";
 
+export const PLUGIN_BUNDLE_HASH_V2_PREFIX = "v2:";
+const LEGACY_SHA256_RE = /^[0-9a-f]{64}$/;
+const VERSIONED_SHA256_RE = /^(?:v2:)?[0-9a-f]{64}$/;
+
 export interface PluginBundleForHashing {
   entrySource: string;
   styleSource?: string | null;
   manifest?: {
+    id?: string;
     runtime?: string;
     permissions?: unknown;
+    assistant?: unknown;
+    activeByDefault?: boolean;
   };
+}
+
+/** Whether a string is a valid bundle hash (either legacy bare SHA-256 or versioned `v2:<sha256>`). */
+export function isValidPluginBundleHash(value: string): boolean {
+  return VERSIONED_SHA256_RE.test(value);
+}
+
+/** Whether a hash string uses the legacy unversioned (v1) bare 64-hex format. */
+export function isLegacyPluginBundleHash(value: string): boolean {
+  return LEGACY_SHA256_RE.test(value);
 }
 
 function canonicalizeJson(value: unknown): string {
@@ -33,22 +50,20 @@ function canonicalizeJson(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalizeJson(v)}`).join(",")}}`;
 }
 
+function toHex(buffer: ArrayBuffer): string {
+  return Array.from(new Uint8Array(buffer))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
 /**
- * Compute the hex SHA-256 of a plugin bundle's executable + style sources
- * (plus canonicalized `runtime`/`permissions` when declared on the manifest so
- * manifest privilege escalations cannot slip past a pinned bundle hash).
- *
- * @param bundle - The fetched entry source, optional style source, and optional manifest metadata.
- * @returns The lowercase hex SHA-256 digest.
+ * Compute the legacy unversioned (v1) lowercase hex SHA-256 digest of a bundle.
+ * Retained strictly for backward-compatible verification of existing v1 pin
+ * records, registry hashes, and blocklist entries.
  */
-export async function computePluginBundleHash(bundle: PluginBundleForHashing): Promise<string> {
-  // Hash entry and style independently, then hash the two digests together --
-  // rather than concatenating the raw sources with a delimiter. A delimiter can
-  // be forged: a NUL byte is legal inside JS/CSS source, so an attacker
-  // controlling what is served could shift the entry/style boundary across a
-  // planted NUL and make a later, different (entry, style) pair reproduce the
-  // pinned hash, defeating change detection. Fixed-length digests have no such
-  // boundary ambiguity.
+export async function computeLegacyPluginBundleHash(
+  bundle: PluginBundleForHashing,
+): Promise<string> {
   const encoder = new TextEncoder();
   const hasSecurityMeta =
     bundle.manifest?.runtime !== undefined || bundle.manifest?.permissions !== undefined;
@@ -70,10 +85,54 @@ export async function computePluginBundleHash(bundle: PluginBundleForHashing): P
       : []),
   ]);
   const combined = new Uint8Array(digests.flatMap((d) => Array.from(new Uint8Array(d))));
-  const digest = await crypto.subtle.digest("SHA-256", combined);
-  return Array.from(new Uint8Array(digest))
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+  return toHex(await crypto.subtle.digest("SHA-256", combined));
+}
+
+/**
+ * Compute the versioned (`v2:<sha256>`) digest of a plugin bundle's executable
+ * and style sources together with its manifest metadata (`id`, `runtime`,
+ * `permissions`, `assistant`, and `activeByDefault`), so changes to manifest
+ * declarations cannot slip past a pinned bundle hash.
+ *
+ * @param bundle - The fetched entry source, optional style source, and optional manifest metadata.
+ * @returns The versioned digest in the form `v2:<64 lowercase hex characters>`.
+ */
+export async function computePluginBundleHash(bundle: PluginBundleForHashing): Promise<string> {
+  // Hash each component independently to fixed-length SHA-256 digests before
+  // combining them, avoiding delimiter-boundary ambiguity.
+  const encoder = new TextEncoder();
+  const manifestMeta = canonicalizeJson({
+    id: bundle.manifest?.id ?? null,
+    runtime: bundle.manifest?.runtime ?? null,
+    permissions: bundle.manifest?.permissions ?? null,
+    assistant: bundle.manifest?.assistant ?? null,
+    activeByDefault: bundle.manifest?.activeByDefault ?? false,
+  });
+  const digests = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode("geolibre-plugin-bundle-v2")),
+    crypto.subtle.digest("SHA-256", encoder.encode(bundle.entrySource)),
+    crypto.subtle.digest("SHA-256", encoder.encode(bundle.styleSource ?? "")),
+    crypto.subtle.digest("SHA-256", encoder.encode(manifestMeta)),
+  ]);
+  const combined = new Uint8Array(digests.flatMap((d) => Array.from(new Uint8Array(d))));
+  const hex = toHex(await crypto.subtle.digest("SHA-256", combined));
+  return `${PLUGIN_BUNDLE_HASH_V2_PREFIX}${hex}`;
+}
+
+/**
+ * Check whether `bundle` matches `expectedHash`, supporting both versioned
+ * (`v2:<sha256>`) digests and legacy unversioned (v1) bare 64-hex digests.
+ */
+export async function matchesPluginBundleHash(
+  bundle: PluginBundleForHashing,
+  expectedHash: string,
+  precomputedV2Hash?: string,
+): Promise<boolean> {
+  if (isLegacyPluginBundleHash(expectedHash)) {
+    return (await computeLegacyPluginBundleHash(bundle)) === expectedHash;
+  }
+  const currentHash = precomputedV2Hash ?? (await computePluginBundleHash(bundle));
+  return currentHash === expectedHash;
 }
 
 interface PinRecord {
@@ -202,6 +261,15 @@ export async function verifyPluginBundleIntegrity(
       pinPluginBundle(url, currentHash, version);
     }
     return { status: "unchanged" };
+  }
+  if (isLegacyPluginBundleHash(pin.hash)) {
+    const legacyHash = await computeLegacyPluginBundleHash(bundle);
+    if (pin.hash === legacyHash) {
+      // Upgrade verified legacy v1 pins to v2 so subsequent loads also protect
+      // id, assistant, and activeByDefault manifest declarations.
+      pinPluginBundle(url, currentHash, version ?? pin.version);
+      return { status: "unchanged" };
+    }
   }
   return {
     status: "changed",

@@ -162,6 +162,9 @@ const manager = new PluginManager();
 manager.onBeforeActivate((pluginId) => {
   void ensurePluginStylesLoaded(pluginId);
 });
+manager.onActivationError((pluginId, error) => {
+  reportPluginError(pluginId, "activate", error);
+});
 
 /**
  * Seeds the GeoLens plugin's default server URL from the deployment settings.

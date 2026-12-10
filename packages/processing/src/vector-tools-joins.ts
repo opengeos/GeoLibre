@@ -7,6 +7,7 @@ import { featureCollection } from "@turf/helpers";
 import type { Feature, GeoJsonProperties, Polygon, MultiPolygon } from "geojson";
 import { horizontalBbox, layerJoinKey } from "@geolibre/core/worker-safe";
 import { geodesicRingArea } from "@geolibre/core/geodesic";
+import { StaticRTree } from "./spatial-index";
 import type { ProcessingAlgorithm } from "./types";
 import {
   MAX_CLIENT_PAIRS,
@@ -21,7 +22,6 @@ import {
   rawPredicate,
   JOIN_FIELD_SUFFIX,
   propertyKeys,
-  bboxesOverlap,
 } from "./vector-tools-common";
 
 type SpatialJoinHow = "inner" | "left";
@@ -184,11 +184,49 @@ export const spatialJoinTool: ProcessingAlgorithm = {
     if (how === "left") {
       for (const name of joinNames.values()) nullJoinProps[name] = null;
     }
+    // Index join features in a static 2D STR R-tree so each input feature only
+    // tests spatially overlapping candidates instead of scanning all join rows.
+    const safeBounds = (f: Feature): [number, number, number, number] | null => {
+      try {
+        const b = horizontalBbox(bbox(f, { recompute: true }));
+        return b && b.every(Number.isFinite) ? b : null;
+      } catch {
+        return null;
+      }
+    };
+    const joinBoxes = joinFeatures.map(safeBounds);
+    let indexedJoinCount = 0;
+    const unindexedJoinIndices: number[] = [];
+    for (let i = 0; i < joinBoxes.length; i += 1) {
+      if (joinBoxes[i]) indexedJoinCount += 1;
+      else unindexedJoinIndices.push(i);
+    }
+    const joinTree = new StaticRTree(indexedJoinCount);
+    for (let i = 0; i < joinBoxes.length; i += 1) {
+      const box = joinBoxes[i];
+      if (box) joinTree.add(box[0], box[1], box[2], box[3], i);
+    }
+    joinTree.finish();
+
     const results: Feature[] = [];
     for (const feature of inputFeatures) {
-      const matches = joinFeatures.filter((j) =>
-        matchesPredicate(feature, j, predicate as SpatialPredicate),
-      );
+      const inputBox = safeBounds(feature);
+      let candidateIndices: number[];
+      if (inputBox) {
+        candidateIndices = joinTree.search(inputBox[0], inputBox[1], inputBox[2], inputBox[3], true);
+        if (unindexedJoinIndices.length > 0) {
+          candidateIndices = [...candidateIndices, ...unindexedJoinIndices].sort((a, b) => a - b);
+        }
+      } else {
+        candidateIndices = joinFeatures.map((_, i) => i);
+      }
+      const matches: Feature[] = [];
+      for (const idx of candidateIndices) {
+        const j = joinFeatures[idx];
+        if (matchesPredicate(feature, j, predicate as SpatialPredicate)) {
+          matches.push(j);
+        }
+      }
       if (!matches.length) {
         // Left join keeps unmatched input features; inner join drops them,
         // mirroring gpd.sjoin(how=...). Null-fill the join columns so the
@@ -376,12 +414,16 @@ export const summarizeWithinTool: ProcessingAlgorithm = {
     const unreadable = overlayBoxes.filter((box) => box === null).length;
     const isPolygon = overlayFeatures.map((f) => isFamily(f.geometry, "polygon"));
     const hasPolygons = isPolygon.some(Boolean);
+    const overlayTree = new StaticRTree(overlayBoxes.length - unreadable);
+    for (let i = 0; i < overlayBoxes.length; i += 1) {
+      const other = overlayBoxes[i];
+      if (other) overlayTree.add(other[0], other[1], other[2], other[3], i);
+    }
+    overlayTree.finish();
     const candidates = targets.map((target) => {
       const box = boundsOf(target);
-      return overlayFeatures.flatMap((_, i) => {
-        const other = overlayBoxes[i];
-        return other && bboxesOverlap(box, other) ? [i] : [];
-      });
+      if (!box) return [];
+      return overlayTree.search(box[0], box[1], box[2], box[3], true);
     });
     const clips = candidates.reduce((n, list) => n + list.filter((i) => isPolygon[i]).length, 0);
     if (clips > MAX_SUMMARIZE_CLIPS) {

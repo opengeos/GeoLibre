@@ -8,9 +8,12 @@
 // than copied, and an inline fallback where there is no Worker (node, tests).
 import {
   runRasterToolClientAsync,
+  runRasterToolStripStreamed,
+  supportsStripStreamedRaster,
   type ClientToolInputs,
   type ClientToolProgress,
   type ClientToolResult,
+  type StripStreamedRasterOptions,
 } from "./raster-client";
 import {
   requestTransferables,
@@ -45,11 +48,43 @@ async function runInline(
   parameters: Record<string, unknown>,
   options: RasterToolBackgroundOptions,
 ): Promise<ClientToolResult> {
+  if (!inputs.raster && inputs.primaryBytes) {
+    const hasSecondaries = Boolean(inputs.rasters && Object.keys(inputs.rasters).length > 0);
+    if (supportsStripStreamedRaster(toolId, hasSecondaries)) {
+      const result = await runRasterToolStripStreamed(toolId, inputs.primaryBytes, parameters, {
+        onProgress: options.onProgress,
+        signal: options.signal,
+      });
+      if (options.signal?.aborted) throw aborted();
+      return result;
+    }
+  }
   const result = await runRasterToolClientAsync(toolId, inputs, parameters, {
     onProgress: options.onProgress,
   });
   if (options.signal?.aborted) throw aborted();
   return result;
+}
+
+/**
+ * Run a browser raster tool directly from raw GeoTIFF bytes in the background.
+ * For strip-streamable tools, the worker (or inline fallback) reads only the
+ * required bands strip-by-strip without materializing every input band in memory.
+ */
+export function runRasterToolFromBytesInBackground(
+  toolId: string,
+  bytes: ArrayBuffer,
+  parameters: Record<string, unknown>,
+  options: RasterToolBackgroundOptions & Pick<StripStreamedRasterOptions, "stripRows"> = {},
+): Promise<ClientToolResult> {
+  if (
+    options.stripRows !== undefined &&
+    supportsStripStreamedRaster(toolId, false) &&
+    typeof Worker === "undefined"
+  ) {
+    return runRasterToolStripStreamed(toolId, bytes, parameters, options);
+  }
+  return runRasterToolInBackground(toolId, { primaryBytes: bytes }, parameters, options);
 }
 
 /**

@@ -1,6 +1,9 @@
 import {
   DEFAULT_LAYER_STYLE,
+  EXTERNAL_READER_FN_RE,
+  lexSql,
   OPENFREEMAP_BASEMAPS,
+  unquoteSqlSpan,
   useAppStore,
   type GeoLibreLayer,
   type MapViewState,
@@ -232,8 +235,6 @@ function assertPublicHttpUrl(raw: string): void {
 }
 
 const SQL_URL_RE = /\b([a-z][a-z0-9+.-]*:\/\/[^\s"'<>)]+)/gi;
-const SQL_EXTERNAL_READER_FN_RE =
-  /^(?:st_read[a-z0-9_]*|read_[a-z0-9_]+|parquet_[a-z0-9_]+|iceberg_[a-z0-9_]+|sniff_csv|glob)$/i;
 
 type AssistantSqlToken =
   | { kind: "word"; value: string }
@@ -242,82 +243,35 @@ type AssistantSqlToken =
 
 function tokenizeAssistantSql(sql: string): AssistantSqlToken[] {
   const tokens: AssistantSqlToken[] = [];
-  let i = 0;
-  const n = sql.length;
-  while (i < n) {
-    const ch = sql[i];
-    if (/\s/.test(ch)) {
-      i += 1;
+  for (const span of lexSql(sql)) {
+    if (span.kind === "line-comment" || span.kind === "block-comment") continue;
+    if (span.kind === "single-quoted" || span.kind === "dollar-quoted") {
+      tokens.push({ kind: "string", value: unquoteSqlSpan(span) });
       continue;
     }
-    if (ch === "-" && sql[i + 1] === "-") {
-      i += 2;
-      while (i < n && sql[i] !== "\n") i += 1;
+    if (span.kind === "double-quoted") {
+      tokens.push({ kind: "word", value: unquoteSqlSpan(span) });
       continue;
     }
-    if (ch === "/" && sql[i + 1] === "*") {
-      i += 2;
-      while (i + 1 < n && !(sql[i] === "*" && sql[i + 1] === "/")) i += 1;
-      i = i + 1 < n ? i + 2 : n;
-      continue;
-    }
-    if (ch === "'") {
-      i += 1;
-      let text = "";
-      while (i < n) {
-        if (sql[i] === "'" && sql[i + 1] === "'") {
-          text += "'";
-          i += 2;
-        } else if (sql[i] === "'") {
-          i += 1;
-          break;
-        } else {
-          text += sql[i];
-          i += 1;
-        }
+    const text = span.text;
+    let i = 0;
+    const n = text.length;
+    while (i < n) {
+      const ch = text[i];
+      if (/\s/.test(ch)) {
+        i += 1;
+        continue;
       }
-      tokens.push({ kind: "string", value: text });
-      continue;
-    }
-    if (ch === "$") {
-      const tagMatch = sql.slice(i).match(/^\$[A-Za-z_0-9]*\$/);
-      if (tagMatch) {
-        const tag = tagMatch[0];
-        const closeIdx = sql.indexOf(tag, i + tag.length);
-        if (closeIdx !== -1) {
-          tokens.push({ kind: "string", value: sql.slice(i + tag.length, closeIdx) });
-          i = closeIdx + tag.length;
-          continue;
-        }
+      if (/[A-Za-z0-9_.]/.test(ch)) {
+        let end = i + 1;
+        while (end < n && /[A-Za-z0-9_.]/.test(text[end])) end += 1;
+        tokens.push({ kind: "word", value: text.slice(i, end) });
+        i = end;
+        continue;
       }
-    }
-    if (ch === '"') {
+      tokens.push({ kind: "punct", value: ch });
       i += 1;
-      let text = "";
-      while (i < n) {
-        if (sql[i] === '"' && sql[i + 1] === '"') {
-          text += '"';
-          i += 2;
-        } else if (sql[i] === '"') {
-          i += 1;
-          break;
-        } else {
-          text += sql[i];
-          i += 1;
-        }
-      }
-      tokens.push({ kind: "word", value: text });
-      continue;
     }
-    if (/[A-Za-z0-9_.]/.test(ch)) {
-      let end = i + 1;
-      while (end < n && /[A-Za-z0-9_.]/.test(sql[end])) end += 1;
-      tokens.push({ kind: "word", value: sql.slice(i, end) });
-      i = end;
-      continue;
-    }
-    tokens.push({ kind: "punct", value: ch });
-    i += 1;
   }
   return tokens;
 }
@@ -328,7 +282,7 @@ function assertLiteralReaderArguments(sql: string): void {
     const tok = tokens[i];
     if (tok.kind !== "word") continue;
     const fnName = tok.value.split(".").pop() ?? tok.value;
-    if (!SQL_EXTERNAL_READER_FN_RE.test(fnName)) continue;
+    if (!EXTERNAL_READER_FN_RE.test(fnName)) continue;
     const open = tokens[i + 1];
     if (!open || open.kind !== "punct" || open.value !== "(") continue;
 

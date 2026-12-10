@@ -171,6 +171,17 @@ const URL_CREDENTIAL_PARAMS = new Set(
     "sr",
     "st",
     "skoid",
+    "sktid",
+    "skt",
+    "ske",
+    "sks",
+    "skv",
+    "scid",
+    "awsaccesskeyid",
+    "googleaccessid",
+    "access_key",
+    "secret_key",
+    "private_key",
   ].map(normalizeCredentialName),
 );
 /**

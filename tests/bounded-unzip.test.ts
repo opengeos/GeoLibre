@@ -177,4 +177,25 @@ describe("bounded ZIP decompression", () => {
       (error: unknown) => error instanceof ZipLimitError && error.reason === "entries",
     );
   });
+
+  it("rejects archives with a spoofed EOCD signature appended as comment garbage", () => {
+    const valid = zipSync({ "a.txt": strToU8("ok") });
+    // Build a fake 22-byte EOCD declaring 0 entries and append it as a comment tail.
+    const fakeEocd = new Uint8Array(22);
+    const dv = new DataView(fakeEocd.buffer);
+    dv.setUint32(0, 0x06054b50, true);
+    dv.setUint16(20, 0, true);
+    const combined = new Uint8Array(valid.byteLength + fakeEocd.byteLength);
+    combined.set(valid, 0);
+    combined.set(fakeEocd, valid.byteLength);
+    // Patch the real EOCD comment length to cover the appended fake EOCD bytes.
+    const realEocdView = new DataView(combined.buffer, valid.byteLength - 22, 22);
+    realEocdView.setUint16(20, fakeEocd.byteLength, true);
+
+    // Must resolve the real EOCD (1 entry), NOT the spoofed 0-entry EOCD in the comment!
+    assert.throws(
+      () => unzipBoundedSync(combined, { maxEntries: 0 }),
+      (error: unknown) => error instanceof ZipLimitError && error.reason === "entries",
+    );
+  });
 });

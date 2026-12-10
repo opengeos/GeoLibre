@@ -362,6 +362,7 @@ describe("recovering a URL plugin blocked by its integrity pin", () => {
       await integrity.computePluginBundleHash({
         entrySource: served.get(ENTRY_URL) ?? "",
         styleSource: null,
+        manifest: JSON.parse(served.get(MANIFEST_URL) ?? "{}"),
       }),
     );
   });
@@ -466,7 +467,10 @@ describe("recovering a URL plugin blocked by its integrity pin", () => {
 
   // The hash of the bundle `pluginBundle()` serves, as the registry publishes it.
   async function servedBundleHash(): Promise<string> {
-    return integrity.computePluginBundleHash({ entrySource: served.get(ENTRY_URL) ?? "" });
+    return integrity.computePluginBundleHash({
+      entrySource: served.get(ENTRY_URL) ?? "",
+      manifest: JSON.parse(served.get(MANIFEST_URL) ?? "{}"),
+    });
   }
 
   function registryEntry(bundleSha256: string) {
@@ -598,7 +602,10 @@ describe("recovering a URL plugin blocked by its integrity pin", () => {
     blocklist.setPluginBlocklist([
       {
         id: "pin-demo",
-        bundleSha256: await integrity.computePluginBundleHash({ entrySource }),
+        bundleSha256: await integrity.computePluginBundleHash({
+          entrySource,
+          manifest: JSON.parse(served.get(MANIFEST_URL) ?? "{}"),
+        }),
         reason: "Bad release.",
       },
     ]);

@@ -6,7 +6,7 @@
 
 import { isAllowedPluginManifestUrl, setRegistryPublishableSettings } from "@geolibre/core";
 import { getDeploymentPolicy } from "./deployment-env";
-import { pinPluginBundle } from "./plugin-integrity";
+import { isValidPluginBundleHash, pinPluginBundle } from "./plugin-integrity";
 import { readBodyBytesWithCap } from "./capped-body";
 
 /** A single curated plugin in the marketplace registry. */
@@ -252,9 +252,9 @@ function normalizeEntry(value: unknown, registryUrl: string): PluginRegistryEntr
 // same as an absent field and is not worth a warning.
 function bundleHashOrUndefined(value: unknown, id: string): string | undefined {
   if (value === undefined || value === null) return undefined;
-  if (typeof value === "string" && /^[0-9a-f]{64}$/.test(value)) return value;
+  if (typeof value === "string" && isValidPluginBundleHash(value)) return value;
   console.warn(
-    `[GeoLibre] Ignoring the registry's bundleSha256 for "${id}": expected 64 lowercase hex characters. Installing it falls back to trust-on-first-use.`,
+    `[GeoLibre] Ignoring the registry's bundleSha256 for "${id}": expected 64 lowercase hex characters (with optional v2: prefix). Installing it falls back to trust-on-first-use.`,
   );
   return undefined;
 }

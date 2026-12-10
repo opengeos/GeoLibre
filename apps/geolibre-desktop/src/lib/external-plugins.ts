@@ -32,7 +32,9 @@ import {
 import { readBodyBytesWithCap } from "./capped-body";
 import { isSafePluginAssetRelativePath } from "./plugin-asset-path";
 import {
+  computeLegacyPluginBundleHash,
   computePluginBundleHash,
+  matchesPluginBundleHash,
   pinPluginBundle,
   removePluginBundlePin,
   verifyPluginBundleIntegrity,
@@ -349,13 +351,22 @@ export async function loadExternalPlugins(
  * @param bundle - The bundle about to be imported.
  * @throws When the bundle is blocklisted.
  */
+async function findBlocklistedBundle(
+  bundle: ExternalPluginBundle,
+  precomputedV2Hash?: string,
+) {
+  if (!hasPluginBlocklistEntries()) return undefined;
+  const v2Hash = precomputedV2Hash ?? (await computePluginBundleHash(bundle));
+  return (
+    getBlocklistedBundle(bundle.manifest.id, v2Hash) ??
+    getBlocklistedBundle(bundle.manifest.id, await computeLegacyPluginBundleHash(bundle))
+  );
+}
+
 export async function assertBundleNotBlocklisted(bundle: ExternalPluginBundle): Promise<void> {
   // Nothing to compare against: skip hashing (the usual case).
   if (!hasPluginBlocklistEntries()) return;
-  const blocklisted = getBlocklistedBundle(
-    bundle.manifest.id,
-    await computePluginBundleHash(bundle),
-  );
+  const blocklisted = await findBlocklistedBundle(bundle);
   if (blocklisted) {
     throw new PluginPolicyError(
       bundle.archiveName,
@@ -440,7 +451,7 @@ async function loadPluginUrlBundles(
           // A bundle the registry's blocklist names is never executed, whatever
           // the pin says (a whole-plugin block was already refused by policy).
           const bundleHash = await computePluginBundleHash(bundle);
-          const blocklisted = getBlocklistedBundle(bundle.manifest.id, bundleHash);
+          const blocklisted = await findBlocklistedBundle(bundle, bundleHash);
           if (blocklisted) {
             const decision = blocklistedDecision(bundle.manifest.id, blocklisted.reason);
             issues.push({
@@ -1264,12 +1275,15 @@ async function reloadExternalUrlPluginUncoalesced(
     // Hash before importing: code that doesn't match the reviewed bundle the
     // registry announced must never be evaluated.
     bundleHash = await computePluginBundleHash(bundle);
-    if (options.expectedHash !== undefined && bundleHash !== options.expectedHash) {
+    if (
+      options.expectedHash !== undefined &&
+      !(await matchesPluginBundleHash(bundle, options.expectedHash, bundleHash))
+    ) {
       throw new Error(
         `Cannot update plugin: the code downloaded from '${manifestUrl}' does not match the version the registry lists. It may still be publishing; refresh the plugin list and try again in a few minutes.`,
       );
     }
-    const blocklisted = getBlocklistedBundle(bundle.manifest.id, bundleHash);
+    const blocklisted = await findBlocklistedBundle(bundle, bundleHash);
     if (blocklisted) {
       throw new PluginPolicyError(
         manifestUrl,
@@ -1299,7 +1313,7 @@ async function reloadExternalUrlPluginUncoalesced(
     externallyLoadedPluginSources.set(plugin.id, manifestUrl);
     pinPluginBundle(manifestUrl, bundleHash, bundle.manifest.version);
     heldBackBundles.delete(manifestUrl);
-    if (bundle.styleSource) {
+    if (bundle.styleSource && resolvePluginRuntimeMode(bundle.manifest) === "host") {
       injectExternalPluginStyle(plugin.id, bundle.styleSource);
     }
     return plugin;
@@ -1343,7 +1357,7 @@ async function reloadExternalUrlPluginUncoalesced(
   // Explicit user reload: accept this version as the new trusted baseline so the
   // next auto-scan doesn't flag it as changed.
   pinPluginBundle(manifestUrl, bundleHash, bundle.manifest.version);
-  if (bundle.styleSource) {
+  if (bundle.styleSource && resolvePluginRuntimeMode(bundle.manifest) === "host") {
     injectExternalPluginStyle(plugin.id, bundle.styleSource);
   }
   if (wasActive) manager.activate(plugin.id, app);

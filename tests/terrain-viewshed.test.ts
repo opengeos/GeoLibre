@@ -240,4 +240,31 @@ describe("viewshedToRgba", () => {
     const resObs = computeViewshed(demNanObserver, CENTRE);
     assert.equal(resObs.visibleCells, 0, "NaN observer elevation must yield 0 visible cells");
   });
+
+  it("visits every cell of a large 257x257 grid quickly with perimeter ray casting", () => {
+    const size = 257;
+    const flat = demOf(size, size, () => 100);
+    const t0 = performance.now();
+    const flatRes = computeViewshed(flat, CENTRE, 0, { curvature: false });
+    const elapsedMs = performance.now() - t0;
+    assert.equal(flatRes.visibleCells, size * size, "every interior cell must be visited");
+    assert.ok(elapsedMs < 1500, `expected fast O(n^2) viewshed on 257x257, took ${elapsedMs}ms`);
+
+    // Off-center observer near corner also visits all flat cells.
+    const cornerObserver = {
+      lng: flat.bbox[0] + (flat.bbox[2] - flat.bbox[0]) * 0.1,
+      lat: flat.bbox[3] - (flat.bbox[3] - flat.bbox[1]) * 0.15,
+      heightMeters: 5,
+    };
+    const cornerRes = computeViewshed(flat, cornerObserver, 0, { curvature: false });
+    assert.equal(cornerRes.visibleCells, size * size);
+
+    // Ridge blocking eastern half on a 257x257 grid.
+    const mid = 128;
+    const ridge = demOf(size, size, (col) => (col === mid + 10 ? 600 : 0));
+    const ridgeRes = computeViewshed(ridge, CENTRE, 0, { curvature: false });
+    assert.equal(ridgeRes.visible[mid * size + (mid + 10)], 1, "ridge crest is visible");
+    assert.equal(ridgeRes.visible[mid * size + (mid + 40)], 0, "ground behind ridge is hidden");
+    assert.equal(ridgeRes.visible[mid * size + (mid - 40)], 1, "ground on observer side is visible");
+  });
 });
