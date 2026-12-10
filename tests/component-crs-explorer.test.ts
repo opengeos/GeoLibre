@@ -102,6 +102,18 @@ describe("CrsExplorerDialog", () => {
     );
   });
 
+  it("shows no globe for a system without an area box", () => {
+    const withoutArea: CrsRegistryDocument = {
+      ...doc,
+      crs: [...doc.crs, [0, 99999, 1, -1, 0, "Synthetic without area"] as const],
+    };
+    renderDialog({ registry: buildCrsRegistry(withoutArea) });
+    type("synthetic without");
+    fireEvent.click(screen.getAllByRole("option")[0]);
+    assert.ok(screen.getByRole("heading", { name: "Synthetic without area" }));
+    assert.equal(screen.queryByRole("group", { name: /Globe showing/ }), null);
+  });
+
   it("flags a box that crosses the antimeridian", () => {
     renderDialog();
     type("chatham");

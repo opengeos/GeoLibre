@@ -509,7 +509,7 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
                     </>
                   ) : null}
                 </dl>
-                <CrsCoverageMap bounds={selected.area?.bounds ?? null} />
+                {selected.area?.bounds ? <CrsCoverageMap bounds={selected.area.bounds} /> : null}
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
                     type="button"

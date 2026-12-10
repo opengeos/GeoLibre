@@ -45,7 +45,8 @@ const buildStyle = (): StyleSpecification => ({
       tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
       tileSize: 256,
       maxzoom: 6,
-      attribution: "© OpenStreetMap contributors",
+      attribution:
+        '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
     },
     graticule: { type: "geojson", data: graticule() },
     coverage: { type: "geojson", data: EMPTY },
@@ -75,8 +76,8 @@ const buildStyle = (): StyleSpecification => ({
 });
 
 export interface CrsCoverageMapProps {
-  /** `[west, south, east, north]` in degrees, or null when the system has no box. */
-  bounds: CoverageBounds | null;
+  /** `[west, south, east, north]` in degrees. */
+  bounds: CoverageBounds;
   className?: string;
 }
 
@@ -102,11 +103,7 @@ export function CrsCoverageMap({ bounds, className }: CrsCoverageMapProps): Reac
     const box = boundsRef.current;
     const source = map.getSource("coverage") as GeoJSONSource | undefined;
     if (!source) return;
-    void source.setData(box ? coverageFeature(box) : EMPTY);
-    if (!box) {
-      map.easeTo({ center: [0, 20], zoom: 0.8, duration: 0 });
-      return;
-    }
+    void source.setData(coverageFeature(box));
     const width = coverageWidth(box);
     const height = box[3] - box[1];
     if (width > 120 || height > 100) {
@@ -134,7 +131,8 @@ export function CrsCoverageMap({ bounds, className }: CrsCoverageMapProps): Reac
         });
         created = map;
         mapRef.current = map;
-        map.on("load", () => {
+        // Not "load": that one waits for the basemap tiles, and the box does not need them.
+        map.on("style.load", () => {
           readyRef.current = true;
           show(map);
         });
