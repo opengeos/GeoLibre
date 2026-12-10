@@ -500,7 +500,7 @@ def _relay_from_connection_file(path: Path) -> Relay | None:
 def _with_relay_path(url: str) -> str:
     parsed = _require_loopback(url)
     path = parsed.path.rstrip("/")
-    if path.endswith("/geolibre/relay") or path.endswith("/relay"):
+    if path == "/relay" or path.endswith("/geolibre/relay"):
         base = url.rstrip("/")
     else:
         base = url.rstrip("/") + "/geolibre/relay"

@@ -82,7 +82,6 @@ _CREDENTIAL_URL_PARAMS = _CREDENTIAL_FIELD_NAMES | {
         "access_key",
         "secret_key",
         "private_key",
-        "client_id",
     )
 }
 
@@ -134,6 +133,15 @@ def _redact_url(value: str) -> str:
     )
 
 
+def _is_coordinate_tree(value: Any) -> bool:
+    """Return True if *value* is a nested list of finite/numeric GeoJSON coordinates."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return True
+    return isinstance(value, list) and all(_is_coordinate_tree(item) for item in value)
+
+
 def _redact_config(value: Any, depth: int = 0) -> Any:
     """Return project configuration with credential-named fields removed."""
     if depth >= _MAX_REDACT_DEPTH:
@@ -146,7 +154,7 @@ def _redact_config(value: Any, depth: int = 0) -> Any:
         return copy.deepcopy(value)
     result: dict[str, Any] = {}
     for key, nested in value.items():
-        if key == "coordinates" and isinstance(nested, list):
+        if key == "coordinates" and isinstance(nested, list) and _is_coordinate_tree(nested):
             result[key] = copy.deepcopy(nested)
             continue
         name = _normalize_credential_name(key)

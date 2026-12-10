@@ -113,11 +113,15 @@ def test_cli_run_output_layer_matches_geolibre_layer_schema(tmp_path: Path) -> N
 def test_credentials_redaction_covers_feature_wrapper_params_and_processing_models() -> None:
     from geolibre.project.credentials import _redact_config, _redact_url, redact_credentials
 
-    # A dict claiming GeoJSON type must not skip nested secret keys.
+    # A dict claiming GeoJSON type must not skip nested secret keys, and a
+    # non-numeric coordinates list carrying URLs must still be redacted.
     wrapped = {"type": "Feature", "apiKey": "sk-secret-123", "coordinates": [1.0, 2.0]}
     redacted = _redact_config(wrapped)
     assert "apiKey" not in redacted
     assert redacted["coordinates"] == [1.0, 2.0]
+    url_coords = _redact_config({"coordinates": ["https://u:pw@host/?token=secret"]})
+    assert "pw" not in url_coords["coordinates"][0]
+    assert "secret" not in url_coords["coordinates"][0]
 
     # AWS / Google / normalized x_amz query params must be stripped.
     url = "https://s3.amazonaws.com/b/k?AWSAccessKeyId=AKIA123&x_amz_signature=deadbeef&access_key=foo&ok=1"
@@ -347,8 +351,12 @@ def test_polyline_convert_run_diff_live_and_color_ramp_edge_cases(tmp_path: Path
     with pytest.raises(ValueError):
         decode_png(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x02IHDR\x00\x00\x00\x00\x00\x00")
 
-    # _with_relay_path preserves /relay suffix.
+    # _with_relay_path preserves bare /relay while appending /geolibre/relay to nested paths.
     assert _with_relay_path("http://127.0.0.1:8765/relay") == "http://127.0.0.1:8765/relay"
+    assert (
+        _with_relay_path("http://127.0.0.1:8765/x/relay")
+        == "http://127.0.0.1:8765/x/relay/geolibre/relay"
+    )
 
     # graduated_stops ignores booleans and huge integers without crashing.
     stops_bool = graduated_stops([True, False], class_count=3)
@@ -357,7 +365,7 @@ def test_polyline_convert_run_diff_live_and_color_ramp_edge_cases(tmp_path: Path
     assert len(stops_big) == 2
 
 
-def test_mcp_set_plugin_state_redacts_secrets_and_aoi_default_pairing(tmp_path: Path) -> None:
+def test_mcp_set_plugin_state_redacts_secrets(tmp_path: Path) -> None:
     import asyncio
 
     pytest.importorskip("mcp")
@@ -388,7 +396,7 @@ def test_mcp_set_plugin_state_redacts_secrets_and_aoi_default_pairing(tmp_path: 
     server = build_server(Workspace([tmp_path]))
 
     async def _run():
-        res = await server.call_tool(
+        return await server.call_tool(
             "set_plugin_state",
             {
                 "path": "plug.geolibre.json",
@@ -397,28 +405,9 @@ def test_mcp_set_plugin_state_redacts_secrets_and_aoi_default_pairing(tmp_path: 
                 "allow_unknown": True,
             },
         )
-        aoi_polygon = {
-            "type": "Polygon",
-            "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]],
-        }
-        aoi_res = await server.call_tool(
-            "add_app_parameter",
-            {
-                "path": "plug.geolibre.json",
-                "param_id": "aoi1",
-                "param_type": "aoi",
-                "default_value": aoi_polygon,
-            },
-        )
-        return res, aoi_res
 
-    plugin_res, aoi_res = asyncio.run(_run())
+    plugin_res = asyncio.run(_run())
     plugin_text = json.dumps(plugin_res, default=str)
     assert "sk-secret-999" not in plugin_text
     assert "user:pass" not in plugin_text
     assert "token=xyz" not in plugin_text
-
-    saved = json.loads(proj_path.read_text(encoding="utf-8"))
-    aoi_param = next(p for p in saved["appParameters"] if p["id"] == "aoi1")
-    assert aoi_param["value"] == aoi_param["defaultValue"]
-    assert aoi_param["value"] is not None

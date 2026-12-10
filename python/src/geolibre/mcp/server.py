@@ -3027,12 +3027,6 @@ def build_server(workspace: Workspace) -> MCPServer:
         Returns:
             Project summary including the stored ``appParameter``.
         """
-        resolved_value = (
-            _project._MODEL_UNSET if value is None and default_value is not None else value
-        )
-        resolved_default = (
-            _project._MODEL_UNSET if default_value is None and value is not None else default_value
-        )
         with edit(path) as (file, project):
             param = authoring.add_app_parameter(
                 project,
@@ -3040,8 +3034,8 @@ def build_server(workspace: Workspace) -> MCPServer:
                 param_type,
                 label=label,
                 description=description,
-                value=resolved_value,
-                default_value=resolved_default,
+                value=value,
+                default_value=default_value,
                 min_value=min_value,
                 max_value=max_value,
                 step=step,

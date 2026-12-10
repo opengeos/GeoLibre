@@ -522,8 +522,8 @@ def read_spaceborne_lidar(
             matched_total += len(indices)
             per_beam_data.append((name, group, lat, lon, indices))
 
-        if max_points is not None and (isinstance(max_points, bool) or max_points < 1):
-            raise ValueError(f"max_points must be a positive integer, got {max_points!r}")
+        if isinstance(max_points, bool) or (max_points is not None and max_points < 0):
+            raise ValueError(f"max_points must be a non-negative integer, got {max_points!r}")
         stride = 1
         if max_points and matched_total > max_points:
             stride = math.ceil(matched_total / max_points)

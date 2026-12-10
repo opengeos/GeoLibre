@@ -278,12 +278,9 @@ def render_project_html(
     project_json = json.dumps(_project.redact_credentials(project), allow_nan=False).replace(
         "<", "\\u003c"
     )
-    app_origin_json = (
-        json.dumps(app_origin)
-        .replace("<", "\\u003c")
-        .replace("\u2028", "\\u2028")
-        .replace("\u2029", "\\u2029")
-    )
+    # json.dumps defaults to ensure_ascii=True (escaping U+2028/U+2029); also
+    # escape "<" so the string literal cannot influence script tokenization.
+    app_origin_json = json.dumps(app_origin).replace("<", "\\u003c")
     return _HTML_EXPORT_TEMPLATE.format(
         title=_html_escape(title),
         width=_html_escape(width),
