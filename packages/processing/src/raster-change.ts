@@ -134,8 +134,48 @@ export interface NdviChangeParams {
   sensor?: string;
   red?: number;
   nir?: number;
+  /**
+   * Each date's conversion from pixel values to reflectance,
+   * `scale * value + offset` (defaults 1 and 0, for rasters already in
+   * reflectance). Set per date because the two images can come from different
+   * products or processing baselines.
+   */
+  before_scale?: number;
+  before_offset?: number;
+  after_scale?: number;
+  after_offset?: number;
   output?: "difference" | "classified" | string;
   threshold?: number;
+}
+
+/**
+ * The largest |NDVI| a converted pixel may have. Reflectance at or above 0
+ * keeps NDVI within -1 to 1; the margin allows for rounding when a band
+ * converts to exactly 0.
+ */
+const CONVERTED_NDVI_LIMIT = 1 + 1e-6;
+
+/** A date's conversion from pixel values to reflectance: `scale * value + offset`. */
+interface Reflectance {
+  scale: number;
+  offset: number;
+}
+
+/** Read one date's scale and offset; a blank or missing value takes the default. */
+function readReflectance(scale: unknown, offset: unknown, date: string): Reflectance {
+  const s = scale === "" || scale == null ? 1 : Number(scale);
+  const o = offset === "" || offset == null ? 0 : Number(offset);
+  if (!(Number.isFinite(s) && s > 0)) {
+    throw new Error(`The ${date} reflectance scale must be greater than 0.`);
+  }
+  if (!Number.isFinite(o)) throw new Error(`The ${date} reflectance offset must be a number.`);
+  return { scale: s, offset: o };
+}
+
+/** A conversion as the log shows it, e.g. `0.0001 × value - 0.1`. */
+function formatReflectance({ scale, offset }: Reflectance): string {
+  const scaled = scale === 1 ? "value" : `${scale} × value`;
+  return offset === 0 ? scaled : `${scaled} ${offset < 0 ? "-" : "+"} ${Math.abs(offset)}`;
 }
 
 function ndviBands(params: NdviChangeParams): { red: number; nir: number } {
@@ -160,7 +200,8 @@ function ndviBands(params: NdviChangeParams): { red: number; nir: number } {
 /**
  * NDVI change between two multiband images: `NDVI(after) - NDVI(before)`,
  * optionally classified into -1 (vegetation loss: dNDVI < -threshold),
- * 0 (stable) and 1 (gain: dNDVI > threshold).
+ * 0 (stable) and 1 (gain: dNDVI > threshold). Each date's red and NIR are
+ * converted to reflectance with that date's scale and offset first.
  */
 export function ndviChange(
   beforeInput: RasterData,
@@ -175,10 +216,36 @@ export function ndviChange(
   const n0 = pickBand(before, nir, "The before raster");
   const r1 = pickBand(after, red, "The after raster");
   const n1 = pickBand(after, nir, "The after raster");
+  const refl0 = readReflectance(params.before_scale, params.before_offset, "before");
+  const refl1 = readReflectance(params.after_scale, params.after_offset, "after");
   const classified = params.output === "classified";
   const threshold = Number(params.threshold ?? 0.2);
   if (classified && !(threshold >= 0)) throw new Error("The NDVI threshold must be >= 0.");
-  const ndvi = (r: number, n: number) => (n + r === 0 ? Number.NaN : (n - r) / (n + r));
+  // An offset does not cancel in NDVI: (n - r) / (n + r) becomes
+  // s(n - r) / (s(n + r) + 2o). The dates can need different offsets (a
+  // Sentinel-2 pair on either side of processing baseline 04.00), and raw
+  // values then shift a stable pixel's NDVI past the threshold. Scale 1 and
+  // offset 0 leave every value as it is.
+  const ndvi = (r: number, n: number, { scale, offset }: Reflectance) => {
+    // 0 in both bands is fill, in a raster saved without a NoData value or in
+    // one that holds 0 as fill while it declares another value. It must stay
+    // NoData rather than convert, with an offset, to an NDVI of 0 that reads as
+    // change against the other date.
+    if (r === 0 && n === 0) return Number.NaN;
+    const rr = scale * r + offset;
+    const nn = scale * n + offset;
+    if (nn + rr === 0) return Number.NaN;
+    const value = (nn - rr) / (nn + rr);
+    // A date with no conversion keeps its values as they always were, an NDVI
+    // past -1 or 1 included, so a default run is unchanged. The limit below
+    // applies to converted dates only, on purpose, even though a pair with one
+    // date converted then treats the same kind of pixel two ways.
+    if (scale === 1 && offset === 0) return value;
+    // A band converted to below 0 can push NDVI past -1 or 1, and toward
+    // infinity as red + NIR nears 0. That pixel has no meaningful NDVI, so it
+    // is NoData rather than a change.
+    return Math.abs(value) <= CONVERTED_NDVI_LIMIT ? value : Number.NaN;
+  };
   const out = new Float32Array(r0.length);
   let loss = 0;
   let gain = 0;
@@ -193,7 +260,7 @@ export function ndviChange(
       out[i] = CHANGE_NODATA;
       continue;
     }
-    const d = ndvi(r1[i], n1[i]) - ndvi(r0[i], n0[i]);
+    const d = ndvi(r1[i], n1[i], refl1) - ndvi(r0[i], n0[i], refl0);
     if (!Number.isFinite(d)) {
       out[i] = CHANGE_NODATA;
       continue;
@@ -209,6 +276,12 @@ export function ndviChange(
     }
   }
   const messages = [`NDVI bands: red ${red}, NIR ${nir}.`];
+  const converted = [refl0, refl1].some(({ scale, offset }) => scale !== 1 || offset !== 0);
+  if (converted) {
+    messages.push(
+      `Reflectance: before = ${formatReflectance(refl0)}, after = ${formatReflectance(refl1)}.`,
+    );
+  }
   if (classified) {
     messages.push(
       `Vegetation loss: ${loss} px, gain: ${gain} px, stable: ${stable} px (threshold ${threshold}).`,
