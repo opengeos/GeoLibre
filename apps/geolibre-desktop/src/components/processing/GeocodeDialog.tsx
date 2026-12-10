@@ -8,6 +8,7 @@ import {
   geocodeMatchToFeature,
   geocoderMinIntervalMs,
   geocoderNeedsApiKey,
+  GeocoderServiceError,
   GEOCODING_PROVIDERS,
   getGeocodingProvider,
   matchCsvColumnsToLocatorFields,
@@ -16,6 +17,7 @@ import {
   resolveGeocoderConfig,
   rowCap,
   useAppStore,
+  withGeocodeRetry,
 } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import {
@@ -220,7 +222,6 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
         const request = toProcess[i];
         const wait = nextDelayMs(lastStartedAt, performance.now(), interval);
         if (wait > 0) await sleep(wait, signal);
-        lastStartedAt = performance.now();
         appendLog(
           t("geocode.progress", {
             current: i + 1,
@@ -229,13 +230,31 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
           }),
         );
         try {
-          const results = await geocodeForward(request.address, {
-            signal,
-            config,
-            limit: 1,
-            attributes: providerId === "arcgis-locator" && keepAttributes,
-            ...(request.structuredFields ? { structuredFields: request.structuredFields } : {}),
-          });
+          const results = await withGeocodeRetry(
+            () => {
+              // Pace from every attempt, retries included, so the next row
+              // still waits a full interval after the last request.
+              lastStartedAt = performance.now();
+              return geocodeForward(request.address, {
+                signal,
+                config,
+                limit: 1,
+                attributes: providerId === "arcgis-locator" && keepAttributes,
+                ...(request.structuredFields ? { structuredFields: request.structuredFields } : {}),
+              });
+            },
+            {
+              signal,
+              minDelayMs: interval,
+              onRetry: ({ delayMs, error }) =>
+                appendLog(
+                  t("geocode.retrying", {
+                    status: error.code,
+                    count: Math.max(1, Math.ceil(delayMs / 1000)),
+                  }),
+                ),
+            },
+          );
           const feature = results[0]
             ? geocodeMatchToFeature(results[0], request.row, {
                 attributes: providerId === "arcgis-locator" && keepAttributes,
@@ -245,11 +264,24 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
           else failed.push(request.index + 1);
         } catch (requestError) {
           // A cancel propagates to stop the whole batch; any other per-request
-          // failure (e.g. an HTTP 429) is logged and the row is recorded as a
-          // miss so the remaining rows still run.
+          // failure is logged and the row is recorded as a miss so the
+          // remaining rows still run. A service still refusing requests after
+          // every retry would refuse the remaining rows too, so stop there.
           if (isAbortError(requestError)) throw requestError;
           appendLog(t("geocode.error", { message: (requestError as Error).message }));
           failed.push(request.index + 1);
+          const notSent = toProcess.length - (i + 1);
+          if (
+            requestError instanceof GeocoderServiceError &&
+            requestError.isRetryable &&
+            notSent > 0
+          ) {
+            appendLog(t("geocode.stoppedRefused", { status: requestError.code, count: notSent }));
+            // The rows never sent are misses too, so the summary adds up and the
+            // list of rows with no match names every row to try again.
+            for (const rest of toProcess.slice(i + 1)) failed.push(rest.index + 1);
+            break;
+          }
         }
       }
     } catch (error) {

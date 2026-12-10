@@ -105,16 +105,33 @@ export interface GeocoderConfig {
  */
 export class GeocoderServiceError extends Error {
   readonly code: number | undefined;
+  /**
+   * How long the service asked us to wait before trying again, in
+   * milliseconds, from an HTTP `Retry-After` header. Undefined when it sent
+   * none, or when the browser hid it: `Retry-After` is not a CORS-safelisted
+   * header, so a cross-origin service has to expose it.
+   */
+  readonly retryAfterMs: number | undefined;
 
-  constructor(message: string, code?: number) {
+  constructor(message: string, code?: number, retryAfterMs?: number) {
     super(message);
     this.name = "GeocoderServiceError";
     this.code = code;
+    this.retryAfterMs = retryAfterMs;
   }
 
   /** Whether the service asked for a token or rejected the one it got. */
   get isAuthError(): boolean {
     return this.code === 401 || this.code === 403 || this.code === 498 || this.code === 499;
+  }
+
+  /**
+   * Whether the service refused the request for now rather than for good: HTTP
+   * 429 (too many requests) or 503 (unavailable). The same request may succeed
+   * after a pause (see {@link withGeocodeRetry}).
+   */
+  get isRetryable(): boolean {
+    return this.code === 429 || this.code === 503;
   }
 }
 
@@ -1628,6 +1645,137 @@ export function nextDelayMs(lastStartedAt: number | null, now: number, intervalM
   return Math.max(0, intervalMs - (now - lastStartedAt));
 }
 
+/** Retries {@link withGeocodeRetry} makes after the first attempt, by default. */
+const GEOCODE_RETRY_LIMIT = 4;
+/** The first backoff step when the service sends no `Retry-After`; it doubles each retry. */
+const GEOCODE_RETRY_BASE_MS = 2_000;
+/** The longest single wait. A longer `Retry-After` ends the retries at once. */
+const GEOCODE_RETRY_MAX_MS = 60_000;
+
+/**
+ * Parse an HTTP `Retry-After` value into milliseconds from `now`. The value is
+ * either a whole number of seconds (`"120"`) or an HTTP date
+ * (`"Wed, 21 Oct 2026 07:28:00 GMT"`). Returns 0 for a date already past, and
+ * undefined for a missing or unreadable value.
+ *
+ * A date is measured against `now`. For a geocoder's response, that is the
+ * response's own `Date` header when it can be read, so the wait follows the
+ * service's clock. Otherwise it is this machine's clock, and a clock running
+ * behind the service's adds its lag to the wait: a lag of more than a minute
+ * makes {@link withGeocodeRetry} give up at once.
+ */
+export function parseRetryAfterMs(
+  value: string | null | undefined,
+  now: number = Date.now(),
+): number | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+  // Every RFC 9110 HTTP-date format (IMF-fixdate, RFC 850, asctime) begins with
+  // a weekday name, so reject non-HTTP strings ("1.5", "soon 3") that V8's
+  // lenient Date.parse would otherwise accept.
+  if (
+    !/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)(?:,|\s)/i.test(
+      trimmed,
+    )
+  ) {
+    return undefined;
+  }
+  const at = Date.parse(trimmed);
+  return Number.isNaN(at) ? undefined : Math.max(0, at - now);
+}
+
+/** One wait {@link withGeocodeRetry} is about to make, reported through `onRetry`. */
+export interface GeocodeRetry {
+  /** 1 for the first retry. */
+  attempt: number;
+  /** How long it waits before that retry. */
+  delayMs: number;
+  /** The refusal that caused it. */
+  error: GeocoderServiceError;
+}
+
+/** Options for {@link withGeocodeRetry}. */
+export interface GeocodeRetryOptions {
+  /** Aborts a pending wait, which then rejects with an AbortError. */
+  signal?: AbortSignal;
+  /** Retries after the first attempt. Default 4. */
+  retries?: number;
+  /**
+   * The shortest wait before a retry, so a short `Retry-After` cannot send it
+   * sooner than the batch's own pacing allows. Default 0.
+   */
+  minDelayMs?: number;
+  /** Called before each wait, so a batch can say why it paused. */
+  onRetry?: (retry: GeocodeRetry) => void;
+  /** The delay to use; tests pass a fake. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** A number in [0, 1) for the jitter; tests pass a fixed one. */
+  random?: () => number;
+}
+
+/**
+ * Run a geocoding request, and retry it while the service refuses it for now
+ * (HTTP 429 or 503, see {@link GeocoderServiceError.isRetryable}).
+ *
+ * Each retry waits as long as the service's `Retry-After` asks. Without one, it
+ * waits 2, 4, 8 and then 16 seconds, each shortened at random by up to a
+ * quarter. No wait is shorter than `minDelayMs`. The retries end, and the last
+ * refusal is thrown, when they run out or when the service asks for a wait
+ * longer than a minute. Any other error is thrown at once, as is an abort
+ * during a wait.
+ *
+ * This is for batches, where a refused row would otherwise count as a miss.
+ * An interactive search should fail fast instead.
+ *
+ * @param request - Makes one attempt. It is called again for each retry.
+ * @param options - See {@link GeocodeRetryOptions}.
+ * @returns What the first successful attempt returned.
+ */
+export async function withGeocodeRetry<T>(
+  request: () => Promise<T>,
+  options: GeocodeRetryOptions = {},
+): Promise<T> {
+  const retries = options.retries ?? GEOCODE_RETRY_LIMIT;
+  const random = options.random ?? Math.random;
+  const sleep = options.sleep ?? abortableDelay;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await request();
+    } catch (error) {
+      if (!(error instanceof GeocoderServiceError) || !error.isRetryable || attempt > retries) {
+        throw error;
+      }
+      if (error.retryAfterMs !== undefined && error.retryAfterMs > GEOCODE_RETRY_MAX_MS) {
+        throw error;
+      }
+      const step = Math.min(GEOCODE_RETRY_BASE_MS * 2 ** (attempt - 1), GEOCODE_RETRY_MAX_MS);
+      const delayMs = Math.max(
+        options.minDelayMs ?? 0,
+        error.retryAfterMs ?? Math.round(step * (1 - 0.25 * random())),
+      );
+      options.onRetry?.({ attempt, delayMs, error });
+      await sleep(delayMs, options.signal);
+    }
+  }
+}
+
+/** A delay that rejects with an AbortError when `signal` fires. */
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /**
  * Build geocoding requests from parsed CSV rows. The address for each row is
  * the selected columns trimmed and joined with ", " (so multi-part addresses
@@ -1873,7 +2021,7 @@ export async function geocodeSuggest(
     ...(request.token ? { redirect: "error" as const } : {}),
   });
   if (!response.ok) {
-    throw new GeocoderServiceError(`Geocoder returned HTTP ${response.status}`, response.status);
+    throw httpStatusError(response);
   }
   return parseArcGISSuggestions(await readGeocodeJson(response));
 }
@@ -1903,7 +2051,7 @@ export async function fetchArcGISLocatorInfo(
     ...(options.token ? { redirect: "error" as const } : {}),
   });
   if (!response.ok) {
-    throw new GeocoderServiceError(`Geocoder returned HTTP ${response.status}`, response.status);
+    throw httpStatusError(response);
   }
   return parseArcGISLocatorInfo(await readGeocodeJson(response));
 }
@@ -1911,6 +2059,27 @@ export async function fetchArcGISLocatorInfo(
 /** The active geocoding fetch: the injected override, else the global fetch. */
 function geocodeFetch(): typeof globalThis.fetch {
   return geocodingFetch ?? fetch;
+}
+
+/** The error for a non-OK geocoder response, with any `Retry-After` it sent. */
+function httpStatusError(response: Response): GeocoderServiceError {
+  return new GeocoderServiceError(
+    `Geocoder returned HTTP ${response.status}`,
+    response.status,
+    parseRetryAfterMs(response.headers.get("Retry-After"), responseSentAt(response)),
+  );
+}
+
+/**
+ * When the service sent `response`, from its `Date` header, so a `Retry-After`
+ * date is measured against the service's clock rather than this machine's.
+ * This machine's clock stands in when the header is missing, unreadable, or
+ * hidden by the browser: like `Retry-After`, `Date` is not a CORS-safelisted
+ * header.
+ */
+function responseSentAt(response: Response): number {
+  const sentAt = Date.parse(response.headers.get("Date") ?? "");
+  return Number.isNaN(sentAt) ? Date.now() : sentAt;
 }
 
 /**
@@ -1984,7 +2153,7 @@ export async function geocodeForward(
     ...(request.token ? { redirect: "error" as const } : {}),
   });
   if (!response.ok) {
-    throw new GeocoderServiceError(`Geocoder returned HTTP ${response.status}`, response.status);
+    throw httpStatusError(response);
   }
   const data: unknown = await readGeocodeJson(response);
   return provider.parseForward(data);
@@ -2021,7 +2190,7 @@ export async function geocodeReverse(
     ...(request.token ? { redirect: "error" as const } : {}),
   });
   if (!response.ok) {
-    throw new GeocoderServiceError(`Geocoder returned HTTP ${response.status}`, response.status);
+    throw httpStatusError(response);
   }
   const data: unknown = await readGeocodeJson(response);
   return provider.parseReverse(data);
