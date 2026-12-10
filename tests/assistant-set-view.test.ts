@@ -18,7 +18,10 @@ const START: MapViewState = {
 
 describe("resolveSetView", () => {
   it("changes only the fields given", () => {
-    assert.deepEqual(resolveSetView(START, { pitch: 45 }), { ...START, pitch: 45 });
+    assert.deepEqual(resolveSetView(START, { pitch: 45 }), {
+      ...START,
+      pitch: 45,
+    });
   });
 
   it("clamps zoom and pitch to the same ranges as the MCP set_view", () => {
@@ -30,7 +33,10 @@ describe("resolveSetView", () => {
   });
 
   it("drops the stale bbox once the center or zoom moves", () => {
-    assert.equal(resolveSetView(START, { center: [139.7, 35.7] }).bbox, undefined);
+    assert.equal(
+      resolveSetView(START, { center: [139.7, 35.7] }).bbox,
+      undefined
+    );
     assert.equal(resolveSetView(START, { zoom: 5 }).bbox, undefined);
     // Rotating or tilting does not change the framed extent.
     assert.deepEqual(resolveSetView(START, { bearing: 90 }).bbox, START.bbox);
@@ -52,9 +58,9 @@ function fakeEngine(): { engine: MapEngine; applied: MapViewState[] } {
 }
 
 function setViewTool(engine: MapEngine | null): FunctionTool {
-  const tool = createHostAssistantTools({ getMapController: () => engine }).find(
-    (candidate) => candidate.name === "set_view",
-  );
+  const tool = createHostAssistantTools({
+    getMapController: () => engine,
+  }).find((candidate) => candidate.name === "set_view");
   assert.ok(tool, "set_view is registered as a host tool");
   return tool as FunctionTool;
 }
@@ -72,8 +78,18 @@ describe("set_view tool", () => {
     // Bearing and pitch were not asked for, so they stay put.
     assert.equal(applied[0].bearing, 10);
     assert.equal(applied[0].pitch, 20);
-    assert.deepEqual(result.view, { center: [-74, 40.7], zoom: 12, bearing: 10, pitch: 20 });
-    assert.deepEqual(result.previous, { center: [0, 0], zoom: 2, bearing: 10, pitch: 20 });
+    assert.deepEqual(result.view, {
+      center: [-74, 40.7],
+      zoom: 12,
+      bearing: 10,
+      pitch: 20,
+    });
+    assert.deepEqual(result.previous, {
+      center: [0, 0],
+      zoom: 2,
+      bearing: 10,
+      pitch: 20,
+    });
   });
 
   it("needs at least one camera field", async () => {
@@ -84,7 +100,9 @@ describe("set_view tool", () => {
 
   it("rejects an out-of-range latitude instead of moving somewhere else", async () => {
     const { engine, applied } = fakeEngine();
-    await assert.rejects(() => setViewTool(engine).invoke({ center: [40.7, -740] }));
+    await assert.rejects(() =>
+      setViewTool(engine).invoke({ center: [40.7, -740] })
+    );
     assert.equal(applied.length, 0);
   });
 
@@ -94,7 +112,10 @@ describe("set_view tool", () => {
       readView: () => ({ ...START }),
       applyView: () => undefined,
     } as unknown as MapEngine;
-    await assert.rejects(() => setViewTool(engine).invoke({ zoom: 9 }), /did not move/);
+    await assert.rejects(
+      () => setViewTool(engine).invoke({ zoom: 9 }),
+      /did not move/
+    );
   });
 
   it("succeeds when the camera already shows the requested view", async () => {
@@ -119,14 +140,19 @@ describe("set_view tool", () => {
         view = { ...next };
       },
     } as unknown as MapEngine;
-    const result = (await setViewTool(engine).invoke({ zoom: 6 })) as unknown as {
+    const result = (await setViewTool(engine).invoke({
+      zoom: 6,
+    })) as unknown as {
       previous: MapViewState;
     };
     assert.deepEqual(result.previous.center, [-160, 10]);
   });
 
   it("reports when the map is not ready", async () => {
-    await assert.rejects(() => setViewTool(null).invoke({ zoom: 3 }), /not ready/);
+    await assert.rejects(
+      () => setViewTool(null).invoke({ zoom: 3 }),
+      /not ready/
+    );
   });
 
   it("never asks for code confirmation", async () => {
@@ -146,51 +172,81 @@ describe("set_view tool", () => {
   it("blocks private, metadata, and file URLs in assistant run_sql", () => {
     assert.throws(
       () =>
-        assertPublicSqlRemoteUrls("SELECT * FROM read_json_auto('http://127.0.0.1:8765/health')"),
-      /private\/loopback/i,
+        assertPublicSqlRemoteUrls(
+          "SELECT * FROM read_json_auto('http://127.0.0.1:8765/health')"
+        ),
+      /private\/loopback/i
     );
     assert.throws(
       () =>
         assertPublicSqlRemoteUrls(
-          "SELECT * FROM read_csv('http://169.254.169.254/latest/meta-data/')",
+          "SELECT * FROM read_csv('http://169.254.169.254/latest/meta-data/')"
         ),
-      /private\/loopback/i,
-    );
-    assert.throws(
-      () => assertPublicSqlRemoteUrls("SELECT * FROM read_parquet('file:///etc/passwd')"),
-      /http/i,
-    );
-    assert.throws(
-      () =>
-        assertPublicSqlRemoteUrls("SELECT * FROM read_text('http' || '://127.0.0.1:8765/health')"),
-      /literal/i,
+      /private\/loopback/i
     );
     assert.throws(
       () =>
         assertPublicSqlRemoteUrls(
-          "SELECT * FROM read_parquet(concat('https://', 'example.com/a.parquet'))",
+          "SELECT * FROM read_parquet('file:///etc/passwd')"
         ),
-      /literal/i,
+      /http/i
     );
     assert.throws(
       () =>
-        assertPublicSqlRemoteUrls("SELECT * FROM read_parquet('hf://datasets/foo/bar.parquet')"),
-      /http/i,
+        assertPublicSqlRemoteUrls(
+          "SELECT * FROM read_text('http' || '://127.0.0.1:8765/health')"
+        ),
+      /literal/i
+    );
+    assert.throws(
+      () =>
+        assertPublicSqlRemoteUrls(
+          "SELECT * FROM read_parquet(concat('https://', 'example.com/a.parquet'))"
+        ),
+      /literal/i
+    );
+    assert.throws(
+      () =>
+        assertPublicSqlRemoteUrls(
+          "SELECT * FROM read_parquet('hf://datasets/foo/bar.parquet')"
+        ),
+      /http/i
     );
     assert.throws(
       () => assertPublicSqlRemoteUrls("SELECT * FROM 's3://127.0.0.1?/x'"),
-      /private\/loopback/i,
-    );
-    assert.doesNotThrow(() =>
-      assertPublicSqlRemoteUrls("SELECT * FROM read_parquet('s3://public-bucket/data.parquet')"),
-    );
-    assert.doesNotThrow(() =>
-      assertPublicSqlRemoteUrls("SELECT * FROM read_parquet('https://example.com/data.parquet')"),
+      /private\/loopback/i
     );
     assert.doesNotThrow(() =>
       assertPublicSqlRemoteUrls(
-        "SELECT * FROM read_parquet(['https://example.com/a.parquet', 'https://example.com/b.parquet'])",
-      ),
+        "SELECT * FROM read_parquet('s3://public-bucket/data.parquet')"
+      )
+    );
+    assert.doesNotThrow(() =>
+      assertPublicSqlRemoteUrls(
+        "SELECT * FROM read_parquet('https://example.com/data.parquet')"
+      )
+    );
+    assert.doesNotThrow(() =>
+      assertPublicSqlRemoteUrls(
+        "SELECT * FROM read_parquet(['https://example.com/a.parquet', 'https://example.com/b.parquet'])"
+      )
+    );
+    // CTE column lists whose names match *_scan must not be mistaken for reader calls.
+    assert.doesNotThrow(() =>
+      assertPublicSqlRemoteUrls(
+        "WITH sample_scan(n) AS (SELECT 1) SELECT n FROM sample_scan"
+      )
+    );
+    assert.doesNotThrow(() =>
+      assertPublicSqlRemoteUrls(
+        "WITH sample_scan(n) AS NOT MATERIALIZED (SELECT 1) SELECT n FROM sample_scan"
+      )
+    );
+    // Genuine *_scan reader calls with non-literal arguments are still rejected.
+    assert.throws(
+      () =>
+        assertPublicSqlRemoteUrls("SELECT * FROM sqlite_scan(col) AS alias"),
+      /literal/i
     );
   });
 });

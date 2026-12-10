@@ -11,6 +11,7 @@ import {
   runRasterTool,
   readRasterData,
   runRasterToolInBackground,
+  supportsStripStreamedRaster,
   rasterToolTakesVectorInput,
   type ClientToolProgress,
   type RasterData,
@@ -140,7 +141,7 @@ interface RasterToolsDialogProps {
 
 /** Read current privileges at execution time, including stale UI handlers. */
 function sidecarRestriction(
-  platformAvailable: boolean,
+  platformAvailable: boolean
 ):
   | "toolbar.rasterTool.processingRestricted"
   | "toolbar.rasterTool.sidecarRestricted"
@@ -148,13 +149,20 @@ function sidecarRestriction(
   | "masBuild.unavailable"
   | null {
   const privileges = useAppStore.getState().capabilities.privileges;
-  if (!privileges.includes("processing:run")) return "toolbar.rasterTool.processingRestricted";
+  if (!privileges.includes("processing:run"))
+    return "toolbar.rasterTool.processingRestricted";
   if (!platformAvailable)
-    return IS_MAS_BUILD ? "masBuild.unavailable" : "toolbar.rasterTool.needsDesktopSidecar";
-  return privileges.includes("processing:sidecar") ? null : "toolbar.rasterTool.sidecarRestricted";
+    return IS_MAS_BUILD
+      ? "masBuild.unavailable"
+      : "toolbar.rasterTool.needsDesktopSidecar";
+  return privileges.includes("processing:sidecar")
+    ? null
+    : "toolbar.rasterTool.sidecarRestricted";
 }
 
-export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps): ReactElement {
+export function RasterToolsDialog({
+  mapControllerRef,
+}: RasterToolsDialogProps): ReactElement {
   const { t } = useTranslation();
   const openTool = useAppStore((s) => s.ui.rasterToolOpen);
   const setRasterToolOpen = useAppStore((s) => s.setRasterToolOpen);
@@ -171,14 +179,19 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
   const desktopServer = isDesktopRuntime() && !IS_MAS_BUILD;
   const processingCap = useAppCapability("processing:run");
   const sidecarCap = useAppCapability("processing:sidecar");
-  const sidecarAllowed = desktopServer && processingCap.granted && sidecarCap.granted;
-  const [selectedId, setSelectedId] = useState<string>(openTool ?? RASTER_TOOLS[0].id);
+  const sidecarAllowed =
+    desktopServer && processingCap.granted && sidecarCap.granted;
+  const [selectedId, setSelectedId] = useState<string>(
+    openTool ?? RASTER_TOOLS[0].id
+  );
   const [inputPath, setInputPath] = useState("");
   const [outputPath, setOutputPath] = useState("");
   const [params, setParams] = useState<Record<string, unknown>>({});
   const [job, setJob] = useState<ConversionJob | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [runtimeAvailable, setRuntimeAvailable] = useState<boolean | null>(null);
+  const [runtimeAvailable, setRuntimeAvailable] = useState<boolean | null>(
+    null
+  );
   const [runtimeMessage, setRuntimeMessage] = useState("");
   const [startingServer, setStartingServer] = useState(false);
   const logEndRef = useRef<HTMLDivElement>(null);
@@ -206,11 +219,15 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
   // History trackers per dispatched sidecar job id (#1292). Entries stay after
   // finish (finish is idempotent); the map is capped (oldest evicted) so a
   // long session cannot grow it without bound.
-  const historyTrackersRef = useRef<Map<string, ProcessingRunTracker>>(new Map());
+  const historyTrackersRef = useRef<Map<string, ProcessingRunTracker>>(
+    new Map()
+  );
 
   // Client-engine state. The browser fallback reads a GeoTIFF into memory,
   // computes a new raster, adds it to the map, and offers a download.
-  const [engine, setEngine] = useState<RasterEngine>(sidecarAllowed ? "sidecar" : "client");
+  const [engine, setEngine] = useState<RasterEngine>(
+    sidecarAllowed ? "sidecar" : "client"
+  );
   const [clientInput, setClientInput] = useState<{
     name: string;
     bytes: ArrayBuffer;
@@ -229,7 +246,8 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
   // offered for this whole window; progress reports the sun positions of a
   // long compute.
   const [clientCancellable, setClientCancellable] = useState(false);
-  const [clientProgress, setClientProgress] = useState<ClientToolProgress | null>(null);
+  const [clientProgress, setClientProgress] =
+    useState<ClientToolProgress | null>(null);
   // False while the inputs are still being read and decoded on this thread,
   // true once the compute has been handed to the worker.
   const [clientComputing, setClientComputing] = useState(false);
@@ -242,7 +260,10 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
   } | null>(null);
   const addGeoJsonLayer = useAppStore((s) => s.addGeoJsonLayer);
 
-  const tool = useMemo(() => getRasterTool(selectedId) ?? RASTER_TOOLS[0], [selectedId]);
+  const tool = useMemo(
+    () => getRasterTool(selectedId) ?? RASTER_TOOLS[0],
+    [selectedId]
+  );
   const groups = useMemo(groupedTools, []);
 
   // When the menu opens the dialog with a specific tool, preselect it.
@@ -268,7 +289,11 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       setRuntimeMessage(status.message);
     } catch (err) {
       setRuntimeAvailable(false);
-      setRuntimeMessage(err instanceof Error ? err.message : t("toolbar.rasterTool.errorConnect"));
+      setRuntimeMessage(
+        err instanceof Error
+          ? err.message
+          : t("toolbar.rasterTool.errorConnect")
+      );
     }
   }, [desktopServer, processingCap.granted, sidecarCap.granted, t]);
 
@@ -297,9 +322,10 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
     setClientResult(null);
     setClientRunning(false);
     setEngine(
-      tool.supportsClient && (tool.clientOnly || sidecarRestriction(desktopServer))
+      tool.supportsClient &&
+        (tool.clientOnly || sidecarRestriction(desktopServer))
         ? "client"
-        : "sidecar",
+        : "sidecar"
     );
   }, [open, tool, desktopServer]);
 
@@ -318,7 +344,9 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
     // A saved-project history entry can reference a tool that was renamed or
     // removed since; drop the request instead of leaving it pending forever.
     if (!getRasterTool(rerun.toolId)) {
-      setError(t("processing.history.toolUnavailable", { toolId: rerun.toolId }));
+      setError(
+        t("processing.history.toolUnavailable", { toolId: rerun.toolId })
+      );
       setProcessingRerun(null);
       return;
     }
@@ -350,7 +378,11 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
         }
       } catch (err) {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : t("toolbar.rasterTool.errorPoll"));
+          setError(
+            err instanceof Error
+              ? err.message
+              : t("toolbar.rasterTool.errorPoll")
+          );
         }
       }
     };
@@ -367,7 +399,10 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
     if (!job || RUNNING_JOB_STATUSES.has(job.status)) return;
     historyTrackersRef.current
       .get(job.id)
-      ?.finish(job.status === "succeeded" ? "success" : "error", job.error ?? undefined);
+      ?.finish(
+        job.status === "succeeded" ? "success" : "error",
+        job.error ?? undefined
+      );
   }, [job]);
 
   // Keep the newest log lines in view as messages stream in. One effect per log
@@ -380,27 +415,36 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
   }, [clientLog.length]);
 
   const setParam = useCallback(
-    (id: string, value: unknown) => setParams((prev) => ({ ...prev, [id]: value })),
-    [],
+    (id: string, value: unknown) =>
+      setParams((prev) => ({ ...prev, [id]: value })),
+    []
   );
 
-  const clearClientSecondaryInput = useCallback((kind: "raster" | "vector", key: string) => {
-    const token = `${kind}:${key}`;
-    secondaryPickTokensRef.current[token] = (secondaryPickTokensRef.current[token] ?? 0) + 1;
-    clientRunIdRef.current += 1;
-    clientAbortRef.current?.abort();
-    setClientRunning(false);
-    if (kind === "raster") setClientAdditionalInputs((prev) => omitClientSecondaryInput(prev, key));
-    else setClientVectorInputs((prev) => omitClientSecondaryInput(prev, key));
-    setClientResult(null);
-    setClientLog([]);
-  }, []);
+  const clearClientSecondaryInput = useCallback(
+    (kind: "raster" | "vector", key: string) => {
+      const token = `${kind}:${key}`;
+      secondaryPickTokensRef.current[token] =
+        (secondaryPickTokensRef.current[token] ?? 0) + 1;
+      clientRunIdRef.current += 1;
+      clientAbortRef.current?.abort();
+      setClientRunning(false);
+      if (kind === "raster")
+        setClientAdditionalInputs((prev) =>
+          omitClientSecondaryInput(prev, key)
+        );
+      else setClientVectorInputs((prev) => omitClientSecondaryInput(prev, key));
+      setClientResult(null);
+      setClientLog([]);
+    },
+    []
+  );
 
   // Whether a parameter is shown, given another parameter's value (e.g. hide
   // the IDW power field when the kriging method is selected).
   const isParamVisible = useCallback(
-    (param: AlgorithmParameter) => isProcessingParameterVisible(param, params, tool.parameters),
-    [params, tool],
+    (param: AlgorithmParameter) =>
+      isProcessingParameterVisible(param, params, tool.parameters),
+    [params, tool]
   );
   const pickInput = useCallback(async () => {
     const path = await pickLocalPathWithFallback({
@@ -421,7 +465,8 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
     async (param: AlgorithmParameter) => {
       // The client engine reads secondary GeoTIFFs and GeoJSON layers into
       // memory instead of passing a path to the sidecar.
-      const clientParam = engine === "client" ? clientInputForParam(param) : null;
+      const clientParam =
+        engine === "client" ? clientInputForParam(param) : null;
       if (clientParam) {
         const { kind, key } = clientParam;
         const token = `${kind}:${key}`;
@@ -452,7 +497,8 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
           setClientResult(null);
           setClientLog([]);
           const entry = { name: picked.path, bytes: picked.data };
-          if (kind === "raster") setClientAdditionalInputs((prev) => ({ ...prev, [key]: entry }));
+          if (kind === "raster")
+            setClientAdditionalInputs((prev) => ({ ...prev, [key]: entry }));
           else setClientVectorInputs((prev) => ({ ...prev, [key]: entry }));
         } catch (err) {
           if (
@@ -467,8 +513,8 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
                   limit: MAX_CLIENT_VECTOR_BYTES / 1024 ** 2,
                 })
               : err instanceof Error
-                ? err.message
-                : t("toolbar.rasterTool.layerLoadError"),
+              ? err.message
+              : t("toolbar.rasterTool.layerLoadError")
           );
         }
         return;
@@ -478,7 +524,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       });
       if (path) setParam(param.id, path);
     },
-    [engine, setParam, tool.inputFilters, t],
+    [engine, setParam, tool.inputFilters, t]
   );
 
   const startServer = useCallback(async () => {
@@ -493,7 +539,11 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       await startGeoLibreSidecar();
       await checkRuntime();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("toolbar.rasterTool.errorStartSidecar"));
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("toolbar.rasterTool.errorStartSidecar")
+      );
     } finally {
       setStartingServer(false);
     }
@@ -505,9 +555,13 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
     for (const param of tool.parameters) {
       if (!param.required || !isParamVisible(param)) continue;
       // The client engine keeps picked files out of `params`.
-      const clientParam = engine === "client" ? clientInputForParam(param) : null;
+      const clientParam =
+        engine === "client" ? clientInputForParam(param) : null;
       if (clientParam) {
-        const entries = clientParam.kind === "raster" ? clientAdditionalInputs : clientVectorInputs;
+        const entries =
+          clientParam.kind === "raster"
+            ? clientAdditionalInputs
+            : clientVectorInputs;
         if (!entries[clientParam.key]) return `"${param.label}" is required.`;
         continue;
       }
@@ -522,7 +576,14 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       }
     }
     return null;
-  }, [tool, params, isParamVisible, engine, clientAdditionalInputs, clientVectorInputs]);
+  }, [
+    tool,
+    params,
+    isParamVisible,
+    engine,
+    clientAdditionalInputs,
+    clientVectorInputs,
+  ]);
 
   // Interpolation reads a point GeoJSON instead of a raster.
   const vectorPrimaryInput = rasterToolTakesVectorInput(tool.id);
@@ -533,7 +594,9 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
   const pickClientInput = useCallback(async () => {
     const session = formSessionRef.current;
     const token = ++primaryPickTokenRef.current;
-    const stale = () => session !== formSessionRef.current || token !== primaryPickTokenRef.current;
+    const stale = () =>
+      session !== formSessionRef.current ||
+      token !== primaryPickTokenRef.current;
     layerFetchAbortRef.current?.abort();
     setResolvingLayer(false);
     setError(null);
@@ -565,8 +628,8 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
                 limit: MAX_CLIENT_VECTOR_BYTES / 1024 ** 2,
               })
             : err instanceof Error
-              ? err.message
-              : t("toolbar.rasterTool.layerLoadError"),
+            ? err.message
+            : t("toolbar.rasterTool.layerLoadError")
         );
     }
   }, [tool, vectorPrimaryInput, t]);
@@ -579,18 +642,20 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
   const toolTakesRasterInput = useMemo(
     () =>
       tool.inputFilters.some((filter) =>
-        filter.extensions.some((ext) => ext === "tif" || ext === "tiff"),
+        filter.extensions.some((ext) => ext === "tif" || ext === "tiff")
       ),
-    [tool],
+    [tool]
   );
   const inputLayerOptions = useMemo(
     () =>
       toolTakesRasterInput
         ? layers.filter((layer) =>
-            engine === "client" ? canExportRasterLayer(layer) : sidecarRasterUrl(layer) !== null,
+            engine === "client"
+              ? canExportRasterLayer(layer)
+              : sidecarRasterUrl(layer) !== null
           )
         : [],
-    [layers, engine, toolTakesRasterInput],
+    [layers, engine, toolTakesRasterInput]
   );
 
   // Populate the input from a layer chosen in the quick-pick dropdown: a URL for
@@ -610,7 +675,8 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       const session = formSessionRef.current;
       const token = ++primaryPickTokenRef.current;
       const stale = () =>
-        session !== formSessionRef.current || token !== primaryPickTokenRef.current;
+        session !== formSessionRef.current ||
+        token !== primaryPickTokenRef.current;
       // Supersede any prior in-flight fetch and tie this one to an abort signal
       // so closing the dialog mid-fetch cancels it instead of updating state on
       // an unmounted component.
@@ -631,12 +697,16 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
         setClientLog([]);
       } catch (err) {
         if (controller.signal.aborted || stale()) return;
-        setError(err instanceof Error ? err.message : t("toolbar.rasterTool.layerLoadError"));
+        setError(
+          err instanceof Error
+            ? err.message
+            : t("toolbar.rasterTool.layerLoadError")
+        );
       } finally {
         if (!controller.signal.aborted && !stale()) setResolvingLayer(false);
       }
     },
-    [layers, engine, t],
+    [layers, engine, t]
   );
 
   // Abort any in-flight layer-bytes fetch when the dialog unmounts.
@@ -648,7 +718,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       clientAbortRef.current?.abort();
       layerFetchAbortRef.current?.abort();
     },
-    [],
+    []
   );
 
   const runSidecar = useCallback(async () => {
@@ -685,7 +755,11 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
           ...(built.maskZeroFill ? { mask_zero_fill: true } : {}),
         };
       } catch (err) {
-        setError(err instanceof Error ? err.message : t("toolbar.rasterTool.invalidSpectralIndex"));
+        setError(
+          err instanceof Error
+            ? err.message
+            : t("toolbar.rasterTool.invalidSpectralIndex")
+        );
         return;
       }
     }
@@ -699,7 +773,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
         engine: "sidecar",
         parameters: params,
       },
-      { inputPath: inputPath.trim(), outputPath: outputPath.trim() },
+      { inputPath: inputPath.trim(), outputPath: outputPath.trim() }
     );
     try {
       const nextJob = await runRasterTool({
@@ -716,7 +790,10 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       }
       setJob(nextJob);
     } catch (err) {
-      const message = err instanceof Error ? err.message : t("toolbar.rasterTool.errorStartTool");
+      const message =
+        err instanceof Error
+          ? err.message
+          : t("toolbar.rasterTool.errorStartTool");
       tracker.finish("error", message);
       setError(message);
     }
@@ -724,7 +801,9 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
 
   const runClient = useCallback(async () => {
     setError(null);
-    if (!useAppStore.getState().capabilities.privileges.includes("processing:run")) {
+    if (
+      !useAppStore.getState().capabilities.privileges.includes("processing:run")
+    ) {
       setError(t("toolbar.rasterTool.processingRestricted"));
       return;
     }
@@ -736,8 +815,8 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
             ? tool.id === "interpolate"
               ? "toolbar.rasterTool.chooseInputPoints"
               : "toolbar.rasterTool.chooseInputGeoJson"
-            : "toolbar.rasterTool.chooseInputRaster",
-        ),
+            : "toolbar.rasterTool.chooseInputRaster"
+        )
       );
       return;
     }
@@ -755,7 +834,9 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
     setClientCancellable(true);
     setClientProgress(null);
     setClientComputing(false);
-    setClientLog([t("toolbar.rasterTool.runningInBrowser", { tool: tool.name })]);
+    setClientLog([
+      t("toolbar.rasterTool.runningInBrowser", { tool: tool.name }),
+    ]);
     const tracker = beginProcessingRun(
       {
         kind: "raster",
@@ -764,33 +845,52 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
         engine: "client",
         parameters: params,
       },
-      { inputPath: clientInput.name },
+      { inputPath: clientInput.name }
     );
     try {
       const parseVector = (entry: ClientRasterInputEntry): unknown => {
         const value = parseGeoJsonBytes(entry.bytes);
         if (value == null) {
-          throw new Error(t("toolbar.rasterTool.invalidGeoJson", { name: entry.name }));
+          throw new Error(
+            t("toolbar.rasterTool.invalidGeoJson", { name: entry.name })
+          );
         }
         return value;
       };
       // A file picked for a parameter that is now hidden (a reference surface
       // after switching back to a plane) is neither read nor counted against
       // the memory budget.
-      const visibleInputs = <T,>(entries: Record<string, T>): Record<string, T> =>
+      const visibleInputs = <T,>(
+        entries: Record<string, T>
+      ): Record<string, T> =>
         Object.fromEntries(
           Object.entries(entries).filter(([key]) => {
-            const param = tool.parameters.find((p) => clientInputForParam(p)?.key === key);
+            const param = tool.parameters.find(
+              (p) => clientInputForParam(p)?.key === key
+            );
             return !param || isParamVisible(param);
-          }),
+          })
         );
       const vectors: Record<string, unknown> = {};
-      for (const [key, entry] of Object.entries(visibleInputs(clientVectorInputs))) {
+      for (const [key, entry] of Object.entries(
+        visibleInputs(clientVectorInputs)
+      )) {
         vectors[key] = parseVector(entry);
       }
+      const visibleAdditionalInputs = visibleInputs(clientAdditionalInputs);
+      const hasVisibleAdditionalInputs =
+        Object.keys(visibleAdditionalInputs).length > 0;
+      const useStripStreaming =
+        !vectorPrimaryInput &&
+        supportsStripStreamedRaster(tool.id, hasVisibleAdditionalInputs);
       let raster: RasterData | undefined;
+      let primaryBytes: ArrayBuffer | undefined;
       if (vectorPrimaryInput) {
         vectors.input = parseVector(clientInput);
+      } else if (useStripStreaming) {
+        // Clone the raw GeoTIFF bytes before passing to the worker so buffer
+        // transfer does not detach `clientInput.bytes` across re-runs.
+        primaryBytes = clientInput.bytes.slice(0);
       } else {
         raster = await readRasterData(clientInput.bytes);
         if (isStale()) return;
@@ -809,7 +909,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       // Check its footprint together with output and secondary estimates
       // before decoding the secondary files.
       const additionalInputs = raster
-        ? await loadClientAdditionalRasters(raster, visibleInputs(clientAdditionalInputs), {
+        ? await loadClientAdditionalRasters(raster, visibleAdditionalInputs, {
             outputBands: clientRasterOutputBands(tool.id, raster.bands.length),
             expression:
               tool.id === "raster-calc" && typeof params.expression === "string"
@@ -820,19 +920,20 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       if (isStale()) return;
       controller.signal.throwIfAborted();
       // The compute runs on a Web Worker (#3701), so the dialog and the map
-      // stay responsive and Cancel can terminate it. The decoded rasters are
-      // transferred to the worker: they were read for this run only.
+      // stay responsive and Cancel can terminate it. The decoded rasters (or
+      // copied primaryBytes for strip-streamed tools) are transferred to the
+      // worker.
       setClientComputing(true);
       const run = await runRasterToolInBackground(
         tool.id,
-        { raster, rasters: additionalInputs, vectors },
+        { raster, primaryBytes, rasters: additionalInputs, vectors },
         params,
         {
           signal: controller.signal,
           onProgress: (progress) => {
             if (!isStale()) setClientProgress(progress);
           },
-        },
+        }
       );
       if (isStale()) return;
       setClientCancellable(false);
@@ -854,7 +955,10 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
         });
         if (run.wgs84) {
           addGeoJsonLayer(outName.replace(/\.(geo)?json$/i, ""), run.wgs84);
-          setClientLog((prev) => [...prev, t("toolbar.rasterTool.addedToMap", { name: outName })]);
+          setClientLog((prev) => [
+            ...prev,
+            t("toolbar.rasterTool.addedToMap", { name: outName }),
+          ]);
           tracker.addOutputLayer(outName);
         }
         tracker.finish("success");
@@ -864,7 +968,8 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       // Persist the result before the map add so the Download button survives a
       // render failure (the compute already succeeded — don't discard it).
       setClientResult({ name: outName, bytes, kind: "raster" });
-      const resultSampleCount = result.width * result.height * result.bands.length;
+      const resultSampleCount =
+        result.width * result.height * result.bands.length;
       if (exceedsBrowserCogConversionLimit(resultSampleCount)) {
         const message = t("raster.cogConvertTooLarge", { name: outName });
         setError(message);
@@ -892,15 +997,20 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
           }),
           {
             name: outName.replace(/\.tiff?$/i, ""),
-          },
+          }
         );
         if (isStale()) return;
-        setClientLog((prev) => [...prev, t("toolbar.rasterTool.addedToMap", { name: outName })]);
+        setClientLog((prev) => [
+          ...prev,
+          t("toolbar.rasterTool.addedToMap", { name: outName }),
+        ]);
         tracker.addOutputLayer(outName);
       } catch (mapError) {
         if (isStale()) return;
         const mapMessage =
-          mapError instanceof Error ? mapError.message : t("toolbar.rasterTool.mapAddError");
+          mapError instanceof Error
+            ? mapError.message
+            : t("toolbar.rasterTool.mapAddError");
         setError(mapMessage);
         setClientLog((prev) => [
           ...prev,
@@ -925,11 +1035,12 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
           ? t("toolbar.rasterTool.vectorMemoryLimit", {
               limit: MAX_CLIENT_VECTOR_BYTES / 1024 ** 2,
             })
-          : err instanceof ClientRasterInputError && err.code === "COMBINED_TOO_LARGE"
-            ? t("toolbar.rasterTool.clientMemoryLimit")
-            : err instanceof Error
-              ? err.message
-              : t("toolbar.rasterTool.runError");
+          : err instanceof ClientRasterInputError &&
+            err.code === "COMBINED_TOO_LARGE"
+          ? t("toolbar.rasterTool.clientMemoryLimit")
+          : err instanceof Error
+          ? err.message
+          : t("toolbar.rasterTool.runError");
       tracker.finish("error", message);
       setError(message);
       setClientLog((prev) => [...prev, message]);
@@ -960,7 +1071,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
 
   const handleRun = useCallback(
     () => (engine === "client" ? runClient() : runSidecar()),
-    [engine, runClient, runSidecar],
+    [engine, runClient, runSidecar]
   );
 
   const downloadClientResult = useCallback(async () => {
@@ -986,20 +1097,27 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
         mimeType: vector ? "application/geo+json" : "image/tiff",
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("toolbar.rasterTool.saveError"));
+      setError(
+        err instanceof Error ? err.message : t("toolbar.rasterTool.saveError")
+      );
     }
   }, [clientResult, tool, t]);
 
-  const running = Boolean(job && RUNNING_JOB_STATUSES.has(job.status)) || clientRunning;
+  const running =
+    Boolean(job && RUNNING_JOB_STATUSES.has(job.status)) || clientRunning;
   // One caption for the client progress line and its bar's accessible name.
   const clientProgressCaption = clientProgress
-    ? t("toolbar.rasterTool.progressSunPositions", {
-        done: clientProgress.done,
-        total: clientProgress.total,
-      })
+    ? clientProgress.stage === "strips"
+      ? `${t("toolbar.rasterTool.computingInBackground")} (${
+          clientProgress.done
+        }/${clientProgress.total})`
+      : t("toolbar.rasterTool.progressSunPositions", {
+          done: clientProgress.done,
+          total: clientProgress.total,
+        })
     : clientComputing
-      ? t("toolbar.rasterTool.computingInBackground")
-      : t("toolbar.rasterTool.readingInputs");
+    ? t("toolbar.rasterTool.computingInBackground")
+    : t("toolbar.rasterTool.readingInputs");
 
   return (
     <Dialog
@@ -1016,7 +1134,9 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       <DialogContent className="max-w-3xl">
         <DialogHeader>
           <DialogTitle>{t("toolbar.rasterTool.dialogTitle")}</DialogTitle>
-          <DialogDescription>{t("toolbar.rasterTool.dialogDescription")}</DialogDescription>
+          <DialogDescription>
+            {t("toolbar.rasterTool.dialogDescription")}
+          </DialogDescription>
         </DialogHeader>
 
         <div className="flex gap-4">
@@ -1035,7 +1155,8 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
                       onClick={() => setSelectedId(entry.id)}
                       className={cn(
                         "w-full rounded-md px-2 py-1.5 text-start text-sm transition-colors hover:bg-accent",
-                        entry.id === selectedId && "bg-accent font-medium text-accent-foreground",
+                        entry.id === selectedId &&
+                          "bg-accent font-medium text-accent-foreground"
                       )}
                     >
                       {translateToolName(t, "raster", entry)}
@@ -1061,15 +1182,22 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
             {tool.supportsClient && !tool.clientOnly && (
               <div className="flex flex-col gap-1">
                 <Label className="flex items-center gap-1.5 text-xs">
-                  <Server className="h-3.5 w-3.5" /> {t("toolbar.rasterTool.engine")}
+                  <Server className="h-3.5 w-3.5" />{" "}
+                  {t("toolbar.rasterTool.engine")}
                 </Label>
                 <Select
                   value={engine}
                   onChange={(e) =>
-                    setEngine(e.target.value === "sidecar" && sidecarAllowed ? "sidecar" : "client")
+                    setEngine(
+                      e.target.value === "sidecar" && sidecarAllowed
+                        ? "sidecar"
+                        : "client"
+                    )
                   }
                 >
-                  <option value="client">{t("toolbar.rasterTool.engineClient")}</option>
+                  <option value="client">
+                    {t("toolbar.rasterTool.engineClient")}
+                  </option>
                   {/* The Mac App Store build has no sidecar at all, so the
                       option is dropped rather than shown disabled. */}
                   {!IS_MAS_BUILD && (
@@ -1148,7 +1276,10 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
             {/* Input file */}
             <div className="grid gap-1.5">
               <Label htmlFor="raster-input" className="text-xs">
-                {t((tool.inputLabel ?? "toolbar.rasterTool.inputRaster") as ParseKeys)}
+                {t(
+                  (tool.inputLabel ??
+                    "toolbar.rasterTool.inputRaster") as ParseKeys
+                )}
                 <span className="text-destructive"> *</span>
               </Label>
               {engine === "client" ? (
@@ -1159,7 +1290,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
                     placeholder={t(
                       vectorPrimaryInput
                         ? "toolbar.rasterTool.chooseGeoJson"
-                        : "toolbar.rasterTool.chooseGeoTiff",
+                        : "toolbar.rasterTool.chooseGeoTiff"
                     )}
                     readOnly
                   />
@@ -1223,24 +1354,29 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
 
             {/* Operation parameters */}
             {tool.parameters.filter(isParamVisible).map((param) => {
-              const clientParam = engine === "client" ? clientInputForParam(param) : null;
+              const clientParam =
+                engine === "client" ? clientInputForParam(param) : null;
               const entry = clientParam
-                ? (clientParam.kind === "raster" ? clientAdditionalInputs : clientVectorInputs)[
-                    clientParam.key
-                  ]
+                ? (clientParam.kind === "raster"
+                    ? clientAdditionalInputs
+                    : clientVectorInputs)[clientParam.key]
                 : undefined;
               return (
                 <RasterParameterField
                   key={param.id}
                   param={translateParameter(t, "raster", tool.id, param)}
-                  value={clientParam ? (entry?.name ?? "") : params[param.id]}
+                  value={clientParam ? entry?.name ?? "" : params[param.id]}
                   onChange={(value) => setParam(param.id, value)}
                   onPick={() => void pickPathParam(param)}
                   readOnly={clientParam !== null}
                   inputKind={clientParam?.kind}
                   onClear={
                     clientParam && entry
-                      ? () => clearClientSecondaryInput(clientParam.kind, clientParam.key)
+                      ? () =>
+                          clearClientSecondaryInput(
+                            clientParam.kind,
+                            clientParam.key
+                          )
                       : undefined
                   }
                 />
@@ -1283,7 +1419,9 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
                 tool reports steps (the Building shadows sun positions). */}
             {engine === "client" && clientRunning && clientCancellable && (
               <div className="grid gap-1.5" data-testid="raster-tool-progress">
-                <p className="text-xs text-muted-foreground">{clientProgressCaption}</p>
+                <p className="text-xs text-muted-foreground">
+                  {clientProgressCaption}
+                </p>
                 <div
                   className="h-1.5 overflow-hidden rounded-full bg-muted"
                   role="progressbar"
@@ -1292,7 +1430,10 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
                   aria-valuemax={100}
                   aria-valuenow={
                     clientProgress
-                      ? Math.round((100 * clientProgress.done) / Math.max(clientProgress.total, 1))
+                      ? Math.round(
+                          (100 * clientProgress.done) /
+                            Math.max(clientProgress.total, 1)
+                        )
                       : undefined
                   }
                 >
@@ -1300,7 +1441,10 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
                     <div
                       className="h-full bg-primary transition-all"
                       style={{
-                        width: `${(100 * clientProgress.done) / Math.max(clientProgress.total, 1)}%`,
+                        width: `${
+                          (100 * clientProgress.done) /
+                          Math.max(clientProgress.total, 1)
+                        }%`,
                       }}
                     />
                   ) : (
@@ -1323,7 +1467,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
                   className={cn(
                     "flex items-center gap-2 text-sm font-medium",
                     job.status === "succeeded" && "text-emerald-700",
-                    job.status === "failed" && "text-destructive",
+                    job.status === "failed" && "text-destructive"
                   )}
                 >
                   {job.status === "succeeded" ? (

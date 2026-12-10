@@ -20,7 +20,12 @@ import {
   toNorthUp,
 } from "./raster-geo";
 import { interpolatePoints } from "./raster-interpolate";
-import { dualPolRgb, floodMap, sarDbConvert, speckleFilter } from "./raster-sar";
+import {
+  dualPolRgb,
+  floodMap,
+  sarDbConvert,
+  speckleFilter,
+} from "./raster-sar";
 import {
   clipRasterByMask,
   contourRaster,
@@ -94,33 +99,34 @@ export interface RasterData {
  * {@link runRasterToolClient}; the rest need CRS lookups, vector inputs or a
  * second raster and run through {@link runRasterToolClientAsync}.
  */
-export const CLIENT_RASTER_TOOL_IDS: ReadonlySet<RasterToolId> = new Set<RasterToolId>([
-  "hillshade",
-  "slope",
-  "aspect",
-  "clip-extent",
-  "reclassify",
-  "raster-calc",
-  "spectral-index",
-  "focal",
-  "reproject",
-  "resample",
-  "clip-mask",
-  "polygonize",
-  "contour",
-  "interpolate",
-  "zonal",
-  "mosaic",
-  "change-difference",
-  "ndvi-change",
-  "transition-matrix",
-  "sar-db",
-  "speckle-filter",
-  "sar-rgb",
-  "flood-map",
-  "cut-fill",
-  "building-shadows",
-]);
+export const CLIENT_RASTER_TOOL_IDS: ReadonlySet<RasterToolId> =
+  new Set<RasterToolId>([
+    "hillshade",
+    "slope",
+    "aspect",
+    "clip-extent",
+    "reclassify",
+    "raster-calc",
+    "spectral-index",
+    "focal",
+    "reproject",
+    "resample",
+    "clip-mask",
+    "polygonize",
+    "contour",
+    "interpolate",
+    "zonal",
+    "mosaic",
+    "change-difference",
+    "ndvi-change",
+    "transition-matrix",
+    "sar-db",
+    "speckle-filter",
+    "sar-rgb",
+    "flood-map",
+    "cut-fill",
+    "building-shadows",
+  ]);
 
 /** Whether a tool can run in the browser without the sidecar. */
 export function supportsClientRaster(id: string): boolean {
@@ -150,7 +156,9 @@ export const MAX_CLIENT_RASTER_BYTES = 512 * 1024 * 1024;
 
 const SAMPLE_FORMAT_TAG = 339;
 
-type GeoTiffImage = Awaited<ReturnType<Awaited<ReturnType<typeof fromArrayBuffer>>["getImage"]>>;
+type GeoTiffImage = Awaited<
+  ReturnType<Awaited<ReturnType<typeof fromArrayBuffer>>["getImage"]>
+>;
 
 /**
  * Let geotiff.js decode a multi-band file whose SampleFormat tag holds fewer
@@ -161,19 +169,22 @@ type GeoTiffImage = Awaited<ReturnType<Awaited<ReturnType<typeof fromArrayBuffer
  */
 export function padShortSampleFormat(image: GeoTiffImage): void {
   const samples = image.getSamplesPerPixel();
-  const formats = image.fileDirectory.getValue("SampleFormat") as ArrayLike<number> | undefined;
+  const formats = image.fileDirectory.getValue("SampleFormat") as
+    | ArrayLike<number>
+    | undefined;
   if (!formats || formats.length === 0 || formats.length >= samples) return;
   const padded = Uint16Array.from({ length: samples }, (_, i) =>
-    i < formats.length ? formats[i] : formats[formats.length - 1],
+    i < formats.length ? formats[i] : formats[formats.length - 1]
   );
   // geotiff.js reads the tag from several places (getSampleFormat and the
   // per-sample readers), so replace the parsed value itself. 339 = SampleFormat.
-  const fields = (image.fileDirectory as unknown as { actualizedFields?: unknown })
-    .actualizedFields;
+  const fields = (
+    image.fileDirectory as unknown as { actualizedFields?: unknown }
+  ).actualizedFields;
   if (!(fields instanceof Map)) {
     // A geotiff.js upgrade moved this private map (docs/maintenance.md).
     console.warn(
-      "readRasterData: cannot pad a short SampleFormat tag; band 2+ may fail to decode.",
+      "readRasterData: cannot pad a short SampleFormat tag; band 2+ may fail to decode."
     );
     return;
   }
@@ -186,7 +197,7 @@ export function padShortSampleFormat(image: GeoTiffImage): void {
  */
 export async function estimateRasterDataBytes(
   bytes: ArrayBuffer,
-  options: { samples?: readonly number[] } = {},
+  options: { samples?: readonly number[] } = {}
 ): Promise<number> {
   const tiff = await fromArrayBuffer(bytes);
   const image = await tiff.getImage();
@@ -206,7 +217,7 @@ export async function estimateRasterDataBytes(
  */
 export async function readRasterData(
   bytes: ArrayBuffer,
-  options: { samples?: readonly number[] } = {},
+  options: { samples?: readonly number[] } = {}
 ): Promise<RasterData> {
   const tiff = await fromArrayBuffer(bytes);
   const image = await tiff.getImage();
@@ -220,9 +231,12 @@ export async function readRasterData(
     height *
     (options.samples?.length ?? image.getSamplesPerPixel()) *
     Float32Array.BYTES_PER_ELEMENT;
-  if (!Number.isFinite(estimatedBytes) || estimatedBytes > MAX_CLIENT_RASTER_BYTES) {
+  if (
+    !Number.isFinite(estimatedBytes) ||
+    estimatedBytes > MAX_CLIENT_RASTER_BYTES
+  ) {
     throw new Error(
-      "This raster is too large for the in-browser engine. Use the sidecar (rasterio/GDAL) engine instead.",
+      "This raster is too large for the in-browser engine. Use the sidecar (rasterio/GDAL) engine instead."
     );
   }
   let [originX, originY] = image.getOrigin();
@@ -232,7 +246,10 @@ export async function readRasterData(
     | ArrayLike<number>
     | undefined;
   if (modelTransform && modelTransform.length >= 16) {
-    if (Math.abs(modelTransform[1]) > 1e-12 || Math.abs(modelTransform[4]) > 1e-12) {
+    if (
+      Math.abs(modelTransform[1]) > 1e-12 ||
+      Math.abs(modelTransform[4]) > 1e-12
+    ) {
       rotated = true;
     } else if (
       Number.isFinite(modelTransform[0]) &&
@@ -246,9 +263,11 @@ export async function readRasterData(
   }
 
   const result = await image.readRasters(
-    options.samples ? { samples: [...options.samples] } : undefined,
+    options.samples ? { samples: [...options.samples] } : undefined
   );
-  const rawBands = (Array.isArray(result) ? result : [result]) as ArrayLike<number>[];
+  const rawBands = (
+    Array.isArray(result) ? result : [result]
+  ) as ArrayLike<number>[];
   const noData = image.getGDALNoData();
   // Preserve masks before integer/Float64 values can collide when rounded to
   // Float32. Float32 sources already have a distinguishable stored sentinel.
@@ -256,19 +275,23 @@ export async function readRasterData(
     noData == null
       ? null
       : !Number.isFinite(Math.fround(noData)) ||
-          rawBands.some(
-            (band) =>
-              band instanceof Float64Array ||
-              (!(band instanceof Float32Array) && Math.abs(noData) >= 2 ** 24),
-          )
-        ? Number.NaN
-        : Math.fround(noData);
+        rawBands.some(
+          (band) =>
+            band instanceof Float64Array ||
+            (!(band instanceof Float32Array) && Math.abs(noData) >= 2 ** 24)
+        )
+      ? Number.NaN
+      : Math.fround(noData);
   const bands = rawBands.map((band) => {
     const sourceNoData =
-      band instanceof Float32Array && noData != null ? Math.fround(noData) : noData;
+      band instanceof Float32Array && noData != null
+        ? Math.fround(noData)
+        : noData;
     if (noData == null || outputNoData === sourceNoData || Number.isNaN(noData))
       return Float32Array.from(band);
-    return Float32Array.from(band, (value) => (value === sourceNoData ? outputNoData! : value));
+    return Float32Array.from(band, (value) =>
+      value === sourceNoData ? outputNoData! : value
+    );
   });
   const geoKeys = (image.getGeoKeys() as Record<string, unknown>) ?? {};
   if (Number(geoKeys.GTRasterTypeGeoKey) === 2) {
@@ -319,7 +342,7 @@ export function writeRasterBands(raster: RasterData): ArrayBuffer {
 export function writeUint8Bands(
   grid: RasterData,
   bands: Uint8Array[],
-  nodata: number | null,
+  nodata: number | null
 ): ArrayBuffer {
   return writeInterleaved({ ...grid, nodata }, bands, Uint8Array);
 }
@@ -327,7 +350,7 @@ export function writeUint8Bands(
 function writeInterleaved<T extends Float32Array | Uint8Array>(
   raster: RasterData,
   bands: T[],
-  ArrayType: { new (length: number): T },
+  ArrayType: { new (length: number): T }
 ): ArrayBuffer {
   const bandCount = bands.length;
   // Interleave bands into a single flat array the writer can consume (it infers
@@ -352,13 +375,17 @@ function writeInterleaved<T extends Float32Array | Uint8Array>(
       0,
       0,
       0,
-      raster.originX + (Number(raster.geoKeys.GTRasterTypeGeoKey) === 2 ? raster.resX / 2 : 0),
-      raster.originY - (Number(raster.geoKeys.GTRasterTypeGeoKey) === 2 ? raster.resY / 2 : 0),
+      raster.originX +
+        (Number(raster.geoKeys.GTRasterTypeGeoKey) === 2 ? raster.resX / 2 : 0),
+      raster.originY -
+        (Number(raster.geoKeys.GTRasterTypeGeoKey) === 2 ? raster.resY / 2 : 0),
       0,
     ],
   };
   if (raster.nodata != null)
-    metadata.GDAL_NODATA = Number.isNaN(raster.nodata) ? "nan" : String(raster.nodata);
+    metadata.GDAL_NODATA = Number.isNaN(raster.nodata)
+      ? "nan"
+      : String(raster.nodata);
   for (const key of PRESERVED_GEO_KEYS) {
     const value = raster.geoKeys[key];
     if (value != null) metadata[key] = value;
@@ -367,7 +394,7 @@ function writeInterleaved<T extends Float32Array | Uint8Array>(
   // set above (it derives SampleFormat/BitsPerSample from the typed array).
   const bytes: ArrayBuffer = writeArrayBuffer(
     values,
-    metadata as Parameters<typeof writeArrayBuffer>[1],
+    metadata as Parameters<typeof writeArrayBuffer>[1]
   );
   return bytes;
 }
@@ -393,7 +420,7 @@ function fillWindow(
   row: number,
   col: number,
   nodata: number | null,
-  win: number[],
+  win: number[]
 ): boolean {
   let k = 0;
   for (let dr = -1; dr <= 1; dr += 1) {
@@ -411,12 +438,16 @@ function fillWindow(
 
 /** Horn east-west gradient (dz/dx) from a filled 3×3 window. */
 function gradX(win: number[], resX: number): number {
-  return (win[2] + 2 * win[5] + win[8] - (win[0] + 2 * win[3] + win[6])) / (8 * resX);
+  return (
+    (win[2] + 2 * win[5] + win[8] - (win[0] + 2 * win[3] + win[6])) / (8 * resX)
+  );
 }
 
 /** Horn north-south gradient (dz/dy) from a filled 3×3 window. */
 function gradY(win: number[], resY: number): number {
-  return (win[6] + 2 * win[7] + win[8] - (win[0] + 2 * win[1] + win[2])) / (8 * resY);
+  return (
+    (win[6] + 2 * win[7] + win[8] - (win[0] + 2 * win[1] + win[2])) / (8 * resY)
+  );
 }
 
 /**
@@ -454,24 +485,27 @@ function gradientResolutions(input: RasterData): {
   const geoKeys = input.geoKeys ?? {};
   const modelType = geoKeys.GTModelTypeGeoKey as number | undefined;
   const isGeographic =
-    modelType === 2 || (modelType == null && geoKeys.GeographicTypeGeoKey != null);
+    modelType === 2 ||
+    (modelType == null && geoKeys.GeographicTypeGeoKey != null);
   if (!isGeographic) {
     return { resX: input.resX, resY: input.resY };
   }
   const unitKey = geoKeys.GeogAngularUnitsGeoKey as number | undefined;
-  const degreesPerUnit = unitKey == null ? 1 : DEGREES_PER_ANGULAR_UNIT[unitKey];
+  const degreesPerUnit =
+    unitKey == null ? 1 : DEGREES_PER_ANGULAR_UNIT[unitKey];
   if (degreesPerUnit == null) {
     // Grads, gons and other codes we cannot convert: fail loudly rather than
     // hand raw angular cell sizes to the terrain math as if they were metres.
     throw new Error(
-      `Unsupported geographic angular unit (GeogAngularUnitsGeoKey ${unitKey}). Convert the raster or use the sidecar (rasterio/GDAL) engine instead.`,
+      `Unsupported geographic angular unit (GeogAngularUnitsGeoKey ${unitKey}). Convert the raster or use the sidecar (rasterio/GDAL) engine instead.`
     );
   }
   // North-up GeoTIFFs put originY on the top (northern) edge; south-up rasters
   // (flipY) put it on the southern edge, so the mid-latitude sign follows flipY.
   const halfSpan = (input.height * input.resY) / 2;
   const midLat =
-    (input.flipY ? input.originY + halfSpan : input.originY - halfSpan) * degreesPerUnit;
+    (input.flipY ? input.originY + halfSpan : input.originY - halfSpan) *
+    degreesPerUnit;
   // Clamped so near-polar extents (cos -> 0) cannot collapse the east-west
   // denominators to zero; at the clamp the correction is meaningless anyway.
   const lonScale = Math.max(Math.cos((midLat * Math.PI) / 180), 1e-4);
@@ -492,6 +526,7 @@ export function hillshade(
   input: RasterData,
   params: HillshadeParams,
   resolvedRes?: { resX: number; resY: number },
+  rowRange?: { start: number; end: number }
 ): RasterData {
   input = toNorthUp(input);
   const band = input.bands[0];
@@ -506,11 +541,17 @@ export function hillshade(
   const cosZenith = Math.cos(zenithRad);
   const sinZenith = Math.sin(zenithRad);
 
-  const out = new Float32Array(width * height);
+  const startRow = rowRange ? Math.max(0, Math.min(height, rowRange.start)) : 0;
+  const endRow = rowRange
+    ? Math.max(startRow, Math.min(height, rowRange.end))
+    : height;
+  const outHeight = endRow - startRow;
+  const out = new Float32Array(width * outHeight);
   const win = new Array<number>(9);
-  for (let row = 0; row < height; row += 1) {
+  for (let row = startRow; row < endRow; row += 1) {
+    const outRowOffset = (row - startRow) * width;
     for (let col = 0; col < width; col += 1) {
-      const i = row * width + col;
+      const i = outRowOffset + col;
       if (!fillWindow(band, width, height, row, col, nodata, win)) {
         out[i] = TERRAIN_NODATA;
         continue;
@@ -536,7 +577,15 @@ export function hillshade(
       out[i] = Math.max(0, Math.min(255, value));
     }
   }
-  return singleBandResult(input, out, TERRAIN_NODATA);
+  const outGrid =
+    rowRange != null
+      ? {
+          ...input,
+          height: outHeight,
+          originY: input.originY - startRow * input.resY,
+        }
+      : input;
+  return singleBandResult(outGrid, out, TERRAIN_NODATA);
 }
 
 export interface SlopeParams {
@@ -549,6 +598,7 @@ export function slope(
   input: RasterData,
   params: SlopeParams,
   resolvedRes?: { resX: number; resY: number },
+  rowRange?: { start: number; end: number }
 ): RasterData {
   input = toNorthUp(input);
   const band = input.bands[0];
@@ -557,11 +607,17 @@ export function slope(
   const zFactor = params.z_factor ?? 1;
   const percent = params.units === "percent";
 
-  const out = new Float32Array(width * height);
+  const startRow = rowRange ? Math.max(0, Math.min(height, rowRange.start)) : 0;
+  const endRow = rowRange
+    ? Math.max(startRow, Math.min(height, rowRange.end))
+    : height;
+  const outHeight = endRow - startRow;
+  const out = new Float32Array(width * outHeight);
   const win = new Array<number>(9);
-  for (let row = 0; row < height; row += 1) {
+  for (let row = startRow; row < endRow; row += 1) {
+    const outRowOffset = (row - startRow) * width;
     for (let col = 0; col < width; col += 1) {
-      const i = row * width + col;
+      const i = outRowOffset + col;
       if (!fillWindow(band, width, height, row, col, nodata, win)) {
         out[i] = TERRAIN_NODATA;
         continue;
@@ -572,7 +628,15 @@ export function slope(
       out[i] = percent ? rise * 100 : Math.atan(rise) / DEG;
     }
   }
-  return singleBandResult(input, out, TERRAIN_NODATA);
+  const outGrid =
+    rowRange != null
+      ? {
+          ...input,
+          height: outHeight,
+          originY: input.originY - startRow * input.resY,
+        }
+      : input;
+  return singleBandResult(outGrid, out, TERRAIN_NODATA);
 }
 
 /**
@@ -584,17 +648,24 @@ export function slope(
 export function aspect(
   input: RasterData,
   resolvedRes?: { resX: number; resY: number },
+  rowRange?: { start: number; end: number }
 ): RasterData {
   input = toNorthUp(input);
   const band = input.bands[0];
   const { width, height, nodata } = input;
   const { resX, resY } = resolvedRes ?? gradientResolutions(input);
 
-  const out = new Float32Array(width * height);
+  const startRow = rowRange ? Math.max(0, Math.min(height, rowRange.start)) : 0;
+  const endRow = rowRange
+    ? Math.max(startRow, Math.min(height, rowRange.end))
+    : height;
+  const outHeight = endRow - startRow;
+  const out = new Float32Array(width * outHeight);
   const win = new Array<number>(9);
-  for (let row = 0; row < height; row += 1) {
+  for (let row = startRow; row < endRow; row += 1) {
+    const outRowOffset = (row - startRow) * width;
     for (let col = 0; col < width; col += 1) {
-      const i = row * width + col;
+      const i = outRowOffset + col;
       if (!fillWindow(band, width, height, row, col, nodata, win)) {
         out[i] = TERRAIN_NODATA;
         continue;
@@ -612,7 +683,15 @@ export function aspect(
       out[i] = a;
     }
   }
-  return singleBandResult(input, out, TERRAIN_NODATA);
+  const outGrid =
+    rowRange != null
+      ? {
+          ...input,
+          height: outHeight,
+          originY: input.originY - startRow * input.resY,
+        }
+      : input;
+  return singleBandResult(outGrid, out, TERRAIN_NODATA);
 }
 
 export interface ClipExtentParams {
@@ -623,7 +702,10 @@ export interface ClipExtentParams {
 }
 
 /** Crop a raster to a bounding box (in the raster's CRS). Preserves all bands. */
-export function clipByExtent(input: RasterData, params: ClipExtentParams): RasterData {
+export function clipByExtent(
+  input: RasterData,
+  params: ClipExtentParams
+): RasterData {
   input = toNorthUp(input);
   const { width, height, originX, originY, resX, resY } = input;
   const col0 = Math.max(0, Math.floor((params.minx - originX) / resX));
@@ -675,13 +757,16 @@ export function parseReclassTable(table: string): ReclassRule[] {
     if (!line) continue;
     const parts = line.split(":");
     if (parts.length !== 3) {
-      throw new Error(`Invalid reclassify rule "${line}" (expected min:max:newvalue).`);
+      throw new Error(
+        `Invalid reclassify rule "${line}" (expected min:max:newvalue).`
+      );
     }
     const bound = (token: string, fallback: number): number => {
       const t = token.trim().toLowerCase();
       if (t === "" || t === "min" || t === "max") return fallback;
       const n = Number(t);
-      if (!Number.isFinite(n)) throw new Error(`Invalid number "${token}" in rule "${line}".`);
+      if (!Number.isFinite(n))
+        throw new Error(`Invalid number "${token}" in rule "${line}".`);
       return n;
     };
     const value = Number(parts[2].trim());
@@ -699,7 +784,10 @@ export function parseReclassTable(table: string): ReclassRule[] {
 }
 
 /** Remap value ranges to new class values using a half-open [min, max) table. */
-export function reclassify(input: RasterData, params: ReclassifyParams): RasterData {
+export function reclassify(
+  input: RasterData,
+  params: ReclassifyParams
+): RasterData {
   input = toNorthUp(input);
   const band = input.bands[(params.band ?? 1) - 1];
   if (!band) throw new Error(`Band ${params.band ?? 1} is out of range.`);
@@ -750,7 +838,10 @@ function gridsMatch(a: RasterData, b: RasterData): string | null {
   if (a.width !== b.width || a.height !== b.height) {
     return `dimensions (${b.width}×${b.height}) do not match raster A (${a.width}×${a.height})`;
   }
-  if (Boolean(a.flipX) !== Boolean(b.flipX) || Boolean(a.flipY) !== Boolean(b.flipY)) {
+  if (
+    Boolean(a.flipX) !== Boolean(b.flipX) ||
+    Boolean(a.flipY) !== Boolean(b.flipY)
+  ) {
     return "axis orientation does not match raster A";
   }
   const absResX = Math.abs(a.resX);
@@ -782,11 +873,17 @@ function gridsMatch(a: RasterData, b: RasterData): string | null {
       return `uses a user-defined CRS (${crsKey}=32767) that the in-browser calculator cannot verify`;
     }
   }
-  for (const crsKey of ["GTModelTypeGeoKey", "GeographicTypeGeoKey", "ProjectedCSTypeGeoKey"]) {
+  for (const crsKey of [
+    "GTModelTypeGeoKey",
+    "GeographicTypeGeoKey",
+    "ProjectedCSTypeGeoKey",
+  ]) {
     const av = a.geoKeys?.[crsKey];
     const bv = b.geoKeys?.[crsKey];
     if (av != null && bv != null && av !== bv) {
-      return `CRS (${crsKey}=${String(bv)}) does not match raster A (${crsKey}=${String(av)})`;
+      return `CRS (${crsKey}=${String(
+        bv
+      )}) does not match raster A (${crsKey}=${String(av)})`;
     }
   }
   return null;
@@ -797,7 +894,10 @@ function gridsMatch(a: RasterData, b: RasterData): string | null {
  * Band 1 of each input is `A`, `B`, `C`, ... and specific bands are `A1`, `A2`,
  * `B1`, `B2`, .... Uses a recursive-descent parser with zero `eval`/`new Function`.
  */
-export function rasterCalc(rawInput: RasterData, params: RasterCalcParams): RasterData {
+export function rasterCalc(
+  rawInput: RasterData,
+  params: RasterCalcParams
+): RasterData {
   const expr = params.expression.trim();
   if (!expr) throw new Error("Enter an expression.");
 
@@ -807,7 +907,9 @@ export function rasterCalc(rawInput: RasterData, params: RasterCalcParams): Rast
     for (const [rawKey, rawExtra] of Object.entries(params.additionalInputs)) {
       const key = rawKey.trim().toUpperCase();
       if (!/^[B-Z]$/.test(key)) {
-        throw new Error(`Invalid secondary raster key "${rawKey}". Expected a single letter B–Z.`);
+        throw new Error(
+          `Invalid secondary raster key "${rawKey}". Expected a single letter B–Z.`
+        );
       }
       if (key in rasters) {
         throw new Error(`Duplicate secondary raster key "${key}".`);
@@ -815,7 +917,7 @@ export function rasterCalc(rawInput: RasterData, params: RasterCalcParams): Rast
       const mismatch = gridsMatch(rawInput, rawExtra);
       if (mismatch) {
         throw new Error(
-          `Raster ${key} ${mismatch}; align or reproject inputs before running the calculator.`,
+          `Raster ${key} ${mismatch}; align or reproject inputs before running the calculator.`
         );
       }
       rasters[key] = toNorthUp(rawExtra);
@@ -872,7 +974,14 @@ export function rasterCalc(rawInput: RasterData, params: RasterCalcParams): Rast
   return singleBandResult(input, out, outNoData);
 }
 
-export type FocalStatistic = "mean" | "median" | "min" | "max" | "sum" | "std" | "range";
+export type FocalStatistic =
+  | "mean"
+  | "median"
+  | "min"
+  | "max"
+  | "sum"
+  | "std"
+  | "range";
 
 export interface FocalParams {
   band?: number;
@@ -881,7 +990,11 @@ export interface FocalParams {
 }
 
 /** Apply a moving-window (neighbourhood) statistic to a raster band. */
-export function focalStatistics(input: RasterData, params: FocalParams): RasterData {
+export function focalStatistics(
+  input: RasterData,
+  params: FocalParams,
+  rowRange?: { start: number; end: number }
+): RasterData {
   input = toNorthUp(input);
   const band = input.bands[(params.band ?? 1) - 1];
   if (!band) throw new Error(`Band ${params.band ?? 1} is out of range.`);
@@ -894,19 +1007,26 @@ export function focalStatistics(input: RasterData, params: FocalParams): RasterD
   if (width * height * size * size > 500_000_000) {
     throw new Error(
       `A ${size}×${size} window on a ${width}×${height} raster is too large for the ` +
-        "in-browser engine. Use a smaller window or the sidecar (rasterio/GDAL) engine.",
+        "in-browser engine. Use a smaller window or the sidecar (rasterio/GDAL) engine."
     );
   }
   const radius = (size - 1) / 2;
   const outNoData = nodata ?? TERRAIN_NODATA;
+  const startRow = rowRange ? Math.max(0, Math.min(height, rowRange.start)) : 0;
+  const endRow = rowRange
+    ? Math.max(startRow, Math.min(height, rowRange.end))
+    : height;
+  const outHeight = endRow - startRow;
 
-  const out = new Float32Array(width * height);
+  const out = new Float32Array(width * outHeight);
   const buf: number[] = [];
-  for (let row = 0; row < height; row += 1) {
+  for (let row = startRow; row < endRow; row += 1) {
+    const outRowOffset = (row - startRow) * width;
     for (let col = 0; col < width; col += 1) {
       const i = row * width + col;
+      const outIdx = outRowOffset + col;
       if (isNoData(band[i], nodata)) {
-        out[i] = outNoData;
+        out[outIdx] = outNoData;
         continue;
       }
       buf.length = 0;
@@ -922,13 +1042,21 @@ export function focalStatistics(input: RasterData, params: FocalParams): RasterD
       }
       if (buf.length) {
         const f32 = Math.fround(aggregate(buf, stat));
-        out[i] = Number.isFinite(f32) ? f32 : outNoData;
+        out[outIdx] = Number.isFinite(f32) ? f32 : outNoData;
       } else {
-        out[i] = outNoData;
+        out[outIdx] = outNoData;
       }
     }
   }
-  return singleBandResult(input, out, outNoData);
+  const outGrid =
+    rowRange != null
+      ? {
+          ...input,
+          height: outHeight,
+          originY: input.originY - startRow * input.resY,
+        }
+      : input;
+  return singleBandResult(outGrid, out, outNoData);
 }
 
 /** Reduce a window of values to a single focal statistic. */
@@ -969,7 +1097,11 @@ function aggregate(values: number[], stat: FocalStatistic): number {
 }
 
 /** Wrap a computed single-band array in a {@link RasterData}, keeping geo info. */
-function singleBandResult(input: RasterData, band: Float32Array, nodata: number): RasterData {
+function singleBandResult(
+  input: RasterData,
+  band: Float32Array,
+  nodata: number
+): RasterData {
   return { ...input, bands: [band], nodata };
 }
 
@@ -991,7 +1123,7 @@ export function runRasterToolClient(
   toolId: string,
   input: RasterData,
   parameters: Record<string, unknown>,
-  additionalInputs?: Record<string, RasterData>,
+  additionalInputs?: Record<string, RasterData>
 ): ClientRasterResult {
   const messages: string[] = [
     `Loaded raster: ${input.width}×${input.height}, ${input.bands.length} band(s).`,
@@ -1050,7 +1182,8 @@ export function runRasterToolClient(
       });
       break;
     case "spectral-index": {
-      const { expression, bands, maskZeroFill } = buildSpectralIndexExpression(parameters);
+      const { expression, bands, maskZeroFill } =
+        buildSpectralIndexExpression(parameters);
       if (bands.length === 0) {
         throw new Error("Spectral index produced no band references.");
       }
@@ -1058,7 +1191,7 @@ export function runRasterToolClient(
       if (maxBand > input.bands.length) {
         throw new Error(
           `This index needs band ${maxBand}, but the raster has only ${input.bands.length} band(s). ` +
-            "Check the sensor preset or set band numbers with the Custom sensor.",
+            "Check the sensor preset or set band numbers with the Custom sensor."
         );
       }
       messages.push(`Index expression: ${expression}`);
@@ -1147,8 +1280,12 @@ export function rasterToolTakesVectorInput(toolId: string): boolean {
   return toolId === "interpolate" || toolId === "building-shadows";
 }
 
-async function toWgs84(fc: FeatureCollection, definition: string): Promise<FeatureCollection> {
-  if (definition === "EPSG:4326") return { type: "FeatureCollection", features: fc.features };
+async function toWgs84(
+  fc: FeatureCollection,
+  definition: string
+): Promise<FeatureCollection> {
+  if (definition === "EPSG:4326")
+    return { type: "FeatureCollection", features: fc.features };
   const fn = await crsTransform(definition, "EPSG:4326");
   return {
     type: "FeatureCollection",
@@ -1164,13 +1301,21 @@ function requireRaster(inputs: ClientToolInputs, toolId: string): RasterData {
   return inputs.raster;
 }
 
-function requireVector(inputs: ClientToolInputs, key: string, label: string): unknown {
+function requireVector(
+  inputs: ClientToolInputs,
+  key: string,
+  label: string
+): unknown {
   const v = inputs.vectors?.[key];
   if (v == null) throw new Error(`Choose the ${label} GeoJSON file.`);
   return v;
 }
 
-function requireSecondary(inputs: ClientToolInputs, key: string, label: string): RasterData {
+function requireSecondary(
+  inputs: ClientToolInputs,
+  key: string,
+  label: string
+): RasterData {
   const r = inputs.rasters?.[key];
   if (!r) throw new Error(`Choose the ${label} raster.`);
   return r;
@@ -1200,19 +1345,23 @@ export const DEFAULT_RASTER_STRIP_ROWS = 256;
  * `(size - 1) / 2` for focal statistics) so large multi-band scenes do not
  * materialize all input bands at once.
  */
-export const STRIP_STREAMABLE_RASTER_TOOLS: ReadonlySet<RasterToolId> = new Set<RasterToolId>([
-  "hillshade",
-  "slope",
-  "aspect",
-  "reclassify",
-  "raster-calc",
-  "spectral-index",
-  "focal",
-  "sar-db",
-]);
+export const STRIP_STREAMABLE_RASTER_TOOLS: ReadonlySet<RasterToolId> =
+  new Set<RasterToolId>([
+    "hillshade",
+    "slope",
+    "aspect",
+    "reclassify",
+    "raster-calc",
+    "spectral-index",
+    "focal",
+    "sar-db",
+  ]);
 
 /** Whether `toolId` can run in strip-streamed mode directly from GeoTIFF bytes. */
-export function supportsStripStreamedRaster(toolId: string, hasSecondaryRasters = false): boolean {
+export function supportsStripStreamedRaster(
+  toolId: string,
+  hasSecondaryRasters = false
+): boolean {
   if (!STRIP_STREAMABLE_RASTER_TOOLS.has(toolId as RasterToolId)) return false;
   if (toolId === "raster-calc" && hasSecondaryRasters) return false;
   return true;
@@ -1228,30 +1377,69 @@ export interface StripStreamedRasterOptions {
   signal?: AbortSignal;
 }
 
+const MAX_STRIP_BLOCK_CACHE_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Derive the normalized Float32 NoData sentinel across all source bands from
+ * TIFF header tags (`SampleFormat` and `BitsPerSample`) so strip-streamed runs
+ * match {@link readRasterData} even when only a subset of bands is decoded.
+ */
+function resolveStripOutputNoData(
+  image: GeoTiffImage,
+  sampleCount: number,
+  rawNoData: number | null
+): number | null {
+  if (rawNoData == null) return null;
+  if (!Number.isFinite(Math.fround(rawNoData))) return Number.NaN;
+  const formats = image.fileDirectory.getValue("SampleFormat") as
+    | ArrayLike<number>
+    | undefined;
+  const bits = image.fileDirectory.getValue("BitsPerSample") as
+    | ArrayLike<number>
+    | undefined;
+  let hasFloat64 = false;
+  let hasNonFloat32 = false;
+  for (let s = 0; s < sampleCount; s += 1) {
+    const fmt =
+      formats && formats.length > 0
+        ? formats[Math.min(s, formats.length - 1)]
+        : 1;
+    const bps =
+      bits && bits.length > 0 ? bits[Math.min(s, bits.length - 1)] : 1;
+    if (fmt === 3 && bps === 64) {
+      hasFloat64 = true;
+    }
+    if (!(fmt === 3 && bps === 32)) {
+      hasNonFloat32 = true;
+    }
+  }
+  if (hasFloat64 || (hasNonFloat32 && Math.abs(rawNoData) >= 2 ** 24)) {
+    return Number.NaN;
+  }
+  return Math.fround(rawNoData);
+}
+
 function normalizeStripRawBands(
   rawBands: ArrayLike<number>[],
   noData: number | null,
-): { bands: Float32Array[]; nodata: number | null } {
-  const outputNoData =
-    noData == null
-      ? null
-      : !Number.isFinite(Math.fround(noData)) ||
-          rawBands.some(
-            (band) =>
-              band instanceof Float64Array ||
-              (!(band instanceof Float32Array) && Math.abs(noData) >= 2 ** 24),
-          )
-        ? Number.NaN
-        : Math.fround(noData);
-  const bands = rawBands.map((band) => {
+  outputNoData: number | null
+): Float32Array[] {
+  return rawBands.map((band) => {
     const sourceNoData =
-      band instanceof Float32Array && noData != null ? Math.fround(noData) : noData;
-    if (noData == null || outputNoData === sourceNoData || Number.isNaN(noData)) {
+      band instanceof Float32Array && noData != null
+        ? Math.fround(noData)
+        : noData;
+    if (
+      noData == null ||
+      outputNoData === sourceNoData ||
+      Number.isNaN(noData)
+    ) {
       return Float32Array.from(band);
     }
-    return Float32Array.from(band, (value) => (value === sourceNoData ? outputNoData! : value));
+    return Float32Array.from(band, (value) =>
+      value === sourceNoData ? outputNoData! : value
+    );
   });
-  return { bands, nodata: outputNoData };
 }
 
 function orientStripBand(
@@ -1259,7 +1447,7 @@ function orientStripBand(
   width: number,
   stripHeight: number,
   flipX: boolean,
-  flipY: boolean,
+  flipY: boolean
 ): Float32Array {
   if (!flipX && !flipY) return band;
   const out = new Float32Array(band.length);
@@ -1282,14 +1470,17 @@ export async function runRasterToolStripStreamed(
   toolId: string,
   bytes: ArrayBuffer,
   parameters: Record<string, unknown>,
-  options: StripStreamedRasterOptions = {},
+  options: StripStreamedRasterOptions = {}
 ): Promise<Extract<ClientToolResult, { kind: "raster" }>> {
   if (!supportsStripStreamedRaster(toolId, false)) {
     throw new Error(`"${toolId}" does not support strip-streamed execution.`);
   }
   const checkAbort = (): void => {
     if (options.signal?.aborted) {
-      throw new DOMException("The raster tool run was cancelled.", "AbortError");
+      throw new DOMException(
+        "The raster tool run was cancelled.",
+        "AbortError"
+      );
     }
   };
   checkAbort();
@@ -1300,13 +1491,15 @@ export async function runRasterToolStripStreamed(
   const width = image.getWidth();
   const height = image.getHeight();
   const sampleCount = image.getSamplesPerPixel();
+  const outputBandCount = toolId === "sar-db" ? sampleCount : 1;
 
-  // Check single-band output buffer against the browser memory cap (multi-band
-  // inputs no longer need all bands materialized simultaneously).
-  const outputBytes = width * height * Float32Array.BYTES_PER_ELEMENT;
+  // Check output buffer size against the browser memory cap (multi-band inputs
+  // no longer need unused bands materialized simultaneously).
+  const outputBytes =
+    width * height * outputBandCount * Float32Array.BYTES_PER_ELEMENT;
   if (!Number.isFinite(outputBytes) || outputBytes > MAX_CLIENT_RASTER_BYTES) {
     throw new Error(
-      "This raster is too large for the in-browser engine. Use the sidecar (rasterio/GDAL) engine instead.",
+      "This raster is too large for the in-browser engine. Use the sidecar (rasterio/GDAL) engine instead."
     );
   }
 
@@ -1317,7 +1510,10 @@ export async function runRasterToolStripStreamed(
     | ArrayLike<number>
     | undefined;
   if (modelTransform && modelTransform.length >= 16) {
-    if (Math.abs(modelTransform[1]) > 1e-12 || Math.abs(modelTransform[4]) > 1e-12) {
+    if (
+      Math.abs(modelTransform[1]) > 1e-12 ||
+      Math.abs(modelTransform[4]) > 1e-12
+    ) {
       rotated = true;
     } else if (
       Number.isFinite(modelTransform[0]) &&
@@ -1331,11 +1527,16 @@ export async function runRasterToolStripStreamed(
   }
   if (rotated) {
     throw new Error(
-      "This raster has a rotated or sheared transform, which the in-browser engine cannot process. Use the sidecar (rasterio/GDAL) engine instead.",
+      "This raster has a rotated or sheared transform, which the in-browser engine cannot process. Use the sidecar (rasterio/GDAL) engine instead."
     );
   }
 
   const rawNoData = image.getGDALNoData();
+  const stripOutputNoData = resolveStripOutputNoData(
+    image,
+    sampleCount,
+    rawNoData
+  );
   const geoKeys = (image.getGeoKeys() as Record<string, unknown>) ?? {};
   if (Number(geoKeys.GTRasterTypeGeoKey) === 2) {
     originX -= resolutionX / 2;
@@ -1360,13 +1561,26 @@ export async function runRasterToolStripStreamed(
     throw new Error(`"${key}" is required.`);
   };
 
-  // Determine required 0-based band samples, halo rows, and upfront validation.
+  // Determine required 0-based band samples, halo rows, upfront validation,
+  // and snapshot all per-strip tool parameters before entering the loop so
+  // callback mutations cannot change tool behavior mid-run.
   let samples: number[];
   let haloRows = 0;
   const detailMessages: string[] = [];
   let spectralExpression = "";
   let spectralMaskZeroFill = false;
+  let calcExpression = "";
+  let reclassTable = "";
+  let reclassUnmatched: "nodata" | "original" = "nodata";
+  let hsAzimuth = 315;
+  let hsAltitude = 45;
+  let hsZFactor = 1;
+  let slopeUnits: "degrees" | "percent" = "degrees";
+  let slopeZFactor = 1;
   let focalSize = 3;
+  let focalStatistic: FocalStatistic = "mean";
+  let sarDirection: "to-db" | "to-linear" | string | undefined;
+  let sarQuantity: "power" | "amplitude" | string | undefined;
   let resolvedTerrainRes: { resX: number; resY: number } | undefined;
 
   const fullMetaGrid: RasterData = {
@@ -1379,13 +1593,26 @@ export async function runRasterToolStripStreamed(
     resY,
     flipX: false,
     flipY: false,
-    nodata: rawNoData,
+    nodata: stripOutputNoData,
     geoKeys,
   };
 
   switch (toolId) {
     case "hillshade":
+      samples = [0];
+      haloRows = 1;
+      resolvedTerrainRes = gradientResolutions(fullMetaGrid);
+      hsAzimuth = num("azimuth", 315);
+      hsAltitude = num("altitude", 45);
+      hsZFactor = num("z_factor", 1);
+      break;
     case "slope":
+      samples = [0];
+      haloRows = 1;
+      resolvedTerrainRes = gradientResolutions(fullMetaGrid);
+      slopeUnits = (parameters.units as "degrees" | "percent") ?? "degrees";
+      slopeZFactor = num("z_factor", 1);
+      break;
     case "aspect":
       samples = [0];
       haloRows = 1;
@@ -1396,17 +1623,27 @@ export async function runRasterToolStripStreamed(
       if (band1 < 1 || band1 > sampleCount) {
         throw new Error(`Band ${band1} is out of range.`);
       }
+      reclassTable = String(parameters.table ?? "");
+      parseReclassTable(reclassTable);
+      reclassUnmatched =
+        (parameters.unmatched as "nodata" | "original") ?? "nodata";
       samples = [band1 - 1];
       haloRows = 0;
       break;
     }
     case "sar-db": {
-      const band1 = num("band", 1);
-      if (band1 < 1 || band1 > sampleCount) {
-        throw new Error(`Band ${band1} is out of range.`);
-      }
-      samples = [band1 - 1];
+      samples = Array.from({ length: sampleCount }, (_, i) => i);
       haloRows = 0;
+      sarDirection = parameters.direction as
+        | "to-db"
+        | "to-linear"
+        | string
+        | undefined;
+      sarQuantity = parameters.quantity as
+        | "power"
+        | "amplitude"
+        | string
+        | undefined;
       break;
     }
     case "focal": {
@@ -1419,9 +1656,10 @@ export async function runRasterToolStripStreamed(
       if (width * height * focalSize * focalSize > 500_000_000) {
         throw new Error(
           `A ${focalSize}×${focalSize} window on a ${width}×${height} raster is too large for the ` +
-            "in-browser engine. Use a smaller window or the sidecar (rasterio/GDAL) engine.",
+            "in-browser engine. Use a smaller window or the sidecar (rasterio/GDAL) engine."
         );
       }
+      focalStatistic = (parameters.statistic as FocalStatistic) ?? "mean";
       samples = [band1 - 1];
       haloRows = (focalSize - 1) / 2;
       break;
@@ -1435,24 +1673,30 @@ export async function runRasterToolStripStreamed(
       if (maxBand > sampleCount) {
         throw new Error(
           `This index needs band ${maxBand}, but the raster has only ${sampleCount} band(s). ` +
-            "Check the sensor preset or set band numbers with the Custom sensor.",
+            "Check the sensor preset or set band numbers with the Custom sensor."
         );
       }
       spectralExpression = spec.expression;
       spectralMaskZeroFill = spec.maskZeroFill;
       detailMessages.push(`Index expression: ${spec.expression}`);
-      samples = [...new Set(spec.bands.map((b) => b - 1))].sort((a, b) => a - b);
+      samples = [...new Set(spec.bands.map((b) => b - 1))].sort(
+        (a, b) => a - b
+      );
       haloRows = 0;
       break;
     }
     case "raster-calc": {
       const expr = String(parameters.expression ?? "").trim();
       if (!expr) throw new Error("Enter an expression.");
-      const dummyBands = Array.from({ length: sampleCount }, () => new Float32Array(0));
-      const compiled = compileRasterExpression(expr, { A: dummyBands });
-      const uniqueSamples = [...new Set(compiled.referencedBands.map((ref) => ref.band - 1))].sort(
-        (a, b) => a - b,
+      const dummyBands = Array.from(
+        { length: sampleCount },
+        () => new Float32Array(0)
       );
+      const compiled = compileRasterExpression(expr, { A: dummyBands });
+      const uniqueSamples = [
+        ...new Set(compiled.referencedBands.map((ref) => ref.band - 1)),
+      ].sort((a, b) => a - b);
+      calcExpression = expr;
       samples = uniqueSamples.length > 0 ? uniqueSamples : [0];
       haloRows = 0;
       break;
@@ -1461,9 +1705,123 @@ export async function runRasterToolStripStreamed(
       throw new Error(`"${toolId}" does not support strip-streamed execution.`);
   }
 
-  const stripRows = Math.max(1, Math.trunc(options.stripRows ?? DEFAULT_RASTER_STRIP_ROWS));
-  const outBand = new Float32Array(width * height);
+  const rawStripRows = options.stripRows ?? DEFAULT_RASTER_STRIP_ROWS;
+  const stripRows = Number.isFinite(rawStripRows)
+    ? Math.max(1, Math.trunc(rawStripRows))
+    : DEFAULT_RASTER_STRIP_ROWS;
+  const outBands = Array.from(
+    { length: outputBandCount },
+    () => new Float32Array(width * height)
+  );
   let outNoData: number | null = TERRAIN_NODATA;
+
+  // Keep a bounded sliding cache aligned to TIFF block height (TileLength or
+  // RowsPerStrip) so compressed single-strip TIFFs and halo overlaps across
+  // block boundaries decode each TIFF block at most once.
+  const tileHeight = image.getTileHeight();
+  const blockHeight =
+    Number.isFinite(tileHeight) && tileHeight > 0
+      ? Math.min(height, tileHeight)
+      : height;
+  const singleBlockBytes =
+    width * blockHeight * samples.length * Float32Array.BYTES_PER_ELEMENT;
+  const canCacheBlocks =
+    Number.isFinite(singleBlockBytes) &&
+    singleBlockBytes <= MAX_STRIP_BLOCK_CACHE_BYTES;
+  const blockCache = new Map<
+    number,
+    { y0: number; y1: number; bands: Float32Array[] }
+  >();
+
+  const readDecodedSourceRows = async (
+    srcY0: number,
+    srcY1: number
+  ): Promise<Float32Array[]> => {
+    const firstBlock = Math.floor(srcY0 / blockHeight);
+    const lastBlock = Math.floor((srcY1 - 1) / blockHeight);
+    const spanBytes = (lastBlock - firstBlock + 1) * singleBlockBytes;
+    if (!canCacheBlocks || spanBytes > MAX_STRIP_BLOCK_CACHE_BYTES) {
+      blockCache.clear();
+      const windowResult = await image.readRasters({
+        window: [0, srcY0, width, srcY1],
+        samples,
+      });
+      const rawStripBands = (
+        Array.isArray(windowResult) ? windowResult : [windowResult]
+      ) as ArrayLike<number>[];
+      return normalizeStripRawBands(
+        rawStripBands,
+        rawNoData,
+        stripOutputNoData
+      );
+    }
+
+    for (const cachedBlock of blockCache.keys()) {
+      if (cachedBlock < firstBlock || cachedBlock > lastBlock) {
+        blockCache.delete(cachedBlock);
+      }
+    }
+
+    let b = firstBlock;
+    while (b <= lastBlock) {
+      if (blockCache.has(b)) {
+        b += 1;
+        continue;
+      }
+      const runStart = b;
+      while (b <= lastBlock && !blockCache.has(b)) {
+        b += 1;
+      }
+      const runEnd = b - 1;
+      const readRow0 = runStart * blockHeight;
+      const readRow1 = Math.min(height, (runEnd + 1) * blockHeight);
+      const windowResult = await image.readRasters({
+        window: [0, readRow0, width, readRow1],
+        samples,
+      });
+      const rawBands = (
+        Array.isArray(windowResult) ? windowResult : [windowResult]
+      ) as ArrayLike<number>[];
+      const decoded = normalizeStripRawBands(
+        rawBands,
+        rawNoData,
+        stripOutputNoData
+      );
+      for (let blk = runStart; blk <= runEnd; blk += 1) {
+        const blkY0 = blk * blockHeight;
+        const blkY1 = Math.min(height, (blk + 1) * blockHeight);
+        const off0 = (blkY0 - readRow0) * width;
+        const off1 = (blkY1 - readRow0) * width;
+        const blkBands =
+          runStart === runEnd
+            ? decoded
+            : decoded.map((band) => band.slice(off0, off1));
+        blockCache.set(blk, { y0: blkY0, y1: blkY1, bands: blkBands });
+      }
+    }
+
+    if (firstBlock === lastBlock) {
+      const blk = blockCache.get(firstBlock)!;
+      const off0 = (srcY0 - blk.y0) * width;
+      const off1 = (srcY1 - blk.y0) * width;
+      return blk.bands.map((band) => band.subarray(off0, off1));
+    }
+
+    const readRows = srcY1 - srcY0;
+    const assembled = samples.map(() => new Float32Array(readRows * width));
+    for (let blkIdx = firstBlock; blkIdx <= lastBlock; blkIdx += 1) {
+      const blk = blockCache.get(blkIdx)!;
+      const copyY0 = Math.max(srcY0, blk.y0);
+      const copyY1 = Math.min(srcY1, blk.y1);
+      const srcOff0 = (copyY0 - blk.y0) * width;
+      const srcOff1 = (copyY1 - blk.y0) * width;
+      const dstOff0 = (copyY0 - srcY0) * width;
+      for (let s = 0; s < samples.length; s += 1) {
+        assembled[s].set(blk.bands[s].subarray(srcOff0, srcOff1), dstOff0);
+      }
+    }
+    return assembled;
+  };
 
   for (let y0 = 0; y0 < height; y0 += stripRows) {
     checkAbort();
@@ -1476,19 +1834,9 @@ export async function runRasterToolStripStreamed(
     // source rows [height - readY1, height - readY0).
     const srcY0 = flipY ? height - readY1 : readY0;
     const srcY1 = flipY ? height - readY0 : readY1;
-    const windowResult = await image.readRasters({
-      window: [0, srcY0, width, srcY1],
-      samples,
-    });
-    const rawStripBands = (
-      Array.isArray(windowResult) ? windowResult : [windowResult]
-    ) as ArrayLike<number>[];
-    const { bands: decodedBands, nodata: stripNoData } = normalizeStripRawBands(
-      rawStripBands,
-      rawNoData,
-    );
+    const decodedBands = await readDecodedSourceRows(srcY0, srcY1);
     const orientedBands = decodedBands.map((b) =>
-      orientStripBand(b, width, readHeight, flipX, flipY),
+      orientStripBand(b, width, readHeight, flipX, flipY)
     );
 
     // Populate sparse band slots so tools referencing 1-based band numbers
@@ -1509,8 +1857,15 @@ export async function runRasterToolStripStreamed(
       resY,
       flipX: false,
       flipY: false,
-      nodata: stripNoData,
+      nodata: stripOutputNoData,
       geoKeys,
+    };
+
+    const coreStartRow = y0 - readY0;
+    const coreRowCount = y1 - y0;
+    const coreRowRange = {
+      start: coreStartRow,
+      end: coreStartRow + coreRowCount,
     };
 
     let stripOut: RasterData;
@@ -1519,50 +1874,60 @@ export async function runRasterToolStripStreamed(
         stripOut = hillshade(
           { ...stripRaster, bands: [orientedBands[0]] },
           {
-            azimuth: num("azimuth", 315),
-            altitude: num("altitude", 45),
-            z_factor: num("z_factor", 1),
+            azimuth: hsAzimuth,
+            altitude: hsAltitude,
+            z_factor: hsZFactor,
           },
           resolvedTerrainRes,
+          coreRowRange
         );
         break;
       case "slope":
         stripOut = slope(
           { ...stripRaster, bands: [orientedBands[0]] },
           {
-            units: (parameters.units as "degrees" | "percent") ?? "degrees",
-            z_factor: num("z_factor", 1),
+            units: slopeUnits,
+            z_factor: slopeZFactor,
           },
           resolvedTerrainRes,
+          coreRowRange
         );
         break;
       case "aspect":
-        stripOut = aspect({ ...stripRaster, bands: [orientedBands[0]] }, resolvedTerrainRes);
+        stripOut = aspect(
+          { ...stripRaster, bands: [orientedBands[0]] },
+          resolvedTerrainRes,
+          coreRowRange
+        );
         break;
       case "reclassify":
         stripOut = reclassify(
           { ...stripRaster, bands: [orientedBands[0]] },
           {
             band: 1,
-            table: String(parameters.table ?? ""),
-            unmatched: (parameters.unmatched as "nodata" | "original") ?? "nodata",
-          },
+            table: reclassTable,
+            unmatched: reclassUnmatched,
+          }
         );
         break;
       case "sar-db":
-        stripOut = sarDbConvert({ ...stripRaster, bands: [orientedBands[0]] }, {
-          ...(parameters as Record<string, unknown>),
-          band: 1,
-        } as never);
+        stripOut = sarDbConvert(
+          { ...stripRaster, bands: orientedBands },
+          {
+            direction: sarDirection,
+            quantity: sarQuantity,
+          }
+        );
         break;
       case "focal":
         stripOut = focalStatistics(
           { ...stripRaster, bands: [orientedBands[0]] },
           {
             band: 1,
-            statistic: (parameters.statistic as FocalStatistic) ?? "mean",
+            statistic: focalStatistic,
             size: focalSize,
           },
+          coreRowRange
         );
         break;
       case "spectral-index":
@@ -1573,24 +1938,26 @@ export async function runRasterToolStripStreamed(
         break;
       case "raster-calc":
         stripOut = rasterCalc(stripRaster, {
-          expression: String(parameters.expression ?? ""),
+          expression: calcExpression,
         });
         break;
       default:
-        throw new Error(`"${toolId}" does not support strip-streamed execution.`);
+        throw new Error(
+          `"${toolId}" does not support strip-streamed execution.`
+        );
     }
 
     if (y0 === 0) outNoData = stripOut.nodata;
-    const coreStartRow = y0 - readY0;
-    const coreRowCount = y1 - y0;
-    const srcStart = coreStartRow * width;
-    const srcEnd = (coreStartRow + coreRowCount) * width;
-    outBand.set(stripOut.bands[0].subarray(srcStart, srcEnd), y0 * width);
+    for (let b = 0; b < outBands.length; b += 1) {
+      outBands[b].set(stripOut.bands[b], y0 * width);
+    }
     options.onProgress?.({ stage: "strips", done: y1, total: height });
   }
 
+  checkAbort();
+
   const resultRaster: RasterData = {
-    bands: [outBand],
+    bands: outBands,
     width,
     height,
     originX: northUpOriginX,
@@ -1644,15 +2011,22 @@ export async function runRasterToolClientAsync(
   toolId: string,
   inputs: ClientToolInputs,
   parameters: Record<string, unknown>,
-  options: ClientToolRunOptions = {},
+  options: ClientToolRunOptions = {}
 ): Promise<ClientToolResult> {
   if (!inputs.raster && inputs.primaryBytes) {
-    const hasSecondaries = Boolean(inputs.rasters && Object.keys(inputs.rasters).length > 0);
+    const hasSecondaries = Boolean(
+      inputs.rasters && Object.keys(inputs.rasters).length > 0
+    );
     if (supportsStripStreamedRaster(toolId, hasSecondaries)) {
-      return runRasterToolStripStreamed(toolId, inputs.primaryBytes, parameters, {
-        onProgress: options.onProgress,
-        stripRows: options.stripRows,
-      });
+      return runRasterToolStripStreamed(
+        toolId,
+        inputs.primaryBytes,
+        parameters,
+        {
+          onProgress: options.onProgress,
+          stripRows: options.stripRows,
+        }
+      );
     }
     const decoded = await readRasterData(inputs.primaryBytes);
     inputs = { ...inputs, raster: decoded };
@@ -1662,19 +2036,19 @@ export async function runRasterToolClientAsync(
       toolId,
       requireRaster(inputs, toolId),
       parameters,
-      inputs.rasters,
+      inputs.rasters
     );
     return { kind: "raster", raster, bytes, messages, detailMessages };
   }
   const messages: string[] = [];
   if (inputs.raster) {
     messages.push(
-      `Loaded raster: ${inputs.raster.width}×${inputs.raster.height}, ${inputs.raster.bands.length} band(s).`,
+      `Loaded raster: ${inputs.raster.width}×${inputs.raster.height}, ${inputs.raster.bands.length} band(s).`
     );
   }
   const rasterResult = (
     raster: RasterData,
-    extra: string[] = [],
+    extra: string[] = []
   ): Extract<ClientToolResult, { kind: "raster" }> => {
     messages.push(...extra, `Computed "${toolId}" in the browser.`);
     return {
@@ -1689,7 +2063,7 @@ export async function runRasterToolClientAsync(
     geojson: FeatureCollection,
     definition: string | null,
     extra: string[],
-    exportWgs84 = false,
+    exportWgs84 = false
   ): Promise<ClientToolResult> => {
     messages.push(...extra, `Computed "${toolId}" in the browser.`);
     const detailMessages = [...extra];
@@ -1699,14 +2073,18 @@ export async function runRasterToolClientAsync(
     };
     const wgs84 = definition ? await toWgs84(geojson, definition) : null;
     const download =
-      exportWgs84 && wgs84 ? wgs84 : definition ? geojson : { ...geojson, crs: null };
+      exportWgs84 && wgs84
+        ? wgs84
+        : definition
+        ? geojson
+        : { ...geojson, crs: null };
     if (!definition)
       diagnostic(
-        "The raster has no CRS. The vector download retains unreferenced coordinates and is not added to the map.",
+        "The raster has no CRS. The vector download retains unreferenced coordinates and is not added to the map."
       );
     else if (exportWgs84)
       diagnostic(
-        "The source uses a custom CRS. The vector download is transformed to WGS84 (EPSG:4326).",
+        "The source uses a custom CRS. The vector download is transformed to WGS84 (EPSG:4326)."
       );
     return {
       kind: "vector",
@@ -1724,20 +2102,20 @@ export async function runRasterToolClientAsync(
           dst_crs: String(p.dst_crs ?? ""),
           resampling: (p.resampling as string) ?? "nearest",
         }),
-        [`Reprojected to ${String(p.dst_crs)}.`],
+        [`Reprojected to ${String(p.dst_crs)}.`]
       );
     case "resample":
       return rasterResult(
         resampleRaster(requireRaster(inputs, toolId), {
           resolution: Number(p.resolution),
           resampling: (p.resampling as string) ?? "bilinear",
-        }),
+        })
       );
     case "clip-mask": {
       const out = await clipRasterByMask(
         requireRaster(inputs, toolId),
         requireVector(inputs, "mask_path", "mask"),
-        { crop: p.crop !== false, all_touched: p.all_touched === true },
+        { crop: p.crop !== false, all_touched: p.all_touched === true }
       );
       return rasterResult(out.raster, out.messages);
     }
@@ -1745,11 +2123,20 @@ export async function runRasterToolClientAsync(
       const extras = ["raster_2", "raster_3", "raster_4", "raster_5"]
         .map((k) => inputs.rasters?.[k])
         .filter((r): r is RasterData => r != null);
-      const out = mosaicRasters([requireRaster(inputs, toolId), ...extras], p.method);
-      return rasterResult(out.raster, [...out.messages, `Merged ${extras.length + 1} rasters.`]);
+      const out = mosaicRasters(
+        [requireRaster(inputs, toolId), ...extras],
+        p.method
+      );
+      return rasterResult(out.raster, [
+        ...out.messages,
+        `Merged ${extras.length + 1} rasters.`,
+      ]);
     }
     case "interpolate": {
-      const out = await interpolatePoints(requireVector(inputs, "input", "point"), p as never);
+      const out = await interpolatePoints(
+        requireVector(inputs, "input", "point"),
+        p as never
+      );
       return rasterResult(out.raster, out.messages);
     }
     case "polygonize":
@@ -1760,8 +2147,12 @@ export async function runRasterToolClientAsync(
       const keys = raster.geoKeys ?? {};
       const hasCrs =
         [1, 2, 3].includes(Number(keys.GTModelTypeGeoKey)) ||
-        Object.keys(keys).some((key) => /^(?:Projected|Geographic|Geog|Proj)/.test(key));
-      const definition = hasCrs ? await rasterCrsDefinition(raster, toolId) : null;
+        Object.keys(keys).some((key) =>
+          /^(?:Projected|Geographic|Geog|Proj)/.test(key)
+        );
+      const definition = hasCrs
+        ? await rasterCrsDefinition(raster, toolId)
+        : null;
       const out =
         toolId === "polygonize"
           ? polygonizeRaster(raster, p as never)
@@ -1770,19 +2161,27 @@ export async function runRasterToolClientAsync(
         out.geojson,
         definition,
         out.messages,
-        definition !== null && rasterEpsg(raster) === null,
+        definition !== null && rasterEpsg(raster) === null
       );
     }
     case "zonal": {
       const zones = requireVector(inputs, "zones_path", "zones");
-      const out = await zonalStatistics(requireRaster(inputs, toolId), zones, p as never);
-      return vectorResult(out.geojson, await epsgDefinition(geojsonEpsg(zones)), out.messages);
+      const out = await zonalStatistics(
+        requireRaster(inputs, toolId),
+        zones,
+        p as never
+      );
+      return vectorResult(
+        out.geojson,
+        await epsgDefinition(geojsonEpsg(zones)),
+        out.messages
+      );
     }
     case "change-difference": {
       const out = bandDifference(
         requireRaster(inputs, toolId),
         requireSecondary(inputs, "after_path", "after"),
-        p as never,
+        p as never
       );
       return rasterResult(out.raster, out.messages);
     }
@@ -1790,7 +2189,7 @@ export async function runRasterToolClientAsync(
       const out = ndviChange(
         requireRaster(inputs, toolId),
         requireSecondary(inputs, "after_path", "after"),
-        p as never,
+        p as never
       );
       return rasterResult(out.raster, out.messages);
     }
@@ -1798,7 +2197,7 @@ export async function runRasterToolClientAsync(
       const out = transitionMatrix(
         requireRaster(inputs, toolId),
         requireSecondary(inputs, "after_path", "after"),
-        p as never,
+        p as never
       );
       messages.push(...out.messages, `Computed "${toolId}" in the browser.`);
       return {
@@ -1811,7 +2210,9 @@ export async function runRasterToolClientAsync(
       };
     }
     case "sar-db":
-      return rasterResult(sarDbConvert(requireRaster(inputs, toolId), p as never));
+      return rasterResult(
+        sarDbConvert(requireRaster(inputs, toolId), p as never)
+      );
     case "speckle-filter": {
       const out = speckleFilter(requireRaster(inputs, toolId), p as never);
       return rasterResult(out.raster, out.messages);
@@ -1820,7 +2221,7 @@ export async function runRasterToolClientAsync(
       const out = dualPolRgb(
         requireRaster(inputs, toolId),
         inputs.rasters?.vh_path ?? null,
-        p as never,
+        p as never
       );
       return rasterResult(out.raster, out.messages);
     }
@@ -1828,7 +2229,7 @@ export async function runRasterToolClientAsync(
       const out = floodMap(
         requireRaster(inputs, toolId),
         inputs.rasters?.pre_path ?? null,
-        p as never,
+        p as never
       );
       return rasterResult(out.raster, out.messages);
     }
@@ -1849,10 +2250,14 @@ export async function runRasterToolClientAsync(
       if (boundary != null) {
         // Both surfaces share a grid, so the same mask crops them to the same
         // window and they stay aligned.
-        const clipped = await clipRasterByMask(existing, boundary, { crop: true });
+        const clipped = await clipRasterByMask(existing, boundary, {
+          crop: true,
+        });
         existing = clipped.raster;
         extra.push(...clipped.messages);
-        if (surface) surface = (await clipRasterByMask(surface, boundary, { crop: true })).raster;
+        if (surface)
+          surface = (await clipRasterByMask(surface, boundary, { crop: true }))
+            .raster;
       }
       let metersPerUnit = 1;
       let areaScale: ((row: number, col: number) => number) | null = null;
@@ -1865,7 +2270,11 @@ export async function runRasterToolClientAsync(
           // an unknown unit and distortion; guessing metres could be off by
           // 10x for a feet grid, so stop. Only untagged rasters fall through.
           const keys = existing.geoKeys ?? {};
-          if (keys.ProjectedCSTypeGeoKey != null || keys.ProjCoordTransGeoKey != null) throw error;
+          if (
+            keys.ProjectedCSTypeGeoKey != null ||
+            keys.ProjCoordTransGeoKey != null
+          )
+            throw error;
           definition = null;
         }
         const resolved = projectedMetersPerUnit(existing, definition);
@@ -1874,16 +2283,20 @@ export async function runRasterToolClientAsync(
           // The projection's own area distortion, via its inverse.
           try {
             const inverse = await crsTransform(definition, "EPSG:4326");
-            const projected = projectedAreaScale(existing, inverse, metersPerUnit);
+            const projected = projectedAreaScale(
+              existing,
+              inverse,
+              metersPerUnit
+            );
             areaScale = projected.scaleAt;
             if (projected.failedNodes > 0) {
               extra.push(
-                `Warning: ${projected.failedNodes} sample point(s) could not be inverse-projected (outside the projection's valid area?); cells near them use no area correction.`,
+                `Warning: ${projected.failedNodes} sample point(s) could not be inverse-projected (outside the projection's valid area?); cells near them use no area correction.`
               );
             }
           } catch {
             extra.push(
-              "Warning: the raster's CRS could not be inverse-projected; cell sizes are taken with no projection correction.",
+              "Warning: the raster's CRS could not be inverse-projected; cell sizes are taken with no projection correction."
             );
           }
         } else if (
@@ -1897,20 +2310,33 @@ export async function runRasterToolClientAsync(
           // second to arc-minute DEMs); treating them as metres would
           // understate volume by about 10^10.
           throw new Error(
-            "The raster has no usable CRS and its cell size looks like degrees, so cell areas cannot be computed. Assign a CRS first.",
+            "The raster has no usable CRS and its cell size looks like degrees, so cell areas cannot be computed. Assign a CRS first."
           );
-        } else if (existing.resX < 1 && existing.resY < 1 && looksLikeLonLat(existing)) {
+        } else if (
+          existing.resX < 1 &&
+          existing.resY < 1 &&
+          looksLikeLonLat(existing)
+        ) {
           extra.push(
-            "Warning: the raster has no usable CRS and its cells may be degrees; if they are, these totals are unusable, so assign a CRS.",
+            "Warning: the raster has no usable CRS and its cells may be degrees; if they are, these totals are unusable, so assign a CRS."
           );
         } else {
           extra.push(
-            "Warning: the raster's CRS could not be resolved; cell sizes use its linear unit (metres if none) with no projection correction.",
+            "Warning: the raster's CRS could not be resolved; cell sizes use its linear unit (metres if none) with no projection correction."
           );
         }
       }
-      const out = cutFill(existing, surface, p as CutFillParams, metersPerUnit, areaScale);
-      return { ...rasterResult(out.raster, [...extra, ...out.messages]), cutFill: out.summary };
+      const out = cutFill(
+        existing,
+        surface,
+        p as CutFillParams,
+        metersPerUnit,
+        areaScale
+      );
+      return {
+        ...rasterResult(out.raster, [...extra, ...out.messages]),
+        cutFill: out.summary,
+      };
     }
     case "building-shadows": {
       const buildings = requireVector(inputs, "input", "buildings");
@@ -1921,7 +2347,9 @@ export async function runRasterToolClientAsync(
       };
       // The shadow grid is built in lon/lat; a projected input is brought there first.
       const wgs84 =
-        epsg === 4326 ? collection : await toWgs84(collection, await epsgDefinition(epsg));
+        epsg === 4326
+          ? collection
+          : await toWgs84(collection, await epsgDefinition(epsg));
       const { onProgress } = options;
       const out = buildingShadows(wgs84.features, p as BuildingShadowParams, {
         onProgress: onProgress

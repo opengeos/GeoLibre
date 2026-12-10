@@ -31,8 +31,20 @@ export interface SqlSpan {
 export const EXTERNAL_READER_FN_RE =
   /^(?:st_read[a-z0-9_]*|read_[a-z0-9_]+|parquet_[a-z0-9_]+|iceberg_[a-z0-9_]+|[a-z0-9_]+_scan|sniff_csv|glob)$/i;
 
-const DOLLAR_TAG_RE = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/;
-const IDENTIFIER_PREFIX_CHAR_RE = /[A-Za-z0-9_$]/;
+const DOLLAR_TAG_RE = /^\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/u;
+const IDENTIFIER_PREFIX_CHAR_RE = /[\p{L}\p{N}_$]/u;
+
+/** Return true when the Unicode character immediately before `pos` is an identifier character. */
+function isPrecededByIdentifierChar(sql: string, pos: number): boolean {
+  if (pos <= 0) return false;
+  const prevCode = sql.charCodeAt(pos - 1);
+  // Handle UTF-16 surrogate pairs so astral Unicode letters are checked as one code point.
+  const prevChar =
+    prevCode >= 0xdc00 && prevCode <= 0xdfff && pos >= 2
+      ? sql.slice(pos - 2, pos)
+      : sql[pos - 1];
+  return IDENTIFIER_PREFIX_CHAR_RE.test(prevChar);
+}
 
 /**
  * Scan `sql` into contiguous typed spans covering `'...'` string literals,
@@ -48,7 +60,12 @@ export function lexSql(sql: string): SqlSpan[] {
 
   const flushCode = (end: number): void => {
     if (end > codeStart) {
-      spans.push({ kind: "code", start: codeStart, end, text: sql.slice(codeStart, end) });
+      spans.push({
+        kind: "code",
+        start: codeStart,
+        end,
+        text: sql.slice(codeStart, end),
+      });
     }
   };
 
@@ -56,12 +73,21 @@ export function lexSql(sql: string): SqlSpan[] {
     const ch = sql[i];
     const next = i + 1 < n ? sql[i + 1] : "";
 
-    // Single-quoted string literal ('...' with '' escapes)
-    if (ch === "'") {
+    // Single-quoted string literal ('...' with '' escapes, plus PostgreSQL/DuckDB
+    // E'...' escape strings where backslash escapes the following character).
+    const isEscapeString =
+      (ch === "E" || ch === "e") &&
+      next === "'" &&
+      !isPrecededByIdentifierChar(sql, i);
+    if (ch === "'" || isEscapeString) {
       flushCode(i);
       const start = i;
-      i += 1;
+      i += isEscapeString ? 2 : 1;
       while (i < n) {
+        if (isEscapeString && sql[i] === "\\" && i + 1 < n) {
+          i += 2;
+          continue;
+        }
         if (sql[i] === "'") {
           if (i + 1 < n && sql[i + 1] === "'") {
             i += 2;
@@ -72,7 +98,12 @@ export function lexSql(sql: string): SqlSpan[] {
         }
         i += 1;
       }
-      spans.push({ kind: "single-quoted", start, end: i, text: sql.slice(start, i) });
+      spans.push({
+        kind: "single-quoted",
+        start,
+        end: i,
+        text: sql.slice(start, i),
+      });
       codeStart = i;
       continue;
     }
@@ -93,38 +124,63 @@ export function lexSql(sql: string): SqlSpan[] {
         }
         i += 1;
       }
-      spans.push({ kind: "double-quoted", start, end: i, text: sql.slice(start, i) });
+      spans.push({
+        kind: "double-quoted",
+        start,
+        end: i,
+        text: sql.slice(start, i),
+      });
       codeStart = i;
       continue;
     }
 
-    // Single-line comment (-- ... up to newline, leaving '\n' in code)
+    // Single-line comment (-- ... up to CR or LF, leaving line break in code)
     if (ch === "-" && next === "-") {
       flushCode(i);
       const start = i;
       i += 2;
-      while (i < n && sql[i] !== "\n") i += 1;
-      spans.push({ kind: "line-comment", start, end: i, text: sql.slice(start, i) });
+      while (i < n && sql[i] !== "\n" && sql[i] !== "\r") i += 1;
+      spans.push({
+        kind: "line-comment",
+        start,
+        end: i,
+        text: sql.slice(start, i),
+      });
       codeStart = i;
       continue;
     }
 
-    // Block comment (/* ... */)
+    // Block comment (/* ... */ with PostgreSQL/DuckDB nesting depth tracking)
     if (ch === "/" && next === "*") {
       flushCode(i);
       const start = i;
       i += 2;
-      while (i < n && !(sql[i] === "*" && i + 1 < n && sql[i + 1] === "/")) i += 1;
-      if (i < n) i += 2;
-      spans.push({ kind: "block-comment", start, end: i, text: sql.slice(start, i) });
+      let depth = 1;
+      while (i < n && depth > 0) {
+        if (sql[i] === "/" && i + 1 < n && sql[i + 1] === "*") {
+          depth += 1;
+          i += 2;
+        } else if (sql[i] === "*" && i + 1 < n && sql[i + 1] === "/") {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      spans.push({
+        kind: "block-comment",
+        start,
+        end: i,
+        text: sql.slice(start, i),
+      });
       codeStart = i;
       continue;
     }
 
     // Dollar-quoted string literal ($$...$$ or $tag$...$tag$).
     // Do not start a dollar-quote immediately after an identifier character
-    // (such as `reading$tag$`).
-    if (ch === "$" && (i === 0 || !IDENTIFIER_PREFIX_CHAR_RE.test(sql[i - 1]))) {
+    // (such as `reading$tag$` or `é$tag$`).
+    if (ch === "$" && !isPrecededByIdentifierChar(sql, i)) {
       const tagMatch = DOLLAR_TAG_RE.exec(sql.slice(i));
       if (tagMatch) {
         const tag = tagMatch[0];
@@ -133,7 +189,12 @@ export function lexSql(sql: string): SqlSpan[] {
         i += tag.length;
         const closeIdx = sql.indexOf(tag, i);
         i = closeIdx >= 0 ? closeIdx + tag.length : n;
-        spans.push({ kind: "dollar-quoted", start, end: i, text: sql.slice(start, i) });
+        spans.push({
+          kind: "dollar-quoted",
+          start,
+          end: i,
+          text: sql.slice(start, i),
+        });
         codeStart = i;
         continue;
       }
@@ -152,11 +213,39 @@ export function lexSql(sql: string): SqlSpan[] {
 export function unquoteSqlSpan(span: SqlSpan): string {
   const { kind, text } = span;
   if (kind === "single-quoted") {
-    const inner = text.endsWith("'") && text.length >= 2 ? text.slice(1, -1) : text.slice(1);
-    return inner.replaceAll("''", "'");
+    const isEscape =
+      (text.startsWith("E'") || text.startsWith("e'")) && text.length >= 2;
+    const prefixLen = isEscape ? 2 : 1;
+    const inner =
+      text.endsWith("'") && text.length >= prefixLen + 1
+        ? text.slice(prefixLen, -1)
+        : text.slice(prefixLen);
+    if (!isEscape) {
+      return inner.replaceAll("''", "'");
+    }
+    let out = "";
+    for (let idx = 0; idx < inner.length; idx += 1) {
+      if (inner[idx] === "\\" && idx + 1 < inner.length) {
+        const nextCh = inner[idx + 1];
+        if (nextCh === "n") out += "\n";
+        else if (nextCh === "r") out += "\r";
+        else if (nextCh === "t") out += "\t";
+        else out += nextCh;
+        idx += 1;
+      } else if (inner[idx] === "'" && inner[idx + 1] === "'") {
+        out += "'";
+        idx += 1;
+      } else {
+        out += inner[idx];
+      }
+    }
+    return out;
   }
   if (kind === "double-quoted") {
-    const inner = text.endsWith('"') && text.length >= 2 ? text.slice(1, -1) : text.slice(1);
+    const inner =
+      text.endsWith('"') && text.length >= 2
+        ? text.slice(1, -1)
+        : text.slice(1);
     return inner.replaceAll('""', '"');
   }
   if (kind === "dollar-quoted") {

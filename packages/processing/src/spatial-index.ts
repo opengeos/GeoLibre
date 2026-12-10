@@ -28,7 +28,7 @@ export class StaticRTree {
   private readonly itemMinY: Float64Array;
   private readonly itemMaxX: Float64Array;
   private readonly itemMaxY: Float64Array;
-  private readonly itemIds: Int32Array;
+  private readonly itemIds: Float64Array;
   private count = 0;
   private finished = false;
 
@@ -49,23 +49,36 @@ export class StaticRTree {
   private leafMinY: Float64Array = new Float64Array(0);
   private leafMaxX: Float64Array = new Float64Array(0);
   private leafMaxY: Float64Array = new Float64Array(0);
-  private leafIds: Int32Array = new Int32Array(0);
+  private leafIds: Float64Array = new Float64Array(0);
 
   constructor(numItems: number, nodeSize = 16) {
-    this.numItems = Math.max(0, Math.trunc(numItems));
-    this.nodeSize = Math.max(2, Math.trunc(nodeSize));
+    if (!Number.isFinite(numItems) || numItems < 0) {
+      throw new RangeError(
+        `StaticRTree numItems must be a non-negative finite number, got ${numItems}.`
+      );
+    }
+    this.numItems = Math.trunc(numItems);
+    this.nodeSize = Number.isFinite(nodeSize)
+      ? Math.max(2, Math.trunc(nodeSize))
+      : 16;
     this.itemMinX = new Float64Array(this.numItems);
     this.itemMinY = new Float64Array(this.numItems);
     this.itemMaxX = new Float64Array(this.numItems);
     this.itemMaxY = new Float64Array(this.numItems);
-    this.itemIds = new Int32Array(this.numItems);
+    this.itemIds = new Float64Array(this.numItems);
   }
 
   /**
    * Add a bounding box associated with `id` (defaults to insertion order).
    * Must be called before {@link finish}.
    */
-  add(minX: number, minY: number, maxX: number, maxY: number, id = this.count): number {
+  add(
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number,
+    id = this.count
+  ): number {
     if (this.finished) {
       throw new Error("Cannot add items to StaticRTree after finish().");
     }
@@ -119,7 +132,7 @@ export class StaticRTree {
     this.leafMinY = new Float64Array(n);
     this.leafMaxX = new Float64Array(n);
     this.leafMaxY = new Float64Array(n);
-    this.leafIds = new Int32Array(n);
+    this.leafIds = new Float64Array(n);
     for (let i = 0; i < n; i += 1) {
       const src = order[i];
       this.leafMinX[i] = this.itemMinX[src];
@@ -205,7 +218,13 @@ export class StaticRTree {
    * `[minX, minY, maxX, maxY]` (inclusive of shared edges and corners).
    * Pass `sortIds = true` to return results in ascending ID order.
    */
-  search(minX: number, minY: number, maxX: number, maxY: number, sortIds = false): number[] {
+  search(
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number,
+    sortIds = false
+  ): number[] {
     if (!this.finished) this.finish();
     const results: number[] = [];
     if (this.rootNode < 0) return results;
@@ -255,10 +274,20 @@ export class StaticRTree {
   }
 }
 
-/** In-place quicksort of `order[start..end)` keyed by `values[order[i]]`. */
-function sortIndexRange(order: Int32Array, start: number, end: number, values: Float64Array): void {
-  const stack: number[] = [start, end - 1];
+/** In-place introsort of `order[start..end)` keyed by `values[order[i]]`. */
+function sortIndexRange(
+  order: Int32Array,
+  start: number,
+  end: number,
+  values: Float64Array
+): void {
+  const len = end - start;
+  if (len <= 1) return;
+  const maxDepth = Math.max(1, 2 * Math.floor(Math.log2(len)));
+  // Stack holds triples: (left, right, remainingDepth).
+  const stack: number[] = [start, end - 1, maxDepth];
   while (stack.length > 0) {
+    const depth = stack.pop()!;
     const right = stack.pop()!;
     const left = stack.pop()!;
     if (right - left <= 16) {
@@ -274,9 +303,17 @@ function sortIndexRange(order: Int32Array, start: number, end: number, values: F
       }
       continue;
     }
+    if (depth <= 0) {
+      heapSortRange(order, left, right, values);
+      continue;
+    }
 
     const mid = (left + right) >> 1;
-    const pivotVal = medianOfThree(values[order[left]], values[order[mid]], values[order[right]]);
+    const pivotVal = medianOfThree(
+      values[order[left]],
+      values[order[mid]],
+      values[order[right]]
+    );
     let i = left;
     let j = right;
     while (i <= j) {
@@ -290,12 +327,58 @@ function sortIndexRange(order: Int32Array, start: number, end: number, values: F
         j -= 1;
       }
     }
-    if (left < j) {
-      stack.push(left, j);
+    const nextDepth = depth - 1;
+    const leftSize = j - left;
+    const rightSize = right - i;
+    // Push the larger partition first so stack depth stays O(log n).
+    if (leftSize > rightSize) {
+      if (left < j) stack.push(left, j, nextDepth);
+      if (i < right) stack.push(i, right, nextDepth);
+    } else {
+      if (i < right) stack.push(i, right, nextDepth);
+      if (left < j) stack.push(left, j, nextDepth);
     }
-    if (i < right) {
-      stack.push(i, right);
+  }
+}
+
+/** In-place heapsort fallback for `order[left..right]` (inclusive). */
+function heapSortRange(
+  order: Int32Array,
+  left: number,
+  right: number,
+  values: Float64Array
+): void {
+  const len = right - left + 1;
+  const siftDown = (root: number, heapLen: number): void => {
+    let r = root;
+    while (true) {
+      const child = (r << 1) + 1;
+      if (child >= heapLen) break;
+      let swap = r;
+      if (values[order[left + swap]] < values[order[left + child]]) {
+        swap = child;
+      }
+      if (
+        child + 1 < heapLen &&
+        values[order[left + swap]] < values[order[left + child + 1]]
+      ) {
+        swap = child + 1;
+      }
+      if (swap === r) break;
+      const tmp = order[left + r];
+      order[left + r] = order[left + swap];
+      order[left + swap] = tmp;
+      r = swap;
     }
+  };
+  for (let i = (len >> 1) - 1; i >= 0; i -= 1) {
+    siftDown(i, len);
+  }
+  for (let end = len - 1; end > 0; end -= 1) {
+    const tmp = order[left];
+    order[left] = order[left + end];
+    order[left + end] = tmp;
+    siftDown(0, end);
   }
 }
 
@@ -354,7 +437,9 @@ export class UnitSphereKdTree {
 
   constructor(coords: readonly [number, number][], leafSize = 16) {
     this.size = coords.length;
-    this.leafSize = Math.max(4, Math.trunc(leafSize));
+    this.leafSize = Number.isFinite(leafSize)
+      ? Math.max(4, Math.trunc(leafSize))
+      : 16;
     this.xs = new Float64Array(this.size);
     this.ys = new Float64Array(this.size);
     this.zs = new Float64Array(this.size);
@@ -423,7 +508,11 @@ export class UnitSphereKdTree {
    * Return all point indices (excluding `excludeIndex`) whose squared 3D chord
    * distance to point `queryIndex` is `<= maxChordSq`.
    */
-  withinChordSq(queryIndex: number, maxChordSq: number, excludeIndex = queryIndex): number[] {
+  withinChordSq(
+    queryIndex: number,
+    maxChordSq: number,
+    excludeIndex = queryIndex
+  ): number[] {
     const results: number[] = [];
     if (this.nodes.length === 0 || maxChordSq < 0) return results;
     const qx = this.xs[queryIndex];
@@ -465,7 +554,11 @@ export class UnitSphereKdTree {
    * from `queryIndex` (excluding `excludeIndex`), or `Infinity` if fewer than
    * `k` distinct points exist.
    */
-  kthNearestChordSq(queryIndex: number, k: number, excludeIndex = queryIndex): number {
+  kthNearestChordSq(
+    queryIndex: number,
+    k: number,
+    excludeIndex = queryIndex
+  ): number {
     if (this.nodes.length === 0 || k <= 0) return Infinity;
     const qx = this.xs[queryIndex];
     const qy = this.ys[queryIndex];
@@ -573,13 +666,17 @@ function nthElement(
   left: number,
   k: number,
   right: number,
-  values: Float64Array,
+  values: Float64Array
 ): void {
   let l = left;
   let r = right;
   while (l < r) {
     const mid = (l + r) >> 1;
-    const pivot = medianOfThree(values[order[l]], values[order[mid]], values[order[r]]);
+    const pivot = medianOfThree(
+      values[order[l]],
+      values[order[mid]],
+      values[order[r]]
+    );
     let i = l;
     let j = r;
     while (i <= j) {

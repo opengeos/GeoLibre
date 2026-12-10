@@ -30,7 +30,10 @@ export type RasterToolWorkerMessage =
   | { type: "error"; name: string; message: string };
 
 /** Posts a message, moving the listed buffers instead of copying them. */
-export type RasterToolPost = (message: RasterToolWorkerMessage, transfer: ArrayBuffer[]) => void;
+export type RasterToolPost = (
+  message: RasterToolWorkerMessage,
+  transfer: ArrayBuffer[]
+) => void;
 
 /**
  * The distinct `ArrayBuffer`s behind a set of rasters' bands, for a transfer
@@ -40,7 +43,9 @@ export type RasterToolPost = (message: RasterToolWorkerMessage, transfer: ArrayB
  * @param rasters - Rasters whose band buffers move with the message.
  * @returns The buffers to transfer.
  */
-export function rasterTransferables(rasters: Iterable<RasterData | undefined>): ArrayBuffer[] {
+export function rasterTransferables(
+  rasters: Iterable<RasterData | undefined>
+): ArrayBuffer[] {
   const buffers = new Set<ArrayBuffer>();
   for (const raster of rasters) {
     for (const band of raster?.bands ?? []) {
@@ -58,10 +63,16 @@ export function rasterTransferables(rasters: Iterable<RasterData | undefined>): 
  * @param request - The run about to be posted.
  * @returns The buffers to transfer.
  */
-export function requestTransferables(request: RasterToolWorkerRequest): ArrayBuffer[] {
+export function requestTransferables(
+  request: RasterToolWorkerRequest
+): ArrayBuffer[] {
   const { raster, rasters, primaryBytes } = request.inputs;
-  const buffers = rasterTransferables([raster, ...Object.values(rasters ?? {})]);
+  const buffers = rasterTransferables([
+    raster,
+    ...Object.values(rasters ?? {}),
+  ]);
   if (
+    !raster &&
     primaryBytes instanceof ArrayBuffer &&
     primaryBytes.byteLength > 0 &&
     !buffers.includes(primaryBytes)
@@ -95,7 +106,7 @@ export function resultTransferables(result: ClientToolResult): ArrayBuffer[] {
  */
 export async function handleRasterToolRequest(
   request: RasterToolWorkerRequest,
-  post: RasterToolPost,
+  post: RasterToolPost
 ): Promise<void> {
   try {
     const result = await runRasterToolClientAsync(
@@ -104,8 +115,10 @@ export async function handleRasterToolRequest(
       request.parameters,
       {
         onProgress: (progress) => post({ type: "progress", progress }, []),
-        ...(request.stripRows !== undefined ? { stripRows: request.stripRows } : {}),
-      },
+        ...(request.stripRows !== undefined
+          ? { stripRows: request.stripRows }
+          : {}),
+      }
     );
     post({ type: "result", result }, resultTransferables(result));
   } catch (error) {
@@ -115,7 +128,7 @@ export async function handleRasterToolRequest(
         name: error instanceof Error ? error.name : "Error",
         message: error instanceof Error ? error.message : String(error),
       },
-      [],
+      []
     );
   }
 }

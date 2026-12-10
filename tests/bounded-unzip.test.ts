@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { strFromU8, strToU8, Zip, ZipDeflate, ZipPassThrough, zipSync } from "fflate";
+import {
+  strFromU8,
+  strToU8,
+  Zip,
+  ZipDeflate,
+  ZipPassThrough,
+  zipSync,
+} from "fflate";
+import { readZipCentralDirectoryInfo } from "@geolibre/core";
 import {
   DEFAULT_MAX_ZIP_ENTRIES,
   unzipBounded,
@@ -16,7 +24,7 @@ import { unzipArchive } from "../apps/geolibre-desktop/src/lib/file-io/vector-sh
 /** Create a streaming ZIP with data descriptors (local headers omit `originalSize`). */
 function makeStreamingZip(
   files: Record<string, Uint8Array>,
-  mode: "deflate" | "store" = "deflate",
+  mode: "deflate" | "store" = "deflate"
 ): Uint8Array {
   const chunks: Uint8Array[] = [];
   const zipper = new Zip((err, data) => {
@@ -24,7 +32,10 @@ function makeStreamingZip(
     chunks.push(data);
   });
   for (const [name, payload] of Object.entries(files)) {
-    const entry = mode === "store" ? new ZipPassThrough(name) : new ZipDeflate(name, { level: 9 });
+    const entry =
+      mode === "store"
+        ? new ZipPassThrough(name)
+        : new ZipDeflate(name, { level: 9 });
     zipper.add(entry);
     entry.push(payload, true);
   }
@@ -50,7 +61,10 @@ describe("bounded ZIP decompression", () => {
 
     const entries = await unzipBounded(zip);
     assert.equal(strFromU8(entries["stored.txt"]), "hello stored");
-    assert.equal(strFromU8(entries["deflated.txt"]), "hello deflated ".repeat(200));
+    assert.equal(
+      strFromU8(entries["deflated.txt"]),
+      "hello deflated ".repeat(200)
+    );
     assert.equal(entries["empty.txt"].byteLength, 0);
     assert.equal(entries["dir/"].byteLength, 0);
 
@@ -80,11 +94,13 @@ describe("bounded ZIP decompression", () => {
 
     assert.throws(
       () => unzipBoundedSync(zip, { maxEntries: 10 }),
-      (error: unknown) => error instanceof ZipLimitError && error.reason === "entries",
+      (error: unknown) =>
+        error instanceof ZipLimitError && error.reason === "entries"
     );
     await assert.rejects(
       unzipArchive(zip, { maxEntries: 10 }),
-      (error: unknown) => error instanceof ZipLimitError && error.reason === "entries",
+      (error: unknown) =>
+        error instanceof ZipLimitError && error.reason === "entries"
     );
   });
 
@@ -94,19 +110,28 @@ describe("bounded ZIP decompression", () => {
       "b.bin": new Uint8Array(6000),
     });
     assert.throws(
-      () => unzipBoundedSync(zip, { maxEntryBytes: 10_000, maxTotalBytes: 10_000 }),
-      (error: unknown) => error instanceof ZipLimitError && error.reason === "total-size",
+      () =>
+        unzipBoundedSync(zip, { maxEntryBytes: 10_000, maxTotalBytes: 10_000 }),
+      (error: unknown) =>
+        error instanceof ZipLimitError && error.reason === "total-size"
     );
   });
 
   it("aborts a streaming data-descriptor zip bomb (no header originalSize) without OOM", () => {
     // 10 MB of zeros compresses to ~10 KB; local header has no originalSize.
-    const bomb = makeStreamingZip({ "bomb.bin": new Uint8Array(10 * 1024 * 1024) });
+    const bomb = makeStreamingZip({
+      "bomb.bin": new Uint8Array(10 * 1024 * 1024),
+    });
     assert.ok(bomb.byteLength < 32 * 1024, "bomb archive itself is tiny");
 
     assert.throws(
-      () => unzipBoundedSync(bomb, { maxEntryBytes: 64 * 1024, maxTotalBytes: 64 * 1024 }),
-      (error: unknown) => error instanceof ZipLimitError && error.reason === "entry-size",
+      () =>
+        unzipBoundedSync(bomb, {
+          maxEntryBytes: 64 * 1024,
+          maxTotalBytes: 64 * 1024,
+        }),
+      (error: unknown) =>
+        error instanceof ZipLimitError && error.reason === "entry-size"
     );
 
     // Multi-entry streaming bomb exceeding total cap while each entry stays under entry cap.
@@ -115,15 +140,20 @@ describe("bounded ZIP decompression", () => {
       "b.bin": new Uint8Array(40 * 1024),
     });
     assert.throws(
-      () => unzipBoundedSync(multiBomb, { maxEntryBytes: 64 * 1024, maxTotalBytes: 64 * 1024 }),
-      (error: unknown) => error instanceof ZipLimitError && error.reason === "total-size",
+      () =>
+        unzipBoundedSync(multiBomb, {
+          maxEntryBytes: 64 * 1024,
+          maxTotalBytes: 64 * 1024,
+        }),
+      (error: unknown) =>
+        error instanceof ZipLimitError && error.reason === "total-size"
     );
   });
 
   it("rejects non-ZIP input cleanly", async () => {
     await assert.rejects(
       unzipBounded(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])),
-      /Invalid ZIP archive/,
+      /Invalid ZIP archive/
     );
   });
 
@@ -138,10 +168,18 @@ describe("bounded ZIP decompression", () => {
     for (const mode of ["store", "deflate"] as const) {
       const zip = makeStreamingZip({ "nested.bin": payload }, mode);
       const syncResult = unzipBoundedSync(zip);
-      assert.deepEqual(syncResult["nested.bin"], payload, `${mode} sync payload intact`);
+      assert.deepEqual(
+        syncResult["nested.bin"],
+        payload,
+        `${mode} sync payload intact`
+      );
 
       const asyncResult = await unzipBounded(zip);
-      assert.deepEqual(asyncResult["nested.bin"], payload, `${mode} async payload intact`);
+      assert.deepEqual(
+        asyncResult["nested.bin"],
+        payload,
+        `${mode} async payload intact`
+      );
     }
   });
 
@@ -164,7 +202,7 @@ describe("bounded ZIP decompression", () => {
           name: "Demo",
           version: "1.0.0",
           entry: "index.js",
-        }),
+        })
       ),
       "index.js": strToU8("export default {};"),
     };
@@ -174,7 +212,8 @@ describe("bounded ZIP decompression", () => {
     const zip = zipSync(files, { level: 0 });
     await assert.rejects(
       bundleFromZipBytes("too-many.zip", zip),
-      (error: unknown) => error instanceof ZipLimitError && error.reason === "entries",
+      (error: unknown) =>
+        error instanceof ZipLimitError && error.reason === "entries"
     );
   });
 
@@ -189,13 +228,85 @@ describe("bounded ZIP decompression", () => {
     combined.set(valid, 0);
     combined.set(fakeEocd, valid.byteLength);
     // Patch the real EOCD comment length to cover the appended fake EOCD bytes.
-    const realEocdView = new DataView(combined.buffer, valid.byteLength - 22, 22);
+    const realEocdView = new DataView(
+      combined.buffer,
+      valid.byteLength - 22,
+      22
+    );
     realEocdView.setUint16(20, fakeEocd.byteLength, true);
 
-    // Must resolve the real EOCD (1 entry), NOT the spoofed 0-entry EOCD in the comment!
+    // Must resolve the real EOCD (1 entry), NOT the spoofed 0-entry EOCD in the comment,
+    // and must reject under default limits as ambiguous rather than returning {}.
     assert.throws(
       () => unzipBoundedSync(combined, { maxEntries: 0 }),
-      (error: unknown) => error instanceof ZipLimitError && error.reason === "entries",
+      (error: unknown) =>
+        error instanceof ZipLimitError && error.reason === "entries"
     );
+    assert.throws(() => unzipBoundedSync(combined), /Invalid ZIP archive/);
+  });
+
+  it("readZipCentralDirectoryInfo handles classic 65535-entry archives and max-length comments on ZIP64", () => {
+    // 1. Classic 65,535-entry archive with non-sentinel 32-bit CD size/offset and
+    // bogus bytes immediately preceding the EOCD (must fall back to classic fields).
+    const cdSize = 46;
+    const classicBuf = new Uint8Array(cdSize + 20 + 22);
+    const cdv = new DataView(classicBuf.buffer);
+    // Valid central-directory header signature at offset 0.
+    cdv.setUint32(0, 0x02014b50, true);
+    // Put a bogus ZIP64 locator signature at eocdOffset - 20 pointing out-of-bounds.
+    cdv.setUint32(cdSize, 0x07064b50, true);
+    cdv.setBigUint64(cdSize + 8, 999999n, true);
+    // Real EOCD at offset cdSize + 20: entryCount = 0xffff, cdSize = 46, cdOffset = 0.
+    const eocdOff = cdSize + 20;
+    cdv.setUint32(eocdOff, 0x06054b50, true);
+    cdv.setUint16(eocdOff + 8, 0xffff, true);
+    cdv.setUint16(eocdOff + 10, 0xffff, true);
+    cdv.setUint32(eocdOff + 12, cdSize, true);
+    cdv.setUint32(eocdOff + 16, 0, true);
+    cdv.setUint16(eocdOff + 20, 0, true);
+    const classicInfo = readZipCentralDirectoryInfo(classicBuf);
+    assert.ok(classicInfo);
+    assert.equal(classicInfo.entryCount, 65535);
+    assert.equal(classicInfo.length, cdSize);
+    assert.equal(classicInfo.offset, 0);
+
+    // 2. ZIP64 archive with a max-length 65,535-byte EOCD comment (total > 65557 bytes).
+    const commentLen = 65535;
+    const z64CdSize = 46;
+    const z64RecordSize = 56;
+    const z64LocatorSize = 20;
+    const eocdSize = 22;
+    const z64RecordOff = z64CdSize;
+    const z64LocatorOff = z64RecordOff + z64RecordSize;
+    const z64EocdOff = z64LocatorOff + z64LocatorSize;
+    const totalLen = z64EocdOff + eocdSize + commentLen;
+    const z64Buf = new Uint8Array(totalLen);
+    const zv = new DataView(z64Buf.buffer);
+    // Valid central-directory header signature at offset 0
+    zv.setUint32(0, 0x02014b50, true);
+    // ZIP64 EOCD record at z64RecordOff
+    zv.setUint32(z64RecordOff, 0x06064b50, true);
+    zv.setBigUint64(z64RecordOff + 4, 44n, true);
+    zv.setBigUint64(z64RecordOff + 24, 70000n, true);
+    zv.setBigUint64(z64RecordOff + 32, 70000n, true);
+    zv.setBigUint64(z64RecordOff + 40, BigInt(z64CdSize), true);
+    zv.setBigUint64(z64RecordOff + 48, 0n, true);
+    // ZIP64 EOCD locator at z64LocatorOff
+    zv.setUint32(z64LocatorOff, 0x07064b50, true);
+    zv.setUint32(z64LocatorOff + 4, 0, true);
+    zv.setBigUint64(z64LocatorOff + 8, BigInt(z64RecordOff), true);
+    zv.setUint32(z64LocatorOff + 16, 1, true);
+    // Classic EOCD at z64EocdOff with 65,535-byte comment
+    zv.setUint32(z64EocdOff, 0x06054b50, true);
+    zv.setUint16(z64EocdOff + 8, 0xffff, true);
+    zv.setUint16(z64EocdOff + 10, 0xffff, true);
+    zv.setUint32(z64EocdOff + 12, 0xffffffff, true);
+    zv.setUint32(z64EocdOff + 16, 0xffffffff, true);
+    zv.setUint16(z64EocdOff + 20, commentLen, true);
+    const z64Info = readZipCentralDirectoryInfo(z64Buf);
+    assert.ok(z64Info);
+    assert.equal(z64Info.entryCount, 70000);
+    assert.equal(z64Info.length, z64CdSize);
+    assert.equal(z64Info.eocdOffset, z64EocdOff);
   });
 });

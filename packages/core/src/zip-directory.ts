@@ -25,7 +25,10 @@ const MAX_EOCD_SEARCH = 0xffff + EOCD_SIZE;
 /** End-record candidates tried before giving up, so a hostile comment stays cheap. */
 const MAX_EOCD_CANDIDATES = 16;
 const UTF8_DECODER = new TextDecoder("utf-8", { ignoreBOM: true });
-const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", {
+  fatal: true,
+  ignoreBOM: true,
+});
 /** A central directory beyond this is not a file a handler should inspect. */
 const MAX_CENTRAL_DIRECTORY_BYTES = 16 * 1024 * 1024;
 
@@ -65,21 +68,18 @@ export interface ZipCentralDirectoryInfo {
   length: number;
   /** Total entry count declared by the EOCD (or ZIP64 EOCD) record. */
   entryCount: number;
+  /** Byte offset of the validated classic EOCD record within the archive. */
+  eocdOffset: number;
 }
 
-type ParsedEocdHeader =
-  | {
-      kind: "classic";
-      entryCount: number;
-      offset: number;
-      length: number;
-      recordOffset: number;
-    }
-  | {
-      kind: "zip64";
-      zip64Offset: number;
-    }
-  | { kind: "invalid" };
+interface ClassicEocdFields {
+  entryCount: number;
+  offset: number;
+  length: number;
+  recordOffset: number;
+  needsZip64: boolean;
+  maybeZip64: boolean;
+}
 
 /**
  * Scan the tail buffer for EOCD signature offsets, prioritizing records whose
@@ -90,59 +90,64 @@ function findEocdCandidates(tail: Uint8Array, tailView: DataView): number[] {
   const others: number[] = [];
   for (let eocd = tail.byteLength - EOCD_SIZE; eocd >= 0; eocd -= 1) {
     if (tailView.getUint32(eocd, true) !== EOCD_SIGNATURE) continue;
-    const ends = eocd + EOCD_SIZE + tailView.getUint16(eocd + 20, true) === tail.byteLength;
+    const ends =
+      eocd + EOCD_SIZE + tailView.getUint16(eocd + 20, true) ===
+      tail.byteLength;
     if (ends) exact.push(eocd);
     else others.push(eocd);
   }
   return [...exact.reverse(), ...others].slice(0, MAX_EOCD_CANDIDATES);
 }
 
-function parseEocdHeader(
+function parseClassicEocdFields(
   tailView: DataView,
   eocd: number,
-  tailOffset: number,
-  size: number,
-): ParsedEocdHeader {
+  tailOffset: number
+): ClassicEocdFields | undefined {
   // A spanned / multi-disk archive cannot be unpacked by single-file handlers.
   const disk = tailView.getUint16(eocd + 4, true);
   const directoryDisk = tailView.getUint16(eocd + 6, true);
-  if (disk !== 0 || directoryDisk !== 0) return { kind: "invalid" };
+  if (disk !== 0 || directoryDisk !== 0) return undefined;
 
-  const total = tailView.getUint16(eocd + 10, true);
+  const entryCount = tailView.getUint16(eocd + 10, true);
   const recordOffset = tailOffset + eocd;
   const length = tailView.getUint32(eocd + 12, true);
   const offset = tailView.getUint32(eocd + 16, true);
+  const needsZip64 = length === 0xffffffff || offset === 0xffffffff;
+  const maybeZip64 = needsZip64 || entryCount === 0xffff;
+  return { entryCount, offset, length, recordOffset, needsZip64, maybeZip64 };
+}
 
-  if (total === 0xffff || length === 0xffffffff || offset === 0xffffffff) {
-    const locator = eocd - ZIP64_LOCATOR_SIZE;
-    if (locator < 0 || tailView.getUint32(locator, true) !== ZIP64_LOCATOR_SIGNATURE) {
-      // Classic 65535-entry archive without ZIP64 locator is valid if length/offset fit in 32 bits.
-      if (length !== 0xffffffff && offset !== 0xffffffff) {
-        return { kind: "classic", entryCount: total, offset, length, recordOffset };
-      }
-      return { kind: "invalid" };
-    }
-    // The locator names the disk of the ZIP64 record and the disk count.
-    if (tailView.getUint32(locator + 4, true) !== 0) return { kind: "invalid" };
-    if (tailView.getUint32(locator + 16, true) > 1) return { kind: "invalid" };
-    const zip64Offset = Number(tailView.getBigUint64(locator + 8, true));
-    if (!Number.isSafeInteger(zip64Offset) || zip64Offset + ZIP64_EOCD_SIZE > size) {
-      return { kind: "invalid" };
-    }
-    return { kind: "zip64", zip64Offset };
+function parseZip64LocatorBytes(
+  locatorBytes: Uint8Array,
+  size: number
+): number | undefined {
+  if (locatorBytes.byteLength !== ZIP64_LOCATOR_SIZE) return undefined;
+  const view = viewOf(locatorBytes);
+  if (view.getUint32(0, true) !== ZIP64_LOCATOR_SIGNATURE) return undefined;
+  // The locator names the disk of the ZIP64 record and the disk count.
+  if (view.getUint32(4, true) !== 0) return undefined;
+  if (view.getUint32(16, true) > 1) return undefined;
+  const zip64Offset = Number(view.getBigUint64(8, true));
+  if (
+    !Number.isSafeInteger(zip64Offset) ||
+    zip64Offset + ZIP64_EOCD_SIZE > size
+  ) {
+    return undefined;
   }
-
-  return { kind: "classic", entryCount: total, offset, length, recordOffset };
+  return zip64Offset;
 }
 
 function parseZip64EocdRecord(
   zip64Bytes: Uint8Array,
   zip64Offset: number,
+  eocdOffset: number
 ): (ZipCentralDirectoryInfo & { recordOffset: number }) | undefined {
   if (zip64Bytes.byteLength !== ZIP64_EOCD_SIZE) return undefined;
   const zip64 = viewOf(zip64Bytes);
   if (zip64.getUint32(0, true) !== ZIP64_EOCD_SIGNATURE) return undefined;
-  if (zip64.getUint32(16, true) !== 0 || zip64.getUint32(20, true) !== 0) return undefined;
+  if (zip64.getUint32(16, true) !== 0 || zip64.getUint32(20, true) !== 0)
+    return undefined;
   const entryCount = Number(zip64.getBigUint64(32, true));
   const length = Number(zip64.getBigUint64(40, true));
   const offset = Number(zip64.getBigUint64(48, true));
@@ -153,7 +158,7 @@ function parseZip64EocdRecord(
   ) {
     return undefined;
   }
-  return { entryCount, offset, length, recordOffset: zip64Offset };
+  return { entryCount, offset, length, eocdOffset, recordOffset: zip64Offset };
 }
 
 /**
@@ -165,7 +170,7 @@ function parseZip64EocdRecord(
  * @returns Validated central-directory metadata, or `undefined` if invalid.
  */
 export function readZipCentralDirectoryInfo(
-  bytes: Uint8Array,
+  bytes: Uint8Array
 ): ZipCentralDirectoryInfo | undefined {
   const size = bytes.byteLength;
   if (size < EOCD_SIZE) return undefined;
@@ -176,30 +181,61 @@ export function readZipCentralDirectoryInfo(
   const fullView = viewOf(bytes);
 
   for (const eocd of findEocdCandidates(tail, tailView)) {
-    const header = parseEocdHeader(tailView, eocd, tailOffset, size);
-    if (header.kind === "invalid") continue;
+    const classic = parseClassicEocdFields(tailView, eocd, tailOffset);
+    if (!classic) continue;
 
-    let resolved: (ZipCentralDirectoryInfo & { recordOffset: number }) | undefined;
-    if (header.kind === "zip64") {
-      resolved = parseZip64EocdRecord(
-        bytes.subarray(header.zip64Offset, header.zip64Offset + ZIP64_EOCD_SIZE),
-        header.zip64Offset,
-      );
+    let resolved:
+      | (ZipCentralDirectoryInfo & { recordOffset: number })
+      | undefined;
+    if (classic.maybeZip64) {
+      // Read the ZIP64 locator from the full buffer so maximum-length 65,535-byte
+      // archive comments (where eocd === 0 in `tail`) can still reach the locator.
+      const locatorOffset = classic.recordOffset - ZIP64_LOCATOR_SIZE;
+      if (locatorOffset >= 0) {
+        const zip64Offset = parseZip64LocatorBytes(
+          bytes.subarray(locatorOffset, locatorOffset + ZIP64_LOCATOR_SIZE),
+          size
+        );
+        if (zip64Offset !== undefined) {
+          resolved = parseZip64EocdRecord(
+            bytes.subarray(zip64Offset, zip64Offset + ZIP64_EOCD_SIZE),
+            zip64Offset,
+            classic.recordOffset
+          );
+        }
+      }
+      if (!resolved) {
+        if (classic.needsZip64) continue;
+        // When only entryCount is 0xffff and the 32-bit size/offset are non-sentinel,
+        // fall back to the classic fields if no valid ZIP64 locator/record exists.
+        resolved = {
+          offset: classic.offset,
+          length: classic.length,
+          entryCount: classic.entryCount,
+          eocdOffset: classic.recordOffset,
+          recordOffset: classic.recordOffset,
+        };
+      }
     } else {
-      resolved = header;
+      resolved = {
+        offset: classic.offset,
+        length: classic.length,
+        entryCount: classic.entryCount,
+        eocdOffset: classic.recordOffset,
+        recordOffset: classic.recordOffset,
+      };
     }
-    if (!resolved) continue;
 
-    const { offset, length, entryCount, recordOffset } = resolved;
+    const { offset, length, entryCount, eocdOffset, recordOffset } = resolved;
     if (length === 0) {
       if (entryCount === 0 && offset === recordOffset) {
-        return { offset, length: 0, entryCount: 0 };
+        return { offset, length: 0, entryCount: 0, eocdOffset };
       }
       continue;
     }
     if (length < CENTRAL_ENTRY_SIZE || offset + length > size) continue;
     if (fullView.getUint32(offset, true) === CENTRAL_ENTRY_SIGNATURE) {
-      return { offset, length, entryCount };
+      return { offset, length, entryCount, eocdOffset };
     }
   }
   return undefined;
@@ -221,7 +257,7 @@ export function readZipCentralDirectoryInfo(
  */
 export async function listZipEntryPaths(
   size: number,
-  readRange: ReadRange,
+  readRange: ReadRange
 ): Promise<string[] | undefined> {
   if (size < EOCD_SIZE) return undefined;
   const tailLength = Math.min(size, MAX_EOCD_SEARCH);
@@ -230,39 +266,86 @@ export async function listZipEntryPaths(
   const tailView = viewOf(tail);
 
   /** Whether a central directory entry starts at `offset`, with `length` bytes in range. */
-  const startsDirectory = async (offset: number, length: number): Promise<boolean> => {
+  const startsDirectory = async (
+    offset: number,
+    length: number
+  ): Promise<boolean> => {
     if (length < CENTRAL_ENTRY_SIZE) return false;
     if (offset + length > size) return false;
     // A signature inside the tail already read needs no extra read.
     if (offset >= tailOffset && offset + 4 <= tailOffset + tail.byteLength) {
-      return tailView.getUint32(offset - tailOffset, true) === CENTRAL_ENTRY_SIGNATURE;
+      return (
+        tailView.getUint32(offset - tailOffset, true) ===
+        CENTRAL_ENTRY_SIGNATURE
+      );
     }
     const head = await readRange(offset, 4);
-    return head.byteLength === 4 && viewOf(head).getUint32(0, true) === CENTRAL_ENTRY_SIGNATURE;
+    return (
+      head.byteLength === 4 &&
+      viewOf(head).getUint32(0, true) === CENTRAL_ENTRY_SIGNATURE
+    );
   };
 
   /** The directory the end record at `eocd` declares, if one really starts there. */
-  const checkRecord = async (eocd: number): Promise<ZipCentralDirectoryInfo | undefined> => {
-    const header = parseEocdHeader(tailView, eocd, tailOffset, size);
-    if (header.kind === "invalid") return undefined;
+  const checkRecord = async (
+    eocd: number
+  ): Promise<ZipCentralDirectoryInfo | undefined> => {
+    const classic = parseClassicEocdFields(tailView, eocd, tailOffset);
+    if (!classic) return undefined;
 
-    let resolved: (ZipCentralDirectoryInfo & { recordOffset: number }) | undefined;
-    if (header.kind === "zip64") {
-      const zip64Bytes = await readRange(header.zip64Offset, ZIP64_EOCD_SIZE);
-      resolved = parseZip64EocdRecord(zip64Bytes, header.zip64Offset);
+    let resolved:
+      | (ZipCentralDirectoryInfo & { recordOffset: number })
+      | undefined;
+    if (classic.maybeZip64) {
+      const locatorOffset = classic.recordOffset - ZIP64_LOCATOR_SIZE;
+      if (locatorOffset >= 0) {
+        const locatorBytes =
+          locatorOffset >= tailOffset
+            ? tail.subarray(
+                locatorOffset - tailOffset,
+                locatorOffset - tailOffset + ZIP64_LOCATOR_SIZE
+              )
+            : await readRange(locatorOffset, ZIP64_LOCATOR_SIZE);
+        const zip64Offset = parseZip64LocatorBytes(locatorBytes, size);
+        if (zip64Offset !== undefined) {
+          const zip64Bytes = await readRange(zip64Offset, ZIP64_EOCD_SIZE);
+          resolved = parseZip64EocdRecord(
+            zip64Bytes,
+            zip64Offset,
+            classic.recordOffset
+          );
+        }
+      }
+      if (!resolved) {
+        if (classic.needsZip64) return undefined;
+        resolved = {
+          offset: classic.offset,
+          length: classic.length,
+          entryCount: classic.entryCount,
+          eocdOffset: classic.recordOffset,
+          recordOffset: classic.recordOffset,
+        };
+      }
     } else {
-      resolved = header;
+      resolved = {
+        offset: classic.offset,
+        length: classic.length,
+        entryCount: classic.entryCount,
+        eocdOffset: classic.recordOffset,
+        recordOffset: classic.recordOffset,
+      };
     }
-    if (!resolved) return undefined;
 
-    const { offset, length, entryCount, recordOffset } = resolved;
+    const { offset, length, entryCount, eocdOffset, recordOffset } = resolved;
     // An empty archive has no entry to find a signature at.
     if (length === 0) {
       return entryCount === 0 && offset === recordOffset
-        ? { offset, length: 0, entryCount: 0 }
+        ? { offset, length: 0, entryCount: 0, eocdOffset }
         : undefined;
     }
-    return (await startsDirectory(offset, length)) ? { offset, length, entryCount } : undefined;
+    return (await startsDirectory(offset, length))
+      ? { offset, length, entryCount, eocdOffset }
+      : undefined;
   };
 
   let located: ZipCentralDirectoryInfo | undefined;
@@ -272,7 +355,10 @@ export async function listZipEntryPaths(
   }
   if (!located) return undefined;
   const { offset: directoryOffset, length: directorySize } = located;
-  if (directorySize > MAX_CENTRAL_DIRECTORY_BYTES || directoryOffset + directorySize > size) {
+  if (
+    directorySize > MAX_CENTRAL_DIRECTORY_BYTES ||
+    directoryOffset + directorySize > size
+  ) {
     return undefined;
   }
 
@@ -281,7 +367,8 @@ export async function listZipEntryPaths(
   const paths: string[] = [];
   let cursor = 0;
   while (cursor + CENTRAL_ENTRY_SIZE <= directory.byteLength) {
-    if (view.getUint32(cursor, true) !== CENTRAL_ENTRY_SIGNATURE) return undefined;
+    if (view.getUint32(cursor, true) !== CENTRAL_ENTRY_SIGNATURE)
+      return undefined;
     const flags = view.getUint16(cursor + 8, true);
     const nameLength = view.getUint16(cursor + 28, true);
     const extraLength = view.getUint16(cursor + 30, true);
