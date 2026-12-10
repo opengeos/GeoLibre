@@ -18,7 +18,7 @@ import {
   startMartinServer,
   stopMartinServer,
 } from "../../../../lib/martin";
-import { crsDisplayName } from "../../../../lib/crs-registry";
+import { crsSridLabel } from "../../../../lib/crs-registry";
 import { useCrsRegistry } from "../../../../hooks/useCrsRegistry";
 import { CrsField } from "../../../crs/CrsField";
 import { registerPostgisConnection } from "../../../../lib/postgis-connections";
@@ -633,7 +633,7 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
                 <CrsField
                   id="postgres-default-srid"
                   title={t("crsExplorer.title.defaultSrid")}
-                  valueFormat="code"
+                  valueFormat="wkid"
                   inputMode="numeric"
                   placeholder={t("addData.common.optional")}
                   value={postgresDefaultSrid}
@@ -714,7 +714,7 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
               {selectedTableGeometries.map((table) => (
                 <option key={table.geometry_column} value={table.geometry_column}>
                   {table.geometry_column} ({table.geometry_type},{" "}
-                  {crsDisplayName(crsRegistry, "EPSG", table.srid)})
+                  {crsSridLabel(crsRegistry, table.srid)})
                 </option>
               ))}
             </Select>

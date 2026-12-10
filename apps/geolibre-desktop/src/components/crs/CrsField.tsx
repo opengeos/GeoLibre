@@ -19,9 +19,13 @@ const CrsExplorerDialog = lazy(() =>
   import("./CrsExplorerDialog").then((module) => ({ default: module.CrsExplorerDialog })),
 );
 
-/** `EPSG:3116` or `EPSG 3116` as `3116`; any other text unchanged. */
-function dropEpsgPrefix(text: string): string {
-  return text.replace(/^\s*EPSG\s*:*\s*(?=\d)/i, "");
+/**
+ * `EPSG:3116` or `EPSG 3116` as `3116`; a field that takes either registry
+ * (`wkid`) also drops `ESRI:`. Any other text is unchanged.
+ */
+function dropAuthorityPrefix(text: string, format: CrsValueFormat): string {
+  const prefix = format === "wkid" ? /^\s*(?:EPSG|ESRI)\s*:*\s*(?=\d)/i : /^\s*EPSG\s*:*\s*(?=\d)/i;
+  return text.replace(prefix, "");
 }
 
 /** How a chosen system is written into a field. */
@@ -204,7 +208,11 @@ export function CrsField(props: CrsFieldProps): ReactElement {
           }
           disabled={disabled}
           onChange={(event) =>
-            onChange(bareNumberFormat ? dropEpsgPrefix(event.target.value) : event.target.value)
+            onChange(
+              bareNumberFormat
+                ? dropAuthorityPrefix(event.target.value, valueFormat)
+                : event.target.value,
+            )
           }
         />
         <CrsExplorerButton

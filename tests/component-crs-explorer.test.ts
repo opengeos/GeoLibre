@@ -371,6 +371,23 @@ describe("CrsField", () => {
     assert.deepEqual(changes, ["3116", "32618", "ESRI:102100"]);
   });
 
+  it("drops a typed ESRI prefix only in a field that takes either registry", () => {
+    const changes: string[] = [];
+    render(
+      createElement(CrsField, {
+        id: "f",
+        value: "",
+        onChange: (value: string) => changes.push(value),
+        title: "x",
+        valueFormat: "wkid",
+      }),
+    );
+    const input = document.getElementById("f") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "ESRI:102003" } });
+    fireEvent.change(input, { target: { value: "EPSG:3116" } });
+    assert.deepEqual(changes, ["102003", "3116"]);
+  });
+
   it("does not name prefixed text in a field that stores a bare number", () => {
     render(
       createElement(CrsField, {

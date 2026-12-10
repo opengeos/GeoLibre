@@ -204,6 +204,21 @@ export function crsDisplayName(
 }
 
 /**
+ * A bare SRID of a database as text. PostGIS's `spatial_ref_sys` holds EPSG and
+ * ESRI rows and the bundled catalog drops deprecated systems, so a code it does
+ * not list is shown without a guessed authority. EPSG goes first, as a bare
+ * number is read everywhere else.
+ *
+ * @param registry - The loaded registry, or null before it loads.
+ * @param srid - The SRID.
+ * @returns The system's name and id, or `SRID <n>` when the catalog lacks it.
+ */
+export function crsSridLabel(registry: CrsRegistry | null, srid: number): string {
+  const authority = (["EPSG", "ESRI"] as const).find((a) => registry?.byId.has(`${a}:${srid}`));
+  return authority ? crsDisplayName(registry, authority, srid) : `SRID ${srid}`;
+}
+
+/**
  * A CRS as one line of display text: `MAGNA-SIRGAS / Colombia Bogota zone (EPSG:3116)`.
  *
  * @param record - A registry record.
