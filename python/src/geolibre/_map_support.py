@@ -9,7 +9,7 @@ import warnings
 from typing import Any
 
 from . import project as _project
-from ._server import unregister_local_file
+from ._server import extract_server_token, release_token, unregister_local_file
 
 _HERE = pathlib.Path(__file__).parent
 
@@ -175,6 +175,37 @@ _EE_VECTOR_STYLE_KEYS = frozenset(
 # restkey is ``None``, which would put a non-string key in the feature
 # properties and break JSON serialization on the way to the widget.
 _CSV_RESTKEY = "_extra"
+
+
+def _layer_server_tokens(layer: dict[str, Any]) -> set[tuple[str, str]]:
+    """Extract all server-managed ``(kind, token)`` pairs referenced by ``layer``."""
+    tokens: set[tuple[str, str]] = set()
+    if not isinstance(layer, dict):
+        return tokens
+    candidates: list[Any] = [layer.get("sourcePath")]
+    source = layer.get("source")
+    if isinstance(source, dict):
+        candidates.append(source.get("url"))
+        tiles = source.get("tiles")
+        if isinstance(tiles, list):
+            candidates.extend(tiles)
+    for url in candidates:
+        extracted = extract_server_token(url)
+        if extracted is not None:
+            tokens.add(extracted)
+    return tokens
+
+
+def _release_map_tokens(
+    layer_tokens: dict[str, set[tuple[str, str]]],
+    owner_prefix: str,
+) -> None:
+    """Release every server token currently owned by a map instance."""
+    for layer_id, tokens in list(layer_tokens.items()):
+        owner = f"{owner_prefix}:{layer_id}"
+        for kind, token in tokens:
+            release_token(kind, token, owner)
+    layer_tokens.clear()
 
 
 def _remove_temporary_rasters(paths: list[pathlib.Path]) -> None:

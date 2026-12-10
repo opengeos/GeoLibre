@@ -381,3 +381,46 @@ pane, primary first. Existing pane IDs, cameras, and visibility overrides surviv
 layout resizing. Save the project normally to preserve `primaryRenderer` and
 each secondary pane's `viewKind`. `DashMap(renderer="cesium")` selects the same
 initial renderer; Dash callbacks can update these fields through `project`.
+
+## Dash component (`DashMap`)
+
+`from geolibre import DashMap` embeds GeoLibre in Plotly Dash layouts with
+parity for map chrome toggles (`toolbar`, `layer_panel`, `style_panel`,
+`status_bar`, plus `GEOLIBRE_*` environment defaults) and live read-only
+callback event inputs (`clickData`, `selectionData`, and `viewData`, updated
+when the map camera settles with `center`, `zoom`, `bearing`, `pitch`, and
+`bounds`).
+
+```python
+from geolibre import DashMap
+
+dm = DashMap(
+    center=(-119.0, 39.8),
+    zoom=12,
+    basemap="dark",
+    layout="embed",
+    theme="dark",
+    toolbar=False,
+    layer_panel=True,
+    style_panel=False,
+    status_bar=False,
+)
+```
+
+## Headless CLI
+
+The `geolibre` command runs CI/CD map pipelines without a browser:
+
+```bash
+geolibre validate project.geolibre.json --strict
+geolibre run project.geolibre.json -o output.geolibre.json --param min_score=80
+geolibre render project.geolibre.json -o map.png --width 1200 --height 800
+geolibre export-html project.geolibre.json -o map.html --title "Demo" --theme dark --no-toolbar
+geolibre convert data.csv data.geojson --lon-field lng --lat-field lat
+geolibre diff before.geolibre.json after.geolibre.json --json
+```
+
+`geolibre run` executes both linear `steps` pipelines and directed
+`ProcessingModelGraph` DAGs (`nodes` and `edges`, including branching and
+diamond topologies) in topological order with `$param:<name>` binding
+substitution, cycle detection, and multi-output layer materialization.

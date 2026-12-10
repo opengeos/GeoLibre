@@ -34,6 +34,9 @@ from mcp.types import CallToolResult, ImageContent, ToolAnnotations
 
 from .. import __version__, authoring
 from .. import project as _project
+from .._map_support import _read_local_vector
+from ..cli import convert as _cli_convert
+from ..cli import diff as _cli_diff
 from ..cli import render as _cli_render
 from ..cli import validate as _cli_validate
 from ..geolibre import render_project_html
@@ -59,6 +62,7 @@ from ._live_tools import register_live_tools
 from ._preview_tools import register_preview_tools
 from .network import PreviewSessions
 from .workspace import (
+    DATASET_SUFFIXES,
     EXPORT_SUFFIXES,
     PROJECT_SUFFIXES,
     RENDER_SUFFIXES,
@@ -544,6 +548,93 @@ def build_server(workspace: Workspace) -> MCPServer:
             style=style,
         )
         return add(path, layer, index)
+
+    @tool(kind="add")
+    def add_vector_file(
+        path: str,
+        name: str,
+        input_file: str,
+        data_format: str | None = None,
+        source_layer: str | None = None,
+        lon_field: str | None = None,
+        lat_field: str | None = None,
+        style: dict[str, Any] | None = None,
+        index: int | None = None,
+    ) -> dict[str, Any]:
+        """Load a local vector file from the workspace into a project as an inline GeoJSON layer.
+
+        Supports GeoJSON, NDJSON/GeoJSONL, CSV/TSV (lon/lat or WKT), Shapefile,
+        GeoPackage, GeoParquet, FlatGeobuf, and KML. Reprojects to EPSG:4326 and
+        enforces the 50 MB inlined GeoJSON cap.
+
+        Args:
+            path: Path to the ``.geolibre.json`` file.
+            name: The new layer's display name.
+            input_file: Path to the local vector file inside the workspace.
+            data_format: Optional format override (e.g. ``"geojson"``,
+                ``"csv"``, ``"geoparquet"``, ``"flatgeobuf"``, ``"gpkg"``,
+                ``"shapefile"``, ``"kml"``).
+            source_layer: Optional layer name for multi-layer containers such as
+                GeoPackage.
+            lon_field: Optional longitude column name for CSV/TSV inputs.
+            lat_field: Optional latitude column name for CSV/TSV inputs.
+            style: Style overrides merged into the layer's default style.
+            index: Draw-order position; appended on top when omitted.
+
+        Returns:
+            Project summary including the new ``layerId``, ``layerName``, and
+            ``featureCount``.
+        """
+        with edit(path) as (file, project):
+            src = workspace.resolve(input_file, must_exist=True)
+            if src.stat().st_size > authoring.MAX_PROJECT_BYTES:
+                raise ValueError(f"Vector file exceeds the 256 MB read limit: {src.name}")
+            fmt_hint = (data_format or "").strip().lower()
+            suffix = src.suffix.lower()
+            pure_python_fmts = {
+                "geojson": "geojson",
+                "json": "geojson",
+                "ndjson": "ndjson",
+                "geojsonl": "ndjson",
+                "csv": "csv",
+                "tsv": "tsv",
+            }
+            if fmt_hint in pure_python_fmts or (
+                not fmt_hint
+                and suffix in (".geojson", ".json", ".ndjson", ".geojsonl", ".csv", ".tsv")
+            ):
+                detected = pure_python_fmts.get(fmt_hint) or _cli_convert._detect_format(src)
+                collection = _cli_convert._read_feature_collection(
+                    src,
+                    detected,
+                    lon_field=lon_field,
+                    lat_field=lat_field,
+                    layer_name=source_layer,
+                )
+                import json as _json
+
+                encoded_size = len(_json.dumps(collection, allow_nan=False).encode("utf-8"))
+                if encoded_size > _project._MAX_GEOJSON_BYTES:
+                    raise ValueError(
+                        "Vector file exceeds the 50 MB GeoJSON size limit after conversion: "
+                        f"{src.name}"
+                    )
+            else:
+                try:
+                    collection = _read_local_vector(
+                        src, data_format=data_format, source_layer=source_layer
+                    )
+                except (ImportError, RuntimeError) as exc:
+                    raise ValueError(str(exc)) from exc
+            layer = _build_layer(_project.geojson_layer, name, collection, style=style)
+            layer_id = authoring.add_layer(project, layer, index=index)
+        return _summarize(
+            file,
+            project,
+            layerId=layer_id,
+            layerName=layer.get("name"),
+            featureCount=len(collection.get("features") or []),
+        )
 
     @tool(kind="add")
     def add_raster_layer(
@@ -2662,6 +2753,363 @@ def build_server(workspace: Workspace) -> MCPServer:
             "errors": [asdict(issue) for issue in report.errors],
             "warnings": [asdict(issue) for issue in report.warnings],
         }
+
+    @tool(kind="read")
+    def diff_projects(
+        before_path: str,
+        after_path: str,
+        image_before: str | None = None,
+        image_after: str | None = None,
+        tolerance: float = 0.01,
+    ) -> dict[str, Any]:
+        """Compare two GeoLibre projects structurally and optionally compare rendered PNGs.
+
+        Reports added, removed, and modified layers (with feature deltas and
+        changed field names) plus top-level project field changes without
+        exposing raw credential values.
+
+        Args:
+            before_path: Path to the baseline ``.geolibre.json`` project.
+            after_path: Path to the updated ``.geolibre.json`` project.
+            image_before: Optional baseline rendered PNG path inside the workspace.
+            image_after: Optional updated rendered PNG path inside the workspace.
+            tolerance: Maximum allowed changed-pixel ratio (0 to 1) for visual diff.
+
+        Returns:
+            Structured diff report matching ``geolibre diff --json``.
+        """
+        if (
+            isinstance(tolerance, bool)
+            or not isinstance(tolerance, (int, float))
+            or not math.isfinite(tolerance)
+            or not (0.0 <= float(tolerance) <= 1.0)
+        ):
+            raise ValueError("tolerance must be a finite number between 0 and 1.")
+        before_file = workspace.resolve(before_path, must_exist=True)
+        after_file = workspace.resolve(after_path, must_exist=True)
+        _require_project(before_file, authoring.load_project(before_file))
+        _require_project(after_file, authoring.load_project(after_file))
+
+        img_before = (
+            workspace.resolve(image_before, must_exist=True) if image_before is not None else None
+        )
+        img_after = (
+            workspace.resolve(image_after, must_exist=True) if image_after is not None else None
+        )
+        report = _cli_diff.diff_projects(
+            before_file,
+            after_file,
+            image_before=img_before,
+            image_after=img_after,
+            tolerance=float(tolerance),
+        )
+        return report.to_dict()
+
+    # overwrite=True replaces an existing output dataset.
+    @tool(kind="destructive")
+    def convert_dataset(
+        input_path: str,
+        output_path: str,
+        lon_field: str | None = None,
+        lat_field: str | None = None,
+        layer_name: str | None = None,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Convert a local vector dataset between supported geospatial formats.
+
+        Supports GeoJSON, NDJSON, CSV/TSV, GeoParquet, FlatGeobuf, GeoPackage,
+        and Shapefile. Both ``input_path`` and ``output_path`` are confined to
+        the server's configured workspace roots.
+
+        Args:
+            input_path: Source vector dataset path inside the workspace.
+            output_path: Destination path inside the workspace with a supported
+                dataset extension.
+            lon_field: Optional longitude column name for CSV/TSV inputs.
+            lat_field: Optional latitude column name for CSV/TSV inputs.
+            layer_name: Optional layer name for GeoPackage inputs or outputs.
+            overwrite: Replace ``output_path`` if it already exists.
+
+        Returns:
+            Conversion summary with input/output formats and ``feature_count``.
+        """
+        src = workspace.resolve(input_path, must_exist=True)
+        if src.stat().st_size > authoring.MAX_PROJECT_BYTES:
+            raise ValueError(f"Input dataset exceeds the 256 MB read limit: {src.name}")
+        dst = workspace.resolve_output(output_path, suffixes=DATASET_SUFFIXES, overwrite=overwrite)
+        if dst.suffix.lower() == ".shp":
+            # Ensure Shapefile sidecar companion files cannot escape via symlinks.
+            for sidecar_ext in (".shx", ".dbf", ".prj", ".cpg"):
+                workspace.resolve(dst.with_suffix(sidecar_ext))
+        try:
+            report = _cli_convert.convert_dataset(
+                src,
+                dst,
+                lon_field=lon_field,
+                lat_field=lat_field,
+                layer_name=layer_name,
+            )
+        except (ImportError, RuntimeError) as exc:
+            raise ValueError(str(exc)) from exc
+        return report.to_dict()
+
+    @tool(kind="read")
+    def inspect_dataset(
+        path: str,
+        layer_name: str | None = None,
+        lon_field: str | None = None,
+        lat_field: str | None = None,
+        sample_rows: int = 5,
+    ) -> dict[str, Any]:
+        """Inspect a local vector or raster geospatial file and return bounded metadata.
+
+        Reports schema, geometry types, feature counts, CRS, bounds, and a small
+        sample of properties for vector datasets, or dimensions, bands, dtypes,
+        CRS, bounds, nodata, and COG/overview status for rasters.
+
+        Args:
+            path: Path to the local vector or raster file inside the workspace.
+            layer_name: Optional layer name for multi-layer containers such as
+                GeoPackage.
+            lon_field: Optional longitude column name for CSV/TSV inputs.
+            lat_field: Optional latitude column name for CSV/TSV inputs.
+            sample_rows: Number of sample feature property records to include
+                for vector datasets (0 to 20, default 5).
+
+        Returns:
+            Bounded metadata dictionary describing the dataset.
+        """
+        if isinstance(sample_rows, bool) or not isinstance(sample_rows, int):
+            raise ValueError("sample_rows must be an integer between 0 and 20.")
+        sample_limit = max(0, min(sample_rows, 20))
+        file = workspace.resolve(path, must_exist=True)
+        size_bytes = file.stat().st_size
+        suffix = file.suffix.lower()
+
+        raster_suffixes = {".tif", ".tiff", ".cog", ".vrt", ".img", ".jp2", ".nc"}
+        if suffix in raster_suffixes:
+            try:
+                import rasterio
+                from rasterio.warp import transform_bounds
+            except ImportError as exc:
+                raise ValueError(
+                    "Inspecting raster files requires rasterio: pip install 'geolibre[raster]'"
+                ) from exc
+            try:
+                with rasterio.open(file) as ds:
+                    bounds = [float(v) for v in ds.bounds]
+                    bounds_wgs84 = None
+                    if ds.crs is not None:
+                        try:
+                            bounds_wgs84 = [
+                                float(v) for v in transform_bounds(ds.crs, "EPSG:4326", *ds.bounds)
+                            ]
+                        except Exception:
+                            bounds_wgs84 = None
+                    nodata = ds.nodata
+                    if isinstance(nodata, float) and not math.isfinite(nodata):
+                        nodata = None
+                    overviews = [list(ds.overviews(i)) for i in ds.indexes]
+                    img_tags = ds.tags(ns="IMAGE_STRUCTURE")
+                    is_tiled = bool(ds.profile.get("tiled", False))
+                    is_cog = bool(
+                        str(img_tags.get("LAYOUT", "")).upper() == "COG"
+                        or (is_tiled and any(overviews))
+                    )
+                    safe_tags = {
+                        k: img_tags[k]
+                        for k in ("COMPRESSION", "INTERLEAVE", "LAYOUT", "PREDICTOR")
+                        if k in img_tags
+                    }
+                    return {
+                        "path": str(file),
+                        "kind": "raster",
+                        "format": ds.driver,
+                        "sizeBytes": size_bytes,
+                        "width": ds.width,
+                        "height": ds.height,
+                        "bandCount": ds.count,
+                        "dtypes": list(ds.dtypes),
+                        "crs": str(ds.crs) if ds.crs is not None else None,
+                        "bounds": bounds,
+                        "boundsWgs84": bounds_wgs84,
+                        "nodata": nodata,
+                        "isTiled": is_tiled,
+                        "overviews": overviews,
+                        "isCog": is_cog,
+                        "imageStructure": safe_tags,
+                    }
+            except Exception as exc:
+                raise ValueError(f"Could not inspect raster file {file.name}: {exc}") from exc
+
+        if size_bytes > authoring.MAX_PROJECT_BYTES:
+            raise ValueError(f"Dataset exceeds the 256 MB inspection limit: {file.name}")
+
+        def _truncate_sample(props: Any) -> dict[str, Any]:
+            if not isinstance(props, dict):
+                return {}
+            out: dict[str, Any] = {}
+            for idx_k, (k, v) in enumerate(props.items()):
+                if idx_k >= 50:
+                    break
+                if isinstance(v, str) and len(v) > 200:
+                    out[str(k)] = v[:200] + "..."
+                elif isinstance(v, (dict, list)):
+                    out[str(k)] = f"<{type(v).__name__} len={len(v)}>"
+                else:
+                    out[str(k)] = v
+            return out
+
+        def _infer_field_types(features: list[dict[str, Any]]) -> list[dict[str, str]]:
+            types: dict[str, str] = {}
+            for feat in features[:500]:
+                props = feat.get("properties")
+                if not isinstance(props, dict):
+                    continue
+                for k, v in props.items():
+                    key = str(k)
+                    if len(types) >= 200 and key not in types:
+                        continue
+                    if v is None:
+                        types.setdefault(key, "null")
+                    elif isinstance(v, bool):
+                        types[key] = "boolean"
+                    elif isinstance(v, int):
+                        if types.get(key) != "number":
+                            types[key] = "integer"
+                    elif isinstance(v, float):
+                        types[key] = "number"
+                    elif isinstance(v, str):
+                        types[key] = "string"
+                    else:
+                        types[key] = type(v).__name__
+            return [{"name": k, "type": t} for k, t in types.items()]
+
+        def _features_bounds(features: list[dict[str, Any]]) -> list[float] | None:
+            from ..cli.run import _feature_bbox
+
+            minx = miny = float("inf")
+            maxx = maxy = float("-inf")
+            found = False
+            for feat in features:
+                b = _feature_bbox(feat)
+                if b is None:
+                    continue
+                found = True
+                minx = min(minx, b[0])
+                miny = min(miny, b[1])
+                maxx = max(maxx, b[2])
+                maxy = max(maxy, b[3])
+            return [minx, miny, maxx, maxy] if found else None
+
+        if suffix in (".geojson", ".json", ".ndjson", ".geojsonl", ".csv", ".tsv"):
+            fmt = _cli_convert._detect_format(file)
+            fc = _cli_convert._read_feature_collection(
+                file, fmt, lon_field=lon_field, lat_field=lat_field, layer_name=layer_name
+            )
+            features = fc.get("features") or []
+            geom_types = sorted(
+                {
+                    str(f["geometry"]["type"])
+                    for f in features
+                    if isinstance(f.get("geometry"), dict) and f["geometry"].get("type")
+                }
+            )
+            return {
+                "path": str(file),
+                "kind": "vector",
+                "format": fmt,
+                "sizeBytes": size_bytes,
+                "featureCount": len(features),
+                "crs": "EPSG:4326",
+                "bounds": _features_bounds(features),
+                "geometryTypes": geom_types,
+                "fields": _infer_field_types(features),
+                "sampleProperties": [
+                    _truncate_sample(f.get("properties")) for f in features[:sample_limit]
+                ],
+            }
+
+        # GeoPandas-backed vector formats (Shapefile, GeoPackage, GeoParquet, FlatGeobuf, KML)
+        vector_suffix_map = {
+            ".parquet": "geoparquet",
+            ".geoparquet": "geoparquet",
+            ".pq": "geoparquet",
+            ".fgb": "flatgeobuf",
+            ".gpkg": "gpkg",
+            ".shp": "shapefile",
+            ".kml": "kml",
+        }
+        if suffix not in vector_suffix_map:
+            raise ValueError(f"Unsupported dataset file extension: '{suffix}'")
+        fmt = vector_suffix_map[suffix]
+        try:
+            import geopandas as gpd
+        except ImportError as exc:
+            raise ValueError(
+                f"Inspecting {fmt} files requires GeoPandas: pip install 'geolibre[vector]'"
+            ) from exc
+
+        layers_list: list[str] | None = None
+        if fmt in ("gpkg", "kml"):
+            try:
+                import pyogrio
+
+                layers_list = [str(row[0]) for row in pyogrio.list_layers(file)]
+            except Exception:
+                layers_list = None
+
+        try:
+            if fmt == "geoparquet":
+                gdf = gpd.read_parquet(file)
+            elif layer_name:
+                gdf = gpd.read_file(file, layer=layer_name)
+            else:
+                gdf = gpd.read_file(file)
+        except Exception as exc:
+            raise ValueError(f"Could not inspect vector file {file.name}: {exc}") from exc
+
+        crs_str = str(gdf.crs) if gdf.crs is not None else None
+        geom_col = gdf.geometry.name if hasattr(gdf, "geometry") else "geometry"
+        geom_types = (
+            sorted({str(gt) for gt in gdf.geometry.geom_type.dropna().unique().tolist()})
+            if len(gdf) > 0
+            else []
+        )
+        raw_bounds = gdf.total_bounds.tolist() if len(gdf) > 0 else None
+        bounds = (
+            [float(v) for v in raw_bounds]
+            if raw_bounds is not None and all(math.isfinite(float(v)) for v in raw_bounds)
+            else None
+        )
+        fields = [
+            {"name": str(col), "type": str(dtype)}
+            for col, dtype in list(gdf.dtypes.items())[:200]
+            if col != geom_col
+        ]
+        sample_props: list[dict[str, Any]] = []
+        if sample_limit > 0 and len(gdf) > 0:
+            import json as _json
+
+            sample_df = gdf.drop(columns=[geom_col], errors="ignore").head(sample_limit)
+            records = _json.loads(sample_df.to_json(orient="records", date_format="iso"))
+            sample_props = [_truncate_sample(rec) for rec in records]
+
+        result: dict[str, Any] = {
+            "path": str(file),
+            "kind": "vector",
+            "format": fmt,
+            "sizeBytes": size_bytes,
+            "featureCount": int(len(gdf)),
+            "crs": crs_str,
+            "bounds": bounds,
+            "geometryTypes": geom_types,
+            "fields": fields,
+            "sampleProperties": sample_props,
+        }
+        if layers_list is not None:
+            result["layers"] = layers_list
+        return result
 
     # overwrite=True replaces an existing out_path.
     @tool(kind="destructive")

@@ -93,7 +93,13 @@ from ._map_support import (
     MEASURE_DISTANCE_UNITS as MEASURE_DISTANCE_UNITS,
 )
 from ._map_support import (
+    _layer_server_tokens as _layer_server_tokens,
+)
+from ._map_support import (
     _read_local_vector as _read_local_vector,
+)
+from ._map_support import (
+    _release_map_tokens as _release_map_tokens,
 )
 from ._map_support import (
     _remove_temporary_rasters as _remove_temporary_rasters,
@@ -102,6 +108,8 @@ from ._map_vector import _MapVectorMixin
 from ._map_view import _MapViewMixin
 from ._server import (
     app_port,
+    release_token,
+    retain_token,
     serve_app,
 )
 from .basemaps import resolve_basemap
@@ -340,6 +348,8 @@ class Map(
         # disk while the widget is alive because the app reads them lazily via
         # HTTP Range requests.
         self._temporary_rasters: list[pathlib.Path] = []
+        self._token_owner_prefix: str = uuid.uuid4().hex
+        self._layer_tokens: dict[str, set[tuple[str, str]]] = {}
         # ``close()`` is easy to forget, so the same list is handed to a
         # finalizer, which weakref runs when the Map is collected and, because
         # ipywidgets keeps widgets referenced until then, at interpreter exit.
@@ -347,6 +357,9 @@ class Map(
         # finalizer stays valid for anything materialized afterwards.
         self._raster_cleanup = weakref.finalize(
             self, _remove_temporary_rasters, self._temporary_rasters
+        )
+        self._token_cleanup = weakref.finalize(
+            self, _release_map_tokens, self._layer_tokens, self._token_owner_prefix
         )
         self.on_msg(self._on_custom_msg)
 
@@ -400,6 +413,10 @@ class Map(
                     layout.unobserve(self._on_layout_height, "height")
             super().close()
         finally:
+            _release_map_tokens(
+                getattr(self, "_layer_tokens", {}),
+                getattr(self, "_token_owner_prefix", ""),
+            )
             _remove_temporary_rasters(getattr(self, "_temporary_rasters", []))
 
     @staticmethod
@@ -458,8 +475,35 @@ class Map(
         self._seq += 1
         self.project = proj
 
+    def _retain_layer_tokens(self, layer: dict[str, Any]) -> None:
+        """Register this map's ownership of any server tokens referenced by ``layer``."""
+        layer_id = layer.get("id")
+        if not isinstance(layer_id, str) or not layer_id:
+            return
+        tokens = _layer_server_tokens(layer)
+        if not tokens:
+            return
+        owner = f"{self._token_owner_prefix}:{layer_id}"
+        for kind, token in tokens:
+            retain_token(kind, token, owner)
+        self._layer_tokens.setdefault(layer_id, set()).update(tokens)
+
+    def _release_layer_tokens(self, layer_id: str) -> None:
+        """Release any server tokens owned by ``layer_id`` on this map."""
+        tokens = self._layer_tokens.pop(layer_id, None)
+        if not tokens:
+            return
+        owner = f"{self._token_owner_prefix}:{layer_id}"
+        for kind, token in tokens:
+            release_token(kind, token, owner)
+
+    def _release_all_layer_tokens(self) -> None:
+        """Release all server tokens currently owned by layers on this map."""
+        _release_map_tokens(self._layer_tokens, self._token_owner_prefix)
+
     def _add_layer(self, layer: dict[str, Any]) -> str:
         self._update_project(lambda p: p["layers"].append(layer))
+        self._retain_layer_tokens(layer)
         return layer["id"]
 
     # -- scripting RPC ---------------------------------------------------

@@ -1401,3 +1401,196 @@ def test_show_map_refuses_paths_outside_the_workspace(server, tool):
 def test_show_map_refuses_non_projects(server, tmp_path, tool):
     (tmp_path / "package.json").write_text('{"name": "x"}', encoding="utf-8")
     assert "missing version, mapView" in call_error(server, tool, path="package.json")
+
+
+# New MCP parity tools: diff_projects, convert_dataset, inspect_dataset, add_vector_file
+
+
+def test_diff_projects_reports_structural_changes_and_enforces_workspace(server, tmp_path):
+    call(server, "create_project", path="before.geolibre.json", name="Before")
+    call(server, "create_project", path="after.geolibre.json", name="After")
+    call(
+        server,
+        "add_geojson_layer",
+        path="after.geolibre.json",
+        name="Points",
+        data=json.dumps(POINT_FC),
+    )
+
+    diff = call(
+        server,
+        "diff_projects",
+        before_path="before.geolibre.json",
+        after_path="after.geolibre.json",
+    )
+    assert diff["has_structural_changes"] is True
+    assert diff["passed"] is False
+    assert len(diff["added_layers"]) == 1
+    assert "name" in diff["project_field_changes"]
+
+    same = call(
+        server,
+        "diff_projects",
+        before_path="before.geolibre.json",
+        after_path="before.geolibre.json",
+    )
+    assert same["has_structural_changes"] is False
+    assert same["passed"] is True
+
+    # Rejects non-project JSON files and paths outside workspace
+    (tmp_path / "other.json").write_text('{"secret": "nope"}', encoding="utf-8")
+    assert "does not look like a GeoLibre project" in call_error(
+        server, "diff_projects", before_path="before.geolibre.json", after_path="other.json"
+    )
+    assert "outside this server's workspace" in call_error(
+        server, "diff_projects", before_path="/etc/passwd", after_path="before.geolibre.json"
+    )
+
+
+def test_convert_dataset_converts_formats_and_enforces_overwrite_and_workspace(server, tmp_path):
+    csv_file = tmp_path / "cities.csv"
+    csv_file.write_text(
+        "name,lon,lat,pop\nKnoxville,-83.92,35.96,195000\nNashville,-86.78,36.16,689000\n",
+        encoding="utf-8",
+    )
+
+    result = call(server, "convert_dataset", input_path="cities.csv", output_path="cities.geojson")
+    assert result["input_format"] == "csv"
+    assert result["output_format"] == "geojson"
+    assert result["feature_count"] == 2
+    fc = json.loads((tmp_path / "cities.geojson").read_text(encoding="utf-8"))
+    assert len(fc["features"]) == 2
+    assert fc["features"][0]["geometry"] == {"type": "Point", "coordinates": [-83.92, 35.96]}
+
+    # Refuses overwrite without overwrite=True
+    assert "already exists" in call_error(
+        server, "convert_dataset", input_path="cities.csv", output_path="cities.geojson"
+    )
+    overwritten = call(
+        server,
+        "convert_dataset",
+        input_path="cities.csv",
+        output_path="cities.geojson",
+        overwrite=True,
+    )
+    assert overwritten["feature_count"] == 2
+
+    # Refuses unsupported extension and outside paths
+    assert "Refusing to write" in call_error(
+        server, "convert_dataset", input_path="cities.csv", output_path="cities.txt"
+    )
+    assert "outside this server's workspace" in call_error(
+        server, "convert_dataset", input_path="/etc/hosts", output_path="out.geojson"
+    )
+
+
+def test_inspect_dataset_vector_and_raster(server, tmp_path):
+    geojson_file = tmp_path / "points.geojson"
+    long_text = "x" * 300
+    fc = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [-84.0, 36.0]},
+                "properties": {"name": "A", "pop": 10, "notes": long_text},
+            },
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [-83.0, 35.0]},
+                "properties": {"name": "B", "pop": 90, "notes": "short"},
+            },
+        ],
+    }
+    geojson_file.write_text(json.dumps(fc), encoding="utf-8")
+
+    info = call(server, "inspect_dataset", path="points.geojson", sample_rows=1)
+    assert info["kind"] == "vector"
+    assert info["format"] == "geojson"
+    assert info["featureCount"] == 2
+    assert info["geometryTypes"] == ["Point"]
+    assert info["bounds"] == [-84.0, 35.0, -83.0, 36.0]
+    assert len(info["sampleProperties"]) == 1
+    assert info["sampleProperties"][0]["notes"].endswith("...")
+    assert len(info["sampleProperties"][0]["notes"]) == 203
+
+    # Raster inspection
+    rasterio = pytest.importorskip("rasterio")
+    np = pytest.importorskip("numpy")
+    from rasterio.transform import from_bounds
+
+    tif = tmp_path / "dem.tif"
+    with rasterio.open(
+        tif,
+        "w",
+        driver="GTiff",
+        width=16,
+        height=12,
+        count=1,
+        dtype="float32",
+        crs="EPSG:4326",
+        transform=from_bounds(-10, 40, -9, 41, 16, 12),
+        nodata=-9999.0,
+    ) as dst:
+        dst.write(np.ones((1, 12, 16), dtype="float32"))
+
+    rinfo = call(server, "inspect_dataset", path="dem.tif")
+    assert rinfo["kind"] == "raster"
+    assert rinfo["width"] == 16
+    assert rinfo["height"] == 12
+    assert rinfo["bandCount"] == 1
+    assert rinfo["crs"] == "EPSG:4326"
+    assert rinfo["nodata"] == -9999.0
+
+    # Workspace confinement
+    assert "outside this server's workspace" in call_error(
+        server, "inspect_dataset", path="/etc/hosts"
+    )
+
+
+def test_add_vector_file_loads_csv_and_geopackage_into_project(server, project_path, tmp_path):
+    csv_file = tmp_path / "sites.csv"
+    csv_file.write_text("site,x,y\nAlpha,-84.0,36.0\nBeta,-83.5,35.5\n", encoding="utf-8")
+
+    added = call(
+        server,
+        "add_vector_file",
+        path=project_path,
+        name="Sites",
+        input_file="sites.csv",
+        lon_field="x",
+        lat_field="y",
+        style={"circleRadius": 6},
+    )
+    assert added["layerName"] == "Sites"
+    assert added["featureCount"] == 2
+    assert added["layerCount"] == 1
+
+    # Also test a GeoPandas-backed format (GeoPackage)
+    gpd = pytest.importorskip("geopandas")
+    from shapely.geometry import Point
+
+    gpkg = tmp_path / "parks.gpkg"
+    gdf = gpd.GeoDataFrame(
+        {"park": ["Smokies"]},
+        geometry=[Point(-83.5, 35.6)],
+        crs="EPSG:4326",
+    )
+    gdf.to_file(gpkg, driver="GPKG", layer="parks")
+
+    added_gpkg = call(
+        server,
+        "add_vector_file",
+        path=project_path,
+        name="Parks",
+        input_file="parks.gpkg",
+        source_layer="parks",
+    )
+    assert added_gpkg["layerName"] == "Parks"
+    assert added_gpkg["featureCount"] == 1
+    assert added_gpkg["layerCount"] == 2
+
+    # Workspace confinement on input_file
+    assert "outside this server's workspace" in call_error(
+        server, "add_vector_file", path=project_path, name="Escape", input_file="/etc/hosts"
+    )

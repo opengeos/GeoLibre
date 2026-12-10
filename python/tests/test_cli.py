@@ -892,3 +892,386 @@ class TestCliSecurityAndEdgeCases:
         )
         with pytest.raises(ValueError, match="exceeds declared image dimensions"):
             decode_png(bad_png)
+
+
+class TestCliDagExecution:
+    def test_linear_dag_with_param_substitution_and_project_output(self, tmp_path: Path) -> None:
+        proj_data = _sample_project()
+        proj_data["processingModels"] = [
+            {
+                "id": "dag-linear",
+                "name": "Linear DAG",
+                "steps": [],
+                "graph": {
+                    "nodes": [
+                        {"id": "in-1", "kind": "input", "x": 0, "y": 0, "layerId": "base-layer"},
+                        {
+                            "id": "filter-1",
+                            "kind": "tool",
+                            "x": 100,
+                            "y": 0,
+                            "toolId": "filter",
+                            "parameters": {
+                                "field": "score",
+                                "operator": ">=",
+                                "value": "$param:min_score",
+                            },
+                        },
+                        {
+                            "id": "cent-1",
+                            "kind": "tool",
+                            "x": 200,
+                            "y": 0,
+                            "toolId": "centroids",
+                            "parameters": {},
+                        },
+                        {
+                            "id": "out-1",
+                            "kind": "output",
+                            "x": 300,
+                            "y": 0,
+                            "name": "Filtered Centroids",
+                        },
+                    ],
+                    "edges": [
+                        {
+                            "id": "e1",
+                            "from": "in-1",
+                            "fromPort": "out",
+                            "to": "filter-1",
+                            "toPort": "layer",
+                        },
+                        {
+                            "id": "e2",
+                            "from": "filter-1",
+                            "fromPort": "out",
+                            "to": "cent-1",
+                            "toPort": "layer",
+                        },
+                        {
+                            "id": "e3",
+                            "from": "cent-1",
+                            "fromPort": "out",
+                            "to": "out-1",
+                            "toPort": "in",
+                        },
+                    ],
+                },
+            }
+        ]
+        proj_path = tmp_path / "linear_dag.geolibre.json"
+        proj_path.write_text(json.dumps(proj_data), encoding="utf-8")
+
+        out_proj = tmp_path / "linear_out.geolibre.json"
+        report = run_workflow(proj_path, output_path=out_proj, params={"min_score": 80})
+        assert [s.step_id for s in report.steps_executed] == ["filter-1", "cent-1"]
+        assert report.output_feature_count == 2
+
+        written = json.loads(out_proj.read_text(encoding="utf-8"))
+        out_layers = [lyr for lyr in written["layers"] if lyr.get("name") == "Filtered Centroids"]
+        assert len(out_layers) == 1
+        assert len(out_layers[0]["geojson"]["features"]) == 2
+        assert all(f["geometry"]["type"] == "Point" for f in out_layers[0]["geojson"]["features"])
+
+    def test_branching_and_diamond_dag(self, tmp_path: Path) -> None:
+        proj_data = _sample_project()
+        proj_data["processingModels"] = [
+            {
+                "id": "dag-diamond",
+                "name": "Diamond DAG",
+                "steps": [],
+                "graph": {
+                    "nodes": [
+                        {"id": "src", "kind": "input", "x": 0, "y": 0, "layerId": "base-layer"},
+                        {
+                            "id": "north-filter",
+                            "kind": "tool",
+                            "x": 100,
+                            "y": -50,
+                            "toolId": "filter",
+                            "parameters": {"field": "region", "operator": "==", "value": "north"},
+                        },
+                        {
+                            "id": "south-filter",
+                            "kind": "tool",
+                            "x": 100,
+                            "y": 50,
+                            "toolId": "filter",
+                            "parameters": {"field": "region", "operator": "==", "value": "south"},
+                        },
+                        {
+                            "id": "north-cent",
+                            "kind": "tool",
+                            "x": 200,
+                            "y": -50,
+                            "toolId": "centroids",
+                            "parameters": {},
+                        },
+                        {
+                            "id": "south-cent",
+                            "kind": "tool",
+                            "x": 200,
+                            "y": 50,
+                            "toolId": "centroids",
+                            "parameters": {},
+                        },
+                        {
+                            "id": "merge-dissolve",
+                            "kind": "tool",
+                            "x": 300,
+                            "y": 0,
+                            "toolId": "dissolve",
+                            "parameters": {"field": "region"},
+                        },
+                        {"id": "out", "kind": "output", "x": 400, "y": 0, "name": "Merged Regions"},
+                    ],
+                    "edges": [
+                        {
+                            "id": "e1",
+                            "from": "src",
+                            "fromPort": "out",
+                            "to": "north-filter",
+                            "toPort": "layer",
+                        },
+                        {
+                            "id": "e2",
+                            "from": "src",
+                            "fromPort": "out",
+                            "to": "south-filter",
+                            "toPort": "layer",
+                        },
+                        {
+                            "id": "e3",
+                            "from": "north-filter",
+                            "fromPort": "out",
+                            "to": "north-cent",
+                            "toPort": "layer",
+                        },
+                        {
+                            "id": "e4",
+                            "from": "south-filter",
+                            "fromPort": "out",
+                            "to": "south-cent",
+                            "toPort": "layer",
+                        },
+                        {
+                            "id": "e5",
+                            "from": "north-cent",
+                            "fromPort": "out",
+                            "to": "merge-dissolve",
+                            "toPort": "layer",
+                        },
+                        {
+                            "id": "e6",
+                            "from": "south-cent",
+                            "fromPort": "out",
+                            "to": "merge-dissolve",
+                            "toPort": "layer",
+                        },
+                        {
+                            "id": "e7",
+                            "from": "merge-dissolve",
+                            "fromPort": "out",
+                            "to": "out",
+                            "toPort": "in",
+                        },
+                    ],
+                },
+            }
+        ]
+        proj_path = tmp_path / "diamond.geolibre.json"
+        proj_path.write_text(json.dumps(proj_data), encoding="utf-8")
+        out_geojson = tmp_path / "diamond_out.geojson"
+
+        report = run_workflow(proj_path, output_path=out_geojson)
+        assert report.output_feature_count == 2
+        assert report.steps_executed[-1].step_id == "merge-dissolve"
+        assert report.steps_executed[-1].input_count == 3
+        fc = json.loads(out_geojson.read_text(encoding="utf-8"))
+        regions = sorted(f["properties"]["region"] for f in fc["features"])
+        assert regions == ["north", "south"]
+
+    def test_standalone_dag_param_binding_and_unbound_param_error(self, tmp_path: Path) -> None:
+        model = {
+            "input": {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [0, 0]},
+                        "properties": {"tag": "keep"},
+                    },
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [1, 1]},
+                        "properties": {"tag": "drop"},
+                    },
+                ],
+            },
+            "parameters": [{"id": "wanted_tag", "defaultValue": "keep"}],
+            "graph": {
+                "nodes": [
+                    {"id": "n-in", "kind": "input", "x": 0, "y": 0},
+                    {
+                        "id": "n-flt",
+                        "kind": "tool",
+                        "x": 100,
+                        "y": 0,
+                        "toolId": "filter",
+                        "parameters": {
+                            "field": "tag",
+                            "operator": "==",
+                            "value": "$param:wanted_tag",
+                        },
+                    },
+                    {"id": "n-out", "kind": "output", "x": 200, "y": 0, "name": "Result"},
+                ],
+                "edges": [
+                    {
+                        "id": "e1",
+                        "from": "n-in",
+                        "fromPort": "out",
+                        "to": "n-flt",
+                        "toPort": "layer",
+                    },
+                    {"id": "e2", "from": "n-flt", "fromPort": "out", "to": "n-out", "toPort": "in"},
+                ],
+            },
+        }
+        model_path = tmp_path / "standalone_dag.json"
+        model_path.write_text(json.dumps(model), encoding="utf-8")
+
+        rep = run_workflow(model_path)
+        assert rep.output_feature_count == 1
+        assert rep.applied_parameters["wanted_tag"] == "keep"
+
+        rep_override = run_workflow(model_path, params={"wanted_tag": "missing"})
+        assert rep_override.output_feature_count == 0
+
+        # Unbound parameter reference raises clearly.
+        model["parameters"] = []
+        model_path.write_text(json.dumps(model), encoding="utf-8")
+        with pytest.raises(ValueError, match="Unbound parameter reference"):
+            run_workflow(model_path)
+
+    def test_dag_cycle_detection_and_invalid_edge_errors(self, tmp_path: Path) -> None:
+        cyclic = {
+            "nodes": [
+                {
+                    "id": "a",
+                    "kind": "tool",
+                    "x": 0,
+                    "y": 0,
+                    "toolId": "centroids",
+                    "parameters": {},
+                },
+                {
+                    "id": "b",
+                    "kind": "tool",
+                    "x": 100,
+                    "y": 0,
+                    "toolId": "centroids",
+                    "parameters": {},
+                },
+            ],
+            "edges": [
+                {"id": "e1", "from": "a", "fromPort": "out", "to": "b", "toPort": "layer"},
+                {"id": "e2", "from": "b", "fromPort": "out", "to": "a", "toPort": "layer"},
+            ],
+        }
+        cyclic_path = tmp_path / "cyclic.json"
+        cyclic_path.write_text(json.dumps(cyclic), encoding="utf-8")
+        with pytest.raises(ValueError, match="cycle"):
+            run_workflow(cyclic_path)
+
+        bad_edge = {
+            "nodes": [
+                {"id": "in-1", "kind": "input", "x": 0, "y": 0},
+            ],
+            "edges": [
+                {"id": "e1", "from": "in-1", "fromPort": "out", "to": "ghost", "toPort": "layer"},
+            ],
+        }
+        bad_edge_path = tmp_path / "bad_edge.json"
+        bad_edge_path.write_text(json.dumps(bad_edge), encoding="utf-8")
+        with pytest.raises(ValueError, match="unknown target node 'ghost'"):
+            run_workflow(bad_edge_path)
+
+
+class TestCliExportHtml:
+    def test_export_html_generates_standalone_page(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        proj = tmp_path / "demo.geolibre.json"
+        proj.write_text(json.dumps(_sample_project()), encoding="utf-8")
+        out_html = tmp_path / "out" / "demo.html"
+
+        code = main(
+            [
+                "export-html",
+                str(proj),
+                "-o",
+                str(out_html),
+                "--title",
+                "SF Demo",
+                "--base-url",
+                "https://maps.example.org/app/",
+                "--width",
+                "960px",
+                "--height",
+                "640px",
+                "--layout",
+                "embed",
+                "--theme",
+                "dark",
+                "--no-toolbar",
+                "--no-layer-panel",
+                "--json",
+            ]
+        )
+        assert code == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert Path(payload["output_path"]) == out_html
+        assert payload["title"] == "SF Demo"
+        assert payload["bytes"] > 0
+
+        html_text = out_html.read_text(encoding="utf-8")
+        assert "<title>SF Demo</title>" in html_text
+        assert "https://maps.example.org/app/" in html_text
+        assert "theme=dark" in html_text
+        assert "toolbar=hidden" in html_text
+        assert "layerPanel=hidden" in html_text
+        assert "width: 960px" in html_text
+        assert "height: 640px" in html_text
+
+    def test_export_html_default_output_and_errors(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        proj = tmp_path / "site.geolibre.json"
+        proj.write_text(json.dumps(_sample_project()), encoding="utf-8")
+
+        code = main(["export-html", str(proj)])
+        assert code == 0
+        default_html = tmp_path / "site.html"
+        assert default_html.is_file()
+        assert "Exported HTML" in capsys.readouterr().out
+
+        # Missing project returns exit code 2
+        assert main(["export-html", str(tmp_path / "missing.geolibre.json")]) == 2
+        assert "Error:" in capsys.readouterr().err
+
+        # Invalid base URL returns exit code 2
+        assert (
+            main(
+                [
+                    "export-html",
+                    str(proj),
+                    "-o",
+                    str(tmp_path / "bad.html"),
+                    "--base-url",
+                    "javascript:alert(1)",
+                ]
+            )
+            == 2
+        )
+        assert "Error:" in capsys.readouterr().err

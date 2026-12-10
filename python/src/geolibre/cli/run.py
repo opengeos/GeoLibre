@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+from collections import deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -477,7 +478,23 @@ def _execute_step(
             )
         return out
 
+    if normalized in ("merge", "concat", "combine"):
+        return [copy.deepcopy(feat) for feat in features]
+
     raise ValueError(f"Unsupported headless CLI tool: '{tool_id}'")
+
+
+def _resolve_param_value(value: Any, overrides: dict[str, Any]) -> Any:
+    if isinstance(value, str) and value.startswith("$param:"):
+        param_name = value[len("$param:") :]
+        if param_name not in overrides:
+            raise ValueError(f"Unbound parameter reference: '$param:{param_name}'")
+        return copy.deepcopy(overrides[param_name])
+    if isinstance(value, dict):
+        return {k: _resolve_param_value(v, overrides) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_resolve_param_value(item, overrides) for item in value]
+    return value
 
 
 def _resolve_param_refs(
@@ -486,14 +503,304 @@ def _resolve_param_refs(
 ) -> dict[str, Any]:
     resolved: dict[str, Any] = {}
     for k, v in step_params.items():
-        if isinstance(v, str) and v.startswith("$param:"):
-            param_name = v[len("$param:") :]
-            if param_name not in overrides:
-                raise ValueError(f"Unbound parameter reference: '$param:{param_name}'")
-            resolved[k] = overrides[param_name]
-        else:
-            resolved[k] = v
+        resolved[k] = _resolve_param_value(v, overrides)
     return resolved
+
+
+def _collect_param_defaults(container: Any, target: dict[str, Any]) -> None:
+    """Populate ``target`` with default parameter values from a dict or list."""
+    if isinstance(container, dict):
+        for k, v in container.items():
+            if isinstance(k, str) and k:
+                target[k] = v
+    elif isinstance(container, list):
+        for param_def in container:
+            if not isinstance(param_def, dict):
+                continue
+            pid = param_def.get("id") or param_def.get("name")
+            if isinstance(pid, str) and pid:
+                if "value" in param_def:
+                    target[pid] = param_def["value"]
+                elif "defaultValue" in param_def:
+                    target[pid] = param_def["defaultValue"]
+                elif "default" in param_def:
+                    target[pid] = param_def["default"]
+
+
+def _load_geojson_input(raw_input: Any, *, base_dir: Path) -> list[dict[str, Any]]:
+    """Load a GeoJSON FeatureCollection from an inline dict or relative file path."""
+    if isinstance(raw_input, dict):
+        if raw_input.get("type") != "FeatureCollection" or not isinstance(
+            raw_input.get("features"), list
+        ):
+            raise ValueError("Model inline input must be a GeoJSON FeatureCollection.")
+        return copy.deepcopy(raw_input["features"])
+    if isinstance(raw_input, str):
+        in_path = Path(raw_input)
+        if in_path.is_absolute():
+            raise ValueError(
+                f"Model input path '{raw_input}' must be relative to the model directory."
+            )
+        resolved_base = base_dir.resolve()
+        resolved_input = (resolved_base / in_path).resolve()
+        if not resolved_input.is_relative_to(resolved_base):
+            raise ValueError(f"Model input path '{raw_input}' resolves outside '{resolved_base}'.")
+        if not resolved_input.exists():
+            raise ValueError(f"Model input file not found: {resolved_input}")
+        loaded = json.loads(resolved_input.read_text(encoding="utf-8"))
+        if (
+            not isinstance(loaded, dict)
+            or loaded.get("type") != "FeatureCollection"
+            or not isinstance(loaded.get("features"), list)
+        ):
+            raise ValueError(
+                f"Model input file '{resolved_input}' must be a GeoJSON FeatureCollection."
+            )
+        return loaded["features"]
+    raise ValueError("Model 'input' must be a GeoJSON FeatureCollection or file path.")
+
+
+def _topological_sort_graph(
+    graph: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+    """Validate a ``ProcessingModelGraph`` and return nodes in Kahn topological order.
+
+    Returns:
+        ``(ordered_nodes, incoming_edges_by_node, outgoing_edges_by_node)``
+
+    Raises:
+        ValueError: On missing/duplicate node IDs, invalid edge endpoints,
+            self-edges, or cycles.
+    """
+    raw_nodes = graph.get("nodes")
+    if not isinstance(raw_nodes, list) or not raw_nodes:
+        raise ValueError("ProcessingModelGraph 'nodes' must be a non-empty list.")
+    raw_edges = graph.get("edges")
+    if raw_edges is None:
+        raw_edges = []
+    if not isinstance(raw_edges, list):
+        raise ValueError("ProcessingModelGraph 'edges' must be a list.")
+
+    nodes_by_id: dict[str, dict[str, Any]] = {}
+    node_order: list[str] = []
+    for idx, node in enumerate(raw_nodes):
+        if not isinstance(node, dict):
+            raise ValueError(f"Graph node at index {idx} must be a JSON object.")
+        node_id = node.get("id")
+        if not isinstance(node_id, str) or not node_id.strip():
+            raise ValueError(f"Graph node at index {idx} is missing a valid string 'id'.")
+        if node_id in nodes_by_id:
+            raise ValueError(f"Duplicate graph node id: '{node_id}'.")
+        nodes_by_id[node_id] = node
+        node_order.append(node_id)
+
+    incoming: dict[str, list[dict[str, Any]]] = {nid: [] for nid in node_order}
+    outgoing: dict[str, list[dict[str, Any]]] = {nid: [] for nid in node_order}
+    indegree: dict[str, int] = {nid: 0 for nid in node_order}
+
+    for idx, edge in enumerate(raw_edges):
+        if not isinstance(edge, dict):
+            raise ValueError(f"Graph edge at index {idx} must be a JSON object.")
+        src = edge.get("from") if "from" in edge else edge.get("from_node")
+        dst = edge.get("to") if "to" in edge else edge.get("to_node")
+        edge_label = str(edge.get("id") or f"edge-{idx + 1}")
+        if not isinstance(src, str) or not src.strip():
+            raise ValueError(f"Graph edge '{edge_label}' is missing a valid 'from' node id.")
+        if not isinstance(dst, str) or not dst.strip():
+            raise ValueError(f"Graph edge '{edge_label}' is missing a valid 'to' node id.")
+        if src not in nodes_by_id:
+            raise ValueError(f"Graph edge '{edge_label}' references unknown source node '{src}'.")
+        if dst not in nodes_by_id:
+            raise ValueError(f"Graph edge '{edge_label}' references unknown target node '{dst}'.")
+        if src == dst:
+            raise ValueError(f"Graph edge '{edge_label}' forms a self-cycle on node '{src}'.")
+        outgoing[src].append(edge)
+        incoming[dst].append(edge)
+        indegree[dst] += 1
+
+    queue: deque[str] = deque(nid for nid in node_order if indegree[nid] == 0)
+    ordered: list[dict[str, Any]] = []
+    while queue:
+        nid = queue.popleft()
+        ordered.append(nodes_by_id[nid])
+        for edge in outgoing[nid]:
+            dst = edge.get("to") if "to" in edge else edge.get("to_node")
+            indegree[dst] -= 1
+            if indegree[dst] == 0:
+                queue.append(dst)
+
+    if len(ordered) != len(node_order):
+        cycle_nodes = [nid for nid in node_order if indegree[nid] > 0]
+        raise ValueError(
+            "ProcessingModelGraph contains a cycle involving node(s): " + ", ".join(cycle_nodes)
+        )
+
+    return ordered, incoming, outgoing
+
+
+def _resolve_input_node_features(
+    node: dict[str, Any],
+    *,
+    layers_by_id: dict[str, dict[str, Any]],
+    layers_by_name: dict[str, list[dict[str, Any]]],
+    effective_params: dict[str, Any],
+    default_features: list[dict[str, Any]],
+    base_dir: Path,
+) -> list[dict[str, Any]]:
+    """Resolve features for a graph ``input`` node."""
+    node_id = str(node["id"])
+    node_params = _resolve_param_refs(
+        node.get("parameters") if isinstance(node.get("parameters"), dict) else {},
+        effective_params,
+    )
+
+    # Allow CLI/parameter override directly targeting the input node id.
+    if node_id in effective_params:
+        override_val = effective_params[node_id]
+        if isinstance(override_val, dict):
+            return _load_geojson_input(override_val, base_dir=base_dir)
+        if isinstance(override_val, str):
+            if override_val in layers_by_id:
+                feats = (layers_by_id[override_val].get("geojson") or {}).get("features")
+                return copy.deepcopy(feats) if isinstance(feats, list) else []
+            return _load_geojson_input(override_val, base_dir=base_dir)
+
+    raw_layer_ref = (
+        node.get("layerId")
+        if "layerId" in node
+        else node.get("layer_id")
+        if "layer_id" in node
+        else node_params.get("layer")
+    )
+    if raw_layer_ref is not None:
+        layer_ref = _resolve_param_value(raw_layer_ref, effective_params)
+        if isinstance(layer_ref, dict):
+            return _load_geojson_input(layer_ref, base_dir=base_dir)
+        if isinstance(layer_ref, str) and layer_ref.strip():
+            ref = layer_ref.strip()
+            target_layer = layers_by_id.get(ref)
+            if target_layer is None:
+                named_matches = layers_by_name.get(ref, [])
+                if len(named_matches) == 1:
+                    target_layer = named_matches[0]
+            if target_layer is not None:
+                fc = target_layer.get("geojson")
+                feats = fc.get("features") if isinstance(fc, dict) else None
+                return copy.deepcopy(feats) if isinstance(feats, list) else []
+            # If not in project layers, allow a relative GeoJSON path for standalone models.
+            if not layers_by_id:
+                return _load_geojson_input(ref, base_dir=base_dir)
+            raise ValueError(f"Input node '{node_id}' references unknown layer '{ref}'.")
+
+    if "geojson" in node or "input" in node:
+        raw_inline = node.get("input") if "input" in node else node.get("geojson")
+        return _load_geojson_input(raw_inline, base_dir=base_dir)
+
+    return copy.deepcopy(default_features)
+
+
+def _execute_model_graph(
+    graph: dict[str, Any],
+    *,
+    layers_by_id: dict[str, dict[str, Any]],
+    layers_by_name: dict[str, list[dict[str, Any]]],
+    effective_params: dict[str, Any],
+    default_features: list[dict[str, Any]],
+    base_dir: Path,
+) -> tuple[list[StepRunSummary], list[tuple[str, list[dict[str, Any]]]]]:
+    """Execute a ``ProcessingModelGraph`` DAG headlessly in topological order."""
+    ordered, incoming, outgoing = _topological_sort_graph(graph)
+    node_outputs: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    summaries: list[StepRunSummary] = []
+    named_outputs: list[tuple[str, list[dict[str, Any]]]] = []
+    tool_node_ids: list[str] = []
+
+    def _collect_incoming(nid: str) -> list[dict[str, Any]]:
+        combined: list[dict[str, Any]] = []
+        for edge in incoming[nid]:
+            src = edge.get("from") if "from" in edge else edge.get("from_node")
+            from_port = str(
+                edge.get("fromPort") if "fromPort" in edge else edge.get("from_port") or "out"
+            )
+            src_ports = node_outputs.get(src, {})
+            if from_port in src_ports:
+                feats = src_ports[from_port]
+            elif "out" in src_ports:
+                feats = src_ports["out"]
+            else:
+                feats = next(iter(src_ports.values()), [])
+            combined.extend(copy.deepcopy(feats))
+        return combined
+
+    for node in ordered:
+        node_id = str(node["id"])
+        kind = str(node.get("kind") or "").strip().lower()
+        if kind == "input":
+            feats = _resolve_input_node_features(
+                node,
+                layers_by_id=layers_by_id,
+                layers_by_name=layers_by_name,
+                effective_params=effective_params,
+                default_features=default_features,
+                base_dir=base_dir,
+            )
+            node_outputs[node_id] = {"out": feats}
+            continue
+
+        if kind == "tool":
+            tool_id = str(
+                node.get("toolId") or node.get("tool_id") or node.get("algorithm") or ""
+            ).strip()
+            if not tool_id:
+                raise ValueError(f"Tool node '{node_id}' is missing 'toolId'.")
+            step_params = _resolve_param_refs(
+                node.get("parameters") if isinstance(node.get("parameters"), dict) else {},
+                effective_params,
+            )
+            if incoming[node_id]:
+                in_features = _collect_incoming(node_id)
+            elif isinstance(step_params.get("layer"), str):
+                ref = step_params["layer"]
+                target_layer = layers_by_id.get(ref)
+                if target_layer is None:
+                    raise ValueError(f"Tool node '{node_id}' references unknown layer '{ref}'.")
+                fc = target_layer.get("geojson")
+                feats = fc.get("features") if isinstance(fc, dict) else None
+                in_features = copy.deepcopy(feats) if isinstance(feats, list) else []
+            else:
+                in_features = copy.deepcopy(default_features)
+
+            out_features = _execute_step(tool_id, in_features, step_params)
+            node_outputs[node_id] = {"out": out_features, "output": out_features}
+            tool_node_ids.append(node_id)
+            summaries.append(
+                StepRunSummary(
+                    step_id=node_id,
+                    tool_id=tool_id,
+                    input_count=len(in_features),
+                    output_count=len(out_features),
+                )
+            )
+            continue
+
+        if kind == "output":
+            if not incoming[node_id]:
+                raise ValueError(f"Output node '{node_id}' has no incoming edge.")
+            out_features = _collect_incoming(node_id)
+            raw_name = node.get("name") or node_id
+            resolved_name = str(_resolve_param_value(raw_name, effective_params))
+            node_outputs[node_id] = {"in": out_features, "out": out_features}
+            named_outputs.append((resolved_name, out_features))
+            continue
+
+        raise ValueError(f"Unsupported headless DAG node kind: '{kind}' on node '{node_id}'.")
+
+    if not named_outputs and tool_node_ids:
+        sink_tools = [nid for nid in tool_node_ids if not outgoing[nid]]
+        for nid in sink_tools or [tool_node_ids[-1]]:
+            named_outputs.append((nid, node_outputs[nid]["out"]))
+
+    return summaries, named_outputs
 
 
 def run_workflow(
@@ -504,9 +811,11 @@ def run_workflow(
 ) -> RunReport:
     """Execute a GeoLibre project or processing model headlessly.
 
-    Applies optional parameter overrides (``$param:name`` bindings and top-level
-    ``appParameters`` defaults), runs every model step in sequence, and writes
-    the resulting GeoJSON or updated project JSON when ``output_path`` is set.
+    Supports both linear ``steps`` models and directed ``ProcessingModelGraph``
+    DAGs (``nodes`` and ``edges``). Applies optional parameter overrides
+    (``$param:name`` bindings, top-level ``parameters``, and ``appParameters``
+    defaults), executes each model, and writes the resulting GeoJSON or updated
+    project JSON when ``output_path`` is set.
     """
     payload = json.loads(target_path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
@@ -514,133 +823,183 @@ def run_workflow(
 
     overrides = dict(params or {})
 
-    # Merge project appParameters defaults before CLI overrides
+    # Merge project/model parameter defaults before CLI overrides
     effective_params: dict[str, Any] = {}
-    for param_def in payload.get("appParameters") or ():
-        if isinstance(param_def, dict) and isinstance(param_def.get("id"), str):
-            effective_params[param_def["id"]] = param_def.get(
-                "value", param_def.get("defaultValue")
-            )
+    _collect_param_defaults(payload.get("parameters"), effective_params)
+    _collect_param_defaults(payload.get("appParameters"), effective_params)
     effective_params.update(overrides)
 
     # Determine whether this is a project (with layers + processingModels) or standalone model
     is_project = "layers" in payload and isinstance(payload["layers"], list)
-    steps: list[dict[str, Any]] = []
-    model_start_indexes: set[int] = set()
+    base_dir = target_path.parent
+    layers_by_id: dict[str, dict[str, Any]] = {}
+    layers_by_name: dict[str, list[dict[str, Any]]] = {}
     current_features: list[dict[str, Any]] = []
     initial_features: list[dict[str, Any]] = []
+    summaries: list[StepRunSummary] = []
+    graph_named_outputs: list[tuple[str, list[dict[str, Any]]]] = []
 
     if is_project:
-        layers_by_id: dict[str, dict[str, Any]] = {}
         for layer in payload["layers"]:
             if isinstance(layer, dict) and isinstance(layer.get("id"), str):
                 layers_by_id[layer["id"]] = layer
+                lname = layer.get("name")
+                if isinstance(lname, str) and lname:
+                    layers_by_name.setdefault(lname, []).append(layer)
                 if not current_features and isinstance(layer.get("geojson"), dict):
                     feats = layer["geojson"].get("features")
                     if isinstance(feats, list):
                         current_features = copy.deepcopy(feats)
         initial_features = copy.deepcopy(current_features)
+
         models = payload.get("processingModels") or payload.get("models") or []
+        linear_steps: list[dict[str, Any]] = []
+        model_start_indexes: set[int] = set()
         for model in models:
-            if isinstance(model, dict) and isinstance(model.get("steps"), list):
+            if not isinstance(model, dict):
+                continue
+            model_params = dict(effective_params)
+            _collect_param_defaults(model.get("parameters"), model_params)
+            model_params.update(overrides)
+            graph = model.get("graph")
+            if isinstance(graph, dict) and graph.get("nodes") is not None:
+                g_summaries, g_outputs = _execute_model_graph(
+                    graph,
+                    layers_by_id=layers_by_id,
+                    layers_by_name=layers_by_name,
+                    effective_params=model_params,
+                    default_features=initial_features,
+                    base_dir=base_dir,
+                )
+                summaries.extend(g_summaries)
+                graph_named_outputs.extend(g_outputs)
+                if g_outputs:
+                    current_features = [feat for _name, feats in g_outputs for feat in feats]
+            elif isinstance(model.get("steps"), list):
                 model_steps = [s for s in model["steps"] if isinstance(s, dict)]
                 if model_steps:
-                    model_start_indexes.add(len(steps))
-                    steps.extend(model_steps)
+                    model_start_indexes.add(len(linear_steps))
+                    linear_steps.extend(model_steps)
+
         # Update appParameters values in project snapshot
         for param_def in payload.get("appParameters") or ():
             if isinstance(param_def, dict) and param_def.get("id") in effective_params:
                 param_def["value"] = effective_params[param_def["id"]]
+
+        for idx, step in enumerate(linear_steps):
+            step_id = str(step.get("id") or f"step-{idx + 1}")
+            tool_id = str(step.get("toolId") or step.get("algorithm") or "")
+            if not tool_id:
+                raise ValueError(f"Step '{step_id}' is missing toolId.")
+            step_params = _resolve_param_refs(
+                step.get("parameters") if isinstance(step.get("parameters"), dict) else {},
+                effective_params,
+            )
+            # Each model's first step selects its own named input layer (or falls back
+            # to the project's default features); subsequent steps within a model chain output.
+            if idx in model_start_indexes:
+                if isinstance(step_params.get("layer"), str):
+                    target_layer = layers_by_id.get(step_params["layer"])
+                    if target_layer is None:
+                        raise ValueError(
+                            f"Step '{step_id}' references unknown layer '{step_params['layer']}'."
+                        )
+                    if isinstance(target_layer.get("geojson"), dict):
+                        feats = target_layer["geojson"].get("features")
+                        current_features = copy.deepcopy(feats) if isinstance(feats, list) else []
+                    else:
+                        current_features = []
+                elif idx > 0:
+                    current_features = copy.deepcopy(initial_features)
+            in_count = len(current_features)
+            current_features = _execute_step(tool_id, current_features, step_params)
+            summaries.append(
+                StepRunSummary(
+                    step_id=step_id,
+                    tool_id=tool_id,
+                    input_count=in_count,
+                    output_count=len(current_features),
+                )
+            )
     else:
         raw_input = payload.get("input") if "input" in payload else payload.get("geojson")
-        if isinstance(raw_input, dict):
-            if raw_input.get("type") != "FeatureCollection" or not isinstance(
-                raw_input.get("features"), list
-            ):
-                raise ValueError("Model inline input must be a GeoJSON FeatureCollection.")
-            current_features = copy.deepcopy(raw_input["features"])
-        elif isinstance(raw_input, str):
-            in_path = Path(raw_input)
-            if in_path.is_absolute():
-                raise ValueError(
-                    f"Model input path '{raw_input}' must be relative to the model directory."
-                )
-            base_dir = target_path.parent.resolve()
-            resolved_input = (base_dir / in_path).resolve()
-            if not resolved_input.is_relative_to(base_dir):
-                raise ValueError(f"Model input path '{raw_input}' resolves outside '{base_dir}'.")
-            if not resolved_input.exists():
-                raise ValueError(f"Model input file not found: {resolved_input}")
-            loaded = json.loads(resolved_input.read_text(encoding="utf-8"))
-            if (
-                not isinstance(loaded, dict)
-                or loaded.get("type") != "FeatureCollection"
-                or not isinstance(loaded.get("features"), list)
-            ):
-                raise ValueError(
-                    f"Model input file '{resolved_input}' must be a GeoJSON FeatureCollection."
-                )
-            current_features = loaded["features"]
-        elif raw_input is not None:
-            raise ValueError("Model 'input' must be a GeoJSON FeatureCollection or file path.")
-        raw_steps = payload.get("steps") or []
-        steps = [s for s in raw_steps if isinstance(s, dict)]
+        if raw_input is not None:
+            current_features = _load_geojson_input(raw_input, base_dir=base_dir)
+        initial_features = copy.deepcopy(current_features)
 
-    summaries: list[StepRunSummary] = []
-    for idx, step in enumerate(steps):
-        step_id = str(step.get("id") or f"step-{idx + 1}")
-        tool_id = str(step.get("toolId") or step.get("algorithm") or "")
-        if not tool_id:
-            raise ValueError(f"Step '{step_id}' is missing toolId.")
-        step_params = _resolve_param_refs(
-            step.get("parameters") if isinstance(step.get("parameters"), dict) else {},
-            effective_params,
-        )
-        # Each model's first step selects its own named input layer (or falls back
-        # to the project's default features); subsequent steps within a model chain output.
-        if is_project and idx in model_start_indexes:
-            if isinstance(step_params.get("layer"), str):
-                target_layer = layers_by_id.get(step_params["layer"])
-                if target_layer is None:
-                    raise ValueError(
-                        f"Step '{step_id}' references unknown layer '{step_params['layer']}'."
-                    )
-                if isinstance(target_layer.get("geojson"), dict):
-                    feats = target_layer["geojson"].get("features")
-                    current_features = copy.deepcopy(feats) if isinstance(feats, list) else []
-                else:
-                    current_features = []
-            elif idx > 0:
-                current_features = copy.deepcopy(initial_features)
-        in_count = len(current_features)
-        current_features = _execute_step(tool_id, current_features, step_params)
-        summaries.append(
-            StepRunSummary(
-                step_id=step_id,
-                tool_id=tool_id,
-                input_count=in_count,
-                output_count=len(current_features),
+        graph = payload.get("graph")
+        if graph is None and "nodes" in payload:
+            graph = payload
+        if isinstance(graph, dict) and "nodes" in graph:
+            g_summaries, g_outputs = _execute_model_graph(
+                graph,
+                layers_by_id=layers_by_id,
+                layers_by_name=layers_by_name,
+                effective_params=effective_params,
+                default_features=initial_features,
+                base_dir=base_dir,
             )
-        )
+            summaries.extend(g_summaries)
+            graph_named_outputs.extend(g_outputs)
+            current_features = [feat for _name, feats in g_outputs for feat in feats]
+        else:
+            raw_steps = payload.get("steps") or []
+            steps = [s for s in raw_steps if isinstance(s, dict)]
+            for idx, step in enumerate(steps):
+                step_id = str(step.get("id") or f"step-{idx + 1}")
+                tool_id = str(step.get("toolId") or step.get("algorithm") or "")
+                if not tool_id:
+                    raise ValueError(f"Step '{step_id}' is missing toolId.")
+                step_params = _resolve_param_refs(
+                    step.get("parameters") if isinstance(step.get("parameters"), dict) else {},
+                    effective_params,
+                )
+                in_count = len(current_features)
+                current_features = _execute_step(tool_id, current_features, step_params)
+                summaries.append(
+                    StepRunSummary(
+                        step_id=step_id,
+                        tool_id=tool_id,
+                        input_count=in_count,
+                        output_count=len(current_features),
+                    )
+                )
 
     result_fc = {"type": "FeatureCollection", "features": current_features}
     if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         if output_path.name.endswith(".geolibre.json") and is_project:
             from ..project.credentials import redact_credentials
+            from ..project.layers import geojson_layer
 
             out_project = redact_credentials(payload)
-            if summaries:
-                existing_ids = {
-                    layer.get("id") for layer in out_project["layers"] if isinstance(layer, dict)
-                }
+            existing_ids = {
+                layer.get("id") for layer in out_project["layers"] if isinstance(layer, dict)
+            }
+            if graph_named_outputs:
+                for out_name, out_feats in graph_named_outputs:
+                    base_id = (
+                        "cli-run-output"
+                        if len(graph_named_outputs) == 1
+                        else f"cli-run-output-{out_name.lower().replace(' ', '-')}"
+                    )
+                    output_layer_id = base_id
+                    suffix = 2
+                    while output_layer_id in existing_ids:
+                        output_layer_id = f"{base_id}-{suffix}"
+                        suffix += 1
+                    existing_ids.add(output_layer_id)
+                    output_layer = geojson_layer(
+                        out_name, {"type": "FeatureCollection", "features": out_feats}
+                    )
+                    output_layer["id"] = output_layer_id
+                    out_project["layers"].append(output_layer)
+            elif summaries:
                 output_layer_id = "cli-run-output"
                 suffix = 2
                 while output_layer_id in existing_ids:
                     output_layer_id = f"cli-run-output-{suffix}"
                     suffix += 1
-                from ..project.layers import geojson_layer
-
                 output_layer = geojson_layer("CLI Output", result_fc)
                 output_layer["id"] = output_layer_id
                 out_project["layers"].append(output_layer)

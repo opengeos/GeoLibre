@@ -6,6 +6,7 @@ import uuid
 from typing import Any
 
 from . import project as _project
+from ._map_support import _resolve_chrome
 from ._server import app_port, serve_app
 from .basemaps import resolve_basemap
 from .geolibre import _STATIC_APP, _VALID_LAYOUTS, _VALID_THEMES
@@ -26,6 +27,10 @@ _PROPERTIES = [
     "height",
     "layout",
     "theme",
+    "toolbar",
+    "layer_panel",
+    "style_panel",
+    "status_bar",
     "clickData",
     "selectionData",
     "viewData",
@@ -41,8 +46,11 @@ if Component is not None:
     class DashMap(Component):
         """A GeoLibre map usable directly in a Dash layout.
 
-        Map interactions update ``clickData``, ``selectionData``, and (in a
-        future release) ``viewData`` so they can be callback inputs.
+        Map interactions update ``clickData``, ``selectionData``, and
+        ``viewData`` (camera ``center``, ``zoom``, ``bearing``, ``pitch``, and
+        ``bounds`` on camera idle) so they can be Dash callback inputs. Chrome
+        toggle props (``toolbar``, ``layer_panel``, ``style_panel``, and
+        ``status_bar``) match :class:`geolibre.Map`.
         """
 
         _namespace = "geolibre"
@@ -69,6 +77,10 @@ if Component is not None:
             height: str = "800px",
             layout: str = "embed",
             theme: str = "light",
+            toolbar: bool | None = None,
+            layer_panel: bool | None = None,
+            style_panel: bool | None = None,
+            status_bar: bool | None = None,
             id: str | None = None,
             className: str | None = None,
             style: dict[str, Any] | None = None,
@@ -80,6 +92,14 @@ if Component is not None:
                 raise ValueError(f"theme must be one of {sorted(_VALID_THEMES)}, got {theme!r}")
             if any(name in kwargs for name in ("clickData", "selectionData", "viewData")):
                 raise TypeError("DashMap event properties are read-only")
+            chrome = _resolve_chrome(
+                {
+                    "toolbar": toolbar,
+                    "layer_panel": layer_panel,
+                    "style_panel": style_panel,
+                    "status_bar": status_bar,
+                }
+            )
             project = _project.build_empty_project(
                 center=center,
                 zoom=zoom,
@@ -99,6 +119,10 @@ if Component is not None:
                 height=height,
                 layout=layout,
                 theme=theme,
+                toolbar=chrome["toolbar"],
+                layer_panel=chrome["layer_panel"],
+                style_panel=chrome["style_panel"],
+                status_bar=chrome["status_bar"],
                 project=project,
                 appUrl=serve_app(_STATIC_APP),
                 appPort=app_port() or 0,

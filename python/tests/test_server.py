@@ -29,7 +29,10 @@ def served(tmp_path, monkeypatch):
     monkeypatch.setattr(_server, "_base_url", None)
     monkeypatch.setattr(_server, "_port", None)
     monkeypatch.setattr(_server, "_local_files", {})
+    monkeypatch.setattr(_server, "_local_file_owners", {})
     monkeypatch.setattr(_server, "_raster_tiles", {})
+    monkeypatch.setattr(_server, "_raster_tile_owners", {})
+    monkeypatch.setattr(_server, "_reader_cache", _server.OrderedDict())
 
     bundle = tmp_path / "app"
     bundle.mkdir()
@@ -191,3 +194,188 @@ def test_register_requires_running_server(monkeypatch, tmp_path):
     existing.write_bytes(b"x")
     with pytest.raises(RuntimeError, match="not running"):
         _server.register_local_file(existing)
+
+
+def _write_test_geotiff(path: Path, value: float = 1.0, width: int = 8) -> None:
+    rasterio = pytest.importorskip("rasterio")
+    np = pytest.importorskip("numpy")
+    from rasterio.transform import from_bounds
+
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=width,
+        height=8,
+        count=1,
+        dtype="float32",
+        crs="EPSG:4326",
+        transform=from_bounds(-180, -85, 180, 85, width, 8),
+    ) as dst:
+        dst.write(np.full((1, 8, width), value, dtype="float32"))
+
+
+def test_reader_cache_reuses_instance_and_invalidates_on_file_change(served, tmp_path, monkeypatch):
+    pytest.importorskip("rasterio")
+    rio_io = pytest.importorskip("rio_tiler.io")
+    real_reader = rio_io.Reader
+    opened: list[object] = []
+    closed: list[object] = []
+
+    class TrackingReader:
+        def __init__(self, path):
+            self._inner = real_reader(path)
+            opened.append(self)
+
+        def tile(self, *args, **kwargs):
+            return self._inner.tile(*args, **kwargs)
+
+        def close(self):
+            closed.append(self)
+            self._inner.close()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.close()
+
+    monkeypatch.setattr(rio_io, "Reader", TrackingReader)
+
+    raster = tmp_path / "cached.tif"
+    _write_test_geotiff(raster, value=10.0)
+    template = _server.register_raster_tiles(raster, bands=[1], colormap="turbo", rescale=[[0, 63]])
+
+    # Two tile requests against the same token reuse a single Reader instance.
+    for z, x, y in ((0, 0, 0), (1, 0, 0)):
+        status, _headers, body = _get(template.format(z=z, x=x, y=y))
+        assert status == 200
+        assert body.startswith(b"\x89PNG\r\n\x1a\n")
+    assert len(opened) == 1
+    assert len(closed) == 0
+
+    # Modifying the file (new size and mtime) invalidates the cache entry and closes the old Reader.
+    _write_test_geotiff(raster, value=42.0, width=16)
+    status, _headers, body = _get(template.format(z=0, x=0, y=0))
+    assert status == 200
+    assert body.startswith(b"\x89PNG\r\n\x1a\n")
+    assert len(opened) == 2
+    assert len(closed) == 1
+    assert closed[0] is opened[0]
+
+
+def test_reader_cache_lru_eviction_closes_evicted_reader(served, tmp_path, monkeypatch):
+    pytest.importorskip("rasterio")
+    rio_io = pytest.importorskip("rio_tiler.io")
+    real_reader = rio_io.Reader
+    closed_paths: list[Path] = []
+
+    class TrackingReader:
+        def __init__(self, path):
+            self._path = Path(path)
+            self._inner = real_reader(path)
+
+        def tile(self, *args, **kwargs):
+            return self._inner.tile(*args, **kwargs)
+
+        def close(self):
+            closed_paths.append(self._path)
+            self._inner.close()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.close()
+
+    monkeypatch.setattr(rio_io, "Reader", TrackingReader)
+    monkeypatch.setattr(_server, "_MAX_CACHED_READERS", 2)
+
+    files = [tmp_path / f"r{i}.tif" for i in range(3)]
+    templates = []
+    for idx, fpath in enumerate(files):
+        _write_test_geotiff(fpath, value=float(idx + 1))
+        templates.append(_server.register_raster_tiles(fpath, bands=[1]))
+
+    # Open r0 and r1, then touch r0 so r1 becomes the LRU entry.
+    _get(templates[0].format(z=0, x=0, y=0))
+    _get(templates[1].format(z=0, x=0, y=0))
+    _get(templates[0].format(z=0, x=0, y=0))
+    assert closed_paths == []
+
+    # Opening r2 exceeds capacity 2 and evicts + closes r1.
+    _get(templates[2].format(z=0, x=0, y=0))
+    assert len(_server._reader_cache) == 2
+    assert closed_paths == [files[1].resolve()]
+
+
+def test_map_remove_and_clear_layers_unregister_tokens_and_close_readers(
+    served, tmp_path, monkeypatch
+):
+    import geolibre.geolibre as gmod
+    from geolibre import Map
+
+    pytest.importorskip("rasterio")
+    rio_io = pytest.importorskip("rio_tiler.io")
+    real_reader = rio_io.Reader
+    closed_tokens: list[Path] = []
+
+    class TrackingReader:
+        def __init__(self, path):
+            self._path = Path(path)
+            self._inner = real_reader(path)
+
+        def tile(self, *args, **kwargs):
+            return self._inner.tile(*args, **kwargs)
+
+        def close(self):
+            closed_tokens.append(self._path)
+            self._inner.close()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.close()
+
+    monkeypatch.setattr(rio_io, "Reader", TrackingReader)
+    monkeypatch.setattr(gmod, "serve_app", lambda *_a, **_k: _server._base_url)
+    monkeypatch.setattr(gmod, "app_port", lambda: _server._port or 0)
+
+    raster_a = tmp_path / "a.tif"
+    raster_b = tmp_path / "b.tif"
+    _write_test_geotiff(raster_a, value=5.0)
+    _write_test_geotiff(raster_b, value=15.0)
+
+    # Local-file token ref-counting across duplicate_layer + remove_layer
+    m = Map()
+    monkeypatch.setattr(m, "_running_on_colab", lambda: False)
+    layer_a1 = m.add_cog(raster_a, name="A1")
+    layer_a2 = m.duplicate_layer(layer_a1, name="A2")
+    url_a = m.get_layer(layer_a1)._layer()["source"]["url"]
+    token_a = _server.extract_server_token(url_a)[1]
+    assert token_a in _server._local_files
+
+    # Removing the first copy keeps the token alive for the duplicate.
+    m.remove_layer(layer_a1)
+    assert token_a in _server._local_files
+
+    # Removing the second copy drops the last owner and unregisters the token.
+    m.remove_layer(layer_a2)
+    assert token_a not in _server._local_files
+
+    # Colab tile token + Reader cache cleanup on clear_layers
+    monkeypatch.setattr(m, "_running_on_colab", lambda: True)
+    layer_b = m.add_cog(raster_b, name="B", bands=[1])
+    tile_url = m.get_layer(layer_b)._layer()["source"]["tiles"][0]
+    token_b = _server.extract_server_token(tile_url)[1]
+    status, _headers, body = _get(tile_url.format(z=0, x=0, y=0))
+    assert status == 200
+    assert body.startswith(b"\x89PNG\r\n\x1a\n")
+    assert token_b in _server._reader_cache
+
+    m.clear_layers()
+    assert token_b not in _server._raster_tiles
+    assert token_b not in _server._reader_cache
+    assert raster_b.resolve() in closed_tokens
+    m.close()

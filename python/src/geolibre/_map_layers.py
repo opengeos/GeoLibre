@@ -398,7 +398,9 @@ class _MapLayersMixin:
             created_id.append(str(summary["id"]))
 
         self._update_project(_dup)
-        return created_id[0]
+        new_id = created_id[0]
+        self._retain_layer_tokens(self.get_layer(new_id)._layer())
+        return new_id
 
     def show_layer(self, layer: str | Layer) -> None:
         """Show a layer."""
@@ -454,6 +456,7 @@ class _MapLayersMixin:
         # replays `identify` for a layer the project push just deleted.
         self._drop_identify_layers(lambda layer_id: layer_id == resolved_id)
         self._update_project(lambda p: _authoring.remove_layer(p, resolved_id))
+        self._release_layer_tokens(resolved_id)
 
     def clear_layers(self) -> None:
         """Remove all layers from the map."""
@@ -468,3 +471,4 @@ class _MapLayersMixin:
             project["layers"] = []
 
         self._update_project(_clear)
+        self._release_all_layer_tokens()

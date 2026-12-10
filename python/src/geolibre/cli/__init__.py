@@ -1,18 +1,85 @@
-"""Headless GeoLibre CLI for CI/CD workflows (run, render, convert, validate, diff)."""
+"""Headless GeoLibre CLI for CI/CD workflows (run, render, export-html, convert, validate, diff)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
+from .. import authoring as _authoring
+from .._html_export import render_project_html
 from .convert import convert_dataset
 from .diff import diff_projects
 from .render import render_project
 from .run import parse_param_overrides, run_workflow
 from .validate import validate_project
+
+
+@dataclass
+class ExportHtmlReport:
+    """Structured result from exporting a GeoLibre project to standalone HTML."""
+
+    project_path: str
+    output_path: str
+    title: str
+    bytes: int
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the report to a JSON-compatible dictionary."""
+        return asdict(self)
+
+
+def _default_html_output_path(project_path: Path) -> Path:
+    name = project_path.name
+    if name.endswith(".geolibre.json"):
+        stem = name[: -len(".geolibre.json")]
+    elif name.endswith(".json"):
+        stem = name[: -len(".json")]
+    else:
+        stem = project_path.stem
+    return project_path.parent / f"{stem}.html"
+
+
+def export_project_html(
+    project_path: Path,
+    output_path: Path | None = None,
+    *,
+    title: str = "GeoLibre Map",
+    width: str = "100%",
+    height: str = "800px",
+    app_url: str | None = None,
+    layout: str | None = None,
+    theme: str | None = None,
+    chrome: dict[str, bool | None] | None = None,
+) -> ExportHtmlReport:
+    """Load a ``.geolibre.json`` project and write a standalone HTML export."""
+    if not project_path.is_file():
+        raise FileNotFoundError(f"Project file not found: {project_path}")
+    project = _authoring.load_project(project_path)
+    html_text = render_project_html(
+        project,
+        title=title,
+        width=width,
+        height=height,
+        app_url=app_url,
+        layout=layout,
+        theme=theme,
+        chrome=chrome,
+    )
+    destination = (
+        output_path if output_path is not None else _default_html_output_path(project_path)
+    )
+    payload = html_text.encode("utf-8")
+    _authoring.write_bytes_atomic(destination, payload)
+    return ExportHtmlReport(
+        project_path=str(project_path),
+        output_path=str(destination),
+        title=title,
+        bytes=len(payload),
+    )
 
 
 def _parse_bbox(raw: str | None) -> tuple[float, float, float, float] | None:
@@ -32,7 +99,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="geolibre",
         description=(
-            "Headless GeoLibre CLI for CI/CD pipelines (run, render, convert, validate, diff)."
+            "Headless GeoLibre CLI for CI/CD pipelines "
+            "(run, render, export-html, convert, validate, diff)."
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -71,6 +139,66 @@ def build_parser() -> argparse.ArgumentParser:
         "--atlas-field", default=None, help="Feature property used for atlas page names."
     )
     p_render.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output.")
+
+    p_html = sub.add_parser(
+        "export-html",
+        help="Export a .geolibre.json project as a standalone HTML page.",
+    )
+    p_html.add_argument("project", type=Path, help="Path to a .geolibre.json project.")
+    p_html.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Output .html path (defaults to <project>.html alongside the project).",
+    )
+    p_html.add_argument("--title", default="GeoLibre Map", help="HTML document <title>.")
+    p_html.add_argument("--width", default="100%", help="Embedded map CSS width.")
+    p_html.add_argument("--height", default="800px", help="Embedded map CSS height.")
+    p_html.add_argument(
+        "--app-url",
+        "--base-url",
+        dest="app_url",
+        default=None,
+        help="Base URL of the GeoLibre app to embed (defaults to hosted viewer).",
+    )
+    p_html.add_argument(
+        "--layout",
+        choices=("embed", "full", "maponly"),
+        default=None,
+        help="Viewer chrome preset.",
+    )
+    p_html.add_argument(
+        "--theme",
+        choices=("light", "dark"),
+        default=None,
+        help="Viewer color scheme.",
+    )
+    p_html.add_argument(
+        "--toolbar",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Show or hide the top toolbar.",
+    )
+    p_html.add_argument(
+        "--layer-panel",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Show or hide the Layers panel.",
+    )
+    p_html.add_argument(
+        "--style-panel",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Show or hide the Style panel.",
+    )
+    p_html.add_argument(
+        "--status-bar",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Show or hide the bottom status bar.",
+    )
+    p_html.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output.")
 
     p_convert = sub.add_parser(
         "convert",
@@ -161,6 +289,31 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"Rendered {report.format} ({len(report.outputs)} file(s)): {outputs_list}")
             return 0
 
+        if args.command == "export-html":
+            chrome_flags = {
+                "toolbar": args.toolbar,
+                "layer_panel": args.layer_panel,
+                "style_panel": args.style_panel,
+                "status_bar": args.status_bar,
+            }
+            chrome = {k: v for k, v in chrome_flags.items() if v is not None} or None
+            report = export_project_html(
+                args.project,
+                args.output,
+                title=args.title,
+                width=args.width,
+                height=args.height,
+                app_url=args.app_url,
+                layout=args.layout,
+                theme=args.theme,
+                chrome=chrome,
+            )
+            if args.as_json:
+                print(json.dumps(report.to_dict(), indent=2))
+            else:
+                print(f"Exported HTML ({report.bytes} bytes): {report.output_path}")
+            return 0
+
         if args.command == "convert":
             report = convert_dataset(
                 args.input,
@@ -224,9 +377,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 __all__ = [
+    "ExportHtmlReport",
     "build_parser",
     "convert_dataset",
     "diff_projects",
+    "export_project_html",
     "main",
     "render_project",
     "run_workflow",

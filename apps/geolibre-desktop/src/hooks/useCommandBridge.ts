@@ -2,7 +2,14 @@ import { useAppStore } from "@geolibre/core";
 import { type RefObject, useEffect } from "react";
 import type { MapEngine } from "@geolibre/map";
 import { getEmbedHost, isEmbedded } from "./embedHost";
+import {
+  attachEngineListeners,
+  buildViewChangePayload,
+  type ViewChangePayload,
+} from "./commandBridgeEvents";
 import { createScriptingHandlers } from "../lib/scripting/scriptingApi";
+
+export { buildViewChangePayload, attachEngineListeners, type ViewChangePayload };
 
 // Request/reply + event channel that backs the Python scripting API. Where
 // useEmbedBridge syncs the whole project, this handles the things the project
@@ -135,31 +142,26 @@ export function useCommandBridge(
       }
     });
 
-    // Map click events. The engine appears asynchronously after its canvas
-    // mounts, so poll only until that renderer-neutral surface is published.
-    let unsubscribeClick: (() => void) | null = null;
-    const onMapClick = (lngLat: [number, number]) => {
-      emit("click", {
-        lngLat,
-        features: controller()?.identifyFeatures(lngLat) ?? [],
-      });
-    };
+    // Map click and camera-idle ("view-change") events. The engine appears
+    // asynchronously after its canvas mounts, so poll only until that
+    // renderer-neutral surface is published.
+    let unsubscribeEngine: (() => void) | null = null;
     let rafId: number | null = null;
-    const attachClick = () => {
+    const attachEngine = () => {
       const engine = controller();
       if (engine) {
-        unsubscribeClick = engine.onMapClick(onMapClick);
+        unsubscribeEngine = attachEngineListeners(engine, emit);
         return;
       }
-      rafId = requestAnimationFrame(attachClick);
+      rafId = requestAnimationFrame(attachEngine);
     };
-    rafId = requestAnimationFrame(attachClick);
+    rafId = requestAnimationFrame(attachEngine);
 
     return () => {
       window.removeEventListener("message", handleMessage);
       unsubscribe();
       if (rafId !== null) cancelAnimationFrame(rafId);
-      unsubscribeClick?.();
+      unsubscribeEngine?.();
     };
     // Re-runs on each engine hand-off; the ref itself is stable and read lazily.
   }, [mapControllerRef, mapReadyGeneration]);
