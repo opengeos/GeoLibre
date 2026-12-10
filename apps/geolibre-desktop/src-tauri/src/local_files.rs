@@ -309,7 +309,17 @@ fn geojson_write_locks() -> &'static StdMutex<HashMap<String, Weak<tokio::sync::
 }
 
 fn geojson_write_lock_key(path: &str) -> String {
-    let normalized = path.replace('\\', "/");
+    let resolved = fs::canonicalize(path)
+        .ok()
+        .or_else(|| {
+            let p = Path::new(path);
+            let parent = p.parent().and_then(|dir| fs::canonicalize(dir).ok())?;
+            let name = p.file_name()?;
+            Some(parent.join(name))
+        })
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string());
+    let normalized = resolved.replace('\\', "/");
     #[cfg(windows)]
     {
         normalized.to_ascii_lowercase()
@@ -925,5 +935,21 @@ mod tests {
                 .contains_key(&super::geojson_write_lock_key(&path)),
             "per-path write lock entry should be released after all saves finish"
         );
+    }
+
+    #[test]
+    fn geojson_write_lock_key_canonicalizes_aliases() {
+        let dir =
+            std::env::temp_dir().join(format!("geolibre-lock-key-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("layer.geojson");
+        fs::write(&target, "{}").unwrap();
+        let aliased = dir.join(".").join("layer.geojson");
+        assert_eq!(
+            super::geojson_write_lock_key(target.to_str().unwrap()),
+            super::geojson_write_lock_key(aliased.to_str().unwrap())
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

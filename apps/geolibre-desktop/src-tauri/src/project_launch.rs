@@ -103,7 +103,7 @@ pub(crate) fn enqueue_project_paths(app: &tauri::AppHandle, paths: Vec<String>) 
     app.state::<PendingProjectPaths>()
         .0
         .lock()
-        .expect("pending project path lock poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .extend(paths);
     let _ = app.emit(OPEN_PROJECT_FILES_EVENT, ());
 }
@@ -128,7 +128,7 @@ pub(crate) fn take_pending_project_paths(
     state
         .0
         .lock()
-        .expect("pending project path lock poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .drain(..)
         .collect()
 }

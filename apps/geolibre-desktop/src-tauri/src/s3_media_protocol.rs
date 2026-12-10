@@ -559,15 +559,44 @@ pub(crate) fn build_s3_target_url(
     })
 }
 
-/// DNS resolver that enforces [`is_blocked_s3_ip`] at connection time so DNS
-/// rebinding cannot reach link-local metadata or unapproved private hosts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum S3DnsPolicy {
+    PublicOnly,
+    AllowPrivate,
+    /// Authenticated plain-HTTP requests must resolve strictly to private or
+    /// loopback addresses so DNS rebinding cannot transmit signed headers over
+    /// cleartext HTTP to a public host.
+    PrivateOnly,
+}
+
+fn s3_dns_policy(url_scheme: &str, is_authenticated: bool, allow_private: bool) -> S3DnsPolicy {
+    if url_scheme == "http" && is_authenticated {
+        S3DnsPolicy::PrivateOnly
+    } else if allow_private {
+        S3DnsPolicy::AllowPrivate
+    } else {
+        S3DnsPolicy::PublicOnly
+    }
+}
+
+fn is_allowed_s3_dns_ip(ip: IpAddr, policy: S3DnsPolicy) -> bool {
+    match policy {
+        S3DnsPolicy::PublicOnly => !is_blocked_s3_ip(ip, false),
+        S3DnsPolicy::AllowPrivate => !is_blocked_s3_ip(ip, true),
+        S3DnsPolicy::PrivateOnly => !is_blocked_s3_ip(ip, true) && is_private_or_loopback_ip(ip),
+    }
+}
+
+/// DNS resolver that enforces [`is_allowed_s3_dns_ip`] at connection time so DNS
+/// rebinding cannot reach link-local metadata, unapproved private hosts, or
+/// public hosts over authenticated cleartext HTTP.
 struct S3DnsResolver {
-    allow_private: bool,
+    policy: S3DnsPolicy,
 }
 
 impl reqwest::dns::Resolve for S3DnsResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let allow_private = self.allow_private;
+        let policy = self.policy;
         Box::pin(async move {
             let host = name.as_str().to_string();
             let resolved = tauri::async_runtime::spawn_blocking(move || {
@@ -580,7 +609,7 @@ impl reqwest::dns::Resolve for S3DnsResolver {
             let addrs: Vec<std::net::SocketAddr> = match resolved {
                 Ok(list) => list
                     .into_iter()
-                    .filter(|addr| !is_blocked_s3_ip(addr.ip(), allow_private))
+                    .filter(|addr| is_allowed_s3_dns_ip(addr.ip(), policy))
                     .collect(),
                 Err(error) => {
                     return Err(Box::new(error) as Box<dyn std::error::Error + Send + Sync>);
@@ -718,13 +747,13 @@ fn client_identity() -> Result<Option<S3ClientIdentity>, String> {
 /// certificate verification, destination checks, and redirect rejection active.
 /// Per-request timeouts are set on each request builder (60s for ranged/HEAD
 /// reads, 180s for unranged whole-object downloads).
-fn build_s3_http_client(allow_private: bool) -> Result<reqwest::blocking::Client, String> {
+fn build_s3_http_client(policy: S3DnsPolicy) -> Result<reqwest::blocking::Client, String> {
     let mut builder = reqwest::blocking::Client::builder()
         .connect_timeout(S3_CONNECT_TIMEOUT)
         // Never follow redirects automatically: signed Authorization and
         // x-amz-security-token headers must never be sent to an unvalidated hop.
         .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(Arc::new(S3DnsResolver { allow_private }))
+        .dns_resolver(Arc::new(S3DnsResolver { policy }))
         .user_agent(DEFAULT_USER_AGENT);
     for certificate in extra_ca_certificates()? {
         builder = builder.add_root_certificate(certificate);
@@ -740,17 +769,21 @@ fn build_s3_http_client(allow_private: bool) -> Result<reqwest::blocking::Client
         .map_err(|error| format!("Could not build S3 HTTP client: {error}"))
 }
 
-fn s3_http_client(allow_private: bool) -> Result<reqwest::blocking::Client, String> {
+fn s3_http_client(policy: S3DnsPolicy) -> Result<reqwest::blocking::Client, String> {
     static PUBLIC_CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
     static PRIVATE_CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
-    if allow_private {
-        PRIVATE_CLIENT
-            .get_or_init(|| build_s3_http_client(true))
-            .clone()
-    } else {
-        PUBLIC_CLIENT
-            .get_or_init(|| build_s3_http_client(false))
-            .clone()
+    static PRIVATE_ONLY_CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> =
+        OnceLock::new();
+    match policy {
+        S3DnsPolicy::PublicOnly => PUBLIC_CLIENT
+            .get_or_init(|| build_s3_http_client(S3DnsPolicy::PublicOnly))
+            .clone(),
+        S3DnsPolicy::AllowPrivate => PRIVATE_CLIENT
+            .get_or_init(|| build_s3_http_client(S3DnsPolicy::AllowPrivate))
+            .clone(),
+        S3DnsPolicy::PrivateOnly => PRIVATE_ONLY_CLIENT
+            .get_or_init(|| build_s3_http_client(S3DnsPolicy::PrivateOnly))
+            .clone(),
     }
 }
 
@@ -1516,12 +1549,6 @@ fn execute_s3_media_request_blocking(
     };
 
     let forwarded = extract_forwarded_headers(request);
-    let client = match s3_http_client(entry.allow_private_endpoint) {
-        Ok(client) => client,
-        Err(error) => {
-            return error_response(StatusCode::INTERNAL_SERVER_ERROR, &error, origin_ref);
-        }
-    };
 
     let mut force_refresh_creds = false;
     let mut retried_expired = false;
@@ -1556,6 +1583,18 @@ fn execute_s3_media_request_blocking(
                     &sanitize_error_message(&error, creds.as_ref()),
                     origin_ref,
                 );
+            }
+        };
+
+        let dns_policy = s3_dns_policy(
+            target.url.scheme(),
+            creds.is_some(),
+            entry.allow_private_endpoint,
+        );
+        let client = match s3_http_client(dns_policy) {
+            Ok(client) => client,
+            Err(error) => {
+                return error_response(StatusCode::INTERNAL_SERVER_ERROR, &error, origin_ref);
             }
         };
 
@@ -3002,5 +3041,32 @@ mod tests {
         }
         // 1 initial registration + exactly 1 coalesced refresh for all 4 threads.
         assert_eq!(resolve_calls.load(AtomicOrdering::SeqCst), 2);
+    }
+
+    #[test]
+    fn authenticated_http_dns_policy_blocks_public_rebinding() {
+        let policy = s3_dns_policy("http", true, true);
+        assert_eq!(policy, S3DnsPolicy::PrivateOnly);
+        assert!(is_allowed_s3_dns_ip(
+            "127.0.0.1".parse().unwrap(),
+            S3DnsPolicy::PrivateOnly
+        ));
+        assert!(is_allowed_s3_dns_ip(
+            "10.0.0.5".parse().unwrap(),
+            S3DnsPolicy::PrivateOnly
+        ));
+        assert!(!is_allowed_s3_dns_ip(
+            "93.184.216.34".parse().unwrap(),
+            S3DnsPolicy::PrivateOnly
+        ));
+        assert!(!is_allowed_s3_dns_ip(
+            "169.254.169.254".parse().unwrap(),
+            S3DnsPolicy::PrivateOnly
+        ));
+        assert_eq!(
+            s3_dns_policy("https", true, true),
+            S3DnsPolicy::AllowPrivate
+        );
+        assert_eq!(s3_dns_policy("https", true, false), S3DnsPolicy::PublicOnly);
     }
 }

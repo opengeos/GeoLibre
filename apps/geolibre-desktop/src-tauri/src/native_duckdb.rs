@@ -1462,10 +1462,12 @@ fn read_source_crs(
 /// empty. Used as the CRS fallback when `ST_Read_Meta` reports no authority code.
 fn read_prj_sidecar_crs(shp_path: &str) -> Option<String> {
     let path = Path::new(shp_path);
+    let dir = path.parent()?;
+    let canonical_dir = std::fs::canonicalize(dir).ok()?;
     // Fast path: the sidecar usually shares the `.shp`'s exact base name with a
     // `.prj` or `.PRJ` extension.
     for extension in ["prj", "PRJ"] {
-        if let Some(crs) = read_nonempty_trimmed(&path.with_extension(extension)) {
+        if let Some(crs) = read_nonempty_trimmed(&path.with_extension(extension), &canonical_dir) {
             return Some(crs);
         }
     }
@@ -1473,7 +1475,6 @@ fn read_prj_sidecar_crs(shp_path: &str) -> Option<String> {
     // sidecar is `foo.PRJ`) on a case-sensitive filesystem: scan the directory
     // for a file whose stem and `prj` extension both match case-insensitively.
     let stem = path.file_stem()?.to_str()?;
-    let dir = path.parent()?;
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let entry_path = entry.path();
         let stem_matches = entry_path
@@ -1485,7 +1486,7 @@ fn read_prj_sidecar_crs(shp_path: &str) -> Option<String> {
             .and_then(|extension| extension.to_str())
             .is_some_and(|extension| extension.eq_ignore_ascii_case("prj"));
         if stem_matches && is_prj {
-            if let Some(crs) = read_nonempty_trimmed(&entry_path) {
+            if let Some(crs) = read_nonempty_trimmed(&entry_path, &canonical_dir) {
                 return Some(crs);
             }
         }
@@ -1515,12 +1516,23 @@ fn export_geometry_alias(property_columns: &[String]) -> String {
     candidate
 }
 
-/// The trimmed contents of a bounded regular local file, or `None` when it
-/// cannot be safely read or is empty.
-fn read_nonempty_trimmed(path: &Path) -> Option<String> {
+/// The trimmed contents of a bounded regular `.prj` sidecar confined to
+/// `canonical_dir`, or `None` when it escapes the directory or cannot be safely
+/// read.
+fn read_nonempty_trimmed(path: &Path, canonical_dir: &Path) -> Option<String> {
     let canonical = std::fs::canonicalize(path).ok()?;
     let resolved = canonical.to_string_lossy();
     if crate::local_files::is_unc_resolved_path(&resolved) {
+        return None;
+    }
+    if !canonical.starts_with(canonical_dir) {
+        return None;
+    }
+    let has_prj_ext = canonical
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("prj"));
+    if !has_prj_ext {
         return None;
     }
     let meta = std::fs::metadata(&canonical).ok()?;
@@ -3270,5 +3282,25 @@ mod tests {
         for handle in handles {
             handle.join().expect("worker thread panicked");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_prj_sidecar_crs_rejects_escaping_symlink() {
+        let root =
+            std::env::temp_dir().join(format!("geolibre-prj-symlink-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = root.join("outside.txt");
+        std::fs::write(&outside, "SECRET_TOKEN_DATA").unwrap();
+        let shp_dir = root.join("dataset");
+        std::fs::create_dir(&shp_dir).unwrap();
+        let shp_file = shp_dir.join("roads.shp");
+        std::fs::write(&shp_file, b"").unwrap();
+        std::os::unix::fs::symlink(&outside, shp_dir.join("roads.prj")).unwrap();
+
+        let result = read_prj_sidecar_crs(shp_file.to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(result, None);
     }
 }
