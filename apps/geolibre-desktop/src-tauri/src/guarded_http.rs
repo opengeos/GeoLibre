@@ -75,6 +75,21 @@ pub(crate) fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
                 );
                 return is_disallowed_ip(IpAddr::V4(embedded));
             }
+            // RFC 6052 well-known NAT64 prefix `64:ff9b::/96` embeds an IPv4
+            // address in the final 32 bits; classify that embedded IPv4 too so
+            // `64:ff9b::169.254.169.254` cannot bypass link-local/IMDS checks.
+            if segments[0] == 0x0064
+                && segments[1] == 0xff9b
+                && segments[2..6].iter().all(|&s| s == 0)
+            {
+                let embedded = std::net::Ipv4Addr::new(
+                    (segments[6] >> 8) as u8,
+                    (segments[6] & 0xff) as u8,
+                    (segments[7] >> 8) as u8,
+                    (segments[7] & 0xff) as u8,
+                );
+                return is_disallowed_ip(IpAddr::V4(embedded));
+            }
             // Not handled: 6to4 (2002::/16) and Teredo (2001::/32) also embed an
             // IPv4 address, so e.g. 2002:a9fe:a9fe:: could reach 169.254.169.254.
             // These transition mechanisms are effectively defunct and unrouted on
@@ -1085,5 +1100,16 @@ mod tests {
             super::resolved_url_from_body(&decoded).as_deref(),
             Some(url)
         );
+    }
+
+    #[test]
+    fn is_disallowed_ip_blocks_nat64_embedded_disallowed_ipv4() {
+        assert!(super::is_disallowed_ip(
+            "64:ff9b::169.254.169.254".parse().unwrap()
+        ));
+        assert!(super::is_disallowed_ip("64:ff9b::0.0.0.0".parse().unwrap()));
+        assert!(!super::is_disallowed_ip(
+            "64:ff9b::93.184.216.34".parse().unwrap()
+        ));
     }
 }

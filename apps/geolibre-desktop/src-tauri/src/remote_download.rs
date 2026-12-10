@@ -553,7 +553,11 @@ pub(crate) async fn download_remote_file(
     // Reject a reused ID before the save dialog opens, and never let a new
     // cache entry orphan an earlier one's file.
     if downloads.active.contains_key(&request_id)
-        || downloads.cached.lock().unwrap().contains_key(&request_id)
+        || downloads
+            .cached
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&request_id)
     {
         return Err("Duplicate request ID.".into());
     }
@@ -563,7 +567,7 @@ pub(crate) async fn download_remote_file(
             downloads
                 .folders
                 .lock()
-                .unwrap()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(id)
                 .cloned()
                 .ok_or_else(|| "Unknown download folder.".to_string())?,
@@ -587,7 +591,7 @@ pub(crate) async fn download_remote_file(
             None => return Ok(None),
         }
     } else {
-        cache_dir(&app)?.join(format!("{request_tag}-{file_name}"))
+        cache_dir(&app)?.join(format!("{request_tag}-{file_name}.cache"))
     };
 
     let (task, _guard) = downloads
@@ -622,7 +626,7 @@ pub(crate) async fn download_remote_file(
         downloads
             .cached
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(request_id, destination);
         cache_guard.done = true;
         Ok(Some(RemoteDownloadResult { path: None, size }))
@@ -657,7 +661,11 @@ pub(crate) async fn pick_download_folder(
     static NEXT_FOLDER_ID: AtomicU64 = AtomicU64::new(1);
     let id = format!("folder-{}", NEXT_FOLDER_ID.fetch_add(1, Ordering::Relaxed));
     let shown = path.to_string_lossy().into_owned();
-    downloads.folders.lock().unwrap().insert(id.clone(), path);
+    downloads
+        .folders
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(id.clone(), path);
     Ok(Some(PickedDownloadFolder { id, path: shown }))
 }
 
@@ -685,7 +693,11 @@ pub(crate) async fn pick_download_folder(
         NEXT_MOBILE_FOLDER_ID.fetch_add(1, Ordering::Relaxed)
     );
     let shown = dir.to_string_lossy().into_owned();
-    downloads.folders.lock().unwrap().insert(id.clone(), dir);
+    downloads
+        .folders
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(id.clone(), dir);
     Ok(Some(PickedDownloadFolder { id, path: shown }))
 }
 
@@ -758,14 +770,40 @@ fn subfolder_in(folder: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Upper size guard for binary payloads transferred synchronously across Tauri
+/// IPC via `take_cached_download` or `write_file_to_folder` (1 GiB).
+const MAX_IPC_FILE_BYTES: u64 = 1024 * 1024 * 1024;
+
 /// The file's bytes: the raw request body, or the JSON list Tauri's postMessage
 /// fallback turns it into when the webview blocks the custom protocol.
+///
+/// Note: Tauri buffers (and for the JSON fallback, parses) `InvokeBody` before
+/// the command handler runs, and `Request<'_>` only borrows `&InvokeBody`
+/// while `spawn_blocking` needs an owned `Vec<u8>`. This check rejects
+/// oversized payloads before writing to disk.
 fn body_bytes(body: &tauri::ipc::InvokeBody) -> Result<Vec<u8>, String> {
-    match body {
-        tauri::ipc::InvokeBody::Raw(data) => Ok(data.clone()),
-        tauri::ipc::InvokeBody::Json(list) => Vec::<u8>::deserialize(list)
-            .map_err(|_| "write_file_to_folder expects a list of bytes.".to_string()),
+    let bytes = match body {
+        tauri::ipc::InvokeBody::Raw(data) => {
+            if data.len() as u64 > MAX_IPC_FILE_BYTES {
+                return Err("File payload exceeds the maximum IPC size limit.".to_string());
+            }
+            data.clone()
+        }
+        tauri::ipc::InvokeBody::Json(list) => {
+            if list
+                .as_array()
+                .is_some_and(|arr| arr.len() as u64 > MAX_IPC_FILE_BYTES)
+            {
+                return Err("File payload exceeds the maximum IPC size limit.".to_string());
+            }
+            Vec::<u8>::deserialize(list)
+                .map_err(|_| "write_file_to_folder expects a list of bytes.".to_string())?
+        }
+    };
+    if bytes.len() as u64 > MAX_IPC_FILE_BYTES {
+        return Err("File payload exceeds the maximum IPC size limit.".to_string());
     }
+    Ok(bytes)
 }
 
 fn write_file_to_folder_in_dir(
@@ -825,7 +863,10 @@ fn write_file_to_folder_core(
     downloads: &RemoteDownloads,
 ) -> Result<WriteFileResult, String> {
     let folder = {
-        let folders = downloads.folders.lock().unwrap();
+        let folders = downloads
+            .folders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         folders.get(folder_id).cloned().ok_or_else(|| {
             "Unknown download folder id; call pick_download_folder first.".to_string()
         })?
@@ -861,7 +902,10 @@ pub(crate) async fn write_file_to_folder(
         .transpose()?;
     let data = body_bytes(request.body())?;
     let folder = {
-        let folders = downloads.folders.lock().unwrap();
+        let folders = downloads
+            .folders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         folders.get(&folder_id).cloned().ok_or_else(|| {
             "Unknown download folder id; call pick_download_folder first.".to_string()
         })?
@@ -915,19 +959,28 @@ pub(crate) async fn take_cached_download(
     let path = downloads
         .cached
         .lock()
-        .unwrap()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&request_id)
         .ok_or_else(|| "No cached download with that ID.".to_string())?;
-    let bytes = tauri::async_runtime::spawn_blocking(move || read_and_remove(&path))
-        .await
-        .map_err(|error| format!("Could not read the download: {error}"))??;
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        read_and_remove_bounded(&path, MAX_IPC_FILE_BYTES)
+    })
+    .await
+    .map_err(|error| format!("Could not read the download: {error}"))??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-fn read_and_remove(path: &Path) -> Result<Vec<u8>, String> {
-    let bytes = fs::read(path).map_err(|error| format!("Could not read the download: {error}"));
+fn read_and_remove_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let meta = fs::metadata(path).map_err(|error| format!("Could not read the download: {error}"));
+    let result = match meta {
+        Ok(m) if m.len() > max_bytes => Err(format!(
+            "Cached download exceeds the {max_bytes}-byte IPC size limit."
+        )),
+        Ok(_) => fs::read(path).map_err(|error| format!("Could not read the download: {error}")),
+        Err(err) => Err(err),
+    };
     let _ = fs::remove_file(path);
-    bytes
+    result
 }
 
 #[cfg(test)]
@@ -1374,5 +1427,19 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(a.len(), 32);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn read_and_remove_bounded_rejects_oversized_file_and_cleans_up() {
+        let dir =
+            std::env::temp_dir().join(format!("geolibre-read-bounded-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("big.bin");
+        fs::write(&file, vec![0u8; 64]).unwrap();
+        let err = read_and_remove_bounded(&file, 32).expect_err("oversized file must fail");
+        assert!(err.contains("IPC size limit"));
+        assert!(!file.exists(), "cached file must still be deleted");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
