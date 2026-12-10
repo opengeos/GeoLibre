@@ -298,8 +298,11 @@ Redirects fail closed: use and approve the direct destination URL instead.
 Each resource body is limited to 4 MiB (about 5.3 MiB when base64-encoded for
 transport) and a 15-second network deadline. An oversized `Content-Length` is
 rejected before reading the body; the streaming limit also applies when the
-length is missing or understated. The server requests identity encoding and
-rejects compressed responses. Video sources inside a fetched style are removed
+length is missing or understated. The server sends `accept-encoding: identity`
+on every request; for full (non-Range) responses it accepts and decompresses
+`gzip` if the origin returns it anyway while enforcing the 4 MiB output cap.
+Range requests require identity encoding and reject compressed responses, and
+any encoding other than `identity` or `gzip` is rejected. Video sources inside a fetched style are removed
 because MapLibre loads video outside the consent-controlled request path.
 
 The COG preview’s 64 MiB budget counts requested range bytes, rather than total
@@ -345,11 +348,14 @@ server touches it, mirroring `GEOLIBRE_CONVERSION_ROOTS` in the
 inside a root that points out of it. Relative paths resolve against the first
 root, so a client can say `city.geolibre.json` without knowing the host layout.
 
-Three more guards on writes: the server only writes files ending in `.json`
-(projects) or `.html` (exports) — a bare `.json` with no name is refused too —
-it refuses to replace an existing file unless the call passes `overwrite`, and
-a tool that edits an existing project first checks the file actually is one, so
-an unrelated `package.json` sitting inside a root cannot be rewritten as a map.
+Three more guards on writes: the server only writes files with tool-specific
+allowed extensions (`.json` for projects, `.html`/`.htm` for HTML exports,
+`.png`/`.svg`/`.pdf` for rendered images, and `.las`/`.laz` for labeled point
+clouds, refusing bare extension-only filenames with no stem), refuses to
+replace an existing file unless the call passes `overwrite` (and never
+overwrites a directory), and a tool that edits an existing project first checks
+the file actually is one, so an unrelated `package.json` sitting inside a root
+cannot be rewritten as a map.
 
 Give it a directory meant for maps, not your home directory.
 
@@ -399,9 +405,10 @@ Give it a directory meant for maps, not your home directory.
 | Tool | What it does |
 | --- | --- |
 | `update_layer` | Rename, show/hide, set opacity, or reorder. |
+| `duplicate_layer` | Clone an existing layer under a fresh id and optional new name/position. |
 | `remove_layer` | Drop a layer. |
 | `style_layer` | Merge style keys (`fillColor`, `strokeWidth`, `circleRadius`, …). |
-| `set_layer_popup` | Choose the fields a click popup shows, their labels and formats, its width and image height, and an optional hover tooltip. |
+| `set_layer_popup` / `clear_popup` | Choose the fields a click popup shows, their labels and formats, its width and image height, and an optional hover tooltip, or clear the popup configuration back to defaults. |
 | `set_layer_metadata` | Describe a layer for catalogs (title, abstract, keywords, license, attribution, contact, lineage, temporal extent, links): what the app's Metadata dialog edits and exports as a STAC Item. |
 | `classify_layer` | Build a graduated choropleth from a numeric column. |
 | `list_layer_properties` | List a layer's feature properties with sample values. |
@@ -417,6 +424,8 @@ what `describe_project` showed it without tracking UUIDs.
 | Tool | What it does |
 | --- | --- |
 | `set_view` | Set center, zoom, bearing, and pitch, or pass a `bbox` to frame an area. |
+| `set_projection` | Switch the project map projection (`globe` or `mercator`). |
+| `set_renderer` / `set_map_layout` | Select the map renderer (`maplibre`, `mapbox`, `cesium`, `arcgis`) and configure multi-pane map layouts (`rows`, `cols`, `view_kinds`). |
 | `set_basemap` | Switch the background style. |
 | `set_map_legend` | Show the map legend, built from the layers' own symbology. |
 | `add_legend` | Add a legend from a preset, a `{label: color}` map, or paired lists. |
@@ -451,11 +460,11 @@ is dropped or rewritten.
 | `live_status` | Report whether a GeoLibre Desktop window is listening. |
 | `live_list_layers` / `live_get_layer` | List the open map's layers or fetch one layer's metadata by id. |
 | `live_get_view` / `live_set_view` / `live_fly_to` / `live_fit_bounds` / `live_zoom_to_layer` | Read or move the camera. |
-| `live_set_basemap` | Switch the basemap. |
+| `live_set_basemap` / `live_set_renderer` | Switch the basemap or active map renderer. |
 | `live_add_geojson` / `live_add_marker` / `live_add_markers` / `live_remove_layer` | Add GeoJSON or point markers, or remove a layer. |
 | `live_get_layer_features` / `live_get_selected_features` / `live_get_drawn_features` / `live_identify` | Read layer, selected, or sketched GeoJSON features, or query rendered features at `(lng, lat)`. |
 | `live_set_identify` / `live_get_identify` / `live_set_control_visible` | Toggle click-to-identify or show/hide a built-in map control or panel. |
-| `live_set_visibility` / `live_set_opacity` / `live_set_style` | Change a layer. |
+| `live_set_visibility` / `live_set_opacity` / `live_set_style` / `live_set_filter` / `live_set_labels` | Change a layer's visibility, opacity, style, attribute filter, or labels. |
 | `live_list_algorithms` / `live_run_algorithm` | List or run client-side processing algorithms on the open map. |
 | `live_list_whitebox_tools` / `live_run_whitebox_tool` | List or run bundled Whitebox/WASM tools on the open map. |
 | `live_run_model_builder` | Execute a serialized Model Builder graph on the open map. |
@@ -536,8 +545,9 @@ its name:
 
 The internal app-only preview tools (`visibility: ["app"]`) follow the same
 convention for the project file: `get_map_preview` opens an in-memory preview
-session without modifying the project (`read`), while `approve_map_origin`
-records user-confirmed origin consent for that preview session (`update`).
+session without modifying the project (`read`), `approve_map_origin`
+records user-confirmed origin consent for that preview session (`update`), and
+`close_map_preview` tears down an open preview session (`update`).
 
 The idempotent column errs on the side of "no". Several destructive tools take
 a name, a title, or an index, so the same call again can remove the next match.
