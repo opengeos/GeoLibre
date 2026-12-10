@@ -262,10 +262,11 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
       event.preventDefault();
       const direct = registry ? crsRecordFor(registry, query) : undefined;
       const highlighted = records[safeActive];
-      // A complete id the field refuses must not fall through to a fuzzy row.
-      if (direct && !crsFieldAccepts(direct, constraint)) return;
+      // A complete id the list does not show (the field refuses it, or a filter hides it)
+      // must not fall through to a neighbouring row.
+      if (direct && !records.some((record) => record.id === direct.id)) return;
       // A complete code applies straight away, the way the field's own box would, unless
-      // the user moved the highlight to another row or the filters hide that system.
+      // the user moved the highlight to another row.
       if (direct && highlighted?.id === direct.id) apply(direct);
       else activate(highlighted);
     }

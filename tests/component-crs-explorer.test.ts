@@ -200,6 +200,20 @@ describe("CrsExplorerDialog", () => {
     );
   });
 
+  it("does nothing on Enter for a typed code that a filter hides", () => {
+    localStorage.setItem("geolibre.crs.favorites", JSON.stringify(["EPSG:31160"]));
+    const withPrefixHit: CrsRegistryDocument = {
+      ...doc,
+      crs: [...doc.crs, [0, 31160, 1, 0, 0, "Synthetic prefix hit"] as const],
+    };
+    const { chosen } = renderDialog({ registry: buildCrsRegistry(withPrefixHit) });
+    fireEvent.click(screen.getByRole("button", { name: "Favorites", pressed: false }));
+    type("3116");
+    fireEvent.keyDown(search(), { key: "Enter" });
+    fireEvent.keyDown(search(), { key: "Enter" });
+    assert.equal(chosen.length, 0);
+  });
+
   it("ignores Enter that confirms an input-method candidate", () => {
     const { chosen } = renderDialog();
     type("esri:102100");
