@@ -96,6 +96,13 @@ def log_project_activity(
         )
 
 
+def clear_share_settings(project: Project) -> None:
+    """Reset public/unlisted link-share settings when a project leaves link visibility."""
+    project.share_password_hash = None
+    project.share_expires_at = None
+    project.share_role = "edit"
+
+
 def demote_disallowed_public_projects(
     session: Session, organization: Organization, actor_id: str
 ) -> None:
@@ -123,9 +130,7 @@ def demote_disallowed_public_projects(
         if role == "administrator" or (policy == "publishers" and role == "publisher"):
             continue
         project.visibility = "organization"
-        project.share_password_hash = None
-        project.share_expires_at = None
-        project.share_role = "edit"
+        clear_share_settings(project)
         project.updated_at = now()
         log_project_activity(
             session,

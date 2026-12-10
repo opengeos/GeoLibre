@@ -75,6 +75,7 @@ from geolibre_server_api.policy import (
     password_policy_error,
     record_failed_login,
     record_successful_login,
+    require_recent_auth,
 )
 from geolibre_server_api.proxy_identity import proxy_identity
 
@@ -98,6 +99,7 @@ DEFAULT_ACCESS_TTL_SECONDS = 600
 MANAGEMENT_TTL_SECONDS = 300
 DEFAULT_REFRESH_TTL_SECONDS = 2592000  # 30 days; rotation never extends it.
 INTERACTION_TTL_SECONDS = 600
+ACCOUNT_EMAIL_REAUTH_MAX_AGE_SECONDS = 900
 MAX_FORM_BYTES = 16 * 1024
 MAX_PENDING_PER_BINDING = 5
 
@@ -1501,15 +1503,30 @@ def build_identity_router() -> APIRouter:
     def patch_account(
         body: AccountPatch,
         response: Response,
+        request: Request,
         principal: AuthPrincipal = Depends(require_scope("write:projects")),
         session: Session = Depends(get_session),
     ):
         """Change the account's email address (``null`` clears it).
 
-        The email decides which email-addressed invitations the account may
-        accept, so changing it is a write and needs write:projects, the only
-        write scope a token can hold.
+        Changing or clearing the email affects email-addressed invitations and
+        password reset delivery, so it requires write:projects and recent
+        authentication, clears prior email verification, and invalidates
+        outstanding verification and password-reset tokens.
         """
+        from geolibre_server_api.account_lifecycle import (
+            AccountEmailVerification,
+            AccountLifecycleToken,
+            record_audit_event,
+        )
+
+        now_ts = get_clock(request)()
+        require_recent_auth(
+            session,
+            principal,
+            now_ts,
+            max_age_seconds=ACCOUNT_EMAIL_REAUTH_MAX_AGE_SECONDS,
+        )
         email = normalize_email(body.email)
         account = session.get(Account, principal.account.id)
         assert account is not None
@@ -1517,7 +1534,34 @@ def build_identity_router() -> APIRouter:
             select(Account.id).where(Account.email == email, Account.id != account.id)
         ):
             raise HTTPException(409, "email already exists")
+        previous_email = account.email.strip().lower() if account.email else None
+        email_changed = email != previous_email
         account.email = email
+        if email_changed or email is None:
+            session.execute(
+                delete(AccountEmailVerification).where(
+                    AccountEmailVerification.account_id == account.id
+                )
+            )
+        if email_changed:
+            session.execute(
+                update(AccountLifecycleToken)
+                .where(
+                    AccountLifecycleToken.account_id == account.id,
+                    AccountLifecycleToken.purpose.in_(("email_verify", "password_reset")),
+                    AccountLifecycleToken.consumed_at.is_(None),
+                )
+                .values(consumed_at=now_ts)
+            )
+            record_audit_event(
+                session,
+                timestamp=now_ts,
+                actor_account_id=account.id,
+                action="account.email.update",
+                resource_type="account",
+                resource_id=account.id,
+                detail={"cleared": email is None},
+            )
         try:
             session.commit()
         except IntegrityError:

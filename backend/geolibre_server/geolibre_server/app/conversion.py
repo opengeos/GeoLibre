@@ -17,6 +17,18 @@ from pydantic import BaseModel
 
 from geolibre_server.workers import ERROR_MARKER, RESULT_MARKER, load_worker_source
 
+from .fs_sandbox import (
+    ALLOWED_ROOTS as _SANDBOX_ALLOWED_ROOTS,
+)
+from .fs_sandbox import (
+    is_within_roots as _sandbox_is_within_roots,
+)
+from .fs_sandbox import (
+    validate_input_path as _sandbox_validate_input_path,
+)
+from .fs_sandbox import (
+    validate_paths as _sandbox_validate_paths,
+)
 from .job_manager import JobManager
 from .runtime import (
     RUNTIME_SETUP_TIMEOUT_SECS,
@@ -129,17 +141,9 @@ except SystemExit as exc:
     raise SystemExit(1) from None
 """.replace("{marker}", _ERROR_MARKER)
 
-# Optional allowlist of directories that conversion inputs/outputs must live
-# under, set via GEOLIBRE_CONVERSION_ROOTS (os.pathsep-separated). Unset means
-# no restriction (the default for the desktop app, where paths are the user's
-# own filesystem). The bundled Docker image sets this so the sidecar — which is
-# reachable same-origin through the nginx proxy — cannot read or overwrite
-# arbitrary container paths.
-_CONVERSION_ROOTS = [
-    str(Path(root).expanduser().resolve())
-    for root in os.environ.get("GEOLIBRE_CONVERSION_ROOTS", "").split(os.pathsep)
-    if root.strip()
-]
+# Backwards-compatible alias for the centralized sandbox root list; tests may
+# monkeypatch ``conversion._CONVERSION_ROOTS`` and ``fs_sandbox`` honors it.
+_CONVERSION_ROOTS = _SANDBOX_ALLOWED_ROOTS
 
 MAX_RETAINED_JOBS = 100
 # Concurrent pending/running conversion (and raster) jobs. Finished jobs are
@@ -375,90 +379,18 @@ def _runtime_python() -> str:
 
 
 def _is_within_roots(path: Path) -> bool:
-    """Return whether a resolved path lives under an allowlisted root.
-
-    Uses ``Path.is_relative_to`` so filesystem roots (``/``, a Windows drive)
-    work — naive ``startswith(root + sep)`` would produce ``//`` and reject
-    valid descendants. When a per-tenant workspace root is configured via
-    ``GEOLIBRE_TENANT_WORKSPACES_ROOT``, the path must also reside inside the
-    calling tenant's subdirectory.
-    """
-    from .tenant import is_tenant_workspaces_configured, tenant_workspace_root
-
-    try:
-        resolved = path.resolve()
-    except (OSError, ValueError, RuntimeError):
-        return False
-    tenant_root = tenant_workspace_root()
-    if is_tenant_workspaces_configured():
-        # Fail closed: when per-tenant workspace confinement is configured,
-        # tenant-less requests must not fall back to shared conversion roots.
-        if tenant_root is None:
-            return False
-        if not (resolved == tenant_root or resolved.is_relative_to(tenant_root)):
-            return False
-    if not _CONVERSION_ROOTS:
-        return True
-    return any(
-        resolved == Path(root) or resolved.is_relative_to(root) for root in _CONVERSION_ROOTS
-    )
+    """Return whether a resolved path lives under an allowlisted root."""
+    return _sandbox_is_within_roots(path)
 
 
 def _validate_input_path(input_path: str) -> str:
-    """Validate a conversion input path and return it resolved.
-
-    Accepts a regular file or an Esri File Geodatabase, which is a directory
-    with a ``.gdb`` suffix rather than a single file. Other directories are
-    rejected — no other supported input format is directory-based.
-    """
-    if not input_path.strip():
-        raise HTTPException(status_code=400, detail="input_path is required")
-    source = Path(input_path).expanduser()
-    # When an allowlist is configured, confine reads to those roots so a
-    # same-origin caller cannot probe arbitrary files. Checked BEFORE the
-    # existence test so out-of-root paths always get the same 403 — a 400/403
-    # split would otherwise leak whether a path outside the sandbox exists.
-    if not _is_within_roots(source):
-        raise HTTPException(
-            status_code=403,
-            detail="Path is outside the allowed conversion directories",
-        )
-    is_gdb_directory = source.is_dir() and source.suffix.lower() == ".gdb"
-    if not source.is_file() and not is_gdb_directory:
-        raise HTTPException(status_code=400, detail=f"Input file not found: {input_path}")
-    return str(source.resolve())
+    """Validate a conversion input path and return it resolved."""
+    return _sandbox_validate_input_path(input_path)
 
 
 def _validate_paths(input_path: str, output_path: str) -> tuple[str, str]:
     """Validate conversion input/output paths and return them normalized."""
-    resolved_input = _validate_input_path(input_path)
-    source = Path(resolved_input)
-    if not output_path.strip():
-        raise HTTPException(status_code=400, detail="output_path is required")
-    target = Path(output_path).expanduser()
-    # The input was already confined by _validate_input_path; the output (and
-    # the failure-cleanup unlink) must live under the same allowlisted roots.
-    # Checked BEFORE the existence test for the same reason as the input: a
-    # 400/403 split would leak whether a directory outside the sandbox exists.
-    if not _is_within_roots(target):
-        raise HTTPException(
-            status_code=403,
-            detail="Path is outside the allowed conversion directories",
-        )
-    if not target.parent.is_dir():
-        raise HTTPException(
-            status_code=400,
-            detail=f"Output folder does not exist: {target.parent}",
-        )
-    # Reading from and writing to the same file would truncate the input.
-    if source.resolve() == target.resolve():
-        raise HTTPException(
-            status_code=400,
-            detail="input_path and output_path must be different files",
-        )
-    # Return canonical paths so the subprocess and the failure-cleanup unlink
-    # operate on the same resolved paths the allowlist check approved.
-    return str(source.resolve()), str(target.resolve())
+    return _sandbox_validate_paths(input_path, output_path)
 
 
 def _job_update(job_id: str, **patch: Any) -> None:

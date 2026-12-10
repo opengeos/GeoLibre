@@ -182,16 +182,21 @@ def test_organization_and_group_routes_follow_project_scopes(client):
     assert client.get("/api/organizations/mine", headers=auth(reader)).status_code == 200
     assert client.get(f"/api/groups/{group_id}/members", headers=auth(reader)).status_code == 200
     assert client.get("/api/projects?shared_with_me=true", headers=auth(reader)).status_code == 200
-    for method, path, body in [
-        ("post", "/api/organizations", {"slug": "another-org", "name": "Another"}),
-        ("post", "/api/groups", {"name": "Another group"}),
-        ("patch", f"/api/organizations/{org_id}", {"name": "Renamed"}),
-        ("patch", f"/api/groups/{group_id}", {"name": "Renamed"}),
-        ("patch", "/api/account", {"email": "ada@example.org"}),
+    for method, path, body, expected_scope in [
+        (
+            "post",
+            "/api/organizations",
+            {"slug": "another-org", "name": "Another"},
+            "write:projects",
+        ),
+        ("post", "/api/groups", {"name": "Another group"}, "write:projects"),
+        ("patch", f"/api/organizations/{org_id}", {"name": "Renamed"}, "admin:org"),
+        ("patch", f"/api/groups/{group_id}", {"name": "Renamed"}, "write:projects"),
+        ("patch", "/api/account", {"email": "ada@example.org"}, "write:projects"),
     ]:
         response = client.request(method, path, headers=auth(reader), json=body)
         assert response.status_code == 403, (method, path)
-        assert response.json() == {"error": "insufficient_scope", "requiredScope": "write:projects"}
+        assert response.json() == {"error": "insufficient_scope", "requiredScope": expected_scope}
 
     # A write-only token can mutate but cannot read membership listings.
     assert (

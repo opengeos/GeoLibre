@@ -35,6 +35,8 @@ from geolibre_server_api.account_lifecycle import (
     ProjectVersionUsage,
     build_lifecycle_router,
     enforce_storage_quota,
+    has_verified_email,
+    project_storage_bytes,
     record_audit_event,
 )
 from geolibre_server_api.auth import (
@@ -51,6 +53,7 @@ from geolibre_server_api.auth import (
     optional_principal,
     password_hash,
     password_matches,
+    require_any_scope,
     require_scope,
     token_digest,
 )
@@ -132,7 +135,11 @@ from geolibre_server_api.project_models import (
     ProjectTransfer,
     Version,
 )
-from geolibre_server_api.projects import demote_disallowed_public_projects, log_project_activity
+from geolibre_server_api.projects import (
+    clear_share_settings,
+    demote_disallowed_public_projects,
+    log_project_activity,
+)
 from geolibre_server_api.proxy_identity import client_ip, load_trusted_proxy_config
 from geolibre_server_api.schemas import (
     DELETE_PROTECTED as DELETE_PROTECTED,
@@ -933,16 +940,16 @@ def create_app(
         return session.scalar(select(Account).where(func.lower(Account.email) == email))
 
     def invitation_belongs_to(
-        invitation: OrganizationInvitation | GroupInvitation, account: Account
+        session: Session,
+        invitation: OrganizationInvitation | GroupInvitation,
+        account: Account,
     ) -> bool:
-        return bool(
-            (invitation.username and invitation.username == account.username)
-            or (
-                invitation.email
-                and account.email
-                and invitation.email == account.email.strip().lower()
-            )
-        )
+        if invitation.username:
+            return invitation.username == account.username
+        if invitation.email and account.email:
+            normalized = account.email.strip().lower()
+            return invitation.email == normalized and has_verified_email(session, account)
+        return False
 
     def invitation_json(
         invitation: OrganizationInvitation | GroupInvitation,
@@ -1365,6 +1372,8 @@ def create_app(
             # An organization-only project has no organization any more.
             project.visibility = "private"
         if project.visibility != before:
+            if project.visibility not in {"public", "unlisted"}:
+                clear_share_settings(project)
             log_project_activity(
                 session,
                 project.id,
@@ -1541,7 +1550,7 @@ def create_app(
         organization_id: str,
         body: OrganizationSettingsPatch,
         request: Request,
-        principal: AuthPrincipal = Depends(require_scope("write:projects")),
+        principal: AuthPrincipal = Depends(require_any_scope("admin:org", "write:projects")),
         session: Session = Depends(get_session),
     ):
         account = principal.account
@@ -1563,6 +1572,16 @@ def create_app(
             organization.categories_json = json.dumps(updates["categories"])
         if updates.get("public_sharing_policy") in {"no", "publishers"}:
             demote_disallowed_public_projects(session, organization, account.id)
+        record_audit_event(
+            session,
+            timestamp=clock_fn(),
+            actor_account_id=account.id,
+            organization_id=organization.id,
+            action="org.settings.update",
+            resource_type="organization",
+            resource_id=organization.id,
+            detail={"fields": sorted(updates.keys())},
+        )
         session.commit()
         return {"organization": organization_json(organization, "administrator")}
 
@@ -1570,7 +1589,7 @@ def create_app(
     def delete_organization(
         organization_id: str,
         request: Request,
-        principal: AuthPrincipal = Depends(require_scope("write:projects")),
+        principal: AuthPrincipal = Depends(require_any_scope("admin:org", "write:projects")),
         session: Session = Depends(get_session),
     ):
         """Delete an organization with its projects, groups, members, and invitations."""
@@ -1598,6 +1617,16 @@ def create_app(
         )
         session.execute(
             delete(OrganizationMember).where(OrganizationMember.organization_id == organization.id)
+        )
+        record_audit_event(
+            session,
+            timestamp=clock_fn(),
+            actor_account_id=principal.account.id,
+            organization_id=organization.id,
+            action="org.delete",
+            resource_type="organization",
+            resource_id=organization.id,
+            detail={"slug": organization.slug, "projectCount": len(project_ids)},
         )
         session.delete(organization)
         session.commit()
@@ -1632,7 +1661,7 @@ def create_app(
         organization_id: str,
         body: OrganizationMemberChange,
         request: Request,
-        principal: AuthPrincipal = Depends(require_scope("write:projects")),
+        principal: AuthPrincipal = Depends(require_any_scope("admin:org", "write:projects")),
         session: Session = Depends(get_session),
     ):
         account = principal.account
@@ -1641,6 +1670,7 @@ def create_app(
         if target is None:
             raise HTTPException(404, "user not found")
         member = session.get(OrganizationMember, (organization_id, target.id))
+        previous_role = member.role if member is not None else None
         if member is None:
             member = OrganizationMember(
                 organization_id=organization_id,
@@ -1674,6 +1704,20 @@ def create_app(
         assert organization is not None
         # A lowered role may no longer publish what the member made public.
         demote_disallowed_public_projects(session, organization, account.id)
+        record_audit_event(
+            session,
+            timestamp=clock_fn(),
+            actor_account_id=account.id,
+            organization_id=organization_id,
+            action="org.member.upsert" if previous_role is None else "org.member.role_update",
+            resource_type="organization_member",
+            resource_id=target.id,
+            detail={
+                "username": target.username,
+                "role": body.role,
+                "previousRole": previous_role,
+            },
+        )
         session.commit()
         member.account = target
         return {"member": member_json(member)}
@@ -1683,7 +1727,7 @@ def create_app(
         organization_id: str,
         username: str,
         request: Request,
-        principal: AuthPrincipal = Depends(require_scope("write:projects")),
+        principal: AuthPrincipal = Depends(require_any_scope("admin:org", "write:projects")),
         session: Session = Depends(get_session),
     ):
         account = principal.account
@@ -1700,6 +1744,7 @@ def create_app(
         if is_last_active_admin(session, organization_id, target.id):
             raise HTTPException(409, "organization must have an administrator")
         require_not_break_glass(session, organization_id, target.id)
+        removed_role = member.role
         session.delete(member)
         detach_from_organization_groups(session, organization_id, target, account)
         organization = session.get(Organization, organization_id)
@@ -1708,6 +1753,16 @@ def create_app(
         # A former member can no longer publish, so their public projects fall
         # back to organization visibility under a restrictive policy.
         demote_disallowed_public_projects(session, organization, account.id)
+        record_audit_event(
+            session,
+            timestamp=clock_fn(),
+            actor_account_id=account.id,
+            organization_id=organization_id,
+            action="org.member.leave" if username == "me" else "org.member.remove",
+            resource_type="organization_member",
+            resource_id=target.id,
+            detail={"username": target.username, "role": removed_role},
+        )
         session.commit()
 
     @app.post("/api/organizations/{organization_id}/invitations", status_code=201)
@@ -1715,7 +1770,7 @@ def create_app(
         organization_id: str,
         body: OrganizationInvitationCreate,
         request: Request,
-        principal: AuthPrincipal = Depends(require_scope("write:projects")),
+        principal: AuthPrincipal = Depends(require_any_scope("admin:org", "write:projects")),
         session: Session = Depends(get_session),
     ):
         account = principal.account
@@ -1752,6 +1807,16 @@ def create_app(
             created_at=now(),
         )
         session.add(invitation)
+        record_audit_event(
+            session,
+            timestamp=clock_fn(),
+            actor_account_id=account.id,
+            organization_id=organization_id,
+            action="org.invitation.create",
+            resource_type="organization_invitation",
+            resource_id=invitation.id,
+            detail={"role": body.role, "targetType": "username" if username else "email"},
+        )
         session.commit()
         return {"invitation": invitation_json(invitation, raw_token)}
 
@@ -1760,7 +1825,7 @@ def create_app(
         organization_id: str,
         response: Response,
         request: Request,
-        principal: AuthPrincipal = Depends(require_scope("read:projects")),
+        principal: AuthPrincipal = Depends(require_any_scope("admin:org", "read:projects")),
         session: Session = Depends(get_session),
     ):
         require_organization_admin(session, organization_id, principal, request, mutation=False)
@@ -1780,7 +1845,7 @@ def create_app(
         organization_id: str,
         invitation_id: str,
         request: Request,
-        principal: AuthPrincipal = Depends(require_scope("write:projects")),
+        principal: AuthPrincipal = Depends(require_any_scope("admin:org", "write:projects")),
         session: Session = Depends(get_session),
     ):
         require_organization_admin(session, organization_id, principal, request, mutation=True)
@@ -1793,6 +1858,15 @@ def create_app(
             raise HTTPException(404, "invitation not found")
         invitation.status = "revoked"
         invitation.revoked_at = now()
+        record_audit_event(
+            session,
+            timestamp=clock_fn(),
+            actor_account_id=principal.account.id,
+            organization_id=organization_id,
+            action="org.invitation.revoke",
+            resource_type="organization_invitation",
+            resource_id=invitation.id,
+        )
         session.commit()
 
     @app.post("/api/organizations/invitations/{token}/accept", status_code=204)
@@ -1810,7 +1884,7 @@ def create_app(
         )
         if invitation is None:
             raise HTTPException(404, "invitation not found")
-        if not invitation_belongs_to(invitation, account):
+        if not invitation_belongs_to(session, invitation, account):
             raise HTTPException(403, "invitation belongs to another user")
         if session.get(OrganizationMember, (invitation.organization_id, account.id)):
             raise HTTPException(409, "user is already an organization member")
@@ -2205,7 +2279,7 @@ def create_app(
         )
         if invitation is None:
             raise HTTPException(404, "invitation not found")
-        if not invitation_belongs_to(invitation, account):
+        if not invitation_belongs_to(session, invitation, account):
             raise HTTPException(403, "invitation belongs to another user")
         require_group_organization_member(
             session, require_group(session, invitation.group_id), account.id
@@ -2618,9 +2692,7 @@ def create_app(
             # silently remove it, so it stays managed through project settings.
             raise HTTPException(404, "share not found")
         project.visibility = "private"
-        project.share_role = "edit"
-        project.share_expires_at = None
-        project.share_password_hash = None
+        clear_share_settings(project)
         project.updated_at = now()
         record_audit_event(
             session,
@@ -2812,6 +2884,7 @@ def create_app(
     def patch_project(
         project_id: str,
         body: ProjectPatch,
+        request: Request,
         principal: AuthPrincipal = Depends(require_scope("write:projects")),
         session: Session = Depends(get_session),
     ):
@@ -2841,6 +2914,49 @@ def create_app(
             final_organization_id,
             group_ids_to_validate or [],
         )
+        new_owner_id: str | None = None
+        if organization_changes:
+            # The organization owns its projects: only its administrator may move
+            # one out, honoring the source organization's IP allowlist and
+            # re-authentication policy.
+            if project.organization_id:
+                require_organization_admin(
+                    session, project.organization_id, principal, request, mutation=True
+                )
+            # A project leaving an organization returns to its creator, not to
+            # whichever administrator moved it.
+            new_owner_id = (
+                (project.created_by_id or account.id) if project.organization_id else account.id
+            )
+            # Lock the destination owner/org BEFORE locking the project row so
+            # lock ordering stays consistent with update_content / create_project.
+            if final_organization_id is not None:
+                session.get(Organization, final_organization_id, with_for_update=True)
+            else:
+                session.get(Account, new_owner_id, with_for_update=True)
+            project = owned(
+                session,
+                session.scalar(
+                    select(Project)
+                    .where(Project.id == project_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                ),
+                principal,
+            )
+            if final_organization_id != project.organization_id:
+                if project.organization_id:
+                    require_organization_admin(
+                        session, project.organization_id, principal, request, mutation=True
+                    )
+                enforce_storage_quota(
+                    session,
+                    account_id=new_owner_id,
+                    organization_id=final_organization_id,
+                    incoming_bytes=project_storage_bytes(session, project.id),
+                    user_quota_bytes=resolved_user_quota,
+                    org_quota_bytes=resolved_org_quota,
+                )
         if "title" in updates:
             if not updates["title"] or not updates["title"].strip():
                 raise HTTPException(422, "title must not be empty")
@@ -2859,26 +2975,9 @@ def create_app(
                 ensure_scope(principal, "share:public")
             project.visibility = updates["visibility"]
             if updates["visibility"] not in {"public", "unlisted"}:
-                project.share_password_hash = None
-                project.share_expires_at = None
-                project.share_role = "edit"
+                clear_share_settings(project)
         if "organization_id" in updates and updates["organization_id"] != project.organization_id:
-            # The organization owns its projects: only its administrator may move
-            # one out, so a creator cannot take team work (or dodge the public
-            # sharing policy) by re-parenting it.
-            if (
-                project.organization_id
-                and organization_role(session, project.organization_id, account.id)
-                != "administrator"
-            ):
-                raise HTTPException(
-                    403, "organization administrator permission required to move a project"
-                )
-            # A project leaving an organization returns to its creator, not to
-            # whichever administrator moved it.
-            new_owner_id = (
-                (project.created_by_id or account.id) if project.organization_id else account.id
-            )
+            assert new_owner_id is not None
             project.slug = unique_slug(
                 session, new_owner_id, project.slug, updates["organization_id"]
             )
@@ -3067,29 +3166,47 @@ def create_app(
         applied immediately: the initiator already administers the recipient.
         """
         account = principal.account
-        # Serialize offers and immediate organization moves on the same project.
-        project = owned(
-            session,
-            session.scalar(select(Project).where(Project.id == project_id).with_for_update()),
-            principal,
-        )
-        if not can_transfer_project(session, project, account):
+        project = owned(session, session.get(Project, project_id), principal)
+        if project.organization_id is not None:
+            require_organization_admin(
+                session, project.organization_id, principal, request, mutation=True
+            )
+        elif project.owner_id != account.id:
             raise HTTPException(
                 403, "organization administrator permission required to move a project"
             )
         if (body.username is None) == (body.organization_id is None):
             raise HTTPException(422, "provide exactly one of username or organizationId")
-        if session.scalar(
-            select(ProjectTransfer.id).where(
-                ProjectTransfer.project_id == project.id,
-                ProjectTransfer.status == "pending",
-            )
-        ):
-            raise HTTPException(409, TRANSFER_PENDING)
-        slug = slugify(body.slug) if body.slug else project.slug
         timestamp = now()
 
         if body.username is not None:
+            # Serialize offers and immediate organization moves on the same project.
+            project = owned(
+                session,
+                session.scalar(
+                    select(Project)
+                    .where(Project.id == project_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                ),
+                principal,
+            )
+            if project.organization_id is not None:
+                require_organization_admin(
+                    session, project.organization_id, principal, request, mutation=True
+                )
+            elif project.owner_id != account.id:
+                raise HTTPException(
+                    403, "organization administrator permission required to move a project"
+                )
+            if session.scalar(
+                select(ProjectTransfer.id).where(
+                    ProjectTransfer.project_id == project.id,
+                    ProjectTransfer.status == "pending",
+                )
+            ):
+                raise HTTPException(409, TRANSFER_PENDING)
+            slug = slugify(body.slug) if body.slug else project.slug
             target = session.scalar(
                 select(Account).where(Account.username == body.username.strip().lower())
             )
@@ -3129,10 +3246,47 @@ def create_app(
         organization = require_organization_admin(
             session, body.organization_id, principal, request, mutation=True
         )
+        # Lock destination organization BEFORE locking the project row so lock
+        # ordering stays consistent with update_content / create_project.
+        session.get(Organization, organization.id, with_for_update=True)
+        project = owned(
+            session,
+            session.scalar(
+                select(Project)
+                .where(Project.id == project_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ),
+            principal,
+        )
+        if project.organization_id is not None:
+            require_organization_admin(
+                session, project.organization_id, principal, request, mutation=True
+            )
+        elif project.owner_id != account.id:
+            raise HTTPException(
+                403, "organization administrator permission required to move a project"
+            )
+        if session.scalar(
+            select(ProjectTransfer.id).where(
+                ProjectTransfer.project_id == project.id,
+                ProjectTransfer.status == "pending",
+            )
+        ):
+            raise HTTPException(409, TRANSFER_PENDING)
+        slug = slugify(body.slug) if body.slug else project.slug
         if project.organization_id == organization.id:
             raise HTTPException(422, "project already belongs to that owner")
         if path_reserved(session, None, organization.id, slug, project.id):
             raise HTTPException(409, TRANSFER_SLUG_CONFLICT)
+        enforce_storage_quota(
+            session,
+            account_id=account.id,
+            organization_id=organization.id,
+            incoming_bytes=project_storage_bytes(session, project.id),
+            user_quota_bytes=resolved_user_quota,
+            org_quota_bytes=resolved_org_quota,
+        )
         apply_transfer(
             session,
             project,
@@ -3249,6 +3403,9 @@ def create_app(
         )
         if transfer is None:
             raise HTTPException(404, "transfer not found")
+        # Lock destination account BEFORE locking the project row so lock
+        # ordering stays consistent with update_content / create_project.
+        session.get(Account, account.id, with_for_update=True)
         # Lock the same project row as transfer creation before rechecking
         # authority; a concurrent organization move cannot overtake acceptance.
         project = session.scalar(
@@ -3268,6 +3425,14 @@ def create_app(
         slug = slugify(body.slug) if body and body.slug else transfer.slug
         if path_reserved(session, account.id, None, slug, project.id):
             raise HTTPException(409, TRANSFER_SLUG_CONFLICT)
+        enforce_storage_quota(
+            session,
+            account_id=account.id,
+            organization_id=None,
+            incoming_bytes=project_storage_bytes(session, project.id),
+            user_quota_bytes=resolved_user_quota,
+            org_quota_bytes=resolved_org_quota,
+        )
         if not resolve_pending_transfer(session, transfer.id, "accepted"):
             raise HTTPException(409, TRANSFER_INVALID)
         apply_transfer(

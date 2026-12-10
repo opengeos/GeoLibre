@@ -9,7 +9,7 @@ from geolibre_server_api.main import (
     create_app,
     postgresql_upgrade_statements,
 )
-from helpers import account, auth, create_project  # noqa: F401
+from helpers import account, auth, create_project, verify_email  # noqa: F401
 from sqlalchemy.exc import IntegrityError
 
 
@@ -851,6 +851,15 @@ def test_organization_invitations_by_username_and_email(client):
         ).status_code
         == 403
     )
+    # Bob has set the email on his account, but must verify it before accepting.
+    assert (
+        client.post(
+            f"/api/organizations/invitations/{email_token}/accept",
+            headers=auth(bob),
+        ).status_code
+        == 403
+    )
+    verify_email(client, bob)
     assert (
         client.post(
             f"/api/organizations/invitations/{email_token}/accept",

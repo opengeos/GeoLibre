@@ -56,8 +56,6 @@ from geolibre_server_api.auth import (
     token_digest,
 )
 from geolibre_server_api.auth_models import Account, Base
-from geolibre_server_api.enterprise_models import OrganizationSecurityPolicy
-from geolibre_server_api.org_models import OrganizationMember
 from geolibre_server_api.policy import (
     effective_policy,
     ensure_account_security,
@@ -65,6 +63,7 @@ from geolibre_server_api.policy import (
     password_policy_error,
     record_failed_login,
     require_organization_admin,
+    require_recent_auth,
     revoke_account_credentials,
 )
 from geolibre_server_api.project_models import Project
@@ -217,6 +216,26 @@ def organization_storage_bytes(session: Session, organization_id: str) -> int:
         .where(Project.organization_id == organization_id)
     )
     return int(total or 0)
+
+
+def project_storage_bytes(session: Session, project_id: str) -> int:
+    total = session.scalar(
+        select(func.coalesce(func.sum(ProjectVersionUsage.size_bytes), 0)).where(
+            ProjectVersionUsage.project_id == project_id
+        )
+    )
+    return int(total or 0)
+
+
+def has_verified_email(session: Session, account: Account) -> bool:
+    """Return True when ``account`` has a non-empty email matching its verified record."""
+    if not account.email or not account.email.strip():
+        return False
+    normalized = account.email.strip().lower()
+    verification = session.get(AccountEmailVerification, account.id)
+    if verification is None or not verification.email:
+        return False
+    return verification.email.strip().lower() == normalized
 
 
 def backfill_project_version_usage(session: Session, object_storage: Any) -> int:
@@ -539,36 +558,7 @@ def _deliver_lifecycle_token(
 
 def _require_recent_mfa_auth(session: Session, principal: AuthPrincipal, now_ts: int) -> None:
     """Require a recently authenticated session before mutating TOTP MFA state."""
-    max_age = MFA_REAUTH_MAX_AGE_SECONDS
-    org_reauth = session.scalar(
-        select(func.min(OrganizationSecurityPolicy.admin_reauth_seconds))
-        .select_from(OrganizationMember)
-        .join(
-            OrganizationSecurityPolicy,
-            OrganizationSecurityPolicy.organization_id == OrganizationMember.organization_id,
-        )
-        .where(
-            OrganizationMember.account_id == principal.account.id,
-            OrganizationMember.role == "administrator",
-            OrganizationSecurityPolicy.admin_reauth_seconds.is_not(None),
-            OrganizationSecurityPolicy.admin_reauth_seconds > 0,
-        )
-    )
-    if org_reauth is not None:
-        max_age = min(max_age, int(org_reauth))
-    if (
-        principal.verified_authenticated_at is None
-        or now_ts - principal.verified_authenticated_at > max_age
-    ):
-        raise HTTPException(
-            401,
-            "reauthentication_required",
-            headers={
-                "WWW-Authenticate": (
-                    f'Bearer error="insufficient_user_authentication", max_age="{max_age}"'
-                )
-            },
-        )
+    require_recent_auth(session, principal, now_ts, max_age_seconds=MFA_REAUTH_MAX_AGE_SECONDS)
 
 
 def build_lifecycle_router() -> APIRouter:
@@ -634,7 +624,14 @@ def build_lifecycle_router() -> APIRouter:
         if row is None or row.consumed_at is not None or row.expires_at < now_ts:
             raise HTTPException(400, "invalid or expired verification token")
         account = session.get(Account, row.account_id)
-        if account is None or not account.email or account.email != row.target_email:
+        current_email = (account.email or "").strip().lower() if account is not None else ""
+        target_email = (row.target_email or "").strip().lower()
+        if (
+            account is None
+            or not current_email
+            or not target_email
+            or current_email != target_email
+        ):
             raise HTTPException(400, "verification token does not match current account email")
         updated = session.execute(
             update(AccountLifecycleToken)
@@ -648,11 +645,11 @@ def build_lifecycle_router() -> APIRouter:
         if existing is None:
             session.add(
                 AccountEmailVerification(
-                    account_id=account.id, email=account.email, verified_at=now_ts
+                    account_id=account.id, email=current_email, verified_at=now_ts
                 )
             )
         else:
-            existing.email = account.email
+            existing.email = current_email
             existing.verified_at = now_ts
         record_audit_event(
             session,
@@ -681,7 +678,9 @@ def build_lifecycle_router() -> APIRouter:
             account is not None
             and not is_deactivated(session, account.id)
             and account.password_hash.startswith("scrypt$")
+            and has_verified_email(session, account)
         ):
+            verified_email = account.email.strip().lower()
             expires_at = now_ts + PASSWORD_RESET_TTL_SECONDS
             raw_token = secrets.token_urlsafe(32)
             session.add(
@@ -690,7 +689,7 @@ def build_lifecycle_router() -> APIRouter:
                     account_id=account.id,
                     purpose="password_reset",
                     token_digest=token_digest(raw_token),
-                    target_email=account.email,
+                    target_email=verified_email,
                     created_at=now_ts,
                     expires_at=expires_at,
                 )
@@ -708,7 +707,7 @@ def build_lifecycle_router() -> APIRouter:
                 request,
                 purpose="password_reset",
                 account=account,
-                email=account.email,
+                email=verified_email,
                 raw_token=raw_token,
                 expires_at=expires_at,
             )
@@ -734,8 +733,14 @@ def build_lifecycle_router() -> APIRouter:
         if account is None or is_deactivated(session, account.id):
             raise HTTPException(400, "account is unavailable")
         current_email = (account.email or "").strip().lower()
-        if row.target_email and row.target_email.strip().lower() != current_email:
-            raise HTTPException(400, "password reset token does not match the current email")
+        target_email = (row.target_email or "").strip().lower()
+        if (
+            not current_email
+            or not target_email
+            or target_email != current_email
+            or not has_verified_email(session, account)
+        ):
+            raise HTTPException(400, "password reset token does not match a verified account email")
         error = password_policy_error(body.new_password, effective_policy(session, account.id))
         if error:
             raise HTTPException(422, error)

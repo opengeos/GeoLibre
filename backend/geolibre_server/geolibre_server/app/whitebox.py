@@ -23,6 +23,7 @@ from geolibre_server.vector_ops import MAX_FEATURES as MAX_LAYER_FEATURES
 from geolibre_server.workers import load_worker_source, worker_path
 
 from . import conversion
+from .fs_sandbox import is_sandbox_confined, is_within_roots, pinned_working_directory
 from .job_manager import JobManager
 from .runtime import (
     RUNTIME_CATALOG_TIMEOUT_SECS,
@@ -690,10 +691,10 @@ def _ensure_within_roots(path_value: str) -> None:
         HTTPException: 403 when a root allowlist is configured and the resolved
             path lies outside every allowlisted root.
     """
-    # _is_within_roots returns True when no allowlist is configured, so this is a
+    # is_within_roots returns True when no allowlist is configured, so this is a
     # no-op on desktop and only confines paths in the Docker/web build.
     try:
-        within_roots = conversion._is_within_roots(Path(path_value).expanduser())
+        within_roots = is_within_roots(Path(path_value).expanduser())
     except ValueError as error:
         # e.g. an embedded NUL byte makes Path.resolve() raise; reject with a 403
         # rather than letting it surface as an uncaught 500.
@@ -751,29 +752,8 @@ def _split_multi_paths(value: str) -> list[str]:
 
 
 def _pinned_working_directory(absolute_paths: list[str]) -> str:
-    """Choose the root to pin the non-batch subprocess cwd to.
-
-    Prefer the active tenant workspace when tenant confinement is configured,
-    otherwise the allowlisted root that already contains one of the run's
-    (validated) absolute path arguments, falling back to the first root.
-    """
-    from .tenant import is_tenant_workspaces_configured, tenant_workspace_root
-
-    if is_tenant_workspaces_configured():
-        tenant_root = tenant_workspace_root()
-        if tenant_root is None:
-            raise HTTPException(
-                status_code=403,
-                detail="Path is outside the allowed processing directories",
-            )
-        tenant_root.mkdir(parents=True, exist_ok=True)
-        return str(tenant_root)
-    for path in absolute_paths:
-        resolved = Path(path).expanduser().resolve()
-        for root in conversion._CONVERSION_ROOTS:
-            if resolved == Path(root) or resolved.is_relative_to(root):
-                return root
-    return conversion._CONVERSION_ROOTS[0]
+    """Choose the root to pin the non-batch subprocess cwd to."""
+    return pinned_working_directory(absolute_paths)
 
 
 def _prepare_arguments(
@@ -857,9 +837,7 @@ def _prepare_arguments(
     # generated so their `not working_directory` condition still holds. The root
     # is chosen from the run's absolute paths (so multi-root deployments resolve
     # relative paths under the right root), falling back to the first root.
-    from .tenant import is_tenant_workspaces_configured
-
-    roots_confined = bool(conversion._CONVERSION_ROOTS) or is_tenant_workspaces_configured()
+    roots_confined = is_sandbox_confined()
     if working_directory is None and roots_confined:
         working_directory = _pinned_working_directory(absolute_paths)
 
@@ -955,7 +933,7 @@ def _raster_output_paths(
             resolved = Path(resolved_str).resolve()
         except (OSError, RuntimeError, ValueError):
             continue
-        if resolved not in allowed_temps and not conversion._is_within_roots(resolved):
+        if resolved not in allowed_temps and not is_within_roots(resolved):
             continue
         if resolved.is_file():
             paths.append(str(resolved))
@@ -1303,16 +1281,16 @@ def whitebox_output(path: str):
         raise HTTPException(status_code=400, detail="Only JSON outputs can be read")
     if output_path not in _known_output_paths():
         raise HTTPException(status_code=403, detail="Path is not a known Whitebox output")
-    if conversion._CONVERSION_ROOTS:
+    if is_sandbox_confined():
         # Allow server-generated default outputs under the Whitebox temp dir as
-        # well as paths confined within GEOLIBRE_CONVERSION_ROOTS.
+        # well as paths confined within the active sandbox roots.
         default_temp_dir = Path(tempfile.gettempdir()) / "geolibre-whitebox"
         resolved_output = Path(output_path).resolve()
         in_default_tmp = (
             resolved_output == default_temp_dir.resolve()
             or resolved_output.is_relative_to(default_temp_dir.resolve())
         )
-        if not in_default_tmp and not conversion._is_within_roots(resolved_output):
+        if not in_default_tmp and not is_within_roots(resolved_output):
             raise HTTPException(
                 status_code=403, detail="Output path is outside the allowed directories"
             )

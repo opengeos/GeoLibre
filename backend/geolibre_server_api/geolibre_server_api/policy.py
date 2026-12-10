@@ -118,6 +118,46 @@ def require_organization_admin(
     return organization
 
 
+def require_recent_auth(
+    session: Session,
+    principal: AuthPrincipal,
+    now_ts: int,
+    *,
+    max_age_seconds: int,
+) -> None:
+    """Require a recently verified authentication before sensitive account mutations."""
+    max_age = max_age_seconds
+    org_reauth = session.scalar(
+        select(func.min(OrganizationSecurityPolicy.admin_reauth_seconds))
+        .select_from(OrganizationMember)
+        .join(
+            OrganizationSecurityPolicy,
+            OrganizationSecurityPolicy.organization_id == OrganizationMember.organization_id,
+        )
+        .where(
+            OrganizationMember.account_id == principal.account.id,
+            OrganizationMember.role == "administrator",
+            OrganizationSecurityPolicy.admin_reauth_seconds.is_not(None),
+            OrganizationSecurityPolicy.admin_reauth_seconds > 0,
+        )
+    )
+    if org_reauth is not None:
+        max_age = min(max_age, int(org_reauth))
+    if (
+        principal.verified_authenticated_at is None
+        or now_ts - principal.verified_authenticated_at > max_age
+    ):
+        raise HTTPException(
+            401,
+            "reauthentication_required",
+            headers={
+                "WWW-Authenticate": (
+                    f'Bearer error="insufficient_user_authentication", max_age="{max_age}"'
+                )
+            },
+        )
+
+
 def ensure_account_security(session: Session, account_id: str) -> AccountSecurity:
     """Get or lazily create the account's security row without committing."""
     existing = session.get(AccountSecurity, account_id)
