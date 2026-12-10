@@ -3592,6 +3592,7 @@
       "keychain": "Tokens and API keys you save in GeoLibre are stored in your system keychain.",
       "projectKeychainUnavailable": "Project credential storage in the system keychain is unavailable. New project keys stay in this session; saving a local project asks whether to keep them in the file or strip them.",
       "browser": "Tokens and API keys you save here are stored in this browser's local storage, where scripts running on this site can read them.",
+      "browserUnavailable": "Browser local storage could not be written. New credentials last only until this session closes.",
       "unavailable": "Your system keychain could not be used ({{error}}). New credentials last only until GeoLibre closes; previously saved credentials may remain in browser storage until migration succeeds."
     },
     "section": {
@@ -4045,6 +4046,7 @@
       "variablesCount_one": "{{count}} enabled runtime variable.",
       "variablesCount_other": "{{count}} enabled runtime variables.",
       "secretsWarning": "Values are saved in plain text in the project file. Values marked secret are removed when the project is shared or exported; other values are kept.",
+      "secretsWarningBrowser": "Values marked secret are kept in this browser's local storage, shared by every project in this browser that uses the same variable name; the project file keeps only the name. Scripts running on this site can read local storage. Other values are saved in the project file and are kept when the project is shared or exported.",
       "secretsWarningKeychain": "Values marked secret are kept in your system keychain, shared by every project on this computer that uses the same variable name; the project file keeps only the name. Other values are saved in the project file and are kept when the project is shared or exported.",
       "secretsWarningUnavailable": "Project credential storage in the system keychain is unavailable. Secret values stay available this session; saving a local project asks whether to keep them in the file or strip them. Other values are saved in the project file and kept when shared or exported.",
       "headerReferenceHint": "Use a variable in a layer's request headers as ${NAME}, e.g. Authorization: Bearer ${MY_TOKEN}.",
@@ -4083,6 +4085,7 @@
       "emailPlaceholder": "you@example.org",
       "emailHint": "Only used by Nominatim, which recommends providing it to help identify your application — sent only when provided.",
       "secretsWarning": "Keys are stored in plain text in the project file and may be exposed when the project is shared. They are also sent as query parameters, so they appear in geocoding request URLs visible in browser DevTools and any proxy logs.",
+      "secretsWarningBrowser": "Keys are kept in this browser's local storage and shared across sessions on this device, not saved in the project file. Scripts running on this site can read local storage, and keys are sent as query parameters, so they appear in geocoding request URLs visible in browser DevTools and any proxy logs.",
       "secretsWarningKeychain": "Keys are kept in your system keychain and shared by every project on this computer, not saved in the project file. They are sent as query parameters, so they appear in geocoding request URLs visible in browser DevTools and any proxy logs.",
       "secretsWarningUnavailable": "Project credential storage in the system keychain is unavailable. Saving a local project asks whether to keep API keys in the file or strip them; sharing and exporting strip them. Keys are sent in geocoding request URLs visible in browser DevTools and proxy logs.",
       "corsNote": "Google does not officially allow browser requests to its Geocoding API, so requests may be blocked unless served through a same-origin proxy.",
@@ -13312,6 +13315,11 @@
       "popupUnavailable": "Earth Engine popup authentication is unavailable.",
       "oauthUnavailable": "Earth Engine OAuth authentication is unavailable.",
       "timedOut": "Earth Engine sign-in timed out."
+    },
+    "maplibre-gl-basemap-control": {
+      "apiKeysStorageKeychain": "Keys entered here are saved in your system keychain, never in project files.",
+      "apiKeysStorageBrowser": "Keys entered here are saved in this browser's local storage, never in project files. Scripts running on this site can read local storage.",
+      "apiKeysStorageSessionOnly": "Credential storage is unavailable; keys entered here will last only until this session closes."
     },
     "maplibre-gl-geoagent": {
       "signIn": "Sign in",

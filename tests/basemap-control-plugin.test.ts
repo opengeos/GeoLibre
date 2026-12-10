@@ -270,6 +270,80 @@ describe("Basemap control API keys", () => {
     typeInto(getPanel(), "basemap-control-maptiler-key", "");
     assert.equal(saved.has("maptiler"), false);
   });
+
+  it("explains where saved basemap API keys live in the API keys view", () => {
+    const saved = new Map<string, string>();
+    const { app, getPanel } = appWithCredentials(saved);
+    plugin.activate(app);
+    getPanel().querySelector<HTMLElement>("[aria-label='API keys']")?.click();
+    assert.match(
+      getPanel().querySelector(".basemap-control-settings-storage-note")?.textContent ?? "",
+      /saved in this browser's local storage, never in project files/i,
+    );
+
+    plugin.deactivate?.(app);
+    app.credentials = { ...app.credentials!, location: () => "keychain" };
+    plugin.activate(app);
+    getPanel().querySelector<HTMLElement>("[aria-label='API keys']")?.click();
+    assert.match(
+      getPanel().querySelector(".basemap-control-settings-storage-note")?.textContent ?? "",
+      /saved in your system keychain, never in project files/i,
+    );
+  });
+
+  it("switches the storage note to session-only when credential persistence fails", () => {
+    const saved = new Map<string, string>();
+    const { app, getPanel } = appWithCredentials(saved);
+    app.credentials = {
+      ...app.credentials!,
+      set: () => false,
+    };
+    plugin.activate(app);
+    getPanel().querySelector<HTMLElement>("[aria-label='API keys']")?.click();
+    typeInto(getPanel(), "basemap-control-protomaps-key", "pm-temp");
+    assert.match(
+      getPanel().querySelector(".basemap-control-settings-storage-note")?.textContent ?? "",
+      /last only until this session closes/i,
+    );
+  });
+
+  it("keeps the API keys input element intact when typing triggers a runtime-env refresh", () => {
+    const saved = new Map<string, string>();
+    const { app, getPanel } = appWithCredentials(saved);
+    const prevEnv = (dom.window as unknown as { __GEOLIBRE_RUNTIME_ENV__?: Record<string, string> })
+      .__GEOLIBRE_RUNTIME_ENV__;
+    const origSet = app.credentials!.set;
+    app.credentials = {
+      ...app.credentials!,
+      set: (name, value) => {
+        const ok = origSet(name, value);
+        if (name === "protomaps") {
+          (
+            dom.window as unknown as { __GEOLIBRE_RUNTIME_ENV__?: Record<string, string> }
+          ).__GEOLIBRE_RUNTIME_ENV__ = { VITE_PROTOMAPS_API_KEY: value };
+          dom.window.dispatchEvent(new dom.window.Event("geolibre:runtime-env-change"));
+        }
+        return ok;
+      },
+    };
+    try {
+      plugin.activate(app);
+      getPanel().querySelector<HTMLElement>("[aria-label='API keys']")?.click();
+      const beforeInput = getPanel().querySelector<HTMLInputElement>(
+        ".basemap-control-protomaps-key input",
+      );
+      assert.ok(beforeInput);
+      typeInto(getPanel(), "basemap-control-protomaps-key", "pm-1");
+      const afterInput = getPanel().querySelector<HTMLInputElement>(
+        ".basemap-control-protomaps-key input",
+      );
+      assert.equal(afterInput, beforeInput);
+    } finally {
+      (
+        dom.window as unknown as { __GEOLIBRE_RUNTIME_ENV__?: Record<string, string> }
+      ).__GEOLIBRE_RUNTIME_ENV__ = prevEnv;
+    }
+  });
 });
 
 describe("Basemaps control with regional basemaps disabled", () => {

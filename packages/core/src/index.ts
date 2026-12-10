@@ -170,6 +170,7 @@ export {
   GEOCODING_PROVIDERS,
   getGeocoderConfig,
   resolveGeocoderConfig,
+  usesBuiltInGeocoderEndpoints,
   getGeocodingProvider,
   normalizeGeocodingProviderId,
   shouldThrottle,
@@ -305,6 +306,7 @@ export {
   redactCredentials,
   redactProjectCredentials,
   redactUrlCredentials,
+  urlHasCredentials,
   setRegistryPublishableSettings,
   type CredentialRedactionResult,
 } from "./credentials";

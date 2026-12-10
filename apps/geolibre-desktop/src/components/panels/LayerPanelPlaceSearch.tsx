@@ -35,6 +35,7 @@ import {
   Table2,
   X,
 } from "lucide-react";
+import { useResolvedGeocoderConfig } from "../../hooks/useResolvedGeocoderConfig";
 import { formatLatLon, parseLatLon } from "../../lib/coordinates";
 import { parseGridReference } from "../../lib/grid-reference";
 import { type H3CellMatch, parseH3Cell } from "../../lib/h3-search";
@@ -150,7 +151,7 @@ export function LayerPanelPlaceSearch({
   // longer be the one it made.
   const ownedSelection = useRef<OwnedSelection | null>(null);
 
-  const geocoderConfig = useMemo(() => resolveGeocoderConfig(geocodingPrefs), [geocodingPrefs]);
+  const geocoderConfig = useResolvedGeocoderConfig(geocodingPrefs);
   const activeLocator =
     geocoderConfig.providerId === "arcgis-locator" ? geocoderConfig.locator : undefined;
   const structuredFields = useMemo(

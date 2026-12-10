@@ -96,8 +96,9 @@ import {
 } from "../lib/project-serialization-limits";
 import {
   projectCredentialRollback,
-  projectCredentialsInKeychain,
+  projectCredentialsStoredLocally,
   rememberProjectCredentials,
+  rollbackProjectCredentials,
 } from "../lib/project-credentials";
 import { isReloadableLocalFileLayer } from "./project-file-actions/import-helpers";
 import {
@@ -1560,6 +1561,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
   const runSaveProject = async (options?: { saveAs?: boolean }): Promise<boolean> => {
     const credentials: SaveCredentials = {
       rollback: null,
+      writtenSecrets: null,
       written: false,
       stripped: false,
       keptPlaintext: false,
@@ -1572,7 +1574,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       if (
         credentials.rollback &&
         (!credentials.written || (!credentials.stripped && credentials.keptPlaintext)) &&
-        !(await rememberProjectCredentials(credentials.rollback))
+        !(await rollbackProjectCredentials(credentials.rollback, credentials.writtenSecrets ?? {}))
       ) {
         console.error("[GeoLibre] Could not restore stored project credentials", {
           accounts: Object.keys(credentials.rollback),
@@ -1625,15 +1627,18 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       undefined,
       layersForSave.layers,
     );
-    // Desktop: geocoding keys and uniquely named secret environment variables
-    // move to the OS keychain. Ambiguous rows and
-    // failed keychain writes fall through to the keep/strip prompt below, so
-    // the user neither writes plaintext silently nor loses the value.
+    // Move geocoding keys and uniquely named secret environment variables to
+    // local credential storage (OS keychain on Tauri, localStorage on the web).
+    // Ambiguous rows and failed writes fall through to the keep/strip prompt
+    // below, so the user neither writes plaintext silently nor loses the value.
     let projectForSave = project;
-    if (projectCredentialsInKeychain()) {
+    if (projectCredentialsStoredLocally()) {
       const split = splitProjectCredentials(project);
       const rollback = projectCredentialRollback(split.secrets);
-      if (Object.keys(rollback).length > 0) credentials.rollback = rollback;
+      if (Object.keys(rollback).length > 0) {
+        credentials.rollback = rollback;
+        credentials.writtenSecrets = split.secrets;
+      }
       if (await rememberProjectCredentials(split.secrets)) {
         projectForSave = split.project;
         credentials.stripped = true;

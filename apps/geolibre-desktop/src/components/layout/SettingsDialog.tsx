@@ -1,7 +1,10 @@
 import {
-  overlayStoredPreferenceCredentials,
   changedPreferenceCredentials,
+  geocodingApiKeyAccount,
+  normalizeGeocodingProviderId,
+  overlayStoredPreferenceCredentials,
   useAppStore,
+  usesBuiltInGeocoderEndpoints,
   type MapProjection,
   type ProjectPreferences,
 } from "@geolibre/core";
@@ -84,8 +87,15 @@ import type { RuntimeEnv } from "../../lib/assistant/provider";
 import { loadOsEnvVars, readOsEnv } from "../../lib/assistant/os-env";
 import { normalizeS3DefaultLocation } from "../../lib/s3-connections";
 import {
-  projectCredentialsInKeychain,
+  credentialStorageLocation,
+  hasPendingCredential,
+  useCredentialStorageStatus,
+} from "../../lib/credential-store";
+import { notify } from "../../lib/notify";
+import {
+  projectCredentialsStoredLocally,
   rememberProjectCredentials,
+  useProjectCredentialStore,
 } from "../../lib/project-credentials";
 import { AiSection } from "./settings/AiSection";
 import { AppearanceSection, updateSavedThemeScheme } from "./settings/AppearanceSection";
@@ -330,6 +340,12 @@ export function SettingsDialog({
     cloneDesktopSettings(desktopSettings, initialCredentialPreferences),
   );
   const seededCredentialPreferencesRef = useRef<ProjectPreferences>(initialCredentialPreferences);
+  // Raw inline geocoding keys from the project before overlaying device-stored
+  // credentials, so untouched stored keys are never promoted to inline overrides
+  // (even if another tab rotates or deletes the stored key while Settings is open).
+  const initialInlineGeocodingKeysRef = useRef<Readonly<Record<string, string>>>({
+    ...preferences.geocoding.apiKeys,
+  });
   const [error, setError] = useState<string | null>(null);
   // Live map projection, captured when the dialog opens. The Globe projection
   // lets the map drift slightly past restricted bounds, so we warn users to
@@ -389,8 +405,10 @@ export function SettingsDialog({
       setPendingFocus(null);
       return;
     }
-    const storePreferences = overlayStoredPreferenceCredentials(useAppStore.getState().preferences);
+    const rawPreferences = useAppStore.getState().preferences;
+    const storePreferences = overlayStoredPreferenceCredentials(rawPreferences);
     seededCredentialPreferencesRef.current = storePreferences;
+    initialInlineGeocodingKeysRef.current = { ...rawPreferences.geocoding.apiKeys };
     syncedUiProfilePolicyRevisionRef.current = getUiProfilePolicyRevision();
     syncedDeploymentPolicyRevisionRef.current = getDeploymentPolicyRevision();
     setDraftPreferences(clonePreferences(storePreferences));
@@ -570,16 +588,113 @@ export function SettingsDialog({
       return;
     }
 
-    if (projectCredentialsInKeychain()) {
-      // Before setPreferences: the cache update is synchronous, so a cleared
-      // value is gone before the runtime env re-projects. The store keeps the
-      // plaintext until a project save moves it out, so a failed keychain
-      // write never loses the value: that save falls back to the prompt.
-      void rememberProjectCredentials(
-        changedPreferenceCredentials(seededCredentialPreferencesRef.current, normalized),
+    let preferencesToCommit = normalized;
+    if (projectCredentialsStoredLocally()) {
+      const changes = changedPreferenceCredentials(
+        seededCredentialPreferencesRef.current,
+        normalized,
       );
+      // Before setPreferences: the cache update is synchronous, so a cleared
+      // value is gone before the runtime env re-projects.
+      const saveProjectGeneration = useAppStore.getState().projectGeneration;
+      const persistPromise = rememberProjectCredentials(changes);
+      // Keep device-stored geocoding keys out of the project's inline `apiKeys`
+      // map so an unrelated Save cannot copy stored keys into a custom-endpoint
+      // project or turn a stale draft into an inline override after another tab
+      // rotates or deletes the stored key. Genuine file overrides, custom
+      // endpoint edits, failed writes, and in-flight native keychain writes stay
+      // inline until durable storage is confirmed.
+      const failedAccounts = useProjectCredentialStore.getState().failedAccounts;
+      const activeProviderId = normalizeGeocodingProviderId(normalized.geocoding.providerId);
+      const isKeychain = credentialStorageLocation() === "keychain";
+      const pendingNativeKeys: Array<{ providerId: string; account: string; key: string }> = [];
+      const inlineApiKeys: Record<string, string> = {};
+      for (const [providerId, key] of Object.entries(normalized.geocoding.apiKeys)) {
+        const account = geocodingApiKeyAccount(providerId);
+        const seededKey =
+          seededCredentialPreferencesRef.current.geocoding.apiKeys[providerId]?.trim() ?? "";
+        const wasInlineOverride = Boolean(
+          initialInlineGeocodingKeysRef.current[providerId]?.trim(),
+        );
+        const edited = key !== seededKey;
+        const customEndpoint =
+          providerId === activeProviderId &&
+          !usesBuiltInGeocoderEndpoints(normalized.geocoding, providerId);
+        if (customEndpoint) {
+          if (edited || wasInlineOverride) {
+            inlineApiKeys[providerId] = key;
+          }
+          continue;
+        }
+        if (!edited) {
+          if (wasInlineOverride) {
+            inlineApiKeys[providerId] = key;
+          }
+          continue;
+        }
+        if (isKeychain && changes[account]) {
+          inlineApiKeys[providerId] = key;
+          pendingNativeKeys.push({ providerId, account, key });
+          continue;
+        }
+        if (failedAccounts[account]) {
+          inlineApiKeys[providerId] = key;
+        }
+      }
+      preferencesToCommit = {
+        ...normalized,
+        geocoding: { ...normalized.geocoding, apiKeys: inlineApiKeys },
+      };
+      const showStorageWarning = () => {
+        if (credentialStorageLocation() === "browser") {
+          notify.warning(t("settings.credentials.browserUnavailable"));
+        } else {
+          const storeError = useCredentialStorageStatus.getState().error;
+          notify.warning(
+            storeError
+              ? t("settings.credentials.unavailable", { error: storeError })
+              : t("settings.credentials.projectKeychainUnavailable"),
+          );
+        }
+      };
+      void persistPromise.then((stored) => {
+        if (pendingNativeKeys.length > 0) {
+          const latestFailed = useProjectCredentialStore.getState().failedAccounts;
+          const confirmed = pendingNativeKeys.filter(
+            ({ account }) => !latestFailed[account] && !hasPendingCredential(account),
+          );
+          if (confirmed.length > 0) {
+            useAppStore.setState((state) => {
+              if (state.projectGeneration !== saveProjectGeneration) return state;
+              const currentKeys = state.preferences.geocoding.apiKeys;
+              const currentActive = normalizeGeocodingProviderId(
+                state.preferences.geocoding.providerId,
+              );
+              let changed = false;
+              const nextKeys = { ...currentKeys };
+              for (const { providerId, key } of confirmed) {
+                const isCustom =
+                  providerId === currentActive &&
+                  !usesBuiltInGeocoderEndpoints(state.preferences.geocoding, providerId);
+                if (!isCustom && nextKeys[providerId] === key) {
+                  delete nextKeys[providerId];
+                  changed = true;
+                }
+              }
+              if (!changed) return state;
+              return {
+                preferences: {
+                  ...state.preferences,
+                  geocoding: { ...state.preferences.geocoding, apiKeys: nextKeys },
+                },
+              };
+            });
+          }
+        }
+        if (!stored) showStorageWarning();
+      }, showStorageWarning);
     }
-    setPreferences(normalized);
+    setPreferences(preferencesToCommit);
     commitLocatorPortalApprovals(normalized.geocoding.locators ?? []);
     // When a level preset is still active, recompute its hidden lists from the
     // current plugin registry at save time. The draft was snapshotted when the

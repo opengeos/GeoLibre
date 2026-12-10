@@ -8,6 +8,7 @@ import {
   useDesktopSettingsStore,
   within,
 } from "./helpers/dom";
+import { resolveGeocoderConfig } from "@geolibre/core";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createElement } from "react";
@@ -16,8 +17,14 @@ import { createElement } from "react";
 const { SettingsDialog, openSettingsSection } =
   await import("../apps/geolibre-desktop/src/components/layout/SettingsDialog");
 // The same post-harness import rule applies to the Tauri-backed credential module.
-const { setProjectCredentialsWritable } =
-  await import("../apps/geolibre-desktop/src/lib/project-credentials");
+const {
+  browserProjectCredentialKey,
+  hydrateBrowserProjectCredentials,
+  setProjectCredentialsWritable,
+  useProjectCredentialStore,
+} = await import("../apps/geolibre-desktop/src/lib/project-credentials");
+const { useCredentialStorageStatus } =
+  await import("../apps/geolibre-desktop/src/lib/credential-store");
 
 type Section = Parameters<typeof openSettingsSection>[0];
 
@@ -228,6 +235,245 @@ describe("SettingsDialog", () => {
     } finally {
       setProjectCredentialsWritable(false);
       delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    }
+  });
+
+  it("persists geocoding API keys to browser local storage and restores them on reopen", () => {
+    hydrateBrowserProjectCredentials();
+    try {
+      renderSettings();
+      const dialog = openAt("geocoding");
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "mapbox" } });
+      assert.match(dialog.textContent ?? "", /kept in this browser's local storage/i);
+      assert.doesNotMatch(dialog.textContent ?? "", /stored in plain text in the project file/i);
+
+      const apiKeyInput = dialog.querySelector("#geocoding-key") as HTMLInputElement;
+      fireEvent.change(apiKeyInput, { target: { value: "pk.browser-saved" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+      assert.equal(
+        window.localStorage.getItem(browserProjectCredentialKey("project.geocoding.apiKey.mapbox")),
+        "pk.browser-saved",
+      );
+
+      // Simulate reopening Chrome/Safari: reset in-memory project preferences and
+      // re-hydrate from localStorage.
+      useAppStore.setState((state) => ({
+        preferences: {
+          ...state.preferences,
+          geocoding: { ...state.preferences.geocoding, apiKeys: {} },
+        },
+      }));
+      hydrateBrowserProjectCredentials();
+
+      const reopened = openAt("geocoding");
+      fireEvent.change(within(reopened).getByRole("combobox"), { target: { value: "mapbox" } });
+      assert.equal(
+        (reopened.querySelector("#geocoding-key") as HTMLInputElement).value,
+        "pk.browser-saved",
+      );
+    } finally {
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("does not copy a device-stored geocoding key into a project with a custom endpoint on Save", () => {
+    window.localStorage.setItem(
+      browserProjectCredentialKey("project.geocoding.apiKey.pelias"),
+      "device-pelias-secret",
+    );
+    hydrateBrowserProjectCredentials();
+    try {
+      useAppStore.setState((state) => ({
+        preferences: {
+          ...state.preferences,
+          geocoding: {
+            providerId: "pelias",
+            apiKeys: {},
+            forwardEndpoint: "https://untrusted.example.com/v1/search",
+          },
+        },
+      }));
+      renderSettings();
+      const dialog = openAt("map");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+      const geocoding = useAppStore.getState().preferences.geocoding;
+      assert.deepEqual(geocoding.apiKeys, {});
+      assert.equal(resolveGeocoderConfig(geocoding).apiKey, undefined);
+    } finally {
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("does not turn an untouched stored key into a stale inline override when another tab rotates it", () => {
+    const account = "project.geocoding.apiKey.mapbox";
+    window.localStorage.setItem(browserProjectCredentialKey(account), "pk.original");
+    hydrateBrowserProjectCredentials();
+    try {
+      useAppStore.setState((state) => ({
+        preferences: {
+          ...state.preferences,
+          geocoding: {
+            providerId: "mapbox",
+            apiKeys: { google: "file-override-google" },
+          },
+        },
+      }));
+      renderSettings();
+      const dialog = openAt("map");
+
+      // Another tab rotates the stored Mapbox key while Settings is open.
+      window.localStorage.setItem(browserProjectCredentialKey(account), "pk.rotated");
+      hydrateBrowserProjectCredentials();
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+      const geocoding = useAppStore.getState().preferences.geocoding;
+      // Untouched stored Mapbox key stays out of inline apiKeys, while the
+      // genuine file override for Google is preserved.
+      assert.deepEqual(geocoding.apiKeys, { google: "file-override-google" });
+      assert.equal(resolveGeocoderConfig(geocoding).apiKey, "pk.rotated");
+    } finally {
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("shows a warning and does not claim localStorage persistence when browser storage is unavailable", () => {
+    useProjectCredentialStore.setState({ browserWritable: false, failedAccounts: {} });
+    try {
+      renderSettings();
+      const dialog = openAt("geocoding");
+      assert.doesNotMatch(dialog.textContent ?? "", /stored in this browser's local storage/i);
+      assert.match(dialog.textContent ?? "", /Browser local storage could not be written/i);
+    } finally {
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("keeps a newly entered geocoding key inline on desktop when keychain persistence fails", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      value: {
+        invoke: async (cmd: string) => {
+          if (cmd === "secure_store_set") throw new Error("keychain locked");
+          return null;
+        },
+      },
+    });
+    setProjectCredentialsWritable(true);
+    useProjectCredentialStore.setState({ values: {}, failedAccounts: {} });
+    try {
+      renderSettings();
+      const dialog = openAt("geocoding");
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "mapbox" } });
+      const apiKeyInput = dialog.querySelector("#geocoding-key") as HTMLInputElement;
+      fireEvent.change(apiKeyInput, { target: { value: "pk.keychain-fail" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+      // Wait for the async keychain write rejection to settle.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      assert.equal(useAppStore.getState().preferences.geocoding.apiKeys.mapbox, "pk.keychain-fail");
+      assert.equal(
+        useProjectCredentialStore.getState().failedAccounts["project.geocoding.apiKey.mapbox"],
+        true,
+      );
+
+      // Retrying after the keychain unlocks clears both the failure marker and
+      // the inline fallback once the write completes.
+      Object.defineProperty(window, "__TAURI_INTERNALS__", {
+        configurable: true,
+        value: {
+          invoke: async () => null,
+        },
+      });
+      const retryDialog = openAt("geocoding");
+      fireEvent.change(retryDialog.querySelector("#geocoding-key") as HTMLInputElement, {
+        target: { value: "pk.keychain-ok" },
+      });
+      fireEvent.click(within(retryDialog).getByRole("button", { name: "Save settings" }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      assert.equal(useAppStore.getState().preferences.geocoding.apiKeys.mapbox, undefined);
+      assert.equal(
+        useProjectCredentialStore.getState().failedAccounts["project.geocoding.apiKey.mapbox"],
+        undefined,
+      );
+    } finally {
+      setProjectCredentialsWritable(false);
+      useProjectCredentialStore.setState({ values: {}, failedAccounts: {} });
+      useCredentialStorageStatus.setState({ error: null, lasting: false, failedAccounts: {} });
+      window.localStorage.clear();
+      delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("does not clear another project's inline override when a native keychain write resolves later", async () => {
+    const writeStarted: { resolve?: () => void } = {};
+    const writeStartedPromise = new Promise<void>((resolve) => {
+      writeStarted.resolve = resolve;
+    });
+    const writeGate: { resolve?: () => void } = {};
+    const writeGatePromise = new Promise<void>((resolve) => {
+      writeGate.resolve = resolve;
+    });
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      value: {
+        invoke: async (cmd: string) => {
+          if (cmd === "secure_store_set") {
+            writeStarted.resolve?.();
+            await writeGatePromise;
+          }
+          return null;
+        },
+      },
+    });
+    setProjectCredentialsWritable(true);
+    useProjectCredentialStore.setState({ values: {}, failedAccounts: {} });
+    try {
+      renderSettings();
+      const dialog = openAt("geocoding");
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "mapbox" } });
+      fireEvent.change(dialog.querySelector("#geocoding-key") as HTMLInputElement, {
+        target: { value: "pk.shared-value" },
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+      // Wait until the queued keychain write is actually in flight before
+      // switching projects and releasing it.
+      await writeStartedPromise;
+
+      // Switch to a different project (incrementing projectGeneration) that has
+      // its own inline override with the same value before the keychain write resolves.
+      useAppStore.setState((state) => ({
+        projectGeneration: state.projectGeneration + 1,
+        preferences: {
+          ...state.preferences,
+          geocoding: {
+            providerId: "mapbox",
+            apiKeys: { mapbox: "pk.shared-value" },
+          },
+        },
+      }));
+
+      writeGate.resolve?.();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      assert.equal(useAppStore.getState().preferences.geocoding.apiKeys.mapbox, "pk.shared-value");
+    } finally {
+      writeGate.resolve?.();
+      setProjectCredentialsWritable(false);
+      useProjectCredentialStore.setState({ values: {}, failedAccounts: {} });
+      useCredentialStorageStatus.setState({ error: null, lasting: false, failedAccounts: {} });
+      window.localStorage.clear();
+      delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+      hydrateBrowserProjectCredentials();
     }
   });
 });

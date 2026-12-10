@@ -16,8 +16,19 @@
  * the session.
  */
 
-import { GEOCODING_PROVIDERS } from "./geocoding";
+import {
+  GEOCODING_PROVIDERS,
+  normalizeGeocodingProviderId,
+  usesBuiltInGeocoderEndpoints,
+} from "./geocoding";
 import { resolveHeaderReferences } from "./header-references";
+import {
+  environmentVariableAccount,
+  geocodingApiKeyAccount,
+  lookupProjectCredential,
+  setProjectCredentialLookup,
+  type ProjectCredentialLookup,
+} from "./project-credential-lookup";
 import { useAppStore } from "./store";
 import type {
   GeocodingPreferences,
@@ -26,43 +37,30 @@ import type {
   RuntimeEnvironmentVariable,
 } from "./types";
 
-// Account names are stable keychain data: renaming one orphans every value a
-// user already stored under it.
-export function geocodingApiKeyAccount(providerId: string): string {
-  return `project.geocoding.apiKey.${providerId}`;
-}
-
-export function environmentVariableAccount(key: string): string {
-  return `project.env.${key}`;
-}
+export {
+  environmentVariableAccount,
+  geocodingApiKeyAccount,
+  lookupProjectCredential,
+  setProjectCredentialLookup,
+  type ProjectCredentialLookup,
+};
 
 /** Rows are secret unless explicitly marked `secret: false`. */
 export function isSecretEnvironmentVariable(variable: RuntimeEnvironmentVariable): boolean {
   return variable.secret !== false;
 }
 
-export type ProjectCredentialLookup = (account: string) => string | undefined;
-
-let projectCredentialLookup: ProjectCredentialLookup | null = null;
-
-/** Install (or clear, with `null`) the source of stored project credentials. */
-export function setProjectCredentialLookup(lookup: ProjectCredentialLookup | null): void {
-  projectCredentialLookup = lookup;
-}
-
-/** The stored value for `account`, or `undefined` when none (or no lookup). */
-export function lookupProjectCredential(account: string): string | undefined {
-  const value = projectCredentialLookup?.(account);
-  return value ? value : undefined;
-}
-
 /** Fill empty geocoding API keys from the stored ones. */
 export function overlayStoredGeocodingApiKeys(
   geocoding: GeocodingPreferences,
 ): GeocodingPreferences {
+  const activeProviderId = normalizeGeocodingProviderId(geocoding.providerId);
   let apiKeys: Record<string, string> | null = null;
   for (const { id } of GEOCODING_PROVIDERS) {
     if (geocoding.apiKeys[id]?.trim()) continue;
+    // Do not overlay a device-stored key for the active provider when the
+    // project overrides its endpoints to a custom host.
+    if (id === activeProviderId && !usesBuiltInGeocoderEndpoints(geocoding, id)) continue;
     const stored = lookupProjectCredential(geocodingApiKeyAccount(id));
     if (!stored) continue;
     apiKeys ??= { ...geocoding.apiKeys };
@@ -128,11 +126,22 @@ export function changedPreferenceCredentials(
     changes[account] = nextValue;
   };
 
+  const activeNextProviderId = normalizeGeocodingProviderId(next.geocoding.providerId);
   const providerIds = new Set([
     ...Object.keys(seeded.geocoding.apiKeys),
     ...Object.keys(next.geocoding.apiKeys),
   ]);
   for (const providerId of providerIds) {
+    // Keep custom-endpoint providers isolated from the device-wide built-in
+    // provider store: neither writing custom-endpoint keys into device storage
+    // nor deleting a saved built-in key when the user clears the field while
+    // configuring a custom endpoint.
+    if (
+      providerId === activeNextProviderId &&
+      !usesBuiltInGeocoderEndpoints(next.geocoding, providerId)
+    ) {
+      continue;
+    }
     record(
       geocodingApiKeyAccount(providerId),
       seeded.geocoding.apiKeys[providerId]?.trim() ?? "",
@@ -171,9 +180,21 @@ export function splitProjectCredentials(project: GeoLibreProject): {
 } {
   const secrets: Record<string, string> = {};
 
+  const activeProviderId = normalizeGeocodingProviderId(project.preferences.geocoding.providerId);
+  const keptGeocodingApiKeys: Record<string, string> = {};
   for (const [providerId, apiKey] of Object.entries(project.preferences.geocoding.apiKeys)) {
     const trimmed = apiKey.trim();
-    if (trimmed) secrets[geocodingApiKeyAccount(providerId)] = trimmed;
+    if (!trimmed) continue;
+    // Leave inline keys for custom endpoints on the project for the explicit
+    // keep/strip prompt: stored-key fallback only applies to built-in endpoints.
+    if (
+      providerId === activeProviderId &&
+      !usesBuiltInGeocoderEndpoints(project.preferences.geocoding, providerId)
+    ) {
+      keptGeocodingApiKeys[providerId] = trimmed;
+      continue;
+    }
+    secrets[geocodingApiKeyAccount(providerId)] = trimmed;
   }
   // A hand-edited file can contain duplicate names even though Settings
   // rejects them. One keychain account cannot preserve two different values.
@@ -196,7 +217,7 @@ export function splitProjectCredentials(project: GeoLibreProject): {
       ...project,
       preferences: {
         ...project.preferences,
-        geocoding: { ...project.preferences.geocoding, apiKeys: {} },
+        geocoding: { ...project.preferences.geocoding, apiKeys: keptGeocodingApiKeys },
         environmentVariables,
       },
     },

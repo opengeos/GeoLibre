@@ -3,7 +3,10 @@ import { Button, Input, Label, Select } from "@geolibre/ui";
 import { Eye, EyeOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { credentialStorageLocation } from "../../../lib/credential-store";
-import { projectCredentialsInKeychain } from "../../../lib/project-credentials";
+import {
+  projectCredentialsInKeychain,
+  projectCredentialsStoredLocally,
+} from "../../../lib/project-credentials";
 import { CredentialStorageNotice } from "../CredentialStorageNotice";
 import { GeocodingLocatorsEditor } from "./GeocodingLocatorsEditor";
 import { useSettingsDraft } from "./SettingsDraftContext";
@@ -25,6 +28,7 @@ export function GeocodingSection() {
   } = useSettingsDraft();
   const keychainStorage = credentialStorageLocation() === "keychain";
   const projectKeychainWritable = projectCredentialsInKeychain();
+  const projectLocalWritable = projectCredentialsStoredLocally();
 
   const updateGeocoding = (patch: Partial<ProjectPreferences["geocoding"]>) => {
     setDraftPreferences((current) => ({
@@ -127,7 +131,9 @@ export function GeocodingSection() {
                     ? t("settings.geocoding.secretsWarningKeychain")
                     : keychainStorage
                       ? t("settings.geocoding.secretsWarningUnavailable")
-                      : t("settings.geocoding.secretsWarning")}
+                      : projectLocalWritable
+                        ? t("settings.geocoding.secretsWarningBrowser")
+                        : t("settings.geocoding.secretsWarning")}
                 </p>
               </div>
             ) : null}

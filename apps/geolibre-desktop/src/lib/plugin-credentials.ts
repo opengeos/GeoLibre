@@ -18,6 +18,7 @@
  * stays in memory for the session and the credential-storage warning shows.
  */
 import type { GeoLibreCredentialLocation } from "@geolibre/plugins";
+import { create } from "zustand";
 import {
   credentialStorageLocation,
   hasPendingCredential,
@@ -91,6 +92,13 @@ let writable = false;
 /** Web: values whose localStorage write failed, kept for this session. */
 const sessionOverrides = new Map<string, string>();
 
+/** Incremented whenever a plugin credential changes so reactive consumers re-read. */
+export const usePluginCredentialRevision = create<{ revision: number }>(() => ({ revision: 0 }));
+
+function bumpPluginCredentialRevision(): void {
+  usePluginCredentialRevision.setState((state) => ({ revision: state.revision + 1 }));
+}
+
 /**
  * Reads the desktop account index. Throws on unreadable storage or a malformed
  * index rather than returning a partial list, which would orphan entries.
@@ -162,6 +170,7 @@ export async function hydratePluginCredentials(
   }
   persisted = { ...values };
   writable = true;
+  bumpPluginCredentialRevision();
 }
 
 /**
@@ -201,6 +210,7 @@ function getDesktop(account: string): string {
 function setDesktop(account: string, value: string): boolean {
   if (value === "") delete values[account];
   else values[account] = value;
+  bumpPluginCredentialRevision();
   if (!writable || !isStorableCredentialAccount(account)) return false;
   if (value) {
     try {
@@ -266,6 +276,7 @@ function setBrowser(account: string, key: string, value: string): boolean {
     else window.localStorage.removeItem(key);
   } catch {
     sessionOverrides.set(account, value);
+    bumpPluginCredentialRevision();
     return false;
   }
   // A cleared or replaced token must not resurface from its pre-#2729 key.
@@ -277,10 +288,12 @@ function setBrowser(account: string, key: string, value: string): boolean {
       // Cleanup failed: without the override a later read would migrate the
       // legacy value back over a cleared or replaced token.
       sessionOverrides.set(account, value);
+      bumpPluginCredentialRevision();
       return false;
     }
   }
   sessionOverrides.delete(account);
+  bumpPluginCredentialRevision();
   return true;
 }
 

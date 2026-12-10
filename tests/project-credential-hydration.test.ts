@@ -9,11 +9,19 @@ const storage = new Map<string, string>([
 ]);
 const keychain = new Map<string, string>([["project.env.A", "stored-a"]]);
 let failWrites = false;
+let failStorageSets = false;
 
 (globalThis as { window?: unknown }).window = {
   localStorage: {
+    get length() {
+      return storage.size;
+    },
+    key: (i: number) => [...storage.keys()][i] ?? null,
     getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => void storage.set(key, value),
+    setItem: (key: string, value: string) => {
+      if (failStorageSets) throw new Error("quota exceeded");
+      storage.set(key, value);
+    },
     removeItem: (key: string) => void storage.delete(key),
   },
   __TAURI_INTERNALS__: {
@@ -44,8 +52,13 @@ let failWrites = false;
 
 const { hydrateDesktopCredentials } =
   await import("../apps/geolibre-desktop/src/lib/credential-hydration");
-const { projectCredentialRollback, rememberProjectCredentials, useProjectCredentialStore } =
-  await import("../apps/geolibre-desktop/src/lib/project-credentials");
+const {
+  browserProjectCredentialKey,
+  projectCredentialRollback,
+  projectCredentialsInKeychain,
+  rememberProjectCredentials,
+  useProjectCredentialStore,
+} = await import("../apps/geolibre-desktop/src/lib/project-credentials");
 const { lookupProjectCredential } = await import("@geolibre/core");
 
 const index = () => JSON.parse(storage.get(INDEX_KEY) ?? "null") as string[];
@@ -73,6 +86,32 @@ describe("desktop project credentials", () => {
     assert.equal(stored, false);
     assert.equal(keychain.has("project.env.D"), false);
     assert.equal(lookupProjectCredential("project.env.D"), "d");
+    assert.equal(useProjectCredentialStore.getState().failedAccounts["project.env.D"], true);
+  });
+
+  it("marks accounts failed when writing the local credential index throws", async () => {
+    failStorageSets = true;
+    const stored = await rememberProjectCredentials({
+      "project.geocoding.apiKey.mapbox": "pk.index-fail",
+    });
+    failStorageSets = false;
+    assert.equal(stored, false);
+    assert.equal(keychain.has("project.geocoding.apiKey.mapbox"), false);
+    assert.equal(
+      useProjectCredentialStore.getState().failedAccounts["project.geocoding.apiKey.mapbox"],
+      true,
+    );
+
+    // A later write retries previously queued keychain failures (project.env.D)
+    // and clears their markers when they succeed, while keeping index-failure
+    // markers that never entered the queue.
+    assert.equal(await rememberProjectCredentials({ "project.env.RETRY_TRIGGER": "ok" }), true);
+    assert.equal(keychain.get("project.env.D"), "d");
+    assert.equal(useProjectCredentialStore.getState().failedAccounts["project.env.D"], undefined);
+    assert.equal(
+      useProjectCredentialStore.getState().failedAccounts["project.geocoding.apiKey.mapbox"],
+      true,
+    );
   });
 
   it("keeps a name the keychain rejects out of the index", async () => {
@@ -110,5 +149,36 @@ describe("desktop project credentials", () => {
     await rememberProjectCredentials(rollback);
     assert.equal(keychain.has("project.env.PARTIAL"), false);
     assert.equal(lookupProjectCredential(tooLong), undefined);
+  });
+
+  it("migrates browser-prefixed project credentials into the keychain on startup", async () => {
+    const legacyAccount = "project.geocoding.apiKey.pelias";
+    const legacyKey = browserProjectCredentialKey(legacyAccount);
+    storage.set(legacyKey, "pelias-from-browser");
+
+    await hydrateDesktopCredentials();
+    assert.equal(projectCredentialsInKeychain(), true);
+    assert.equal(keychain.get(legacyAccount), "pelias-from-browser");
+    assert.equal(lookupProjectCredential(legacyAccount), "pelias-from-browser");
+    assert.ok(index().includes(legacyAccount));
+    assert.equal(storage.has(legacyKey), false);
+  });
+
+  it("preserves plaintext browser credentials and avoids indexing when migration write fails", async () => {
+    const legacyAccount = "project.geocoding.apiKey.google";
+    const legacyKey = browserProjectCredentialKey(legacyAccount);
+    storage.set(legacyKey, "google-from-browser");
+
+    failWrites = true;
+    await hydrateDesktopCredentials();
+    failWrites = false;
+
+    assert.equal(projectCredentialsInKeychain(), false);
+    assert.equal(keychain.has(legacyAccount), false);
+    assert.equal(index().includes(legacyAccount), false);
+    assert.equal(storage.get(legacyKey), "google-from-browser");
+    // Still available in session memory so the user does not lose access.
+    assert.equal(lookupProjectCredential(legacyAccount), "google-from-browser");
+    storage.delete(legacyKey);
   });
 });

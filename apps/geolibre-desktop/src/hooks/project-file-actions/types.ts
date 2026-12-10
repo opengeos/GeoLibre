@@ -1,11 +1,12 @@
 import type { GeoLibreProject } from "@geolibre/core";
 import type { ArcgisProjectMapChoice } from "../../lib/arcgis-project-import";
 
-/** Keychain changes a save made early, undone unless the project is written. */
+/** Credential changes a save made early, undone unless the project is written. */
 export interface SaveCredentials {
   rollback: Record<string, string> | null;
+  writtenSecrets: Record<string, string> | null;
   written: boolean;
-  /** Every credential reached the keychain and was left out of the file. */
+  /** Every credential reached local storage/keychain and was left out of the file. */
   stripped: boolean;
   /** The user chose to keep the remaining credentials in the file. */
   keptPlaintext: boolean;

@@ -14,7 +14,6 @@ import {
   matchCsvColumnsToLocatorFields,
   nextDelayMs,
   normalizeGeocodingProviderId,
-  resolveGeocoderConfig,
   rowCap,
   useAppStore,
   withGeocodeRetry,
@@ -35,6 +34,7 @@ import type { Feature, FeatureCollection, Point } from "geojson";
 import { Loader2, MapPin, Upload, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
+import { useResolvedGeocoderConfig } from "../../hooks/useResolvedGeocoderConfig";
 import { parseDelimitedTextRows } from "../../lib/delimited-text";
 import { sniffDelimiter } from "../../lib/deck-viz-input";
 import { openLocalDataFileWithFallback } from "../../lib/tauri-io";
@@ -98,17 +98,17 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
     }
   }, [open, geocodingPrefs.providerId, geocodingPrefs.locatorId, geocodingPrefs.locators]);
 
-  const config = useMemo(
-    () =>
-      resolveGeocoderConfig({
-        ...geocodingPrefs,
-        providerId,
-        ...(providerId === "arcgis-locator" && selectedLocatorId
-          ? { locatorId: selectedLocatorId }
-          : {}),
-      }),
+  const geocodingInput = useMemo(
+    () => ({
+      ...geocodingPrefs,
+      providerId,
+      ...(providerId === "arcgis-locator" && selectedLocatorId
+        ? { locatorId: selectedLocatorId }
+        : {}),
+    }),
     [geocodingPrefs, providerId, selectedLocatorId],
   );
+  const config = useResolvedGeocoderConfig(geocodingInput);
   const provider = getGeocodingProvider(providerId);
   const missingApiKey = geocoderNeedsApiKey(config) && !config.apiKey;
   const missingLocator = providerId === "arcgis-locator" && !config.locator;
