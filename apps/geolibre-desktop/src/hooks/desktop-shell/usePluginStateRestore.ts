@@ -305,7 +305,7 @@ export function usePluginStateRestore({
           const currentLayers = useAppStore.getState().layers;
           const hasAuthorizedVector = currentLayers.some(
             (layer) =>
-              layer.type !== "lidar-url" &&
+              layer.type !== "lidar" &&
               layer.type !== "cog" &&
               extractProjectLocalPaths([layer]).some((p) => authorizedSet.has(p)),
           );
@@ -315,7 +315,7 @@ export function usePluginStateRestore({
           }
           const hasAuthorizedLidar = currentLayers.some(
             (layer) =>
-              layer.type === "lidar-url" &&
+              layer.type === "lidar" &&
               extractProjectLocalPaths([layer]).some((p) => authorizedSet.has(p)),
           );
           if (hasAuthorizedLidar) {
