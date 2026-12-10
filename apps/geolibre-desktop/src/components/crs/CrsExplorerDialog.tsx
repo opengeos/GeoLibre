@@ -91,6 +91,7 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
   const [activeIndex, setActiveIndex] = useState(0);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const listRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   // The registry is large, so it is imported the first time the window opens.
   useEffect(() => {
@@ -337,6 +338,14 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
     }
   };
 
+  // The search box owns the keys, so a click in the list leaves them there, or hands them
+  // back when a filter button had them.
+  const keepSearchFocus = (event: React.MouseEvent) => {
+    event.preventDefault();
+    // Scrolling to it would move the row from under the pointer and lose the click.
+    searchRef.current?.focus({ preventScroll: true });
+  };
+
   const renderRow = (
     row: (typeof rows)[number],
     index: number,
@@ -363,8 +372,7 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
             isActive && "bg-accent",
             style && "absolute inset-x-0 top-0",
           )}
-          // A click must not take focus from the search box, which owns the keys.
-          onMouseDown={(event) => event.preventDefault()}
+          onMouseDown={keepSearchFocus}
           onClick={() => {
             setActiveIndex(index);
             toggleNode(row.key);
@@ -403,7 +411,7 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
           aria-posinset={"position" in row ? row.position : index + 1}
           tabIndex={-1}
           className="min-w-0 flex-1 cursor-pointer py-1 text-start text-xs hover:bg-accent/60"
-          onMouseDown={(event) => event.preventDefault()}
+          onMouseDown={keepSearchFocus}
           onClick={() => {
             setActiveIndex(index);
             setSelectedId(record.id);
@@ -431,6 +439,7 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
             name: record.name,
           })}
           className="shrink-0 rounded p-1 text-muted-foreground hover:text-foreground"
+          onMouseDown={keepSearchFocus}
           onClick={() => toggleFavorite(record.id)}
         >
           <Star
@@ -476,6 +485,7 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
                 aria-hidden="true"
               />
               <Input
+                ref={searchRef}
                 type="text"
                 role="combobox"
                 aria-expanded
