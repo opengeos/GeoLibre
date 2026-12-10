@@ -115,11 +115,8 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
 
   // The same rule as a value the list can depend on.
   const stableConstraint = useMemo<CrsFieldConstraint>(
-    () => ({
-      kinds: kindsKey ? (kindsKey.split(",") as CrsRegistryKind[]) : undefined,
-      authorities: authoritiesKey ? (authoritiesKey.split(",") as CrsAuthority[]) : undefined,
-    }),
-    [kindsKey, authoritiesKey],
+    () => ({ kinds: allowedKinds, authorities: allowedAuthorities }),
+    [allowedKinds, allowedAuthorities],
   );
 
   // Set when the field's own system is preselected, so the keyboard highlight can start on it.
