@@ -583,6 +583,52 @@ Jupyter Notebook relay does not carry them.
 `dark`, `fiord`) or an `http(s)` style URL. `live_add_geojson` confines a
 local path to the workspace, the same way `add_geojson_layer` does.
 
+## Tool hints
+
+Every tool sends MCP tool annotations, so a client knows what a call does
+before running it. A client may run read tools without asking and stop for
+the user's approval before a destructive one. Each tool is one of four kinds:
+
+- **Read** tools change nothing: `describe_project`, `validate_project`,
+  `show_map`, and the `list_*`, `get_*`, `live_list_*`, and `live_get_*`
+  tools.
+- **Add** tools add something and leave the rest alone, so the same call again
+  adds a second copy: the `add_*_layer` tools, `duplicate_layer`,
+  `add_legend`, and the `live_add_*` and `live_run_*` tools.
+- **Update** tools set or reset display settings in place; most are
+  idempotent (`set_view`, `set_basemap`, `style_layer`, `live_set_view`,
+  `live_set_style`, `live_set_visibility`), except `update_layer` and
+  `move_story_chapter`, which set `idempotentHint` to false.
+- **Destructive** tools can delete something, replace stored content,
+  overwrite a file, or run plugin code: the `remove_*` tools,
+  `live_remove_layer`, `set_plugin_state`, `set_app_parameters`, every tool
+  that takes `overwrite=True`, `live_set_plugin_active`, and
+  `live_call_plugin_tool`.
+
+When an add call times out or its reply is lost, check the current state
+before running it again: `live_list_layers()` for the live map,
+`describe_project()` for project layers and controls, or the project file
+itself for fields `describe_project()` omits (such as `storymap.chapters` for
+`add_story_chapter` and top-level `widgets` for `add_dashboard_widget`). A
+timed-out `live_run_*` call (`live_run_algorithm`, `live_run_whitebox_tool`,
+`live_run_model_builder`) can still be running in the app even if no output
+layer appears in `live_list_layers()` yet, so check for completion in the app
+before retrying to avoid starting a second run. Check `describe_project()`
+before repeating `update_layer` (renaming by display name can match another
+layer case-insensitively on a retry), and inspect `storymap.chapters` in the
+project file before repeating `move_story_chapter` (by index, a retry moves
+whichever chapter is there next). A removal finds its target by id, name, or
+index when it runs, so the same call again can remove the next match: check
+the target state the same way before repeating one. Before a destructive call,
+tell the user
+what it will replace, and prefer the form that keeps data: a new path rather
+than `overwrite=True`, `merge=True` (the default) on `set_layer_metadata`, and
+`only_unclassified=True` (the default) on `prelabel_point_cloud`.
+
+Tools marked open-world reach the network while they run. The other tools that
+take a URL only store it, so a call that succeeds has not checked the URL: the
+app loads it when the project opens.
+
 ## Workspace rules
 
 - Writes are limited to `.json` (projects), `.html`/`.htm` (exports), `.png`

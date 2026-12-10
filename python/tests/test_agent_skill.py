@@ -13,6 +13,7 @@ ships only the package) stays green.
 from __future__ import annotations
 
 import ast
+import fnmatch
 import re
 from pathlib import Path
 
@@ -194,6 +195,31 @@ def mcp_tool_names() -> set[str]:
     return set(mcp_tool_signatures())
 
 
+def mcp_tool_kinds() -> dict[str, str]:
+    """Return the ``kind`` each tool's ``tool()`` decorator declares.
+
+    Parsed from the source like the signatures, so this also runs without the
+    ``mcp`` SDK. A kind that is not a string literal is left out, and the test
+    that reads this then reports the tool as missing one.
+
+    Returns:
+        A mapping of tool function name to its kind.
+    """
+    mcp_dir = Path(mcp_package.__file__).parent
+    kinds: dict[str, str] = {}
+    for module_path in sorted(mcp_dir.glob("*.py")):
+        for node in ast.walk(ast.parse(module_path.read_text(encoding="utf-8"))):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for decorator in node.decorator_list:
+                if not (isinstance(decorator, ast.Call) and ast.unparse(decorator.func) == "tool"):
+                    continue
+                for keyword in decorator.keywords:
+                    if keyword.arg == "kind" and isinstance(keyword.value, ast.Constant):
+                        kinds[node.name] = keyword.value.value
+    return kinds
+
+
 def documented_signatures() -> dict[str, list[tuple[str, str | None]]]:
     """Parse the tool reference's signature blocks.
 
@@ -317,6 +343,37 @@ def test_mcp_facing_docs_do_not_name_python_only_methods() -> None:
             f"{name} names {unqualified} as if it were an MCP tool; "
             "write it as `Map.<name>` if it is Python-only"
         )
+
+
+def test_tool_hints_put_each_tool_under_its_kind() -> None:
+    """The reference's tool hints list each tool under the kind it declares.
+
+    An agent reads them to know which calls a client may stop for approval and
+    which are safe to repeat, so a tool that changes kind in the server without
+    the list changing fails here. A pattern such as `live_set_*` stands for
+    every tool it matches. The list says every tool that takes `overwrite=True`
+    is destructive without naming them, so that is checked from the signatures.
+    """
+    kinds = mcp_tool_kinds()
+    assert set(kinds) == mcp_tool_names(), "every tool declares a literal kind="
+    body = section(read("references/mcp-tools.md"), "Tool hints")
+    bullets = re.findall(r"^- \*\*(\w+)\*\* (.*?)(?=^\S|\Z)", body, re.M | re.S)
+    assert sorted(label.lower() for label, _ in bullets) == sorted(set(kinds.values()))
+    for label, text in bullets:
+        for span in BACKTICKED.findall(text):
+            pattern = span.removesuffix("()")
+            if not re.fullmatch(r"[a-z0-9_*]+", pattern):
+                continue  # an argument, such as `overwrite=True`
+            matched = fnmatch.filter(kinds, pattern)
+            assert matched, f"`{span}` under {label} matches no tool"
+            wrong = sorted(name for name in matched if kinds[name] != label.lower())
+            assert not wrong, f"listed under {label} but declared otherwise: {wrong}"
+    overwriting = sorted(
+        name
+        for name, params in mcp_tool_signatures().items()
+        if "overwrite" in dict(params) and kinds[name] != "destructive"
+    )
+    assert not overwriting, f"tools that take overwrite but are not destructive: {overwriting}"
 
 
 def test_qualified_map_references_exist() -> None:

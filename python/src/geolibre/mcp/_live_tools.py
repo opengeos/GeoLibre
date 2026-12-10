@@ -33,8 +33,16 @@ def register_live_tools(
     # These talk to a loopback relay GeoLibre Desktop runs (the desktop
     # shell's own, or the Jupyter relay; see live.py). They do not write the project file;
     # the user saves in the app when the session should persist.
+    #
+    # Their kinds describe what a call does to the map on screen, the same way
+    # the file tools' kinds describe the project: a live_set_* changes a
+    # setting in place (update), except live_set_plugin_active which runs
+    # plugin code (destructive); a live_add_* or live_run_* adds layers; and
+    # live_remove_layer is destructive. The app's undo history can usually
+    # bring a removed layer back, but an MCP client has no undo, and a layer
+    # that was never saved has nowhere else to come back from.
 
-    @tool()
+    @tool(kind="read")
     def live_status() -> dict[str, Any]:
         """Report whether GeoLibre Desktop is listening for live commands.
 
@@ -67,7 +75,7 @@ def register_live_tools(
             "url": relay.redacted_url,
         }
 
-    @tool()
+    @tool(kind="read")
     def live_list_layers() -> list[dict[str, Any]]:
         """List the layers on the map open in GeoLibre Desktop.
 
@@ -80,7 +88,7 @@ def register_live_tools(
             raise ValueError(f"GeoLibre returned an unexpected layer list: {value!r}")
         return value
 
-    @tool()
+    @tool(kind="read")
     def live_get_layer(layer_id: str) -> dict[str, Any]:
         """Return metadata for one layer on the map open in GeoLibre Desktop.
 
@@ -99,7 +107,7 @@ def register_live_tools(
                 return layer
         raise ValueError(f"No layer with id {layer_id!r}")
 
-    @tool()
+    @tool(kind="read")
     def live_list_plugins() -> list[dict[str, Any]]:
         """List the plugins installed in GeoLibre Desktop.
 
@@ -110,7 +118,9 @@ def register_live_tools(
         """
         return live.require().call("listPlugins")
 
-    @tool()
+    # Turning a plugin on runs its activate code with a scoped app that can
+    # remove user layers or reach the network.
+    @tool(kind="destructive", open_world=True)
     def live_set_plugin_active(plugin_id: str, active: bool) -> bool:
         """Turn an installed plugin on or off, as the Plugins menu does.
 
@@ -131,7 +141,8 @@ def register_live_tools(
             timeout=PLUGIN_ACTIVATION_TIMEOUT_SECONDS,
         )
 
-    @tool()
+    # A plugin's tool can do anything, so it gets the protocol's cautious defaults.
+    @tool(kind="destructive", open_world=True)
     async def live_call_plugin_tool(
         plugin_id: str, tool: str, arguments: dict[str, Any] | None = None
     ) -> dict[str, Any]:
@@ -185,7 +196,7 @@ def register_live_tools(
             raise
         return {"pluginId": plugin_id, "tool": tool, "result": result}
 
-    @tool()
+    @tool(kind="read")
     def live_get_view() -> dict[str, Any]:
         """Return the current camera of the map open in GeoLibre Desktop.
 
@@ -198,7 +209,7 @@ def register_live_tools(
             raise ValueError(f"GeoLibre returned an unexpected view: {value!r}")
         return value
 
-    @tool()
+    @tool(kind="update")
     def live_set_view(
         lng: float,
         lat: float,
@@ -228,7 +239,7 @@ def register_live_tools(
         live.require().call("setView", params)
         return dict(params)
 
-    @tool()
+    @tool(kind="update")
     def live_fly_to(
         lng: float | None = None,
         lat: float | None = None,
@@ -275,7 +286,7 @@ def register_live_tools(
             result["duration"] = params["duration"]
         return result
 
-    @tool()
+    @tool(kind="update")
     def live_fit_bounds(bounds: list[float]) -> dict[str, Any]:
         """Fit the open map to ``[west, south, east, north]`` in degrees.
 
@@ -291,7 +302,7 @@ def register_live_tools(
         live.require().call("fitBounds", {"bounds": sent})
         return {"bounds": sent}
 
-    @tool()
+    @tool(kind="update")
     def live_zoom_to_layer(layer_id: str) -> dict[str, Any]:
         """Fit the open map to one layer already on it.
 
@@ -304,7 +315,8 @@ def register_live_tools(
         live.require().call("zoomToLayer", {"layerId": layer_id})
         return {"layerId": layer_id}
 
-    @tool()
+    # The app fetches the style, a catalog name's included.
+    @tool(kind="update", open_world=True)
     def live_set_basemap(basemap: str) -> dict[str, Any]:
         """Switch the basemap of the map open in GeoLibre Desktop.
 
@@ -344,7 +356,8 @@ def register_live_tools(
             raise ValueError(f"GeoLibre returned an unexpected layer id: {layer_id!r}")
         return layer_id
 
-    @tool()
+    # Fetches `data` when it is a URL.
+    @tool(kind="add", open_world=True)
     def live_add_geojson(
         data: Any,
         name: str = "GeoJSON",
@@ -369,7 +382,8 @@ def register_live_tools(
         layer_id = add_live_geojson_layer(name, collection, style)
         return {"layerId": layer_id, "layerName": name}
 
-    @tool()
+    # The app loads the tiles from the URL.
+    @tool(kind="add", open_world=True)
     def live_add_tile_layer(
         url: str,
         name: str = "Tile layer",
@@ -397,7 +411,8 @@ def register_live_tools(
             raise ValueError(f"GeoLibre returned an unexpected layer id: {layer_id!r}")
         return {"layerId": layer_id, "layerName": name}
 
-    @tool()
+    # The app reads the COG from the URL.
+    @tool(kind="add", open_world=True)
     def live_add_cog(
         url: str,
         name: str = "COG",
@@ -426,7 +441,8 @@ def register_live_tools(
             raise ValueError(f"GeoLibre returned an unexpected layer id: {layer_id!r}")
         return {"layerId": layer_id, "layerName": name}
 
-    @tool()
+    # An http(s) source goes to live_add_cog, and the app reads the URL.
+    @tool(kind="add", open_world=True)
     def live_add_raster(
         source: str,
         name: str | None = None,
@@ -474,7 +490,7 @@ def register_live_tools(
             raise ValueError(f"GeoLibre returned an unexpected layer id: {layer_id!r}")
         return {"layerId": layer_id, "layerName": layer_name}
 
-    @tool()
+    @tool(kind="add")
     def live_add_marker(
         lng: float,
         lat: float,
@@ -507,7 +523,7 @@ def register_live_tools(
         layer_id = add_live_geojson_layer(name, collection, style)
         return {"layerId": layer_id, "layerName": name}
 
-    @tool()
+    @tool(kind="add")
     def live_add_markers(
         points: list[Any],
         name: str = "Markers",
@@ -563,7 +579,7 @@ def register_live_tools(
         layer_id = add_live_geojson_layer(name, collection, style)
         return {"layerId": layer_id, "layerName": name, "count": len(features)}
 
-    @tool()
+    @tool(kind="read")
     def live_get_layer_features(layer_id: str) -> list[dict[str, Any]]:
         """Return the GeoJSON features of a vector layer on the open map.
 
@@ -582,7 +598,7 @@ def register_live_tools(
             raise ValueError(f"GeoLibre returned an unexpected feature list: {value!r}")
         return value
 
-    @tool()
+    @tool(kind="read")
     def live_get_selected_features() -> list[dict[str, Any]]:
         """Return the GeoJSON features currently selected in GeoLibre Desktop.
 
@@ -594,7 +610,7 @@ def register_live_tools(
             raise ValueError(f"GeoLibre returned an unexpected feature list: {value!r}")
         return value
 
-    @tool()
+    @tool(kind="read")
     def live_get_drawn_features() -> list[dict[str, Any]]:
         """Return the GeoJSON features drawn with the Geo Editor in GeoLibre Desktop.
 
@@ -609,7 +625,7 @@ def register_live_tools(
             raise ValueError(f"GeoLibre returned an unexpected feature list: {value!r}")
         return value
 
-    @tool()
+    @tool(kind="read")
     def live_identify(lng: float, lat: float, layer_id: str | None = None) -> list[dict[str, Any]]:
         """Query rendered features at ``(lng, lat)`` on the open map.
 
@@ -630,7 +646,7 @@ def register_live_tools(
             raise ValueError(f"GeoLibre returned an unexpected identify result: {value!r}")
         return value
 
-    @tool()
+    @tool(kind="update")
     def live_set_identify(layer_id: str | list[str] | None = None) -> dict[str, Any]:
         """Set or clear the click-to-identify target on the open map.
 
@@ -645,7 +661,7 @@ def register_live_tools(
         value = live.require().call("setIdentify", {"layerId": layer_id})
         return {"layerId": value}
 
-    @tool()
+    @tool(kind="read")
     def live_get_identify() -> dict[str, Any]:
         """Return the active click-to-identify target on the open map.
 
@@ -656,7 +672,7 @@ def register_live_tools(
         value = live.require().call("getIdentify")
         return {"layerId": value}
 
-    @tool()
+    @tool(kind="update")
     def live_set_control_visible(
         control: str,
         visible: bool = True,
@@ -684,7 +700,7 @@ def register_live_tools(
         live.require().call("setControlVisible", params)
         return {"control": control, "visible": bool(visible)}
 
-    @tool()
+    @tool(kind="update")
     def live_set_visibility(layer_id: str, visible: bool) -> dict[str, Any]:
         """Show or hide a layer on the open map.
 
@@ -698,7 +714,7 @@ def register_live_tools(
         live.require().call("setVisibility", {"layerId": layer_id, "visible": bool(visible)})
         return {"layerId": layer_id, "visible": bool(visible)}
 
-    @tool()
+    @tool(kind="update")
     def live_set_opacity(layer_id: str, opacity: float) -> dict[str, Any]:
         """Set a layer's opacity on the open map.
 
@@ -715,7 +731,7 @@ def register_live_tools(
         live.require().call("setOpacity", {"layerId": layer_id, "opacity": opacity})
         return {"layerId": layer_id, "opacity": opacity}
 
-    @tool()
+    @tool(kind="update")
     def live_set_style(layer_id: str, style: dict[str, Any]) -> dict[str, Any]:
         """Update a layer's style on the open map.
 
@@ -729,7 +745,7 @@ def register_live_tools(
         live.require().call("setStyle", {"layerId": layer_id, "style": dict(style)})
         return {"layerId": layer_id, "style": dict(style)}
 
-    @tool()
+    @tool(kind="update")
     def live_set_labels(
         layer_id: str,
         field: str | None = None,
@@ -845,7 +861,7 @@ def register_live_tools(
         result = live.require().call("setLabels", {"layerId": layer_id, "labels": patch})
         return {"layerId": layer_id, "labels": result if isinstance(result, dict) else patch}
 
-    @tool()
+    @tool(kind="update")
     def live_set_filter(
         layer_id: str,
         expression: list[Any] | str | None = None,
@@ -867,7 +883,7 @@ def register_live_tools(
         live.require().call("setFilter", {"layerId": layer_id, "expression": normalized})
         return {"layerId": layer_id, "expression": normalized}
 
-    @tool()
+    @tool(kind="update")
     def live_set_renderer(renderer: str) -> dict[str, Any]:
         """Switch the primary map renderer on the open map.
 
@@ -885,7 +901,7 @@ def register_live_tools(
         live.require().call("setRenderer", {"renderer": renderer})
         return {"renderer": renderer}
 
-    @tool()
+    @tool(kind="destructive")
     def live_remove_layer(layer_id: str) -> dict[str, Any]:
         """Remove a layer from the open map.
 
@@ -898,7 +914,7 @@ def register_live_tools(
         live.require().call("removeLayer", {"layerId": layer_id})
         return {"layerId": layer_id}
 
-    @tool()
+    @tool(kind="read")
     def live_list_algorithms(query: str | None = None) -> list[dict[str, Any]]:
         """List the processing algorithms the open GeoLibre Desktop can run.
 
@@ -930,7 +946,8 @@ def register_live_tools(
             ]
         return value
 
-    @tool()
+    # Algorithms only add result layers; none edits or removes one.
+    @tool(kind="add")
     def live_run_algorithm(
         algorithm_id: str,
         parameters: dict[str, Any] | None = None,
@@ -963,7 +980,8 @@ def register_live_tools(
             raise ValueError(f"GeoLibre returned an unexpected run result: {value!r}")
         return value
 
-    @tool()
+    # Cold-cache catalog loading falls back to fetching the upstream snapshot URL.
+    @tool(kind="read", open_world=True)
     def live_list_whitebox_tools(query: str | None = None) -> list[dict[str, Any]]:
         """List the bundled Whitebox/WASM tools the open GeoLibre Desktop can run.
 
@@ -991,7 +1009,9 @@ def register_live_tools(
             ]
         return value
 
-    @tool()
+    # Outputs are added as new layers; catalog fallback and remote raster/LiDAR
+    # inputs can reach the network.
+    @tool(kind="add", open_world=True)
     def live_run_whitebox_tool(
         tool_id: str,
         parameters: dict[str, Any] | None = None,
@@ -1022,7 +1042,9 @@ def register_live_tools(
             raise ValueError(f"GeoLibre returned an unexpected Whitebox run result: {value!r}")
         return value
 
-    @tool()
+    # Outputs are added as new layers; catalog fallback and Whitebox nodes with
+    # remote raster/LiDAR inputs can reach the network.
+    @tool(kind="add", open_world=True)
     def live_run_model_builder(
         graph: dict[str, Any], timeout_seconds: float | None = None
     ) -> dict[str, Any]:
@@ -1049,7 +1071,8 @@ def register_live_tools(
             raise ValueError(f"GeoLibre returned an unexpected Model Builder result: {value!r}")
         return value
 
-    @tool()
+    # overwrite=True replaces an existing out_path.
+    @tool(kind="destructive")
     def live_to_image(out_path: str | None = None, overwrite: bool = False) -> dict[str, Any]:
         """Capture the current view of the open GeoLibre Desktop map as a PNG.
 

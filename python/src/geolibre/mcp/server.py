@@ -30,7 +30,7 @@ from typing import Any, Callable, Iterator
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
-from mcp.types import CallToolResult, ImageContent
+from mcp.types import CallToolResult, ImageContent, ToolAnnotations
 
 from .. import __version__, authoring
 from .. import project as _project
@@ -166,6 +166,59 @@ def _reports_its_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
     return wrapper
 
 
+#: The ``ToolAnnotations`` each kind of tool sends, as ``(readOnlyHint,
+#: destructiveHint, idempotentHint)``. Clients use them to run a read without
+#: asking and to confirm a destructive call first. All four hints go out on every
+#: tool, because a client reads a missing one as the protocol's most cautious
+#: default: destructive, not idempotent, open-world.
+#:
+#: - ``read`` changes nothing.
+#: - ``add`` writes something new (a layer, a legend, a chapter) and leaves what
+#:   is there alone. The same call again adds another.
+#: - ``update`` sets or resets display and layout settings (camera, basemap,
+#:   style, labels, popups, filters, print layout, visibility, order) to the
+#:   values given. User data and stored content are not deleted, and the same
+#:   call again changes nothing.
+#: - ``destructive`` can delete something the user made (a layer, chapter,
+#:   bookmark, group, widget, model or parameter), replace or clear stored
+#:   content wholesale (a plugin's saved state, layer metadata, point cloud
+#:   labels or classes, the app parameters), overwrite an existing file, or run
+#:   code the server cannot vouch for. Not marked idempotent, the protocol's
+#:   default: several of these take a name or an index, so the same call again
+#:   can remove the next match.
+TOOL_KINDS: dict[str, tuple[bool, bool, bool]] = {
+    "read": (True, False, True),
+    "add": (False, False, False),
+    "update": (False, False, True),
+    "destructive": (False, True, False),
+}
+
+
+def _tool_annotations(kind: str, open_world: bool, idempotent: bool | None) -> ToolAnnotations:
+    """Build the hints a tool of *kind* sends to clients.
+
+    Args:
+        kind: A key of :data:`TOOL_KINDS`.
+        open_world: Whether a call reaches the network.
+        idempotent: Replaces the kind's ``idempotentHint`` when not None.
+
+    Returns:
+        Annotations with every hint set.
+
+    Raises:
+        ValueError: If *kind* is not one of :data:`TOOL_KINDS`.
+    """
+    if kind not in TOOL_KINDS:
+        raise ValueError(f"unknown tool kind {kind!r}; expected one of {sorted(TOOL_KINDS)}")
+    read_only, destructive, kind_idempotent = TOOL_KINDS[kind]
+    return ToolAnnotations(
+        read_only_hint=read_only,
+        destructive_hint=destructive,
+        idempotent_hint=kind_idempotent if idempotent is None else idempotent,
+        open_world_hint=open_world,
+    )
+
+
 def build_server(workspace: Workspace) -> MCPServer:
     """Create the MCP server, with every tool bound to *workspace*.
 
@@ -182,20 +235,45 @@ def build_server(workspace: Workspace) -> MCPServer:
         version=__version__,
     )
 
-    def tool(**kwargs: Any) -> Callable[[Callable[..., Any]], Any]:
-        """Register a tool, restating its anticipated failures for the caller.
+    def tool(
+        *,
+        kind: str,
+        open_world: bool = False,
+        idempotent: bool | None = None,
+        **kwargs: Any,
+    ) -> Callable[[Callable[..., Any]], Any]:
+        """Register a tool with its hints, restating its anticipated failures.
 
         Stands in for ``@server.tool()`` on every tool below, so none of them can
-        be registered without :func:`_reports_its_errors`; a bare
-        ``@server.tool()`` would silently mask that tool's validation messages.
+        be registered without :func:`_reports_its_errors` or without saying what
+        a call does. A bare ``@server.tool()`` would silently mask that tool's
+        validation messages, and leave clients to assume the worst of it.
 
         Args:
-            **kwargs: Forwarded to :meth:`MCPServer.tool` unchanged.
+            kind: What a call does, one of :data:`TOOL_KINDS`. Required, so a
+                new tool has to be classified to register at all.
+            open_world: Whether any call to the tool can reach the network: it
+                fetches a URL itself, has the desktop load one, or runs plugin
+                code that may. Storing a URL in a project for the app to load
+                later does not.
+            idempotent: Overrides the kind's ``idempotentHint`` for a tool it
+                does not hold for, such as one whose target is matched by index
+                or by name.
+            **kwargs: Forwarded to :meth:`MCPServer.tool` unchanged, except
+                ``annotations``, which only ``kind`` and ``open_world`` set.
 
         Returns:
             The decorator to apply to the tool function.
+
+        Raises:
+            TypeError: If ``annotations`` is passed directly.
+            ValueError: If ``kind`` is unknown.
         """
-        register = server.tool(**kwargs)
+        if "annotations" in kwargs:
+            raise TypeError("pass kind= and open_world= instead of annotations=")
+        register = server.tool(
+            annotations=_tool_annotations(kind, open_world, idempotent), **kwargs
+        )
         return lambda fn: register(_reports_its_errors(fn))
 
     preview_sessions = PreviewSessions()
@@ -243,7 +321,8 @@ def build_server(workspace: Workspace) -> MCPServer:
 
     # -- project lifecycle ----------------------------------------------------
 
-    @tool()
+    # overwrite=True replaces an existing project.
+    @tool(kind="destructive")
     def create_project(
         path: str,
         name: str = "Untitled Project",
@@ -303,7 +382,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             authoring.save_project(file, project)
         return _summarize(file, project, mapView=project["mapView"])
 
-    @tool()
+    @tool(kind="read")
     def describe_project(path: str) -> dict[str, Any]:
         """Summarize a project: its camera, basemap, layers, and map controls.
 
@@ -320,7 +399,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         project = authoring.load_project(file)
         return {"path": str(file), **authoring.describe_project(project)}
 
-    @tool()
+    @tool(kind="read")
     def list_catalog() -> dict[str, Any]:
         """List the named basemaps, color ramps, legend presets, and plugin ids.
 
@@ -342,7 +421,8 @@ def build_server(workspace: Workspace) -> MCPServer:
 
     # -- adding layers --------------------------------------------------------
 
-    @tool()
+    # Fetches `data` when it is a URL.
+    @tool(kind="add", open_world=True)
     def add_geojson_layer(
         path: str,
         name: str,
@@ -386,7 +466,8 @@ def build_server(workspace: Workspace) -> MCPServer:
             layer_id = authoring.add_layer(project, layer, index=index)
         return _summarize(file, project, layerId=layer_id, layerName=layer.get("name"))
 
-    @tool()
+    # Fetches `data` when it is a URL.
+    @tool(kind="add", open_world=True)
     def add_sql_query_layer(
         path: str,
         name: str,
@@ -422,7 +503,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             layer_id = authoring.add_layer(project, layer, index=index)
         return _summarize(file, project, layerId=layer_id, layerName=layer.get("name"))
 
-    @tool()
+    @tool(kind="add")
     def add_vector_layer(
         path: str,
         name: str,
@@ -464,7 +545,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         )
         return add(path, layer, index)
 
-    @tool()
+    @tool(kind="add")
     def add_raster_layer(
         path: str,
         name: str,
@@ -505,7 +586,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         )
         return add(path, layer, index)
 
-    @tool()
+    @tool(kind="add")
     def add_tile_layer(
         path: str,
         name: str,
@@ -534,7 +615,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         layer = _project.tile_layer(name, url, tile_size=tile_size, attribution=attribution)
         return add(path, layer, index)
 
-    @tool()
+    @tool(kind="add")
     def add_planetary_computer_layer(
         path: str,
         collection: str,
@@ -601,7 +682,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         )
         return add(path, layer, index)
 
-    @tool()
+    @tool(kind="add")
     def add_ogc_layer(
         path: str,
         name: str,
@@ -681,7 +762,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             raise ValueError(f"service must be 'wms' or 'wmts', got {service!r}")
         return add(path, layer, index)
 
-    @tool()
+    @tool(kind="add")
     def add_wfs_layer(
         path: str,
         name: str,
@@ -723,7 +804,8 @@ def build_server(workspace: Workspace) -> MCPServer:
         )
         return add(path, layer, index)
 
-    @tool()
+    # tiled=True reads the service's cache metadata now.
+    @tool(kind="add", open_world=True)
     def add_arcgis_layer(
         path: str,
         name: str,
@@ -783,7 +865,8 @@ def build_server(workspace: Workspace) -> MCPServer:
         )
         return add(path, layer, index)
 
-    @tool()
+    # Reads the service's description and style now.
+    @tool(kind="add", open_world=True)
     def add_arcgis_vector_tile_layer(
         path: str,
         url: str,
@@ -816,7 +899,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         layer = _project.arcgis_vector_tile_layer(url, name, bounds=bounds, attribution=attribution)
         return add(path, layer, index)
 
-    @tool()
+    @tool(kind="add")
     def add_zarr_layer(
         path: str,
         name: str,
@@ -866,7 +949,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         )
         return add(path, layer, index)
 
-    @tool()
+    @tool(kind="add")
     def add_video_layer(
         path: str,
         name: str,
@@ -890,7 +973,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         """
         return add(path, _project.video_layer(name, list(urls), coordinates), index)
 
-    @tool()
+    @tool(kind="add")
     def add_tiles_layer(
         path: str,
         name: str,
@@ -939,7 +1022,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             raise ValueError(f"kind must be 'pmtiles' or 'vector-tiles', got {kind!r}")
         return add(path, layer, index)
 
-    @tool()
+    @tool(kind="add")
     def add_lidar_layer(
         path: str,
         name: str,
@@ -964,7 +1047,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         """
         return add(path, _project.lidar_layer(name, url), index)
 
-    @tool()
+    @tool(kind="add")
     def add_spaceborne_lidar_layer(
         path: str,
         input_file: str,
@@ -1031,7 +1114,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         }
         return summary
 
-    @tool()
+    @tool(kind="read")
     def get_point_cloud_annotations(path: str) -> dict[str, Any]:
         """Read the point labels and 3D boxes saved by the point cloud annotator.
 
@@ -1079,7 +1162,8 @@ def build_server(workspace: Workspace) -> MCPServer:
             "classes": annotations["classes"],
         }
 
-    @tool()
+    # Replaces the class list; an empty list clears it.
+    @tool(kind="destructive")
     def set_point_cloud_classes(path: str, classes: list[dict[str, Any]]) -> dict[str, Any]:
         """Define the point cloud annotator's custom classes (its label schema).
 
@@ -1117,7 +1201,8 @@ def build_server(workspace: Workspace) -> MCPServer:
             raise ValueError("The point cloud file must be a .las or .laz (COPC) file.")
         return file
 
-    @tool()
+    # only_unclassified=False overwrites classes a user set.
+    @tool(kind="destructive")
     def prelabel_point_cloud(
         path: str,
         url: str,
@@ -1167,7 +1252,8 @@ def build_server(workspace: Workspace) -> MCPServer:
             classes=counts,
         )
 
-    @tool()
+    # overwrite=True replaces the output file.
+    @tool(kind="destructive")
     def write_labeled_point_cloud(
         path: str,
         url: str,
@@ -1207,7 +1293,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         result = _pointcloud.write_labeled_point_cloud(file, output, labels, instances)
         return {"output": str(output), "url": _project.redact_url(source), **result}
 
-    @tool()
+    @tool(kind="add")
     def add_3d_tiles_layer(
         path: str,
         name: str,
@@ -1240,7 +1326,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         )
         return add(path, layer, index)
 
-    @tool()
+    @tool(kind="add")
     def add_cesium_ion_layer(
         path: str,
         name: str,
@@ -1271,7 +1357,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         )
         return add(path, layer, index)
 
-    @tool()
+    @tool(kind="add")
     def add_czml_layer(
         path: str,
         name: str,
@@ -1300,7 +1386,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         layer = _project.czml_layer(name, url=url, data=data)
         return add(path, layer, index)
 
-    @tool()
+    @tool(kind="add")
     def add_cesium_kml_layer(
         path: str,
         name: str,
@@ -1317,7 +1403,8 @@ def build_server(workspace: Workspace) -> MCPServer:
 
     # -- editing layers -------------------------------------------------------
 
-    @tool()
+    # By name, renaming can match another layer case-insensitively on repeat.
+    @tool(kind="update", idempotent=False)
     def update_layer(
         path: str,
         layer: str,
@@ -1347,7 +1434,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             )
         return _summarize(file, project, layer=summary)
 
-    @tool()
+    @tool(kind="destructive")
     def remove_layer(path: str, layer: str) -> dict[str, Any]:
         """Remove a layer from the project.
 
@@ -1362,7 +1449,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             layer_id = authoring.remove_layer(project, layer)
         return _summarize(file, project, removedLayerId=layer_id)
 
-    @tool()
+    @tool(kind="add")
     def duplicate_layer(
         path: str,
         layer: str,
@@ -1384,7 +1471,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             summary = authoring.duplicate_layer(project, layer, name=name, index=index)
         return _summarize(file, project, layer=summary)
 
-    @tool()
+    @tool(kind="update")
     def style_layer(path: str, layer: str, style: dict[str, Any]) -> dict[str, Any]:
         """Set style properties on a layer, merging with what is already there.
 
@@ -1407,7 +1494,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             merged = authoring.apply_style(project, layer, style)
         return _summarize(file, project, style=merged)
 
-    @tool()
+    @tool(kind="update")
     def set_layer_popup(
         path: str,
         layer: str,
@@ -1476,7 +1563,8 @@ def build_server(workspace: Workspace) -> MCPServer:
             )
         return _summarize(file, project, popup=config)
 
-    @tool()
+    # Resets a display setting: the app's default popup returns.
+    @tool(kind="update")
     def clear_popup(path: str, layer: str) -> dict[str, Any]:
         """Drop a layer's custom popup config, restoring the app's default popup.
 
@@ -1491,7 +1579,8 @@ def build_server(workspace: Workspace) -> MCPServer:
             summary = authoring.clear_popup(project, layer)
         return _summarize(file, project, layer=summary)
 
-    @tool()
+    # merge=False replaces the layer's whole metadata block.
+    @tool(kind="destructive")
     def set_layer_metadata(
         path: str,
         layer: str,
@@ -1563,7 +1652,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             metadata = authoring.set_layer_metadata(project, layer, merge=merge, **fields)
         return _summarize(file, project, descriptiveMetadata=metadata)
 
-    @tool()
+    @tool(kind="update")
     def classify_layer(
         path: str,
         layer: str,
@@ -1606,7 +1695,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             )
         return _summarize(file, project, symbology=fragment)
 
-    @tool()
+    @tool(kind="read")
     def list_layer_properties(path: str, layer: str) -> dict[str, Any]:
         """List the feature properties of a layer, with sample values.
 
@@ -1632,14 +1721,14 @@ def build_server(workspace: Workspace) -> MCPServer:
 
     # -- camera, basemap, and controls ---------------------------------------
 
-    @tool()
+    @tool(kind="update")
     def set_renderer(path: str, renderer: str, pane_id: str | None = None) -> dict[str, Any]:
         """Select maplibre, cesium, mapbox, or arcgis for the primary map or a secondary pane ID."""
         with edit(path) as (file, project):
             authoring.set_renderer(project, renderer, pane_id=pane_id)
         return _summarize(file, project, renderer=renderer, paneId=pane_id)
 
-    @tool()
+    @tool(kind="update")
     def set_projection(path: str, projection: str) -> dict[str, Any]:
         """Set the map projection for the project (`globe` or `mercator`).
 
@@ -1654,7 +1743,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             saved = authoring.set_projection(project, projection)
         return _summarize(file, project, projection=saved)
 
-    @tool()
+    @tool(kind="update")
     def set_map_layout(
         path: str, rows: int, cols: int, view_kinds: list[str] | None = None, sync_view: bool = True
     ) -> dict[str, Any]:
@@ -1665,7 +1754,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             )
         return _summarize(file, project, secondaryMapViews=panes)
 
-    @tool()
+    @tool(kind="update")
     def set_view(
         path: str,
         center: list[float] | None = None,
@@ -1702,7 +1791,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             )
         return _summarize(file, project, mapView=view)
 
-    @tool()
+    @tool(kind="update")
     def set_basemap(path: str, basemap: str) -> dict[str, Any]:
         """Set the project's background basemap.
 
@@ -1718,7 +1807,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             url = authoring.set_basemap(project, basemap)
         return _summarize(file, project, basemapStyleUrl=url)
 
-    @tool()
+    @tool(kind="add")
     def add_legend(
         path: str,
         title: str | None = None,
@@ -1764,7 +1853,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             )
         return _summarize(file, project, legend=entry)
 
-    @tool()
+    @tool(kind="update")
     def set_map_legend(
         path: str,
         title: str | None = None,
@@ -1807,7 +1896,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             )
         return _summarize(file, project, mapLegend=legend)
 
-    @tool()
+    @tool(kind="add")
     def add_colorbar(
         path: str,
         colormap: str = "viridis",
@@ -1851,7 +1940,8 @@ def build_server(workspace: Workspace) -> MCPServer:
             )
         return _summarize(file, project, colorbar=entry)
 
-    @tool()
+    # Sets the project's one swipe control rather than adding one.
+    @tool(kind="update")
     def add_swipe(
         path: str,
         left_layers: list[str],
@@ -1887,7 +1977,7 @@ def build_server(workspace: Workspace) -> MCPServer:
 
     # -- filters, labels, plugin state ----------------------------------------
 
-    @tool()
+    @tool(kind="update")
     def set_layer_filter(
         path: str, layer: str, expression: list[Any] | str | None = None
     ) -> dict[str, Any]:
@@ -1911,7 +2001,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             summary = authoring.set_layer_filter(project, layer, expression)
         return _summarize(file, project, layer=summary)
 
-    @tool()
+    @tool(kind="update")
     def set_floor_picker(
         path: str,
         layer: str,
@@ -1943,7 +2033,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             summary = authoring.set_floor_picker(project, layer, field, level, mode=mode)
         return _summarize(file, project, layer=summary)
 
-    @tool()
+    @tool(kind="update")
     def set_labels(
         path: str,
         layer: str,
@@ -2026,7 +2116,8 @@ def build_server(workspace: Workspace) -> MCPServer:
             )
         return _summarize(file, project, labels=labels)
 
-    @tool()
+    # Replaces or clears a plugin's saved state, such as point cloud labels.
+    @tool(kind="destructive")
     def set_plugin_state(
         path: str,
         plugin_id: str,
@@ -2076,7 +2167,7 @@ def build_server(workspace: Workspace) -> MCPServer:
 
     # -- story map ------------------------------------------------------------
 
-    @tool()
+    @tool(kind="update")
     def set_story_map(
         path: str,
         title: str | None = None,
@@ -2135,7 +2226,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             )
         return _summarize(file, project, storymap=story)
 
-    @tool()
+    @tool(kind="add")
     def add_story_chapter(
         path: str,
         title: str,
@@ -2199,7 +2290,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             )
         return _summarize(file, project, chapter=chapter)
 
-    @tool()
+    @tool(kind="destructive")
     def remove_story_chapter(path: str, chapter: str | int) -> dict[str, Any]:
         """Remove a story chapter.
 
@@ -2214,7 +2305,8 @@ def build_server(workspace: Workspace) -> MCPServer:
             story = authoring.remove_story_chapter(project, chapter)
         return _summarize(file, project, storymap=story)
 
-    @tool()
+    # By index, the same call moves whichever chapter is there next.
+    @tool(kind="update", idempotent=False)
     def move_story_chapter(path: str, chapter: str | int, index: int) -> dict[str, Any]:
         """Reorder a story chapter.
 
@@ -2230,7 +2322,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             story = authoring.move_story_chapter(project, chapter, index)
         return _summarize(file, project, storymap=story)
 
-    @tool()
+    @tool(kind="add")
     def add_bookmark(
         path: str,
         name: str,
@@ -2273,7 +2365,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             )
         return _summarize(file, project, bookmark=bookmark)
 
-    @tool()
+    @tool(kind="destructive")
     def remove_bookmark(path: str, bookmark: str | int) -> dict[str, Any]:
         """Remove a bookmark.
 
@@ -2290,7 +2382,7 @@ def build_server(workspace: Workspace) -> MCPServer:
 
     # -- layer groups, dashboards, print layout ------------------------------
 
-    @tool()
+    @tool(kind="add")
     def add_layer_group(
         path: str,
         name: str,
@@ -2328,7 +2420,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             )
         return _summarize(file, project, layerGroup=group)
 
-    @tool()
+    @tool(kind="update")
     def set_layer_group(path: str, layers: list[str], group: str | None = None) -> dict[str, Any]:
         """Move layers into a Layers panel group, or out of every group.
 
@@ -2344,7 +2436,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             groups = authoring.set_layer_group(project, layers, group)
         return _summarize(file, project, layerGroups=groups)
 
-    @tool()
+    @tool(kind="destructive")
     def remove_layer_group(path: str, group: str) -> dict[str, Any]:
         """Remove a Layers panel group. Its layers and subgroups are kept.
 
@@ -2359,7 +2451,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             groups = authoring.remove_layer_group(project, group)
         return _summarize(file, project, layerGroups=groups)
 
-    @tool()
+    @tool(kind="add")
     def add_dashboard_widget(
         path: str,
         layer: str,
@@ -2399,7 +2491,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             widget = authoring.add_dashboard_widget(project, layer, widget_type, **opts)
         return _summarize(file, project, widget=widget)
 
-    @tool()
+    @tool(kind="destructive")
     def remove_dashboard_widget(path: str, widget: str | int) -> dict[str, Any]:
         """Remove a Dashboard panel widget.
 
@@ -2414,7 +2506,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             dashboard = authoring.remove_dashboard_widget(project, widget)
         return _summarize(file, project, dashboard=dashboard)
 
-    @tool()
+    @tool(kind="update")
     def set_dashboard_columns(path: str, columns: int) -> dict[str, Any]:
         """Set how many columns the Dashboard panel lays widgets out in.
 
@@ -2429,7 +2521,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             dashboard = authoring.set_dashboard_columns(project, columns)
         return _summarize(file, project, dashboard=dashboard)
 
-    @tool()
+    @tool(kind="update")
     def set_print_layout(
         path: str, settings: dict[str, Any], reset: bool = False
     ) -> dict[str, Any]:
@@ -2462,7 +2554,8 @@ def build_server(workspace: Workspace) -> MCPServer:
 
     # -- export ---------------------------------------------------------------
 
-    @tool()
+    # overwrite=True replaces an existing page.
+    @tool(kind="destructive")
     def export_html(
         path: str,
         out_path: str,
@@ -2524,7 +2617,7 @@ def build_server(workspace: Workspace) -> MCPServer:
 
     # -- validation and headless rendering ------------------------------------
 
-    @tool()
+    @tool(kind="read")
     def validate_project(
         path: str,
         strict: bool = False,
@@ -2567,7 +2660,8 @@ def build_server(workspace: Workspace) -> MCPServer:
             "warnings": [asdict(issue) for issue in report.warnings],
         }
 
-    @tool()
+    # overwrite=True replaces an existing out_path.
+    @tool(kind="destructive")
     def render_project_image(
         path: str,
         out_path: str | None = None,
@@ -2733,7 +2827,7 @@ def build_server(workspace: Workspace) -> MCPServer:
 
     # -- streaming layers, Model Builder, and appParameters -------------------
 
-    @tool()
+    @tool(kind="add")
     def add_streaming_layer(
         path: str,
         name: str,
@@ -2802,7 +2896,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             protocol=protocol,
         )
 
-    @tool()
+    @tool(kind="read")
     def list_models(path: str) -> dict[str, Any]:
         """List all saved Model Builder processing pipelines in a project.
 
@@ -2817,7 +2911,8 @@ def build_server(workspace: Workspace) -> MCPServer:
         _require_project(file, project)
         return _summarize(file, project, models=authoring.model_summary(project))
 
-    @tool()
+    # overwrite=True replaces a saved model.
+    @tool(kind="destructive")
     def add_model(
         path: str,
         name: str,
@@ -2857,7 +2952,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             )
         return _summarize(file, project, model=_project.redact_model(model))
 
-    @tool()
+    @tool(kind="destructive")
     def remove_model(path: str, model: str | int) -> dict[str, Any]:
         """Remove a saved Model Builder pipeline by id, name, or 0-based index.
 
@@ -2872,7 +2967,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             remaining = authoring.remove_model(project, model)
         return _summarize(file, project, models=remaining)
 
-    @tool()
+    @tool(kind="read")
     def list_app_parameters(path: str) -> dict[str, Any]:
         """List all project-level reactive ``appParameters`` controls.
 
@@ -2887,7 +2982,8 @@ def build_server(workspace: Workspace) -> MCPServer:
         _require_project(file, project)
         return _summarize(file, project, appParameters=authoring.app_parameter_summary(project))
 
-    @tool()
+    # overwrite=True replaces a parameter.
+    @tool(kind="destructive")
     def add_app_parameter(
         path: str,
         param_id: str,
@@ -2948,7 +3044,8 @@ def build_server(workspace: Workspace) -> MCPServer:
             )
         return _summarize(file, project, appParameter=_project.redact_app_parameter(param))
 
-    @tool()
+    # Replaces every parameter; an empty list clears them.
+    @tool(kind="destructive")
     def set_app_parameters(
         path: str,
         parameters: list[dict[str, Any]],
@@ -2969,7 +3066,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             updated = authoring.set_app_parameters(project, parameters)
         return _summarize(file, project, appParameters=updated)
 
-    @tool()
+    @tool(kind="destructive")
     def remove_app_parameter(path: str, param_id: str) -> dict[str, Any]:
         """Remove a reactive ``appParameters`` control by id.
 
