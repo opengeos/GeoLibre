@@ -455,10 +455,7 @@ describe("SettingsDialog", () => {
       releaseKeychainWrite?.();
       await new Promise((resolve) => setTimeout(resolve, 20));
 
-      assert.equal(
-        useAppStore.getState().preferences.geocoding.apiKeys.mapbox,
-        "pk.shared-value",
-      );
+      assert.equal(useAppStore.getState().preferences.geocoding.apiKeys.mapbox, "pk.shared-value");
     } finally {
       setProjectCredentialsWritable(false);
       useProjectCredentialStore.setState({ values: {}, failedAccounts: {} });
