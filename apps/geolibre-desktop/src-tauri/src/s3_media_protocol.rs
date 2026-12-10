@@ -351,7 +351,16 @@ pub(crate) fn is_private_or_loopback_ip(ip: IpAddr) -> bool {
                 return is_private_or_loopback_ip(IpAddr::V4(mapped));
             }
             let segments = v6.segments();
-            if segments[..6].iter().all(|&s| s == 0) && !(segments[6] == 0 && segments[7] <= 1) {
+            let is_nat64 = segments[0] == 0x0064
+                && segments[1] == 0xff9b
+                && segments[2] == 0
+                && segments[3] == 0
+                && segments[4] == 0
+                && segments[5] == 0;
+            if is_nat64
+                || (segments[..6].iter().all(|&s| s == 0)
+                    && !(segments[6] == 0 && segments[7] <= 1))
+            {
                 let embedded = std::net::Ipv4Addr::new(
                     (segments[6] >> 8) as u8,
                     (segments[6] & 0xff) as u8,
@@ -3092,6 +3101,12 @@ mod tests {
         assert!(!is_allowed_s3_dns_ip(
             "93.184.216.34".parse().unwrap(),
             S3DnsPolicy::DenyAll
+        ));
+        assert!(is_blocked_s3_ip("64:ff9b::a00:1".parse().unwrap(), false));
+        assert!(is_blocked_s3_ip("64:ff9b::7f00:1".parse().unwrap(), false));
+        assert!(!is_blocked_s3_ip(
+            "64:ff9b::5db8:d822".parse().unwrap(),
+            false
         ));
     }
 }
