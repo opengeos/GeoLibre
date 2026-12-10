@@ -11,6 +11,7 @@ import {
   runRasterTool,
   readRasterData,
   runRasterToolInBackground,
+  supportsStripStreamedRaster,
   rasterToolTakesVectorInput,
   type ClientToolProgress,
   type RasterData,
@@ -788,9 +789,18 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       for (const [key, entry] of Object.entries(visibleInputs(clientVectorInputs))) {
         vectors[key] = parseVector(entry);
       }
+      const visibleAdditionalInputs = visibleInputs(clientAdditionalInputs);
+      const hasVisibleAdditionalInputs = Object.keys(visibleAdditionalInputs).length > 0;
+      const useStripStreaming =
+        !vectorPrimaryInput && supportsStripStreamedRaster(tool.id, hasVisibleAdditionalInputs);
       let raster: RasterData | undefined;
+      let primaryBytes: ArrayBuffer | undefined;
       if (vectorPrimaryInput) {
         vectors.input = parseVector(clientInput);
+      } else if (useStripStreaming) {
+        // Clone the raw GeoTIFF bytes before passing to the worker so buffer
+        // transfer does not detach `clientInput.bytes` across re-runs.
+        primaryBytes = clientInput.bytes.slice(0);
       } else {
         raster = await readRasterData(clientInput.bytes);
         if (isStale()) return;
@@ -809,7 +819,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       // Check its footprint together with output and secondary estimates
       // before decoding the secondary files.
       const additionalInputs = raster
-        ? await loadClientAdditionalRasters(raster, visibleInputs(clientAdditionalInputs), {
+        ? await loadClientAdditionalRasters(raster, visibleAdditionalInputs, {
             outputBands: clientRasterOutputBands(tool.id, raster.bands.length),
             expression:
               tool.id === "raster-calc" && typeof params.expression === "string"
@@ -820,12 +830,13 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       if (isStale()) return;
       controller.signal.throwIfAborted();
       // The compute runs on a Web Worker (#3701), so the dialog and the map
-      // stay responsive and Cancel can terminate it. The decoded rasters are
-      // transferred to the worker: they were read for this run only.
+      // stay responsive and Cancel can terminate it. The decoded rasters (or
+      // copied primaryBytes for strip-streamed tools) are transferred to the
+      // worker.
       setClientComputing(true);
       const run = await runRasterToolInBackground(
         tool.id,
-        { raster, rasters: additionalInputs, vectors },
+        { raster, primaryBytes, rasters: additionalInputs, vectors },
         params,
         {
           signal: controller.signal,
@@ -993,10 +1004,14 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
   const running = Boolean(job && RUNNING_JOB_STATUSES.has(job.status)) || clientRunning;
   // One caption for the client progress line and its bar's accessible name.
   const clientProgressCaption = clientProgress
-    ? t("toolbar.rasterTool.progressSunPositions", {
-        done: clientProgress.done,
-        total: clientProgress.total,
-      })
+    ? clientProgress.stage === "strips"
+      ? `${t("toolbar.rasterTool.computingInBackground")} (${
+          clientProgress.done
+        }/${clientProgress.total})`
+      : t("toolbar.rasterTool.progressSunPositions", {
+          done: clientProgress.done,
+          total: clientProgress.total,
+        })
     : clientComputing
       ? t("toolbar.rasterTool.computingInBackground")
       : t("toolbar.rasterTool.readingInputs");
@@ -1300,7 +1315,9 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
                     <div
                       className="h-full bg-primary transition-all"
                       style={{
-                        width: `${(100 * clientProgress.done) / Math.max(clientProgress.total, 1)}%`,
+                        width: `${
+                          (100 * clientProgress.done) / Math.max(clientProgress.total, 1)
+                        }%`,
                       }}
                     />
                   ) : (

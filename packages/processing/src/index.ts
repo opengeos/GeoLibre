@@ -329,8 +329,11 @@ export {
 } from "./raster-warp";
 export {
   CLIENT_RASTER_TOOL_IDS,
+  DEFAULT_RASTER_STRIP_ROWS,
+  STRIP_STREAMABLE_RASTER_TOOLS,
   TERRAIN_NODATA,
   supportsClientRaster,
+  supportsStripStreamedRaster,
   readRasterData,
   estimateRasterDataBytes,
   MAX_CLIENT_RASTER_BYTES,
@@ -339,6 +342,7 @@ export {
   writeRasterBands,
   runRasterToolClient,
   runRasterToolClientAsync,
+  runRasterToolStripStreamed,
   rasterToolTakesVectorInput,
   hillshade,
   slope,
@@ -354,6 +358,7 @@ export {
   type ClientToolResult,
   type ClientToolProgress,
   type ClientToolRunOptions,
+  type StripStreamedRasterOptions,
   type HillshadeParams,
   type SlopeParams,
   type ClipExtentParams,
@@ -362,7 +367,11 @@ export {
   type FocalParams,
   type FocalStatistic,
 } from "./raster-client";
-export { runRasterToolInBackground, type RasterToolBackgroundOptions } from "./raster-tool-runner";
+export {
+  runRasterToolFromBytesInBackground,
+  runRasterToolInBackground,
+  type RasterToolBackgroundOptions,
+} from "./raster-tool-runner";
 export {
   LOCAL_SIDECAR_URL,
   checkSidecarHealth,
@@ -613,6 +622,13 @@ export {
   type ExtractWmsSubsetOptions,
   type ExtractXyzTileSubsetOptions,
 } from "./raster-subset";
+
+export {
+  StaticRTree,
+  UnitSphereKdTree,
+  centralAngleToChordSq,
+  chordSqToCentralAngle,
+} from "./spatial-index";
 
 export {
   assembleTerrainDem,

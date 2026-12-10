@@ -6,16 +6,21 @@ import { afterEach, describe, it } from "node:test";
 import type { Feature, FeatureCollection } from "geojson";
 import {
   runRasterToolClientAsync,
+  writeRasterBands,
   type ClientToolProgress,
   type RasterData,
 } from "../packages/processing/src/raster-client";
 import {
   handleRasterToolRequest,
   rasterTransferables,
+  requestTransferables,
   type RasterToolWorkerMessage,
   type RasterToolWorkerRequest,
 } from "../packages/processing/src/raster-tool-protocol";
-import { runRasterToolInBackground } from "../packages/processing/src/raster-tool-runner";
+import {
+  runRasterToolFromBytesInBackground,
+  runRasterToolInBackground,
+} from "../packages/processing/src/raster-tool-runner";
 
 const originalWorker = globalThis.Worker;
 
@@ -149,7 +154,10 @@ class HangingWorker {
 
 describe("raster tool worker protocol", () => {
   it("posts one progress message per sun position, then the result with its buffers", async () => {
-    const messages: { message: RasterToolWorkerMessage; transfer: ArrayBuffer[] }[] = [];
+    const messages: {
+      message: RasterToolWorkerMessage;
+      transfer: ArrayBuffer[];
+    }[] = [];
     await handleRasterToolRequest(
       {
         toolId: "building-shadows",
@@ -195,7 +203,10 @@ describe("raster tool worker protocol", () => {
   it("lists each band buffer once and skips shared memory", () => {
     const shared = new ArrayBuffer(32);
     const a: RasterData = { ...dem(), bands: [new Float32Array(shared, 0, 4)] };
-    const b: RasterData = { ...dem(), bands: [new Float32Array(shared, 16, 4)] };
+    const b: RasterData = {
+      ...dem(),
+      bands: [new Float32Array(shared, 16, 4)],
+    };
     const c: RasterData = {
       ...dem(),
       bands: [new Float32Array(new SharedArrayBuffer(16) as unknown as ArrayBuffer)],
@@ -221,7 +232,9 @@ describe("runRasterToolInBackground", () => {
     it(`returns what a direct call does on a worker (${toolId})`, async () => {
       globalThis.Worker = LoopbackWorker as unknown as typeof Worker;
       LoopbackWorker.instances = [];
-      const direct = await runRasterToolClientAsync(toolId, inputs(), { ...parameters });
+      const direct = await runRasterToolClientAsync(toolId, inputs(), {
+        ...parameters,
+      });
       const progress: ClientToolProgress[] = [];
       const sent = inputs();
       const background = await runRasterToolInBackground(
@@ -348,5 +361,73 @@ describe("runRasterToolInBackground", () => {
       (error: Error) => error.name === "AbortError",
     );
     assert.equal(HangingWorker.spawned, 0);
+  });
+
+  it("forwards stripRows through the worker protocol and transfers primaryBytes", async () => {
+    globalThis.Worker = LoopbackWorker as unknown as typeof Worker;
+    LoopbackWorker.instances = [];
+
+    const inputDem = dem();
+    const tiffBytes = writeRasterBands(inputDem);
+    const direct = await runRasterToolClientAsync("hillshade", { raster: inputDem }, {});
+    const progress: ClientToolProgress[] = [];
+
+    const fromWorker = await runRasterToolFromBytesInBackground(
+      "hillshade",
+      tiffBytes,
+      {},
+      {
+        stripRows: 5,
+        onProgress: (step) => progress.push(step),
+      },
+    );
+
+    assert.equal(fromWorker.kind, "raster");
+    assert.equal(direct.kind, "raster");
+    assert.deepEqual(
+      progress,
+      [
+        { stage: "strips", done: 5, total: 18 },
+        { stage: "strips", done: 10, total: 18 },
+        { stage: "strips", done: 15, total: 18 },
+        { stage: "strips", done: 18, total: 18 },
+      ],
+      "worker must honor custom stripRows instead of defaulting to 256",
+    );
+    assert.deepEqual(fromWorker.raster.bands[0], direct.raster.bands[0]);
+    assert.equal(
+      tiffBytes.byteLength,
+      0,
+      "primaryBytes ArrayBuffer is transferred (detached) to the worker",
+    );
+  });
+
+  it("does not detach or transfer primaryBytes when a decoded raster is already supplied", async () => {
+    globalThis.Worker = LoopbackWorker as unknown as typeof Worker;
+    LoopbackWorker.instances = [];
+
+    const inputDem = dem();
+    const rawBytes = writeRasterBands(inputDem);
+    const initialByteLength = rawBytes.byteLength;
+    assert.ok(initialByteLength > 0);
+
+    const transfers = requestTransferables({
+      toolId: "hillshade",
+      inputs: { raster: inputDem, primaryBytes: rawBytes },
+      parameters: {},
+    });
+    assert.equal(transfers.includes(rawBytes), false);
+
+    const result = await runRasterToolInBackground(
+      "hillshade",
+      { raster: inputDem, primaryBytes: rawBytes },
+      {},
+    );
+    assert.equal(result.kind, "raster");
+    assert.equal(
+      rawBytes.byteLength,
+      initialByteLength,
+      "redundant primaryBytes must remain intact when raster is provided",
+    );
   });
 });

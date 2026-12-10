@@ -3,13 +3,13 @@ import centroid from "@turf/centroid";
 import { featureCollection, polygon as turfPolygon } from "@turf/helpers";
 import type { Feature, FeatureCollection, Geometry, MultiPolygon, Polygon } from "geojson";
 import {
-  centralAngle,
   geodesicDistance,
   geodesicRadiusBounds,
   isLonLat,
   latLonBoxArea,
   withinGeodesicDistance,
 } from "@geolibre/core/geodesic";
+import { UnitSphereKdTree, chordSqToCentralAngle } from "./spatial-index";
 import {
   computeGeoArrowBBox,
   getActiveEllipsoid,
@@ -281,14 +281,56 @@ function collectNumericSampleFromSource(
 }
 
 /**
+ * Compute a padded squared 3D chord bound on the unit sphere for a maximum
+ * central angle. Padding linear chord length rather than squared chord avoids
+ * inflating short (centimeter-scale) searches while still absorbing trig and
+ * ellipsoid rounding errors across all scales.
+ */
+function paddedSearchChordSq(maxAngleRad: number): number {
+  if (maxAngleRad >= Math.PI) return 4.0001;
+  const angle = Math.max(0, maxAngleRad);
+  const chord = 2 * Math.sin(angle * 0.5);
+  const padded = chord * (1 + 1e-9) + 1e-13;
+  // Allow floating-point headroom above 4 so near-antipodal unit-sphere
+  // embeddings (whose squared chord can round slightly past 4) reach exact checks.
+  return Math.min(4.0001, padded * padded);
+}
+
+/**
+ * Prepare normalized coordinates in `[-180, 180] x [-90, 90]` for unit-sphere
+ * KD-tree indexing while keeping original coordinates for exact geodesic checks.
+ *
+ * Returns `null` when any coordinate has an extreme unwrapped longitude
+ * (`|lon| > 3600`) or out-of-range latitude (`|lat| > 90`) where floating-point
+ * reduction could lose sub-degree precision relative to `paddedSearchChordSq`,
+ * signaling callers to fall back to the exact direct scan.
+ */
+function prepareIndexCoords(coords: readonly [number, number][]): [number, number][] | null {
+  let needsNormalization = false;
+  for (let i = 0; i < coords.length; i += 1) {
+    const [lon, lat] = coords[i];
+    if (Math.abs(lon) > 3600 || Math.abs(lat) > 90) return null;
+    if (lon < -180 || lon > 180) needsNormalization = true;
+  }
+  if (!needsNormalization) return coords as [number, number][];
+  const normalized: [number, number][] = new Array(coords.length);
+  for (let i = 0; i < coords.length; i += 1) {
+    const [lon, lat] = coords[i];
+    const wrapped = lon < -180 || lon > 180 ? lon - Math.round(lon / 360) * 360 : lon;
+    normalized[i] = [wrapped, lat];
+  }
+  return normalized;
+}
+
+/**
  * Neighbor index lists for a set of points (excludes self), by geodesic
  * distance on the active body's ellipsoid.
  *
- * The geodesic costs about twenty haversines, so each pair is first bounded
- * from its central angle ({@link geodesicRadiusBounds}) and the geodesic is
- * computed only where the bounds cannot decide. The result is the same as
- * measuring every pair. The positions must pass `isLonLat`, as those from
- * `featureCoords` do, so that every distance and bound is finite.
+ * Uses a 3D unit-sphere KD-tree ({@link UnitSphereKdTree}) combined with
+ * central-angle ellipsoid bounds ({@link geodesicRadiusBounds}) to prune
+ * distant pairs before measuring exact ellipsoidal distances, preserving
+ * deterministic index-order tie-breaking. The positions must pass `isLonLat`,
+ * as those from `featureCoords` do, so every distance and bound is finite.
  */
 export function buildNeighbors(
   coords: [number, number][],
@@ -301,77 +343,122 @@ export function buildNeighbors(
   const bounds = geodesicRadiusBounds(ellipsoid);
   const { min, max } = bounds;
   const thresholdM = thresholdKm * 1000;
-  const angles = new Float64Array(n);
-  // The k smallest upper bounds of a row, kept sorted; one buffer for all rows.
   const kk = Math.max(0, Math.min(Math.trunc(k), n - 1));
   if (type === "knn" && kk === 0) {
     return Array.from({ length: n }, () => []);
   }
-  const smallest = new Float64Array(kk);
-  const neighbors: number[][] = [];
-  for (let i = 0; i < n; i++) {
-    for (let j = 0; j < n; j++) angles[j] = j === i ? 0 : centralAngle(coords[i], coords[j]);
+  if (n <= 1) {
+    return Array.from({ length: n }, () => []);
+  }
+  const indexCoords = prepareIndexCoords(coords);
+  if (!indexCoords) {
+    const direct: number[][] = [];
     if (type === "distance") {
+      for (let i = 0; i < n; i += 1) {
+        const within: number[] = [];
+        for (let j = 0; j < n; j += 1) {
+          if (i === j) continue;
+          if (withinGeodesicDistance(coords[i], coords[j], thresholdM, ellipsoid, bounds)) {
+            within.push(j);
+          }
+        }
+        direct.push(within);
+      }
+      return direct;
+    }
+    for (let i = 0; i < n; i += 1) {
+      const candidates: { j: number; d: number }[] = [];
+      for (let j = 0; j < n; j += 1) {
+        if (i === j) continue;
+        candidates.push({ j, d: geodesicDistance(coords[i], coords[j], ellipsoid) });
+      }
+      candidates.sort((a, b) => a.d - b.d || a.j - b.j);
+      direct.push(candidates.slice(0, kk).map((e) => e.j));
+    }
+    return direct;
+  }
+  const tree = new UnitSphereKdTree(indexCoords);
+  const neighbors: number[][] = [];
+
+  if (type === "distance") {
+    const maxAngle = thresholdM <= 0 ? 0 : thresholdM / min;
+    const maxChordSq = paddedSearchChordSq(maxAngle);
+    for (let i = 0; i < n; i++) {
+      const candidateIndices = tree.withinChordSq(i, maxChordSq, i);
+      candidateIndices.sort((a, b) => a - b);
       const within: number[] = [];
-      for (let j = 0; j < n; j++) {
-        if (j === i) continue;
-        if (withinGeodesicDistance(coords[i], coords[j], thresholdM, ellipsoid, bounds, angles[j]))
+      for (const j of candidateIndices) {
+        if (withinGeodesicDistance(coords[i], coords[j], thresholdM, ellipsoid, bounds)) {
           within.push(j);
+        }
       }
       neighbors.push(within);
-      continue;
     }
-    // The k nearest are all within the k-th smallest upper bound, so only the
-    // points whose lower bound reaches it need their geodesic distance.
-    // An insertion into the k smallest is O(k), so a row costs O(n k), not a
-    // full sort of its n - 1 bounds.
-    let count = 0;
-    for (let j = 0; j < n; j++) {
-      if (j === i) continue;
-      const upper = angles[j] * max;
-      if (count === kk && upper >= smallest[kk - 1]) continue;
-      let at = count < kk ? count++ : kk - 1;
-      while (at > 0 && smallest[at - 1] > upper) {
-        smallest[at] = smallest[at - 1];
-        at--;
-      }
-      smallest[at] = upper;
-    }
-    const cutoff = smallest[kk - 1];
+    return neighbors;
+  }
+
+  for (let i = 0; i < n; i++) {
+    // The k-th smallest central angle gives an exact upper bound `cutoff` on
+    // the k-th smallest ellipsoidal distance. Every point that can belong to
+    // (or tie with) the true geodesic k-NN must have central angle <= cutoff / min.
+    const kthChordSq = tree.kthNearestChordSq(i, kk, i);
+    const kthAngle = chordSqToCentralAngle(kthChordSq);
+    const cutoff = kthAngle * max;
+    const maxAngle = cutoff / min;
+    const searchChordSq = paddedSearchChordSq(maxAngle);
+    const candidateIndices = tree.withinChordSq(i, searchChordSq, i);
     const candidates: { j: number; d: number }[] = [];
-    for (let j = 0; j < n; j++) {
-      if (j === i || angles[j] * min > cutoff) continue;
-      candidates.push({ j, d: geodesicDistance(coords[i], coords[j], ellipsoid) });
+    for (const j of candidateIndices) {
+      candidates.push({
+        j,
+        d: geodesicDistance(coords[i], coords[j], ellipsoid),
+      });
     }
-    // Stable sort, so ties keep index order as when every pair is measured.
-    candidates.sort((a, b) => a.d - b.d);
-    neighbors.push(candidates.slice(0, k).map((e) => e.j));
+    // Sort by exact ellipsoidal distance with deterministic index-order tie-breaking.
+    candidates.sort((a, b) => a.d - b.d || a.j - b.j);
+    neighbors.push(candidates.slice(0, kk).map((e) => e.j));
   }
   return neighbors;
 }
 
 /**
  * Mean geodesic distance in metres from each point to its nearest neighbor,
- * with the same central-angle bounds as {@link buildNeighbors}: a point is
- * measured only if its lower bound can beat the nearest upper bound and the
- * nearest distance found so far.
+ * accelerated by a 3D unit-sphere KD-tree with exact ellipsoidal verification.
  */
 export function meanNearestNeighborDistance(coords: [number, number][]): number {
   const n = coords.length;
+  if (n === 0) return NaN;
+  if (n === 1) return Infinity;
   const ellipsoid = getActiveEllipsoid();
+  const indexCoords = prepareIndexCoords(coords);
+  if (!indexCoords) {
+    let sum = 0;
+    for (let i = 0; i < n; i += 1) {
+      let nearest = Infinity;
+      for (let j = 0; j < n; j += 1) {
+        if (i === j) continue;
+        const d = geodesicDistance(coords[i], coords[j], ellipsoid);
+        if (d < nearest) nearest = d;
+      }
+      sum += nearest;
+    }
+    return sum / n;
+  }
   const { min, max } = geodesicRadiusBounds(ellipsoid);
-  const angles = new Float64Array(n);
+  const tree = new UnitSphereKdTree(indexCoords);
   let sum = 0;
   for (let i = 0; i < n; i++) {
-    let bestUpper = Infinity;
-    for (let j = 0; j < n; j++) {
-      if (j === i) continue;
-      angles[j] = centralAngle(coords[i], coords[j]);
-      if (angles[j] * max < bestUpper) bestUpper = angles[j] * max;
+    const nearestChordSq = tree.kthNearestChordSq(i, 1, i);
+    if (!Number.isFinite(nearestChordSq)) {
+      sum += Infinity;
+      continue;
     }
+    const bestUpper = chordSqToCentralAngle(nearestChordSq) * max;
+    const maxAngle = bestUpper / min;
+    const searchChordSq = paddedSearchChordSq(maxAngle);
+    const candidateIndices = tree.withinChordSq(i, searchChordSq, i);
     let nearest = Infinity;
-    for (let j = 0; j < n; j++) {
-      if (j === i || angles[j] * min > Math.min(bestUpper, nearest)) continue;
+    for (const j of candidateIndices) {
       const d = geodesicDistance(coords[i], coords[j], ellipsoid);
       if (d < nearest) nearest = d;
     }
@@ -991,7 +1078,9 @@ export const kernelDensityTool: ProcessingAlgorithm = {
     const rows = Math.max(1, Math.ceil((maxLat - minLat) / cellLat));
     if (cols * rows > MAX_KDE_CELLS) {
       ctx.log(
-        `Error: ${cols}×${rows} = ${cols * rows} cells exceeds the ${MAX_KDE_CELLS}-cell limit. Increase the cell size or reduce the bandwidth.`,
+        `Error: ${cols}×${rows} = ${
+          cols * rows
+        } cells exceeds the ${MAX_KDE_CELLS}-cell limit. Increase the cell size or reduce the bandwidth.`,
       );
       return;
     }
@@ -1430,7 +1519,9 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
     }
     if (events.length > MAX_STCUBE_POINTS) {
       ctx.log(
-        `Error: ${events.length} timed points exceeds the ${MAX_STCUBE_POINTS.toLocaleString()}-point limit; filter or split the layer first.`,
+        `Error: ${
+          events.length
+        } timed points exceeds the ${MAX_STCUBE_POINTS.toLocaleString()}-point limit; filter or split the layer first.`,
       );
       return;
     }
@@ -1496,14 +1587,18 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
     const nCells = cols * rows;
     if (nCells * timeSteps > MAX_STCUBE_BINS) {
       ctx.log(
-        `Error: ${cols}×${rows} cells × ${timeSteps} time steps = ${(nCells * timeSteps).toLocaleString()} bins exceeds the ${MAX_STCUBE_BINS.toLocaleString()}-bin limit. Increase the cell size or the time-step interval.`,
+        `Error: ${cols}×${rows} cells × ${timeSteps} time steps = ${(
+          nCells * timeSteps
+        ).toLocaleString()} bins exceeds the ${MAX_STCUBE_BINS.toLocaleString()}-bin limit. Increase the cell size or the time-step interval.`,
       );
       return;
     }
 
     if (mergedTrailing) {
       ctx.log(
-        `Merged a partial final time step (${Math.round(trailingFraction * 100)}% of a step) into the previous one so a short tail is not analyzed as a full step.`,
+        `Merged a partial final time step (${Math.round(
+          trailingFraction * 100,
+        )}% of a step) into the previous one so a short tail is not analyzed as a full step.`,
       );
     }
 
@@ -2276,7 +2371,12 @@ const MODEL_FIELD_PARAMS = [
     required: true,
     geometryFilter: ["point" as const, "polygon" as const],
   },
-  { id: "dependent", label: "Dependent variable", type: "field" as const, required: true },
+  {
+    id: "dependent",
+    label: "Dependent variable",
+    type: "field" as const,
+    required: true,
+  },
   {
     id: "explanatory",
     label: "Explanatory fields",
@@ -2335,7 +2435,9 @@ export const olsRegressionTool: ProcessingAlgorithm = {
     }
     if (n <= explanatory.length + 1) {
       ctx.log(
-        `Error: need more than ${explanatory.length + 1} features with numeric values in every model field (found ${n}).`,
+        `Error: need more than ${
+          explanatory.length + 1
+        } features with numeric values in every model field (found ${n}).`,
       );
       return;
     }
@@ -2351,7 +2453,10 @@ export const olsRegressionTool: ProcessingAlgorithm = {
     );
     names.forEach((name, j) => {
       ctx.log(
-        `  ${pad(name, 18)}${pad(fmt(fit.coefficients[j]), 14)}${pad(fmt(fit.standardErrors[j]), 14)}${pad(fmt(fit.tValues[j], 4), 12)}${fmt(fit.pValues[j], 4)}`,
+        `  ${pad(name, 18)}${pad(fmt(fit.coefficients[j]), 14)}${pad(
+          fmt(fit.standardErrors[j]),
+          14,
+        )}${pad(fmt(fit.tValues[j], 4), 12)}${fmt(fit.pValues[j], 4)}`,
       );
     });
     ctx.log(`  R²: ${fmt(fit.r2, 4)}   Adjusted R²: ${fmt(fit.adjR2, 4)}`);
@@ -2359,11 +2464,16 @@ export const olsRegressionTool: ProcessingAlgorithm = {
       `  F(${fit.k - 1}, ${n - fit.k}): ${fmt(fit.fStatistic, 4)}   p: ${fmt(fit.fPValue, 4)}`,
     );
     ctx.log(
-      `  Log-likelihood: ${fmt(fit.logLikelihood, 3)}   AIC: ${fmt(fit.aic, 3)}   AICc: ${fmt(fit.aicc, 3)}   σ: ${fmt(Math.sqrt(fit.sigma2), 4)}`,
+      `  Log-likelihood: ${fmt(fit.logLikelihood, 3)}   AIC: ${fmt(
+        fit.aic,
+        3,
+      )}   AICc: ${fmt(fit.aicc, 3)}   σ: ${fmt(Math.sqrt(fit.sigma2), 4)}`,
     );
     if (n < source.featureCount) {
       ctx.log(
-        `  ${source.featureCount - n} feature(s) without numeric values in every field were left out.`,
+        `  ${
+          source.featureCount - n
+        } feature(s) without numeric values in every field were left out.`,
       );
     }
     const out = withModelFieldsFromSource(source, sample.indices, (row) => ({
@@ -2423,7 +2533,9 @@ export const gwrTool: ProcessingAlgorithm = {
     const n = sample.y.length;
     if (n < source.featureCount)
       ctx.log(
-        `Skipped ${source.featureCount - n} feature(s) without a location or numeric values in every model field.`,
+        `Skipped ${
+          source.featureCount - n
+        } feature(s) without a location or numeric values in every model field.`,
       );
     const k = explanatory.length + 1;
     if (n > MAX_GWR_FEATURES) {
@@ -2432,7 +2544,9 @@ export const gwrTool: ProcessingAlgorithm = {
     }
     if (n < k + 3) {
       ctx.log(
-        `Error: need at least ${k + 3} features with numeric values in every model field (found ${n}).`,
+        `Error: need at least ${
+          k + 3
+        } features with numeric values in every model field (found ${n}).`,
       );
       return;
     }
@@ -2461,7 +2575,9 @@ export const gwrTool: ProcessingAlgorithm = {
       }
       bandwidth = found.bandwidth;
       ctx.log(
-        `Bandwidth by AICc golden-section search: ${adaptive ? `${bandwidth} neighbors` : `${fmt(bandwidth, 1)} m`} (${found.evaluations} fits).`,
+        `Bandwidth by AICc golden-section search: ${
+          adaptive ? `${bandwidth} neighbors` : `${fmt(bandwidth, 1)} m`
+        } (${found.evaluations} fits).`,
       );
     }
     const fit = gwr(sample.x, sample.y, dm, bandwidth, options, true);
@@ -2475,24 +2591,34 @@ export const gwrTool: ProcessingAlgorithm = {
     const names = ["intercept", ...explanatory];
     ctx.log(`GWR: ${dependent} ~ ${explanatory.join(" + ")} (n=${n}, ${kernel} kernel)`);
     ctx.log(
-      `  Bandwidth: ${adaptive ? `${bandwidth} neighbors (adaptive)` : `${fmt(bandwidth, 1)} m (fixed)`}`,
+      `  Bandwidth: ${
+        adaptive ? `${bandwidth} neighbors (adaptive)` : `${fmt(bandwidth, 1)} m (fixed)`
+      }`,
     );
     ctx.log(
       `  R²: ${fmt(fit.r2, 4)}   Adjusted R²: ${fmt(fit.adjR2, 4)}   AICc: ${fmt(fit.aicc, 3)}`,
     );
     ctx.log(
-      `  Effective parameters tr(S): ${fmt(fit.traceS, 3)}   σ: ${fmt(Math.sqrt(fit.sigma2), 4)}   RSS: ${fmt(fit.rss, 4)}`,
+      `  Effective parameters tr(S): ${fmt(fit.traceS, 3)}   σ: ${fmt(
+        Math.sqrt(fit.sigma2),
+        4,
+      )}   RSS: ${fmt(fit.rss, 4)}`,
     );
     if (global) {
       ctx.log(
-        `  Global OLS AICc: ${fmt(global.aicc, 3)} (${fit.aicc < global.aicc - 3 ? "GWR fits better" : "no clear improvement over OLS"})`,
+        `  Global OLS AICc: ${fmt(global.aicc, 3)} (${
+          fit.aicc < global.aicc - 3 ? "GWR fits better" : "no clear improvement over OLS"
+        })`,
       );
     }
     ctx.log(`  ${pad("Local coefficient", 20)}${pad("Min", 12)}${pad("Median", 12)}Max`);
     names.forEach((name, j) => {
       const sorted = fit.coefficients.map((b) => b[j]).sort((a, b) => a - b);
       ctx.log(
-        `  ${pad(name, 20)}${pad(fmt(sorted[0], 4), 12)}${pad(fmt(sorted[Math.floor(sorted.length / 2)], 4), 12)}${fmt(sorted[sorted.length - 1], 4)}`,
+        `  ${pad(name, 20)}${pad(fmt(sorted[0], 4), 12)}${pad(
+          fmt(sorted[Math.floor(sorted.length / 2)], 4),
+          12,
+        )}${fmt(sorted[sorted.length - 1], 4)}`,
       );
     });
     const usedNames = new Set(["gwr_pred", "gwr_resid", "gwr_std_resid", "gwr_local_r2"]);
@@ -2850,7 +2976,10 @@ export const krigingDiagnosticsTool: ProcessingAlgorithm = {
       return;
     }
     ctx.log(
-      `Empirical semivariogram of "${field}" (n=${n}, ${lags} lags to ${fmt(empirical.maxLag, 1)} m):`,
+      `Empirical semivariogram of "${field}" (n=${n}, ${lags} lags to ${fmt(
+        empirical.maxLag,
+        1,
+      )} m):`,
     );
     ctx.log(`  ${pad("Lag (m)", 14)}${pad("Semivariance", 16)}Pairs`);
     for (const bin of empirical.bins) {
@@ -2864,7 +2993,10 @@ export const krigingDiagnosticsTool: ProcessingAlgorithm = {
     const models = choice === "compare" ? VARIOGRAM_MODELS : [choice as VariogramModel];
     let best: { fit: VariogramFit; cv: KrigingCrossValidation } | null = null;
     ctx.log(
-      `  ${pad("Model", 13)}${pad("Nugget", 12)}${pad("Partial sill", 14)}${pad("Range (m)", 12)}${pad("ME", 11)}${pad("RMSE", 11)}RMSSE`,
+      `  ${pad("Model", 13)}${pad("Nugget", 12)}${pad("Partial sill", 14)}${pad(
+        "Range (m)",
+        12,
+      )}${pad("ME", 11)}${pad("RMSE", 11)}RMSSE`,
     );
     for (const model of models) {
       if (ctx.signal?.aborted) return;
@@ -2884,7 +3016,13 @@ export const krigingDiagnosticsTool: ProcessingAlgorithm = {
         continue;
       }
       ctx.log(
-        `  ${pad(model, 13)}${pad(fmt(fit.nugget, 4), 12)}${pad(fmt(fit.sill, 4), 14)}${pad(fmt(fit.range, 1), 12)}${pad(fmt(cv.meanError, 4), 11)}${pad(fmt(cv.rmse, 4), 11)}${fmt(cv.rmsse, 3)}`,
+        `  ${pad(model, 13)}${pad(fmt(fit.nugget, 4), 12)}${pad(
+          fmt(fit.sill, 4),
+          14,
+        )}${pad(fmt(fit.range, 1), 12)}${pad(fmt(cv.meanError, 4), 11)}${pad(
+          fmt(cv.rmse, 4),
+          11,
+        )}${fmt(cv.rmsse, 3)}`,
       );
       if (!best || cv.rmse < best.cv.rmse) best = { fit, cv };
     }
@@ -2894,7 +3032,13 @@ export const krigingDiagnosticsTool: ProcessingAlgorithm = {
     }
     const { fit, cv } = best;
     ctx.log(
-      `Leave-one-out cross-validation (${fit.model}): mean error ${fmt(cv.meanError, 4)}, RMSE ${fmt(cv.rmse, 4)}, mean standardized error ${fmt(cv.meanStandardizedError, 4)}, RMSSE ${fmt(cv.rmsse, 3)}, r ${fmt(cv.correlation, 3)}.`,
+      `Leave-one-out cross-validation (${fit.model}): mean error ${fmt(
+        cv.meanError,
+        4,
+      )}, RMSE ${fmt(cv.rmse, 4)}, mean standardized error ${fmt(
+        cv.meanStandardizedError,
+        4,
+      )}, RMSSE ${fmt(cv.rmsse, 3)}, r ${fmt(cv.correlation, 3)}.`,
     );
     ctx.log(
       "  Mean error near 0 means unbiased; RMSSE near 1 means the kriging variance is realistic (above 1: underestimated, below 1: overestimated).",

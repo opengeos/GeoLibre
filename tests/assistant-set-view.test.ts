@@ -18,7 +18,10 @@ const START: MapViewState = {
 
 describe("resolveSetView", () => {
   it("changes only the fields given", () => {
-    assert.deepEqual(resolveSetView(START, { pitch: 45 }), { ...START, pitch: 45 });
+    assert.deepEqual(resolveSetView(START, { pitch: 45 }), {
+      ...START,
+      pitch: 45,
+    });
   });
 
   it("clamps zoom and pitch to the same ranges as the MCP set_view", () => {
@@ -52,9 +55,9 @@ function fakeEngine(): { engine: MapEngine; applied: MapViewState[] } {
 }
 
 function setViewTool(engine: MapEngine | null): FunctionTool {
-  const tool = createHostAssistantTools({ getMapController: () => engine }).find(
-    (candidate) => candidate.name === "set_view",
-  );
+  const tool = createHostAssistantTools({
+    getMapController: () => engine,
+  }).find((candidate) => candidate.name === "set_view");
   assert.ok(tool, "set_view is registered as a host tool");
   return tool as FunctionTool;
 }
@@ -72,8 +75,18 @@ describe("set_view tool", () => {
     // Bearing and pitch were not asked for, so they stay put.
     assert.equal(applied[0].bearing, 10);
     assert.equal(applied[0].pitch, 20);
-    assert.deepEqual(result.view, { center: [-74, 40.7], zoom: 12, bearing: 10, pitch: 20 });
-    assert.deepEqual(result.previous, { center: [0, 0], zoom: 2, bearing: 10, pitch: 20 });
+    assert.deepEqual(result.view, {
+      center: [-74, 40.7],
+      zoom: 12,
+      bearing: 10,
+      pitch: 20,
+    });
+    assert.deepEqual(result.previous, {
+      center: [0, 0],
+      zoom: 2,
+      bearing: 10,
+      pitch: 20,
+    });
   });
 
   it("needs at least one camera field", async () => {
@@ -119,7 +132,9 @@ describe("set_view tool", () => {
         view = { ...next };
       },
     } as unknown as MapEngine;
-    const result = (await setViewTool(engine).invoke({ zoom: 6 })) as unknown as {
+    const result = (await setViewTool(engine).invoke({
+      zoom: 6,
+    })) as unknown as {
       previous: MapViewState;
     };
     assert.deepEqual(result.previous.center, [-160, 10]);
@@ -191,6 +206,20 @@ describe("set_view tool", () => {
       assertPublicSqlRemoteUrls(
         "SELECT * FROM read_parquet(['https://example.com/a.parquet', 'https://example.com/b.parquet'])",
       ),
+    );
+    // CTE column lists whose names match *_scan must not be mistaken for reader calls.
+    assert.doesNotThrow(() =>
+      assertPublicSqlRemoteUrls("WITH sample_scan(n) AS (SELECT 1) SELECT n FROM sample_scan"),
+    );
+    assert.doesNotThrow(() =>
+      assertPublicSqlRemoteUrls(
+        "WITH sample_scan(n) AS NOT MATERIALIZED (SELECT 1) SELECT n FROM sample_scan",
+      ),
+    );
+    // Genuine *_scan reader calls with non-literal arguments are still rejected.
+    assert.throws(
+      () => assertPublicSqlRemoteUrls("SELECT * FROM sqlite_scan(col) AS alias"),
+      /literal/i,
     );
   });
 });

@@ -15,13 +15,30 @@
 
 const PIN_STORAGE_KEY = "geolibre.pluginBundlePins";
 
+export const PLUGIN_BUNDLE_HASH_V2_PREFIX = "v2:";
+const LEGACY_SHA256_RE = /^[0-9a-f]{64}$/;
+const VERSIONED_SHA256_RE = /^(?:v2:)?[0-9a-f]{64}$/;
+
 export interface PluginBundleForHashing {
   entrySource: string;
   styleSource?: string | null;
   manifest?: {
+    id?: string;
     runtime?: string;
     permissions?: unknown;
+    assistant?: unknown;
+    activeByDefault?: boolean;
   };
+}
+
+/** Whether a string is a valid bundle hash (either legacy bare SHA-256 or versioned `v2:<sha256>`). */
+export function isValidPluginBundleHash(value: string): boolean {
+  return VERSIONED_SHA256_RE.test(value);
+}
+
+/** Whether a hash string uses the legacy unversioned (v1) bare 64-hex format. */
+export function isLegacyPluginBundleHash(value: string): boolean {
+  return LEGACY_SHA256_RE.test(value);
 }
 
 function canonicalizeJson(value: unknown): string {
@@ -33,22 +50,20 @@ function canonicalizeJson(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalizeJson(v)}`).join(",")}}`;
 }
 
+function toHex(buffer: ArrayBuffer): string {
+  return Array.from(new Uint8Array(buffer))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
 /**
- * Compute the hex SHA-256 of a plugin bundle's executable + style sources
- * (plus canonicalized `runtime`/`permissions` when declared on the manifest so
- * manifest privilege escalations cannot slip past a pinned bundle hash).
- *
- * @param bundle - The fetched entry source, optional style source, and optional manifest metadata.
- * @returns The lowercase hex SHA-256 digest.
+ * Compute the legacy unversioned (v1) lowercase hex SHA-256 digest of a bundle.
+ * Retained strictly for backward-compatible verification of existing v1 pin
+ * records, registry hashes, and blocklist entries.
  */
-export async function computePluginBundleHash(bundle: PluginBundleForHashing): Promise<string> {
-  // Hash entry and style independently, then hash the two digests together --
-  // rather than concatenating the raw sources with a delimiter. A delimiter can
-  // be forged: a NUL byte is legal inside JS/CSS source, so an attacker
-  // controlling what is served could shift the entry/style boundary across a
-  // planted NUL and make a later, different (entry, style) pair reproduce the
-  // pinned hash, defeating change detection. Fixed-length digests have no such
-  // boundary ambiguity.
+export async function computeLegacyPluginBundleHash(
+  bundle: PluginBundleForHashing,
+): Promise<string> {
   const encoder = new TextEncoder();
   const hasSecurityMeta =
     bundle.manifest?.runtime !== undefined || bundle.manifest?.permissions !== undefined;
@@ -70,16 +85,84 @@ export async function computePluginBundleHash(bundle: PluginBundleForHashing): P
       : []),
   ]);
   const combined = new Uint8Array(digests.flatMap((d) => Array.from(new Uint8Array(d))));
-  const digest = await crypto.subtle.digest("SHA-256", combined);
-  return Array.from(new Uint8Array(digest))
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+  return toHex(await crypto.subtle.digest("SHA-256", combined));
+}
+
+/**
+ * Compute the versioned (`v2:<sha256>`) digest of a plugin bundle's executable
+ * and style sources together with its manifest metadata (`id`, `runtime`,
+ * `permissions`, `assistant`, and `activeByDefault`), so changes to manifest
+ * declarations cannot slip past a pinned bundle hash.
+ *
+ * @param bundle - The fetched entry source, optional style source, and optional manifest metadata.
+ * @returns The versioned digest in the form `v2:<64 lowercase hex characters>`.
+ */
+export async function computePluginBundleHash(bundle: PluginBundleForHashing): Promise<string> {
+  // Hash each component independently to fixed-length SHA-256 digests before
+  // combining them, avoiding delimiter-boundary ambiguity.
+  const encoder = new TextEncoder();
+  const manifestMeta = canonicalizeJson({
+    id: bundle.manifest?.id ?? null,
+    runtime: bundle.manifest?.runtime ?? null,
+    permissions: bundle.manifest?.permissions ?? null,
+    assistant: bundle.manifest?.assistant ?? null,
+    activeByDefault: bundle.manifest?.activeByDefault ?? false,
+  });
+  const digests = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode("geolibre-plugin-bundle-v2")),
+    crypto.subtle.digest("SHA-256", encoder.encode(bundle.entrySource)),
+    crypto.subtle.digest("SHA-256", encoder.encode(bundle.styleSource ?? "")),
+    crypto.subtle.digest("SHA-256", encoder.encode(manifestMeta)),
+  ]);
+  const combined = new Uint8Array(digests.flatMap((d) => Array.from(new Uint8Array(d))));
+  const hex = toHex(await crypto.subtle.digest("SHA-256", combined));
+  return `${PLUGIN_BUNDLE_HASH_V2_PREFIX}${hex}`;
+}
+
+/**
+ * Check whether `bundle` matches `expectedHash`, supporting both versioned
+ * (`v2:<sha256>`) digests and legacy unversioned (v1) bare 64-hex digests.
+ *
+ * Used by explicit user-initiated installs and updates (which immediately
+ * re-pin the accepted bundle under v2). Automatic silent `v1 -> v2` pin
+ * upgrades are separately gated in {@link verifyPluginBundleIntegrity} so
+ * unreviewed `assistant` or `activeByDefault` fields require user approval.
+ */
+export async function matchesPluginBundleHash(
+  bundle: PluginBundleForHashing,
+  expectedHash: string,
+  precomputedV2Hash?: string,
+): Promise<boolean> {
+  if (isLegacyPluginBundleHash(expectedHash)) {
+    return (await computeLegacyPluginBundleHash(bundle)) === expectedHash;
+  }
+  const currentHash = precomputedV2Hash ?? (await computePluginBundleHash(bundle));
+  return currentHash === expectedHash;
 }
 
 interface PinRecord {
   hash: string;
   /** Manifest version at the time of pinning; absent on pins written before versions were recorded. */
   version?: string;
+  /** Optional plugin id recorded with the pin (for example from a registry install). */
+  pluginId?: string;
+}
+
+function hasUnreviewedV2ManifestFields(manifest: PluginBundleForHashing["manifest"]): boolean {
+  if (!manifest) return false;
+  if (manifest.activeByDefault === true) return true;
+  const assistant = manifest.assistant;
+  if (assistant === undefined || assistant === null) return false;
+  if (typeof assistant === "string") return assistant.trim().length > 0;
+  if (typeof assistant === "object") {
+    if (Array.isArray(assistant)) return assistant.length > 0;
+    return Object.values(assistant as Record<string, unknown>).some((value) => {
+      if (value === undefined || value === null) return false;
+      if (typeof value === "string") return value.trim().length > 0;
+      return true;
+    });
+  }
+  return Boolean(assistant);
 }
 
 function readPins(): Record<string, PinRecord> {
@@ -94,9 +177,13 @@ function readPins(): Record<string, PinRecord> {
         if (typeof value === "string") {
           pins[url] = { hash: value };
         } else if (value && typeof value === "object") {
-          const { hash, version } = value as Partial<PinRecord>;
+          const { hash, version, pluginId } = value as Partial<PinRecord>;
           if (typeof hash === "string") {
-            pins[url] = typeof version === "string" ? { hash, version } : { hash };
+            pins[url] = {
+              hash,
+              ...(typeof version === "string" ? { version } : {}),
+              ...(typeof pluginId === "string" ? { pluginId } : {}),
+            };
           }
         }
       }
@@ -134,9 +221,18 @@ export function getPluginBundlePinVersion(url: string): string | null {
  * @param version - The manifest version of the pinned bundle, kept so a later
  *   registry release can be offered as an update instead of a failure.
  */
-export function pinPluginBundle(url: string, hash: string, version?: string): void {
+export function pinPluginBundle(
+  url: string,
+  hash: string,
+  version?: string,
+  pluginId?: string,
+): void {
   const pins = readPins();
-  pins[url] = version === undefined ? { hash } : { hash, version };
+  pins[url] = {
+    hash,
+    ...(version !== undefined ? { version } : {}),
+    ...(pluginId !== undefined ? { pluginId } : {}),
+  };
   writePins(pins);
 }
 
@@ -179,6 +275,12 @@ export type PluginBundleIntegrity =
  * @param bundle - The fetched entry/style sources.
  * @param version - The bundle's manifest version, recorded with the pin.
  * @param precomputedHash - The bundle's hash, when the caller already has it.
+ * @param expectedPluginId - Optional expected plugin id to enforce during a
+ *   legacy v1-to-v2 pin upgrade when the legacy pin did not record `pluginId`.
+ *   Note: pre-existing legacy v1 pins written before v2 did not store
+ *   `pluginId`; when neither `pin.pluginId` nor `expectedPluginId` is known,
+ *   an otherwise safe upgrade locks the fetched `manifest.id` into the new v2
+ *   pin on first upgrade.
  * @returns The integrity verdict.
  */
 export async function verifyPluginBundleIntegrity(
@@ -186,11 +288,12 @@ export async function verifyPluginBundleIntegrity(
   bundle: PluginBundleForHashing,
   version?: string,
   precomputedHash?: string,
+  expectedPluginId?: string,
 ): Promise<PluginBundleIntegrity> {
   const currentHash = precomputedHash ?? (await computePluginBundleHash(bundle));
   const pin = readPins()[url];
   if (!pin) {
-    pinPluginBundle(url, currentHash, version);
+    pinPluginBundle(url, currentHash, version, bundle.manifest?.id);
     return { status: "pinned-first-use" };
   }
   if (pin.hash === currentHash) {
@@ -199,9 +302,27 @@ export async function verifyPluginBundleIntegrity(
     // is fetched. The update check compares against this, so it must describe
     // the bundle the hash belongs to.
     if (version !== undefined && pin.version !== version) {
-      pinPluginBundle(url, currentHash, version);
+      pinPluginBundle(url, currentHash, version, bundle.manifest?.id ?? pin.pluginId);
     }
     return { status: "unchanged" };
+  }
+  if (isLegacyPluginBundleHash(pin.hash)) {
+    const legacyHash = await computeLegacyPluginBundleHash(bundle);
+    const knownPluginId = pin.pluginId ?? expectedPluginId;
+    const idMatches = knownPluginId === undefined || bundle.manifest?.id === knownPluginId;
+    if (pin.hash === legacyHash && idMatches && !hasUnreviewedV2ManifestFields(bundle.manifest)) {
+      // Only auto-upgrade a legacy v1 pin silently when the manifest carries no
+      // unreviewed assistant or activeByDefault declarations (and matches any
+      // pinned or expected plugin id). Otherwise report "changed" so the user
+      // explicitly reviews and accepts the newly covered v2 manifest fields.
+      pinPluginBundle(
+        url,
+        currentHash,
+        version ?? pin.version,
+        bundle.manifest?.id ?? knownPluginId,
+      );
+      return { status: "unchanged" };
+    }
   }
   return {
     status: "changed",

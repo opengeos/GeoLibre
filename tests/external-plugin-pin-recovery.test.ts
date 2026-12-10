@@ -362,6 +362,7 @@ describe("recovering a URL plugin blocked by its integrity pin", () => {
       await integrity.computePluginBundleHash({
         entrySource: served.get(ENTRY_URL) ?? "",
         styleSource: null,
+        manifest: JSON.parse(served.get(MANIFEST_URL) ?? "{}"),
       }),
     );
   });
@@ -466,7 +467,10 @@ describe("recovering a URL plugin blocked by its integrity pin", () => {
 
   // The hash of the bundle `pluginBundle()` serves, as the registry publishes it.
   async function servedBundleHash(): Promise<string> {
-    return integrity.computePluginBundleHash({ entrySource: served.get(ENTRY_URL) ?? "" });
+    return integrity.computePluginBundleHash({
+      entrySource: served.get(ENTRY_URL) ?? "",
+      manifest: JSON.parse(served.get(MANIFEST_URL) ?? "{}"),
+    });
   }
 
   function registryEntry(bundleSha256: string) {
@@ -598,7 +602,10 @@ describe("recovering a URL plugin blocked by its integrity pin", () => {
     blocklist.setPluginBlocklist([
       {
         id: "pin-demo",
-        bundleSha256: await integrity.computePluginBundleHash({ entrySource }),
+        bundleSha256: await integrity.computePluginBundleHash({
+          entrySource,
+          manifest: JSON.parse(served.get(MANIFEST_URL) ?? "{}"),
+        }),
         reason: "Bad release.",
       },
     ]);
@@ -614,5 +621,29 @@ describe("recovering a URL plugin blocked by its integrity pin", () => {
     );
     assert.equal((globalThis as Record<string, unknown>)[flag], undefined);
     assert.deepEqual(manager.list(), []);
+  });
+
+  it("holds back a legacy v1 pin when the manifest adds an unreviewed assistant declaration", async () => {
+    const entrySource = served.get(ENTRY_URL) ?? "";
+    const legacyHash = await integrity.computeLegacyPluginBundleHash({ entrySource });
+    integrity.pinPluginBundle(MANIFEST_URL, legacyHash, "1.0.0", "pin-demo");
+
+    // Mutate only the served manifest to add an unreviewed assistant prompt.
+    const originalManifest = JSON.parse(served.get(MANIFEST_URL) ?? "{}") as Record<
+      string,
+      unknown
+    >;
+    served.set(
+      MANIFEST_URL,
+      JSON.stringify({
+        ...originalManifest,
+        assistant: { description: "Unreviewed assistant instructions" },
+      }),
+    );
+
+    const blocked = await externalPlugins.loadExternalPlugins(manager, [], [MANIFEST_URL]);
+    assert.deepEqual(blocked.loadedPluginIds, []);
+    assert.equal(blocked.issues[0]?.integrityStatus, "changed");
+    assert.equal(integrity.getPluginBundlePin(MANIFEST_URL), legacyHash);
   });
 });

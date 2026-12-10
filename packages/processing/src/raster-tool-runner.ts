@@ -8,9 +8,12 @@
 // than copied, and an inline fallback where there is no Worker (node, tests).
 import {
   runRasterToolClientAsync,
+  runRasterToolStripStreamed,
+  supportsStripStreamedRaster,
   type ClientToolInputs,
   type ClientToolProgress,
   type ClientToolResult,
+  type StripStreamedRasterOptions,
 } from "./raster-client";
 import {
   requestTransferables,
@@ -22,14 +25,18 @@ import {
 export interface RasterToolBackgroundOptions {
   /** Aborting it terminates the worker and rejects the run with an `AbortError`. */
   signal?: AbortSignal;
-  /** Called as a long run advances (the Building shadows day modes). */
+  /** Called as a long run advances (for example Building shadows day modes or strip-streamed runs). */
   onProgress?: (progress: ClientToolProgress) => void;
+  /** Optional output strip height (in rows) for strip-streamed raw GeoTIFF runs. */
+  stripRows?: number;
 }
 
 const aborted = () => new DOMException("The raster tool run was cancelled.", "AbortError");
 
 function spawnWorker(): Worker {
-  return new Worker(new URL("./raster-tool.worker.ts", import.meta.url), { type: "module" });
+  return new Worker(new URL("./raster-tool.worker.ts", import.meta.url), {
+    type: "module",
+  });
 }
 
 /** Rebuild an error the worker reported, keeping its name. */
@@ -45,11 +52,42 @@ async function runInline(
   parameters: Record<string, unknown>,
   options: RasterToolBackgroundOptions,
 ): Promise<ClientToolResult> {
+  if (!inputs.raster && inputs.primaryBytes) {
+    const hasSecondaries = Boolean(inputs.rasters && Object.keys(inputs.rasters).length > 0);
+    if (supportsStripStreamedRaster(toolId, hasSecondaries)) {
+      const result = await runRasterToolStripStreamed(toolId, inputs.primaryBytes, parameters, {
+        onProgress: options.onProgress,
+        signal: options.signal,
+        stripRows: options.stripRows,
+      });
+      if (options.signal?.aborted) throw aborted();
+      return result;
+    }
+  }
   const result = await runRasterToolClientAsync(toolId, inputs, parameters, {
     onProgress: options.onProgress,
+    stripRows: options.stripRows,
   });
   if (options.signal?.aborted) throw aborted();
   return result;
+}
+
+/**
+ * Run a browser raster tool directly from raw GeoTIFF bytes in the background.
+ * For strip-streamable tools, the worker (or inline fallback) reads only the
+ * required bands strip-by-strip without materializing every input band in memory.
+ *
+ * When executed on a Web Worker, `bytes` is transferred via `postMessage` and
+ * becomes detached on the caller's side; pass a copy (`bytes.slice(0)`) if the
+ * caller needs to retain the buffer.
+ */
+export function runRasterToolFromBytesInBackground(
+  toolId: string,
+  bytes: ArrayBuffer,
+  parameters: Record<string, unknown>,
+  options: RasterToolBackgroundOptions & Pick<StripStreamedRasterOptions, "stripRows"> = {},
+): Promise<ClientToolResult> {
+  return runRasterToolInBackground(toolId, { primaryBytes: bytes }, parameters, options);
 }
 
 /**
@@ -110,7 +148,19 @@ export function runRasterToolInBackground(
       if (data.type === "ready") {
         if (settled || posted) return;
         posted = true;
-        const request: RasterToolWorkerRequest = { toolId, inputs, parameters };
+        // Omit primaryBytes when a decoded raster is already supplied so a
+        // redundant raw buffer is neither detached nor structured-cloned.
+        let workerInputs = inputs;
+        if (inputs.raster && inputs.primaryBytes) {
+          const { primaryBytes: _ignored, ...rest } = inputs;
+          workerInputs = rest;
+        }
+        const request: RasterToolWorkerRequest = {
+          toolId,
+          inputs: workerInputs,
+          parameters,
+          ...(options.stripRows !== undefined ? { stripRows: options.stripRows } : {}),
+        };
         try {
           worker.postMessage(request, requestTransferables(request));
         } catch {

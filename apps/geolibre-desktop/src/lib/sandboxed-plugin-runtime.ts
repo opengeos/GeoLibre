@@ -68,7 +68,10 @@ export type DeclarativeUiNode =
       readonly id: string;
       readonly label?: string;
       readonly value: string;
-      readonly options: readonly { readonly value: string; readonly label: string }[];
+      readonly options: readonly {
+        readonly value: string;
+        readonly label: string;
+      }[];
     };
 
 export interface SandboxRpcRequest {
@@ -106,7 +109,11 @@ export type SandboxHostMessage = SandboxRpcResponse | SandboxLifecycleMessage;
 export type SandboxGuestMessage =
   | SandboxRpcRequest
   | { readonly kind: "lifecycle:ready" }
-  | { readonly kind: "lifecycle:activate-result"; readonly ok: boolean; readonly error?: string }
+  | {
+      readonly kind: "lifecycle:activate-result";
+      readonly ok: boolean;
+      readonly error?: string;
+    }
   | { readonly kind: "lifecycle:deactivate-result"; readonly ok: boolean };
 
 /** Minimal bidirectional message transport implemented by Web Workers, iframes, and test harnesses. */
@@ -384,8 +391,9 @@ export function validateDeclarativeUiTree(
  * Determine whether a plugin manifest should run inside the capability sandbox
  * instead of host-context `blob:` execution.
  *
- * Defaults permission-bearing and untrusted plugins to `"iframe"` so the
- * browser enforces CSP `connect-src 'none'` on direct network egress.
+ * Untrusted external plugins requesting `"worker"` are coerced to `"iframe"` so
+ * manifests cannot opt into same-origin `blob:` Web Worker execution; the
+ * sandboxed iframe runs under CSP `connect-src 'none'` on an opaque origin.
  * Contradictory `runtime: "host"` manifests that also declare `permissions`
  * are rejected rather than silently dropping capability checks.
  */
@@ -398,9 +406,12 @@ export function resolvePluginRuntimeMode(
       'Plugin manifest cannot declare "permissions" while requesting legacy "host" runtime.',
     );
   }
-  if (manifest.runtime) return manifest.runtime;
+  if (manifest.runtime === "worker" || manifest.runtime === "iframe") {
+    return "iframe";
+  }
   if (manifest.permissions) return "iframe";
-  return options?.requireSandboxForUntrusted ? "iframe" : "host";
+  if (options?.requireSandboxForUntrusted) return "iframe";
+  return manifest.runtime ?? "host";
 }
 
 function buildSandboxBootstrap(entrySource: string, mode: "worker" | "iframe"): string {
@@ -579,30 +590,6 @@ export function buildIframeSandboxSrcdoc(entrySource: string, scriptBlobUrl?: st
 </html>`;
 }
 
-function createBrowserWorkerTransport(entrySource: string): SandboxTransport {
-  const blob = new Blob([buildWorkerSandboxBootstrap(entrySource)], {
-    type: "text/javascript",
-  });
-  const url = URL.createObjectURL(blob);
-  const worker = new Worker(url, { type: "classic" });
-  return {
-    postMessage(msg) {
-      worker.postMessage(msg);
-    },
-    onMessage(handler) {
-      worker.onmessage = (ev: MessageEvent) => {
-        if (ev.data && typeof ev.data === "object") {
-          handler(ev.data as SandboxGuestMessage);
-        }
-      };
-    },
-    terminate() {
-      worker.terminate();
-      URL.revokeObjectURL(url);
-    },
-  };
-}
-
 function createBrowserIframeTransport(entrySource: string): SandboxTransport {
   if (typeof document === "undefined") {
     throw new Error("Iframe sandbox requires a browser DOM environment.");
@@ -643,10 +630,13 @@ function createBrowserIframeTransport(entrySource: string): SandboxTransport {
 }
 
 export interface SandboxedPluginHostOptions {
-  readonly transportFactory?: (mode: "worker" | "iframe", entrySource: string) => SandboxTransport;
+  readonly transportFactory?: (mode: "iframe", entrySource: string) => SandboxTransport;
   readonly fetchImpl?: typeof fetch;
   readonly onUiRender?: (pluginId: string, tree: DeclarativeUiNode) => void;
+  readonly activationTimeoutMs?: number;
 }
+
+const DEFAULT_ACTIVATION_TIMEOUT_MS = 60_000;
 
 /**
  * Host controller for one capability-sandboxed external plugin instance.
@@ -737,7 +727,7 @@ async function readResponseTextWithCap(response: Response, maxBytes: number): Pr
 
 export class SandboxedPluginHost {
   readonly manifest: GeoLibreExternalPluginManifest;
-  readonly runtimeMode: "worker" | "iframe";
+  readonly runtimeMode: "iframe";
   readonly enforcer: PluginPermissionEnforcer;
   private readonly entrySource: string;
   private readonly options: SandboxedPluginHostOptions;
@@ -749,11 +739,12 @@ export class SandboxedPluginHost {
   private abortController: AbortController | null = null;
   private inFlightFetches = 0;
   private activationOutcome: { ok: boolean; error?: string } | null = null;
-  private activationResolver: ((ok: boolean) => void) | null = null;
+  private activationWaiters: Array<(ok: boolean) => void> = [];
+  private activationTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     bundle: ExternalPluginBundle,
-    runtimeMode: "worker" | "iframe",
+    runtimeMode: "iframe" = "iframe",
     options: SandboxedPluginHostOptions = {},
   ) {
     if (bundle.manifest.entry.endsWith(".mjs")) {
@@ -808,7 +799,12 @@ export class SandboxedPluginHost {
       case "map.setView": {
         this.enforcer.assertCapability("mapWrite", "map.setView");
         const view = params.view as
-          | { center?: [number, number]; zoom?: number; bearing?: number; pitch?: number }
+          | {
+              center?: [number, number];
+              zoom?: number;
+              bearing?: number;
+              pitch?: number;
+            }
           | undefined;
         if (!view || typeof view !== "object") {
           throw new Error("map.setView requires a view object.");
@@ -960,6 +956,19 @@ export class SandboxedPluginHost {
     }
   }
 
+  private resolveActivationWaiters(ok: boolean): void {
+    if (this.activationTimer !== null) {
+      clearTimeout(this.activationTimer);
+      this.activationTimer = null;
+    }
+    if (this.activationWaiters.length === 0) return;
+    const waiters = this.activationWaiters;
+    this.activationWaiters = [];
+    for (const resolve of waiters) {
+      resolve(ok);
+    }
+  }
+
   start(app: GeoLibreAppAPI): void {
     this.stop();
     this.appApi = app;
@@ -967,25 +976,47 @@ export class SandboxedPluginHost {
     this.activationOutcome = null;
     const factory =
       this.options.transportFactory ??
-      ((mode: "worker" | "iframe", src: string) =>
-        mode === "iframe" ? createBrowserIframeTransport(src) : createBrowserWorkerTransport(src));
+      ((_mode: "iframe", src: string) => createBrowserIframeTransport(src));
     const transport = factory(this.runtimeMode, this.entrySource);
     this.transport = transport;
     activeSandboxedHosts.set(this.manifest.id, this);
+    const timeoutMs = this.options.activationTimeoutMs ?? DEFAULT_ACTIVATION_TIMEOUT_MS;
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      this.activationTimer = setTimeout(() => {
+        if (this.transport !== transport || this.activationOutcome !== null) return;
+        this.activationOutcome = {
+          ok: false,
+          error: `Sandboxed plugin "${this.manifest.id}" activation timed out after ${timeoutMs}ms.`,
+        };
+        this.stop();
+      }, timeoutMs);
+      if (
+        typeof this.activationTimer === "object" &&
+        this.activationTimer !== null &&
+        "unref" in this.activationTimer &&
+        typeof this.activationTimer.unref === "function"
+      ) {
+        this.activationTimer.unref();
+      }
+    }
     transport.onMessage((msg) => {
       if (this.transport !== transport) return;
       if (msg.kind === "lifecycle:ready") {
-        transport.postMessage({ kind: "lifecycle:activate", pluginId: this.manifest.id });
+        transport.postMessage({
+          kind: "lifecycle:activate",
+          pluginId: this.manifest.id,
+        });
         return;
       }
       if (msg.kind === "lifecycle:activate-result") {
-        this.activationOutcome = { ok: msg.ok, ...(msg.error ? { error: msg.error } : {}) };
+        this.activationOutcome = {
+          ok: msg.ok,
+          ...(msg.error ? { error: msg.error } : {}),
+        };
         if (!msg.ok) {
           this.stop();
         }
-        const resolver = this.activationResolver;
-        this.activationResolver = null;
-        resolver?.(msg.ok);
+        this.resolveActivationWaiters(msg.ok);
         return;
       }
       if (msg.kind === "rpc:request") {
@@ -1004,7 +1035,7 @@ export class SandboxedPluginHost {
       return Promise.resolve(this.activationOutcome.ok);
     }
     return new Promise((resolve) => {
-      this.activationResolver = resolve;
+      this.activationWaiters.push(resolve);
     });
   }
 
@@ -1013,6 +1044,10 @@ export class SandboxedPluginHost {
   }
 
   stop(): void {
+    if (this.activationTimer !== null) {
+      clearTimeout(this.activationTimer);
+      this.activationTimer = null;
+    }
     if (this.abortController) {
       this.abortController.abort();
       this.abortController = null;
@@ -1021,15 +1056,16 @@ export class SandboxedPluginHost {
       const activeTransport = this.transport;
       this.transport = null;
       try {
-        activeTransport.postMessage({ kind: "lifecycle:deactivate", pluginId: this.manifest.id });
+        activeTransport.postMessage({
+          kind: "lifecycle:deactivate",
+          pluginId: this.manifest.id,
+        });
       } catch {
         // Ignore post-termination errors.
       }
       activeTransport.terminate();
     }
-    const resolver = this.activationResolver;
-    this.activationResolver = null;
-    resolver?.(false);
+    this.resolveActivationWaiters(false);
     this.latestUiTree = null;
     this.ownedLayerIds.clear();
     this.appApi = null;
@@ -1042,11 +1078,11 @@ export class SandboxedPluginHost {
 
 /**
  * Wrap an external plugin bundle as a standard {@link GeoLibrePlugin} backed by
- * a capability-sandboxed {@link SandboxedPluginHost} (Web Worker or iframe).
+ * a capability-sandboxed {@link SandboxedPluginHost} (iframe).
  */
 export function createSandboxedExternalPlugin(
   bundle: ExternalPluginBundle,
-  runtimeMode: "worker" | "iframe",
+  runtimeMode: "iframe" = "iframe",
   options: SandboxedPluginHostOptions = {},
 ): { plugin: GeoLibrePlugin; host: SandboxedPluginHost } {
   const host = new SandboxedPluginHost(bundle, runtimeMode, options);
@@ -1056,8 +1092,21 @@ export function createSandboxedExternalPlugin(
     version: bundle.manifest.version,
     engines: bundle.manifest.engines,
     assistant: bundle.manifest.assistant,
-    activate(app: GeoLibreAppAPI) {
+    async activate(app: GeoLibreAppAPI): Promise<boolean> {
       host.start(app);
+      const ok = await host.waitForActivation();
+      if (!ok) {
+        const outcome = host.getActivationOutcome();
+        if (outcome === null) {
+          // Stopped/deactivated before the guest reported an activation outcome:
+          // treat as a clean cancellation rather than an activation error.
+          return false;
+        }
+        throw new Error(
+          outcome.error ?? `Sandboxed plugin "${bundle.manifest.id}" failed to activate.`,
+        );
+      }
+      return true;
     },
     deactivate() {
       host.stop();

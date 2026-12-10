@@ -169,6 +169,8 @@ export class PluginManager {
   private urlPublishingPlugins = new Set<string>();
   private listeners = new Set<() => void>();
   private beforeActivateListeners = new Set<(pluginId: string) => void>();
+  private activationErrorListeners = new Set<(pluginId: string, error: unknown) => void>();
+  private lastActivationErrors = new Map<string, unknown>();
   private activationGenerations = new Map<string, number>();
   private activationResults = new Map<string, Promise<boolean>>();
   private activating = new Set<string>();
@@ -329,6 +331,7 @@ export class PluginManager {
     this.nextActivationGeneration(id);
     this.activationResults.delete(id);
     this.activating.delete(id);
+    this.lastActivationErrors.delete(id);
     releaseOwnedRegistrations(id);
     this.clearUrlParameters(id, app);
     this.plugins.delete(id);
@@ -458,6 +461,32 @@ export class PluginManager {
     return () => this.beforeActivateListeners.delete(listener);
   }
 
+  /**
+   * Register a hook invoked whenever a plugin's async activation rejects and is
+   * rolled back. Listeners are isolated so a throwing listener cannot disrupt
+   * rollback cleanup.
+   */
+  onActivationError(listener: (pluginId: string, error: unknown) => void): () => void {
+    this.activationErrorListeners.add(listener);
+    return () => this.activationErrorListeners.delete(listener);
+  }
+
+  /** Return the most recent async activation error recorded for `id`, if any. */
+  getLastActivationError(id: string): unknown | undefined {
+    return this.lastActivationErrors.get(id);
+  }
+
+  /** Run the {@link onActivationError} listeners for `id`; a throwing one is logged, not fatal. */
+  private notifyActivationError(id: string, error: unknown): void {
+    for (const listener of this.activationErrorListeners) {
+      try {
+        listener(id, error);
+      } catch (listenerError) {
+        console.warn(`[GeoLibre] onActivationError listener failed for "${id}"`, listenerError);
+      }
+    }
+  }
+
   /** Run the {@link onBeforeActivate} listeners for `id`; a throwing one is logged, not fatal. */
   private notifyBeforeActivate(id: string): void {
     for (const listener of this.beforeActivateListeners) {
@@ -475,6 +504,7 @@ export class PluginManager {
     const pendingResult = this.activationResults.get(id);
     if (pendingResult) return pendingResult;
     if (this.active.has(id)) return true;
+    this.lastActivationErrors.delete(id);
     this.notifyBeforeActivate(id);
     const displaced = this.deactivateExclusiveSiblings(id, plugin, app);
     const restoreDisplaced = () => {
@@ -562,6 +592,7 @@ export class PluginManager {
       return false;
     }
     if (error !== undefined) {
+      this.lastActivationErrors.set(id, error);
       console.warn(`Plugin '${id}' failed to activate; reverting.`, error);
     } else {
       console.warn(`Plugin '${id}' activation resolved false; reverting.`);
@@ -580,6 +611,9 @@ export class PluginManager {
     releaseOwnedRegistrations(id);
     this.clearUrlParameters(id, app, true);
     this.notify();
+    if (error !== undefined) {
+      this.notifyActivationError(id, error);
+    }
     return true;
   }
 
@@ -929,6 +963,7 @@ export class PluginManager {
       // As `activate` does: a plugin restored straight into an active state
       // (a project opened on an engine whose map is ready at once, such as
       // the globe) still needs its lazily loaded stylesheet.
+      this.lastActivationErrors.delete(id);
       this.notifyBeforeActivate(id);
       const generation = this.nextActivationGeneration(id);
       const scopedApp = scopeForRestore(id, true);

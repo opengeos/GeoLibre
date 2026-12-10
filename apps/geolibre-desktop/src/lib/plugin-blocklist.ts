@@ -12,6 +12,7 @@
 // one with a hash blocks only that bundle (checked where URL bundles are
 // hashed). Bundled drop-ins are never blocked: the deployment ships them.
 
+import { isValidPluginBundleHash } from "./plugin-integrity";
 import { readBodyWithCap, resolveRegistryUrl } from "./plugin-registry";
 
 export interface PluginBlocklistEntry {
@@ -65,7 +66,7 @@ export function parsePluginBlocklist(value: unknown): PluginBlocklistEntry[] {
       entries.push({ id, reason });
     } else if (
       typeof record.bundleSha256 === "string" &&
-      /^[0-9a-f]{64}$/.test(record.bundleSha256)
+      isValidPluginBundleHash(record.bundleSha256)
     ) {
       entries.push({ id, bundleSha256: record.bundleSha256, reason });
     }

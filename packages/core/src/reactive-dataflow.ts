@@ -12,6 +12,7 @@
 //    layers in topological order.
 
 import type { FeatureCollection, MultiPolygon, Polygon, Position } from "geojson";
+import { lexSql, unquoteSqlSpan } from "./sql-lexer";
 import type { GeoLibreLayer, ProcessingModel } from "./types";
 import { hasLayerVectorData } from "./vector-dataset-store";
 
@@ -499,127 +500,14 @@ export function resetAppParametersToDefaults(parameters: readonly AppParameter[]
 
 const SQL_PARAM_PLACEHOLDER = /\{\{\s*([a-zA-Z_][a-zA-Z0-9_-]{0,63})(?:\.(start|end))?\s*\}\}/g;
 
-interface SqlSegment {
-  text: string;
-  isCode: boolean;
-}
-
-/**
- * Split a SQL string into code vs. quoted-literal / quoted-identifier / comment
- * segments so parameter interpolation and relation extraction never mutate or
- * misread text inside string literals or SQL comments.
- */
-function splitSqlSegments(sql: string): SqlSegment[] {
-  const segments: SqlSegment[] = [];
-  let i = 0;
-  let codeStart = 0;
-  const n = sql.length;
-
-  const flushCode = (end: number) => {
-    if (end > codeStart) {
-      segments.push({ text: sql.slice(codeStart, end), isCode: true });
-    }
-  };
-
-  while (i < n) {
-    const ch = sql[i];
-    const next = i + 1 < n ? sql[i + 1] : "";
-
-    // Single-quoted string literal ('...' with '' escapes)
-    if (ch === "'") {
-      flushCode(i);
-      const start = i++;
-      while (i < n) {
-        if (sql[i] === "'") {
-          if (i + 1 < n && sql[i + 1] === "'") {
-            i += 2;
-            continue;
-          }
-          i++;
-          break;
-        }
-        i++;
-      }
-      segments.push({ text: sql.slice(start, i), isCode: false });
-      codeStart = i;
-      continue;
-    }
-
-    // Double-quoted identifier ("..." with "" escapes)
-    if (ch === '"') {
-      flushCode(i);
-      const start = i++;
-      while (i < n) {
-        if (sql[i] === '"') {
-          if (i + 1 < n && sql[i + 1] === '"') {
-            i += 2;
-            continue;
-          }
-          i++;
-          break;
-        }
-        i++;
-      }
-      segments.push({ text: sql.slice(start, i), isCode: false });
-      codeStart = i;
-      continue;
-    }
-
-    // Single-line comment (-- ... \n)
-    if (ch === "-" && next === "-") {
-      flushCode(i);
-      const start = i;
-      i += 2;
-      while (i < n && sql[i] !== "\n") i++;
-      segments.push({ text: sql.slice(start, i), isCode: false });
-      codeStart = i;
-      continue;
-    }
-
-    // Block comment (/* ... */)
-    if (ch === "/" && next === "*") {
-      flushCode(i);
-      const start = i;
-      i += 2;
-      while (i < n && !(sql[i] === "*" && i + 1 < n && sql[i + 1] === "/")) i++;
-      if (i < n) i += 2;
-      segments.push({ text: sql.slice(start, i), isCode: false });
-      codeStart = i;
-      continue;
-    }
-
-    // DuckDB dollar-quoted string literal ($$ ... $$ or $tag$ ... $tag$).
-    // Do not start a dollar-quote inside an identifier such as `reading$tag$`.
-    if (ch === "$" && (i === 0 || !/[a-zA-Z0-9_$]/.test(sql[i - 1]))) {
-      const tagMatch = /^\$(?:[a-zA-Z_][a-zA-Z0-9_]*)?\$/.exec(sql.slice(i));
-      if (tagMatch) {
-        const tag = tagMatch[0];
-        flushCode(i);
-        const start = i;
-        i += tag.length;
-        const closeIdx = sql.indexOf(tag, i);
-        i = closeIdx >= 0 ? closeIdx + tag.length : n;
-        segments.push({ text: sql.slice(start, i), isCode: false });
-        codeStart = i;
-        continue;
-      }
-    }
-
-    i++;
-  }
-
-  flushCode(n);
-  return segments;
-}
-
 /** Extract unique {@link AppParameter} IDs referenced by `{{id}}` placeholders in `sql`. */
 export function extractSqlParameterIds(sql: string): string[] {
   const seen = new Set<string>();
-  for (const segment of splitSqlSegments(sql)) {
-    if (!segment.isCode) continue;
+  for (const span of lexSql(sql)) {
+    if (span.kind !== "code") continue;
     let match: RegExpExecArray | null;
     SQL_PARAM_PLACEHOLDER.lastIndex = 0;
-    while ((match = SQL_PARAM_PLACEHOLDER.exec(segment.text)) !== null) {
+    while ((match = SQL_PARAM_PLACEHOLDER.exec(span.text)) !== null) {
       seen.add(match[1]);
     }
   }
@@ -635,19 +523,20 @@ function sqlQuoteLiteral(value: string): string {
  * date ranges) in a DuckDB SQL template with safely escaped SQL literals.
  *
  * Placeholders inside single-quoted string literals, double-quoted identifiers,
- * or SQL comments are preserved untouched. Unknown placeholders are also left
- * untouched. Negative numbers are parenthesized so expressions like `x-{{n}}`
- * never form a `--` SQL comment. Throws when a number parameter is non-finite.
+ * dollar-quoted strings, or SQL comments are preserved untouched. Unknown
+ * placeholders are also left untouched. Negative numbers are parenthesized so
+ * expressions like `x-{{n}}` never form a `--` SQL comment. Throws when a
+ * number parameter is non-finite.
  */
 export function interpolateSqlParameters(
   sql: string,
   paramsById: ReadonlyMap<string, AppParameter>,
 ): string {
-  return splitSqlSegments(sql)
-    .map((segment) => {
-      if (!segment.isCode) return segment.text;
+  return lexSql(sql)
+    .map((span) => {
+      if (span.kind !== "code") return span.text;
       SQL_PARAM_PLACEHOLDER.lastIndex = 0;
-      return segment.text.replace(
+      return span.text.replace(
         SQL_PARAM_PLACEHOLDER,
         (fullMatch, id: string, subfield: "start" | "end" | undefined) => {
           const param = paramsById.get(id);
@@ -956,18 +845,18 @@ function extractSqlRelationIdentifiers(sql: string): Set<string> {
     value: string;
   }
   const tokens: SqlToken[] = [];
-  for (const segment of splitSqlSegments(sql)) {
-    if (!segment.isCode) {
+  for (const span of lexSql(sql)) {
+    if (span.kind !== "code") {
       // Preserve double-quoted identifiers (e.g. FROM "airports"), ignore strings/comments.
-      if (segment.text.startsWith('"') && segment.text.endsWith('"') && segment.text.length >= 2) {
-        const unquoted = segment.text.slice(1, -1).replaceAll('""', '"').toLowerCase();
+      if (span.kind === "double-quoted") {
+        const unquoted = unquoteSqlSpan(span).toLowerCase();
         if (unquoted) tokens.push({ kind: "quoted", value: unquoted });
       }
       continue;
     }
-    const re = /[a-zA-Z_][a-zA-Z0-9_]*|[(),.;]/g;
+    const re = /[a-zA-Z_][a-zA-Z0-9_$]*|[(),.;]/g;
     let m: RegExpExecArray | null;
-    while ((m = re.exec(segment.text)) !== null) {
+    while ((m = re.exec(span.text)) !== null) {
       const raw = m[0];
       if (raw.length === 1 && "(),.;".includes(raw)) {
         tokens.push({ kind: "punct", value: raw });
@@ -1633,19 +1522,19 @@ export function hasDisallowedAutomaticSqlAccess(sql: string): boolean {
   // work across comments (e.g. `FROM /* c */ 'file.parquet'` or
   // `read_text /* c */ (...)`) without false positives inside string literals
   // or double-quoted layer names such as `"Copy of Airports"`.
-  const segments = splitSqlSegments(sql);
+  const spans = lexSql(sql);
   let normalizedWithQuotedIds = "";
   let normalizedCodeOnly = "";
-  for (const seg of segments) {
-    if (seg.isCode) {
-      normalizedWithQuotedIds += seg.text;
-      normalizedCodeOnly += seg.text;
-    } else if (seg.text.startsWith("'") || seg.text.startsWith("$")) {
+  for (const span of spans) {
+    if (span.kind === "code") {
+      normalizedWithQuotedIds += span.text;
+      normalizedCodeOnly += span.text;
+    } else if (span.kind === "single-quoted" || span.kind === "dollar-quoted") {
       // Single-quoted or dollar-quoted string literal (`$$...$$`, `$tag$...$tag$`).
       normalizedWithQuotedIds += "''";
       normalizedCodeOnly += "''";
-    } else if (seg.text.startsWith('"')) {
-      normalizedWithQuotedIds += seg.text;
+    } else if (span.kind === "double-quoted") {
+      normalizedWithQuotedIds += span.text;
       normalizedCodeOnly += '""';
     } else {
       // SQL line or block comment

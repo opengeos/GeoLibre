@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { GeoLibreAppAPI, GeoLibreExternalPluginManifest } from "@geolibre/plugins";
+import { PluginManager } from "../packages/plugins/src/plugin-manager";
 import {
   isExternalPluginManifest,
   isPluginPermissionManifest,
   type ExternalPluginBundle,
 } from "../apps/geolibre-desktop/src/lib/plugin-archive-unpack";
-import { computePluginBundleHash } from "../apps/geolibre-desktop/src/lib/plugin-integrity";
+import {
+  computeLegacyPluginBundleHash,
+  computePluginBundleHash,
+} from "../apps/geolibre-desktop/src/lib/plugin-integrity";
 import {
   PluginPermissionEnforcer,
   SandboxedPluginHost,
@@ -104,12 +108,16 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
       },
     };
     assert.equal(isExternalPluginManifest(validManifest), true);
-    assert.equal(resolvePluginRuntimeMode(validManifest), "worker");
+    // Untrusted manifests requesting "worker" are coerced to "iframe" isolation
+    assert.equal(resolvePluginRuntimeMode(validManifest), "iframe");
 
     // Reject unknown capabilities, wildcard hosts, and invalid maxUiNodes
     assert.equal(isPluginPermissionManifest({ capabilities: ["rootAccess"] }), false);
     assert.equal(
-      isPluginPermissionManifest({ capabilities: ["network"], allowedHosts: ["*.example.com"] }),
+      isPluginPermissionManifest({
+        capabilities: ["network"],
+        allowedHosts: ["*.example.com"],
+      }),
       false,
     );
     assert.equal(isPluginPermissionManifest({ capabilities: ["ui"], maxUiNodes: 0 }), false);
@@ -117,7 +125,11 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     // Contradictory host runtime + declared permissions is rejected
     assert.equal(isExternalPluginManifest({ ...validManifest, runtime: "host" }), false);
     assert.throws(
-      () => resolvePluginRuntimeMode({ runtime: "host", permissions: { capabilities: ["ui"] } }),
+      () =>
+        resolvePluginRuntimeMode({
+          runtime: "host",
+          permissions: { capabilities: ["ui"] },
+        }),
       /cannot declare "permissions"/,
     );
     // Manifest with permissions but omitted runtime defaults to iframe CSP isolation
@@ -181,7 +193,12 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
       children: [
         { kind: "text", text: "Weather Overlay", tone: "default" },
         { kind: "badge", label: "Live" },
-        { kind: "toggle", id: "show-radar", label: "Show radar", checked: true },
+        {
+          kind: "toggle",
+          id: "show-radar",
+          label: "Show radar",
+          checked: true,
+        },
         { kind: "button", id: "refresh", label: "Refresh", variant: "primary" },
       ],
     });
@@ -190,7 +207,11 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
 
     // Reject unknown node kinds (e.g. raw html/script) and node count overflow
     assert.throws(
-      () => validateDeclarativeUiTree({ kind: "html", content: "<script>alert(1)</script>" }),
+      () =>
+        validateDeclarativeUiTree({
+          kind: "html",
+          content: "<script>alert(1)</script>",
+        }),
       /Unsupported declarative UI node kind/,
     );
     assert.throws(
@@ -237,7 +258,7 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
       entrySource: "module.exports = { activate() {} };",
     };
 
-    const { plugin, host } = createSandboxedExternalPlugin(bundle, "worker", {
+    const { plugin, host } = createSandboxedExternalPlugin(bundle, "iframe", {
       transportFactory: () => mock.transport,
       fetchImpl: (async () => ({
         ok: true,
@@ -248,7 +269,7 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     });
 
     const app = createFakeAppApi();
-    plugin.activate(app);
+    const activatePromise = plugin.activate(app);
 
     // Guest signals ready -> host dispatches lifecycle:activate and observes outcome
     const activationPromise = host.waitForActivation();
@@ -256,10 +277,15 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     assert.equal(mock.hostSent.at(-1)?.kind, "lifecycle:activate");
     mock.emitFromGuest({ kind: "lifecycle:activate-result", ok: true });
     assert.equal(await activationPromise, true);
+    assert.equal(await activatePromise, true);
     assert.deepEqual(host.getActivationOutcome(), { ok: true });
 
     // Allowed RPCs succeed
-    const viewResp = await host.handleRpc({ kind: "rpc:request", id: "1", method: "map.getView" });
+    const viewResp = await host.handleRpc({
+      kind: "rpc:request",
+      id: "1",
+      method: "map.getView",
+    });
     assert.equal(viewResp.ok, true);
     assert.equal((viewResp.result as { zoom: number }).zoom, 10);
 
@@ -284,7 +310,11 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     assert.equal(uiResp.ok, true);
     assert.equal(renderedUis.length, 1);
     host.dispatchUiEvent("go", true);
-    assert.deepEqual(mock.hostSent.at(-1), { kind: "ui:event", controlId: "go", value: true });
+    assert.deepEqual(mock.hostSent.at(-1), {
+      kind: "ui:event",
+      controlId: "go",
+      value: true,
+    });
 
     // Scoped storage + allowlisted HTTPS fetch + GeoJSON layer addition
     assert.equal(
@@ -405,7 +435,10 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
           version: "1.0.0",
           entry: "index.js",
           runtime: "iframe",
-          permissions: { capabilities: ["network", "storage"], allowedHosts: ["api.example.com"] },
+          permissions: {
+            capabilities: ["network", "storage"],
+            allowedHosts: ["api.example.com"],
+          },
         },
         entrySource: "module.exports = {};",
       },
@@ -442,18 +475,24 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     assert.match(badStorage.error ?? "", /string value/);
     host.stop();
 
-    // Bundle hash changes when runtime or permissions change, while legacy hash stays stable
-    const legacyHashNoManifest = await computePluginBundleHash({
+    // Bundle hash changes when runtime, permissions, id, assistant, or activeByDefault change
+    const legacyHashNoManifest = await computeLegacyPluginBundleHash({
       entrySource: "export default {};",
     });
-    const legacyHashPlainManifest = await computePluginBundleHash({
+    const legacyHashPlainManifest = await computeLegacyPluginBundleHash({
       entrySource: "export default {};",
       manifest: {},
     });
     assert.equal(legacyHashNoManifest, legacyHashPlainManifest);
+    const v2HashPlain = await computePluginBundleHash({
+      entrySource: "export default {};",
+      manifest: { id: "demo" },
+    });
+    assert.match(v2HashPlain, /^v2:[0-9a-f]{64}$/);
     const sandboxHashA = await computePluginBundleHash({
       entrySource: "export default {};",
       manifest: {
+        id: "demo",
         runtime: "iframe",
         permissions: { capabilities: ["mapRead"] },
       },
@@ -461,11 +500,90 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     const sandboxHashB = await computePluginBundleHash({
       entrySource: "export default {};",
       manifest: {
+        id: "demo",
         runtime: "iframe",
         permissions: { capabilities: ["mapRead", "network"] },
       },
     });
-    assert.notEqual(sandboxHashA, legacyHashPlainManifest);
+    assert.notEqual(sandboxHashA, v2HashPlain);
     assert.notEqual(sandboxHashA, sandboxHashB);
+  });
+
+  it("propagates async sandbox activation failures and timeouts to PluginManager", async () => {
+    const mock = createMockTransport();
+    const bundle: ExternalPluginBundle = {
+      archiveName: "failing.zip",
+      manifest: {
+        id: "sandbox-fail",
+        name: "Sandbox Fail",
+        version: "1.0.0",
+        entry: "index.js",
+        runtime: "iframe",
+        permissions: { capabilities: ["ui"] },
+      },
+      entrySource: "throw new Error('bad init');",
+    };
+
+    const { plugin } = createSandboxedExternalPlugin(bundle, "iframe", {
+      transportFactory: () => mock.transport,
+    });
+
+    const manager = new PluginManager();
+    const reportedErrors: Array<[string, unknown]> = [];
+    manager.onActivationError((pluginId, error) => {
+      reportedErrors.push([pluginId, error]);
+    });
+    manager.register(plugin);
+
+    const activation = manager.activate("sandbox-fail", createFakeAppApi());
+    mock.emitFromGuest({
+      kind: "lifecycle:activate-result",
+      ok: false,
+      error: "bad init",
+    });
+    assert.equal(await activation, false);
+    assert.equal(manager.isActive("sandbox-fail"), false);
+    assert.equal(reportedErrors.length, 1);
+    assert.equal(reportedErrors[0]![0], "sandbox-fail");
+    assert.match(String(reportedErrors[0]![1]), /bad init/);
+    assert.match(String(manager.getLastActivationError("sandbox-fail")), /bad init/);
+
+    // Activation timeout also surfaces an error cleanly
+    const timeoutMock = createMockTransport();
+    const { plugin: slowPlugin } = createSandboxedExternalPlugin(
+      { ...bundle, manifest: { ...bundle.manifest, id: "sandbox-timeout" } },
+      "iframe",
+      {
+        transportFactory: () => timeoutMock.transport,
+        activationTimeoutMs: 20,
+      },
+    );
+    manager.register(slowPlugin);
+    const timeoutResult = await manager.activate("sandbox-timeout", createFakeAppApi());
+    assert.equal(timeoutResult, false);
+    assert.equal(manager.isActive("sandbox-timeout"), false);
+    assert.match(String(manager.getLastActivationError("sandbox-timeout")), /timed out/);
+    assert.equal(timeoutMock.isTerminated(), true);
+
+    // User deactivation while activation is still pending resolves cleanly without reporting an error.
+    const cancelMock = createMockTransport();
+    const cancelErrors: Array<[string, unknown]> = [];
+    const cancelManager = new PluginManager();
+    cancelManager.onActivationError((pluginId, error) => cancelErrors.push([pluginId, error]));
+    const { plugin: cancelPlugin } = createSandboxedExternalPlugin(
+      { ...bundle, manifest: { ...bundle.manifest, id: "sandbox-cancel" } },
+      "iframe",
+      {
+        transportFactory: () => cancelMock.transport,
+        activationTimeoutMs: 500,
+      },
+    );
+    cancelManager.register(cancelPlugin);
+    const appApi = createFakeAppApi();
+    const pendingActivation = cancelManager.activate("sandbox-cancel", appApi);
+    cancelPlugin.deactivate?.(appApi);
+    assert.equal(await pendingActivation, false);
+    assert.equal(cancelErrors.length, 0);
+    assert.equal(cancelManager.getLastActivationError("sandbox-cancel"), undefined);
   });
 });

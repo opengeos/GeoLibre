@@ -4,7 +4,13 @@
  * HTTPS URLs DuckDB-WASM's HTTP reader fetches. Split from `sql-workspace.ts`
  * so the node test runner can load them.
  */
-import { isCredentialedS3Url, resolveReadableUrl } from "@geolibre/core";
+import {
+  EXTERNAL_READER_FN_RE,
+  isCredentialedS3Url,
+  lexSql,
+  resolveReadableUrl,
+  unquoteSqlSpan,
+} from "@geolibre/core";
 
 /**
  * Return a copy of `sql` in which every character inside a string literal,
@@ -29,54 +35,17 @@ export function maskSqlLiterals(
   blankLiterals = true,
   blankIdentifiers = blankLiterals,
 ): string {
-  const out = sql.split("");
-  const blank = (start: number, end: number): void => {
-    for (let k = start; k < end && k < out.length; k += 1) {
-      if (out[k] !== "\n") out[k] = " ";
-    }
-  };
-  let i = 0;
-  while (i < sql.length) {
-    const char = sql[i];
-    if (char === "'" || char === '"') {
-      let j = i + 1;
-      while (j < sql.length) {
-        if (sql[j] === char) {
-          // A doubled quote is an escaped quote, not the end of the literal.
-          if (sql[j + 1] === char) {
-            j += 2;
-            continue;
-          }
-          break;
-        }
-        j += 1;
-      }
-      if (char === '"' ? blankIdentifiers : blankLiterals) blank(i, j + 1);
-      i = j + 1;
-    } else if (char === "-" && sql[i + 1] === "-") {
-      let j = i;
-      while (j < sql.length && sql[j] !== "\n") j += 1;
-      blank(i, j);
-      i = j;
-    } else if (char === "/" && sql[i + 1] === "*") {
-      let j = i + 2;
-      while (j < sql.length && !(sql[j] === "*" && sql[j + 1] === "/")) j += 1;
-      blank(i, j + 2);
-      i = j + 2;
-    } else if (char === "$") {
-      // Dollar-quote tag: $tag$ where tag is empty or [A-Za-z0-9_]+.
-      const tagMatch = /^\$[A-Za-z0-9_]*\$/.exec(sql.slice(i));
-      if (tagMatch) {
-        const tag = tagMatch[0];
-        const closeAt = sql.indexOf(tag, i + tag.length);
-        const end = closeAt === -1 ? sql.length : closeAt + tag.length;
-        if (blankLiterals) blank(i, end);
-        i = end;
-      } else {
-        i += 1;
-      }
+  const out: string[] = [];
+  for (const span of lexSql(sql)) {
+    const shouldBlank =
+      span.kind === "line-comment" ||
+      span.kind === "block-comment" ||
+      (span.kind === "double-quoted" && blankIdentifiers) ||
+      ((span.kind === "single-quoted" || span.kind === "dollar-quoted") && blankLiterals);
+    if (shouldBlank) {
+      out.push(span.text.replace(/[^\r\n]/g, " "));
     } else {
-      i += 1;
+      out.push(span.text);
     }
   }
   return out.join("");
@@ -167,4 +136,149 @@ export async function resolveCloudUrls(sql: string): Promise<string> {
     sql,
     (match) => signed.get(match[0]) || cloudUrlToHttps(match[1], match[2]),
   );
+}
+
+// ---------------------------------------------------------------------------
+// External-source guard for automatic/reactive SQL queries
+// ---------------------------------------------------------------------------
+
+const REMOTE_URI_SCHEME_RE =
+  /(?:https?|s3[an]?|gs|gcs|az|azure|abfss?|r2|hf|geolibre-s3):\/\/|\/vsicurl\//i;
+
+type SqlScanToken =
+  | { kind: "word"; value: string }
+  | { kind: "string"; value: string }
+  | { kind: "lparen" }
+  | { kind: "rparen" }
+  | { kind: "other"; value: string };
+
+function tokenizeSqlForExternalCheck(sql: string): SqlScanToken[] {
+  const tokens: SqlScanToken[] = [];
+  for (const span of lexSql(sql)) {
+    if (span.kind === "line-comment" || span.kind === "block-comment") continue;
+    if (span.kind === "single-quoted" || span.kind === "dollar-quoted") {
+      tokens.push({ kind: "string", value: unquoteSqlSpan(span) });
+      continue;
+    }
+    if (span.kind === "double-quoted") {
+      tokens.push({ kind: "word", value: unquoteSqlSpan(span) });
+      continue;
+    }
+    const text = span.text;
+    let i = 0;
+    const n = text.length;
+    while (i < n) {
+      const ch = text[i];
+      if (/\s/.test(ch)) {
+        i += 1;
+        continue;
+      }
+      if (ch === "(") {
+        tokens.push({ kind: "lparen" });
+        i += 1;
+        continue;
+      }
+      if (ch === ")") {
+        tokens.push({ kind: "rparen" });
+        i += 1;
+        continue;
+      }
+      if (/[A-Za-z0-9_/:.?&=%+-]/.test(ch)) {
+        let end = i + 1;
+        while (end < n && /[A-Za-z0-9_/:.?&=%+-]/.test(text[end])) end += 1;
+        tokens.push({ kind: "word", value: text.slice(i, end) });
+        i = end;
+        continue;
+      }
+      tokens.push({ kind: "other", value: ch });
+      i += 1;
+    }
+  }
+  return tokens;
+}
+
+const FROM_LIST_END_KEYWORDS = new Set([
+  "where",
+  "group",
+  "having",
+  "order",
+  "limit",
+  "offset",
+  "fetch",
+  "union",
+  "intersect",
+  "except",
+  "qualify",
+  "window",
+  "values",
+  "set",
+  "on",
+  "using",
+  "inner",
+  "left",
+  "right",
+  "full",
+  "cross",
+  "natural",
+  "join",
+  "semi",
+  "anti",
+  "returning",
+]);
+
+/**
+ * Return true when `sql` passes a remote URI to an external reader function or
+ * references a remote URI directly in a `FROM`/`JOIN` relation position.
+ */
+export function statementHasExternalSource(sql: string): boolean {
+  const tokens = tokenizeSqlForExternalCheck(sql);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok.kind !== "word") continue;
+    const lower = tok.value.toLowerCase();
+    if (lower === "from" || lower === "join") {
+      // Inspect every relation in the FROM/JOIN list (including comma-joined
+      // relations like `FROM local_table, 'https://example.org/data.csv'`).
+      let depth = 0;
+      for (let j = i + 1; j < tokens.length; j += 1) {
+        const next = tokens[j];
+        if (next.kind === "lparen") {
+          depth += 1;
+          continue;
+        }
+        if (next.kind === "rparen") {
+          if (depth === 0) break;
+          depth -= 1;
+          continue;
+        }
+        if (depth > 0) continue;
+        if (next.kind === "other" && next.value === ";") break;
+        if (next.kind === "word" && FROM_LIST_END_KEYWORDS.has(next.value.toLowerCase())) break;
+        if (
+          (next.kind === "string" || next.kind === "word") &&
+          REMOTE_URI_SCHEME_RE.test(next.value)
+        ) {
+          return true;
+        }
+      }
+    }
+    // Check the unqualified function name so schema-qualified calls like
+    // `main.read_csv(...)` or `system.main.read_parquet(...)` are also caught.
+    const fnName = tok.value.split(".").pop() ?? tok.value;
+    if (EXTERNAL_READER_FN_RE.test(fnName) && tokens[i + 1]?.kind === "lparen") {
+      let depth = 1;
+      for (let j = i + 2; j < tokens.length && depth > 0; j += 1) {
+        const inner = tokens[j];
+        if (inner.kind === "lparen") depth += 1;
+        else if (inner.kind === "rparen") depth -= 1;
+        else if (
+          (inner.kind === "string" || inner.kind === "word") &&
+          REMOTE_URI_SCHEME_RE.test(inner.value)
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }

@@ -1,3 +1,4 @@
+import { readZipCentralDirectoryInfo } from "@geolibre/core/worker-safe";
 import { unzip, unzipSync } from "fflate";
 
 /**
@@ -12,13 +13,6 @@ export const DEFAULT_MAX_ZIP_ENTRY_BYTES = 256 * 1024 * 1024;
 
 /** Default cap on cumulative decompressed bytes across an archive (512 MB). */
 export const DEFAULT_MAX_ZIP_TOTAL_BYTES = 512 * 1024 * 1024;
-
-// Minimum ZIP End of Central Directory (EOCD) record size and max comment length.
-const EOCD_MIN_BYTES = 22;
-const EOCD_MAX_SEARCH_BYTES = EOCD_MIN_BYTES + 65535;
-const EOCD_SIGNATURE = 0x06054b50;
-const ZIP64_EOCD_LOCATOR_SIGNATURE = 0x07064b50;
-const ZIP64_EOCD_SIGNATURE = 0x06064b50;
 
 export type ZipLimitReason = "entries" | "entry-size" | "total-size";
 
@@ -52,43 +46,26 @@ export interface BoundedUnzipOptions {
   filter?: (entry: BoundedUnzipEntryInfo) => boolean;
 }
 
-function readEocdEntryCount(bytes: Uint8Array): number {
-  if (bytes.byteLength < EOCD_MIN_BYTES) {
-    throw new Error("Invalid ZIP archive.");
-  }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const minPos = Math.max(0, bytes.byteLength - EOCD_MAX_SEARCH_BYTES);
-  let eocdPos = -1;
-  for (let i = bytes.byteLength - EOCD_MIN_BYTES; i >= minPos; i -= 1) {
-    if (view.getUint32(i, true) === EOCD_SIGNATURE) {
-      eocdPos = i;
-      break;
-    }
-  }
-  if (eocdPos === -1) {
-    throw new Error("Invalid ZIP archive.");
-  }
-
-  let count = view.getUint16(eocdPos + 8, true);
-  if (eocdPos >= 20 && view.getUint32(eocdPos - 20, true) === ZIP64_EOCD_LOCATOR_SIGNATURE) {
-    const zip64EocdOffset = view.getUint32(eocdPos - 12, true);
-    if (
-      zip64EocdOffset + 56 <= bytes.byteLength &&
-      view.getUint32(zip64EocdOffset, true) === ZIP64_EOCD_SIGNATURE
-    ) {
-      const low = view.getUint32(zip64EocdOffset + 32, true);
-      const high = view.getUint32(zip64EocdOffset + 36, true);
-      count = high * 0x100000000 + low;
-    }
-  }
-  return count;
-}
-
 interface UnzipPlan {
   selected: boolean[];
   maxEntryBytes: number;
   maxTotalBytes: number;
   hasSelected: boolean;
+}
+
+const EOCD_SIGNATURE = 0x06054b50;
+const EOCD_MIN_BYTES = 22;
+
+/**
+ * Find the last EOCD signature offset in `bytes`, matching the record `fflate`
+ * selects when scanning backward from EOF.
+ */
+function findLastEocdSignatureOffset(bytes: Uint8Array): number {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let i = bytes.byteLength - EOCD_MIN_BYTES; i >= 0; i -= 1) {
+    if (view.getUint32(i, true) === EOCD_SIGNATURE) return i;
+  }
+  return -1;
 }
 
 /**
@@ -102,13 +79,23 @@ function planBoundedUnzip(bytes: Uint8Array, options: BoundedUnzipOptions): Unzi
   const maxTotalBytes = options.maxTotalBytes ?? DEFAULT_MAX_ZIP_TOTAL_BYTES;
   const filter = options.filter;
 
-  const declaredCount = readEocdEntryCount(bytes);
+  const centralDirectory = readZipCentralDirectoryInfo(bytes);
+  if (!centralDirectory) {
+    throw new Error("Invalid ZIP archive.");
+  }
+  const declaredCount = centralDirectory.entryCount;
   if (declaredCount > maxEntries) {
     throw new ZipLimitError(
       "entries",
       maxEntries,
       `ZIP archive exceeds the maximum entry count of ${maxEntries}.`,
     );
+  }
+  // Ensure `fflate` will read the same EOCD record that preflight validated;
+  // reject ambiguous archives (such as a spoofed EOCD signature inside a comment)
+  // rather than letting `fflate` silently extract from a different record.
+  if (findLastEocdSignatureOffset(bytes) !== centralDirectory.eocdOffset) {
+    throw new Error("Invalid ZIP archive: ambiguous end-of-central-directory record.");
   }
   if (declaredCount === 0) {
     return { selected: [], maxEntryBytes, maxTotalBytes, hasSelected: false };
@@ -167,6 +154,10 @@ function planBoundedUnzip(bytes: Uint8Array, options: BoundedUnzipOptions): Unzi
       return false;
     },
   });
+
+  if (entryCount !== declaredCount) {
+    throw new Error("Invalid ZIP archive: central directory entry count mismatch.");
+  }
 
   return { selected, maxEntryBytes, maxTotalBytes, hasSelected };
 }
