@@ -179,7 +179,7 @@ describe("AI proxy request.signal cancellation on metered routes", () => {
   });
 
   it("sends redirect: manual and rejects upstream 302 redirects with 502", async () => {
-    let seenRedirect: RequestRedirect | undefined;
+    let seenRedirect: RequestInit["redirect"] | undefined;
     globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
       seenRedirect = init?.redirect;
       return new Response(null, {

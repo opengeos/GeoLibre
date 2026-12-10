@@ -149,8 +149,12 @@ jobs:
         # deploying into the maintainer Cloudflare account.
         run: |
           set -euo pipefail
-          for forbidden in site/_worker.js site/functions site/_headers site/_routes.json; do
-            if [ -e "$forbidden" ]; then
+          if [ -n "$(find site -type l -print -quit)" ]; then
+            echo "Refusing unexpected symlink in preview artifact" >&2
+            exit 1
+          fi
+          for forbidden in site/_worker.js site/_worker.bundle site/functions site/_headers site/_routes.json; do
+            if [ -e "$forbidden" ] || [ -L "$forbidden" ]; then
               echo "Refusing unexpected Cloudflare Pages control path in preview artifact: $forbidden" >&2
               exit 1
             fi
