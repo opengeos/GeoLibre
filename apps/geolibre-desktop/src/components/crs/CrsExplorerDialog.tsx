@@ -363,6 +363,8 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
             isActive && "bg-accent",
             style && "absolute inset-x-0 top-0",
           )}
+          // A click must not take focus from the search box, which owns the keys.
+          onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             setActiveIndex(index);
             toggleNode(row.key);
@@ -401,6 +403,7 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
           aria-posinset={"position" in row ? row.position : index + 1}
           tabIndex={-1}
           className="min-w-0 flex-1 cursor-pointer py-1 text-start text-xs hover:bg-accent/60"
+          onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             setActiveIndex(index);
             setSelectedId(record.id);

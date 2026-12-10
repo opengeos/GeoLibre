@@ -184,11 +184,18 @@ test("browses by type and by place without typing", async ({ page }, testInfo) =
 
   await tree.getByRole("treeitem", { name: /^Transverse Mercator\s*\d+$/ }).click();
   await tree.getByRole("treeitem", { name: /^By place/ }).click();
-  // The keyboard reaches a place and its systems from the search box.
+  // Clicking a group leaves focus in the search box, so the keyboard carries on
+  // from there to a place and its systems.
   const search = explorer.getByRole("combobox", { name: "Search coordinate systems" });
-  await search.press("ArrowDown");
-  await search.press("ArrowRight");
-  await search.press("ArrowRight");
+  await expect(search).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
   await expect(explorer.getByRole("treeitem", { name: /EPSG:|ESRI:/ }).first()).toBeVisible();
-  await explorer.screenshot({ path: "/tmp/claude-1000/s/275523687433/scratchpad/tree.png" });
+  // A click on a system keeps it there too.
+  await explorer
+    .getByRole("treeitem", { name: /EPSG:|ESRI:/ })
+    .first()
+    .click();
+  await expect(search).toBeFocused();
 });
