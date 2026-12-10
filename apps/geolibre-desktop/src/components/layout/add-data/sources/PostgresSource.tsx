@@ -633,7 +633,7 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
                 <CrsField
                   id="postgres-default-srid"
                   title={t("crsExplorer.title.defaultSrid")}
-                  valueFormat="code"
+                  valueFormat="wkid"
                   inputMode="numeric"
                   placeholder={t("addData.common.optional")}
                   value={postgresDefaultSrid}
@@ -714,7 +714,13 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
               {selectedTableGeometries.map((table) => (
                 <option key={table.geometry_column} value={table.geometry_column}>
                   {table.geometry_column} ({table.geometry_type},{" "}
-                  {crsDisplayName(crsRegistry, "EPSG", table.srid)})
+                  {crsDisplayName(
+                    crsRegistry,
+                    // spatial_ref_sys holds ESRI rows too; its srid column is unique across both.
+                    crsRegistry?.byId.has(`ESRI:${table.srid}`) ? "ESRI" : "EPSG",
+                    table.srid,
+                  )}
+                  )
                 </option>
               ))}
             </Select>

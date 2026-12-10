@@ -227,7 +227,7 @@ export function PostgresNativeSource({ initialPostgres }: PostgresNativeSourcePr
             <CrsField
               id="postgres-default-srid"
               title={t("crsExplorer.title.defaultSrid")}
-              valueFormat="code"
+              valueFormat="wkid"
               inputMode="numeric"
               placeholder={t("addData.common.optional")}
               value={defaultSrid}
