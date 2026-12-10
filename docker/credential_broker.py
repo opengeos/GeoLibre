@@ -104,6 +104,7 @@ def _validate_path(pathname: str) -> str:
 _HOSTNAME_RE = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
 )
+_NON_CANONICAL_TLD_RE = re.compile(r"^(?:[0-9]+|0x[0-9a-f]*)$")
 
 
 def _is_valid_hostname(host: str) -> bool:
@@ -115,7 +116,12 @@ def _is_valid_hostname(host: str) -> bool:
         return True
     except ValueError:
         bare = host[:-1] if host.endswith(".") else host
-        return bool(bare) and len(bare) <= 253 and bool(_HOSTNAME_RE.fullmatch(bare))
+        if not bare or len(bare) > 253 or not _HOSTNAME_RE.fullmatch(bare):
+            return False
+        # Reject numeric or hex-like final labels (e.g. 0x7f.1, 127.1, 0177.0.0.1,
+        # 2130706433) that resolvers interpret as non-canonical IPv4 literals.
+        last_label = bare.rsplit(".", 1)[-1]
+        return not _NON_CANONICAL_TLD_RE.fullmatch(last_label)
 
 
 def _validate_upstream(raw: Any) -> tuple[str, str, str, str, str]:

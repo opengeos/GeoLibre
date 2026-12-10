@@ -39,6 +39,50 @@ case "$SIDECAR_DECISION" in
 esac
 AI_ENABLED=$(python -c 'import json; print(int(json.load(open("/usr/share/nginx/html/deployment.json")).get("ai", {}).get("enabled") is True))')
 
+# Behind a fronting TLS proxy $remote_addr is that proxy, which would collapse
+# every user into a single rate-limit bucket across /broker/, /sidecar/, /ai/,
+# and access logs. Parse GEOLIBRE_TRUSTED_PROXIES unconditionally (even when AI
+# is disabled) and write a server-level snippet included by nginx.conf. Trust
+# X-Forwarded-For only from explicitly listed proxy CIDRs; unset means trust
+# nobody. Each entry is parsed as a network before it reaches the config, so
+# nothing else can be smuggled into the generated directives.
+python -c '
+import ipaddress
+import os
+
+trusted = []
+for entry in os.environ.get("GEOLIBRE_TRUSTED_PROXIES", "").split(","):
+    entry = entry.strip()
+    if not entry:
+        continue
+    try:
+        trusted.append(str(ipaddress.ip_network(entry, strict=False)))
+    except ValueError:
+        raise SystemExit(
+            f"ERROR: GEOLIBRE_TRUSTED_PROXIES entry {entry!r} is not an IP address or CIDR."
+        )
+
+if trusted:
+    lines = [f"set_real_ip_from {entry};" for entry in trusted]
+    lines.append("real_ip_header X-Forwarded-For;")
+    lines.append("real_ip_recursive on;")
+    content = "\n".join(lines) + "\n"
+else:
+    content = "# Trusted proxy real-IP disabled (GEOLIBRE_TRUSTED_PROXIES not set).\n"
+
+fd = os.open("/etc/nginx/geolibre-real-ip.conf", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+try:
+    os.fchmod(fd, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(content)
+except Exception:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    raise
+'
+
 # Optional AI proxy. All three values are required together so merely setting a
 # model never embeds or enables ai.geolibre.app. GEOLIBRE_AI_URL is deliberately
 # restricted to the same-origin /ai route; the remote Worker URL and instance
@@ -75,6 +119,7 @@ from urllib.parse import urlsplit
 _HOST_LABEL_RE = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
 )
+_NON_CANONICAL_TLD_RE = re.compile(r"^(?:[0-9]+|0x[0-9a-f]*)$")
 
 
 def _is_valid_hostname(host: str) -> bool:
@@ -85,7 +130,10 @@ def _is_valid_hostname(host: str) -> bool:
         return True
     except ValueError:
         bare = host[:-1] if host.endswith(".") else host
-        return bool(bare) and len(bare) <= 253 and bool(_HOST_LABEL_RE.fullmatch(bare))
+        if not bare or len(bare) > 253 or not _HOST_LABEL_RE.fullmatch(bare):
+            return False
+        last_label = bare.rsplit(".", 1)[-1]
+        return not _NON_CANONICAL_TLD_RE.fullmatch(last_label)
 
 
 upstream = os.environ["GEOLIBRE_AI_PROXY_URL"].rstrip("/")
@@ -114,30 +162,13 @@ authority = f"[{host}]" if ":" in host else host
 host_header = authority if port is None else f"{authority}:{port}"
 normalized_upstream = f"https://{host_header}"
 
-# Behind a fronting TLS proxy $remote_addr is that proxy, which would collapse
-# every user into a single rate-limit bucket upstream. Trust X-Forwarded-For
-# only from explicitly listed proxy CIDRs; unset means trust nobody. Each entry
-# is parsed as a network before it reaches the config, so nothing else can be
-# smuggled into the generated directives.
-trusted = []
-for entry in os.environ.get("GEOLIBRE_TRUSTED_PROXIES", "").split(","):
-    entry = entry.strip()
-    if not entry:
-        continue
-    try:
-        trusted.append(str(ipaddress.ip_network(entry, strict=False)))
-    except ValueError:
-        raise SystemExit(
-            f"ERROR: GEOLIBRE_TRUSTED_PROXIES entry {entry!r} is not an IP address or CIDR."
-        )
-real_ip = "".join(f"    set_real_ip_from {entry};\n" for entry in trusted)
-if real_ip:
-    real_ip += "    real_ip_header X-Forwarded-For;\n    real_ip_recursive on;\n"
-
 token = os.environ["GEOLIBRE_AI_PROXY_TOKEN"]
 config = f"""
 location ^~ /ai/ {{
-{real_ip}
+    if ($geolibre_csrf_blocked = 1) {{
+        default_type application/json;
+        return 403 \x27{{"detail":"Cross-site request blocked"}}\x27;
+    }}
     client_max_body_size 10m;
     proxy_pass {normalized_upstream}/;
     proxy_http_version 1.1;

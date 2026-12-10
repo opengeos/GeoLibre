@@ -195,4 +195,50 @@ describe("AI proxy request.signal cancellation on metered routes", () => {
     assert.equal(seenRedirect, "manual");
     assert.equal(response.status, 502);
   });
+
+  it("requires application/json Content-Type on POST routes and allows charset parameters", async () => {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ results: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof fetch;
+
+    for (const route of routes) {
+      const missingType = new Request(`https://ai.geolibre.test${route.path}`, {
+        method: "POST",
+        headers: {
+          Origin: "https://geolibre.app",
+          "X-GeoLibre-Instance-Token": "test-instance-token",
+        },
+        body: JSON.stringify(route.body),
+      });
+      const resMissing = await aiProxyWorker.fetch(missingType, createEnv());
+      assert.equal(resMissing.status, 415, `expected 415 without Content-Type on ${route.path}`);
+      assert.equal(resMissing.headers.get("Access-Control-Allow-Origin"), "https://geolibre.app");
+
+      const wrongType = new Request(`https://ai.geolibre.test${route.path}`, {
+        method: "POST",
+        headers: {
+          Origin: "https://geolibre.app",
+          "X-GeoLibre-Instance-Token": "test-instance-token",
+          "Content-Type": "text/plain; charset=utf-8",
+        },
+        body: JSON.stringify(route.body),
+      });
+      const resWrong = await aiProxyWorker.fetch(wrongType, createEnv());
+      assert.equal(resWrong.status, 415, `expected 415 for text/plain on ${route.path}`);
+
+      const withCharset = new Request(`https://ai.geolibre.test${route.path}`, {
+        method: "POST",
+        headers: {
+          Origin: "https://geolibre.app",
+          "X-GeoLibre-Instance-Token": "test-instance-token",
+          "Content-Type": "Application/JSON; charset=utf-8",
+        },
+        body: JSON.stringify(route.body),
+      });
+      const resOk = await aiProxyWorker.fetch(withCharset, createEnv());
+      assert.equal(resOk.status, 200, `expected 200 for JSON with charset on ${route.path}`);
+    }
+  });
 });

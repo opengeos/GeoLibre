@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import {
+  MAX_INVITES_PER_SESSION,
+  MAX_PEERS_PER_SESSION,
+  MAX_PENDING_FRAME_BYTES,
+  MAX_PRE_JOIN_FRAME_BYTES,
+  PRE_JOIN_TIMEOUT_MS,
+  SessionEngine,
+} from "../packages/collab-core/src/index";
 import { ProjectDoc, splitUpdate, Y } from "../packages/collab-core/src/crdt";
 import { RelayDoc, type DocStorage } from "../packages/collab-core/src/crdt-relay";
 import { parseMessagesSearchResponse } from "../workers/ai-proxy/src/index";
@@ -199,5 +208,61 @@ describe("Collab CRDT, AI proxy search, and Embed hardening", () => {
     } as RequestInit);
     const chunkedRes = await routeCollabRequest(chunkedReq, env);
     assert.equal(chunkedRes.status, 413);
+  });
+
+  it("SessionEngine enforces pre-join/post-join frame caps, peer/invite limits, deadlines, and queue budgets", () => {
+    const engine = new SessionEngine({
+      maxSnapshotBytes: 1_000_000,
+      preJoinTimeoutMs: PRE_JOIN_TIMEOUT_MS,
+      maxPreJoinFrameBytes: MAX_PRE_JOIN_FRAME_BYTES,
+      maxPendingFrameBytes: MAX_PENDING_FRAME_BYTES,
+      maxPeersPerSession: MAX_PEERS_PER_SESSION,
+      maxInvitesPerSession: MAX_INVITES_PER_SESSION,
+    });
+
+    assert.equal(engine.maxFrameBytesForPeer(false), MAX_PRE_JOIN_FRAME_BYTES);
+    assert.equal(engine.maxFrameBytesForPeer(true), 1_064_000);
+
+    const oversizedPreJoin = engine.parseIncomingFrame(
+      "not-even-json",
+      MAX_PRE_JOIN_FRAME_BYTES + 1,
+      false,
+    );
+    assert.equal(oversizedPreJoin.ok, false);
+    if (!oversizedPreJoin.ok) assert.equal(oversizedPreJoin.error.code, "too-large");
+
+    const oversizedPostJoin = engine.parseIncomingFrame("not-even-json", 1_064_001, true);
+    assert.equal(oversizedPostJoin.ok, false);
+    if (!oversizedPostJoin.ok) assert.equal(oversizedPostJoin.error.code, "too-large");
+
+    assert.equal(engine.checkPeerCapacity(MAX_PEERS_PER_SESSION - 1).ok, true);
+    assert.equal(engine.checkPeerCapacity(MAX_PEERS_PER_SESSION).ok, false);
+
+    assert.equal(engine.authorizeMintInvite({ role: "host" }, MAX_INVITES_PER_SESSION - 1), null);
+    const inviteFull = engine.authorizeMintInvite({ role: "host" }, MAX_INVITES_PER_SESSION);
+    assert.equal(inviteFull?.code, "forbidden");
+    assert.equal(engine.authorizeMintInvite({ role: "guest" }, 0)?.code, "forbidden");
+
+    assert.equal(engine.isPreJoinExpired(1000, 1000 + PRE_JOIN_TIMEOUT_MS - 1), false);
+    assert.equal(engine.isPreJoinExpired(1000, 1000 + PRE_JOIN_TIMEOUT_MS), true);
+    assert.equal(engine.nextPreJoinDeadline([5000, 2000, 8000]), 2000 + PRE_JOIN_TIMEOUT_MS);
+    assert.equal(engine.nextPreJoinDeadline([]), null);
+
+    assert.equal(engine.canAcceptPendingFrame(0, 0, MAX_PENDING_FRAME_BYTES, 64), true);
+    assert.equal(engine.canAcceptPendingFrame(0, 1, MAX_PENDING_FRAME_BYTES, 64), false);
+    assert.equal(engine.canAcceptPendingFrame(64, 0, 10, 64), false);
+  });
+
+  it("Cloudflare Durable Object session tracks unjoined sockets, pre-join alarms, caps, and serialized appendLog", () => {
+    const source = readFileSync(
+      new URL("../workers/collab/src/session.ts", import.meta.url),
+      "utf8",
+    );
+    assert.match(source, /unjoinedAt:\s*Date\.now\(\)/);
+    assert.match(source, /isPreJoinExpired/);
+    assert.match(source, /socket\.close\(4008,\s*"Join timeout"\)/);
+    assert.match(source, /private logQueue:\s*Promise<void>\s*=\s*Promise\.resolve\(\)/);
+    assert.match(source, /authorizeMintInvite/);
+    assert.match(source, /checkPeerCapacity/);
   });
 });

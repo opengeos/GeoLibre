@@ -12,3 +12,4 @@ export * from "./handlers";
 export * from "./identity";
 export * from "./protocol";
 export * from "./session";
+export * from "./session-engine";

@@ -16,7 +16,6 @@ import {
   canonicalCacheKey,
   CORS_HEADERS,
   isAllowedProxyOrigin,
-  readResponseBytesWithLimit,
 } from "./shared";
 
 const CELESTRAK_PATH = /^\/celestrak\/(stations|visual|gps-ops|glo-ops|galileo|geo|starlink)$/;
@@ -34,7 +33,7 @@ const ADSB_LOL_MILITARY_PATH = "/adsb-lol/military";
 const ADSBDB_AIRCRAFT_PATH = /^\/adsbdb\/aircraft\/([0-9a-fA-F]{6})$/;
 const OPEN_SKY_CACHE_SECONDS = 30;
 const ADSB_LOL_CACHE_SECONDS = 15;
-const AIRCRAFT_FEED_MAX_BODY_BYTES = 25 * 1024 * 1024;
+const AIRCRAFT_FEED_MAX_BODY_BYTES = 16 * 1024 * 1024;
 
 const TRANSIT_PATH = /^\/transit\/vehicles\/([a-z0-9][a-z0-9-]{1,63})$/;
 const TRANSIT_MAX_BODY_BYTES = 8 * 1024 * 1024;
@@ -43,6 +42,8 @@ const OVAPI_TRANSIT_CACHE_SECONDS = 60;
 
 const FIRMS_PATH = /^\/firms\/viirs\/([a-z0-9][a-z0-9-]{1,31})$/;
 const FIRMS_MAX_BODY_BYTES = 32 * 1024 * 1024;
+const FIRMS_COALESCE_MAX_BYTES = 8 * 1024 * 1024;
+const FIRMS_HEADER_PROBE_BYTES = 256;
 const FIRMS_CACHE_SECONDS = 30 * 60;
 const LIVE_FEED_UPSTREAM_TIMEOUT_MS = 30_000;
 
@@ -161,7 +162,7 @@ async function handleAircraftFeed(
   const cache = typeof caches === "undefined" ? null : caches.default;
   const cached = await cache?.match(cacheKey);
   if (cached) return cached;
-  return coalesceSnapshot(`live-feed:${cacheKey.url}`, () =>
+  return coalesceSnapshot(`live-feed:${cacheKey.url}`, (budget) =>
     withFeedTimeout(async (signal) => {
       let originResponse: Response;
       try {
@@ -175,7 +176,7 @@ async function handleAircraftFeed(
       } catch {
         return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
       }
-      const body = await readResponseBytesWithLimit(originResponse, AIRCRAFT_FEED_MAX_BODY_BYTES);
+      const body = await budget.readResponseBytes(originResponse, AIRCRAFT_FEED_MAX_BODY_BYTES);
       if (!body) return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
       if (originResponse.ok) {
         try {
@@ -215,7 +216,7 @@ async function handleAdsbdbAircraft(
   const cache = typeof caches === "undefined" ? null : caches.default;
   const cached = await cache?.match(cacheKey);
   if (cached) return cached;
-  return coalesceSnapshot(`live-feed:${cacheKey.url}`, () =>
+  return coalesceSnapshot(`live-feed:${cacheKey.url}`, (budget) =>
     withFeedTimeout(async (signal) => {
       let originResponse: Response;
       try {
@@ -238,7 +239,7 @@ async function handleAdsbdbAircraft(
         if (cache) ctx.waitUntil?.(cache.put(cacheKey, snapshotToResponse(snapshot)));
         return snapshot;
       }
-      const body = await readResponseBytesWithLimit(originResponse, 1024 * 1024);
+      const body = await budget.readResponseBytes(originResponse, 1024 * 1024);
       if (!body) return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
       if (originResponse.ok) {
         try {
@@ -279,7 +280,7 @@ async function handleTransitFeed(
   const cached = await cache?.match(cacheKey);
   if (cached) return cached;
   const upstream = TRANSIT_UPSTREAMS[feedId as keyof typeof TRANSIT_UPSTREAMS];
-  return coalesceSnapshot(`live-feed:${cacheKey.url}`, () =>
+  return coalesceSnapshot(`live-feed:${cacheKey.url}`, (budget) =>
     withFeedTimeout(async (signal) => {
       let originResponse: Response;
       try {
@@ -297,7 +298,7 @@ async function handleTransitFeed(
         await originResponse.body?.cancel().catch(() => undefined);
         return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
       }
-      const body = await readResponseBytesWithLimit(originResponse, TRANSIT_MAX_BODY_BYTES);
+      const body = await budget.readResponseBytes(originResponse, TRANSIT_MAX_BODY_BYTES);
       if (!body || body.byteLength === 0) {
         return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
       }
@@ -329,8 +330,9 @@ async function handleFirmsFeed(
   const cached = await cache?.match(cacheKey);
   if (cached) return cached;
   const upstream = FIRMS_UPSTREAMS[satellite as keyof typeof FIRMS_UPSTREAMS];
-  return coalesceSnapshot(`live-feed:${cacheKey.url}`, () =>
-    withFeedTimeout(async (signal) => {
+  return coalesceStreamedResponse(
+    `live-feed:${cacheKey.url}`,
+    async (signal) => {
       let originResponse: Response;
       try {
         originResponse = await fetchAllowlistedUpstream(upstream, {
@@ -341,23 +343,102 @@ async function handleFirmsFeed(
           signal,
         });
       } catch {
-        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+        return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
       }
-      if (!originResponse.ok) {
+      if (!originResponse.ok || !originResponse.body) {
         await originResponse.body?.cancel().catch(() => undefined);
-        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+        return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
       }
-      const body = await readResponseBytesWithLimit(originResponse, FIRMS_MAX_BODY_BYTES);
-      if (!body || !isFirmsCsv(body)) {
-        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+      const declaredLength = Number(originResponse.headers.get("content-length"));
+      if (Number.isFinite(declaredLength) && declaredLength > FIRMS_MAX_BODY_BYTES) {
+        await originResponse.body.cancel().catch(() => undefined);
+        return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
       }
+
+      // Inspect only the first 256 bytes to verify the CSV header without
+      // buffering an entire 32 MiB global fire file outside the isolate budget.
+      const reader = originResponse.body.getReader();
+      const prefixChunks: Array<Uint8Array | undefined> = [];
+      let prefixBytes = 0;
+      try {
+        while (prefixBytes < FIRMS_HEADER_PROBE_BYTES) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          prefixBytes += value.byteLength;
+          if (prefixBytes > FIRMS_MAX_BODY_BYTES) {
+            await reader.cancel().catch(() => undefined);
+            return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
+          }
+          prefixChunks.push(value);
+        }
+      } catch {
+        await reader.cancel().catch(() => undefined);
+        return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
+      }
+
+      const probeLen = Math.min(prefixBytes, FIRMS_HEADER_PROBE_BYTES);
+      const probe = new Uint8Array(probeLen);
+      let probeOffset = 0;
+      for (const chunk of prefixChunks) {
+        if (!chunk || probeOffset >= probeLen) break;
+        const take = Math.min(chunk.byteLength, probeLen - probeOffset);
+        probe.set(chunk.subarray(0, take), probeOffset);
+        probeOffset += take;
+      }
+      if (!isFirmsCsv(probe)) {
+        await reader.cancel().catch(() => undefined);
+        return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
+      }
+
+      let index = 0;
+      let streamedBytes = prefixBytes;
+      const validatedStream = new ReadableStream<Uint8Array>(
+        {
+          async pull(controller) {
+            while (index < prefixChunks.length) {
+              const chunk = prefixChunks[index];
+              prefixChunks[index] = undefined;
+              index += 1;
+              if (chunk) {
+                controller.enqueue(chunk);
+                return;
+              }
+            }
+            const { done, value } = await reader.read();
+            if (done) {
+              controller.close();
+              return;
+            }
+            streamedBytes += value.byteLength;
+            if (streamedBytes > FIRMS_MAX_BODY_BYTES) {
+              await reader.cancel().catch(() => undefined);
+              controller.error(new RangeError("FIRMS feed exceeded maximum body size"));
+              return;
+            }
+            controller.enqueue(value);
+          },
+          async cancel(reason) {
+            prefixChunks.fill(undefined);
+            await reader.cancel(reason).catch(() => undefined);
+          },
+        },
+        { highWaterMark: 0 },
+      );
+
       const headers = new Headers(CORS_HEADERS);
       headers.set("content-type", "text/csv; charset=utf-8");
       headers.set("cache-control", `public, max-age=${FIRMS_CACHE_SECONDS}`);
-      const snapshot = responseSnapshot(body, 200, headers);
-      if (cache) ctx.waitUntil?.(cache.put(cacheKey, snapshotToResponse(snapshot)));
-      return snapshot;
-    }),
+      return new Response(validatedStream, { status: 200, headers });
+    },
+    {
+      maxBytes: FIRMS_COALESCE_MAX_BYTES,
+      onBuffered: (response) => {
+        if (response.ok && cache) {
+          ctx.waitUntil?.(cache.put(cacheKey, response));
+        }
+      },
+      onStreamError: () => new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS }),
+    },
   );
 }
 

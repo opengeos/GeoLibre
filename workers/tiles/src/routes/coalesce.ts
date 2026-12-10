@@ -8,6 +8,8 @@
  * across Cloudflare Workers requests.
  */
 
+import { readResponseBytesWithLimit } from "./shared";
+
 const MAX_IN_FLIGHT_KEYS = 256;
 export const DEFAULT_COALESCE_MAX_BYTES = 4 * 1024 * 1024;
 /**
@@ -47,6 +49,35 @@ export function inFlightCoalesceBytes(): number {
 function releaseReservedBytes(bytes: number): void {
   if (bytes <= 0) return;
   inFlightReservedBytes = Math.max(0, inFlightReservedBytes - bytes);
+}
+
+/**
+ * Attempt to reserve `bytes` from the isolate-wide in-flight buffer budget.
+ * Returns false without mutating the counter if the reservation would exceed
+ * `budgetBytes` (defaults to `MAX_IN_FLIGHT_BUFFER_BYTES`).
+ */
+export function tryReserveInFlightBytes(
+  bytes: number,
+  budgetBytes = MAX_IN_FLIGHT_BUFFER_BYTES,
+): boolean {
+  if (bytes <= 0) return true;
+  if (inFlightReservedBytes + bytes > budgetBytes) return false;
+  inFlightReservedBytes += bytes;
+  return true;
+}
+
+/** Release previously reserved bytes back to the isolate-wide buffer budget. */
+export function releaseInFlightBytes(bytes: number): void {
+  releaseReservedBytes(bytes);
+}
+
+export interface SnapshotBudget {
+  readonly budgetBytes: number;
+  readonly reservedBytes: number;
+  /** Reserve `bytes` against this snapshot's isolate-wide budget. */
+  tryReserve(bytes: number): boolean;
+  /** Read a Response body bounded by both `limit` and the isolate-wide budget. */
+  readResponseBytes(response: Response, limit: number): Promise<Uint8Array | null>;
 }
 
 /**
@@ -105,14 +136,47 @@ export function responseSnapshot(
 }
 
 /**
- * Coalesce concurrent requests whose handler already produces a bounded
- * buffered snapshot (such as live-feeds and CCTV routes).
+ * Coalesce concurrent requests whose handler produces a bounded buffered
+ * snapshot (such as live-feeds and CCTV routes), charging every buffered body
+ * against the shared isolate-wide byte budget for the lifetime of the
+ * in-flight call.
  */
 export async function coalesceSnapshot(
   key: string,
-  producer: () => Promise<CoalescedResponseSnapshot>,
+  producer: (budget: SnapshotBudget) => Promise<CoalescedResponseSnapshot>,
+  options: { budgetBytes?: number } = {},
 ): Promise<Response> {
-  const snapshot = await coalesce(key, producer);
+  const budgetBytes = options.budgetBytes ?? MAX_IN_FLIGHT_BUFFER_BYTES;
+  const snapshot = await coalesce(key, async () => {
+    let reserved = 0;
+    const reserve = (delta: number): boolean => {
+      if (delta <= 0) return true;
+      if (!tryReserveInFlightBytes(delta, budgetBytes)) return false;
+      reserved += delta;
+      return true;
+    };
+    const release = (bytes: number): void => {
+      const toRelease = Math.min(bytes, reserved);
+      if (toRelease <= 0) return;
+      reserved -= toRelease;
+      releaseInFlightBytes(toRelease);
+    };
+    const budget: SnapshotBudget = {
+      budgetBytes,
+      get reservedBytes() {
+        return reserved;
+      },
+      tryReserve: reserve,
+      readResponseBytes: (response, limit) =>
+        readResponseBytesWithLimit(response, limit, { reserve, release }),
+    };
+    try {
+      return await producer(budget);
+    } finally {
+      releaseInFlightBytes(reserved);
+      reserved = 0;
+    }
+  });
   return snapshotToResponse(snapshot);
 }
 

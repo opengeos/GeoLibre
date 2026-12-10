@@ -19,11 +19,16 @@ import {
 import { rateLimitGroup, tilesWorker } from "../workers/tiles/src/index";
 import {
   coalesce,
+  coalesceSnapshot,
   coalesceStreamedResponse,
   DEFAULT_COALESCE_BODY_TIMEOUT_MS,
   inFlightCoalesceBytes,
   inFlightCoalesceCount,
+  releaseInFlightBytes,
+  responseSnapshot,
+  tryReserveInFlightBytes,
 } from "../workers/tiles/src/routes/coalesce";
+import { readResponseBytesWithLimit } from "../workers/tiles/src/routes/shared";
 import { OVERPASS_UPSTREAM_TIMEOUT_MS } from "../workers/tiles/src/routes/overpass";
 import { clearPmtilesLatestCache } from "../workers/tiles/src/routes/pmtiles";
 import { proxyViewerRequest, VIEWER_UPSTREAM_TIMEOUT_MS } from "../workers/viewer/src/proxy";
@@ -1163,5 +1168,104 @@ describe("tiles singleflight request coalescing", () => {
     assert.equal(seen[1].method, "GET");
     assert.equal(seen[1].body, undefined);
     assert.equal(seen[1].contentType, null);
+  });
+
+  it("charges coalesceSnapshot reads against the isolate budget and releases reservations", async () => {
+    let observedInFlight = 0;
+    const res = await coalesceSnapshot(
+      "test:snap-budget",
+      async (budget) => {
+        const body = await budget.readResponseBytes(new Response("0123456789"), 64);
+        observedInFlight = inFlightCoalesceBytes();
+        return responseSnapshot(body, 200, {});
+      },
+      { budgetBytes: 64 },
+    );
+    assert.equal(observedInFlight, 10);
+    assert.equal(await res.text(), "0123456789");
+    assert.equal(inFlightCoalesceBytes(), 0);
+
+    // Exhaust the budget so a concurrent snapshot read cancels the stream and returns null.
+    assert.equal(tryReserveInFlightBytes(60, 64), true);
+    let cancelled = false;
+    try {
+      const blocked = await coalesceSnapshot(
+        "test:snap-budget-full",
+        async (budget) => {
+          const upstream = new Response(
+            cancellableStream(() => {
+              cancelled = true;
+            }, new TextEncoder().encode("0123456789")),
+            { status: 200 },
+          );
+          const body = await budget.readResponseBytes(upstream, 64);
+          return responseSnapshot(body ? "ok" : "full", body ? 200 : 502, {});
+        },
+        { budgetBytes: 64 },
+      );
+      assert.equal(blocked.status, 502);
+      assert.equal(cancelled, true);
+      assert.equal(inFlightCoalesceBytes(), 60);
+    } finally {
+      releaseInFlightBytes(60);
+    }
+    assert.equal(inFlightCoalesceBytes(), 0);
+  });
+
+  it("avoids copying single-chunk bodies in readResponseBytesWithLimit", async () => {
+    const chunk = new Uint8Array([1, 2, 3, 4]);
+    const res = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(chunk);
+          controller.close();
+        },
+      }),
+    );
+    const body = await readResponseBytesWithLimit(res, 1024);
+    assert.equal(body, chunk);
+  });
+
+  it("streams large FIRMS CSVs after validating only the header without buffering past the coalesce cap", async () => {
+    const header = "latitude,longitude,bright_ti4\n";
+    const row = "37.77,-122.41,310.5\n".repeat(4000); // ~80 KB per chunk
+    const totalChunks = 110; // ~8.8 MB (> 8 MiB FIRMS_COALESCE_MAX_BYTES)
+    const encoder = new TextEncoder();
+    let sentChunks = 0;
+
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (sentChunks === 0) {
+              sentChunks += 1;
+              controller.enqueue(encoder.encode(header));
+              return;
+            }
+            if (sentChunks <= totalChunks) {
+              sentChunks += 1;
+              controller.enqueue(encoder.encode(row));
+              return;
+            }
+            controller.close();
+          },
+        }),
+        { status: 200 },
+      )) as typeof fetch;
+
+    const response = await tilesWorker.fetch(
+      new Request("https://tiles.geolibre.app/firms/viirs/noaa-20", {
+        headers: { origin: "http://localhost:5173" },
+      }),
+      {},
+      {} as ExecutionContext,
+    );
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "text/csv; charset=utf-8");
+    const text = await response.text();
+    assert.ok(text.startsWith(header));
+    assert.equal(text.length, header.length + row.length * totalChunks);
+    assert.equal(inFlightCoalesceBytes(), 0);
+    assert.equal(inFlightCoalesceCount(), 0);
   });
 });
