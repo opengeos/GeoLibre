@@ -9,10 +9,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_fs::FsExt;
 
 const PERSISTED_SCOPE_FILES: [&str; 2] = [".persisted-scope", ".persisted-scope-asset"];
 const REVOKED_SCOPES_FILE: &str = "revoked-scopes.json";
 const REVOKED_SCOPES_CORRUPT_FILE: &str = "revoked-scopes.json.corrupt";
+/// Tracks child-exclusion patterns GeoLibre added to `.persisted-scope*`'s
+/// `forbidden_patterns` so startup pruning can strip stale exclusions even if
+/// `tauri-plugin-persisted-scope` re-saved live `forbidden_patterns` after a
+/// re-pin during a previous session.
+const MANAGED_EXCLUSIONS_FILE: &str = "managed-scope-exclusions.json";
 static REVOKED_SCOPES_LOCK: Mutex<()> = Mutex::new(());
 const PERSISTED_PHOTO_EXTENSIONS: [&str; 6] = [".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"];
 const IMAGE_PICKER_EXTENSIONS: [&str; 8] =
@@ -47,8 +53,10 @@ fn is_image_picker_path(path: &Path) -> bool {
 }
 
 /// Normalize a path or persisted-scope glob pattern so directory grants (such
-/// as `/data/folder/**`, `/data/folder/*`, or `\\?\C:\data\folder\**`) can be
-/// matched reliably against revoked folder paths.
+/// as `/data/folder/**`, `/data/folder/*`, `/data/survey[[]1[]]/**`, or
+/// `\\?\C:\data\folder\**`) can be matched reliably against literal revoked
+/// folder paths. Strips trailing glob operators FIRST, then decodes Tauri's
+/// literal glob escapes (`[[]`, `[]]`, `[*]`, `[?]`).
 fn normalize_scope_entry(path: &str) -> String {
     let mut normalized = path.trim().replace('\\', "/");
     if let Some(rest) = normalized.strip_prefix("//?/") {
@@ -73,11 +81,13 @@ fn normalize_scope_entry(path: &str) -> String {
             break;
         }
     }
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut literal = crate::local_files::unescape_tauri_scope_glob(&normalized);
     #[cfg(windows)]
     {
-        normalized.make_ascii_lowercase();
+        literal.make_ascii_lowercase();
     }
-    normalized
+    literal
 }
 
 fn scope_entry_matches_revoked(allowed: &str, revoked_normalized: &str) -> bool {
@@ -198,6 +208,41 @@ fn write_revoked_scopes_in_dir(app_data_dir: &Path, paths: &[String]) -> Result<
     .map_err(|error| format!("Could not persist revoked scopes: {error}"))
 }
 
+fn read_managed_exclusions_in_dir(app_data_dir: &Path) -> Vec<String> {
+    let path = app_data_dir.join(MANAGED_EXCLUSIONS_FILE);
+    let Ok(bytes) = fs::read(&path) else {
+        return Vec::new();
+    };
+    serde_json::from_slice::<Vec<String>>(&bytes).unwrap_or_default()
+}
+
+fn write_managed_exclusions_in_dir(app_data_dir: &Path, exclusions: &[String]) {
+    let path = app_data_dir.join(MANAGED_EXCLUSIONS_FILE);
+    if let Ok(json) = serde_json::to_vec_pretty(exclusions) {
+        let _ = crate::fs_util::write_file_atomic(
+            &path,
+            &json,
+            crate::fs_util::AtomicWriteOptions {
+                create_parents: true,
+                owner_only_unix: true,
+                sync: true,
+                preserve_permissions: None,
+            },
+        );
+    }
+}
+
+fn read_persisted_scope_state_strict(path: &Path) -> Result<Option<PersistedScopeState>, String> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
+    };
+    bincode::deserialize::<PersistedScopeState>(&bytes)
+        .map(Some)
+        .map_err(|error| format!("Could not parse {}: {error}", path.display()))
+}
+
 fn collect_normalized_variants(path: &str) -> Vec<String> {
     let mut variants = Vec::new();
     let raw_norm = normalize_scope_entry(path);
@@ -255,15 +300,13 @@ pub(crate) fn clear_revoked_scope_in_dir(app_data_dir: &Path, path: &str) -> Res
             .any(|v| scope_entry_matches_revoked(entry, v))
     });
     if revoked.len() != original_len {
-        write_revoked_scopes_in_dir(app_data_dir, &revoked)?;
-        // Also strip any child-exclusion `forbidden_patterns` added for these
-        // paths under an ancestor recursive grant so re-pinning restores access.
+        // Read and prepare scope file updates BEFORE committing removal from
+        // `revoked-scopes.json`: only `NotFound` is treated as absent, so a
+        // transient read failure retains the registry entry for clean retry.
+        let mut pending_updates: Vec<(PathBuf, PersistedScopeState)> = Vec::new();
         for file_name in PERSISTED_SCOPE_FILES {
             let scope_path = app_data_dir.join(file_name);
-            let Ok(bytes) = fs::read(&scope_path) else {
-                continue;
-            };
-            let Ok(mut state) = bincode::deserialize::<PersistedScopeState>(&bytes) else {
+            let Some(mut state) = read_persisted_scope_state_strict(&scope_path)? else {
                 continue;
             };
             let before = state.forbidden_patterns.len();
@@ -271,9 +314,13 @@ pub(crate) fn clear_revoked_scope_in_dir(app_data_dir: &Path, path: &str) -> Res
                 .forbidden_patterns
                 .retain(|pat| !variants.iter().any(|v| scope_entry_matches_revoked(pat, v)));
             if state.forbidden_patterns.len() != before {
-                write_persisted_scope_state_or_unlink(&scope_path, &state)?;
+                pending_updates.push((scope_path, state));
             }
         }
+        for (scope_path, state) in &pending_updates {
+            write_persisted_scope_state_or_unlink(scope_path, state)?;
+        }
+        write_revoked_scopes_in_dir(app_data_dir, &revoked)?;
     }
     Ok(())
 }
@@ -297,23 +344,31 @@ fn prune_persisted_image_scopes_in_dir(app_data_dir: &Path) -> Result<(), String
 }
 
 fn prune_persisted_image_scopes_in_dir_locked(app_data_dir: &Path) -> Result<(), String> {
-    let mut is_corrupt = false;
-    let revoked = match read_revoked_scopes_in_dir_typed(app_data_dir) {
-        Ok(list) => Some(list),
+    enum RevocationReadOutcome {
+        Loaded(Vec<String>),
+        Corrupt,
+        TransientIo(String),
+    }
+    let outcome = match read_revoked_scopes_in_dir_typed(app_data_dir) {
+        Ok(list) => RevocationReadOutcome::Loaded(list),
         Err(RevokedScopesReadError::Corrupt(error)) => {
             eprintln!(
                 "GeoLibre: {error}; failing closed by clearing persisted scope grants and quarantining the corrupt revocation file."
             );
-            is_corrupt = true;
-            None
+            RevocationReadOutcome::Corrupt
         }
         Err(RevokedScopesReadError::Io(error)) => {
+            // Do not permanently wipe durable pinned-folder grants on disk for
+            // a transient read I/O error; only prune legacy image grants and
+            // surface the error to the caller.
             eprintln!(
-                "GeoLibre: {error}; failing closed by clearing persisted scope grants for this launch."
+                "GeoLibre: {error}; preserving non-image persisted scopes during transient read error."
             );
-            None
+            RevocationReadOutcome::TransientIo(error)
         }
     };
+    let mut managed_exclusions = read_managed_exclusions_in_dir(app_data_dir);
+    let mut managed_exclusions_changed = false;
     let mut first_error: Option<String> = None;
     for file_name in PERSISTED_SCOPE_FILES {
         let path = app_data_dir.join(file_name);
@@ -324,8 +379,8 @@ fn prune_persisted_image_scopes_in_dir_locked(app_data_dir: &Path) -> Result<(),
             continue;
         };
         let mut modified = false;
-        match revoked.as_deref() {
-            Some(revoked_list) => {
+        match &outcome {
+            RevocationReadOutcome::Loaded(revoked_list) => {
                 let original_allowed = state.allowed_paths.len();
                 state.allowed_paths.retain(|allowed| {
                     if is_persisted_image_file(allowed) {
@@ -337,6 +392,28 @@ fn prune_persisted_image_scopes_in_dir_locked(app_data_dir: &Path) -> Result<(),
                 });
                 if state.allowed_paths.len() != original_allowed {
                     modified = true;
+                }
+                // Strip any GeoLibre-managed child exclusions that are no
+                // longer present in `revoked-scopes.json`, even if a subsequent
+                // `persisted-scope` save during the previous session re-wrote
+                // the live `forbidden_patterns` back to disk after a re-pin.
+                if !managed_exclusions.is_empty() {
+                    let before_forbidden = state.forbidden_patterns.len();
+                    state.forbidden_patterns.retain(|pat| {
+                        let pat_norm = normalize_scope_entry(pat);
+                        let is_managed = managed_exclusions
+                            .iter()
+                            .any(|m| normalize_scope_entry(m) == pat_norm);
+                        if !is_managed {
+                            return true;
+                        }
+                        revoked_list
+                            .iter()
+                            .any(|rev| scope_entry_matches_revoked(pat, rev))
+                    });
+                    if state.forbidden_patterns.len() != before_forbidden {
+                        modified = true;
+                    }
                 }
                 // If a revoked child folder is still covered by a remaining
                 // recursive ancestor grant (e.g. `/data/**` remains while
@@ -359,17 +436,33 @@ fn prune_persisted_image_scopes_in_dir_locked(app_data_dir: &Path) -> Result<(),
                     };
                     for exclusion in [exact, recursive] {
                         if !state.forbidden_patterns.contains(&exclusion) {
-                            state.forbidden_patterns.push(exclusion);
+                            state.forbidden_patterns.push(exclusion.clone());
                             modified = true;
+                        }
+                        if !managed_exclusions.contains(&exclusion) {
+                            managed_exclusions.push(exclusion);
+                            managed_exclusions_changed = true;
                         }
                     }
                 }
             }
-            // Fail closed when the revocation registry is corrupt or unreadable
-            // so previously revoked paths are never silently re-granted.
-            None => {
+            // Fail closed when the revocation registry is corrupt JSON so
+            // previously revoked paths are never silently re-granted.
+            RevocationReadOutcome::Corrupt => {
                 if !state.allowed_paths.is_empty() {
                     state.allowed_paths.clear();
+                    modified = true;
+                }
+            }
+            // On a transient I/O error reading `revoked-scopes.json`, avoid
+            // permanently wiping non-image pinned folders on disk; prune only
+            // legacy image files.
+            RevocationReadOutcome::TransientIo(_) => {
+                let original_allowed = state.allowed_paths.len();
+                state
+                    .allowed_paths
+                    .retain(|allowed| !is_persisted_image_file(allowed));
+                if state.allowed_paths.len() != original_allowed {
                     modified = true;
                 }
             }
@@ -383,10 +476,30 @@ fn prune_persisted_image_scopes_in_dir_locked(app_data_dir: &Path) -> Result<(),
             }
         }
     }
-    if is_corrupt {
-        // Self-heal after clearing persisted grants for this launch so future
-        // pins and unpins work without requiring manual file deletion.
-        quarantine_corrupt_revoked_scopes(app_data_dir);
+    if let RevocationReadOutcome::Loaded(revoked_list) = &outcome {
+        let before_managed = managed_exclusions.len();
+        managed_exclusions.retain(|entry| {
+            revoked_list
+                .iter()
+                .any(|rev| scope_entry_matches_revoked(entry, rev))
+        });
+        if managed_exclusions.len() != before_managed || managed_exclusions_changed {
+            managed_exclusions.sort();
+            write_managed_exclusions_in_dir(app_data_dir, &managed_exclusions);
+        }
+    }
+    match outcome {
+        RevocationReadOutcome::Corrupt => {
+            // Self-heal after clearing persisted grants for this launch so
+            // future pins and unpins work without requiring manual file deletion.
+            quarantine_corrupt_revoked_scopes(app_data_dir);
+        }
+        RevocationReadOutcome::TransientIo(io_err) => {
+            if first_error.is_none() {
+                first_error = Some(io_err);
+            }
+        }
+        RevocationReadOutcome::Loaded(_) => {}
     }
     if let Some(error) = first_error {
         return Err(error);
@@ -416,20 +529,35 @@ pub(crate) async fn revoke_persisted_scope_path(
         .map_err(|error| format!("Could not revoke persisted scope path: {error}"))?
 }
 
+/// Result of `unrevoke_persisted_scope_path`, letting the UI distinguish a
+/// re-pin usable immediately from one blocked in the live session by an earlier
+/// startup `forbidden_patterns` exclusion until the next restart.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UnrevokeScopeResult {
+    pub restart_required: bool,
+}
+
 /// Clear `path` from `<app_data_dir>/revoked-scopes.json` when the user
 /// explicitly re-pins or re-authorizes that folder.
 #[tauri::command]
 pub(crate) async fn unrevoke_persisted_scope_path(
     app: tauri::AppHandle,
     path: String,
-) -> Result<(), String> {
+) -> Result<UnrevokeScopeResult, String> {
     let app_data_dir = app
         .path()
         .app_data_dir()
         .map_err(|error| format!("Could not resolve app data directory: {error}"))?;
-    tauri::async_runtime::spawn_blocking(move || clear_revoked_scope_in_dir(&app_data_dir, &path))
-        .await
-        .map_err(|error| format!("Could not clear revoked scope path: {error}"))?
+    let path_for_check = path.clone();
+    let app_for_check = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        clear_revoked_scope_in_dir(&app_data_dir, &path)?;
+        let restart_required = app_for_check.fs_scope().is_forbidden(&path_for_check);
+        Ok(UnrevokeScopeResult { restart_required })
+    })
+    .await
+    .map_err(|error| format!("Could not clear revoked scope path: {error}"))?
 }
 
 /// Pick images without adding them to Tauri's filesystem or asset scopes. The
@@ -730,5 +858,49 @@ mod tests {
         assert!(!restored
             .forbidden_patterns
             .contains(&"/data/surveys/**".to_string()));
+
+        // Even if a subsequent `persisted-scope` save during the same session
+        // re-writes the live `forbidden_patterns` back to disk, the next
+        // startup prune strips the stale GeoLibre-managed exclusion while
+        // preserving unrelated static exclusions.
+        let resaved = super::PersistedScopeState {
+            allowed_paths: vec!["/data/**".to_string()],
+            forbidden_patterns: vec![
+                "/data/surveys".to_string(),
+                "/data/surveys/**".to_string(),
+                "/static/secret/**".to_string(),
+            ],
+        };
+        std::fs::write(&scope_path, bincode::serialize(&resaved).unwrap()).unwrap();
+        super::prune_persisted_image_scopes_in_dir(dir.path()).unwrap();
+        let next_launch: super::PersistedScopeState =
+            bincode::deserialize(&std::fs::read(&scope_path).unwrap()).unwrap();
+        assert_eq!(
+            next_launch.forbidden_patterns,
+            vec!["/static/secret/**".to_string()]
+        );
+    }
+
+    #[test]
+    fn revokes_glob_escaped_folder_names_such_as_brackets() {
+        let dir = crate::test_support::ScratchDir::new("persisted-scope-brackets");
+        let scope_path = dir.path().join(".persisted-scope");
+        let initial = super::PersistedScopeState {
+            allowed_paths: vec![
+                "/data/survey[[]1[]]".to_string(),
+                "/data/survey[[]1[]]/**".to_string(),
+                "/projects/map.geolibre".to_string(),
+            ],
+            forbidden_patterns: Vec::new(),
+        };
+        std::fs::write(&scope_path, bincode::serialize(&initial).unwrap()).unwrap();
+
+        super::record_revoked_scope_in_dir(dir.path(), "/data/survey[1]").unwrap();
+        let updated: super::PersistedScopeState =
+            bincode::deserialize(&std::fs::read(&scope_path).unwrap()).unwrap();
+        assert_eq!(
+            updated.allowed_paths,
+            vec!["/projects/map.geolibre".to_string()]
+        );
     }
 }

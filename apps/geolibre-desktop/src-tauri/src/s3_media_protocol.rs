@@ -652,11 +652,36 @@ pub(crate) fn is_ambient_credential_source(source: &str) -> bool {
     matches!(source, "profile" | "environment" | "instance")
 }
 
+/// Whether `label` looks like an AWS region identifier (e.g. `us-east-1`,
+/// `us-gov-west-1`, `cn-north-1`, `eu-central-2`, `us-iso-east-1`, or legacy
+/// `external-1`).
+fn is_aws_region_label(label: &str) -> bool {
+    if label == "external-1" {
+        return true;
+    }
+    let parts: Vec<&str> = label.split('-').collect();
+    if parts.len() < 3 {
+        return false;
+    }
+    let first = parts[0];
+    let last = parts[parts.len() - 1];
+    first.len() == 2
+        && first.bytes().all(|b| b.is_ascii_lowercase())
+        && !last.is_empty()
+        && last.bytes().all(|b| b.is_ascii_digit())
+        && parts[1..parts.len() - 1]
+            .iter()
+            .all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_lowercase()))
+}
+
 /// Whether `endpoint` refers to a standard HTTPS AWS S3 service endpoint
-/// (`s3.amazonaws.com`, `s3.<region>.amazonaws.com`, `s3.dualstack.<region>.amazonaws.com`,
-/// `s3-fips.<region>.amazonaws.com`, `s3.<region>.amazonaws.com.cn`) rather than
-/// a custom host or a bucket-prefixed virtual-hosted endpoint (such as
-/// `attacker-bucket.s3.amazonaws.com`).
+/// (`s3.amazonaws.com`, `s3.<region>.amazonaws.com`, `s3-<region>.amazonaws.com`,
+/// `s3.dualstack.<region>.amazonaws.com`, `s3-fips.<region>.amazonaws.com`,
+/// `s3-fips.dualstack.<region>.amazonaws.com`, `s3.fips.<region>.amazonaws.com`,
+/// `s3-accelerate[.dualstack].amazonaws.com`, or their `.amazonaws.com.cn`
+/// partition equivalents) rather than a custom host or a bucket-prefixed
+/// virtual-hosted endpoint (such as `attacker-bucket.s3.amazonaws.com` or
+/// `s3-owned.s3.us-east-1.amazonaws.com`).
 pub(crate) fn is_standard_aws_s3_endpoint(endpoint: &str) -> bool {
     let trimmed = endpoint.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -685,10 +710,17 @@ pub(crate) fn is_standard_aws_s3_endpoint(endpoint: &str) -> bool {
     let Some(prefix) = aws_suffix else {
         return false;
     };
-    prefix
-        .split('.')
-        .next()
-        .is_some_and(|label| label == "s3" || label.starts_with("s3-"))
+    let labels: Vec<&str> = prefix.split('.').collect();
+    match labels.as_slice() {
+        ["s3"] | ["s3-accelerate"] | ["s3-accelerate", "dualstack"] => true,
+        [single] => single.strip_prefix("s3-").is_some_and(is_aws_region_label),
+        ["s3", region] | ["s3-fips", region] => is_aws_region_label(region),
+        ["s3", "dualstack", region]
+        | ["s3", "fips", region]
+        | ["s3-fips", "dualstack", region]
+        | ["s3", "dualstack", "fips", region] => is_aws_region_label(region),
+        _ => false,
+    }
 }
 
 /// Normalize a custom S3 endpoint URL into its canonical origin
@@ -792,13 +824,21 @@ fn set_ambient_endpoint_allowed_checked(
 ) -> Result<Vec<String>, String> {
     let origin = normalize_ambient_endpoint_origin(endpoint)?;
     if allowed {
-        let already_allowed = {
+        {
             let _guard = AMBIENT_ALLOWLIST_LOCK
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            read_ambient_endpoint_allowlist_in_dir(app_data_dir)?.contains(&origin)
-        };
-        if !already_allowed && !confirm_grant(&origin) {
+            let allowlist = read_ambient_endpoint_allowlist_in_dir(app_data_dir)?;
+            if allowlist.contains(&origin) {
+                // Return directly under the initial lock without releasing and
+                // later reinserting, so a concurrent revoke cannot be undone
+                // without fresh native confirmation.
+                let mut sorted: Vec<String> = allowlist.into_iter().collect();
+                sorted.sort();
+                return Ok(sorted);
+            }
+        }
+        if !confirm_grant(&origin) {
             return Err(
                 "Allowing ambient AWS credentials for this custom S3 endpoint was cancelled."
                     .to_string(),
@@ -3767,15 +3807,28 @@ mod tests {
             "https://s3-fips.us-east-1.amazonaws.com"
         ));
         assert!(is_standard_aws_s3_endpoint(
+            "https://s3-fips.dualstack.us-gov-west-1.amazonaws.com"
+        ));
+        assert!(is_standard_aws_s3_endpoint(
+            "https://s3-us-west-2.amazonaws.com"
+        ));
+        assert!(is_standard_aws_s3_endpoint(
             "https://s3.cn-north-1.amazonaws.com.cn"
         ));
-        // Bucket-prefixed hosts must be treated as custom endpoints so ambient
-        // credentials cannot be sent to an arbitrary bucket host without opt-in.
+        // Bucket-prefixed hosts (including buckets whose name starts with `s3-`)
+        // must be treated as custom endpoints so ambient credentials cannot be
+        // sent to an arbitrary bucket host without opt-in.
         assert!(!is_standard_aws_s3_endpoint(
             "https://attacker-bucket.s3.amazonaws.com"
         ));
         assert!(!is_standard_aws_s3_endpoint(
             "https://attacker-bucket.s3.us-east-1.amazonaws.com"
+        ));
+        assert!(!is_standard_aws_s3_endpoint(
+            "https://s3-owned.s3.us-east-1.amazonaws.com"
+        ));
+        assert!(!is_standard_aws_s3_endpoint(
+            "https://s3-owned.amazonaws.com"
         ));
         assert!(!is_standard_aws_s3_endpoint("http://s3.amazonaws.com"));
         assert!(!is_standard_aws_s3_endpoint("https://minio.example.com"));

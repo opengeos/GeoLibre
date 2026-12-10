@@ -89,9 +89,15 @@ export function optedInAmbientS3EndpointOrigins(connections: readonly S3Connecti
   return origins;
 }
 
+function isAwsRegionLabel(label: string): boolean {
+  if (label === "external-1") return true;
+  return /^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(label);
+}
+
 /**
  * Whether `endpoint` names a custom non-AWS S3 endpoint (anything non-empty
- * that is not a standard HTTPS AWS S3 endpoint).
+ * that does not match a standard HTTPS AWS S3 service hostname, including
+ * bucket-prefixed virtual hosts such as `s3-owned.s3.us-east-1.amazonaws.com`).
  */
 export function isCustomNonAwsS3Endpoint(endpoint: string): boolean {
   const trimmed = endpoint.trim().replace(/\/+$/, "");
@@ -100,6 +106,7 @@ export function isCustomNonAwsS3Endpoint(endpoint: string): boolean {
   try {
     const parsed = new URL(withScheme);
     if (parsed.protocol !== "https:") return true;
+    if (parsed.username || parsed.password) return true;
     const host = parsed.hostname.toLowerCase();
     if (host === "s3.amazonaws.com") return false;
     const prefix = host.endsWith(".amazonaws.com")
@@ -108,8 +115,31 @@ export function isCustomNonAwsS3Endpoint(endpoint: string): boolean {
         ? host.slice(0, -".amazonaws.com.cn".length)
         : null;
     if (!prefix) return true;
-    const firstLabel = prefix.split(".")[0];
-    return !(firstLabel === "s3" || firstLabel.startsWith("s3-"));
+    const labels = prefix.split(".");
+    if (labels.length === 1) {
+      if (labels[0] === "s3" || labels[0] === "s3-accelerate") return false;
+      return !(labels[0].startsWith("s3-") && isAwsRegionLabel(labels[0].slice(3)));
+    }
+    if (labels.length === 2) {
+      if (labels[0] === "s3-accelerate" && labels[1] === "dualstack") return false;
+      return !((labels[0] === "s3" || labels[0] === "s3-fips") && isAwsRegionLabel(labels[1]));
+    }
+    if (labels.length === 3) {
+      return !(
+        ((labels[0] === "s3" && (labels[1] === "dualstack" || labels[1] === "fips")) ||
+          (labels[0] === "s3-fips" && labels[1] === "dualstack")) &&
+        isAwsRegionLabel(labels[2])
+      );
+    }
+    if (labels.length === 4) {
+      return !(
+        labels[0] === "s3" &&
+        labels[1] === "dualstack" &&
+        labels[2] === "fips" &&
+        isAwsRegionLabel(labels[3])
+      );
+    }
+    return true;
   } catch {
     return true;
   }

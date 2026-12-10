@@ -226,46 +226,14 @@ function isGeoTiffPath(filePath: string): boolean {
   return lower.endsWith(".tif") || lower.endsWith(".tiff");
 }
 
-/**
- * Open a native folder picker rooted at the unauthorized files' directory so
- * Tauri extends its persisted filesystem scope, clear any revocation entry,
- * authorize GeoTIFF asset scopes, and invoke `onAuthorized` if access was
- * granted for one or more previously unauthorized paths.
- */
-export async function reauthorizeLocalPaths(
+async function verifyAuthorizedLocalPaths(
   unauthorizedPaths: readonly string[],
+  unrevokeFailed: boolean,
   onAuthorized?: (authorizedPaths: string[]) => void,
   options?: LocalArchiveReauthOptions,
 ): Promise<boolean> {
   if (!isTauri() || unauthorizedPaths.length === 0 || options?.isCancelled?.()) return false;
   const invokeFn = options?.invokeFn ?? invoke;
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const defaultPath = parentDirectoryOf(unauthorizedPaths[0]);
-  const selected = await open({
-    directory: true,
-    multiple: false,
-    recursive: true,
-    defaultPath,
-    title: i18next.t("notifications.localArchiveReauthDialogTitle"),
-  });
-  if (options?.isCancelled?.()) return false;
-
-  const pickedDir = typeof selected === "string" ? selected : null;
-  if (!pickedDir) {
-    // NotificationRegion dismissed the toast on button click; re-offer it so
-    // the user can retry after cancelling the folder picker.
-    promptReauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options);
-    return false;
-  }
-
-  let unrevokeFailed = false;
-  try {
-    await invokeFn<void>("unrevoke_persisted_scope_path", { path: pickedDir });
-  } catch (error) {
-    unrevokeFailed = true;
-    console.warn("[GeoLibre] Could not clear persisted scope revocation", error);
-  }
-  if (options?.isCancelled?.()) return false;
 
   const failedGeoTiffs = new Set<string>();
   for (const path of unauthorizedPaths) {
@@ -279,9 +247,37 @@ export async function reauthorizeLocalPaths(
     }
   }
 
-  const scopeRemaining = await invokeFn<string[]>("check_local_paths_authorized", {
-    paths: [...unauthorizedPaths],
-  }).catch(() => [...unauthorizedPaths]);
+  let scopeRemaining: string[];
+  try {
+    scopeRemaining = await invokeFn<string[]>("check_local_paths_authorized", {
+      paths: [...unauthorizedPaths],
+    });
+  } catch (error) {
+    console.warn("[GeoLibre] Could not verify local archive scope authorization", error);
+    if (options?.isCancelled?.()) return false;
+    // Do not misreport a rejected verification IPC as a folder mismatch; keep
+    // paths pending and let the user retry verification without re-picking.
+    activeReauthToastId = notify.warning(
+      i18next.t("notifications.localArchiveReauthVerifyFailed"),
+      {
+        durationMs: null,
+        pinned: true,
+        dedupeKey: "local-archive-reauth",
+        action: {
+          label: i18next.t("notifications.localArchiveReauthRetryCheck"),
+          onClick: () => {
+            void verifyAuthorizedLocalPaths(
+              unauthorizedPaths,
+              unrevokeFailed,
+              onAuthorized,
+              options,
+            ).catch(() => {});
+          },
+        },
+      },
+    );
+    return false;
+  }
   if (options?.isCancelled?.()) return false;
 
   const remainingSet = new Set(scopeRemaining);
@@ -321,11 +317,79 @@ export async function reauthorizeLocalPaths(
     action: {
       label: i18next.t("notifications.localArchiveReauthAction"),
       onClick: () => {
-        void reauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options);
+        void reauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options).catch(() => {});
       },
     },
   });
   return false;
+}
+
+/**
+ * Open a native folder picker rooted at the unauthorized files' directory so
+ * Tauri extends its persisted filesystem scope, clear any revocation entry,
+ * authorize GeoTIFF asset scopes, and invoke `onAuthorized` if access was
+ * granted for one or more previously unauthorized paths.
+ */
+export async function reauthorizeLocalPaths(
+  unauthorizedPaths: readonly string[],
+  onAuthorized?: (authorizedPaths: string[]) => void,
+  options?: LocalArchiveReauthOptions,
+): Promise<boolean> {
+  if (!isTauri() || unauthorizedPaths.length === 0 || options?.isCancelled?.()) return false;
+  const invokeFn = options?.invokeFn ?? invoke;
+  let selected: unknown;
+  try {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const defaultPath = parentDirectoryOf(unauthorizedPaths[0]);
+    selected = await open({
+      directory: true,
+      multiple: false,
+      recursive: true,
+      defaultPath,
+      title: i18next.t("notifications.localArchiveReauthDialogTitle"),
+    });
+  } catch (error) {
+    console.warn(
+      "[GeoLibre] Could not open folder picker for local archive re-authorization",
+      error,
+    );
+    if (options?.isCancelled?.()) return false;
+    activeReauthToastId = notify.warning(
+      i18next.t("notifications.localArchiveReauthPickerFailed"),
+      {
+        durationMs: null,
+        pinned: true,
+        dedupeKey: "local-archive-reauth",
+        action: {
+          label: i18next.t("notifications.localArchiveReauthAction"),
+          onClick: () => {
+            void reauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options).catch(() => {});
+          },
+        },
+      },
+    );
+    return false;
+  }
+  if (options?.isCancelled?.()) return false;
+
+  const pickedDir = typeof selected === "string" ? selected : null;
+  if (!pickedDir) {
+    // NotificationRegion dismissed the toast on button click; re-offer it so
+    // the user can retry after cancelling the folder picker.
+    promptReauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options);
+    return false;
+  }
+
+  let unrevokeFailed = false;
+  try {
+    await invokeFn<unknown>("unrevoke_persisted_scope_path", { path: pickedDir });
+  } catch (error) {
+    unrevokeFailed = true;
+    console.warn("[GeoLibre] Could not clear persisted scope revocation", error);
+  }
+  if (options?.isCancelled?.()) return false;
+
+  return verifyAuthorizedLocalPaths(unauthorizedPaths, unrevokeFailed, onAuthorized, options);
 }
 
 /**
@@ -358,7 +422,7 @@ export function promptReauthorizeLocalPaths(
       action: {
         label: i18next.t("notifications.localArchiveReauthAction"),
         onClick: () => {
-          void reauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options);
+          void reauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options).catch(() => {});
         },
       },
     },

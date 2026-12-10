@@ -315,12 +315,19 @@ describe("S3 ambient endpoint origin normalization", () => {
     assert.equal(isCustomNonAwsS3Endpoint("https://s3.us-west-2.amazonaws.com"), false);
     assert.equal(isCustomNonAwsS3Endpoint("https://s3.dualstack.eu-west-1.amazonaws.com"), false);
     assert.equal(isCustomNonAwsS3Endpoint("https://s3-fips.us-east-1.amazonaws.com"), false);
+    assert.equal(
+      isCustomNonAwsS3Endpoint("https://s3-fips.dualstack.us-gov-west-1.amazonaws.com"),
+      false,
+    );
+    assert.equal(isCustomNonAwsS3Endpoint("https://s3-us-west-2.amazonaws.com"), false);
     assert.equal(isCustomNonAwsS3Endpoint("https://s3.cn-north-1.amazonaws.com.cn"), false);
     assert.equal(isCustomNonAwsS3Endpoint("https://attacker-bucket.s3.amazonaws.com"), true);
     assert.equal(
       isCustomNonAwsS3Endpoint("https://attacker-bucket.s3.us-east-1.amazonaws.com"),
       true,
     );
+    assert.equal(isCustomNonAwsS3Endpoint("https://s3-owned.s3.us-east-1.amazonaws.com"), true);
+    assert.equal(isCustomNonAwsS3Endpoint("https://s3-owned.amazonaws.com"), true);
     assert.equal(isCustomNonAwsS3Endpoint("https://minio.example.com"), true);
 
     const origins = optedInAmbientS3EndpointOrigins([

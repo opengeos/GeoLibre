@@ -21,6 +21,27 @@ export const RASTER_SOURCE_KIND = "maplibre-gl-raster";
 // `metadata.localFilePath` so it survives into the project file (issue #1463).
 const localRasterPaths = new Map<string, string>();
 
+// Store layer IDs of unauthorized local rasters intentionally deferred until
+// the user grants folder access via the desktop re-authorization prompt. Both
+// event-driven and final control-to-store sync preserve these records instead
+// of pruning them because they are not yet mounted in the raster control.
+const deferredRasterLayerIds = new Set<string>();
+
+/** Mark raster store layer IDs as awaiting desktop folder re-authorization. */
+export function markRasterLayersDeferred(ids: Iterable<string>): void {
+  for (const id of ids) deferredRasterLayerIds.add(id);
+}
+
+/** Clear one deferred raster layer ID once restored or explicitly removed. */
+export function clearDeferredRasterLayerId(id: string): void {
+  deferredRasterLayerIds.delete(id);
+}
+
+/** Clear all deferred raster layer IDs (e.g. when a project closes or resets). */
+export function clearAllDeferredRasterLayerIds(): void {
+  deferredRasterLayerIds.clear();
+}
+
 /**
  * Record (or, with `undefined`, forget) the absolute path a File-backed raster
  * was read from, so a saved project can reload it. Callers that only have a
@@ -353,9 +374,17 @@ export function syncRasterLayersToStoreWithOptions(
 
   syncingLayersToStore = true;
   try {
+    // Drop any deferred ID whose store layer was explicitly removed by the user.
+    const currentStoreIds = new Set(useAppStore.getState().layers.map((layer) => layer.id));
+    for (const id of [...deferredRasterLayerIds]) {
+      if (!currentStoreIds.has(id) || infoIds.has(id)) {
+        deferredRasterLayerIds.delete(id);
+      }
+    }
+
     for (const storeLayer of useAppStore.getState().layers) {
       if (!isRasterControlStoreLayer(storeLayer)) continue;
-      if (!infoIds.has(storeLayer.id)) {
+      if (!infoIds.has(storeLayer.id) && !deferredRasterLayerIds.has(storeLayer.id)) {
         useAppStore.getState().removeLayer(storeLayer.id);
       }
     }

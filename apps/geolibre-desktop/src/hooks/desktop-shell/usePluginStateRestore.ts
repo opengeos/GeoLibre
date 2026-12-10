@@ -1,8 +1,12 @@
 import { PluginOperationSupersededError } from "@geolibre/plugins/runtime";
 import { useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
-import { setExternalDeckLayerOrderHandler } from "@geolibre/map";
-import { applyRasterLayerOrder, restoreRasterLayers } from "@geolibre/plugins/maplibre-raster";
+import { setExternalDeckLayerOrderHandler, sourceId } from "@geolibre/map";
+import {
+  applyRasterLayerOrder,
+  clearAllDeferredRasterLayerIds,
+  restoreRasterLayers,
+} from "@geolibre/plugins/maplibre-raster";
 import {
   applyStacSearchLayerOrder,
   restoreArcgisZarrLayers,
@@ -303,6 +307,39 @@ export function usePluginStateRestore({
             restoreRasterLayers(appAPI, { onlyPaths: authorizedSet });
           }
           const currentLayers = useAppStore.getState().layers;
+          // Refresh MapLibre tile sources (e.g. `mbtiles://`, `local-pmtiles://`,
+          // `local-vector://`) whose tile requests failed before authorization so
+          // tiles reload immediately without waiting for a pan/zoom.
+          const map = appAPI.getMap?.();
+          if (map) {
+            let refreshedAnyTileSource = false;
+            for (const layer of currentLayers) {
+              if (!extractProjectLocalPaths([layer]).some((p) => authorizedSet.has(p))) continue;
+              const src = map.getSource?.(sourceId(layer.id)) as
+                | {
+                    setTiles?: (tiles: string[]) => void;
+                    setUrl?: (url: string) => void;
+                  }
+                | undefined;
+              if (!src) continue;
+              const tiles = Array.isArray(layer.source?.tiles)
+                ? layer.source.tiles.filter((t): t is string => typeof t === "string")
+                : [];
+              if (tiles.length > 0 && typeof src.setTiles === "function") {
+                src.setTiles(tiles);
+                refreshedAnyTileSource = true;
+              } else if (
+                typeof layer.source?.url === "string" &&
+                typeof src.setUrl === "function"
+              ) {
+                src.setUrl(layer.source.url);
+                refreshedAnyTileSource = true;
+              }
+            }
+            if (refreshedAnyTileSource) {
+              map.triggerRepaint?.();
+            }
+          }
           const hasAuthorizedVector = currentLayers.some(
             (layer) =>
               layer.type !== "lidar" &&
@@ -350,6 +387,7 @@ export function usePluginStateRestore({
       return () => {
         current = false;
         dismissLocalArchiveReauthPrompt();
+        clearAllDeferredRasterLayerIds();
       };
     }
     restoreThreeDTilesLayers(appAPI);
@@ -393,6 +431,7 @@ export function usePluginStateRestore({
     return () => {
       current = false;
       dismissLocalArchiveReauthPrompt();
+      clearAllDeferredRasterLayerIds();
     };
   }, [
     enforceViewerPlugins,

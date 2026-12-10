@@ -583,9 +583,20 @@ export function SettingsDialog({
   };
 
   const [savingSettings, setSavingSettings] = useState(false);
+  const saveSessionRef = useRef(0);
+
+  // Invalidate any in-flight async save whenever the dialog opens/closes so a
+  // slow allowlist IPC from a cancelled dialog or prior project can never
+  // overwrite the next project's preferences.
+  useEffect(() => {
+    saveSessionRef.current += 1;
+    setSavingSettings(false);
+  }, [open]);
 
   const saveSettings = async () => {
     if (savingSettings) return;
+    const sessionToken = ++saveSessionRef.current;
+    const initialProjectGeneration = useAppStore.getState().projectGeneration;
     const normalized = normalizePreferences(draftPreferences);
     const validationError = validateEnvironmentVariables(normalized.environmentVariables);
     if (validationError) {
@@ -621,8 +632,17 @@ export function SettingsDialog({
             }
           }
         } catch (err) {
-          setError(err instanceof Error ? err.message : String(err));
-          setSection("cloudStorage");
+          if (saveSessionRef.current === sessionToken) {
+            setError(err instanceof Error ? err.message : String(err));
+            setSection("cloudStorage");
+            setSavingSettings(false);
+          }
+          return;
+        }
+        if (
+          saveSessionRef.current !== sessionToken ||
+          useAppStore.getState().projectGeneration !== initialProjectGeneration
+        ) {
           setSavingSettings(false);
           return;
         }

@@ -27,7 +27,7 @@ import {
   pickLocalDirectory,
   saveTextFileWithFallback,
 } from "../../lib/tauri-io";
-import { pinFolder, unpinFolder } from "../../lib/browser-folders";
+import { pinFolder, tryUnpinFolder } from "../../lib/browser-folders";
 import { notify } from "../../lib/notify";
 import { addFavorite, isFavoritableKind, removeFavorite } from "../../lib/browser-favorites";
 import { createAppAPI } from "../../hooks/usePlugins";
@@ -58,6 +58,39 @@ const MSSQL_CONNECTION_ID_PREFIX = "mssql-connection:";
 const FOLDER_ID_PREFIX = "folder:";
 /** The `service:` id prefix (id = prefix + saved-service id). */
 const SERVICE_ID_PREFIX = "service:";
+
+/**
+ * Module-level per-path queue serializing `revoke_persisted_scope_path` and
+ * `unrevoke_persisted_scope_path` IPC calls across BrowserPanel remounts.
+ * Stores an always-settled sentinel in the map so failed calls never emit
+ * unhandled rejections, while returning `tracked` to the caller so the caller
+ * catches errors and waits for queue cleanup.
+ */
+const persistedScopeOpQueue = new Map<string, Promise<void>>();
+
+function enqueuePersistedScopeOp<T>(path: string, op: () => Promise<T>): Promise<T> {
+  const key = path.trim().replace(/\\/g, "/");
+  const previous = persistedScopeOpQueue.get(key) ?? Promise.resolve();
+  const next = previous.then(op);
+  let settled: Promise<void>;
+  const tracked = next.finally(() => {
+    if (persistedScopeOpQueue.get(key) === settled) {
+      persistedScopeOpQueue.delete(key);
+    }
+  });
+  settled = tracked.then(
+    () => undefined,
+    () => undefined,
+  );
+  persistedScopeOpQueue.set(key, settled);
+  return tracked;
+}
+
+function folderDisplayName(path: string): string {
+  const normalized = path.replace(/[\\/]+$/, "");
+  const lastSep = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
+  return lastSep >= 0 ? normalized.slice(lastSep + 1) || path : normalized || path;
+}
 
 interface BrowserPanelProps {
   mapControllerRef: RefObject<MapEngine | null>;
@@ -684,22 +717,6 @@ export function BrowserPanel({
   // saving there adds it to the library/connections, which show up in this tree.
   const newConnection = (kind: AddDataKind) => openAddData(kind);
 
-  // Serialize per-path scope revoke/unrevoke IPC calls so rapid unpin + re-pin
-  // actions on the same folder never race out of order on disk.
-  const scopeOpQueueRef = useRef<Map<string, Promise<void>>>(new Map());
-  const enqueueScopeOp = (path: string, op: () => Promise<void>): Promise<void> => {
-    const key = path.trim().replace(/\\/g, "/");
-    const previous = scopeOpQueueRef.current.get(key) ?? Promise.resolve();
-    const next = previous.catch(() => {}).then(op);
-    const tracked = next.finally(() => {
-      if (scopeOpQueueRef.current.get(key) === tracked) {
-        scopeOpQueueRef.current.delete(key);
-      }
-    });
-    scopeOpQueueRef.current.set(key, tracked);
-    return next;
-  };
-
   // The Files section's ＋ picks a folder to pin (native directory dialog); the
   // pinned-folders change event refreshes the tree via useBrowserTree.
   const addFolder = async () => {
@@ -707,12 +724,21 @@ export function BrowserPanel({
     try {
       const picked = await pickLocalDirectory();
       if (picked) {
+        let restartRequired = false;
         if (isTauri()) {
-          await enqueueScopeOp(picked, () =>
-            invoke<void>("unrevoke_persisted_scope_path", { path: picked }),
+          const res = await enqueuePersistedScopeOp(picked, () =>
+            invoke<{ restartRequired?: boolean } | void>("unrevoke_persisted_scope_path", {
+              path: picked,
+            }),
           );
+          restartRequired = Boolean(res && res.restartRequired);
         }
         pinFolder(picked);
+        if (restartRequired) {
+          notify.info(t("browser.folderRestoredNextLaunch", { name: folderDisplayName(picked) }), {
+            dedupeKey: `folder-restored:${picked}`,
+          });
+        }
       }
     } catch (err) {
       console.error("Failed to add folder", err);
@@ -731,12 +757,21 @@ export function BrowserPanel({
     setError(null);
     if (isTauri()) {
       try {
-        await enqueueScopeOp(path, () => invoke<void>("revoke_persisted_scope_path", { path }));
+        await enqueuePersistedScopeOp(path, () =>
+          invoke<void>("revoke_persisted_scope_path", { path }),
+        );
       } catch (err) {
         console.error("[BrowserPanel] Failed to revoke persisted scope path", err);
         setError(t("browser.removeFolderFailed"));
         return;
       }
+    }
+    const { persisted } = tryUnpinFolder(path);
+    if (!persisted) {
+      setError(
+        isTauri() ? t("browser.removeFolderPinWriteFailed") : t("browser.removeFolderFailed"),
+      );
+      return;
     }
     // `path` may itself end in a separator (a normalized root: "/" or "C:\"),
     // so build the descendant prefix from the path's own trailing separator
@@ -771,12 +806,8 @@ export function BrowserPanel({
       }
       return next;
     });
-    unpinFolder(path);
     if (isTauri()) {
-      const normalized = path.replace(/[\\/]+$/, "");
-      const lastSep = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
-      const folderName = lastSep >= 0 ? normalized.slice(lastSep + 1) || path : normalized || path;
-      notify.info(t("browser.folderRevokedNextLaunch", { name: folderName }), {
+      notify.info(t("browser.folderRevokedNextLaunch", { name: folderDisplayName(path) }), {
         dedupeKey: `folder-revoked:${path}`,
       });
     }

@@ -705,7 +705,22 @@ async fn transfer_with_client_and_progress(
             resume_attempts += 1;
             let delay = base_backoff.saturating_mul(1u32 << shift);
             if !delay.is_zero() {
-                tokio::time::sleep(delay).await;
+                let waited = {
+                    use std::future::Future as _;
+                    let mut sleep_fut = std::pin::pin!(tokio::time::sleep(delay));
+                    let mut closed_fut = std::pin::pin!(tx.closed());
+                    std::future::poll_fn(|cx| {
+                        if closed_fut.as_mut().poll(cx).is_ready() {
+                            return std::task::Poll::Ready(false);
+                        }
+                        sleep_fut.as_mut().poll(cx).map(|()| true)
+                    })
+                    .await
+                };
+                if !waited {
+                    writer_closed = true;
+                    break 'transfer;
+                }
             }
 
             let use_range = accepts_ranges && validator.is_some();
@@ -720,7 +735,23 @@ async fn transfer_with_client_and_progress(
                 }
             }
 
-            let resumed = match req.send().await {
+            let send_outcome = {
+                use std::future::Future as _;
+                let mut send_fut = std::pin::pin!(req.send());
+                let mut closed_fut = std::pin::pin!(tx.closed());
+                std::future::poll_fn(|cx| {
+                    if closed_fut.as_mut().poll(cx).is_ready() {
+                        return std::task::Poll::Ready(None);
+                    }
+                    send_fut.as_mut().poll(cx).map(Some)
+                })
+                .await
+            };
+            let Some(send_res) = send_outcome else {
+                writer_closed = true;
+                break 'transfer;
+            };
+            let resumed = match send_res {
                 Ok(resp) => resp,
                 Err(error) => {
                     read_error = Some(format!("Download resume failed: {}", error.without_url()));

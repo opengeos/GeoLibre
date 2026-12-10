@@ -55,7 +55,7 @@ pub(crate) fn terminate_jupyter_listeners_on_port(
 pub(crate) fn terminate_jupyter_listeners_on_port(
     _port: u16,
     _runtime_dir: &std::path::Path,
-    _expected_config_path: Option<&Path>,
+    _expected_config_path: Option<&std::path::Path>,
 ) -> Result<(), String> {
     Ok(())
 }
@@ -634,12 +634,16 @@ pub(crate) fn is_geolibre_sidecar_command_line(command_line: &str) -> bool {
 
 /// Extract `--config=<path>` or `--config <path>` argument values from either a
 /// NUL-delimited `/proc/<pid>/cmdline` or a whitespace-delimited `ps` command
-/// line (preserving spaces inside paths such as macOS `Application Support`).
+/// line (preserving spaces and ` - ` segments inside paths such as
+/// `/Users/me/GeoLibre - Dev/geolibre_server/jupyter_server_config.py`).
 #[cfg(any(
     all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")),
     test
 ))]
-fn extract_jupyter_config_args(command_line: &str) -> Vec<&str> {
+fn extract_jupyter_config_args<'a>(
+    command_line: &'a str,
+    expected_prefixes: &[String],
+) -> Vec<&'a str> {
     if command_line.contains('\0') {
         let mut results = Vec::new();
         let mut args = command_line.split('\0');
@@ -687,6 +691,34 @@ fn extract_jupyter_config_args(command_line: &str) -> Vec<&str> {
         };
 
         let tail = &command_line[value_start..];
+        let unquoted_tail = tail
+            .strip_prefix('"')
+            .or_else(|| tail.strip_prefix('\''))
+            .unwrap_or(tail);
+        // When an expected config path is known, recognize its complete value
+        // before applying the whitespace-plus-dash option heuristic (so paths
+        // containing ` - ` like `GeoLibre - Dev` are never truncated).
+        let mut matched_expected = None;
+        for expected in expected_prefixes {
+            if !expected.is_empty() {
+                if let Some(after_match) = unquoted_tail.strip_prefix(expected.as_str()) {
+                    let boundary_ok = after_match.is_empty()
+                        || after_match.starts_with(char::is_whitespace)
+                        || after_match.starts_with('"')
+                        || after_match.starts_with('\'');
+                    if boundary_ok {
+                        matched_expected = Some((&unquoted_tail[..expected.len()], expected.len()));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((candidate, len)) = matched_expected {
+            results.push(candidate);
+            offset = value_start + len;
+            continue;
+        }
+
         // Stop before the next CLI option (` -...`) or line break.
         let mut end = tail.len();
         for (idx, ch) in tail.char_indices() {
@@ -758,7 +790,20 @@ pub(crate) fn is_geolibre_jupyter_command_line(
     command_line: &str,
     expected_config_path: Option<&Path>,
 ) -> bool {
-    extract_jupyter_config_args(command_line)
+    let mut expected_prefixes = Vec::new();
+    if let Some(expected) = expected_config_path {
+        let raw = expected.to_string_lossy().into_owned();
+        if !raw.is_empty() {
+            expected_prefixes.push(raw);
+        }
+        if let Ok(canon) = std::fs::canonicalize(expected) {
+            let canon_str = canon.to_string_lossy().into_owned();
+            if !canon_str.is_empty() && !expected_prefixes.contains(&canon_str) {
+                expected_prefixes.push(canon_str);
+            }
+        }
+    }
+    extract_jupyter_config_args(command_line, &expected_prefixes)
         .into_iter()
         .any(|arg| config_arg_matches_geolibre(arg, expected_config_path))
 }
@@ -895,8 +940,9 @@ mod tests {
             "/usr/local/bin/python3 -m jupyter_server --config /Users/me/.jupyter/jupyter_server_config.py --ServerApp.root_dir=/Users/me/projects/geolibre_server",
             Some(std::path::Path::new(bundled))
         ));
-        // Custom dev/override config path containing spaces matches when provided explicitly.
-        let custom = "/Users/me/Library/Application Support/GeoLibre Dev/custom_sidecar/jupyter_server_config.py";
+        // Custom dev/override config path containing spaces and ` - ` matches
+        // when provided explicitly without being truncated at ` -`.
+        let custom = "/Users/me/Library/Application Support/GeoLibre - Dev/custom_sidecar/jupyter_server_config.py";
         assert!(is_geolibre_jupyter_command_line(
             &format!("python3 -m jupyterlab --no-browser --config={custom} --ServerApp.port=8766"),
             Some(std::path::Path::new(custom))

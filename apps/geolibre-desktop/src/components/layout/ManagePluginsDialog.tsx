@@ -29,6 +29,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ComponentType,
@@ -145,6 +146,7 @@ export function ManagePluginsDialog({
   const [reloadToken, setReloadToken] = useState(0);
   const [actionError, setActionError] = useState<(PolicyErrorState & { id: string }) | null>(null);
   const [newDirectory, setNewDirectory] = useState("");
+  const directoryDraftVersionRef = useRef(0);
   const [newManifestUrl, setNewManifestUrl] = useState("");
   const [directoryError, setDirectoryError] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
@@ -351,10 +353,11 @@ export function ManagePluginsDialog({
   );
 
   const addDirectory = useCallback(
-    async (path: string) => {
+    async (path: string, fromInput = true) => {
       if (getDeploymentPolicy()?.plugins?.sideload === false) return;
       const trimmed = path.trim();
       if (!trimmed) return;
+      const submittedVersion = directoryDraftVersionRef.current;
       let resolvedPath = trimmed;
       if (isTauri()) {
         try {
@@ -362,7 +365,9 @@ export function ManagePluginsDialog({
             path: trimmed,
           });
         } catch (error: unknown) {
-          setDirectoryError(error instanceof Error ? error.message : String(error));
+          if (!fromInput || directoryDraftVersionRef.current === submittedVersion) {
+            setDirectoryError(error instanceof Error ? error.message : String(error));
+          }
           return;
         }
       }
@@ -373,8 +378,12 @@ export function ManagePluginsDialog({
           resolvedPath,
         ]),
       });
-      setNewDirectory("");
-      setDirectoryError(null);
+      if (fromInput && directoryDraftVersionRef.current === submittedVersion) {
+        setNewDirectory("");
+        setDirectoryError(null);
+      } else if (!fromInput) {
+        setDirectoryError(null);
+      }
     },
     [setDesktopSettings],
   );
@@ -396,7 +405,7 @@ export function ManagePluginsDialog({
     if (getDeploymentPolicy()?.plugins?.sideload === false) return;
     try {
       const path = await pickLocalPathWithFallback({ directory: true });
-      if (path) await addDirectory(path);
+      if (path) await addDirectory(path, false);
     } catch (error) {
       setDirectoryError(
         error instanceof Error ? error.message : t("managePlugins.errorDirectoryPicker"),
@@ -633,6 +642,7 @@ export function ManagePluginsDialog({
                 onReloadFromFile={(id) => void reloadArchivePlugin(id)}
                 onUninstallFromFile={(id) => void removeWebPlugin(id)}
                 onNewDirectoryChange={(value) => {
+                  directoryDraftVersionRef.current += 1;
                   setNewDirectory(value);
                   setDirectoryError(null);
                 }}

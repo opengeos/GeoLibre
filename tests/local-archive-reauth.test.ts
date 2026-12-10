@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { GeoLibreLayer } from "../packages/core/src/index";
+import { useAppStore, type GeoLibreLayer } from "../packages/core/src/index";
+import {
+  clearAllDeferredRasterLayerIds,
+  markRasterLayersDeferred,
+  RASTER_SOURCE_KIND,
+  syncRasterLayersToStoreWithOptions,
+} from "../packages/plugins/src/plugins/raster-layer-sync";
 import {
   extractLocalPathFromReference,
   extractProjectLocalPaths,
@@ -176,5 +182,45 @@ describe("local-archive-reauth", () => {
       afterAuth.map((l) => l.id),
       ["deferred"],
     );
+  });
+
+  it("preserves deferred unauthorized raster records during control-to-store sync while pruning removed rasters", () => {
+    const prevLayers = useAppStore.getState().layers;
+    try {
+      clearAllDeferredRasterLayerIds();
+      useAppStore.setState({
+        layers: [
+          makeLayer("deferred-tif", {
+            type: "cog",
+            metadata: {
+              sourceKind: RASTER_SOURCE_KIND,
+              externalNativeLayer: true,
+              localFilePath: "/pending/dem.tif",
+            },
+          }),
+          makeLayer("removed-tif", {
+            type: "cog",
+            metadata: {
+              sourceKind: RASTER_SOURCE_KIND,
+              externalNativeLayer: true,
+              localFilePath: "/granted/old.tif",
+            },
+          }),
+        ],
+      });
+      markRasterLayersDeferred(["deferred-tif"]);
+      syncRasterLayersToStoreWithOptions({
+        getRasters: () => [],
+        removeRaster: () => {},
+        reorderRaster: () => {},
+        setRasterState: () => {},
+        setVisible: () => {},
+      });
+      const remainingIds = useAppStore.getState().layers.map((l) => l.id);
+      assert.deepEqual(remainingIds, ["deferred-tif"]);
+    } finally {
+      clearAllDeferredRasterLayerIds();
+      useAppStore.setState({ layers: prevLayers });
+    }
   });
 });
