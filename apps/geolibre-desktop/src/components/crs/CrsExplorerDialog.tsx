@@ -59,8 +59,8 @@ type AuthorityFilter = "all" | CrsAuthority;
  * The window for finding a coordinate reference system: search by name, code,
  * projection method or place, filters, a details sheet, favorites and recents.
  *
- * It applies its own choice (`onSelect`) and closes, so a field living inside a
- * menu that has already closed still gets its value.
+ * It applies its own choice (`onSelect`) and closes. `CrsExplorerButton` renders it only while
+ * open, so it unmounts with its field.
  *
  * @param props - The dialog state, what it assigns and what it may pick.
  */

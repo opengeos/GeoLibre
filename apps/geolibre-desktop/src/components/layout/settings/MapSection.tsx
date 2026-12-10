@@ -6,6 +6,7 @@ import {
   mapCrsPreferencePatch,
   MAP_CRS_PRESETS,
   normalizeArcgisWkid,
+  parseArcgisWkidText,
   normalizeMapCrs,
   parseMapCrsEpsgCode,
   useAppStore,
@@ -53,8 +54,7 @@ interface MapSectionProps {
 }
 
 /** Whether the text is a positive whole number, the only shape a WKID takes. */
-const isWkidText = (text: string): boolean =>
-  /^\s*\d+\s*$/.test(text) && Number.isSafeInteger(Number(text)) && Number(text) > 0;
+const isWkidText = (text: string): boolean => parseArcgisWkidText(text) !== undefined;
 
 /**
  * The Map section: bounds, zoom and pitch constraints and display preferences.

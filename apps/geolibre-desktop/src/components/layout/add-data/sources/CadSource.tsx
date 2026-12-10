@@ -269,7 +269,7 @@ export function CadSource() {
           <CrsField
             id="cad-crs"
             title={t("crsExplorer.title.sourceCrs")}
-            // EPSG only: a typed bare number is read as EPSG, so an ESRI system would go out under the wrong id.
+            // EPSG only: this field documents EPSG codes, and ESRI ids are not verified through the in-browser reprojection.
             constraint={{ authorities: ["EPSG"] }}
             placeholder={t("addData.cad.crsPlaceholder")}
             value={crs}

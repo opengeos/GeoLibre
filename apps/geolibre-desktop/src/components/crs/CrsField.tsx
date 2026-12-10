@@ -58,6 +58,18 @@ interface CrsExplorerButtonProps {
 }
 
 /**
+ * The text the registry should look up for a field's value. A field that stores `AUTHORITY:CODE`
+ * has its bare numbers read as EPSG by `normalizeCrs`, so they must not be named as ESRI.
+ *
+ * @param value - The field's text.
+ * @param format - How the field stores a system.
+ * @returns The text to look up.
+ */
+export function crsLookupValue(value: string, format: CrsValueFormat): string {
+  return format === "id" && /^\s*\d+\s*$/.test(value) ? `EPSG:${value.trim()}` : value;
+}
+
+/**
  * The system id inside a field's text, whatever shape the field stores: a bare
  * number, `EPSG:3116`, or a printed label ending in `(EPSG:3116)`. The window
  * preselects it when it opens.
@@ -159,7 +171,7 @@ export function CrsField(props: CrsFieldProps): ReactElement {
   const registry = getLoadedCrsRegistry();
   // A name only for a system this field can take: 102100 typed into an EPSG-only
   // box is not the ESRI system the registry would find for that number.
-  const found = registry ? crsRecordFor(registry, value) : undefined;
+  const found = registry ? crsRecordFor(registry, crsLookupValue(value, valueFormat)) : undefined;
   const known = found && crsFieldAccepts(found, constraint) ? found : undefined;
   // Before the registry is loaded, the small built-in list (all EPSG) still names the common
   // systems, but only those this field can take.
@@ -197,7 +209,7 @@ export function CrsField(props: CrsFieldProps): ReactElement {
         />
         <CrsExplorerButton
           title={title}
-          currentValue={value}
+          currentValue={crsLookupValue(value, valueFormat)}
           constraint={constraint}
           disabled={disabled}
           onSelect={(record) => onChange(crsValueFor(record, valueFormat))}

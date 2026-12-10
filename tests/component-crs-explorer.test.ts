@@ -10,7 +10,7 @@ import {
 
 const { CrsExplorerDialog } =
   await import("../apps/geolibre-desktop/src/components/crs/CrsExplorerDialog");
-const { CrsField, crsLookupText, crsValueFor } =
+const { CrsField, crsLookupText, crsLookupValue, crsValueFor } =
   await import("../apps/geolibre-desktop/src/components/crs/CrsField");
 const { useCrsRegistry } = await import("../apps/geolibre-desktop/src/hooks/useCrsRegistry");
 
@@ -406,6 +406,16 @@ describe("crsValueFor", () => {
     assert.equal(crsValueFor(esri, "wkid"), "102100");
     assert.equal(crsValueFor(esri, "id"), "ESRI:102100");
     assert.equal(crsValueFor(bogota, "label"), "MAGNA-SIRGAS / Colombia Bogota zone (EPSG:3116)");
+  });
+});
+
+describe("crsLookupValue", () => {
+  it("reads a bare number as EPSG in a field that stores AUTHORITY:CODE, as normalizeCrs does", () => {
+    assert.equal(crsLookupValue("102100", "id"), "EPSG:102100");
+    assert.equal(crsLookupValue(" 3116 ", "id"), "EPSG:3116");
+    assert.equal(crsLookupValue("ESRI:102100", "id"), "ESRI:102100");
+    // wkid fields are read by ArcGIS, which takes either registry
+    assert.equal(crsLookupValue("102100", "wkid"), "102100");
   });
 });
 
