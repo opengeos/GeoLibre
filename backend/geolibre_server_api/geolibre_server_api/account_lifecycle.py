@@ -654,6 +654,11 @@ def build_env_lifecycle_delivery(*, base_url: str) -> Callable[[dict[str, Any]],
     smtp_from = raw_smtp_from.strip() or f"noreply@{default_host}"
     use_ssl = _env_flag("GEOLIBRE_SMTP_USE_SSL", False)
     use_starttls = _env_flag("GEOLIBRE_SMTP_STARTTLS", not use_ssl)
+    if (smtp_username is not None or smtp_password) and not (use_ssl or use_starttls):
+        raise ValueError(
+            "GEOLIBRE_SMTP_USERNAME requires TLS: "
+            "enable GEOLIBRE_SMTP_USE_SSL or GEOLIBRE_SMTP_STARTTLS"
+        )
 
     def _deliver_smtp(payload: dict[str, Any]) -> None:
         recipient = payload.get("email")

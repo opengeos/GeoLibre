@@ -2974,60 +2974,76 @@ def create_app(
                 require_organization_admin(
                     session, project.organization_id, principal, request, mutation=True
                 )
-            # A project leaving an organization returns to its creator, not to
-            # whichever administrator moved it.
-            candidate_owner_id = (
-                (project.created_by_id or account.id) if project.organization_id else account.id
-            )
-            # Lock the destination owner/org FOR NO KEY UPDATE BEFORE locking
-            # the project row so lock ordering stays consistent with
-            # update_content / create_project without blocking FK key-share locks.
-            if final_organization_id is not None:
-                session.execute(
-                    select(Organization.id)
-                    .where(Organization.id == final_organization_id)
-                    .with_for_update(key_share=True)
+            for _ in range(5):
+                # A project leaving an organization returns to its creator, not
+                # to whichever administrator moved it.
+                candidate_owner_id = (
+                    (project.created_by_id or account.id) if project.organization_id else account.id
                 )
-            else:
-                session.execute(
-                    select(Account.id)
-                    .where(Account.id == candidate_owner_id)
-                    .with_for_update(key_share=True)
+                # Lock the destination owner/org FOR NO KEY UPDATE BEFORE locking
+                # the project row so lock ordering stays consistent with
+                # update_content / create_project without blocking FK key-share locks.
+                if final_organization_id is not None:
+                    session.execute(
+                        select(Organization.id)
+                        .where(Organization.id == final_organization_id)
+                        .with_for_update(key_share=True)
+                    )
+                else:
+                    session.execute(
+                        select(Account.id)
+                        .where(Account.id == candidate_owner_id)
+                        .with_for_update(key_share=True)
+                    )
+                project = lock_project_for_move(
+                    session,
+                    project_id,
+                    principal,
+                    request,
+                    check_authority=False,
                 )
-            project = lock_project_for_move(
-                session,
-                project_id,
-                principal,
-                request,
-                check_authority=False,
-            )
-            # Recompute visibility and target validation against the locked
-            # project state so concurrent transitions cannot bypass share:public
-            # or target membership rules.
-            old_visibility = project.visibility
-            final_visibility = updates.get("visibility", project.visibility)
-            final_group_ids = updates.get("group_ids", shared_group_ids(session, project.id))
-            organization_changes = final_organization_id != project.organization_id
-            validate_access_targets(
-                session,
-                account,
-                final_visibility,
-                final_organization_id,
-                (final_group_ids if "group_ids" in updates or organization_changes else []) or [],
-            )
-            if organization_changes:
-                require_project_move_authority(session, project, principal, request)
+                # Recompute visibility and target validation against the locked
+                # project state so concurrent transitions cannot bypass
+                # share:public or target membership rules.
+                old_visibility = project.visibility
+                final_visibility = updates.get("visibility", project.visibility)
+                final_group_ids = updates.get("group_ids", shared_group_ids(session, project.id))
+                organization_changes = final_organization_id != project.organization_id
                 resolved_owner_id = (
                     (project.created_by_id or account.id) if project.organization_id else account.id
                 )
-                enforce_storage_quota(
+                if (
+                    organization_changes
+                    and final_organization_id is None
+                    and resolved_owner_id != candidate_owner_id
+                ):
+                    # A concurrent move changed which personal owner would receive
+                    # the project; release locks and retry so destination Account is
+                    # always locked before Project.
+                    session.rollback()
+                    project = owned(session, session.get(Project, project_id), principal)
+                    continue
+                validate_access_targets(
                     session,
-                    account_id=resolved_owner_id,
-                    organization_id=final_organization_id,
-                    incoming_bytes=project_storage_bytes(session, project.id),
-                    user_quota_bytes=resolved_user_quota,
-                    org_quota_bytes=resolved_org_quota,
+                    account,
+                    final_visibility,
+                    final_organization_id,
+                    (final_group_ids if "group_ids" in updates or organization_changes else [])
+                    or [],
                 )
+                if organization_changes:
+                    require_project_move_authority(session, project, principal, request)
+                    enforce_storage_quota(
+                        session,
+                        account_id=resolved_owner_id,
+                        organization_id=final_organization_id,
+                        incoming_bytes=project_storage_bytes(session, project.id),
+                        user_quota_bytes=resolved_user_quota,
+                        org_quota_bytes=resolved_org_quota,
+                    )
+                break
+            else:
+                raise HTTPException(409, "project changed concurrently; retry")
         if "title" in updates:
             if not updates["title"] or not updates["title"].strip():
                 raise HTTPException(422, "title must not be empty")

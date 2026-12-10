@@ -697,6 +697,14 @@ def test_env_driven_lifecycle_delivery_webhook_and_smtp(tmp_path, monkeypatch, c
     with pytest.raises(ValueError, match="newline"):
         account_lifecycle.build_env_lifecycle_delivery(base_url="https://share.example.org")
 
+    # 4b) SMTP credentials require TLS (either USE_SSL or STARTTLS).
+    monkeypatch.setenv("GEOLIBRE_SMTP_FROM", "noreply@example.org")
+    monkeypatch.setenv("GEOLIBRE_SMTP_USE_SSL", "0")
+    monkeypatch.setenv("GEOLIBRE_SMTP_STARTTLS", "0")
+    monkeypatch.setenv("GEOLIBRE_SMTP_USERNAME", "mailer")
+    with pytest.raises(ValueError, match="requires TLS"):
+        account_lifecycle.build_env_lifecycle_delivery(base_url="https://share.example.org")
+
     # 5) Without any configured delivery backend, verify-email returns 503 with no token created,
     #    while password-reset keeps returning 202.
     monkeypatch.delenv("GEOLIBRE_SMTP_HOST", raising=False)
