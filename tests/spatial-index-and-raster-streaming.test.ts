@@ -130,7 +130,11 @@ describe("StaticRTree and UnitSphereKdTree", () => {
 });
 
 describe("strip-streamed browser raster processing", () => {
-  function makeSyntheticMultiBandGeoTiff(width: number, height: number, bandCount: number): ArrayBuffer {
+  function makeSyntheticMultiBandGeoTiff(
+    width: number,
+    height: number,
+    bandCount: number,
+  ): ArrayBuffer {
     const bands: Float32Array[] = [];
     for (let b = 0; b < bandCount; b += 1) {
       const arr = new Float32Array(width * height);
@@ -163,13 +167,21 @@ describe("strip-streamed browser raster processing", () => {
     return writeRasterBands(raster);
   }
 
-  function assertFloatArraysBitEqual(actual: Float32Array, expected: Float32Array, label: string): void {
+  function assertFloatArraysBitEqual(
+    actual: Float32Array,
+    expected: Float32Array,
+    label: string,
+  ): void {
     assert.equal(actual.length, expected.length, `${label}: length mismatch`);
     for (let i = 0; i < actual.length; i += 1) {
       if (Number.isNaN(expected[i])) {
         assert.ok(Number.isNaN(actual[i]), `${label}[${i}]: expected NaN, got ${actual[i]}`);
       } else {
-        assert.equal(actual[i], expected[i], `${label}[${i}]: expected ${expected[i]}, got ${actual[i]}`);
+        assert.equal(
+          actual[i],
+          expected[i],
+          `${label}[${i}]: expected ${expected[i]}, got ${actual[i]}`,
+        );
       }
     }
   }

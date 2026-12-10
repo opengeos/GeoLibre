@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { EXTERNAL_READER_FN_RE, lexSql, unquoteSqlSpan } from "@geolibre/core";
-import { maskSqlLiterals, statementHasExternalSource } from "../apps/geolibre-desktop/src/lib/sql-cloud-urls";
+import {
+  maskSqlLiterals,
+  statementHasExternalSource,
+} from "../apps/geolibre-desktop/src/lib/sql-cloud-urls";
 
 describe("shared SQL lexer (sql-lexer.ts)", () => {
   it("emits contiguous typed spans for quotes, comments, and dollar-quoted literals", () => {
     const sql = `SELECT 'it''s', "my""col", $$raw$$, $tag$body$tag$ -- line\n/* block */ FROM t`;
     const spans = lexSql(sql);
-    assert.equal(
-      spans.map((s) => s.text).join(""),
-      sql,
-      "spans must cover the input contiguously",
-    );
+    assert.equal(spans.map((s) => s.text).join(""), sql, "spans must cover the input contiguously");
     const nonCode = spans.filter((s) => s.kind !== "code").map((s) => [s.kind, unquoteSqlSpan(s)]);
     assert.deepEqual(nonCode, [
       ["single-quoted", "it's"],
@@ -66,7 +65,9 @@ describe("shared SQL lexer (sql-lexer.ts)", () => {
       true,
     );
     assert.equal(
-      statementHasExternalSource("SELECT $$https://example.org/just-a-literal$$ AS url FROM local_tbl"),
+      statementHasExternalSource(
+        "SELECT $$https://example.org/just-a-literal$$ AS url FROM local_tbl",
+      ),
       false,
     );
   });

@@ -1212,10 +1212,7 @@ export const STRIP_STREAMABLE_RASTER_TOOLS: ReadonlySet<RasterToolId> = new Set<
 ]);
 
 /** Whether `toolId` can run in strip-streamed mode directly from GeoTIFF bytes. */
-export function supportsStripStreamedRaster(
-  toolId: string,
-  hasSecondaryRasters = false,
-): boolean {
+export function supportsStripStreamedRaster(toolId: string, hasSecondaryRasters = false): boolean {
   if (!STRIP_STREAMABLE_RASTER_TOOLS.has(toolId as RasterToolId)) return false;
   if (toolId === "raster-calc" && hasSecondaryRasters) return false;
   return true;
@@ -1453,9 +1450,9 @@ export async function runRasterToolStripStreamed(
       if (!expr) throw new Error("Enter an expression.");
       const dummyBands = Array.from({ length: sampleCount }, () => new Float32Array(0));
       const compiled = compileRasterExpression(expr, { A: dummyBands });
-      const uniqueSamples = [
-        ...new Set(compiled.referencedBands.map((ref) => ref.band - 1)),
-      ].sort((a, b) => a - b);
+      const uniqueSamples = [...new Set(compiled.referencedBands.map((ref) => ref.band - 1))].sort(
+        (a, b) => a - b,
+      );
       samples = uniqueSamples.length > 0 ? uniqueSamples : [0];
       haloRows = 0;
       break;
@@ -1464,10 +1461,7 @@ export async function runRasterToolStripStreamed(
       throw new Error(`"${toolId}" does not support strip-streamed execution.`);
   }
 
-  const stripRows = Math.max(
-    1,
-    Math.trunc(options.stripRows ?? DEFAULT_RASTER_STRIP_ROWS),
-  );
+  const stripRows = Math.max(1, Math.trunc(options.stripRows ?? DEFAULT_RASTER_STRIP_ROWS));
   const outBand = new Float32Array(width * height);
   let outNoData: number | null = TERRAIN_NODATA;
 
@@ -1556,10 +1550,10 @@ export async function runRasterToolStripStreamed(
         );
         break;
       case "sar-db":
-        stripOut = sarDbConvert(
-          { ...stripRaster, bands: [orientedBands[0]] },
-          { ...(parameters as Record<string, unknown>), band: 1 } as never,
-        );
+        stripOut = sarDbConvert({ ...stripRaster, bands: [orientedBands[0]] }, {
+          ...(parameters as Record<string, unknown>),
+          band: 1,
+        } as never);
         break;
       case "focal":
         stripOut = focalStatistics(

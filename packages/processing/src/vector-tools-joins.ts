@@ -213,7 +213,13 @@ export const spatialJoinTool: ProcessingAlgorithm = {
       const inputBox = safeBounds(feature);
       let candidateIndices: number[];
       if (inputBox) {
-        candidateIndices = joinTree.search(inputBox[0], inputBox[1], inputBox[2], inputBox[3], true);
+        candidateIndices = joinTree.search(
+          inputBox[0],
+          inputBox[1],
+          inputBox[2],
+          inputBox[3],
+          true,
+        );
         if (unindexedJoinIndices.length > 0) {
           candidateIndices = [...candidateIndices, ...unindexedJoinIndices].sort((a, b) => a - b);
         }

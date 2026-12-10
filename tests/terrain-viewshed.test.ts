@@ -265,6 +265,10 @@ describe("viewshedToRgba", () => {
     const ridgeRes = computeViewshed(ridge, CENTRE, 0, { curvature: false });
     assert.equal(ridgeRes.visible[mid * size + (mid + 10)], 1, "ridge crest is visible");
     assert.equal(ridgeRes.visible[mid * size + (mid + 40)], 0, "ground behind ridge is hidden");
-    assert.equal(ridgeRes.visible[mid * size + (mid - 40)], 1, "ground on observer side is visible");
+    assert.equal(
+      ridgeRes.visible[mid * size + (mid - 40)],
+      1,
+      "ground on observer side is visible",
+    );
   });
 });

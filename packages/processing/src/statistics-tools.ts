@@ -9,11 +9,7 @@ import {
   latLonBoxArea,
   withinGeodesicDistance,
 } from "@geolibre/core/geodesic";
-import {
-  UnitSphereKdTree,
-  centralAngleToChordSq,
-  chordSqToCentralAngle,
-} from "./spatial-index";
+import { UnitSphereKdTree, centralAngleToChordSq, chordSqToCentralAngle } from "./spatial-index";
 import {
   computeGeoArrowBBox,
   getActiveEllipsoid,

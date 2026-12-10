@@ -351,10 +351,7 @@ export async function loadExternalPlugins(
  * @param bundle - The bundle about to be imported.
  * @throws When the bundle is blocklisted.
  */
-async function findBlocklistedBundle(
-  bundle: ExternalPluginBundle,
-  precomputedV2Hash?: string,
-) {
+async function findBlocklistedBundle(bundle: ExternalPluginBundle, precomputedV2Hash?: string) {
   if (!hasPluginBlocklistEntries()) return undefined;
   const v2Hash = precomputedV2Hash ?? (await computePluginBundleHash(bundle));
   return (

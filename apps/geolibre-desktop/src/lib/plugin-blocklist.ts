@@ -64,7 +64,10 @@ export function parsePluginBlocklist(value: unknown): PluginBlocklistEntry[] {
         : "No reason given.";
     if (record.bundleSha256 === undefined) {
       entries.push({ id, reason });
-    } else if (typeof record.bundleSha256 === "string" && isValidPluginBundleHash(record.bundleSha256)) {
+    } else if (
+      typeof record.bundleSha256 === "string" &&
+      isValidPluginBundleHash(record.bundleSha256)
+    ) {
       entries.push({ id, bundleSha256: record.bundleSha256, reason });
     }
   }

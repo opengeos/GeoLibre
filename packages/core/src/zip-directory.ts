@@ -164,7 +164,9 @@ function parseZip64EocdRecord(
  * @param bytes - Full ZIP archive bytes.
  * @returns Validated central-directory metadata, or `undefined` if invalid.
  */
-export function readZipCentralDirectoryInfo(bytes: Uint8Array): ZipCentralDirectoryInfo | undefined {
+export function readZipCentralDirectoryInfo(
+  bytes: Uint8Array,
+): ZipCentralDirectoryInfo | undefined {
   const size = bytes.byteLength;
   if (size < EOCD_SIZE) return undefined;
   const tailLength = Math.min(size, MAX_EOCD_SEARCH);
