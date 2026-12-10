@@ -110,17 +110,13 @@ describe("localFaces", () => {
         width: 1,
         height: 1,
       });
-      const { unitsPerMeter, unitsPerMeter2 } = viewport.getDistanceScales(local.origin) as {
-        unitsPerMeter: number[];
-        unitsPerMeter2?: number[];
-      };
-      const [originX, originY] = viewport.projectFlat(local.origin);
+      const { unitsPerMeter } = viewport.getDistanceScales(local.origin);
       local.faces.features.forEach((feature, index) => {
         const [as] = (faces.features[index].geometry as Polygon).coordinates;
         (feature.geometry as Polygon).coordinates[0].forEach(([x, y], at) => {
-          // What deck.gl does with an offset in meters.
-          const scale = (axis: number) => unitsPerMeter[axis] + (unitsPerMeter2?.[axis] ?? 0) * y;
-          const placed = [originX + x * scale(0), originY + y * scale(1)];
+          const placed = viewport.projectFlat(
+            viewport.addMetersToLngLat(local.origin, [x, y]).slice(0, 2),
+          );
           const wanted = viewport.projectFlat([as[at][0], as[at][1]]);
           const error = Math.hypot(placed[0] - wanted[0], placed[1] - wanted[1]) / unitsPerMeter[0];
           assert.ok(error < 0.001, `${error} m off at ${spread} degrees`);
@@ -183,26 +179,17 @@ describe("localFaces", () => {
     assert.equal(localFaces({ type: "FeatureCollection", features: [] }, core), null);
   });
 
-  it("gives deck.gl triangles for faces it loses in longitude and latitude", async (context) => {
-    let getSurfaceIndices: (
-      polygon: { positions: number[]; holeIndices: null },
-      positionSize: number,
-      preproject: ((position: number[]) => number[]) | undefined,
-      full3d: boolean,
-    ) => number[];
-    try {
-      // Not a public entry of deck.gl: found beside its main file.
-      const url = new URL(
-        "./solid-polygon-layer/polygon.js",
-        import.meta.resolve("@deck.gl/layers"),
-      );
-      ({ getSurfaceIndices } = (await import(url.href)) as {
-        getSurfaceIndices: typeof getSurfaceIndices;
-      });
-    } catch {
-      context.skip("deck.gl's face triangulation can't be loaded here");
-      return;
-    }
+  it("gives deck.gl triangles for faces it loses in longitude and latitude", async () => {
+    // Not a public entry of deck.gl: found beside its main file. A move fails the test.
+    const url = new URL("./solid-polygon-layer/polygon.js", import.meta.resolve("@deck.gl/layers"));
+    const { getSurfaceIndices } = (await import(url.href)) as {
+      getSurfaceIndices: (
+        polygon: { positions: number[]; holeIndices: null },
+        positionSize: number,
+        preproject: ((position: number[]) => number[]) | undefined,
+        full3d: boolean,
+      ) => number[];
+    };
     const faces = collection();
     const local = localFaces(faces, core);
     assert.ok(local);

@@ -1,12 +1,12 @@
-import type { Feature, FeatureCollection, Position } from "geojson";
+import type { Feature, FeatureCollection, Polygon, Position } from "geojson";
 import type { GeoLibreDeckGL } from "../../types";
 
 /**
  * Drawing small models in meters.
  *
  * deck.gl triangulates the faces of a 3D model (`_full3d`) in the projected
- * coordinates of the whole world, where a model a few meters wide spans a
- * millionth of a unit. The plane of a face is found from its area there, and
+ * coordinates of the whole world, where a model 12 m wide spans only a few
+ * ten-thousandths of a unit. The plane of a face is found from its area there, and
  * the area of a small face is lost to rounding: the face gets no triangles and
  * is left as a hole. Given meters from a point of the layer instead, deck.gl
  * triangulates what it is given, with no loss.
@@ -122,8 +122,8 @@ function buildLocalFaces(
   };
   const sourceOf = new Map<Feature, Feature>();
   const local = faces.features.map((face) => {
-    const geometry = face.geometry;
-    if (geometry.type !== "Polygon") return face;
+    // extentOf has refused any layer with something else.
+    const geometry = face.geometry as Polygon;
     const copy: Feature = {
       ...face,
       geometry: {
