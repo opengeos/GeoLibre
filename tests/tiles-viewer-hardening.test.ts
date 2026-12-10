@@ -1335,9 +1335,7 @@ describe("tiles singleflight request coalescing", () => {
       });
       let bodyCancelled = false;
       let chunkIndex = 0;
-      const validHead = new TextEncoder().encode(
-        "latitude,longitude,frp\n" + "1,2,3\n".repeat(60),
-      );
+      const validHead = new TextEncoder().encode("latitude,longitude,frp\n" + "1,2,3\n".repeat(60));
       globalThis.fetch = (async () =>
         new Response(
           new ReadableStream<Uint8Array>({
