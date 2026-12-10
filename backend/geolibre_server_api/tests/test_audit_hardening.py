@@ -90,3 +90,287 @@ def test_s3_storage_size_uses_head_object() -> None:
     store.client.head_object.assert_called_once_with(
         Bucket="test-bucket", Key="projects/p1/v1.json"
     )
+
+
+def test_org_admin_reauth_rejects_unattested_sso_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_idp, clock
+) -> None:
+    import json
+
+    from conftest import OAUTH_CLIENTS, PUBLIC_URL, _make_app
+    from fastapi.testclient import TestClient
+    from helpers import (
+        admin_token,
+        auth,
+        configure_idp,
+        create_org,
+        exchange_code,
+        redirect_params,
+        sso_sign_in,
+    )
+
+    monkeypatch.setenv("GEOLIBRE_OAUTH_CLIENTS", json.dumps(OAUTH_CLIENTS))
+    app = _make_app(
+        tmp_path / "reauth",
+        PUBLIC_URL,
+        clock=clock.now,
+        oidc_transport=fake_idp.transport,
+    )
+    try:
+        with TestClient(app, base_url=PUBLIC_URL) as client:
+            admin = admin_token(client)
+            org_id = create_org(client, admin)
+            assert configure_idp(client, admin, org_id).status_code == 200
+            pol = client.put(
+                f"/api/organizations/{org_id}/security-policy",
+                headers=auth(admin),
+                json={"adminReauthSeconds": 300},
+            )
+            assert pol.status_code == 200
+
+            # Sign in via OIDC without auth_time and promote to org administrator.
+            no_auth_claims = fake_idp.base_claims("u-org-admin", preferred_username="orgadm")
+            cb, verifier = sso_sign_in(
+                client, fake_idp, "acme", no_auth_claims, scope="write:projects"
+            )
+            assert cb.status_code == 303
+            ex = exchange_code(client, redirect_params(cb)["code"], verifier=verifier)
+            assert ex.status_code == 200
+            sso_tok = ex.json()["access_token"]
+            me = client.get("/api/account", headers=auth(sso_tok)).json()["account"]
+            add_res = client.put(
+                f"/api/organizations/{org_id}/members",
+                headers=auth(admin),
+                json={"username": me["username"], "role": "administrator"},
+            )
+            assert add_res.status_code in (200, 201), add_res.text
+
+            # Unattested session (verified_authenticated_at is None) must be rejected with 401.
+            denied = client.put(
+                f"/api/organizations/{org_id}/security-policy",
+                headers=auth(sso_tok),
+                json={"adminReauthSeconds": 600},
+            )
+            assert denied.status_code == 401
+
+            # OIDC session WITH fresh auth_time must succeed.
+            at_claims = fake_idp.base_claims("u-org-admin", preferred_username="orgadm")
+            at_claims["auth_time"] = clock.now()
+            cb2, verifier2 = sso_sign_in(
+                client, fake_idp, "acme", at_claims, scope="write:projects"
+            )
+            assert cb2.status_code == 303
+            ex2 = exchange_code(client, redirect_params(cb2)["code"], verifier=verifier2)
+            assert ex2.status_code == 200
+            ok = client.put(
+                f"/api/organizations/{org_id}/security-policy",
+                headers=auth(ex2.json()["access_token"]),
+                json={"adminReauthSeconds": 600},
+            )
+            assert ok.status_code == 200
+    finally:
+        app.state.engine.dispose()
+
+
+def test_org_open_group_thumbnail_requires_org_membership_and_private_cache(
+    tmp_path: Path,
+) -> None:
+    from conftest import PUBLIC_URL, _make_app
+    from fastapi.testclient import TestClient
+    from helpers import account, auth, create_org
+
+    app = _make_app(tmp_path / "group-thumb", PUBLIC_URL)
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    try:
+        with TestClient(app, base_url=PUBLIC_URL) as client:
+            admin = account(client, "admin", "Str0ngPass!99", email="admin@example.org")
+            org_id = create_org(client, admin)
+            grp = client.post(
+                "/api/groups",
+                headers=auth(admin),
+                json={"name": "Org Open", "joinPolicy": "open", "organizationId": org_id},
+            )
+            assert grp.status_code == 201
+            group_id = grp.json()["group"]["id"]
+            up = client.put(
+                f"/api/groups/{group_id}/thumbnail",
+                headers={**auth(admin), "Content-Type": "image/png"},
+                content=png_bytes,
+            )
+            assert up.status_code == 204
+
+            # Anonymous request must be denied.
+            anon = client.get(f"/api/groups/{group_id}/thumbnail")
+            assert anon.status_code == 404
+
+            # Non-org outsider must be denied.
+            outsider = account(client, "outsider", "Str0ngPass!99", email="outsider@example.org")
+            out_res = client.get(f"/api/groups/{group_id}/thumbnail", headers=auth(outsider))
+            assert out_res.status_code == 404
+
+            # Non-org request group thumbnail stays member-only (404 to non-members).
+            non_org = client.post(
+                "/api/groups",
+                headers=auth(admin),
+                json={"name": "Personal Request", "joinPolicy": "request"},
+            )
+            assert non_org.status_code == 201
+            non_org_id = non_org.json()["group"]["id"]
+            assert (
+                client.put(
+                    f"/api/groups/{non_org_id}/thumbnail",
+                    headers={**auth(admin), "Content-Type": "image/png"},
+                    content=png_bytes,
+                ).status_code
+                == 204
+            )
+            assert (
+                client.get(
+                    f"/api/groups/{non_org_id}/thumbnail", headers=auth(outsider)
+                ).status_code
+                == 404
+            )
+
+            # Org member can fetch it, with private cache headers.
+            member_tok = account(client, "orgmem", "Str0ngPass!99", email="orgmem@example.org")
+            assert client.put(
+                f"/api/organizations/{org_id}/members",
+                headers=auth(admin),
+                json={"username": "orgmem", "role": "member"},
+            ).status_code in (200, 201)
+            mem_res = client.get(f"/api/groups/{group_id}/thumbnail", headers=auth(member_tok))
+            assert mem_res.status_code == 200
+            assert "private" in mem_res.headers.get("cache-control", "").lower()
+    finally:
+        app.state.engine.dispose()
+
+
+def test_share_password_and_expiry_cleared_on_visibility_change(tmp_path: Path, clock) -> None:
+    import json
+
+    from conftest import PUBLIC_URL, _make_app
+    from fastapi.testclient import TestClient
+    from helpers import account, auth, create_org
+
+    app = _make_app(tmp_path / "share-clear", PUBLIC_URL, clock=clock.now)
+    try:
+        with TestClient(app, base_url=PUBLIC_URL) as client:
+            admin = account(client, "admin", "Str0ngPass!99", email="admin@example.org")
+            org_id = create_org(client, admin)
+            member_tok = account(client, "teammate", "Str0ngPass!99", email="team@example.org")
+            assert client.put(
+                f"/api/organizations/{org_id}/members",
+                headers=auth(admin),
+                json={"username": "teammate", "role": "member"},
+            ).status_code in (200, 201)
+
+            created = client.post(
+                "/api/projects",
+                headers=auth(admin),
+                json={
+                    "filename": "protected.geolibre.json",
+                    "title": "Protected Map",
+                    "visibility": "public",
+                    "organizationId": org_id,
+                    "password": "link-secret-password",
+                    "expiresIn": "24h",
+                    "content": json.dumps({"version": "1.0", "layers": []}),
+                },
+            )
+            assert created.status_code == 201, created.text
+            pid = created.json()["project"]["id"]
+
+            # Demote to organization visibility and verify share password/expiry are cleared.
+            patched = client.patch(
+                f"/api/projects/{pid}",
+                headers=auth(admin),
+                json={"visibility": "organization"},
+            )
+            assert patched.status_code == 200, patched.text
+
+            from geolibre_server_api.project_models import Project
+
+            with app.state.session_factory() as db:
+                row = db.get(Project, pid)
+                assert row is not None
+                assert row.share_password_hash is None
+                assert row.share_expires_at is None
+                assert row.share_role == "edit"
+
+            # An org member must be able to read the organization project without 401/410.
+            read = client.get(f"/api/projects/{pid}", headers=auth(member_tok))
+            assert read.status_code == 200, read.text
+    finally:
+        app.state.engine.dispose()
+
+
+def test_broker_rate_limiter_masks_ipv6_and_bounds_keys() -> None:
+    import ipaddress
+
+    from geolibre_server_api.broker import _MinuteRateLimiter
+    from geolibre_server_api.limits import client_rate_limit_key
+
+    k1 = f"ip:{client_rate_limit_key(ipaddress.ip_address('2001:db8:abcd:1::1'))}:cred"
+    k2 = f"ip:{client_rate_limit_key(ipaddress.ip_address('2001:db8:abcd:1::ffff'))}:cred"
+    assert k1 == k2
+
+    limiter = _MinuteRateLimiter(max_keys=64)
+    for idx in range(64):
+        allowed, _ = limiter.allow(f"ip:192.0.2.{idx}:cred", 5, 1000)
+        assert allowed is True
+    # 65th distinct live key must fail closed rather than evicting live windows.
+    allowed_overflow, retry = limiter.allow("ip:192.0.2.99:cred", 5, 1000)
+    assert allowed_overflow is False
+    assert retry > 0
+    assert sum(len(keys) for keys in limiter._hits.values()) == 64
+    assert limiter._total_keys == 64
+
+
+def test_mfa_invalid_totp_skips_backup_code_scrypt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock
+) -> None:
+    import json
+
+    from conftest import OAUTH_CLIENTS, PUBLIC_URL, _make_app
+    from fastapi.testclient import TestClient
+    from geolibre_server_api import account_lifecycle as lifecycle
+    from helpers import admin_token, auth
+
+    monkeypatch.setenv("GEOLIBRE_OAUTH_CLIENTS", json.dumps(OAUTH_CLIENTS))
+    app = _make_app(tmp_path / "mfa-scrypt", PUBLIC_URL, clock=clock.now)
+    try:
+        with TestClient(app, base_url=PUBLIC_URL) as client:
+            admin = admin_token(client)
+            enroll = client.post("/api/account/mfa/totp/enroll", headers=auth(admin))
+            assert enroll.status_code == 201
+            secret = enroll.json()["secret"]
+            totp_ok = lifecycle.totp_code(secret, clock.now())
+            conf = client.post(
+                "/api/account/mfa/totp/confirm",
+                headers=auth(admin),
+                json={"code": totp_ok},
+            )
+            assert conf.status_code == 200
+
+            calls = 0
+            real_matches = lifecycle._matches_backup_code
+
+            def _counting_matches(code: str, stored: str) -> bool:
+                nonlocal calls
+                calls += 1
+                return real_matches(code, stored)
+
+            monkeypatch.setattr(lifecycle, "_matches_backup_code", _counting_matches)
+            with app.state.session_factory() as db:
+                account_id = client.get("/api/account", headers=auth(admin)).json()["account"]["id"]
+                wrong_totp = "000000" if totp_ok != "000000" else "999999"
+                ok, err = lifecycle.verify_account_mfa(db, account_id, wrong_totp, clock.now())
+                assert ok is False
+                assert err == "invalid_mfa_code"
+            assert calls == 0
+    finally:
+        app.state.engine.dispose()

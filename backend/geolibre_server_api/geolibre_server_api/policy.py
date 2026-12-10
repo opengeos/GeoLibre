@@ -102,7 +102,10 @@ def require_organization_admin(
     max_age = org_policy.admin_reauth_seconds
     if mutation and max_age:
         now_ts = request.app.state.clock()
-        if now_ts - principal.authenticated_at > max_age:
+        if (
+            principal.verified_authenticated_at is None
+            or now_ts - principal.verified_authenticated_at > max_age
+        ):
             raise HTTPException(
                 401,
                 "reauthentication_required",

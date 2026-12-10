@@ -123,6 +123,9 @@ def demote_disallowed_public_projects(
         if role == "administrator" or (policy == "publishers" and role == "publisher"):
             continue
         project.visibility = "organization"
+        project.share_password_hash = None
+        project.share_expires_at = None
+        project.share_role = "edit"
         project.updated_at = now()
         log_project_activity(
             session,

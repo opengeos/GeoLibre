@@ -2413,12 +2413,22 @@ def create_app(
     ):
         account = principal.account if principal is not None else None
         group = require_group(session, group_id)
-        confined = group.join_policy != "open"
-        if confined and (
-            account is None or group_membership(session, group_id, account.id) is None
-        ):
-            raise HTTPException(404, "thumbnail not found")
+        confined = group.join_policy != "open" or group.organization_id is not None
         if confined:
+            if account is None:
+                raise HTTPException(404, "thumbnail not found")
+            if group_membership(session, group_id, account.id) is None:
+                org_role = (
+                    organization_role(session, group.organization_id, account.id)
+                    if group.organization_id is not None
+                    else None
+                )
+                allowed = group.organization_id is not None and (
+                    org_role == "administrator"
+                    or (group.join_policy in {"open", "request"} and org_role is not None)
+                )
+                if not allowed:
+                    raise HTTPException(404, "thumbnail not found")
             # A confined group's thumbnail is member-only data, like a private
             # project's: reading it needs the read scope.
             assert principal is not None
@@ -2848,6 +2858,10 @@ def create_app(
                 # Raising to public is a publication; reducing exposure is not.
                 ensure_scope(principal, "share:public")
             project.visibility = updates["visibility"]
+            if updates["visibility"] not in {"public", "unlisted"}:
+                project.share_password_hash = None
+                project.share_expires_at = None
+                project.share_role = "edit"
         if "organization_id" in updates and updates["organization_id"] != project.organization_id:
             # The organization owns its projects: only its administrator may move
             # one out, so a creator cannot take team work (or dodge the public

@@ -116,7 +116,9 @@ def _is_missing(value: Any) -> bool:
 
 
 _FORBIDDEN_FILE_TABLE_FUNCTIONS = re.compile(
-    r"\b(?:read_parquet|read_csv|read_json|read_avro|read_arrow|parquet_scan|csv_scan)\s*\(",
+    r"\b(?:read_parquet|read_csv|read_json|read_ndjson|read_avro|read_arrow|"
+    r"parquet_scan|parquet_metadata|csv_scan|st_read|st_read_meta|"
+    r"iceberg_scan|iceberg_metadata|iceberg_snapshots|sniff_csv|glob)\s*\(",
     re.IGNORECASE,
 )
 _ALLOWED_LEADING_KEYWORDS = frozenset({"SELECT", "WITH", "VALUES", "EXPLAIN"})
@@ -262,7 +264,6 @@ _CLAUSE_END_KEYWORDS = frozenset(
         "EXCEPT",
         "WINDOW",
         "QUALIFY",
-        "SET",
         "VALUES",
         "SELECT",
         "WITH",
@@ -291,8 +292,12 @@ def _has_string_table_reference(stripped_sql: str) -> bool:
     # so function-argument FROM syntax such as TRIM(' ' FROM ' abc ') or
     # EXTRACT(YEAR FROM '2020-01-01'::date) is not mistaken for a FROM clause.
     query_depths: set[int] = {0}
-    for tok in tokens:
+    prev_tok = ""
+    prev_upper = ""
+    n_tokens = len(tokens)
+    for idx, tok in enumerate(tokens):
         upper = tok.upper()
+        next_tok = tokens[idx + 1] if idx + 1 < n_tokens else ""
         if tok == "(":
             if from_depths.get(depth) == "after_table":
                 fn_name = last_table_tok.get(depth, "").upper()
@@ -308,40 +313,66 @@ def _has_string_table_reference(stripped_sql: str) -> bool:
                 # follows, _CLAUSE_END_KEYWORDS clears this inner depth while
                 # keeping the outer FROM depth active.
                 from_depths[depth] = "expect"
+            prev_tok, prev_upper = tok, upper
             continue
         if tok == ")":
             from_depths.pop(depth, None)
             last_table_tok.pop(depth, None)
             query_depths.discard(depth)
             depth = max(0, depth - 1)
+            prev_tok, prev_upper = tok, upper
             continue
         if upper == "SELECT":
             query_depths.add(depth)
         if upper == "JOIN" or (upper == "FROM" and depth in query_depths):
             from_depths[depth] = "expect"
+            prev_tok, prev_upper = tok, upper
+            continue
+        if upper == "TABLE" and prev_upper in {
+            "",
+            "(",
+            "UNION",
+            "INTERSECT",
+            "EXCEPT",
+            "ALL",
+            "DISTINCT",
+        }:
+            from_depths[depth] = "expect"
+            prev_tok, prev_upper = tok, upper
             continue
         if depth not in from_depths:
+            prev_tok, prev_upper = tok, upper
             continue
         if tok == ",":
             from_depths[depth] = "expect"
+            prev_tok, prev_upper = tok, upper
             continue
         if tok == ".":
             if from_depths[depth] == "after_table":
                 from_depths[depth] = "expect"
+            prev_tok, prev_upper = tok, upper
             continue
-        if upper in _CLAUSE_END_KEYWORDS:
+        if (
+            upper in _CLAUSE_END_KEYWORDS
+            and prev_tok != "."
+            and prev_upper != "AS"
+            and next_tok != ","
+        ):
             from_depths.pop(depth, None)
             last_table_tok.pop(depth, None)
+            prev_tok, prev_upper = tok, upper
             continue
         if tok in {"''", '"/"'} and from_depths[depth] == "expect":
             return True
         if upper in {"ONLY", "LATERAL"} and from_depths[depth] == "expect":
+            prev_tok, prev_upper = tok, upper
             continue
         if from_depths[depth] == "expect":
             from_depths[depth] = "after_table"
             last_table_tok[depth] = tok
         else:
             from_depths[depth] = "rest"
+        prev_tok, prev_upper = tok, upper
     return False
 
 

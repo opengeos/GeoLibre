@@ -41,6 +41,7 @@ from geolibre_server_api.auth import (
 )
 from geolibre_server_api.broker_models import BrokerCredential
 from geolibre_server_api.egress import GuardedTransport, _internal
+from geolibre_server_api.limits import client_rate_limit_key
 from geolibre_server_api.proxy_identity import client_ip
 
 _in_broker_outbound: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -578,26 +579,78 @@ class _MinuteRateLimiter:
     the strict cross-worker spending boundary.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, max_keys: int = 4096, max_keys_per_scope: int = 256) -> None:
         self._lock = threading.Lock()
-        self._hits: dict[str, list[int]] = {}
-        self._last_cleanup = 0
+        self._hits: dict[str, dict[str, list[int]]] = {}
+        self._total_keys = 0
+        self._max_keys = max(1, max_keys)
+        self._max_keys_per_scope = max(1, min(max_keys_per_scope, self._max_keys))
+        self._last_cleanup = -1
+        self._last_scope_cleanup: dict[str, int] = {}
 
-    def allow(self, bucket_key: str, limit: int, now_epoch: int) -> tuple[bool, int]:
+    def _prune_stale_locked(self, cutoff: int, scope: str | None = None) -> None:
+        scopes = [scope] if scope is not None else list(self._hits.keys())
+        for scope_key in scopes:
+            buckets = self._hits.get(scope_key)
+            if not buckets:
+                continue
+            stale = [k for k, v in buckets.items() if not v or max(v) <= cutoff]
+            for k in stale:
+                del buckets[k]
+                self._total_keys -= 1
+            if not buckets:
+                del self._hits[scope_key]
+                self._last_scope_cleanup.pop(scope_key, None)
+
+    def allow(
+        self, bucket_key: str, limit: int, now_epoch: int, *, scope: str | None = None
+    ) -> tuple[bool, int]:
         cutoff = now_epoch - 60
+        scope_key = scope if scope is not None else "__default__"
+        scope_cap = self._max_keys_per_scope if scope is not None else self._max_keys
         with self._lock:
-            if len(self._hits) > 2048 and now_epoch - self._last_cleanup >= 30:
+            buckets = self._hits.get(scope_key)
+            is_new = buckets is None or bucket_key not in buckets
+            # Because timestamps are integer seconds, nothing can expire within
+            # the same epoch second; gating prunes on now_epoch > last_cleanup
+            # avoids repeated O(n) scans when a burst hits a full live table.
+            if (
+                is_new
+                and buckets is not None
+                and len(buckets) >= scope_cap
+                and now_epoch > self._last_scope_cleanup.get(scope_key, -1)
+            ):
+                self._last_scope_cleanup[scope_key] = now_epoch
+                self._prune_stale_locked(cutoff, scope=scope_key)
+                buckets = self._hits.get(scope_key)
+            if (
+                is_new and self._total_keys >= self._max_keys and now_epoch > self._last_cleanup
+            ) or (self._total_keys > 2048 and now_epoch - self._last_cleanup >= 30):
                 self._last_cleanup = now_epoch
-                stale_keys = [k for k, v in self._hits.items() if not v or max(v) <= cutoff]
-                for stale in stale_keys:
-                    del self._hits[stale]
-            recent = [stamp for stamp in self._hits.get(bucket_key, []) if stamp > cutoff]
+                self._prune_stale_locked(cutoff)
+                buckets = self._hits.get(scope_key)
+                is_new = buckets is None or bucket_key not in buckets
+            if is_new and (
+                (buckets is not None and len(buckets) >= scope_cap)
+                or self._total_keys >= self._max_keys
+            ):
+                # Fail closed per scope (or globally at total memory cap)
+                # instead of evicting live rate-limit windows.
+                return False, 60
+            if buckets is None:
+                buckets = {}
+                self._hits[scope_key] = buckets
+            recent = [stamp for stamp in buckets.get(bucket_key, []) if stamp > cutoff]
             if len(recent) >= limit:
-                self._hits[bucket_key] = recent
+                if is_new:
+                    self._total_keys += 1
+                buckets[bucket_key] = recent
                 retry_after = max(1, 60 - (now_epoch - min(recent)))
                 return False, retry_after
             recent.append(now_epoch)
-            self._hits[bucket_key] = recent
+            if is_new:
+                self._total_keys += 1
+            buckets[bucket_key] = recent
             return True, 0
 
 
@@ -766,7 +819,8 @@ def _atomic_consume_monthly_quota(
 def build_broker_router(base_url: str) -> APIRouter:
     """Create the FastAPI router for credential broker management and proxying."""
     router = APIRouter()
-    minute_limiter = _MinuteRateLimiter()
+    ip_minute_limiter = _MinuteRateLimiter(max_keys=4096, max_keys_per_scope=256)
+    cred_minute_limiter = _MinuteRateLimiter(max_keys=4096)
 
     @router.get("/api/broker/credentials")
     def list_broker_credentials(
@@ -1099,8 +1153,11 @@ def build_broker_router(base_url: str) -> APIRouter:
                     if row.rate_limit_per_minute >= 4
                     else row.rate_limit_per_minute
                 )
-                ip_allowed, ip_retry = minute_limiter.allow(
-                    f"ip:{peer_ip}:{row.id}", per_ip_limit, now_epoch
+                ip_allowed, ip_retry = ip_minute_limiter.allow(
+                    f"ip:{client_rate_limit_key(peer_ip)}:{row.id}",
+                    per_ip_limit,
+                    now_epoch,
+                    scope=f"cred-ip:{row.id}",
                 )
                 if not ip_allowed:
                     return _broker_error(
@@ -1112,8 +1169,10 @@ def build_broker_router(base_url: str) -> APIRouter:
                         code="rate_limited",
                     )
 
-            allowed_rate, retry_after = minute_limiter.allow(
-                f"cred:{row.id}", row.rate_limit_per_minute, now_epoch
+            allowed_rate, retry_after = cred_minute_limiter.allow(
+                f"cred:{row.id}",
+                row.rate_limit_per_minute,
+                now_epoch,
             )
             if not allowed_rate:
                 return _broker_error(
