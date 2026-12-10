@@ -492,9 +492,9 @@ export function createRelay(options: RelayOptions = {}): {
 
     if (message.type === "join") {
       if (peer.participant || peer.joining) return;
-      // Consistent with the upgrade capacity gate: every connected peer in
-      // `session.peers` (joined, joining, or unjoined) holds one slot. Exclude
-      // `peer` itself because it was added to `session.peers` on upgrade.
+      // Defense in depth alongside the upgrade capacity gate: every connected
+      // peer in `session.peers` (joined, joining, or unjoined) holds one slot.
+      // Exclude `peer` itself because it was added to `session.peers` on upgrade.
       const otherPeers = session.peers.has(peer) ? session.peers.size - 1 : session.peers.size;
       const peerCap = engine.checkPeerCapacity(otherPeers);
       if (!peerCap.ok) {
@@ -737,11 +737,12 @@ export function createRelay(options: RelayOptions = {}): {
     }
 
     if (message.type === "mint-invite") {
-      const inviteError = engine.authorizeMintInvite(participant, store.getInvites(id));
+      const inviteError = engine.authorizeMintInvite(participant, () => store.getInvites(id));
       if (inviteError) {
         send(peer, inviteError);
         return;
       }
+      store.pruneInactiveInvites(id);
       const invite = createCollabInvite(message, Date.now(), () => randomUUID());
       store.saveInvite(id, invite);
       for (const p of session.peers) {

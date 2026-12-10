@@ -74,9 +74,12 @@ def test_combined_sidecar_location_has_single_default_type_when_disabled():
     end_idx = nginx_conf.index("location = /jupyterlite {", start_idx)
     sidecar_block = nginx_conf[start_idx:end_idx]
 
+    include_directive = "include /etc/nginx/geolibre-sidecar-off.conf;"
+    assert include_directive in sidecar_block
+
     _, off, start = sp.generate_snippets({"version": 1}, disabled=True)
     assert start is False
-    combined = sidecar_block.replace("include /etc/nginx/geolibre-sidecar-off.conf;", off)
+    combined = sidecar_block.replace(include_directive, off)
     assert combined.count("default_type") == 1
     assert "default_type application/json;" in combined
-    assert "return 403" in combined
+    assert "Sidecar disabled by deployment policy" in combined

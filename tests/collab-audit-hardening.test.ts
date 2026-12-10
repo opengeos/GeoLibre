@@ -245,7 +245,15 @@ describe("Collab CRDT, AI proxy search, and Embed hardening", () => {
     assert.equal(engine.authorizeMintInvite({ role: "host" }, MAX_INVITES_PER_SESSION - 1), null);
     const inviteFull = engine.authorizeMintInvite({ role: "host" }, MAX_INVITES_PER_SESSION);
     assert.equal(inviteFull?.code, "forbidden");
-    assert.equal(engine.authorizeMintInvite({ role: "guest" }, 0)?.code, "forbidden");
+    let guestInviteReads = 0;
+    assert.equal(
+      engine.authorizeMintInvite({ role: "guest" }, () => {
+        guestInviteReads += 1;
+        return [];
+      })?.code,
+      "forbidden",
+    );
+    assert.equal(guestInviteReads, 0, "non-hosts must be rejected before reading stored invites");
 
     // Revoked and exhausted invites do not count toward MAX_INVITES_PER_SESSION.
     const smallInviteEngine = new SessionEngine({ maxInvitesPerSession: 2 });
@@ -272,6 +280,14 @@ describe("Collab CRDT, AI proxy search, and Embed hardening", () => {
     assert.equal(engine.canAcceptPendingFrame(0, 0, MAX_PENDING_FRAME_BYTES, 64), true);
     assert.equal(engine.canAcceptPendingFrame(0, 1, MAX_PENDING_FRAME_BYTES, 64), false);
     assert.equal(engine.canAcceptPendingFrame(64, 0, 10, 64), false);
+
+    // Raising maxSnapshotBytes above 16 MiB scales default maxPendingFrameBytes so
+    // at least one valid snapshot frame can be queued.
+    const largeSnapshotEngine = new SessionEngine({ maxSnapshotBytes: 20_000_000 });
+    assert.equal(
+      largeSnapshotEngine.canAcceptPendingFrame(0, 0, 17 * 1024 * 1024, 64),
+      true,
+    );
   });
 
   it("SessionEngine ignores CLOSING sockets for capacity/reclaim and expires legacy null-attachment sockets", () => {

@@ -132,7 +132,7 @@ describe("collab-node relay hardening", () => {
   });
 
   it("rejects oversized pre-join frames and enforces peer, invite, and pending-byte caps", async () => {
-    const { http } = await start({
+    const { http, relay } = await start({
       maxPreJoinFrameBytes: 256,
       maxPeersPerSession: 2,
       maxInvitesPerSession: 2,
@@ -224,6 +224,8 @@ describe("collab-node relay hardening", () => {
     host.send(JSON.stringify({ type: "revoke-invite", token: firstToken }));
     const replacement = await revokedAndMinted;
     assert.equal(replacement.type, "invite-created");
+    // Revoked row was pruned when the replacement invite was minted.
+    assert.equal(relay.store.getInvites(sessionId).length, 2);
 
     // Second peer fills maxPeersPerSession (2); third upgrade gets rejected with HTTP 503.
     const guest = await connect();

@@ -1456,4 +1456,23 @@ describe("tiles singleflight request coalescing", () => {
     }
     assert.equal(inFlightCoalesceBytes(), 0);
   });
+
+  it("reports budget-full when both maxBytes and budgetBytes are crossed simultaneously", async () => {
+    const reasons: string[] = [];
+    // Chunk of 30 bytes exceeds both maxBytes (16) and budgetBytes (24).
+    const res = await coalesceStreamedResponse(
+      "test:both-limits",
+      async () => new Response("012345678901234567890123456789", { status: 200 }),
+      {
+        maxBytes: 16,
+        budgetBytes: 24,
+        onBypass: (_response, reason) => {
+          reasons.push(reason);
+        },
+      },
+    );
+    assert.equal(await res.text(), "012345678901234567890123456789");
+    assert.deepEqual(reasons, ["budget-full"]);
+    assert.equal(inFlightCoalesceBytes(), 0);
+  });
 });

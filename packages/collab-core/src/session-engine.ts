@@ -80,7 +80,9 @@ export class SessionEngine {
     this.maxSnapshotBytes = config.maxSnapshotBytes ?? MAX_SNAPSHOT_BYTES;
     this.preJoinTimeoutMs = config.preJoinTimeoutMs ?? PRE_JOIN_TIMEOUT_MS;
     this.maxPreJoinFrameBytes = config.maxPreJoinFrameBytes ?? MAX_PRE_JOIN_FRAME_BYTES;
-    this.maxPendingFrameBytes = config.maxPendingFrameBytes ?? MAX_PENDING_FRAME_BYTES;
+    this.maxPendingFrameBytes =
+      config.maxPendingFrameBytes ??
+      Math.max(MAX_PENDING_FRAME_BYTES, this.maxSnapshotBytes + MAX_FRAME_OVERHEAD_BYTES);
     this.maxPeersPerSession = config.maxPeersPerSession ?? MAX_PEERS_PER_SESSION;
     this.maxInvitesPerSession = config.maxInvitesPerSession ?? MAX_INVITES_PER_SESSION;
   }
@@ -145,14 +147,18 @@ export class SessionEngine {
 
   authorizeMintInvite(
     participant: Pick<SessionParticipant, "role">,
-    existingInvites: number | Iterable<ActiveInviteLike>,
+    existingInvites:
+      | number
+      | Iterable<ActiveInviteLike>
+      | (() => number | Iterable<ActiveInviteLike>),
   ): ErrorMessage | null {
+    // Check host authorization before reading stored invites so non-hosts do no DB work.
     const forbidden = authorizeHostAction(participant, "session invites");
     if (forbidden) {
       return { type: "error", code: "forbidden", message: forbidden };
     }
-    const activeCount =
-      typeof existingInvites === "number" ? existingInvites : countActiveInvites(existingInvites);
+    const resolved = typeof existingInvites === "function" ? existingInvites() : existingInvites;
+    const activeCount = typeof resolved === "number" ? resolved : countActiveInvites(resolved);
     const capacity = this.checkInviteCapacity(activeCount);
     return capacity.ok ? null : capacity.error;
   }

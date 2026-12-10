@@ -569,6 +569,13 @@ export class CollabSession extends DurableObject<Env> {
     return true;
   }
 
+  private pruneInactiveInvites(): void {
+    this.ensureTables();
+    this.ctx.storage.sql.exec(
+      "DELETE FROM collab_invites WHERE revoked = 1 OR (max_uses IS NOT NULL AND use_count >= max_uses)",
+    );
+  }
+
   /**
    * Read a whole-project snapshot stored before op-level sync, reassembled
    * from its chunks. Only `relayDocument` reads it, to migrate the session into
@@ -1552,11 +1559,12 @@ export class CollabSession extends DurableObject<Env> {
     attachment: SocketAttachment,
     message: Extract<ClientMessage, { type: "mint-invite" }>,
   ): void {
-    const error = this.sessionEngine().authorizeMintInvite(attachment, this.readInvites());
+    const error = this.sessionEngine().authorizeMintInvite(attachment, () => this.readInvites());
     if (error) {
       this.send(ws, error);
       return;
     }
+    this.pruneInactiveInvites();
     const invite = createCollabInvite(message, Date.now(), () => crypto.randomUUID());
     this.writeInvite(invite);
     this.broadcastHostOnly({ type: "invite-created", invite });

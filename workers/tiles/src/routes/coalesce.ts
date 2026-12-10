@@ -333,11 +333,14 @@ export async function coalesceStreamedResponse(
       const declaredLength = Number(response.headers.get("content-length"));
       if (Number.isFinite(declaredLength) && declaredLength >= 0) {
         const exceedsMax = declaredLength > maxBytes;
-        const budgetFull = !exceedsMax && !tryReserveDelta(declaredLength);
-        if (exceedsMax || budgetFull) {
+        const exceedsBudget =
+          declaredLength > reserved &&
+          inFlightReservedBytes + (declaredLength - reserved) > budgetBytes;
+        if (exceedsMax || exceedsBudget) {
           leaderDirectResponse = response;
-          return { kind: "bypass", reason: budgetFull ? "budget-full" : "max-bytes" };
+          return { kind: "bypass", reason: exceedsBudget ? "budget-full" : "max-bytes" };
         }
+        tryReserveDelta(declaredLength);
       }
 
       const reader = response.body.getReader();
@@ -349,8 +352,9 @@ export async function coalesceStreamedResponse(
           if (done) break;
           total += value.byteLength;
           const exceedsMax = total > maxBytes;
-          const budgetFull = !exceedsMax && !tryReserveDelta(total);
-          if (exceedsMax || budgetFull) {
+          const exceedsBudget =
+            total > reserved && inFlightReservedBytes + (total - reserved) > budgetBytes;
+          if (exceedsMax || exceedsBudget) {
             chunks.push(value);
             // Keep the full retained prefix charged to the isolate budget until
             // the leader's consumer drains or cancels the returned stream.
@@ -368,8 +372,9 @@ export async function coalesceStreamedResponse(
                 headers: response.headers,
               },
             );
-            return { kind: "bypass", reason: budgetFull ? "budget-full" : "max-bytes" };
+            return { kind: "bypass", reason: exceedsBudget ? "budget-full" : "max-bytes" };
           }
+          tryReserveDelta(total);
           chunks.push(value);
         }
       } catch (err) {
