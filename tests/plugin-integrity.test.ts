@@ -82,37 +82,78 @@ describe("plugin bundle integrity pinning", () => {
     assert.notEqual(withAssistant, withDefaultActive);
   });
 
-  it("verifies and upgrades legacy v1 pins and matches both v1 and v2 registry hashes", async () => {
+  it("auto-upgrades safe legacy v1 pins to v2 and holds back unreviewed v2 manifest fields", async () => {
     const url = "https://plugins.example.com/legacy/plugin.json";
-    const bundle = {
+    const safeBundle = {
       entrySource: "export const plugin = {}",
       styleSource: ".x{}",
-      manifest: { id: "legacy-plugin", assistant: { description: "helper" } },
+      manifest: { id: "legacy-plugin" },
     };
-    const legacyHash = await computeLegacyPluginBundleHash(bundle);
-    const v2Hash = await computePluginBundleHash(bundle);
+    const legacyHash = await computeLegacyPluginBundleHash(safeBundle);
+    const v2Hash = await computePluginBundleHash(safeBundle);
     assert.match(legacyHash, /^[0-9a-f]{64}$/);
     assert.match(v2Hash, /^v2:[0-9a-f]{64}$/);
 
-    assert.equal(await matchesPluginBundleHash(bundle, legacyHash), true);
-    assert.equal(await matchesPluginBundleHash(bundle, v2Hash), true);
+    assert.equal(await matchesPluginBundleHash(safeBundle, legacyHash), true);
+    assert.equal(await matchesPluginBundleHash(safeBundle, v2Hash), true);
 
-    pinPluginBundle(url, legacyHash, "1.0.0");
-    const verdict = await verifyPluginBundleIntegrity(url, bundle, "1.0.0");
+    // Safe v1 pin (no assistant or activeByDefault, matching id) upgrades in place to v2.
+    pinPluginBundle(url, legacyHash, "1.0.0", "legacy-plugin");
+    const verdict = await verifyPluginBundleIntegrity(url, safeBundle, "1.0.0");
     assert.equal(verdict.status, "unchanged");
-    // Pin is upgraded in place to v2 so future manifest field changes are detected.
     assert.equal(getPluginBundlePin(url), v2Hash);
 
     // Changing assistant metadata now triggers a mismatch against the upgraded v2 pin.
-    const changed = await verifyPluginBundleIntegrity(
+    const changedAfterUpgrade = await verifyPluginBundleIntegrity(
       url,
       {
-        ...bundle,
+        ...safeBundle,
         manifest: { id: "legacy-plugin", assistant: { description: "tampered" } },
       },
       "1.0.0",
     );
-    assert.equal(changed.status, "changed");
+    assert.equal(changedAfterUpgrade.status, "changed");
+
+    // Legacy v1 pin whose manifest introduces unreviewed assistant text is NOT silently upgraded.
+    const assistantUrl = "https://plugins.example.com/legacy-assistant/plugin.json";
+    const assistantBundle = {
+      entrySource: "export const plugin = {}",
+      styleSource: ".x{}",
+      manifest: { id: "legacy-plugin", assistant: { description: "unreviewed prompt" } },
+    };
+    pinPluginBundle(assistantUrl, legacyHash, "1.0.0", "legacy-plugin");
+    const assistantVerdict = await verifyPluginBundleIntegrity(
+      assistantUrl,
+      assistantBundle,
+      "1.0.0",
+    );
+    assert.equal(assistantVerdict.status, "changed");
+    assert.equal(getPluginBundlePin(assistantUrl), legacyHash);
+
+    // Legacy v1 pin whose manifest introduces activeByDefault: true is NOT silently upgraded.
+    const defaultActiveUrl = "https://plugins.example.com/legacy-default/plugin.json";
+    pinPluginBundle(defaultActiveUrl, legacyHash, "1.0.0", "legacy-plugin");
+    const defaultActiveVerdict = await verifyPluginBundleIntegrity(
+      defaultActiveUrl,
+      {
+        ...safeBundle,
+        manifest: { id: "legacy-plugin", activeByDefault: true },
+      },
+      "1.0.0",
+    );
+    assert.equal(defaultActiveVerdict.status, "changed");
+    assert.equal(getPluginBundlePin(defaultActiveUrl), legacyHash);
+
+    // Legacy v1 pin with a recorded pluginId rejects a mismatched manifest id.
+    const mismatchedIdUrl = "https://plugins.example.com/legacy-id/plugin.json";
+    pinPluginBundle(mismatchedIdUrl, legacyHash, "1.0.0", "expected-id");
+    const idVerdict = await verifyPluginBundleIntegrity(
+      mismatchedIdUrl,
+      { ...safeBundle, manifest: { id: "spoofed-id" } },
+      "1.0.0",
+    );
+    assert.equal(idVerdict.status, "changed");
+    assert.equal(getPluginBundlePin(mismatchedIdUrl), legacyHash);
   });
 
   it("pins on first use, passes when unchanged, blocks when changed", async () => {

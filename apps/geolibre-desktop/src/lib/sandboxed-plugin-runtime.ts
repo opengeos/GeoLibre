@@ -629,7 +629,7 @@ export interface SandboxedPluginHostOptions {
   readonly activationTimeoutMs?: number;
 }
 
-const DEFAULT_ACTIVATION_TIMEOUT_MS = 15_000;
+const DEFAULT_ACTIVATION_TIMEOUT_MS = 60_000;
 
 /**
  * Host controller for one capability-sandboxed external plugin instance.

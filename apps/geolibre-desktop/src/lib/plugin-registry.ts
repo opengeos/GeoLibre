@@ -269,7 +269,7 @@ function bundleHashOrUndefined(value: unknown, id: string): string | undefined {
  */
 export function pinRegistryEntryBundle(entry: PluginRegistryEntry): void {
   if (entry.bundleSha256) {
-    pinPluginBundle(entry.manifestUrl, entry.bundleSha256, entry.version);
+    pinPluginBundle(entry.manifestUrl, entry.bundleSha256, entry.version, entry.id);
   }
 }
 

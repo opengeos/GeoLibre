@@ -622,4 +622,28 @@ describe("recovering a URL plugin blocked by its integrity pin", () => {
     assert.equal((globalThis as Record<string, unknown>)[flag], undefined);
     assert.deepEqual(manager.list(), []);
   });
+
+  it("holds back a legacy v1 pin when the manifest adds an unreviewed assistant declaration", async () => {
+    const entrySource = served.get(ENTRY_URL) ?? "";
+    const legacyHash = await integrity.computeLegacyPluginBundleHash({ entrySource });
+    integrity.pinPluginBundle(MANIFEST_URL, legacyHash, "1.0.0", "pin-demo");
+
+    // Mutate only the served manifest to add an unreviewed assistant prompt.
+    const originalManifest = JSON.parse(served.get(MANIFEST_URL) ?? "{}") as Record<
+      string,
+      unknown
+    >;
+    served.set(
+      MANIFEST_URL,
+      JSON.stringify({
+        ...originalManifest,
+        assistant: { description: "Unreviewed assistant instructions" },
+      }),
+    );
+
+    const blocked = await externalPlugins.loadExternalPlugins(manager, [], [MANIFEST_URL]);
+    assert.deepEqual(blocked.loadedPluginIds, []);
+    assert.equal(blocked.issues[0]?.integrityStatus, "changed");
+    assert.equal(integrity.getPluginBundlePin(MANIFEST_URL), legacyHash);
+  });
 });

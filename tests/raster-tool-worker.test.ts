@@ -6,6 +6,7 @@ import { afterEach, describe, it } from "node:test";
 import type { Feature, FeatureCollection } from "geojson";
 import {
   runRasterToolClientAsync,
+  writeRasterBands,
   type ClientToolProgress,
   type RasterData,
 } from "../packages/processing/src/raster-client";
@@ -15,7 +16,10 @@ import {
   type RasterToolWorkerMessage,
   type RasterToolWorkerRequest,
 } from "../packages/processing/src/raster-tool-protocol";
-import { runRasterToolInBackground } from "../packages/processing/src/raster-tool-runner";
+import {
+  runRasterToolFromBytesInBackground,
+  runRasterToolInBackground,
+} from "../packages/processing/src/raster-tool-runner";
 
 const originalWorker = globalThis.Worker;
 
@@ -348,5 +352,44 @@ describe("runRasterToolInBackground", () => {
       (error: Error) => error.name === "AbortError",
     );
     assert.equal(HangingWorker.spawned, 0);
+  });
+
+  it("forwards stripRows through the worker protocol and transfers primaryBytes", async () => {
+    globalThis.Worker = LoopbackWorker as unknown as typeof Worker;
+    LoopbackWorker.instances = [];
+
+    const inputDem = dem();
+    const tiffBytes = writeRasterBands(inputDem);
+    const direct = await runRasterToolClientAsync("hillshade", { raster: inputDem }, {});
+    const progress: ClientToolProgress[] = [];
+
+    const fromWorker = await runRasterToolFromBytesInBackground(
+      "hillshade",
+      tiffBytes,
+      {},
+      {
+        stripRows: 5,
+        onProgress: (step) => progress.push(step),
+      },
+    );
+
+    assert.equal(fromWorker.kind, "raster");
+    assert.equal(direct.kind, "raster");
+    assert.deepEqual(
+      progress,
+      [
+        { stage: "strips", done: 5, total: 18 },
+        { stage: "strips", done: 10, total: 18 },
+        { stage: "strips", done: 15, total: 18 },
+        { stage: "strips", done: 18, total: 18 },
+      ],
+      "worker must honor custom stripRows instead of defaulting to 256",
+    );
+    assert.deepEqual(fromWorker.raster.bands[0], direct.raster.bands[0]);
+    assert.equal(
+      tiffBytes.byteLength,
+      0,
+      "primaryBytes ArrayBuffer is transferred (detached) to the worker",
+    );
   });
 });

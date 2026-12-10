@@ -146,11 +146,15 @@ export interface ViewshedResult {
 /**
  * Compute which cells of a DEM are visible from an observer.
  *
- * Casts rays from the observer to every cell on the four perimeter edges of
- * the DEM (R2-style perimeter ray casting, O(n²) in grid side length),
- * tracking the greatest slope seen so far along each ray. A cell is visible
- * when its own slope from the observer strictly exceeds the running horizon
- * slope along the ray.
+ * Uses an O(n²) R2-style perimeter ray-casting horizon algorithm: casts a ray
+ * from the observer to every cell along all four outer edges of the DEM and
+ * maintains a running maximum horizon slope along each ray. A cell along a ray
+ * is marked visible when its slope from the observer strictly exceeds the
+ * running maximum slope seen so far on that ray (so a cell exactly grazing the
+ * horizon line is hidden). Because interior cells are evaluated along their
+ * enclosing perimeter ray rather than an independent O(n³) per-target ray,
+ * diagonal grazing edges can differ slightly from an R3 per-target march while
+ * keeping full interior grid coverage in O(n²) time.
  *
  * The grid is treated as uniform in latitude, while its rows come from tiles
  * uniform in Web Mercator Y. The crop compensates when locating the window

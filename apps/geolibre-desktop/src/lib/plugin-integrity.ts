@@ -139,6 +139,25 @@ interface PinRecord {
   hash: string;
   /** Manifest version at the time of pinning; absent on pins written before versions were recorded. */
   version?: string;
+  /** Optional plugin id recorded with the pin (for example from a registry install). */
+  pluginId?: string;
+}
+
+function hasUnreviewedV2ManifestFields(manifest: PluginBundleForHashing["manifest"]): boolean {
+  if (!manifest) return false;
+  if (manifest.activeByDefault === true) return true;
+  const assistant = manifest.assistant;
+  if (assistant === undefined || assistant === null) return false;
+  if (typeof assistant === "string") return assistant.trim().length > 0;
+  if (typeof assistant === "object") {
+    if (Array.isArray(assistant)) return assistant.length > 0;
+    return Object.values(assistant as Record<string, unknown>).some((value) => {
+      if (value === undefined || value === null) return false;
+      if (typeof value === "string") return value.trim().length > 0;
+      return true;
+    });
+  }
+  return Boolean(assistant);
 }
 
 function readPins(): Record<string, PinRecord> {
@@ -153,9 +172,13 @@ function readPins(): Record<string, PinRecord> {
         if (typeof value === "string") {
           pins[url] = { hash: value };
         } else if (value && typeof value === "object") {
-          const { hash, version } = value as Partial<PinRecord>;
+          const { hash, version, pluginId } = value as Partial<PinRecord>;
           if (typeof hash === "string") {
-            pins[url] = typeof version === "string" ? { hash, version } : { hash };
+            pins[url] = {
+              hash,
+              ...(typeof version === "string" ? { version } : {}),
+              ...(typeof pluginId === "string" ? { pluginId } : {}),
+            };
           }
         }
       }
@@ -193,9 +216,18 @@ export function getPluginBundlePinVersion(url: string): string | null {
  * @param version - The manifest version of the pinned bundle, kept so a later
  *   registry release can be offered as an update instead of a failure.
  */
-export function pinPluginBundle(url: string, hash: string, version?: string): void {
+export function pinPluginBundle(
+  url: string,
+  hash: string,
+  version?: string,
+  pluginId?: string,
+): void {
   const pins = readPins();
-  pins[url] = version === undefined ? { hash } : { hash, version };
+  pins[url] = {
+    hash,
+    ...(version !== undefined ? { version } : {}),
+    ...(pluginId !== undefined ? { pluginId } : {}),
+  };
   writePins(pins);
 }
 
@@ -249,7 +281,7 @@ export async function verifyPluginBundleIntegrity(
   const currentHash = precomputedHash ?? (await computePluginBundleHash(bundle));
   const pin = readPins()[url];
   if (!pin) {
-    pinPluginBundle(url, currentHash, version);
+    pinPluginBundle(url, currentHash, version, bundle.manifest?.id);
     return { status: "pinned-first-use" };
   }
   if (pin.hash === currentHash) {
@@ -258,16 +290,19 @@ export async function verifyPluginBundleIntegrity(
     // is fetched. The update check compares against this, so it must describe
     // the bundle the hash belongs to.
     if (version !== undefined && pin.version !== version) {
-      pinPluginBundle(url, currentHash, version);
+      pinPluginBundle(url, currentHash, version, bundle.manifest?.id ?? pin.pluginId);
     }
     return { status: "unchanged" };
   }
   if (isLegacyPluginBundleHash(pin.hash)) {
     const legacyHash = await computeLegacyPluginBundleHash(bundle);
-    if (pin.hash === legacyHash) {
-      // Upgrade verified legacy v1 pins to v2 so subsequent loads also protect
-      // id, assistant, and activeByDefault manifest declarations.
-      pinPluginBundle(url, currentHash, version ?? pin.version);
+    const idMatches = pin.pluginId === undefined || bundle.manifest?.id === pin.pluginId;
+    if (pin.hash === legacyHash && idMatches && !hasUnreviewedV2ManifestFields(bundle.manifest)) {
+      // Only auto-upgrade a legacy v1 pin silently when the manifest carries no
+      // unreviewed assistant or activeByDefault declarations (and matches any
+      // pinned plugin id). Otherwise report "changed" so the user explicitly
+      // reviews and accepts the newly covered v2 manifest fields.
+      pinPluginBundle(url, currentHash, version ?? pin.version, bundle.manifest?.id ?? pin.pluginId);
       return { status: "unchanged" };
     }
   }

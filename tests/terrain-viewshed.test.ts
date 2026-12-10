@@ -271,4 +271,80 @@ describe("viewshedToRgba", () => {
       "ground on observer side is visible",
     );
   });
+
+  it("handles multi-peak and valley terrain and agrees closely with direct sightlines", () => {
+    const size = 61;
+    const mid = 30;
+    // Synthetic multi-peak / valley DEM:
+    // - Observer sits on a central hill (col=30, row=30, ~120 m)
+    // - Near intervening peak to the east-northeast (col=40, row=26, ~280 m)
+    // - Shadowed valley behind that peak (col=48, row=23, ~10 m)
+    // - Taller distant mountain beyond the valley (col=56, row=20, ~700 m)
+    // - Secondary ridge to the south-west (col=20, row=42, ~240 m) with a valley behind (col=12, row=50)
+    const gaussian = (c: number, r: number, cx: number, cy: number, amp: number, sigma: number) =>
+      amp * Math.exp(-(((c - cx) ** 2 + (r - cy) ** 2) / (2 * sigma * sigma)));
+
+    const dem = demOf(size, size, (col, row) => {
+      const base = 20 + 5 * Math.sin(col * 0.25) * Math.cos(row * 0.25);
+      return (
+        base +
+        gaussian(col, row, mid, mid, 100, 3.2) +
+        gaussian(col, row, 40, 26, 260, 2.5) +
+        gaussian(col, row, 56, 20, 680, 3.0) +
+        gaussian(col, row, 20, 42, 220, 2.8) -
+        gaussian(col, row, 48, 23, 15, 2.2) -
+        gaussian(col, row, 12, 50, 15, 2.2)
+      );
+    });
+
+    const observer = { ...CENTRE, heightMeters: 2 };
+    const result = computeViewshed(dem, observer, 0, { curvature: false });
+    const at = (col: number, row: number) => result.visible[row * size + col];
+
+    assert.equal(at(mid, mid), 1, "observer hilltop is visible");
+    assert.equal(at(40, 26), 1, "intervening ENE peak is visible");
+    assert.equal(at(48, 23), 0, "valley shadowed behind ENE peak is hidden");
+    assert.equal(at(56, 20), 1, "taller distant peak behind valley rises into view");
+    assert.equal(at(20, 42), 1, "intervening SW ridge is visible");
+    assert.equal(at(12, 50), 0, "valley shadowed behind SW ridge is hidden");
+
+    // Reference direct per-target O(n^3) sightline march on the same DEM.
+    const [west, south, east, north] = dem.bbox;
+    const cellLat = ((north - south) / (size - 1)) * 111320;
+    const cellLon =
+      ((east - west) / (size - 1)) * 111320 * Math.cos((((north + south) / 2) * Math.PI) / 180);
+    const eyeMeters = dem.values[mid * size + mid] + observer.heightMeters;
+
+    let matches = 0;
+    const total = size * size;
+    for (let r = 0; r < size; r += 1) {
+      for (let c = 0; c < size; c += 1) {
+        let directVisible = 1;
+        if (r !== mid || c !== mid) {
+          const dc = c - mid;
+          const dr = r - mid;
+          const dist = Math.hypot(dc * cellLon, dr * cellLat);
+          const steps = Math.max(Math.abs(dc), Math.abs(dr));
+          let maxSlope = -Infinity;
+          for (let s = 1; s < steps; s += 1) {
+            const t = s / steps;
+            const sc = Math.round(mid + dc * t);
+            const sr = Math.round(mid + dr * t);
+            const sd = Math.hypot((sc - mid) * cellLon, (sr - mid) * cellLat);
+            if (sd <= 0) continue;
+            const sl = (dem.values[sr * size + sc] - eyeMeters) / sd;
+            if (sl > maxSlope) maxSlope = sl;
+          }
+          const targetSlope = (dem.values[r * size + c] - eyeMeters) / dist;
+          directVisible = targetSlope > maxSlope ? 1 : 0;
+        }
+        if (at(c, r) === directVisible) matches += 1;
+      }
+    }
+    const agreement = matches / total;
+    assert.ok(
+      agreement >= 0.95,
+      `expected >= 95% cell-for-cell agreement with direct O(n^3) sightlines, got ${(agreement * 100).toFixed(2)}%`,
+    );
+  });
 });

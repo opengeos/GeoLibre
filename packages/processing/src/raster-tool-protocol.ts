@@ -15,6 +15,8 @@ export interface RasterToolWorkerRequest {
   toolId: string;
   inputs: ClientToolInputs;
   parameters: Record<string, unknown>;
+  /** Optional strip height (in rows) forwarded to strip-streamed runs. */
+  stripRows?: number;
 }
 
 /**
@@ -100,7 +102,10 @@ export async function handleRasterToolRequest(
       request.toolId,
       request.inputs,
       request.parameters,
-      { onProgress: (progress) => post({ type: "progress", progress }, []) },
+      {
+        onProgress: (progress) => post({ type: "progress", progress }, []),
+        ...(request.stripRows !== undefined ? { stripRows: request.stripRows } : {}),
+      },
     );
     post({ type: "result", result }, resultTransferables(result));
   } catch (error) {

@@ -1620,6 +1620,8 @@ export async function runRasterToolStripStreamed(
 export interface ClientToolRunOptions {
   /** Called as a long run advances; see {@link ClientToolProgress}. */
   onProgress?: (progress: ClientToolProgress) => void;
+  /** Number of output rows per strip when streaming raw GeoTIFF bytes. */
+  stripRows?: number;
 }
 
 /**
@@ -1649,6 +1651,7 @@ export async function runRasterToolClientAsync(
     if (supportsStripStreamedRaster(toolId, hasSecondaries)) {
       return runRasterToolStripStreamed(toolId, inputs.primaryBytes, parameters, {
         onProgress: options.onProgress,
+        stripRows: options.stripRows,
       });
     }
     const decoded = await readRasterData(inputs.primaryBytes);

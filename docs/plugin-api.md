@@ -2718,12 +2718,12 @@ Declare `runtime` (`"iframe"` or `"worker"`) and a `permissions` object in
 - `runtime`: `"iframe"` (default whenever `permissions` is declared; executes
   in a `<iframe sandbox="allow-scripts">` srcdoc loading a `blob:` bootstrap
   script under `script-src blob:; connect-src 'none'` CSP for strict network
-  and origin isolation), `"worker"` (Web Worker with ambient network/storage
-  globals locked down as best-effort isolation; prefer `"iframe"` for strict
-  CSP network isolation), or legacy `"host"` (cannot be combined with
-  `permissions`; legacy manifests without `runtime` or `permissions` continue
-  to run in `"host"` mode for backward compatibility). Sandboxed plugins use
-  classic `.js` entries and cannot inject host-document CSS.
+  and origin isolation). Untrusted manifests declaring `"worker"` are coerced
+  to `"iframe"` isolation rather than spawning same-origin `blob:` Web Workers.
+  Legacy `"host"` cannot be combined with `permissions` (legacy manifests
+  without `runtime` or `permissions` continue to run in `"host"` mode for
+  backward compatibility). Sandboxed plugins use classic `.js` entries and
+  cannot inject host-document CSS.
 - `permissions.capabilities`: explicit allowlist of sandbox RPC capabilities:
   `mapRead`, `mapWrite`, `layersRead`, `layersWrite` (removals are scoped to
   layers created by the plugin), `ui` (declarative JSON UI trees only, no raw
@@ -2737,7 +2737,16 @@ Declare `runtime` (`"iframe"` or `"worker"`) and a `permissions` object in
   hosts are rejected; IDN hostnames are normalized to Punycode).
 - `permissions.maxUiNodes`: maximum declarative UI nodes (including `select`
   options) accepted per `ui.render` call.
-- Lifecycle & integrity: `SandboxedPluginHost.waitForActivation()` resolves
-  with the guest's activation outcome (including top-level module load errors),
-  and `computePluginBundleHash` pins canonicalized `runtime` and `permissions`
-  so manifest permission changes invalidate existing pin approvals.
+- Lifecycle & integrity: `createSandboxedExternalPlugin` returns an async
+  `activate()` that awaits `SandboxedPluginHost.waitForActivation()` with a
+  60-second default timeout (configurable via `activationTimeoutMs`). Guest
+  load errors, activation errors, and timeouts tear down the sandbox, roll back
+  activation in `PluginManager`, and report the error via
+  `PluginManager.onActivationError` and `getLastActivationError`.
+  `computePluginBundleHash` produces versioned `v2:<sha256>` digests covering
+  `entrySource`, `styleSource`, `id`, `runtime`, `permissions`, `assistant`,
+  and `activeByDefault`. Existing legacy unversioned (`v1`) pins remain
+  verifiable and upgrade silently only when the manifest introduces no
+  unreviewed `assistant` or `activeByDefault` declarations and matches any
+  pinned plugin ID; otherwise the bundle is held back as `"changed"` for
+  explicit reload approval.
