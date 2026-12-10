@@ -290,8 +290,10 @@ function paddedSearchChordSq(maxAngleRad: number): number {
   if (maxAngleRad >= Math.PI) return 4.0001;
   const angle = Math.max(0, maxAngleRad);
   const chord = 2 * Math.sin(angle * 0.5);
-  const padded = Math.min(2, chord * (1 + 1e-9) + 1e-13);
-  return padded * padded;
+  const padded = chord * (1 + 1e-9) + 1e-13;
+  // Allow floating-point headroom above 4 so near-antipodal unit-sphere
+  // embeddings (whose squared chord can round slightly past 4) reach exact checks.
+  return Math.min(4.0001, padded * padded);
 }
 
 /**

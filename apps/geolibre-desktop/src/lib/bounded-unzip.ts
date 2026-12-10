@@ -1,4 +1,4 @@
-import { readZipCentralDirectoryInfo } from "@geolibre/core";
+import { readZipCentralDirectoryInfo } from "@geolibre/core/worker-safe";
 import { unzip, unzipSync } from "fflate";
 
 /**

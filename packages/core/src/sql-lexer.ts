@@ -222,11 +222,62 @@ export function unquoteSqlSpan(span: SqlSpan): string {
     for (let idx = 0; idx < inner.length; idx += 1) {
       if (inner[idx] === "\\" && idx + 1 < inner.length) {
         const nextCh = inner[idx + 1];
-        if (nextCh === "n") out += "\n";
-        else if (nextCh === "r") out += "\r";
-        else if (nextCh === "t") out += "\t";
-        else out += nextCh;
-        idx += 1;
+        if (nextCh === "b") {
+          out += "\b";
+          idx += 1;
+        } else if (nextCh === "f") {
+          out += "\f";
+          idx += 1;
+        } else if (nextCh === "n") {
+          out += "\n";
+          idx += 1;
+        } else if (nextCh === "r") {
+          out += "\r";
+          idx += 1;
+        } else if (nextCh === "t") {
+          out += "\t";
+          idx += 1;
+        } else if (nextCh === "x") {
+          const hex = /^[0-9a-fA-F]{1,2}/.exec(inner.slice(idx + 2))?.[0];
+          if (hex) {
+            out += String.fromCodePoint(parseInt(hex, 16));
+            idx += 1 + hex.length;
+          } else {
+            out += nextCh;
+            idx += 1;
+          }
+        } else if (nextCh === "u") {
+          const hex = /^[0-9a-fA-F]{4}/.exec(inner.slice(idx + 2))?.[0];
+          if (hex) {
+            out += String.fromCodePoint(parseInt(hex, 16));
+            idx += 1 + hex.length;
+          } else {
+            out += nextCh;
+            idx += 1;
+          }
+        } else if (nextCh === "U") {
+          const hex = /^[0-9a-fA-F]{8}/.exec(inner.slice(idx + 2))?.[0];
+          if (hex) {
+            const cp = parseInt(hex, 16);
+            if (cp <= 0x10ffff) {
+              out += String.fromCodePoint(cp);
+              idx += 1 + hex.length;
+            } else {
+              out += nextCh;
+              idx += 1;
+            }
+          } else {
+            out += nextCh;
+            idx += 1;
+          }
+        } else if (nextCh >= "0" && nextCh <= "7") {
+          const oct = /^[0-7]{1,3}/.exec(inner.slice(idx + 1))![0];
+          out += String.fromCodePoint(parseInt(oct, 8) & 0xff);
+          idx += oct.length;
+        } else {
+          out += nextCh;
+          idx += 1;
+        }
       } else if (inner[idx] === "'" && inner[idx + 1] === "'") {
         out += "'";
         idx += 1;

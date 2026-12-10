@@ -174,7 +174,10 @@ describe("plugin bundle integrity pinning", () => {
     assert.equal(callerIdVerdict.status, "changed");
     assert.equal(getPluginBundlePin(callerIdUrl), legacyHash);
 
-    // matchesPluginBundleHash applies the same v2-field gate against legacy v1 hashes.
+    // Explicit legacy-hash verification (used by user-initiated installs/updates,
+    // which immediately re-pin as v2) still accepts a matching legacy v1 hash even
+    // when v2-covered manifest fields are present, while automatic silent pin
+    // upgrades in verifyPluginBundleIntegrity hold them back as "changed" above.
     assert.equal(await matchesPluginBundleHash(safeBundle, legacyHash), true);
     assert.equal(
       await matchesPluginBundleHash(
@@ -189,7 +192,7 @@ describe("plugin bundle integrity pinning", () => {
         },
         legacyHash,
       ),
-      false,
+      true,
     );
     assert.equal(
       await matchesPluginBundleHash(
@@ -199,7 +202,7 @@ describe("plugin bundle integrity pinning", () => {
         },
         legacyHash,
       ),
-      false,
+      true,
     );
   });
 

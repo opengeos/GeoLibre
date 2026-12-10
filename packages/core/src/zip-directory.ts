@@ -107,12 +107,15 @@ function parseClassicEocdFields(
   const directoryDisk = tailView.getUint16(eocd + 6, true);
   if (disk !== 0 || directoryDisk !== 0) return undefined;
 
+  const diskEntryCount = tailView.getUint16(eocd + 8, true);
   const entryCount = tailView.getUint16(eocd + 10, true);
+  if (diskEntryCount !== entryCount) return undefined;
   const recordOffset = tailOffset + eocd;
   const length = tailView.getUint32(eocd + 12, true);
   const offset = tailView.getUint32(eocd + 16, true);
   const needsZip64 = length === 0xffffffff || offset === 0xffffffff;
   const maybeZip64 = needsZip64 || entryCount === 0xffff;
+  if (!maybeZip64 && entryCount === 0 && length > 0) return undefined;
   return { entryCount, offset, length, recordOffset, needsZip64, maybeZip64 };
 }
 
@@ -139,10 +142,13 @@ function parseZip64EocdRecord(
   const zip64 = viewOf(zip64Bytes);
   if (zip64.getUint32(0, true) !== ZIP64_EOCD_SIGNATURE) return undefined;
   if (zip64.getUint32(16, true) !== 0 || zip64.getUint32(20, true) !== 0) return undefined;
+  const diskEntryCount = Number(zip64.getBigUint64(24, true));
   const entryCount = Number(zip64.getBigUint64(32, true));
   const length = Number(zip64.getBigUint64(40, true));
   const offset = Number(zip64.getBigUint64(48, true));
   if (
+    !Number.isSafeInteger(diskEntryCount) ||
+    diskEntryCount !== entryCount ||
     !Number.isSafeInteger(entryCount) ||
     !Number.isSafeInteger(length) ||
     !Number.isSafeInteger(offset)
@@ -222,6 +228,7 @@ export function readZipCentralDirectoryInfo(
       }
       continue;
     }
+    if (entryCount === 0) continue;
     if (length < CENTRAL_ENTRY_SIZE || offset + length > size) continue;
     if (fullView.getUint32(offset, true) === CENTRAL_ENTRY_SIGNATURE) {
       return { offset, length, entryCount, eocdOffset };
@@ -315,6 +322,7 @@ export async function listZipEntryPaths(
         ? { offset, length: 0, entryCount: 0, eocdOffset }
         : undefined;
     }
+    if (entryCount === 0) return undefined;
     return (await startsDirectory(offset, length))
       ? { offset, length, entryCount, eocdOffset }
       : undefined;

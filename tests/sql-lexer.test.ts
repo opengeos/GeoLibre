@@ -41,12 +41,21 @@ describe("shared SQL lexer (sql-lexer.ts)", () => {
     const nonAsciiIdent = "SELECT é$tag$ FROM t";
     assert.equal(lexSql(nonAsciiIdent).filter((s) => s.kind === "dollar-quoted").length, 0);
 
-    // PostgreSQL/DuckDB E'...' escape-string preserves backslash-escaped apostrophe
-    const eStringSql = "SELECT E'it\\'s; ok', 'plain\\' + 1";
+    // PostgreSQL/DuckDB E'...' escape-string decodes control, hex, unicode, and octal escapes
+    const eStringSql =
+      "SELECT E'it\\'s; ok', 'plain\\' + 1, E'\\b\\f\\n\\r\\t', E'\\x68ttp://example.org/a.csv', E'\\u0041\\U00000042\\103'";
     const eSpans = lexSql(eStringSql).filter((s) => s.kind === "single-quoted");
     assert.equal(eSpans[0]?.text, "E'it\\'s; ok'");
     assert.equal(unquoteSqlSpan(eSpans[0]!), "it's; ok");
     assert.equal(eSpans[1]?.text, "'plain\\'");
+    assert.equal(unquoteSqlSpan(eSpans[1]!), "plain\\");
+    assert.equal(unquoteSqlSpan(eSpans[2]!), "\b\f\n\r\t");
+    assert.equal(unquoteSqlSpan(eSpans[3]!), "http://example.org/a.csv");
+    assert.equal(unquoteSqlSpan(eSpans[4]!), "ABC");
+    assert.equal(
+      statementHasExternalSource("SELECT * FROM read_csv(E'\\x68ttp://example.org/a.csv')"),
+      true,
+    );
 
     // Bare CR terminates a -- line comment
     const crSql = "SELECT 1 -- comment\r + 2";
@@ -109,6 +118,13 @@ describe("shared SQL lexer (sql-lexer.ts)", () => {
       statementHasExternalSource("SELECT * FROM $$https://example.org/a.parquet$$"),
       true,
     );
+    assert.equal(statementHasExternalSource("SELECT * FROM read_csv('gcs://bucket/a.csv')"), true);
+    assert.equal(
+      statementHasExternalSource("SELECT * FROM read_csv('azure://container/a.csv')"),
+      true,
+    );
+    assert.equal(statementHasExternalSource("SELECT * FROM read_csv('r2://bucket/a.csv')"), true);
+    assert.equal(statementHasExternalSource("SELECT * FROM read_csv('s3a://bucket/a.csv')"), true);
     assert.equal(
       statementHasExternalSource(
         "SELECT $$https://example.org/just-a-literal$$ AS url FROM local_tbl",

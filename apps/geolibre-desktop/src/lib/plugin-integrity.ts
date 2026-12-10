@@ -123,9 +123,10 @@ export async function computePluginBundleHash(bundle: PluginBundleForHashing): P
  * Check whether `bundle` matches `expectedHash`, supporting both versioned
  * (`v2:<sha256>`) digests and legacy unversioned (v1) bare 64-hex digests.
  *
- * Legacy v1 hashes do not cover `assistant` or `activeByDefault`, so a bundle
- * declaring unreviewed v2 manifest fields is rejected against a legacy v1 hash
- * (matching {@link verifyPluginBundleIntegrity}).
+ * Used by explicit user-initiated installs and updates (which immediately
+ * re-pin the accepted bundle under v2). Automatic silent `v1 -> v2` pin
+ * upgrades are separately gated in {@link verifyPluginBundleIntegrity} so
+ * unreviewed `assistant` or `activeByDefault` fields require user approval.
  */
 export async function matchesPluginBundleHash(
   bundle: PluginBundleForHashing,
@@ -133,10 +134,7 @@ export async function matchesPluginBundleHash(
   precomputedV2Hash?: string,
 ): Promise<boolean> {
   if (isLegacyPluginBundleHash(expectedHash)) {
-    return (
-      (await computeLegacyPluginBundleHash(bundle)) === expectedHash &&
-      !hasUnreviewedV2ManifestFields(bundle.manifest)
-    );
+    return (await computeLegacyPluginBundleHash(bundle)) === expectedHash;
   }
   const currentHash = precomputedV2Hash ?? (await computePluginBundleHash(bundle));
   return currentHash === expectedHash;

@@ -275,5 +275,27 @@ describe("bounded ZIP decompression", () => {
     assert.equal(z64Info.entryCount, 70000);
     assert.equal(z64Info.length, z64CdSize);
     assert.equal(z64Info.eocdOffset, z64EocdOff);
+
+    // 3. Reject inconsistent single-disk EOCD entry counts (diskCount != totalCount,
+    // or totalCount === 0 with non-zero central directory size), while accepting valid empty archives.
+    const validEmpty = zipSync({});
+    const emptyInfo = readZipCentralDirectoryInfo(validEmpty);
+    assert.ok(emptyInfo);
+    assert.equal(emptyInfo.entryCount, 0);
+    assert.equal(emptyInfo.length, 0);
+
+    const mismatchedDiskCount = new Uint8Array(validEmpty);
+    new DataView(mismatchedDiskCount.buffer).setUint16(8, 1, true);
+    assert.equal(readZipCentralDirectoryInfo(mismatchedDiskCount), undefined);
+
+    const zeroCountNonEmptyCd = new Uint8Array(46 + 22);
+    const zcv = new DataView(zeroCountNonEmptyCd.buffer);
+    zcv.setUint32(0, 0x02014b50, true);
+    zcv.setUint32(46, 0x06054b50, true);
+    zcv.setUint16(46 + 8, 0, true);
+    zcv.setUint16(46 + 10, 0, true);
+    zcv.setUint32(46 + 12, 46, true);
+    zcv.setUint32(46 + 16, 0, true);
+    assert.equal(readZipCentralDirectoryInfo(zeroCountNonEmptyCd), undefined);
   });
 });

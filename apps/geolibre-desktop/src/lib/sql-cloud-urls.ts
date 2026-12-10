@@ -142,7 +142,8 @@ export async function resolveCloudUrls(sql: string): Promise<string> {
 // External-source guard for automatic/reactive SQL queries
 // ---------------------------------------------------------------------------
 
-const REMOTE_URI_SCHEME_RE = /(?:https?|s3|gs|az|abfss?|hf|geolibre-s3):\/\/|\/vsicurl\//i;
+const REMOTE_URI_SCHEME_RE =
+  /(?:https?|s3[an]?|gs|gcs|az|azure|abfss?|r2|hf|geolibre-s3):\/\/|\/vsicurl\//i;
 
 type SqlScanToken =
   | { kind: "word"; value: string }

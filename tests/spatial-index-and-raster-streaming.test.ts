@@ -16,7 +16,7 @@ import {
   meanNearestNeighborDistance,
 } from "../packages/processing/src/statistics-tools";
 import { geodesicDistance } from "@geolibre/core/geodesic";
-import { getActiveEllipsoid } from "@geolibre/core/worker-safe";
+import { getActiveEllipsoid, setActiveEllipsoidId } from "@geolibre/core/worker-safe";
 
 describe("StaticRTree and UnitSphereKdTree", () => {
   it("StaticRTree matches brute-force inclusive bbox queries across edge-touching and nested boxes", () => {
@@ -168,6 +168,23 @@ describe("StaticRTree and UnitSphereKdTree", () => {
     assert.deepEqual(emptyTree.withinChordSq(0, 1), []);
     const nanLeafTree = new UnitSphereKdTree(coords, Number.NaN);
     assert.ok(Number.isFinite(nanLeafTree.kthNearestChordSq(0, 1)));
+
+    // Near-antipodal Moon pair must not be dropped when squared unit-sphere chord rounds past 4.
+    const moonPair: [number, number][] = [
+      [-75.65335918481152, 36.09354821783191],
+      [104.3466402422307, -36.09354821783191],
+    ];
+    const prevEllipsoidId = getActiveEllipsoid().id;
+    setActiveEllipsoidId("moon");
+    try {
+      const moonEllipsoid = getActiveEllipsoid();
+      const thresholdKm = 5458.203069151304;
+      const distM = geodesicDistance(moonPair[0], moonPair[1], moonEllipsoid);
+      const expected = distM <= thresholdKm * 1000 ? [[1], [0]] : [[], []];
+      assert.deepEqual(buildNeighbors(moonPair, "distance", 0, thresholdKm), expected);
+    } finally {
+      setActiveEllipsoidId(prevEllipsoidId);
+    }
   });
 });
 
@@ -353,6 +370,16 @@ describe("strip-streamed browser raster processing", () => {
       snapshotted.raster.bands[0],
       fullHillshade.raster.bands[0],
       "parameter-snapshot",
+    );
+
+    // Strip-streamed mode refuses secondary rasters for every tool so secondary
+    // inputs can never be silently dropped.
+    assert.equal(supportsStripStreamedRaster("hillshade", true), false);
+    assert.equal(supportsStripStreamedRaster("spectral-index", true), false);
+    assert.equal(supportsStripStreamedRaster("raster-calc", true), false);
+    await assert.rejects(
+      runRasterToolStripStreamed("hillshade", tiffBytes, {}, { rasters: { B: fullRaster } }),
+      /secondary rasters/i,
     );
   });
 

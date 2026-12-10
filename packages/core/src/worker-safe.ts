@@ -55,3 +55,4 @@ export {
 } from "./solar-position";
 // CRS helpers the browser raster tools run in their worker (issue #3701).
 export { normalizeProj4Definition, withGeoKeysDatumShift } from "./datum-shift";
+export { readZipCentralDirectoryInfo, type ZipCentralDirectoryInfo } from "./zip-directory";

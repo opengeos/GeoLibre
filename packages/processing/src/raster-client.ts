@@ -1269,9 +1269,8 @@ export const STRIP_STREAMABLE_RASTER_TOOLS: ReadonlySet<RasterToolId> = new Set<
 
 /** Whether `toolId` can run in strip-streamed mode directly from GeoTIFF bytes. */
 export function supportsStripStreamedRaster(toolId: string, hasSecondaryRasters = false): boolean {
-  if (!STRIP_STREAMABLE_RASTER_TOOLS.has(toolId as RasterToolId)) return false;
-  if (toolId === "raster-calc" && hasSecondaryRasters) return false;
-  return true;
+  if (hasSecondaryRasters) return false;
+  return STRIP_STREAMABLE_RASTER_TOOLS.has(toolId as RasterToolId);
 }
 
 /** Options for {@link runRasterToolStripStreamed}. */
@@ -1282,6 +1281,11 @@ export interface StripStreamedRasterOptions {
   onProgress?: (progress: ClientToolProgress) => void;
   /** Optional abort signal checked between strips. */
   signal?: AbortSignal;
+  /**
+   * Optional secondary rasters map. Strip-streamed execution only supports
+   * single-raster tools, so passing non-empty secondary rasters throws.
+   */
+  rasters?: Record<string, RasterData>;
 }
 
 const MAX_STRIP_BLOCK_CACHE_BYTES = 64 * 1024 * 1024;
@@ -1363,8 +1367,13 @@ export async function runRasterToolStripStreamed(
   parameters: Record<string, unknown>,
   options: StripStreamedRasterOptions = {},
 ): Promise<Extract<ClientToolResult, { kind: "raster" }>> {
-  if (!supportsStripStreamedRaster(toolId, false)) {
-    throw new Error(`"${toolId}" does not support strip-streamed execution.`);
+  const hasSecondaryRasters = Boolean(options.rasters && Object.keys(options.rasters).length > 0);
+  if (!supportsStripStreamedRaster(toolId, hasSecondaryRasters)) {
+    throw new Error(
+      hasSecondaryRasters
+        ? `"${toolId}" does not support strip-streamed execution with secondary rasters.`
+        : `"${toolId}" does not support strip-streamed execution.`,
+    );
   }
   const checkAbort = (): void => {
     if (options.signal?.aborted) {
