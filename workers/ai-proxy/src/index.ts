@@ -122,6 +122,12 @@ function responseHeaders(origin: string | null): Headers {
   return origin ? corsHeaders(origin) : new Headers();
 }
 
+function hasJsonContentType(request: Request): boolean {
+  const raw = request.headers.get("Content-Type");
+  if (!raw) return false;
+  return raw.split(";", 1)[0].trim().toLowerCase() === "application/json";
+}
+
 async function hasValidInstanceToken(request: Request, env: Env): Promise<boolean> {
   const supplied = request.headers.get("X-GeoLibre-Instance-Token") ?? "";
   const expected = env.GEOLIBRE_AI_PROXY_TOKEN ?? "";
@@ -921,6 +927,9 @@ export const handler = {
     }
     if (request.method !== "POST") {
       return jsonError("Method not allowed", 405, responseHeaders(origin));
+    }
+    if (!hasJsonContentType(request)) {
+      return jsonError("Content-Type must be application/json", 415, responseHeaders(origin));
     }
 
     try {

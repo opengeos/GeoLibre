@@ -8,6 +8,8 @@
  * across Cloudflare Workers requests.
  */
 
+import { readResponseBytesWithLimit } from "./shared";
+
 const MAX_IN_FLIGHT_KEYS = 256;
 export const DEFAULT_COALESCE_MAX_BYTES = 4 * 1024 * 1024;
 /**
@@ -27,9 +29,11 @@ export interface CoalescedResponseSnapshot {
   body: Uint8Array | null;
 }
 
+export type CoalesceBypassReason = "max-bytes" | "budget-full" | "max-keys";
+
 type BufferedResult =
   | { kind: "buffered"; snapshot: CoalescedResponseSnapshot }
-  | { kind: "bypass" };
+  | { kind: "bypass"; reason: CoalesceBypassReason };
 
 const inFlight = new Map<string, Promise<unknown>>();
 let inFlightReservedBytes = 0;
@@ -47,6 +51,35 @@ export function inFlightCoalesceBytes(): number {
 function releaseReservedBytes(bytes: number): void {
   if (bytes <= 0) return;
   inFlightReservedBytes = Math.max(0, inFlightReservedBytes - bytes);
+}
+
+/**
+ * Attempt to reserve `bytes` from the isolate-wide in-flight buffer budget.
+ * Returns false without mutating the counter if the reservation would exceed
+ * `budgetBytes` (defaults to `MAX_IN_FLIGHT_BUFFER_BYTES`).
+ */
+export function tryReserveInFlightBytes(
+  bytes: number,
+  budgetBytes = MAX_IN_FLIGHT_BUFFER_BYTES,
+): boolean {
+  if (bytes <= 0) return true;
+  if (inFlightReservedBytes + bytes > budgetBytes) return false;
+  inFlightReservedBytes += bytes;
+  return true;
+}
+
+/** Release previously reserved bytes back to the isolate-wide buffer budget. */
+export function releaseInFlightBytes(bytes: number): void {
+  releaseReservedBytes(bytes);
+}
+
+export interface SnapshotBudget {
+  readonly budgetBytes: number;
+  readonly reservedBytes: number;
+  /** Reserve `bytes` against this snapshot's isolate-wide budget. */
+  tryReserve(bytes: number): boolean;
+  /** Read a Response body bounded by both `limit` and the isolate-wide budget. */
+  readResponseBytes(response: Response, limit: number): Promise<Uint8Array | null>;
 }
 
 /**
@@ -105,14 +138,47 @@ export function responseSnapshot(
 }
 
 /**
- * Coalesce concurrent requests whose handler already produces a bounded
- * buffered snapshot (such as live-feeds and CCTV routes).
+ * Coalesce concurrent requests whose handler produces a bounded buffered
+ * snapshot (such as live-feeds and CCTV routes), charging every buffered body
+ * against the shared isolate-wide byte budget for the lifetime of the
+ * in-flight call.
  */
 export async function coalesceSnapshot(
   key: string,
-  producer: () => Promise<CoalescedResponseSnapshot>,
+  producer: (budget: SnapshotBudget) => Promise<CoalescedResponseSnapshot>,
+  options: { budgetBytes?: number } = {},
 ): Promise<Response> {
-  const snapshot = await coalesce(key, producer);
+  const budgetBytes = options.budgetBytes ?? MAX_IN_FLIGHT_BUFFER_BYTES;
+  const snapshot = await coalesce(key, async () => {
+    let reserved = 0;
+    const reserve = (delta: number): boolean => {
+      if (delta <= 0) return true;
+      if (!tryReserveInFlightBytes(delta, budgetBytes)) return false;
+      reserved += delta;
+      return true;
+    };
+    const release = (bytes: number): void => {
+      const toRelease = Math.min(bytes, reserved);
+      if (toRelease <= 0) return;
+      reserved -= toRelease;
+      releaseInFlightBytes(toRelease);
+    };
+    const budget: SnapshotBudget = {
+      budgetBytes,
+      get reservedBytes() {
+        return reserved;
+      },
+      tryReserve: reserve,
+      readResponseBytes: (response, limit) =>
+        readResponseBytesWithLimit(response, limit, { reserve, release }),
+    };
+    try {
+      return await producer(budget);
+    } finally {
+      releaseInFlightBytes(reserved);
+      reserved = 0;
+    }
+  });
   return snapshotToResponse(snapshot);
 }
 
@@ -193,6 +259,13 @@ export async function coalesceStreamedResponse(
     budgetBytes?: number;
     bodyTimeoutMs?: number;
     onBuffered?: (response: Response) => void;
+    /**
+     * Called on the leader or upfront-bypass path when a response streams
+     * directly without buffering (for example, to tee a clone into the edge
+     * cache via `ctx.waitUntil`). Receives the bypass reason so callers can
+     * skip cloning when the isolate memory budget is already full.
+     */
+    onBypass?: (response: Response, reason: CoalesceBypassReason) => void;
     onStreamError?: () => Response;
   } = {},
 ): Promise<Response> {
@@ -209,13 +282,20 @@ export async function coalesceStreamedResponse(
   }
 
   const upfrontBytes = Math.max(0, options.estimatedBytes ?? 0);
-  if (
-    inFlight.size >= MAX_IN_FLIGHT_KEYS ||
-    upfrontBytes > maxBytes ||
+  const budgetExhaustedUpfront =
     inFlightReservedBytes + upfrontBytes > budgetBytes ||
-    (upfrontBytes === 0 && inFlightReservedBytes >= budgetBytes)
-  ) {
-    return producer(undefined);
+    (upfrontBytes === 0 && inFlightReservedBytes >= budgetBytes);
+  const exceedsMaxUpfront = upfrontBytes > maxBytes;
+  const maxKeysReached = inFlight.size >= MAX_IN_FLIGHT_KEYS;
+  if (budgetExhaustedUpfront || exceedsMaxUpfront || maxKeysReached) {
+    const reason: CoalesceBypassReason = budgetExhaustedUpfront
+      ? "budget-full"
+      : exceedsMaxUpfront
+        ? "max-bytes"
+        : "max-keys";
+    const direct = await producer(undefined);
+    options.onBypass?.(direct, reason);
+    return direct;
   }
 
   let reserved = upfrontBytes;
@@ -252,10 +332,15 @@ export async function coalesceStreamedResponse(
 
       const declaredLength = Number(response.headers.get("content-length"));
       if (Number.isFinite(declaredLength) && declaredLength >= 0) {
-        if (declaredLength > maxBytes || !tryReserveDelta(declaredLength)) {
+        const exceedsMax = declaredLength > maxBytes;
+        const exceedsBudget =
+          declaredLength > reserved &&
+          inFlightReservedBytes + (declaredLength - reserved) > budgetBytes;
+        if (exceedsMax || exceedsBudget) {
           leaderDirectResponse = response;
-          return { kind: "bypass" };
+          return { kind: "bypass", reason: exceedsBudget ? "budget-full" : "max-bytes" };
         }
+        tryReserveDelta(declaredLength);
       }
 
       const reader = response.body.getReader();
@@ -266,7 +351,10 @@ export async function coalesceStreamedResponse(
           const { done, value } = await reader.read();
           if (done) break;
           total += value.byteLength;
-          if (total > maxBytes || !tryReserveDelta(total)) {
+          const exceedsMax = total > maxBytes;
+          const exceedsBudget =
+            total > reserved && inFlightReservedBytes + (total - reserved) > budgetBytes;
+          if (exceedsMax || exceedsBudget) {
             chunks.push(value);
             // Keep the full retained prefix charged to the isolate budget until
             // the leader's consumer drains or cancels the returned stream.
@@ -284,8 +372,9 @@ export async function coalesceStreamedResponse(
                 headers: response.headers,
               },
             );
-            return { kind: "bypass" };
+            return { kind: "bypass", reason: exceedsBudget ? "budget-full" : "max-bytes" };
           }
+          tryReserveDelta(total);
           chunks.push(value);
         }
       } catch (err) {
@@ -332,5 +421,7 @@ export async function coalesceStreamedResponse(
   if (result.kind === "buffered") {
     return snapshotToResponse(result.snapshot);
   }
-  return leaderDirectResponse ?? producer(undefined);
+  const direct = leaderDirectResponse ?? (await producer(undefined));
+  options.onBypass?.(direct, result.reason);
+  return direct;
 }

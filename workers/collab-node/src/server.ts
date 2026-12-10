@@ -22,12 +22,12 @@ import {
   isIdentityConfigured,
   normalizeLockedLayerIds,
   normalizeMode,
-  parseClientFrame,
   participantCanEdit,
   prepareChatMessage,
   preserveStoredComments,
   sanitizeCursor,
   sanitizeView,
+  SessionEngine,
   setParticipantOverride,
   timingSafeEqual,
   tooLargeErrorMessage,
@@ -59,6 +59,17 @@ const SWEEP_INTERVAL_MS = 60_000;
 
 const MAX_PENDING_FRAMES = 64;
 
+function rawDataByteLength(raw: WebSocket.RawData): number {
+  if (typeof raw === "string") return Buffer.byteLength(raw);
+  if (Buffer.isBuffer(raw)) return raw.byteLength;
+  if (Array.isArray(raw)) {
+    let total = 0;
+    for (const chunk of raw) total += chunk.byteLength;
+    return total;
+  }
+  return raw.byteLength;
+}
+
 interface Peer {
   socket: WebSocket;
   participant?: SessionParticipant;
@@ -66,12 +77,16 @@ interface Peer {
    * Tail of this peer's frame-handling chain. `handleMessage` became async when
    * identity verification did (Web Crypto has no sync HMAC), and `ws` delivers
    * frames without waiting, so frames are chained rather than started
-   * concurrently — otherwise a `snapshot` sent right behind a `join` could
+   * concurrently; otherwise a `snapshot` sent right behind a `join` could
    * overtake it and be rejected with "Send a join message first".
    */
   queue?: Promise<void>;
   /** Number of frames currently queued or running for this peer. */
   pendingFrames: number;
+  /** Aggregate UTF-8 bytes of frames currently queued or running for this peer. */
+  pendingBytes: number;
+  /** Unref'd timer closing sockets that never send a valid `join` in time. */
+  joinTimer?: NodeJS.Timeout;
   /** Set when a `join` frame is currently awaiting async verification on this socket. */
   joining?: boolean;
   /** Set when the relay closes this peer due to frame-queue overflow. */
@@ -120,6 +135,16 @@ export interface RelayOptions {
    * cannot be turned on.
    */
   identitySecret?: string;
+  /** Optional override for pre-join socket deadline in milliseconds. */
+  preJoinTimeoutMs?: number;
+  /** Optional override for pre-join frame byte limit. */
+  maxPreJoinFrameBytes?: number;
+  /** Optional override for per-peer pending frame byte cap. */
+  maxPendingFrameBytes?: number;
+  /** Optional override for max concurrent peers per session. */
+  maxPeersPerSession?: number;
+  /** Optional override for max invite tokens per session. */
+  maxInvitesPerSession?: number;
 }
 
 function positive(value: string | undefined, fallback: number): number {
@@ -186,6 +211,14 @@ export function createRelay(options: RelayOptions = {}): {
   );
   const identitySecret = options.identitySecret ?? process.env.COLLAB_IDENTITY_SECRET;
   const identitySupported = isIdentityConfigured(identitySecret);
+  const engine = new SessionEngine({
+    maxSnapshotBytes,
+    preJoinTimeoutMs: options.preJoinTimeoutMs,
+    maxPreJoinFrameBytes: options.maxPreJoinFrameBytes,
+    maxPendingFrameBytes: options.maxPendingFrameBytes,
+    maxPeersPerSession: options.maxPeersPerSession,
+    maxInvitesPerSession: options.maxInvitesPerSession,
+  });
   const store = new SessionStore(dbPath);
   const sessions = new Map<string, LiveSession>();
   const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
@@ -215,7 +248,7 @@ export function createRelay(options: RelayOptions = {}): {
     record.count += 1;
     return true;
   }
-  const wss = new WebSocketServer({ noServer: true, maxPayload: maxSnapshotBytes + 64_000 });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: engine.maxPostJoinFrameBytes() });
 
   const sweep = (): void => store.deleteStaleBefore(Date.now() - idleTtlMs, sessions.keys());
   sweep();
@@ -390,14 +423,18 @@ export function createRelay(options: RelayOptions = {}): {
   }
 
   function closePeer(id: string, session: LiveSession, peer: Peer): void {
+    if (peer.joinTimer) {
+      clearTimeout(peer.joinTimer);
+      peer.joinTimer = undefined;
+    }
     if (!session.peers.delete(peer)) return;
     if (peer.participant) {
       session.presence.delete(peer.participant.clientId);
       session.lastLogged.delete(peer.participant.clientId);
       session.doc?.forget(peer.participant.clientId);
       appendLog(id, { type: "leave", ts: Date.now(), clientId: peer.participant.clientId });
+      broadcastParticipants(session);
     }
-    broadcastParticipants(session);
     if (session.peers.size === 0) {
       session.doc?.project.destroy();
       session.doc = undefined;
@@ -420,10 +457,17 @@ export function createRelay(options: RelayOptions = {}): {
     session: LiveSession,
     peer: Peer,
     raw: WebSocket.RawData,
+    frameBytes: number,
+    joinedAtReceive: boolean,
   ): Promise<void> {
     if (!session.peers.has(peer)) return;
+    const sizeCheck = engine.checkFrameSize(frameBytes, joinedAtReceive);
+    if (!sizeCheck.ok) {
+      send(peer, sizeCheck.error);
+      return;
+    }
     const text = raw.toString();
-    const parsedFrame = parseClientFrame(text);
+    const parsedFrame = engine.parseIncomingFrame(text, frameBytes, joinedAtReceive);
     if (!parsedFrame.ok) {
       send(peer, parsedFrame.error);
       return;
@@ -448,6 +492,15 @@ export function createRelay(options: RelayOptions = {}): {
 
     if (message.type === "join") {
       if (peer.participant || peer.joining) return;
+      // Defense in depth alongside the upgrade capacity gate: every connected
+      // peer in `session.peers` (joined, joining, or unjoined) holds one slot.
+      // Exclude `peer` itself because it was added to `session.peers` on upgrade.
+      const otherPeers = session.peers.has(peer) ? session.peers.size - 1 : session.peers.size;
+      const peerCap = engine.checkPeerCapacity(otherPeers);
+      if (!peerCap.ok) {
+        send(peer, peerCap.error);
+        return;
+      }
       peer.joining = true;
       let joined;
       try {
@@ -464,7 +517,10 @@ export function createRelay(options: RelayOptions = {}): {
             return store.getInvites(id).find((i) => i.token === token) ?? null;
           },
           getDurableOverride: (key) => store.getDurableOverride(id, key),
-          isStillConnected: () => session.peers.has(peer) && !peer.overflowClosed,
+          isStillConnected: () =>
+            session.peers.has(peer) &&
+            !peer.overflowClosed &&
+            peer.socket.readyState === WebSocket.OPEN,
         });
       } finally {
         peer.joining = false;
@@ -480,6 +536,10 @@ export function createRelay(options: RelayOptions = {}): {
       }
 
       peer.participant = joined.participant;
+      if (peer.joinTimer) {
+        clearTimeout(peer.joinTimer);
+        peer.joinTimer = undefined;
+      }
       const { role } = joined;
       appendLog(id, {
         type: "join",
@@ -549,7 +609,7 @@ export function createRelay(options: RelayOptions = {}): {
         return;
       }
       const stored = doc.project.isEmpty() ? null : doc.materialize();
-      const byteLength = ENCODER.encode(text).length;
+      const byteLength = frameBytes;
       const authorization = authorizeSnapshot(
         participant,
         meta.mode,
@@ -677,11 +737,12 @@ export function createRelay(options: RelayOptions = {}): {
     }
 
     if (message.type === "mint-invite") {
-      const authorization = authorizeHostAction(participant, "session invites");
-      if (authorization) {
-        send(peer, { type: "error", code: "forbidden", message: authorization });
+      const inviteError = engine.authorizeMintInvite(participant, () => store.getInvites(id));
+      if (inviteError) {
+        send(peer, inviteError);
         return;
       }
+      store.pruneInactiveInvites(id);
       const invite = createCollabInvite(message, Date.now(), () => randomUUID());
       store.saveInvite(id, invite);
       for (const p of session.peers) {
@@ -1134,9 +1195,29 @@ export function createRelay(options: RelayOptions = {}): {
       socket.destroy();
       return;
     }
+    const existingSession = sessions.get(id);
+    if (existingSession && !engine.checkPeerCapacity(existingSession.peers.size).ok) {
+      socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     wss.handleUpgrade(request, socket, head, (websocket: WebSocket) => {
       const session = live(id, meta);
-      const peer: Peer = { socket: websocket, pendingFrames: 0 };
+      if (!engine.checkPeerCapacity(session.peers.size).ok) {
+        websocket.close(1013, "Session is full");
+        return;
+      }
+      const peer: Peer = { socket: websocket, pendingFrames: 0, pendingBytes: 0 };
+      peer.joinTimer = setTimeout(() => {
+        if (peer.participant) return;
+        send(peer, {
+          type: "error",
+          code: "bad-message",
+          message: "Join timed out.",
+        });
+        peer.socket.close(4008, "Join timeout");
+      }, engine.preJoinTimeoutMs);
+      peer.joinTimer.unref();
       session.peers.add(peer);
       alive.add(websocket);
       websocket.on("pong", () => alive.add(websocket));
@@ -1149,7 +1230,24 @@ export function createRelay(options: RelayOptions = {}): {
           });
           return;
         }
-        if (peer.pendingFrames >= MAX_PENDING_FRAMES) {
+        const frameBytes = rawDataByteLength(raw);
+        // Capture joined state at receive time so a client cannot bypass the
+        // pre-join byte cap by pipelining an oversized frame behind `join`
+        // before `join` resolves.
+        const joinedAtReceive = peer.participant !== undefined;
+        const sizeCheck = engine.checkFrameSize(frameBytes, joinedAtReceive);
+        if (!sizeCheck.ok) {
+          send(peer, sizeCheck.error);
+          return;
+        }
+        if (
+          !engine.canAcceptPendingFrame(
+            peer.pendingFrames,
+            peer.pendingBytes,
+            frameBytes,
+            MAX_PENDING_FRAMES,
+          )
+        ) {
           peer.overflowClosed = true;
           send(peer, {
             type: "error",
@@ -1160,13 +1258,14 @@ export function createRelay(options: RelayOptions = {}): {
           return;
         }
         peer.pendingFrames += 1;
+        peer.pendingBytes += frameBytes;
         // Defence in depth: a throw (or rejection) here would otherwise be an
         // uncaught exception that stops the whole relay. No single session's
         // frame should be able to do that to the others.
         peer.queue = (peer.queue ?? Promise.resolve())
           .then(() => {
             if (peer.overflowClosed) return;
-            return handleMessage(id, session, peer, raw);
+            return handleMessage(id, session, peer, raw, frameBytes, joinedAtReceive);
           })
           .catch(() => {
             send(peer, {
@@ -1177,6 +1276,7 @@ export function createRelay(options: RelayOptions = {}): {
           })
           .finally(() => {
             peer.pendingFrames = Math.max(0, peer.pendingFrames - 1);
+            peer.pendingBytes = Math.max(0, peer.pendingBytes - frameBytes);
           });
       });
       websocket.on("close", () => closePeer(id, session, peer));
@@ -1194,6 +1294,10 @@ export function createRelay(options: RelayOptions = {}): {
       for (const session of sessions.values()) {
         if (session.cleanup) clearTimeout(session.cleanup);
         for (const peer of session.peers) {
+          if (peer.joinTimer) {
+            clearTimeout(peer.joinTimer);
+            peer.joinTimer = undefined;
+          }
           peer.socket.close(1001, "Server shutting down");
           open.push(peer.socket);
         }

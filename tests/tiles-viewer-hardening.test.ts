@@ -19,11 +19,18 @@ import {
 import { rateLimitGroup, tilesWorker } from "../workers/tiles/src/index";
 import {
   coalesce,
+  coalesceSnapshot,
   coalesceStreamedResponse,
   DEFAULT_COALESCE_BODY_TIMEOUT_MS,
   inFlightCoalesceBytes,
   inFlightCoalesceCount,
+  MAX_IN_FLIGHT_BUFFER_BYTES,
+  releaseInFlightBytes,
+  responseSnapshot,
+  tryReserveInFlightBytes,
 } from "../workers/tiles/src/routes/coalesce";
+import { FIRMS_STREAM_TIMEOUT_MS } from "../workers/tiles/src/routes/live-feeds";
+import { readResponseBytesWithLimit } from "../workers/tiles/src/routes/shared";
 import { OVERPASS_UPSTREAM_TIMEOUT_MS } from "../workers/tiles/src/routes/overpass";
 import { clearPmtilesLatestCache } from "../workers/tiles/src/routes/pmtiles";
 import { proxyViewerRequest, VIEWER_UPSTREAM_TIMEOUT_MS } from "../workers/viewer/src/proxy";
@@ -1163,5 +1170,348 @@ describe("tiles singleflight request coalescing", () => {
     assert.equal(seen[1].method, "GET");
     assert.equal(seen[1].body, undefined);
     assert.equal(seen[1].contentType, null);
+  });
+
+  it("charges coalesceSnapshot reads against the isolate budget and releases reservations", async () => {
+    let observedInFlight = 0;
+    const res = await coalesceSnapshot(
+      "test:snap-budget",
+      async (budget) => {
+        const body = await budget.readResponseBytes(new Response("0123456789"), 64);
+        observedInFlight = inFlightCoalesceBytes();
+        return responseSnapshot(body, 200, {});
+      },
+      { budgetBytes: 64 },
+    );
+    assert.equal(observedInFlight, 10);
+    assert.equal(await res.text(), "0123456789");
+    assert.equal(inFlightCoalesceBytes(), 0);
+
+    // Exhaust the budget so a concurrent snapshot read cancels the stream and returns null.
+    assert.equal(tryReserveInFlightBytes(60, 64), true);
+    let cancelled = false;
+    try {
+      const blocked = await coalesceSnapshot(
+        "test:snap-budget-full",
+        async (budget) => {
+          const upstream = new Response(
+            cancellableStream(() => {
+              cancelled = true;
+            }, new TextEncoder().encode("0123456789")),
+            { status: 200 },
+          );
+          const body = await budget.readResponseBytes(upstream, 64);
+          return responseSnapshot(body ? "ok" : "full", body ? 200 : 502, {});
+        },
+        { budgetBytes: 64 },
+      );
+      assert.equal(blocked.status, 502);
+      assert.equal(cancelled, true);
+      assert.equal(inFlightCoalesceBytes(), 60);
+    } finally {
+      releaseInFlightBytes(60);
+    }
+    assert.equal(inFlightCoalesceBytes(), 0);
+  });
+
+  it("avoids copying single-chunk bodies in readResponseBytesWithLimit", async () => {
+    const chunk = new Uint8Array([1, 2, 3, 4]);
+    const res = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(chunk);
+          controller.close();
+        },
+      }),
+    );
+    const body = await readResponseBytesWithLimit(res, 1024);
+    assert.equal(body, chunk);
+  });
+
+  it("streams large FIRMS CSVs after validating only the header without buffering past the coalesce cap and still caches via waitUntil", async () => {
+    const store = installMockEdgeCache();
+    const header = "latitude,longitude,bright_ti4\n";
+    const row = "37.77,-122.41,310.5\n".repeat(4000); // ~80 KB per chunk
+    const totalChunks = 110; // ~8.8 MB (> 8 MiB FIRMS_COALESCE_MAX_BYTES)
+    const encoder = new TextEncoder();
+    let fetches = 0;
+
+    globalThis.fetch = (async () => {
+      fetches += 1;
+      let sentChunks = 0;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (sentChunks === 0) {
+              sentChunks += 1;
+              controller.enqueue(encoder.encode(header));
+              return;
+            }
+            if (sentChunks <= totalChunks) {
+              sentChunks += 1;
+              controller.enqueue(encoder.encode(row));
+              return;
+            }
+            controller.close();
+          },
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const response = await tilesWorker.fetch(
+      new Request("https://tiles.geolibre.app/firms/viirs/noaa-20?cb=1", {
+        headers: { origin: "http://localhost:5173" },
+      }),
+      {},
+      store.ctx,
+    );
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "text/csv; charset=utf-8");
+    const [text] = await Promise.all([response.text(), Promise.all(store.waitPromises)]);
+    assert.ok(text.startsWith(header));
+    assert.equal(text.length, header.length + row.length * totalChunks);
+    assert.equal(fetches, 1);
+    assert.deepEqual(store.putUrls, ["https://tiles.geolibre.app/firms/viirs/noaa-20"]);
+    assert.equal(inFlightCoalesceBytes(), 0);
+    assert.equal(inFlightCoalesceCount(), 0);
+
+    // Subsequent request hits the edge cache populated from the bypassed stream.
+    const cachedRes = await tilesWorker.fetch(
+      new Request("https://tiles.geolibre.app/firms/viirs/noaa-20?cb=2", {
+        headers: { origin: "http://localhost:5173" },
+      }),
+      {},
+      store.ctx,
+    );
+    assert.equal(cachedRes.status, 200);
+    assert.equal(fetches, 1);
+    assert.equal((await cachedRes.text()).length, text.length);
+  });
+
+  it("enforces a deadline on stalled FIRMS header probes and bypassed streams when budget is full", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    // Fill the isolate buffer budget so coalesceStreamedResponse takes the
+    // upfront bypass path (calling producer(undefined)).
+    assert.equal(tryReserveInFlightBytes(MAX_IN_FLIGHT_BUFFER_BYTES), true);
+    try {
+      // 1. Stalled header-probe read returns 502 at FIRMS_STREAM_TIMEOUT_MS.
+      let probeStarted!: () => void;
+      const probeReading = new Promise<void>((resolve) => {
+        probeStarted = resolve;
+      });
+      let probeCancelled = false;
+      globalThis.fetch = (async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull() {
+              probeStarted();
+              return new Promise(() => {});
+            },
+            cancel() {
+              probeCancelled = true;
+            },
+          }),
+          { status: 200 },
+        )) as typeof fetch;
+
+      const probePending = tilesWorker.fetch(
+        new Request("https://tiles.geolibre.app/firms/viirs/noaa-20", {
+          headers: { origin: "http://localhost:5173" },
+        }),
+        {},
+        {} as ExecutionContext,
+      );
+      await probeReading;
+      t.mock.timers.tick(FIRMS_STREAM_TIMEOUT_MS);
+      const probeRes = await probePending;
+      assert.equal(probeRes.status, 502);
+      assert.equal(probeCancelled, true);
+
+      // 2. Stalled mid-body stream after valid CSV header errors cleanly at FIRMS_STREAM_TIMEOUT_MS.
+      let bodyStalled!: () => void;
+      const bodyWaiting = new Promise<void>((resolve) => {
+        bodyStalled = resolve;
+      });
+      let bodyCancelled = false;
+      let chunkIndex = 0;
+      const validHead = new TextEncoder().encode("latitude,longitude,frp\n" + "1,2,3\n".repeat(60));
+      globalThis.fetch = (async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (chunkIndex === 0) {
+                chunkIndex += 1;
+                controller.enqueue(validHead);
+                return;
+              }
+              bodyStalled();
+              return new Promise(() => {});
+            },
+            cancel() {
+              bodyCancelled = true;
+            },
+          }),
+          { status: 200 },
+        )) as typeof fetch;
+
+      const streamRes = await tilesWorker.fetch(
+        new Request("https://tiles.geolibre.app/firms/viirs/noaa-21", {
+          headers: { origin: "http://localhost:5173" },
+        }),
+        {},
+        {} as ExecutionContext,
+      );
+      assert.equal(streamRes.status, 200);
+      const readAll = streamRes.text();
+      await bodyWaiting;
+      t.mock.timers.tick(FIRMS_STREAM_TIMEOUT_MS);
+      await assert.rejects(() => readAll, /FIRMS feed timed out/i);
+      assert.equal(bodyCancelled, true);
+
+      // 3. Slow FIRMS stream delivering chunks spaced under FIRMS_STREAM_TIMEOUT_MS
+      // resets the per-chunk idle timeout and completes cleanly past one full window.
+      let releaseChunk2!: () => void;
+      const chunk2Gate = new Promise<void>((resolve) => {
+        releaseChunk2 = resolve;
+      });
+      let releaseChunk3!: () => void;
+      const chunk3Gate = new Promise<void>((resolve) => {
+        releaseChunk3 = resolve;
+      });
+      let waitingForChunk2!: () => void;
+      const chunk2Waiting = new Promise<void>((resolve) => {
+        waitingForChunk2 = resolve;
+      });
+      let waitingForChunk3!: () => void;
+      const chunk3Waiting = new Promise<void>((resolve) => {
+        waitingForChunk3 = resolve;
+      });
+      let slowStep = 0;
+      globalThis.fetch = (async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              slowStep += 1;
+              if (slowStep === 1) {
+                controller.enqueue(validHead);
+                return;
+              }
+              if (slowStep === 2) {
+                waitingForChunk2();
+                await chunk2Gate;
+                controller.enqueue(new TextEncoder().encode("4,5,6\n"));
+                return;
+              }
+              if (slowStep === 3) {
+                waitingForChunk3();
+                await chunk3Gate;
+                controller.enqueue(new TextEncoder().encode("7,8,9\n"));
+                return;
+              }
+              controller.close();
+            },
+          }),
+          { status: 200 },
+        )) as typeof fetch;
+
+      const slowRes = await tilesWorker.fetch(
+        new Request("https://tiles.geolibre.app/firms/viirs/noaa-20", {
+          headers: { origin: "http://localhost:5173" },
+        }),
+        {},
+        {} as ExecutionContext,
+      );
+      assert.equal(slowRes.status, 200);
+      const slowTextP = slowRes.text();
+      await chunk2Waiting;
+      t.mock.timers.tick(Math.floor(FIRMS_STREAM_TIMEOUT_MS * 0.6));
+      releaseChunk2();
+      await chunk3Waiting;
+      // Elapsed time is now 1.2x FIRMS_STREAM_TIMEOUT_MS, but each chunk arrived
+      // within the per-chunk idle timeout so streaming must keep going.
+      t.mock.timers.tick(Math.floor(FIRMS_STREAM_TIMEOUT_MS * 0.6));
+      releaseChunk3();
+      const slowText = await slowTextP;
+      assert.ok(slowText.endsWith("4,5,6\n7,8,9\n"));
+
+      // 3b. A downstream consumer pausing longer than FIRMS_STREAM_TIMEOUT_MS
+      // between reads is not aborted because the timer only guards upstream reads.
+      let pausedStep = 0;
+      globalThis.fetch = (async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pausedStep += 1;
+              if (pausedStep === 1) {
+                controller.enqueue(validHead);
+              } else if (pausedStep === 2) {
+                controller.enqueue(new TextEncoder().encode("11,12,13\n"));
+              } else {
+                controller.close();
+              }
+            },
+          }),
+          { status: 200 },
+        )) as typeof fetch;
+
+      const pausedRes = await tilesWorker.fetch(
+        new Request("https://tiles.geolibre.app/firms/viirs/noaa-20", {
+          headers: { origin: "http://localhost:5173" },
+        }),
+        {},
+        {} as ExecutionContext,
+      );
+      assert.equal(pausedRes.status, 200);
+      const pausedReader = pausedRes.body!.getReader();
+      const firstRead = await pausedReader.read();
+      assert.equal(firstRead.done, false);
+      // Pause consumer for >1x FIRMS_STREAM_TIMEOUT_MS before pulling next chunk.
+      t.mock.timers.tick(FIRMS_STREAM_TIMEOUT_MS + 5_000);
+      const secondRead = await pausedReader.read();
+      assert.equal(secondRead.done, false);
+      assert.equal(new TextDecoder().decode(secondRead.value), "11,12,13\n");
+      const finalRead = await pausedReader.read();
+      assert.equal(finalRead.done, true);
+
+      // 4. Successful FIRMS bypass when isolate budget is full streams cleanly
+      // and skips cache.put so no tee buffer is allocated under memory pressure.
+      const store = installMockEdgeCache();
+      globalThis.fetch = (async () =>
+        new Response("latitude,longitude,frp\n10,20,30\n", { status: 200 })) as typeof fetch;
+      const budgetBypassRes = await tilesWorker.fetch(
+        new Request("https://tiles.geolibre.app/firms/viirs/suomi-npp", {
+          headers: { origin: "http://localhost:5173" },
+        }),
+        {},
+        store.ctx,
+      );
+      assert.equal(budgetBypassRes.status, 200);
+      assert.equal(await budgetBypassRes.text(), "latitude,longitude,frp\n10,20,30\n");
+      await Promise.all(store.waitPromises);
+      assert.deepEqual(store.putUrls, []);
+    } finally {
+      releaseInFlightBytes(MAX_IN_FLIGHT_BUFFER_BYTES);
+    }
+    assert.equal(inFlightCoalesceBytes(), 0);
+  });
+
+  it("reports budget-full when both maxBytes and budgetBytes are crossed simultaneously", async () => {
+    const reasons: string[] = [];
+    // Chunk of 30 bytes exceeds both maxBytes (16) and budgetBytes (24).
+    const res = await coalesceStreamedResponse(
+      "test:both-limits",
+      async () => new Response("012345678901234567890123456789", { status: 200 }),
+      {
+        maxBytes: 16,
+        budgetBytes: 24,
+        onBypass: (_response, reason) => {
+          reasons.push(reason);
+        },
+      },
+    );
+    assert.equal(await res.text(), "012345678901234567890123456789");
+    assert.deepEqual(reasons, ["budget-full"]);
+    assert.equal(inFlightCoalesceBytes(), 0);
   });
 });

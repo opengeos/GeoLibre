@@ -148,3 +148,118 @@ def test_entrypoint_drops_privileges_for_uvicorn_and_refuses_root_fallback() -> 
     )
     assert "refusing to run sidecar as root" in text
     assert "GEOLIBRE_SIDECAR_USER must be a non-root user" in text
+
+
+def _extract_entrypoint_python_block(marker: str) -> str:
+    text = ENTRYPOINT.read_text(encoding="utf-8")
+    for match in re.finditer(r"python -c '([^']*)'", text, flags=re.DOTALL):
+        if marker in match.group(1):
+            return match.group(1)
+    raise AssertionError(f"Could not locate python block containing {marker!r} in entrypoint.sh")
+
+
+def test_real_ip_config_generated_unconditionally_at_server_level(tmp_path: Path) -> None:
+    nginx_text = NGINX_CONF.read_text(encoding="utf-8")
+    assert "include /etc/nginx/geolibre-real-ip.conf;" in nginx_text
+    dockerfile_text = DOCKERFILE.read_text(encoding="utf-8")
+    assert "/etc/nginx/geolibre-real-ip.conf" in dockerfile_text
+
+    real_ip_script = _extract_entrypoint_python_block("/etc/nginx/geolibre-real-ip.conf")
+    out_file = tmp_path / "geolibre-real-ip.conf"
+    patched = real_ip_script.replace("/etc/nginx/geolibre-real-ip.conf", str(out_file))
+
+    proc_empty = subprocess.run(
+        [sys.executable, "-c", patched],
+        env={"PATH": os.environ.get("PATH", "")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_empty.returncode == 0, proc_empty.stderr
+    assert "disabled" in out_file.read_text(encoding="utf-8")
+
+    proc_valid = subprocess.run(
+        [sys.executable, "-c", patched],
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "GEOLIBRE_TRUSTED_PROXIES": "10.0.0.0/8, 192.168.1.5",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_valid.returncode == 0, proc_valid.stderr
+    rendered = out_file.read_text(encoding="utf-8")
+    assert "set_real_ip_from 10.0.0.0/8;" in rendered
+    assert "set_real_ip_from 192.168.1.5/32;" in rendered
+    assert "real_ip_header X-Forwarded-For;" in rendered
+    assert "real_ip_recursive on;" in rendered
+
+    proc_invalid = subprocess.run(
+        [sys.executable, "-c", patched],
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "GEOLIBRE_TRUSTED_PROXIES": "not-a-cidr",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_invalid.returncode != 0
+    assert "is not an IP address or CIDR" in proc_invalid.stderr
+
+
+def test_csrf_sec_fetch_site_guard_in_nginx_and_ai_proxy(tmp_path: Path) -> None:
+    nginx_text = NGINX_CONF.read_text(encoding="utf-8")
+    assert "map $http_sec_fetch_site $geolibre_csrf_blocked {" in nginx_text
+    assert '    "" 0;' in nginx_text
+    assert '    "same-origin" 0;' in nginx_text
+    assert '    "none" 0;' in nginx_text
+    assert "if ($geolibre_csrf_blocked = 1)" in nginx_text
+    # nginx forbids `default_type` inside `if` blocks; keep it at location level.
+    assert not re.search(
+        r"if\s*\(\$geolibre_csrf_blocked\s*=\s*1\)\s*\{[^}]*default_type",
+        nginx_text,
+        flags=re.DOTALL,
+    )
+
+    ai_script = _extract_entrypoint_python_block("/etc/nginx/geolibre-ai-proxy.conf")
+    out_file = tmp_path / "geolibre-ai-proxy.conf"
+    patched = ai_script.replace("/etc/nginx/geolibre-ai-proxy.conf", str(out_file))
+
+    proc = subprocess.run(
+        [sys.executable, "-c", patched],
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "GEOLIBRE_AI_PROXY_URL": "https://ai.geolibre.app",
+            "GEOLIBRE_AI_PROXY_TOKEN": "tok-123",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    ai_conf = out_file.read_text(encoding="utf-8")
+    assert "default_type application/json;" in ai_conf
+    assert "if ($geolibre_csrf_blocked = 1)" in ai_conf
+    assert 'return 403 \'{"detail":"Cross-site request blocked"}\';' in ai_conf
+    assert not re.search(
+        r"if\s*\(\$geolibre_csrf_blocked\s*=\s*1\)\s*\{[^}]*default_type",
+        ai_conf,
+        flags=re.DOTALL,
+    )
+    assert "set_real_ip_from" not in ai_conf
+
+    for bad_host in ("https://0x7f.1", "https://0x7f.0x1", "https://127.1", "https://2130706433"):
+        bad_proc = subprocess.run(
+            [sys.executable, "-c", patched],
+            env={
+                "PATH": os.environ.get("PATH", ""),
+                "GEOLIBRE_AI_PROXY_URL": bad_host,
+                "GEOLIBRE_AI_PROXY_TOKEN": "tok-123",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert bad_proc.returncode != 0, f"expected {bad_host} to be rejected"

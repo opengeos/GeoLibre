@@ -30,7 +30,6 @@ import {
   isIdentityConfigured,
   MAX_SNAPSHOT_BYTES,
   normalizeLockedLayerIds,
-  parseClientFrame,
   parseStoredChat,
   parseStoredSessionLog,
   prepareChatMessage,
@@ -38,10 +37,13 @@ import {
   participantCanEdit,
   sanitizeCursor,
   sanitizeView,
+  SessionEngine,
   setParticipantOverride,
   timingSafeEqual,
   tooLargeErrorMessage,
   toWireParticipant,
+  WS_READY_STATE_OPEN,
+  type ReconcileSocketLike,
   type SessionDocumentStats,
   type SessionParticipant,
   CRDT_FEATURE,
@@ -107,6 +109,26 @@ const ENCODER = new TextEncoder();
  */
 type SocketAttachment = SessionParticipant;
 
+interface UnjoinedSocketAttachment {
+  unjoinedAt: number;
+}
+
+type RawSocketAttachment = SocketAttachment | UnjoinedSocketAttachment;
+
+function isJoinedAttachment(raw: RawSocketAttachment | null | undefined): raw is SocketAttachment {
+  return !!raw && typeof (raw as SocketAttachment).clientId === "string";
+}
+
+function isUnjoinedAttachment(
+  raw: RawSocketAttachment | null | undefined,
+): raw is UnjoinedSocketAttachment {
+  return (
+    !!raw &&
+    typeof (raw as UnjoinedSocketAttachment).unjoinedAt === "number" &&
+    !isJoinedAttachment(raw)
+  );
+}
+
 type PresenceState = PresenceEntry;
 
 /**
@@ -123,8 +145,9 @@ export class CollabSession extends DurableObject<Env> {
   // Re-established lazily after a hibernation wake; never persisted.
   private presence = new Map<string, PresenceState>();
   // Tracks sockets currently awaiting `resolveJoin` so a second `join` frame
-  // cannot race through the duplicate-join guard while identity is verifying.
-  private joiningSockets = new WeakSet<WebSocket>();
+  // cannot race through the duplicate-join guard or peer-capacity check while
+  // storage reads or identity verification are in flight.
+  private joiningSockets = new Set<WebSocket>();
 
   // The session's authoritative Yjs document, loaded on first use after each
   // wake (see `relayDocument`). `rev` mirrors the stored counter while it is.
@@ -133,6 +156,17 @@ export class CollabSession extends DurableObject<Env> {
   // When each origin's last change was logged; see shouldLogDocUpdate.
   private lastLogged = new Map<string, number>();
   private commentWrite = false;
+  // Serializes session-log read-modify-write updates so concurrent fire-and-forget
+  // `appendLog` calls never clobber each other.
+  private logQueue: Promise<void> = Promise.resolve();
+  private engine: SessionEngine | null = null;
+
+  private sessionEngine(): SessionEngine {
+    if (!this.engine) {
+      this.engine = new SessionEngine({ maxSnapshotBytes: this.maxSnapshotBytes() });
+    }
+    return this.engine;
+  }
 
   private maxDocBytes(): number {
     const configured = Number(this.env.COLLAB_MAX_DOC_BYTES);
@@ -535,6 +569,13 @@ export class CollabSession extends DurableObject<Env> {
     return true;
   }
 
+  private pruneInactiveInvites(): void {
+    this.ensureTables();
+    this.ctx.storage.sql.exec(
+      "DELETE FROM collab_invites WHERE revoked = 1 OR (max_uses IS NOT NULL AND use_count >= max_uses)",
+    );
+  }
+
   /**
    * Read a whole-project snapshot stored before op-level sync, reassembled
    * from its chunks. Only `relayDocument` reads it, to migrate the session into
@@ -608,13 +649,19 @@ export class CollabSession extends DurableObject<Env> {
       if (hostToken === undefined) {
         return new Response("Unknown session", { status: 404 });
       }
+      const engine = this.sessionEngine();
+      if (!engine.checkPeerCapacity(engine.countOpenSockets(this.ctx.getWebSockets())).ok) {
+        return new Response("Session is full", { status: 503 });
+      }
       const pair = new WebSocketPair();
       const [client, server] = [pair[0], pair[1]];
       // Hibernatable accept: the actor can evict from memory between messages
       // while keeping the socket open.
       this.ctx.acceptWebSocket(server);
-      // A freshly accepted socket cancels any pending empty-session cleanup.
-      await this.ctx.storage.deleteAlarm();
+      server.serializeAttachment({ unjoinedAt: Date.now() } satisfies UnjoinedSocketAttachment);
+      // Arm or update the pre-join deadline alarm so unjoined sockets cannot
+      // linger indefinitely across hibernation wakes.
+      await this.syncAlarm();
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -750,7 +797,10 @@ export class CollabSession extends DurableObject<Env> {
         chatCount: parseStoredChat(chat).length,
         createdAt: effectiveCreatedAt,
         updatedAt: effectiveUpdatedAt,
-        expiresAt: this.ctx.getWebSockets().length > 0 ? null : (alarm ?? null),
+        expiresAt:
+          this.sessionEngine().countOpenSockets(this.ctx.getWebSockets()) > 0
+            ? null
+            : (alarm ?? null),
       });
       return new Response(JSON.stringify(stats), {
         status: 200,
@@ -771,14 +821,34 @@ export class CollabSession extends DurableObject<Env> {
       return;
     }
 
-    const parsedFrame = parseClientFrame(raw);
+    const rawAttachment = ws.deserializeAttachment() as RawSocketAttachment | null;
+    const attachment = isJoinedAttachment(rawAttachment) ? rawAttachment : null;
+    const joined = attachment !== null;
+    const engine = this.sessionEngine();
+    // Enforce the byte cap before encoding or invoking JSON.parse. Every valid
+    // UTF-16 string encodes to at least `raw.length` UTF-8 bytes, so checking
+    // `raw.length` first rejects oversized frames without allocating.
+    const maxBytes = engine.maxFrameBytesForPeer(joined);
+    if (raw.length > maxBytes) {
+      const sizeCheck = engine.checkFrameSize(raw.length, joined);
+      if (!sizeCheck.ok) this.send(ws, sizeCheck.error);
+      return;
+    }
+    // UTF-8 encodes each UTF-16 code unit into at most 3 bytes, so small
+    // frames (presence/cursor updates) skip TextEncoder allocation altogether
+    // unless their upper bound could exceed the frame cap.
+    let exactByteLength: number | null = null;
+    const upperBoundBytes = raw.length * 3;
+    const checkedBytes =
+      upperBoundBytes <= maxBytes
+        ? upperBoundBytes
+        : (exactByteLength = ENCODER.encode(raw).length);
+    const parsedFrame = engine.parseIncomingFrame(raw, checkedBytes, joined);
     if (!parsedFrame.ok) {
       this.send(ws, parsedFrame.error);
       return;
     }
     const message = parsedFrame.message;
-
-    const attachment = ws.deserializeAttachment() as SocketAttachment | null;
 
     if (message.type === "join") {
       await this.handleJoin(ws, message);
@@ -797,9 +867,13 @@ export class CollabSession extends DurableObject<Env> {
 
     switch (message.type) {
       case "snapshot":
-        // Pass the accurate UTF-8 byte length (raw.length counts UTF-16 code
-        // units, which undercounts multi-byte characters).
-        await this.handleSnapshot(ws, attachment, message, ENCODER.encode(raw).length);
+        // Pass the exact UTF-8 byte length, reusing the encoded value if already computed.
+        await this.handleSnapshot(
+          ws,
+          attachment,
+          message,
+          exactByteLength ?? ENCODER.encode(raw).length,
+        );
         break;
       case "presence":
         this.handlePresence(attachment, message);
@@ -844,7 +918,9 @@ export class CollabSession extends DurableObject<Env> {
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
-    const attachment = ws.deserializeAttachment() as SocketAttachment | null;
+    this.joiningSockets.delete(ws);
+    const rawAttachment = ws.deserializeAttachment() as RawSocketAttachment | null;
+    const attachment = isJoinedAttachment(rawAttachment) ? rawAttachment : null;
     if (attachment) {
       this.presence.delete(attachment.clientId);
       this.lastLogged.delete(attachment.clientId);
@@ -862,13 +938,12 @@ export class CollabSession extends DurableObject<Env> {
     }
     // The closing socket can still be present in getWebSockets() during this
     // handler, so exclude it explicitly from both the participant list and the
-    // empty-session check (otherwise the leaver lingers and the cleanup alarm
-    // is never scheduled when the last participant leaves).
-    this.broadcast({ type: "participants", participants: this.participants(ws) }, ws);
-    const remaining = this.ctx.getWebSockets().filter((s) => s !== ws);
-    if (remaining.length === 0) {
-      await this.ctx.storage.setAlarm(Date.now() + EMPTY_SESSION_TTL_MS);
+    // alarm check (otherwise the leaver lingers and the cleanup alarm is never
+    // scheduled when the last participant leaves).
+    if (attachment) {
+      this.broadcast({ type: "participants", participants: this.participants(ws) }, ws);
     }
+    await this.syncAlarm(ws);
   }
 
   async webSocketError(): Promise<void> {
@@ -877,18 +952,95 @@ export class CollabSession extends DurableObject<Env> {
     // happens there once — delegating here would double-broadcast.
   }
 
+  private toReconcileSockets(exclude?: WebSocket): ReconcileSocketLike[] {
+    const entries: ReconcileSocketLike[] = [];
+    for (const socket of this.ctx.getWebSockets()) {
+      if (socket === exclude) continue;
+      const raw = socket.deserializeAttachment() as RawSocketAttachment | null;
+      const joined = isJoinedAttachment(raw);
+      const unjoinedAt = isUnjoinedAttachment(raw) ? raw.unjoinedAt : null;
+      entries.push({
+        readyState: socket.readyState,
+        isJoined: joined,
+        unjoinedAt,
+        markUnjoined: (now: number) => {
+          socket.serializeAttachment({ unjoinedAt: now } satisfies UnjoinedSocketAttachment);
+        },
+        closeForTimeout: () => {
+          this.send(socket, {
+            type: "error",
+            code: "bad-message",
+            message: "Join timed out.",
+          });
+          try {
+            socket.close(4008, "Join timeout");
+          } catch {
+            // Already closing; ignore.
+          }
+        },
+      });
+    }
+    return entries;
+  }
+
   async alarm(): Promise<void> {
-    // Only reclaim if still empty; a rejoin between scheduling and firing leaves
-    // live sockets we must not orphan.
-    if (this.ctx.getWebSockets().length === 0) {
+    const action = this.sessionEngine().reconcileAlarm(
+      this.toReconcileSockets(),
+      Date.now(),
+      EMPTY_SESSION_TTL_MS,
+    );
+    if (action.kind === "delete-session") {
       await this.ctx.storage.deleteAll();
       this.relayDoc = null;
       this.lastLogged.clear();
       this.rev = 0;
+      return;
+    }
+    if (action.kind === "set-alarm") {
+      await this.ctx.storage.setAlarm(action.at);
+    } else {
+      await this.ctx.storage.deleteAlarm();
+    }
+  }
+
+  /**
+   * Reconcile the Durable Object alarm with the active OPEN sockets: arm the
+   * empty-session TTL when no OPEN sockets remain, backfill legacy null
+   * attachments as unjoined and arm the earliest pre-join deadline when
+   * unjoined sockets exist, or clear the alarm otherwise.
+   */
+  private async syncAlarm(exclude?: WebSocket): Promise<void> {
+    const action = this.sessionEngine().computeSyncAlarm(
+      this.toReconcileSockets(exclude),
+      Date.now(),
+      EMPTY_SESSION_TTL_MS,
+    );
+    if (action.kind === "set-alarm") {
+      await this.ctx.storage.setAlarm(action.at);
+    } else {
+      await this.ctx.storage.deleteAlarm();
     }
   }
 
   // -- handlers ---------------------------------------------------------------
+
+  /**
+   * Count OPEN sockets currently holding a joined or in-flight joining slot so
+   * concurrent `handleJoin` calls cannot exceed `MAX_PEERS_PER_SESSION` across
+   * async storage or identity verification awaits, while lingering CLOSING
+   * sockets do not block new joins.
+   */
+  private countActiveOrJoiningPeers(): number {
+    let count = 0;
+    for (const socket of this.ctx.getWebSockets()) {
+      if (socket.readyState !== WS_READY_STATE_OPEN) continue;
+      const raw = socket.deserializeAttachment() as RawSocketAttachment | null;
+      if (isJoinedAttachment(raw) || this.joiningSockets.has(socket)) {
+        count += 1;
+      }
+    }
+    return count;
+  }
 
   private async handleJoin(
     ws: WebSocket,
@@ -897,7 +1049,17 @@ export class CollabSession extends DurableObject<Env> {
     // Ignore a duplicate join on an already-joined or currently-joining socket:
     // re-running it would mint a new clientId, orphan presence, or consume an
     // invite twice.
-    if (ws.deserializeAttachment() || this.joiningSockets.has(ws)) return;
+    if (
+      isJoinedAttachment(ws.deserializeAttachment() as RawSocketAttachment | null) ||
+      this.joiningSockets.has(ws)
+    ) {
+      return;
+    }
+    const peerCap = this.sessionEngine().checkPeerCapacity(this.countActiveOrJoiningPeers());
+    if (!peerCap.ok) {
+      this.send(ws, peerCap.error);
+      return;
+    }
     this.joiningSockets.add(ws);
     try {
       const [storedToken, mode, chat, requireIdentity, lockedLayerIds] = await Promise.all([
@@ -941,6 +1103,8 @@ export class CollabSession extends DurableObject<Env> {
 
       const { participant: attachment, identity, role } = joined;
       ws.serializeAttachment(attachment);
+      this.joiningSockets.delete(ws);
+      await this.syncAlarm();
 
       await this.appendLog({
         type: "join",
@@ -1250,19 +1414,25 @@ export class CollabSession extends DurableObject<Env> {
 
   // -- helpers ----------------------------------------------------------------
 
-  private async appendLog(entry: SessionLogEntry): Promise<void> {
+  private appendLog(entry: SessionLogEntry): Promise<void> {
+    // Serialize log updates through a promise queue so concurrent fire-and-forget
+    // calls (such as fanOutDocUpdate alongside join/leave) never lose updates.
     // Never let log persistence abort the caller: several handlers await this
     // inline and still have to close the socket, broadcast, or arm the
     // empty-session alarm afterwards.
-    try {
-      const log = parseStoredSessionLog(await this.ctx.storage.get<unknown>("sessionLog"));
-      const { serialized } = appendBoundedSessionLog(log, entry);
-      await this.ctx.storage.put("sessionLog", serialized);
-    } catch {
-      // Persisting failed (e.g. a single entry still exceeds the value cap).
-      // The log is best-effort; the session state change it describes has
-      // already been applied.
-    }
+    const next = this.logQueue.then(async () => {
+      try {
+        const log = parseStoredSessionLog(await this.ctx.storage.get<unknown>("sessionLog"));
+        const { serialized } = appendBoundedSessionLog(log, entry);
+        await this.ctx.storage.put("sessionLog", serialized);
+      } catch {
+        // Persisting failed (e.g. a single entry still exceeds the value cap).
+        // The log is best-effort; the session state change it describes has
+        // already been applied.
+      }
+    });
+    this.logQueue = next;
+    return next;
   }
 
   /**
@@ -1273,8 +1443,8 @@ export class CollabSession extends DurableObject<Env> {
   private attachedSockets(): { socket: WebSocket; attachment: SocketAttachment }[] {
     const result: { socket: WebSocket; attachment: SocketAttachment }[] = [];
     for (const socket of this.ctx.getWebSockets()) {
-      const attachment = socket.deserializeAttachment() as SocketAttachment | null;
-      if (attachment) result.push({ socket, attachment });
+      const attachment = socket.deserializeAttachment() as RawSocketAttachment | null;
+      if (isJoinedAttachment(attachment)) result.push({ socket, attachment });
     }
     return result;
   }
@@ -1283,8 +1453,8 @@ export class CollabSession extends DurableObject<Env> {
     const result: CollabParticipant[] = [];
     for (const socket of this.ctx.getWebSockets()) {
       if (socket === except) continue;
-      const a = socket.deserializeAttachment() as SocketAttachment | null;
-      if (a) {
+      const a = socket.deserializeAttachment() as RawSocketAttachment | null;
+      if (isJoinedAttachment(a)) {
         result.push(toWireParticipant(a));
       }
     }
@@ -1307,7 +1477,9 @@ export class CollabSession extends DurableObject<Env> {
     const payload = JSON.stringify(message);
     for (const socket of this.ctx.getWebSockets()) {
       if (socket === except) continue;
-      if (!socket.deserializeAttachment()) continue;
+      if (!isJoinedAttachment(socket.deserializeAttachment() as RawSocketAttachment | null)) {
+        continue;
+      }
       try {
         socket.send(payload);
       } catch {
@@ -1319,8 +1491,8 @@ export class CollabSession extends DurableObject<Env> {
   private broadcastExcept(clientId: string, message: ServerMessage): void {
     const payload = JSON.stringify(message);
     for (const socket of this.ctx.getWebSockets()) {
-      const a = socket.deserializeAttachment() as SocketAttachment | null;
-      if (!a || a.clientId === clientId) continue;
+      const a = socket.deserializeAttachment() as RawSocketAttachment | null;
+      if (!isJoinedAttachment(a) || a.clientId === clientId) continue;
       try {
         socket.send(payload);
       } catch {
@@ -1387,11 +1559,12 @@ export class CollabSession extends DurableObject<Env> {
     attachment: SocketAttachment,
     message: Extract<ClientMessage, { type: "mint-invite" }>,
   ): void {
-    const forbidden = authorizeHostAction(attachment, "session invites");
-    if (forbidden) {
-      this.send(ws, { type: "error", code: "forbidden", message: forbidden });
+    const error = this.sessionEngine().authorizeMintInvite(attachment, () => this.readInvites());
+    if (error) {
+      this.send(ws, error);
       return;
     }
+    this.pruneInactiveInvites();
     const invite = createCollabInvite(message, Date.now(), () => crypto.randomUUID());
     this.writeInvite(invite);
     this.broadcastHostOnly({ type: "invite-created", invite });
@@ -1516,8 +1689,8 @@ export class CollabSession extends DurableObject<Env> {
   private broadcastHostOnly(message: ServerMessage): void {
     const payload = JSON.stringify(message);
     for (const socket of this.ctx.getWebSockets()) {
-      const a = socket.deserializeAttachment() as SocketAttachment | null;
-      if (a?.role === "host") {
+      const a = socket.deserializeAttachment() as RawSocketAttachment | null;
+      if (isJoinedAttachment(a) && a.role === "host") {
         try {
           socket.send(payload);
         } catch {

@@ -536,6 +536,14 @@ export class SessionStore {
       .run(sessionId, token);
   }
 
+  pruneInactiveInvites(sessionId: string): void {
+    this.db
+      .prepare(
+        "DELETE FROM collab_invites WHERE session_id = ? AND (revoked = 1 OR (max_uses IS NOT NULL AND use_count >= max_uses))",
+      )
+      .run(sessionId);
+  }
+
   getDurableOverride(sessionId: string, participantKey: string | null): boolean | undefined {
     if (!participantKey) return undefined;
     const row = this.db

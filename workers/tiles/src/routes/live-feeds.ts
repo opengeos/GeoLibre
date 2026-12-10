@@ -12,12 +12,7 @@ import {
   responseSnapshot,
   snapshotToResponse,
 } from "./coalesce";
-import {
-  canonicalCacheKey,
-  CORS_HEADERS,
-  isAllowedProxyOrigin,
-  readResponseBytesWithLimit,
-} from "./shared";
+import { canonicalCacheKey, CORS_HEADERS, isAllowedProxyOrigin } from "./shared";
 
 const CELESTRAK_PATH = /^\/celestrak\/(stations|visual|gps-ops|glo-ops|galileo|geo|starlink)$/;
 const CELESTRAK_UPSTREAM = "https://celestrak.org/NORAD/elements/gp.php";
@@ -34,7 +29,7 @@ const ADSB_LOL_MILITARY_PATH = "/adsb-lol/military";
 const ADSBDB_AIRCRAFT_PATH = /^\/adsbdb\/aircraft\/([0-9a-fA-F]{6})$/;
 const OPEN_SKY_CACHE_SECONDS = 30;
 const ADSB_LOL_CACHE_SECONDS = 15;
-const AIRCRAFT_FEED_MAX_BODY_BYTES = 25 * 1024 * 1024;
+const AIRCRAFT_FEED_MAX_BODY_BYTES = 16 * 1024 * 1024;
 
 const TRANSIT_PATH = /^\/transit\/vehicles\/([a-z0-9][a-z0-9-]{1,63})$/;
 const TRANSIT_MAX_BODY_BYTES = 8 * 1024 * 1024;
@@ -43,8 +38,12 @@ const OVAPI_TRANSIT_CACHE_SECONDS = 60;
 
 const FIRMS_PATH = /^\/firms\/viirs\/([a-z0-9][a-z0-9-]{1,31})$/;
 const FIRMS_MAX_BODY_BYTES = 32 * 1024 * 1024;
+const FIRMS_COALESCE_MAX_BYTES = 8 * 1024 * 1024;
+const FIRMS_HEADER_PROBE_BYTES = 256;
 const FIRMS_CACHE_SECONDS = 30 * 60;
 const LIVE_FEED_UPSTREAM_TIMEOUT_MS = 30_000;
+/** End-to-end timeout covering FIRMS header probing and streamed body delivery. */
+export const FIRMS_STREAM_TIMEOUT_MS = LIVE_FEED_UPSTREAM_TIMEOUT_MS;
 
 async function withFeedTimeout<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
@@ -161,7 +160,7 @@ async function handleAircraftFeed(
   const cache = typeof caches === "undefined" ? null : caches.default;
   const cached = await cache?.match(cacheKey);
   if (cached) return cached;
-  return coalesceSnapshot(`live-feed:${cacheKey.url}`, () =>
+  return coalesceSnapshot(`live-feed:${cacheKey.url}`, (budget) =>
     withFeedTimeout(async (signal) => {
       let originResponse: Response;
       try {
@@ -175,7 +174,7 @@ async function handleAircraftFeed(
       } catch {
         return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
       }
-      const body = await readResponseBytesWithLimit(originResponse, AIRCRAFT_FEED_MAX_BODY_BYTES);
+      const body = await budget.readResponseBytes(originResponse, AIRCRAFT_FEED_MAX_BODY_BYTES);
       if (!body) return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
       if (originResponse.ok) {
         try {
@@ -215,7 +214,7 @@ async function handleAdsbdbAircraft(
   const cache = typeof caches === "undefined" ? null : caches.default;
   const cached = await cache?.match(cacheKey);
   if (cached) return cached;
-  return coalesceSnapshot(`live-feed:${cacheKey.url}`, () =>
+  return coalesceSnapshot(`live-feed:${cacheKey.url}`, (budget) =>
     withFeedTimeout(async (signal) => {
       let originResponse: Response;
       try {
@@ -238,7 +237,7 @@ async function handleAdsbdbAircraft(
         if (cache) ctx.waitUntil?.(cache.put(cacheKey, snapshotToResponse(snapshot)));
         return snapshot;
       }
-      const body = await readResponseBytesWithLimit(originResponse, 1024 * 1024);
+      const body = await budget.readResponseBytes(originResponse, 1024 * 1024);
       if (!body) return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
       if (originResponse.ok) {
         try {
@@ -279,7 +278,7 @@ async function handleTransitFeed(
   const cached = await cache?.match(cacheKey);
   if (cached) return cached;
   const upstream = TRANSIT_UPSTREAMS[feedId as keyof typeof TRANSIT_UPSTREAMS];
-  return coalesceSnapshot(`live-feed:${cacheKey.url}`, () =>
+  return coalesceSnapshot(`live-feed:${cacheKey.url}`, (budget) =>
     withFeedTimeout(async (signal) => {
       let originResponse: Response;
       try {
@@ -297,7 +296,7 @@ async function handleTransitFeed(
         await originResponse.body?.cancel().catch(() => undefined);
         return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
       }
-      const body = await readResponseBytesWithLimit(originResponse, TRANSIT_MAX_BODY_BYTES);
+      const body = await budget.readResponseBytes(originResponse, TRANSIT_MAX_BODY_BYTES);
       if (!body || body.byteLength === 0) {
         return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
       }
@@ -329,8 +328,34 @@ async function handleFirmsFeed(
   const cached = await cache?.match(cacheKey);
   if (cached) return cached;
   const upstream = FIRMS_UPSTREAMS[satellite as keyof typeof FIRMS_UPSTREAMS];
-  return coalesceSnapshot(`live-feed:${cacheKey.url}`, () =>
-    withFeedTimeout(async (signal) => {
+  return coalesceStreamedResponse(
+    `live-feed:${cacheKey.url}`,
+    async (signal) => {
+      // Deadline covering upstream fetch and header-probe reads, then reset as a
+      // per-chunk idle timeout during downstream streaming so slow clients can
+      // finish reading large FIRMS CSVs while stalled upstreams still abort cleanly.
+      const feedController = new AbortController();
+      let feedTimer: ReturnType<typeof setTimeout> | null = null;
+      let streamFinished = false;
+      const clearFeedTimer = () => {
+        if (feedTimer !== null) {
+          clearTimeout(feedTimer);
+          feedTimer = null;
+        }
+      };
+      const combinedSignal = signal
+        ? AbortSignal.any([signal, feedController.signal])
+        : feedController.signal;
+      const armFeedTimer = () => {
+        clearFeedTimer();
+        if (streamFinished || combinedSignal.aborted) return;
+        feedTimer = setTimeout(() => {
+          feedTimer = null;
+          feedController.abort(new DOMException("FIRMS feed timed out", "TimeoutError"));
+        }, FIRMS_STREAM_TIMEOUT_MS);
+      };
+      armFeedTimer();
+
       let originResponse: Response;
       try {
         originResponse = await fetchAllowlistedUpstream(upstream, {
@@ -338,26 +363,189 @@ async function handleFirmsFeed(
             accept: "text/csv",
             "user-agent": "GeoLibre-FIRMS-Proxy/1.0 (+https://geolibre.org)",
           },
-          signal,
+          signal: combinedSignal,
         });
       } catch {
-        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+        clearFeedTimer();
+        return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
       }
-      if (!originResponse.ok) {
+      if (!originResponse.ok || !originResponse.body) {
+        clearFeedTimer();
         await originResponse.body?.cancel().catch(() => undefined);
-        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+        return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
       }
-      const body = await readResponseBytesWithLimit(originResponse, FIRMS_MAX_BODY_BYTES);
-      if (!body || !isFirmsCsv(body)) {
-        return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
+      const declaredLength = Number(originResponse.headers.get("content-length"));
+      if (Number.isFinite(declaredLength) && declaredLength > FIRMS_MAX_BODY_BYTES) {
+        clearFeedTimer();
+        await originResponse.body.cancel().catch(() => undefined);
+        return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
       }
+
+      // Inspect only the first 256 bytes to verify the CSV header without
+      // buffering an entire 32 MiB global fire file outside the isolate budget.
+      const reader = originResponse.body.getReader();
+      const readProbeChunk = (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+        if (combinedSignal.aborted) {
+          return Promise.reject(
+            combinedSignal.reason ?? new DOMException("FIRMS feed timed out", "TimeoutError"),
+          );
+        }
+        return new Promise((resolve, reject) => {
+          const onAbort = () => {
+            void reader.cancel(combinedSignal.reason).catch(() => undefined);
+            reject(
+              combinedSignal.reason ?? new DOMException("FIRMS feed timed out", "TimeoutError"),
+            );
+          };
+          combinedSignal.addEventListener("abort", onAbort, { once: true });
+          reader.read().then(
+            (result) => {
+              combinedSignal.removeEventListener("abort", onAbort);
+              resolve(result);
+            },
+            (err) => {
+              combinedSignal.removeEventListener("abort", onAbort);
+              reject(err);
+            },
+          );
+        });
+      };
+
+      const prefixChunks: Array<Uint8Array | undefined> = [];
+      let prefixBytes = 0;
+      try {
+        while (prefixBytes < FIRMS_HEADER_PROBE_BYTES) {
+          const { done, value } = await readProbeChunk();
+          if (done) break;
+          prefixBytes += value.byteLength;
+          if (prefixBytes > FIRMS_MAX_BODY_BYTES) {
+            clearFeedTimer();
+            await reader.cancel().catch(() => undefined);
+            return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
+          }
+          prefixChunks.push(value);
+        }
+      } catch {
+        clearFeedTimer();
+        await reader.cancel().catch(() => undefined);
+        return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
+      }
+
+      const probeLen = Math.min(prefixBytes, FIRMS_HEADER_PROBE_BYTES);
+      const probe = new Uint8Array(probeLen);
+      let probeOffset = 0;
+      for (const chunk of prefixChunks) {
+        if (!chunk || probeOffset >= probeLen) break;
+        const take = Math.min(chunk.byteLength, probeLen - probeOffset);
+        probe.set(chunk.subarray(0, take), probeOffset);
+        probeOffset += take;
+      }
+      if (!isFirmsCsv(probe)) {
+        clearFeedTimer();
+        await reader.cancel().catch(() => undefined);
+        return new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS });
+      }
+
+      let index = 0;
+      let streamedBytes = prefixBytes;
+      let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+      const finishStream = () => {
+        streamFinished = true;
+        combinedSignal.removeEventListener("abort", onStreamAbort);
+        clearFeedTimer();
+      };
+      const onStreamAbort = () => {
+        streamFinished = true;
+        clearFeedTimer();
+        prefixChunks.fill(undefined);
+        void reader.cancel(combinedSignal.reason).catch(() => undefined);
+        try {
+          streamController?.error(
+            combinedSignal.reason ?? new DOMException("FIRMS feed timed out", "TimeoutError"),
+          );
+        } catch {
+          // Stream already closed or errored.
+        }
+      };
+      combinedSignal.addEventListener("abort", onStreamAbort, { once: true });
+      // Header probe succeeded; disarm the timer until downstream pulls await
+      // upstream `reader.read()` so a slow client pausing between reads is not
+      // aborted while stalled upstream reads still time out cleanly.
+      clearFeedTimer();
+
+      const validatedStream = new ReadableStream<Uint8Array>(
+        {
+          start(controller) {
+            streamController = controller;
+            if (combinedSignal.aborted) {
+              onStreamAbort();
+            }
+          },
+          async pull(controller) {
+            while (index < prefixChunks.length) {
+              const chunk = prefixChunks[index];
+              prefixChunks[index] = undefined;
+              index += 1;
+              if (chunk) {
+                controller.enqueue(chunk);
+                return;
+              }
+            }
+            armFeedTimer();
+            try {
+              const { done, value } = await reader.read();
+              clearFeedTimer();
+              if (done) {
+                finishStream();
+                controller.close();
+                return;
+              }
+              streamedBytes += value.byteLength;
+              if (streamedBytes > FIRMS_MAX_BODY_BYTES) {
+                finishStream();
+                await reader.cancel().catch(() => undefined);
+                controller.error(new RangeError("FIRMS feed exceeded maximum body size"));
+                return;
+              }
+              controller.enqueue(value);
+            } catch (err) {
+              finishStream();
+              if (!combinedSignal.aborted) {
+                controller.error(err);
+              }
+            }
+          },
+          async cancel(reason) {
+            finishStream();
+            prefixChunks.fill(undefined);
+            await reader.cancel(reason).catch(() => undefined);
+          },
+        },
+        { highWaterMark: 0 },
+      );
+
       const headers = new Headers(CORS_HEADERS);
       headers.set("content-type", "text/csv; charset=utf-8");
       headers.set("cache-control", `public, max-age=${FIRMS_CACHE_SECONDS}`);
-      const snapshot = responseSnapshot(body, 200, headers);
-      if (cache) ctx.waitUntil?.(cache.put(cacheKey, snapshotToResponse(snapshot)));
-      return snapshot;
-    }),
+      return new Response(validatedStream, { status: 200, headers });
+    },
+    {
+      maxBytes: FIRMS_COALESCE_MAX_BYTES,
+      onBuffered: (response) => {
+        if (response.ok && cache) {
+          ctx.waitUntil?.(cache.put(cacheKey, response).catch(() => undefined));
+        }
+      },
+      onBypass: (response, reason) => {
+        // Avoid cloning/teeing a stream into cache.put when the bypass happened
+        // because the isolate buffer budget is already full.
+        if (reason === "budget-full") return;
+        if (response.ok && cache) {
+          ctx.waitUntil?.(cache.put(cacheKey, response.clone()).catch(() => undefined));
+        }
+      },
+      onStreamError: () => new Response("Bad Gateway", { status: 502, headers: CORS_HEADERS }),
+    },
   );
 }
 

@@ -101,18 +101,37 @@ export async function readRequestBodyWithLimit(
   return body + decoder.decode();
 }
 
+export interface ReadResponseBytesOptions {
+  /** Called before buffering additional bytes; returning false aborts and cancels the stream. */
+  reserve?: (deltaBytes: number) => boolean;
+  /** Called to release reserved bytes on abort, error, or over-declared Content-Length. */
+  release?: (bytes: number) => void;
+}
+
 /** Read an upstream response defensively without letting stream errors escape. */
 export async function readResponseBytesWithLimit(
   response: Response,
   limit: number,
+  options?: ReadResponseBytesOptions,
 ): Promise<Uint8Array | null> {
   const declaredLength = Number(response.headers.get("content-length"));
   if (Number.isFinite(declaredLength) && declaredLength > limit) {
     await response.body?.cancel().catch(() => undefined);
     return null;
   }
+  let reserved = 0;
+  if (Number.isFinite(declaredLength) && declaredLength > 0 && options?.reserve) {
+    if (!options.reserve(declaredLength)) {
+      await response.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    reserved = declaredLength;
+  }
   const stream = response.body;
-  if (!stream) return new Uint8Array();
+  if (!stream) {
+    if (reserved > 0) options?.release?.(reserved);
+    return new Uint8Array(0);
+  }
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let byteLength = 0;
@@ -123,14 +142,30 @@ export async function readResponseBytesWithLimit(
       byteLength += value.byteLength;
       if (byteLength > limit) {
         await reader.cancel().catch(() => undefined);
+        if (reserved > 0) options?.release?.(reserved);
         return null;
+      }
+      if (options?.reserve && byteLength > reserved) {
+        const delta = byteLength - reserved;
+        if (!options.reserve(delta)) {
+          await reader.cancel().catch(() => undefined);
+          if (reserved > 0) options?.release?.(reserved);
+          return null;
+        }
+        reserved += delta;
       }
       chunks.push(value);
     }
   } catch {
     await reader.cancel().catch(() => undefined);
+    if (reserved > 0) options?.release?.(reserved);
     return null;
   }
+  if (reserved > byteLength) {
+    options?.release?.(reserved - byteLength);
+  }
+  if (chunks.length === 0) return new Uint8Array(0);
+  if (chunks.length === 1) return chunks[0];
   const body = new Uint8Array(byteLength);
   let offset = 0;
   for (const chunk of chunks) {

@@ -99,11 +99,12 @@ jobs:
           # in Settings → Variables — no code change, and set the Clerk
           # instance's sign-up mode to Waitlist to match.
           VITE_GEOLIBRE_CLERK_WAITLIST: ${{ vars.GEOLIBRE_CLERK_WAITLIST }}
-          # The AI assistant and the NASA OPERA disaster-news lookup. Pages
-          # cannot proxy, so these are cross-origin calls to the Worker and
-          # https://studio.geolibre.app must be in its ALLOWED_ORIGINS.
-          VITE_GEOLIBRE_AI_URL: https://ai.geolibre.app
-          VITE_GEOLIBRE_AI_MODEL: ${{ vars.VITE_GEOLIBRE_AI_MODEL }}
+          # Do not set VITE_GEOLIBRE_AI_URL to https://ai.geolibre.app here.
+          # GitHub Pages serves static files and cannot inject the server-only
+          # X-GeoLibre-Instance-Token header that ai.geolibre.app requires
+          # before OPTIONS (see workers/ai-proxy/README.md). Public browser
+          # builds cannot embed that secret; users configure their own provider
+          # in Settings or deploy the container with a same-origin /ai proxy.
           # Optional third-party keys, as in pages.yml. Each is baked into the
           # bundle and readable by any signed-in visitor; the matching features
           # hide themselves when unset.

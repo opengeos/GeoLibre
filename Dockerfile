@@ -204,6 +204,7 @@ RUN chmod +x /usr/local/bin/entrypoint.sh \
   # on GEOLIBRE_AUTH_USER/GEOLIBRE_AUTH_PASSWORD; baking a valid default keeps
   # `nginx -t` and non-entrypoint invocations working.
   && printf '# Basic Auth disabled (GEOLIBRE_AUTH_USER/GEOLIBRE_AUTH_PASSWORD not set).\n' > /etc/nginx/geolibre-auth.conf \
+  && printf '# Trusted proxy real-IP disabled (GEOLIBRE_TRUSTED_PROXIES not set).\n' > /etc/nginx/geolibre-real-ip.conf \
   && printf '# AI proxy disabled (GEOLIBRE_AI_URL not set).\n' > /etc/nginx/geolibre-ai-proxy.conf \
   && printf '# Credential broker http zones disabled.\n' > /etc/nginx/geolibre-broker-http.conf \
   && printf '# Credential broker proxy disabled.\n' > /etc/nginx/geolibre-broker-proxy.conf \

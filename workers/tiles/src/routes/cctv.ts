@@ -15,7 +15,6 @@ import {
   CORS_HEADERS,
   isAllowedProxyImageRequest,
   isAllowedProxyOrigin,
-  readResponseBytesWithLimit,
 } from "./shared";
 
 const CALGARY_CCTV_PATH = /^\/cctv\/calgary\/(\d{1,4})\.jpg$/;
@@ -62,7 +61,7 @@ async function handleCctvFrame(
   const cache = typeof caches === "undefined" ? null : caches.default;
   const cached = await cache?.match(cacheKey);
   if (cached) return cached;
-  return coalesceSnapshot(`cctv:${cacheKey.url}`, async () => {
+  return coalesceSnapshot(`cctv:${cacheKey.url}`, async (budget) => {
     const upstreamController = new AbortController();
     const upstreamTimeout = setTimeout(() => upstreamController.abort(), CCTV_UPSTREAM_TIMEOUT_MS);
     try {
@@ -75,7 +74,7 @@ async function handleCctvFrame(
         await originResponse.body?.cancel().catch(() => undefined);
         return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
       }
-      const body = await readResponseBytesWithLimit(originResponse, CCTV_FRAME_MAX_BODY_BYTES);
+      const body = await budget.readResponseBytes(originResponse, CCTV_FRAME_MAX_BODY_BYTES);
       if (!body) {
         return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
       }
@@ -115,7 +114,7 @@ async function handleCctvCatalog(
     "caltrans-11": caltransCatalogUpstream(11),
   };
   const upstream = upstreams[provider];
-  return coalesceSnapshot(`cctv:${cacheKey.url}`, async () => {
+  return coalesceSnapshot(`cctv:${cacheKey.url}`, async (budget) => {
     const upstreamController = new AbortController();
     const upstreamTimeout = setTimeout(() => upstreamController.abort(), CCTV_UPSTREAM_TIMEOUT_MS);
     try {
@@ -127,7 +126,7 @@ async function handleCctvCatalog(
         await originResponse.body?.cancel().catch(() => undefined);
         return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
       }
-      const body = await readResponseBytesWithLimit(originResponse, CCTV_CATALOG_MAX_BODY_BYTES);
+      const body = await budget.readResponseBytes(originResponse, CCTV_CATALOG_MAX_BODY_BYTES);
       if (!body) {
         return responseSnapshot("Bad Gateway", 502, CORS_HEADERS);
       }
