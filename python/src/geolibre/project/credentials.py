@@ -75,7 +75,6 @@ _CREDENTIAL_URL_PARAMS = _CREDENTIAL_FIELD_NAMES | {
         "ske",
         "sks",
         "skv",
-        "si",
         "scid",
         "awsaccesskeyid",
         "googleaccessid",

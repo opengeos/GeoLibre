@@ -648,7 +648,10 @@ def _is_finite_numeric_value(value: Any) -> bool:
     if isinstance(value, bool) or value is None:
         return False
     if isinstance(value, (int, float)):
-        return math.isfinite(value)
+        try:
+            return math.isfinite(float(value))
+        except OverflowError:
+            return False
     if isinstance(value, str):
         try:
             return math.isfinite(float(value))

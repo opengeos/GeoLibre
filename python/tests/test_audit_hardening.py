@@ -303,7 +303,7 @@ def test_polyline_convert_run_diff_live_and_color_ramp_edge_cases(tmp_path: Path
 
     csv_inf = tmp_path / "inf.csv"
     csv_inf.write_text("name,wkt\nbad,POINT (1e999 2)\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="Non-finite"):
+    with pytest.raises(ValueError, match="Unsupported or invalid WKT geometry"):
         convert_dataset(csv_inf, tmp_path / "inf.geojson")
 
     # Dissolve with list-typed property values must not raise TypeError.
@@ -511,10 +511,11 @@ def test_round2_review_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert "plugin-secret" not in json.dumps(safe["plugins"])
     assert "plugin-tok" not in json.dumps(safe["plugins"])
 
-    # 5. Spaceborne LiDAR numeric check accepts numeric strings (int64/uint64) and rejects bools.
+    # 5. Spaceborne LiDAR numeric check accepts numeric strings and rejects bools/overflows.
     assert _is_finite_numeric_value("100") is True
     assert _is_finite_numeric_value("200.5") is True
     assert _is_finite_numeric_value(42) is True
+    assert _is_finite_numeric_value(10**400) is False
     assert _is_finite_numeric_value(True) is False
     assert _is_finite_numeric_value("nan") is False
     assert _is_finite_numeric_value("abc") is False

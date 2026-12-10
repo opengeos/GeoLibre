@@ -110,7 +110,7 @@ def _parse_wkt_geometry(wkt: str) -> dict[str, Any] | None:
         if m.group(3) is not None:
             coords.append(float(m.group(3)))
         if not all(math.isfinite(c) for c in coords):
-            raise ValueError(f"Non-finite coordinate in WKT: '{wkt}'")
+            return None
         return {"type": "Point", "coordinates": coords}
     upper = wkt.strip().upper()
     if "(" not in wkt or ")" not in wkt:
