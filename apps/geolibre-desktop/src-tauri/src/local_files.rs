@@ -309,9 +309,9 @@ fn geojson_write_locks() -> &'static StdMutex<HashMap<String, Weak<tokio::sync::
 }
 
 fn geojson_write_lock_key(path: &str) -> String {
-    // Only invoke fs::canonicalize on safe local absolute paths so a UNC path
-    // cannot trigger SMB network I/O before write_local_geojson_file_bounded
-    // rejects it.
+    // Only invoke fs::canonicalize on safe local absolute paths so a direct UNC
+    // input path does not trigger SMB network I/O before
+    // write_local_geojson_file_bounded rejects it.
     let resolved = if is_safe_absolute_path(path) && !is_unc_resolved_path(path) {
         fs::canonicalize(path)
             .ok()

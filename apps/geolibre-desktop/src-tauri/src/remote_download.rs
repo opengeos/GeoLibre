@@ -777,6 +777,11 @@ const MAX_IPC_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// The file's bytes: the raw request body, or the JSON list Tauri's postMessage
 /// fallback turns it into when the webview blocks the custom protocol.
+///
+/// Note: Tauri buffers (and for the JSON fallback, parses) `InvokeBody` before
+/// the command handler runs, and `Request<'_>` only borrows `&InvokeBody`
+/// while `spawn_blocking` needs an owned `Vec<u8>`. This check rejects
+/// oversized payloads before writing to disk.
 fn body_bytes(body: &tauri::ipc::InvokeBody) -> Result<Vec<u8>, String> {
     let bytes = match body {
         tauri::ipc::InvokeBody::Raw(data) => {

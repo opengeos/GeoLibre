@@ -1469,9 +1469,10 @@ fn read_source_crs(
 /// loaded as WGS84.
 fn read_prj_sidecar_crs(shp_path: &str) -> Result<Option<String>, String> {
     let path = Path::new(shp_path);
-    let Some(dir) = path.parent() else {
-        return Ok(None);
-    };
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let Ok(canonical_dir) = std::fs::canonicalize(dir) else {
         return Ok(None);
     };
