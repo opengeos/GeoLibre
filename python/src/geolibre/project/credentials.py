@@ -60,7 +60,30 @@ _CREDENTIAL_FIELD_NAMES = {
 # state (`sr` is a spatial reference on an ArcGIS source).
 _CREDENTIAL_URL_PARAMS = _CREDENTIAL_FIELD_NAMES | {
     _normalize_credential_name(name)
-    for name in ("key", "tk", "sig", "se", "sp", "sv", "sr", "st", "skoid")
+    for name in (
+        "key",
+        "tk",
+        "sig",
+        "se",
+        "sp",
+        "sv",
+        "sr",
+        "st",
+        "skoid",
+        "sktid",
+        "skt",
+        "ske",
+        "sks",
+        "skv",
+        "si",
+        "scid",
+        "awsaccesskeyid",
+        "googleaccessid",
+        "access_key",
+        "secret_key",
+        "private_key",
+        "client_id",
+    )
 }
 
 
@@ -80,14 +103,16 @@ def _redact_url(value: str) -> str:
     """Strip URL userinfo and credential parameters without re-encoding it."""
 
     def keep_params(params: str) -> str:
-        return "&".join(
-            pair
-            for pair in params.split("&")
-            if pair
-            and _normalize_credential_name(name := unquote_plus(pair.split("=", 1)[0]).lower())
-            not in _CREDENTIAL_URL_PARAMS
-            and not name.startswith(("x-amz-", "x-goog-"))
-        )
+        kept: list[str] = []
+        for pair in params.split("&"):
+            if not pair:
+                continue
+            raw_name = unquote_plus(pair.split("=", 1)[0]).lower()
+            normalized = _normalize_credential_name(raw_name)
+            if normalized in _CREDENTIAL_URL_PARAMS or normalized.startswith(("xamz", "xgoog")):
+                continue
+            kept.append(pair)
+        return "&".join(kept)
 
     before_hash, separator, fragment = value.partition("#")
     base, query_separator, query = before_hash.partition("?")
@@ -119,10 +144,11 @@ def _redact_config(value: Any, depth: int = 0) -> Any:
         return [_redact_config(item, depth + 1) for item in value]
     if not isinstance(value, dict):
         return copy.deepcopy(value)
-    if value.get("type") in {"FeatureCollection", "Feature", "GeometryCollection"}:
-        return copy.deepcopy(value)
     result: dict[str, Any] = {}
     for key, nested in value.items():
+        if key == "coordinates" and isinstance(nested, list):
+            result[key] = copy.deepcopy(nested)
+            continue
         name = _normalize_credential_name(key)
         if name in _HEADER_FIELD_NAMES and isinstance(nested, dict):
             kept = {
@@ -316,6 +342,11 @@ def redact_credentials(
     if isinstance(models, list):
         safe["models"] = [
             redact_model(model) if isinstance(model, dict) else model for model in models
+        ]
+    processing_models = safe.get("processingModels")
+    if isinstance(processing_models, list):
+        safe["processingModels"] = [
+            redact_model(model) if isinstance(model, dict) else model for model in processing_models
         ]
     app_parameters = safe.get("appParameters")
     if isinstance(app_parameters, list):

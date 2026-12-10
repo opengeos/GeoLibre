@@ -108,3 +108,317 @@ def test_cli_run_output_layer_matches_geolibre_layer_schema(tmp_path: Path) -> N
     assert "source" in out_layer
     assert "style" in out_layer
     assert "metadata" in out_layer
+
+
+def test_credentials_redaction_covers_feature_wrapper_params_and_processing_models() -> None:
+    from geolibre.project.credentials import _redact_config, _redact_url, redact_credentials
+
+    # A dict claiming GeoJSON type must not skip nested secret keys.
+    wrapped = {"type": "Feature", "apiKey": "sk-secret-123", "coordinates": [1.0, 2.0]}
+    redacted = _redact_config(wrapped)
+    assert "apiKey" not in redacted
+    assert redacted["coordinates"] == [1.0, 2.0]
+
+    # AWS / Google / normalized x_amz query params must be stripped.
+    url = "https://s3.amazonaws.com/b/k?AWSAccessKeyId=AKIA123&x_amz_signature=deadbeef&access_key=foo&ok=1"
+    cleaned = _redact_url(url)
+    assert "AKIA123" not in cleaned
+    assert "deadbeef" not in cleaned
+    assert "access_key" not in cleaned
+    assert "ok=1" in cleaned
+
+    # processingModels must be redacted alongside models.
+    project = {
+        "version": 1,
+        "layers": [],
+        "processingModels": [
+            {"id": "pm1", "steps": [{"toolId": "x", "parameters": {"apiKey": "sk-live-9"}}]}
+        ],
+    }
+    safe = redact_credentials(project)
+    assert "apiKey" not in safe["processingModels"][0]["steps"][0]["parameters"]
+
+
+def test_validate_project_scans_models_and_app_parameters(tmp_path: Path) -> None:
+    from geolibre.cli.validate import validate_project
+
+    p = tmp_path / "creds.geolibre.json"
+    p.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "layers": [],
+                "models": [
+                    {"id": "m1", "steps": [{"toolId": "x", "parameters": {"apiKey": "sk-live-1"}}]}
+                ],
+                "appParameters": [
+                    {
+                        "id": "p1",
+                        "type": "select",
+                        "options": [{"value": "https://user:pass@api.example.com?token=abc"}],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    report = validate_project(p)
+    messages = " ".join(i.message for i in (*report.errors, *report.warnings))
+    assert "models" in messages
+    assert "appParameters" in messages
+
+
+def test_render_project_html_rejects_script_breakout_in_app_url() -> None:
+    from geolibre._html_export import render_project_html
+
+    with pytest.raises(ValueError):
+        render_project_html({"version": 1, "layers": []}, app_url="https://a<!--b<script>c/")
+
+
+def test_workspace_resolve_output_rejects_existing_directory(tmp_path: Path) -> None:
+    from geolibre.mcp.workspace import Workspace, WorkspaceError
+
+    ws = Workspace([tmp_path])
+    dir_target = tmp_path / "out.html"
+    dir_target.mkdir()
+    with pytest.raises(WorkspaceError, match="directory"):
+        ws.resolve_output("out.html", suffixes=(".html",), overwrite=True)
+
+
+def test_cli_render_handles_expression_styles_and_non_finite_coords(tmp_path: Path) -> None:
+    from geolibre.cli.render import render_project
+
+    proj = tmp_path / "expr.geolibre.json"
+    proj.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "layers": [
+                    {
+                        "id": "l1",
+                        "name": "Points",
+                        "type": "geojson",
+                        "visible": True,
+                        "style": {
+                            "fillColor": ["step", ["get", "pop"], "#2563eb", 100, "#dc2626"],
+                            "strokeColor": ["literal", "#0f172a"],
+                            "circleRadius": ["interpolate", ["linear"], ["zoom"], 4, 3, 12, 10],
+                            "strokeWidth": ["interpolate", ["linear"], ["zoom"], 4, 1, 12, 3],
+                        },
+                        "geojson": {
+                            "type": "FeatureCollection",
+                            "features": [
+                                {
+                                    "type": "Feature",
+                                    "properties": {"pop": 200},
+                                    "geometry": {"type": "Point", "coordinates": [-83.9, 35.9]},
+                                },
+                                {
+                                    "type": "Feature",
+                                    "properties": {"pop": 10},
+                                    "geometry": {
+                                        "type": "Point",
+                                        "coordinates": [float("nan"), 35.9],
+                                    },
+                                },
+                            ],
+                        },
+                    }
+                ],
+            },
+            allow_nan=True,
+        ),
+        encoding="utf-8",
+    )
+    png_out = tmp_path / "out.png"
+    svg_out = tmp_path / "out.svg"
+    render_project(proj, png_out, width=128, height=128)
+    render_project(proj, svg_out, width=128, height=128)
+    assert png_out.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    svg_text = svg_out.read_text(encoding="utf-8")
+    assert "['step'" not in svg_text
+
+
+def test_map_save_project_rejects_nan_and_layer_sync_and_clear(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import geolibre.geolibre as gmod
+    from geolibre import Map
+
+    monkeypatch.setattr(gmod, "serve_app", lambda _dir: "http://127.0.0.1:0")
+    m = Map()
+    m.add_geojson(
+        {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "properties": {},
+                    "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
+                }
+            ],
+        },
+        name="pts",
+    )
+    lid = m.layers[0].id
+    # Populate styles reference so we verify both set_style sync and clear_layers cleanup.
+    m._update_project(lambda p: p.update({"styles": {lid: {"fillColor": "#111111"}}}))
+    m.get_layer(lid).set_style(fillColor="#ff0000")
+    assert m.to_project()["styles"][lid]["fillColor"] == "#ff0000"
+
+    m.clear_layers()
+    proj = m.to_project()
+    assert proj["layers"] == []
+    assert lid not in (proj.get("styles") or {})
+
+    # Non-finite values must be refused by save_project rather than writing NaN JSON.
+    m._update_project(lambda p: p["mapView"].update({"zoom": float("nan")}))
+    with pytest.raises(ValueError):
+        m.save_project(str(tmp_path / "nan.geolibre.json"))
+
+
+def test_polyline_convert_run_diff_live_and_color_ramp_edge_cases(tmp_path: Path) -> None:
+    from geolibre.cli.convert import convert_dataset
+    from geolibre.cli.diff import decode_png
+    from geolibre.cli.run import run_workflow
+    from geolibre.color_ramp import graduated_stops
+    from geolibre.mcp.live import _with_relay_path
+    from geolibre.polyline import decode_polyline
+
+    # Polyline unbounded shift returns [] instead of OverflowError.
+    assert decode_polyline("~" * 250 + "?" + "~" * 5 + "?") == []
+
+    # Whitespace-only WKT row is treated as empty geometry, while non-finite POINT fails.
+    csv_ws = tmp_path / "ws.csv"
+    csv_ws.write_text("name,wkt\na,   \nb,POINT (1 2)\n", encoding="utf-8")
+    out_gj = tmp_path / "ws.geojson"
+    convert_dataset(csv_ws, out_gj)
+    fc = json.loads(out_gj.read_text(encoding="utf-8"))
+    assert len(fc["features"]) == 2
+    assert fc["features"][0]["geometry"] is None
+
+    csv_inf = tmp_path / "inf.csv"
+    csv_inf.write_text("name,wkt\nbad,POINT (1e999 2)\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Non-finite"):
+        convert_dataset(csv_inf, tmp_path / "inf.geojson")
+
+    # Dissolve with list-typed property values must not raise TypeError.
+    dissolve_proj = tmp_path / "dissolve.geolibre.json"
+    dissolve_proj.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "layers": [
+                    {
+                        "id": "pts",
+                        "name": "pts",
+                        "type": "geojson",
+                        "geojson": {
+                            "type": "FeatureCollection",
+                            "features": [
+                                {
+                                    "type": "Feature",
+                                    "properties": {"tags": ["a", "b"]},
+                                    "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
+                                }
+                            ],
+                        },
+                    }
+                ],
+                "models": [
+                    {
+                        "id": "m1",
+                        "steps": [
+                            {
+                                "id": "s1",
+                                "toolId": "dissolve",
+                                "parameters": {"layer": "pts", "field": "tags"},
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    run_workflow(dissolve_proj, output_path=tmp_path / "dissolved.geolibre.json")
+
+    # Truncated PNG raises ValueError instead of struct.error.
+    with pytest.raises(ValueError):
+        decode_png(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x02IHDR\x00\x00\x00\x00\x00\x00")
+
+    # _with_relay_path preserves /relay suffix.
+    assert _with_relay_path("http://127.0.0.1:8765/relay") == "http://127.0.0.1:8765/relay"
+
+    # graduated_stops ignores booleans and huge integers without crashing.
+    stops_bool = graduated_stops([True, False], class_count=3)
+    assert [s["value"] for s in stops_bool] == [0, 1, 2]
+    stops_big = graduated_stops([10**400, 1, 5], class_count=2)
+    assert len(stops_big) == 2
+
+
+def test_mcp_set_plugin_state_redacts_secrets_and_aoi_default_pairing(tmp_path: Path) -> None:
+    import asyncio
+
+    pytest.importorskip("mcp")
+    from geolibre.mcp.server import build_server
+    from geolibre.mcp.workspace import Workspace
+
+    proj_path = tmp_path / "plug.geolibre.json"
+    proj_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "mapView": {"center": [0, 0], "zoom": 2},
+                "layers": [],
+                "plugins": {
+                    "settings": {
+                        "ext.secret": {
+                            "state": {
+                                "apiKey": "sk-secret-999",
+                                "endpoint": "https://user:pass@api.example.com?token=xyz",
+                            }
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    server = build_server(Workspace([tmp_path]))
+
+    async def _run():
+        res = await server.call_tool(
+            "set_plugin_state",
+            {
+                "path": "plug.geolibre.json",
+                "plugin_id": "ext.secret",
+                "position": "top-left",
+                "allow_unknown": True,
+            },
+        )
+        aoi_polygon = {
+            "type": "Polygon",
+            "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]],
+        }
+        aoi_res = await server.call_tool(
+            "add_app_parameter",
+            {
+                "path": "plug.geolibre.json",
+                "param_id": "aoi1",
+                "param_type": "aoi",
+                "default_value": aoi_polygon,
+            },
+        )
+        return res, aoi_res
+
+    plugin_res, aoi_res = asyncio.run(_run())
+    plugin_text = json.dumps(plugin_res, default=str)
+    assert "sk-secret-999" not in plugin_text
+    assert "user:pass" not in plugin_text
+    assert "token=xyz" not in plugin_text
+
+    saved = json.loads(proj_path.read_text(encoding="utf-8"))
+    aoi_param = next(p for p in saved["appParameters"] if p["id"] == "aoi1")
+    assert aoi_param["value"] == aoi_param["defaultValue"]
+    assert aoi_param["value"] is not None

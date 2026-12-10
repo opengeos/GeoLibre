@@ -272,9 +272,11 @@ def graduated_stops(
     count = min(12, max(2, int(class_count)))
     numeric: list[float] = []
     for value in values:
+        if isinstance(value, bool):
+            continue
         try:
             number = float(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         # Match Number.isFinite: drop NaN/inf the way the TS filter does.
         if math.isfinite(number):

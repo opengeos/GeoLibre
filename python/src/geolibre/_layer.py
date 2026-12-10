@@ -151,10 +151,20 @@ class Layer:
     def set_style(self, **style: Any) -> None:
         """Merge style overrides into the layer (e.g. ``fillColor="#ff0000"``)."""
 
-        def _apply(layer: dict[str, Any]) -> None:
-            layer.setdefault("style", {}).update(style)
+        def _apply(project: dict[str, Any]) -> None:
+            for layer in project.get("layers", []):
+                if layer.get("id") == self._id:
+                    layer.setdefault("style", {}).update(style)
+                    styles_map = project.get("styles")
+                    if isinstance(styles_map, dict) and self._id in styles_map:
+                        if isinstance(styles_map[self._id], dict):
+                            styles_map[self._id].update(style)
+                        else:
+                            styles_map[self._id] = dict(layer["style"])
+                    return
+            raise ValueError(f"Layer {self._id!r} no longer exists on this map")
 
-        self._map._mutate_layer(self._id, _apply)
+        self._map._update_project(_apply)
 
     @property
     def popup(self) -> dict[str, Any]:

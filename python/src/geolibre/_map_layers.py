@@ -459,4 +459,12 @@ class _MapLayersMixin:
         """Remove all layers from the map."""
         # Disarm first, for the reason given in `remove_layer`.
         self._drop_identify_layers(lambda _layer_id: True)
-        self._update_project(lambda p: p.update({"layers": []}))
+
+        def _clear(project: dict[str, Any]) -> None:
+            for layer in list(project.get("layers", [])):
+                layer_id = layer.get("id") if isinstance(layer, dict) else None
+                if isinstance(layer_id, str) and layer_id:
+                    _authoring.remove_layer(project, layer_id)
+            project["layers"] = []
+
+        self._update_project(_clear)

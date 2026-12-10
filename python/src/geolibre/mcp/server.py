@@ -2163,7 +2163,10 @@ def build_server(workspace: Workspace) -> MCPServer:
                 allow_unknown=allow_unknown,
                 clear=clear,
             )
-        return _summarize(file, project, plugin=stored)
+        safe_stored = dict(stored)
+        if "state" in safe_stored:
+            safe_stored["state"] = _project._redact_config(safe_stored["state"])
+        return _summarize(file, project, plugin=safe_stored)
 
     # -- story map ------------------------------------------------------------
 
@@ -3024,6 +3027,12 @@ def build_server(workspace: Workspace) -> MCPServer:
         Returns:
             Project summary including the stored ``appParameter``.
         """
+        resolved_value = (
+            _project._MODEL_UNSET if value is None and default_value is not None else value
+        )
+        resolved_default = (
+            _project._MODEL_UNSET if default_value is None and value is not None else default_value
+        )
         with edit(path) as (file, project):
             param = authoring.add_app_parameter(
                 project,
@@ -3031,8 +3040,8 @@ def build_server(workspace: Workspace) -> MCPServer:
                 param_type,
                 label=label,
                 description=description,
-                value=value,
-                default_value=default_value,
+                value=resolved_value,
+                default_value=resolved_default,
                 min_value=min_value,
                 max_value=max_value,
                 step=step,

@@ -202,6 +202,21 @@ def _scan_credential_fields(data: dict[str, Any], findings: list[str]) -> None:
     if "metadata" in data and _redact_config(data["metadata"]) != data["metadata"]:
         findings.append("Credential detected in top-level project metadata.")
 
+    for models_key in ("models", "processingModels"):
+        models = data.get(models_key)
+        if isinstance(models, list):
+            for idx, model in enumerate(models):
+                if isinstance(model, dict) and _redact_config(model) != model:
+                    mid = model.get("id") or f"index {idx}"
+                    findings.append(f"Credential detected in {models_key} '{mid}'.")
+
+    app_params = data.get("appParameters")
+    if isinstance(app_params, list):
+        for idx, param in enumerate(app_params):
+            if isinstance(param, dict) and _redact_config(param) != param:
+                pid = param.get("id") or f"index {idx}"
+                findings.append(f"Credential detected in appParameters '{pid}'.")
+
 
 def validate_project(
     project_path: Path,

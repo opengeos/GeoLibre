@@ -134,8 +134,11 @@ class Workspace:
                 f"Refusing to write {target.name}: expected a file ending in "
                 f"{' or '.join(suffixes)}."
             )
-        if target.exists() and not overwrite:
-            raise WorkspaceError(f"{target} already exists. Pass overwrite=true to replace it.")
+        if target.exists():
+            if target.is_dir():
+                raise WorkspaceError(f"{target} is a directory; refusing to overwrite it.")
+            if not overwrite:
+                raise WorkspaceError(f"{target} already exists. Pass overwrite=true to replace it.")
         return target
 
 

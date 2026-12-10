@@ -55,7 +55,7 @@ def decode_polyline(
                 return coordinates
             byte = ord(clean_encoded[index]) - 63
             index += 1
-            if byte < 0 or byte > 63:
+            if byte < 0 or byte > 63 or shift >= 50:
                 return []
             result |= (byte & 0x1F) << shift
             shift += 5
@@ -73,7 +73,7 @@ def decode_polyline(
                 return coordinates
             byte = ord(clean_encoded[index]) - 63
             index += 1
-            if byte < 0 or byte > 63:
+            if byte < 0 or byte > 63 or shift >= 50:
                 return []
             result |= (byte & 0x1F) << shift
             shift += 5

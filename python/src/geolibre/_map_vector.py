@@ -460,7 +460,9 @@ class _MapVectorMixin:
                     ) as response:
                         raw = response.read(_MAX_TABULAR_BYTES + 1)
                 except (URLError, TimeoutError) as exc:
-                    raise ValueError(f"Could not load CSV from URL: {source}") from exc
+                    raise ValueError(
+                        f"Could not load CSV from URL: {_project._redact_url(source)}"
+                    ) from exc
                 if len(raw) > _MAX_TABULAR_BYTES:
                     raise ValueError("CSV response exceeds the 50 MB size limit")
                 text = raw.decode("utf-8-sig")

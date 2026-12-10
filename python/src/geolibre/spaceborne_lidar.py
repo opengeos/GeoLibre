@@ -522,6 +522,8 @@ def read_spaceborne_lidar(
             matched_total += len(indices)
             per_beam_data.append((name, group, lat, lon, indices))
 
+        if max_points is not None and (isinstance(max_points, bool) or max_points < 1):
+            raise ValueError(f"max_points must be a positive integer, got {max_points!r}")
         stride = 1
         if max_points and matched_total > max_points:
             stride = math.ceil(matched_total / max_points)
@@ -713,15 +715,16 @@ def spaceborne_lidar_layer(
     color_field = spec.primary_field if color_by is None else color_by
     if color_field:
         values = [f["properties"].get(color_field) for f in result.geojson["features"]]
-        try:
+        has_numeric = any(
+            not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+            for v in values
+        )
+        if has_numeric:
             layer_style.update(
                 _authoring.build_choropleth_style(
                     values, color_field, class_count=class_count, colormap=colormap, scheme=scheme
                 )
             )
-        except ValueError:
-            # A field with no numeric values keeps a single color.
-            pass
     layer_style.update(style)
     stem = os.path.splitext(os.path.basename(os.fspath(source)))[0]
     layer = _project.geojson_layer(name or f"{spec.id} {stem}", result.geojson, **layer_style)
