@@ -259,6 +259,17 @@ The cast hides upstream changes from TypeScript. After either deck.gl package is
 bumped, run `tests/arcgis-control-adapters.test.ts` and confirm the overlay still
 exposes `_props` with the initial `DeckProps` object.
 
+### `@deck.gl/core` and `@deck.gl/layers` — small city models drawn in meters
+
+`packages/plugins/src/plugins/deckgl-viz/local-frame.ts` inverts how deck.gl
+places `meter-offsets` positions (`unitsPerMeter` and the second-order
+`unitsPerMeter2` of `getDistanceScales`), and `elevation.ts` gives the layer a
+second id because `SolidPolygonLayer` chooses its preprojection only when it is
+created. After bumping deck.gl, run `tests/city-local-frame.test.ts`: it places
+offsets with `addMetersToLngLat` and imports the unexported
+`@deck.gl/layers/dist/solid-polygon-layer/polygon.js`, so a moved file fails it
+at the import.
+
 ### `@loaders.gl/tiles` (via `@deck.gl/geo-layers`) — tile cache cap
 
 `applyThreeDTilesTilesetMemoryLimit` (`packages/plugins/src/plugins/arcgis-i3s-tiles.ts`)

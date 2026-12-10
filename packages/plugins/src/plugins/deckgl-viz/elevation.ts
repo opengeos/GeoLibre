@@ -13,6 +13,7 @@ import type { GeoLibreDeckGL } from "../../types";
 import { colorToRgba } from "../deck-style-utils";
 import { shadedFrom, shadeFaces, type ShadedFeature } from "./face-shading";
 import { textureMeshLayers, texturedFaces } from "./face-textures";
+import { localFaces, type LocalFaces } from "./local-frame";
 
 /**
  * 3D Z-value rendering for ordinary vector (geojson) layers. When a layer's
@@ -144,6 +145,25 @@ function drawnFaces(data: FeatureCollection): FeatureCollection {
   return faces;
 }
 
+/** Local copies whose sources are already recorded. */
+const recordedLocal = new WeakSet<FeatureCollection>();
+
+/** The faces in meters, when they are drawn so, each recording the feature it came from. */
+function drawnLocalFaces(
+  faces: FeatureCollection,
+  core: GeoLibreDeckGL["core"],
+): LocalFaces | null {
+  const local = localFaces(faces, core);
+  if (local && !recordedLocal.has(local.faces)) {
+    for (const [copy, face] of local.sourceOf) {
+      const source = drawnSources.get(face);
+      if (source) drawnSources.set(copy, source);
+    }
+    recordedLocal.add(local.faces);
+  }
+  return local;
+}
+
 /** Splits off the points, recording the source of everything drawn. */
 function splitPointFeatures(
   data: FeatureCollection,
@@ -272,12 +292,15 @@ export function buildElevation3dLayers(
   const shaded = layer.metadata?.shadeFaces === true;
   const faces = shaded ? drawnFaces(nonPointData) : nonPointData;
   const textured = shaded ? texturedFaces(faces, layer.metadata?.cityTextures) : null;
+  // A small model is given to deck.gl in meters, which triangulates it without losses.
+  const local = shaded ? drawnLocalFaces(faces, deckGL.core) : null;
   /** A drawn feature's fill: highlighted when selected, shaded on 3D models. */
   const featureFill = (feature: unknown): [number, number, number, number] => {
     if (isSelected(feature)) return [...SELECTED_COLOR, 255];
     if (!shaded) return fillColor;
     // Its mesh shows a textured face; only the highlight is drawn over it.
-    if (textured?.drawn.has(feature as ShadedFeature)) return [0, 0, 0, 0];
+    const face = local?.sourceOf.get(feature as Feature) ?? feature;
+    if (textured?.drawn.has(face as ShadedFeature)) return [0, 0, 0, 0];
     const { shade, color } = feature as ShadedFeature;
     // The layer's fill opacity still applies over a face's own color.
     const [r, g, b, a] = color
@@ -289,8 +312,17 @@ export function buildElevation3dLayers(
   if (nonPointData.features.length > 0) {
     deckLayers.push(
       new deckGL.layers.GeoJsonLayer<Record<string, unknown>>({
-        id: layer.id,
-        data: faces,
+        // deck.gl fixes how it projects polygons when it creates a layer, so each
+        // coordinate mode needs its own id. `<id>#…` is still the store layer's, for
+        // picking and for getSharedDeckLoadState.
+        id: local ? `${layer.id}#local` : layer.id,
+        data: local?.faces ?? faces,
+        ...(local
+          ? {
+              coordinateSystem: deckGL.core.COORDINATE_SYSTEM.METER_OFFSETS,
+              coordinateOrigin: [local.origin[0], local.origin[1], 0],
+            }
+          : {}),
         filled: true,
         stroked: !shaded || styleValue(style, "strokeWidth") > 0,
         extruded: false,
