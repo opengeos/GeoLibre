@@ -1289,11 +1289,7 @@ export function SettingsDialog({
               <Button type="button" variant="outline" onClick={() => setOpen(false)}>
                 {t("common.cancel")}
               </Button>
-              <Button
-                type="button"
-                disabled={savingSettings}
-                onClick={() => void saveSettings()}
-              >
+              <Button type="button" disabled={savingSettings} onClick={() => void saveSettings()}>
                 {t("settings.saveButton")}
               </Button>
             </div>

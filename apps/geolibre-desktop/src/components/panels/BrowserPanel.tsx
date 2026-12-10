@@ -730,9 +730,7 @@ export function BrowserPanel({
     setError(null);
     if (isTauri()) {
       try {
-        await enqueueScopeOp(path, () =>
-          invoke<void>("revoke_persisted_scope_path", { path }),
-        );
+        await enqueueScopeOp(path, () => invoke<void>("revoke_persisted_scope_path", { path }));
       } catch (err) {
         console.error("[BrowserPanel] Failed to revoke persisted scope path", err);
         setError(t("browser.removeFolderFailed"));
