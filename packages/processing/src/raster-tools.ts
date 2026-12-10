@@ -927,7 +927,7 @@ export const ndviChangeTool: RasterTool = {
       default: 0,
       step: 0.1,
       description:
-        "Set it for the after image's own product, as for the before raster. The two can differ (Sentinel-2 scenes on either side of processing baseline 04.00, for example), and then leaving them equal makes the shift alone read as vegetation change.",
+        "Set it for the after image's own product, as for the before raster. The two can differ (Sentinel-2 scenes on either side of processing baseline 04.00, for example). If they differ and the same value is used for both, the offset shift alone reads as vegetation change.",
     },
     {
       id: "output",

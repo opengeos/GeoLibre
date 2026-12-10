@@ -229,10 +229,10 @@ describe("change detection", () => {
     assert.deepEqual([...out.raster.bands[0]], [CHANGE_NODATA, 0]);
     assert.match(out.messages.join("\n"), /Vegetation loss: 0 px, gain: 0 px, stable: 1 px/);
 
-    // A raster that declares NoData marks its fill with that value, so there 0
-    // in both bands is data: reflectance -0.1 in each, an NDVI of 0, a gain.
+    // A raster can hold 0 as fill while it declares another NoData value, so 0
+    // in both bands is fill whatever it declares.
     const declared = ndviChange({ ...before, nodata: 65535 }, after, params);
-    assert.deepEqual([...declared.raster.bands[0]], [1, 0]);
+    assert.deepEqual([...declared.raster.bands[0]], [CHANGE_NODATA, 0]);
   });
 
   it("makes a converted NDVI outside -1 to 1 NoData rather than a change", () => {
