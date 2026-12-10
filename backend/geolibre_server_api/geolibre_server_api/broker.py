@@ -585,7 +585,8 @@ class _MinuteRateLimiter:
         self._total_keys = 0
         self._max_keys = max(1, max_keys)
         self._max_keys_per_scope = max(1, min(max_keys_per_scope, self._max_keys))
-        self._last_cleanup = 0
+        self._last_cleanup = -1
+        self._last_scope_cleanup: dict[str, int] = {}
 
     def _prune_stale_locked(self, cutoff: int, scope: str | None = None) -> None:
         scopes = [scope] if scope is not None else list(self._hits.keys())
@@ -599,6 +600,7 @@ class _MinuteRateLimiter:
                 self._total_keys -= 1
             if not buckets:
                 del self._hits[scope_key]
+                self._last_scope_cleanup.pop(scope_key, None)
 
     def allow(
         self, bucket_key: str, limit: int, now_epoch: int, *, scope: str | None = None
@@ -609,12 +611,21 @@ class _MinuteRateLimiter:
         with self._lock:
             buckets = self._hits.get(scope_key)
             is_new = buckets is None or bucket_key not in buckets
-            if is_new and buckets is not None and len(buckets) >= scope_cap:
+            # Because timestamps are integer seconds, nothing can expire within
+            # the same epoch second; gating prunes on now_epoch > last_cleanup
+            # avoids repeated O(n) scans when a burst hits a full live table.
+            if (
+                is_new
+                and buckets is not None
+                and len(buckets) >= scope_cap
+                and now_epoch > self._last_scope_cleanup.get(scope_key, -1)
+            ):
+                self._last_scope_cleanup[scope_key] = now_epoch
                 self._prune_stale_locked(cutoff, scope=scope_key)
                 buckets = self._hits.get(scope_key)
-            if (is_new and self._total_keys >= self._max_keys) or (
-                self._total_keys > 2048 and now_epoch - self._last_cleanup >= 30
-            ):
+            if (
+                is_new and self._total_keys >= self._max_keys and now_epoch > self._last_cleanup
+            ) or (self._total_keys > 2048 and now_epoch - self._last_cleanup >= 30):
                 self._last_cleanup = now_epoch
                 self._prune_stale_locked(cutoff)
                 buckets = self._hits.get(scope_key)
@@ -807,7 +818,8 @@ def _atomic_consume_monthly_quota(
 def build_broker_router(base_url: str) -> APIRouter:
     """Create the FastAPI router for credential broker management and proxying."""
     router = APIRouter()
-    minute_limiter = _MinuteRateLimiter()
+    ip_minute_limiter = _MinuteRateLimiter(max_keys=4096, max_keys_per_scope=256)
+    cred_minute_limiter = _MinuteRateLimiter(max_keys=4096)
 
     @router.get("/api/broker/credentials")
     def list_broker_credentials(
@@ -1140,7 +1152,7 @@ def build_broker_router(base_url: str) -> APIRouter:
                     if row.rate_limit_per_minute >= 4
                     else row.rate_limit_per_minute
                 )
-                ip_allowed, ip_retry = minute_limiter.allow(
+                ip_allowed, ip_retry = ip_minute_limiter.allow(
                     f"ip:{client_rate_limit_key(peer_ip)}:{row.id}",
                     per_ip_limit,
                     now_epoch,
@@ -1156,7 +1168,7 @@ def build_broker_router(base_url: str) -> APIRouter:
                         code="rate_limited",
                     )
 
-            allowed_rate, retry_after = minute_limiter.allow(
+            allowed_rate, retry_after = cred_minute_limiter.allow(
                 f"cred:{row.id}",
                 row.rate_limit_per_minute,
                 now_epoch,

@@ -326,7 +326,8 @@ def test_broker_rate_limiter_masks_ipv6_and_bounds_keys() -> None:
     allowed_overflow, retry = limiter.allow("ip:192.0.2.99:cred", 5, 1000)
     assert allowed_overflow is False
     assert retry > 0
-    assert len(limiter._hits) == 64
+    assert sum(len(keys) for keys in limiter._hits.values()) == 64
+    assert limiter._total_keys == 64
 
 
 def test_mfa_invalid_totp_skips_backup_code_scrypt(
