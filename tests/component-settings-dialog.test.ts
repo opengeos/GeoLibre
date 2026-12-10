@@ -21,7 +21,10 @@ const {
   browserProjectCredentialKey,
   hydrateBrowserProjectCredentials,
   setProjectCredentialsWritable,
+  useProjectCredentialStore,
 } = await import("../apps/geolibre-desktop/src/lib/project-credentials");
+const { useCredentialStorageStatus } =
+  await import("../apps/geolibre-desktop/src/lib/credential-store");
 
 type Section = Parameters<typeof openSettingsSection>[0];
 
@@ -301,6 +304,93 @@ describe("SettingsDialog", () => {
       assert.equal(resolveGeocoderConfig(geocoding).apiKey, undefined);
     } finally {
       window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("does not turn an untouched stored key into a stale inline override when another tab rotates it", () => {
+    const account = "project.geocoding.apiKey.mapbox";
+    window.localStorage.setItem(browserProjectCredentialKey(account), "pk.original");
+    hydrateBrowserProjectCredentials();
+    try {
+      useAppStore.setState((state) => ({
+        preferences: {
+          ...state.preferences,
+          geocoding: {
+            providerId: "mapbox",
+            apiKeys: { google: "file-override-google" },
+          },
+        },
+      }));
+      renderSettings();
+      const dialog = openAt("map");
+
+      // Another tab rotates the stored Mapbox key while Settings is open.
+      window.localStorage.setItem(browserProjectCredentialKey(account), "pk.rotated");
+      hydrateBrowserProjectCredentials();
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+      const geocoding = useAppStore.getState().preferences.geocoding;
+      // Untouched stored Mapbox key stays out of inline apiKeys, while the
+      // genuine file override for Google is preserved.
+      assert.deepEqual(geocoding.apiKeys, { google: "file-override-google" });
+      assert.equal(resolveGeocoderConfig(geocoding).apiKey, "pk.rotated");
+    } finally {
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("shows a warning and does not claim localStorage persistence when browser storage is unavailable", () => {
+    useProjectCredentialStore.setState({ browserWritable: false, failedAccounts: {} });
+    try {
+      renderSettings();
+      const dialog = openAt("geocoding");
+      assert.doesNotMatch(dialog.textContent ?? "", /stored in this browser's local storage/i);
+      assert.match(dialog.textContent ?? "", /Browser local storage could not be written/i);
+    } finally {
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("keeps a newly entered geocoding key inline on desktop when keychain persistence fails", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      value: {
+        invoke: async (cmd: string) => {
+          if (cmd === "secure_store_set") throw new Error("keychain locked");
+          return null;
+        },
+      },
+    });
+    setProjectCredentialsWritable(true);
+    useProjectCredentialStore.setState({ values: {}, failedAccounts: {} });
+    try {
+      renderSettings();
+      const dialog = openAt("geocoding");
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "mapbox" } });
+      const apiKeyInput = dialog.querySelector("#geocoding-key") as HTMLInputElement;
+      fireEvent.change(apiKeyInput, { target: { value: "pk.keychain-fail" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+      // Wait for the async keychain write rejection to settle.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      assert.equal(
+        useAppStore.getState().preferences.geocoding.apiKeys.mapbox,
+        "pk.keychain-fail",
+      );
+      assert.equal(
+        useProjectCredentialStore.getState().failedAccounts["project.geocoding.apiKey.mapbox"],
+        true,
+      );
+    } finally {
+      setProjectCredentialsWritable(false);
+      useProjectCredentialStore.setState({ values: {}, failedAccounts: {} });
+      useCredentialStorageStatus.setState({ error: null, lasting: false, failedAccounts: {} });
+      window.localStorage.clear();
+      delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
       hydrateBrowserProjectCredentials();
     }
   });

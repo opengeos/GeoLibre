@@ -115,7 +115,7 @@ export async function hydrateDesktopCredentials(): Promise<void> {
     await resumePostgresCredentialDeletions();
     hydrateMssqlSecrets(mssqlIds, stored);
     await hydrateSettingsSecrets(stored);
-    hydrateProjectCredentials(projectAccounts, stored);
+    await hydrateProjectCredentials(projectAccounts, stored);
     await hydratePluginCredentials(pluginAccounts, stored);
   } catch (error) {
     // Unforeseen failure: fall back to a session-only state that never writes

@@ -1,7 +1,6 @@
 import {
   changedPreferenceCredentials,
   geocodingApiKeyAccount,
-  lookupProjectCredential,
   normalizeGeocodingProviderId,
   overlayStoredPreferenceCredentials,
   useAppStore,
@@ -87,7 +86,11 @@ import {
 import type { RuntimeEnv } from "../../lib/assistant/provider";
 import { loadOsEnvVars, readOsEnv } from "../../lib/assistant/os-env";
 import { normalizeS3DefaultLocation } from "../../lib/s3-connections";
-import { credentialStorageLocation } from "../../lib/credential-store";
+import {
+  credentialStorageLocation,
+  hasPendingCredential,
+  useCredentialStorageStatus,
+} from "../../lib/credential-store";
 import { notify } from "../../lib/notify";
 import {
   projectCredentialsStoredLocally,
@@ -337,6 +340,12 @@ export function SettingsDialog({
     cloneDesktopSettings(desktopSettings, initialCredentialPreferences),
   );
   const seededCredentialPreferencesRef = useRef<ProjectPreferences>(initialCredentialPreferences);
+  // Raw inline geocoding keys from the project before overlaying device-stored
+  // credentials, so untouched stored keys are never promoted to inline overrides
+  // (even if another tab rotates or deletes the stored key while Settings is open).
+  const initialInlineGeocodingKeysRef = useRef<Readonly<Record<string, string>>>({
+    ...preferences.geocoding.apiKeys,
+  });
   const [error, setError] = useState<string | null>(null);
   // Live map projection, captured when the dialog opens. The Globe projection
   // lets the map drift slightly past restricted bounds, so we warn users to
@@ -396,8 +405,10 @@ export function SettingsDialog({
       setPendingFocus(null);
       return;
     }
-    const storePreferences = overlayStoredPreferenceCredentials(useAppStore.getState().preferences);
+    const rawPreferences = useAppStore.getState().preferences;
+    const storePreferences = overlayStoredPreferenceCredentials(rawPreferences);
     seededCredentialPreferencesRef.current = storePreferences;
+    initialInlineGeocodingKeysRef.current = { ...rawPreferences.geocoding.apiKeys };
     syncedUiProfilePolicyRevisionRef.current = getUiProfilePolicyRevision();
     syncedDeploymentPolicyRevisionRef.current = getDeploymentPolicyRevision();
     setDraftPreferences(clonePreferences(storePreferences));
@@ -584,36 +595,99 @@ export function SettingsDialog({
         normalized,
       );
       // Before setPreferences: the cache update is synchronous, so a cleared
-      // value is gone before the runtime env re-projects. On the web build,
-      // surface a toast immediately if localStorage rejects the write because
-      // the dialog closes below.
-      void rememberProjectCredentials(changes).then((stored) => {
-        if (!stored && credentialStorageLocation() === "browser") {
-          notify.warning(t("settings.credentials.browserUnavailable"));
-        }
-      });
-      // Do not copy device-stored geocoding keys into the project's inline
-      // `apiKeys` map: keeping them in device storage ensures a project with a
-      // custom endpoint cannot inherit them as inline keys on an unrelated Save.
-      // Any key whose browser write failed stays inline so a local Save still
-      // offers Keep/Strip instead of losing it.
-      const failedBrowser = useProjectCredentialStore.getState().failedBrowserAccounts;
+      // value is gone before the runtime env re-projects.
+      const persistPromise = rememberProjectCredentials(changes);
+      // Keep device-stored geocoding keys out of the project's inline `apiKeys`
+      // map so an unrelated Save cannot copy stored keys into a custom-endpoint
+      // project or turn a stale draft into an inline override after another tab
+      // rotates or deletes the stored key. Genuine file overrides, custom
+      // endpoint edits, failed writes, and in-flight native keychain writes stay
+      // inline until durable storage is confirmed.
+      const failedAccounts = useProjectCredentialStore.getState().failedAccounts;
       const activeProviderId = normalizeGeocodingProviderId(normalized.geocoding.providerId);
+      const isKeychain = credentialStorageLocation() === "keychain";
+      const pendingNativeKeys: Array<{ providerId: string; account: string; key: string }> = [];
       const inlineApiKeys: Record<string, string> = {};
       for (const [providerId, key] of Object.entries(normalized.geocoding.apiKeys)) {
         const account = geocodingApiKeyAccount(providerId);
+        const seededKey =
+          seededCredentialPreferencesRef.current.geocoding.apiKeys[providerId]?.trim() ?? "";
+        const wasInlineOverride = Boolean(initialInlineGeocodingKeysRef.current[providerId]?.trim());
+        const edited = key !== seededKey;
         const customEndpoint =
           providerId === activeProviderId &&
           !usesBuiltInGeocoderEndpoints(normalized.geocoding, providerId);
-        const storedValue = lookupProjectCredential(account);
-        if (customEndpoint || failedBrowser[account] || key !== storedValue) {
+        if (customEndpoint) {
+          if (edited || wasInlineOverride) {
+            inlineApiKeys[providerId] = key;
+          }
+          continue;
+        }
+        if (!edited) {
+          if (wasInlineOverride) {
+            inlineApiKeys[providerId] = key;
+          }
+          continue;
+        }
+        if (failedAccounts[account]) {
           inlineApiKeys[providerId] = key;
+          continue;
+        }
+        if (isKeychain && changes[account]) {
+          inlineApiKeys[providerId] = key;
+          pendingNativeKeys.push({ providerId, account, key });
         }
       }
       preferencesToCommit = {
         ...normalized,
         geocoding: { ...normalized.geocoding, apiKeys: inlineApiKeys },
       };
+      void persistPromise.then((stored) => {
+        if (pendingNativeKeys.length > 0) {
+          const latestFailed = useProjectCredentialStore.getState().failedAccounts;
+          const confirmed = pendingNativeKeys.filter(
+            ({ account }) => !latestFailed[account] && !hasPendingCredential(account),
+          );
+          if (confirmed.length > 0) {
+            useAppStore.setState((state) => {
+              const currentKeys = state.preferences.geocoding.apiKeys;
+              const currentActive = normalizeGeocodingProviderId(
+                state.preferences.geocoding.providerId,
+              );
+              let changed = false;
+              const nextKeys = { ...currentKeys };
+              for (const { providerId, key } of confirmed) {
+                const isCustom =
+                  providerId === currentActive &&
+                  !usesBuiltInGeocoderEndpoints(state.preferences.geocoding, providerId);
+                if (!isCustom && nextKeys[providerId] === key) {
+                  delete nextKeys[providerId];
+                  changed = true;
+                }
+              }
+              if (!changed) return state;
+              return {
+                preferences: {
+                  ...state.preferences,
+                  geocoding: { ...state.preferences.geocoding, apiKeys: nextKeys },
+                },
+              };
+            });
+          }
+        }
+        if (!stored) {
+          if (credentialStorageLocation() === "browser") {
+            notify.warning(t("settings.credentials.browserUnavailable"));
+          } else {
+            const storeError = useCredentialStorageStatus.getState().error;
+            notify.warning(
+              storeError
+                ? t("settings.credentials.unavailable", { error: storeError })
+                : t("settings.credentials.projectKeychainUnavailable"),
+            );
+          }
+        }
+      });
     }
     setPreferences(preferencesToCommit);
     commitLocatorPortalApprovals(normalized.geocoding.locators ?? []);

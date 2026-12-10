@@ -32,6 +32,7 @@ const { hydrateDesktopCredentials } =
   await import("../apps/geolibre-desktop/src/lib/credential-hydration");
 const {
   browserProjectCredentialKey,
+  hydrateBrowserProjectCredentials,
   projectCredentialRollback,
   projectCredentialsInKeychain,
   projectCredentialsStoredLocally,
@@ -80,7 +81,7 @@ describe("browser project credentials", () => {
     });
     failSets = false;
     assert.equal(stored, false);
-    assert.deepEqual(useProjectCredentialStore.getState().failedBrowserAccounts, {
+    assert.deepEqual(useProjectCredentialStore.getState().failedAccounts, {
       "project.geocoding.apiKey.google": true,
     });
     assert.equal(
@@ -96,7 +97,7 @@ describe("browser project credentials", () => {
 
     // Writing a different account must not clear the failed account's warning.
     assert.equal(await rememberProjectCredentials({ "project.env.OTHER": "ok" }), true);
-    assert.deepEqual(useProjectCredentialStore.getState().failedBrowserAccounts, {
+    assert.deepEqual(useProjectCredentialStore.getState().failedAccounts, {
       "project.geocoding.apiKey.google": true,
     });
 
@@ -105,7 +106,7 @@ describe("browser project credentials", () => {
       await rememberProjectCredentials({ "project.geocoding.apiKey.google": "g-key" }),
       true,
     );
-    assert.deepEqual(useProjectCredentialStore.getState().failedBrowserAccounts, {});
+    assert.deepEqual(useProjectCredentialStore.getState().failedAccounts, {});
   });
 
   it("undoes an abandoned save's localStorage writes without clobbering another tab", async () => {
@@ -140,10 +141,10 @@ describe("browser project credentials", () => {
 
     assert.equal(await rollbackProjectCredentials(rollback, changes), true);
     assert.equal(lookupProjectCredential("project.env.FAILED_SAVE"), undefined);
-    assert.deepEqual(useProjectCredentialStore.getState().failedBrowserAccounts, {});
+    assert.deepEqual(useProjectCredentialStore.getState().failedAccounts, {});
   });
 
-  it("syncs in-memory credentials when another tab fires a storage event", () => {
+  it("syncs in-memory credentials from current localStorage on storage events", async () => {
     const key = browserProjectCredentialKey("project.geocoding.apiKey.mapbox");
     storage.set(key, "from-tab-a");
     for (const listener of storageListeners) {
@@ -151,10 +152,38 @@ describe("browser project credentials", () => {
     }
     assert.equal(lookupProjectCredential("project.geocoding.apiKey.mapbox"), "from-tab-a");
 
+    // Stale queued event (newValue="K") arriving after this tab already saved "L"
+    // must read the live localStorage value ("L") instead of reverting to "K".
+    assert.equal(
+      await rememberProjectCredentials({ "project.geocoding.apiKey.mapbox": "from-this-tab" }),
+      true,
+    );
+    for (const listener of storageListeners) {
+      listener({ key, newValue: "stale-from-tab-a" } as StorageEvent);
+    }
+    assert.equal(lookupProjectCredential("project.geocoding.apiKey.mapbox"), "from-this-tab");
+
+    // An unresolved failed-write status is preserved across unrelated storage events.
+    failSets = true;
+    assert.equal(
+      await rememberProjectCredentials({ "project.geocoding.apiKey.mapbox": "unsaved" }),
+      false,
+    );
+    failSets = false;
+    assert.deepEqual(useProjectCredentialStore.getState().failedAccounts, {
+      "project.geocoding.apiKey.mapbox": true,
+    });
+
     storage.delete(key);
     for (const listener of storageListeners) {
       listener({ key, newValue: null } as StorageEvent);
     }
     assert.equal(lookupProjectCredential("project.geocoding.apiKey.mapbox"), undefined);
+    assert.deepEqual(useProjectCredentialStore.getState().failedAccounts, {
+      "project.geocoding.apiKey.mapbox": true,
+    });
+
+    // Reset state cleanly for any subsequent test.
+    hydrateBrowserProjectCredentials();
   });
 });

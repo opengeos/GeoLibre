@@ -26,6 +26,7 @@ import {
   hasPendingCredential,
   queueCredentialChanges,
   reportCredentialStorageError,
+  writeSecureCredential,
 } from "./credential-store";
 
 /** Desktop: non-secret JSON array of accounts that have a stored value. */
@@ -37,21 +38,23 @@ interface ProjectCredentialState {
   /** Account → stored value, for this session. */
   values: Readonly<Record<string, string>>;
   /**
-   * Web: accounts whose latest localStorage write failed and remain
-   * session-only until a write or delete for that same account succeeds.
+   * Accounts whose latest durable write failed (localStorage on web, index or
+   * OS keychain on native) and remain session-only until a later write or
+   * delete for that same account succeeds.
    */
-  failedBrowserAccounts: Readonly<Record<string, true>>;
+  failedAccounts: Readonly<Record<string, true>>;
+  /** Web: whether browser localStorage is available for project credentials. */
+  browserWritable: boolean;
 }
 
 export const useProjectCredentialStore = create<ProjectCredentialState>(() => ({
   values: {},
-  failedBrowserAccounts: {},
+  failedAccounts: {},
+  browserWritable: false,
 }));
 
 /** Desktop: false until hydration succeeds; edits then stay in memory. */
 let writable = false;
-/** Web: false when localStorage is unavailable. */
-let browserWritable = false;
 /** Web: true once the cross-tab `storage` listener is attached. */
 let storageListenerAttached = false;
 
@@ -75,7 +78,9 @@ export function projectCredentialsInKeychain(): boolean {
  * mutates store state during render).
  */
 export function projectCredentialsStoredLocally(): boolean {
-  return credentialStorageLocation() === "keychain" ? writable : browserWritable;
+  return credentialStorageLocation() === "keychain"
+    ? writable
+    : useProjectCredentialStore.getState().browserWritable;
 }
 
 function readBrowserProjectCredentials(): Record<string, string> {
@@ -106,20 +111,29 @@ function attachBrowserStorageListener(): void {
   window.addEventListener("storage", (event: StorageEvent) => {
     if (credentialStorageLocation() !== "browser") return;
     if (event.key === null) {
-      // Storage was cleared in another tab: re-read from localStorage.
-      hydrateBrowserProjectCredentials();
+      // Storage was cleared in another tab: re-read from localStorage while
+      // keeping any unresolved failed-write status intact.
+      try {
+        useProjectCredentialStore.setState({ values: readBrowserProjectCredentials() });
+      } catch {
+        // Keep current session values if localStorage is temporarily unreadable.
+      }
       return;
     }
     if (!event.key.startsWith(PROJECT_CREDENTIAL_BROWSER_KEY_PREFIX)) return;
     const account = event.key.slice(PROJECT_CREDENTIAL_BROWSER_KEY_PREFIX.length);
     if (!account.startsWith("project.") || !isStorableCredentialAccount(account)) return;
+    let storedValue: string | null;
+    try {
+      storedValue = window.localStorage.getItem(event.key);
+    } catch {
+      return;
+    }
     useProjectCredentialStore.setState((state) => {
       const values = { ...state.values };
-      if (event.newValue) values[account] = event.newValue;
+      if (storedValue) values[account] = storedValue;
       else delete values[account];
-      const failedBrowserAccounts = { ...state.failedBrowserAccounts };
-      delete failedBrowserAccounts[account];
-      return { values, failedBrowserAccounts };
+      return { values };
     });
   });
 }
@@ -133,18 +147,18 @@ export function hydrateBrowserProjectCredentials(): void {
   if (credentialStorageLocation() !== "browser") return;
   setProjectCredentialLookup((account) => useProjectCredentialStore.getState().values[account]);
   if (typeof window === "undefined") {
-    browserWritable = false;
+    useProjectCredentialStore.setState({ browserWritable: false });
     return;
   }
   try {
     useProjectCredentialStore.setState({
       values: readBrowserProjectCredentials(),
-      failedBrowserAccounts: {},
+      failedAccounts: {},
+      browserWritable: true,
     });
-    browserWritable = true;
     attachBrowserStorageListener();
   } catch {
-    browserWritable = false;
+    useProjectCredentialStore.setState({ browserWritable: false });
   }
 }
 
@@ -178,42 +192,86 @@ export function readProjectCredentialIndex(): string[] {
 }
 
 /**
- * Loads the indexed project credentials from the startup keychain read and
- * installs the core lookup. `index` or `stored` is `null` when reading it
- * failed (the caller reported it): the session then keeps working on whatever
- * the project files carry and edits stay in memory.
+ * Loads the indexed project credentials from the startup keychain read,
+ * migrates any browser-prefixed `localStorage` project credentials into the
+ * keychain, and installs the core lookup. `index` or `stored` is `null` when
+ * reading failed (the caller reported it): the session then keeps working on
+ * any browser-prefixed or project-file values in memory.
  */
-export function hydrateProjectCredentials(
+export async function hydrateProjectCredentials(
   index: readonly string[] | null,
   stored: Readonly<Record<string, string>> | null,
-): void {
+): Promise<void> {
   if (credentialStorageLocation() !== "keychain") return;
   setProjectCredentialLookup((account) => useProjectCredentialStore.getState().values[account]);
+  let legacy: Record<string, string> = {};
+  try {
+    legacy = readBrowserProjectCredentials();
+  } catch {
+    // Unreadable localStorage: skip browser-prefix scan.
+  }
   if (index === null || stored === null) {
+    useProjectCredentialStore.setState({ values: legacy, failedAccounts: {} });
     setProjectCredentialsWritable(false);
     return;
   }
   const present = index.filter((account) => stored[account] !== undefined);
-  useProjectCredentialStore.setState({
-    values: Object.fromEntries(present.map((account) => [account, stored[account]])),
-    failedBrowserAccounts: {},
-  });
-  if (present.length !== index.length) {
+  const values: Record<string, string> = Object.fromEntries(
+    present.map((account) => [account, stored[account]]),
+  );
+  // Plaintext browser-prefixed entries take precedence in memory because they
+  // are what the user last saved before upgrading to native keychain storage.
+  for (const [account, value] of Object.entries(legacy)) {
+    values[account] = value;
+  }
+  useProjectCredentialStore.setState({ values, failedAccounts: {} });
+
+  const nextIndex = new Set(present);
+  let indexNeedsWrite = present.length !== index.length;
+  if (indexNeedsWrite) {
     // An indexed write that never landed (crash, failed write). Its value was
     // session-only at the time, so drop it from the index.
     console.warn(
       "[GeoLibre] Dropping project credentials missing from the credential store",
       index.filter((account) => stored[account] === undefined),
     );
+  }
+
+  let migrationFailed = false;
+  for (const [account, value] of Object.entries(legacy)) {
     try {
-      window.localStorage.setItem(PROJECT_CREDENTIAL_ACCOUNTS_STORAGE_KEY, JSON.stringify(present));
+      if (stored[account] !== value) {
+        await writeSecureCredential(account, value);
+      }
+      // Only add to the index and remove the plaintext localStorage copy after
+      // the keychain write has succeeded.
+      nextIndex.add(account);
+      window.localStorage.setItem(
+        PROJECT_CREDENTIAL_ACCOUNTS_STORAGE_KEY,
+        JSON.stringify([...nextIndex]),
+      );
+      indexNeedsWrite = false;
+      window.localStorage.removeItem(browserProjectCredentialKey(account));
+    } catch (error) {
+      reportCredentialStorageError(error);
+      migrationFailed = true;
+    }
+  }
+
+  if (indexNeedsWrite) {
+    try {
+      window.localStorage.setItem(
+        PROJECT_CREDENTIAL_ACCOUNTS_STORAGE_KEY,
+        JSON.stringify([...nextIndex]),
+      );
     } catch (error) {
       reportCredentialStorageError(error);
       setProjectCredentialsWritable(false);
       return;
     }
   }
-  setProjectCredentialsWritable(true);
+
+  setProjectCredentialsWritable(!migrationFailed);
 }
 
 /**
@@ -240,33 +298,67 @@ export async function rememberProjectCredentials(
   useProjectCredentialStore.setState({ values });
 
   if (credentialStorageLocation() === "browser") {
-    if (!browserWritable) return false;
+    if (!useProjectCredentialStore.getState().browserWritable) {
+      useProjectCredentialStore.setState((state) => {
+        const failedAccounts = { ...state.failedAccounts };
+        for (const account of accounts) failedAccounts[account] = true;
+        return { failedAccounts };
+      });
+      return false;
+    }
     const storable = accounts.filter(isStorableCredentialAccount);
     let allStored = true;
-    const failedBrowserAccounts = { ...useProjectCredentialStore.getState().failedBrowserAccounts };
+    const failedAccounts = { ...useProjectCredentialStore.getState().failedAccounts };
+    for (const account of accounts) {
+      if (!isStorableCredentialAccount(account)) {
+        if (changes[account]) failedAccounts[account] = true;
+        else delete failedAccounts[account];
+      }
+    }
     for (const account of storable) {
       try {
         const key = browserProjectCredentialKey(account);
         if (changes[account]) window.localStorage.setItem(key, changes[account]);
         else window.localStorage.removeItem(key);
-        delete failedBrowserAccounts[account];
+        delete failedAccounts[account];
       } catch {
         allStored = false;
-        failedBrowserAccounts[account] = true;
+        failedAccounts[account] = true;
       }
     }
-    useProjectCredentialStore.setState({ failedBrowserAccounts });
+    useProjectCredentialStore.setState({ failedAccounts });
     return allStored && storable.length === accounts.length;
   }
 
-  if (!projectCredentialsInKeychain()) return false;
+  if (!projectCredentialsInKeychain()) {
+    useProjectCredentialStore.setState((state) => {
+      const failedAccounts = { ...state.failedAccounts };
+      for (const account of accounts) {
+        if (changes[account]) failedAccounts[account] = true;
+        else delete failedAccounts[account];
+      }
+      return { failedAccounts };
+    });
+    return false;
+  }
 
   const storable = accounts.filter(isStorableCredentialAccount);
+  const unstorable = accounts.filter((account) => !isStorableCredentialAccount(account));
   const previous: Record<string, string> = {};
   const storableChanges: Record<string, string> = {};
   for (const account of storable) {
     if (current[account]) previous[account] = current[account];
     storableChanges[account] = changes[account];
+  }
+  if (unstorable.length > 0) {
+    useProjectCredentialStore.setState((state) => {
+      const failedAccounts = { ...state.failedAccounts };
+      for (const account of unstorable) {
+        if (changes[account]) failedAccounts[account] = true;
+        else delete failedAccounts[account];
+      }
+      return { failedAccounts };
+    });
   }
   if (storable.length > 0) {
     try {
@@ -281,9 +373,22 @@ export async function rememberProjectCredentials(
       );
     } catch (error) {
       reportCredentialStorageError(error);
+      useProjectCredentialStore.setState((state) => {
+        const failedAccounts = { ...state.failedAccounts };
+        for (const account of storable) failedAccounts[account] = true;
+        return { failedAccounts };
+      });
       return false;
     }
     await queueCredentialChanges(previous, storableChanges);
+    useProjectCredentialStore.setState((state) => {
+      const failedAccounts = { ...state.failedAccounts };
+      for (const account of storable) {
+        if (hasPendingCredential(account)) failedAccounts[account] = true;
+        else delete failedAccounts[account];
+      }
+      return { failedAccounts };
+    });
   }
   return (
     storable.length === accounts.length &&
@@ -327,13 +432,13 @@ export async function rollbackProjectCredentials(
   if (Object.keys(reconciled).length > 0) {
     useProjectCredentialStore.setState((state) => {
       const values = { ...state.values };
-      const failedBrowserAccounts = { ...state.failedBrowserAccounts };
+      const failedAccounts = { ...state.failedAccounts };
       for (const [account, stored] of Object.entries(reconciled)) {
         if (stored) values[account] = stored;
         else delete values[account];
-        delete failedBrowserAccounts[account];
+        delete failedAccounts[account];
       }
-      return { values, failedBrowserAccounts };
+      return { values, failedAccounts };
     });
   }
   return rememberProjectCredentials(toRestore);
