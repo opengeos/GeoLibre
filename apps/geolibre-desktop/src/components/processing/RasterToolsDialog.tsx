@@ -672,13 +672,17 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       return;
     }
     // The Spectral Index tool compiles to a band-math expression the sidecar's
-    // `raster-calc` script evaluates, so inject it into the request params.
+    // `raster-calc` script evaluates, so inject it into the request params,
+    // with the zero-fill mask when a reflectance conversion is set. The flag
+    // is left out otherwise, so a default request is unchanged.
     let sidecarParams = params;
     if (tool.id === "spectral-index") {
       try {
+        const built = buildSpectralIndexExpression(params);
         sidecarParams = {
           ...params,
-          expression: buildSpectralIndexExpression(params).expression,
+          expression: built.expression,
+          ...(built.maskZeroFill ? { mask_zero_fill: true } : {}),
         };
       } catch (err) {
         setError(err instanceof Error ? err.message : t("toolbar.rasterTool.invalidSpectralIndex"));

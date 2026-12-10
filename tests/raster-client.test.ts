@@ -505,6 +505,66 @@ describe("raster-client compute", () => {
     assert.throws(() => rasterCalc(raster, { expression: "A0 + 1" }), /out of range/);
   });
 
+  it("computes with 0 like any other value unless the zero-fill mask is on", () => {
+    // Pixel 0 is 0 in both bands, pixel 1 in A1 only, pixel 2 in neither.
+    const raster = makeRaster(
+      [
+        [0, 0, 2],
+        [0, 3, 5],
+      ],
+      3,
+      1,
+    );
+    const expression = "A2 - A1 - 0.1";
+    const expected = [-0.1, 2.9, 2.9].map(Math.fround);
+    assert.deepEqual([...rasterCalc(raster, { expression }).bands[0]], expected);
+    assert.deepEqual(
+      [...rasterCalc(raster, { expression, maskZeroFill: false }).bands[0]],
+      expected,
+    );
+    const masked = rasterCalc(raster, { expression, maskZeroFill: true });
+    assert.equal(masked.nodata, TERRAIN_NODATA);
+    assert.deepEqual([...masked.bands[0]], [TERRAIN_NODATA, ...expected.slice(1)]);
+  });
+
+  it("finds zero fill in the bands the expression reads, and only those", () => {
+    // Pixel 0 is fill in the read bands A1 and A2; the unread A3 doesn't count.
+    // At pixel 1 only the unread A3 is 0, so it computes.
+    const raster = makeRaster(
+      [
+        [0, 4],
+        [0, 6],
+        [7, 0],
+      ],
+      2,
+      1,
+    );
+    const out = rasterCalc(raster, { expression: "A2 - A1 + 1", maskZeroFill: true });
+    assert.deepEqual([...out.bands[0]], [TERRAIN_NODATA, 3]);
+    // An expression that reads no band has no fill to find.
+    const zeros = makeRaster([[0, 0]], 2, 1);
+    assert.deepEqual(
+      [...rasterCalc(zeros, { expression: "2 ** -1", maskZeroFill: true }).bands[0]],
+      [0.5, 0.5],
+    );
+  });
+
+  it("finds zero fill whatever NoData the raster declares", () => {
+    // A raster can hold 0 as fill while it declares another NoData value, so
+    // the mask applies whatever it declares.
+    const raster = makeRaster(
+      [
+        [0, 2],
+        [0, 5],
+      ],
+      2,
+      1,
+      { nodata: -9999 },
+    );
+    const out = rasterCalc(raster, { expression: "A2 - A1 - 0.1", maskZeroFill: true });
+    assert.deepEqual([...out.bands[0]], [-9999, Math.fround(2.9)]);
+  });
+
   it("computes a focal mean over a neighbourhood", () => {
     const raster = makeRaster([[1, 2, 3, 4, 5, 6, 7, 8, 9]], 3, 3);
     const out = focalStatistics(raster, { statistic: "mean", size: 3 });

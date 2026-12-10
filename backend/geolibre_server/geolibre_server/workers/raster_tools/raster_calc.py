@@ -25,6 +25,15 @@ def main() -> None:
         raise SystemExit("Expression may not contain '__'")
     b_path = str(params.get("b_path", "") or "").strip()
     c_path = str(params.get("c_path", "") or "").strip()
+    # Treat a pixel that is 0 in every band the expression reads as NoData: the
+    # fill of a raster saved without a NoData value. Off by default, because band
+    # math otherwise computes with 0 like any other value. The Spectral Index tool
+    # sends it when it converts to reflectance, which would turn the fill into a
+    # valid index (with an offset, NDVI's 0 / 0 becomes 0 / (2 * offset) = 0). It
+    # applies whatever NoData a raster declares: pixels at that value are NaN from
+    # the masked read anyway, and a raster can hold 0 as fill while it declares
+    # another value.
+    mask_zero_fill = params.get("mask_zero_fill") is True
     nodata = -9999.0
 
     def load_bands(path, letter, namespace, base):
@@ -103,6 +112,8 @@ def main() -> None:
         "pi": np.pi,
         "e": np.e,
     }
+    # Every name bound so far is a band array.
+    band_names = set(namespace)
     namespace.update(safe_funcs)
     # Band arrays are full ndarrays, so attribute access (``A.tofile(...)``,
     # ``A.dump(...)``) would still write files even with an empty ``__builtins__``
@@ -197,6 +208,15 @@ def main() -> None:
             if not isinstance(node.func, ast.Name) or node.func.id not in allowed_calls:
                 name = node.func.id if isinstance(node.func, ast.Name) else type(node.func).__name__
                 raise SystemExit(f"Call to '{name}' is not allowed in band math")
+    read_bands = sorted(
+        {node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id in band_names}
+    )
+    # Find the fill before evaluating, because a call such as ``exp(A, out=A)``
+    # writes into the band arrays it reads. An expression that reads no band has
+    # no fill to find.
+    fill = None
+    if mask_zero_fill and read_bands:
+        fill = np.logical_and.reduce([namespace[name] == 0 for name in read_bands])
 
     # Convert integer literals (excluding bools and the integer `decimals` argument
     # of `round(...)`) to float so arbitrary-precision integer chains cannot exhaust
@@ -265,6 +285,9 @@ def main() -> None:
             result = np.broadcast_to(result, base_shape).astype("float64")
         except ValueError:
             raise SystemExit(f"Expression produced a {result.shape} array; expected {base_shape}.")
+
+    if fill is not None:
+        result = np.where(fill, np.nan, result)
 
     out = np.where(np.isfinite(result), result, nodata).astype("float32")
     profile.update(count=1, dtype="float32", nodata=nodata, compress="deflate")

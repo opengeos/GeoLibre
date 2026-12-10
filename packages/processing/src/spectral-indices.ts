@@ -168,6 +168,16 @@ export interface BuiltSpectralIndex {
   /** The 1-indexed band numbers the expression references. */
   bands: number[];
   index: SpectralIndex;
+  /**
+   * True when a reflectance conversion is set (scale not 1, or offset not 0).
+   * The engine then treats a pixel that is 0 in every band the expression reads
+   * as NoData. That pixel is fill, in a raster saved without a NoData value or
+   * in one that holds 0 as fill while it declares another value.
+   * Unconverted, NDVI gives 0 / 0 there, which is NoData, but an offset makes it
+   * 0 / (2 × offset): a valid 0 that reads as real data. At scale 1 and offset 0
+   * this is false, so a default run computes exactly as before.
+   */
+  maskZeroFill: boolean;
 }
 
 function asNumber(value: unknown): number | undefined {
@@ -243,5 +253,6 @@ export function buildSpectralIndexExpression(params: Record<string, unknown>): B
   if (L !== undefined) numericParams.L = L;
 
   const expression = index.expr(tok, numericParams);
-  return { expression, bands: used, index };
+  const maskZeroFill = scale !== 1 || offset !== 0;
+  return { expression, bands: used, index, maskZeroFill };
 }

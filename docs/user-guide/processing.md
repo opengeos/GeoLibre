@@ -297,6 +297,8 @@ ESA introduced processing baseline 04.00 on 25 January 2022 and has used it for 
 
 An offset does not cancel in a ratio, so NDVI and the other normalized differences need it as much as EVI and SAVI do. A pixel whose true reflectance is 0.05 in red and 0.40 in near-infrared has an NDVI of 0.778, but computed from the raw values it comes out as 0.538 for Sentinel-2 at baseline 04.00 and 0.412 for Landsat Collection 2.
 
+With a scale other than 1 or an offset other than 0, a pixel that is 0 in every band the index reads comes out as NoData. That pixel is the fill of a raster saved without a NoData value, and the conversion would otherwise give it a valid index: with an offset, NDVI's 0 / 0 becomes 0. A pixel that really is 0 in every band is masked the same way, while a 0 in only some of the bands is still computed. The rule holds whatever NoData value the raster declares, because a raster can hold 0 as fill while it declares another value.
+
 **3D terrain analysis** (browser only)
 
 | Tool | Description |
