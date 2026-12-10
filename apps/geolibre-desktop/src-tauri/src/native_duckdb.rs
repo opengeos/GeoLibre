@@ -319,7 +319,7 @@ fn prepare_vector_query(
         .collect();
     let source_crs = match options.override_source_crs.clone() {
         Some(crs) => Some(crs),
-        None => read_source_crs(conn, options, geo_metadata.as_ref(), &detected.column),
+        None => read_source_crs(conn, options, geo_metadata.as_ref(), &detected.column)?,
     };
     let geom_expr = geometry_expr(&detected);
     let geom_wgs84 = geometry_wgs84_sql(&geom_expr, source_crs.as_deref());
@@ -1408,9 +1408,14 @@ fn read_source_crs(
     options: &NativeVectorOptions,
     geo_metadata: Option<&GeoParquetMetadata>,
     geometry_column: &str,
-) -> Option<String> {
+) -> Result<Option<String>, String> {
     if is_parquet_extension(&options.extension) {
-        return read_parquet_source_crs(conn, options, geo_metadata, geometry_column);
+        return Ok(read_parquet_source_crs(
+            conn,
+            options,
+            geo_metadata,
+            geometry_column,
+        ));
     }
     let source_path = quote_sql_string(&sql_source_path(&options.path));
     let query_raw = |sql: &str| {
@@ -1445,7 +1450,7 @@ fn read_source_crs(
             .and_then(|(a, c)| parse_auth_crs(a, c))
     };
     if auth_crs.is_some() {
-        return auth_crs;
+        return Ok(auth_crs);
     }
     // ST_Read_Meta resolved no EPSG authority code (e.g. a custom ESRI `.prj`
     // without an AUTHORITY tag). Fall back to the shapefile's `.prj` sidecar
@@ -1455,27 +1460,38 @@ fn read_source_crs(
     if options.extension == "shp" {
         return read_prj_sidecar_crs(&options.path);
     }
-    None
+    Ok(None)
 }
 
-/// The WKT text of a shapefile's `.prj` sidecar, or `None` when it is absent or
-/// empty. Used as the CRS fallback when `ST_Read_Meta` reports no authority code.
-fn read_prj_sidecar_crs(shp_path: &str) -> Option<String> {
+/// The WKT text of a shapefile's `.prj` sidecar, `Ok(None)` when absent or
+/// empty, or `Err(...)` when a present `.prj` sidecar violates directory,
+/// extension, or size containment so projected coordinates are never silently
+/// loaded as WGS84.
+fn read_prj_sidecar_crs(shp_path: &str) -> Result<Option<String>, String> {
     let path = Path::new(shp_path);
-    let dir = path.parent()?;
-    let canonical_dir = std::fs::canonicalize(dir).ok()?;
+    let Some(dir) = path.parent() else {
+        return Ok(None);
+    };
+    let Ok(canonical_dir) = std::fs::canonicalize(dir) else {
+        return Ok(None);
+    };
     // Fast path: the sidecar usually shares the `.shp`'s exact base name with a
     // `.prj` or `.PRJ` extension.
     for extension in ["prj", "PRJ"] {
-        if let Some(crs) = read_nonempty_trimmed(&path.with_extension(extension), &canonical_dir) {
-            return Some(crs);
+        if let Some(crs) = read_nonempty_trimmed(&path.with_extension(extension), &canonical_dir)? {
+            return Ok(Some(crs));
         }
     }
     // Fallback for mixed-case naming (e.g. `Foo.Prj`, or a `Foo.shp` whose
     // sidecar is `foo.PRJ`) on a case-sensitive filesystem: scan the directory
     // for a file whose stem and `prj` extension both match case-insensitively.
-    let stem = path.file_stem()?.to_str()?;
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return Ok(None);
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(None);
+    };
+    for entry in entries.flatten() {
         let entry_path = entry.path();
         let stem_matches = entry_path
             .file_stem()
@@ -1486,12 +1502,12 @@ fn read_prj_sidecar_crs(shp_path: &str) -> Option<String> {
             .and_then(|extension| extension.to_str())
             .is_some_and(|extension| extension.eq_ignore_ascii_case("prj"));
         if stem_matches && is_prj {
-            if let Some(crs) = read_nonempty_trimmed(&entry_path, &canonical_dir) {
-                return Some(crs);
+            if let Some(crs) = read_nonempty_trimmed(&entry_path, &canonical_dir)? {
+                return Ok(Some(crs));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// Maximum size of a shapefile `.prj` WKT sidecar read into memory (64 KiB).
@@ -1517,37 +1533,75 @@ fn export_geometry_alias(property_columns: &[String]) -> String {
 }
 
 /// The trimmed contents of a bounded regular `.prj` sidecar confined to
-/// `canonical_dir`, or `None` when it escapes the directory or cannot be safely
-/// read.
-fn read_nonempty_trimmed(path: &Path, canonical_dir: &Path) -> Option<String> {
-    let canonical = std::fs::canonicalize(path).ok()?;
+/// `canonical_dir`. Returns `Ok(None)` when absent or empty, or `Err(...)`
+/// when an existing sidecar escapes `canonical_dir`, points to a non-`.prj` or
+/// UNC path, is not a regular file, or exceeds `MAX_PRJ_SIDECAR_BYTES`.
+fn read_nonempty_trimmed(path: &Path, canonical_dir: &Path) -> Result<Option<String>, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(format!(
+                "Could not inspect shapefile .prj sidecar \"{}\": {err}",
+                path.display()
+            ));
+        }
+    }
+    let canonical = std::fs::canonicalize(path).map_err(|err| {
+        format!(
+            "Refusing to read shapefile .prj sidecar \"{}\" (specify override_source_crs to bypass): {err}",
+            path.display()
+        )
+    })?;
     let resolved = canonical.to_string_lossy();
     if crate::local_files::is_unc_resolved_path(&resolved) {
-        return None;
+        return Err(format!(
+            "Refusing to read shapefile .prj sidecar \"{}\" resolving to a network share (specify override_source_crs to bypass)",
+            path.display()
+        ));
     }
     if !canonical.starts_with(canonical_dir) {
-        return None;
+        return Err(format!(
+            "Refusing to read shapefile .prj sidecar \"{}\" resolving outside the shapefile directory (specify override_source_crs to bypass)",
+            path.display()
+        ));
     }
     let has_prj_ext = canonical
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("prj"));
     if !has_prj_ext {
-        return None;
+        return Err(format!(
+            "Refusing to read shapefile .prj sidecar \"{}\" resolving to a non-.prj target (specify override_source_crs to bypass)",
+            path.display()
+        ));
     }
-    let meta = std::fs::metadata(&canonical).ok()?;
+    let meta = std::fs::metadata(&canonical).map_err(|err| {
+        format!(
+            "Could not stat shapefile .prj sidecar \"{}\": {err}",
+            path.display()
+        )
+    })?;
     if !meta.is_file() || meta.len() > MAX_PRJ_SIDECAR_BYTES {
-        return None;
+        return Err(format!(
+            "Refusing to read shapefile .prj sidecar \"{}\": not a bounded regular file (specify override_source_crs to bypass)",
+            path.display()
+        ));
     }
     // Decode lossily rather than with `read_to_string` so a `.prj` carrying a
     // stray non-UTF-8 byte still yields its WKT instead of silently reverting to
     // the pre-fix "no reprojection" behavior.
-    let bytes = std::fs::read(&canonical).ok()?;
+    let bytes = std::fs::read(&canonical).map_err(|err| {
+        format!(
+            "Could not read shapefile .prj sidecar \"{}\": {err}",
+            path.display()
+        )
+    })?;
     let trimmed = String::from_utf8_lossy(&bytes).trim().to_string();
     if trimmed.is_empty() {
-        None
+        Ok(None)
     } else {
-        Some(trimmed)
+        Ok(Some(trimmed))
     }
 }
 
@@ -2607,8 +2661,9 @@ mod tests {
         )
         .expect("write prj sidecar");
 
-        let crs =
-            read_prj_sidecar_crs(&shp_path.to_string_lossy()).expect("prj sidecar resolves a CRS");
+        let crs = read_prj_sidecar_crs(&shp_path.to_string_lossy())
+            .expect("valid prj sidecar does not error")
+            .expect("prj sidecar resolves a CRS");
         assert_eq!(
             crs,
             "PROJCS[\"British_National_Grid\",GEOGCS[\"GCS_OSGB_1936\"]]"
@@ -2629,11 +2684,17 @@ mod tests {
         ));
         let shp_path = base.with_extension("shp");
 
-        assert!(read_prj_sidecar_crs(&shp_path.to_string_lossy()).is_none());
+        assert_eq!(
+            read_prj_sidecar_crs(&shp_path.to_string_lossy()).expect("missing prj is Ok(None)"),
+            None
+        );
 
         let prj_path = base.with_extension("prj");
         std::fs::write(&prj_path, "   \n").expect("write empty prj sidecar");
-        assert!(read_prj_sidecar_crs(&shp_path.to_string_lossy()).is_none());
+        assert_eq!(
+            read_prj_sidecar_crs(&shp_path.to_string_lossy()).expect("empty prj is Ok(None)"),
+            None
+        );
         let _ = std::fs::remove_file(&prj_path);
     }
 
@@ -2657,6 +2718,7 @@ mod tests {
         std::fs::write(&prj_path, "PROJCS[\"OSGB\"]\n").expect("write prj sidecar");
 
         let crs = read_prj_sidecar_crs(&shp_path.to_string_lossy())
+            .expect("valid mixed-case prj sidecar does not error")
             .expect("mixed-case prj sidecar resolves a CRS");
         assert_eq!(crs, "PROJCS[\"OSGB\"]");
 
@@ -3310,7 +3372,9 @@ mod tests {
         let result_wrong_ext = read_prj_sidecar_crs(shp_file2.to_str().unwrap());
 
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(result_outside, None);
-        assert_eq!(result_wrong_ext, None);
+        let outside_err = result_outside.expect_err("escaping .prj symlink must return Err");
+        assert!(outside_err.contains("outside the shapefile directory"));
+        let wrong_ext_err = result_wrong_ext.expect_err("non-.prj symlink target must return Err");
+        assert!(wrong_ext_err.contains("non-.prj target"));
     }
 }
