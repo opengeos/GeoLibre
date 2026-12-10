@@ -1658,9 +1658,11 @@ const GEOCODE_RETRY_MAX_MS = 60_000;
  * (`"Wed, 21 Oct 2026 07:28:00 GMT"`). Returns 0 for a date already past, and
  * undefined for a missing or unreadable value.
  *
- * A date is measured against this machine's clock, so a clock running behind
- * the service's adds its lag to the wait. A lag of more than a minute makes
- * {@link withGeocodeRetry} give up at once.
+ * A date is measured against `now`. For a geocoder's response, that is the
+ * response's own `Date` header when it can be read, so the wait follows the
+ * service's clock. Otherwise it is this machine's clock, and a clock running
+ * behind the service's adds its lag to the wait: a lag of more than a minute
+ * makes {@link withGeocodeRetry} give up at once.
  */
 export function parseRetryAfterMs(
   value: string | null | undefined,
@@ -2057,8 +2059,20 @@ function httpStatusError(response: Response): GeocoderServiceError {
   return new GeocoderServiceError(
     `Geocoder returned HTTP ${response.status}`,
     response.status,
-    parseRetryAfterMs(response.headers.get("Retry-After")),
+    parseRetryAfterMs(response.headers.get("Retry-After"), responseSentAt(response)),
   );
+}
+
+/**
+ * When the service sent `response`, from its `Date` header, so a `Retry-After`
+ * date is measured against the service's clock rather than this machine's.
+ * This machine's clock stands in when the header is missing, unreadable, or
+ * hidden by the browser: like `Retry-After`, `Date` is not a CORS-safelisted
+ * header.
+ */
+function responseSentAt(response: Response): number {
+  const sentAt = Date.parse(response.headers.get("Date") ?? "");
+  return Number.isNaN(sentAt) ? Date.now() : sentAt;
 }
 
 /**

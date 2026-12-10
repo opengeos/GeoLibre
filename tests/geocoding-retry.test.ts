@@ -90,6 +90,58 @@ describe("GeocoderServiceError for a refused request", () => {
     }
   });
 
+  it("measures a Retry-After date against the response's own Date", async () => {
+    // The service's clock runs ten minutes ahead of this machine's. Measured
+    // against this machine's clock, the wait would be over ten minutes, which
+    // ends the retries at once.
+    const sentAt = Date.now() + 10 * 60_000;
+    setGeocodingFetch(() =>
+      Promise.resolve(
+        new Response("slow down", {
+          status: 429,
+          headers: {
+            Date: new Date(sentAt).toUTCString(),
+            "Retry-After": new Date(sentAt + 30_000).toUTCString(),
+          },
+        }),
+      ),
+    );
+    try {
+      await assert.rejects(geocodeForward("Paris", { config: NOMINATIM }), (error: unknown) => {
+        assert.ok(error instanceof GeocoderServiceError);
+        assert.equal(error.retryAfterMs, 30_000);
+        return true;
+      });
+    } finally {
+      setGeocodingFetch(null);
+    }
+  });
+
+  it("measures a Retry-After date against this machine's clock without a readable Date", async () => {
+    for (const date of [undefined, "not a date"]) {
+      const retryAt = new Date(Date.now() + 30_000).toUTCString();
+      setGeocodingFetch(() =>
+        Promise.resolve(
+          new Response("slow down", {
+            status: 429,
+            headers: { "Retry-After": retryAt, ...(date ? { Date: date } : {}) },
+          }),
+        ),
+      );
+      try {
+        await assert.rejects(geocodeForward("Paris", { config: NOMINATIM }), (error: unknown) => {
+          assert.ok(error instanceof GeocoderServiceError);
+          // The date drops the milliseconds, and the request takes a moment.
+          const wait = error.retryAfterMs ?? -1;
+          assert.ok(wait > 25_000 && wait <= 30_000, `${String(date)}: ${wait}`);
+          return true;
+        });
+      } finally {
+        setGeocodingFetch(null);
+      }
+    }
+  });
+
   it("leaves retryAfterMs undefined when the service sent no Retry-After", async () => {
     setGeocodingFetch(() => Promise.resolve(new Response("busy", { status: 503 })));
     try {

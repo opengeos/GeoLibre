@@ -119,6 +119,9 @@ describe("DelimitedTextSource", () => {
       assert.equal(feature.geometry, null);
       assert.equal(feature.properties?.geocode_status, "unmatched");
     }
+    // The layer records the early stop, not just a run with three misses.
+    assert.equal(added[0]!.metadata?.geocodeNotSent, 2);
+    assert.equal(added[0]!.metadata?.geocodeUnmatched, 3);
     // The form has closed with its log, so a notification says why.
     const warning = useNotificationStore.getState().notifications.at(-1);
     assert.equal(warning?.kind, "warning");

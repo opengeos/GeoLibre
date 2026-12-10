@@ -496,6 +496,10 @@ export function DelimitedTextSource() {
             fields,
             geocodeCancelled: cancelled,
             geocodeMatched: matchedFeatures.length,
+            // Rows never sent because the service kept refusing requests, so
+            // an early stop can be told from a complete run. They are counted
+            // in geocodeUnmatched too.
+            geocodeNotSent: stopped?.notSent ?? 0,
             geocodeProvider: config.providerId,
             geocodeSkippedEmpty: skippedEmpty,
             geocodeUnmatched: unmatchedFeatures.length,
