@@ -78,13 +78,14 @@ _HOST_LABEL_RE = re.compile(
 
 
 def _is_valid_hostname(host: str) -> bool:
-    if not host or len(host) > 253:
+    if not host:
         return False
     try:
         ipaddress.ip_address(host)
         return True
     except ValueError:
-        return bool(_HOST_LABEL_RE.fullmatch(host))
+        bare = host[:-1] if host.endswith(".") else host
+        return bool(bare) and len(bare) <= 253 and bool(_HOST_LABEL_RE.fullmatch(bare))
 
 
 upstream = os.environ["GEOLIBRE_AI_PROXY_URL"].rstrip("/")

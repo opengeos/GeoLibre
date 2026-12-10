@@ -108,13 +108,14 @@ _HOSTNAME_RE = re.compile(
 
 def _is_valid_hostname(host: str) -> bool:
     """Return True if *host* is a valid IP address or ASCII DNS hostname."""
-    if not host or len(host) > 253:
+    if not host:
         return False
     try:
         ipaddress.ip_address(host)
         return True
     except ValueError:
-        return bool(_HOSTNAME_RE.fullmatch(host))
+        bare = host[:-1] if host.endswith(".") else host
+        return bool(bare) and len(bare) <= 253 and bool(_HOSTNAME_RE.fullmatch(bare))
 
 
 def _validate_upstream(raw: Any) -> tuple[str, str, str, str, str]:

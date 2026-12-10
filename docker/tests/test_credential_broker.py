@@ -232,3 +232,11 @@ def test_entrypoint_ai_proxy_enforces_tls_verification_and_exact_disabled_prefix
     assert "location = /ai {" in entrypoint
     assert "location ^~ /ai/ {" in entrypoint
     assert "location ^~ /ai {" not in entrypoint
+
+
+def test_allows_single_terminal_dns_root_dot_in_origin():
+    assert cb._validate_origin("https://maps.example.org.") == "https://maps.example.org."
+    with pytest.raises(ValueError, match="ERROR:"):
+        cb._validate_origin("https://maps.example.org..")
+    with pytest.raises(ValueError, match="ERROR:"):
+        cb._validate_origin("https://.")
