@@ -296,7 +296,10 @@ def redact_layer(layer: dict[str, Any]) -> dict[str, Any]:
 
 def _redact_model_graph(graph: dict[str, Any]) -> None:
     """Scrub credentials from every node's ``parameters`` in a detached model graph."""
-    for node in graph.get("nodes") or ():
+    nodes = graph.get("nodes")
+    if not isinstance(nodes, list):
+        return
+    for node in nodes:
         if not isinstance(node, dict):
             continue
         if "parameters" in node:
@@ -309,9 +312,11 @@ def _redact_model_graph(graph: dict[str, Any]) -> None:
 def redact_model(model: dict[str, Any]) -> dict[str, Any]:
     """Return a detached copy of one Model Builder record with parameters scrubbed."""
     safe = copy.deepcopy(model)
-    for step in safe.get("steps") or ():
-        if isinstance(step, dict) and "parameters" in step:
-            step["parameters"] = _redact_config(step["parameters"])
+    steps = safe.get("steps")
+    if isinstance(steps, list):
+        for step in steps:
+            if isinstance(step, dict) and "parameters" in step:
+                step["parameters"] = _redact_config(step["parameters"])
     graph = safe.get("graph")
     if isinstance(graph, dict):
         _redact_model_graph(graph)

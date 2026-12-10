@@ -542,3 +542,29 @@ def test_round2_review_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         "signature": "S-999",
         "question": "Where is it?",
     }
+
+    # 7. _collect_feature_coords walks past None in LineString; _numeric_style handles overflow;
+    #    validate_project tolerates malformed non-list steps/nodes in models without crashing.
+    from geolibre.cli.render import _numeric_style
+
+    line_pts: list[tuple[float, float]] = []
+    _collect_feature_coords(
+        {"type": "LineString", "coordinates": [None, [100, 40], [101, 41]]}, line_pts
+    )
+    assert line_pts == [(100.0, 40.0), (101.0, 41.0)]
+    assert _numeric_style({"circleRadius": 10**400}, "circleRadius", 4.0) == 4.0
+
+    bad_model_proj = tmp_path / "bad-model-shape.geolibre.json"
+    bad_model_proj.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "mapView": {"center": [0, 0], "zoom": 2},
+                "layers": [],
+                "models": [{"id": "m", "steps": 1, "graph": {"nodes": 1}}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bad_report = validate_project(bad_model_proj)
+    assert bad_report is not None

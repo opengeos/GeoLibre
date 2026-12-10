@@ -53,13 +53,13 @@ def _collect_feature_coords(geom: dict[str, Any], pts: list[tuple[float, float]]
     def walk(c: Any) -> None:
         if not isinstance(c, list) or not c:
             return
-        if not isinstance(c[0], list):
-            xy = _finite_xy(c)
-            if xy is not None:
-                pts.append(xy)
+        xy = _finite_xy(c)
+        if xy is not None:
+            pts.append(xy)
             return
         for item in c:
-            walk(item)
+            if isinstance(item, list):
+                walk(item)
 
     if geom.get("type") == "GeometryCollection":
         for child in geom.get("geometries") or ():
@@ -202,7 +202,10 @@ def _numeric_style(style: dict[str, Any], key: str, default: float) -> float:
     raw = style.get(key, default)
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         return default
-    val = float(raw)
+    try:
+        val = float(raw)
+    except OverflowError:
+        return default
     return val if math.isfinite(val) else default
 
 

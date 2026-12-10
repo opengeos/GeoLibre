@@ -197,7 +197,9 @@ def render_project_html(
         or not host
         or any(ch in host for ch in "<>\"'` \t\r\n/\\")
     ):
-        raise ValueError(f"to_html: app_url must be an http(s) URL, got {base_url!r}")
+        raise ValueError(
+            f"to_html: app_url must be an http(s) URL, got {_project.redact_url(base_url)!r}"
+        )
     origin_host = f"[{host}]" if ":" in host else host
     default_port = 80 if origin.scheme == "http" else 443
     origin_port = (
