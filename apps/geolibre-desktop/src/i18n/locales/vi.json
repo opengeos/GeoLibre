@@ -7206,15 +7206,6 @@
       "requiredSuffix": " | yêu cầu",
       "selectField": "Chọn một trường",
       "fieldName": "Tên trường",
-      "crs": {
-        "browse": "Duyệt qua",
-        "codePlaceholder": "mã EPSG",
-        "searchLabel": "Tìm kiếm hệ quy chiếu tọa độ",
-        "searchPlaceholder": "Tìm kiếm theo tên hoặc mã EPSG",
-        "geographic": "Địa lý",
-        "projected": "Đã chiếu",
-        "noResults": "Không có hệ tọa độ phù hợp. Mọi mã EPSG vẫn có thể gõ được."
-      },
       "vectorUnitsNote": "Các lớp vectơ được đọc dưới dạng WGS84, do đó, các giá trị khoảng cách, khoảng cách và dung sai được tính bằng độ chứ không phải mét. 1° là khoảng 111 km và 0,001° là khoảng 111 m."
     },
     "sidecar": {

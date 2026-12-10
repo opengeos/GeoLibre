@@ -6,6 +6,7 @@ import {
   mapCrsPreferencePatch,
   MAP_CRS_PRESETS,
   normalizeArcgisWkid,
+  parseArcgisWkidText,
   normalizeMapCrs,
   parseMapCrsEpsgCode,
   useAppStore,
@@ -30,7 +31,7 @@ import {
   collectLayerRelationFields,
   selectActiveOffscreenLayer,
 } from "../../../lib/offscreen-indicators";
-import { CrsPickerInput } from "../../processing/CrsPickerInput";
+import { CrsField } from "../../crs/CrsField";
 import { roundCoordinate } from "./settings-draft";
 import { useSettingsDraft } from "./SettingsDraftContext";
 
@@ -51,6 +52,9 @@ interface MapSectionProps {
    */
   liveProjection: MapProjection | null;
 }
+
+/** Whether the text is a positive whole number, the only shape a WKID takes. */
+const isWkidText = (text: string): boolean => parseArcgisWkidText(text) !== undefined;
 
 /**
  * The Map section: bounds, zoom and pitch constraints and display preferences.
@@ -497,10 +501,25 @@ export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps
       {crsChoice === "custom" ? (
         <div className="space-y-1.5">
           <Label htmlFor="settings-map-crs-epsg">{t("settings.map.mapCrsEpsg")}</Label>
-          <CrsPickerInput
+          <CrsField
             id="settings-map-crs-epsg"
             value={crsEpsgText}
-            onChange={(value) => setCrsEpsgText(String(value ?? ""))}
+            onChange={(text) => {
+              const code = parseEpsgCodeInput(text);
+              // Web Mercator is the default map, not a custom code. A complete code typed or
+              // chosen returns to the default and hides this box: keeping it would send the
+              // code to the resolver below, which reports it as unknown.
+              if (code !== null && normalizeMapCrs(`EPSG:${code}`) === undefined) {
+                setCustomCrs(false);
+                setCrsEpsgText("");
+                updateMapPreferences(mapCrsPreferencePatch(null));
+                return;
+              }
+              setCrsEpsgText(text);
+            }}
+            title={t("crsExplorer.title.mapCrs")}
+            valueFormat="code"
+            inputMode="numeric"
           />
           {crsEpsgKnown === false || (crsEpsgText.trim() !== "" && typedCrsCode === null) ? (
             <p className="flex items-center gap-1 text-xs text-destructive">
@@ -544,18 +563,19 @@ export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps
       {projectionChoice === "custom" ? (
         <div className="space-y-1.5">
           <Label htmlFor="settings-arcgis-wkid">{t("settings.map.arcgisProjectionWkid")}</Label>
-          <Input
+          <CrsField
             id="settings-arcgis-wkid"
+            title={t("crsExplorer.title.arcgisProjection")}
+            valueFormat="wkid"
             inputMode="numeric"
             value={wkidText}
-            onChange={(event) => {
-              const text = event.target.value;
+            onChange={(text) => {
               setWkidText(text);
-              const wkid = normalizeArcgisWkid(text);
-              if (wkid !== undefined) setArcgisWkid(wkid);
+              // A Web Mercator code is valid and means the default map.
+              if (isWkidText(text)) setArcgisWkid(normalizeArcgisWkid(text));
             }}
           />
-          {normalizeArcgisWkid(wkidText) === undefined ? (
+          {!isWkidText(wkidText) ? (
             // The draft keeps the last valid projection until a usable code is
             // typed; an unknown WKID is reported by the map when it loads.
             <p className="flex items-center gap-1 text-xs text-destructive">
@@ -587,11 +607,13 @@ export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps
       {coordinateFormat === "epsg" ? (
         <div className="space-y-1.5">
           <Label htmlFor="settings-coordinate-epsg">{t("settings.map.coordinateEpsg")}</Label>
-          <CrsPickerInput
+          <CrsField
             id="settings-coordinate-epsg"
+            title={t("crsExplorer.title.coordinateReadout")}
+            valueFormat="code"
+            inputMode="numeric"
             value={epsgText}
-            onChange={(value) => {
-              const text = String(value ?? "");
+            onChange={(text) => {
               setEpsgText(text);
               const code = parseEpsgCodeInput(text);
               if (code !== null) updateMapPreferences({ coordinateEpsgCode: code });

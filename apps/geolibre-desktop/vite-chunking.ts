@@ -26,6 +26,10 @@ function manualChunks(id: string): string | undefined {
   // and the Workbox exclusion below — not just the two-letter `[a-z]` codes.
   const localeMatch = id.match(/\/i18n\/locales\/([^/]+)\.json(?:\?|$)/);
   if (localeMatch && localeMatch[1] !== "en") return `i18n-locale-${localeMatch[1]}`;
+  // The CRS registry data (~700 kB) gets its own predictably named chunk so the service worker
+  // can keep it out of the precache without also dropping `crs-registry-<hash>`, the module
+  // with the code that CrsField imports statically.
+  if (/\/src\/data\/crs-registry\.json(?:\?|$)/.test(id)) return "crs-registry-data";
   if (!id.includes("node_modules")) return undefined;
   // Only route JS/TS modules into manual chunks. The name-based rules below match
   // on the module id, so a package's *stylesheet* (e.g.

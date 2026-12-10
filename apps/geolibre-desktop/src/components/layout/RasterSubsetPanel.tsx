@@ -21,6 +21,7 @@ import {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { CrsField } from "../crs/CrsField";
 import { screenOverlayCovers, useExtentScreenOverlay } from "../../hooks/useExtentScreenOverlay";
 import { clamp } from "../../lib/clamp";
 import {
@@ -595,15 +596,15 @@ export function RasterSubsetPanel({
                   <Label htmlFor="subset-output-crs" className="text-xs">
                     {t("rasterSubset.outputCrs")}
                   </Label>
-                  <Input
+                  <CrsField
                     id="subset-output-crs"
-                    type="number"
-                    min={0}
-                    step={1}
+                    title={t("crsExplorer.title.outputCrs")}
+                    valueFormat="code"
+                    inputMode="numeric"
                     placeholder={t("rasterSubset.outputCrsPlaceholder")}
                     value={outputCrs}
-                    onChange={(e) => {
-                      setOutputCrs(e.target.value);
+                    onChange={(value) => {
+                      setOutputCrs(value);
                       clearStatus();
                     }}
                   />

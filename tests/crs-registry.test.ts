@@ -4,6 +4,9 @@ import { describe, it } from "node:test";
 import {
   boundsContain,
   buildCrsRegistry,
+  crsDisplayName,
+  crsEnterStep,
+  crsFieldAccepts,
   crsRecordFor,
   formatCrsRecordLabel,
   parseCrsId,
@@ -196,6 +199,35 @@ describe("searchCrsRegistry", () => {
   });
 });
 
+describe("crsDisplayName", () => {
+  it("names a system for a read-only place, and falls back to the id", () => {
+    assert.equal(crsDisplayName(registry, "EPSG", 4326), "WGS 84 (EPSG:4326)");
+    assert.equal(crsDisplayName(registry, "EPSG", 999999), "EPSG:999999");
+    assert.equal(crsDisplayName(null, "EPSG", 4326), "EPSG:4326");
+  });
+});
+
+describe("crsFieldAccepts", () => {
+  it("lets one rule decide what a field takes", () => {
+    const geographic = registry.byId.get("EPSG:4326")!;
+    const projected = registry.byId.get("EPSG:3857")!;
+    assert.equal(crsFieldAccepts(geographic), true);
+    assert.equal(crsFieldAccepts(geographic, { kinds: ["projected"] }), false);
+    assert.equal(crsFieldAccepts(projected, { kinds: ["projected"] }), true);
+    assert.equal(crsFieldAccepts(projected, { kinds: [] }), true);
+  });
+
+  it("refuses another registry than the field reads, even for a typed id", () => {
+    const esri = registry.byId.get("ESRI:102100")!;
+    const epsg = registry.byId.get("EPSG:3857")!;
+    assert.equal(crsFieldAccepts(esri, { authorities: ["EPSG"] }), false);
+    assert.equal(crsFieldAccepts(epsg, { authorities: ["EPSG"] }), true);
+    assert.equal(crsFieldAccepts(esri, { authorities: [] }), true);
+    assert.equal(crsFieldAccepts(esri, { kinds: ["projected"], authorities: ["ESRI"] }), true);
+    assert.equal(crsFieldAccepts(epsg, { kinds: ["projected"], authorities: ["ESRI"] }), false);
+  });
+});
+
 describe("boundsContain", () => {
   const chathamBox = [172.5, -45, -175, -42] as const;
 
@@ -272,6 +304,30 @@ describe("the generated crs-registry.json", () => {
 
   it("has unique ids", () => {
     assert.equal(new Set(real.records.map((record) => record.id)).size, real.records.length);
+  });
+
+  // Fields that store a bare number read it as EPSG first, so a number in both registries
+  // would name a different system after the round trip.
+  it("never uses one code in both EPSG and ESRI", () => {
+    const codes = real.records.map((record) => record.code);
+    assert.equal(new Set(codes).size, codes.length);
+  });
+
+  it("decides what Enter does for every row of its table", () => {
+    const get = (id: string) => real.byId.get(id)!;
+    const bogota = get("EPSG:3116");
+    const wgs = get("EPSG:4326");
+    const web = get("EPSG:3857");
+    const listed = [bogota, wgs];
+    // typed text names no system (a word or a numeric prefix)
+    assert.deepEqual(crsEnterStep(undefined, listed, wgs), { action: "activate", record: wgs });
+    assert.deepEqual(crsEnterStep(undefined, [], undefined), { action: "none" });
+    // a complete id the list does not show: refused by the field or hidden by a filter
+    assert.deepEqual(crsEnterStep(web, listed, bogota), { action: "none" });
+    assert.deepEqual(crsEnterStep(web, [], undefined), { action: "none" });
+    // a complete id in the list: straight away on its own row, the highlighted row elsewhere
+    assert.deepEqual(crsEnterStep(bogota, listed, bogota), { action: "apply", record: bogota });
+    assert.deepEqual(crsEnterStep(bogota, listed, wgs), { action: "activate", record: wgs });
   });
 
   it("finds Bogota by what a person would type", () => {

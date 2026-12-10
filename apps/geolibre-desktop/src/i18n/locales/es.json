@@ -7353,15 +7353,6 @@
       "requiredSuffix": " | obligatorio",
       "selectField": "Seleccione un campo",
       "fieldName": "Nombre del campo",
-      "crs": {
-        "browse": "Explorar",
-        "codePlaceholder": "Código EPSG",
-        "searchLabel": "Buscar sistemas de referencia de coordenadas",
-        "searchPlaceholder": "Buscar por nombre o código EPSG",
-        "geographic": "Geográfico",
-        "projected": "Proyectado",
-        "noResults": "No hay ningún sistema de coordenadas coincidente. Aun así puede escribirse cualquier código EPSG."
-      },
       "vectorUnitsNote": "Las capas vectoriales se leen como WGS84, por lo que los valores de distancia, espaciado y tolerancia están en grados, no en metros. 1° equivale a unos 111 km y 0,001° a unos 111 m."
     },
     "sidecar": {

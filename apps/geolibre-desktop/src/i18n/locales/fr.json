@@ -7343,15 +7343,6 @@
       "requiredSuffix": " | requis",
       "selectField": "Sélectionner un champ",
       "fieldName": "Nom du champ",
-      "crs": {
-        "browse": "Parcourir",
-        "codePlaceholder": "Code EPSG",
-        "searchLabel": "Rechercher des systèmes de coordonnées de référence",
-        "searchPlaceholder": "Rechercher par nom ou code EPSG",
-        "geographic": "Géographique",
-        "projected": "Projeté",
-        "noResults": "Aucun système de coordonnées correspondant. Tout code EPSG peut malgré tout être saisi."
-      },
       "vectorUnitsNote": "Les couches vectorielles sont lues en WGS84 : les valeurs de distance, d'espacement et de tolérance sont donc exprimées en degrés, et non en mètres. 1° vaut environ 111 km et 0,001° environ 111 m."
     },
     "sidecar": {

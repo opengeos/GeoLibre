@@ -6,6 +6,7 @@ import {
   ARCGIS_PROJECTION_PRESETS,
   createEmptyProject,
   normalizeArcgisWkid,
+  parseArcgisWkidText,
   parseProject,
   serializeProject,
 } from "@geolibre/core";
@@ -29,6 +30,25 @@ const en = JSON.parse(
 
 const point = (fields: Partial<ArcgisPoint>): ArcgisPoint =>
   ({ type: "point", x: 0, y: 0, spatialReference: {}, ...fields }) as ArcgisPoint;
+
+describe("parseArcgisWkidText", () => {
+  it("reads digits only, as a positive safe integer", () => {
+    assert.equal(parseArcgisWkidText(" 54099 "), 54099);
+    assert.equal(parseArcgisWkidText("3857"), 3857);
+    for (const text of [
+      "",
+      "0",
+      "1e3",
+      "0x10",
+      "-5",
+      "12.5",
+      "EPSG:3116",
+      "99999999999999999999",
+    ]) {
+      assert.equal(parseArcgisWkidText(text), undefined, text);
+    }
+  });
+});
 
 describe("normalizeArcgisWkid", () => {
   it("keeps positive integer WKIDs, including numeric strings", () => {

@@ -2,6 +2,7 @@ import { Button, Input, Label, Select } from "@geolibre/ui";
 import { FileUp, Layers } from "lucide-react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CrsField } from "../../../crs/CrsField";
 import type { CadLayerInfo, DuckDbVectorFile } from "../../../../lib/duckdb-vector-loader";
 import { openLocalDataFileWithFallback } from "../../../../lib/tauri-io";
 import { COMMON_CRS_PRESETS, CAD_SAMPLES } from "../constants";
@@ -265,11 +266,14 @@ export function CadSource() {
 
         <div className="space-y-1.5">
           <Label htmlFor="cad-crs">{t("addData.cad.crs")}</Label>
-          <Input
+          <CrsField
             id="cad-crs"
+            title={t("crsExplorer.title.sourceCrs")}
+            // EPSG only: this field documents EPSG codes, and ESRI ids are not verified through the in-browser reprojection.
+            constraint={{ authorities: ["EPSG"] }}
             placeholder={t("addData.cad.crsPlaceholder")}
             value={crs}
-            onChange={(event) => setCrs(event.target.value)}
+            onChange={setCrs}
           />
           <Select
             aria-label={t("addData.cad.crsPresetLabel")}

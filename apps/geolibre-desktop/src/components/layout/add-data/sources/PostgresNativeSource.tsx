@@ -9,6 +9,7 @@ import {
   rememberPostgisTilesConnection,
   type PostgisTileSource,
 } from "../../../../lib/postgis-tiles";
+import { CrsField } from "../../../crs/CrsField";
 import { POSTGIS_TILES_SOURCE_KIND, postgisTilesUrl } from "../../../../lib/postgis-tiles-url";
 import {
   createBaseLayer,
@@ -223,15 +224,17 @@ export function PostgresNativeSource({ initialPostgres }: PostgresNativeSourcePr
         <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
           <div className="space-y-1.5">
             <Label htmlFor="postgres-default-srid">{t("addData.postgres.defaultSrid")}</Label>
-            <Input
+            <CrsField
               id="postgres-default-srid"
+              title={t("crsExplorer.title.defaultSrid")}
+              valueFormat="code"
               inputMode="numeric"
               placeholder={t("addData.common.optional")}
               value={defaultSrid}
-              onChange={(event) => {
-                setDefaultSrid(event.target.value);
+              onChange={(value) => {
+                setDefaultSrid(value);
                 // The SRID is part of the tile URL, so a change needs a reconnect.
-                if (connected && event.target.value.trim() !== connected.defaultSrid) {
+                if (connected && value.trim() !== connected.defaultSrid) {
                   resetConnection();
                 }
               }}

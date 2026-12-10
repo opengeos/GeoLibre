@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { Input, Label } from "@geolibre/ui";
+import { CrsField } from "../../crs/CrsField";
 import type { LayoutEditorProps } from "./state";
 
 /** The cartographic title block ("stempel") fields (GH #522). */
@@ -29,11 +30,13 @@ export function InfoBlockEditor({ layout, dispatch }: LayoutEditorProps) {
       </div>
       <div className="space-y-1.5">
         <Label htmlFor="layout-crs">{t("printLayout.info.crs")}</Label>
-        <Input
+        <CrsField
           id="layout-crs"
+          title={t("crsExplorer.title.layoutCrs")}
+          valueFormat="label"
           value={crs}
           placeholder={t("printLayout.info.crsPlaceholder")}
-          onChange={(e) => set({ crs: e.target.value })}
+          onChange={(value) => set({ crs: value })}
         />
       </div>
       <div className="space-y-1.5">

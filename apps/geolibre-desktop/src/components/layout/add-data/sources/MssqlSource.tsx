@@ -6,6 +6,8 @@ import {
   type MssqlTableInfo,
 } from "@geolibre/processing";
 import { useAppStore } from "@geolibre/core";
+import { crsDisplayName } from "../../../../lib/crs-registry";
+import { useCrsRegistry } from "../../../../hooks/useCrsRegistry";
 import type en from "../../../../i18n/locales/en.json";
 import { Button, Input, Label, Select } from "@geolibre/ui";
 import { Trash2 } from "lucide-react";
@@ -392,6 +394,7 @@ export function MssqlSource({ initialMssql }: MssqlSourceProps) {
   });
 
   const savedSecret = selectedSavedId ? savedMssqlSecret(selectedSavedId) : undefined;
+  const crsRegistry = useCrsRegistry(tables.length > 0);
   const label = (key: MssqlLabelKey): string => t(`addData.mssql.${key}`);
   const geometryLabel = (table: MssqlTableInfo): string => {
     const geometryType =
@@ -400,7 +403,7 @@ export function MssqlSource({ initialMssql }: MssqlSourceProps) {
       ? label("mixedSrids")
       : table.srid === 0
         ? label("sridUnknown")
-        : `EPSG:${table.srid}`;
+        : crsDisplayName(crsRegistry, "EPSG", table.srid);
     return `${table.geometry_column} (${geometryType}, ${table.column_type}, ${srid})`;
   };
   return (

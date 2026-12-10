@@ -7206,15 +7206,6 @@
       "requiredSuffix": " | 필수",
       "selectField": "필드 선택",
       "fieldName": "필드 이름",
-      "crs": {
-        "browse": "찾아보기",
-        "codePlaceholder": "EPSG 코드",
-        "searchLabel": "좌표 참조 시스템 검색",
-        "searchPlaceholder": "이름 또는 EPSG 코드로 검색",
-        "geographic": "지리 좌표계",
-        "projected": "투영 좌표계",
-        "noResults": "일치하는 좌표계가 없습니다. 그래도 임의의 EPSG 코드를 직접 입력할 수 있습니다."
-      },
       "vectorUnitsNote": "벡터 레이어는 WGS84로 읽으므로 거리, 간격, 허용 오차 값의 단위는 미터가 아니라 도입니다. 1°는 약 111km, 0.001°는 약 111m입니다."
     },
     "sidecar": {

@@ -18,6 +18,9 @@ import {
   startMartinServer,
   stopMartinServer,
 } from "../../../../lib/martin";
+import { crsDisplayName } from "../../../../lib/crs-registry";
+import { useCrsRegistry } from "../../../../hooks/useCrsRegistry";
+import { CrsField } from "../../../crs/CrsField";
 import { registerPostgisConnection } from "../../../../lib/postgis-connections";
 import {
   databaseFeatureKeys,
@@ -500,6 +503,7 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
   });
 
   const uniquePostgisTables = uniqueDatabaseTables(postgisTables);
+  const crsRegistry = useCrsRegistry(postgisTables.length > 0);
   const selectedTableGeometries = postgisTables.filter(
     (table) => databaseTableKey(table) === selectedTableKey,
   );
@@ -626,12 +630,14 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
             {loadMode === "tiles" ? (
               <>
                 <Label htmlFor="postgres-default-srid">{t("addData.postgres.defaultSrid")}</Label>
-                <Input
+                <CrsField
                   id="postgres-default-srid"
+                  title={t("crsExplorer.title.defaultSrid")}
+                  valueFormat="code"
                   inputMode="numeric"
                   placeholder={t("addData.common.optional")}
                   value={postgresDefaultSrid}
-                  onChange={(event) => setPostgresDefaultSrid(event.target.value)}
+                  onChange={setPostgresDefaultSrid}
                 />
               </>
             ) : null}
@@ -707,7 +713,8 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
             >
               {selectedTableGeometries.map((table) => (
                 <option key={table.geometry_column} value={table.geometry_column}>
-                  {table.geometry_column} ({table.geometry_type}, EPSG:{table.srid})
+                  {table.geometry_column} ({table.geometry_type},{" "}
+                  {crsDisplayName(crsRegistry, "EPSG", table.srid)})
                 </option>
               ))}
             </Select>

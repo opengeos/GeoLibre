@@ -7343,15 +7343,6 @@
       "requiredSuffix": " | zorunlu",
       "selectField": "Bir alan seçin",
       "fieldName": "Alan adı",
-      "crs": {
-        "browse": "Gözat",
-        "codePlaceholder": "EPSG kodu",
-        "searchLabel": "Koordinat referans sistemlerinde ara",
-        "searchPlaceholder": "Ada veya EPSG koduna göre ara",
-        "geographic": "Coğrafi",
-        "projected": "İzdüşümlü",
-        "noResults": "Eşleşen koordinat sistemi yok. Yine de herhangi bir EPSG kodu yazılabilir."
-      },
       "vectorUnitsNote": "Vektör katmanları WGS84 olarak okunur; bu nedenle mesafe, aralık ve tolerans değerleri metre değil derece cinsindendir. 1° yaklaşık 111 km, 0,001° ise yaklaşık 111 m'dir."
     },
     "sidecar": {

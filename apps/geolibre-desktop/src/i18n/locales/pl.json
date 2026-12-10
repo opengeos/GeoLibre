@@ -7538,15 +7538,6 @@
       "requiredSuffix": " | wymagany",
       "selectField": "Wybierz pole",
       "fieldName": "Nazwa pola",
-      "crs": {
-        "browse": "Przeglądaj",
-        "codePlaceholder": "Kod EPSG",
-        "searchLabel": "Szukaj układów współrzędnych",
-        "searchPlaceholder": "Szukaj po nazwie lub kodzie EPSG",
-        "geographic": "Geograficzny",
-        "projected": "Projekcyjny",
-        "noResults": "Brak pasującego układu współrzędnych. Nadal można wpisać dowolny kod EPSG."
-      },
       "vectorUnitsNote": "Warstwy wektorowe są odczytywane jako WGS84, więc wartości odległości, odstępów i tolerancji podawane są w stopniach, a nie w metrach. 1° to około 111 km, a 0.001° to około 111 m."
     },
     "sidecar": {

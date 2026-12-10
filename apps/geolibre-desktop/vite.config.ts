@@ -602,7 +602,8 @@ function stripDuckDbWorkerSourcemapPlugin(): Plugin {
  * Fails the build if proprietary Mapbox GL JS or its stylesheet is imported,
  * including transitively; `loadMapboxGl` fetches it from Mapbox's CDN instead. Also
  * emits the license and source link the LGPL requires for the gdal3.js loader,
- * the one LGPL file in the bundle.
+ * the one LGPL file in the bundle, and the attribution the EPSG and Esri data of
+ * the coordinate system registry call for.
  *
  * @returns The Vite plugin.
  */
@@ -639,6 +640,37 @@ function thirdPartyLicensePlugin(): Plugin {
           "",
         ].join("\n"),
       });
+      // The coordinate system registry holds a subset of EPSG (IOGP) and Esri data,
+      // both reached through terrio-crs. IOGP asks for its attribution in any
+      // transmission and Apache 2.0 (Esri) asks for the license text, so they ship
+      // with the build. terrio-crs's own files carry both.
+      const terrio = findPackageManifest(pgliteCdnRequire.resolve("terrio-crs"), "terrio-crs");
+      this.emitFile({
+        type: "asset",
+        fileName: "licenses/crs-registry/NOTICE.txt",
+        source: [
+          `The coordinate system explorer's registry is generated from terrio-crs ${terrio.manifest.version}.`,
+          "It holds a subset of the EPSG Geodetic Parameter Dataset (https://epsg.org), owned by the",
+          "International Association of Oil and Gas Producers (IOGP), redistributed under the EPSG Dataset",
+          "Terms of Use (https://epsg.org/terms-of-use.html). It is not the EPSG Dataset itself and is not",
+          "endorsed by IOGP.",
+          "It also holds a subset of Esri's projection engine documentation",
+          "(https://github.com/Esri/projection-engine-db-doc), Copyright (c) Esri, under the Apache License 2.0,",
+          "modified. The Apache License 2.0 text is in terrio-crs-LICENSE-THIRD-PARTY.md in this directory.",
+          "terrio-crs-NOTICE is terrio-crs's own notice for both datasets.",
+          "",
+        ].join("\n"),
+      });
+      for (const [file, name] of [
+        ["NOTICE", "terrio-crs-NOTICE"],
+        ["LICENSE-THIRD-PARTY.md", "terrio-crs-LICENSE-THIRD-PARTY.md"],
+      ]) {
+        this.emitFile({
+          type: "asset",
+          fileName: `licenses/crs-registry/${name}`,
+          source: readFileSync(path.join(terrio.dir, file), "utf8"),
+        });
+      }
     },
   };
 }
@@ -918,6 +950,12 @@ function pwaPlugin(): Plugin[] {
     // download either during service-worker installation.
     "**/ClerkGate-*.js",
     "**/Auth0Gate-*.js",
+    // The CRS registry data (~160 KB gzip, the `crs-registry-data` chunk from manualChunks):
+    // imported only when the explorer first opens or a table list needs names, then
+    // CacheFirst-cached like the other lazy chunks. The `-data-` infix is required: the
+    // `crs-registry-<hash>` module holds the code CrsField imports statically, so it must
+    // stay precached.
+    "**/crs-registry-data-*.js",
   ];
   // Note: the 4 KB public/pyodide/pyodide-worker.js shim is intentionally left
   // in the precache (revisioned, so no stale-after-deploy risk). The heavy

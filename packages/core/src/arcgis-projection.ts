@@ -34,6 +34,22 @@ export const ARCGIS_PROJECTION_PRESETS: readonly ArcgisProjectionPreset[] = [
 ];
 
 /**
+ * The WKID a text names: digits only (`Number` would also read "1e3" or "0x10"), a positive
+ * safe integer. Web Mercator codes are kept; {@link normalizeArcgisWkid} maps them to the default.
+ *
+ * Args:
+ *   text: What the user typed.
+ *
+ * Returns:
+ *   The WKID, or `undefined` when the text is not one.
+ */
+export function parseArcgisWkidText(text: string): number | undefined {
+  if (!/^\s*\d+\s*$/.test(text)) return undefined;
+  const wkid = Number(text);
+  return Number.isSafeInteger(wkid) && wkid > 0 ? wkid : undefined;
+}
+
+/**
  * Normalize a stored ArcGIS projection WKID.
  *
  * Args:
@@ -44,9 +60,7 @@ export const ARCGIS_PROJECTION_PRESETS: readonly ArcgisProjectionPreset[] = [
  *   default Web Mercator map (absent, malformed or a Web Mercator code).
  */
 export function normalizeArcgisWkid(value: unknown): number | undefined {
-  // Digits only: `Number` would also read "1e3" or "0x10" as a code.
-  const wkid =
-    typeof value === "string" ? (/^\s*\d+\s*$/.test(value) ? Number(value) : undefined) : value;
+  const wkid = typeof value === "string" ? parseArcgisWkidText(value) : value;
   if (typeof wkid !== "number" || !Number.isSafeInteger(wkid) || wkid <= 0) return undefined;
   return WEB_MERCATOR_WKIDS.has(wkid) ? undefined : wkid;
 }
