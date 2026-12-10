@@ -771,8 +771,9 @@ fn subfolder_in(folder: &Path, name: &str) -> Result<PathBuf, String> {
 }
 
 /// Upper bound for binary payloads transferred synchronously across Tauri IPC
-/// via `take_cached_download` or `write_file_to_folder` (256 MiB).
-const MAX_IPC_FILE_BYTES: u64 = 256 * 1024 * 1024;
+/// via `take_cached_download` or `write_file_to_folder` (1 GiB, large enough
+/// for Earthdata HDF5 granules opened in memory while preventing multi-GB OOM).
+const MAX_IPC_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// The file's bytes: the raw request body, or the JSON list Tauri's postMessage
 /// fallback turns it into when the webview blocks the custom protocol.

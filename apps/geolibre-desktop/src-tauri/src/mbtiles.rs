@@ -209,9 +209,11 @@ fn read_metadata_rows(
         .map_err(|error| format!("Could not query MBTiles metadata: {error}"))?;
 
     let mut metadata = std::collections::BTreeMap::new();
+    let mut row_count: usize = 0;
     let mut total_bytes: usize = 0;
     for row in rows {
-        if metadata.len() >= MAX_METADATA_ROWS {
+        row_count += 1;
+        if row_count > MAX_METADATA_ROWS {
             return Err("MBTiles metadata exceeds maximum row limit".to_string());
         }
         let (name, value) =

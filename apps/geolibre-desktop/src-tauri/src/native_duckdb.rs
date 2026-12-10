@@ -3291,16 +3291,26 @@ mod tests {
             std::env::temp_dir().join(format!("geolibre-prj-symlink-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let outside = root.join("outside.txt");
-        std::fs::write(&outside, "SECRET_TOKEN_DATA").unwrap();
+        let outside = root.join("outside.prj");
+        std::fs::write(&outside, "GEOGCS[\"WGS 84\"]").unwrap();
         let shp_dir = root.join("dataset");
         std::fs::create_dir(&shp_dir).unwrap();
         let shp_file = shp_dir.join("roads.shp");
         std::fs::write(&shp_file, b"").unwrap();
         std::os::unix::fs::symlink(&outside, shp_dir.join("roads.prj")).unwrap();
 
-        let result = read_prj_sidecar_crs(shp_file.to_str().unwrap());
+        let result_outside = read_prj_sidecar_crs(shp_file.to_str().unwrap());
+
+        // Also verify an in-directory symlink to a non-.prj file is rejected.
+        let secret_txt = shp_dir.join("secret.txt");
+        std::fs::write(&secret_txt, "SECRET_TOKEN_DATA").unwrap();
+        let shp_file2 = shp_dir.join("rivers.shp");
+        std::fs::write(&shp_file2, b"").unwrap();
+        std::os::unix::fs::symlink(&secret_txt, shp_dir.join("rivers.prj")).unwrap();
+        let result_wrong_ext = read_prj_sidecar_crs(shp_file2.to_str().unwrap());
+
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(result, None);
+        assert_eq!(result_outside, None);
+        assert_eq!(result_wrong_ext, None);
     }
 }

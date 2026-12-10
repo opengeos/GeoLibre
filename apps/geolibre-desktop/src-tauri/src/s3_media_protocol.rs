@@ -567,11 +567,17 @@ enum S3DnsPolicy {
     /// loopback addresses so DNS rebinding cannot transmit signed headers over
     /// cleartext HTTP to a public host.
     PrivateOnly,
+    /// Authenticated plain-HTTP without `allow_private` must fail closed.
+    DenyAll,
 }
 
 fn s3_dns_policy(url_scheme: &str, is_authenticated: bool, allow_private: bool) -> S3DnsPolicy {
     if url_scheme == "http" && is_authenticated {
-        S3DnsPolicy::PrivateOnly
+        if allow_private {
+            S3DnsPolicy::PrivateOnly
+        } else {
+            S3DnsPolicy::DenyAll
+        }
     } else if allow_private {
         S3DnsPolicy::AllowPrivate
     } else {
@@ -584,6 +590,7 @@ fn is_allowed_s3_dns_ip(ip: IpAddr, policy: S3DnsPolicy) -> bool {
         S3DnsPolicy::PublicOnly => !is_blocked_s3_ip(ip, false),
         S3DnsPolicy::AllowPrivate => !is_blocked_s3_ip(ip, true),
         S3DnsPolicy::PrivateOnly => !is_blocked_s3_ip(ip, true) && is_private_or_loopback_ip(ip),
+        S3DnsPolicy::DenyAll => false,
     }
 }
 
@@ -755,6 +762,11 @@ fn build_s3_http_client(policy: S3DnsPolicy) -> Result<reqwest::blocking::Client
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(S3DnsResolver { policy }))
         .user_agent(DEFAULT_USER_AGENT);
+    if policy == S3DnsPolicy::PrivateOnly {
+        // Private/loopback plain-HTTP endpoints connect directly rather than
+        // routing cleartext credentials through a public-hostname proxy.
+        builder = builder.no_proxy();
+    }
     for certificate in extra_ca_certificates()? {
         builder = builder.add_root_certificate(certificate);
     }
@@ -774,6 +786,7 @@ fn s3_http_client(policy: S3DnsPolicy) -> Result<reqwest::blocking::Client, Stri
     static PRIVATE_CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
     static PRIVATE_ONLY_CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> =
         OnceLock::new();
+    static DENY_ALL_CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
     match policy {
         S3DnsPolicy::PublicOnly => PUBLIC_CLIENT
             .get_or_init(|| build_s3_http_client(S3DnsPolicy::PublicOnly))
@@ -783,6 +796,9 @@ fn s3_http_client(policy: S3DnsPolicy) -> Result<reqwest::blocking::Client, Stri
             .clone(),
         S3DnsPolicy::PrivateOnly => PRIVATE_ONLY_CLIENT
             .get_or_init(|| build_s3_http_client(S3DnsPolicy::PrivateOnly))
+            .clone(),
+        S3DnsPolicy::DenyAll => DENY_ALL_CLIENT
+            .get_or_init(|| build_s3_http_client(S3DnsPolicy::DenyAll))
             .clone(),
     }
 }
@@ -3068,5 +3084,14 @@ mod tests {
             S3DnsPolicy::AllowPrivate
         );
         assert_eq!(s3_dns_policy("https", true, false), S3DnsPolicy::PublicOnly);
+        assert_eq!(s3_dns_policy("http", true, false), S3DnsPolicy::DenyAll);
+        assert!(!is_allowed_s3_dns_ip(
+            "127.0.0.1".parse().unwrap(),
+            S3DnsPolicy::DenyAll
+        ));
+        assert!(!is_allowed_s3_dns_ip(
+            "93.184.216.34".parse().unwrap(),
+            S3DnsPolicy::DenyAll
+        ));
     }
 }

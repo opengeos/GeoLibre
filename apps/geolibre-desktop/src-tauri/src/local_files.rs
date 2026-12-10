@@ -309,16 +309,23 @@ fn geojson_write_locks() -> &'static StdMutex<HashMap<String, Weak<tokio::sync::
 }
 
 fn geojson_write_lock_key(path: &str) -> String {
-    let resolved = fs::canonicalize(path)
-        .ok()
-        .or_else(|| {
-            let p = Path::new(path);
-            let parent = p.parent().and_then(|dir| fs::canonicalize(dir).ok())?;
-            let name = p.file_name()?;
-            Some(parent.join(name))
-        })
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.to_string());
+    // Only invoke fs::canonicalize on safe local absolute paths so a UNC path
+    // cannot trigger SMB network I/O before write_local_geojson_file_bounded
+    // rejects it.
+    let resolved = if is_safe_absolute_path(path) && !is_unc_resolved_path(path) {
+        fs::canonicalize(path)
+            .ok()
+            .or_else(|| {
+                let p = Path::new(path);
+                let parent = p.parent().and_then(|dir| fs::canonicalize(dir).ok())?;
+                let name = p.file_name()?;
+                Some(parent.join(name))
+            })
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string())
+    } else {
+        path.to_string()
+    };
     let normalized = resolved.replace('\\', "/");
     #[cfg(windows)]
     {
