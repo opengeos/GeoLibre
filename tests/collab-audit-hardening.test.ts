@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { ProjectDoc, splitUpdate, Y } from "../packages/collab-core/src/crdt";
 import { RelayDoc, type DocStorage } from "../packages/collab-core/src/crdt-relay";
 import { parseMessagesSearchResponse } from "../workers/ai-proxy/src/index";
+import { routeCollabRequest } from "../workers/collab/src/router";
 import { connect } from "../packages/embed/src/index";
 
 function memoryStorage(): DocStorage & { base: Uint8Array | null; log: Uint8Array[] } {
@@ -144,5 +145,37 @@ describe("Collab CRDT, AI proxy search, and Embed hardening", () => {
       if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
       else (globalThis as { window?: unknown }).window = prevWindow;
     }
+  });
+
+  it("POST /sessions handles JSON null body and rejects oversized payloads", async () => {
+    const env = {
+      allowedOrigins: "https://geolibre.app",
+      rateLimiter: { limit: async () => ({ success: true }) },
+      getSessionStub: () => ({
+        fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+      }),
+    };
+
+    const nullReq = new Request("https://collab.geolibre.app/sessions", {
+      method: "POST",
+      headers: {
+        origin: "https://geolibre.app",
+        "content-type": "application/json",
+      },
+      body: "null",
+    });
+    const nullRes = await routeCollabRequest(nullReq, env);
+    assert.equal(nullRes.status, 200);
+
+    const bigReq = new Request("https://collab.geolibre.app/sessions", {
+      method: "POST",
+      headers: {
+        origin: "https://geolibre.app",
+        "content-type": "application/json",
+      },
+      body: "x".repeat(20 * 1024),
+    });
+    const bigRes = await routeCollabRequest(bigReq, env);
+    assert.equal(bigRes.status, 413);
   });
 });

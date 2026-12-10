@@ -69,13 +69,34 @@ if [ "$AI_ENABLED" = "1" ]; then
   python -c '
 import ipaddress
 import os
+import re
 from urllib.parse import urlsplit
+
+_HOST_LABEL_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
+
+
+def _is_valid_hostname(host: str) -> bool:
+    if not host or len(host) > 253:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return bool(_HOST_LABEL_RE.fullmatch(host))
+
 
 upstream = os.environ["GEOLIBRE_AI_PROXY_URL"].rstrip("/")
 parsed = urlsplit(upstream)
+try:
+    port = parsed.port
+except ValueError:
+    raise SystemExit("ERROR: GEOLIBRE_AI_PROXY_URL has an invalid port.")
+host = (parsed.hostname or "").lower()
 if (
     parsed.scheme != "https"
-    or not parsed.hostname
+    or not _is_valid_hostname(host)
     or parsed.username
     or parsed.password
     or parsed.path not in ("", "/")
@@ -86,11 +107,11 @@ if (
         "ERROR: GEOLIBRE_AI_PROXY_URL must be an HTTPS origin without credentials, path, query, or fragment."
     )
 
-host = parsed.hostname
 # urlsplit strips the brackets from an IPv6 literal; Host and SNI need them back
 # or the generated header is ambiguous and nginx rejects the config.
 authority = f"[{host}]" if ":" in host else host
-host_header = authority if parsed.port is None else f"{authority}:{parsed.port}"
+host_header = authority if port is None else f"{authority}:{port}"
+normalized_upstream = f"https://{host_header}"
 
 # Behind a fronting TLS proxy $remote_addr is that proxy, which would collapse
 # every user into a single rate-limit bucket upstream. Trust X-Forwarded-For
@@ -117,10 +138,13 @@ config = f"""
 location ^~ /ai/ {{
 {real_ip}
     client_max_body_size 10m;
-    proxy_pass {upstream}/;
+    proxy_pass {normalized_upstream}/;
     proxy_http_version 1.1;
     proxy_ssl_server_name on;
     proxy_ssl_name {host};
+    proxy_ssl_verify on;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    proxy_ssl_verify_depth 3;
     proxy_set_header Host {host_header};
     proxy_set_header Authorization "";
     proxy_set_header Origin "";
@@ -132,13 +156,27 @@ location ^~ /ai/ {{
     proxy_read_timeout 600s;
 }}
 """
-open("/etc/nginx/geolibre-ai-proxy.conf", "w").write(config)
+fd = os.open("/etc/nginx/geolibre-ai-proxy.conf", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+try:
+    os.fchmod(fd, 0o640)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(config)
+except Exception:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    raise
 '
-  chmod 640 "$AI_PROXY_CONF"
   echo "Authenticated AI proxy enabled at /ai."
 else
   cat > "$AI_PROXY_CONF" <<'EOF'
-location ^~ /ai {
+location = /ai {
+    types {}
+    default_type application/json;
+    return 403 '{"detail":"AI disabled by deployment policy"}';
+}
+location ^~ /ai/ {
     types {}
     default_type application/json;
     return 403 '{"detail":"AI disabled by deployment policy"}';

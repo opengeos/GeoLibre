@@ -1122,4 +1122,41 @@ describe("tiles singleflight request coalescing", () => {
     assert.match(viewerWrangler, /enable_request_signal/);
     assert.ok(aiProxyWrangler.compatibility_flags?.includes("enable_request_signal"));
   });
+
+  it("switches POST to GET and drops body/content-type across 303/302 redirects", async () => {
+    const seen: { url: string; method?: string; body?: BodyInit | null; contentType?: string | null }[] = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = new Headers(init?.headers);
+      seen.push({
+        url,
+        method: init?.method,
+        body: init?.body,
+        contentType: headers.get("content-type"),
+      });
+      if (seen.length === 1) {
+        return new Response(null, {
+          status: 303,
+          headers: { location: OVERPASS_API_FALLBACK_UPSTREAM },
+        });
+      }
+      return new Response('{"elements":[]}', { status: 200 });
+    };
+
+    const res = await fetchAllowlistedUpstream(
+      OVERPASS_API_UPSTREAM,
+      {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "data=test",
+      },
+      mockFetch,
+    );
+    assert.equal(res.status, 200);
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0].method, "POST");
+    assert.equal(seen[1].method, "GET");
+    assert.equal(seen[1].body, undefined);
+    assert.equal(seen[1].contentType, null);
+  });
 });

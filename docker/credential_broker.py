@@ -101,6 +101,22 @@ def _validate_path(pathname: str) -> str:
     return pathname
 
 
+_HOSTNAME_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
+
+
+def _is_valid_hostname(host: str) -> bool:
+    """Return True if *host* is a valid IP address or ASCII DNS hostname."""
+    if not host or len(host) > 253:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return bool(_HOSTNAME_RE.fullmatch(host))
+
+
 def _validate_upstream(raw: Any) -> tuple[str, str, str, str, str]:
     """Return ``(exact_url, slash_url, host, host_authority, exact_path)``."""
     if not isinstance(raw, str) or not raw.strip():
@@ -119,7 +135,7 @@ def _validate_upstream(raw: Any) -> tuple[str, str, str, str, str]:
     if parsed.query or parsed.fragment:
         _fail("broker route upstreamBaseUrl must not include a query string or fragment.")
     host = (parsed.hostname or "").lower()
-    if not host or _is_private_host(host):
+    if not _is_valid_hostname(host) or _is_private_host(host):
         _fail(f"broker route upstreamBaseUrl must target a public HTTPS host: {raw!r}.")
     exact_path = _validate_path(parsed.path or "/").replace("$", "%24")
     slash_path = exact_path if exact_path.endswith("/") else exact_path + "/"
@@ -143,7 +159,7 @@ def _validate_origin(raw: Any) -> str:
     if parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
         _fail(f"broker route allowedOrigins entry must be a bare origin: {raw!r}.")
     host = (parsed.hostname or "").lower()
-    if not host:
+    if not _is_valid_hostname(host):
         _fail(f"broker route allowedOrigins entry is invalid: {raw!r}.")
     if parsed.scheme == "https":
         default_port = 443
@@ -564,6 +580,20 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
     return "\n".join(http_lines) + "\n", "\n".join(server_lines) + "\n"
 
 
+def _write_restricted_text(path: Path, text: str, mode: int = 0o640) -> None:
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
 def write_broker_configs(
     http_conf: Path = DEFAULT_HTTP_CONF,
     proxy_conf: Path = DEFAULT_PROXY_CONF,
@@ -572,8 +602,8 @@ def write_broker_configs(
     """Load, validate, and write the nginx credential broker configs."""
     routes = load_broker_routes(env)
     http_text, server_text = generate_nginx_snippets(routes)
-    http_conf.write_text(http_text, encoding="utf-8")
-    proxy_conf.write_text(server_text, encoding="utf-8")
+    _write_restricted_text(http_conf, http_text, 0o640)
+    _write_restricted_text(proxy_conf, server_text, 0o640)
     return public_route_manifest(routes)
 
 
