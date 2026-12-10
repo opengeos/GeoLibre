@@ -206,4 +206,19 @@ test("browses by type and by place without typing", async ({ page }, testInfo) =
   await explorer.getByRole("button", { name: "All", exact: true }).focus();
   await tree.locator("button").first().click();
   await expect(search).toBeFocused();
+  // On a short window the dialog scrolls the search box out of view. Taking the focus
+  // back must not scroll to it, or the row leaves the pointer before the click lands.
+  await page.setViewportSize({ width: 700, height: 420 });
+  const closed = tree.locator(`[role="treeitem"][aria-expanded="false"]`).first();
+  const target = explorer.locator(`[id="${await closed.getAttribute("id")}"]`);
+  await explorer.getByRole("button", { name: "All", exact: true }).focus();
+  await target.evaluate((row) => row.scrollIntoView({ block: "start" }));
+  await expect(search).not.toBeInViewport();
+  // A real press and release: locator.click() retries, which hides a row that moves.
+  const box = (await target.boundingBox())!;
+  await page.mouse.move(box.x + 40, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(target).toHaveAttribute("aria-expanded", "true");
+  await expect(search).toBeFocused();
 });

@@ -342,7 +342,8 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
   // back when a filter button had them.
   const keepSearchFocus = (event: React.MouseEvent) => {
     event.preventDefault();
-    searchRef.current?.focus();
+    // Scrolling to it would move the row from under the pointer and lose the click.
+    searchRef.current?.focus({ preventScroll: true });
   };
 
   const renderRow = (
