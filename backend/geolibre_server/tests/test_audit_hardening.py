@@ -13,7 +13,7 @@ import pytest
 from fastapi import HTTPException
 
 from geolibre_server import sedona_ops
-from geolibre_server.app import conversion, db_common, ml, obia, tenant, whitebox
+from geolibre_server.app import conversion, db_common, fs_sandbox, ml, obia, tenant, whitebox
 from geolibre_server.app.runtime import JobState, _utc_now
 
 
@@ -24,7 +24,7 @@ def test_whitebox_rejects_list_and_semicolon_paths_outside_roots(
     allowed.mkdir()
     outside = tmp_path / "secret.tif"
     outside.write_bytes(b"secret")
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", (str(allowed.resolve()),))
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", (str(allowed.resolve()),))
 
     req_list = whitebox.WhiteboxRunRequest(
         tool_id="Mosaic",
@@ -48,7 +48,7 @@ def test_whitebox_pins_cwd_in_tenant_workspace_only_mode(
 ) -> None:
     workspaces = tmp_path / "workspaces"
     workspaces.mkdir()
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", ())
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", ())
     monkeypatch.setenv("GEOLIBRE_TENANT_WORKSPACES_ROOT", str(workspaces))
     token = tenant.set_current_tenant("tenant-a")
     try:
@@ -70,7 +70,7 @@ def test_whitebox_output_is_isolated_by_tenant(
 ) -> None:
     out_file = tmp_path / "tenant_a.geojson"
     out_file.write_text('{"type": "FeatureCollection", "features": []}', encoding="utf-8")
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", ())
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", ())
 
     now = _utc_now()
     job_id = "tenant-a-job"
@@ -191,7 +191,7 @@ def test_db_common_json_safe_handles_non_finite_floats() -> None:
 def test_conversion_is_within_roots_handles_nul_bytes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", (str(tmp_path.resolve()),))
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", (str(tmp_path.resolve()),))
     assert conversion._is_within_roots(Path(f"{tmp_path}/bad\x00.tif")) is False
 
 
@@ -331,7 +331,7 @@ def test_sedona_sql_rejects_keyword_alias_and_table_expressions() -> None:
 def test_whitebox_ensure_cog_resolves_working_directory_and_confines_roots(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from geolibre_server.app import conversion, whitebox
+    from geolibre_server.app import whitebox
 
     allowed_root = tmp_path / "workspace"
     allowed_root.mkdir()
@@ -345,7 +345,7 @@ def test_whitebox_ensure_cog_resolves_working_directory_and_confines_roots(
     decoy.parent.mkdir()
     decoy.write_bytes(b"decoy")
 
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [allowed_root.resolve()])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [allowed_root.resolve()])
     monkeypatch.chdir(outside_cwd)
 
     tool = {"params": [{"name": "output", "kind": "raster_out"}]}
@@ -405,11 +405,11 @@ def test_raster_and_vector_validate_paths_handle_nul_bytes(
 def test_whitebox_generated_default_output_eligible_for_cog_when_roots_exclude_tmp(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from geolibre_server.app import conversion, whitebox
+    from geolibre_server.app import whitebox
 
     roots_dir = tmp_path / "allowed_root"
     roots_dir.mkdir()
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", (str(roots_dir.resolve()),))
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", (str(roots_dir.resolve()),))
 
     tool = {
         "id": "slope",

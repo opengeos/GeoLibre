@@ -15,11 +15,12 @@ from sqlalchemy.orm import Session
 from geolibre_server_api.auth_models import OAuthSession, PersonalTokenPolicy, Token
 from geolibre_server_api.enterprise_models import (
     AccountSecurity,
+    FederatedIdentity,
     OrganizationIdentityProvider,
     OrganizationSecurityPolicy,
 )
 from geolibre_server_api.org_models import Organization, OrganizationMember
-from geolibre_server_api.proxy_identity import client_ip, normalize_ip_network
+from geolibre_server_api.proxy_identity import client_ip, normalize_ip_network, proxy_identity
 
 if TYPE_CHECKING:
     from geolibre_server_api.auth import AuthPrincipal
@@ -116,6 +117,82 @@ def require_organization_admin(
                 },
             )
     return organization
+
+
+def _trusted_proxy_matches_account(session: Session, request: Request, account_id: str) -> bool:
+    """Return True when the request carries a valid trusted-proxy identity for ``account_id``."""
+    try:
+        identity = proxy_identity(request)
+    except ValueError:
+        return False
+    if identity is None:
+        return False
+    matched = session.scalar(
+        select(FederatedIdentity.id).where(
+            FederatedIdentity.provider_key == "trusted-proxy",
+            FederatedIdentity.subject == identity.user,
+            FederatedIdentity.account_id == account_id,
+        )
+    )
+    return matched is not None
+
+
+def require_recent_auth(
+    session: Session,
+    principal: AuthPrincipal,
+    now_ts: int,
+    *,
+    max_age_seconds: int,
+    request: Request | None = None,
+    allow_trusted_proxy_step_up: bool = False,
+) -> None:
+    """Require a recently verified authentication before sensitive account mutations.
+
+    When ``allow_trusted_proxy_step_up`` is True, a proxy-only OAuth session
+    (whose ``verified_authenticated_at`` is ``None``) may still satisfy the
+    recent-auth window if the current request arrives through the configured
+    trusted proxy with an identity header matching ``principal.account`` and
+    the session itself is within ``max_age_seconds``.
+    """
+    max_age = max_age_seconds
+    org_reauth = session.scalar(
+        select(func.min(OrganizationSecurityPolicy.admin_reauth_seconds))
+        .select_from(OrganizationMember)
+        .join(
+            OrganizationSecurityPolicy,
+            OrganizationSecurityPolicy.organization_id == OrganizationMember.organization_id,
+        )
+        .where(
+            OrganizationMember.account_id == principal.account.id,
+            OrganizationMember.role == "administrator",
+            OrganizationSecurityPolicy.admin_reauth_seconds.is_not(None),
+            OrganizationSecurityPolicy.admin_reauth_seconds > 0,
+        )
+    )
+    if org_reauth is not None:
+        max_age = min(max_age, int(org_reauth))
+    if (
+        principal.verified_authenticated_at is not None
+        and now_ts - principal.verified_authenticated_at <= max_age
+    ):
+        return
+    if (
+        allow_trusted_proxy_step_up
+        and request is not None
+        and principal.session_id is not None
+        and now_ts - principal.authenticated_at <= max_age
+        and _trusted_proxy_matches_account(session, request, principal.account.id)
+    ):
+        return
+    raise HTTPException(
+        401,
+        "reauthentication_required",
+        headers={
+            "WWW-Authenticate": (
+                f'Bearer error="insufficient_user_authentication", max_age="{max_age}"'
+            )
+        },
+    )
 
 
 def ensure_account_security(session: Session, account_id: str) -> AccountSecurity:

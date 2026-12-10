@@ -6,7 +6,7 @@ import pytest
 from fastapi import HTTPException
 
 from geolibre_server import vector_ops
-from geolibre_server.app import conversion
+from geolibre_server.app import fs_sandbox
 from geolibre_server.app.vector import (
     VectorToolRequest,
     WriteVectorRequest,
@@ -473,7 +473,7 @@ def test_write_respects_conversion_allowlist(tmp_path, monkeypatch: pytest.Monke
         src, driver="GeoJSON"
     )
 
-    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [str(allowed.resolve())])
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [str(allowed.resolve())])
     with pytest.raises(HTTPException) as exc:
         vector_write(WriteVectorRequest(path=str(src), geojson=_edited("b")))
     assert exc.value.status_code == 403

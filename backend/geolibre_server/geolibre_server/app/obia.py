@@ -44,8 +44,8 @@ from .conversion import (
     _job_state,
     _runtime_python,
     _start_job,
-    _validate_input_path,
 )
+from .fs_sandbox import validate_input_path
 from .runtime import (
     RuntimeBootstrapError,
     _clean_env,
@@ -284,7 +284,7 @@ def _validated_segmentation(seg: Segmentation) -> dict:
     Raises:
         HTTPException: For a bad path, band, area or method setting.
     """
-    path = _validate_input_path(seg.input_path)
+    path = validate_input_path(seg.input_path)
     if Path(path).suffix.lower() not in _GEOTIFF_EXTENSIONS:
         raise HTTPException(status_code=400, detail="The image must be a GeoTIFF (.tif)")
     if any(band < 1 for band in seg.bands):

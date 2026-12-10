@@ -37,7 +37,7 @@ from pydantic import BaseModel
 from geolibre_server import vector_ops
 from geolibre_server.vector_ops import VectorInputTooLarge
 
-from .conversion import _is_within_roots
+from .fs_sandbox import validate_write_path
 
 router = APIRouter(prefix="/vector", tags=["vector"])
 logger = logging.getLogger(__name__)
@@ -133,48 +133,8 @@ def vector_run(request: VectorToolRequest):
 
 
 def _validate_write_path(path: str) -> Path:
-    """Validate and normalize a write-back target path.
-
-    Write-back overwrites an existing local source file, so the path must already
-    exist, be writable, carry a supported extension, and — when the conversion
-    allowlist is configured — live under an allowed root.
-
-    Args:
-        path: The absolute local file path persisted on the layer's ``sourcePath``.
-
-    Returns:
-        The resolved, canonical target path.
-
-    Raises:
-        HTTPException: The path is empty, an unsupported format, missing, not
-            writable, or outside the allowlisted roots.
-    """
-    if not path or not path.strip():
-        raise HTTPException(status_code=400, detail="path is required")
-    target = Path(path).expanduser()
-    try:
-        resolved = target.resolve()
-    except (OSError, RuntimeError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail="Invalid file path") from exc
-    # Confine writes (and the temp files beside the target) to the allowlisted
-    # roots BEFORE checking existence so callers cannot probe files outside
-    # GEOLIBRE_CONVERSION_ROOTS, and validate the extension on the resolved path
-    # so a symlink cannot bypass the format check.
-    if not _is_within_roots(resolved):
-        raise HTTPException(
-            status_code=403,
-            detail="Path is outside the allowed directories",
-        )
-    if resolved.suffix.lower() not in _WRITABLE_EXTENSIONS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Write-back is not supported for '{resolved.suffix}' files yet.",
-        )
-    if not resolved.is_file():
-        raise HTTPException(status_code=400, detail=f"Source file not found: {path}")
-    if not os.access(resolved, os.W_OK):
-        raise HTTPException(status_code=403, detail=f"Source file is not writable: {path}")
-    return resolved
+    """Validate and normalize a write-back target path."""
+    return validate_write_path(path, allowed_extensions=_WRITABLE_EXTENSIONS)
 
 
 def _build_wgs84_gdf(geojson: dict) -> Any:

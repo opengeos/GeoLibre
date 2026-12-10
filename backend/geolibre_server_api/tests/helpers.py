@@ -39,6 +39,25 @@ def auth(token):
     return {"Authorization": f"Bearer {token}"}
 
 
+def verify_email(client, token):
+    """Drive email verification end-to-end for ``token`` using a temporary delivery hook."""
+    delivered: list[dict] = []
+    previous = getattr(client.app.state, "lifecycle_delivery", None)
+    client.app.state.lifecycle_delivery = delivered.append
+    try:
+        req = client.post("/api/auth/verify-email/request", headers=auth(token))
+        assert req.status_code == 202, req.text
+        assert delivered, "expected email verification token delivery"
+        confirm = client.post(
+            "/api/auth/verify-email/confirm",
+            json={"token": delivered[-1]["token"]},
+        )
+        assert confirm.status_code == 200, confirm.text
+        return confirm.json()
+    finally:
+        client.app.state.lifecycle_delivery = previous
+
+
 def create_project(client, token, visibility="public", title="Wetlands"):
     content = json.dumps({"version": "1.0", "title": title, "layers": []})
     response = client.post(

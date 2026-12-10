@@ -32,8 +32,8 @@ from .conversion import (
     _RUNTIME_SETUP_LOCK,
     _runtime_python,
     _start_job,
-    _validate_paths,
 )
+from .fs_sandbox import validate_paths
 from .runtime import (
     RuntimeBootstrapError,
     _clean_env,
@@ -179,7 +179,7 @@ def pointcloud_apply_labels(request: ApplyLabelsRequest):
     Runs as a background job on the conversion runtime; poll it with
     ``GET /conversion/jobs/{job_id}``.
     """
-    input_path, output_path = _validate_paths(request.input_path, request.output_path)
+    input_path, output_path = validate_paths(request.input_path, request.output_path)
     for path, label in ((input_path, "input"), (output_path, "output")):
         if Path(path).suffix.lower() not in _POINTCLOUD_EXTENSIONS:
             raise HTTPException(status_code=400, detail=f"The {label} must be a .las or .laz file")
