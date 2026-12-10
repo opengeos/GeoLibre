@@ -80,9 +80,12 @@ def _read_max_concurrent_queries() -> int:
     return value
 
 
-# Bound concurrent SedonaDB Rust executions across the sidecar. Because the
-# Rust engine exposes no query cancellation API, timed-out queries continue
-# holding their semaphore slot until the background worker actually completes.
+# Bound concurrent SedonaDB Rust executions across the sidecar (configured via
+# GEOLIBRE_SQL_MAX_CONCURRENT, default 4). Because the Rust engine exposes no
+# query cancellation API, a slow or hung statement keeps holding its semaphore
+# slot past _STATEMENT_TIMEOUT_MS until the background worker finishes; once
+# all slots are held, new /sql/run requests return HTTP 429 until a worker
+# completes or the sidecar restarts.
 _MAX_CONCURRENT_QUERIES = _read_max_concurrent_queries()
 _QUERY_SEMAPHORE = threading.BoundedSemaphore(_MAX_CONCURRENT_QUERIES)
 _QUERY_EXECUTOR_LOCK = threading.Lock()
@@ -514,6 +517,11 @@ def run_sql(sql: str, layers: Optional[list[dict]] = None) -> dict:
             # so the statement runs to completion and the ``finally`` block
             # below defers closing the connection and releasing the concurrency
             # slot until it actually finishes.
+            logger.warning(
+                "SedonaDB SQL query exceeded %ds timeout; concurrency slot remains "
+                "held until the background worker finishes",
+                int(timeout_secs),
+            )
             raise SqlTimeout(f"Spatial SQL timed out after {int(timeout_secs)} seconds") from None
         if len(frame) > MAX_FEATURES:
             # Input registration already caps each layer, but a query can still

@@ -597,11 +597,26 @@ def _validate_webhook_url(raw_url: str) -> str:
     return raw_url.strip()
 
 
+def _build_webhook_ssl_context() -> ssl.SSLContext:
+    """Build an SSL context honoring operator private CA bundles for webhook delivery."""
+    ssl_context = httpx.create_ssl_context(trust_env=False)
+    for env_var in ("GEOLIBRE_EMAIL_CA_BUNDLE", "GEOLIBRE_OIDC_CA_BUNDLE"):
+        ca_path = os.getenv(env_var, "").strip()
+        if ca_path:
+            try:
+                ssl_context.load_verify_locations(cafile=ca_path)
+            except (OSError, ssl.SSLError) as exc:
+                raise RuntimeError(f"{env_var} {ca_path!r} cannot be read") from exc
+            break
+    return ssl_context
+
+
 def build_env_lifecycle_delivery(*, base_url: str) -> Callable[[dict[str, Any]], None] | None:
     """Build a default lifecycle email delivery callback from environment variables.
 
     Supports either a webhook (``GEOLIBRE_EMAIL_WEBHOOK_URL``, optional
-    ``GEOLIBRE_EMAIL_WEBHOOK_TOKEN``) or SMTP (``GEOLIBRE_SMTP_HOST``, optional
+    ``GEOLIBRE_EMAIL_WEBHOOK_TOKEN``, ``GEOLIBRE_EMAIL_CA_BUNDLE`` /
+    ``GEOLIBRE_OIDC_CA_BUNDLE``) or SMTP (``GEOLIBRE_SMTP_HOST``, optional
     ``GEOLIBRE_SMTP_PORT``, ``GEOLIBRE_SMTP_USERNAME``, ``GEOLIBRE_SMTP_PASSWORD``,
     ``GEOLIBRE_SMTP_FROM``, ``GEOLIBRE_SMTP_STARTTLS``, ``GEOLIBRE_SMTP_USE_SSL``).
     Returns ``None`` when neither delivery backend is configured.
@@ -610,19 +625,25 @@ def build_env_lifecycle_delivery(*, base_url: str) -> Callable[[dict[str, Any]],
     if webhook_raw:
         webhook_url = _validate_webhook_url(webhook_raw)
         webhook_token = os.getenv("GEOLIBRE_EMAIL_WEBHOOK_TOKEN", "").strip()
+        webhook_ssl = _build_webhook_ssl_context()
 
         def _deliver_webhook(payload: dict[str, Any]) -> None:
             headers = {"Content-Type": "application/json"}
             if webhook_token:
                 headers["Authorization"] = f"Bearer {webhook_token}"
             try:
-                response = httpx.post(
-                    webhook_url,
-                    json={**payload, "baseUrl": base_url},
-                    headers=headers,
+                with httpx.Client(
+                    verify=webhook_ssl,
                     timeout=10.0,
-                )
-                response.raise_for_status()
+                    follow_redirects=False,
+                    trust_env=False,
+                ) as client:
+                    response = client.post(
+                        webhook_url,
+                        json={**payload, "baseUrl": base_url},
+                        headers=headers,
+                    )
+                    response.raise_for_status()
             except Exception as exc:
                 logger.exception(
                     "Failed to deliver %s lifecycle token via webhook for account=%s",
@@ -658,6 +679,14 @@ def build_env_lifecycle_delivery(*, base_url: str) -> Callable[[dict[str, Any]],
         raise ValueError(
             "GEOLIBRE_SMTP_USERNAME requires TLS: "
             "enable GEOLIBRE_SMTP_USE_SSL or GEOLIBRE_SMTP_STARTTLS"
+        )
+    if not (use_ssl or use_starttls):
+        logger.warning(
+            "SMTP lifecycle delivery to %s:%s is configured without TLS "
+            "(GEOLIBRE_SMTP_USE_SSL=0 and GEOLIBRE_SMTP_STARTTLS=0); "
+            "verification and password-reset tokens will be transmitted unencrypted",
+            smtp_host,
+            smtp_port,
         )
 
     def _deliver_smtp(payload: dict[str, Any]) -> None:

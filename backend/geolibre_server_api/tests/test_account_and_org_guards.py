@@ -554,7 +554,9 @@ def test_trusted_proxy_account_email_step_up_and_mfa_boundary(
         assert denied.json()["error"] == "reauthentication_required"
 
 
-def test_env_driven_lifecycle_delivery_webhook_and_smtp(tmp_path, monkeypatch, clock) -> None:
+def test_env_driven_lifecycle_delivery_webhook_and_smtp(
+    tmp_path, monkeypatch, clock, caplog
+) -> None:
     import ssl
     from unittest.mock import MagicMock
 
@@ -568,14 +570,28 @@ def test_env_driven_lifecycle_delivery_webhook_and_smtp(tmp_path, monkeypatch, c
     monkeypatch.delenv("GEOLIBRE_SMTP_HOST", raising=False)
 
     posted: list[dict] = []
+    client_init_kwargs: list[dict] = []
+    post_error: list[Exception | None] = [None]
 
-    def _fake_post(url: str, *, json: dict, headers: dict, timeout: float):
-        posted.append({"url": url, "json": json, "headers": headers, "timeout": timeout})
-        resp = MagicMock()
-        resp.raise_for_status.return_value = None
-        return resp
+    class _FakeHttpxClient:
+        def __init__(self, **kwargs):
+            client_init_kwargs.append(kwargs)
 
-    monkeypatch.setattr(httpx, "post", _fake_post)
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def post(self, url: str, *, json: dict, headers: dict):
+            if post_error[0] is not None:
+                raise post_error[0]
+            posted.append({"url": url, "json": json, "headers": headers})
+            resp = MagicMock()
+            resp.raise_for_status.return_value = None
+            return resp
+
+    monkeypatch.setattr(account_lifecycle.httpx, "Client", _FakeHttpxClient)
     app_hook = create_app(
         database_url=f"sqlite:///{tmp_path / 'hook.db'}",
         public_url="https://share.example.org",
@@ -592,6 +608,9 @@ def test_env_driven_lifecycle_delivery_webhook_and_smtp(tmp_path, monkeypatch, c
         assert posted[0]["json"]["purpose"] == "email_verify"
         assert posted[0]["json"]["email"] == "hookuser@example.org"
         assert posted[0]["json"]["baseUrl"] == "https://share.example.org"
+        assert client_init_kwargs[-1]["follow_redirects"] is False
+        assert client_init_kwargs[-1]["trust_env"] is False
+        assert isinstance(client_init_kwargs[-1]["verify"], ssl.SSLContext)
         confirm = client.post(
             "/api/auth/verify-email/confirm",
             json={"token": posted[0]["json"]["token"]},
@@ -599,10 +618,7 @@ def test_env_driven_lifecycle_delivery_webhook_and_smtp(tmp_path, monkeypatch, c
         assert confirm.status_code == 200
 
         # Failing webhook returns 502 on verify-email, but password-reset still returns 202.
-        def _failing_post(*_args, **_kwargs):
-            raise httpx.ConnectError("upstream down")
-
-        monkeypatch.setattr(httpx, "post", _failing_post)
+        post_error[0] = httpx.ConnectError("upstream down")
         assert client.post("/api/auth/verify-email/request", headers=auth(tok)).status_code == 502
         assert (
             client.post(
@@ -704,6 +720,16 @@ def test_env_driven_lifecycle_delivery_webhook_and_smtp(tmp_path, monkeypatch, c
     monkeypatch.setenv("GEOLIBRE_SMTP_USERNAME", "mailer")
     with pytest.raises(ValueError, match="requires TLS"):
         account_lifecycle.build_env_lifecycle_delivery(base_url="https://share.example.org")
+
+    # 4c) Unencrypted SMTP without credentials logs a startup warning.
+    monkeypatch.delenv("GEOLIBRE_SMTP_USERNAME", raising=False)
+    monkeypatch.delenv("GEOLIBRE_SMTP_PASSWORD", raising=False)
+    with caplog.at_level("WARNING", logger=account_lifecycle.logger.name):
+        unencrypted = account_lifecycle.build_env_lifecycle_delivery(
+            base_url="https://share.example.org"
+        )
+    assert callable(unencrypted)
+    assert "without TLS" in caplog.text
 
     # 5) Without any configured delivery backend, verify-email returns 503 with no token created,
     #    while password-reset keeps returning 202.
