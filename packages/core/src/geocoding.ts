@@ -1657,6 +1657,10 @@ const GEOCODE_RETRY_MAX_MS = 60_000;
  * either a whole number of seconds (`"120"`) or an HTTP date
  * (`"Wed, 21 Oct 2026 07:28:00 GMT"`). Returns 0 for a date already past, and
  * undefined for a missing or unreadable value.
+ *
+ * A date is measured against this machine's clock, so a clock running behind
+ * the service's adds its lag to the wait. A lag of more than a minute makes
+ * {@link withGeocodeRetry} give up at once.
  */
 export function parseRetryAfterMs(
   value: string | null | undefined,
@@ -1708,9 +1712,9 @@ export interface GeocodeRetryOptions {
  * Each retry waits as long as the service's `Retry-After` asks. Without one, it
  * waits 2, 4, 8 and then 16 seconds, each shortened at random by up to a
  * quarter. No wait is shorter than `minDelayMs`. The retries end, and the last
- * refusal is thrown, when they run out
- * or when the service asks for a wait longer than a minute. Any other error is
- * thrown at once, as is an abort during a wait.
+ * refusal is thrown, when they run out or when the service asks for a wait
+ * longer than a minute. Any other error is thrown at once, as is an abort
+ * during a wait.
  *
  * This is for batches, where a refused row would otherwise count as a miss.
  * An interactive search should fail fast instead.

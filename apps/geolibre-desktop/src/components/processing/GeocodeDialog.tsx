@@ -248,7 +248,10 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
               minDelayMs: interval,
               onRetry: ({ delayMs, error }) =>
                 appendLog(
-                  t("geocode.retrying", { status: error.code, count: Math.ceil(delayMs / 1000) }),
+                  t("geocode.retrying", {
+                    status: error.code,
+                    count: Math.max(1, Math.ceil(delayMs / 1000)),
+                  }),
                 ),
             },
           );
@@ -274,6 +277,9 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
             notSent > 0
           ) {
             appendLog(t("geocode.stoppedRefused", { status: requestError.code, count: notSent }));
+            // The rows never sent are misses too, so the summary adds up and the
+            // list of rows with no match names every row to try again.
+            for (const rest of toProcess.slice(i + 1)) failed.push(rest.index + 1);
             break;
           }
         }

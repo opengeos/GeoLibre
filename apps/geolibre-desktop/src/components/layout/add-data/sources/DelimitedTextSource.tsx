@@ -414,7 +414,10 @@ export function DelimitedTextSource() {
               minDelayMs: interval,
               onRetry: ({ delayMs, error }) =>
                 appendGeocodeLog(
-                  t("geocode.retrying", { status: error.code, count: Math.ceil(delayMs / 1000) }),
+                  t("geocode.retrying", {
+                    status: error.code,
+                    count: Math.max(1, Math.ceil(delayMs / 1000)),
+                  }),
                 ),
             },
           );
