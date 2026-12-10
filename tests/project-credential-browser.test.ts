@@ -90,7 +90,10 @@ describe("browser project credentials", () => {
     assert.equal(lookupProjectCredential("project.geocoding.apiKey.google"), "g-key");
 
     // A later successful write clears the browser write error flag.
-    assert.equal(await rememberProjectCredentials({ "project.geocoding.apiKey.google": "g-key" }), true);
+    assert.equal(
+      await rememberProjectCredentials({ "project.geocoding.apiKey.google": "g-key" }),
+      true,
+    );
     assert.equal(useProjectCredentialStore.getState().browserWriteError, false);
   });
 

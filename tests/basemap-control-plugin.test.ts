@@ -318,8 +318,9 @@ describe("Basemap control API keys", () => {
       set: (name, value) => {
         const ok = origSet(name, value);
         if (name === "protomaps") {
-          (dom.window as unknown as { __GEOLIBRE_RUNTIME_ENV__?: Record<string, string> })
-            .__GEOLIBRE_RUNTIME_ENV__ = { VITE_PROTOMAPS_API_KEY: value };
+          (
+            dom.window as unknown as { __GEOLIBRE_RUNTIME_ENV__?: Record<string, string> }
+          ).__GEOLIBRE_RUNTIME_ENV__ = { VITE_PROTOMAPS_API_KEY: value };
           dom.window.dispatchEvent(new dom.window.Event("geolibre:runtime-env-change"));
         }
         return ok;
@@ -338,8 +339,9 @@ describe("Basemap control API keys", () => {
       );
       assert.equal(afterInput, beforeInput);
     } finally {
-      (dom.window as unknown as { __GEOLIBRE_RUNTIME_ENV__?: Record<string, string> })
-        .__GEOLIBRE_RUNTIME_ENV__ = prevEnv;
+      (
+        dom.window as unknown as { __GEOLIBRE_RUNTIME_ENV__?: Record<string, string> }
+      ).__GEOLIBRE_RUNTIME_ENV__ = prevEnv;
     }
   });
 });
