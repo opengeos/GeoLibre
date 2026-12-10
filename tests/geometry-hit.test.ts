@@ -31,12 +31,26 @@ describe("geometryContainsPoint on polygon boundaries", () => {
     assert.equal(geometryContainsPoint(square, [2, 2], 0), true);
   });
 
-  it("still rejects points outside the polygon", () => {
-    assert.equal(geometryContainsPoint(square, [3, 1], 0), false);
-    assert.equal(geometryContainsPoint(square, [1, -0.2], 0), false);
+  it("hits a click on a diagonal edge regardless of ring winding", () => {
+    const ring: [number, number][] = [
+      [-0.7, -0.7],
+      [0.3, 0.3],
+      [-0.7, 0.3],
+      [-0.7, -0.7],
+    ];
+    const forward: Geometry = { type: "Polygon", coordinates: [ring] };
+    const reversed: Geometry = { type: "Polygon", coordinates: [[...ring].reverse()] };
+    assert.equal(geometryContainsPoint(forward, [0.1, 0.1], 0), true);
+    assert.equal(geometryContainsPoint(reversed, [0.1, 0.1], 0), true);
   });
 
-  it("still rejects points inside a hole", () => {
+  it("still rejects points outside the polygon, even within point/line tolerance", () => {
+    assert.equal(geometryContainsPoint(square, [3, 1], 0), false);
+    assert.equal(geometryContainsPoint(square, [1, -0.2], 0), false);
+    assert.equal(geometryContainsPoint(square, [2.01, 1], 0.02), false);
+  });
+
+  it("still rejects points inside a hole, even near a hole edge with tolerance", () => {
     const donut: Geometry = {
       type: "Polygon",
       coordinates: [
@@ -51,5 +65,7 @@ describe("geometryContainsPoint on polygon boundaries", () => {
       ],
     };
     assert.equal(geometryContainsPoint(donut, [1, 1], 0), false);
+    assert.equal(geometryContainsPoint(donut, [0.51, 1], 0.02), false);
+    assert.equal(geometryContainsPoint(donut, [1.5, 1], 0), true);
   });
 });
