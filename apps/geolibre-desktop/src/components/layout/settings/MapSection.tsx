@@ -567,7 +567,6 @@ export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps
             id="settings-arcgis-wkid"
             title={t("crsExplorer.title.arcgisProjection")}
             valueFormat="wkid"
-            constraint={{ kinds: ["projected"] }}
             inputMode="numeric"
             value={wkidText}
             onChange={(text) => {

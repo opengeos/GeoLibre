@@ -165,6 +165,20 @@ describe("SettingsDialog", () => {
     assert.equal(useAppStore.getState().preferences.map.mapCrs, undefined);
   });
 
+  it("offers geographic systems for the ArcGIS projection, as its Plate Carree preset is one", async () => {
+    renderSettings();
+    const dialog = openAt("map");
+    fireEvent.change(dialog.querySelector("#settings-arcgis-projection") as HTMLSelectElement, {
+      target: { value: "custom" },
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: "Browse coordinate systems: Projection of the ArcGIS map",
+      }),
+    );
+    assert.ok(await screen.findByRole("button", { name: "Geographic" }));
+  });
+
   it("saves the default projection when Web Mercator is typed as an ArcGIS WKID", () => {
     renderSettings();
     const dialog = openAt("map");
