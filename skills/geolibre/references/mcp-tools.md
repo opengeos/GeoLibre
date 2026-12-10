@@ -606,10 +606,11 @@ the user's approval before a destructive one. Each tool is one of four kinds:
   `live_call_plugin_tool`.
 
 When an add call times out or its reply is lost, check `describe_project()` or
-`live_list_layers()` before running it again. Do the same before repeating
-`update_layer` (renaming by display name can match another layer
-case-insensitively on a retry) or `move_story_chapter` (by index, a retry moves
-whichever chapter is there next). A removal finds its target by
+`live_list_layers()` before running it again. Check `describe_project()` before
+repeating `update_layer` (renaming by display name can match another layer
+case-insensitively on a retry), and inspect `storymap.chapters` in the project
+file before repeating `move_story_chapter` (by index, a retry moves whichever
+chapter is there next). A removal finds its target by
 id, name, or index when it runs, so the same call again can remove the next
 match: check before repeating one. Before a destructive call, tell the user
 what it will replace, and prefer the form that keeps data: a new path rather
