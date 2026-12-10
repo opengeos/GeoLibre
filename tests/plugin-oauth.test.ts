@@ -1,16 +1,21 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { initializeNativeShareAuth } from "../apps/geolibre-desktop/src/lib/native-share-auth";
 import {
   authorizeInPopup,
   getPluginOAuthRedirectUri,
   PluginOAuthError,
 } from "../apps/geolibre-desktop/src/lib/plugin-oauth";
+import { configureShareOAuthReadiness } from "../apps/geolibre-desktop/src/lib/share-oauth";
 
 const APP_ORIGIN = "https://app.test";
 const REDIRECT_URI = `${APP_ORIGIN}/oauth-callback.html`;
+const ISSUER = "https://sso.example.org/realms/geo";
 
 /** What the fake provider sends back once the popup is navigated to it. */
-type Callback = { code?: string; state?: string; error?: string } | "close";
+type Callback = { code?: string; state?: string; iss?: string; error?: string } | "close";
 
 function authorizationUrl(params: Record<string, string>): string {
   const url = new URL("https://records.example.org/o/authorize/");
@@ -137,6 +142,90 @@ describe("plugin OAuth popup sign-in", () => {
     assert.equal(await rejection(authorizeInPopup(request)), "cancelled");
   });
 
+  it("resolves when the callback's iss equals the expected issuer", async () => {
+    respond = (requestState) => ({
+      code: "kc-code",
+      state: requestState ?? undefined,
+      iss: ISSUER,
+    });
+    const request = authorizationUrl({ state: "s1", redirect_uri: REDIRECT_URI });
+    assert.equal(await authorizeInPopup(request, { issuer: ISSUER }), "kc-code");
+    assert.equal(popupClosed, false);
+  });
+
+  it("refuses a callback whose iss differs from the expected issuer", async () => {
+    const request = authorizationUrl({ state: "s1", redirect_uri: REDIRECT_URI });
+    for (const iss of [
+      "https://other.example.org/realms/geo",
+      `${ISSUER}/`,
+      ISSUER.toUpperCase(),
+    ]) {
+      respond = (requestState) => ({
+        code: "kc-code",
+        state: requestState ?? undefined,
+        iss,
+      });
+      assert.equal(
+        await rejection(authorizeInPopup(request, { issuer: ISSUER })),
+        "invalid-callback",
+      );
+      assert.equal(popupClosed, true, "a refused callback closes its popup");
+      popupClosed = false;
+    }
+  });
+
+  it("refuses a callback without iss when an issuer was given", async () => {
+    const request = authorizationUrl({ state: "s1", redirect_uri: REDIRECT_URI });
+    assert.equal(
+      await rejection(authorizeInPopup(request, { issuer: ISSUER })),
+      "invalid-callback",
+    );
+    assert.equal(popupClosed, true);
+  });
+
+  it("still reports a denial when an issuer was given", async () => {
+    respond = (requestState) => ({ error: "access_denied", state: requestState ?? undefined });
+    const request = authorizationUrl({ state: "s1", redirect_uri: REDIRECT_URI });
+    assert.equal(await rejection(authorizeInPopup(request, { issuer: ISSUER })), "access-denied");
+  });
+
+  it("refuses a callback that carries an iss when no issuer was given", async () => {
+    respond = (requestState) => ({
+      code: "kc-code",
+      state: requestState ?? undefined,
+      iss: ISSUER,
+    });
+    const request = authorizationUrl({ state: "s1", redirect_uri: REDIRECT_URI });
+    assert.equal(await rejection(authorizeInPopup(request)), "invalid-callback");
+    assert.equal(popupClosed, true);
+  });
+
+  it("refuses an issuer that is not an absolute HTTP(S) URL without opening a popup", async () => {
+    const request = authorizationUrl({ state: "s1", redirect_uri: REDIRECT_URI });
+    for (const issuer of [
+      "",
+      "keycloak",
+      "/realms/geo",
+      "ftp://sso.example.org",
+      "javascript:1",
+      42,
+    ]) {
+      assert.equal(
+        await rejection(authorizeInPopup(request, { issuer: issuer as string })),
+        "invalid-request",
+      );
+    }
+    assert.equal(popupOpened, false);
+    // a refused request leaves no sign-in pending
+    assert.equal(
+      await authorizeInPopup(request, { issuer: "http://localhost:8080/realms/geo" }).then(
+        () => "resolved",
+        () => "rejected",
+      ),
+      "rejected",
+    );
+  });
+
   it("refuses a second sign-in without touching the first one's popup", async () => {
     let opened = 0;
     const realOpen = (window as unknown as { open: () => unknown }).open;
@@ -150,5 +239,76 @@ describe("plugin OAuth popup sign-in", () => {
     assert.equal(await first, "the-code");
     assert.equal(opened, 1);
     assert.equal(popupClosed, false);
+  });
+});
+
+describe("plugin OAuth desktop sign-in", () => {
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const DESKTOP_REDIRECT = "org.geolibre.desktop:/oauth/callback";
+  let reply: (state: string) => string;
+
+  beforeEach(() => {
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: { crypto, setTimeout, clearTimeout },
+    });
+    mockIPC(
+      (command, args) => {
+        if (command === "plugin:deep-link|get_current") return null;
+        if (command === "plugin:opener|open_url") {
+          const state = new URL(String((args as { url: string }).url)).searchParams.get("state");
+          setTimeout(() => void emit("deep-link://new-url", [reply(state ?? "")]), 0);
+          return null;
+        }
+        throw new Error(`Unexpected Tauri command: ${command}`);
+      },
+      { shouldMockEvents: true },
+    );
+  });
+
+  afterEach(() => {
+    clearMocks();
+    if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
+
+  async function signIn(options?: { issuer?: string }): Promise<string> {
+    await initializeNativeShareAuth(() => {});
+    configureShareOAuthReadiness(Promise.resolve());
+    return authorizeInPopup(
+      authorizationUrl({ state: "d1", redirect_uri: DESKTOP_REDIRECT }),
+      options,
+    );
+  }
+
+  const callback = (params: Record<string, string>) =>
+    `${DESKTOP_REDIRECT}?${new URLSearchParams(params)}`;
+
+  it("passes the expected issuer to the deep-link receiver", async () => {
+    reply = (state) => callback({ code: "kc-code", state, iss: ISSUER });
+    assert.equal(await signIn({ issuer: ISSUER }), "kc-code");
+  });
+
+  it("refuses a deep-link callback with another or no iss when an issuer was given", async () => {
+    reply = (state) => callback({ code: "kc-code", state, iss: "https://other.example.org" });
+    await assert.rejects(
+      signIn({ issuer: ISSUER }),
+      (error: unknown) => error instanceof PluginOAuthError && error.reason === "invalid-callback",
+    );
+    reply = (state) => callback({ code: "kc-code", state });
+    await assert.rejects(
+      signIn({ issuer: ISSUER }),
+      (error: unknown) => error instanceof PluginOAuthError && error.reason === "invalid-callback",
+    );
+  });
+
+  it("keeps refusing any iss when no issuer was given", async () => {
+    reply = (state) => callback({ code: "kc-code", state, iss: ISSUER });
+    await assert.rejects(
+      signIn(),
+      (error: unknown) => error instanceof PluginOAuthError && error.reason === "invalid-callback",
+    );
+    reply = (state) => callback({ code: "plain-code", state });
+    assert.equal(await signIn(), "plain-code");
   });
 });

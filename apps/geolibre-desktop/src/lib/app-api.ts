@@ -1118,7 +1118,10 @@ export function createAppAPI(
     ...createPluginLocaleApi(host.i18n),
     credentials: host.credentials,
     getOAuthRedirectUri: () => getPluginOAuthRedirectUri(),
-    authorizeInPopup: (authorizationUrl: string, options?: { timeoutMs?: number }) =>
+    authorizeInPopup: (
+      authorizationUrl: string,
+      options?: { timeoutMs?: number; issuer?: string },
+    ) =>
       authorizeInPopup(authorizationUrl, options),
     registerAssistantTool: host.registerAssistantTool,
     registerAssistantToolSpec: host.registerAssistantToolSpec,
