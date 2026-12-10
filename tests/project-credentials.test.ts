@@ -602,4 +602,19 @@ describe("registry-declared publishable plugin settings", () => {
     assert.ok(!dumped.includes("STORY_SECRET"));
     assert.ok(!dumped.includes("MODEL_SECRET"));
   });
+
+  it("redacts credentials after parentheses in embedded URLs while preserving outer prose parens", () => {
+    assert.equal(
+      redactUrlCredentials("see https://h.example/a(1).png?token=SECRET"),
+      "see https://h.example/a(1).png",
+    );
+    assert.equal(
+      redactUrlCredentials("(see https://h.example/tile.png?token=SECRET)"),
+      "(see https://h.example/tile.png)",
+    );
+    assert.equal(
+      redactUrlCredentials("(https://h.example/a(1).png?token=SECRET)"),
+      "(https://h.example/a(1).png)",
+    );
+  });
 });

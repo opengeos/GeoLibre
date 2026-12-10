@@ -255,7 +255,21 @@ function redactParameterString(value: string): string {
  * Remove credentials from URL-shaped values without encoding tile-template
  * placeholders such as `{z}/{x}/{y}`.
  */
-const EMBEDDED_URL_RE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>)]+/gi;
+const EMBEDDED_URL_RE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
+
+function splitUnbalancedTrailingParens(url: string): [string, string] {
+  let openCount = 0;
+  for (let i = 0; i < url.length; i += 1) {
+    if (url[i] === "(") openCount += 1;
+    else if (url[i] === ")") openCount -= 1;
+  }
+  let end = url.length;
+  while (openCount < 0 && end > 0 && url[end - 1] === ")") {
+    end -= 1;
+    openCount += 1;
+  }
+  return [url.slice(0, end), url.slice(end)];
+}
 
 function redactSingleUrlCredentials(value: string): string {
   const hashIndex = value.indexOf("#");
@@ -302,8 +316,11 @@ function redactSingleUrlCredentials(value: string): string {
  * `{z}/{x}/{y}`.
  */
 export function redactUrlCredentials(value: string): string {
-  if (/[\s"'<>]/.test(value) && value.includes("://")) {
-    return value.replace(EMBEDDED_URL_RE, (match) => redactSingleUrlCredentials(match));
+  if (value.includes("://") && (/[\s"'<>]/.test(value) || !/^[a-z][a-z0-9+.-]*:\/\//i.test(value))) {
+    return value.replace(EMBEDDED_URL_RE, (match) => {
+      const [candidate, trailing] = splitUnbalancedTrailingParens(match);
+      return redactSingleUrlCredentials(candidate) + trailing;
+    });
   }
   return redactSingleUrlCredentials(value);
 }

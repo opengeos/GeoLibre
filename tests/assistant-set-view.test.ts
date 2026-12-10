@@ -160,8 +160,31 @@ describe("set_view tool", () => {
       () => assertPublicSqlRemoteUrls("SELECT * FROM read_parquet('file:///etc/passwd')"),
       /http/i,
     );
+    assert.throws(
+      () =>
+        assertPublicSqlRemoteUrls(
+          "SELECT * FROM read_text('http' || '://127.0.0.1:8765/health')",
+        ),
+      /literal/i,
+    );
+    assert.throws(
+      () =>
+        assertPublicSqlRemoteUrls(
+          "SELECT * FROM read_parquet(concat('https://', 'example.com/a.parquet'))",
+        ),
+      /literal/i,
+    );
+    assert.throws(
+      () => assertPublicSqlRemoteUrls("SELECT * FROM read_parquet('hf://datasets/foo/bar.parquet')"),
+      /http/i,
+    );
     assert.doesNotThrow(() =>
       assertPublicSqlRemoteUrls("SELECT * FROM read_parquet('https://example.com/data.parquet')"),
+    );
+    assert.doesNotThrow(() =>
+      assertPublicSqlRemoteUrls(
+        "SELECT * FROM read_parquet(['https://example.com/a.parquet', 'https://example.com/b.parquet'])",
+      ),
     );
   });
 });
