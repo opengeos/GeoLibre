@@ -165,3 +165,30 @@ test("draws the area of use while the basemap tiles are still loading", async ({
   };
   await expect.poll(hasOutline, { timeout: 15_000 }).toBe(true);
 });
+
+test("browses by type and by place without typing", async ({ page }, testInfo) => {
+  test.setTimeout(240_000);
+  await waitForMap(page);
+  await openMapSettings(page);
+  await page.getByRole("button", { name: GLOBE }).click();
+  const explorer = page.getByRole("dialog", { name: "Coordinate system of the map" });
+  const tree = explorer.getByRole("tree");
+  await expect(tree).toBeVisible();
+
+  await tree.getByRole("treeitem", { name: /^By type/ }).click();
+  await tree.getByRole("treeitem", { name: /^Projected/ }).click();
+  await tree.getByRole("treeitem", { name: /^Transverse Mercator\s*\d+$/ }).click();
+  // A branch of thousands of systems is windowed: only the rows in view are drawn.
+  expect(await tree.getByRole("treeitem").count()).toBeLessThan(60);
+  await expectAccessible(page, "crs-explorer-tree", testInfo);
+
+  await tree.getByRole("treeitem", { name: /^Transverse Mercator\s*\d+$/ }).click();
+  await tree.getByRole("treeitem", { name: /^By place/ }).click();
+  // The keyboard reaches a place and its systems from the search box.
+  const search = explorer.getByRole("combobox", { name: "Search coordinate systems" });
+  await search.press("ArrowDown");
+  await search.press("ArrowRight");
+  await search.press("ArrowRight");
+  await expect(explorer.getByRole("treeitem", { name: /EPSG:|ESRI:/ }).first()).toBeVisible();
+  await explorer.screenshot({ path: "/tmp/claude-1000/s/275523687433/scratchpad/tree.png" });
+});
