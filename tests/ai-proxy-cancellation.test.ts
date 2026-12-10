@@ -177,4 +177,22 @@ describe("AI proxy request.signal cancellation on metered routes", () => {
     assert.equal(response.status, 504);
     assert.match(await response.text(), /timed out/i);
   });
+
+  it("sends redirect: manual and rejects upstream 302 redirects with 502", async () => {
+    let seenRedirect: RequestInit["redirect"] | undefined;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seenRedirect = init?.redirect;
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://evil.example/steal" },
+      });
+    }) as typeof fetch;
+
+    const response = await aiProxyWorker.fetch(
+      makeRequest("/tavily", { query: "wildfire impacts" }),
+      createEnv(),
+    );
+    assert.equal(seenRedirect, "manual");
+    assert.equal(response.status, 502);
+  });
 });

@@ -85,7 +85,43 @@ export async function routeCollabRequest(request: Request, env: RouterEnv): Prom
       );
     }
 
-    const body = (await request.json().catch(() => ({}))) as {
+    const MAX_CREATE_SESSION_BODY_BYTES = 16 * 1024;
+    const contentLength = Number(request.headers.get("content-length") ?? "0");
+    if (Number.isFinite(contentLength) && contentLength > MAX_CREATE_SESSION_BODY_BYTES) {
+      return json({ error: "Request body is too large." }, 413);
+    }
+    let rawBody = "";
+    if (request.body) {
+      const reader = request.body.getReader();
+      const decoder = new TextDecoder();
+      let totalBytes = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_CREATE_SESSION_BODY_BYTES) {
+            await reader.cancel().catch(() => {});
+            return json({ error: "Request body is too large." }, 413);
+          }
+          rawBody += decoder.decode(value, { stream: true });
+        }
+        rawBody += decoder.decode();
+      } catch {
+        rawBody = "";
+      }
+    }
+    let parsedBody: unknown = {};
+    if (rawBody.trim()) {
+      try {
+        parsedBody = JSON.parse(rawBody);
+      } catch {
+        parsedBody = {};
+      }
+    }
+    const body = (
+      parsedBody && typeof parsedBody === "object" && !Array.isArray(parsedBody) ? parsedBody : {}
+    ) as {
       mode?: string;
       requireIdentity?: boolean;
     };

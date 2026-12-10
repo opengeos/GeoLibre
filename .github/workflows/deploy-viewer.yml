@@ -20,6 +20,7 @@ jobs:
     name: Deploy viewer proxy to Cloudflare Workers
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    if: github.ref == 'refs/heads/main'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

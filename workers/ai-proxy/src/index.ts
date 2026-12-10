@@ -138,7 +138,7 @@ async function hasValidInstanceToken(request: Request, env: Env): Promise<boolea
 }
 
 async function readBoundedJson(
-  request: Request,
+  request: Request | Response,
   maximumBytes: number,
 ): Promise<Record<string, unknown>> {
   const declaredLength = Number.parseInt(request.headers.get("Content-Length") ?? "", 10);
@@ -478,6 +478,7 @@ async function proxyChat(request: Request, env: Env, origin: string | null): Pro
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),
+      redirect: "manual",
       signal,
     });
   } catch (error) {
@@ -490,6 +491,11 @@ async function proxyChat(request: Request, env: Env, origin: string | null): Pro
     throw error;
   } finally {
     clearTimeout(deadline);
+  }
+
+  if (upstream.status >= 300 && upstream.status < 400) {
+    await upstream.body?.cancel().catch(() => undefined);
+    return jsonError("Upstream returned an unexpected redirect", 502, responseHeaders(origin));
   }
 
   const headers = responseHeaders(origin);
@@ -555,6 +561,7 @@ async function proxyTavily(request: Request, env: Env, origin: string | null): P
         "Content-Type": "application/json",
       },
       body: JSON.stringify(tavilyBody),
+      redirect: "manual",
       signal,
     });
   } catch (error) {
@@ -567,6 +574,15 @@ async function proxyTavily(request: Request, env: Env, origin: string | null): P
     throw error;
   } finally {
     clearTimeout(deadline);
+  }
+
+  if (upstream.status >= 300 && upstream.status < 400) {
+    await upstream.body?.cancel().catch(() => undefined);
+    return jsonError(
+      "Search upstream returned an unexpected redirect",
+      502,
+      responseHeaders(origin),
+    );
   }
 
   const headers = responseHeaders(origin);
@@ -668,6 +684,7 @@ async function proxySystemOne(
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ model, state: body.state, questions }),
+      redirect: "manual",
       signal,
     });
   } catch (error) {
@@ -680,6 +697,11 @@ async function proxySystemOne(
     throw error;
   } finally {
     clearTimeout(deadline);
+  }
+
+  if (upstream.status >= 300 && upstream.status < 400) {
+    await upstream.body?.cancel().catch(() => undefined);
+    return jsonError("Fast path returned an unexpected redirect", 502, responseHeaders(origin));
   }
 
   const headers = responseHeaders(origin);
@@ -759,6 +781,7 @@ async function proxyMessagesSearch(
           "anthropic-version": "2023-06-01",
         },
         body: JSON.stringify(payload),
+        redirect: "manual",
         signal,
       });
     } catch (error) {
@@ -775,6 +798,11 @@ async function proxyMessagesSearch(
     headers.set("Content-Type", "application/json; charset=utf-8");
     headers.set("Cache-Control", "no-store");
 
+    if (upstream.status >= 300 && upstream.status < 400) {
+      await upstream.body?.cancel().catch(() => undefined);
+      return jsonError("Search upstream returned an unexpected redirect", 502, headers);
+    }
+
     if (!upstream.ok) {
       await upstream.body?.cancel().catch(() => undefined);
       // Do not forward the upstream body: it can carry provider detail the client
@@ -785,9 +813,11 @@ async function proxyMessagesSearch(
       return jsonError("Search upstream error", 502, headers);
     }
 
+    const MAX_MESSAGES_SEARCH_RESPONSE_BYTES = 2 * 1024 * 1024;
     let parsed: ReturnType<typeof parseMessagesSearchResponse>;
     try {
-      parsed = parseMessagesSearchResponse(await upstream.json(), searchResultLimit(body));
+      const upstreamBody = await readBoundedJson(upstream, MAX_MESSAGES_SEARCH_RESPONSE_BYTES);
+      parsed = parseMessagesSearchResponse(upstreamBody, searchResultLimit(body));
     } catch {
       // A stalled or cancelled body aborts rather than parses, so separate those
       // cases from a malformed-response error.
@@ -842,7 +872,7 @@ async function proxyParallel(request: Request, env: Env, origin: string | null):
       responseHeaders(origin),
     );
   }
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]);
+  const signal = combineAbortSignals(request.signal, AbortSignal.timeout(20_000));
   try {
     const results = await parallelSearch(query, signal);
     signal.throwIfAborted();

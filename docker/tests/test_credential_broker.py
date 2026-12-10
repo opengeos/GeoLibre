@@ -167,6 +167,8 @@ def test_file_based_broker_config(tmp_path):
         _sample_route(upstreamBaseUrl="https://api.mapbox.com:99999/v1/"),
         _sample_route(upstreamBaseUrl="https://api.mapbox.com/v1/?key=1"),
         _sample_route(upstreamBaseUrl="https://api.mapbox.com/v1/../secret"),
+        _sample_route(upstreamBaseUrl="https://api.mapbox.com;return 200 pwned;/v1/"),
+        _sample_route(allowedOrigins=['https://evil.com" 1; #']),
         _sample_route(authType="header", authName="Cookie"),
         _sample_route(authType="header", authName="Host"),
         _sample_route(authType="header", credential="non-ascii-é", credentialEnv=None),
@@ -204,3 +206,37 @@ def test_rejects_missing_secret_env_and_both_sources(tmp_path):
                 "GEOLIBRE_CREDENTIAL_BROKER_FILE": str(cfg),
             }
         )
+
+
+def test_write_broker_configs_restricts_file_mode(tmp_path):
+    http_conf = tmp_path / "http.conf"
+    proxy_conf = tmp_path / "proxy.conf"
+    http_conf.write_text("old", encoding="utf-8")
+    proxy_conf.write_text("old", encoding="utf-8")
+    http_conf.chmod(0o644)
+    proxy_conf.chmod(0o644)
+
+    env = {
+        "GEOLIBRE_CREDENTIAL_BROKER": json.dumps([_sample_route()]),
+        "MAPBOX_SECRET": "valid-secret",
+    }
+    cb.write_broker_configs(http_conf=http_conf, proxy_conf=proxy_conf, env=env)
+    assert (http_conf.stat().st_mode & 0o777) == 0o640
+    assert (proxy_conf.stat().st_mode & 0o777) == 0o640
+
+
+def test_entrypoint_ai_proxy_enforces_tls_verification_and_exact_disabled_prefix():
+    entrypoint = (Path(__file__).resolve().parents[1] / "entrypoint.sh").read_text(encoding="utf-8")
+    assert "proxy_ssl_verify on;" in entrypoint
+    assert "proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;" in entrypoint
+    assert "location = /ai {" in entrypoint
+    assert "location ^~ /ai/ {" in entrypoint
+    assert "location ^~ /ai {" not in entrypoint
+
+
+def test_allows_single_terminal_dns_root_dot_in_origin():
+    assert cb._validate_origin("https://maps.example.org.") == "https://maps.example.org."
+    with pytest.raises(ValueError, match="ERROR:"):
+        cb._validate_origin("https://maps.example.org..")
+    with pytest.raises(ValueError, match="ERROR:"):
+        cb._validate_origin("https://.")

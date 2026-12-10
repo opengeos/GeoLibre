@@ -156,9 +156,10 @@ export async function fetchAllowlistedUpstream(
     : null;
   const signal = init.signal ?? defaultController!.signal;
 
+  let currentInit: RequestInit = { ...init };
   try {
     for (let hop = 0; hop <= TILES_MAX_REDIRECT_HOPS; hop++) {
-      const response = await fetchImpl(target, { ...init, signal, redirect: "manual" });
+      const response = await fetchImpl(target, { ...currentInit, signal, redirect: "manual" });
       // Pass through non-redirect responses, including 304 Not Modified.
       if (!REDIRECT_STATUSES.has(response.status)) {
         return response;
@@ -171,6 +172,19 @@ export async function fetchAllowlistedUpstream(
       const next = new URL(location, target).toString();
       if (!isAllowedTilesUpstreamUrl(next)) {
         throw new Error(`Refused redirect to non-allowlisted upstream: ${next}`);
+      }
+      // RFC 9110: 303 (and 301/302 for POST) switch the redirected request to
+      // GET without replaying the original request body or body headers.
+      const method = (currentInit.method ?? "GET").toUpperCase();
+      if (
+        response.status === 303 ||
+        ((response.status === 301 || response.status === 302) && method === "POST")
+      ) {
+        const nextHeaders = new Headers(currentInit.headers);
+        nextHeaders.delete("content-type");
+        nextHeaders.delete("content-length");
+        const { body: _droppedBody, ...rest } = currentInit;
+        currentInit = { ...rest, method: "GET", headers: nextHeaders };
       }
       target = next;
     }
