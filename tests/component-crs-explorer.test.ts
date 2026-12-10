@@ -87,6 +87,21 @@ describe("CrsExplorerDialog", () => {
     assert.match(screen.getByText(/W -75.59°/).textContent ?? "", /N 11.82°/);
   });
 
+  it("shows the globe for the selected system, and says so when the map cannot draw", async () => {
+    renderDialog();
+    type("bogota");
+    fireEvent.click(screen.getAllByRole("option")[0]);
+    assert.ok(
+      screen.getByRole("group", {
+        name: "Globe showing where the selected coordinate system applies",
+      }),
+    );
+    // jsdom has no WebGL, so the map cannot start: the text box above stays the answer.
+    assert.ok(
+      await screen.findByText("The map is unavailable here. The bounding box is listed above."),
+    );
+  });
+
   it("flags a box that crosses the antimeridian", () => {
     renderDialog();
     type("chatham");

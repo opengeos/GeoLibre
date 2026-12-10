@@ -53,6 +53,13 @@ test("finds a system by place, shows its details and fills the field", async ({
   // The method also shows on each list row, so read it from the details sheet.
   await expect(explorer.locator("dl").getByText("Transverse Mercator")).toBeVisible();
   await expect(explorer.locator("dl").getByText(/W -75\.59°/)).toBeVisible();
+
+  // The globe starts inside the window and fills its box (it is laid out after the map is built).
+  const canvas = explorer
+    .getByRole("group", { name: "Globe showing where the selected coordinate system applies" })
+    .locator("canvas");
+  await expect(canvas).toBeVisible();
+  await expect.poll(async () => (await canvas.boundingBox())?.width ?? 0).toBeGreaterThan(150);
   await expectAccessible(page, "crs-explorer", testInfo);
 
   // The choice is applied by the window and lands in the field that opened it.
