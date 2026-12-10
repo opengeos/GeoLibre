@@ -928,8 +928,15 @@ def _raster_output_paths(
     args: dict[str, Any],
     tool: dict[str, Any] | None,
     working_directory: str | None = None,
+    allowed_temp_paths: list[Path] | None = None,
 ) -> list[str]:
     """Return existing confined filesystem paths declared as raster outputs."""
+    allowed_temps: set[Path] = set()
+    for temp in allowed_temp_paths or ():
+        try:
+            allowed_temps.add(temp.resolve())
+        except (OSError, RuntimeError, ValueError):
+            continue
     paths: list[str] = []
     for param in (tool or {}).get("params", []):
         if not isinstance(param, dict) or str(param.get("kind") or "") != "raster_out":
@@ -944,7 +951,7 @@ def _raster_output_paths(
             resolved = Path(resolved_str).resolve()
         except (OSError, RuntimeError, ValueError):
             continue
-        if not conversion._is_within_roots(resolved):
+        if resolved not in allowed_temps and not conversion._is_within_roots(resolved):
             continue
         if resolved.is_file():
             paths.append(str(resolved))
@@ -959,7 +966,9 @@ def _ensure_raster_outputs_are_cogs(
     working_directory: str | None = None,
 ) -> None:
     """Convert striped Whitebox raster outputs to valid COGs in place."""
-    paths = _raster_output_paths(args, tool, working_directory=working_directory)
+    paths = _raster_output_paths(
+        args, tool, working_directory=working_directory, allowed_temp_paths=temp_paths
+    )
     if not paths:
         return
     python = conversion._runtime_python()

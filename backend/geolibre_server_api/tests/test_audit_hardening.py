@@ -212,6 +212,29 @@ def test_org_open_group_thumbnail_requires_org_membership_and_private_cache(
             out_res = client.get(f"/api/groups/{group_id}/thumbnail", headers=auth(outsider))
             assert out_res.status_code == 404
 
+            # Non-org request group thumbnail stays member-only (404 to non-members).
+            non_org = client.post(
+                "/api/groups",
+                headers=auth(admin),
+                json={"name": "Personal Request", "joinPolicy": "request"},
+            )
+            assert non_org.status_code == 201
+            non_org_id = non_org.json()["group"]["id"]
+            assert (
+                client.put(
+                    f"/api/groups/{non_org_id}/thumbnail",
+                    headers={**auth(admin), "Content-Type": "image/png"},
+                    content=png_bytes,
+                ).status_code
+                == 204
+            )
+            assert (
+                client.get(
+                    f"/api/groups/{non_org_id}/thumbnail", headers=auth(outsider)
+                ).status_code
+                == 404
+            )
+
             # Org member can fetch it, with private cache headers.
             member_tok = account(client, "orgmem", "Str0ngPass!99", email="orgmem@example.org")
             assert client.put(
@@ -261,14 +284,22 @@ def test_share_password_and_expiry_cleared_on_visibility_change(tmp_path: Path, 
             assert created.status_code == 201, created.text
             pid = created.json()["project"]["id"]
 
-            # Demote to organization visibility, then advance clock past the old expiry.
+            # Demote to organization visibility and verify share password/expiry are cleared.
             patched = client.patch(
                 f"/api/projects/{pid}",
                 headers=auth(admin),
                 json={"visibility": "organization"},
             )
             assert patched.status_code == 200, patched.text
-            clock.advance(86500)
+
+            from geolibre_server_api.project_models import Project
+
+            with app.state.session_factory() as db:
+                row = db.get(Project, pid)
+                assert row is not None
+                assert row.share_password_hash is None
+                assert row.share_expires_at is None
+                assert row.share_role == "edit"
 
             # An org member must be able to read the organization project without 401/410.
             read = client.get(f"/api/projects/{pid}", headers=auth(member_tok))
@@ -278,12 +309,24 @@ def test_share_password_and_expiry_cleared_on_visibility_change(tmp_path: Path, 
 
 
 def test_broker_rate_limiter_masks_ipv6_and_bounds_keys() -> None:
-    from geolibre_server_api.broker import _MinuteRateLimiter
+    import ipaddress
 
-    limiter = _MinuteRateLimiter()
-    for idx in range(5000):
-        limiter.allow(f"ip:192.0.2.{idx}:cred", 5, 1000)
-    assert len(limiter._hits) <= 4096
+    from geolibre_server_api.broker import _MinuteRateLimiter
+    from geolibre_server_api.limits import client_rate_limit_key
+
+    k1 = f"ip:{client_rate_limit_key(ipaddress.ip_address('2001:db8:abcd:1::1'))}:cred"
+    k2 = f"ip:{client_rate_limit_key(ipaddress.ip_address('2001:db8:abcd:1::ffff'))}:cred"
+    assert k1 == k2
+
+    limiter = _MinuteRateLimiter(max_keys=64)
+    for idx in range(64):
+        allowed, _ = limiter.allow(f"ip:192.0.2.{idx}:cred", 5, 1000)
+        assert allowed is True
+    # 65th distinct live key must fail closed rather than evicting live windows.
+    allowed_overflow, retry = limiter.allow("ip:192.0.2.99:cred", 5, 1000)
+    assert allowed_overflow is False
+    assert retry > 0
+    assert len(limiter._hits) == 64
 
 
 def test_mfa_invalid_totp_skips_backup_code_scrypt(

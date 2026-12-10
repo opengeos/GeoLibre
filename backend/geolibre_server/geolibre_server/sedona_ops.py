@@ -328,7 +328,15 @@ def _has_string_table_reference(stripped_sql: str) -> bool:
             from_depths[depth] = "expect"
             prev_tok, prev_upper = tok, upper
             continue
-        if upper == "TABLE" and prev_tok != ".":
+        if upper == "TABLE" and prev_upper in {
+            "",
+            "(",
+            "UNION",
+            "INTERSECT",
+            "EXCEPT",
+            "ALL",
+            "DISTINCT",
+        }:
             from_depths[depth] = "expect"
             prev_tok, prev_upper = tok, upper
             continue

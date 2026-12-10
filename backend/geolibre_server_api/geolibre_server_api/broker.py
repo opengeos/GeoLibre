@@ -589,15 +589,17 @@ class _MinuteRateLimiter:
     def allow(self, bucket_key: str, limit: int, now_epoch: int) -> tuple[bool, int]:
         cutoff = now_epoch - 60
         with self._lock:
-            if len(self._hits) >= self._max_keys or (
+            is_new = bucket_key not in self._hits
+            if (is_new and len(self._hits) >= self._max_keys) or (
                 len(self._hits) > 2048 and now_epoch - self._last_cleanup >= 30
             ):
                 self._last_cleanup = now_epoch
                 stale_keys = [k for k, v in self._hits.items() if not v or max(v) <= cutoff]
                 for stale in stale_keys:
                     del self._hits[stale]
-                while len(self._hits) >= self._max_keys and bucket_key not in self._hits:
-                    self._hits.popitem(last=False)
+            if is_new and len(self._hits) >= self._max_keys:
+                # Fail closed instead of evicting live rate-limit windows.
+                return False, 60
             recent = [stamp for stamp in self._hits.get(bucket_key, []) if stamp > cutoff]
             if len(recent) >= limit:
                 self._hits[bucket_key] = recent

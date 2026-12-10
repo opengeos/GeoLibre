@@ -2423,9 +2423,9 @@ def create_app(
                     if group.organization_id is not None
                     else None
                 )
-                allowed = org_role == "administrator" or (
-                    group.join_policy in {"open", "request"}
-                    and (group.organization_id is None or org_role is not None)
+                allowed = group.organization_id is not None and (
+                    org_role == "administrator"
+                    or (group.join_policy in {"open", "request"} and org_role is not None)
                 )
                 if not allowed:
                     raise HTTPException(404, "thumbnail not found")

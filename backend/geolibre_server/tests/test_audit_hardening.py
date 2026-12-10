@@ -323,6 +323,7 @@ def test_sedona_sql_rejects_keyword_alias_and_table_expressions() -> None:
         "SELECT * FROM layer_a WHERE id = 1 ORDER BY id LIMIT 10 OFFSET 5",
         "SELECT a.id FROM layer_a AS a JOIN layer_b AS b ON a.id = b.id",
         "SELECT * FROM UNNEST(ARRAY[1, 2, 3])",
+        "SELECT 1 AS table, 'x' AS label",
     ]:
         _validate_read_only_sql(query)
 
