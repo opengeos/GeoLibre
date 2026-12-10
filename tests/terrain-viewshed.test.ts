@@ -230,4 +230,14 @@ describe("viewshedToRgba", () => {
     assert.equal(rgba[4 * 4 + 3], 110, "visible cell carries the wash alpha");
     assert.equal(rgba[0 * 4 + 3], 0, "hidden cell stays fully transparent");
   });
+
+  it("does not mark NaN DEM cells or NaN observer grids as visible", () => {
+    const demWithNan = demOf(5, 5, (row, col) => (row === 0 && col === 0 ? Number.NaN : 100));
+    const res = computeViewshed(demWithNan, CENTRE);
+    assert.equal(res.visible[0], 0, "NaN target cell must not be marked visible");
+
+    const demNanObserver = demOf(5, 5, (row, col) => (row === 2 && col === 2 ? Number.NaN : 100));
+    const resObs = computeViewshed(demNanObserver, CENTRE);
+    assert.equal(resObs.visibleCells, 0, "NaN observer elevation must yield 0 visible cells");
+  });
 });

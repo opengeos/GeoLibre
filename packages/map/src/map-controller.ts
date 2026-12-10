@@ -347,7 +347,9 @@ export class MapController extends MapControllerHighlight implements MapEngine {
   destroy(): void {
     this.stopStoryCamera();
     this.resetLayerSyncCache();
+    this.clearStyleSyncListeners();
     this.storyOpacities.clear();
+    this.pendingViewClamp = false;
     for (const dispose of this.searchDisposers) dispose();
     this.extentDrawingDispose?.();
     this.removeNavigationControl();

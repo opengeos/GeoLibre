@@ -839,4 +839,19 @@ describe("client-raster-inputs helper", () => {
     assert.equal(compiled.evaluate(0), 3);
     assert.equal(compiled.evaluate(1), 0);
   });
+
+  it("does not reuse nodata=0 as Float32 outNoData in rasterCalc or reclassify", () => {
+    const uint16Like = makeRaster([[0, 20, 80, 100]], 4, 1, { nodata: 0 });
+    const mask = rasterCalc(uint16Like, { expression: "where(A > 50, 1, 0)" });
+    assert.notEqual(mask.nodata, 0);
+    assert.equal(mask.bands[0][0], mask.nodata); // input 0 stays nodata
+    assert.equal(mask.bands[0][1], 0); // valid 0 is NOT equal to nodata
+    assert.equal(mask.bands[0][2], 1);
+
+    const recl = reclassify(uint16Like, { table: "1:50:0, 50:200:1", unmatched: "nodata" });
+    assert.notEqual(recl.nodata, 0);
+    assert.equal(recl.bands[0][0], recl.nodata);
+    assert.equal(recl.bands[0][1], 0);
+    assert.equal(recl.bands[0][2], 1);
+  });
 });

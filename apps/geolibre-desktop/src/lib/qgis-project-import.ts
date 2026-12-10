@@ -207,7 +207,8 @@ export async function materializeQgisRemoteLayers(
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         let data: unknown;
         if (asGeoJson) {
-          data = (await response.json()) as unknown;
+          const bytes = await readLimitedBody(response, MAX_REMOTE_VECTOR_BYTES);
+          data = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
         } else {
           const bytes = await readLimitedBody(response, MAX_REMOTE_VECTOR_BYTES);
           // The download is done. The host reader bounds its own work.

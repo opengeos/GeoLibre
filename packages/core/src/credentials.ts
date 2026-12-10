@@ -255,7 +255,9 @@ function redactParameterString(value: string): string {
  * Remove credentials from URL-shaped values without encoding tile-template
  * placeholders such as `{z}/{x}/{y}`.
  */
-export function redactUrlCredentials(value: string): string {
+const EMBEDDED_URL_RE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>)]+/gi;
+
+function redactSingleUrlCredentials(value: string): string {
   const hashIndex = value.indexOf("#");
   const beforeHash = hashIndex === -1 ? value : value.slice(0, hashIndex);
   const fragment = hashIndex === -1 ? undefined : value.slice(hashIndex + 1);
@@ -292,6 +294,18 @@ export function redactUrlCredentials(value: string): string {
     return value;
   }
   return base + (keptQuery ? `?${keptQuery}` : "") + (keptFragment ? `#${keptFragment}` : "");
+}
+
+/**
+ * Remove credentials from URL-shaped values (or free text / SQL embedding one
+ * or more URLs) without encoding tile-template placeholders such as
+ * `{z}/{x}/{y}`.
+ */
+export function redactUrlCredentials(value: string): string {
+  if (/[\s"'<>]/.test(value) && value.includes("://")) {
+    return value.replace(EMBEDDED_URL_RE, (match) => redactSingleUrlCredentials(match));
+  }
+  return redactSingleUrlCredentials(value);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -467,6 +481,13 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
         recordRedaction(accumulator, `preferences.geocoding.${field}`, endpoint);
       }
     }
+    if ("locators" in geocoding && geocoding.locators !== undefined) {
+      geocoding.locators = redactConfigurationValue(
+        geocoding.locators,
+        "preferences.geocoding.locators",
+        accumulator,
+      ) as typeof geocoding.locators;
+    }
   }
   // The Mapbox-only style is a URL like the shared basemap and can carry an
   // access token; sweep it the same way so the save prompt counts it and a
@@ -586,6 +607,15 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
             ) as typeof layer.streaming,
           }
         : {}),
+      ...(layer.derivation
+        ? {
+            derivation: redactConfigurationValue(
+              layer.derivation,
+              `layers[${index}].derivation`,
+              accumulator,
+            ) as typeof layer.derivation,
+          }
+        : {}),
     };
   });
 
@@ -650,6 +680,42 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
       ...(preferences ? { preferences } : {}),
       layers,
       ...(plugins ? { plugins } : {}),
+      ...(project.storymap
+        ? {
+            storymap: redactConfigurationValue(
+              project.storymap,
+              "storymap",
+              accumulator,
+            ) as typeof project.storymap,
+          }
+        : {}),
+      ...(project.models
+        ? {
+            models: redactConfigurationValue(
+              project.models,
+              "models",
+              accumulator,
+            ) as typeof project.models,
+          }
+        : {}),
+      ...(project.processingHistory
+        ? {
+            processingHistory: redactConfigurationValue(
+              project.processingHistory,
+              "processingHistory",
+              accumulator,
+            ) as typeof project.processingHistory,
+          }
+        : {}),
+      ...(project.obia
+        ? {
+            obia: redactConfigurationValue(
+              project.obia,
+              "obia",
+              accumulator,
+            ) as typeof project.obia,
+          }
+        : {}),
       ...(project.metadata
         ? {
             metadata: redactConfigurationValue(project.metadata, "metadata", accumulator) as Record<

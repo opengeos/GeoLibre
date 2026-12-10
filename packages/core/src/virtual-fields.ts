@@ -163,7 +163,12 @@ export function applyLayerVirtualFields(
       } catch {
         errorCount += 1;
       }
-      feature.properties[name] = value;
+      Object.defineProperty(feature.properties, name, {
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
     }
     return {
       ...clearBookkeeping(field),

@@ -292,6 +292,8 @@ function buildAggregationExpr(
       return `MIN(${metricColQuoted}) AS metric_value`;
     case "max":
       return `MAX(${metricColQuoted}) AS metric_value`;
+    default:
+      throw new Error(`Unsupported warehouse aggregation op: ${String(agg)}`);
   }
 }
 

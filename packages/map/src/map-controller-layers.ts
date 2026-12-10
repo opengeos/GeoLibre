@@ -693,6 +693,19 @@ export class MapControllerLayers extends MapControllerStyle {
 
   private styleReloadHandler: (() => void) | null = null;
 
+  protected clearStyleSyncListeners(): void {
+    if (this.styleReloadHandler) {
+      this.map?.off("style.load", this.styleReloadHandler);
+      this.styleReloadHandler = null;
+    }
+    if (this.styleLoadHandler) {
+      this.map?.off("style.load", this.styleLoadHandler);
+      this.map?.off("load", this.styleLoadHandler);
+      this.styleLoadHandler = null;
+    }
+    this.storyPaintBases.clear();
+  }
+
   waitAndSyncLayers(layers: GeoLibreLayer[]): void {
     if (!this.map) return;
 

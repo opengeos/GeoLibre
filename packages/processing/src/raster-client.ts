@@ -694,7 +694,10 @@ export function reclassify(input: RasterData, params: ReclassifyParams): RasterD
   if (!band) throw new Error(`Band ${params.band ?? 1} is out of range.`);
   const rules = parseReclassTable(params.table);
   const keepOriginal = params.unmatched === "original";
-  const outNoData = input.nodata ?? TERRAIN_NODATA;
+  const outNoData =
+    input.nodata !== null && input.nodata !== 0 && Number.isFinite(input.nodata)
+      ? input.nodata
+      : TERRAIN_NODATA;
 
   const out = new Float32Array(band.length);
   for (let i = 0; i < band.length; i += 1) {
@@ -821,7 +824,10 @@ export function rasterCalc(rawInput: RasterData, params: RasterCalcParams): Rast
 
   const pixels = input.width * input.height;
   const out = new Float32Array(pixels);
-  const outNoData = input.nodata ?? TERRAIN_NODATA;
+  const outNoData =
+    input.nodata !== null && input.nodata !== 0 && Number.isFinite(input.nodata)
+      ? input.nodata
+      : TERRAIN_NODATA;
   const usedCount = usedSources.length;
   // An expression that reads no band has no fill to find.
   const maskZeroFill = params.maskZeroFill === true && usedCount > 0;

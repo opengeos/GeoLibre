@@ -35,9 +35,9 @@ export function createDuckDbCapability(): DuckDbCapability {
       const connection = await db.connect();
       try {
         if (names.includes("spatial")) await ensureSpatialExtension(db, connection);
-        if (names.includes("h3")) await ensureH3Extension(connection);
-        if (names.includes("a5")) await ensureA5Extension(connection);
-        if (names.includes("duck_dggs")) await ensureDuckDggsExtension(connection);
+        if (names.includes("h3")) await ensureH3Extension(db, connection);
+        if (names.includes("a5")) await ensureA5Extension(db, connection);
+        if (names.includes("duck_dggs")) await ensureDuckDggsExtension(db, connection);
       } finally {
         await connection.close();
       }

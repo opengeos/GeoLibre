@@ -262,17 +262,21 @@ export async function ensureSpatialExtension(
  */
 function createCommunityExtensionLoader(
   name: "h3" | "a5" | "duck_dggs",
-): (connection: duckdb.AsyncDuckDBConnection) => Promise<void> {
-  let promise: Promise<void> | null = null;
-  return async (connection) => {
-    promise ??= (async () => {
-      await connection.query(`INSTALL ${name} FROM community`);
-      await connection.query(`LOAD ${name}`);
-    })();
+): (db: duckdb.AsyncDuckDB, connection: duckdb.AsyncDuckDBConnection) => Promise<void> {
+  const byDb = new WeakMap<duckdb.AsyncDuckDB, Promise<void>>();
+  return async (db, connection) => {
+    let promise = byDb.get(db);
+    if (!promise) {
+      promise = (async () => {
+        await connection.query(`INSTALL ${name} FROM community`);
+        await connection.query(`LOAD ${name}`);
+      })();
+      byDb.set(db, promise);
+    }
     try {
       await promise;
     } catch (error) {
-      promise = null;
+      if (byDb.get(db) === promise) byDb.delete(db);
       throw error;
     }
   };
@@ -957,6 +961,7 @@ async function loadDuckDbVectorInternal(
       // load error from the try block is discarded.
       console.warn("[GeoLibre] Failed to close DuckDB connection", closeError);
     }
+    await dropFilesIfPresent(db, [file.name, ...(file.siblingFiles?.map((s) => s.name) ?? [])]);
   }
 }
 

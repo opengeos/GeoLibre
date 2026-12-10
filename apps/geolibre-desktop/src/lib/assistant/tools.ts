@@ -230,6 +230,24 @@ function assertPublicHttpUrl(raw: string): void {
   }
 }
 
+const SQL_URL_RE = /\b([a-z][a-z0-9+.-]*:\/\/[^\s"'<>)]+)/gi;
+
+/**
+ * Validate every URL appearing in an AI-generated SQL statement so prompt
+ * injection cannot steer DuckDB's HTTP/file readers to localhost, the sidecar,
+ * RFC1918 addresses, cloud metadata endpoints, or local `file://` URIs.
+ */
+export function assertPublicSqlRemoteUrls(sql: string): void {
+  for (const match of sql.matchAll(SQL_URL_RE)) {
+    const raw = match[1].replace(/[;,]+$/, "");
+    // Cloud shorthand schemes (s3://, gs://, az://, hf://) are resolved by
+    // resolveCloudUrls to HTTPS and re-validated via validateRemoteUrl inside
+    // registerRemoteSources; reject file:// and validate http(s):// immediately.
+    if (/^(?:s3|gs|az|abfs|abfss|hf):\/\//i.test(raw)) continue;
+    assertPublicHttpUrl(raw);
+  }
+}
+
 /**
  * Read a response body as text, aborting once `maxBytes` is exceeded — so an
  * over-large (or Content-Length–less) response can't buffer unbounded into
@@ -466,7 +484,10 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       if (!isReadOnlySql(input.sql)) {
         throw new Error("Only read-only SELECT/WITH queries are allowed.");
       }
-      const result = await runSqlQuery(input.sql, store().layers);
+      assertPublicSqlRemoteUrls(input.sql);
+      const result = await runSqlQuery(input.sql, store().layers, undefined, {
+        validateRemoteUrl: assertPublicHttpUrl,
+      });
       // An empty source list means the query reads no layer, table or file, so
       // its geometry was typed into the SQL (ST_Point(...), a WKT literal)
       // rather than queried. Still allowed, since "drop a point at Bangkok" is a
