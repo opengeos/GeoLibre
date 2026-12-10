@@ -80,6 +80,8 @@ export class SessionEngine {
     this.maxSnapshotBytes = config.maxSnapshotBytes ?? MAX_SNAPSHOT_BYTES;
     this.preJoinTimeoutMs = config.preJoinTimeoutMs ?? PRE_JOIN_TIMEOUT_MS;
     this.maxPreJoinFrameBytes = config.maxPreJoinFrameBytes ?? MAX_PRE_JOIN_FRAME_BYTES;
+    // Enforced per peer (worst-case queued memory per session scales with
+    // `maxPeersPerSession * maxPendingFrameBytes`).
     this.maxPendingFrameBytes =
       config.maxPendingFrameBytes ??
       Math.max(MAX_PENDING_FRAME_BYTES, this.maxSnapshotBytes + MAX_FRAME_OVERHEAD_BYTES);

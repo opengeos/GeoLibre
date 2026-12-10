@@ -1435,6 +1435,45 @@ describe("tiles singleflight request coalescing", () => {
       const slowText = await slowTextP;
       assert.ok(slowText.endsWith("4,5,6\n7,8,9\n"));
 
+      // 3b. A downstream consumer pausing longer than FIRMS_STREAM_TIMEOUT_MS
+      // between reads is not aborted because the timer only guards upstream reads.
+      let pausedStep = 0;
+      globalThis.fetch = (async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pausedStep += 1;
+              if (pausedStep === 1) {
+                controller.enqueue(validHead);
+              } else if (pausedStep === 2) {
+                controller.enqueue(new TextEncoder().encode("11,12,13\n"));
+              } else {
+                controller.close();
+              }
+            },
+          }),
+          { status: 200 },
+        )) as typeof fetch;
+
+      const pausedRes = await tilesWorker.fetch(
+        new Request("https://tiles.geolibre.app/firms/viirs/noaa-20", {
+          headers: { origin: "http://localhost:5173" },
+        }),
+        {},
+        {} as ExecutionContext,
+      );
+      assert.equal(pausedRes.status, 200);
+      const pausedReader = pausedRes.body!.getReader();
+      const firstRead = await pausedReader.read();
+      assert.equal(firstRead.done, false);
+      // Pause consumer for >1x FIRMS_STREAM_TIMEOUT_MS before pulling next chunk.
+      t.mock.timers.tick(FIRMS_STREAM_TIMEOUT_MS + 5_000);
+      const secondRead = await pausedReader.read();
+      assert.equal(secondRead.done, false);
+      assert.equal(new TextDecoder().decode(secondRead.value), "11,12,13\n");
+      const finalRead = await pausedReader.read();
+      assert.equal(finalRead.done, true);
+
       // 4. Successful FIRMS bypass when isolate budget is full streams cleanly
       // and skips cache.put so no tee buffer is allocated under memory pressure.
       const store = installMockEdgeCache();

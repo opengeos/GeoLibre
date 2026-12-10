@@ -468,8 +468,10 @@ async function handleFirmsFeed(
         }
       };
       combinedSignal.addEventListener("abort", onStreamAbort, { once: true });
-      // Transition from fetch/header-probe deadline to the per-chunk idle timeout.
-      armFeedTimer();
+      // Header probe succeeded; disarm the timer until downstream pulls await
+      // upstream `reader.read()` so a slow client pausing between reads is not
+      // aborted while stalled upstream reads still time out cleanly.
+      clearFeedTimer();
 
       const validatedStream = new ReadableStream<Uint8Array>(
         {
@@ -485,19 +487,19 @@ async function handleFirmsFeed(
               prefixChunks[index] = undefined;
               index += 1;
               if (chunk) {
-                armFeedTimer();
                 controller.enqueue(chunk);
                 return;
               }
             }
+            armFeedTimer();
             try {
               const { done, value } = await reader.read();
+              clearFeedTimer();
               if (done) {
                 finishStream();
                 controller.close();
                 return;
               }
-              armFeedTimer();
               streamedBytes += value.byteLength;
               if (streamedBytes > FIRMS_MAX_BODY_BYTES) {
                 finishStream();
