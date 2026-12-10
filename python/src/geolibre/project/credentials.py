@@ -279,7 +279,7 @@ def redact_layer_field(value: Any) -> Any:
     The single-field counterpart to :func:`redact_layer`, for a read that wants
     only ``source`` and should not pay to copy an inlined GeoJSON blob first.
     """
-    return _redact_config(value)
+    return _redact_layer_config_field("source", value)
 
 
 def redact_layer(layer: dict[str, Any]) -> dict[str, Any]:

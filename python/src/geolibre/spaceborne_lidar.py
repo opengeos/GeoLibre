@@ -460,6 +460,10 @@ def read_spaceborne_lidar(
         ImportError: Without h5py / NumPy.
         ValueError: For an unsupported product or a granule with no footprints.
     """
+    if max_points is not None and (
+        isinstance(max_points, bool) or not isinstance(max_points, int) or max_points < 0
+    ):
+        raise ValueError(f"max_points must be a non-negative integer, got {max_points!r}")
     h5py, np = _require_h5py()
     path = os.fspath(source)
     with h5py.File(path, "r") as handle:
@@ -522,8 +526,6 @@ def read_spaceborne_lidar(
             matched_total += len(indices)
             per_beam_data.append((name, group, lat, lon, indices))
 
-        if isinstance(max_points, bool) or (max_points is not None and max_points < 0):
-            raise ValueError(f"max_points must be a non-negative integer, got {max_points!r}")
         stride = 1
         if max_points and matched_total > max_points:
             stride = math.ceil(matched_total / max_points)

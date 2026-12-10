@@ -519,3 +519,26 @@ def test_round2_review_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert _is_finite_numeric_value(True) is False
     assert _is_finite_numeric_value("nan") is False
     assert _is_finite_numeric_value("abc") is False
+
+    # 6. Layer.source / redact_layer_field preserves GeoJSON source.data properties verbatim.
+    from geolibre.project.credentials import redact_layer_field
+
+    source_with_geojson = {
+        "apiKey": "source-secret",
+        "data": {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [0, 0]},
+                    "properties": {"signature": "S-999", "question": "Where is it?"},
+                }
+            ],
+        },
+    }
+    safe_source = redact_layer_field(source_with_geojson)
+    assert "apiKey" not in safe_source
+    assert safe_source["data"]["features"][0]["properties"] == {
+        "signature": "S-999",
+        "question": "Where is it?",
+    }
