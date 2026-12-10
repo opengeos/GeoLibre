@@ -296,12 +296,30 @@ function paddedSearchChordSq(maxAngleRad: number): number {
   return Math.min(4.0001, padded * padded);
 }
 
-function hasUnwrappedOrOutOfRangeCoords(coords: readonly [number, number][]): boolean {
+/**
+ * Prepare normalized coordinates in `[-180, 180] x [-90, 90]` for unit-sphere
+ * KD-tree indexing while keeping original coordinates for exact geodesic checks.
+ *
+ * Returns `null` when any coordinate has an extreme unwrapped longitude
+ * (`|lon| > 3600`) or out-of-range latitude (`|lat| > 90`) where floating-point
+ * reduction could lose sub-degree precision relative to `paddedSearchChordSq`,
+ * signaling callers to fall back to the exact direct scan.
+ */
+function prepareIndexCoords(coords: readonly [number, number][]): [number, number][] | null {
+  let needsNormalization = false;
   for (let i = 0; i < coords.length; i += 1) {
     const [lon, lat] = coords[i];
-    if (Math.abs(lon) > 360 || Math.abs(lat) > 90) return true;
+    if (Math.abs(lon) > 3600 || Math.abs(lat) > 90) return null;
+    if (lon < -180 || lon > 180) needsNormalization = true;
   }
-  return false;
+  if (!needsNormalization) return coords as [number, number][];
+  const normalized: [number, number][] = new Array(coords.length);
+  for (let i = 0; i < coords.length; i += 1) {
+    const [lon, lat] = coords[i];
+    const wrapped = lon < -180 || lon > 180 ? lon - Math.round(lon / 360) * 360 : lon;
+    normalized[i] = [wrapped, lat];
+  }
+  return normalized;
 }
 
 /**
@@ -332,9 +350,8 @@ export function buildNeighbors(
   if (n <= 1) {
     return Array.from({ length: n }, () => []);
   }
-  // Large unwrapped longitudes lose sub-degree precision in unit-sphere trig
-  // embeddings; fall back to exact direct geodesic checks in that case.
-  if (hasUnwrappedOrOutOfRangeCoords(coords)) {
+  const indexCoords = prepareIndexCoords(coords);
+  if (!indexCoords) {
     const direct: number[][] = [];
     if (type === "distance") {
       for (let i = 0; i < n; i += 1) {
@@ -360,7 +377,7 @@ export function buildNeighbors(
     }
     return direct;
   }
-  const tree = new UnitSphereKdTree(coords);
+  const tree = new UnitSphereKdTree(indexCoords);
   const neighbors: number[][] = [];
 
   if (type === "distance") {
@@ -413,7 +430,8 @@ export function meanNearestNeighborDistance(coords: [number, number][]): number 
   if (n === 0) return NaN;
   if (n === 1) return Infinity;
   const ellipsoid = getActiveEllipsoid();
-  if (hasUnwrappedOrOutOfRangeCoords(coords)) {
+  const indexCoords = prepareIndexCoords(coords);
+  if (!indexCoords) {
     let sum = 0;
     for (let i = 0; i < n; i += 1) {
       let nearest = Infinity;
@@ -427,7 +445,7 @@ export function meanNearestNeighborDistance(coords: [number, number][]): number 
     return sum / n;
   }
   const { min, max } = geodesicRadiusBounds(ellipsoid);
-  const tree = new UnitSphereKdTree(coords);
+  const tree = new UnitSphereKdTree(indexCoords);
   let sum = 0;
   for (let i = 0; i < n; i++) {
     const nearestChordSq = tree.kthNearestChordSq(i, 1, i);
