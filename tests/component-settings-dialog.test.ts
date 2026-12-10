@@ -377,10 +377,7 @@ describe("SettingsDialog", () => {
       // Wait for the async keychain write rejection to settle.
       await new Promise((resolve) => setTimeout(resolve, 20));
 
-      assert.equal(
-        useAppStore.getState().preferences.geocoding.apiKeys.mapbox,
-        "pk.keychain-fail",
-      );
+      assert.equal(useAppStore.getState().preferences.geocoding.apiKeys.mapbox, "pk.keychain-fail");
       assert.equal(
         useProjectCredentialStore.getState().failedAccounts["project.geocoding.apiKey.mapbox"],
         true,

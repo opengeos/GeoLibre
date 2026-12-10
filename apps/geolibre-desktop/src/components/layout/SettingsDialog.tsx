@@ -612,7 +612,9 @@ export function SettingsDialog({
         const account = geocodingApiKeyAccount(providerId);
         const seededKey =
           seededCredentialPreferencesRef.current.geocoding.apiKeys[providerId]?.trim() ?? "";
-        const wasInlineOverride = Boolean(initialInlineGeocodingKeysRef.current[providerId]?.trim());
+        const wasInlineOverride = Boolean(
+          initialInlineGeocodingKeysRef.current[providerId]?.trim(),
+        );
         const edited = key !== seededKey;
         const customEndpoint =
           providerId === activeProviderId &&
