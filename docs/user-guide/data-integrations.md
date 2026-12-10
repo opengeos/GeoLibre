@@ -170,6 +170,8 @@ The public CartoCiudad endpoint is paced to roughly five requests per second and
 
 Self-hosted Nominatim and the keyed providers (Mapbox, ArcGIS, Google, hosted Pelias) are not paced or capped by GeoLibre; their own quotas apply.
 
+When a provider refuses a request during a batch (Geocode Addresses, or geocoding while adding delimited text) with HTTP 429 (too many requests) or 503 (unavailable), GeoLibre waits and sends that row again rather than recording it as a miss. It waits as long as the provider's `Retry-After` header asks, but never less than the usual pause between requests. Without one, it waits about 2, 4, 8 and then 16 seconds. The log says when it is waiting and for how long. If the provider still refuses after four retries, or asks for a wait longer than a minute, the batch stops instead of sending the rest of the rows into the same refusal. The rows matched so far are kept, and the log says how many were not sent. When adding delimited text, the rows not sent are added without a location, the same as rows with no match, and a notification says how many. In the web build a cross-origin provider has to expose `Retry-After` for the browser to read it; otherwise the fixed waits apply.
+
 ### Configuring with environment variables
 
 The Geocoding settings panel is the easiest way to configure a provider, but the same values can also be set as runtime environment variables (the same `VITE_`-prefixed mechanism used for [imagery credentials](../getting-started.md#optional-imagery-credentials)). Explicit environment variables override the Settings panel.

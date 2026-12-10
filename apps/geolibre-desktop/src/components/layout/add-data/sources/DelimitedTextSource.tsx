@@ -4,12 +4,14 @@ import {
   geocodeMatchToFeature,
   geocoderMinIntervalMs,
   geocoderNeedsApiKey,
+  GeocoderServiceError,
   getGeocodingProvider,
   nextDelayMs,
   resolveGeocoderConfig,
   rowCap,
   unmatchedGeocodeFeature,
   useAppStore,
+  withGeocodeRetry,
 } from "@geolibre/core";
 import { Button, Input, Label, ScrollArea, Select } from "@geolibre/ui";
 import type { Feature, FeatureCollection, Point } from "geojson";
@@ -30,6 +32,7 @@ import {
   readExcelWorksheets,
 } from "../../../../lib/excel-workbook";
 import { readCappedBytes } from "../../../../lib/data-url";
+import { notify } from "../../../../lib/notify";
 import { openLocalDataFileWithFallback } from "../../../../lib/tauri-io";
 import {
   COMMON_CRS_PRESETS,
@@ -382,13 +385,15 @@ export function DelimitedTextSource() {
     const unmatchedFeatures: Feature<null>[] = [];
     let lastStartedAt: number | null = null;
     let cancelled = false;
+    // Set when the geocoder kept refusing requests and the rows after that
+    // went in without being sent.
+    let stopped: { status: number | undefined; notSent: number } | null = null;
 
     try {
       for (let i = 0; i < toProcess.length; i += 1) {
         const request = toProcess[i];
         const wait = nextDelayMs(lastStartedAt, performance.now(), interval);
         if (wait > 0) await sleep(wait, signal);
-        lastStartedAt = performance.now();
         appendGeocodeLog(
           t("geocode.progress", {
             current: i + 1,
@@ -397,7 +402,22 @@ export function DelimitedTextSource() {
           }),
         );
         try {
-          const results = await geocodeForward(request.address, { signal, config, limit: 1 });
+          const results = await withGeocodeRetry(
+            () => {
+              // Pace from every attempt, retries included, so the next row
+              // still waits a full interval after the last request.
+              lastStartedAt = performance.now();
+              return geocodeForward(request.address, { signal, config, limit: 1 });
+            },
+            {
+              signal,
+              minDelayMs: interval,
+              onRetry: ({ delayMs, error }) =>
+                appendGeocodeLog(
+                  t("geocode.retrying", { status: error.code, count: Math.ceil(delayMs / 1000) }),
+                ),
+            },
+          );
           const match = results[0];
           const feature = match
             ? geocodeMatchToFeature(match, request.row, { providerId: config.providerId })
@@ -412,13 +432,33 @@ export function DelimitedTextSource() {
           }
         } catch (requestError) {
           // A cancel propagates to stop the whole batch; any other per-request
-          // failure (e.g. an HTTP 429) is logged and the row is kept unmatched
-          // so the remaining rows still run.
+          // failure is logged and the row is kept unmatched so the remaining
+          // rows still run. A service still refusing requests after every
+          // retry would refuse the remaining rows too, so stop there.
           if (isAbortError(requestError)) throw requestError;
           appendGeocodeLog(t("geocode.error", { message: (requestError as Error).message }));
           const unmatched = unmatchedGeocodeFeature(request.row, config.providerId);
           unmatchedFeatures.push(unmatched);
           features.push(unmatched);
+          const notSent = toProcess.length - (i + 1);
+          if (
+            requestError instanceof GeocoderServiceError &&
+            requestError.isRetryable &&
+            notSent > 0
+          ) {
+            appendGeocodeLog(
+              t("geocode.stoppedRefused", { status: requestError.code, count: notSent }),
+            );
+            // Keep the rows not sent as unmatched, as a refused row is, so the
+            // layer still holds every row of the file.
+            for (const rest of toProcess.slice(i + 1)) {
+              const unmatchedRest = unmatchedGeocodeFeature(rest.row, config.providerId);
+              unmatchedFeatures.push(unmatchedRest);
+              features.push(unmatchedRest);
+            }
+            stopped = { status: requestError.code, notSent };
+            break;
+          }
         }
       }
     } catch (error) {
@@ -487,6 +527,17 @@ export function DelimitedTextSource() {
     // this fully-matched layer. Applied after addAndClose so it lands on the
     // layer it just selected, not whatever was selected before this run.
     useAppStore.getState().setAttributeFilter(unmatchedFeatures.length > 0 ? "unmatched" : "");
+
+    // The dialog has closed, taking the log with it, so say why rows have no
+    // location.
+    if (stopped) {
+      notify.warning(t("addData.delimitedText.geocodeStoppedTitle", { name }), {
+        description: t("addData.delimitedText.geocodeStopped", {
+          status: stopped.status,
+          count: stopped.notSent,
+        }),
+      });
+    }
   };
 
   const handleSubmit = source.runSubmit(async () => {

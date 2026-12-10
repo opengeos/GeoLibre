@@ -1464,7 +1464,10 @@
       "addressColumnsEmptyHint": "Retrieve columns first to select address columns.",
       "addressColumnsHint": "Select one or more columns to concatenate into the address sent to the geocoder (e.g. street, city, state).",
       "errorNoAddressColumns": "Select at least one address column.",
-      "errorNoAddressesFound": "No rows had a value in the selected address column(s)."
+      "errorNoAddressesFound": "No rows had a value in the selected address column(s).",
+      "geocodeStoppedTitle": "Geocoding stopped early for {{name}}",
+      "geocodeStopped_one": "The geocoder kept refusing requests (HTTP {{status}}), so {{count}} row was added without a location. Try again later.",
+      "geocodeStopped_other": "The geocoder kept refusing requests (HTTP {{status}}), so {{count}} rows were added without a location. Try again later."
     },
     "photos": {
       "defaultName": "Photos",
@@ -5689,6 +5692,10 @@
     "cancelledNoRows": "Cancelled before any rows were geocoded.",
     "cancelled": "Cancelled. Added {{matched}} matched row(s).",
     "error": "Error: {{message}}",
+    "retrying_one": "The geocoder is refusing requests for now (HTTP {{status}}). Trying again in {{count}} second.",
+    "retrying_other": "The geocoder is refusing requests for now (HTTP {{status}}). Trying again in {{count}} seconds.",
+    "stoppedRefused_one": "Stopped because the geocoder kept refusing requests (HTTP {{status}}). {{count}} row was not sent; try again later.",
+    "stoppedRefused_other": "Stopped because the geocoder kept refusing requests (HTTP {{status}}). {{count}} rows were not sent; try again later.",
     "reverseLookingUp": "Looking up address…",
     "reverseNoAddress": "No address found.",
     "reverseCopyAddress": "Copy address",

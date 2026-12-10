@@ -2,6 +2,7 @@ import { fireEvent, mockFetch, screen, waitFor } from "./helpers/dom";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createElement } from "react";
+import { clearNotifications, useNotificationStore } from "../apps/geolibre-desktop/src/lib/notify";
 import { renderAddDataSource } from "./helpers/add-data-shell";
 
 const { DelimitedTextSource } =
@@ -79,5 +80,49 @@ describe("DelimitedTextSource", () => {
       assert.ok(text().includes("Request failed with status 404"));
     });
     assert.equal(added.length, 0);
+  });
+
+  it("stops geocoding when the service keeps refusing, and keeps every row", async () => {
+    const geocoderRequests: string[] = [];
+    mockFetch(async (input) => {
+      const url = String(input);
+      if (url === CSV_URL) {
+        return new Response("name,address\nA,1 Rua Augusta\nB,2 Rua do Ouro\nC,3 Rua da Prata\n", {
+          headers: { "Content-Type": "text/csv" },
+        });
+      }
+      geocoderRequests.push(url);
+      // Asking for a wait of over a minute ends the retries at once.
+      return new Response("Too many requests", {
+        status: 429,
+        headers: { "Retry-After": "120" },
+      });
+    });
+    clearNotifications();
+    const { added } = renderSource();
+    fireEvent.change(urlInput(), { target: { value: CSV_URL } });
+    fireEvent.click(screen.getByRole("button", { name: "Retrieve columns" }));
+    await waitFor(() => assert.ok(text().includes("Retrieved 2 columns.")));
+    fireEvent.change(screen.getByLabelText("Import as"), { target: { value: "addresses" } });
+    fireEvent.click(screen.getByLabelText("address"));
+    fireEvent.click(screen.getByRole("button", { name: "Add layer" }));
+    await waitFor(() => assert.equal(added.length, 1));
+
+    // Only the first row reached the geocoder; the other two were not sent.
+    assert.equal(geocoderRequests.length, 1);
+    const features = added[0]!.geojson?.features ?? [];
+    assert.deepEqual(
+      features.map((feature) => feature.properties?.name),
+      ["A", "B", "C"],
+    );
+    for (const feature of features) {
+      assert.equal(feature.geometry, null);
+      assert.equal(feature.properties?.geocode_status, "unmatched");
+    }
+    // The form has closed with its log, so a notification says why.
+    const warning = useNotificationStore.getState().notifications.at(-1);
+    assert.equal(warning?.kind, "warning");
+    assert.match(warning?.description ?? "", /HTTP 429\), so 2 rows were added without a location/);
+    clearNotifications();
   });
 });
