@@ -42,10 +42,7 @@ _DENY = (
 # Included inside `location ^~ /sidecar/` in docker/nginx.conf, which already
 # declares `default_type application/json;` at location scope; repeating it here
 # causes nginx to fail config validation with a duplicate directive error.
-_DENY_OFF = (
-    '    return 403 \'{"detail":"Sidecar disabled by deployment policy"}\';\n'
-    "    types {}\n"
-)
+_DENY_OFF = '    return 403 \'{"detail":"Sidecar disabled by deployment policy"}\';\n    types {}\n'
 
 
 def generate_snippets(policy, disabled=False):
