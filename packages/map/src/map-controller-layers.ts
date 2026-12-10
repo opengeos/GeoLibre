@@ -479,17 +479,45 @@ export class MapControllerLayers extends MapControllerStyle {
     let structureChangedAbove = false;
     let liveOrder: string[] | undefined =
       typeof map.getLayersOrder === "function" ? map.getLayersOrder() : undefined;
+    const initialStyleOrder = liveOrder ?? (map.getStyle().layers ?? []).map(({ id }) => id);
+    const styleOrderIndex = new Map(initialStyleOrder.map((id, index) => [id, index]));
 
-    const isImmediatelyBeforeInOrder = (
-      order: readonly string[],
+    const refreshStyleOrder = (): void => {
+      liveOrder = typeof map.getLayersOrder === "function" ? map.getLayersOrder() : undefined;
+      const styleOrder = liveOrder ?? (map.getStyle().layers ?? []).map(({ id }) => id);
+      styleOrderIndex.clear();
+      for (const [index, id] of styleOrder.entries()) styleOrderIndex.set(id, index);
+    };
+
+    // A logical layer can render through several MapLibre style layers. KML
+    // icon points, for example, use a symbol companion plus a fallback circle
+    // for features without icons. Anchor beneath whichever companion is
+    // currently lowest in the real style order so the inserted layer cannot
+    // split that logical layer in two.
+    const bottommostCandidateId = (layer: GeoLibreLayer): string | undefined => {
+      let bottommostId: string | undefined;
+      let bottommostIndex = Number.POSITIVE_INFINITY;
+      for (const { id } of this.getCandidateStyleLayers(layer)) {
+        const index = styleOrderIndex.get(id);
+        if (index !== undefined && index < bottommostIndex) {
+          bottommostId = id;
+          bottommostIndex = index;
+        }
+      }
+      return bottommostId;
+    };
+
+    // Reads positions from styleOrderIndex, which mirrors liveOrder whenever
+    // getLayersOrder exists (the only case this check runs).
+    const isImmediatelyBeforeInLiveOrder = (
       layerId: string,
       beforeId: string | undefined,
     ): boolean => {
-      const idx = order.indexOf(layerId);
-      if (idx === -1) return false;
-      if (!beforeId) return idx === order.length - 1;
-      const beforeIdx = order.indexOf(beforeId);
-      return beforeIdx !== -1 && idx + 1 === beforeIdx;
+      const idx = styleOrderIndex.get(layerId);
+      if (idx === undefined) return false;
+      if (!beforeId) return idx === styleOrderIndex.size - 1;
+      const beforeIdx = styleOrderIndex.get(beforeId);
+      return beforeIdx !== undefined && idx + 1 === beforeIdx;
     };
 
     const nativeSpanFor = (
@@ -531,9 +559,10 @@ export class MapControllerLayers extends MapControllerStyle {
     // converge, but a map-only embed (`?maponly`) has no panels to trigger one,
     // so the wrong stack is what the viewer keeps looking at. See
     // opengeos/GeoLibre#1404.
+    let beforeStyleLayerId: string | undefined;
     for (let index = layers.length - 1; index >= 0; index -= 1) {
       const layer = layers[index];
-      const beforeId = this.getBeforeStyleLayerId(layers, index);
+      const beforeId = beforeStyleLayerId ?? this.getExternalBeforeStyleLayerId(layer);
       const prev = this.syncedLayerSnapshots.get(layer.id);
       const external = isExternalNativeLayer(layer) || isVectorControlLayer(layer);
       const geoarrow = resolveLayerGeoArrow(layer);
@@ -555,17 +584,19 @@ export class MapControllerLayers extends MapControllerStyle {
           // upper-layer beforeId moves still re-anchor lower layers.
           if (
             prev.lastNativeLayerId === undefined ||
-            isImmediatelyBeforeInOrder(liveOrder, prev.lastNativeLayerId, beforeId)
+            isImmediatelyBeforeInLiveOrder(prev.lastNativeLayerId, beforeId)
           ) {
+            beforeStyleLayerId = bottommostCandidateId(layer) ?? beforeStyleLayerId;
             continue;
           }
         } else if (sameOrder && !structureChangedAbove) {
+          beforeStyleLayerId = bottommostCandidateId(layer) ?? beforeStyleLayerId;
           continue;
         }
       }
 
       syncLayer(map, layer, beforeId);
-      liveOrder = typeof map.getLayersOrder === "function" ? map.getLayersOrder() : undefined;
+      refreshStyleOrder();
       const { firstNativeLayerId, lastNativeLayerId } = nativeSpanFor(layer, liveOrder);
       if (
         !prev ||
@@ -584,6 +615,7 @@ export class MapControllerLayers extends MapControllerStyle {
         firstNativeLayerId,
         lastNativeLayerId,
       });
+      beforeStyleLayerId = bottommostCandidateId(layer) ?? beforeStyleLayerId;
     }
     this.layerIds = nextIds;
     this.syncedLayers = layers;
