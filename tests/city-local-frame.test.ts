@@ -74,21 +74,24 @@ describe("localFaces", () => {
 
   it("puts a face where deck.gl puts it in longitude and latitude, at any size it is used", () => {
     // Faces a few meters wide, and a model of a few kilometers.
-    for (const spread of [0.00001, 0.0002, 0.02]) {
+    const cases = [52.33, 70, -10].flatMap((lat) =>
+      [0.00001, 0.0002, 0.02].map((spread) => [lat, spread]),
+    );
+    for (const [lat, spread] of cases) {
       const faces = collection([
         [
-          [13.03, 52.33, 1],
-          [13.03 + spread, 52.33, 1],
-          [13.03 + spread, 52.33 + spread / 2, 4],
+          [13.03, lat, 1],
+          [13.03 + spread, lat, 1],
+          [13.03 + spread, lat + spread / 2, 4],
         ],
         [
-          [13.03 + spread / 3, 52.33 + spread / 3, 0],
-          [13.03 + spread / 2, 52.33 + spread / 3, 2],
-          [13.03 + spread / 2, 52.33 + spread / 2, 2],
+          [13.03 + spread / 3, lat + spread / 3, 0],
+          [13.03 + spread / 2, lat + spread / 3, 2],
+          [13.03 + spread / 2, lat + spread / 2, 2],
         ],
       ]);
       const local = localFaces(faces, core);
-      assert.ok(local, `a layer of ${spread} degrees was left in longitude and latitude`);
+      assert.ok(local, `a layer of ${spread} degrees was left in longitude and latitude at ${lat}`);
       const viewport = new core.WebMercatorViewport({
         longitude: local.origin[0],
         latitude: local.origin[1],
@@ -105,7 +108,7 @@ describe("localFaces", () => {
           );
           const wanted = viewport.projectFlat([as[at][0], as[at][1]]);
           const error = Math.hypot(placed[0] - wanted[0], placed[1] - wanted[1]) / unitsPerMeter[0];
-          assert.ok(error < 0.001, `${error} m off at ${spread} degrees`);
+          assert.ok(error < 0.001, `${error} m off at ${spread} degrees, latitude ${lat}`);
         });
       });
     }
@@ -277,7 +280,7 @@ describe("a small city layer", () => {
     const wide = build(layerOf([...FACES, far]));
     const narrowed = build(layerOf(FACES));
     assert.equal(wide.id, "l");
-    assert.equal(narrowed.id, "l-local");
+    assert.equal(narrowed.id, "l#local");
   });
 
   it("is drawn in longitude and latitude when it is wide", () => {

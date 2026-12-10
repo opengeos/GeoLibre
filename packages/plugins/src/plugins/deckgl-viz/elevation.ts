@@ -313,8 +313,9 @@ export function buildElevation3dLayers(
     deckLayers.push(
       new deckGL.layers.GeoJsonLayer<Record<string, unknown>>({
         // deck.gl fixes how it projects polygons when it creates a layer, so each
-        // coordinate mode needs its own id; picking matches ids by their start.
-        id: local ? `${layer.id}-local` : layer.id,
+        // coordinate mode needs its own id. `<id>#…` is still the store layer's, for
+        // picking and for getSharedDeckLoadState.
+        id: local ? `${layer.id}#local` : layer.id,
         data: local?.faces ?? faces,
         ...(local
           ? {

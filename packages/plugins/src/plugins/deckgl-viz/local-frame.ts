@@ -23,9 +23,11 @@ const EARTH_RADIUS = 6378137;
 
 /**
  * The largest layer drawn this way, in meters across. deck.gl places meter
- * offsets with a second-order approximation of the projection, good to
- * centimeters at this size and worse beyond it; and a layer this large no
- * longer loses faces to rounding, so it keeps its geographic coordinates.
+ * offsets with a second-order approximation of the projection, meant for the
+ * surroundings of their origin, so a wider layer keeps its geographic
+ * coordinates.
+ * shortcut: a wider layer can still lose its smallest faces; draw it in several
+ * frames if that shows.
  */
 export const LOCAL_FRAME_MAX_METERS = 10_000;
 
