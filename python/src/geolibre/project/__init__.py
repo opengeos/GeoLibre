@@ -23,6 +23,7 @@ from .credentials import (
     _LAYER_CREDENTIAL_FIELDS,
     _MAX_REDACT_DEPTH,
     PUBLISHABLE_PLUGIN_SETTINGS,
+    _is_coordinate_tree,
     _normalize_credential_name,
     _publishable_plugin_settings,
     _redact_config,
