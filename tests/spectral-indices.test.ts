@@ -398,7 +398,7 @@ describe("spectral index client compute", () => {
         { scale: 1, offset: -0 },
       ]) {
         const params = { index: index.id, sensor: "sentinel2", ...identity };
-        // The tool's computation before the mask existed.
+        // The same expression through the calculator with the mask off.
         const before = rasterCalc(stack, {
           expression: buildSpectralIndexExpression(params).expression,
         }).bands[0];
@@ -408,6 +408,19 @@ describe("spectral index client compute", () => {
           bytesOf(before),
           `${index.id}, ${JSON.stringify(identity)}`,
         );
+      }
+    }
+    // The bytes main computed for this stack before the mask existed
+    // (ddccefbe): NDVI [NoData, 0.538, 1, -1] and EVI [0, 2.058, 2.4995, 5.007].
+    const fromMain = {
+      ndvi: "003c1cc69ed8093f0000803f000080bf",
+      evi: "00000000d4bb0340cff71f40b036a040",
+    };
+    for (const [index, hex] of Object.entries(fromMain)) {
+      for (const identity of [{}, { scale: 1, offset: 0 }]) {
+        const params = { index, sensor: "sentinel2", ...identity };
+        const out = runRasterToolClient("spectral-index", stack, params).raster.bands[0];
+        assert.equal(bytesOf(out).toString("hex"), hex, `${index}, ${JSON.stringify(identity)}`);
       }
     }
     const defaultFill = (index: string) =>

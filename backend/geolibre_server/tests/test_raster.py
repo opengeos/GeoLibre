@@ -1073,8 +1073,8 @@ def test_raster_calculator_computes_zero_without_the_zero_fill_mask(tmp_path: Pa
 
 
 @requires_rasterio
-def test_zero_fill_mask_leaves_a_declared_nodata_alone(tmp_path: Path) -> None:
-    """A raster that declares NoData marks its fill with it, so there a 0 is data."""
+def test_zero_fill_mask_applies_under_a_declared_nodata(tmp_path: Path) -> None:
+    """A raster can hold 0 as fill while it declares another NoData value."""
     import rasterio
 
     src = _write_s2_dn_stack(tmp_path / "s2.tif", nodata=65535)
@@ -1089,9 +1089,7 @@ def test_zero_fill_mask_leaves_a_declared_nodata_alone(tmp_path: Path) -> None:
         },
     )
     with rasterio.open(out) as ds:
-        ndvi = ds.read(1).astype("float64")
-    # 0 in red and NIR is a reflectance of -0.1 in both: an NDVI of 0.
-    assert ndvi[0, 0] == 0
+        assert ds.read(1)[0, 0] == -9999
 
 
 @requires_rasterio

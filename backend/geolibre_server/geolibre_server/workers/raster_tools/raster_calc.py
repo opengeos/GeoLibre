@@ -29,12 +29,12 @@ def main() -> None:
     # fill of a raster saved without a NoData value. Off by default, because band
     # math otherwise computes with 0 like any other value. The Spectral Index tool
     # sends it when it converts to reflectance, which would turn the fill into a
-    # valid index (with an offset, NDVI's 0 / 0 becomes 0 / (2 * offset) = 0). A
-    # raster that declares NoData marks its fill with that value instead, so the
-    # mask is off when any raster the expression reads declares one.
+    # valid index (with an offset, NDVI's 0 / 0 becomes 0 / (2 * offset) = 0). It
+    # applies whatever NoData a raster declares: pixels at that value are NaN from
+    # the masked read anyway, and a raster can hold 0 as fill while it declares
+    # another value.
     mask_zero_fill = params.get("mask_zero_fill") is True
     nodata = -9999.0
-    declares_nodata = {}
 
     def load_bands(path, letter, namespace, base):
         # ``base`` is None for raster A, else (shape, crs, transform) of A to validate against.
@@ -66,7 +66,6 @@ def main() -> None:
                 for i in range(1, ds.count + 1)
             ]
             profile = ds.profile.copy()
-            declares_nodata[letter] = ds.nodata is not None
         # ``A``/``B``/``C`` reference band 1; ``A1``, ``A2``, ... address each band.
         namespace[letter] = bands[0]
         for i, arr in enumerate(bands, start=1):
@@ -214,9 +213,9 @@ def main() -> None:
     )
     # Find the fill before evaluating, because a call such as ``exp(A, out=A)``
     # writes into the band arrays it reads. An expression that reads no band has
-    # no fill to find. Each band name starts with its raster's letter.
+    # no fill to find.
     fill = None
-    if mask_zero_fill and read_bands and not any(declares_nodata[name[0]] for name in read_bands):
+    if mask_zero_fill and read_bands:
         fill = np.logical_and.reduce([namespace[name] == 0 for name in read_bands])
 
     # Convert integer literals (excluding bools and the integer `decimals` argument

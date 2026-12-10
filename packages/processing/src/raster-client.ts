@@ -722,9 +722,9 @@ export interface RasterCalcParams {
    * fill of a raster saved without a NoData value. Off by default, because the
    * calculator otherwise computes with 0 like any other value. The Spectral
    * Index tool turns it on when it converts to reflectance (see
-   * `BuiltSpectralIndex.maskZeroFill`). It does nothing when a raster the
-   * expression reads declares NoData, which marks the fill instead: there a 0
-   * is data.
+   * `BuiltSpectralIndex.maskZeroFill`). It applies whatever NoData a raster
+   * declares: pixels at that value are NoData anyway, and a raster can hold 0
+   * as fill while it declares another value.
    */
   maskZeroFill?: boolean;
 }
@@ -823,12 +823,8 @@ export function rasterCalc(rawInput: RasterData, params: RasterCalcParams): Rast
   const out = new Float32Array(pixels);
   const outNoData = input.nodata ?? TERRAIN_NODATA;
   const usedCount = usedSources.length;
-  // An expression that reads no band has no fill to find, and a raster that
-  // declares NoData marks its fill with that value, so there a 0 is data.
-  const maskZeroFill =
-    params.maskZeroFill === true &&
-    usedCount > 0 &&
-    usedSources.every((source) => source.nodata == null);
+  // An expression that reads no band has no fill to find.
+  const maskZeroFill = params.maskZeroFill === true && usedCount > 0;
 
   for (let p = 0; p < pixels; p += 1) {
     let bad = false;

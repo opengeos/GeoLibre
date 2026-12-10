@@ -549,9 +549,9 @@ describe("raster-client compute", () => {
     );
   });
 
-  it("leaves zero fill to a NoData value the raster declares", () => {
-    // A raster that declares NoData marks its fill with that value, so there a
-    // 0 in every band the expression reads is data.
+  it("finds zero fill whatever NoData the raster declares", () => {
+    // A raster can hold 0 as fill while it declares another NoData value, so
+    // the mask applies whatever it declares.
     const raster = makeRaster(
       [
         [0, 2],
@@ -562,7 +562,7 @@ describe("raster-client compute", () => {
       { nodata: -9999 },
     );
     const out = rasterCalc(raster, { expression: "A2 - A1 - 0.1", maskZeroFill: true });
-    assert.deepEqual([...out.bands[0]], [-0.1, 2.9].map(Math.fround));
+    assert.deepEqual([...out.bands[0]], [-9999, Math.fround(2.9)]);
   });
 
   it("computes a focal mean over a neighbourhood", () => {
