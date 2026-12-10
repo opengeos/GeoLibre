@@ -113,9 +113,7 @@ interface UnjoinedSocketAttachment {
 
 type RawSocketAttachment = SocketAttachment | UnjoinedSocketAttachment;
 
-function isJoinedAttachment(
-  raw: RawSocketAttachment | null | undefined,
-): raw is SocketAttachment {
+function isJoinedAttachment(raw: RawSocketAttachment | null | undefined): raw is SocketAttachment {
   return !!raw && typeof (raw as SocketAttachment).clientId === "string";
 }
 

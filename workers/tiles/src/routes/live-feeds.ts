@@ -12,11 +12,7 @@ import {
   responseSnapshot,
   snapshotToResponse,
 } from "./coalesce";
-import {
-  canonicalCacheKey,
-  CORS_HEADERS,
-  isAllowedProxyOrigin,
-} from "./shared";
+import { canonicalCacheKey, CORS_HEADERS, isAllowedProxyOrigin } from "./shared";
 
 const CELESTRAK_PATH = /^\/celestrak\/(stations|visual|gps-ops|glo-ops|galileo|geo|starlink)$/;
 const CELESTRAK_UPSTREAM = "https://celestrak.org/NORAD/elements/gp.php";
