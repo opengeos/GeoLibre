@@ -453,7 +453,7 @@ export function DelimitedTextSource() {
               t("geocode.stoppedRefused", { status: requestError.code, count: notSent }),
             );
             // Keep the rows not sent as unmatched, as a refused row is, so the
-            // layer still holds every row of the file.
+            // layer still holds every row that was queued for geocoding.
             for (const rest of toProcess.slice(i + 1)) {
               const unmatchedRest = unmatchedGeocodeFeature(rest.row, config.providerId);
               unmatchedFeatures.push(unmatchedRest);

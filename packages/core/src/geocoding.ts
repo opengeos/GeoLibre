@@ -1671,9 +1671,16 @@ export function parseRetryAfterMs(
   const trimmed = value?.trim();
   if (!trimmed) return undefined;
   if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
-  // Every HTTP date format names its day or month, so a value without letters
-  // ("1.5") is not one, whatever Date.parse would make of it.
-  if (!/[a-z]/i.test(trimmed)) return undefined;
+  // Every RFC 9110 HTTP-date format (IMF-fixdate, RFC 850, asctime) begins with
+  // a weekday name, so reject non-HTTP strings ("1.5", "soon 3") that V8's
+  // lenient Date.parse would otherwise accept.
+  if (
+    !/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)(?:,|\s)/i.test(
+      trimmed,
+    )
+  ) {
+    return undefined;
+  }
   const at = Date.parse(trimmed);
   return Number.isNaN(at) ? undefined : Math.max(0, at - now);
 }

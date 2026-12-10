@@ -66,7 +66,7 @@ describe("parseRetryAfterMs", () => {
   });
 
   it("returns undefined for a missing or unreadable value", () => {
-    for (const value of [null, undefined, "", "  ", "soon", "1.5", "-3"]) {
+    for (const value of [null, undefined, "", "  ", "soon", "soon 3", "1.5", "-3"]) {
       assert.equal(parseRetryAfterMs(value, now), undefined, String(value));
     }
   });
