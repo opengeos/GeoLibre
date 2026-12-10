@@ -488,14 +488,15 @@ hidden buildings stay in the depth buffer and clip later 3D layers.
 in both directions:
 
 - Every raster the catalog marks as an overlay must match. The marks are the
-  `overlay` tag, a description that calls the tiles transparent, and a Google
-  overlay session.
-- Every raster that matches must carry one of those marks or be on the test's
-  `UNMARKED_OVERLAYS`, the overlays checked by hand. A new unmarked raster in
-  the listed categories fails until someone looks at its tiles, then lists it or
-  changes the check.
+  `overlay` tag, a Google overlay session, and a description that calls the
+  tiles transparent.
+- Every raster that matches must carry the `overlay` tag or a Google overlay
+  session, or be on the test's `UNMARKED_OVERLAYS`, the overlays checked by
+  hand. A description doesn't count here, because a full basemap's could call
+  something transparent. A new untagged raster in the listed categories fails
+  until someone looks at its tiles, then lists it or changes the check.
 - Every id on `UNMARKED_OVERLAYS` must still be in the catalog, matched and
-  unmarked. An unmarked overlay moved to another category fails here.
+  untagged. An untagged overlay moved to another category fails here.
 
 The test can't see an unmarked overlay outside the listed categories, so after
 a bump, look for those by hand.

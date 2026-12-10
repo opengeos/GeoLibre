@@ -76,20 +76,27 @@ describe("isTransparentBasemapOverlay", () => {
 });
 
 /**
- * Whether the catalog itself marks a raster as an overlay. It has no opacity flag; these are the
- * marks it does carry: the `overlay` tag, a description that calls the tiles transparent, and a
- * Google overlay session.
+ * Whether the catalog tags a raster as an overlay: the `overlay` tag or a Google overlay session.
+ * These are its explicit marks; it has no opacity flag.
  */
-function catalogMarksOverlay(basemap: BasemapDefinition): boolean {
+function catalogTagsOverlay(basemap: BasemapDefinition): boolean {
   return (
     basemap.tags?.includes("overlay") === true ||
-    /\btransparent\b/i.test(basemap.description ?? "") ||
     (basemap.source.type === "raster" && basemap.source.googleSession?.overlay === true)
   );
 }
 
 /**
- * The transparent overlays the catalog does not mark, checked by hand. Each draws only labels
+ * Whether the catalog marks a raster as an overlay in any way: a tag as above, or a description
+ * that calls the tiles transparent. A description is free text, so it only ever adds a check and
+ * never exempts a raster from one.
+ */
+function catalogMarksOverlay(basemap: BasemapDefinition): boolean {
+  return catalogTagsOverlay(basemap) || /\btransparent\b/i.test(basemap.description ?? "");
+}
+
+/**
+ * The transparent overlays the catalog does not tag, checked by hand. Each draws only labels
  * (CARTO's `only_labels` tiles), rail lines (OpenRailwayMap) or routes (Waymarked Trails) over a
  * transparent background.
  */
@@ -114,25 +121,26 @@ describe("isTransparentBasemapOverlay and the maplibre-gl-basemap-control catalo
     }
   });
 
-  it("matches only rasters the catalog marks as overlays or that were checked by hand", () => {
+  it("matches only rasters the catalog tags as overlays or that were checked by hand", () => {
     // The check matches whole categories, so a full basemap filed under Labels, Traffic or
     // Transport would stop hiding the style's 3D buildings. Every raster it matches must carry
-    // one of the catalog's marks or be on UNMARKED_OVERLAYS.
+    // one of the catalog's tags or be on UNMARKED_OVERLAYS. A description is not enough: a full
+    // basemap's could call something transparent.
     for (const basemap of rasters) {
-      if (!isTransparentBasemapOverlay(registered(basemap)) || catalogMarksOverlay(basemap)) {
+      if (!isTransparentBasemapOverlay(registered(basemap)) || catalogTagsOverlay(basemap)) {
         continue;
       }
       assert.ok(
         UNMARKED_OVERLAYS.has(basemap.id),
         `${basemap.id} (${basemap.provider}, ${basemap.category}) counts as a transparent ` +
-          "overlay, but the catalog does not mark it as one. Check whether its tiles are " +
+          "overlay, but the catalog does not tag it as one. Check whether its tiles are " +
           "transparent. If they are, add it to UNMARKED_OVERLAYS. If it is a full basemap, " +
           "change isTransparentBasemapOverlay so it no longer matches it.",
       );
     }
   });
 
-  it("keeps UNMARKED_OVERLAYS to unmarked rasters the check matches", () => {
+  it("keeps UNMARKED_OVERLAYS to untagged rasters the check matches", () => {
     // An unmarked overlay the catalog moves out of the listed categories would count as an
     // opaque cover again, and nothing else would fail.
     for (const id of UNMARKED_OVERLAYS) {
@@ -150,9 +158,9 @@ describe("isTransparentBasemapOverlay and the maplibre-gl-basemap-control catalo
           "overlay again, or remove the id if its tiles are no longer transparent.",
       );
       assert.equal(
-        catalogMarksOverlay(basemap),
+        catalogTagsOverlay(basemap),
         false,
-        `The catalog now marks ${id} as an overlay. Remove it from UNMARKED_OVERLAYS.`,
+        `The catalog now tags ${id} as an overlay. Remove it from UNMARKED_OVERLAYS.`,
       );
     }
   });
