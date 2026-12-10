@@ -198,9 +198,8 @@ export function computeViewshed(
       height,
       visible,
       bbox,
-      observerElevationMeters: NaN,
+      observerGroundMeters: NaN,
       visibleCells: 0,
-      totalCells: width * height,
     };
   }
   const eyeMeters = groundMeters + observer.heightMeters;
