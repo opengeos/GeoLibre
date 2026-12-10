@@ -251,6 +251,7 @@ describe("a small city layer", () => {
       selected,
     );
     return props[0] as {
+      id: string;
       data: FeatureCollection;
       coordinateSystem?: string;
       coordinateOrigin?: number[];
@@ -268,6 +269,18 @@ describe("a small city layer", () => {
         assert.ok(Math.abs(x) < 100 && Math.abs(y) < 100);
       }
     }
+  });
+
+  it("is another deck.gl layer when it changes to or from meters", () => {
+    const far = [
+      [13.2, 52.33, 20],
+      [13.2001, 52.33, 20],
+      [13.2001, 52.3301, 20],
+    ];
+    const wide = build(layerOf([...FACES, far]));
+    const narrowed = build(layerOf(FACES));
+    assert.equal(wide.id, "l");
+    assert.equal(narrowed.id, "l-local");
   });
 
   it("is drawn in longitude and latitude when it is wide", () => {
