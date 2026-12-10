@@ -132,8 +132,10 @@ export function changedPreferenceCredentials(
     ...Object.keys(next.geocoding.apiKeys),
   ]);
   for (const providerId of providerIds) {
-    // Keep custom-endpoint keys scoped to the project rather than writing them
-    // into the device-wide built-in provider store.
+    // Keep custom-endpoint providers isolated from the device-wide built-in
+    // provider store: neither writing custom-endpoint keys into device storage
+    // nor deleting a saved built-in key when the user clears the field while
+    // configuring a custom endpoint.
     if (
       providerId === activeNextProviderId &&
       !usesBuiltInGeocoderEndpoints(next.geocoding, providerId)

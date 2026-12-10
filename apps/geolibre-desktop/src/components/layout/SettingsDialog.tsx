@@ -596,6 +596,7 @@ export function SettingsDialog({
       );
       // Before setPreferences: the cache update is synchronous, so a cleared
       // value is gone before the runtime env re-projects.
+      const saveProjectGeneration = useAppStore.getState().projectGeneration;
       const persistPromise = rememberProjectCredentials(changes);
       // Keep device-stored geocoding keys out of the project's inline `apiKeys`
       // map so an unrelated Save cannot copy stored keys into a custom-endpoint
@@ -631,18 +632,30 @@ export function SettingsDialog({
           }
           continue;
         }
-        if (failedAccounts[account]) {
-          inlineApiKeys[providerId] = key;
-          continue;
-        }
         if (isKeychain && changes[account]) {
           inlineApiKeys[providerId] = key;
           pendingNativeKeys.push({ providerId, account, key });
+          continue;
+        }
+        if (failedAccounts[account]) {
+          inlineApiKeys[providerId] = key;
         }
       }
       preferencesToCommit = {
         ...normalized,
         geocoding: { ...normalized.geocoding, apiKeys: inlineApiKeys },
+      };
+      const showStorageWarning = () => {
+        if (credentialStorageLocation() === "browser") {
+          notify.warning(t("settings.credentials.browserUnavailable"));
+        } else {
+          const storeError = useCredentialStorageStatus.getState().error;
+          notify.warning(
+            storeError
+              ? t("settings.credentials.unavailable", { error: storeError })
+              : t("settings.credentials.projectKeychainUnavailable"),
+          );
+        }
       };
       void persistPromise.then((stored) => {
         if (pendingNativeKeys.length > 0) {
@@ -652,6 +665,7 @@ export function SettingsDialog({
           );
           if (confirmed.length > 0) {
             useAppStore.setState((state) => {
+              if (state.projectGeneration !== saveProjectGeneration) return state;
               const currentKeys = state.preferences.geocoding.apiKeys;
               const currentActive = normalizeGeocodingProviderId(
                 state.preferences.geocoding.providerId,
@@ -677,19 +691,8 @@ export function SettingsDialog({
             });
           }
         }
-        if (!stored) {
-          if (credentialStorageLocation() === "browser") {
-            notify.warning(t("settings.credentials.browserUnavailable"));
-          } else {
-            const storeError = useCredentialStorageStatus.getState().error;
-            notify.warning(
-              storeError
-                ? t("settings.credentials.unavailable", { error: storeError })
-                : t("settings.credentials.projectKeychainUnavailable"),
-            );
-          }
-        }
-      });
+        if (!stored) showStorageWarning();
+      }, showStorageWarning);
     }
     setPreferences(preferencesToCommit);
     commitLocatorPortalApprovals(normalized.geocoding.locators ?? []);

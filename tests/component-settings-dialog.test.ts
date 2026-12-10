@@ -382,6 +382,83 @@ describe("SettingsDialog", () => {
         useProjectCredentialStore.getState().failedAccounts["project.geocoding.apiKey.mapbox"],
         true,
       );
+
+      // Retrying after the keychain unlocks clears both the failure marker and
+      // the inline fallback once the write completes.
+      Object.defineProperty(window, "__TAURI_INTERNALS__", {
+        configurable: true,
+        value: {
+          invoke: async () => null,
+        },
+      });
+      const retryDialog = openAt("geocoding");
+      fireEvent.change(retryDialog.querySelector("#geocoding-key") as HTMLInputElement, {
+        target: { value: "pk.keychain-ok" },
+      });
+      fireEvent.click(within(retryDialog).getByRole("button", { name: "Save settings" }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      assert.equal(useAppStore.getState().preferences.geocoding.apiKeys.mapbox, undefined);
+      assert.equal(
+        useProjectCredentialStore.getState().failedAccounts["project.geocoding.apiKey.mapbox"],
+        undefined,
+      );
+    } finally {
+      setProjectCredentialsWritable(false);
+      useProjectCredentialStore.setState({ values: {}, failedAccounts: {} });
+      useCredentialStorageStatus.setState({ error: null, lasting: false, failedAccounts: {} });
+      window.localStorage.clear();
+      delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("does not clear another project's inline override when a native keychain write resolves later", async () => {
+    let releaseKeychainWrite: (() => void) | null = null;
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      value: {
+        invoke: async (cmd: string) => {
+          if (cmd === "secure_store_set") {
+            await new Promise<void>((resolve) => {
+              releaseKeychainWrite = resolve;
+            });
+          }
+          return null;
+        },
+      },
+    });
+    setProjectCredentialsWritable(true);
+    useProjectCredentialStore.setState({ values: {}, failedAccounts: {} });
+    try {
+      renderSettings();
+      const dialog = openAt("geocoding");
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "mapbox" } });
+      fireEvent.change(dialog.querySelector("#geocoding-key") as HTMLInputElement, {
+        target: { value: "pk.shared-value" },
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+      // Switch to a different project (incrementing projectGeneration) that has
+      // its own inline override with the same value before the keychain write resolves.
+      useAppStore.setState((state) => ({
+        projectGeneration: state.projectGeneration + 1,
+        preferences: {
+          ...state.preferences,
+          geocoding: {
+            providerId: "mapbox",
+            apiKeys: { mapbox: "pk.shared-value" },
+          },
+        },
+      }));
+
+      releaseKeychainWrite?.();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      assert.equal(
+        useAppStore.getState().preferences.geocoding.apiKeys.mapbox,
+        "pk.shared-value",
+      );
     } finally {
       setProjectCredentialsWritable(false);
       useProjectCredentialStore.setState({ values: {}, failedAccounts: {} });

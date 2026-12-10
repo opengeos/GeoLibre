@@ -301,7 +301,10 @@ export async function rememberProjectCredentials(
     if (!useProjectCredentialStore.getState().browserWritable) {
       useProjectCredentialStore.setState((state) => {
         const failedAccounts = { ...state.failedAccounts };
-        for (const account of accounts) failedAccounts[account] = true;
+        for (const account of accounts) {
+          if (changes[account]) failedAccounts[account] = true;
+          else delete failedAccounts[account];
+        }
         return { failedAccounts };
       });
       return false;
@@ -380,10 +383,14 @@ export async function rememberProjectCredentials(
       });
       return false;
     }
+    const queuedAccounts = new Set(storable);
+    for (const account of Object.keys(useProjectCredentialStore.getState().failedAccounts)) {
+      if (hasPendingCredential(account)) queuedAccounts.add(account);
+    }
     await queueCredentialChanges(previous, storableChanges);
     useProjectCredentialStore.setState((state) => {
       const failedAccounts = { ...state.failedAccounts };
-      for (const account of storable) {
+      for (const account of queuedAccounts) {
         if (hasPendingCredential(account)) failedAccounts[account] = true;
         else delete failedAccounts[account];
       }

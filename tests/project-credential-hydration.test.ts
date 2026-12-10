@@ -101,6 +101,17 @@ describe("desktop project credentials", () => {
       useProjectCredentialStore.getState().failedAccounts["project.geocoding.apiKey.mapbox"],
       true,
     );
+
+    // A later write retries previously queued keychain failures (project.env.D)
+    // and clears their markers when they succeed, while keeping index-failure
+    // markers that never entered the queue.
+    assert.equal(await rememberProjectCredentials({ "project.env.RETRY_TRIGGER": "ok" }), true);
+    assert.equal(keychain.get("project.env.D"), "d");
+    assert.equal(useProjectCredentialStore.getState().failedAccounts["project.env.D"], undefined);
+    assert.equal(
+      useProjectCredentialStore.getState().failedAccounts["project.geocoding.apiKey.mapbox"],
+      true,
+    );
   });
 
   it("keeps a name the keychain rejects out of the index", async () => {
