@@ -1124,7 +1124,12 @@ describe("tiles singleflight request coalescing", () => {
   });
 
   it("switches POST to GET and drops body/content-type across 303/302 redirects", async () => {
-    const seen: { url: string; method?: string; body?: BodyInit | null; contentType?: string | null }[] = [];
+    const seen: {
+      url: string;
+      method?: string;
+      body?: BodyInit | null;
+      contentType?: string | null;
+    }[] = [];
     const mockFetch: typeof fetch = async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
       const headers = new Headers(init?.headers);

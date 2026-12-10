@@ -578,7 +578,11 @@ async function proxyTavily(request: Request, env: Env, origin: string | null): P
 
   if (upstream.status >= 300 && upstream.status < 400) {
     await upstream.body?.cancel().catch(() => undefined);
-    return jsonError("Search upstream returned an unexpected redirect", 502, responseHeaders(origin));
+    return jsonError(
+      "Search upstream returned an unexpected redirect",
+      502,
+      responseHeaders(origin),
+    );
   }
 
   const headers = responseHeaders(origin);
