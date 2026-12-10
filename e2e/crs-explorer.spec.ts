@@ -29,7 +29,9 @@ test("finds a system by place, shows its details and fills the field", async ({
   const registryRequests: string[] = [];
   page.on("response", async (response) => {
     if (!/crs-registry/.test(response.url())) return;
-    if ((await response.body()).length > 100_000) registryRequests.push(response.url());
+    // A redirect or a navigation mid-read has no body to measure.
+    const body = await response.body().catch(() => null);
+    if (body && body.length > 100_000) registryRequests.push(response.url());
   });
 
   await waitForMap(page);

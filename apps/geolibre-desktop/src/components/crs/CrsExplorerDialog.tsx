@@ -223,9 +223,14 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
     setDefinition(null);
     if (!selected || selected.authority !== "EPSG") return;
     let cancelled = false;
-    void resolveEpsgProjection(selected.code).then((projection) => {
-      if (!cancelled) setDefinition(projection?.definition ?? null);
-    });
+    // The tables load on demand, so a failed chunk leaves the sheet without a definition.
+    void resolveEpsgProjection(selected.code)
+      .then((projection) => {
+        if (!cancelled) setDefinition(projection?.definition ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setDefinition(null);
+      });
     return () => {
       cancelled = true;
     };

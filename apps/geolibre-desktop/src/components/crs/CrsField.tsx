@@ -152,7 +152,7 @@ export function CrsField(props: CrsFieldProps): ReactElement {
   const { id, value, onChange, title, valueFormat = "id", placeholder, disabled } = props;
   // A bare code cannot name another registry, so a `code` field takes EPSG only.
   const constraint: CrsFieldConstraint | undefined =
-    valueFormat === "code" ? { authorities: ["EPSG"], ...props.constraint } : props.constraint;
+    valueFormat === "code" ? { ...props.constraint, authorities: ["EPSG"] } : props.constraint;
   const { t } = useTranslation();
   // Not subscribed on purpose: the field must not load the registry itself, so a name for a code
   // outside the built-in list appears on the next render after the explorer has loaded it.
