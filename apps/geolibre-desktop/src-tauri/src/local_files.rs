@@ -416,68 +416,239 @@ fn is_import_project_path(path: &Path) -> bool {
         })
 }
 
-fn unescape_project_reference(raw: &str) -> String {
-    raw.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("\\\\", "\\")
-        .replace("\\/", "/")
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProjectTextFormat {
+    QgisXml,
+    ArcgisJson,
 }
 
-/// Check whether `text` (XML or JSON from an imported project file) contains a
-/// path reference whose canonical form equals `canonical_raster`.
-fn project_text_references_raster(text: &str, project_dir: &Path, canonical_raster: &Path) -> bool {
-    let Some(file_name) = canonical_raster.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    let lower_text = text.to_ascii_lowercase();
-    let lower_name = file_name.to_ascii_lowercase();
-    if !lower_text.contains(&lower_name) {
-        return false;
-    }
-
-    // Extract candidate substrings delimited by XML tags, quotes, or newlines
-    // that mention the target filename and end with `.tif`/`.tiff`.
-    for segment in text.split(['<', '>', '"', '\'', '\r', '\n', '|']) {
-        let trimmed = segment.trim();
-        if trimmed.is_empty() || trimmed.len() > 4096 {
+/// Unescape XML character references (named and numeric `&#...;` / `&#x...;`).
+fn unescape_xml_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        let Some(semi) = after.find(';') else {
+            out.push('&');
+            rest = after;
             continue;
-        }
-        let unescaped = unescape_project_reference(trimmed);
-        // Handle `source=...` or `file://...` forms inside attribute/CDATA text.
-        let candidate_raw = unescaped
-            .strip_prefix("file:///")
-            .map(|rest| {
-                #[cfg(windows)]
-                {
-                    rest.to_string()
-                }
-                #[cfg(not(windows))]
-                {
-                    format!("/{rest}")
-                }
-            })
-            .or_else(|| unescaped.strip_prefix("file://").map(str::to_string))
-            .unwrap_or(unescaped);
-        let decoded = crate::http_client::percent_decode_lossy(&candidate_raw);
-        let lower = decoded.to_ascii_lowercase();
-        if !(lower.ends_with(".tif") || lower.ends_with(".tiff")) {
-            continue;
-        }
-        let candidate_path = if Path::new(&decoded).is_absolute() {
-            PathBuf::from(&decoded)
-        } else {
-            project_dir.join(&decoded)
         };
-        if let Ok(resolved) = fs::canonicalize(&candidate_path) {
-            if resolved == canonical_raster {
-                return true;
+        let entity = &after[..semi];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                u32::from_str_radix(&entity[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+            }
+            _ if entity.starts_with('#') => {
+                entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+            }
+            _ => None,
+        };
+        if let Some(ch) = decoded {
+            out.push(ch);
+            rest = &after[semi + 1..];
+        } else {
+            out.push('&');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Extract `<datasource>...</datasource>` element bodies from a QGIS `.qgs` XML
+/// document, ignoring comments, titles, abstracts, and other non-datasource text.
+fn extract_qgis_datasource_values(xml: &str) -> Vec<String> {
+    let mut results = Vec::new();
+    let lower = xml.to_ascii_lowercase();
+    let mut cursor = 0usize;
+    while cursor < lower.len() {
+        // Skip XML comments so commented-out `<datasource>` tags cannot grant access.
+        if let Some(comment_rel) = lower[cursor..].find("<!--") {
+            let open_rel = lower[cursor..].find("<datasource");
+            if open_rel.is_none_or(|o| comment_rel < o) {
+                let comment_start = cursor + comment_rel + 4;
+                if let Some(end_rel) = lower[comment_start..].find("-->") {
+                    cursor = comment_start + end_rel + 3;
+                    continue;
+                }
+                break;
+            }
+        }
+        let Some(open_rel) = lower[cursor..].find("<datasource") else {
+            break;
+        };
+        let tag_start = cursor + open_rel;
+        let after_name = tag_start + "<datasource".len();
+        let next_byte = lower.as_bytes().get(after_name).copied();
+        if !matches!(next_byte, Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')) {
+            cursor = after_name;
+            continue;
+        }
+        let Some(gt_rel) = lower[after_name..].find('>') else {
+            break;
+        };
+        let content_start = after_name + gt_rel + 1;
+        // Self-closing `<datasource .../>` carries no path.
+        if xml[after_name..content_start - 1].trim_end().ends_with('/') {
+            cursor = content_start;
+            continue;
+        }
+        let Some(close_rel) = lower[content_start..].find("</datasource>") else {
+            break;
+        };
+        let raw_inner = xml[content_start..content_start + close_rel].trim();
+        let inner = if let Some(cdata) = raw_inner
+            .strip_prefix("<![CDATA[")
+            .and_then(|s| s.strip_suffix("]]>"))
+        {
+            cdata.trim().to_string()
+        } else {
+            unescape_xml_text(raw_inner)
+        };
+        if !inner.is_empty() && inner.len() <= 4096 {
+            // Strip QGIS provider sub-layer options (`path.tif|option=...`).
+            let before_pipe = inner.split('|').next().unwrap_or(&inner).trim();
+            if !before_pipe.is_empty() {
+                results.push(before_pipe.to_string());
+            }
+        }
+        cursor = content_start + close_rel + "</datasource>".len();
+    }
+    results
+}
+
+fn parse_arcgis_workspace_path(connection_string: &str) -> Option<String> {
+    let trimmed = connection_string.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    for part in trimmed.split(';') {
+        let part = part.trim();
+        if let Some((key, value)) = part.split_once('=') {
+            if key.trim().eq_ignore_ascii_case("DATABASE") {
+                let unquoted = value.trim().trim_matches('"');
+                if !unquoted.is_empty() {
+                    return Some(unquoted.to_string());
+                }
             }
         }
     }
-    false
+    if !trimmed.contains('=') {
+        return Some(trimmed.trim_matches('"').to_string());
+    }
+    None
+}
+
+/// Extract raster path candidates exclusively from `dataConnection` objects in
+/// ArcGIS Pro CIM JSON (`.mapx` / `.lyrx` / `.json`), ignoring prose fields.
+fn collect_arcgis_datasource_values(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::Object(conn)) = map.get("dataConnection") {
+                let workspace = conn
+                    .get("workspaceConnectionString")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(parse_arcgis_workspace_path);
+                let dataset = conn
+                    .get("dataset")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let (Some(ws), Some(ds)) = (workspace.as_deref(), dataset) {
+                    let joined = Path::new(ws).join(ds);
+                    out.push(joined.to_string_lossy().into_owned());
+                } else if let Some(ds) = dataset {
+                    out.push(ds.to_string());
+                }
+                for key in ["path", "url", "uri"] {
+                    if let Some(s) = conn.get(key).and_then(serde_json::Value::as_str) {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() && trimmed.len() <= 4096 {
+                            out.push(trimmed.to_string());
+                        }
+                    }
+                }
+            }
+            for child in map.values() {
+                collect_arcgis_datasource_values(child, out);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_arcgis_datasource_values(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn candidate_resolves_to_raster(
+    candidate: &str,
+    project_dir: &Path,
+    canonical_raster: &Path,
+) -> bool {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() || trimmed.len() > 4096 {
+        return false;
+    }
+    let candidate_raw = trimmed
+        .strip_prefix("file:///")
+        .map(|rest| {
+            #[cfg(windows)]
+            {
+                rest.to_string()
+            }
+            #[cfg(not(windows))]
+            {
+                format!("/{rest}")
+            }
+        })
+        .or_else(|| trimmed.strip_prefix("file://").map(str::to_string))
+        .unwrap_or_else(|| trimmed.to_string());
+    let decoded = crate::http_client::percent_decode_lossy(&candidate_raw);
+    let lower = decoded.to_ascii_lowercase();
+    if !(lower.ends_with(".tif") || lower.ends_with(".tiff")) {
+        return false;
+    }
+    let candidate_path = if Path::new(&decoded).is_absolute() {
+        PathBuf::from(&decoded)
+    } else {
+        project_dir.join(&decoded)
+    };
+    fs::canonicalize(&candidate_path).is_ok_and(|resolved| resolved == canonical_raster)
+}
+
+/// Check whether `text` (QGIS XML or ArcGIS Pro CIM JSON from an imported
+/// project file) contains a datasource entry whose canonical form equals
+/// `canonical_raster`.
+fn project_text_references_raster(
+    text: &str,
+    format: ProjectTextFormat,
+    project_dir: &Path,
+    canonical_raster: &Path,
+) -> bool {
+    let candidates = match format {
+        ProjectTextFormat::QgisXml => extract_qgis_datasource_values(text),
+        ProjectTextFormat::ArcgisJson => {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+                return false;
+            };
+            let mut vals = Vec::new();
+            collect_arcgis_datasource_values(&value, &mut vals);
+            vals
+        }
+    };
+    candidates
+        .iter()
+        .any(|candidate| candidate_resolves_to_raster(candidate, project_dir, canonical_raster))
 }
 
 fn project_file_references_raster(
@@ -491,13 +662,18 @@ fn project_file_references_raster(
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     if matches!(ext.as_str(), "qgs" | "mapx") {
+        let format = if ext == "qgs" {
+            ProjectTextFormat::QgisXml
+        } else {
+            ProjectTextFormat::ArcgisJson
+        };
         let Ok(bytes) =
             fs_util::read_file_bounded(canonical_project, MAX_IMPORT_PROJECT_INSPECT_BYTES)
         else {
             return false;
         };
         let text = String::from_utf8_lossy(&bytes);
-        return project_text_references_raster(&text, project_dir, canonical_raster);
+        return project_text_references_raster(&text, format, project_dir, canonical_raster);
     }
     if matches!(ext.as_str(), "qgz" | "aprx") {
         use std::io::Read;
@@ -523,21 +699,26 @@ fn project_file_references_raster(
                 continue;
             };
             let name_lower = entry_name.to_ascii_lowercase();
-            if !(name_lower.ends_with(".qgs")
-                || name_lower.ends_with(".xml")
-                || name_lower.ends_with(".json")
+            let format = if name_lower.ends_with(".qgs") || name_lower.ends_with(".xml") {
+                ProjectTextFormat::QgisXml
+            } else if name_lower.ends_with(".json")
                 || name_lower.ends_with(".mapx")
-                || name_lower.ends_with(".lyrx"))
+                || name_lower.ends_with(".lyrx")
             {
+                ProjectTextFormat::ArcgisJson
+            } else {
                 continue;
-            }
+            };
             let mut buf = Vec::new();
-            if entry.take(remaining).read_to_end(&mut buf).is_err() {
+            let read_result = entry.take(remaining).read_to_end(&mut buf);
+            // Always debit bytes read from the inspection budget, even if the
+            // entry failed partway through decompression.
+            remaining = remaining.saturating_sub(buf.len() as u64);
+            if read_result.is_err() {
                 continue;
             }
-            remaining = remaining.saturating_sub(buf.len() as u64);
             let text = String::from_utf8_lossy(&buf);
-            if project_text_references_raster(&text, project_dir, canonical_raster) {
+            if project_text_references_raster(&text, format, project_dir, canonical_raster) {
                 return true;
             }
         }
@@ -600,21 +781,19 @@ pub(crate) fn allow_raster_asset(
             "Refusing to expose \"{path}\": not an absolute GeoTIFF path"
         ));
     }
-    let canonical = fs::canonicalize(&path)
-        .map_err(|error| format!("Could not authorize local raster: {error}"))?;
-    let resolved = canonical
-        .to_str()
-        .ok_or_else(|| format!("Refusing to expose \"{path}\": resolved path is not valid UTF-8"))?
-        .to_ascii_lowercase();
-    if is_unc_resolved_path(&resolved) {
-        return Err(format!(
-            "Refusing to expose \"{path}\": resolves to a network path"
-        ));
-    }
-    if !(resolved.ends_with(".tif") || resolved.ends_with(".tiff")) || !canonical.is_file() {
-        return Err(format!(
-            "Refusing to expose \"{path}\": resolves to a non-GeoTIFF file"
-        ));
+    // Use one uniform error message across canonicalization, type, and scope
+    // checks so probing arbitrary out-of-scope paths never acts as a
+    // file-existence oracle.
+    let denied = || {
+        format!("Refusing to expose \"{path}\": path is not authorized or could not be resolved")
+    };
+    let canonical = fs::canonicalize(&path).map_err(|_| denied())?;
+    let resolved = canonical.to_str().ok_or_else(denied)?.to_ascii_lowercase();
+    if is_unc_resolved_path(&resolved)
+        || !(resolved.ends_with(".tif") || resolved.ends_with(".tiff"))
+        || !canonical.is_file()
+    {
+        return Err(denied());
     }
     let scope = app.fs_scope();
     let authorized_direct = scope.is_allowed(&canonical);
@@ -623,9 +802,7 @@ pub(crate) fn allow_raster_asset(
             raster_authorized_by_import_project(&canonical, project_path, |p| scope.is_allowed(p))
         });
     if !authorized_direct && !authorized_by_project {
-        return Err(format!(
-            "Refusing to expose \"{path}\": neither the file nor its imported project authorizes access"
-        ));
+        return Err(denied());
     }
     let allowed_path = PathBuf::from(
         canonical_local_path_string(&canonical)
@@ -671,10 +848,145 @@ fn hidden_drop_paths(
         .collect()
 }
 
-/// Return the subset of `paths` not currently authorized in either Tauri's
-/// filesystem scope or asset-protocol scope. Checks only scope rules without
-/// touching the filesystem so out-of-scope calls never act as a file-existence
-/// oracle.
+/// Lexically normalize a path string for zero-I/O scope matching: converts
+/// backslashes to `/`, strips Windows verbatim `//?/` prefix, collapses
+/// duplicate `/` and `.` segments, and lowercases on Windows.
+fn normalize_lexical_scope_path(path: &str) -> String {
+    let mut normalized = path.trim().replace('\\', "/");
+    if let Some(rest) = normalized.strip_prefix("//?/") {
+        normalized = rest.to_string();
+    }
+    let leading_slash = normalized.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for segment in normalized.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        parts.push(segment);
+    }
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut joined = if leading_slash {
+        format!("/{}", parts.join("/"))
+    } else {
+        parts.join("/")
+    };
+    #[cfg(windows)]
+    {
+        joined.make_ascii_lowercase();
+    }
+    joined
+}
+
+/// Unescape Tauri's glob-escaped literal pattern tokens (`[*]`, `[?]`, `[[]`, `[]]`).
+fn unescape_tauri_scope_glob(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '[' {
+            let mut look = chars.clone();
+            if let (Some(inner), Some(']')) = (look.next(), look.next()) {
+                if matches!(inner, '*' | '?' | '[' | ']') {
+                    out.push(inner);
+                    chars.next();
+                    chars.next();
+                    continue;
+                }
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Match a lexically normalized target path against one Tauri `Scope` pattern
+/// string without touching the filesystem. Enforces `require_literal_separator`
+/// (`/*` matches only direct children, `/**` matches nested descendants) and
+/// Unix hidden-dotfile semantics (`require_literal_leading_dot` on Unix).
+fn lexical_scope_pattern_matches(pattern_raw: &str, target_norm: &str) -> bool {
+    let pattern_norm = normalize_lexical_scope_path(pattern_raw);
+    if pattern_norm.is_empty() || target_norm.is_empty() {
+        return false;
+    }
+    if let Some(base) = pattern_norm.strip_suffix("/**") {
+        let base_literal = unescape_tauri_scope_glob(if base.is_empty() { "/" } else { base });
+        let rel = if base_literal == "/" {
+            target_norm.strip_prefix('/')
+        } else {
+            target_norm
+                .strip_prefix(&base_literal)
+                .and_then(|rest| rest.strip_prefix('/'))
+        };
+        let Some(rel) = rel else {
+            return false;
+        };
+        if rel.is_empty() {
+            return false;
+        }
+        #[cfg(unix)]
+        if rel.split('/').any(|seg| seg.starts_with('.')) {
+            return false;
+        }
+        return true;
+    }
+    if let Some(base) = pattern_norm.strip_suffix("/*") {
+        let base_literal = unescape_tauri_scope_glob(if base.is_empty() { "/" } else { base });
+        let rel = if base_literal == "/" {
+            target_norm.strip_prefix('/')
+        } else {
+            target_norm
+                .strip_prefix(&base_literal)
+                .and_then(|rest| rest.strip_prefix('/'))
+        };
+        let Some(rel) = rel else {
+            return false;
+        };
+        if rel.is_empty() || rel.contains('/') {
+            return false;
+        }
+        #[cfg(unix)]
+        if rel.starts_with('.') {
+            return false;
+        }
+        return true;
+    }
+    unescape_tauri_scope_glob(&pattern_norm) == target_norm
+}
+
+fn scope_allows_lexical(scope: &tauri::fs::Scope, path: &Path) -> bool {
+    let target_norm = normalize_lexical_scope_path(&path.to_string_lossy());
+    if target_norm.is_empty() {
+        return false;
+    }
+    let forbidden = scope.forbidden_patterns();
+    if forbidden
+        .iter()
+        .any(|pat| lexical_scope_pattern_matches(pat.as_str(), &target_norm))
+    {
+        return false;
+    }
+    let allowed = scope.allowed_patterns();
+    allowed
+        .iter()
+        .any(|pat| lexical_scope_pattern_matches(pat.as_str(), &target_norm))
+}
+
+/// Local archive extensions served via `local_media_protocol` (which accepts
+/// either `fs_scope` or `asset_protocol_scope`). GeoTIFFs and vector files read
+/// via `allow_raster_asset` / `readFile` require `fs_scope` directly.
+fn path_accepts_asset_scope_fallback(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".mbtiles")
+        || lower.ends_with(".pmtiles")
+        || lower.ends_with(".las")
+        || lower.ends_with(".laz")
+        || lower.ends_with(".parquet")
+        || lower.ends_with(".geoparquet")
+}
+
+/// Return the subset of `paths` not currently authorized in Tauri's scopes.
+/// GeoTIFFs and local vector files require `fs_scope` (because `allow_raster_asset`
+/// and `readFile` check `fs_scope`), while local-media archives accept either
+/// `fs_scope` or `asset_protocol_scope`.
 fn unauthorized_local_paths(
     paths: Vec<String>,
     is_fs_allowed: impl Fn(&Path) -> bool,
@@ -692,7 +1004,12 @@ fn unauthorized_local_paths(
             continue;
         }
         let path = Path::new(trimmed);
-        if !is_fs_allowed(path) && !is_asset_allowed(path) {
+        let allowed = if path_accepts_asset_scope_fallback(trimmed) {
+            is_fs_allowed(path) || is_asset_allowed(path)
+        } else {
+            is_fs_allowed(path)
+        };
+        if !allowed {
             unauthorized.push(trimmed.to_string());
         }
     }
@@ -700,8 +1017,9 @@ fn unauthorized_local_paths(
 }
 
 /// Return any local paths referenced by a saved project that are not currently
-/// granted in the persisted Tauri filesystem or asset-protocol scopes, without
-/// probing disk existence for out-of-scope paths.
+/// granted in the persisted Tauri scopes, using lexical pattern matching with
+/// zero filesystem probing so out-of-scope calls never act as a file-existence
+/// oracle.
 #[tauri::command]
 pub(crate) fn check_local_paths_authorized(
     app: tauri::AppHandle,
@@ -711,8 +1029,8 @@ pub(crate) fn check_local_paths_authorized(
     let asset_scope = app.asset_protocol_scope();
     unauthorized_local_paths(
         paths,
-        |path| fs_scope.is_allowed(path),
-        |path| asset_scope.is_allowed(path),
+        |path| scope_allows_lexical(&fs_scope, path),
+        |path| scope_allows_lexical(&asset_scope, path),
     )
 }
 
@@ -1226,11 +1544,13 @@ mod tests {
 
         let sibling_tif = project_dir.join("sibling.tif");
         let referenced_sub_tif = project_dir.join("layers").join("referenced_sub.tif");
+        let ampersand_sub_tif = project_dir.join("layers").join("A&B.tif");
         let unreferenced_sub_tif = project_dir.join("layers").join("unreferenced_sub.tif");
         let referenced_tif = external_dir.join("referenced.tif");
         let unrelated_tif = unrelated_dir.join("secret.tif");
         fs::write(&sibling_tif, b"II*\0").unwrap();
         fs::write(&referenced_sub_tif, b"II*\0").unwrap();
+        fs::write(&ampersand_sub_tif, b"II*\0").unwrap();
         fs::write(&unreferenced_sub_tif, b"II*\0").unwrap();
         fs::write(&referenced_tif, b"II*\0").unwrap();
         fs::write(&unrelated_tif, b"II*\0").unwrap();
@@ -1238,18 +1558,20 @@ mod tests {
         let qgs = project_dir.join("map.qgs");
         fs::write(
             &qgs,
-            "<qgis><maplayer><datasource>../external/referenced.tif</datasource></maplayer><maplayer><datasource>layers/referenced_sub.tif</datasource></maplayer></qgis>",
+            "<qgis><abstract>../unrelated/secret.tif</abstract><!-- <datasource>../unrelated/secret.tif</datasource> --><maplayer><datasource>../external/referenced.tif</datasource></maplayer><maplayer><datasource>layers/referenced_sub.tif</datasource></maplayer><maplayer><datasource>layers/A&amp;B.tif</datasource></maplayer></qgis>",
         )
         .unwrap();
 
         let canonical_sibling = fs::canonicalize(&sibling_tif).unwrap();
         let canonical_ref_sub = fs::canonicalize(&referenced_sub_tif).unwrap();
+        let canonical_amp_sub = fs::canonicalize(&ampersand_sub_tif).unwrap();
         let canonical_unref_sub = fs::canonicalize(&unreferenced_sub_tif).unwrap();
         let canonical_ref = fs::canonicalize(&referenced_tif).unwrap();
         let canonical_unrelated = fs::canonicalize(&unrelated_tif).unwrap();
         let qgs_str = qgs.to_string_lossy().into_owned();
 
-        // Authorized project grants direct sibling and explicitly referenced rasters.
+        // Authorized project grants direct sibling and explicitly referenced rasters
+        // (including XML-escaped filenames such as `A&amp;B.tif`).
         assert!(super::raster_authorized_by_import_project(
             &canonical_sibling,
             &qgs_str,
@@ -1257,6 +1579,11 @@ mod tests {
         ));
         assert!(super::raster_authorized_by_import_project(
             &canonical_ref_sub,
+            &qgs_str,
+            |_| true
+        ));
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_amp_sub,
             &qgs_str,
             |_| true
         ));
@@ -1271,10 +1598,28 @@ mod tests {
             &qgs_str,
             |_| true
         ));
-        // Unrelated raster elsewhere on disk is refused even when project is allowed.
+        // A path mentioned only in <abstract> or XML comments is NOT authorized.
         assert!(!super::raster_authorized_by_import_project(
             &canonical_unrelated,
             &qgs_str,
+            |_| true
+        ));
+        // ArcGIS `.mapx` JSON checks `dataConnection` fields only, ignoring prose.
+        let mapx = project_dir.join("scene.mapx");
+        fs::write(
+            &mapx,
+            r#"{"description":"../unrelated/secret.tif","layerDefinitions":[{"dataConnection":{"workspaceConnectionString":"DATABASE=../external","dataset":"referenced.tif"}}]}"#,
+        )
+        .unwrap();
+        let mapx_str = mapx.to_string_lossy().into_owned();
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_ref,
+            &mapx_str,
+            |_| true
+        ));
+        assert!(!super::raster_authorized_by_import_project(
+            &canonical_unrelated,
+            &mapx_str,
             |_| true
         ));
         // Unauthorized project grants nothing.
@@ -1313,9 +1658,10 @@ mod tests {
     }
 
     #[test]
-    fn check_local_paths_authorized_deduplicates_and_checks_both_scopes() {
+    fn check_local_paths_authorized_deduplicates_and_enforces_fs_scope_for_rasters() {
         let paths = vec![
             "/allowed/fs/tiles.mbtiles".to_string(),
+            "/allowed/asset/archive.pmtiles".to_string(),
             "/allowed/asset/ortho.tif".to_string(),
             "/ungranted/nonexistent/archive.pmtiles".to_string(),
             "/ungranted/nonexistent/archive.pmtiles".to_string(),
@@ -1325,14 +1671,38 @@ mod tests {
         let missing = super::unauthorized_local_paths(
             paths,
             |p| p == std::path::Path::new("/allowed/fs/tiles.mbtiles"),
-            |p| p == std::path::Path::new("/allowed/asset/ortho.tif"),
+            |p| {
+                p == std::path::Path::new("/allowed/asset/archive.pmtiles")
+                    || p == std::path::Path::new("/allowed/asset/ortho.tif")
+            },
         );
+        // GeoTIFFs require fs_scope (so asset-only `/allowed/asset/ortho.tif` is
+        // still reported unauthorized), while `.pmtiles` accepts asset_scope.
         assert_eq!(
             missing,
             vec![
+                "/allowed/asset/ortho.tif".to_string(),
                 "/ungranted/nonexistent/archive.pmtiles".to_string(),
                 "relative/path.geojson".to_string(),
             ]
         );
+
+        // Lexical matcher respects literal separator (`/*` vs `/**`) without I/O.
+        assert!(super::lexical_scope_pattern_matches(
+            "/data/*",
+            "/data/dem.tif"
+        ));
+        assert!(!super::lexical_scope_pattern_matches(
+            "/data/*",
+            "/data/sub/dem.tif"
+        ));
+        assert!(super::lexical_scope_pattern_matches(
+            "/data/**",
+            "/data/sub/dem.tif"
+        ));
+        assert!(super::lexical_scope_pattern_matches(
+            "/data/[[]v1[]]/**",
+            "/data/[v1]/sub/dem.tif"
+        ));
     }
 }

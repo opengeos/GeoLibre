@@ -872,10 +872,19 @@ export function readRasterWindow(
  *
  * @param app - The GeoLibre app API.
  */
-export function restoreRasterLayers(app: GeoLibreAppAPI): void {
+export function restoreRasterLayers(
+  app: GeoLibreAppAPI,
+  options?: {
+    /** Local raster paths awaiting user folder re-authorization; keep those layers in the store. */
+    skipPaths?: ReadonlySet<string>;
+  },
+): void {
+  const skipPaths = options?.skipPaths;
   if (drawsCogNatively(app)) {
     void import("./native-raster-import")
-      .then(({ restoreNativeRasterFiles }) => restoreNativeRasterFiles(localRasterFileReader))
+      .then(({ restoreNativeRasterFiles }) =>
+        restoreNativeRasterFiles(localRasterFileReader, skipPaths),
+      )
       .then(reportUnrestorableRasters)
       .catch(console.error);
     return;
@@ -893,7 +902,7 @@ export function restoreRasterLayers(app: GeoLibreAppAPI): void {
     // the replay stays synchronous. An await inside it would end the window
     // early, and the next control event would then prune the not-yet-replayed
     // layers out of the store.
-    const localFiles = await readLocalRasterFiles(control);
+    const localFiles = await readLocalRasterFiles(control, skipPaths);
     const remoteSources = new Map(
       await Promise.all(
         useAppStore
@@ -989,6 +998,12 @@ export function restoreRasterLayers(app: GeoLibreAppAPI): void {
         // control re-derives its own blob URL from the File, as on a fresh add.
         const source = url ?? localFiles.get(layer.id);
         if (!source) {
+          const localPath = layer.metadata.localFilePath;
+          if (skipPaths && typeof localPath === "string" && skipPaths.has(localPath)) {
+            // Keep unauthorized local rasters in the store until the user
+            // grants folder access via the re-authorization toast.
+            continue;
+          }
           // The host turns these into an in-app notice after the replay.
           unrestorable.push(layer.name);
           console.info(
@@ -1080,7 +1095,10 @@ export function restoreRasterLayers(app: GeoLibreAppAPI): void {
  * @param control - The mounted raster control.
  * @returns The re-read files, by store layer id.
  */
-async function readLocalRasterFiles(control: RasterControl): Promise<Map<string, File | string>> {
+async function readLocalRasterFiles(
+  control: RasterControl,
+  skipPaths?: ReadonlySet<string>,
+): Promise<Map<string, File | string>> {
   const files = new Map<string, File | string>();
   const reader = localRasterFileReader;
 
@@ -1102,6 +1120,7 @@ async function readLocalRasterFiles(control: RasterControl): Promise<Map<string,
     }
     const path = layer.metadata.localFilePath;
     if (!reader || typeof path !== "string" || !path) continue;
+    if (skipPaths?.has(path)) continue;
 
     try {
       files.set(layer.id, await reader(path));

@@ -70,6 +70,13 @@ fn validate_postgres_config_hosts_literals(
     let ports = config.get_ports();
     let mut hostnames = Vec::new();
     for (idx, host) in hosts.iter().enumerate() {
+        // When `hostaddr` is explicitly supplied for this target index,
+        // `tokio_postgres` dials `hostaddr[idx]` directly and retains `host[idx]`
+        // only for TLS hostname verification. `hostaddr[idx]` was already
+        // checked above, so skip DNS lookup for the paired hostname.
+        if hostaddrs.get(idx).is_some() {
+            continue;
+        }
         match host {
             Host::Tcp(name) => {
                 let trimmed = name.trim();
@@ -159,6 +166,26 @@ pub(crate) fn validate_postgres_config_hosts(
     Ok(())
 }
 
+/// Returns `Some(scheme)` only when `input` begins with an RFC 3986 URI scheme
+/// (`ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) "://"`), so keyword-value
+/// connection strings containing `://` inside a parameter value (such as a
+/// password) are never misclassified as URIs or echoed in error messages.
+fn leading_uri_scheme(input: &str) -> Option<&str> {
+    let (prefix, _) = input.split_once("://")?;
+    let first = prefix.as_bytes().first()?;
+    if !first.is_ascii_alphabetic() {
+        return None;
+    }
+    if prefix
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        Some(prefix)
+    } else {
+        None
+    }
+}
+
 /// Validate a PostgreSQL connection string for Martin or PostGIS tile serving:
 /// requires a `postgres://` or `postgresql://` scheme when given a URI, parses
 /// it into a `tokio_postgres::Config`, and enforces [`validate_postgres_config_hosts`].
@@ -171,11 +198,12 @@ pub(crate) fn validate_postgres_connection_string(
     if trimmed.is_empty() {
         return Err("PostgreSQL connection string must not be empty.".to_string());
     }
-    if let Some((scheme, _)) = trimmed.split_once("://") {
+    if let Some(scheme) = leading_uri_scheme(trimmed) {
         if !scheme.eq_ignore_ascii_case("postgres") && !scheme.eq_ignore_ascii_case("postgresql") {
-            return Err(format!(
-                "Unsupported PostgreSQL connection scheme \"{scheme}\"; expected postgres:// or postgresql://."
-            ));
+            return Err(
+                "Unsupported PostgreSQL connection scheme; expected postgres:// or postgresql://."
+                    .to_string(),
+            );
         }
     }
     let tls = TlsRequirement::from_connection_string(trimmed)?;
@@ -1783,10 +1811,38 @@ mod tests {
                 .is_ok()
         );
 
-        // Non-postgres schemes are rejected.
+        // Non-postgres URI schemes are rejected with a fixed error message that
+        // never echoes input text (preventing credential leakage).
         let scheme_err =
-            super::validate_postgres_connection_string("http://127.0.0.1/gis", false).unwrap_err();
-        assert!(scheme_err.contains("Unsupported PostgreSQL connection scheme"));
+            super::validate_postgres_connection_string("http://user:secret@127.0.0.1/gis", false)
+                .unwrap_err();
+        assert_eq!(
+            scheme_err,
+            "Unsupported PostgreSQL connection scheme; expected postgres:// or postgresql://."
+        );
+        assert!(!scheme_err.contains("secret"));
+
+        // Keyword-value connection strings with `://` inside a parameter value
+        // (such as a password) must not be misclassified as a URI scheme.
+        assert!(super::validate_postgres_connection_string(
+            "host=127.0.0.1 user=geo password=foo://bar dbname=gis",
+            false
+        )
+        .is_ok());
+
+        // When `hostaddr` is paired with `host`, `tokio-postgres` dials `hostaddr`
+        // directly and uses `host` only for TLS verification; skip DNS lookup on
+        // the paired hostname so a permitted `hostaddr` succeeds.
+        let paired_cfg = tokio_postgres::Config::from_str(
+            "host=tls-sni-only.invalid hostaddr=203.0.113.10 dbname=gis",
+        )
+        .unwrap();
+        let pending_dns = super::validate_postgres_config_hosts_literals(&paired_cfg, false)
+            .expect("permitted hostaddr should validate");
+        assert!(
+            pending_dns.is_empty(),
+            "paired hostname must not be queued for DNS lookup"
+        );
 
         // Link-local / cloud metadata IPs are blocked (both host and hostaddr).
         for blocked in [

@@ -176,7 +176,14 @@ fn start_jupyter_server_blocking(
     // spawn with `--ServerApp.port_retries=0`, a new server would fail to bind
     // and exit 1 ("exited before it was ready") while the orphan lingers. Clear
     // any stale listener and wait for the port to free before spawning.
-    let _ = terminate_jupyter_listeners_on_port(JUPYTER_PORT, &runtime_dir);
+    let expected_config_path = sidecar_project_dir(&app)
+        .ok()
+        .map(|dir| dir.join("jupyter_server_config.py"));
+    let _ = terminate_jupyter_listeners_on_port(
+        JUPYTER_PORT,
+        &runtime_dir,
+        expected_config_path.as_deref(),
+    );
     // Best-effort here: if the port never frees, the spawn below fails with
     // Jupyter's own bind error, which is already reported to the user.
     let _ = wait_for_port_free(JUPYTER_PORT);
@@ -372,7 +379,14 @@ fn stop_jupyter_server_blocking(app: tauri::AppHandle) -> Result<(), String> {
         {
             match app_runtime_dir(&app) {
                 Ok(runtime_dir) => {
-                    let _ = terminate_jupyter_listeners_on_port(JUPYTER_PORT, &runtime_dir);
+                    let expected_config_path = sidecar_project_dir(&app)
+                        .ok()
+                        .map(|dir| dir.join("jupyter_server_config.py"));
+                    let _ = terminate_jupyter_listeners_on_port(
+                        JUPYTER_PORT,
+                        &runtime_dir,
+                        expected_config_path.as_deref(),
+                    );
                 }
                 Err(error) => {
                     eprintln!("Jupyter: skipping the port {JUPYTER_PORT} backstop ({error}).")

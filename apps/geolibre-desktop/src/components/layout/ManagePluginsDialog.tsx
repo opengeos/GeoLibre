@@ -146,6 +146,7 @@ export function ManagePluginsDialog({
   const [actionError, setActionError] = useState<(PolicyErrorState & { id: string }) | null>(null);
   const [newDirectory, setNewDirectory] = useState("");
   const [newManifestUrl, setNewManifestUrl] = useState("");
+  const [directoryError, setDirectoryError] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
   const [installError, setInstallError] = useState<PolicyErrorState | null>(null);
@@ -361,7 +362,7 @@ export function ManagePluginsDialog({
             path: trimmed,
           });
         } catch (error: unknown) {
-          setSettingsError(error instanceof Error ? error.message : String(error));
+          setDirectoryError(error instanceof Error ? error.message : String(error));
           return;
         }
       }
@@ -373,7 +374,7 @@ export function ManagePluginsDialog({
         ]),
       });
       setNewDirectory("");
-      setSettingsError(null);
+      setDirectoryError(null);
     },
     [setDesktopSettings],
   );
@@ -397,7 +398,7 @@ export function ManagePluginsDialog({
       const path = await pickLocalPathWithFallback({ directory: true });
       if (path) await addDirectory(path);
     } catch (error) {
-      setSettingsError(
+      setDirectoryError(
         error instanceof Error ? error.message : t("managePlugins.errorDirectoryPicker"),
       );
     }
@@ -622,6 +623,7 @@ export function ManagePluginsDialog({
                 manifestUrls={desktopSettings.pluginManifestUrls}
                 newDirectory={newDirectory}
                 newManifestUrl={newManifestUrl}
+                directoryError={directoryError}
                 error={settingsError}
                 installing={installing}
                 installError={installError}
@@ -630,7 +632,10 @@ export function ManagePluginsDialog({
                 onInstallFromFile={() => void installFromFile()}
                 onReloadFromFile={(id) => void reloadArchivePlugin(id)}
                 onUninstallFromFile={(id) => void removeWebPlugin(id)}
-                onNewDirectoryChange={setNewDirectory}
+                onNewDirectoryChange={(value) => {
+                  setNewDirectory(value);
+                  setDirectoryError(null);
+                }}
                 onNewManifestUrlChange={(value) => {
                   setNewManifestUrl(value);
                   setSettingsError(null);
@@ -906,6 +911,7 @@ interface SettingsTabProps {
   manifestUrls: string[];
   newDirectory: string;
   newManifestUrl: string;
+  directoryError: string | null;
   error: string | null;
   installing: boolean;
   installError: PolicyErrorState | null;
@@ -929,6 +935,7 @@ function SettingsTab({
   manifestUrls,
   newDirectory,
   newManifestUrl,
+  directoryError,
   error,
   installing,
   installError,
@@ -1093,6 +1100,7 @@ function SettingsTab({
               </Button>
             </div>
           ) : null}
+          {directoryError ? <p className="text-xs text-destructive">{directoryError}</p> : null}
           {directories.length === 0 ? (
             <div className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
               {t("managePlugins.noDirectories")}

@@ -373,23 +373,93 @@ fn parse_unsatisfied_content_range_total(value: &str) -> Option<u64> {
     total_part.trim().parse::<u64>().ok()
 }
 
-/// Select an `If-Range` validator from response headers: prefers a strong ETag
-/// (RFC 9110 forbids weak `W/` ETags in `If-Range`), falling back to `Last-Modified`.
+/// Parse an IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`) into seconds since
+/// the Unix epoch so we can determine whether `Last-Modified` qualifies as a
+/// strong validator under RFC 9110 §8.8.2.2 (`Date - Last-Modified >= 1s`).
+fn parse_imf_fixdate_secs(value: &str) -> Option<i64> {
+    let trimmed = value.trim();
+    let (_, rest) = trimmed.split_once(',')?;
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    if parts.len() != 5 || parts[4] != "GMT" {
+        return None;
+    }
+    let day: i64 = parts[0].parse().ok()?;
+    let month: i64 = match parts[1] {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts[2].parse().ok()?;
+    if !(1970..=9999).contains(&year) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut hms = parts[3].split(':');
+    let hour: i64 = hms.next()?.parse().ok()?;
+    let min: i64 = hms.next()?.parse().ok()?;
+    let sec: i64 = hms.next()?.parse().ok()?;
+    if hms.next().is_some()
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&min)
+        || !(0..=60).contains(&sec)
+    {
+        return None;
+    }
+    // Howard Hinnant's civil-from-days inverse algorithm.
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m_adj = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * m_adj + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3_600 + min * 60 + sec)
+}
+
+/// Select a strong `If-Range` validator from response headers per RFC 9110 §13.1.5:
+/// - If an `ETag` is present, accept it only when strong (not `W/`/`w/`); do not
+///   fall back to `Last-Modified` when a weak `ETag` is present.
+/// - If no `ETag` is present, accept `Last-Modified` only when a `Date` header is
+///   also present and is at least 1 second later than `Last-Modified` (strong
+///   validator per RFC 9110 §8.8.2.2).
 fn extract_resume_validator(headers: &HeaderMap) -> Option<String> {
     if let Some(etag) = headers
         .get(reqwest::header::ETAG)
         .and_then(|val| val.to_str().ok())
         .map(str::trim)
-        .filter(|val| !val.is_empty() && !val.starts_with("W/") && !val.starts_with("w/"))
+        .filter(|val| !val.is_empty())
     {
+        if etag.starts_with("W/") || etag.starts_with("w/") {
+            return None;
+        }
         return Some(etag.to_string());
     }
-    headers
+    let last_modified = headers
         .get(reqwest::header::LAST_MODIFIED)
         .and_then(|val| val.to_str().ok())
         .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string)
+        .filter(|val| !val.is_empty())?;
+    let date = headers
+        .get(reqwest::header::DATE)
+        .and_then(|val| val.to_str().ok())
+        .map(str::trim)
+        .filter(|val| !val.is_empty())?;
+    let lm_secs = parse_imf_fixdate_secs(last_modified)?;
+    let date_secs = parse_imf_fixdate_secs(date)?;
+    if date_secs.saturating_sub(lm_secs) >= 1 {
+        Some(last_modified.to_string())
+    } else {
+        None
+    }
 }
 
 /// Whether the server allows byte-range requests. Only an explicit
@@ -414,7 +484,9 @@ async fn transfer(
     placeholder: Option<PartFile>,
     progress: tauri::ipc::Channel<RemoteDownloadProgress>,
 ) -> Result<u64, String> {
-    transfer_with_progress(
+    let http_client = client(!headers.is_empty())?;
+    transfer_with_client_and_progress(
+        http_client,
         url,
         headers,
         destination,
@@ -428,7 +500,9 @@ async fn transfer(
     .await
 }
 
-async fn transfer_with_progress(
+#[allow(clippy::too_many_arguments)]
+async fn transfer_with_client_and_progress(
+    http_client: reqwest::Client,
     url: Url,
     headers: HeaderMap,
     destination: PathBuf,
@@ -437,7 +511,6 @@ async fn transfer_with_progress(
     mut on_progress: impl FnMut(RemoteDownloadProgress),
     base_backoff: Duration,
 ) -> Result<u64, String> {
-    let http_client = client(!headers.is_empty())?;
     let initial_response = http_client
         .get(url.clone())
         .headers(headers.clone())
@@ -548,12 +621,15 @@ async fn transfer_with_progress(
     let mut received: u64 = 0;
     let mut reported: u64 = 0;
     let mut resume_attempts: usize = 0;
+    let mut is_resumed_partial = false;
+    let mut expected_response_bytes: Option<u64> = None;
     on_progress(RemoteDownloadProgress { received, total });
     let mut read_error: Option<String>;
     let mut writer_closed = false;
 
     'transfer: loop {
         read_error = None;
+        let mut response_received: u64 = 0;
         loop {
             let next_chunk = {
                 use std::future::Future as _;
@@ -580,27 +656,47 @@ async fn transfer_with_progress(
                 }
             };
             let len = chunk.len() as u64;
+            if let Some(expected_len) = expected_response_bytes {
+                if response_received.saturating_add(len) > expected_len {
+                    read_error =
+                        Some("Server sent more bytes than declared in Content-Range.".to_string());
+                    break 'transfer;
+                }
+            }
             if tx.send(WriteCommand::Chunk(chunk)).await.is_err() {
                 writer_closed = true;
                 break 'transfer;
             }
+            response_received += len;
             received += len;
+            // Reset consecutive failure count once a resumed partial response
+            // delivers actual bytes, so long transfers survive multiple drops.
+            if is_resumed_partial && len > 0 {
+                resume_attempts = 0;
+            }
             if received.saturating_sub(reported) >= PROGRESS_STEP_BYTES {
                 reported = received;
                 on_progress(RemoteDownloadProgress { received, total });
             }
         }
 
-        let premature_eof = read_error.is_none() && total.is_some_and(|t| received < t);
-        let should_resume = (read_error.is_some() || premature_eof)
+        let short_partial_body = read_error.is_none()
+            && expected_response_bytes.is_some_and(|exp| response_received < exp);
+        let premature_eof =
+            read_error.is_none() && (short_partial_body || total.is_some_and(|t| received < t));
+        let can_retry = (read_error.is_some() || premature_eof)
             && received > 0
-            && accepts_ranges
             && resume_attempts < MAX_RESUME_ATTEMPTS;
-        if !should_resume {
+        if !can_retry {
+            if short_partial_body && read_error.is_none() {
+                read_error = Some("The resumed download ended before the declared range.".into());
+            }
             break 'transfer;
         }
 
-        // Retry with HTTP Range + If-Range (up to MAX_RESUME_ATTEMPTS total).
+        // Retry after interruption: send HTTP Range + If-Range ONLY when we have
+        // a strong validator confirming the same effective representation and
+        // byte ranges are supported; otherwise restart cleanly from byte 0.
         loop {
             if resume_attempts >= MAX_RESUME_ATTEMPTS {
                 break 'transfer;
@@ -612,13 +708,16 @@ async fn transfer_with_progress(
                 tokio::time::sleep(delay).await;
             }
 
+            let use_range = accepts_ranges && validator.is_some();
             let mut req = http_client
                 .get(url.clone())
                 .headers(headers.clone())
-                .header(reqwest::header::ACCEPT_ENCODING, "identity")
-                .header(reqwest::header::RANGE, format!("bytes={received}-"));
-            if let Some(ref val) = validator {
-                req = req.header(reqwest::header::IF_RANGE, val.as_str());
+                .header(reqwest::header::ACCEPT_ENCODING, "identity");
+            if use_range {
+                req = req.header(reqwest::header::RANGE, format!("bytes={received}-"));
+                if let Some(ref val) = validator {
+                    req = req.header(reqwest::header::IF_RANGE, val.as_str());
+                }
             }
 
             let resumed = match req.send().await {
@@ -630,7 +729,7 @@ async fn transfer_with_progress(
             };
             let resumed_status = resumed.status();
             match resumed_status {
-                reqwest::StatusCode::PARTIAL_CONTENT => {
+                reqwest::StatusCode::PARTIAL_CONTENT if use_range => {
                     let range_header = resumed
                         .headers()
                         .get(reqwest::header::CONTENT_RANGE)
@@ -659,15 +758,34 @@ async fn transfer_with_progress(
                     } else if total.is_none() {
                         total = parsed.total;
                     }
+                    if total.is_none() {
+                        read_error = Some(
+                            "Server returned 206 Partial Content without a total file size."
+                                .to_string(),
+                        );
+                        break 'transfer;
+                    }
+                    let Some(range_len) = parsed
+                        .end
+                        .checked_sub(parsed.start)
+                        .and_then(|diff| diff.checked_add(1))
+                    else {
+                        read_error =
+                            Some("Server returned an invalid Content-Range byte span.".to_string());
+                        break 'transfer;
+                    };
                     if let Some(next_validator) = extract_resume_validator(resumed.headers()) {
                         validator = Some(next_validator);
                     }
+                    is_resumed_partial = true;
+                    expected_response_bytes = Some(range_len);
                     response = resumed;
                     continue 'transfer;
                 }
                 reqwest::StatusCode::OK => {
-                    // Server ignored Range or If-Range did not match: reset the
-                    // partial file to byte 0 and stream the fresh full body.
+                    // Server ignored Range, If-Range did not match, or no strong
+                    // validator was available: reset the partial file to byte 0
+                    // and stream the fresh full body.
                     if tx.send(WriteCommand::Reset).await.is_err() {
                         writer_closed = true;
                         break 'transfer;
@@ -677,17 +795,23 @@ async fn transfer_with_progress(
                     total = resumed.content_length();
                     validator = extract_resume_validator(resumed.headers());
                     accepts_ranges = server_accepts_byte_ranges(resumed.headers());
+                    is_resumed_partial = false;
+                    expected_response_bytes = None;
                     on_progress(RemoteDownloadProgress { received, total });
                     response = resumed;
                     continue 'transfer;
                 }
-                reqwest::StatusCode::RANGE_NOT_SATISFIABLE => {
+                reqwest::StatusCode::RANGE_NOT_SATISFIABLE if use_range => {
                     let satisfied_total = resumed
                         .headers()
                         .get(reqwest::header::CONTENT_RANGE)
                         .and_then(|val| val.to_str().ok())
                         .and_then(parse_unsatisfied_content_range_total);
-                    if satisfied_total == Some(received) || total == Some(received) {
+                    let completed = match satisfied_total {
+                        Some(satisfied) => satisfied == received,
+                        None => total == Some(received),
+                    };
+                    if completed {
                         read_error = None;
                         break 'transfer;
                     }
@@ -1712,10 +1836,24 @@ mod tests {
             reqwest::header::LAST_MODIFIED,
             HeaderValue::from_static("Wed, 21 Oct 2025 07:28:00 GMT"),
         );
+        headers.insert(
+            reqwest::header::DATE,
+            HeaderValue::from_static("Wed, 21 Oct 2025 07:28:05 GMT"),
+        );
+        // Weak ETag must NOT fall back to Last-Modified per RFC 9110 §13.1.5.
+        assert_eq!(extract_resume_validator(&headers), None);
+        headers.remove(reqwest::header::ETAG);
+        // Without an ETag, Last-Modified is accepted when Date is >= 1s later.
         assert_eq!(
             extract_resume_validator(&headers).as_deref(),
             Some("Wed, 21 Oct 2025 07:28:00 GMT")
         );
+        // Same-second Date makes Last-Modified weak.
+        headers.insert(
+            reqwest::header::DATE,
+            HeaderValue::from_static("Wed, 21 Oct 2025 07:28:00 GMT"),
+        );
+        assert_eq!(extract_resume_validator(&headers), None);
         headers.insert(
             reqwest::header::ETAG,
             HeaderValue::from_static("\"strong-etag\""),
@@ -1731,7 +1869,25 @@ mod tests {
         use std::io::{BufRead, BufReader};
         use std::net::TcpListener;
 
+        fn loopback_client() -> reqwest::Client {
+            reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap()
+        }
+
+        fn configure_timeouts(stream: &std::net::TcpStream) {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+        }
+
         fn read_headers(stream: &mut std::net::TcpStream) -> HashMap<String, String> {
+            configure_timeouts(stream);
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut req_line = String::new();
             reader.read_line(&mut req_line).unwrap();
@@ -1749,33 +1905,47 @@ mod tests {
             map
         }
 
-        // Case 1: Mid-stream drop resumes cleanly via 206 Partial Content + If-Range.
+        // Case 1: Mid-stream drop resumes cleanly via 206 Partial Content + If-Range,
+        // and survives more than MAX_RESUME_ATTEMPTS drops when each resume makes progress.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
-            let (mut s1, _) = listener.accept().unwrap();
-            let _ = read_headers(&mut s1);
-            // Advertise 10 bytes, send 4, then close connection early.
-            s1.write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nETag: \"v1\"\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\nABCD",
+            let chunks: &[(&str, &[u8])] = &[
+                ("bytes 2-9/10", b"CD"),
+                ("bytes 4-9/10", b"EF"),
+                ("bytes 6-9/10", b"GH"),
+                ("bytes 8-9/10", b"IJ"),
+            ];
+            let (mut s0, _) = listener.accept().unwrap();
+            let _ = read_headers(&mut s0);
+            s0.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nETag: \"v1\"\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\nAB",
             )
             .unwrap();
-            drop(s1);
+            drop(s0);
 
-            let (mut s2, _) = listener.accept().unwrap();
-            let h2 = read_headers(&mut s2);
-            assert_eq!(h2.get("range").map(String::as_str), Some("bytes=4-"));
-            assert_eq!(h2.get("if-range").map(String::as_str), Some("\"v1\""));
-            s2.write_all(
-                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-9/10\r\nContent-Length: 6\r\nETag: \"v1\"\r\nConnection: close\r\n\r\nEFGHIJ",
-            )
-            .unwrap();
+            for (i, (cr, body)) in chunks.iter().enumerate() {
+                let (mut s, _) = listener.accept().unwrap();
+                let h = read_headers(&mut s);
+                let expected_range = format!("bytes={}-", (i + 1) * 2);
+                assert_eq!(
+                    h.get("range").map(String::as_str),
+                    Some(expected_range.as_str())
+                );
+                assert_eq!(h.get("if-range").map(String::as_str), Some("\"v1\""));
+                let resp = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: {cr}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n"
+                );
+                s.write_all(resp.as_bytes()).unwrap();
+                s.write_all(body).unwrap();
+            }
         });
 
         let dir = crate::test_support::ScratchDir::new("remote-download-resume");
         let dest = dir.path().join("granule.h5");
         let url = Url::parse(&format!("http://{addr}/granule.h5")).unwrap();
-        let received = tauri::async_runtime::block_on(transfer_with_progress(
+        let received = tauri::async_runtime::block_on(transfer_with_client_and_progress(
+            loopback_client(),
             url,
             HeaderMap::new(),
             dest.clone(),
@@ -1789,30 +1959,33 @@ mod tests {
         assert_eq!(fs::read(&dest).unwrap(), b"ABCDEFGHIJ");
         server.join().unwrap();
 
-        // Case 2: Server returns 200 OK on resume (validator changed) -> resets part file.
+        // Case 2: No strong validator -> retry restarts from byte 0 (no Range header)
+        // instead of appending an unvalidated 206 suffix.
         let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr2 = listener2.local_addr().unwrap();
         let server2 = std::thread::spawn(move || {
             let (mut s1, _) = listener2.accept().unwrap();
             let _ = read_headers(&mut s1);
-            s1.write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nETag: \"old\"\r\nConnection: close\r\n\r\nOLD_",
-            )
-            .unwrap();
+            s1.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nOLD_")
+                .unwrap();
             drop(s1);
 
             let (mut s2, _) = listener2.accept().unwrap();
             let h2 = read_headers(&mut s2);
-            assert_eq!(h2.get("range").map(String::as_str), Some("bytes=4-"));
+            assert!(
+                !h2.contains_key("range"),
+                "retry without strong validator must restart from byte 0"
+            );
             s2.write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nETag: \"new\"\r\nConnection: close\r\n\r\nNEWEST",
+                b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nNEWEST",
             )
             .unwrap();
         });
 
         let dest2 = dir.path().join("granule2.h5");
         let url2 = Url::parse(&format!("http://{addr2}/granule2.h5")).unwrap();
-        let received2 = tauri::async_runtime::block_on(transfer_with_progress(
+        let received2 = tauri::async_runtime::block_on(transfer_with_client_and_progress(
+            loopback_client(),
             url2,
             HeaderMap::new(),
             dest2.clone(),
@@ -1825,5 +1998,82 @@ mod tests {
         assert_eq!(received2, 6);
         assert_eq!(fs::read(&dest2).unwrap(), b"NEWEST");
         server2.join().unwrap();
+
+        // Case 3: 206 body exceeding its declared Content-Range span is rejected.
+        let listener3 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr3 = listener3.local_addr().unwrap();
+        let server3 = std::thread::spawn(move || {
+            let (mut s1, _) = listener3.accept().unwrap();
+            let _ = read_headers(&mut s1);
+            s1.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nETag: \"v1\"\r\nConnection: close\r\n\r\nABCD",
+            )
+            .unwrap();
+            drop(s1);
+
+            let (mut s2, _) = listener3.accept().unwrap();
+            let _ = read_headers(&mut s2);
+            // Declares 2 bytes (4-5) but sends 6 bytes!
+            s2.write_all(
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-5/10\r\nConnection: close\r\n\r\nEFGHIJ",
+            )
+            .unwrap();
+        });
+
+        let dest3 = dir.path().join("granule3.h5");
+        let url3 = Url::parse(&format!("http://{addr3}/granule3.h5")).unwrap();
+        let err3 = tauri::async_runtime::block_on(transfer_with_client_and_progress(
+            loopback_client(),
+            url3,
+            HeaderMap::new(),
+            dest3.clone(),
+            false,
+            None,
+            |_| {},
+            Duration::from_millis(0),
+        ))
+        .unwrap_err();
+        assert!(err3.contains("Content-Range"), "unexpected error: {err3}");
+        assert!(!dest3.exists());
+        server3.join().unwrap();
+
+        // Case 4: 206 with unknown total (`bytes 4-9/*`) is rejected rather than
+        // accepted as complete on EOF.
+        let listener4 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr4 = listener4.local_addr().unwrap();
+        let server4 = std::thread::spawn(move || {
+            let (mut s1, _) = listener4.accept().unwrap();
+            let _ = read_headers(&mut s1);
+            // Chunked initial response with no Content-Length, cut off mid-stream.
+            s1.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n4\r\nABCD\r\n",
+            )
+            .unwrap();
+            drop(s1);
+
+            let (mut s2, _) = listener4.accept().unwrap();
+            let _ = read_headers(&mut s2);
+            s2.write_all(
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-9/*\r\nConnection: close\r\n\r\nEFGHIJ",
+            )
+            .unwrap();
+        });
+
+        let dest4 = dir.path().join("granule4.h5");
+        let url4 = Url::parse(&format!("http://{addr4}/granule4.h5")).unwrap();
+        let err4 = tauri::async_runtime::block_on(transfer_with_client_and_progress(
+            loopback_client(),
+            url4,
+            HeaderMap::new(),
+            dest4.clone(),
+            false,
+            None,
+            |_| {},
+            Duration::from_millis(0),
+        ))
+        .unwrap_err();
+        assert!(err4.contains("total file size"), "unexpected error: {err4}");
+        assert!(!dest4.exists());
+        server4.join().unwrap();
     }
 }

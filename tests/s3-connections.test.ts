@@ -8,6 +8,8 @@ import {
   needsDesktopResolution,
   normalizeS3Connections,
   normalizeS3DefaultLocation,
+  normalizeS3EndpointOrigin,
+  optedInAmbientS3EndpointOrigins,
   parseBucketPatterns,
   presignLifetimeSeconds,
   type S3Connection,
@@ -288,6 +290,46 @@ describe("S3 connection secrets", () => {
     const merged = mergeDesktopSettingsSecrets(publicSettings, secrets);
     assert.equal(merged.s3Connections[0].secretAccessKey, "secret");
     assert.equal(merged.s3Connections[0].sessionToken, "token");
+  });
+});
+
+describe("S3 ambient endpoint origin normalization", () => {
+  it("normalizes custom endpoints to canonical origins and deduplicates across paths", () => {
+    assert.equal(
+      normalizeS3EndpointOrigin("https://MinIO.Example.com:443/bucket-a/"),
+      "https://minio.example.com",
+    );
+    assert.equal(
+      normalizeS3EndpointOrigin("http://127.0.0.1:9000/bucket-b"),
+      "http://127.0.0.1:9000",
+    );
+    assert.equal(normalizeS3EndpointOrigin("minio.example.com/sub"), "https://minio.example.com");
+    assert.equal(normalizeS3EndpointOrigin("https://user:pass@minio.example.com"), null);
+    assert.equal(normalizeS3EndpointOrigin(""), null);
+
+    const origins = optedInAmbientS3EndpointOrigins([
+      connection("a", {
+        source: "profile",
+        endpoint: "https://minio.example.com/bucket-a",
+        allowAmbientCustomEndpoint: true,
+      }),
+      connection("b", {
+        source: "environment",
+        endpoint: "https://MINIO.EXAMPLE.COM:443/bucket-b",
+        allowAmbientCustomEndpoint: true,
+      }),
+      connection("c", {
+        source: "keys",
+        endpoint: "https://keys-only.example.com",
+        allowAmbientCustomEndpoint: true,
+      }),
+      connection("d", {
+        source: "profile",
+        endpoint: "https://s3.us-west-2.amazonaws.com",
+        allowAmbientCustomEndpoint: true,
+      }),
+    ]);
+    assert.deepEqual([...origins], ["https://minio.example.com"]);
   });
 });
 

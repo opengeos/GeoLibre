@@ -58,9 +58,19 @@ function needsLocalFileReload(layer: GeoLibreLayer): boolean {
  * whose file can no longer be read (moved or deleted) is removed with a console
  * notice. A no-op off the desktop host (the web cannot read a filesystem path).
  */
-export async function restoreLocalFileLayers(): Promise<void> {
+export async function restoreLocalFileLayers(options?: {
+  /** Local paths awaiting user folder re-authorization; leave those layers intact in the store. */
+  skipPaths?: ReadonlySet<string>;
+}): Promise<void> {
   if (!isTauri()) return;
-  const pending = useAppStore.getState().layers.filter(needsLocalFileReload);
+  const skipPaths = options?.skipPaths;
+  const pending = useAppStore
+    .getState()
+    .layers.filter(
+      (layer) =>
+        needsLocalFileReload(layer) &&
+        !(skipPaths && typeof layer.sourcePath === "string" && skipPaths.has(layer.sourcePath)),
+    );
   if (pending.length === 0) return;
 
   // Group by path so a multi-layer file (or repeated path) is read only once.

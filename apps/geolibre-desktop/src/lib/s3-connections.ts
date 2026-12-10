@@ -49,6 +49,47 @@ export function isAmbientS3Source(source: S3CredentialSource): boolean {
 }
 
 /**
+ * Normalize a custom S3 endpoint URL to its canonical origin
+ * (`scheme://host[:port]`, lowercased host, default port stripped) matching
+ * Rust's `normalize_ambient_endpoint_origin`, or `null` when blank/invalid.
+ */
+export function normalizeS3EndpointOrigin(endpoint: string): string | null {
+  const trimmed = endpoint.trim().replace(/\/+$/, "");
+  if (!trimmed) return null;
+  const withScheme = trimmed.includes("://") ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (parsed.username || parsed.password) return null;
+    if (!parsed.hostname) return null;
+    const host = parsed.hostname.toLowerCase();
+    const scheme = parsed.protocol.slice(0, -1);
+    return parsed.port ? `${scheme}://${host}:${parsed.port}` : `${scheme}://${host}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Return the set of canonical custom non-AWS endpoint origins explicitly opted
+ * into ambient AWS credentials across `connections`.
+ */
+export function optedInAmbientS3EndpointOrigins(connections: readonly S3Connection[]): Set<string> {
+  const origins = new Set<string>();
+  for (const connection of connections) {
+    if (
+      connection.allowAmbientCustomEndpoint === true &&
+      isAmbientS3Source(connection.source) &&
+      isCustomNonAwsS3Endpoint(connection.endpoint)
+    ) {
+      const origin = normalizeS3EndpointOrigin(connection.endpoint);
+      if (origin) origins.add(origin);
+    }
+  }
+  return origins;
+}
+
+/**
  * Whether `endpoint` names a custom non-AWS S3 endpoint (anything non-empty
  * that is not a standard HTTPS AWS S3 endpoint).
  */

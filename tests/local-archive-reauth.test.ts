@@ -35,6 +35,14 @@ describe("local-archive-reauth", () => {
       ),
       "/data/tiles.mbtiles",
     );
+    // Literal `%20` in a filename (encoded as `%2520` in query param) must not
+    // be double-decoded by `extractLocalPathFromReference`.
+    assert.equal(
+      extractLocalPathFromReference(
+        "mbtiles://localhost/tile/{z}/{x}/{y}?path=%2Fdata%2Fa%2520b.mbtiles",
+      ),
+      "/data/a%20b.mbtiles",
+    );
     assert.equal(
       extractLocalPathFromReference(
         "http://local-pmtiles.localhost/file?path=C%3A%5Cmaps%5Cworld.pmtiles",
@@ -85,6 +93,13 @@ describe("local-archive-reauth", () => {
           url: "https://remote.example/ignore.geojson",
         },
       }),
+      // Add Data MBTiles layers store the local path only in `layer.source.tiles`.
+      makeLayer("l5", {
+        source: {
+          type: "vector",
+          tiles: ["mbtiles://localhost/tile/{z}/{x}/{y}?path=%2Fdata%2Fadd-data.mbtiles"],
+        },
+      }),
     ];
 
     assert.deepEqual(extractProjectLocalPaths(layers), [
@@ -92,6 +107,7 @@ describe("local-archive-reauth", () => {
       "/data/terrain.tif",
       "/data/basemap.mbtiles",
       "/data/world.pmtiles",
+      "/data/add-data.mbtiles",
     ]);
   });
 

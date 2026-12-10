@@ -12,12 +12,13 @@ import {
   isCustomNonAwsS3Endpoint,
   needsDesktopResolution,
   normalizeS3DefaultLocation,
+  normalizeS3EndpointOrigin,
   parseBucketPatterns,
   S3_CREDENTIAL_SOURCES,
   type S3Connection,
   type S3CredentialSource,
 } from "../../lib/s3-connections";
-import { setS3AmbientCustomEndpointAllowed } from "../../lib/tauri-s3-media";
+import { listS3AmbientCustomEndpoints } from "../../lib/tauri-s3-media";
 import {
   listAwsProfiles,
   signInWithAwsSso,
@@ -90,45 +91,17 @@ export function CloudStorageSection({
     setExpandedId(connection.id);
   };
 
+  // Ambient custom-endpoint allowlist changes are staged on the Settings draft
+  // and reconciled with Rust only when the user clicks Save, so Cancel never
+  // leaves persistent allowlist grants or revocations behind.
   const remove = (id: string) => {
-    const removed = connections.find((connection) => connection.id === id);
     const remaining = connections.filter((connection) => connection.id !== id);
-    if (
-      desktop &&
-      removed &&
-      removed.allowAmbientCustomEndpoint &&
-      isCustomNonAwsS3Endpoint(removed.endpoint)
-    ) {
-      const stillAllowedElsewhere = remaining.some(
-        (other) =>
-          other.allowAmbientCustomEndpoint &&
-          other.endpoint.trim().toLowerCase() === removed.endpoint.trim().toLowerCase(),
-      );
-      if (!stillAllowedElsewhere) {
-        void setS3AmbientCustomEndpointAllowed(removed.endpoint, false).catch(() => {});
-      }
-    }
     onChange(remaining);
     if (expandedId === id) setExpandedId(null);
   };
 
   const toggleAmbientEndpoint = (connection: S3Connection, checked: boolean) => {
     update(connection.id, { allowAmbientCustomEndpoint: checked });
-    if (desktop && isCustomNonAwsS3Endpoint(connection.endpoint)) {
-      const stillAllowedElsewhere =
-        !checked &&
-        connections.some(
-          (other) =>
-            other.id !== connection.id &&
-            other.allowAmbientCustomEndpoint &&
-            other.endpoint.trim().toLowerCase() === connection.endpoint.trim().toLowerCase(),
-        );
-      if (checked || !stillAllowedElsewhere) {
-        void setS3AmbientCustomEndpointAllowed(connection.endpoint, checked).catch((error) => {
-          console.warn("[CloudStorageSection] Failed to update ambient endpoint allowlist", error);
-        });
-      }
-    }
   };
 
   const runTest = async (connection: S3Connection) => {
@@ -140,7 +113,18 @@ export function CloudStorageSection({
         isCustomNonAwsS3Endpoint(connection.endpoint) &&
         connection.allowAmbientCustomEndpoint === true
       ) {
-        await setS3AmbientCustomEndpointAllowed(connection.endpoint, true);
+        const origin = normalizeS3EndpointOrigin(connection.endpoint);
+        const allowlisted = await listS3AmbientCustomEndpoints();
+        if (!origin || !allowlisted.includes(origin)) {
+          setTests((current) => ({
+            ...current,
+            [connection.id]: {
+              status: "error",
+              message: t("settings.cloudStorage.saveBeforeTestAmbient"),
+            },
+          }));
+          return;
+        }
       }
       const result = await testS3Connection(connection);
       const message =

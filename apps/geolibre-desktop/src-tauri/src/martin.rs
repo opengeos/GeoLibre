@@ -203,9 +203,17 @@ fn start_martin_server_blocking(
     default_srid: Option<String>,
     start_gen: u64,
 ) -> Result<MartinServerInfo, String> {
-    if connection_string.trim().is_empty() {
+    let trimmed_connection = connection_string.trim();
+    if trimmed_connection.is_empty() {
         return Err("Enter a PostgreSQL connection string.".to_string());
     }
+    // Validate SRID and PostgreSQL target once up front so invalid inputs fail
+    // immediately without downloading Martin or retrying across startup attempts.
+    let validated_srid = validate_martin_default_srid(default_srid.as_deref())?;
+    crate::postgis_tiles::validate_postgres_connection_string(
+        trimmed_connection,
+        crate::postgis_tiles::allow_postgres_unix_socket(),
+    )?;
 
     let state = app.state::<MartinServerState>();
     if state.generation.load(std::sync::atomic::Ordering::SeqCst) != start_gen {
@@ -237,11 +245,7 @@ fn start_martin_server_blocking(
         if state.generation.load(std::sync::atomic::Ordering::SeqCst) != start_gen {
             return Err("Martin server startup was cancelled.".to_string());
         }
-        match spawn_martin_server(
-            &binary.path,
-            connection_string.trim(),
-            default_srid.as_deref(),
-        ) {
+        match spawn_martin_server(&binary.path, trimmed_connection, validated_srid) {
             Ok(info) => {
                 let mut process = state
                     .process
@@ -692,14 +696,8 @@ fn validate_martin_default_srid(default_srid: Option<&str>) -> Result<Option<u32
 fn spawn_martin_server(
     binary_path: &str,
     connection_string: &str,
-    default_srid: Option<&str>,
+    validated_srid: Option<u32>,
 ) -> Result<SpawnedMartinServer, String> {
-    crate::postgis_tiles::validate_postgres_connection_string(
-        connection_string,
-        crate::postgis_tiles::allow_postgres_unix_socket(),
-    )?;
-    let validated_srid = validate_martin_default_srid(default_srid)?;
-
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|error| format!("Could not reserve a local Martin port: {error}"))?;
     let port = listener

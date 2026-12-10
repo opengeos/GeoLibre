@@ -13,9 +13,27 @@ import type { GeoLibreLayer } from "@geolibre/core";
 import { invoke } from "@tauri-apps/api/core";
 import i18next from "i18next";
 import { isTauri } from "./is-tauri";
-import { notify } from "./notify";
+import { dismissNotification, notify } from "./notify";
 
 export type LocalPathsInvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+
+export interface LocalArchiveReauthOptions {
+  /** Returns true once the project this check belongs to has been replaced. */
+  isCancelled?: () => boolean;
+  /** Optional invoke override for unit tests. */
+  invokeFn?: LocalPathsInvokeFn;
+}
+
+/** Tracks the currently visible re-authorization toast so project switches can dismiss it. */
+let activeReauthToastId: string | null = null;
+
+/** Dismiss any pending local-archive re-authorization toast (e.g. on project switch). */
+export function dismissLocalArchiveReauthPrompt(): void {
+  if (activeReauthToastId !== null) {
+    dismissNotification(activeReauthToastId);
+    activeReauthToastId = null;
+  }
+}
 
 const LOCAL_PROTOCOL_SCHEMES = new Set([
   "geolibre-mbtiles",
@@ -79,8 +97,10 @@ export function extractLocalPathFromReference(value: string): string | null {
 
     const queryPath = parsed.searchParams.get("path");
     if (queryPath) {
-      const decoded = decodePathComponent(queryPath).trim();
-      return isAbsoluteLocalFilePath(decoded) ? decoded : null;
+      // `URLSearchParams.get` already decodes the query value once; decoding
+      // again would corrupt literal `%20` sequences in file names.
+      const trimmedQueryPath = queryPath.trim();
+      return isAbsoluteLocalFilePath(trimmedQueryPath) ? trimmedQueryPath : null;
     }
 
     // Legacy or bare `geolibre-mbtiles:///abs/path.mbtiles` or `mbtiles:///abs/path.mbtiles`
@@ -139,6 +159,12 @@ export function extractProjectLocalPaths(layers: readonly GeoLibreLayer[]): stri
   for (const layer of layers) {
     if (typeof layer.sourcePath === "string") {
       pushCandidate(layer.sourcePath);
+    }
+    const sourceCandidates: string[] = [];
+    collectStringValues(layer.source?.tiles, sourceCandidates);
+    collectStringValues(layer.source?.url, sourceCandidates);
+    for (const candidate of sourceCandidates) {
+      pushCandidate(candidate);
     }
     const meta = layer.metadata as Record<string, unknown> | undefined;
     if (!meta || typeof meta !== "object") continue;
@@ -209,48 +235,94 @@ function isGeoTiffPath(filePath: string): boolean {
 export async function reauthorizeLocalPaths(
   unauthorizedPaths: readonly string[],
   onAuthorized?: () => void,
+  options?: LocalArchiveReauthOptions,
 ): Promise<boolean> {
-  if (!isTauri() || unauthorizedPaths.length === 0) return false;
+  if (!isTauri() || unauthorizedPaths.length === 0 || options?.isCancelled?.()) return false;
+  const invokeFn = options?.invokeFn ?? invoke;
   const { open } = await import("@tauri-apps/plugin-dialog");
   const defaultPath = parentDirectoryOf(unauthorizedPaths[0]);
   const selected = await open({
     directory: true,
     multiple: false,
+    recursive: true,
     defaultPath,
     title: i18next.t("notifications.localArchiveReauthDialogTitle"),
   });
+  if (options?.isCancelled?.()) return false;
+
   const pickedDir = typeof selected === "string" ? selected : null;
-  if (!pickedDir) return false;
+  if (!pickedDir) {
+    // NotificationRegion dismissed the toast on button click; re-offer it so
+    // the user can retry after cancelling the folder picker.
+    promptReauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options);
+    return false;
+  }
 
-  void invoke("unrevoke_persisted_scope_path", { path: pickedDir }).catch(() => {});
+  let unrevokeFailed = false;
+  try {
+    await invokeFn<void>("unrevoke_persisted_scope_path", { path: pickedDir });
+  } catch (error) {
+    unrevokeFailed = true;
+    console.warn("[GeoLibre] Could not clear persisted scope revocation", error);
+  }
+  if (options?.isCancelled?.()) return false;
 
+  const failedGeoTiffs = new Set<string>();
   for (const path of unauthorizedPaths) {
     if (isGeoTiffPath(path)) {
-      await invoke("allow_raster_asset", { path, importProjectPath: null }).catch(() => {});
+      try {
+        await invokeFn<void>("allow_raster_asset", { path, importProjectPath: null });
+      } catch {
+        failedGeoTiffs.add(path);
+      }
+      if (options?.isCancelled?.()) return false;
     }
   }
 
-  const remaining = await invoke<string[]>("check_local_paths_authorized", {
+  const scopeRemaining = await invokeFn<string[]>("check_local_paths_authorized", {
     paths: [...unauthorizedPaths],
   }).catch(() => [...unauthorizedPaths]);
+  if (options?.isCancelled?.()) return false;
+
+  const remainingSet = new Set(scopeRemaining);
+  for (const failed of failedGeoTiffs) {
+    remainingSet.add(failed);
+  }
+  const remaining = unauthorizedPaths.filter((path) => remainingSet.has(path));
 
   if (remaining.length < unauthorizedPaths.length) {
+    dismissLocalArchiveReauthPrompt();
     onAuthorized?.();
-    if (remaining.length === 0) {
+    if (unrevokeFailed) {
+      notify.warning(i18next.t("notifications.localArchiveReauthSessionOnly"), {
+        dedupeKey: "local-archive-reauth-session-only",
+      });
+    } else if (remaining.length === 0) {
       notify.success(i18next.t("notifications.localArchiveReauthDone"), {
         dedupeKey: "local-archive-reauth-done",
       });
-    } else {
-      promptReauthorizeLocalPaths(remaining, onAuthorized);
+    }
+    if (remaining.length > 0) {
+      promptReauthorizeLocalPaths(remaining, onAuthorized, options);
     }
     return true;
   }
 
-  notify.warning(i18next.t("notifications.localArchiveReauthMismatch"), {
+  // Keep the retry button directly on the mismatch notice so the user can pick
+  // a different folder after NotificationRegion dismissed the prior toast.
+  activeReauthToastId = notify.warning(i18next.t("notifications.localArchiveReauthMismatch"), {
     description: i18next.t("notifications.localArchiveReauthMismatchHint", {
       file: baseNameOf(unauthorizedPaths[0]),
     }),
-    dedupeKey: "local-archive-reauth-mismatch",
+    durationMs: null,
+    pinned: true,
+    dedupeKey: "local-archive-reauth",
+    action: {
+      label: i18next.t("notifications.localArchiveReauthAction"),
+      onClick: () => {
+        void reauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options);
+      },
+    },
   });
   return false;
 }
@@ -262,8 +334,9 @@ export async function reauthorizeLocalPaths(
 export function promptReauthorizeLocalPaths(
   unauthorizedPaths: readonly string[],
   onAuthorized?: () => void,
+  options?: LocalArchiveReauthOptions,
 ): void {
-  if (unauthorizedPaths.length === 0) return;
+  if (unauthorizedPaths.length === 0 || options?.isCancelled?.()) return;
   const preview = unauthorizedPaths.slice(0, 3).map(baseNameOf).join(", ");
   const extraCount = unauthorizedPaths.length - 3;
   const description =
@@ -274,7 +347,7 @@ export function promptReauthorizeLocalPaths(
         })
       : preview;
 
-  notify.warning(
+  activeReauthToastId = notify.warning(
     i18next.t("notifications.localArchiveReauth", { count: unauthorizedPaths.length }),
     {
       description,
@@ -284,7 +357,7 @@ export function promptReauthorizeLocalPaths(
       action: {
         label: i18next.t("notifications.localArchiveReauthAction"),
         onClick: () => {
-          void reauthorizeLocalPaths(unauthorizedPaths, onAuthorized);
+          void reauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options);
         },
       },
     },
@@ -298,7 +371,7 @@ export function promptReauthorizeLocalPaths(
 export async function checkAndPromptLocalArchiveReauth(
   layers: readonly GeoLibreLayer[],
   onAuthorized?: () => void,
-  options?: { isCancelled?: () => boolean; invokeFn?: LocalPathsInvokeFn },
+  options?: LocalArchiveReauthOptions,
 ): Promise<string[]> {
   if (!isTauri()) return [];
   const unauthorized = await findUnauthorizedProjectLocalPaths(layers, {
@@ -307,6 +380,6 @@ export async function checkAndPromptLocalArchiveReauth(
   if (options?.isCancelled?.() || unauthorized.length === 0) {
     return unauthorized;
   }
-  promptReauthorizeLocalPaths(unauthorized, onAuthorized);
+  promptReauthorizeLocalPaths(unauthorized, onAuthorized, options);
   return unauthorized;
 }

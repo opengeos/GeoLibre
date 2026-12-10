@@ -683,6 +683,22 @@ export function BrowserPanel({
   // saving there adds it to the library/connections, which show up in this tree.
   const newConnection = (kind: AddDataKind) => openAddData(kind);
 
+  // Serialize per-path scope revoke/unrevoke IPC calls so rapid unpin + re-pin
+  // actions on the same folder never race out of order on disk.
+  const scopeOpQueueRef = useRef<Map<string, Promise<void>>>(new Map());
+  const enqueueScopeOp = (path: string, op: () => Promise<void>): Promise<void> => {
+    const key = path.trim().replace(/\\/g, "/");
+    const previous = scopeOpQueueRef.current.get(key) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(op);
+    const tracked = next.finally(() => {
+      if (scopeOpQueueRef.current.get(key) === tracked) {
+        scopeOpQueueRef.current.delete(key);
+      }
+    });
+    scopeOpQueueRef.current.set(key, tracked);
+    return next;
+  };
+
   // The Files section's ＋ picks a folder to pin (native directory dialog); the
   // pinned-folders change event refreshes the tree via useBrowserTree.
   const addFolder = async () => {
@@ -691,9 +707,9 @@ export function BrowserPanel({
       const picked = await pickLocalDirectory();
       if (picked) {
         if (isTauri()) {
-          void invoke("unrevoke_persisted_scope_path", { path: picked }).catch((err) => {
-            console.warn("[BrowserPanel] Failed to clear revoked scope entry", err);
-          });
+          await enqueueScopeOp(picked, () =>
+            invoke<void>("unrevoke_persisted_scope_path", { path: picked }),
+          );
         }
         pinFolder(picked);
       }
@@ -707,8 +723,22 @@ export function BrowserPanel({
   // listings and expanded descendants, and records the path as revoked in
   // Rust (`revoke_persisted_scope_path`) so persisted-scope grants for that
   // folder are stripped from `.persisted-scope` and `.persisted-scope-asset`.
-  const removeFolder = (path: string) => {
+  // Note: Tauri's live `fs::Scope` has no `unforbid` method (forbidding live
+  // would break re-pinning in the same session), so persisted-scope revocation
+  // takes effect on subsequent launches while removing the pin immediately.
+  const removeFolder = async (path: string) => {
     setError(null);
+    if (isTauri()) {
+      try {
+        await enqueueScopeOp(path, () =>
+          invoke<void>("revoke_persisted_scope_path", { path }),
+        );
+      } catch (err) {
+        console.error("[BrowserPanel] Failed to revoke persisted scope path", err);
+        setError(t("browser.removeFolderFailed"));
+        return;
+      }
+    }
     // `path` may itself end in a separator (a normalized root: "/" or "C:\"),
     // so build the descendant prefix from the path's own trailing separator
     // rather than blindly appending one (which would yield "//" / "C:\\" and
@@ -743,11 +773,6 @@ export function BrowserPanel({
       return next;
     });
     unpinFolder(path);
-    if (isTauri()) {
-      void invoke("revoke_persisted_scope_path", { path }).catch((err) => {
-        console.warn("[BrowserPanel] Failed to revoke persisted scope path", err);
-      });
-    }
   };
 
   // Toggle a node's presence in the Favorites section; the favorites change
@@ -942,7 +967,9 @@ export function BrowserPanel({
                 onActivate={activate}
                 onNewConnection={newConnection}
                 onAddFolder={addFolder}
-                onRemoveFolder={removeFolder}
+                onRemoveFolder={(path) => {
+                  void removeFolder(path);
+                }}
                 favoriteIds={favoriteIds}
                 onToggleFavorite={toggleFavorite}
                 renamingId={renamingId}

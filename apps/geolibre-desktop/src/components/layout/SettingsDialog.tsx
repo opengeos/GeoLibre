@@ -85,7 +85,14 @@ import {
 } from "../../lib/ui-profile";
 import type { RuntimeEnv } from "../../lib/assistant/provider";
 import { loadOsEnvVars, readOsEnv } from "../../lib/assistant/os-env";
-import { normalizeS3DefaultLocation } from "../../lib/s3-connections";
+import {
+  normalizeS3DefaultLocation,
+  optedInAmbientS3EndpointOrigins,
+} from "../../lib/s3-connections";
+import {
+  listS3AmbientCustomEndpoints,
+  setS3AmbientCustomEndpointAllowed,
+} from "../../lib/tauri-s3-media";
 import {
   credentialStorageLocation,
   hasPendingCredential,
@@ -575,7 +582,10 @@ export function SettingsDialog({
     updateSavedUiProfile({ enabled: true, level: null });
   };
 
-  const saveSettings = () => {
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  const saveSettings = async () => {
+    if (savingSettings) return;
     const normalized = normalizePreferences(draftPreferences);
     const validationError = validateEnvironmentVariables(normalized.environmentVariables);
     if (validationError) {
@@ -586,6 +596,38 @@ export function SettingsDialog({
       );
       setSection("environment");
       return;
+    }
+
+    if (isTauri()) {
+      const savedConnections = useDesktopSettingsStore.getState().desktopSettings.s3Connections;
+      const previousOrigins = optedInAmbientS3EndpointOrigins(savedConnections);
+      const nextOrigins = optedInAmbientS3EndpointOrigins(draftDesktopSettings.s3Connections);
+      const needsSync =
+        [...nextOrigins].some((origin) => !previousOrigins.has(origin)) ||
+        [...previousOrigins].some((origin) => !nextOrigins.has(origin));
+      if (needsSync || nextOrigins.size > 0) {
+        setSavingSettings(true);
+        setError(null);
+        try {
+          const currentlyAllowed = new Set(await listS3AmbientCustomEndpoints());
+          for (const origin of nextOrigins) {
+            if (!currentlyAllowed.has(origin)) {
+              await setS3AmbientCustomEndpointAllowed(origin, true);
+            }
+          }
+          for (const origin of previousOrigins) {
+            if (!nextOrigins.has(origin)) {
+              await setS3AmbientCustomEndpointAllowed(origin, false);
+            }
+          }
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+          setSection("cloudStorage");
+          setSavingSettings(false);
+          return;
+        }
+        setSavingSettings(false);
+      }
     }
 
     let preferencesToCommit = normalized;
@@ -1247,7 +1289,11 @@ export function SettingsDialog({
               <Button type="button" variant="outline" onClick={() => setOpen(false)}>
                 {t("common.cancel")}
               </Button>
-              <Button type="button" onClick={saveSettings}>
+              <Button
+                type="button"
+                disabled={savingSettings}
+                onClick={() => void saveSettings()}
+              >
                 {t("settings.saveButton")}
               </Button>
             </div>

@@ -49,6 +49,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::http::{header, Method, Request, Response, StatusCode};
 use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -760,12 +761,17 @@ fn write_ambient_endpoint_allowlist_in_dir(
     Ok(sorted)
 }
 
+static AMBIENT_ALLOWLIST_LOCK: Mutex<()> = Mutex::new(());
+
 fn set_ambient_endpoint_allowed_in_dir(
     app_data_dir: &Path,
     endpoint: &str,
     allowed: bool,
 ) -> Result<Vec<String>, String> {
     let origin = normalize_ambient_endpoint_origin(endpoint)?;
+    let _guard = AMBIENT_ALLOWLIST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut allowlist = read_ambient_endpoint_allowlist_in_dir(app_data_dir)?;
     if allowed {
         allowlist.insert(origin);
@@ -773,6 +779,30 @@ fn set_ambient_endpoint_allowed_in_dir(
         allowlist.remove(&origin);
     }
     write_ambient_endpoint_allowlist_in_dir(app_data_dir, &allowlist)
+}
+
+fn set_ambient_endpoint_allowed_checked(
+    app_data_dir: &Path,
+    endpoint: &str,
+    allowed: bool,
+    confirm_grant: impl FnOnce(&str) -> bool,
+) -> Result<Vec<String>, String> {
+    let origin = normalize_ambient_endpoint_origin(endpoint)?;
+    if allowed {
+        let already_allowed = {
+            let _guard = AMBIENT_ALLOWLIST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            read_ambient_endpoint_allowlist_in_dir(app_data_dir)?.contains(&origin)
+        };
+        if !already_allowed && !confirm_grant(&origin) {
+            return Err(
+                "Allowing ambient AWS credentials for this custom S3 endpoint was cancelled."
+                    .to_string(),
+            );
+        }
+    }
+    set_ambient_endpoint_allowed_in_dir(app_data_dir, &origin, allowed)
 }
 
 fn env_allowed_ambient_endpoints() -> HashSet<String> {
@@ -2315,11 +2345,16 @@ async fn execute_s3_signed_xml_request_with_resolver(
             continue;
         }
 
-        let body_text = sanitize_error_with_config(
-            &String::from_utf8_lossy(&body_bytes),
-            creds.as_ref(),
-            Some(&credential_config),
-        );
+        // Preserve object keys in successful 2xx XML payloads (e.g. an object
+        // key that happens to contain a short disposable secret such as
+        // `minioadmin/dem.tif`). Apply credential redaction only to error
+        // responses and diagnostic messages.
+        let raw_body = String::from_utf8_lossy(&body_bytes);
+        let body_text = if (200..300).contains(&status) {
+            raw_body.into_owned()
+        } else {
+            sanitize_error_with_config(&raw_body, creds.as_ref(), Some(&credential_config))
+        };
         let reported_region = learned_region.or_else(|| {
             if status == 200 && !bucket.is_empty() {
                 Some(region.clone())
@@ -2394,6 +2429,9 @@ pub async fn s3_probe_bucket_region(
 
 /// Add or remove a custom non-AWS endpoint origin in the Rust-owned ambient
 /// credential allowlist (`<app_data_dir>/s3-ambient-endpoints.json`).
+/// Adding a new origin requires native OS confirmation so webview JavaScript
+/// cannot silently allowlist an arbitrary custom endpoint for ambient AWS
+/// credentials.
 #[tauri::command]
 pub async fn s3_set_ambient_custom_endpoint_allowed(
     app: AppHandle,
@@ -2404,8 +2442,22 @@ pub async fn s3_set_ambient_custom_endpoint_allowed(
         .path()
         .app_data_dir()
         .map_err(|error| format!("Could not resolve app data directory: {error}"))?;
+    let app_for_dialog = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        set_ambient_endpoint_allowed_in_dir(&app_data_dir, &endpoint, allowed)
+        set_ambient_endpoint_allowed_checked(&app_data_dir, &endpoint, allowed, |origin| {
+            app_for_dialog
+                .dialog()
+                .message(format!(
+                    "Allow GeoLibre to send AWS profile, environment, or instance credentials to this custom S3 endpoint?\n\n{origin}\n\nOnly allow endpoints you trust, as signed requests include your AWS key ID and session token."
+                ))
+                .title("Allow ambient AWS credentials")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    "Allow".to_string(),
+                    "Cancel".to_string(),
+                ))
+                .blocking_show()
+        })
     })
     .await
     .map_err(|error| format!("Could not update ambient S3 endpoint allowlist: {error}"))?
@@ -3837,11 +3889,22 @@ mod tests {
                 "{line2}"
             );
             assert!(h2.contains_key("authorization"));
-            let list_xml = "<ListBucketResult><KeyCount>1</KeyCount></ListBucketResult>";
+            let list_xml = "<ListBucketResult><KeyCount>1</KeyCount><Contents><Key>xml-secret/dem.tif</Key></Contents></ListBucketResult>";
             write!(
                 s2,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{list_xml}",
                 list_xml.len()
+            )
+            .unwrap();
+
+            // 3. Error response redacts secrets while 200 XML preserves keys.
+            let (mut s3, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut s3);
+            let err_xml = "<Error><Message>Bad key xml-secret</Message></Error>";
+            write!(
+                s3,
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err_xml}",
+                err_xml.len()
             )
             .unwrap();
         });
@@ -3894,12 +3957,93 @@ mod tests {
                 },
                 true,
                 &allowlist,
-                resolver,
+                Arc::clone(&resolver),
             ))
             .unwrap();
         assert_eq!(list_resp.status, 200);
-        assert!(list_resp.body.contains("<KeyCount>1</KeyCount>"));
+        assert!(list_resp.body.contains("<Key>xml-secret/dem.tif</Key>"));
+
+        let err_resp = tauri::async_runtime::block_on(execute_s3_signed_xml_request_with_resolver(
+            S3SignedXmlRequest {
+                bucket: "geo-bucket".to_string(),
+                key: String::new(),
+                query: Vec::new(),
+                region: Some("us-east-1".to_string()),
+                endpoint: Some(format!("http://{addr}")),
+                path_style: true,
+                allow_private_endpoint: true,
+                source: "profile".to_string(),
+                profile: Some("dev".to_string()),
+                keys: None,
+                role: None,
+            },
+            true,
+            &allowlist,
+            resolver,
+        ))
+        .unwrap();
+        assert_eq!(err_resp.status, 403);
+        assert!(!err_resp.body.contains("xml-secret"));
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn ambient_allowlist_requires_confirmation_on_add_and_serializes_updates() {
+        let dir = crate::test_support::ScratchDir::new("s3-ambient-confirm");
+        let err = super::set_ambient_endpoint_allowed_checked(
+            dir.path(),
+            "https://minio.example.com/bucket",
+            true,
+            |_| false,
+        )
+        .unwrap_err();
+        assert!(err.contains("cancelled"), "{err}");
+        assert!(super::read_ambient_endpoint_allowlist_in_dir(dir.path())
+            .unwrap()
+            .is_empty());
+
+        let mut confirm_calls = 0usize;
+        let list = super::set_ambient_endpoint_allowed_checked(
+            dir.path(),
+            "https://minio.example.com/bucket",
+            true,
+            |origin| {
+                assert_eq!(origin, "https://minio.example.com");
+                confirm_calls += 1;
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(confirm_calls, 1);
+        assert_eq!(list, vec!["https://minio.example.com".to_string()]);
+
+        // Re-adding an already allowlisted origin skips confirmation.
+        let list2 = super::set_ambient_endpoint_allowed_checked(
+            dir.path(),
+            "https://minio.example.com/other",
+            true,
+            |_| {
+                confirm_calls += 1;
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(confirm_calls, 1);
+        assert_eq!(list2, vec!["https://minio.example.com".to_string()]);
+
+        // Removing does not prompt.
+        let list3 = super::set_ambient_endpoint_allowed_checked(
+            dir.path(),
+            "https://minio.example.com",
+            false,
+            |_| {
+                confirm_calls += 1;
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(confirm_calls, 1);
+        assert!(list3.is_empty());
     }
 }
