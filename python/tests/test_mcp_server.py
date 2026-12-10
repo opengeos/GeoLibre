@@ -1650,3 +1650,14 @@ def test_add_vector_file_loads_csv_and_geopackage_into_project(server, project_p
     assert "outside this server's workspace" in call_error(
         server, "add_vector_file", path=project_path, name="Escape", input_file="/etc/hosts"
     )
+
+    # Non-finite values raise a clear descriptive error
+    nan_geojson = tmp_path / "nan.geojson"
+    nan_geojson.write_text(
+        '{"type":"FeatureCollection","features":[{"type":"Feature",'
+        '"geometry":{"type":"Point","coordinates":[0,0]},"properties":{"v":NaN}}]}',
+        encoding="utf-8",
+    )
+    assert "non-finite" in call_error(
+        server, "add_vector_file", path=project_path, name="BadNaN", input_file="nan.geojson"
+    )

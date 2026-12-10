@@ -1467,6 +1467,78 @@ class TestCliDagExecution:
         with pytest.raises(ValueError, match="non-empty list"):
             run_workflow(proj_path)
 
+    def test_linear_then_graph_cli_output_matches_report_feature_count(
+        self, tmp_path: Path
+    ) -> None:
+        proj_data = _sample_project()
+        proj_data["processingModels"] = [
+            {
+                "id": "linear-1",
+                "name": "Linear Filter",
+                "steps": [
+                    {
+                        "id": "lin-s1",
+                        "toolId": "filter",
+                        "parameters": {
+                            "layer": "base-layer",
+                            "field": "score",
+                            "operator": ">=",
+                            "value": 90,
+                        },
+                    }
+                ],
+            },
+            {
+                "id": "graph-2",
+                "name": "Graph Centroids",
+                "steps": [],
+                "graph": {
+                    "nodes": [
+                        {"id": "g-in", "kind": "input", "x": 0, "y": 0, "layerId": "base-layer"},
+                        {
+                            "id": "g-cent",
+                            "kind": "tool",
+                            "x": 100,
+                            "y": 0,
+                            "toolId": "centroids",
+                            "parameters": {},
+                        },
+                        {"id": "g-out", "kind": "output", "x": 200, "y": 0, "name": "All Centers"},
+                    ],
+                    "edges": [
+                        {
+                            "id": "e1",
+                            "from": "g-in",
+                            "fromPort": "out",
+                            "to": "g-cent",
+                            "toPort": "layer",
+                        },
+                        {
+                            "id": "e2",
+                            "from": "g-cent",
+                            "fromPort": "out",
+                            "to": "g-out",
+                            "toPort": "in",
+                        },
+                    ],
+                },
+            },
+        ]
+        proj_path = tmp_path / "lin_then_graph.geolibre.json"
+        proj_path.write_text(json.dumps(proj_data), encoding="utf-8")
+        out_proj = tmp_path / "lin_then_graph_out.geolibre.json"
+
+        report = run_workflow(proj_path, output_path=out_proj)
+        assert report.output_feature_count == 3
+
+        written = json.loads(out_proj.read_text(encoding="utf-8"))
+        layers_by_name = {lyr.get("name"): lyr for lyr in written["layers"]}
+        assert "All Centers" in layers_by_name
+        assert "CLI Output" in layers_by_name
+        assert (
+            len(layers_by_name["CLI Output"]["geojson"]["features"]) == report.output_feature_count
+        )
+
 
 class TestCliExportHtml:
     def test_export_html_generates_standalone_page(

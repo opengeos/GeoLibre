@@ -604,6 +604,10 @@ def build_server(workspace: Workspace) -> MCPServer:
                 and suffix in (".geojson", ".json", ".ndjson", ".geojsonl", ".csv", ".tsv")
             ):
                 detected = pure_python_fmts.get(fmt_hint) or _cli_convert._detect_format(src)
+                if detected == "geojson" and src.stat().st_size > _project._MAX_GEOJSON_BYTES:
+                    raise ValueError(
+                        f"Vector file exceeds the 50 MB GeoJSON size limit: {src.name}"
+                    )
                 collection = _cli_convert._read_feature_collection(
                     src,
                     detected,
@@ -611,7 +615,17 @@ def build_server(workspace: Workspace) -> MCPServer:
                     lat_field=lat_field,
                     layer_name=source_layer,
                 )
-                encoded_size = len(json.dumps(collection, allow_nan=False).encode("utf-8"))
+                try:
+                    encoded_size = len(
+                        json.dumps(collection, allow_nan=False, separators=(",", ":")).encode(
+                            "utf-8"
+                        )
+                    )
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Vector dataset {src.name} contains non-finite coordinates "
+                        "or property values."
+                    ) from exc
                 if encoded_size > _project._MAX_GEOJSON_BYTES:
                     raise ValueError(
                         "Vector file exceeds the 50 MB GeoJSON size limit after conversion: "

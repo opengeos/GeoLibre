@@ -10,8 +10,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..authoring import _flatten_positions
 from ..authoring import feature_bbox as _feature_bbox
+from ..authoring import flatten_positions
+
+_flatten_positions = flatten_positions
 
 
 @dataclass
@@ -189,7 +191,7 @@ def _feature_centroid(feature: dict[str, Any]) -> tuple[float, float] | None:
             )
         return (sum(w[1] for w in valid) / len(valid), sum(w[2] for w in valid) / len(valid))
     pts: list[tuple[float, float]] = []
-    _flatten_positions(coords, pts)
+    flatten_positions(coords, pts)
     if not pts:
         return None
     return (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
@@ -826,7 +828,6 @@ def run_workflow(
     summaries: list[StepRunSummary] = []
     graph_named_outputs: list[tuple[str, list[dict[str, Any]]]] = []
     ran_linear = False
-    linear_output_features: list[dict[str, Any]] | None = None
 
     if is_project:
         for layer in payload["layers"]:
@@ -928,7 +929,6 @@ def run_workflow(
                     )
                 ran_linear = True
                 ran_any_model = True
-                linear_output_features = copy.deepcopy(current_features)
 
         # Update appParameters values in project snapshot
         for param_def in payload.get("appParameters") or ():
@@ -1007,17 +1007,14 @@ def run_workflow(
                     )
                     output_layer["id"] = output_layer_id
                     out_project["layers"].append(output_layer)
-            if ran_linear and linear_output_features is not None:
+            if ran_linear:
                 output_layer_id = "cli-run-output"
                 suffix = 2
                 while output_layer_id in existing_ids:
                     output_layer_id = f"cli-run-output-{suffix}"
                     suffix += 1
                 existing_ids.add(output_layer_id)
-                output_layer = geojson_layer(
-                    "CLI Output",
-                    {"type": "FeatureCollection", "features": linear_output_features},
-                )
+                output_layer = geojson_layer("CLI Output", result_fc)
                 output_layer["id"] = output_layer_id
                 out_project["layers"].append(output_layer)
             output_path.write_text(json.dumps(out_project, indent=2), encoding="utf-8")

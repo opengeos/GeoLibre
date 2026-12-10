@@ -3320,7 +3320,7 @@ def remove_app_parameter(project: dict[str, Any], param_id: str) -> list[dict[st
 # Shared geometry and local-vector helpers
 
 
-def _flatten_positions(coords: Any, out: list[tuple[float, float]]) -> None:
+def flatten_positions(coords: Any, out: list[tuple[float, float]]) -> None:
     """Collect finite 2D ``(x, y)`` positions from nested GeoJSON coordinate arrays."""
     if not isinstance(coords, list) or not coords:
         return
@@ -3329,7 +3329,10 @@ def _flatten_positions(coords: Any, out: list[tuple[float, float]]) -> None:
             out.append((float(coords[0]), float(coords[1])))
         return
     for item in coords:
-        _flatten_positions(item, out)
+        flatten_positions(item, out)
+
+
+_flatten_positions = flatten_positions
 
 
 def feature_bbox(feature: dict[str, Any]) -> tuple[float, float, float, float] | None:
@@ -3341,9 +3344,9 @@ def feature_bbox(feature: dict[str, Any]) -> tuple[float, float, float, float] |
     if geom.get("type") == "GeometryCollection":
         for child in geom.get("geometries") or ():
             if isinstance(child, dict):
-                _flatten_positions(child.get("coordinates"), pts)
+                flatten_positions(child.get("coordinates"), pts)
     else:
-        _flatten_positions(geom.get("coordinates"), pts)
+        flatten_positions(geom.get("coordinates"), pts)
     if not pts:
         return None
     xs = [p[0] for p in pts]
