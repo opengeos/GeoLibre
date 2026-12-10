@@ -20,6 +20,7 @@ import base64
 import contextlib
 import functools
 import inspect
+import json
 import math
 import os
 import sys
@@ -610,9 +611,7 @@ def build_server(workspace: Workspace) -> MCPServer:
                     lat_field=lat_field,
                     layer_name=source_layer,
                 )
-                import json as _json
-
-                encoded_size = len(_json.dumps(collection, allow_nan=False).encode("utf-8"))
+                encoded_size = len(json.dumps(collection, allow_nan=False).encode("utf-8"))
                 if encoded_size > _project._MAX_GEOJSON_BYTES:
                     raise ValueError(
                         "Vector file exceeds the 50 MB GeoJSON size limit after conversion: "
@@ -2836,6 +2835,11 @@ def build_server(workspace: Workspace) -> MCPServer:
         if src.stat().st_size > authoring.MAX_PROJECT_BYTES:
             raise ValueError(f"Input dataset exceeds the 256 MB read limit: {src.name}")
         dst = workspace.resolve_output(output_path, suffixes=DATASET_SUFFIXES, overwrite=overwrite)
+        if dst.name.lower().endswith(".geolibre.json"):
+            raise ValueError(
+                f"Refusing to write {dst.name}: convert_dataset cannot overwrite or create "
+                "a .geolibre.json project file."
+            )
         if dst.suffix.lower() == ".shp":
             # Ensure Shapefile sidecar companion files cannot escape via symlinks.
             for sidecar_ext in (".shx", ".dbf", ".prj", ".cpg"):
@@ -3086,10 +3090,8 @@ def build_server(workspace: Workspace) -> MCPServer:
         ]
         sample_props: list[dict[str, Any]] = []
         if sample_limit > 0 and len(gdf) > 0:
-            import json as _json
-
             sample_df = gdf.drop(columns=[geom_col], errors="ignore").head(sample_limit)
-            records = _json.loads(sample_df.to_json(orient="records", date_format="iso"))
+            records = json.loads(sample_df.to_json(orient="records", date_format="iso"))
             sample_props = [_truncate_sample(rec) for rec in records]
 
         result: dict[str, Any] = {

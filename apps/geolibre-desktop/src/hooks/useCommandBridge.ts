@@ -2,14 +2,8 @@ import { useAppStore } from "@geolibre/core";
 import { type RefObject, useEffect } from "react";
 import type { MapEngine } from "@geolibre/map";
 import { getEmbedHost, isEmbedded } from "./embedHost";
-import {
-  attachEngineListeners,
-  buildViewChangePayload,
-  type ViewChangePayload,
-} from "./commandBridgeEvents";
+import { attachEngineListeners } from "./commandBridgeEvents";
 import { createScriptingHandlers } from "../lib/scripting/scriptingApi";
-
-export { buildViewChangePayload, attachEngineListeners, type ViewChangePayload };
 
 // Request/reply + event channel that backs the Python scripting API. Where
 // useEmbedBridge syncs the whole project, this handles the things the project

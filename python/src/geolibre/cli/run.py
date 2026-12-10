@@ -834,9 +834,9 @@ def run_workflow(
         for model in models:
             if not isinstance(model, dict):
                 continue
-            model_params = dict(effective_params)
+            model_params: dict[str, Any] = {}
             _collect_param_defaults(model.get("parameters"), model_params)
-            model_params.update(overrides)
+            model_params.update(effective_params)
             graph = model.get("graph")
             if isinstance(graph, dict) and graph.get("nodes") is not None:
                 g_summaries, g_outputs = _execute_model_graph(

@@ -314,25 +314,17 @@ class _QuietHandler(SimpleHTTPRequestHandler):
 
     def _serve_raster_tile(self, matched: tuple, *, head_only: bool) -> None:
         """Render one PNG tile from a registered kernel-side raster."""
-        if len(matched) == 8:
-            token, file_path, bands, colormap, rescale, z, x, y = matched
-        else:
-            token = None
-            file_path, bands, colormap, rescale, z, x, y = matched
+        token, file_path, bands, colormap, rescale, z, x, y = matched
         try:
             from rio_tiler.colormap import cmap
             from rio_tiler.errors import TileOutsideBounds
             from rio_tiler.io import Reader
 
-            if token is not None:
-                entry = _checkout_reader(token, file_path, Reader)
-                try:
-                    image = entry.reader.tile(x, y, z, indexes=bands)
-                finally:
-                    _checkin_reader(token, entry)
-            else:
-                with Reader(file_path) as source:
-                    image = source.tile(x, y, z, indexes=bands)
+            entry = _checkout_reader(token, file_path, Reader)
+            try:
+                image = entry.reader.tile(x, y, z, indexes=bands)
+            finally:
+                _checkin_reader(token, entry)
             if rescale:
                 image.rescale(rescale)
             color_map = cmap.get(colormap) if colormap and len(image.data) == 1 else None

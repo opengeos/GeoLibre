@@ -1326,6 +1326,60 @@ class TestCliDagExecution:
         override_report = run_workflow(proj_path, params={"threshold": 50})
         assert override_report.output_feature_count == 2
 
+    def test_param_precedence_model_defaults_under_app_parameters_under_cli(
+        self, tmp_path: Path
+    ) -> None:
+        # Scores in _sample_project(): 40, 85, 95
+        # model default = 90 (1 feat) < appParameters = 80 (2 feats) < CLI = 30 (3 feats)
+        proj_data = _sample_project()
+        proj_data["appParameters"] = [{"id": "min_score", "value": 80}]
+        proj_data["processingModels"] = [
+            {
+                "id": "graph-precedence",
+                "name": "Graph Precedence",
+                "parameters": [{"id": "min_score", "defaultValue": 90}],
+                "steps": [],
+                "graph": {
+                    "nodes": [
+                        {"id": "in", "kind": "input", "x": 0, "y": 0, "layerId": "base-layer"},
+                        {
+                            "id": "flt",
+                            "kind": "tool",
+                            "x": 100,
+                            "y": 0,
+                            "toolId": "filter",
+                            "parameters": {
+                                "field": "score",
+                                "operator": ">=",
+                                "value": "$param:min_score",
+                            },
+                        },
+                        {"id": "out", "kind": "output", "x": 200, "y": 0, "name": "Filtered"},
+                    ],
+                    "edges": [
+                        {
+                            "id": "e1",
+                            "from": "in",
+                            "fromPort": "out",
+                            "to": "flt",
+                            "toPort": "layer",
+                        },
+                        {"id": "e2", "from": "flt", "fromPort": "out", "to": "out", "toPort": "in"},
+                    ],
+                },
+            }
+        ]
+        proj_path = tmp_path / "precedence.geolibre.json"
+        proj_path.write_text(json.dumps(proj_data), encoding="utf-8")
+
+        # Project appParameters (80) beats model default (90) -> 2 features
+        app_report = run_workflow(proj_path)
+        assert app_report.output_feature_count == 2
+
+        # CLI override (30) beats both project appParameters and model default -> 3 features
+        cli_report = run_workflow(proj_path, params={"min_score": 30})
+        assert cli_report.output_feature_count == 3
+
 
 class TestCliExportHtml:
     def test_export_html_generates_standalone_page(

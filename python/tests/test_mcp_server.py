@@ -1475,10 +1475,20 @@ def test_convert_dataset_converts_formats_and_enforces_overwrite_and_workspace(s
     )
     assert overwritten["feature_count"] == 2
 
-    # Refuses unsupported extension and outside paths
+    # Refuses unsupported extension, .geolibre.json projects, and outside paths
     assert "Refusing to write" in call_error(
         server, "convert_dataset", input_path="cities.csv", output_path="cities.txt"
     )
+    call(server, "create_project", path="protected.geolibre.json", name="Keep Me")
+    original_project = (tmp_path / "protected.geolibre.json").read_text(encoding="utf-8")
+    assert ".geolibre.json" in call_error(
+        server,
+        "convert_dataset",
+        input_path="cities.csv",
+        output_path="protected.geolibre.json",
+        overwrite=True,
+    )
+    assert (tmp_path / "protected.geolibre.json").read_text(encoding="utf-8") == original_project
     assert "outside this server's workspace" in call_error(
         server, "convert_dataset", input_path="/etc/hosts", output_path="out.geojson"
     )

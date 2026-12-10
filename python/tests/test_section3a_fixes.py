@@ -269,12 +269,15 @@ def test_live_relay_ipv6_url_and_pid_alive(monkeypatch):
     assert mcp_live._pid_alive(12345) is False
 
 
-def test_server_raster_tile_returns_204_on_tile_outside_bounds(monkeypatch):
+def test_server_raster_tile_returns_204_on_tile_outside_bounds(monkeypatch, tmp_path):
     class FakeTileOutsideBounds(Exception):
         pass
 
     class FakeReader:
         def __init__(self, _path):
+            pass
+
+        def close(self):
             pass
 
         def __enter__(self):
@@ -299,6 +302,9 @@ def test_server_raster_tile_returns_204_on_tile_outside_bounds(monkeypatch):
     monkeypatch.setitem(sys.modules, "rio_tiler.errors", fake_errors)
     monkeypatch.setitem(sys.modules, "rio_tiler.io", fake_io)
 
+    fake_tif = tmp_path / "fake.tif"
+    fake_tif.write_bytes(b"")
+
     handler = object.__new__(_QuietHandler)
     statuses: list[int] = []
     headers: list[tuple[str, str]] = []
@@ -307,6 +313,8 @@ def test_server_raster_tile_returns_204_on_tile_outside_bounds(monkeypatch):
     handler.end_headers = lambda: None  # type: ignore[method-assign]
     handler.send_error = lambda code, msg="": statuses.append(code)  # type: ignore[method-assign]
 
-    handler._serve_raster_tile(("/tmp/fake.tif", None, None, None, 5, 99, 99), head_only=False)
+    handler._serve_raster_tile(
+        ("tok-outside", fake_tif, None, None, None, 5, 99, 99), head_only=False
+    )
     assert statuses == [204]
     assert ("Access-Control-Allow-Origin", "*") in headers
