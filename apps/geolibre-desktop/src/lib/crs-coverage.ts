@@ -110,3 +110,19 @@ export function coverageCenter(bounds: CoverageBounds): [number, number] {
   const lng = west + coverageWidth(bounds) / 2;
   return [wrapLongitude(lng), (south + north) / 2];
 }
+
+/** The latitude beyond which a GeoJSON source of the map clamps its geometry (the Web Mercator limit). */
+const MAX_DRAWN_LATITUDE = 85.0511287798;
+
+/**
+ * Whether the box can be drawn on the globe. A box wholly beyond the Web
+ * Mercator latitude limit (EPSG:3293, 88°S to 90°S) collapses to a line in the
+ * map's GeoJSON source and draws nothing, so it is not offered a globe.
+ *
+ * @param bounds - `[west, south, east, north]` in degrees.
+ * @returns False when the box lies wholly north of the limit or south of it.
+ */
+export function coverageIsDrawable(bounds: CoverageBounds): boolean {
+  const [, south, , north] = bounds;
+  return south < MAX_DRAWN_LATITUDE && north > -MAX_DRAWN_LATITUDE;
+}

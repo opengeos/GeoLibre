@@ -87,6 +87,46 @@ describe("CrsExplorerDialog", () => {
     assert.match(screen.getByText(/W -75.59°/).textContent ?? "", /N 11.82°/);
   });
 
+  it("shows the globe for the selected system, and says so when the map cannot draw", async () => {
+    renderDialog();
+    type("bogota");
+    fireEvent.click(screen.getAllByRole("option")[0]);
+    assert.ok(
+      screen.getByRole("group", {
+        name: "Globe showing where the selected coordinate system applies",
+      }),
+    );
+    // jsdom has no WebGL, so the map cannot start: the text box above stays the answer.
+    assert.ok(
+      await screen.findByText("The map is unavailable here. The bounding box is listed above."),
+    );
+  });
+
+  it("shows no globe for a system without an area box", () => {
+    const withoutArea: CrsRegistryDocument = {
+      ...doc,
+      crs: [...doc.crs, [0, 99999, 1, -1, 0, "Synthetic without area"] as const],
+    };
+    renderDialog({ registry: buildCrsRegistry(withoutArea) });
+    type("synthetic without");
+    fireEvent.click(screen.getAllByRole("option")[0]);
+    assert.ok(screen.getByRole("heading", { name: "Synthetic without area" }));
+    assert.equal(screen.queryByRole("group", { name: /Globe showing/ }), null);
+  });
+
+  it("shows no globe for a box wholly beyond the latitude the map can draw", () => {
+    const polar: CrsRegistryDocument = {
+      ...doc,
+      areas: [...doc.areas, ["Antarctica", -180, -90, 180, -88] as const],
+      crs: [...doc.crs, [0, 99998, 1, doc.areas.length, 0, "Synthetic polar"] as const],
+    };
+    renderDialog({ registry: buildCrsRegistry(polar) });
+    type("synthetic polar");
+    fireEvent.click(screen.getAllByRole("option")[0]);
+    assert.ok(screen.getByText(/S -90/));
+    assert.equal(screen.queryByRole("group", { name: /Globe showing/ }), null);
+  });
+
   it("flags a box that crosses the antimeridian", () => {
     renderDialog();
     type("chatham");

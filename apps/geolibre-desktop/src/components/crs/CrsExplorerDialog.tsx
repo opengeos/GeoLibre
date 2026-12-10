@@ -27,6 +27,8 @@ import {
   type CrsRegistry,
   type CrsRegistryKind,
 } from "../../lib/crs-registry";
+import { coverageIsDrawable } from "../../lib/crs-coverage";
+import { CrsCoverageMap } from "./CrsCoverageMap";
 
 /** Row height of the list, in px: fixed so the long list can be windowed. */
 const ROW_HEIGHT = 44;
@@ -508,6 +510,9 @@ export function CrsExplorerDialog(props: CrsExplorerDialogProps): ReactElement {
                     </>
                   ) : null}
                 </dl>
+                {selected.area?.bounds && coverageIsDrawable(selected.area.bounds) ? (
+                  <CrsCoverageMap bounds={selected.area.bounds} />
+                ) : null}
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
                     type="button"

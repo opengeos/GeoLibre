@@ -13891,6 +13891,11 @@
       "crossesAntimeridian": "crosses the antimeridian",
       "definition": "Definition"
     },
+    "coverage": {
+      "mapLabel": "Globe showing where the selected coordinate system applies",
+      "caption": "The shaded area is the bounding box of the area of use, not its exact outline.",
+      "noMap": "The map is unavailable here. The bounding box is listed above."
+    },
     "codePlaceholder": "EPSG code",
     "title": {
       "mapCrs": "Coordinate system of the map",

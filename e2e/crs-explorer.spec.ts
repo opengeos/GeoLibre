@@ -53,6 +53,13 @@ test("finds a system by place, shows its details and fills the field", async ({
   // The method also shows on each list row, so read it from the details sheet.
   await expect(explorer.locator("dl").getByText("Transverse Mercator")).toBeVisible();
   await expect(explorer.locator("dl").getByText(/W -75\.59°/)).toBeVisible();
+
+  // The globe starts inside the window and fills its box (it is laid out after the map is built).
+  const canvas = explorer
+    .getByRole("group", { name: "Globe showing where the selected coordinate system applies" })
+    .locator("canvas");
+  await expect(canvas).toBeVisible();
+  await expect.poll(async () => (await canvas.boundingBox())?.width ?? 0).toBeGreaterThan(150);
   await expectAccessible(page, "crs-explorer", testInfo);
 
   // The choice is applied by the window and lands in the field that opened it.
@@ -120,4 +127,41 @@ test("applies a complete typed code with Enter", async ({ page }) => {
   await reopened.getByRole("navigation").getByRole("button", { name: "Map", exact: true }).click();
   await expect(reopened.getByLabel("Map coordinate reference system")).toHaveValue("custom");
   await expect(page.locator("#settings-map-crs-epsg")).toHaveValue("3116");
+});
+
+test("draws the area of use while the basemap tiles are still loading", async ({ page }) => {
+  test.setTimeout(240_000);
+  // A tile request that never answers: the map's `load` event waits for visible tiles.
+  await page.route(/tile\.openstreetmap\.org/, () => {});
+  await waitForMap(page);
+  await openMapSettings(page);
+  await page.getByRole("button", { name: GLOBE }).click();
+  const explorer = page.getByRole("dialog", { name: "Coordinate system of the map" });
+  await explorer.getByRole("combobox", { name: "Search coordinate systems" }).fill("3116");
+  await explorer.getByRole("option", { name: /MAGNA-SIRGAS \/ Colombia Bogota zone/ }).click();
+  const canvas = explorer
+    .getByRole("group", { name: "Globe showing where the selected coordinate system applies" })
+    .locator("canvas");
+  await expect(canvas).toBeVisible();
+
+  // The outline is #e11d48; look for it in a screenshot of the globe.
+  const hasOutline = async (): Promise<boolean> => {
+    const png = (await canvas.screenshot()).toString("base64");
+    return page.evaluate(async (data) => {
+      const bitmap = await createImageBitmap(
+        await (await fetch(`data:image/png;base64,${data}`)).blob(),
+      );
+      const surface = document.createElement("canvas");
+      surface.width = bitmap.width;
+      surface.height = bitmap.height;
+      const context = surface.getContext("2d")!;
+      context.drawImage(bitmap, 0, 0);
+      const pixels = context.getImageData(0, 0, surface.width, surface.height).data;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i] > 190 && pixels[i + 1] < 90 && pixels[i + 2] < 120) return true;
+      }
+      return false;
+    }, png);
+  };
+  await expect.poll(hasOutline, { timeout: 15_000 }).toBe(true);
 });
