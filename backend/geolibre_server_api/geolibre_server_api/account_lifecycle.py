@@ -18,12 +18,17 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import secrets
+import smtplib
 import struct
 import uuid
+from collections.abc import Callable
+from email.message import EmailMessage
 from typing import Annotated, Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import (
@@ -310,15 +315,21 @@ def enforce_storage_quota(
 ) -> None:
     """Reject a project save with 413 when the user or org storage quota would be exceeded.
 
-    Locks the owning ``Organization`` or ``Account`` row ``FOR UPDATE`` inside
-    the active transaction before reading stored usage so concurrent saves for
-    the same owner serialize cleanly under PostgreSQL ``READ COMMITTED``.
+    Locks the owning ``Organization`` or ``Account`` row ``FOR NO KEY UPDATE``
+    inside the active transaction before reading stored usage so concurrent
+    saves and transfers for the same owner serialize cleanly under PostgreSQL
+    ``READ COMMITTED`` without conflicting with foreign-key ``FOR KEY SHARE``
+    locks from reciprocal transfers.
     """
     from geolibre_server_api.org_models import Organization
 
     if organization_id is not None:
         if org_quota_bytes is not None and org_quota_bytes > 0:
-            session.get(Organization, organization_id, with_for_update=True)
+            session.execute(
+                select(Organization.id)
+                .where(Organization.id == organization_id)
+                .with_for_update(key_share=True)
+            )
             used = organization_storage_bytes(session, organization_id)
             if used + incoming_bytes > org_quota_bytes:
                 raise HTTPException(
@@ -330,7 +341,9 @@ def enforce_storage_quota(
                 )
         return
     if user_quota_bytes is not None and user_quota_bytes > 0:
-        session.get(Account, account_id, with_for_update=True)
+        session.execute(
+            select(Account.id).where(Account.id == account_id).with_for_update(key_share=True)
+        )
         used = personal_storage_bytes(session, account_id)
         if used + incoming_bytes > user_quota_bytes:
             raise HTTPException(
@@ -527,6 +540,121 @@ class TotpCodeBody(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes"}
+
+
+def _validate_webhook_url(raw_url: str) -> str:
+    parsed = urlparse(raw_url.strip())
+    if parsed.scheme not in {"https", "http"} or not parsed.netloc or not parsed.hostname:
+        raise RuntimeError(
+            "GEOLIBRE_EMAIL_WEBHOOK_URL must be an absolute https URL (or loopback http)"
+        )
+    if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        raise RuntimeError("GEOLIBRE_EMAIL_WEBHOOK_URL http is only allowed on loopback addresses")
+    return raw_url.strip()
+
+
+def build_env_lifecycle_delivery(*, base_url: str) -> Callable[[dict[str, Any]], None] | None:
+    """Build a default lifecycle email delivery callback from environment variables.
+
+    Supports either a webhook (``GEOLIBRE_EMAIL_WEBHOOK_URL``, optional
+    ``GEOLIBRE_EMAIL_WEBHOOK_TOKEN``) or SMTP (``GEOLIBRE_SMTP_HOST``, optional
+    ``GEOLIBRE_SMTP_PORT``, ``GEOLIBRE_SMTP_USERNAME``, ``GEOLIBRE_SMTP_PASSWORD``,
+    ``GEOLIBRE_SMTP_FROM``, ``GEOLIBRE_SMTP_STARTTLS``, ``GEOLIBRE_SMTP_USE_SSL``).
+    Returns ``None`` when neither delivery backend is configured.
+    """
+    webhook_raw = os.getenv("GEOLIBRE_EMAIL_WEBHOOK_URL", "").strip()
+    if webhook_raw:
+        webhook_url = _validate_webhook_url(webhook_raw)
+        webhook_token = os.getenv("GEOLIBRE_EMAIL_WEBHOOK_TOKEN", "").strip()
+
+        def _deliver_webhook(payload: dict[str, Any]) -> None:
+            headers = {"Content-Type": "application/json"}
+            if webhook_token:
+                headers["Authorization"] = f"Bearer {webhook_token}"
+            try:
+                response = httpx.post(
+                    webhook_url,
+                    json={**payload, "baseUrl": base_url},
+                    headers=headers,
+                    timeout=10.0,
+                )
+                response.raise_for_status()
+            except Exception:
+                logger.exception(
+                    "Failed to deliver %s lifecycle token via webhook for account=%s",
+                    payload.get("purpose"),
+                    payload.get("accountId"),
+                )
+
+        return _deliver_webhook
+
+    smtp_host = os.getenv("GEOLIBRE_SMTP_HOST", "").strip()
+    if not smtp_host:
+        return None
+    raw_port = os.getenv("GEOLIBRE_SMTP_PORT", "587").strip()
+    try:
+        smtp_port = int(raw_port)
+    except ValueError as exc:
+        raise RuntimeError(
+            f"GEOLIBRE_SMTP_PORT must be a positive integer, got {raw_port!r}"
+        ) from exc
+    if smtp_port <= 0 or smtp_port > 65535:
+        raise RuntimeError(f"GEOLIBRE_SMTP_PORT must be between 1 and 65535, got {smtp_port}")
+    smtp_username = os.getenv("GEOLIBRE_SMTP_USERNAME", "").strip() or None
+    smtp_password = os.getenv("GEOLIBRE_SMTP_PASSWORD", "")
+    default_host = urlparse(base_url).hostname or "localhost"
+    smtp_from = os.getenv("GEOLIBRE_SMTP_FROM", "").strip() or f"noreply@{default_host}"
+    use_ssl = _env_flag("GEOLIBRE_SMTP_USE_SSL", False)
+    use_starttls = _env_flag("GEOLIBRE_SMTP_STARTTLS", not use_ssl)
+
+    def _deliver_smtp(payload: dict[str, Any]) -> None:
+        recipient = payload.get("email")
+        if not recipient:
+            return
+        purpose = str(payload.get("purpose") or "")
+        token = str(payload.get("token") or "")
+        expires_at = str(payload.get("expiresAt") or "")
+        message = EmailMessage()
+        message["From"] = smtp_from
+        message["To"] = str(recipient)
+        if purpose == "email_verify":
+            message["Subject"] = "Verify your GeoLibre email address"
+            message.set_content(
+                "Use this token to confirm your email address on "
+                f"{base_url}:\n\n{token}\n\nExpires at: {expires_at}\n"
+            )
+        elif purpose == "password_reset":
+            message["Subject"] = "Reset your GeoLibre password"
+            message.set_content(
+                "Use this token to reset your password on "
+                f"{base_url}:\n\n{token}\n\nExpires at: {expires_at}\n"
+            )
+        else:
+            message["Subject"] = "GeoLibre account notification"
+            message.set_content(f"Token: {token}\nExpires at: {expires_at}\n")
+        try:
+            smtp_cls = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
+            with smtp_cls(smtp_host, smtp_port, timeout=10) as client:
+                if not use_ssl and use_starttls:
+                    client.starttls()
+                if smtp_username is not None:
+                    client.login(smtp_username, smtp_password)
+                client.send_message(message)
+        except Exception:
+            logger.exception(
+                "Failed to deliver %s lifecycle email via SMTP for account=%s",
+                purpose,
+                payload.get("accountId"),
+            )
+
+    return _deliver_smtp
+
+
 def _deliver_lifecycle_token(
     request: Request,
     *,
@@ -623,7 +751,12 @@ def build_lifecycle_router() -> APIRouter:
         )
         if row is None or row.consumed_at is not None or row.expires_at < now_ts:
             raise HTTPException(400, "invalid or expired verification token")
-        account = session.get(Account, row.account_id)
+        account = session.scalar(
+            select(Account)
+            .where(Account.id == row.account_id)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
+        )
         current_email = (account.email or "").strip().lower() if account is not None else ""
         target_email = (row.target_email or "").strip().lower()
         if (

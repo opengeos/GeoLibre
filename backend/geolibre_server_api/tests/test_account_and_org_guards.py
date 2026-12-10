@@ -475,3 +475,157 @@ def test_core_org_routes_support_admin_org_scope_and_record_audit_events(tmp_pat
                 )
             )
             assert "org.delete" in deleted_actions
+
+
+def test_trusted_proxy_account_email_step_up_and_mfa_boundary(
+    tmp_path, monkeypatch, clock, fake_idp
+) -> None:
+    from conftest import OAUTH_CLIENTS, PUBLIC_URL, _make_app
+    from helpers import approve, exchange_code, redirect_params, refresh, start_authorize
+
+    monkeypatch.setenv("GEOLIBRE_OAUTH_CLIENTS", json.dumps(OAUTH_CLIENTS))
+    monkeypatch.setenv("GEOLIBRE_TRUSTED_PROXIES", "10.0.0.0/8")
+    monkeypatch.setenv("GEOLIBRE_PROXY_AUTH", "1")
+    app = _make_app(
+        tmp_path / "proxy_step_up",
+        PUBLIC_URL,
+        clock=clock.now,
+        oidc_transport=fake_idp.transport,
+    )
+    proxy_headers = {"Remote-User": "proxy-alice", "Remote-Email": "proxy-alice@example.org"}
+    with TestClient(
+        app, base_url=PUBLIC_URL, client=("10.0.0.5", 5000), headers=proxy_headers
+    ) as proxy_client:
+        _, verifier, interaction, csrf = start_authorize(
+            proxy_client, scope="read:projects write:projects"
+        )
+        approved = approve(proxy_client, interaction, csrf, username="", password="")
+        ex = exchange_code(proxy_client, redirect_params(approved)["code"], verifier=verifier)
+        token = ex.json()["access_token"]
+
+        # Fresh proxy session through the trusted proxy can update account email.
+        ok = proxy_client.patch(
+            "/api/account",
+            headers=auth(token),
+            json={"email": "updated-proxy@example.org"},
+        )
+        assert ok.status_code == 200
+        assert ok.json()["account"]["email"] == "updated-proxy@example.org"
+
+        # MFA enrollment still requires a verified auth timestamp (not proxy step-up).
+        mfa_denied = proxy_client.post("/api/account/mfa/totp/enroll", headers=auth(token))
+        assert mfa_denied.status_code == 401
+        assert mfa_denied.json()["error"] == "reauthentication_required"
+
+        # A refreshed token from a stale proxy session (> 15 min) must re-authenticate.
+        clock.advance(901)
+        refreshed = refresh(proxy_client, ex.json()["refresh_token"])
+        assert refreshed.status_code == 200
+        stale = proxy_client.patch(
+            "/api/account",
+            headers=auth(refreshed.json()["access_token"]),
+            json={"email": "stale-proxy@example.org"},
+        )
+        assert stale.status_code == 401
+        assert stale.json()["error"] == "reauthentication_required"
+
+        # Re-authorizing through the trusted proxy yields a fresh session that works again.
+        _, verifier2, interaction2, csrf2 = start_authorize(
+            proxy_client, scope="read:projects write:projects"
+        )
+        approved2 = approve(proxy_client, interaction2, csrf2, username="", password="")
+        ex2 = exchange_code(proxy_client, redirect_params(approved2)["code"], verifier=verifier2)
+        fresh_token = ex2.json()["access_token"]
+        stepped_up = proxy_client.patch(
+            "/api/account",
+            headers=auth(fresh_token),
+            json={"email": "fresh-proxy@example.org"},
+        )
+        assert stepped_up.status_code == 200
+
+    # Using the same fresh proxy bearer token from an untrusted peer fails step-up.
+    with TestClient(app, base_url=PUBLIC_URL, client=("198.51.100.9", 5000)) as direct_client:
+        denied = direct_client.patch(
+            "/api/account",
+            headers=auth(fresh_token),
+            json={"email": "off-proxy@example.org"},
+        )
+        assert denied.status_code == 401
+        assert denied.json()["error"] == "reauthentication_required"
+
+
+def test_env_driven_lifecycle_delivery_webhook_and_smtp(tmp_path, monkeypatch, clock) -> None:
+    from unittest.mock import MagicMock
+
+    import httpx
+    from geolibre_server_api import account_lifecycle
+
+    # 1) Webhook delivery auto-wired by create_app() from environment variables.
+    monkeypatch.setenv("GEOLIBRE_EMAIL_WEBHOOK_URL", "https://mail.example.org/hooks/lifecycle")
+    monkeypatch.setenv("GEOLIBRE_EMAIL_WEBHOOK_TOKEN", "hook-secret-123")
+    monkeypatch.delenv("GEOLIBRE_SMTP_HOST", raising=False)
+
+    posted: list[dict] = []
+
+    def _fake_post(url: str, *, json: dict, headers: dict, timeout: float):
+        posted.append({"url": url, "json": json, "headers": headers, "timeout": timeout})
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        return resp
+
+    monkeypatch.setattr(httpx, "post", _fake_post)
+    app_hook = create_app(
+        database_url=f"sqlite:///{tmp_path / 'hook.db'}",
+        public_url="https://share.example.org",
+        clock=clock.now,
+    )
+    assert callable(app_hook.state.lifecycle_delivery)
+    with TestClient(app_hook) as client:
+        tok = account(client, "hookuser", email="hookuser@example.org")
+        req = client.post("/api/auth/verify-email/request", headers=auth(tok))
+        assert req.status_code == 202
+        assert len(posted) == 1
+        assert posted[0]["url"] == "https://mail.example.org/hooks/lifecycle"
+        assert posted[0]["headers"]["Authorization"] == "Bearer hook-secret-123"
+        assert posted[0]["json"]["purpose"] == "email_verify"
+        assert posted[0]["json"]["email"] == "hookuser@example.org"
+        assert posted[0]["json"]["baseUrl"] == "https://share.example.org"
+        confirm = client.post(
+            "/api/auth/verify-email/confirm",
+            json={"token": posted[0]["json"]["token"]},
+        )
+        assert confirm.status_code == 200
+
+    # 2) SMTP delivery auto-wired by create_app() when GEOLIBRE_SMTP_HOST is set.
+    monkeypatch.delenv("GEOLIBRE_EMAIL_WEBHOOK_URL", raising=False)
+    monkeypatch.delenv("GEOLIBRE_EMAIL_WEBHOOK_TOKEN", raising=False)
+    monkeypatch.setenv("GEOLIBRE_SMTP_HOST", "smtp.example.org")
+    monkeypatch.setenv("GEOLIBRE_SMTP_PORT", "587")
+    monkeypatch.setenv("GEOLIBRE_SMTP_USERNAME", "mailer")
+    monkeypatch.setenv("GEOLIBRE_SMTP_PASSWORD", "smtp-pass")
+    monkeypatch.setenv("GEOLIBRE_SMTP_FROM", "GeoLibre <noreply@example.org>")
+
+    sent_messages: list = []
+    smtp_instance = MagicMock()
+    smtp_instance.__enter__.return_value = smtp_instance
+    smtp_instance.send_message.side_effect = sent_messages.append
+    smtp_ctor = MagicMock(return_value=smtp_instance)
+    monkeypatch.setattr(account_lifecycle.smtplib, "SMTP", smtp_ctor)
+
+    app_smtp = create_app(
+        database_url=f"sqlite:///{tmp_path / 'smtp.db'}",
+        public_url="https://share.example.org",
+        clock=clock.now,
+    )
+    assert callable(app_smtp.state.lifecycle_delivery)
+    with TestClient(app_smtp) as client:
+        tok = account(client, "smtpuser", email="smtpuser@example.org")
+        req = client.post("/api/auth/verify-email/request", headers=auth(tok))
+        assert req.status_code == 202
+        smtp_ctor.assert_called_once_with("smtp.example.org", 587, timeout=10)
+        smtp_instance.starttls.assert_called_once()
+        smtp_instance.login.assert_called_once_with("mailer", "smtp-pass")
+        assert len(sent_messages) == 1
+        assert sent_messages[0]["To"] == "smtpuser@example.org"
+        assert sent_messages[0]["From"] == "GeoLibre <noreply@example.org>"
+        assert "Verify your GeoLibre email address" in sent_messages[0]["Subject"]

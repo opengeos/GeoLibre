@@ -33,6 +33,7 @@ from starlette.concurrency import run_in_threadpool
 
 from geolibre_server_api.account_lifecycle import (
     ProjectVersionUsage,
+    build_env_lifecycle_delivery,
     build_lifecycle_router,
     enforce_storage_quota,
     has_verified_email,
@@ -464,7 +465,11 @@ def create_app(
     app.state.oauth_config = oauth_config
     app.state.base_url = base_url
     app.state.allow_self_registration = self_reg_enabled
-    app.state.lifecycle_delivery = lifecycle_delivery
+    app.state.lifecycle_delivery = (
+        lifecycle_delivery
+        if lifecycle_delivery is not None
+        else build_env_lifecycle_delivery(base_url=base_url)
+    )
     app.state.trusted_proxy = load_trusted_proxy_config()
 
     app.add_middleware(SecretStoragePolicyMiddleware, public_url=base_url)
@@ -2928,12 +2933,21 @@ def create_app(
             new_owner_id = (
                 (project.created_by_id or account.id) if project.organization_id else account.id
             )
-            # Lock the destination owner/org BEFORE locking the project row so
-            # lock ordering stays consistent with update_content / create_project.
+            # Lock the destination owner/org FOR NO KEY UPDATE BEFORE locking
+            # the project row so lock ordering stays consistent with
+            # update_content / create_project without blocking FK key-share locks.
             if final_organization_id is not None:
-                session.get(Organization, final_organization_id, with_for_update=True)
+                session.execute(
+                    select(Organization.id)
+                    .where(Organization.id == final_organization_id)
+                    .with_for_update(key_share=True)
+                )
             else:
-                session.get(Account, new_owner_id, with_for_update=True)
+                session.execute(
+                    select(Account.id)
+                    .where(Account.id == new_owner_id)
+                    .with_for_update(key_share=True)
+                )
             project = owned(
                 session,
                 session.scalar(
@@ -2944,11 +2958,28 @@ def create_app(
                 ),
                 principal,
             )
+            # Recompute visibility and target validation against the locked
+            # project state so concurrent transitions cannot bypass share:public
+            # or target membership rules.
+            old_visibility = project.visibility
+            final_visibility = updates.get("visibility", project.visibility)
+            final_group_ids = updates.get("group_ids", shared_group_ids(session, project.id))
+            organization_changes = final_organization_id != project.organization_id
+            validate_access_targets(
+                session,
+                account,
+                final_visibility,
+                final_organization_id,
+                (final_group_ids if "group_ids" in updates or organization_changes else []) or [],
+            )
             if final_organization_id != project.organization_id:
                 if project.organization_id:
                     require_organization_admin(
                         session, project.organization_id, principal, request, mutation=True
                     )
+                new_owner_id = (
+                    (project.created_by_id or account.id) if project.organization_id else account.id
+                )
                 enforce_storage_quota(
                     session,
                     account_id=new_owner_id,
@@ -3035,14 +3066,36 @@ def create_app(
         # Quota enforcement runs inside each attempt so a rollback releasing the
         # owner row lock re-acquires the lock and re-checks usage on retry.
         for _ in range(5):
+            expected_org_id = project.organization_id
+            expected_owner_id = project.owner_id or principal.account.id
             enforce_storage_quota(
                 session,
-                account_id=project.owner_id or principal.account.id,
-                organization_id=project.organization_id,
+                account_id=expected_owner_id,
+                organization_id=expected_org_id,
                 incoming_bytes=len(content_bytes),
                 user_quota_bytes=resolved_user_quota,
                 org_quota_bytes=resolved_org_quota,
             )
+            # Lock and reload the project after locking its quota namespace so
+            # concurrent reparenting/transfers cannot move the version into an
+            # unchecked namespace; retry if ownership drifted.
+            project = editable(
+                session.scalar(
+                    select(Project)
+                    .where(Project.id == project_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                ),
+                principal,
+                session,
+            )
+            if (
+                project.organization_id != expected_org_id
+                or (project.owner_id or principal.account.id) != expected_owner_id
+            ):
+                session.rollback()
+                project = editable(session.get(Project, project_id), principal, session)
+                continue
             number = (
                 session.scalar(
                     select(func.max(Version.number)).where(Version.project_id == project.id)
@@ -3246,9 +3299,14 @@ def create_app(
         organization = require_organization_admin(
             session, body.organization_id, principal, request, mutation=True
         )
-        # Lock destination organization BEFORE locking the project row so lock
-        # ordering stays consistent with update_content / create_project.
-        session.get(Organization, organization.id, with_for_update=True)
+        # Lock destination organization FOR NO KEY UPDATE BEFORE locking the
+        # project row so lock ordering matches update_content / create_project
+        # without conflicting with FK FOR KEY SHARE locks on reciprocal transfers.
+        session.execute(
+            select(Organization.id)
+            .where(Organization.id == organization.id)
+            .with_for_update(key_share=True)
+        )
         project = owned(
             session,
             session.scalar(
@@ -3403,9 +3461,12 @@ def create_app(
         )
         if transfer is None:
             raise HTTPException(404, "transfer not found")
-        # Lock destination account BEFORE locking the project row so lock
-        # ordering stays consistent with update_content / create_project.
-        session.get(Account, account.id, with_for_update=True)
+        # Lock destination account FOR NO KEY UPDATE BEFORE locking the project
+        # row so lock ordering matches update_content / create_project without
+        # conflicting with FK FOR KEY SHARE locks on reciprocal transfers.
+        session.execute(
+            select(Account.id).where(Account.id == account.id).with_for_update(key_share=True)
+        )
         # Lock the same project row as transfer creation before rechecking
         # authority; a concurrent organization move cannot overtake acceptance.
         project = session.scalar(

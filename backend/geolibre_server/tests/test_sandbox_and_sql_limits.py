@@ -35,10 +35,11 @@ def test_sedona_bounded_concurrency_rejects_when_timed_out_slot_still_busy(
     mock_conn.sql = _slow_sql
     fake_mod = type("M", (), {"connect": staticmethod(lambda: mock_conn)})()
 
+    sem = threading.BoundedSemaphore(1)
     monkeypatch.setattr(sedona_ops, "_import_sedona", lambda: fake_mod)
     monkeypatch.setattr(sedona_ops, "sedonadb_import_error", lambda: None)
     monkeypatch.setattr(sedona_ops, "_STATEMENT_TIMEOUT_MS", 80)
-    monkeypatch.setattr(sedona_ops, "_QUERY_SEMAPHORE", threading.BoundedSemaphore(1))
+    monkeypatch.setattr(sedona_ops, "_QUERY_SEMAPHORE", sem)
 
     try:
         with pytest.raises(SqlTimeout):
@@ -56,11 +57,18 @@ def test_sedona_bounded_concurrency_rejects_when_timed_out_slot_still_busy(
     finally:
         release_slow.set()
 
-    # Wait for the done callback to close the connection and release the slot.
+    # Wait until the done callback has both closed the connection and released
+    # the semaphore slot (mock_conn.close.called flips before sem.release()).
     deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline and not mock_conn.close.called:
+    slot_released = False
+    while time.monotonic() < deadline:
+        if mock_conn.close.called and sem.acquire(blocking=False):
+            sem.release()
+            slot_released = True
+            break
         time.sleep(0.01)
     mock_conn.close.assert_called_once()
+    assert slot_released is True
 
     # Once released, a fast query succeeds again.
     fast_conn = MagicMock()
