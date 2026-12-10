@@ -602,8 +602,8 @@ def write_broker_configs(
     """Load, validate, and write the nginx credential broker configs."""
     routes = load_broker_routes(env)
     http_text, server_text = generate_nginx_snippets(routes)
-    _write_restricted_text(http_conf, http_text, 0o640)
-    _write_restricted_text(proxy_conf, server_text, 0o640)
+    _write_restricted_text(http_conf, http_text)
+    _write_restricted_text(proxy_conf, server_text)
     return public_route_manifest(routes)
 
 

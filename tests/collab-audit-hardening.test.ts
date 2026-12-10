@@ -177,5 +177,27 @@ describe("Collab CRDT, AI proxy search, and Embed hardening", () => {
     });
     const bigRes = await routeCollabRequest(bigReq, env);
     assert.equal(bigRes.status, 413);
+
+    // Also exercise the streaming byte-cap path without a Content-Length header.
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const chunk = new TextEncoder().encode("x".repeat(8 * 1024));
+        controller.enqueue(chunk);
+        controller.enqueue(chunk);
+        controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    const chunkedReq = new Request("https://collab.geolibre.app/sessions", {
+      method: "POST",
+      headers: {
+        origin: "https://geolibre.app",
+        "content-type": "application/json",
+      },
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    const chunkedRes = await routeCollabRequest(chunkedReq, env);
+    assert.equal(chunkedRes.status, 413);
   });
 });

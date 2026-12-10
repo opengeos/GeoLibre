@@ -159,8 +159,8 @@ jobs:
             python3 - <<'PY'
           import pathlib, re, sys
           line_re = re.compile(
-              r"^/demo/assets/duckdb-[A-Za-z0-9._-]+\.wasm\s+"
-              r"https://cdn\.jsdelivr\.net/npm/@duckdb/duckdb-wasm@[0-9A-Za-z.+-]+/dist/duckdb-[A-Za-z0-9._-]+\.wasm\s+302$"
+              r"^/demo/assets/duckdb-(?:eh|mvp|coi)-[A-Za-z0-9._-]+\.wasm\s+"
+              r"https://cdn\.jsdelivr\.net/npm/@duckdb/duckdb-wasm@[0-9A-Za-z.+-]+/dist/duckdb-(?:eh|mvp|coi)\.wasm\s+302$"
           )
           for lineno, raw in enumerate(pathlib.Path("site/_redirects").read_text(encoding="utf-8").splitlines(), 1):
               stripped = raw.strip()
