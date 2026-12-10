@@ -198,4 +198,12 @@ test("browses by type and by place without typing", async ({ page }, testInfo) =
     .first()
     .click();
   await expect(search).toBeFocused();
+  // Also when a filter button had the focus: the keys must not stay on the button.
+  await explorer.getByRole("button", { name: "All", exact: true }).click();
+  await tree.getByRole("treeitem", { name: /EPSG:/ }).first().click();
+  await expect(search).toBeFocused();
+  // The star on a row hands the keys back too.
+  await explorer.getByRole("button", { name: "All", exact: true }).focus();
+  await tree.locator("button").first().click();
+  await expect(search).toBeFocused();
 });
