@@ -148,6 +148,13 @@ export interface NdviChangeParams {
   threshold?: number;
 }
 
+/**
+ * The largest |NDVI| a converted pixel may have. Reflectance at or above 0
+ * keeps NDVI within -1 to 1; the margin allows for rounding when a band
+ * converts to exactly 0.
+ */
+const CONVERTED_NDVI_LIMIT = 1 + 1e-6;
+
 /** A date's conversion from pixel values to reflectance: `scale * value + offset`. */
 interface Reflectance {
   scale: number;
@@ -219,15 +226,24 @@ export function ndviChange(
   // Sentinel-2 pair on either side of processing baseline 04.00), and raw
   // values then shift a stable pixel's NDVI past the threshold. Scale 1 and
   // offset 0 leave every value as it is.
-  const ndvi = (r: number, n: number, { scale, offset }: Reflectance) => {
-    // Test the raw values too: 0 in both bands is the fill of a raster saved
-    // without a NoData value. It must stay NoData rather than convert, with an
-    // offset, to an NDVI of 0 that reads as change against the other date.
-    if (n + r === 0) return Number.NaN;
+  const ndvi = (r: number, n: number, { scale, offset }: Reflectance, zeroIsFill: boolean) => {
+    // 0 in both bands is the fill of a raster saved without a NoData value. It
+    // must stay NoData rather than convert, with an offset, to an NDVI of 0
+    // that reads as change against the other date. A raster that declares
+    // NoData marks its fill with that value instead, so there a 0 is data.
+    if (zeroIsFill && r === 0 && n === 0) return Number.NaN;
     const rr = scale * r + offset;
     const nn = scale * n + offset;
-    return nn + rr === 0 ? Number.NaN : (nn - rr) / (nn + rr);
+    if (nn + rr === 0) return Number.NaN;
+    const value = (nn - rr) / (nn + rr);
+    if (scale === 1 && offset === 0) return value;
+    // A band converted to below 0 can push NDVI past -1 or 1, and toward
+    // infinity as red + NIR nears 0. That pixel has no meaningful NDVI, so it
+    // is NoData rather than a change.
+    return Math.abs(value) <= CONVERTED_NDVI_LIMIT ? value : Number.NaN;
   };
+  const zeroIsFill0 = before.nodata == null;
+  const zeroIsFill1 = after.nodata == null;
   const out = new Float32Array(r0.length);
   let loss = 0;
   let gain = 0;
@@ -242,7 +258,7 @@ export function ndviChange(
       out[i] = CHANGE_NODATA;
       continue;
     }
-    const d = ndvi(r1[i], n1[i], refl1) - ndvi(r0[i], n0[i], refl0);
+    const d = ndvi(r1[i], n1[i], refl1, zeroIsFill1) - ndvi(r0[i], n0[i], refl0, zeroIsFill0);
     if (!Number.isFinite(d)) {
       out[i] = CHANGE_NODATA;
       continue;

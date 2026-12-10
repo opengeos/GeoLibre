@@ -217,16 +217,61 @@ describe("change detection", () => {
     // it would have an NDVI of 0 and read as a gain against the after raster.
     const before = sentinel2Stack([0, 1500], [0, 5000]);
     const after = sentinel2Stack([1500, 1500], [5000, 5000]);
-    const out = ndviChange(before, after, {
+    const params = {
       sensor: "sentinel2",
       output: "classified",
       before_scale: 0.0001,
       before_offset: -0.1,
       after_scale: 0.0001,
       after_offset: -0.1,
-    });
+    };
+    const out = ndviChange(before, after, params);
     assert.deepEqual([...out.raster.bands[0]], [CHANGE_NODATA, 0]);
     assert.match(out.messages.join("\n"), /Vegetation loss: 0 px, gain: 0 px, stable: 1 px/);
+
+    // A raster that declares NoData marks its fill with that value, so there 0
+    // in both bands is data: reflectance -0.1 in each, an NDVI of 0, a gain.
+    const declared = ndviChange({ ...before, nodata: 65535 }, after, params);
+    assert.deepEqual([...declared.raster.bands[0]], [1, 0]);
+  });
+
+  it("makes a converted NDVI outside -1 to 1 NoData rather than a change", () => {
+    // Both dates at Sentinel-2 baseline 04.00, every before pixel stable at red
+    // 0.05 and NIR 0.40 (NDVI 0.778). After conversion, pixel 0 has red -0.05
+    // and NIR 0.0501: red + NIR is 0.0001, so its NDVI would be 1001, a gain.
+    // Pixel 1 has red 0.05 and NIR -0.0001, an NDVI of -1.004. Pixel 2's red
+    // converts to exactly 0, an NDVI of exactly 1, which counts. Pixel 3 is
+    // unchanged.
+    const before = sentinel2Stack([1500, 1500, 1500, 1500], [5000, 5000, 5000, 5000]);
+    const after = sentinel2Stack([500, 1500, 1000, 1500], [1501, 999, 5000, 5000]);
+    const params = {
+      sensor: "sentinel2",
+      before_scale: 0.0001,
+      before_offset: -0.1,
+      after_scale: 0.0001,
+      after_offset: -0.1,
+    };
+    const cls = ndviChange(before, after, { ...params, output: "classified" });
+    assert.deepEqual([...cls.raster.bands[0]], [CHANGE_NODATA, CHANGE_NODATA, 1, 0]);
+    assert.match(cls.messages.join("\n"), /Vegetation loss: 0 px, gain: 1 px, stable: 1 px/);
+    const diff = ndviChange(before, after, { ...params, output: "difference" });
+    assert.equal(diff.raster.bands[0][0], CHANGE_NODATA);
+    assert.equal(diff.raster.bands[0][1], CHANGE_NODATA);
+    assert.ok(Math.abs(diff.raster.bands[0][2] - (1 - 0.35 / 0.45)) < 1e-6);
+  });
+
+  it("computes a converted pixel whose raw bands sum to 0 but are not both 0", () => {
+    // Raw red -0.125 and NIR 0.125 convert, with an offset of 0.25, to 0.125 and
+    // 0.375: an NDVI of 0.5, the same as the after date's, so no change. Only 0
+    // in both bands is fill.
+    const before = sentinel2Stack([-0.125], [0.125]);
+    const after = sentinel2Stack([0.125], [0.375]);
+    const out = ndviChange(before, after, {
+      sensor: "sentinel2",
+      output: "difference",
+      before_offset: 0.25,
+    });
+    assert.deepEqual([...out.raster.bands[0]], [0]);
   });
 
   it("rejects a reflectance scale at or below 0 and an offset that is not a number", () => {
