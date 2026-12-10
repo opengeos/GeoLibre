@@ -481,10 +481,24 @@ by provider (`waymarkedtrails`), because the catalog has no opacity flag. A
 raster it misses counts as an opaque cover at full opacity: the MapLibre map
 hides the style's 3D buildings beneath it (`computeBasemapExtrusionOcclusion`,
 #3874), and the Maptoolkit logo hides over a Maptoolkit style that still shows.
-`tests/basemap-overlays.test.ts` checks every raster the installed catalog tags
-`overlay` or describes as transparent. After a bump, also look for new overlays
-among the rasters it cannot see: those with neither mark, outside the listed
-categories.
+A full basemap it matches by mistake brings #3874 back under that basemap: the
+hidden buildings stay in the depth buffer and clip later 3D layers.
+
+`tests/basemap-overlays.test.ts` checks the list against the installed catalog
+in both directions:
+
+- Every raster the catalog marks as an overlay must match. The marks are the
+  `overlay` tag, a description that calls the tiles transparent, and a Google
+  overlay session.
+- Every raster that matches must carry one of those marks or be on the test's
+  `UNMARKED_OVERLAYS`, the overlays checked by hand. A new unmarked raster in
+  the listed categories fails until someone looks at its tiles, then lists it or
+  changes the check.
+- Every id on `UNMARKED_OVERLAYS` must still be in the catalog, matched and
+  unmarked. An unmarked overlay moved to another category fails here.
+
+The test can't see an unmarked overlay outside the listed categories, so after
+a bump, look for those by hand.
 
 ### `maplibre-gl-vector` (`packages/plugins/package.json`)
 
