@@ -113,7 +113,7 @@ For capability details and Docker route enforcement, see
   },
   "geolens": { "url": "same-origin" },
   "osm": { "overpassUrl": "https://overpass.example.com/api/interpreter" },
-  "ai": { "enabled": true, "model": "gpt-5-mini" },
+  "ai": { "enabled": true, "model": "openai/gpt-5.6-luna" },
   "branding": { "appName": "Acme Maps", "welcome": false }
 }
 ```
