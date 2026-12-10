@@ -361,9 +361,7 @@ export function ManagePluginsDialog({
             path: trimmed,
           });
         } catch (error: unknown) {
-          setSettingsError(
-            error instanceof Error ? error.message : String(error),
-          );
+          setSettingsError(error instanceof Error ? error.message : String(error));
           return;
         }
       }
