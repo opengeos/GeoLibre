@@ -8,6 +8,8 @@ import { openExternalLink } from "../../lib/open-external";
 import {
   createS3Connection,
   DESKTOP_ONLY_S3_SOURCES,
+  isAmbientS3Source,
+  isCustomNonAwsS3Endpoint,
   needsDesktopResolution,
   normalizeS3DefaultLocation,
   parseBucketPatterns,
@@ -15,6 +17,7 @@ import {
   type S3Connection,
   type S3CredentialSource,
 } from "../../lib/s3-connections";
+import { setS3AmbientCustomEndpointAllowed } from "../../lib/tauri-s3-media";
 import {
   listAwsProfiles,
   signInWithAwsSso,
@@ -88,13 +91,57 @@ export function CloudStorageSection({
   };
 
   const remove = (id: string) => {
-    onChange(connections.filter((connection) => connection.id !== id));
+    const removed = connections.find((connection) => connection.id === id);
+    const remaining = connections.filter((connection) => connection.id !== id);
+    if (
+      desktop &&
+      removed &&
+      removed.allowAmbientCustomEndpoint &&
+      isCustomNonAwsS3Endpoint(removed.endpoint)
+    ) {
+      const stillAllowedElsewhere = remaining.some(
+        (other) =>
+          other.allowAmbientCustomEndpoint &&
+          other.endpoint.trim().toLowerCase() === removed.endpoint.trim().toLowerCase(),
+      );
+      if (!stillAllowedElsewhere) {
+        void setS3AmbientCustomEndpointAllowed(removed.endpoint, false).catch(() => {});
+      }
+    }
+    onChange(remaining);
     if (expandedId === id) setExpandedId(null);
+  };
+
+  const toggleAmbientEndpoint = (connection: S3Connection, checked: boolean) => {
+    update(connection.id, { allowAmbientCustomEndpoint: checked });
+    if (desktop && isCustomNonAwsS3Endpoint(connection.endpoint)) {
+      const stillAllowedElsewhere =
+        !checked &&
+        connections.some(
+          (other) =>
+            other.id !== connection.id &&
+            other.allowAmbientCustomEndpoint &&
+            other.endpoint.trim().toLowerCase() === connection.endpoint.trim().toLowerCase(),
+        );
+      if (checked || !stillAllowedElsewhere) {
+        void setS3AmbientCustomEndpointAllowed(connection.endpoint, checked).catch((error) => {
+          console.warn("[CloudStorageSection] Failed to update ambient endpoint allowlist", error);
+        });
+      }
+    }
   };
 
   const runTest = async (connection: S3Connection) => {
     setTests((current) => ({ ...current, [connection.id]: { status: "running" } }));
     try {
+      if (
+        desktop &&
+        isAmbientS3Source(connection.source) &&
+        isCustomNonAwsS3Endpoint(connection.endpoint) &&
+        connection.allowAmbientCustomEndpoint === true
+      ) {
+        await setS3AmbientCustomEndpointAllowed(connection.endpoint, true);
+      }
       const result = await testS3Connection(connection);
       const message =
         result.kind === "listed"
@@ -411,6 +458,27 @@ export function CloudStorageSection({
                   />
                   {t("settings.cloudStorage.pathStyle")}
                 </label>
+
+                {desktop &&
+                isAmbientS3Source(connection.source) &&
+                isCustomNonAwsS3Endpoint(connection.endpoint) ? (
+                  <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2">
+                    <label className="flex items-start gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        checked={connection.allowAmbientCustomEndpoint === true}
+                        onChange={(event) =>
+                          toggleAmbientEndpoint(connection, event.target.checked)
+                        }
+                      />
+                      <span>{t("settings.cloudStorage.allowAmbientCustomEndpoint")}</span>
+                    </label>
+                    <p className="ps-6 text-xs text-muted-foreground">
+                      {t("settings.cloudStorage.allowAmbientCustomEndpointHelp")}
+                    </p>
+                  </div>
+                ) : null}
 
                 {ssoCode?.id === connection.id ? (
                   <div className="rounded-md bg-muted px-3 py-2 text-xs">

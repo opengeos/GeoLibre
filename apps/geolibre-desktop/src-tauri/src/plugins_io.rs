@@ -21,6 +21,8 @@ use std::sync::Mutex;
 #[cfg(not(feature = "mas"))]
 use tauri::Manager;
 #[cfg(not(feature = "mas"))]
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+#[cfg(not(feature = "mas"))]
 use tauri_plugin_fs::FsExt;
 
 /// Canonical paths of the plugin bundles (zip archives or directories) that
@@ -565,11 +567,12 @@ fn load_external_plugin_bundles_blocking(
 
     let mut errors = Vec::new();
     let scope = app.fs_scope();
+    let machine_dirs = crate::deployment::machine_policy_plugin_directories();
     let plugin_dirs = plugin_roots_checked(
         additional_plugin_directories,
         plugins_dir,
         &mut errors,
-        |dir| scope.is_allowed(dir),
+        |dir| scope.is_allowed(dir) || machine_dirs.contains(dir),
     );
 
     let mut discovered = Vec::new();
@@ -688,6 +691,91 @@ fn plugin_roots(
     errors: &mut Vec<ExternalPluginBundleError>,
 ) -> Vec<PathBuf> {
     plugin_roots_checked(additional_plugin_directories, plugins_dir, errors, |_| true)
+}
+
+/// Authorize a user-typed external plugin directory in Tauri's `fs_scope`.
+/// If the directory is not yet in `fs_scope` (and not already trusted by the
+/// machine deployment policy), Rust presents a native OS confirmation dialog
+/// before calling `fs_scope.allow_directory`, so a compromised webview cannot
+/// silently widen filesystem access while typed paths in Manage Plugins work.
+#[cfg(not(feature = "mas"))]
+#[tauri::command]
+pub(crate) async fn authorize_external_plugin_directory(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let scope = app.fs_scope();
+        let machine_dirs = crate::deployment::machine_policy_plugin_directories();
+        let app_for_dialog = app.clone();
+        let app_for_scope = app.clone();
+        let canonical = authorize_plugin_directory_checked(
+            &path,
+            |dir| scope.is_allowed(dir) || machine_dirs.contains(dir),
+            crate::deployment::check_machine_plugin_policy,
+            |canonical_dir| {
+                app_for_dialog
+                    .dialog()
+                    .message(format!(
+                        "Allow GeoLibre to load external plugins from this folder?\n\n{}",
+                        canonical_dir.display()
+                    ))
+                    .title("Authorize plugin directory")
+                    .buttons(MessageDialogButtons::OkCancelCustom(
+                        "Authorize".to_string(),
+                        "Cancel".to_string(),
+                    ))
+                    .blocking_show()
+            },
+            |canonical_dir| {
+                app_for_scope
+                    .fs_scope()
+                    .allow_directory(canonical_dir, true)
+                    .map_err(|error| format!("Could not authorize plugin directory: {error}"))?;
+                if let Ok(app_data_dir) = app_for_scope.path().app_data_dir() {
+                    let _ = crate::image_scope::clear_revoked_scope_in_dir(
+                        &app_data_dir,
+                        &canonical_dir.to_string_lossy(),
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        Ok(canonical.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|error| format!("Plugin directory authorization task failed: {error}"))?
+}
+
+#[cfg(not(feature = "mas"))]
+fn authorize_plugin_directory_checked(
+    raw_path: &str,
+    is_already_allowed: impl Fn(&Path) -> bool,
+    check_policy: impl Fn(Option<&str>) -> Result<(), String>,
+    confirm_grant: impl FnOnce(&Path) -> bool,
+    grant_directory: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    check_policy(None)?;
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || !is_safe_absolute_path(trimmed) {
+        return Err(
+            "Plugin directory must be an absolute local path without '..' or network share prefixes."
+                .to_string(),
+        );
+    }
+    let canonical = fs::canonicalize(trimmed)
+        .map_err(|error| format!("Could not resolve plugin directory: {error}"))?;
+    if is_unc_resolved_path(&canonical.to_string_lossy()) || !canonical.is_dir() {
+        return Err("Plugin directory must resolve to an existing local directory.".to_string());
+    }
+    if is_already_allowed(&canonical) {
+        return Ok(canonical);
+    }
+    if !confirm_grant(&canonical) {
+        return Err("Plugin directory authorization was cancelled.".to_string());
+    }
+    grant_directory(&canonical)?;
+    Ok(canonical)
 }
 
 #[cfg(not(feature = "mas"))]
@@ -1192,6 +1280,15 @@ pub(crate) async fn load_external_plugin_bundles(
     })
 }
 
+#[cfg(feature = "mas")]
+#[tauri::command]
+pub(crate) async fn authorize_external_plugin_directory(
+    _app: tauri::AppHandle,
+    _path: String,
+) -> Result<String, String> {
+    Err("External plugin directories are not available in the Mac App Store build.".to_string())
+}
+
 // Mirrors the non-MAS command's refusal: the MAS build ships no external
 // plugin support, so there are no bundles to read assets from.
 #[cfg(feature = "mas")]
@@ -1639,5 +1736,46 @@ mod tests {
         assert!(scan_errors
             .iter()
             .any(|e| e.message.contains("sideload disabled")));
+
+        // Typed-in plugin directory flow: cancelled confirmation refuses scope grant,
+        // confirmed prompt grants scope and allows subsequent bundle scanning.
+        let typed_dir = root.path().join("typed-plugins");
+        fs::create_dir_all(&typed_dir).unwrap();
+        let typed_str = typed_dir.to_string_lossy().into_owned();
+        let granted = std::cell::RefCell::new(std::collections::HashSet::<PathBuf>::new());
+
+        let cancelled = super::authorize_plugin_directory_checked(
+            &typed_str,
+            |dir| granted.borrow().contains(dir),
+            |_| Ok(()),
+            |_| false,
+            |dir| {
+                granted.borrow_mut().insert(dir.to_path_buf());
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(cancelled.contains("cancelled"));
+        assert!(granted.borrow().is_empty());
+
+        let authorized = super::authorize_plugin_directory_checked(
+            &typed_str,
+            |dir| granted.borrow().contains(dir),
+            |_| Ok(()),
+            |_| true,
+            |dir| {
+                granted.borrow_mut().insert(dir.to_path_buf());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(authorized, fs::canonicalize(&typed_dir).unwrap());
+        let mut typed_errors = Vec::new();
+        let typed_roots =
+            super::plugin_roots_checked(vec![typed_str], plugins_dir, &mut typed_errors, |dir| {
+                granted.borrow().contains(dir)
+            });
+        assert!(typed_errors.is_empty());
+        assert!(typed_roots.contains(&authorized));
     }
 }

@@ -86,12 +86,15 @@ fn scope_entry_matches_revoked(allowed: &str, revoked_normalized: &str) -> bool 
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
-fn read_revoked_scopes_in_dir(app_data_dir: &Path) -> Vec<String> {
+fn read_revoked_scopes_in_dir(app_data_dir: &Path) -> Result<Vec<String>, String> {
     let path = app_data_dir.join(REVOKED_SCOPES_FILE);
-    let Ok(bytes) = fs::read(&path) else {
-        return Vec::new();
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
     };
-    serde_json::from_slice::<Vec<String>>(&bytes).unwrap_or_default()
+    serde_json::from_slice::<Vec<String>>(&bytes)
+        .map_err(|error| format!("Could not parse {}: {error}", path.display()))
 }
 
 fn write_revoked_scopes_in_dir(app_data_dir: &Path, paths: &[String]) -> Result<(), String> {
@@ -131,7 +134,7 @@ fn record_revoked_scope_in_dir(app_data_dir: &Path, path: &str) -> Result<(), St
     if variants.is_empty() {
         return Ok(());
     }
-    let mut revoked = read_revoked_scopes_in_dir(app_data_dir);
+    let mut revoked = read_revoked_scopes_in_dir(app_data_dir)?;
     let mut changed = false;
     for variant in variants {
         if !revoked.contains(&variant) {
@@ -147,17 +150,20 @@ fn record_revoked_scope_in_dir(app_data_dir: &Path, path: &str) -> Result<(), St
     Ok(())
 }
 
-fn clear_revoked_scope_in_dir(app_data_dir: &Path, path: &str) -> Result<(), String> {
+pub(crate) fn clear_revoked_scope_in_dir(app_data_dir: &Path, path: &str) -> Result<(), String> {
     let variants = collect_normalized_variants(path);
     if variants.is_empty() {
         return Ok(());
     }
-    let mut revoked = read_revoked_scopes_in_dir(app_data_dir);
+    let mut revoked = read_revoked_scopes_in_dir(app_data_dir)?;
     let original_len = revoked.len();
+    // Only clear revocations at or under the newly pinned path (`entry` within
+    // `v`). Re-pinning a child folder must never clear a revocation recorded
+    // for an ancestor folder.
     revoked.retain(|entry| {
         !variants
             .iter()
-            .any(|v| scope_entry_matches_revoked(v, entry) || scope_entry_matches_revoked(entry, v))
+            .any(|v| scope_entry_matches_revoked(entry, v))
     });
     if revoked.len() != original_len {
         write_revoked_scopes_in_dir(app_data_dir, &revoked)?;
@@ -175,7 +181,15 @@ pub(crate) fn prune_persisted_image_scopes(app: &tauri::AppHandle) {
 }
 
 fn prune_persisted_image_scopes_in_dir(app_data_dir: &Path) {
-    let revoked = read_revoked_scopes_in_dir(app_data_dir);
+    let revoked = match read_revoked_scopes_in_dir(app_data_dir) {
+        Ok(list) => Some(list),
+        Err(error) => {
+            eprintln!(
+                "GeoLibre: {error}; failing closed by clearing persisted scope grants for this launch."
+            );
+            None
+        }
+    };
     for file_name in PERSISTED_SCOPE_FILES {
         let path = app_data_dir.join(file_name);
         let Ok(bytes) = fs::read(&path) else {
@@ -185,14 +199,23 @@ fn prune_persisted_image_scopes_in_dir(app_data_dir: &Path) {
             continue;
         };
         let original_len = state.allowed_paths.len();
-        state.allowed_paths.retain(|allowed| {
-            if is_persisted_image_file(allowed) {
-                return false;
+        match revoked.as_deref() {
+            Some(revoked_list) => {
+                state.allowed_paths.retain(|allowed| {
+                    if is_persisted_image_file(allowed) {
+                        return false;
+                    }
+                    !revoked_list
+                        .iter()
+                        .any(|rev| scope_entry_matches_revoked(allowed, rev))
+                });
             }
-            !revoked
-                .iter()
-                .any(|rev| scope_entry_matches_revoked(allowed, rev))
-        });
+            // Fail closed when the revocation registry is corrupt or unreadable
+            // so previously revoked paths are never silently re-granted.
+            None => {
+                state.allowed_paths.clear();
+            }
+        }
         if state.allowed_paths.len() == original_len {
             continue;
         }
@@ -431,5 +454,61 @@ mod tests {
         assert!(restored
             .allowed_paths
             .contains(&"/data/surveys/**".to_string()));
+    }
+
+    #[test]
+    fn repinning_child_folder_does_not_clear_ancestor_revocation() {
+        let dir = crate::test_support::ScratchDir::new("persisted-scope-child-repin");
+        let scope_path = dir.path().join(".persisted-scope");
+
+        super::record_revoked_scope_in_dir(dir.path(), "/data").unwrap();
+        // Re-pinning a child folder must NOT remove the revocation of `/data`.
+        super::clear_revoked_scope_in_dir(dir.path(), "/data/surveys").unwrap();
+
+        let state = super::PersistedScopeState {
+            allowed_paths: vec!["/data/**".to_string(), "/projects/map.geolibre".to_string()],
+            forbidden_patterns: Vec::new(),
+        };
+        std::fs::write(&scope_path, bincode::serialize(&state).unwrap()).unwrap();
+
+        super::prune_persisted_image_scopes_in_dir(dir.path());
+        let updated: super::PersistedScopeState =
+            bincode::deserialize(&std::fs::read(&scope_path).unwrap()).unwrap();
+        assert_eq!(
+            updated.allowed_paths,
+            vec!["/projects/map.geolibre".to_string()]
+        );
+
+        // Re-pinning the ancestor `/data` itself DOES clear child revocations.
+        super::record_revoked_scope_in_dir(dir.path(), "/data/sub").unwrap();
+        super::clear_revoked_scope_in_dir(dir.path(), "/data").unwrap();
+        assert!(super::read_revoked_scopes_in_dir(dir.path())
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn corrupt_revoked_scopes_file_fails_closed() {
+        let dir = crate::test_support::ScratchDir::new("persisted-scope-corrupt");
+        let scope_path = dir.path().join(".persisted-scope");
+        let initial = super::PersistedScopeState {
+            allowed_paths: vec![
+                "/data/surveys/**".to_string(),
+                "/projects/map.geolibre".to_string(),
+            ],
+            forbidden_patterns: Vec::new(),
+        };
+        std::fs::write(&scope_path, bincode::serialize(&initial).unwrap()).unwrap();
+        std::fs::write(dir.path().join(super::REVOKED_SCOPES_FILE), b"{not-json").unwrap();
+
+        assert!(super::read_revoked_scopes_in_dir(dir.path()).is_err());
+
+        super::prune_persisted_image_scopes_in_dir(dir.path());
+        let updated: super::PersistedScopeState =
+            bincode::deserialize(&std::fs::read(&scope_path).unwrap()).unwrap();
+        assert!(
+            updated.allowed_paths.is_empty(),
+            "corrupt revocation registry must fail closed and clear persisted grants"
+        );
     }
 }

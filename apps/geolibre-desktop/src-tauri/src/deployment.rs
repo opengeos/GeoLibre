@@ -231,6 +231,60 @@ pub(crate) fn check_machine_plugin_policy_at(
     Ok(())
 }
 
+/// Canonical local plugin directories explicitly configured in the verified
+/// machine-wide `deployment.json` (`plugins.directories`), if any. Admin-managed
+/// directories are trusted without requiring a webview `fs_scope` grant.
+#[cfg_attr(feature = "mas", allow(dead_code))]
+pub(crate) fn machine_policy_plugin_directories() -> HashSet<std::path::PathBuf> {
+    machine_policy_plugin_directories_at(machine_deployment_policy_path().as_deref())
+}
+
+#[cfg_attr(feature = "mas", allow(dead_code))]
+pub(crate) fn machine_policy_plugin_directories_at(
+    policy_path: Option<&Path>,
+) -> HashSet<std::path::PathBuf> {
+    let mut dirs = HashSet::new();
+    let Some(policy_path) = policy_path else {
+        return dirs;
+    };
+    let Ok(Some(policy_contents)) = read_optional_config_file(policy_path) else {
+        return dirs;
+    };
+    let policy_text = policy_contents
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&policy_contents);
+    let Ok(policy) = serde_json::from_str::<Value>(policy_text) else {
+        return dirs;
+    };
+    if policy.get("version").and_then(Value::as_u64) != Some(1) {
+        return dirs;
+    }
+    let Some(list) = policy
+        .get("plugins")
+        .and_then(|p| p.get("directories"))
+        .and_then(Value::as_array)
+    else {
+        return dirs;
+    };
+    for raw in list {
+        let Some(entry) = raw
+            .as_str()
+            .map(|e| e.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}'))
+            .filter(|e| !e.is_empty() && is_safe_absolute_path(e))
+        else {
+            continue;
+        };
+        if let Ok(canonical) = fs::canonicalize(entry) {
+            if canonical.is_dir()
+                && !crate::local_files::is_unc_resolved_path(&canonical.to_string_lossy())
+            {
+                dirs.insert(canonical);
+            }
+        }
+    }
+    dirs
+}
+
 /// The `plugins.fileAccess` entries for `plugin_id`, validated with the UI
 /// parser's rules. The UI drops the whole `plugins` section when `fileAccess`
 /// is malformed (a non-object, a blank or duplicate key after trimming, or a
@@ -638,5 +692,20 @@ mod tests {
                 .unwrap_err()
                 .contains("allowlist")
         );
+
+        // Machine policy directories are canonicalized and returned for trusted scanning.
+        let admin_plugins = root.path().join("admin-plugins");
+        fs::create_dir_all(&admin_plugins).unwrap();
+        let dir_policy = root.path().join("dirs.json");
+        fs::write(
+            &dir_policy,
+            format!(
+                r#"{{"version":1,"plugins":{{"directories":["{}"]}}}}"#,
+                admin_plugins.to_str().unwrap().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+        let trusted = super::machine_policy_plugin_directories_at(Some(&dir_policy));
+        assert!(trusted.contains(&fs::canonicalize(&admin_plugins).unwrap()));
     }
 }

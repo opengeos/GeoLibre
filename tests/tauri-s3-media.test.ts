@@ -20,10 +20,12 @@ import {
   clearS3MediaObjects,
   extractNativeS3MediaHandle,
   isNativeS3MediaUrl,
+  listS3AmbientCustomEndpoints,
   nativeS3MediaOrigin,
   nativeS3MediaProtocolUrl,
   registerS3MediaObject,
   revokeS3MediaObject,
+  setS3AmbientCustomEndpointAllowed,
   type S3MediaInvokeFn,
 } from "../apps/geolibre-desktop/src/lib/tauri-s3-media";
 
@@ -644,10 +646,31 @@ describe("desktop S3 signer native protocol resolution and web fallback", () => 
     const req = calls[0].args?.request as Record<string, unknown>;
     assert.equal(req.bucket, "corp-bucket");
     assert.equal(req.source, "profile");
-    assert.equal(req.allowAmbientCustomEndpoint, true);
+    // Ambient custom-endpoint opt-in is enforced via Rust's allowlist, not a per-request flag.
+    assert.equal("allowAmbientCustomEndpoint" in req, false);
     assert.equal(
       calls.some((call) => call.cmd === "aws_resolve_credentials"),
       false,
+    );
+
+    // Rust allowlist commands invoke cleanly.
+    const allowlistCalls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const allowInvoke: S3MediaInvokeFn = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      allowlistCalls.push({ cmd, args });
+      return ["https://minio.corp.example"] as T;
+    };
+    assert.deepEqual(
+      await setS3AmbientCustomEndpointAllowed("https://minio.corp.example", true, {
+        invokeFn: allowInvoke,
+      }),
+      ["https://minio.corp.example"],
+    );
+    assert.deepEqual(await listS3AmbientCustomEndpoints({ invokeFn: allowInvoke }), [
+      "https://minio.corp.example",
+    ]);
+    assert.deepEqual(
+      allowlistCalls.map((c) => c.cmd),
+      ["s3_set_ambient_custom_endpoint_allowed", "s3_list_ambient_custom_endpoints"],
     );
   });
 });

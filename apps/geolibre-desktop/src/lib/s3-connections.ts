@@ -43,6 +43,36 @@ export const DESKTOP_ONLY_S3_SOURCES: ReadonlySet<S3CredentialSource> = new Set(
   "instance",
 ]);
 
+/** Whether `source` resolves ambient machine/session AWS credentials. */
+export function isAmbientS3Source(source: S3CredentialSource): boolean {
+  return DESKTOP_ONLY_S3_SOURCES.has(source);
+}
+
+/**
+ * Whether `endpoint` names a custom non-AWS S3 endpoint (anything non-empty
+ * that is not a standard HTTPS AWS S3 endpoint).
+ */
+export function isCustomNonAwsS3Endpoint(endpoint: string): boolean {
+  const trimmed = endpoint.trim().replace(/\/+$/, "");
+  if (!trimmed) return false;
+  const withScheme = trimmed.includes("://") ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== "https:") return true;
+    const host = parsed.hostname.toLowerCase();
+    if (host === "s3.amazonaws.com") return false;
+    const prefix = host.endsWith(".amazonaws.com")
+      ? host.slice(0, -".amazonaws.com".length)
+      : host.endsWith(".amazonaws.com.cn")
+        ? host.slice(0, -".amazonaws.com.cn".length)
+        : null;
+    if (!prefix) return true;
+    return !prefix.split(".").some((label) => label === "s3" || label.startsWith("s3-"));
+  } catch {
+    return true;
+  }
+}
+
 export interface S3Connection {
   id: string;
   name: string;

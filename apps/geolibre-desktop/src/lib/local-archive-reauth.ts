@@ -11,6 +11,7 @@
 
 import type { GeoLibreLayer } from "@geolibre/core";
 import { invoke } from "@tauri-apps/api/core";
+import i18next from "i18next";
 import { isTauri } from "./is-tauri";
 import { notify } from "./notify";
 
@@ -216,7 +217,7 @@ export async function reauthorizeLocalPaths(
     directory: true,
     multiple: false,
     defaultPath,
-    title: "Authorize folder for local project files",
+    title: i18next.t("notifications.localArchiveReauthDialogTitle"),
   });
   const pickedDir = typeof selected === "string" ? selected : null;
   if (!pickedDir) return false;
@@ -236,7 +237,7 @@ export async function reauthorizeLocalPaths(
   if (remaining.length < unauthorizedPaths.length) {
     onAuthorized?.();
     if (remaining.length === 0) {
-      notify.success("Local project files authorized.", {
+      notify.success(i18next.t("notifications.localArchiveReauthDone"), {
         dedupeKey: "local-archive-reauth-done",
       });
     } else {
@@ -245,8 +246,10 @@ export async function reauthorizeLocalPaths(
     return true;
   }
 
-  notify.warning("Selected folder did not cover the project's local files.", {
-    description: `Choose the folder containing ${baseNameOf(unauthorizedPaths[0])}.`,
+  notify.warning(i18next.t("notifications.localArchiveReauthMismatch"), {
+    description: i18next.t("notifications.localArchiveReauthMismatchHint", {
+      file: baseNameOf(unauthorizedPaths[0]),
+    }),
     dedupeKey: "local-archive-reauth-mismatch",
   });
   return false;
@@ -262,24 +265,30 @@ export function promptReauthorizeLocalPaths(
 ): void {
   if (unauthorizedPaths.length === 0) return;
   const preview = unauthorizedPaths.slice(0, 3).map(baseNameOf).join(", ");
-  const extra = unauthorizedPaths.length > 3 ? ` (+${unauthorizedPaths.length - 3} more)` : "";
-  const countLabel =
-    unauthorizedPaths.length === 1
-      ? "1 local file needs folder access to load."
-      : `${unauthorizedPaths.length} local files need folder access to load.`;
+  const extraCount = unauthorizedPaths.length - 3;
+  const description =
+    extraCount > 0
+      ? i18next.t("notifications.localArchiveReauthMore", {
+          files: preview,
+          count: extraCount,
+        })
+      : preview;
 
-  notify.warning(countLabel, {
-    description: `${preview}${extra}`,
-    durationMs: null,
-    pinned: true,
-    dedupeKey: "local-archive-reauth",
-    action: {
-      label: "Authorize folder",
-      onClick: () => {
-        void reauthorizeLocalPaths(unauthorizedPaths, onAuthorized);
+  notify.warning(
+    i18next.t("notifications.localArchiveReauth", { count: unauthorizedPaths.length }),
+    {
+      description,
+      durationMs: null,
+      pinned: true,
+      dedupeKey: "local-archive-reauth",
+      action: {
+        label: i18next.t("notifications.localArchiveReauthAction"),
+        onClick: () => {
+          void reauthorizeLocalPaths(unauthorizedPaths, onAuthorized);
+        },
       },
     },
-  });
+  );
 }
 
 /**

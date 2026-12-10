@@ -42,7 +42,6 @@ export interface RegisterS3MediaObjectInput {
   pathStyle?: boolean;
   requesterPays?: boolean;
   allowPrivateEndpoint?: boolean;
-  allowAmbientCustomEndpoint?: boolean;
   connectionId?: string;
   source: S3CredentialSource;
   profile?: string;
@@ -59,7 +58,6 @@ export interface S3SignedXmlRequestInput {
   endpoint?: string;
   pathStyle?: boolean;
   allowPrivateEndpoint?: boolean;
-  allowAmbientCustomEndpoint?: boolean;
   source: S3CredentialSource;
   profile?: string;
   keys?: RegisterS3MediaKeysInput;
@@ -204,9 +202,6 @@ export function buildS3MediaRegistrationRequest(
     pathStyle: connection.pathStyle,
     requesterPays: target.requesterPays ?? false,
     allowPrivateEndpoint: Boolean(endpoint),
-    ...(endpoint && connection.allowAmbientCustomEndpoint === true
-      ? { allowAmbientCustomEndpoint: true }
-      : {}),
     connectionId: connection.id,
     source: connection.source,
     ...(connection.source === "profile" && connection.profile.trim()
@@ -309,9 +304,6 @@ export function buildS3SignedXmlRequest(
     ...(endpoint ? { endpoint } : {}),
     pathStyle: connection.pathStyle,
     allowPrivateEndpoint: Boolean(endpoint),
-    ...(endpoint && connection.allowAmbientCustomEndpoint === true
-      ? { allowAmbientCustomEndpoint: true }
-      : {}),
     source: connection.source,
     ...(connection.source === "profile" && connection.profile.trim()
       ? { profile: connection.profile.trim() }
@@ -352,4 +344,28 @@ export async function probeS3BucketRegionNative(
 ): Promise<string | null> {
   const invokeFn = options?.invokeFn ?? invoke;
   return invokeFn<string | null>("s3_probe_bucket_region", { request });
+}
+
+/**
+ * Add or remove a custom non-AWS endpoint origin in Rust's persisted ambient
+ * AWS credential allowlist (`s3-ambient-endpoints.json`).
+ */
+export async function setS3AmbientCustomEndpointAllowed(
+  endpoint: string,
+  allowed: boolean,
+  options?: { invokeFn?: S3MediaInvokeFn },
+): Promise<string[]> {
+  const invokeFn = options?.invokeFn ?? invoke;
+  return invokeFn<string[]>("s3_set_ambient_custom_endpoint_allowed", {
+    endpoint,
+    allowed,
+  });
+}
+
+/** List custom non-AWS endpoint origins currently allowed for ambient AWS credentials. */
+export async function listS3AmbientCustomEndpoints(options?: {
+  invokeFn?: S3MediaInvokeFn;
+}): Promise<string[]> {
+  const invokeFn = options?.invokeFn ?? invoke;
+  return invokeFn<string[]>("s3_list_ambient_custom_endpoints");
 }

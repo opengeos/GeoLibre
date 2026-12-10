@@ -40,8 +40,10 @@ use crate::local_media_protocol::{apply_cors_headers, error_response, validated_
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::net::{IpAddr, ToSocketAddrs};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -65,6 +67,13 @@ pub(crate) const DEFAULT_MAX_UNRANGED_RESPONSE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_XML_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 /// Timeout for signed S3 XML listing and region-probe requests.
 const S3_XML_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Rust-owned allowlist of custom non-AWS endpoint origins that the user has
+/// explicitly opted into pairing with ambient AWS credentials (`profile`,
+/// `environment`, `instance`).
+const AMBIENT_ENDPOINTS_FILE: &str = "s3-ambient-endpoints.json";
+/// Optional comma-separated list of custom endpoint origins permitted for
+/// ambient AWS credentials (for enterprise or headless deployments).
+const AMBIENT_ENDPOINTS_ENV: &str = "GEOLIBRE_S3_ALLOW_AMBIENT_ENDPOINTS";
 /// Maximum number of concurrently registered object handles in a session.
 const MAX_REGISTERED_OBJECTS: usize = 512;
 /// Default lifetime of a registered object handle (12 hours).
@@ -678,15 +687,132 @@ pub(crate) fn is_standard_aws_s3_endpoint(endpoint: &str) -> bool {
         .any(|label| label == "s3" || label.starts_with("s3-"))
 }
 
+/// Normalize a custom S3 endpoint URL into its canonical origin
+/// (`scheme://host` or `scheme://host:port` for non-default ports).
+pub(crate) fn normalize_ambient_endpoint_origin(endpoint: &str) -> Result<String, String> {
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("S3 endpoint URL must not be empty.".to_string());
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let url = reqwest::Url::parse(&with_scheme)
+        .map_err(|error| format!("Invalid custom S3 endpoint URL: {error}"))?;
+    let scheme = url.scheme();
+    if scheme != "http" && scheme != "https" {
+        return Err(format!(
+            "Custom S3 endpoint must use http or https, got \"{scheme}\"."
+        ));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("S3 endpoint URL must not include embedded credentials.".to_string());
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| "S3 endpoint URL has no host.".to_string())?
+        .to_ascii_lowercase();
+    match url.port() {
+        Some(port) => Ok(format!("{scheme}://{host}:{port}")),
+        None => Ok(format!("{scheme}://{host}")),
+    }
+}
+
+fn read_ambient_endpoint_allowlist_in_dir(app_data_dir: &Path) -> Result<HashSet<String>, String> {
+    let path = app_data_dir.join(AMBIENT_ENDPOINTS_FILE);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
+    };
+    let raw: Vec<String> = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Could not parse {}: {error}", path.display()))?;
+    let mut normalized = HashSet::with_capacity(raw.len());
+    for entry in raw {
+        if let Ok(origin) = normalize_ambient_endpoint_origin(&entry) {
+            normalized.insert(origin);
+        }
+    }
+    Ok(normalized)
+}
+
+fn write_ambient_endpoint_allowlist_in_dir(
+    app_data_dir: &Path,
+    endpoints: &HashSet<String>,
+) -> Result<Vec<String>, String> {
+    let mut sorted: Vec<String> = endpoints.iter().cloned().collect();
+    sorted.sort();
+    let json = serde_json::to_vec_pretty(&sorted)
+        .map_err(|error| format!("Could not serialize ambient S3 endpoint allowlist: {error}"))?;
+    crate::fs_util::write_file_atomic(
+        &app_data_dir.join(AMBIENT_ENDPOINTS_FILE),
+        &json,
+        crate::fs_util::AtomicWriteOptions {
+            create_parents: true,
+            owner_only_unix: true,
+            sync: true,
+            preserve_permissions: None,
+        },
+    )
+    .map_err(|error| format!("Could not save ambient S3 endpoint allowlist: {error}"))?;
+    Ok(sorted)
+}
+
+fn set_ambient_endpoint_allowed_in_dir(
+    app_data_dir: &Path,
+    endpoint: &str,
+    allowed: bool,
+) -> Result<Vec<String>, String> {
+    let origin = normalize_ambient_endpoint_origin(endpoint)?;
+    let mut allowlist = read_ambient_endpoint_allowlist_in_dir(app_data_dir)?;
+    if allowed {
+        allowlist.insert(origin);
+    } else {
+        allowlist.remove(&origin);
+    }
+    write_ambient_endpoint_allowlist_in_dir(app_data_dir, &allowlist)
+}
+
+fn env_allowed_ambient_endpoints() -> HashSet<String> {
+    let Ok(raw) = std::env::var(AMBIENT_ENDPOINTS_ENV) else {
+        return HashSet::new();
+    };
+    raw.split(',')
+        .filter_map(|item| {
+            let trimmed = item.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                normalize_ambient_endpoint_origin(trimmed).ok()
+            }
+        })
+        .collect()
+}
+
+fn load_effective_ambient_allowlist(app: &AppHandle) -> HashSet<String> {
+    let mut allowed = env_allowed_ambient_endpoints();
+    if let Ok(app_data_dir) = app.path().app_data_dir() {
+        match read_ambient_endpoint_allowlist_in_dir(&app_data_dir) {
+            Ok(persisted) => allowed.extend(persisted),
+            Err(error) => {
+                // Fail closed when the persisted allowlist is unreadable or corrupt.
+                eprintln!("GeoLibre: {error}; ignoring persisted ambient S3 endpoint allowlist.");
+            }
+        }
+    }
+    allowed
+}
+
 /// Reject pairing ambient AWS credentials (`profile`, `environment`, `instance`)
-/// with a custom non-AWS endpoint unless `allow_ambient_custom_endpoint` was
-/// explicitly opted in by a saved connection. This prevents an untrusted caller
-/// from redirecting machine or profile credentials to an attacker-controlled
-/// server.
+/// with a custom non-AWS endpoint unless its normalized origin is present in the
+/// Rust-owned `allowed_origins` allowlist (stored in `<app_data_dir>/s3-ambient-endpoints.json`
+/// or `GEOLIBRE_S3_ALLOW_AMBIENT_ENDPOINTS`).
 pub(crate) fn validate_ambient_custom_endpoint(
     source: &str,
     endpoint: Option<&str>,
-    allow_ambient_custom_endpoint: bool,
+    allowed_origins: &HashSet<String>,
 ) -> Result<(), String> {
     if !is_ambient_credential_source(source) {
         return Ok(());
@@ -694,11 +820,16 @@ pub(crate) fn validate_ambient_custom_endpoint(
     let Some(ep) = endpoint.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(());
     };
-    if allow_ambient_custom_endpoint || is_standard_aws_s3_endpoint(ep) {
+    if is_standard_aws_s3_endpoint(ep) {
         return Ok(());
     }
+    if let Ok(origin) = normalize_ambient_endpoint_origin(ep) {
+        if allowed_origins.contains(&origin) {
+            return Ok(());
+        }
+    }
     Err(
-        "Refusing to send ambient AWS credentials (profile, environment, or instance role) to a custom non-AWS endpoint without explicit opt-in."
+        "Refusing to send ambient AWS credentials (profile, environment, or instance role) to a custom non-AWS endpoint. Enable \"Allow ambient AWS credentials for this custom endpoint\" in Settings > Cloud Storage."
             .to_string(),
     )
 }
@@ -781,11 +912,6 @@ pub struct RegisterS3MediaObjectRequest {
     /// endpoints. Ignored when `endpoint` is empty.
     #[serde(default)]
     pub allow_private_endpoint: bool,
-    /// Must be explicitly `true` (from a saved connection) before ambient AWS
-    /// credentials (`profile`, `environment`, `instance`) may sign requests
-    /// against a custom non-AWS endpoint URL.
-    #[serde(default)]
-    pub allow_ambient_custom_endpoint: bool,
     /// Optional connection ID tag so `clear_s3_media_objects` can revoke handles
     /// belonging to a single connection.
     #[serde(default)]
@@ -999,9 +1125,21 @@ impl S3MediaRegistry {
 
     /// Validate `request`, resolve initial credentials inside Rust, and mint an
     /// unguessable capability handle.
+    #[cfg(test)]
     pub(crate) fn register(
         &self,
         request: RegisterS3MediaObjectRequest,
+    ) -> Result<RegisteredS3MediaObject, String> {
+        self.register_with_ambient_allowlist(request, &HashSet::new())
+    }
+
+    /// Validate `request` against the Rust-owned ambient endpoint allowlist,
+    /// resolve initial credentials inside Rust, and mint an unguessable
+    /// capability handle.
+    pub(crate) fn register_with_ambient_allowlist(
+        &self,
+        request: RegisterS3MediaObjectRequest,
+        allowed_ambient_origins: &HashSet<String>,
     ) -> Result<RegisteredS3MediaObject, String> {
         let bucket = request.bucket.trim().to_string();
         // Preserve the raw key (including any leading `/` from double-slash S3
@@ -1022,11 +1160,7 @@ impl S3MediaRegistry {
             .endpoint
             .map(|value| value.trim().trim_end_matches('/').to_string())
             .filter(|value| !value.is_empty());
-        validate_ambient_custom_endpoint(
-            &source,
-            endpoint.as_deref(),
-            request.allow_ambient_custom_endpoint,
-        )?;
+        validate_ambient_custom_endpoint(&source, endpoint.as_deref(), allowed_ambient_origins)?;
         let has_custom_endpoint = endpoint.is_some();
         // Private/loopback endpoints are only permitted when a custom endpoint
         // is configured and `allow_private_endpoint` is true (default AWS
@@ -1887,11 +2021,6 @@ pub struct S3SignedXmlRequest {
     pub path_style: bool,
     #[serde(default)]
     pub allow_private_endpoint: bool,
-    /// Must be explicitly `true` before ambient AWS credentials (`profile`,
-    /// `environment`, `instance`) may sign requests against a custom non-AWS
-    /// endpoint URL.
-    #[serde(default)]
-    pub allow_ambient_custom_endpoint: bool,
     pub source: String,
     #[serde(default)]
     pub profile: Option<String>,
@@ -2031,6 +2160,7 @@ fn build_s3_xml_target_url(
 async fn execute_s3_signed_xml_request_with_resolver(
     request: S3SignedXmlRequest,
     auto_retry_region: bool,
+    allowed_ambient_origins: &HashSet<String>,
     resolver: Arc<CredentialResolverFn>,
 ) -> Result<S3SignedXmlResponse, String> {
     let bucket = request.bucket.trim().to_string();
@@ -2052,11 +2182,7 @@ async fn execute_s3_signed_xml_request_with_resolver(
         .endpoint
         .map(|value| value.trim().trim_end_matches('/').to_string())
         .filter(|value| !value.is_empty());
-    validate_ambient_custom_endpoint(
-        &source,
-        endpoint.as_deref(),
-        request.allow_ambient_custom_endpoint,
-    )?;
+    validate_ambient_custom_endpoint(&source, endpoint.as_deref(), allowed_ambient_origins)?;
     let has_custom_endpoint = endpoint.is_some();
     let allow_private_endpoint = has_custom_endpoint && request.allow_private_endpoint;
 
@@ -2213,11 +2339,19 @@ async fn execute_s3_signed_xml_request_with_resolver(
 /// natively inside Rust so raw AWS credentials never cross IPC.
 #[tauri::command]
 pub async fn s3_signed_xml_request(
+    app: AppHandle,
     request: S3SignedXmlRequest,
 ) -> Result<S3SignedXmlResponse, String> {
+    let app_for_allowlist = app.clone();
+    let allowed_ambient = tauri::async_runtime::spawn_blocking(move || {
+        load_effective_ambient_allowlist(&app_for_allowlist)
+    })
+    .await
+    .map_err(|error| format!("Could not read ambient S3 endpoint allowlist: {error}"))?;
     execute_s3_signed_xml_request_with_resolver(
         request,
         true,
+        &allowed_ambient,
         Arc::new(default_credential_resolver),
     )
     .await
@@ -2227,6 +2361,7 @@ pub async fn s3_signed_xml_request(
 /// `ListObjectsV2` request without returning raw credentials over IPC.
 #[tauri::command]
 pub async fn s3_probe_bucket_region(
+    app: AppHandle,
     mut request: S3SignedXmlRequest,
 ) -> Result<Option<String>, String> {
     if request.bucket.trim().is_empty() {
@@ -2238,9 +2373,16 @@ pub async fn s3_probe_bucket_region(
         ("list-type".to_string(), "2".to_string()),
         ("max-keys".to_string(), "0".to_string()),
     ];
+    let app_for_allowlist = app.clone();
+    let allowed_ambient = tauri::async_runtime::spawn_blocking(move || {
+        load_effective_ambient_allowlist(&app_for_allowlist)
+    })
+    .await
+    .map_err(|error| format!("Could not read ambient S3 endpoint allowlist: {error}"))?;
     let response = execute_s3_signed_xml_request_with_resolver(
         request,
         false,
+        &allowed_ambient,
         Arc::new(default_credential_resolver),
     )
     .await?;
@@ -2248,6 +2390,41 @@ pub async fn s3_probe_bucket_region(
         return Ok(Some(DEFAULT_S3_REGION.to_string()));
     }
     Ok(response.region)
+}
+
+/// Add or remove a custom non-AWS endpoint origin in the Rust-owned ambient
+/// credential allowlist (`<app_data_dir>/s3-ambient-endpoints.json`).
+#[tauri::command]
+pub async fn s3_set_ambient_custom_endpoint_allowed(
+    app: AppHandle,
+    endpoint: String,
+    allowed: bool,
+) -> Result<Vec<String>, String> {
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("Could not resolve app data directory: {error}"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        set_ambient_endpoint_allowed_in_dir(&app_data_dir, &endpoint, allowed)
+    })
+    .await
+    .map_err(|error| format!("Could not update ambient S3 endpoint allowlist: {error}"))?
+}
+
+/// List custom non-AWS endpoint origins currently opted into ambient AWS
+/// credentials (combining persisted settings and `GEOLIBRE_S3_ALLOW_AMBIENT_ENDPOINTS`).
+#[tauri::command]
+pub async fn s3_list_ambient_custom_endpoints(app: AppHandle) -> Result<Vec<String>, String> {
+    let app_for_allowlist = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut list: Vec<String> = load_effective_ambient_allowlist(&app_for_allowlist)
+            .into_iter()
+            .collect();
+        list.sort();
+        list
+    })
+    .await
+    .map_err(|error| format!("Could not list ambient S3 endpoints: {error}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -2273,13 +2450,17 @@ pub(crate) fn handle_s3_media_protocol(
 /// capability handle for `geolibre-s3://` range streaming.
 #[tauri::command]
 pub async fn register_s3_media_object(
+    app: AppHandle,
     request: RegisterS3MediaObjectRequest,
     state: tauri::State<'_, S3MediaRegistry>,
 ) -> Result<RegisteredS3MediaObject, String> {
     let registry = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || registry.register(request))
-        .await
-        .map_err(|error| format!("S3 media registration task failed: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let allowed_ambient = load_effective_ambient_allowlist(&app);
+        registry.register_with_ambient_allowlist(request, &allowed_ambient)
+    })
+    .await
+    .map_err(|error| format!("S3 media registration task failed: {error}"))?
 }
 
 /// Revoke a single `geolibre-s3` capability handle.
@@ -2582,23 +2763,26 @@ mod tests {
             Arc::new(move |_| Ok(test_creds("AKIASTATIC", secret, Some(token), None))),
         );
 
+        let allowlist = HashSet::from([format!("http://{addr}")]);
         let registered = registry
-            .register(RegisterS3MediaObjectRequest {
-                bucket: "private-bkt".to_string(),
-                key: "rasters/dem.tif".to_string(),
-                region: Some("us-east-1".to_string()),
-                endpoint: Some(format!("http://{addr}")),
-                path_style: true,
-                requester_pays: true,
-                allow_private_endpoint: true,
-                allow_ambient_custom_endpoint: true,
-                connection_id: Some("conn-1".to_string()),
-                source: "profile".to_string(),
-                profile: Some("dev".to_string()),
-                keys: None,
-                role: None,
-                ttl_secs: Some(300),
-            })
+            .register_with_ambient_allowlist(
+                RegisterS3MediaObjectRequest {
+                    bucket: "private-bkt".to_string(),
+                    key: "rasters/dem.tif".to_string(),
+                    region: Some("us-east-1".to_string()),
+                    endpoint: Some(format!("http://{addr}")),
+                    path_style: true,
+                    requester_pays: true,
+                    allow_private_endpoint: true,
+                    connection_id: Some("conn-1".to_string()),
+                    source: "profile".to_string(),
+                    profile: Some("dev".to_string()),
+                    keys: None,
+                    role: None,
+                    ttl_secs: Some(300),
+                },
+                &allowlist,
+            )
             .unwrap();
         assert_eq!(registered.handle.len(), 64);
         assert!(registered.path.ends_with("/dem.tif"));
@@ -2765,7 +2949,6 @@ mod tests {
                 path_style: true,
                 requester_pays: false,
                 allow_private_endpoint: true,
-                allow_ambient_custom_endpoint: false,
                 connection_id: None,
                 source: "keys".to_string(),
                 profile: None,
@@ -2859,23 +3042,26 @@ mod tests {
             }),
         );
 
+        let allowlist = HashSet::from([format!("http://{addr}")]);
         let reg = registry
-            .register(RegisterS3MediaObjectRequest {
-                bucket: "bkt".to_string(),
-                key: "cloud.copc.laz".to_string(),
-                region: Some("us-east-1".to_string()),
-                endpoint: Some(format!("http://{addr}")),
-                path_style: true,
-                requester_pays: false,
-                allow_private_endpoint: true,
-                allow_ambient_custom_endpoint: true,
-                connection_id: Some("sso-conn".to_string()),
-                source: "profile".to_string(),
-                profile: Some("sso".to_string()),
-                keys: None,
-                role: None,
-                ttl_secs: Some(600),
-            })
+            .register_with_ambient_allowlist(
+                RegisterS3MediaObjectRequest {
+                    bucket: "bkt".to_string(),
+                    key: "cloud.copc.laz".to_string(),
+                    region: Some("us-east-1".to_string()),
+                    endpoint: Some(format!("http://{addr}")),
+                    path_style: true,
+                    requester_pays: false,
+                    allow_private_endpoint: true,
+                    connection_id: Some("sso-conn".to_string()),
+                    source: "profile".to_string(),
+                    profile: Some("sso".to_string()),
+                    keys: None,
+                    role: None,
+                    ttl_secs: Some(600),
+                },
+                &allowlist,
+            )
             .unwrap();
 
         let req = Request::builder()
@@ -2949,7 +3135,6 @@ mod tests {
                 path_style: true,
                 requester_pays: false,
                 allow_private_endpoint: true,
-                allow_ambient_custom_endpoint: false,
                 connection_id: None,
                 source: "keys".to_string(),
                 profile: None,
@@ -3044,23 +3229,26 @@ mod tests {
             }),
         );
 
+        let allowlist = HashSet::from([format!("http://{addr}")]);
         let reg = registry
-            .register(RegisterS3MediaObjectRequest {
-                bucket: "bkt".to_string(),
-                key: "dem.tif".to_string(),
-                region: Some("us-east-1".to_string()),
-                endpoint: Some(format!("http://{addr}")),
-                path_style: true,
-                requester_pays: false,
-                allow_private_endpoint: true,
-                allow_ambient_custom_endpoint: true,
-                connection_id: Some("sso".to_string()),
-                source: "profile".to_string(),
-                profile: Some("sso".to_string()),
-                keys: None,
-                role: None,
-                ttl_secs: Some(600),
-            })
+            .register_with_ambient_allowlist(
+                RegisterS3MediaObjectRequest {
+                    bucket: "bkt".to_string(),
+                    key: "dem.tif".to_string(),
+                    region: Some("us-east-1".to_string()),
+                    endpoint: Some(format!("http://{addr}")),
+                    path_style: true,
+                    requester_pays: false,
+                    allow_private_endpoint: true,
+                    connection_id: Some("sso".to_string()),
+                    source: "profile".to_string(),
+                    profile: Some("sso".to_string()),
+                    keys: None,
+                    role: None,
+                    ttl_secs: Some(600),
+                },
+                &allowlist,
+            )
             .unwrap();
 
         let head_req = Request::builder()
@@ -3140,7 +3328,6 @@ mod tests {
                 path_style: true,
                 requester_pays: false,
                 allow_private_endpoint: true,
-                allow_ambient_custom_endpoint: false,
                 connection_id: None,
                 source: "keys".to_string(),
                 profile: None,
@@ -3199,7 +3386,6 @@ mod tests {
                 path_style: true,
                 requester_pays: false,
                 allow_private_endpoint: true,
-                allow_ambient_custom_endpoint: false,
                 connection_id: None,
                 source: "keys".to_string(),
                 profile: None,
@@ -3249,7 +3435,6 @@ mod tests {
             path_style: false,
             requester_pays: false,
             allow_private_endpoint: false,
-            allow_ambient_custom_endpoint: false,
             connection_id: Some(conn.to_string()),
             source: "keys".to_string(),
             profile: None,
@@ -3311,7 +3496,6 @@ mod tests {
                 path_style: false,
                 requester_pays: false,
                 allow_private_endpoint: false,
-                allow_ambient_custom_endpoint: false,
                 connection_id: Some("conn-race".to_string()),
                 source: "profile".to_string(),
                 profile: Some("dev".to_string()),
@@ -3390,7 +3574,6 @@ mod tests {
                 path_style: false,
                 requester_pays: false,
                 allow_private_endpoint: false,
-                allow_ambient_custom_endpoint: false,
                 connection_id: None,
                 source: "keys".to_string(),
                 profile: None,
@@ -3441,7 +3624,6 @@ mod tests {
                 path_style: false,
                 requester_pays: false,
                 allow_private_endpoint: false,
-                allow_ambient_custom_endpoint: false,
                 connection_id: None,
                 source: "profile".to_string(),
                 profile: Some("dev".to_string()),
@@ -3532,38 +3714,63 @@ mod tests {
             "https://evil-s3.amazonaws.com.attacker.test"
         ));
 
+        let empty = HashSet::new();
+        let allowed_minio = HashSet::from(["https://minio.example.com".to_string()]);
         for source in ["profile", "environment", "instance"] {
             assert!(validate_ambient_custom_endpoint(
                 source,
                 Some("https://minio.example.com"),
-                false
+                &empty
             )
             .is_err());
             assert!(validate_ambient_custom_endpoint(
                 source,
-                Some("https://minio.example.com"),
-                true
+                Some("https://minio.example.com/custom-prefix/"),
+                &allowed_minio
             )
             .is_ok());
             assert!(validate_ambient_custom_endpoint(
                 source,
                 Some("https://s3.us-west-2.amazonaws.com"),
-                false
+                &empty
             )
             .is_ok());
-            assert!(validate_ambient_custom_endpoint(source, None, false).is_ok());
+            assert!(validate_ambient_custom_endpoint(source, None, &empty).is_ok());
         }
         // Explicit keys and anonymous access are unaffected by the ambient guard.
-        assert!(
-            validate_ambient_custom_endpoint("keys", Some("https://minio.example.com"), false)
-                .is_ok()
-        );
+        assert!(validate_ambient_custom_endpoint(
+            "keys",
+            Some("https://minio.example.com"),
+            &empty
+        )
+        .is_ok());
         assert!(validate_ambient_custom_endpoint(
             "anonymous",
             Some("https://minio.example.com"),
-            false
+            &empty
         )
         .is_ok());
+
+        // Rust-owned allowlist persists normalized origins atomically and fails closed on corrupt JSON.
+        let dir = crate::test_support::ScratchDir::new("s3-ambient-allowlist");
+        assert!(read_ambient_endpoint_allowlist_in_dir(dir.path())
+            .unwrap()
+            .is_empty());
+        let saved = set_ambient_endpoint_allowed_in_dir(
+            dir.path(),
+            "https://MinIO.Example.COM:443/prefix",
+            true,
+        )
+        .unwrap();
+        assert_eq!(saved, vec!["https://minio.example.com".to_string()]);
+        let loaded = read_ambient_endpoint_allowlist_in_dir(dir.path()).unwrap();
+        assert!(loaded.contains("https://minio.example.com"));
+        let removed =
+            set_ambient_endpoint_allowed_in_dir(dir.path(), "https://minio.example.com", false)
+                .unwrap();
+        assert!(removed.is_empty());
+        std::fs::write(dir.path().join(AMBIENT_ENDPOINTS_FILE), b"{corrupt").unwrap();
+        assert!(read_ambient_endpoint_allowlist_in_dir(dir.path()).is_err());
 
         // S3MediaRegistry::register enforces the guard before calling the resolver.
         let calls = Arc::new(AtomicUsize::new(0));
@@ -3586,7 +3793,6 @@ mod tests {
                 path_style: true,
                 requester_pays: false,
                 allow_private_endpoint: true,
-                allow_ambient_custom_endpoint: false,
                 connection_id: None,
                 source: "instance".to_string(),
                 profile: None,
@@ -3642,6 +3848,7 @@ mod tests {
 
         let resolver: Arc<CredentialResolverFn> =
             Arc::new(|_| Ok(test_creds("AKIAXML", "xml-secret", Some("xml-tok"), None)));
+        let allowlist = HashSet::from([format!("http://{addr}")]);
 
         let buckets_resp =
             tauri::async_runtime::block_on(execute_s3_signed_xml_request_with_resolver(
@@ -3653,13 +3860,13 @@ mod tests {
                     endpoint: Some(format!("http://{addr}")),
                     path_style: true,
                     allow_private_endpoint: true,
-                    allow_ambient_custom_endpoint: true,
                     source: "profile".to_string(),
                     profile: Some("dev".to_string()),
                     keys: None,
                     role: None,
                 },
                 true,
+                &allowlist,
                 Arc::clone(&resolver),
             ))
             .unwrap();
@@ -3680,13 +3887,13 @@ mod tests {
                     endpoint: Some(format!("http://{addr}")),
                     path_style: true,
                     allow_private_endpoint: true,
-                    allow_ambient_custom_endpoint: true,
                     source: "profile".to_string(),
                     profile: Some("dev".to_string()),
                     keys: None,
                     role: None,
                 },
                 true,
+                &allowlist,
                 resolver,
             ))
             .unwrap();

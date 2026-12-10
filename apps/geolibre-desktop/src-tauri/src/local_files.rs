@@ -575,7 +575,7 @@ fn raster_authorized_by_import_project(
     let Some(project_dir) = canonical_project.parent() else {
         return false;
     };
-    if canonical_raster.starts_with(project_dir) {
+    if canonical_raster.parent() == Some(project_dir) {
         return true;
     }
     project_file_references_raster(&canonical_project, project_dir, canonical_raster)
@@ -1214,7 +1214,7 @@ mod tests {
     }
 
     #[test]
-    fn import_project_authorizes_only_descendant_or_referenced_rasters() {
+    fn import_project_authorizes_only_sibling_or_referenced_rasters() {
         use std::io::Write;
         let root = crate::test_support::ScratchDir::new("raster-import-scope");
         let project_dir = root.path().join("project");
@@ -1224,33 +1224,50 @@ mod tests {
         fs::create_dir_all(&external_dir).unwrap();
         fs::create_dir_all(&unrelated_dir).unwrap();
 
-        let child_tif = project_dir.join("layers").join("local.tif");
+        let sibling_tif = project_dir.join("sibling.tif");
+        let referenced_sub_tif = project_dir.join("layers").join("referenced_sub.tif");
+        let unreferenced_sub_tif = project_dir.join("layers").join("unreferenced_sub.tif");
         let referenced_tif = external_dir.join("referenced.tif");
         let unrelated_tif = unrelated_dir.join("secret.tif");
-        fs::write(&child_tif, b"II*\0").unwrap();
+        fs::write(&sibling_tif, b"II*\0").unwrap();
+        fs::write(&referenced_sub_tif, b"II*\0").unwrap();
+        fs::write(&unreferenced_sub_tif, b"II*\0").unwrap();
         fs::write(&referenced_tif, b"II*\0").unwrap();
         fs::write(&unrelated_tif, b"II*\0").unwrap();
 
         let qgs = project_dir.join("map.qgs");
         fs::write(
             &qgs,
-            "<qgis><maplayer><datasource>../external/referenced.tif</datasource></maplayer></qgis>",
+            "<qgis><maplayer><datasource>../external/referenced.tif</datasource></maplayer><maplayer><datasource>layers/referenced_sub.tif</datasource></maplayer></qgis>",
         )
         .unwrap();
 
-        let canonical_child = fs::canonicalize(&child_tif).unwrap();
+        let canonical_sibling = fs::canonicalize(&sibling_tif).unwrap();
+        let canonical_ref_sub = fs::canonicalize(&referenced_sub_tif).unwrap();
+        let canonical_unref_sub = fs::canonicalize(&unreferenced_sub_tif).unwrap();
         let canonical_ref = fs::canonicalize(&referenced_tif).unwrap();
         let canonical_unrelated = fs::canonicalize(&unrelated_tif).unwrap();
         let qgs_str = qgs.to_string_lossy().into_owned();
 
-        // Authorized project grants descendant raster and explicitly referenced raster.
+        // Authorized project grants direct sibling and explicitly referenced rasters.
         assert!(super::raster_authorized_by_import_project(
-            &canonical_child,
+            &canonical_sibling,
+            &qgs_str,
+            |_| true
+        ));
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_ref_sub,
             &qgs_str,
             |_| true
         ));
         assert!(super::raster_authorized_by_import_project(
             &canonical_ref,
+            &qgs_str,
+            |_| true
+        ));
+        // Unreferenced raster in a nested subfolder is refused (no subtree wildcard).
+        assert!(!super::raster_authorized_by_import_project(
+            &canonical_unref_sub,
             &qgs_str,
             |_| true
         ));
@@ -1262,7 +1279,7 @@ mod tests {
         ));
         // Unauthorized project grants nothing.
         assert!(!super::raster_authorized_by_import_project(
-            &canonical_child,
+            &canonical_sibling,
             &qgs_str,
             |_| false
         ));

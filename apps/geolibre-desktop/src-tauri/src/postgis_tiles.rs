@@ -44,16 +44,15 @@ pub(crate) fn allow_postgres_unix_socket() -> bool {
     })
 }
 
-/// Validate every target host and hostaddr on a parsed PostgreSQL config:
-/// rejects link-local/cloud-metadata/unspecified/multicast IPs via
-/// [`crate::guarded_http::is_disallowed_ip`], and rejects local Unix-domain
-/// socket hosts unless `allow_unix_socket` is explicitly opted in.
-pub(crate) fn validate_postgres_config_hosts(
+/// Synchronously validate every non-DNS target in `config`: rejects empty
+/// hosts and Unix-domain sockets unless `allow_unix_socket` is enabled, and
+/// rejects disallowed `hostaddr` or IP-literal `Host::Tcp` entries via
+/// [`crate::guarded_http::is_disallowed_ip`]. Returns the `(hostname, port)`
+/// pairs that still need DNS validation.
+fn validate_postgres_config_hosts_literals(
     config: &tokio_postgres::Config,
     allow_unix_socket: bool,
-) -> Result<(), String> {
-    use std::net::ToSocketAddrs;
-
+) -> Result<Vec<(String, u16)>, String> {
     let hosts = config.get_hosts();
     let hostaddrs = config.get_hostaddrs();
     if hosts.is_empty() && hostaddrs.is_empty() && !allow_unix_socket {
@@ -69,6 +68,7 @@ pub(crate) fn validate_postgres_config_hosts(
     }
 
     let ports = config.get_ports();
+    let mut hostnames = Vec::new();
     for (idx, host) in hosts.iter().enumerate() {
         match host {
             Host::Tcp(name) => {
@@ -89,13 +89,7 @@ pub(crate) fn validate_postgres_config_hosts(
                     continue;
                 }
                 let port = ports.get(idx).copied().unwrap_or(5432);
-                if let Ok(addrs) = (bare, port).to_socket_addrs() {
-                    for addr in addrs {
-                        if crate::guarded_http::is_disallowed_ip(addr.ip()) {
-                            return Err(crate::guarded_http::SSRF_BLOCKED_MESSAGE.to_string());
-                        }
-                    }
-                }
+                hostnames.push((bare.to_string(), port));
             }
             #[cfg(unix)]
             Host::Unix(path) => {
@@ -109,6 +103,59 @@ pub(crate) fn validate_postgres_config_hosts(
         }
     }
 
+    Ok(hostnames)
+}
+
+/// Async pre-connect host validation for a parsed PostgreSQL config, resolving
+/// hostnames via `tokio::net::lookup_host` so Tokio async workers are never
+/// blocked on DNS I/O.
+///
+/// Threat model: defends against webview-supplied connection strings targeting
+/// literal or DNS-resolved link-local/cloud-metadata/unspecified/multicast IPs
+/// or unopted Unix-domain sockets. Because `tokio_postgres` performs its own
+/// connect-time DNS resolution, this check does not prevent short-TTL DNS
+/// rebinding between validation and socket connect.
+pub(crate) async fn validate_postgres_config_hosts_async(
+    config: &tokio_postgres::Config,
+    allow_unix_socket: bool,
+) -> Result<(), String> {
+    let hostnames = validate_postgres_config_hosts_literals(config, allow_unix_socket)?;
+    for (bare, port) in hostnames {
+        if let Ok(addrs) = tokio::net::lookup_host((bare.as_str(), port)).await {
+            for addr in addrs {
+                if crate::guarded_http::is_disallowed_ip(addr.ip()) {
+                    return Err(crate::guarded_http::SSRF_BLOCKED_MESSAGE.to_string());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Blocking counterpart of [`validate_postgres_config_hosts_async`] for
+/// callers already running on a blocking thread pool (such as Martin startup).
+///
+/// Threat model: pre-connect validation for webview-supplied connection strings
+/// (rejecting non-PostgreSQL schemes, disallowed IP literals, hostnames
+/// resolving to disallowed IPs, and unopted Unix-domain sockets). Because the
+/// external `martin` binary performs its own connect-time DNS resolution, this
+/// check does not prevent short-TTL DNS rebinding after validation.
+pub(crate) fn validate_postgres_config_hosts(
+    config: &tokio_postgres::Config,
+    allow_unix_socket: bool,
+) -> Result<(), String> {
+    use std::net::ToSocketAddrs;
+
+    let hostnames = validate_postgres_config_hosts_literals(config, allow_unix_socket)?;
+    for (bare, port) in hostnames {
+        if let Ok(addrs) = (bare.as_str(), port).to_socket_addrs() {
+            for addr in addrs {
+                if crate::guarded_http::is_disallowed_ip(addr.ip()) {
+                    return Err(crate::guarded_http::SSRF_BLOCKED_MESSAGE.to_string());
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -528,11 +575,18 @@ fn evict_idle_pools(pools: &mut HashMap<String, Arc<PoolSlot>>, keep: &Arc<PoolS
 }
 
 async fn connect(connection: &str) -> Result<Arc<PoolEntry>, String> {
-    let conn_str = connection.to_string();
+    let tls = TlsRequirement::from_connection_string(connection)?;
+    let config = tokio_postgres::Config::from_str(&tls.normalized_connection)
+        .map_err(|error| format!("Could not parse the PostgreSQL connection string: {error}"))?;
+    validate_postgres_config_hosts_async(&config, allow_postgres_unix_socket()).await?;
+
     // Offload OS root-store and custom sslrootcert reads from the Tokio worker.
-    let entry = tauri::async_runtime::spawn_blocking(move || build_pool(&conn_str))
-        .await
-        .map_err(|error| format!("Could not create the PostgreSQL connection pool: {error}"))??;
+    let entry =
+        tauri::async_runtime::spawn_blocking(move || build_pool_from_validated(tls, config))
+            .await
+            .map_err(|error| {
+                format!("Could not create the PostgreSQL connection pool: {error}")
+            })??;
     // Fail the connect here with a clear message rather than on the first tile.
     let client = entry.pool.get().await.map_err(pool_error)?;
     client
@@ -543,11 +597,19 @@ async fn connect(connection: &str) -> Result<Arc<PoolEntry>, String> {
     Ok(Arc::new(entry))
 }
 
+#[cfg(test)]
 fn build_pool(connection: &str) -> Result<PoolEntry, String> {
     let tls = TlsRequirement::from_connection_string(connection)?;
-    let mut config = tokio_postgres::Config::from_str(&tls.normalized_connection)
+    let config = tokio_postgres::Config::from_str(&tls.normalized_connection)
         .map_err(|error| format!("Could not parse the PostgreSQL connection string: {error}"))?;
     validate_postgres_config_hosts(&config, allow_postgres_unix_socket())?;
+    build_pool_from_validated(tls, config)
+}
+
+fn build_pool_from_validated(
+    tls: TlsRequirement,
+    mut config: tokio_postgres::Config,
+) -> Result<PoolEntry, String> {
     config.ssl_mode(tls.ssl_mode);
     if config.get_connect_timeout().is_none() {
         config.connect_timeout(CONNECT_TIMEOUT);
@@ -1753,5 +1815,21 @@ mod tests {
                 "expected Unix socket conn to be allowed with opt-in: {unix_conn}"
             );
         }
+
+        // Async validator uses tokio::net::lookup_host and matches the same rules.
+        let ok_cfg = tokio_postgres::Config::from_str("postgresql://127.0.0.1:5432/gis").unwrap();
+        let blocked_cfg =
+            tokio_postgres::Config::from_str("postgresql://169.254.169.254:5432/gis").unwrap();
+        tauri::async_runtime::block_on(async {
+            assert!(super::validate_postgres_config_hosts_async(&ok_cfg, false)
+                .await
+                .is_ok());
+            assert_eq!(
+                super::validate_postgres_config_hosts_async(&blocked_cfg, false)
+                    .await
+                    .unwrap_err(),
+                crate::guarded_http::SSRF_BLOCKED_MESSAGE
+            );
+        });
     }
 }

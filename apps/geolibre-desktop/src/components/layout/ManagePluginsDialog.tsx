@@ -1,5 +1,6 @@
 import { isAllowedPluginManifestUrl } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
+import { invoke } from "@tauri-apps/api/core";
 import {
   Button,
   Dialog,
@@ -349,15 +350,28 @@ export function ManagePluginsDialog({
   );
 
   const addDirectory = useCallback(
-    (path: string) => {
+    async (path: string) => {
       if (getDeploymentPolicy()?.plugins?.sideload === false) return;
       const trimmed = path.trim();
       if (!trimmed) return;
+      let resolvedPath = trimmed;
+      if (isTauri()) {
+        try {
+          resolvedPath = await invoke<string>("authorize_external_plugin_directory", {
+            path: trimmed,
+          });
+        } catch (error: unknown) {
+          setSettingsError(
+            error instanceof Error ? error.message : String(error),
+          );
+          return;
+        }
+      }
       const current = useDesktopSettingsStore.getState().desktopSettings;
       setDesktopSettings({
         ...current,
         additionalPluginDirectories: mergeStringLists(current.additionalPluginDirectories, [
-          trimmed,
+          resolvedPath,
         ]),
       });
       setNewDirectory("");
@@ -383,13 +397,13 @@ export function ManagePluginsDialog({
     if (getDeploymentPolicy()?.plugins?.sideload === false) return;
     try {
       const path = await pickLocalPathWithFallback({ directory: true });
-      if (path) addDirectory(path);
+      if (path) await addDirectory(path);
     } catch (error) {
       setSettingsError(
         error instanceof Error ? error.message : t("managePlugins.errorDirectoryPicker"),
       );
     }
-  }, [addDirectory]);
+  }, [addDirectory, t]);
 
   const installFromFile = useCallback(async () => {
     if (getDeploymentPolicy()?.plugins?.sideload === false) return;
@@ -623,7 +637,7 @@ export function ManagePluginsDialog({
                   setNewManifestUrl(value);
                   setSettingsError(null);
                 }}
-                onAddDirectory={() => addDirectory(newDirectory)}
+                onAddDirectory={() => void addDirectory(newDirectory)}
                 onBrowseDirectory={() => void browseDirectory()}
                 onRemoveDirectory={removeDirectory}
                 onAddManifestUrl={addManifestUrl}
