@@ -202,15 +202,25 @@ function getSavedPanelCredentials(
  * field deletes the saved key, letting an env-configured one apply again.
  * Returns a disposer.
  */
-function persistPanelCredentials(app: GeoLibreAppAPI, container: HTMLElement): () => void {
+function persistPanelCredentials(
+  app: GeoLibreAppAPI,
+  container: HTMLElement,
+  onBeforePersist: (option: PanelCredentialOption, value: string) => void,
+  onPersistResult: (persisted: boolean) => void,
+): () => void {
   const handleInput = (event: Event) => {
     const input = event.target as HTMLInputElement | null;
     const wrapper = input?.parentElement;
     if (!input || !wrapper) return;
     const field = PANEL_CREDENTIAL_FIELDS.find((f) => wrapper.classList.contains(f.className));
-    // The result is ignored: on a failed write the host keeps the key for this
-    // session and raises the credential-storage warning on desktop.
-    if (field) app.credentials?.set(field.name, input.value.trim());
+    if (!field) return;
+    const trimmed = input.value.trim();
+    // Update the tracked control credentials before notifying the host, so a
+    // synchronous runtime-env refresh triggered by `app.credentials.set` sees
+    // the new value and skips rebuilding the input the user is typing into.
+    onBeforePersist(field.option, trimmed);
+    const persisted = app.credentials ? app.credentials.set(field.name, trimmed) : true;
+    onPersistResult(persisted);
   };
   container.addEventListener("input", handleInput);
   return () => container.removeEventListener("input", handleInput);
@@ -220,23 +230,34 @@ const STORAGE_NOTE_CLASS = "basemap-control-settings-storage-note";
 
 /**
  * Show where the Basemaps API keys view persists credentials (OS keychain on
- * Tauri, browser localStorage on the web). The upstream control rebuilds the
- * panel body when switching into the API keys view, so this observes the panel
- * container and updates the note in place.
+ * Tauri, browser localStorage on the web, or session-only when a write fails).
+ * The upstream control rebuilds the panel body when switching into the API
+ * keys view, so this observes the panel container and updates the note in place.
  */
-function attachCredentialStorageNote(app: GeoLibreAppAPI, container: HTMLElement): () => void {
-  if (!app.credentials) return () => {};
+function attachCredentialStorageNote(
+  app: GeoLibreAppAPI,
+  container: HTMLElement,
+): { dispose: () => void; setSessionOnly: (sessionOnly: boolean) => void } {
+  if (!app.credentials) {
+    return { dispose: () => {}, setSessionOnly: () => {} };
+  }
   const t = createPluginTranslator(app, BASEMAP_CONTROL_PLUGIN_ID);
+  let sessionOnly = false;
   const noteText = () =>
-    app.credentials?.location() === "keychain"
+    sessionOnly
       ? t(
-          "apiKeysStorageKeychain",
-          "Keys entered here are saved in your system keychain, never in project files.",
+          "apiKeysStorageSessionOnly",
+          "Local storage is unavailable; keys entered here will last only until this session closes.",
         )
-      : t(
-          "apiKeysStorageBrowser",
-          "Keys entered here are saved in this browser's local storage, never in project files. Scripts running on this site can read local storage.",
-        );
+      : app.credentials?.location() === "keychain"
+        ? t(
+            "apiKeysStorageKeychain",
+            "Keys entered here are saved in your system keychain, never in project files.",
+          )
+        : t(
+            "apiKeysStorageBrowser",
+            "Keys entered here are saved in this browser's local storage, never in project files. Scripts running on this site can read local storage.",
+          );
   const syncNote = () => {
     const intro = container.querySelector<HTMLElement>(".basemap-control-settings-intro");
     if (!intro) return;
@@ -264,10 +285,17 @@ function attachCredentialStorageNote(app: GeoLibreAppAPI, container: HTMLElement
   const handleClick = () => syncNote();
   container.addEventListener("click", handleClick);
   const stopLocale = app.onLocaleChange?.(() => syncNote());
-  return () => {
-    observer?.disconnect();
-    container.removeEventListener("click", handleClick);
-    stopLocale?.();
+  return {
+    dispose: () => {
+      observer?.disconnect();
+      container.removeEventListener("click", handleClick);
+      stopLocale?.();
+    },
+    setSessionOnly: (next) => {
+      if (sessionOnly === next) return;
+      sessionOnly = next;
+      syncNote();
+    },
   };
 }
 
@@ -303,6 +331,14 @@ export function setBasemapControlLabels(next: Partial<BasemapControlLabels>): vo
 }
 
 let basemapControl: BasemapControl | null = null;
+/**
+ * Credentials currently held by the live `basemapControl` instance (from its
+ * constructor options, runtime-env updates, or direct typing in the panel).
+ * Comparing against this before invoking upstream `set*` methods prevents a
+ * redundant `_renderContent()` rebuild that would destroy an active API-key
+ * input and drop focus while the user types.
+ */
+let appliedControlCredentials: Partial<Record<PanelCredentialOption, string>> = {};
 let thumbnails: ReturnType<typeof installBasemapThumbnails> | null = null;
 // GeoLibre layer ids of registered raster basemaps, keyed by basemap id. In
 // multiple mode several raster basemaps can be registered at once.
@@ -337,7 +373,8 @@ export const maplibreBasemapControlPlugin: GeoLibrePlugin = {
       defaultWidth: 340,
       deactivatePluginOnClose: true,
       render: (container) => {
-        const control = new BasemapControl(getBasemapControlOptions(app));
+        const initialCredentials = getProviderCredentials(app);
+        const control = new BasemapControl(getBasemapControlOptions(app, initialCredentials));
         control.on("basemapchange", (event) => {
           handleBasemapChange(app, event);
         });
@@ -351,8 +388,18 @@ export const maplibreBasemapControlPlugin: GeoLibrePlugin = {
           app.closeRightPanel?.(PANEL_ID),
         );
         if (!unmount) return;
-        const stopPersistingCredentials = persistPanelCredentials(app, container);
-        const stopStorageNote = attachCredentialStorageNote(app, container);
+        const storageNote = attachCredentialStorageNote(app, container);
+        appliedControlCredentials = { ...initialCredentials };
+        const stopPersistingCredentials = persistPanelCredentials(
+          app,
+          container,
+          (option, value) => {
+            appliedControlCredentials[option] = value;
+          },
+          (persisted) => {
+            storageNote.setSessionOnly(!persisted);
+          },
+        );
         basemapControl = control;
         addRuntimeEnvListener(app);
         // Re-link raster basemap layers restored from a reopened project (or kept
@@ -384,7 +431,7 @@ export const maplibreBasemapControlPlugin: GeoLibrePlugin = {
         });
         control.expand();
         return () => {
-          stopStorageNote();
+          storageNote.dispose();
           stopPersistingCredentials();
           releaseControl();
           unmount();
@@ -419,6 +466,7 @@ function releaseControl(): void {
   thumbnails = null;
   unmountMapControlFromPanel(basemapControl);
   basemapControl = null;
+  appliedControlCredentials = {};
   // Drop any pending style-failure fallback so a later reactivation cannot
   // act on it against a fresh control instance.
   styleChangeFallback = null;
@@ -503,7 +551,10 @@ function getBasemapCatalogOptions(
   return extra.length > 0 ? { basemaps: extra } : {};
 }
 
-function getBasemapControlOptions(app: GeoLibreAppAPI): BasemapControlOptions {
+function getBasemapControlOptions(
+  app: GeoLibreAppAPI,
+  credentials = getProviderCredentials(app),
+): BasemapControlOptions {
   return {
     ...getBasemapCatalogOptions(app),
     collapsed: false,
@@ -517,7 +568,7 @@ function getBasemapControlOptions(app: GeoLibreAppAPI): BasemapControlOptions {
     // just reports a missing-key error instead of loading tiles. Amazon is
     // spread only when its key is set, so an unset key leaves the control's own
     // region default in place.
-    ...getProviderCredentials(app),
+    ...credentials,
     // A style basemap (e.g. OpenFreeMap 3D) swaps the whole map style and so
     // discards every stacked raster basemap. In stack mode that silently wiped
     // a carefully assembled stack, so confirm before the rasters are lost. See
@@ -561,22 +612,62 @@ function addRuntimeEnvListener(app: GeoLibreAppAPI): void {
   const handleRuntimeEnvChange = () => {
     if (!basemapControl) return;
     // A key saved in the panel still wins over env (see getProviderCredentials).
+    // Only invoke upstream setters when a value actually changed: every setter
+    // calls `_renderContent()`, which rebuilds the panel DOM and drops focus
+    // from an API-key input the user is actively typing into.
     const credentials = getProviderCredentials(app);
-    basemapControl.setGoogleMapsApiKey(credentials.googleMapsApiKey);
-    basemapControl.setTomTomApiKey(credentials.tomtomApiKey);
-    basemapControl.setHereApiKey(credentials.hereApiKey);
+    if ((appliedControlCredentials.googleMapsApiKey ?? "") !== credentials.googleMapsApiKey) {
+      appliedControlCredentials.googleMapsApiKey = credentials.googleMapsApiKey;
+      basemapControl.setGoogleMapsApiKey(credentials.googleMapsApiKey);
+    }
+    if ((appliedControlCredentials.tomtomApiKey ?? "") !== credentials.tomtomApiKey) {
+      appliedControlCredentials.tomtomApiKey = credentials.tomtomApiKey;
+      basemapControl.setTomTomApiKey(credentials.tomtomApiKey);
+    }
+    if ((appliedControlCredentials.hereApiKey ?? "") !== credentials.hereApiKey) {
+      appliedControlCredentials.hereApiKey = credentials.hereApiKey;
+      basemapControl.setHereApiKey(credentials.hereApiKey);
+    }
     // The rest are pushed only when set, so an unrelated env change never clears
     // a key typed in the panel this session. The Amazon region is left undefined
     // when unset, keeping the control's own default.
-    if (credentials.amazonApiKey) {
+    if (
+      credentials.amazonApiKey &&
+      (appliedControlCredentials.amazonApiKey !== credentials.amazonApiKey ||
+        appliedControlCredentials.awsRegion !== credentials.awsRegion)
+    ) {
+      appliedControlCredentials.amazonApiKey = credentials.amazonApiKey;
+      appliedControlCredentials.awsRegion = credentials.awsRegion;
       basemapControl.setAmazonCredentials(credentials.amazonApiKey, credentials.awsRegion);
     }
-    if (credentials.protomapsApiKey) basemapControl.setProtomapsApiKey(credentials.protomapsApiKey);
-    if (credentials.stadiaApiKey) basemapControl.setStadiaApiKey(credentials.stadiaApiKey);
-    if (credentials.mapboxAccessToken) {
+    if (
+      credentials.protomapsApiKey &&
+      appliedControlCredentials.protomapsApiKey !== credentials.protomapsApiKey
+    ) {
+      appliedControlCredentials.protomapsApiKey = credentials.protomapsApiKey;
+      basemapControl.setProtomapsApiKey(credentials.protomapsApiKey);
+    }
+    if (
+      credentials.stadiaApiKey &&
+      appliedControlCredentials.stadiaApiKey !== credentials.stadiaApiKey
+    ) {
+      appliedControlCredentials.stadiaApiKey = credentials.stadiaApiKey;
+      basemapControl.setStadiaApiKey(credentials.stadiaApiKey);
+    }
+    if (
+      credentials.mapboxAccessToken &&
+      appliedControlCredentials.mapboxAccessToken !== credentials.mapboxAccessToken
+    ) {
+      appliedControlCredentials.mapboxAccessToken = credentials.mapboxAccessToken;
       basemapControl.setMapboxAccessToken(credentials.mapboxAccessToken);
     }
-    if (credentials.tiandituApiKey) basemapControl.setTiandituApiKey(credentials.tiandituApiKey);
+    if (
+      credentials.tiandituApiKey &&
+      appliedControlCredentials.tiandituApiKey !== credentials.tiandituApiKey
+    ) {
+      appliedControlCredentials.tiandituApiKey = credentials.tiandituApiKey;
+      basemapControl.setTiandituApiKey(credentials.tiandituApiKey);
+    }
   };
 
   window.addEventListener("geolibre:runtime-env-change", handleRuntimeEnvChange);

@@ -2,9 +2,15 @@
  * Local store for the credentials a project refers to by name (issue #1667):
  * geocoding API keys and secret environment variables. Packaged Tauri builds
  * (desktop, iOS, Android) keep the values in the OS credential store under the
- * device-wide accounts from `@geolibre/core`'s `project-credential-refs`; the
- * web build and Jupyter embed keep them in browser localStorage. This module
- * mirrors them in memory so the core overlay can read them synchronously.
+ * device-wide accounts from `@geolibre/core`'s `project-credential-refs`.
+ *
+ * The web build and Jupyter embed keep them in browser `localStorage` so keys
+ * survive browser restarts and stay out of saved `.geolibre.json` project
+ * files. This accepts the same deliberate "credential in localStorage"
+ * trade-off as `shareToken`, `mapboxAccessToken`, `cesiumIonToken`,
+ * `arcgisApiKey`, and AI provider keys in `useDesktopSettings.ts`: any script
+ * running on the origin could read them, mitigated by the web CSP in
+ * `docker/nginx.conf` and disclosed in Settings notices and docs.
  *
  * The native credential store cannot be enumerated, so desktop indexes the
  * accounts that have an entry in localStorage (non-secret). As with the PostGIS
@@ -20,7 +26,6 @@ import {
   hasPendingCredential,
   queueCredentialChanges,
   reportCredentialStorageError,
-  writeSecureCredential,
 } from "./credential-store";
 
 /** Desktop: non-secret JSON array of accounts that have a stored value. */
@@ -28,15 +33,22 @@ export const PROJECT_CREDENTIAL_ACCOUNTS_STORAGE_KEY = "geolibre.projectCredenti
 /** Web/embed: the localStorage key is `${prefix}${account}`. */
 export const PROJECT_CREDENTIAL_BROWSER_KEY_PREFIX = "geolibre.projectCredential.";
 
-/** Account → stored value, for this session. */
-export const useProjectCredentialStore = create<{ values: Readonly<Record<string, string>> }>(
-  () => ({ values: {} }),
-);
+interface ProjectCredentialState {
+  /** Account → stored value, for this session. */
+  values: Readonly<Record<string, string>>;
+  /** Web: true when a localStorage write failed and values are session-only. */
+  browserWriteError: boolean;
+}
+
+export const useProjectCredentialStore = create<ProjectCredentialState>(() => ({
+  values: {},
+  browserWriteError: false,
+}));
 
 /** Desktop: false until hydration succeeds; edits then stay in memory. */
 let writable = false;
-/** Web: null until localStorage is probed; false when storage is unavailable. */
-let browserWritable: boolean | null = null;
+/** Web: false when localStorage is unavailable. */
+let browserWritable = false;
 
 export function setProjectCredentialsWritable(value: boolean): void {
   writable = value;
@@ -54,16 +66,15 @@ export function projectCredentialsInKeychain(): boolean {
 
 /**
  * Whether project credentials are kept locally (OS keychain on Tauri, browser
- * localStorage on the web) instead of inside the project file.
+ * localStorage on the web) instead of inside the project file. Pure read (never
+ * mutates store state during render).
  */
 export function projectCredentialsStoredLocally(): boolean {
-  if (credentialStorageLocation() === "keychain") return writable;
-  ensureBrowserProjectCredentialsHydrated();
-  return browserWritable === true;
+  return credentialStorageLocation() === "keychain" ? writable : browserWritable;
 }
 
-function readBrowserProjectCredentials(): Record<string, { key: string; value: string }> {
-  const found: Record<string, { key: string; value: string }> = {};
+function readBrowserProjectCredentials(): Record<string, string> {
+  const found: Record<string, string> = {};
   if (typeof window === "undefined") return found;
   const storage = window.localStorage;
   if (typeof storage.length !== "number" || typeof storage.key !== "function") return found;
@@ -73,14 +84,9 @@ function readBrowserProjectCredentials(): Record<string, { key: string; value: s
     const account = key.slice(PROJECT_CREDENTIAL_BROWSER_KEY_PREFIX.length);
     if (!account.startsWith("project.") || !isStorableCredentialAccount(account)) continue;
     const value = storage.getItem(key);
-    if (value) found[account] = { key, value };
+    if (value) found[account] = value;
   }
   return found;
-}
-
-function ensureBrowserProjectCredentialsHydrated(): void {
-  if (credentialStorageLocation() !== "browser" || browserWritable !== null) return;
-  hydrateBrowserProjectCredentials();
 }
 
 /**
@@ -96,16 +102,20 @@ export function hydrateBrowserProjectCredentials(): void {
     return;
   }
   try {
-    const entries = readBrowserProjectCredentials();
     useProjectCredentialStore.setState({
-      values: Object.fromEntries(
-        Object.entries(entries).map(([account, { value }]) => [account, value]),
-      ),
+      values: readBrowserProjectCredentials(),
+      browserWriteError: false,
     });
     browserWritable = true;
   } catch {
     browserWritable = false;
   }
+}
+
+// Hydrate synchronously on load in browser environments so components and tests
+// never trigger store writes while rendering.
+if (typeof window !== "undefined" && credentialStorageLocation() === "browser") {
+  hydrateBrowserProjectCredentials();
 }
 
 /**
@@ -133,46 +143,25 @@ export function readProjectCredentialIndex(): string[] {
 
 /**
  * Loads the indexed project credentials from the startup keychain read and
- * installs the core lookup, migrating any browser-prefixed localStorage
- * entries into the native credential store. `index` or `stored` is `null` when
- * reading it failed (the caller reported it): the session then keeps working
- * on whatever the project files (or unmigrated localStorage entries) carry and
- * edits stay in memory.
+ * installs the core lookup. `index` or `stored` is `null` when reading it
+ * failed (the caller reported it): the session then keeps working on whatever
+ * the project files carry and edits stay in memory.
  */
-export async function hydrateProjectCredentials(
+export function hydrateProjectCredentials(
   index: readonly string[] | null,
   stored: Readonly<Record<string, string>> | null,
-): Promise<void> {
+): void {
   if (credentialStorageLocation() !== "keychain") return;
   setProjectCredentialLookup((account) => useProjectCredentialStore.getState().values[account]);
-  let legacy: Record<string, { key: string; value: string }> = {};
-  try {
-    legacy = readBrowserProjectCredentials();
-  } catch {
-    // Unreadable storage: skip browser-prefix migration scan.
-  }
   if (index === null || stored === null) {
-    if (Object.keys(legacy).length > 0) {
-      useProjectCredentialStore.setState({
-        values: Object.fromEntries(
-          Object.entries(legacy).map(([account, { value }]) => [account, value]),
-        ),
-      });
-    }
     setProjectCredentialsWritable(false);
     return;
   }
   const present = index.filter((account) => stored[account] !== undefined);
-  const values: Record<string, string> = Object.fromEntries(
-    present.map((account) => [account, stored[account]]),
-  );
-  // Legacy browser-stored values win when both exist (matching Settings and plugin credentials).
-  for (const [account, { value }] of Object.entries(legacy)) values[account] = value;
-  useProjectCredentialStore.setState({ values });
-
-  const nextIndex = [...new Set([...present, ...Object.keys(legacy)])];
-  const indexChanged =
-    nextIndex.length !== index.length || nextIndex.some((account, i) => account !== index[i]);
+  useProjectCredentialStore.setState({
+    values: Object.fromEntries(present.map((account) => [account, stored[account]])),
+    browserWriteError: false,
+  });
   if (present.length !== index.length) {
     // An indexed write that never landed (crash, failed write). Its value was
     // session-only at the time, so drop it from the index.
@@ -180,22 +169,13 @@ export async function hydrateProjectCredentials(
       "[GeoLibre] Dropping project credentials missing from the credential store",
       index.filter((account) => stored[account] === undefined),
     );
-  }
-  try {
-    if (indexChanged) {
-      window.localStorage.setItem(
-        PROJECT_CREDENTIAL_ACCOUNTS_STORAGE_KEY,
-        JSON.stringify(nextIndex),
-      );
+    try {
+      window.localStorage.setItem(PROJECT_CREDENTIAL_ACCOUNTS_STORAGE_KEY, JSON.stringify(present));
+    } catch (error) {
+      reportCredentialStorageError(error);
+      setProjectCredentialsWritable(false);
+      return;
     }
-    for (const [account, { key, value }] of Object.entries(legacy)) {
-      if (stored[account] !== value) await writeSecureCredential(account, value);
-      window.localStorage.removeItem(key);
-    }
-  } catch (error) {
-    reportCredentialStorageError(error);
-    setProjectCredentialsWritable(false);
-    return;
   }
   setProjectCredentialsWritable(true);
 }
@@ -215,10 +195,6 @@ export async function rememberProjectCredentials(
   const accounts = Object.keys(changes);
   if (accounts.length === 0) return true;
 
-  if (credentialStorageLocation() === "browser") {
-    ensureBrowserProjectCredentialsHydrated();
-  }
-
   const current = useProjectCredentialStore.getState().values;
   const values = { ...current };
   for (const account of accounts) {
@@ -228,7 +204,7 @@ export async function rememberProjectCredentials(
   useProjectCredentialStore.setState({ values });
 
   if (credentialStorageLocation() === "browser") {
-    if (browserWritable !== true) return false;
+    if (!browserWritable) return false;
     const storable = accounts.filter(isStorableCredentialAccount);
     let allStored = true;
     for (const account of storable) {
@@ -240,7 +216,9 @@ export async function rememberProjectCredentials(
         allStored = false;
       }
     }
-    return allStored && storable.length === accounts.length;
+    const ok = allStored && storable.length === accounts.length;
+    useProjectCredentialStore.setState({ browserWriteError: !allStored });
+    return ok;
   }
 
   if (!projectCredentialsInKeychain()) return false;
@@ -273,6 +251,42 @@ export async function rememberProjectCredentials(
     storable.length === accounts.length &&
     storable.every((account) => !hasPendingCredential(account))
   );
+}
+
+/**
+ * Restores `rollback` captured before a save that never landed. On the browser
+ * build, each account is restored only when `localStorage` still holds the
+ * value this save wrote (`expectedWritten`), so cancelling a save in one tab
+ * never overwrites a newer credential saved by another tab in the meantime.
+ */
+export async function rollbackProjectCredentials(
+  rollback: Readonly<Record<string, string>>,
+  expectedWritten: Readonly<Record<string, string>>,
+): Promise<boolean> {
+  if (credentialStorageLocation() !== "browser") {
+    return rememberProjectCredentials(rollback);
+  }
+  const toRestore: Record<string, string> = {};
+  const externalUpdates: Record<string, string> = {};
+  for (const [account, restoreValue] of Object.entries(rollback)) {
+    try {
+      const stored = window.localStorage.getItem(browserProjectCredentialKey(account)) ?? "";
+      const expected = expectedWritten[account] ?? "";
+      if (stored !== expected) {
+        // Another tab updated this credential while our save prompt was open.
+        if (stored) externalUpdates[account] = stored;
+        continue;
+      }
+    } catch {
+      return false;
+    }
+    toRestore[account] = restoreValue;
+  }
+  if (Object.keys(externalUpdates).length > 0) {
+    const values = { ...useProjectCredentialStore.getState().values, ...externalUpdates };
+    useProjectCredentialStore.setState({ values });
+  }
+  return rememberProjectCredentials(toRestore);
 }
 
 /**

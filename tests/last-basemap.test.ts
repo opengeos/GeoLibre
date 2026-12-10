@@ -39,25 +39,39 @@ describe("last basemap persistence", () => {
     assert.equal(readLastBasemap(storage), "");
   });
 
-  it("never persists basemap URLs that carry provider API keys", () => {
+  it("clears stored basemap rather than persisting URLs carrying provider API keys", () => {
     const storage = memoryStorage();
-    writeLastBasemap("https://tiles.openfreemap.org/styles/liberty", storage);
     for (const keyedUrl of [
       "https://api.maptiler.com/maps/streets-v2/style.json?key=secret-mt",
       "https://api.protomaps.com/styles/v5/light/en.json?key=secret-pm",
       "https://tiles.stadiamaps.com/styles/alidade_smooth.json?api_key=secret-stadia",
       "https://api.mapbox.com/styles/v1/mapbox/streets-v12?access_token=pk.secret",
       "https://t0.tianditu.gov.cn/DataServer?T=vec_w&tk=secret-tdt",
+      "https://user:pass@tiles.example.com/style.json",
     ]) {
-      writeLastBasemap(keyedUrl, storage);
+      writeLastBasemap("https://tiles.openfreemap.org/styles/liberty", storage);
       assert.equal(
         storage.getItem(LAST_BASEMAP_STORAGE_KEY),
         "https://tiles.openfreemap.org/styles/liberty",
       );
+      writeLastBasemap(keyedUrl, storage);
+      assert.equal(storage.getItem(LAST_BASEMAP_STORAGE_KEY), null);
     }
   });
 
-  it("scrubs legacy credential-bearing URLs on read", () => {
+  it("preserves credential-free URLs even with trailing or repeated query separators", () => {
+    const storage = memoryStorage();
+    for (const url of [
+      "https://example.com/style.json?variant=day&",
+      "https://example.com/style.json?a=1&&b=2",
+    ]) {
+      writeLastBasemap(url, storage);
+      assert.equal(storage.getItem(LAST_BASEMAP_STORAGE_KEY), url);
+      assert.equal(readLastBasemap(storage), url);
+    }
+  });
+
+  it("scrubs legacy credential-bearing URLs on read and clears regional entries on keyed write", () => {
     const storage = memoryStorage();
     storage.setItem(
       LAST_BASEMAP_STORAGE_KEY,
@@ -72,6 +86,8 @@ describe("last basemap persistence", () => {
     );
     assert.equal(readChosenRegionalBasemap(storage), null);
     assert.equal(storage.getItem(CHOSEN_REGIONAL_BASEMAP_STORAGE_KEY), null);
+
+    writeChosenRegionalBasemap("https://example.com/regional.json", storage);
     writeChosenRegionalBasemap(
       "https://t0.tianditu.gov.cn/DataServer?T=vec_w&tk=legacy-tdt",
       storage,

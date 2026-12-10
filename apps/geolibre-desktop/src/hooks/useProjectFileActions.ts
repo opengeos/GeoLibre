@@ -98,6 +98,7 @@ import {
   projectCredentialRollback,
   projectCredentialsStoredLocally,
   rememberProjectCredentials,
+  rollbackProjectCredentials,
 } from "../lib/project-credentials";
 import { isReloadableLocalFileLayer } from "./project-file-actions/import-helpers";
 import {
@@ -1560,6 +1561,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
   const runSaveProject = async (options?: { saveAs?: boolean }): Promise<boolean> => {
     const credentials: SaveCredentials = {
       rollback: null,
+      writtenSecrets: null,
       written: false,
       stripped: false,
       keptPlaintext: false,
@@ -1572,7 +1574,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       if (
         credentials.rollback &&
         (!credentials.written || (!credentials.stripped && credentials.keptPlaintext)) &&
-        !(await rememberProjectCredentials(credentials.rollback))
+        !(await rollbackProjectCredentials(credentials.rollback, credentials.writtenSecrets ?? {}))
       ) {
         console.error("[GeoLibre] Could not restore stored project credentials", {
           accounts: Object.keys(credentials.rollback),
@@ -1633,7 +1635,10 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     if (projectCredentialsStoredLocally()) {
       const split = splitProjectCredentials(project);
       const rollback = projectCredentialRollback(split.secrets);
-      if (Object.keys(rollback).length > 0) credentials.rollback = rollback;
+      if (Object.keys(rollback).length > 0) {
+        credentials.rollback = rollback;
+        credentials.writtenSecrets = split.secrets;
+      }
       if (await rememberProjectCredentials(split.secrets)) {
         projectForSave = split.project;
         credentials.stripped = true;

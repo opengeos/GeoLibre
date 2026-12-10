@@ -131,8 +131,11 @@ describe("overlayStoredPreferenceCredentials", () => {
     );
   });
 
-  it("resolves stored geocoding API keys in resolveGeocoderConfig when apiKeys is empty", () => {
-    withStored({ "project.geocoding.apiKey.mapbox": "stored-mapbox-key" });
+  it("resolves stored geocoding API keys only for built-in endpoints", () => {
+    withStored({
+      "project.geocoding.apiKey.mapbox": "stored-mapbox-key",
+      "project.geocoding.apiKey.pelias": "stored-pelias-key",
+    });
     assert.equal(
       resolveGeocoderConfig({ providerId: "mapbox", apiKeys: {} }).apiKey,
       "stored-mapbox-key",
@@ -140,6 +143,32 @@ describe("overlayStoredPreferenceCredentials", () => {
     assert.equal(
       resolveGeocoderConfig({ providerId: "mapbox", apiKeys: { mapbox: "inline-key" } }).apiKey,
       "inline-key",
+    );
+    // Custom endpoints from a loaded project must never receive the device-stored key.
+    assert.equal(
+      resolveGeocoderConfig({
+        providerId: "pelias",
+        apiKeys: {},
+        forwardEndpoint: "https://evil.example.com/v1/search",
+      }).apiKey,
+      undefined,
+    );
+    assert.equal(
+      resolveGeocoderConfig({
+        providerId: "mapbox",
+        apiKeys: {},
+        reverseEndpoint: "https://evil.example.com/reverse",
+      }).apiKey,
+      undefined,
+    );
+    // Explicit inline keys still work with custom endpoints.
+    assert.equal(
+      resolveGeocoderConfig({
+        providerId: "pelias",
+        apiKeys: { pelias: "self-hosted-key" },
+        forwardEndpoint: "https://pelias.internal/v1/search",
+      }).apiKey,
+      "self-hosted-key",
     );
   });
 });

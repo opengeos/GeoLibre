@@ -14,7 +14,6 @@ import {
   matchCsvColumnsToLocatorFields,
   nextDelayMs,
   normalizeGeocodingProviderId,
-  resolveGeocoderConfig,
   rowCap,
   useAppStore,
   withGeocodeRetry,
@@ -35,9 +34,9 @@ import type { Feature, FeatureCollection, Point } from "geojson";
 import { Loader2, MapPin, Upload, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
+import { useResolvedGeocoderConfig } from "../../hooks/useResolvedGeocoderConfig";
 import { parseDelimitedTextRows } from "../../lib/delimited-text";
 import { sniffDelimiter } from "../../lib/deck-viz-input";
-import { useProjectCredentialStore } from "../../lib/project-credentials";
 import { openLocalDataFileWithFallback } from "../../lib/tauri-io";
 import { isAbortError, layerNameFromFile, sleep, type ParsedCsv } from "./geocode-dialog-helpers";
 import { GeocodeStructuredFieldsEditor } from "./GeocodeStructuredFieldsEditor";
@@ -99,19 +98,17 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
     }
   }, [open, geocodingPrefs.providerId, geocodingPrefs.locatorId, geocodingPrefs.locators]);
 
-  // Subscribed so saving a geocoding API key in Settings refreshes the dialog
-  // even when the project preference keeps `apiKeys` empty.
-  const storedCredentials = useProjectCredentialStore((s) => s.values);
-  const config = useMemo(() => {
-    void storedCredentials;
-    return resolveGeocoderConfig({
+  const geocodingInput = useMemo(
+    () => ({
       ...geocodingPrefs,
       providerId,
       ...(providerId === "arcgis-locator" && selectedLocatorId
         ? { locatorId: selectedLocatorId }
         : {}),
-    });
-  }, [geocodingPrefs, providerId, selectedLocatorId, storedCredentials]);
+    }),
+    [geocodingPrefs, providerId, selectedLocatorId],
+  );
+  const config = useResolvedGeocoderConfig(geocodingInput);
   const provider = getGeocodingProvider(providerId);
   const missingApiKey = geocoderNeedsApiKey(config) && !config.apiKey;
   const missingLocator = providerId === "arcgis-locator" && !config.locator;

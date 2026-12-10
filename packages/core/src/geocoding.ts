@@ -1,5 +1,9 @@
 import type { Feature, Point } from "geojson";
-import { geocodingApiKeyAccount, lookupProjectCredential } from "./project-credential-lookup";
+import {
+  geocodingApiKeyAccount,
+  lookupProjectCredential,
+  type ProjectCredentialLookup,
+} from "./project-credential-lookup";
 import { getRuntimeEnvironment } from "./runtime-env";
 import type { GeocodingLocator } from "./types";
 
@@ -1528,7 +1532,10 @@ export interface GeocodingPreferenceInput {
  * the geocode dialog so a per-run provider choice resolves the right endpoints
  * and API key without round-tripping through runtime env.
  */
-export function resolveGeocoderConfig(input: GeocodingPreferenceInput): GeocoderConfig {
+export function resolveGeocoderConfig(
+  input: GeocodingPreferenceInput,
+  lookup: ProjectCredentialLookup = lookupProjectCredential,
+): GeocoderConfig {
   const provider = getGeocodingProvider(input.providerId);
   if (provider.id === "arcgis-locator") {
     // A locator's endpoints come from its own URL; the project-wide overrides
@@ -1543,15 +1550,24 @@ export function resolveGeocoderConfig(input: GeocodingPreferenceInput): Geocoder
       ...(locator ? { locator } : {}),
     };
   }
+  const forwardEndpoint = input.forwardEndpoint?.trim() || provider.defaultForwardEndpoint;
+  const reverseEndpoint = input.reverseEndpoint?.trim() || provider.defaultReverseEndpoint;
+  // Only fall back to a device-stored provider API key when requests target the
+  // provider's built-in endpoints, so a loaded project with a custom endpoint
+  // cannot exfiltrate the user's stored key to an arbitrary host. Inline keys
+  // set directly on the project still apply to custom endpoints.
+  const usesBuiltInEndpoints =
+    forwardEndpoint === provider.defaultForwardEndpoint &&
+    reverseEndpoint === provider.defaultReverseEndpoint;
+  const storedApiKey = usesBuiltInEndpoints
+    ? lookup(geocodingApiKeyAccount(provider.id))?.trim()
+    : undefined;
   return {
     providerId: provider.id,
-    forwardEndpoint: input.forwardEndpoint?.trim() || provider.defaultForwardEndpoint,
-    reverseEndpoint: input.reverseEndpoint?.trim() || provider.defaultReverseEndpoint,
+    forwardEndpoint,
+    reverseEndpoint,
     email: input.email?.trim() || undefined,
-    apiKey:
-      input.apiKeys?.[provider.id]?.trim() ||
-      lookupProjectCredential(geocodingApiKeyAccount(provider.id)) ||
-      undefined,
+    apiKey: input.apiKeys?.[provider.id]?.trim() || storedApiKey || undefined,
   };
 }
 

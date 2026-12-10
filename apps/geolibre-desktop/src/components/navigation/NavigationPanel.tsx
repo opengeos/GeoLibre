@@ -1,7 +1,6 @@
 import {
   getRoutingConfig,
   requestNavigationRoute,
-  resolveGeocoderConfig,
   RoutingRequestError,
   useAppStore,
 } from "@geolibre/core";
@@ -35,8 +34,8 @@ import {
   type NavRouteStatus,
   type NavSettings,
 } from "../../lib/navigation/session";
+import { useResolvedGeocoderConfig } from "../../hooks/useResolvedGeocoderConfig";
 import { useNavigationTool } from "../../lib/navigation/store";
-import { useProjectCredentialStore } from "../../lib/project-credentials";
 import { hasRoutingConsent, recordRoutingConsent } from "../../lib/routing-consent";
 import { RoutingConsentDialog } from "../layout/RoutingConsentDialog";
 import { SilentErrorBoundary } from "../common/error-boundaries";
@@ -151,11 +150,7 @@ function NavigationTool({
   const getMap = useCallback(() => mapControllerRef.current?.getMap() ?? null, [mapControllerRef]);
   const [minimized, setMinimized] = useState(false);
   const geocodingPrefs = useAppStore((s) => s.preferences.geocoding);
-  const storedCredentials = useProjectCredentialStore((s) => s.values);
-  const geocoder = useMemo(() => {
-    void storedCredentials;
-    return resolveGeocoderConfig(geocodingPrefs);
-  }, [geocodingPrefs, storedCredentials]);
+  const geocoder = useResolvedGeocoderConfig(geocodingPrefs);
   const narrow = useNarrowMap(getMap, mapReadyGeneration);
   const narrowRef = useRef(narrow);
   narrowRef.current = narrow;

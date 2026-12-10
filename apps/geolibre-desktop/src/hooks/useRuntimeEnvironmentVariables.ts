@@ -1,7 +1,7 @@
 import {
   normalizeGeocodingProviderId,
   overlayStoredEnvironmentVariables,
-  overlayStoredGeocodingApiKeys,
+  resolveGeocoderConfig,
   selectedGeocodingLocator,
   useAppStore,
 } from "@geolibre/core";
@@ -70,7 +70,7 @@ export function useRuntimeEnvironmentVariables() {
     const geocoderEnv: Record<string, string> = {
       VITE_GEOCODER_PROVIDER: providerId,
     };
-    const apiKey = overlayStoredGeocodingApiKeys(geocoding).apiKeys[providerId]?.trim();
+    const apiKey = resolveGeocoderConfig(geocoding).apiKey;
     if (apiKey) geocoderEnv.VITE_GEOCODER_API_KEY = apiKey;
     if (providerId === "arcgis-locator") {
       // The locator (nonsecret: URL, portal, capabilities) travels as JSON; its

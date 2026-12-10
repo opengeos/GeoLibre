@@ -3592,6 +3592,7 @@
       "keychain": "Tokens and API keys you save in GeoLibre are stored in your system keychain.",
       "projectKeychainUnavailable": "Project credential storage in the system keychain is unavailable. New project keys stay in this session; saving a local project asks whether to keep them in the file or strip them.",
       "browser": "Tokens and API keys you save here are stored in this browser's local storage, where scripts running on this site can read them.",
+      "browserUnavailable": "Browser local storage could not be written. New credentials last only until this session closes.",
       "unavailable": "Your system keychain could not be used ({{error}}). New credentials last only until GeoLibre closes; previously saved credentials may remain in browser storage until migration succeeds."
     },
     "section": {
@@ -13317,7 +13318,8 @@
     },
     "maplibre-gl-basemap-control": {
       "apiKeysStorageKeychain": "Keys entered here are saved in your system keychain, never in project files.",
-      "apiKeysStorageBrowser": "Keys entered here are saved in this browser's local storage, never in project files. Scripts running on this site can read local storage."
+      "apiKeysStorageBrowser": "Keys entered here are saved in this browser's local storage, never in project files. Scripts running on this site can read local storage.",
+      "apiKeysStorageSessionOnly": "Local storage is unavailable; keys entered here will last only until this session closes."
     },
     "maplibre-gl-geoagent": {
       "signIn": "Sign in",

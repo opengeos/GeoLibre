@@ -305,6 +305,7 @@ export {
   redactCredentials,
   redactProjectCredentials,
   redactUrlCredentials,
+  urlHasCredentials,
   setRegistryPublishableSettings,
   type CredentialRedactionResult,
 } from "./credentials";

@@ -212,6 +212,38 @@ export function isCredentialUrlParam(name: string): boolean {
   return isCredentialParam(name);
 }
 
+function hasCredentialParameter(value: string): boolean {
+  return value.split("&").some((pair) => pair !== "" && isCredentialParam(pair.split("=", 1)[0]));
+}
+
+/**
+ * Whether a URL-shaped string carries userinfo (`user:pass@`) or a credential
+ * query/fragment parameter. Unlike checking `redactUrlCredentials(url) !== url`,
+ * this ignores non-secret query cleanup such as an empty trailing `&`.
+ */
+export function urlHasCredentials(value: string): boolean {
+  if (!value) return false;
+  const hashIndex = value.indexOf("#");
+  const beforeHash = hashIndex === -1 ? value : value.slice(0, hashIndex);
+  const fragment = hashIndex === -1 ? undefined : value.slice(hashIndex + 1);
+  const queryIndex = beforeHash.indexOf("?");
+  const base = queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex);
+  const query = queryIndex === -1 ? undefined : beforeHash.slice(queryIndex + 1);
+
+  const schemeIndex = base.indexOf("://");
+  if (schemeIndex !== -1) {
+    const authorityStart = schemeIndex + 3;
+    const authorityEnd = base.indexOf("/", authorityStart);
+    const authority = base.slice(authorityStart, authorityEnd === -1 ? undefined : authorityEnd);
+    if (authority.includes("@")) return true;
+  }
+  if (query !== undefined && hasCredentialParameter(query)) return true;
+  if (fragment !== undefined && fragment.includes("=") && hasCredentialParameter(fragment)) {
+    return true;
+  }
+  return false;
+}
+
 function redactParameterString(value: string): string {
   return value
     .split("&")
