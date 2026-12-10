@@ -395,8 +395,62 @@ def test_raster_and_vector_validate_paths_handle_nul_bytes(
 
     with pytest.raises(HTTPException) as raster_exc:
         raster._validate_extra_input(str(tmp_path / "bad\x00.geojson"), "mask")
-    assert raster_exc.value.status_code in (400, 403)
+    assert raster_exc.value.status_code == 400
 
     with pytest.raises(HTTPException) as vector_exc:
         vector._validate_write_path(str(tmp_path / "bad\x00.geojson"))
-    assert vector_exc.value.status_code in (400, 403)
+    assert vector_exc.value.status_code == 400
+
+
+def test_whitebox_generated_default_output_eligible_for_cog_when_roots_exclude_tmp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from geolibre_server.app import conversion, whitebox
+
+    roots_dir = tmp_path / "allowed_root"
+    roots_dir.mkdir()
+    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", (str(roots_dir.resolve()),))
+
+    tool = {
+        "id": "slope",
+        "params": [
+            {"name": "dem", "kind": "raster_in"},
+            {"name": "output", "kind": "raster_out"},
+        ],
+    }
+    in_dem = roots_dir / "dem.tif"
+    in_dem.write_bytes(b"dem")
+    request = whitebox.WhiteboxRunRequest(
+        tool_id="slope",
+        parameters={"dem": str(in_dem)},
+        tool=tool,
+    )
+    temp_paths: list[Path] = []
+    generated_outputs: list[Path] = []
+    args, working_directory = whitebox._prepare_arguments(request, temp_paths, generated_outputs)
+    assert len(generated_outputs) == 1
+    out_file = generated_outputs[0]
+    assert out_file not in temp_paths
+    try:
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_bytes(b"tif")
+        cog_paths = whitebox._raster_output_paths(
+            args,
+            tool,
+            working_directory=working_directory,
+            allowed_temp_paths=[*temp_paths, *generated_outputs],
+        )
+        assert str(out_file.resolve()) in cog_paths
+    finally:
+        out_file.unlink(missing_ok=True)
+
+
+def test_sedona_rejects_set_alias_and_set_statements() -> None:
+    from geolibre_server.sedona_ops import _validate_read_only_sql
+
+    with pytest.raises(ValueError):
+        _validate_read_only_sql("SELECT * FROM a set, '/etc/passwd'")
+    with pytest.raises(ValueError):
+        _validate_read_only_sql("SET search_path = public")
+    with pytest.raises(ValueError):
+        _validate_read_only_sql("UPDATE a SET x = 1")

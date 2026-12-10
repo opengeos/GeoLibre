@@ -779,6 +779,7 @@ def _pinned_working_directory(absolute_paths: list[str]) -> str:
 def _prepare_arguments(
     request: WhiteboxRunRequest,
     temp_paths: list[Path],
+    generated_output_paths: list[Path] | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """Prepare a Whitebox JSON argument payload from a run request.
 
@@ -841,7 +842,10 @@ def _prepare_arguments(
     for name, spec in specs.items():
         kind = str(spec.get("kind") or "")
         if kind.endswith("_out") and not args.get(name) and not working_directory:
-            args[name] = _default_output_path(request.tool_id, name, kind)
+            default_path = _default_output_path(request.tool_id, name, kind)
+            args[name] = default_path
+            if generated_output_paths is not None:
+                generated_output_paths.append(Path(default_path))
 
     # When a root allowlist is configured and this is not a batch run, pin the
     # subprocess working directory to an allowlisted root. Whitebox resolves a
@@ -964,10 +968,12 @@ def _ensure_raster_outputs_are_cogs(
     on_message: Callable[[str], None],
     temp_paths: list[Path],
     working_directory: str | None = None,
+    allowed_output_paths: list[Path] | None = None,
 ) -> None:
     """Convert striped Whitebox raster outputs to valid COGs in place."""
+    allowed_paths = [*temp_paths, *(allowed_output_paths or ())]
     paths = _raster_output_paths(
-        args, tool, working_directory=working_directory, allowed_temp_paths=temp_paths
+        args, tool, working_directory=working_directory, allowed_temp_paths=allowed_paths
     )
     if not paths:
         return
@@ -1066,9 +1072,10 @@ def _raise_if_cancelled(job_id: str) -> None:
 def _run_job(job_id: str, request: WhiteboxRunRequest) -> None:
     """Run a Whitebox job in a background thread."""
     temp_paths: list[Path] = []
+    generated_output_paths: list[Path] = []
     try:
         _job_update(job_id, status="running")
-        args, working_directory = _prepare_arguments(request, temp_paths)
+        args, working_directory = _prepare_arguments(request, temp_paths, generated_output_paths)
         _raise_if_cancelled(job_id)
         session = create_runtime_session(
             include_pro=request.include_pro,
@@ -1089,6 +1096,7 @@ def _run_job(job_id: str, request: WhiteboxRunRequest) -> None:
             lambda message: _append_job_message(job_id, message),
             temp_paths,
             working_directory=working_directory,
+            allowed_output_paths=generated_output_paths,
         )
         _raise_if_cancelled(job_id)
         _job_update(
