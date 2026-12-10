@@ -14,7 +14,7 @@ import {
 /**
  * Small faces of the railway scene (a model 12 m across, in Berlin), in
  * longitude, latitude and height. deck.gl, given them as they are, finds no
- * triangles in any of them.
+ * triangles in the first.
  */
 const FACES: number[][][] = [
   [
@@ -45,20 +45,6 @@ const collection = (faces: number[][][] = FACES): FeatureCollection => ({
     geometry: polygon(points),
   })),
 });
-
-/**
- * Where deck.gl puts a position before triangulating a layer in longitude and
- * latitude: world coordinates, as `lngLatToWorld` of math.gl gives them, and the
- * height in the same units.
- */
-function world([lng, lat, z = 0]: number[]): number[] {
-  const radians = Math.PI / 180;
-  const x = (512 * (lng * radians + Math.PI)) / (2 * Math.PI);
-  const y =
-    (512 * (Math.PI + Math.log(Math.tan(Math.PI / 4 + lat * radians * 0.5)))) / (2 * Math.PI);
-  const metersPerUnit = (40075016.686 * Math.cos(lat * radians)) / 512;
-  return [x, y, z / metersPerUnit];
-}
 
 describe("localFaces", () => {
   it("measures positions in meters from the middle of the layer, keeping heights", () => {
@@ -128,6 +114,10 @@ describe("localFaces", () => {
   it("is left in longitude and latitude when deck.gl can't tell its scales", () => {
     assert.equal(localFaces(collection(), undefined), null);
     assert.equal(localFaces(collection(), {} as never), null);
+    // Neither answer is kept for a later call that can ask.
+    const faces = collection();
+    assert.equal(localFaces(faces, undefined), null);
+    assert.ok(localFaces(faces, core));
   });
 
   it("gives each local face the face it was made from", () => {
@@ -179,7 +169,7 @@ describe("localFaces", () => {
     assert.equal(localFaces({ type: "FeatureCollection", features: [] }, core), null);
   });
 
-  it("gives deck.gl triangles for faces it loses in longitude and latitude", async () => {
+  it("gives deck.gl triangles for a face it loses in longitude and latitude", async () => {
     // Not a public entry of deck.gl: found beside its main file. A move fails the test.
     const url = new URL("./solid-polygon-layer/polygon.js", import.meta.resolve("@deck.gl/layers"));
     const { getSurfaceIndices } = (await import(url.href)) as {
@@ -193,25 +183,32 @@ describe("localFaces", () => {
     const faces = collection();
     const local = localFaces(faces, core);
     assert.ok(local);
-    faces.features.forEach((feature, index) => {
-      const open = (face: Feature) => (face.geometry as Polygon).coordinates[0].slice(0, -1);
-      const asIs = getSurfaceIndices(
-        { positions: open(feature).flat(), holeIndices: null },
-        3,
-        world,
-        true,
-      );
+    // As SolidPolygonLayer does: it projects before triangulating in longitude
+    // and latitude, and not in meters.
+    const viewport = new core.WebMercatorViewport({
+      longitude: local.origin[0],
+      latitude: local.origin[1],
+      zoom: 12,
+      width: 1,
+      height: 1,
+    });
+    const open = (face: Feature) => (face.geometry as Polygon).coordinates[0].slice(0, -1);
+    const asIs = getSurfaceIndices(
+      { positions: open(faces.features[0]).flat(), holeIndices: null },
+      3,
+      (position) => viewport.projectPosition(position),
+      true,
+    );
+    assert.equal(asIs.length, 0, "the face was triangulated in longitude and latitude");
+    local.faces.features.forEach((feature, index) => {
+      const positions = open(feature);
       const inMeters = getSurfaceIndices(
-        { positions: open(local.faces.features[index]).flat(), holeIndices: null },
+        { positions: positions.flat(), holeIndices: null },
         3,
         undefined,
         true,
       );
-      assert.equal(asIs.length, 0, `face ${index} was triangulated in longitude and latitude`);
-      assert.ok(
-        inMeters.length >= 3 && inMeters.length % 3 === 0,
-        `face ${index} has no triangles`,
-      );
+      assert.equal(inMeters.length, (positions.length - 2) * 3, `face ${index} lacks triangles`);
     });
   });
 });

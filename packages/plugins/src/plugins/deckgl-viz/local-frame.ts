@@ -75,6 +75,8 @@ export function localFaces(
   faces: FeatureCollection,
   core: GeoLibreDeckGL["core"] | undefined,
 ): LocalFaces | null {
+  // Before the cache: a call that can't ask deck.gl says nothing about these faces.
+  if (typeof core?.WebMercatorViewport !== "function") return null;
   if (cache.has(faces)) return cache.get(faces) ?? null;
   const result = buildLocalFaces(faces, core);
   cache.set(faces, result);
@@ -83,9 +85,8 @@ export function localFaces(
 
 function buildLocalFaces(
   faces: FeatureCollection,
-  core: GeoLibreDeckGL["core"] | undefined,
+  core: GeoLibreDeckGL["core"],
 ): LocalFaces | null {
-  if (typeof core?.WebMercatorViewport !== "function") return null;
   const extent = extentOf(faces.features);
   if (!extent) return null;
   const [minLng, minLat, maxLng, maxLat] = extent;

@@ -318,7 +318,7 @@ export function buildElevation3dLayers(
         data: local?.faces ?? faces,
         ...(local
           ? {
-              coordinateSystem: "meter-offsets" as never,
+              coordinateSystem: deckGL.core.COORDINATE_SYSTEM.METER_OFFSETS,
               coordinateOrigin: [local.origin[0], local.origin[1], 0],
             }
           : {}),
