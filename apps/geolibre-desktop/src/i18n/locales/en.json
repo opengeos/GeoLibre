@@ -13319,7 +13319,7 @@
     "maplibre-gl-basemap-control": {
       "apiKeysStorageKeychain": "Keys entered here are saved in your system keychain, never in project files.",
       "apiKeysStorageBrowser": "Keys entered here are saved in this browser's local storage, never in project files. Scripts running on this site can read local storage.",
-      "apiKeysStorageSessionOnly": "Local storage is unavailable; keys entered here will last only until this session closes."
+      "apiKeysStorageSessionOnly": "Credential storage is unavailable; keys entered here will last only until this session closes."
     },
     "maplibre-gl-geoagent": {
       "signIn": "Sign in",

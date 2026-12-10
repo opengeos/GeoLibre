@@ -414,15 +414,21 @@ describe("SettingsDialog", () => {
   });
 
   it("does not clear another project's inline override when a native keychain write resolves later", async () => {
-    let releaseKeychainWrite: (() => void) | null = null;
+    const writeStarted: { resolve?: () => void } = {};
+    const writeStartedPromise = new Promise<void>((resolve) => {
+      writeStarted.resolve = resolve;
+    });
+    const writeGate: { resolve?: () => void } = {};
+    const writeGatePromise = new Promise<void>((resolve) => {
+      writeGate.resolve = resolve;
+    });
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       configurable: true,
       value: {
         invoke: async (cmd: string) => {
           if (cmd === "secure_store_set") {
-            await new Promise<void>((resolve) => {
-              releaseKeychainWrite = resolve;
-            });
+            writeStarted.resolve?.();
+            await writeGatePromise;
           }
           return null;
         },
@@ -439,6 +445,10 @@ describe("SettingsDialog", () => {
       });
       fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
 
+      // Wait until the queued keychain write is actually in flight before
+      // switching projects and releasing it.
+      await writeStartedPromise;
+
       // Switch to a different project (incrementing projectGeneration) that has
       // its own inline override with the same value before the keychain write resolves.
       useAppStore.setState((state) => ({
@@ -452,11 +462,12 @@ describe("SettingsDialog", () => {
         },
       }));
 
-      releaseKeychainWrite?.();
+      writeGate.resolve?.();
       await new Promise((resolve) => setTimeout(resolve, 20));
 
       assert.equal(useAppStore.getState().preferences.geocoding.apiKeys.mapbox, "pk.shared-value");
     } finally {
+      writeGate.resolve?.();
       setProjectCredentialsWritable(false);
       useProjectCredentialStore.setState({ values: {}, failedAccounts: {} });
       useCredentialStorageStatus.setState({ error: null, lasting: false, failedAccounts: {} });

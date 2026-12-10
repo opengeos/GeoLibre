@@ -247,7 +247,7 @@ function attachCredentialStorageNote(
     sessionOnly
       ? t(
           "apiKeysStorageSessionOnly",
-          "Local storage is unavailable; keys entered here will last only until this session closes.",
+          "Credential storage is unavailable; keys entered here will last only until this session closes.",
         )
       : app.credentials?.location() === "keychain"
         ? t(
