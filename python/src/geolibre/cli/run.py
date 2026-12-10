@@ -10,6 +10,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..authoring import _flatten_positions
+from ..authoring import feature_bbox as _feature_bbox
+
 
 @dataclass
 class StepRunSummary:
@@ -51,35 +54,6 @@ def parse_param_overrides(pairs: list[str] | None) -> dict[str, Any]:
         except json.JSONDecodeError:
             result[key] = raw
     return result
-
-
-def _flatten_positions(coords: Any, out: list[tuple[float, float]]) -> None:
-    if not isinstance(coords, list) or not coords:
-        return
-    if isinstance(coords[0], (int, float)):
-        if len(coords) >= 2 and math.isfinite(coords[0]) and math.isfinite(coords[1]):
-            out.append((float(coords[0]), float(coords[1])))
-        return
-    for item in coords:
-        _flatten_positions(item, out)
-
-
-def _feature_bbox(feature: dict[str, Any]) -> tuple[float, float, float, float] | None:
-    geom = feature.get("geometry")
-    if not isinstance(geom, dict):
-        return None
-    pts: list[tuple[float, float]] = []
-    if geom.get("type") == "GeometryCollection":
-        for child in geom.get("geometries") or ():
-            if isinstance(child, dict):
-                _flatten_positions(child.get("coordinates"), pts)
-    else:
-        _flatten_positions(geom.get("coordinates"), pts)
-    if not pts:
-        return None
-    xs = [p[0] for p in pts]
-    ys = [p[1] for p in pts]
-    return (min(xs), min(ys), max(xs), max(ys))
 
 
 def _ring_area_centroid(
@@ -838,6 +812,8 @@ def run_workflow(
     initial_features: list[dict[str, Any]] = []
     summaries: list[StepRunSummary] = []
     graph_named_outputs: list[tuple[str, list[dict[str, Any]]]] = []
+    ran_linear = False
+    linear_output_features: list[dict[str, Any]] | None = None
 
     if is_project:
         for layer in payload["layers"]:
@@ -853,8 +829,8 @@ def run_workflow(
         initial_features = copy.deepcopy(current_features)
 
         models = payload.get("processingModels") or payload.get("models") or []
-        linear_steps: list[dict[str, Any]] = []
-        model_start_indexes: set[int] = set()
+        ran_any_model = False
+        linear_step_counter = 0
         for model in models:
             if not isinstance(model, dict):
                 continue
@@ -875,52 +851,75 @@ def run_workflow(
                 graph_named_outputs.extend(g_outputs)
                 if g_outputs:
                     current_features = [feat for _name, feats in g_outputs for feat in feats]
+                    for out_name, out_feats in g_outputs:
+                        synthetic_layer = {
+                            "id": out_name,
+                            "name": out_name,
+                            "type": "geojson",
+                            "geojson": {
+                                "type": "FeatureCollection",
+                                "features": copy.deepcopy(out_feats),
+                            },
+                        }
+                        if out_name not in layers_by_id:
+                            layers_by_id[out_name] = synthetic_layer
+                        layers_by_name.setdefault(out_name, []).append(synthetic_layer)
+                ran_any_model = True
             elif isinstance(model.get("steps"), list):
                 model_steps = [s for s in model["steps"] if isinstance(s, dict)]
-                if model_steps:
-                    model_start_indexes.add(len(linear_steps))
-                    linear_steps.extend(model_steps)
+                if not model_steps:
+                    continue
+                for local_idx, step in enumerate(model_steps):
+                    linear_step_counter += 1
+                    step_id = str(step.get("id") or f"step-{linear_step_counter}")
+                    tool_id = str(step.get("toolId") or step.get("algorithm") or "")
+                    if not tool_id:
+                        raise ValueError(f"Step '{step_id}' is missing toolId.")
+                    step_params = _resolve_param_refs(
+                        step.get("parameters") if isinstance(step.get("parameters"), dict) else {},
+                        model_params,
+                    )
+                    # Each model's first step selects its own named input layer (or falls back
+                    # to the project's default features); subsequent steps within a model chain.
+                    if local_idx == 0:
+                        if isinstance(step_params.get("layer"), str):
+                            layer_ref = step_params["layer"]
+                            target_layer = layers_by_id.get(layer_ref)
+                            if target_layer is None:
+                                named_matches = layers_by_name.get(layer_ref, [])
+                                if len(named_matches) == 1:
+                                    target_layer = named_matches[0]
+                            if target_layer is None:
+                                raise ValueError(
+                                    f"Step '{step_id}' references unknown layer '{layer_ref}'."
+                                )
+                            if isinstance(target_layer.get("geojson"), dict):
+                                feats = target_layer["geojson"].get("features")
+                                current_features = (
+                                    copy.deepcopy(feats) if isinstance(feats, list) else []
+                                )
+                            else:
+                                current_features = []
+                        elif ran_any_model:
+                            current_features = copy.deepcopy(initial_features)
+                    in_count = len(current_features)
+                    current_features = _execute_step(tool_id, current_features, step_params)
+                    summaries.append(
+                        StepRunSummary(
+                            step_id=step_id,
+                            tool_id=tool_id,
+                            input_count=in_count,
+                            output_count=len(current_features),
+                        )
+                    )
+                ran_linear = True
+                ran_any_model = True
+                linear_output_features = copy.deepcopy(current_features)
 
         # Update appParameters values in project snapshot
         for param_def in payload.get("appParameters") or ():
             if isinstance(param_def, dict) and param_def.get("id") in effective_params:
                 param_def["value"] = effective_params[param_def["id"]]
-
-        for idx, step in enumerate(linear_steps):
-            step_id = str(step.get("id") or f"step-{idx + 1}")
-            tool_id = str(step.get("toolId") or step.get("algorithm") or "")
-            if not tool_id:
-                raise ValueError(f"Step '{step_id}' is missing toolId.")
-            step_params = _resolve_param_refs(
-                step.get("parameters") if isinstance(step.get("parameters"), dict) else {},
-                effective_params,
-            )
-            # Each model's first step selects its own named input layer (or falls back
-            # to the project's default features); subsequent steps within a model chain output.
-            if idx in model_start_indexes:
-                if isinstance(step_params.get("layer"), str):
-                    target_layer = layers_by_id.get(step_params["layer"])
-                    if target_layer is None:
-                        raise ValueError(
-                            f"Step '{step_id}' references unknown layer '{step_params['layer']}'."
-                        )
-                    if isinstance(target_layer.get("geojson"), dict):
-                        feats = target_layer["geojson"].get("features")
-                        current_features = copy.deepcopy(feats) if isinstance(feats, list) else []
-                    else:
-                        current_features = []
-                elif idx > 0:
-                    current_features = copy.deepcopy(initial_features)
-            in_count = len(current_features)
-            current_features = _execute_step(tool_id, current_features, step_params)
-            summaries.append(
-                StepRunSummary(
-                    step_id=step_id,
-                    tool_id=tool_id,
-                    input_count=in_count,
-                    output_count=len(current_features),
-                )
-            )
     else:
         raw_input = payload.get("input") if "input" in payload else payload.get("geojson")
         if raw_input is not None:
@@ -980,7 +979,7 @@ def run_workflow(
                 for out_name, out_feats in graph_named_outputs:
                     base_id = (
                         "cli-run-output"
-                        if len(graph_named_outputs) == 1
+                        if len(graph_named_outputs) == 1 and not ran_linear
                         else f"cli-run-output-{out_name.lower().replace(' ', '-')}"
                     )
                     output_layer_id = base_id
@@ -994,13 +993,17 @@ def run_workflow(
                     )
                     output_layer["id"] = output_layer_id
                     out_project["layers"].append(output_layer)
-            elif summaries:
+            if ran_linear and linear_output_features is not None:
                 output_layer_id = "cli-run-output"
                 suffix = 2
                 while output_layer_id in existing_ids:
                     output_layer_id = f"cli-run-output-{suffix}"
                     suffix += 1
-                output_layer = geojson_layer("CLI Output", result_fc)
+                existing_ids.add(output_layer_id)
+                output_layer = geojson_layer(
+                    "CLI Output",
+                    {"type": "FeatureCollection", "features": linear_output_features},
+                )
                 output_layer["id"] = output_layer_id
                 out_project["layers"].append(output_layer)
             output_path.write_text(json.dumps(out_project, indent=2), encoding="utf-8")

@@ -19,6 +19,7 @@ import os
 import secrets
 import stat
 import uuid
+import warnings
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -3314,3 +3315,95 @@ def remove_app_parameter(project: dict[str, Any], param_id: str) -> list[dict[st
     else:
         project.pop("appParameters", None)
     return app_parameter_summary(project)
+
+
+# Shared geometry and local-vector helpers
+
+
+def _flatten_positions(coords: Any, out: list[tuple[float, float]]) -> None:
+    """Collect finite 2D ``(x, y)`` positions from nested GeoJSON coordinate arrays."""
+    if not isinstance(coords, list) or not coords:
+        return
+    if isinstance(coords[0], (int, float)):
+        if len(coords) >= 2 and math.isfinite(coords[0]) and math.isfinite(coords[1]):
+            out.append((float(coords[0]), float(coords[1])))
+        return
+    for item in coords:
+        _flatten_positions(item, out)
+
+
+def feature_bbox(feature: dict[str, Any]) -> tuple[float, float, float, float] | None:
+    """Compute the ``(minx, miny, maxx, maxy)`` bounding box of a GeoJSON feature."""
+    geom = feature.get("geometry")
+    if not isinstance(geom, dict):
+        return None
+    pts: list[tuple[float, float]] = []
+    if geom.get("type") == "GeometryCollection":
+        for child in geom.get("geometries") or ():
+            if isinstance(child, dict):
+                _flatten_positions(child.get("coordinates"), pts)
+    else:
+        _flatten_positions(geom.get("coordinates"), pts)
+    if not pts:
+        return None
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def read_local_vector(
+    path: Any,
+    data_format: str | None = None,
+    source_layer: str | None = None,
+) -> dict[str, Any]:
+    """Read a local vector file into an EPSG:4326 GeoJSON FeatureCollection via GeoPandas.
+
+    GeoPandas is imported lazily so the rest of the package works without it.
+
+    Args:
+        path: Filesystem path to a vector file (Shapefile, GeoParquet,
+            FlatGeobuf, GeoPackage, KML, ...).
+        data_format: Optional format hint (e.g. ``"parquet"``) that overrides
+            filename-suffix detection.
+        source_layer: Optional layer/table name for multi-layer containers such
+            as a GeoPackage.
+
+    Returns:
+        A GeoJSON FeatureCollection dict in EPSG:4326.
+
+    Raises:
+        ValueError: If the file does not exist or, after conversion to GeoJSON,
+            exceeds the 50 MB size limit.
+        ImportError: If GeoPandas is not installed.
+    """
+    file_path = Path(str(path)).expanduser()
+    if not file_path.exists():
+        raise ValueError(f"Vector file not found: {path}")
+    try:
+        import geopandas
+    except ImportError as exc:
+        raise ImportError(
+            "Reading a local vector file requires GeoPandas. Install it with "
+            "`pip install geopandas`, or pass a URL to a hosted dataset instead."
+        ) from exc
+    is_parquet = (data_format or "").lower() in ("parquet", "geoparquet") or (
+        file_path.suffix.lower() in (".parquet", ".geoparquet", ".pq")
+    )
+    if is_parquet:
+        if source_layer is not None:
+            warnings.warn(
+                "source_layer is ignored for (Geo)Parquet files; it only applies "
+                "to multi-layer containers such as GeoPackage.",
+                stacklevel=2,
+            )
+        gdf = geopandas.read_parquet(file_path)
+    else:
+        gdf = geopandas.read_file(file_path, **({"layer": source_layer} if source_layer else {}))
+    if gdf.crs is not None:
+        gdf = gdf.to_crs(epsg=4326)
+    geojson = gdf.to_json()
+    if len(geojson.encode("utf-8")) > _project._MAX_GEOJSON_BYTES:
+        raise ValueError(
+            f"Vector file exceeds the 50 MB GeoJSON size limit after conversion: {path}"
+        )
+    return json.loads(geojson)

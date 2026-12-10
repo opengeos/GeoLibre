@@ -1197,6 +1197,135 @@ class TestCliDagExecution:
         with pytest.raises(ValueError, match="unknown target node 'ghost'"):
             run_workflow(bad_edge_path)
 
+    def test_mixed_linear_and_graph_models_run_in_declared_order_and_preserve_both_outputs(
+        self, tmp_path: Path
+    ) -> None:
+        proj_data = _sample_project()
+        proj_data["processingModels"] = [
+            {
+                "id": "linear-first",
+                "name": "Linear First",
+                "parameters": [{"id": "linear_min_score", "defaultValue": 80}],
+                "steps": [
+                    {
+                        "id": "lin-filter",
+                        "toolId": "filter",
+                        "parameters": {
+                            "layer": "base-layer",
+                            "field": "score",
+                            "operator": ">=",
+                            "value": "$param:linear_min_score",
+                        },
+                    }
+                ],
+            },
+            {
+                "id": "graph-second",
+                "name": "Graph Second",
+                "steps": [],
+                "graph": {
+                    "nodes": [
+                        {"id": "g-in", "kind": "input", "x": 0, "y": 0, "layerId": "base-layer"},
+                        {
+                            "id": "g-cent",
+                            "kind": "tool",
+                            "x": 100,
+                            "y": 0,
+                            "toolId": "centroids",
+                            "parameters": {},
+                        },
+                        {"id": "g-out", "kind": "output", "x": 200, "y": 0, "name": "Graph Points"},
+                    ],
+                    "edges": [
+                        {
+                            "id": "ge1",
+                            "from": "g-in",
+                            "fromPort": "out",
+                            "to": "g-cent",
+                            "toPort": "layer",
+                        },
+                        {
+                            "id": "ge2",
+                            "from": "g-cent",
+                            "fromPort": "out",
+                            "to": "g-out",
+                            "toPort": "in",
+                        },
+                    ],
+                },
+            },
+            {
+                "id": "linear-third",
+                "name": "Linear Chained After Graph",
+                "steps": [
+                    {
+                        "id": "lin-after-graph",
+                        "toolId": "filter",
+                        "parameters": {
+                            "layer": "Graph Points",
+                            "field": "region",
+                            "operator": "==",
+                            "value": "south",
+                        },
+                    }
+                ],
+            },
+        ]
+        proj_path = tmp_path / "mixed.geolibre.json"
+        proj_path.write_text(json.dumps(proj_data), encoding="utf-8")
+        out_proj = tmp_path / "mixed_out.geolibre.json"
+
+        report = run_workflow(proj_path, output_path=out_proj)
+        assert [s.step_id for s in report.steps_executed] == [
+            "lin-filter",
+            "g-cent",
+            "lin-after-graph",
+        ]
+        assert report.steps_executed[0].output_count == 2
+        assert report.steps_executed[1].output_count == 3
+        assert report.steps_executed[2].output_count == 1
+        assert report.output_feature_count == 1
+
+        written = json.loads(out_proj.read_text(encoding="utf-8"))
+        layer_names = {lyr.get("name"): lyr for lyr in written["layers"]}
+        assert "Graph Points" in layer_names
+        assert "CLI Output" in layer_names
+        assert len(layer_names["Graph Points"]["geojson"]["features"]) == 3
+        assert len(layer_names["CLI Output"]["geojson"]["features"]) == 1
+
+    def test_linear_model_respects_model_level_parameter_defaults_and_overrides(
+        self, tmp_path: Path
+    ) -> None:
+        proj_data = _sample_project()
+        proj_data["appParameters"] = []
+        proj_data["processingModels"] = [
+            {
+                "id": "linear-defaults",
+                "name": "Linear With Defaults",
+                "parameters": [{"id": "threshold", "defaultValue": 90}],
+                "steps": [
+                    {
+                        "id": "s1",
+                        "toolId": "filter",
+                        "parameters": {
+                            "layer": "base-layer",
+                            "field": "score",
+                            "operator": ">=",
+                            "value": "$param:threshold",
+                        },
+                    }
+                ],
+            }
+        ]
+        proj_path = tmp_path / "linear_defaults.geolibre.json"
+        proj_path.write_text(json.dumps(proj_data), encoding="utf-8")
+
+        default_report = run_workflow(proj_path)
+        assert default_report.output_feature_count == 1
+
+        override_report = run_workflow(proj_path, params={"threshold": 50})
+        assert override_report.output_feature_count == 2
+
 
 class TestCliExportHtml:
     def test_export_html_generates_standalone_page(

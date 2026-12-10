@@ -52,126 +52,149 @@ _raster_tile_owners: dict[str, set[str]] = {}
 # Chunk size for streaming a (possibly ranged) local file response.
 _STREAM_CHUNK = 64 * 1024
 
-# Maximum number of open rio_tiler.io.Reader instances retained across tokens.
+# Maximum number of idle rio_tiler.io.Reader instances retained across all tokens.
 _MAX_CACHED_READERS = 32
+# Maximum number of idle Reader handles pooled per token for parallel tile reads.
+_MAX_READERS_PER_TOKEN = 4
 
 
 @dataclass
-class _CachedReader:
-    """One cached ``rio_tiler.io.Reader`` entry guarded by a per-token lock."""
+class _PooledReader:
+    """One pooled ``rio_tiler.io.Reader`` handle checked out exclusively by one thread."""
 
     reader: Any
     path: Path
     mtime_ns: int
     size: int
-    lock: threading.Lock
-    closed: bool = False
 
 
 _reader_cache_lock = threading.Lock()
-_reader_cache: OrderedDict[str, _CachedReader] = OrderedDict()
+# token -> list of idle _PooledReader handles, OrderedDict ordered by recency across tokens.
+_reader_cache: OrderedDict[str, list[_PooledReader]] = OrderedDict()
 
 
-def _close_cached_entry(entry: _CachedReader) -> None:
-    """Close a cached ``Reader`` safely after acquiring its per-token lock."""
-    with entry.lock:
-        if entry.closed:
-            return
-        entry.closed = True
-        try:
-            entry.reader.close()
-        except Exception:  # pragma: no cover - best-effort GDAL close
-            pass
+def _close_pooled_reader(entry: _PooledReader) -> None:
+    """Close a pooled ``Reader`` instance safely."""
+    try:
+        entry.reader.close()
+    except Exception:  # pragma: no cover - best-effort GDAL close
+        pass
 
 
 def _evict_cached_reader(token: str) -> None:
-    """Remove and close the cached ``Reader`` for ``token``, if present."""
+    """Remove and close all idle cached ``Reader`` handles for ``token``, if present."""
     with _reader_cache_lock:
-        entry = _reader_cache.pop(token, None)
-    if entry is not None:
-        _close_cached_entry(entry)
+        entries = _reader_cache.pop(token, [])
+    for entry in entries:
+        _close_pooled_reader(entry)
 
 
-def _close_all_cached_readers() -> None:
-    """Close and clear every cached ``Reader`` instance."""
+def _close_cached_readers() -> None:
+    """Close and clear every idle cached ``Reader`` instance across all tokens."""
     with _reader_cache_lock:
-        entries = list(_reader_cache.values())
+        entries = [entry for bucket in _reader_cache.values() for entry in bucket]
         _reader_cache.clear()
     for entry in entries:
-        _close_cached_entry(entry)
+        _close_pooled_reader(entry)
 
 
-atexit.register(_close_all_cached_readers)
+atexit.register(_close_cached_readers)
 
 
-def _get_or_open_reader(token: str, file_path: Path, reader_cls: type[Any]) -> _CachedReader:
-    """Return a cached ``Reader`` for ``token``, reopening if the file changed.
+def _checkout_reader(token: str, file_path: Path, reader_cls: type[Any]) -> _PooledReader:
+    """Check out an idle ``Reader`` for ``token`` or open a fresh one outside the lock.
 
-    Invalidates cached entries when ``mtime_ns`` or ``st_size`` changes, enforces
-    bounded LRU capacity (closing evicted readers), and ensures concurrent tile
-    requests for different tokens do not block each other while opening files.
+    Each checked-out handle is owned exclusively by the calling thread for the
+    duration of ``reader.tile(...)``, preserving GDAL thread safety while
+    allowing concurrent tile requests on the same raster to execute in parallel.
     """
     stat = os.stat(file_path)
     mtime_ns = stat.st_mtime_ns
     size = stat.st_size
 
-    stale: list[_CachedReader] = []
+    stale: list[_PooledReader] = []
+    chosen: _PooledReader | None = None
     with _reader_cache_lock:
-        cached = _reader_cache.get(token)
-        if cached is not None:
-            if (
-                cached.path == file_path
-                and cached.mtime_ns == mtime_ns
-                and cached.size == size
-                and not cached.closed
-            ):
-                _reader_cache.move_to_end(token)
-                return cached
-            stale.append(_reader_cache.pop(token))
+        bucket = _reader_cache.get(token)
+        if bucket is not None:
+            fresh: list[_PooledReader] = []
+            for entry in bucket:
+                if entry.path == file_path and entry.mtime_ns == mtime_ns and entry.size == size:
+                    fresh.append(entry)
+                else:
+                    stale.append(entry)
+            if fresh:
+                chosen = fresh.pop()
+                if fresh:
+                    _reader_cache[token] = fresh
+                    _reader_cache.move_to_end(token)
+                else:
+                    del _reader_cache[token]
+            else:
+                del _reader_cache[token]
 
     for old_entry in stale:
-        _close_cached_entry(old_entry)
+        _close_pooled_reader(old_entry)
+
+    if chosen is not None:
+        return chosen
 
     new_reader = reader_cls(file_path)
-    new_entry = _CachedReader(
+    return _PooledReader(
         reader=new_reader,
         path=file_path,
         mtime_ns=mtime_ns,
         size=size,
-        lock=threading.Lock(),
     )
 
-    to_close: list[_CachedReader] = []
-    chosen = new_entry
-    with _lock, _reader_cache_lock:
-        if token not in _raster_tiles:
-            # Token was unregistered while the reader was opening.
-            to_close.append(new_entry)
-            chosen = new_entry
-        else:
-            existing = _reader_cache.get(token)
-            if (
-                existing is not None
-                and existing.path == file_path
-                and existing.mtime_ns == mtime_ns
-                and existing.size == size
-                and not existing.closed
-            ):
-                _reader_cache.move_to_end(token)
-                to_close.append(new_entry)
-                chosen = existing
-            else:
-                if existing is not None:
-                    to_close.append(_reader_cache.pop(token))
-                _reader_cache[token] = new_entry
-                _reader_cache.move_to_end(token)
-                while len(_reader_cache) > _MAX_CACHED_READERS:
-                    _, evicted = _reader_cache.popitem(last=False)
-                    to_close.append(evicted)
 
-    for entry in to_close:
-        _close_cached_entry(entry)
-    return chosen
+def _checkin_reader(token: str, entry: _PooledReader) -> None:
+    """Return a checked-out ``Reader`` to the pool, or close it if stale or over cap."""
+    try:
+        stat = os.stat(entry.path)
+    except OSError:
+        _close_pooled_reader(entry)
+        return
+    if stat.st_mtime_ns != entry.mtime_ns or stat.st_size != entry.size:
+        _close_pooled_reader(entry)
+        return
+
+    to_close: list[_PooledReader] = []
+    with _lock, _reader_cache_lock:
+        registered = _raster_tiles.get(token)
+        if registered is None or registered[0] != entry.path:
+            to_close.append(entry)
+        else:
+            bucket = _reader_cache.get(token, [])
+            fresh: list[_PooledReader] = []
+            for existing in bucket:
+                if (
+                    existing.path == entry.path
+                    and existing.mtime_ns == entry.mtime_ns
+                    and existing.size == entry.size
+                ):
+                    fresh.append(existing)
+                else:
+                    to_close.append(existing)
+            if len(fresh) >= _MAX_READERS_PER_TOKEN:
+                to_close.append(entry)
+                _reader_cache[token] = fresh
+                _reader_cache.move_to_end(token)
+            else:
+                fresh.append(entry)
+                _reader_cache[token] = fresh
+                _reader_cache.move_to_end(token)
+
+            total_idle = sum(len(handles) for handles in _reader_cache.values())
+            while total_idle > _MAX_CACHED_READERS and _reader_cache:
+                oldest_token, oldest_bucket = next(iter(_reader_cache.items()))
+                to_close.append(oldest_bucket.pop(0))
+                total_idle -= 1
+                if not oldest_bucket:
+                    del _reader_cache[oldest_token]
+
+    for old_entry in to_close:
+        _close_pooled_reader(old_entry)
 
 
 class _QuietHandler(SimpleHTTPRequestHandler):
@@ -301,16 +324,13 @@ class _QuietHandler(SimpleHTTPRequestHandler):
             from rio_tiler.errors import TileOutsideBounds
             from rio_tiler.io import Reader
 
-            image = None
             if token is not None:
-                for _attempt in range(2):
-                    entry = _get_or_open_reader(token, file_path, Reader)
-                    with entry.lock:
-                        if entry.closed:
-                            continue
-                        image = entry.reader.tile(x, y, z, indexes=bands)
-                        break
-            if image is None:
+                entry = _checkout_reader(token, file_path, Reader)
+                try:
+                    image = entry.reader.tile(x, y, z, indexes=bands)
+                finally:
+                    _checkin_reader(token, entry)
+            else:
                 with Reader(file_path) as source:
                     image = source.tile(x, y, z, indexes=bands)
             if rescale:
@@ -426,7 +446,7 @@ class _QuietServer(ThreadingHTTPServer):
         try:
             super().server_close()
         finally:
-            _close_all_cached_readers()
+            _close_cached_readers()
 
 
 def ensure_bundle(static_dir: Path) -> None:
@@ -665,25 +685,6 @@ def unregister_local_file(path: str | os.PathLike[str]) -> None:
                 tile_tokens_to_evict.append(token)
     for token in tile_tokens_to_evict:
         _evict_cached_reader(token)
-
-
-def stop_server() -> None:
-    """Stop the singleton static server (if running) and close cached readers."""
-    global _server, _base_url, _port
-    with _lock:
-        server = _server
-        _server = None
-        _base_url = None
-        _port = None
-        _local_files.clear()
-        _local_file_owners.clear()
-        _raster_tiles.clear()
-        _raster_tile_owners.clear()
-    if server is not None:
-        server.shutdown()
-        server.server_close()
-    else:
-        _close_all_cached_readers()
 
 
 def app_port() -> int | None:

@@ -379,3 +379,75 @@ def test_map_remove_and_clear_layers_unregister_tokens_and_close_readers(
     assert token_b not in _server._reader_cache
     assert raster_b.resolve() in closed_tokens
     m.close()
+
+
+def test_reader_pool_runs_concurrent_same_token_tiles_in_parallel_and_reuses_handles(
+    served, tmp_path, monkeypatch
+):
+    import concurrent.futures
+    import threading
+
+    pytest.importorskip("rasterio")
+    rio_io = pytest.importorskip("rio_tiler.io")
+    real_reader = rio_io.Reader
+    barrier = threading.Barrier(2, timeout=5.0)
+    opened: list[object] = []
+    closed: list[object] = []
+    use_barrier = True
+    state_lock = threading.Lock()
+
+    class ParallelTrackingReader:
+        def __init__(self, path):
+            self._inner = real_reader(path)
+            with state_lock:
+                opened.append(self)
+
+        def tile(self, *args, **kwargs):
+            if use_barrier:
+                barrier.wait()
+            return self._inner.tile(*args, **kwargs)
+
+        def close(self):
+            with state_lock:
+                closed.append(self)
+            self._inner.close()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.close()
+
+    monkeypatch.setattr(rio_io, "Reader", ParallelTrackingReader)
+
+    raster = tmp_path / "parallel.tif"
+    _write_test_geotiff(raster, value=7.0)
+    template = _server.register_raster_tiles(raster, bands=[1], colormap="turbo", rescale=[[0, 10]])
+    token = _server.extract_server_token(template)[1]
+
+    # Two concurrent requests for the same token must enter tile() together without blocking.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(_get, template.format(z=0, x=0, y=0))
+        f2 = pool.submit(_get, template.format(z=1, x=0, y=0))
+        s1, _, b1 = f1.result(timeout=10)
+        s2, _, b2 = f2.result(timeout=10)
+
+    assert s1 == 200 and b1.startswith(b"\x89PNG\r\n\x1a\n")
+    assert s2 == 200 and b2.startswith(b"\x89PNG\r\n\x1a\n")
+    assert len(opened) == 2
+    assert len(_server._reader_cache[token]) == 2
+    assert closed == []
+
+    # Subsequent sequential requests reuse the pooled handles without opening more.
+    use_barrier = False
+    for z, x, y in ((0, 0, 0), (1, 1, 0)):
+        status, _, body = _get(template.format(z=z, x=x, y=y))
+        assert status == 200
+        assert body.startswith(b"\x89PNG\r\n\x1a\n")
+    assert len(opened) == 2
+
+    # Internal cleanup closes all pooled readers and stop_server is not exposed.
+    assert not hasattr(_server, "stop_server")
+    _server._close_cached_readers()
+    assert len(_server._reader_cache) == 0
+    assert len(closed) == 2

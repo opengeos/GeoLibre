@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import pathlib
 import warnings
@@ -10,6 +9,7 @@ from typing import Any
 
 from . import project as _project
 from ._server import extract_server_token, release_token, unregister_local_file
+from .authoring import read_local_vector as _read_local_vector  # noqa: F401
 
 _HERE = pathlib.Path(__file__).parent
 
@@ -225,73 +225,3 @@ def _remove_temporary_rasters(paths: list[pathlib.Path]) -> None:
         except OSError:  # pragma: no cover - best-effort cleanup at exit
             pass
     paths.clear()
-
-
-def _read_local_vector(
-    path: Any,
-    data_format: str | None = None,
-    source_layer: str | None = None,
-) -> dict[str, Any]:
-    """Read a local vector file into a GeoJSON FeatureCollection via GeoPandas.
-
-    The browser cannot read a file that lives on the kernel host, so a local
-    vector dataset is read here and inlined as GeoJSON (reprojected to EPSG:4326)
-    instead of being streamed by the in-browser vector control. GeoPandas is an
-    optional dependency, imported lazily so the rest of the API works without it.
-
-    Args:
-        path: Filesystem path to a vector file (Shapefile, GeoParquet,
-            FlatGeobuf, GeoPackage, ...).
-        data_format: Optional format hint (e.g. ``"parquet"``) that overrides
-            filename-suffix detection, so a GeoParquet file saved under a
-            non-standard name still uses the dedicated Parquet reader.
-        source_layer: Optional layer/table name for a multi-layer container such
-            as a GeoPackage.
-
-    Returns:
-        A GeoJSON FeatureCollection dict in EPSG:4326.
-
-    Raises:
-        ValueError: If the file does not exist or, after conversion to GeoJSON,
-            exceeds the 50 MB size limit.
-        ImportError: If GeoPandas is not installed.
-    """
-    file_path = pathlib.Path(str(path)).expanduser()
-    if not file_path.exists():
-        raise ValueError(f"Vector file not found: {path}")
-    try:
-        import geopandas
-    except ImportError as exc:
-        raise ImportError(
-            "Reading a local vector file requires GeoPandas. Install it with "
-            "`pip install geopandas`, or pass a URL to a hosted dataset instead."
-        ) from exc
-    # GeoPandas' GDAL-backed read_file may lack the Parquet driver depending on
-    # the GDAL build, so dispatch (Geo)Parquet to the dedicated reader. Honour an
-    # explicit format hint so a Parquet file under a non-standard name still works.
-    is_parquet = (data_format or "").lower() in ("parquet", "geoparquet") or (
-        file_path.suffix.lower() in (".parquet", ".geoparquet", ".pq")
-    )
-    if is_parquet:
-        # read_parquet has no layer concept, so a source_layer here is a no-op.
-        if source_layer is not None:
-            warnings.warn(
-                "source_layer is ignored for (Geo)Parquet files; it only applies "
-                "to multi-layer containers such as GeoPackage.",
-                stacklevel=2,
-            )
-        gdf = geopandas.read_parquet(file_path)
-    else:
-        gdf = geopandas.read_file(file_path, **({"layer": source_layer} if source_layer else {}))
-    if gdf.crs is not None:
-        gdf = gdf.to_crs(epsg=4326)
-    # Round-trip through GeoPandas' own GeoJSON writer so numpy/datetime property
-    # values become plain JSON the widget bus can serialize.
-    geojson = gdf.to_json()
-    # Cap the inlined payload like load_featurecollection does for URL/file
-    # GeoJSON; a format like Shapefile can expand sharply once converted.
-    if len(geojson.encode("utf-8")) > _project._MAX_GEOJSON_BYTES:
-        raise ValueError(
-            f"Vector file exceeds the 50 MB GeoJSON size limit after conversion: {path}"
-        )
-    return json.loads(geojson)

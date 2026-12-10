@@ -34,7 +34,6 @@ from mcp.types import CallToolResult, ImageContent, ToolAnnotations
 
 from .. import __version__, authoring
 from .. import project as _project
-from .._map_support import _read_local_vector
 from ..cli import convert as _cli_convert
 from ..cli import diff as _cli_diff
 from ..cli import render as _cli_render
@@ -621,7 +620,7 @@ def build_server(workspace: Workspace) -> MCPServer:
                     )
             else:
                 try:
-                    collection = _read_local_vector(
+                    collection = authoring.read_local_vector(
                         src, data_format=data_format, source_layer=source_layer
                     )
                 except (ImportError, RuntimeError) as exc:
@@ -2986,13 +2985,11 @@ def build_server(workspace: Workspace) -> MCPServer:
             return [{"name": k, "type": t} for k, t in types.items()]
 
         def _features_bounds(features: list[dict[str, Any]]) -> list[float] | None:
-            from ..cli.run import _feature_bbox
-
             minx = miny = float("inf")
             maxx = maxy = float("-inf")
             found = False
             for feat in features:
-                b = _feature_bbox(feat)
+                b = authoring.feature_bbox(feat)
                 if b is None:
                     continue
                 found = True
