@@ -298,11 +298,11 @@ Redirects fail closed: use and approve the direct destination URL instead.
 Each resource body is limited to 4 MiB (about 5.3 MiB when base64-encoded for
 transport) and a 15-second network deadline. An oversized `Content-Length` is
 rejected before reading the body; the streaming limit also applies when the
-length is missing or understated. For full (non-Range) responses the server
-accepts `gzip` and `identity` encodings and decompresses `gzip` while enforcing
-the 4 MiB output cap; Range requests require identity encoding and reject
-compressed responses, and any encoding other than `identity` or `gzip` is
-rejected. Video sources inside a fetched style are removed
+length is missing or understated. The server sends `accept-encoding: identity`
+on every request; for full (non-Range) responses it accepts and decompresses
+`gzip` if the origin returns it anyway while enforcing the 4 MiB output cap.
+Range requests require identity encoding and reject compressed responses, and
+any encoding other than `identity` or `gzip` is rejected. Video sources inside a fetched style are removed
 because MapLibre loads video outside the consent-controlled request path.
 
 The COG preview’s 64 MiB budget counts requested range bytes, rather than total

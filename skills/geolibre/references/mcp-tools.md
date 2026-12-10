@@ -438,7 +438,9 @@ inactivity; successful origin approval and resource authorization refresh the
 idle timeout. Origin grants still last five minutes and renew only for
 already-approved origins. Closing the preview revokes its grants.
 Private/LAN/loopback/link-local destinations,
-known credential-like URL parameters, redirects, compressed responses, and
+known credential-like URL parameters, redirects, non-gzip compressed responses
+(and any compressed Range response; requests always send `accept-encoding: identity`
+and decompress `gzip` only on full responses within the 4 MiB cap), and
 resource bodies larger than 4 MiB or slower than 15 seconds are rejected. Use
 the direct destination URL for a redirect. Reopen with `show_map` to change
 consent or replace an expired session.
@@ -632,7 +634,8 @@ app loads it when the project opens.
 ## Workspace rules
 
 - Writes are limited to `.json` (projects), `.html`/`.htm` (exports), `.png`
-  (live map captures), and `.png`/`.svg`/`.pdf` (headless renders). A bare `.json` with no name is refused.
+  (live map captures), `.png`/`.svg`/`.pdf` (headless renders), and `.las`/`.laz`
+  (labeled point clouds). A bare `.json` with no name is refused.
 - Existing files are never replaced without `overwrite=True`.
 - A tool that edits an existing project first checks the file really is one.
 - Reads are capped at 256 MB per project file.
