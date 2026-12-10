@@ -1,4 +1,4 @@
-import type { GeoLibreLayer } from "@geolibre/core";
+import { isTransparentBasemapOverlay, type GeoLibreLayer } from "@geolibre/core";
 
 /** True when `url`'s host is `maptoolkit.org` or a subdomain of it. */
 function isMaptoolkitHost(url: string): boolean {
@@ -21,7 +21,9 @@ function isMaptoolkitHost(url: string): boolean {
  * raster tiles over a Maptoolkit *style* leaves `basemapStyleUrl` pointed at
  * maptoolkit.org even though its tiles are now fully hidden underneath.
  * Only an opaque cover (opacity 1) counts: a translucent overlay (hillshade,
- * traffic) stacked on top still lets the Maptoolkit style show through.
+ * traffic) stacked on top still lets the Maptoolkit style show through, and so
+ * does one of the catalog's transparent overlays at opacity 1 (see
+ * isTransparentBasemapOverlay).
  */
 function isStyleObscuredByOtherRasterBasemap(layers: ReadonlyArray<GeoLibreLayer>): boolean {
   return layers.some(
@@ -29,7 +31,8 @@ function isStyleObscuredByOtherRasterBasemap(layers: ReadonlyArray<GeoLibreLayer
       layer.visible &&
       layer.opacity >= 1 &&
       layer.metadata?.sourceKind === "maplibre-basemap-control" &&
-      layer.metadata?.basemapProvider !== "maptoolkit",
+      layer.metadata?.basemapProvider !== "maptoolkit" &&
+      !isTransparentBasemapOverlay(layer),
   );
 }
 

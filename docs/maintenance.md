@@ -475,6 +475,32 @@ placeholders (`{api-key}`, `{aws-region}`), so a new provider's placeholder is
 skipped instead of being fetched literally. Keep it that way rather than
 enumerating placeholder names.
 
+`isTransparentBasemapOverlay` (`packages/core/src/basemap-overlays.ts`) names the
+catalog's transparent overlays by category (`Labels`, `Traffic`, `Transport`) and
+by provider (`waymarkedtrails`), because the catalog has no opacity flag. A
+raster it misses counts as an opaque cover at full opacity: the MapLibre map
+hides the style's 3D buildings beneath it (`computeBasemapExtrusionOcclusion`,
+#3874), and the Maptoolkit logo hides over a Maptoolkit style that still shows.
+A full basemap it matches by mistake brings #3874 back under that basemap: the
+hidden buildings stay in the depth buffer and clip later 3D layers.
+
+`tests/basemap-overlays.test.ts` checks the list against the installed catalog
+in both directions:
+
+- Every raster the catalog marks as an overlay must match. The marks are the
+  `overlay` tag, a Google overlay session, and a description that calls the
+  tiles transparent.
+- Every raster that matches must carry the `overlay` tag or a Google overlay
+  session, or be on the test's `UNMARKED_OVERLAYS`, the overlays checked by
+  hand. A description doesn't count here, because a full basemap's could call
+  something transparent. A new untagged raster in the listed categories fails
+  until someone looks at its tiles, then lists it or changes the check.
+- Every id on `UNMARKED_OVERLAYS` must still be in the catalog, matched and
+  untagged. An untagged overlay moved to another category fails here.
+
+The test can't see an unmarked overlay outside the listed categories, so after
+a bump, look for those by hand.
+
 ### `maplibre-gl-vector` (`packages/plugins/package.json`)
 
 `MAX_VECTOR_BYTES` (`packages/plugins/src/plugins/remote-file-formats.ts`) copies
