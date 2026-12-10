@@ -18,9 +18,6 @@ from pydantic import BaseModel
 from geolibre_server.workers import ERROR_MARKER, RESULT_MARKER, load_worker_source
 
 from .fs_sandbox import (
-    ALLOWED_ROOTS as _SANDBOX_ALLOWED_ROOTS,
-)
-from .fs_sandbox import (
     is_within_roots as _sandbox_is_within_roots,
 )
 from .fs_sandbox import (
@@ -140,9 +137,6 @@ except SystemExit as exc:
     print("{marker}" + " ".join(message.split()), flush=True)
     raise SystemExit(1) from None
 """.replace("{marker}", _ERROR_MARKER)
-
-# Backwards-compatible read alias for the centralized sandbox root list.
-_CONVERSION_ROOTS = _SANDBOX_ALLOWED_ROOTS
 
 MAX_RETAINED_JOBS = 100
 # Concurrent pending/running conversion (and raster) jobs. Finished jobs are

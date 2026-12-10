@@ -2966,18 +2966,17 @@ def create_app(
             final_organization_id,
             group_ids_to_validate or [],
         )
-        new_owner_id: str | None = None
-        if organization_changes:
+        if organization_changes or "organization_id" in updates:
             # The organization owns its projects: only its administrator may move
             # one out, honoring the source organization's IP allowlist and
             # re-authentication policy.
-            if project.organization_id:
+            if organization_changes and project.organization_id:
                 require_organization_admin(
                     session, project.organization_id, principal, request, mutation=True
                 )
             # A project leaving an organization returns to its creator, not to
             # whichever administrator moved it.
-            new_owner_id = (
+            candidate_owner_id = (
                 (project.created_by_id or account.id) if project.organization_id else account.id
             )
             # Lock the destination owner/org FOR NO KEY UPDATE BEFORE locking
@@ -2992,7 +2991,7 @@ def create_app(
             else:
                 session.execute(
                     select(Account.id)
-                    .where(Account.id == new_owner_id)
+                    .where(Account.id == candidate_owner_id)
                     .with_for_update(key_share=True)
                 )
             project = lock_project_for_move(
@@ -3018,12 +3017,12 @@ def create_app(
             )
             if organization_changes:
                 require_project_move_authority(session, project, principal, request)
-                new_owner_id = (
+                resolved_owner_id = (
                     (project.created_by_id or account.id) if project.organization_id else account.id
                 )
                 enforce_storage_quota(
                     session,
-                    account_id=new_owner_id,
+                    account_id=resolved_owner_id,
                     organization_id=final_organization_id,
                     incoming_bytes=project_storage_bytes(session, project.id),
                     user_quota_bytes=resolved_user_quota,
@@ -3049,13 +3048,15 @@ def create_app(
             if updates["visibility"] not in {"public", "unlisted"}:
                 clear_share_settings(project)
         if "organization_id" in updates and updates["organization_id"] != project.organization_id:
-            assert new_owner_id is not None
+            target_owner_id = (
+                (project.created_by_id or account.id) if project.organization_id else account.id
+            )
             project.slug = unique_slug(
-                session, new_owner_id, project.slug, updates["organization_id"]
+                session, target_owner_id, project.slug, updates["organization_id"]
             )
             project.organization_id = updates["organization_id"]
             if not updates["organization_id"] or legacy_project_owner_required:
-                project.owner_id = new_owner_id
+                project.owner_id = target_owner_id
             else:
                 project.owner_id = None
         if "group_ids" in updates:
@@ -3315,14 +3316,17 @@ def create_app(
         organization = require_organization_admin(
             session, body.organization_id, principal, request, mutation=True
         )
-        # Lock destination organization FOR NO KEY UPDATE BEFORE locking the
-        # project row so lock ordering matches update_content / create_project
-        # without conflicting with FK FOR KEY SHARE locks on reciprocal transfers.
-        session.execute(
-            select(Organization.id)
+        # Lock and reload destination organization FOR NO KEY UPDATE BEFORE
+        # locking the project row so lock ordering matches update_content /
+        # create_project and apply_transfer sees the latest sharing policy.
+        organization = session.scalar(
+            select(Organization)
             .where(Organization.id == organization.id)
             .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
         )
+        if organization is None:
+            raise HTTPException(404, "organization not found")
         project = lock_project_for_move(
             session,
             project_id,

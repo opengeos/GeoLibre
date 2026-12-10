@@ -652,9 +652,17 @@ def test_env_driven_lifecycle_delivery_webhook_and_smtp(tmp_path, monkeypatch, c
         assert sent_messages[0]["From"] == "GeoLibre <noreply@example.org>"
         assert "Verify your GeoLibre email address" in sent_messages[0]["Subject"]
 
-        # Failing SMTP relay returns 502 on verify-email/request.
+        # Failing SMTP relay during send_message returns 502 on verify-email/request.
         smtp_instance.send_message.side_effect = OSError("relay unreachable")
         assert client.post("/api/auth/verify-email/request", headers=auth(tok)).status_code == 502
+
+        # Cleanup/QUIT error AFTER send_message accepted the mail still returns 202.
+        smtp_instance.send_message.side_effect = sent_messages.append
+        smtp_instance.__exit__.side_effect = account_lifecycle.smtplib.SMTPResponseException(
+            451, b"quit failed"
+        )
+        assert client.post("/api/auth/verify-email/request", headers=auth(tok)).status_code == 202
+        smtp_instance.__exit__.side_effect = None
 
     # 3) SMTP_SSL also passes a verified TLS context.
     monkeypatch.setenv("GEOLIBRE_SMTP_PORT", "465")
@@ -688,3 +696,26 @@ def test_env_driven_lifecycle_delivery_webhook_and_smtp(tmp_path, monkeypatch, c
     monkeypatch.setenv("GEOLIBRE_SMTP_FROM", "noreply@example.org\r\nBcc: attacker@example.org")
     with pytest.raises(ValueError, match="newline"):
         account_lifecycle.build_env_lifecycle_delivery(base_url="https://share.example.org")
+
+    # 5) Without any configured delivery backend, verify-email returns 503 with no token created,
+    #    while password-reset keeps returning 202.
+    monkeypatch.delenv("GEOLIBRE_SMTP_HOST", raising=False)
+    monkeypatch.delenv("GEOLIBRE_SMTP_FROM", raising=False)
+    monkeypatch.delenv("GEOLIBRE_EMAIL_WEBHOOK_URL", raising=False)
+    app_nodelivery = create_app(
+        database_url=f"sqlite:///{tmp_path / 'nodelivery.db'}",
+        public_url="https://share.example.org",
+        clock=clock.now,
+    )
+    assert app_nodelivery.state.lifecycle_delivery is None
+    with TestClient(app_nodelivery) as client:
+        tok = account(client, "nodeliv", email="nodeliv@example.org")
+        resp = client.post("/api/auth/verify-email/request", headers=auth(tok))
+        assert resp.status_code == 503
+        with app_nodelivery.state.session_factory() as session:
+            assert session.scalar(select(AccountLifecycleToken)) is None
+        reset = client.post(
+            "/api/auth/password-reset/request",
+            json={"identifier": "nodeliv@example.org"},
+        )
+        assert reset.status_code == 202

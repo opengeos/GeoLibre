@@ -441,7 +441,7 @@ def bearer_challenge(error: str | None = None) -> dict[str, str]:
 
 def touch_session(session: Session, session_id: str, now_ts: int) -> None:
     """Update an OAuth family's ``last_used_at`` at most once per minute."""
-    result = session.execute(
+    session.execute(
         update(OAuthSession)
         .where(
             OAuthSession.id == session_id,
@@ -449,13 +449,14 @@ def touch_session(session: Session, session_id: str, now_ts: int) -> None:
         )
         .values(last_used_at=now_ts)
     )
-    if result.rowcount:
-        session.commit()
+    # Always commit so a zero-row UPDATE does not leave an open write
+    # transaction holding SQLite's writer slot or a pooled connection.
+    session.commit()
 
 
 def touch_policy(session: Session, token_digest: str, now_ts: int) -> None:
     """Update a PAT policy's ``last_used_at`` at most once per minute."""
-    result = session.execute(
+    session.execute(
         update(PersonalTokenPolicy)
         .where(
             PersonalTokenPolicy.token_digest == token_digest,
@@ -466,8 +467,7 @@ def touch_policy(session: Session, token_digest: str, now_ts: int) -> None:
         )
         .values(last_used_at=now_ts)
     )
-    if result.rowcount:
-        session.commit()
+    session.commit()
 
 
 def backfill_policy(session: Session, digest: str, *, commit: bool = True) -> PersonalTokenPolicy:
@@ -1521,6 +1521,7 @@ def build_identity_router() -> APIRouter:
             record_audit_event,
         )
 
+        account_id = principal.account.id
         now_ts = get_clock(request)()
         require_recent_auth(
             session,
@@ -1531,10 +1532,14 @@ def build_identity_router() -> APIRouter:
             allow_trusted_proxy_step_up=True,
         )
         email = normalize_email(body.email)
-        with account_email_lock(principal.account.id):
+        # End any read transaction from dependency/policy checks before waiting
+        # on the process-local account mutex so no pooled connection or SQLite
+        # writer slot is held while blocked.
+        session.rollback()
+        with account_email_lock(account_id):
             account = session.scalar(
                 select(Account)
-                .where(Account.id == principal.account.id)
+                .where(Account.id == account_id)
                 .with_for_update(key_share=True)
                 .execution_options(populate_existing=True)
             )

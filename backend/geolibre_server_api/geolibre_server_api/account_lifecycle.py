@@ -548,21 +548,34 @@ class LifecycleDeliveryError(RuntimeError):
     """Raised when an external lifecycle email/webhook delivery backend fails."""
 
 
+class _AccountMutex:
+    """Weak-referenceable lock wrapper (compatible with Python 3.11+ WeakValueDictionary)."""
+
+    __slots__ = ("lock", "__weakref__")
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+
+
 _ACCOUNT_EMAIL_LOCKS_GUARD = threading.Lock()
-_ACCOUNT_EMAIL_LOCKS: weakref.WeakValueDictionary[str, threading.Lock] = (
+_ACCOUNT_EMAIL_LOCKS: weakref.WeakValueDictionary[str, _AccountMutex] = (
     weakref.WeakValueDictionary()
 )
 
 
 @contextmanager
 def account_email_lock(account_id: str) -> Iterator[None]:
-    """Serialize email, verification, and password-reset mutations per account in-process."""
+    """Provide process-local serialization for account email and lifecycle token mutations.
+
+    Pairs with the database row lock and ``has_verified_email`` checks (which
+    fail closed across multiple workers or database replicas).
+    """
     with _ACCOUNT_EMAIL_LOCKS_GUARD:
-        lock = _ACCOUNT_EMAIL_LOCKS.get(account_id)
-        if lock is None:
-            lock = threading.Lock()
-            _ACCOUNT_EMAIL_LOCKS[account_id] = lock
-    with lock:
+        mutex = _ACCOUNT_EMAIL_LOCKS.get(account_id)
+        if mutex is None:
+            mutex = _AccountMutex()
+            _ACCOUNT_EMAIL_LOCKS[account_id] = mutex
+    with mutex.lock:
         yield
 
 
@@ -649,6 +662,7 @@ def build_env_lifecycle_delivery(*, base_url: str) -> Callable[[dict[str, Any]],
         purpose = str(payload.get("purpose") or "")
         token = str(payload.get("token") or "")
         expires_at = str(payload.get("expiresAt") or "")
+        accepted = False
         try:
             message = EmailMessage()
             message["From"] = smtp_from
@@ -676,6 +690,7 @@ def build_env_lifecycle_delivery(*, base_url: str) -> Callable[[dict[str, Any]],
                     if smtp_username is not None:
                         client.login(smtp_username, smtp_password)
                     client.send_message(message)
+                    accepted = True
             else:
                 with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as client:
                     if use_starttls:
@@ -683,7 +698,16 @@ def build_env_lifecycle_delivery(*, base_url: str) -> Callable[[dict[str, Any]],
                     if smtp_username is not None:
                         client.login(smtp_username, smtp_password)
                     client.send_message(message)
+                    accepted = True
         except Exception as exc:
+            if accepted:
+                logger.warning(
+                    "SMTP cleanup failed after message acceptance for %s account=%s",
+                    purpose,
+                    payload.get("accountId"),
+                    exc_info=True,
+                )
+                return
             logger.exception(
                 "Failed to deliver %s lifecycle email via SMTP for account=%s",
                 purpose,
@@ -751,12 +775,16 @@ def _process_password_reset_request(app_state: Any, ident: str, now_ts: int) -> 
         candidate_id = session.scalar(
             select(Account.id).where((Account.username == ident) | (Account.email == ident))
         )
+        session.rollback()
         if candidate_id is None:
             return
         with account_email_lock(candidate_id):
             account = session.scalar(
                 select(Account)
-                .where(Account.id == candidate_id)
+                .where(
+                    Account.id == candidate_id,
+                    (Account.username == ident) | (Account.email == ident),
+                )
                 .with_for_update(key_share=True)
                 .execution_options(populate_existing=True)
             )
@@ -826,13 +854,18 @@ def build_lifecycle_router() -> APIRouter:
         principal: AuthPrincipal = Depends(required_principal),
         session: Session = Depends(get_session),
     ):
+        if not callable(getattr(request.app.state, "lifecycle_delivery", None)):
+            raise HTTPException(503, "email verification delivery is not configured")
+        account_id = principal.account.id
         now_ts = get_clock(request)()
         expires_at = now_ts + EMAIL_VERIFY_TTL_SECONDS
         raw_token = secrets.token_urlsafe(32)
-        with account_email_lock(principal.account.id):
+        # End any read transaction before acquiring the account mutex.
+        session.rollback()
+        with account_email_lock(account_id):
             account = session.scalar(
                 select(Account)
-                .where(Account.id == principal.account.id)
+                .where(Account.id == account_id)
                 .with_for_update(key_share=True)
                 .execution_options(populate_existing=True)
             )
@@ -888,15 +921,20 @@ def build_lifecycle_router() -> APIRouter:
         )
         if row is None or row.consumed_at is not None or row.expires_at < now_ts:
             raise HTTPException(400, "invalid or expired verification token")
-        with account_email_lock(row.account_id):
+        token_id = row.id
+        account_id = row.account_id
+        target_email = (row.target_email or "").strip().lower()
+        # Release the read transaction and its pooled DB connection before
+        # waiting on the process-local account mutex.
+        session.rollback()
+        with account_email_lock(account_id):
             account = session.scalar(
                 select(Account)
-                .where(Account.id == row.account_id)
+                .where(Account.id == account_id)
                 .with_for_update(key_share=True)
                 .execution_options(populate_existing=True)
             )
             current_email = (account.email or "").strip().lower() if account is not None else ""
-            target_email = (row.target_email or "").strip().lower()
             if (
                 account is None
                 or not current_email
@@ -907,7 +945,9 @@ def build_lifecycle_router() -> APIRouter:
             updated = session.execute(
                 update(AccountLifecycleToken)
                 .where(
-                    AccountLifecycleToken.id == row.id, AccountLifecycleToken.consumed_at.is_(None)
+                    AccountLifecycleToken.id == token_id,
+                    AccountLifecycleToken.consumed_at.is_(None),
+                    AccountLifecycleToken.expires_at >= now_ts,
                 )
                 .values(consumed_at=now_ts)
             )
@@ -963,12 +1003,22 @@ def build_lifecycle_router() -> APIRouter:
         )
         if row is None or row.consumed_at is not None or row.expires_at < now_ts:
             raise HTTPException(400, "invalid or expired password reset token")
-        with account_email_lock(row.account_id):
-            account = session.get(Account, row.account_id, with_for_update=True)
+        token_id = row.id
+        account_id = row.account_id
+        target_email = (row.target_email or "").strip().lower()
+        # Release the read transaction and its pooled DB connection before
+        # waiting on the process-local account mutex.
+        session.rollback()
+        with account_email_lock(account_id):
+            account = session.scalar(
+                select(Account)
+                .where(Account.id == account_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
             if account is None or is_deactivated(session, account.id):
                 raise HTTPException(400, "account is unavailable")
             current_email = (account.email or "").strip().lower()
-            target_email = (row.target_email or "").strip().lower()
             if (
                 not current_email
                 or not target_email
@@ -984,7 +1034,9 @@ def build_lifecycle_router() -> APIRouter:
             updated = session.execute(
                 update(AccountLifecycleToken)
                 .where(
-                    AccountLifecycleToken.id == row.id, AccountLifecycleToken.consumed_at.is_(None)
+                    AccountLifecycleToken.id == token_id,
+                    AccountLifecycleToken.consumed_at.is_(None),
+                    AccountLifecycleToken.expires_at >= now_ts,
                 )
                 .values(consumed_at=now_ts)
             )
