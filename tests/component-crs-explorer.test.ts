@@ -114,6 +114,19 @@ describe("CrsExplorerDialog", () => {
     assert.equal(screen.queryByRole("group", { name: /Globe showing/ }), null);
   });
 
+  it("shows no globe for a box wholly beyond the latitude the map can draw", () => {
+    const polar: CrsRegistryDocument = {
+      ...doc,
+      areas: [...doc.areas, ["Antarctica", -180, -90, 180, -88] as const],
+      crs: [...doc.crs, [0, 99998, 1, doc.areas.length, 0, "Synthetic polar"] as const],
+    };
+    renderDialog({ registry: buildCrsRegistry(polar) });
+    type("synthetic polar");
+    fireEvent.click(screen.getAllByRole("option")[0]);
+    assert.ok(screen.getByText(/S -90/));
+    assert.equal(screen.queryByRole("group", { name: /Globe showing/ }), null);
+  });
+
   it("flags a box that crosses the antimeridian", () => {
     renderDialog();
     type("chatham");

@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   coverageCenter,
   coverageFeature,
+  coverageIsDrawable,
   coverageFitBounds,
   coverageWidth,
 } from "../apps/geolibre-desktop/src/lib/crs-coverage";
@@ -77,5 +78,18 @@ describe("coverageFeature step", () => {
   it("refuses a step that is not positive", () => {
     assert.throws(() => coverageFeature([0, 0, 1, 1], 0), RangeError);
     assert.throws(() => coverageFeature([0, 0, 1, 1], Number.NaN), RangeError);
+  });
+});
+
+describe("coverageIsDrawable", () => {
+  it("refuses a box wholly beyond the Web Mercator latitude limit", () => {
+    assert.equal(coverageIsDrawable([-180, -90, 180, -88]), false); // EPSG:3293
+    assert.equal(coverageIsDrawable([-180, 86, 180, 90]), false);
+  });
+
+  it("keeps a box that only reaches into the polar cap", () => {
+    assert.equal(coverageIsDrawable([-180, 60, 180, 90]), true);
+    assert.equal(coverageIsDrawable([-180, -90, 180, -60]), true);
+    assert.equal(coverageIsDrawable([-75.59, -2.51, -72.58, 11.82]), true);
   });
 });
