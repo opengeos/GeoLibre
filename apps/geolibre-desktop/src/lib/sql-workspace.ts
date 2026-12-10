@@ -88,7 +88,8 @@ const REMOTE_READER_ARG_PATTERN =
 // remote URIs passed to reader functions (`ST_Read`, `read_*`, `parquet_scan`,
 // including array/nested arguments) or directly after `FROM`/`JOIN` are caught.
 const REMOTE_URI_SCHEME_RE = /(?:https?|s3|gs|az|abfss?|hf|geolibre-s3):\/\/|\/vsicurl\//i;
-const EXTERNAL_READER_FN_RE = /^(?:st_read|read_[a-z0-9_]+|parquet_scan)$/i;
+const EXTERNAL_READER_FN_RE =
+  /^(?:st_read[a-z0-9_]*|read_[a-z0-9_]+|parquet_[a-z0-9_]+|iceberg_[a-z0-9_]+|sniff_csv|glob)$/i;
 
 type SqlScanToken =
   | { kind: "word"; value: string }
@@ -632,6 +633,7 @@ async function registerRemoteSources(
   filePrefix: string,
   statement: string,
   registeredFiles: string[],
+  validateRemoteUrl?: (url: string) => void,
 ): Promise<{ statement: string; readerCalls: string[] }> {
   const matches = matchRemoteReaderCalls(statement);
 
@@ -640,6 +642,7 @@ async function registerRemoteSources(
   const readerByUrl = new Map<string, string>();
   for (const match of matches) {
     const url = match[2];
+    if (validateRemoteUrl) validateRemoteUrl(url);
     if (!readerByUrl.has(url)) readerByUrl.set(url, match[1].toLowerCase());
   }
   if (readerByUrl.size === 0) return { statement, readerCalls: [] };
@@ -737,6 +740,12 @@ export interface RunSqlQueryOptions {
    * queries cannot be rewritten into external file or network readers.
    */
   allowExternalAccess?: boolean;
+  /**
+   * Optional validator invoked on every remote URL referenced by the SQL
+   * statement (used by the AI assistant `run_sql` tool to enforce public-HTTP
+   * SSRF checks).
+   */
+  validateRemoteUrl?: (url: string) => void;
 }
 
 export async function runSqlQuery(
@@ -789,7 +798,13 @@ export async function runSqlQuery(
     }
     acquireSqlDatabase(db);
     try {
-      return await runSqlStatementOnce(rewritten, layers, db, allowExternalAccess);
+      return await runSqlStatementOnce(
+        rewritten,
+        layers,
+        db,
+        allowExternalAccess,
+        options?.validateRemoteUrl,
+      );
     } finally {
       await releaseSqlDatabase(db);
     }
@@ -855,6 +870,7 @@ async function runSqlStatementOnce(
   layers: GeoLibreLayer[],
   db: AsyncDuckDB,
   allowExternalAccess = true,
+  validateRemoteUrl?: (url: string) => void,
 ): Promise<SqlQueryResult> {
   const connection = await db.connect();
   // Per-run prefix so concurrent queries on the shared database do not register
@@ -871,7 +887,13 @@ async function runSqlStatementOnce(
       // Register remote URLs as DuckDB file handles so they stream over HTTP
       // range requests instead of the unreliable in-WASM httpfs path. Done before
       // loading spatial so the handles can warm up the HTTP read path first.
-      const remote = await registerRemoteSources(db, filePrefix, rewritten, registeredFiles);
+      const remote = await registerRemoteSources(
+        db,
+        filePrefix,
+        rewritten,
+        registeredFiles,
+        validateRemoteUrl,
+      );
       statement = remote.statement;
       readerCalls = remote.readerCalls;
     }

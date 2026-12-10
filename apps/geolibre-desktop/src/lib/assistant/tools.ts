@@ -15,6 +15,7 @@ import type { FeatureCollection } from "geojson";
 import { z } from "zod";
 import { projectedGeoJsonCrs } from "../crs-utils";
 import { consoleDeps, runConsoleCode } from "../pyodide/pyodide-console";
+import { rewriteCloudUrls } from "../sql-cloud-urls";
 import { cleanStatement, maskSqlLiterals, runSqlQuery } from "../sql-workspace";
 import { createXyzTileUrlTemplate } from "../xyz-url";
 import { findNamedTileBasemap, NAMED_TILE_BASEMAPS } from "./basemaps";
@@ -227,6 +228,199 @@ function assertPublicHttpUrl(raw: string): void {
     /^fe[89ab][0-9a-f]:/.test(host); // link-local IPv6
   if (isPrivate) {
     throw new Error(`Refusing to fetch a private/loopback address: ${host}`);
+  }
+}
+
+const SQL_URL_RE = /\b([a-z][a-z0-9+.-]*:\/\/[^\s"'<>)]+)/gi;
+const SQL_EXTERNAL_READER_FN_RE =
+  /^(?:st_read[a-z0-9_]*|read_[a-z0-9_]+|parquet_[a-z0-9_]+|iceberg_[a-z0-9_]+|sniff_csv|glob)$/i;
+
+type AssistantSqlToken =
+  | { kind: "word"; value: string }
+  | { kind: "string"; value: string }
+  | { kind: "punct"; value: string };
+
+function tokenizeAssistantSql(sql: string): AssistantSqlToken[] {
+  const tokens: AssistantSqlToken[] = [];
+  let i = 0;
+  const n = sql.length;
+  while (i < n) {
+    const ch = sql[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === "-" && sql[i + 1] === "-") {
+      i += 2;
+      while (i < n && sql[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && sql[i + 1] === "*") {
+      i += 2;
+      while (i + 1 < n && !(sql[i] === "*" && sql[i + 1] === "/")) i += 1;
+      i = i + 1 < n ? i + 2 : n;
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      let text = "";
+      while (i < n) {
+        if (sql[i] === "'" && sql[i + 1] === "'") {
+          text += "'";
+          i += 2;
+        } else if (sql[i] === "'") {
+          i += 1;
+          break;
+        } else {
+          text += sql[i];
+          i += 1;
+        }
+      }
+      tokens.push({ kind: "string", value: text });
+      continue;
+    }
+    if (ch === "$") {
+      const tagMatch = sql.slice(i).match(/^\$[A-Za-z_0-9]*\$/);
+      if (tagMatch) {
+        const tag = tagMatch[0];
+        const closeIdx = sql.indexOf(tag, i + tag.length);
+        if (closeIdx !== -1) {
+          tokens.push({ kind: "string", value: sql.slice(i + tag.length, closeIdx) });
+          i = closeIdx + tag.length;
+          continue;
+        }
+      }
+    }
+    if (ch === '"') {
+      i += 1;
+      let text = "";
+      while (i < n) {
+        if (sql[i] === '"' && sql[i + 1] === '"') {
+          text += '"';
+          i += 2;
+        } else if (sql[i] === '"') {
+          i += 1;
+          break;
+        } else {
+          text += sql[i];
+          i += 1;
+        }
+      }
+      tokens.push({ kind: "word", value: text });
+      continue;
+    }
+    if (/[A-Za-z0-9_.]/.test(ch)) {
+      let end = i + 1;
+      while (end < n && /[A-Za-z0-9_.]/.test(sql[end])) end += 1;
+      tokens.push({ kind: "word", value: sql.slice(i, end) });
+      i = end;
+      continue;
+    }
+    tokens.push({ kind: "punct", value: ch });
+    i += 1;
+  }
+  return tokens;
+}
+
+function assertLiteralReaderArguments(sql: string): void {
+  const tokens = tokenizeAssistantSql(sql);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok.kind !== "word") continue;
+    const fnName = tok.value.split(".").pop() ?? tok.value;
+    if (!SQL_EXTERNAL_READER_FN_RE.test(fnName)) continue;
+    const open = tokens[i + 1];
+    if (!open || open.kind !== "punct" || open.value !== "(") continue;
+
+    // Collect the first argument tokens up to the top-level comma or closing paren.
+    const argTokens: AssistantSqlToken[] = [];
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    let closed = false;
+    for (let j = i + 2; j < tokens.length; j += 1) {
+      const inner = tokens[j];
+      if (inner.kind === "punct") {
+        if (inner.value === "(") parenDepth += 1;
+        else if (inner.value === ")") {
+          if (parenDepth === 0 && bracketDepth === 0) {
+            closed = true;
+            break;
+          }
+          parenDepth -= 1;
+        } else if (inner.value === "[") {
+          bracketDepth += 1;
+        } else if (inner.value === "]") {
+          bracketDepth -= 1;
+        } else if (inner.value === "," && parenDepth === 0 && bracketDepth === 0) {
+          closed = true;
+          break;
+        }
+      }
+      argTokens.push(inner);
+    }
+
+    if (!closed || argTokens.length === 0) {
+      throw new Error(
+        "DuckDB reader functions in assistant SQL require plain string literal arguments.",
+      );
+    }
+
+    // Accept either a single plain string literal or a bracketed list of plain
+    // string literals so computed expressions like `'http' || '://127.0.0.1'`
+    // cannot assemble a private URL past the static URL check.
+    const isSingleLiteral = argTokens.length === 1 && argTokens[0].kind === "string";
+    let isLiteralArray = false;
+    if (
+      !isSingleLiteral &&
+      argTokens.length >= 3 &&
+      argTokens[0].kind === "punct" &&
+      argTokens[0].value === "[" &&
+      argTokens[argTokens.length - 1].kind === "punct" &&
+      argTokens[argTokens.length - 1].value === "]"
+    ) {
+      isLiteralArray = true;
+      for (let k = 1; k < argTokens.length - 1; k += 1) {
+        const expectedString = (k - 1) % 2 === 0;
+        const t = argTokens[k];
+        if (expectedString ? t.kind !== "string" : !(t.kind === "punct" && t.value === ",")) {
+          isLiteralArray = false;
+          break;
+        }
+      }
+      // Reject trailing comma inside list (`['a',]`).
+      if (argTokens[argTokens.length - 2].kind !== "string") {
+        isLiteralArray = false;
+      }
+    }
+
+    if (!isSingleLiteral && !isLiteralArray) {
+      throw new Error(
+        `DuckDB reader ${fnName}() in assistant SQL requires a plain string literal source path.`,
+      );
+    }
+  }
+}
+
+/**
+ * Static SQL pre-flight check for AI-generated statements: rejects non-literal
+ * DuckDB reader source expressions (such as string concatenation) and refuses
+ * private, loopback, metadata, or non-HTTP(S) URLs (including after expanding
+ * `s3://`, `gs://`, and `az://` cloud shorthands). This is a static check only:
+ * HTTP redirects and DNS names that resolve to private addresses are not
+ * checked here.
+ */
+export function assertPublicSqlRemoteUrls(sql: string): void {
+  assertLiteralReaderArguments(sql);
+  const rewritten = rewriteCloudUrls(sql);
+  for (const candidateSql of [sql, rewritten]) {
+    for (const match of candidateSql.matchAll(SQL_URL_RE)) {
+      const raw = match[1].replace(/[;,]+$/, "");
+      if (candidateSql === sql && /^(?:s3|gs|az):\/\//i.test(raw)) {
+        // Re-validated below after rewriteCloudUrls expands it to HTTPS.
+        continue;
+      }
+      assertPublicHttpUrl(raw);
+    }
   }
 }
 
@@ -466,7 +660,10 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       if (!isReadOnlySql(input.sql)) {
         throw new Error("Only read-only SELECT/WITH queries are allowed.");
       }
-      const result = await runSqlQuery(input.sql, store().layers);
+      assertPublicSqlRemoteUrls(input.sql);
+      const result = await runSqlQuery(input.sql, store().layers, undefined, {
+        validateRemoteUrl: assertPublicHttpUrl,
+      });
       // An empty source list means the query reads no layer, table or file, so
       // its geometry was typed into the SQL (ST_Point(...), a WKT literal)
       // rather than queried. Still allowed, since "drop a point at Bangkok" is a

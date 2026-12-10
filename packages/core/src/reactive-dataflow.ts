@@ -1545,7 +1545,7 @@ export function planReactiveRecompute(
  * URI token so automatic queries can read only registered in-memory project layers.
  */
 const DISALLOWED_AUTO_SQL_FUNCTIONS =
-  /(?:\b|")(?:read_[a-z0-9_]+|st_read[a-z0-9_]*|[a-z0-9_]+_(?:scan|query|execute)|parquet_[a-z0-9_]+|sniff_csv|glob|http[a-z0-9_]*|query|query_table|from_substrait(?:_json)?|duckdb_secrets|which_secret)"?\s*\(/i;
+  /(?:\b|")(?:read_[a-z0-9_]+|st_read[a-z0-9_]*|[a-z0-9_]+_(?:scan|query|execute)|parquet_[a-z0-9_]+|iceberg_[a-z0-9_]+|sniff_csv|glob|http[a-z0-9_]*|query|query_table|from_substrait(?:_json)?|duckdb_secrets|which_secret)"?\s*\(/i;
 const DISALLOWED_AUTO_SQL_STATEMENTS =
   /\b(?:attach|call|copy|export|import|load|install|pragma)\b|\bcreate\s+(?:or\s+replace\s+)?(?:persistent\s+|temporary\s+)?secret\b/i;
 const DISALLOWED_AUTO_SQL_URI = /\b[a-z][a-z0-9+.-]*:\/\//i;
@@ -1640,7 +1640,8 @@ export function hasDisallowedAutomaticSqlAccess(sql: string): boolean {
     if (seg.isCode) {
       normalizedWithQuotedIds += seg.text;
       normalizedCodeOnly += seg.text;
-    } else if (seg.text.startsWith("'")) {
+    } else if (seg.text.startsWith("'") || seg.text.startsWith("$")) {
+      // Single-quoted or dollar-quoted string literal (`$$...$$`, `$tag$...$tag$`).
       normalizedWithQuotedIds += "''";
       normalizedCodeOnly += "''";
     } else if (seg.text.startsWith('"')) {

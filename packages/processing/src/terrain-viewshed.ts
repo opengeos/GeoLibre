@@ -191,7 +191,17 @@ export function computeViewshed(
   const row = Math.round(((north - observer.lat) / (north - south)) * (height - 1));
   const clampedCol = Math.min(width - 1, Math.max(0, col));
   const clampedRow = Math.min(height - 1, Math.max(0, row));
-  const groundMeters = values[clampedRow * width + clampedCol] ?? 0;
+  const groundMeters = values[clampedRow * width + clampedCol] ?? NaN;
+  if (!Number.isFinite(groundMeters)) {
+    return {
+      width,
+      height,
+      visible,
+      bbox,
+      observerGroundMeters: NaN,
+      visibleCells: 0,
+    };
+  }
   const eyeMeters = groundMeters + observer.heightMeters;
 
   // Cell size in metres, so slopes compare like with like on both axes.
@@ -220,6 +230,15 @@ export function computeViewshed(
       const groundDistance = Math.hypot(dCol * cellLonMeters, dRow * cellLatMeters);
       if (radiusMeters > 0 && groundDistance > radiusMeters) continue;
 
+      const targetElevation = values[targetRow * width + targetCol];
+      if (
+        targetElevation === undefined ||
+        !Number.isFinite(targetElevation) ||
+        groundDistance <= 0
+      ) {
+        continue;
+      }
+
       // Step along the ray one cell at a time on its dominant axis.
       const steps = Math.max(Math.abs(dCol), Math.abs(dRow));
       let maxSlope = -Infinity;
@@ -229,7 +248,7 @@ export function computeViewshed(
         const sampleCol = Math.round(clampedCol + dCol * t);
         const sampleRow = Math.round(clampedRow + dRow * t);
         const elevation = values[sampleRow * width + sampleCol];
-        if (elevation === undefined) continue;
+        if (elevation === undefined || !Number.isFinite(elevation)) continue;
         const distance = Math.hypot(
           (sampleCol - clampedCol) * cellLonMeters,
           (sampleRow - clampedRow) * cellLatMeters,
@@ -239,8 +258,6 @@ export function computeViewshed(
         if (slope > maxSlope) maxSlope = slope;
       }
 
-      const targetElevation = values[targetRow * width + targetCol];
-      if (targetElevation === undefined || groundDistance <= 0) continue;
       const targetSlope = (targetElevation - drop(groundDistance) - eyeMeters) / groundDistance;
       // Strictly greater: a cell exactly on the horizon line is grazed, not seen.
       blocked = targetSlope <= maxSlope;

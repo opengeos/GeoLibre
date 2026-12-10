@@ -5,7 +5,7 @@ import type { FunctionTool } from "@strands-agents/sdk";
 import type { MapViewState } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 
-const { createHostAssistantTools, resolveSetView } =
+const { assertPublicSqlRemoteUrls, createHostAssistantTools, resolveSetView } =
   await import("../apps/geolibre-desktop/src/lib/assistant/tools");
 
 const START: MapViewState = {
@@ -141,5 +141,56 @@ describe("set_view tool", () => {
     }).find((candidate) => candidate.name === "set_view") as FunctionTool;
     await tool.invoke({ zoom: 5 });
     assert.equal(asked, false);
+  });
+
+  it("blocks private, metadata, and file URLs in assistant run_sql", () => {
+    assert.throws(
+      () =>
+        assertPublicSqlRemoteUrls("SELECT * FROM read_json_auto('http://127.0.0.1:8765/health')"),
+      /private\/loopback/i,
+    );
+    assert.throws(
+      () =>
+        assertPublicSqlRemoteUrls(
+          "SELECT * FROM read_csv('http://169.254.169.254/latest/meta-data/')",
+        ),
+      /private\/loopback/i,
+    );
+    assert.throws(
+      () => assertPublicSqlRemoteUrls("SELECT * FROM read_parquet('file:///etc/passwd')"),
+      /http/i,
+    );
+    assert.throws(
+      () =>
+        assertPublicSqlRemoteUrls("SELECT * FROM read_text('http' || '://127.0.0.1:8765/health')"),
+      /literal/i,
+    );
+    assert.throws(
+      () =>
+        assertPublicSqlRemoteUrls(
+          "SELECT * FROM read_parquet(concat('https://', 'example.com/a.parquet'))",
+        ),
+      /literal/i,
+    );
+    assert.throws(
+      () =>
+        assertPublicSqlRemoteUrls("SELECT * FROM read_parquet('hf://datasets/foo/bar.parquet')"),
+      /http/i,
+    );
+    assert.throws(
+      () => assertPublicSqlRemoteUrls("SELECT * FROM 's3://127.0.0.1?/x'"),
+      /private\/loopback/i,
+    );
+    assert.doesNotThrow(() =>
+      assertPublicSqlRemoteUrls("SELECT * FROM read_parquet('s3://public-bucket/data.parquet')"),
+    );
+    assert.doesNotThrow(() =>
+      assertPublicSqlRemoteUrls("SELECT * FROM read_parquet('https://example.com/data.parquet')"),
+    );
+    assert.doesNotThrow(() =>
+      assertPublicSqlRemoteUrls(
+        "SELECT * FROM read_parquet(['https://example.com/a.parquet', 'https://example.com/b.parquet'])",
+      ),
+    );
   });
 });

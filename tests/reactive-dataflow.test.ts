@@ -1465,5 +1465,11 @@ describe("Pillar 2: Reactive executor (multi-hop vector tools, AOI, SQL, model-g
       () => refreshSqlQueryLayer(mismatchedLayer, [mismatchedLayer], [], { automatic: true }),
       /cannot access external files or remote URLs automatically/i,
     );
+
+    // Regression: dollar-quoted file replacement scans and iceberg metadata functions.
+    assert.equal(hasDisallowedAutomaticSqlAccess("SELECT * FROM $$local.parquet$$"), true);
+    assert.equal(hasDisallowedAutomaticSqlAccess("SELECT * FROM $tag$data.parquet$tag$"), true);
+    assert.equal(hasDisallowedAutomaticSqlAccess("SELECT * FROM iceberg_metadata('t')"), true);
+    assert.equal(hasDisallowedAutomaticSqlAccess("SELECT * FROM iceberg_snapshots('t')"), true);
   });
 });
