@@ -629,6 +629,7 @@ class _MinuteRateLimiter:
                 self._last_cleanup = now_epoch
                 self._prune_stale_locked(cutoff)
                 buckets = self._hits.get(scope_key)
+                is_new = buckets is None or bucket_key not in buckets
             if is_new and (
                 (buckets is not None and len(buckets) >= scope_cap)
                 or self._total_keys >= self._max_keys

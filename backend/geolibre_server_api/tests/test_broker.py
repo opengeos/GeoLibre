@@ -634,3 +634,10 @@ def test_minute_rate_limiter_isolates_per_credential_scopes():
     # Unrelated credential B is unaffected.
     assert limiter.allow("ip:9.9.9.9:credB", 5, now, scope="cred-ip:credB") == (True, 0)
     assert limiter.allow("cred:credB", 5, now) == (True, 0)
+
+    # Re-hitting an expired key that gets pruned during global cleanup keeps _total_keys exact.
+    limiter2 = _MinuteRateLimiter(max_keys=3000, max_keys_per_scope=3000)
+    for i in range(2050):
+        assert limiter2.allow(f"k:{i}", 5, now) == (True, 0)
+    assert limiter2.allow("k:0", 5, now + 120) == (True, 0)
+    assert limiter2._total_keys == sum(len(b) for b in limiter2._hits.values()) == 1
