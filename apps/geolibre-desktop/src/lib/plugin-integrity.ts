@@ -302,7 +302,12 @@ export async function verifyPluginBundleIntegrity(
       // unreviewed assistant or activeByDefault declarations (and matches any
       // pinned plugin id). Otherwise report "changed" so the user explicitly
       // reviews and accepts the newly covered v2 manifest fields.
-      pinPluginBundle(url, currentHash, version ?? pin.version, bundle.manifest?.id ?? pin.pluginId);
+      pinPluginBundle(
+        url,
+        currentHash,
+        version ?? pin.version,
+        bundle.manifest?.id ?? pin.pluginId,
+      );
       return { status: "unchanged" };
     }
   }
