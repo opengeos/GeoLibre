@@ -211,6 +211,8 @@ describe("Raster tools browser inputs", () => {
         requests[0].parameters.expression,
         "((0.0001 * A4 - 0.1) - (0.0001 * A3 - 0.1)) / ((0.0001 * A4 - 0.1) + (0.0001 * A3 - 0.1))",
       );
+      // The conversion masks zero fill on the sidecar as it does in the browser.
+      assert.equal(requests[0].parameters.mask_zero_fill, true);
       // History keeps the form values, not the compiled expression, so Edit &
       // re-run restores the offset.
       await waitFor(() =>
@@ -219,6 +221,15 @@ describe("Raster tools browser inputs", () => {
       const recorded = useAppStore.getState().processingHistory[0].parameters;
       assert.equal(recorded.offset, -0.1);
       assert.equal(recorded.expression, undefined);
+      // Back at scale 1 and offset 0, the request carries no mask, as before.
+      fireEvent.change(document.getElementById("scale") as HTMLInputElement, {
+        target: { value: "1" },
+      });
+      fireEvent.change(offset, { target: { value: "0" } });
+      fireEvent.click(screen.getByRole("button", { name: "Run" }));
+      await waitFor(() => assert.equal(requests.length, 2));
+      assert.equal(requests[1].parameters.expression, "(A4 - A3) / (A4 + A3)");
+      assert.equal("mask_zero_fill" in requests[1].parameters, false);
     } finally {
       cleanup();
       setSidecarFetch(null);

@@ -961,6 +961,116 @@ def test_raster_calculator_evaluates_expression(tmp_path: Path) -> None:
     assert result == pytest.approx(a * 2 + 1, rel=1e-5)
 
 
+# NDVI as the Spectral Index tool compiles it for Sentinel-2 DN at processing
+# baseline 04.00 (scale 0.0001, offset -0.1): red is A3, NIR is A4.
+S2_NDVI_04_00 = (
+    "((0.0001 * A4 - 0.1) - (0.0001 * A3 - 0.1)) / ((0.0001 * A4 - 0.1) + (0.0001 * A3 - 0.1))"
+)
+
+
+def _write_s2_dn_stack(path: Path) -> Path:
+    """Write Sentinel-2 DN (blue, green, red, NIR) saved without a NoData value.
+
+    Pixel 0 is 0 in red and NIR, the two bands NDVI reads: the fill. Its blue
+    and green are not 0, which must not matter. Pixel 1 is the worked example
+    (red 0.05, NIR 0.40). Pixels 2 and 3 hold a real 0 in red and in NIR only.
+    """
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    bands = np.array(
+        [
+            [[700, 1300, 1300, 1300]],
+            [[700, 1600, 1600, 1600]],
+            [[0, 1500, 0, 1500]],
+            [[0, 5000, 5000, 0]],
+        ],
+        dtype="uint16",
+    )
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        height=1,
+        width=4,
+        count=4,
+        dtype="uint16",
+        crs="EPSG:32633",
+        transform=from_origin(500000, 4100000, 10, 10),
+    ) as dst:
+        dst.write(bands)
+    return path
+
+
+@requires_rasterio
+def test_spectral_index_masks_zero_fill_with_a_conversion(tmp_path: Path) -> None:
+    """With an offset the fill would convert to 0 / -0.2, a valid NDVI of 0."""
+    import rasterio
+
+    src = _write_s2_dn_stack(tmp_path / "s2.tif")
+    out = tmp_path / "ndvi.tif"
+    _run_script(
+        _RASTER_TOOL_SCRIPTS["spectral-index"],
+        {
+            "input_path": str(src),
+            "output_path": str(out),
+            "expression": S2_NDVI_04_00,
+            "mask_zero_fill": True,
+        },
+    )
+    with rasterio.open(out) as ds:
+        assert ds.nodata == -9999
+        ndvi = ds.read(1).astype("float64")
+    assert ndvi[0, 0] == -9999
+    # A real 0 in only some bands still computes: it is a reflectance of -0.1.
+    assert ndvi[0, 1:] == pytest.approx(
+        [(0.4 - 0.05) / (0.4 + 0.05), (0.4 + 0.1) / (0.4 - 0.1), (-0.1 - 0.05) / (-0.1 + 0.05)],
+        rel=1e-5,
+    )
+
+
+@requires_rasterio
+def test_raster_calculator_computes_zero_without_the_zero_fill_mask(tmp_path: Path) -> None:
+    """Band math keeps computing with 0 unless the request asks for the mask."""
+    import rasterio
+
+    src = _write_s2_dn_stack(tmp_path / "s2.tif")
+    unmasked = tmp_path / "unmasked.tif"
+    masked = tmp_path / "masked.tif"
+    for path, extra in ((unmasked, {}), (masked, {"mask_zero_fill": True})):
+        _run_script(
+            _RASTER_TOOL_SCRIPTS["raster-calc"],
+            {
+                "input_path": str(src),
+                "output_path": str(path),
+                "expression": S2_NDVI_04_00,
+                **extra,
+            },
+        )
+    with rasterio.open(unmasked) as ds:
+        plain = ds.read(1)
+    with rasterio.open(masked) as ds:
+        with_mask = ds.read(1)
+    assert plain[0, 0] == 0
+    # Only the fill pixel differs, to the bit.
+    assert plain[0, 1:].tobytes() == with_mask[0, 1:].tobytes()
+
+    # An expression that reads no band has no fill to find.
+    constant = tmp_path / "constant.tif"
+    _run_script(
+        _RASTER_TOOL_SCRIPTS["raster-calc"],
+        {
+            "input_path": str(src),
+            "output_path": str(constant),
+            "expression": "2 ** -1",
+            "mask_zero_fill": True,
+        },
+    )
+    with rasterio.open(constant) as ds:
+        assert ds.read(1).tolist() == [[0.5, 0.5, 0.5, 0.5]]
+
+
 @requires_rasterio
 def test_raster_calculator_rejects_bad_expression(tmp_path: Path) -> None:
     src = _write_dem(tmp_path / "dem.tif")

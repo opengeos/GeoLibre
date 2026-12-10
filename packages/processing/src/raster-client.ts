@@ -717,6 +717,14 @@ export interface RasterCalcParams {
    * Each additional raster must match the width and height of input `A`.
    */
   additionalInputs?: Record<string, RasterData>;
+  /**
+   * Treat a pixel that is 0 in every band the expression reads as NoData: the
+   * fill of a raster saved without a NoData value. Off by default, because the
+   * calculator otherwise computes with 0 like any other value. The Spectral
+   * Index tool turns it on when it converts to reflectance (see
+   * `BuiltSpectralIndex.maskZeroFill`).
+   */
+  maskZeroFill?: boolean;
 }
 
 function gridsMatch(a: RasterData, b: RasterData): string | null {
@@ -813,6 +821,8 @@ export function rasterCalc(rawInput: RasterData, params: RasterCalcParams): Rast
   const out = new Float32Array(pixels);
   const outNoData = input.nodata ?? TERRAIN_NODATA;
   const usedCount = usedSources.length;
+  // An expression that reads no band has no fill to find.
+  const maskZeroFill = params.maskZeroFill === true && usedCount > 0;
 
   for (let p = 0; p < pixels; p += 1) {
     let bad = false;
@@ -821,6 +831,15 @@ export function rasterCalc(rawInput: RasterData, params: RasterCalcParams): Rast
       if (isNoData(src.band[p], src.nodata)) {
         bad = true;
         break;
+      }
+    }
+    if (!bad && maskZeroFill) {
+      bad = true;
+      for (let u = 0; u < usedCount; u += 1) {
+        if (usedSources[u].band[p] !== 0) {
+          bad = false;
+          break;
+        }
       }
     }
     if (bad) {
@@ -1012,7 +1031,7 @@ export function runRasterToolClient(
       });
       break;
     case "spectral-index": {
-      const { expression, bands } = buildSpectralIndexExpression(parameters);
+      const { expression, bands, maskZeroFill } = buildSpectralIndexExpression(parameters);
       if (bands.length === 0) {
         throw new Error("Spectral index produced no band references.");
       }
@@ -1024,7 +1043,7 @@ export function runRasterToolClient(
         );
       }
       messages.push(`Index expression: ${expression}`);
-      raster = rasterCalc(input, { expression });
+      raster = rasterCalc(input, { expression, maskZeroFill });
       break;
     }
     case "focal":

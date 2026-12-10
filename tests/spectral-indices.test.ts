@@ -4,9 +4,11 @@ import {
   buildSpectralIndexExpression,
   getRasterTool,
   getSpectralIndex,
+  rasterCalc,
   runRasterToolClient,
   supportsClientRaster,
   SPECTRAL_INDICES,
+  TERRAIN_NODATA,
   type RasterData,
 } from "@geolibre/processing";
 
@@ -40,6 +42,41 @@ function makeRaster(
     geoKeys: { GTModelTypeGeoKey: 2, GeographicTypeGeoKey: 4326 },
     ...overrides,
   };
+}
+
+/**
+ * A Sentinel-2 stack (blue, green, red, NIR, SWIR1, SWIR2) of raw DN at
+ * processing baseline 04.00 (reflectance × 10000 + 1000), saved without a
+ * NoData value. Pixel 0 is fill: 0 in every band. Pixel 1 is the worked example
+ * (red 0.05, NIR 0.40). Pixels 2 and 3 hold real zeros that are not fill: 0 in
+ * blue, red and SWIR2 only, and 0 in NIR only.
+ */
+function zeroFillStack(): RasterData {
+  return makeRaster(
+    [
+      [0, 1300, 0, 1300],
+      [0, 1600, 1600, 1600],
+      [0, 1500, 0, 1500],
+      [0, 5000, 5000, 0],
+      [0, 3000, 3000, 3000],
+      [0, 2000, 0, 2000],
+    ],
+    4,
+    1,
+  );
+}
+
+/** Every way to set a reflectance conversion: scale, offset, or both. */
+const CONVERSIONS = [
+  { scale: 0.0001, offset: -0.1 },
+  { scale: 0.0000275, offset: -0.2 },
+  { scale: 0.0001 },
+  { offset: -1000 },
+];
+
+/** The raw bytes of a band, so a comparison catches -0 versus 0 too. */
+function bytesOf(band: Float32Array): Buffer {
+  return Buffer.from(band.buffer, band.byteOffset, band.byteLength);
 }
 
 describe("spectral index expression builder", () => {
@@ -189,6 +226,26 @@ describe("spectral index expression builder", () => {
     assert.equal(buildSpectralIndexExpression(defaults).expression, "(A4 - A3) / (A4 + A3)");
   });
 
+  it("masks zero fill only when a reflectance conversion is set", () => {
+    const base = { index: "ndvi", sensor: "sentinel2" };
+    for (const scale of [1, "", null, undefined]) {
+      for (const offset of [0, -0, "", null, undefined]) {
+        assert.equal(
+          buildSpectralIndexExpression({ ...base, scale, offset }).maskZeroFill,
+          false,
+          `scale ${String(scale)}, offset ${String(offset)}`,
+        );
+      }
+    }
+    for (const conversion of CONVERSIONS) {
+      assert.equal(
+        buildSpectralIndexExpression({ ...base, ...conversion }).maskZeroFill,
+        true,
+        JSON.stringify(conversion),
+      );
+    }
+  });
+
   it("resolves bands from manual inputs with the custom sensor", () => {
     const { expression, bands } = buildSpectralIndexExpression({
       index: "ndvi",
@@ -304,6 +361,91 @@ describe("spectral index client compute", () => {
         .bands[0];
       assert.deepEqual(Array.from(after), Array.from(before), index);
     }
+  });
+
+  it("keeps a zero-fill pixel NoData when a reflectance conversion is set", () => {
+    const stack = zeroFillStack();
+    const ndvi = runRasterToolClient("spectral-index", stack, {
+      index: "ndvi",
+      sensor: "sentinel2",
+      scale: 0.0001,
+      offset: -0.1,
+    }).raster;
+    // Without the mask the fill converts to -0.1 in both bands, and NDVI comes
+    // out as 0 / -0.2: a valid 0 instead of NoData.
+    assert.equal(ndvi.nodata, TERRAIN_NODATA);
+    assert.equal(ndvi.bands[0][0], TERRAIN_NODATA);
+    assertClose(ndvi.bands[0][1], TRUE_NDVI);
+    for (const conversion of CONVERSIONS) {
+      for (const index of SPECTRAL_INDICES) {
+        const out = runRasterToolClient("spectral-index", stack, {
+          index: index.id,
+          sensor: "sentinel2",
+          ...conversion,
+        }).raster;
+        assert.equal(out.bands[0][0], TERRAIN_NODATA, `${index.id}, ${JSON.stringify(conversion)}`);
+      }
+    }
+  });
+
+  it("computes every pixel exactly as before at scale 1 and offset 0", () => {
+    const stack = zeroFillStack();
+    for (const index of SPECTRAL_INDICES) {
+      for (const identity of [
+        {},
+        { scale: 1, offset: 0 },
+        { scale: "", offset: "" },
+        { scale: 1, offset: -0 },
+      ]) {
+        const params = { index: index.id, sensor: "sentinel2", ...identity };
+        // The tool's computation before the mask existed.
+        const before = rasterCalc(stack, {
+          expression: buildSpectralIndexExpression(params).expression,
+        }).bands[0];
+        const after = runRasterToolClient("spectral-index", stack, params).raster.bands[0];
+        assert.deepEqual(
+          bytesOf(after),
+          bytesOf(before),
+          `${index.id}, ${JSON.stringify(identity)}`,
+        );
+      }
+    }
+    const defaultFill = (index: string) =>
+      runRasterToolClient("spectral-index", stack, { index, sensor: "sentinel2" }).raster
+        .bands[0][0];
+    // NDVI's fill is NoData because 0 / 0 is, and EVI's is still a valid 0
+    // (2.5 × 0 / 1): a default run masks nothing new.
+    assert.equal(defaultFill("ndvi"), TERRAIN_NODATA);
+    assert.equal(defaultFill("evi"), 0);
+  });
+
+  it("still computes a pixel that is 0 in only some bands", () => {
+    const stack = zeroFillStack();
+    for (const conversion of CONVERSIONS) {
+      for (const index of SPECTRAL_INDICES) {
+        const params = { index: index.id, sensor: "sentinel2", ...conversion };
+        const unmasked = rasterCalc(stack, {
+          expression: buildSpectralIndexExpression(params).expression,
+        }).bands[0];
+        const out = runRasterToolClient("spectral-index", stack, params).raster.bands[0];
+        // Only the fill pixel changes.
+        assert.deepEqual(
+          bytesOf(out.subarray(1)),
+          bytesOf(unmasked.subarray(1)),
+          `${index.id}, ${JSON.stringify(conversion)}`,
+        );
+      }
+    }
+    // A DN of 0 in one band is a reflectance of -0.1 at baseline 04.00: red at
+    // pixel 2, NIR at pixel 3.
+    const ndvi = runRasterToolClient("spectral-index", stack, {
+      index: "ndvi",
+      sensor: "sentinel2",
+      scale: 0.0001,
+      offset: -0.1,
+    }).raster.bands[0];
+    assertClose(ndvi[2], (0.4 + 0.1) / (0.4 - 0.1));
+    assertClose(ndvi[3], (-0.1 - 0.05) / (-0.1 + 0.05));
   });
 
   it("errors when the index needs a band the raster lacks", () => {
