@@ -247,30 +247,7 @@ export class MapControllerBase {
     }));
   }
 
-  protected getBeforeStyleLayerId(layers: GeoLibreLayer[], layerIndex: number): string | undefined {
-    if (!this.map) return undefined;
-
-    const styleLayerIds =
-      this.map.getLayersOrder?.() ?? (this.map.getStyle().layers ?? []).map(({ id }) => id);
-    for (const layer of layers.slice(layerIndex + 1)) {
-      const candidateIds = new Set(this.getCandidateStyleLayers(layer).map(({ id }) => id));
-      // A logical layer can render through several MapLibre style layers. KML
-      // icon points, for example, use a symbol companion plus a fallback
-      // circle for features without icons. Anchor beneath whichever companion
-      // is currently lowest in the real style order so the inserted layer
-      // cannot split that logical layer in two.
-      const bottommostId = styleLayerIds.find((id) => candidateIds.has(id));
-      if (bottommostId) return bottommostId;
-    }
-
-    if (layerIndex >= 0) {
-      return this.getExternalBeforeStyleLayerId(layers[layerIndex]);
-    }
-
-    return undefined;
-  }
-
-  private getExternalBeforeStyleLayerId(layer: GeoLibreLayer | undefined): string | undefined {
+  protected getExternalBeforeStyleLayerId(layer: GeoLibreLayer | undefined): string | undefined {
     if (!this.map || !layer?.beforeId) return undefined;
     if (this.getCandidateStyleLayers(layer).some(({ id }) => id === layer.beforeId)) {
       return undefined;

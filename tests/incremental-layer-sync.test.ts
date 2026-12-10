@@ -25,6 +25,8 @@ function makeFakeMap() {
     getPaintProperty: 0,
     setPaintProperty: 0,
     addLayer: 0,
+    getLayersOrder: 0,
+    getStyle: 0,
   };
 
   const place = (id: string, beforeId?: string) => {
@@ -87,12 +89,18 @@ function makeFakeMap() {
       if (spec) Object.assign(spec, { minzoom, maxzoom });
     },
     getZoom: () => 5,
-    getStyle: () => ({
-      version: 8,
-      layers: order.map((id) => ({ ...layers.get(id), id })),
-      sources: Object.fromEntries(sources),
-    }),
-    getLayersOrder: () => [...order],
+    getStyle: () => {
+      counts.getStyle += 1;
+      return {
+        version: 8,
+        layers: order.map((id) => ({ ...layers.get(id), id })),
+        sources: Object.fromEntries(sources),
+      };
+    },
+    getLayersOrder: () => {
+      counts.getLayersOrder += 1;
+      return [...order];
+    },
     hasImage: () => false,
     on: (ev: string, fn: () => void) => {
       let set = listeners.get(ev);
@@ -148,6 +156,15 @@ function pointLayer(id: string, opacity = 1): GeoLibreLayer {
       ],
     },
   };
+}
+
+class CountingMapController extends MapController {
+  candidateStyleLayerReads = 0;
+
+  protected override getCandidateStyleLayers(layer: GeoLibreLayer) {
+    this.candidateStyleLayerReads += 1;
+    return super.getCandidateStyleLayers(layer);
+  }
 }
 
 describe("incremental MapLibre layer sync", () => {
@@ -251,6 +268,94 @@ describe("incremental MapLibre layer sync", () => {
     assert.deepEqual(order, ["layer-b-circle", "external-x", "layer-a-circle"]);
     controller.syncLayers([a, bBelowX]);
     assert.deepEqual(order, ["layer-a-circle", "layer-b-circle", "external-x"]);
+  });
+
+  it("keeps sync ordering work linear in the number of logical layers", () => {
+    const { map, counts } = makeFakeMap();
+    const controller = new CountingMapController();
+    (controller as unknown as { map: unknown; styleReady: boolean }).map = map;
+    (controller as unknown as { map: unknown; styleReady: boolean }).styleReady = true;
+    const layers = Array.from(
+      { length: 24 },
+      (_, index) =>
+        ({
+          ...pointLayer(`layer-${index}`),
+          metadata: {
+            controlOwnsPaint: true,
+            customLayerType: "custom",
+            externalNativeLayer: true,
+            nativeLayerIds: [`pending-${index}`],
+          },
+        }) satisfies GeoLibreLayer,
+    );
+
+    controller.syncLayers(layers);
+    controller.candidateStyleLayerReads = 0;
+    counts.getLayersOrder = 0;
+    counts.getStyle = 0;
+    controller.syncLayers(layers);
+
+    assert.ok(
+      controller.candidateStyleLayerReads <= layers.length * 5,
+      `candidate style-layer reads must stay linear, got ${controller.candidateStyleLayerReads}`,
+    );
+    assert.ok(
+      counts.getLayersOrder <= layers.length + 1,
+      `live order reads must stay linear, got ${counts.getLayersOrder}`,
+    );
+    assert.ok(counts.getStyle <= 3, `style reads must stay constant, got ${counts.getStyle}`);
+  });
+
+  it("preserves anchors across companions, pending and out-of-band native layers", () => {
+    const { map, order } = makeFakeMap();
+    const controller = new MapController();
+    (controller as unknown as { map: unknown; styleReady: boolean }).map = map;
+    (controller as unknown as { map: unknown; styleReady: boolean }).styleReady = true;
+
+    map.addLayer({ id: "external-anchor", type: "background" });
+    // A vector control may materialize these companions after the first store
+    // sync and append them out of band, as in #1404. Put the marker below the
+    // circle so the anchor must follow the live order rather than metadata order.
+    map.addLayer({ id: "layer-kml-marker", type: "symbol" });
+    map.addLayer({ id: "kml-circle", type: "circle" });
+    const kml = {
+      ...pointLayer("kml"),
+      metadata: {
+        controlOwnsPaint: true,
+        externalNativeLayer: true,
+        nativeLayerIds: ["kml-circle", "layer-kml-marker"],
+        sourceKind: "maplibre-gl-vector",
+      },
+    } satisfies GeoLibreLayer;
+    const pending = {
+      ...pointLayer("pending"),
+      metadata: {
+        controlOwnsPaint: true,
+        customLayerType: "custom",
+        externalNativeLayer: true,
+        nativeLayerIds: ["pending-fill"],
+      },
+    } satisfies GeoLibreLayer;
+    const top = { ...pointLayer("top"), beforeId: "external-anchor" };
+
+    const stack = [pointLayer("bottom"), kml, pending, top];
+    controller.syncLayers(stack);
+
+    const expectedOrder = [
+      "layer-bottom-circle",
+      "kml-circle",
+      "layer-kml-marker",
+      "layer-top-circle",
+      "external-anchor",
+    ];
+    assert.deepEqual(order, expectedOrder);
+
+    // Mapbox GL has no getLayersOrder(). Its getStyle().layers fallback must
+    // observe and repair the same out-of-band native-layer movement.
+    Object.assign(map, { getLayersOrder: undefined });
+    map.moveLayer("kml-circle");
+    controller.syncLayers(stack);
+    assert.deepEqual(order, expectedOrder);
   });
 
   it("WeakMap-caches heatmapWeightMax and supports GeoArrowBatch inputs", () => {
