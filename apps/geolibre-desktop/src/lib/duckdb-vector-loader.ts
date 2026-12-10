@@ -376,11 +376,6 @@ function isParquetExtension(extension: string): boolean {
   return extension === "parquet" || extension === "geoparquet";
 }
 
-/**
- * Register a vector file (and any siblings) as DuckDB file buffers, repairing
- * GeoPackages that lack `gpkg_ogr_contents` first so `ST_Read` does not crash on
- * the single-threaded WASM build. See `gpkg-ogr-contents.ts` and issue #258.
- */
 // Monotonic suffix so concurrent loads/probes of same-named files register
 // distinct DuckDB VFS entries and never drop another call's active buffer.
 let vectorVfsSeq = 0;
@@ -397,6 +392,11 @@ function scopeVectorFileForVfs(file: DuckDbVectorFile): DuckDbVectorFile {
   };
 }
 
+/**
+ * Register a vector file (and any siblings) as DuckDB file buffers, repairing
+ * GeoPackages that lack `gpkg_ogr_contents` first so `ST_Read` does not crash on
+ * the single-threaded WASM build. See `gpkg-ogr-contents.ts` and issue #258.
+ */
 async function registerVectorFileBuffers(
   db: duckdb.AsyncDuckDB,
   file: DuckDbVectorFile,

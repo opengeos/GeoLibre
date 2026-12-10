@@ -15,6 +15,7 @@ import type { FeatureCollection } from "geojson";
 import { z } from "zod";
 import { projectedGeoJsonCrs } from "../crs-utils";
 import { consoleDeps, runConsoleCode } from "../pyodide/pyodide-console";
+import { rewriteCloudUrls } from "../sql-cloud-urls";
 import { cleanStatement, maskSqlLiterals, runSqlQuery } from "../sql-workspace";
 import { createXyzTileUrlTemplate } from "../xyz-url";
 import { findNamedTileBasemap, NAMED_TILE_BASEMAPS } from "./basemaps";
@@ -403,19 +404,23 @@ function assertLiteralReaderArguments(sql: string): void {
 /**
  * Static SQL pre-flight check for AI-generated statements: rejects non-literal
  * DuckDB reader source expressions (such as string concatenation) and refuses
- * private, loopback, metadata, or non-HTTP(S) URLs. Redirect targets and DNS
- * resolution to private IPs remain enforced at the network/transport layer
- * rather than by static SQL string inspection.
+ * private, loopback, metadata, or non-HTTP(S) URLs (including after expanding
+ * `s3://`, `gs://`, and `az://` cloud shorthands). This is a static check only:
+ * HTTP redirects and DNS names that resolve to private addresses are not
+ * checked here.
  */
 export function assertPublicSqlRemoteUrls(sql: string): void {
   assertLiteralReaderArguments(sql);
-  for (const match of sql.matchAll(SQL_URL_RE)) {
-    const raw = match[1].replace(/[;,]+$/, "");
-    // Cloud shorthand schemes resolved by resolveCloudUrls (s3://, gs://, az://)
-    // are rewritten to HTTPS and re-validated via validateRemoteUrl inside
-    // registerRemoteSources; reject file:// and validate other schemes immediately.
-    if (/^(?:s3|gs|az):\/\//i.test(raw)) continue;
-    assertPublicHttpUrl(raw);
+  const rewritten = rewriteCloudUrls(sql);
+  for (const candidateSql of [sql, rewritten]) {
+    for (const match of candidateSql.matchAll(SQL_URL_RE)) {
+      const raw = match[1].replace(/[;,]+$/, "");
+      if (candidateSql === sql && /^(?:s3|gs|az):\/\//i.test(raw)) {
+        // Re-validated below after rewriteCloudUrls expands it to HTTPS.
+        continue;
+      }
+      assertPublicHttpUrl(raw);
+    }
   }
 }
 

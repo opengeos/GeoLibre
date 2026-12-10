@@ -316,14 +316,17 @@ function redactSingleUrlCredentials(value: string): string {
  * `{z}/{x}/{y}`.
  */
 export function redactUrlCredentials(value: string): string {
-  if (
-    value.includes("://") &&
-    (/[\s"'<>]/.test(value) || !/^[a-z][a-z0-9+.-]*:\/\//i.test(value))
-  ) {
-    return value.replace(EMBEDDED_URL_RE, (match) => {
-      const [candidate, trailing] = splitUnbalancedTrailingParens(match);
-      return redactSingleUrlCredentials(candidate) + trailing;
-    });
+  const firstScheme = value.indexOf("://");
+  if (firstScheme !== -1) {
+    const hasMultipleUrls = value.indexOf("://", firstScheme + 3) !== -1;
+    const isStandaloneUrl =
+      /^[a-z][a-z0-9+.-]*:\/\//i.test(value) && !/[\s<>]/.test(value) && !hasMultipleUrls;
+    if (!isStandaloneUrl) {
+      return value.replace(EMBEDDED_URL_RE, (match) => {
+        const [candidate, trailing] = splitUnbalancedTrailingParens(match);
+        return redactSingleUrlCredentials(candidate) + trailing;
+      });
+    }
   }
   return redactSingleUrlCredentials(value);
 }

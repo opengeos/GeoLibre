@@ -163,12 +163,16 @@ export function applyLayerVirtualFields(
       } catch {
         errorCount += 1;
       }
-      Object.defineProperty(feature.properties, name, {
-        value,
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
+      if (name === "__proto__") {
+        Object.defineProperty(feature.properties, name, {
+          value,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
+      } else {
+        feature.properties[name] = value;
+      }
     }
     return {
       ...clearBookkeeping(field),

@@ -284,12 +284,16 @@ export function visiblePopupProperties(
 ): Record<string, unknown> {
   const visible: Record<string, unknown> = {};
   for (const key of visiblePopupFields(properties, fieldVisibility)) {
-    Object.defineProperty(visible, key, {
-      value: properties[key],
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    });
+    if (key === "__proto__") {
+      Object.defineProperty(visible, key, {
+        value: properties[key],
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    } else {
+      visible[key] = properties[key];
+    }
   }
   return visible;
 }

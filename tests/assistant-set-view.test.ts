@@ -177,6 +177,13 @@ describe("set_view tool", () => {
         assertPublicSqlRemoteUrls("SELECT * FROM read_parquet('hf://datasets/foo/bar.parquet')"),
       /http/i,
     );
+    assert.throws(
+      () => assertPublicSqlRemoteUrls("SELECT * FROM 's3://127.0.0.1?/x'"),
+      /private\/loopback/i,
+    );
+    assert.doesNotThrow(() =>
+      assertPublicSqlRemoteUrls("SELECT * FROM read_parquet('s3://public-bucket/data.parquet')"),
+    );
     assert.doesNotThrow(() =>
       assertPublicSqlRemoteUrls("SELECT * FROM read_parquet('https://example.com/data.parquet')"),
     );

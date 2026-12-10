@@ -587,7 +587,7 @@ describe("registry-declared publishable plugin settings", () => {
           pitch: 0,
         },
       ],
-    } as GeoLibreProject["storymap"];
+    } as unknown as GeoLibreProject["storymap"];
     project.models = [
       {
         id: "m1",
@@ -616,5 +616,6 @@ describe("registry-declared publishable plugin settings", () => {
       redactUrlCredentials("(https://h.example/a(1).png?token=SECRET)"),
       "(https://h.example/a(1).png)",
     );
+    assert.equal(redactUrlCredentials("https://h.example/x?token='SECRET'"), "https://h.example/x");
   });
 });
