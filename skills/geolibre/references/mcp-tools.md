@@ -595,12 +595,14 @@ the user's approval before a destructive one. Each tool is one of four kinds:
 - **Add** tools add something and leave the rest alone, so the same call again
   adds a second copy: the `add_*_layer` tools, `duplicate_layer`,
   `add_legend`, and the `live_add_*` and `live_run_*` tools.
-- **Update** tools set values in place, so the same call again changes nothing
-  more: `set_view`, `set_basemap`, `style_layer`, and the `live_set_*` tools.
+- **Update** tools set or reset display settings in place, so the same call
+  again changes nothing more: `set_view`, `set_basemap`, `style_layer`,
+  `live_set_view`, `live_set_style`, and `live_set_visibility`.
 - **Destructive** tools can delete something, replace stored content,
   overwrite a file, or run plugin code: the `remove_*` tools,
   `live_remove_layer`, `set_plugin_state`, `set_app_parameters`, every tool
-  that takes `overwrite=True`, and `live_call_plugin_tool`.
+  that takes `overwrite=True`, `live_set_plugin_active`, and
+  `live_call_plugin_tool`.
 
 When an add call times out or its reply is lost, check `describe_project()` or
 `live_list_layers()` before running it again. A removal finds its target by

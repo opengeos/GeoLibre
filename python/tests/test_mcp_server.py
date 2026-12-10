@@ -301,13 +301,20 @@ def test_tool_names_agree_with_their_hints(server):
         ("live_set_style", False, False, True, False),
         # Given by index, the same call moves whichever chapter is there next.
         ("move_story_chapter", False, False, False, False),
+        # Given a layer name while renaming, a repeat can match another layer case-insensitively.
+        ("update_layer", False, False, False, False),
         ("remove_layer", False, True, False, False),
         ("live_remove_layer", False, True, False, False),
         # overwrite=True replaces an existing project.
         ("create_project", False, True, False, False),
         # clear=True wipes a plugin's saved state, such as point cloud labels.
         ("set_plugin_state", False, True, False, False),
-        # A plugin's tool can do anything: the protocol's cautious defaults.
+        # Whitebox catalog fallback and remote raster inputs reach the network.
+        ("live_list_whitebox_tools", True, False, True, True),
+        ("live_run_whitebox_tool", False, False, False, True),
+        ("live_run_model_builder", False, False, False, True),
+        # Plugin activation and plugin tools run plugin code: the protocol's cautious defaults.
+        ("live_set_plugin_active", False, True, False, True),
         ("live_call_plugin_tool", False, True, False, True),
     ],
 )

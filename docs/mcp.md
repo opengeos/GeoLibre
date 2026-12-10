@@ -531,13 +531,15 @@ its name:
 | --- | --- | --- | --- | --- |
 | Read | yes | no | yes | Changes nothing: `describe_project`, the `list_*` and `get_*` tools, `validate_project`, `show_map`, and the `live_*` tools that read the open map. |
 | Add | no | no | no | Adds something and leaves the rest alone: a layer, legend, colorbar, chapter, bookmark, group, or widget, or a `live_run_*` tool's result layers. The same call again adds another. |
-| Update | no | no | yes | Sets how existing things look or behave (camera, basemap, renderer, style, labels, popups, filters, layout, visibility, order) to the values given. Nothing is deleted, and the same call again changes nothing more. |
+| Update | no | no | yes | Sets or resets display and layout settings (camera, basemap, renderer, style, labels, popups, filters, print layout, visibility, order) to the values given. User data and stored content are not deleted, and the same call again changes nothing more. |
 | Destructive | no | yes | no | Can delete something, replace stored content wholesale, overwrite a file, or run code the server cannot vouch for. |
 
 The idempotent column errs on the side of "no". Several destructive tools take
 a name, a title, or an index, so the same call again can remove the next match.
-`move_story_chapter` is an update that is not marked idempotent for the same
-reason: given an index, the same call moves whichever chapter is there next.
+`move_story_chapter` and `update_layer` are updates that are not marked
+idempotent for the same reason: given an index, `move_story_chapter` moves
+whichever chapter is there next, and given a layer name while renaming,
+`update_layer` can match another layer case-insensitively on repeat.
 
 ### Destructive tools
 
@@ -555,9 +557,11 @@ reason: given an index, the same call moves whichever chapter is there next.
   `render_project_image`, `write_labeled_point_cloud`, and `live_to_image`.
   Each replaces an existing file only when called with `overwrite=true`, but a
   hint describes the tool, not one call.
-- **It runs plugin code:** `live_call_plugin_tool`. A plugin's tool can do
-  anything, so it keeps the protocol's cautious defaults: destructive, not
-  idempotent, and open-world.
+- **They run plugin code:** `live_set_plugin_active` and
+  `live_call_plugin_tool`. Turning a plugin on runs its `activate` code with a
+  scoped app that can remove layers, and a plugin's tool can do anything, so
+  both keep the protocol's cautious defaults: destructive, not idempotent, and
+  open-world.
 
 ### Tools that reach the network
 
@@ -569,6 +573,10 @@ A tool is open-world only when a call reaches the network while it runs:
   `fetch_map_resource`.
 - **The desktop loads a URL the call passes:** `live_add_tile_layer`,
   `live_add_cog`, `live_add_raster`, and `live_set_basemap`.
+- **Whitebox and Model Builder runs can fetch the catalog or remote inputs:**
+  `live_list_whitebox_tools`, `live_run_whitebox_tool`, and
+  `live_run_model_builder` (catalog loading falls back to an upstream URL on a
+  cold cache, and Whitebox runs fetch bytes for remote raster or LiDAR layers).
 - **Plugin code runs:** `live_set_plugin_active` and `live_call_plugin_tool`.
 
 The other tools that take a URL only store it in the project. The app loads it
@@ -578,8 +586,9 @@ when the project opens, which is not part of the call.
 
 The `live_*` tools are classified by what they do to the map on screen, the
 same way the file tools are classified by what they do to the project. A
-`live_set_*` call or a camera move changes a setting in place, `live_add_*` and
-`live_run_*` add layers, and `live_remove_layer` is destructive. The app's undo
+`live_set_*` call (other than `live_set_plugin_active`, which runs plugin code)
+or a camera move changes a setting in place, `live_add_*` and `live_run_*` add
+layers, and `live_remove_layer` is destructive. The app's undo
 history can usually bring a removed layer back, but an MCP client has no undo
 tool, and a layer that was never saved has nowhere else to come back from.
 

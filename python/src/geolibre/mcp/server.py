@@ -175,9 +175,10 @@ def _reports_its_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
 #: - ``read`` changes nothing.
 #: - ``add`` writes something new (a layer, a legend, a chapter) and leaves what
 #:   is there alone. The same call again adds another.
-#: - ``update`` sets how existing things look or behave (camera, basemap, style,
-#:   labels, popups, filters, layout, visibility, order) to the values given.
-#:   Nothing the user made is deleted, and the same call again changes nothing.
+#: - ``update`` sets or resets display and layout settings (camera, basemap,
+#:   style, labels, popups, filters, print layout, visibility, order) to the
+#:   values given. User data and stored content are not deleted, and the same
+#:   call again changes nothing.
 #: - ``destructive`` can delete something the user made (a layer, chapter,
 #:   bookmark, group, widget, model or parameter), replace or clear stored
 #:   content wholesale (a plugin's saved state, layer metadata, point cloud
@@ -1400,7 +1401,8 @@ def build_server(workspace: Workspace) -> MCPServer:
 
     # -- editing layers -------------------------------------------------------
 
-    @tool(kind="update")
+    # By name, renaming can match another layer case-insensitively on repeat.
+    @tool(kind="update", idempotent=False)
     def update_layer(
         path: str,
         layer: str,

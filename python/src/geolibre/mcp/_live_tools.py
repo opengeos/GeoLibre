@@ -36,7 +36,8 @@ def register_live_tools(
     #
     # Their kinds describe what a call does to the map on screen, the same way
     # the file tools' kinds describe the project: a live_set_* changes a
-    # setting in place (update), a live_add_* or live_run_* adds layers, and
+    # setting in place (update), except live_set_plugin_active which runs
+    # plugin code (destructive); a live_add_* or live_run_* adds layers; and
     # live_remove_layer is destructive. The app's undo history can usually
     # bring a removed layer back, but an MCP client has no undo, and a layer
     # that was never saved has nowhere else to come back from.
@@ -117,8 +118,9 @@ def register_live_tools(
         """
         return live.require().call("listPlugins")
 
-    # Turning a plugin on runs its code, which may reach the network.
-    @tool(kind="update", open_world=True)
+    # Turning a plugin on runs its activate code with a scoped app that can
+    # remove user layers or reach the network.
+    @tool(kind="destructive", open_world=True)
     def live_set_plugin_active(plugin_id: str, active: bool) -> bool:
         """Turn an installed plugin on or off, as the Plugins menu does.
 
@@ -978,7 +980,8 @@ def register_live_tools(
             raise ValueError(f"GeoLibre returned an unexpected run result: {value!r}")
         return value
 
-    @tool(kind="read")
+    # Cold-cache catalog loading falls back to fetching the upstream snapshot URL.
+    @tool(kind="read", open_world=True)
     def live_list_whitebox_tools(query: str | None = None) -> list[dict[str, Any]]:
         """List the bundled Whitebox/WASM tools the open GeoLibre Desktop can run.
 
@@ -1006,8 +1009,9 @@ def register_live_tools(
             ]
         return value
 
-    # Outputs are added as new layers.
-    @tool(kind="add")
+    # Outputs are added as new layers; catalog fallback and remote raster/LiDAR
+    # inputs can reach the network.
+    @tool(kind="add", open_world=True)
     def live_run_whitebox_tool(
         tool_id: str,
         parameters: dict[str, Any] | None = None,
@@ -1038,8 +1042,9 @@ def register_live_tools(
             raise ValueError(f"GeoLibre returned an unexpected Whitebox run result: {value!r}")
         return value
 
-    # Outputs are added as new layers.
-    @tool(kind="add")
+    # Outputs are added as new layers; catalog fallback and Whitebox nodes with
+    # remote raster/LiDAR inputs can reach the network.
+    @tool(kind="add", open_world=True)
     def live_run_model_builder(
         graph: dict[str, Any], timeout_seconds: float | None = None
     ) -> dict[str, Any]:
