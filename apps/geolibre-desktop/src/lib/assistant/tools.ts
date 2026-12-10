@@ -29,11 +29,7 @@ import {
   type CatalogMatch,
   type CatalogTool,
 } from "./catalog-select";
-import {
-  describeLayers,
-  SQL_GEOMETRY_SOURCE_METADATA_KEY,
-  summarizeLayers,
-} from "./layer-summary";
+import { describeLayers, SQL_GEOMETRY_SOURCE_METADATA_KEY, summarizeLayers } from "./layer-summary";
 import type { AssistantPluginHost } from "./plugin-activation";
 import { buildSymbologyStyle } from "./symbology";
 import { readRuntimeEnv } from "./provider";
@@ -43,10 +39,7 @@ import { typesafeFetch } from "./typesafe-fetch";
 import { searchWhiteboxTools } from "../whitebox-tool-search";
 import { captureMapViewWithDiagnostics } from "./map-vision-qa";
 import { webSearch } from "./web-search";
-import {
-  generateWorkflowNotebook,
-  inspectLayerSanity,
-} from "./workflow-verifier";
+import { generateWorkflowNotebook, inspectLayerSanity } from "./workflow-verifier";
 
 /** Dependencies the assistant tools need beyond the global store. */
 export interface AssistantToolDeps {
@@ -101,32 +94,23 @@ async function loadModelToolDescriptors(): Promise<ModelToolDescriptor[]> {
       mergeWasmToolManifests,
     },
     { buildModelToolCatalog },
-  ] = await Promise.all([
-    import("@geolibre/processing"),
-    import("../model-tool-catalog"),
-  ]);
+  ] = await Promise.all([import("@geolibre/processing"), import("../model-tool-catalog")]);
   const [catalogResult, wasmResult] = await Promise.allSettled([
     fetchRemoteWhiteboxCatalogSnapshot(),
     listWasmToolManifests(),
   ]);
   if (catalogResult.status === "rejected") {
-    console.warn(
-      "[GeoLibre] Assistant could not load the Whitebox catalog:",
-      catalogResult.reason
-    );
+    console.warn("[GeoLibre] Assistant could not load the Whitebox catalog:", catalogResult.reason);
   }
   if (wasmResult.status === "rejected") {
-    console.warn(
-      "[GeoLibre] Assistant could not enumerate WASM manifests:",
-      wasmResult.reason
-    );
+    console.warn("[GeoLibre] Assistant could not enumerate WASM manifests:", wasmResult.reason);
   }
   return buildModelToolCatalog(
     VECTOR_TOOLS,
     mergeWasmToolManifests(
       catalogResult.status === "fulfilled" ? catalogResult.value : [],
-      wasmResult.status === "fulfilled" ? wasmResult.value : []
-    )
+      wasmResult.status === "fulfilled" ? wasmResult.value : [],
+    ),
   );
 }
 
@@ -172,7 +156,7 @@ const MAX_WHITEBOX_MATCHES = 25;
 async function rankWhiteboxSearch(
   query: string,
   tools: readonly CatalogTool[],
-  keywordMatches: readonly CatalogTool[]
+  keywordMatches: readonly CatalogTool[],
 ): Promise<CatalogMatch[] | null> {
   const endpoint = resolveSystemOneEndpoint(readRuntimeEnv());
   if (!endpoint) return null;
@@ -187,10 +171,7 @@ async function rankWhiteboxSearch(
   } catch (error) {
     // `selectCatalogTools` resolves rather than throws for every failure it
     // knows about; this covers the transport import, which does not.
-    console.warn(
-      "[GeoLibre] Assistant catalog selection was unavailable:",
-      error
-    );
+    console.warn("[GeoLibre] Assistant catalog selection was unavailable:", error);
     return null;
   }
 }
@@ -302,7 +283,7 @@ function tokenizeAssistantSql(sql: string): AssistantSqlToken[] {
  */
 function isCteColumnListDeclaration(
   tokens: readonly AssistantSqlToken[],
-  openParenIdx: number
+  openParenIdx: number,
 ): boolean {
   let depth = 1;
   let closeIdx = -1;
@@ -322,8 +303,7 @@ function isCteColumnListDeclaration(
   if (closeIdx === -1) return false;
   let nextIdx = closeIdx + 1;
   const asTok = tokens[nextIdx];
-  if (!asTok || asTok.kind !== "word" || asTok.value.toLowerCase() !== "as")
-    return false;
+  if (!asTok || asTok.kind !== "word" || asTok.value.toLowerCase() !== "as") return false;
   nextIdx += 1;
   // Optional `NOT MATERIALIZED` or `MATERIALIZED` modifier before CTE body `(`.
   const maybeNot = tokens[nextIdx];
@@ -331,16 +311,11 @@ function isCteColumnListDeclaration(
     nextIdx += 1;
   }
   const maybeMat = tokens[nextIdx];
-  if (
-    maybeMat?.kind === "word" &&
-    maybeMat.value.toLowerCase() === "materialized"
-  ) {
+  if (maybeMat?.kind === "word" && maybeMat.value.toLowerCase() === "materialized") {
     nextIdx += 1;
   }
   const bodyOpen = tokens[nextIdx];
-  return Boolean(
-    bodyOpen && bodyOpen.kind === "punct" && bodyOpen.value === "("
-  );
+  return Boolean(bodyOpen && bodyOpen.kind === "punct" && bodyOpen.value === "(");
 }
 
 function assertLiteralReaderArguments(sql: string): void {
@@ -373,11 +348,7 @@ function assertLiteralReaderArguments(sql: string): void {
           bracketDepth += 1;
         } else if (inner.value === "]") {
           bracketDepth -= 1;
-        } else if (
-          inner.value === "," &&
-          parenDepth === 0 &&
-          bracketDepth === 0
-        ) {
+        } else if (inner.value === "," && parenDepth === 0 && bracketDepth === 0) {
           closed = true;
           break;
         }
@@ -387,15 +358,14 @@ function assertLiteralReaderArguments(sql: string): void {
 
     if (!closed || argTokens.length === 0) {
       throw new Error(
-        "DuckDB reader functions in assistant SQL require plain string literal arguments."
+        "DuckDB reader functions in assistant SQL require plain string literal arguments.",
       );
     }
 
     // Accept either a single plain string literal or a bracketed list of plain
     // string literals so computed expressions like `'http' || '://127.0.0.1'`
     // cannot assemble a private URL past the static URL check.
-    const isSingleLiteral =
-      argTokens.length === 1 && argTokens[0].kind === "string";
+    const isSingleLiteral = argTokens.length === 1 && argTokens[0].kind === "string";
     let isLiteralArray = false;
     if (
       !isSingleLiteral &&
@@ -409,11 +379,7 @@ function assertLiteralReaderArguments(sql: string): void {
       for (let k = 1; k < argTokens.length - 1; k += 1) {
         const expectedString = (k - 1) % 2 === 0;
         const t = argTokens[k];
-        if (
-          expectedString
-            ? t.kind !== "string"
-            : !(t.kind === "punct" && t.value === ",")
-        ) {
+        if (expectedString ? t.kind !== "string" : !(t.kind === "punct" && t.value === ",")) {
           isLiteralArray = false;
           break;
         }
@@ -426,7 +392,7 @@ function assertLiteralReaderArguments(sql: string): void {
 
     if (!isSingleLiteral && !isLiteralArray) {
       throw new Error(
-        `DuckDB reader ${fnName}() in assistant SQL requires a plain string literal source path.`
+        `DuckDB reader ${fnName}() in assistant SQL requires a plain string literal source path.`,
       );
     }
   }
@@ -460,10 +426,7 @@ export function assertPublicSqlRemoteUrls(sql: string): void {
  * over-large (or Content-Length–less) response can't buffer unbounded into
  * memory before the size check.
  */
-async function readTextCapped(
-  response: Response,
-  maxBytes: number
-): Promise<string> {
+async function readTextCapped(response: Response, maxBytes: number): Promise<string> {
   if (!response.body) {
     const text = await response.text();
     if (text.length > maxBytes) throw new Error("Response too large.");
@@ -484,9 +447,7 @@ async function readTextCapped(
       chunks.push(value);
     }
   }
-  return new TextDecoder().decode(
-    chunks.length === 1 ? chunks[0] : concatBytes(chunks, total)
-  );
+  return new TextDecoder().decode(chunks.length === 1 ? chunks[0] : concatBytes(chunks, total));
 }
 
 /** Concatenate byte chunks into one buffer. */
@@ -511,9 +472,7 @@ function resolveLayer(reference: string): GeoLibreLayer | null {
   // Only fall back to a substring match for references long enough to be
   // meaningful, so a 1–2 char string can't match an arbitrary layer.
   if (target.length < 3) return null;
-  return (
-    layers.find((layer) => layer.name.toLowerCase().includes(target)) ?? null
-  );
+  return layers.find((layer) => layer.name.toLowerCase().includes(target)) ?? null;
 }
 
 /** Resolve a basemap name/id/url to a style URL via the known presets. */
@@ -525,9 +484,7 @@ function resolveBasemap(reference: string): string | null {
     return target.startsWith("https://") ? reference.trim() : null;
   }
   const preset = OPENFREEMAP_BASEMAPS.find(
-    (basemap) =>
-      basemap.id.toLowerCase() === target ||
-      basemap.name.toLowerCase() === target
+    (basemap) => basemap.id.toLowerCase() === target || basemap.name.toLowerCase() === target,
   );
   return preset?.styleUrl ?? null;
 }
@@ -563,20 +520,15 @@ export interface SetViewInput {
  * @param input The fields to change.
  * @returns The camera to apply.
  */
-export function resolveSetView(
-  current: MapViewState,
-  input: SetViewInput
-): MapViewState {
+export function resolveSetView(current: MapViewState, input: SetViewInput): MapViewState {
   const next: MapViewState = { ...current };
   if (input.center !== undefined) {
     const [lng, lat] = input.center;
     next.center = [lng, lat];
   }
-  if (input.zoom !== undefined)
-    next.zoom = Math.min(24, Math.max(0, input.zoom));
+  if (input.zoom !== undefined) next.zoom = Math.min(24, Math.max(0, input.zoom));
   if (input.bearing !== undefined) next.bearing = input.bearing;
-  if (input.pitch !== undefined)
-    next.pitch = Math.min(85, Math.max(0, input.pitch));
+  if (input.pitch !== undefined) next.pitch = Math.min(85, Math.max(0, input.pitch));
   if (input.center !== undefined || input.zoom !== undefined) delete next.bbox;
   return next;
 }
@@ -585,9 +537,7 @@ export function resolveSetView(
 function sameCamera(a: MapViewState, b: MapViewState): boolean {
   const close = (x: number, y: number) => Math.abs(x - y) < 1e-9;
   // Bearings are angles: 360 and 0 face the same way.
-  const turn = Math.abs(
-    ((((a.bearing - b.bearing + 180) % 360) + 360) % 360) - 180
-  );
+  const turn = Math.abs(((((a.bearing - b.bearing + 180) % 360) + 360) % 360) - 180);
   return (
     close(a.center[0], b.center[0]) &&
     close(a.center[1], b.center[1]) &&
@@ -638,7 +588,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
    */
   const approveCodeExecution = (
     toolName: "run_python" | "run_maplibre_js",
-    code: string
+    code: string,
   ): Promise<boolean> =>
     deps.confirmCodeExecution
       ? deps.confirmCodeExecution({ tool: toolName, code })
@@ -675,7 +625,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       ({ createScriptingHandlers }) =>
         createScriptingHandlers({
           getController: deps.getMapController,
-        }) as unknown as ScriptingHandlers
+        }) as unknown as ScriptingHandlers,
     );
     return scriptingPromise;
   };
@@ -693,15 +643,11 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
     description:
       "Run a single read-only DuckDB Spatial SQL statement against the loaded layers (use the SQL table names from list_layers) and/or remote files. Returns column names, the row count, and a small preview. Set add_as_layer to add a geometry result to the map. A geometry result that reads no layer, table or file comes back with geometrySource 'literal' and a warning: its geometry was typed into the SQL, so never present it as data.",
     inputSchema: z.object({
-      sql: z
-        .string()
-        .describe("A single SELECT statement (no trailing semicolon needed)."),
+      sql: z.string().describe("A single SELECT statement (no trailing semicolon needed)."),
       add_as_layer: z
         .boolean()
         .optional()
-        .describe(
-          "When the result has geometry, add it to the map as a new layer."
-        ),
+        .describe("When the result has geometry, add it to the map as a new layer."),
       layer_name: z
         .string()
         .optional()
@@ -720,18 +666,15 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       // rather than queried. Still allowed, since "drop a point at Bangkok" is a
       // fair request, but flagged so neither the model nor a later tool call
       // mistakes the result for real data (issue #2582).
-      const literalGeometry =
-        Boolean(result.geojson) && result.dataSources?.length === 0;
+      const literalGeometry = Boolean(result.geojson) && result.dataSources?.length === 0;
       let addedLayerId: string | null = null;
       if (input.add_as_layer && result.geojson) {
         addedLayerId = store().addGeoJsonLayer(
           input.layer_name?.trim() || "SQL result",
-          result.geojson
+          result.geojson,
         );
         if (literalGeometry) {
-          const layer = store().layers.find(
-            (entry) => entry.id === addedLayerId
-          );
+          const layer = store().layers.find((entry) => entry.id === addedLayerId);
           store().updateLayer(addedLayerId, {
             metadata: {
               ...layer?.metadata,
@@ -744,9 +687,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
         columns: result.columns,
         rowCount: result.rowCount,
         hasGeometry: Boolean(result.geojson),
-        ...(result.geojson && result.dataSources
-          ? { dataSources: result.dataSources }
-          : {}),
+        ...(result.geojson && result.dataSources ? { dataSources: result.dataSources } : {}),
         ...(literalGeometry
           ? {
               geometrySource: "literal",
@@ -762,8 +703,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
 
   const addLayerFromUrl = tool({
     name: "add_layer_from_url",
-    description:
-      "Fetch a public GeoJSON URL and add it to the map as a new vector layer.",
+    description: "Fetch a public GeoJSON URL and add it to the map as a new vector layer.",
     inputSchema: z.object({
       url: z.string().describe("A public URL returning GeoJSON."),
       name: z.string().optional().describe("Optional layer name."),
@@ -776,9 +716,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       try {
         const response = await fetch(input.url, { signal: controller.signal });
         if (!response.ok) {
-          throw new Error(
-            `Fetch failed: ${response.status} ${response.statusText}`
-          );
+          throw new Error(`Fetch failed: ${response.status} ${response.statusText}`);
         }
         // Check the advertised length first (cheap), then stream the body with
         // a hard byte cap — Content-Length is optional and bypassable.
@@ -786,9 +724,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
         if (length && Number(length) > MAX_BYTES) {
           throw new Error(`Response too large (${length} bytes).`);
         }
-        const parsed = asFeatureCollection(
-          JSON.parse(await readTextCapped(response, MAX_BYTES))
-        );
+        const parsed = asFeatureCollection(JSON.parse(await readTextCapped(response, MAX_BYTES)));
         // A projected GeoJSON declares a non-WGS84 CRS via a legacy top-level
         // `crs` member; reproject to WGS84 so MapLibre receives lon/lat. The
         // DuckDB loader is pulled in only when such a member is present.
@@ -799,9 +735,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
             ).reprojectFeatureCollectionToWgs84(parsed, sourceCrs)
           : parsed;
         const name =
-          input.name?.trim() ||
-          input.url.split("/").pop()?.split("?")[0] ||
-          "Remote layer";
+          input.name?.trim() || input.url.split("/").pop()?.split("?")[0] || "Remote layer";
         const id = store().addGeoJsonLayer(name, geojson, input.url);
         return json({
           addedLayerId: id,
@@ -845,8 +779,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
 
   const setLayerOpacity = tool({
     name: "set_layer_opacity",
-    description:
-      "Set a layer's opacity (0 transparent to 1 opaque) by name or id.",
+    description: "Set a layer's opacity (0 transparent to 1 opaque) by name or id.",
     inputSchema: z.object({
       layer: z.string().describe("Layer name or id."),
       opacity: z.number().min(0).max(1),
@@ -862,25 +795,23 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
   const addTileLayer = tool({
     name: "add_tile_layer",
     description: `Add an XYZ raster tile basemap/layer to the map. Use a known name (${NAMED_TILE_BASEMAPS.map(
-      (basemap) => basemap.id
+      (basemap) => basemap.id,
     ).join(
-      ", "
+      ", ",
     )}) or a custom XYZ url template containing {z}/{x}/{y}. The layer is placed underneath existing layers so it acts as a basemap.`,
     inputSchema: z.object({
       basemap: z
         .string()
         .optional()
         .describe(
-          `Known basemap name, one of: ${NAMED_TILE_BASEMAPS.map(
-            (basemap) => basemap.id
-          ).join(", ")}.`
+          `Known basemap name, one of: ${NAMED_TILE_BASEMAPS.map((basemap) => basemap.id).join(
+            ", ",
+          )}.`,
         ),
       url: z
         .string()
         .optional()
-        .describe(
-          "Custom XYZ tile URL template with {z}, {x}, {y} placeholders."
-        ),
+        .describe("Custom XYZ tile URL template with {z}, {x}, {y} placeholders."),
       name: z.string().optional(),
       attribution: z.string().optional(),
     }),
@@ -896,18 +827,14 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
           attribution = attribution || found.attribution;
         } else if (!url) {
           throw new Error(
-            `Unknown basemap "${
-              input.basemap
-            }". Known: ${NAMED_TILE_BASEMAPS.map((basemap) => basemap.id).join(
-              ", "
-            )} — or pass a url.`
+            `Unknown basemap "${input.basemap}". Known: ${NAMED_TILE_BASEMAPS.map(
+              (basemap) => basemap.id,
+            ).join(", ")} — or pass a url.`,
           );
         }
       }
       if (!url) {
-        throw new Error(
-          "Provide a known basemap name or an XYZ url template with {z}/{x}/{y}."
-        );
+        throw new Error("Provide a known basemap name or an XYZ url template with {z}/{x}/{y}.");
       }
       assertPublicHttpUrl(url);
       const tileUrl = createXyzTileUrlTemplate(url);
@@ -950,9 +877,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       try {
         const response = await webSearch(input.query, undefined, signal);
         if (signal?.aborted) {
-          throw (
-            signal.reason ?? new DOMException("Search cancelled", "AbortError")
-          );
+          throw signal.reason ?? new DOMException("Search cancelled", "AbortError");
         }
         return json({
           provider: response.provider,
@@ -976,7 +901,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
   const setBasemap = tool({
     name: "set_basemap",
     description: `Switch the basemap. Accepts a known name (${OPENFREEMAP_BASEMAPS.map(
-      (basemap) => basemap.id
+      (basemap) => basemap.id,
     ).join(", ")}) or a full style URL.`,
     inputSchema: z.object({
       basemap: z.string().describe("A basemap name/id or a style URL."),
@@ -1005,12 +930,9 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
           .optional()
           .describe("Bounding box [west, south, east, north] in WGS84."),
       })
-      .refine(
-        (value) => value.layer !== undefined || value.bbox !== undefined,
-        {
-          message: "Provide either a layer or a bbox.",
-        }
-      ),
+      .refine((value) => value.layer !== undefined || value.bbox !== undefined, {
+        message: "Provide either a layer or a bbox.",
+      }),
     callback: (input) => {
       const controller = deps.getMapController();
       if (!controller) throw new Error("The map is not ready yet.");
@@ -1040,27 +962,19 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
           .array(z.number())
           .length(2)
           .refine(([lng, lat]) => Math.abs(lng) <= 180 && Math.abs(lat) <= 90, {
-            message:
-              "center must be [longitude, latitude] within [-180, 180] and [-90, 90].",
+            message: "center must be [longitude, latitude] within [-180, 180] and [-90, 90].",
           })
           .optional()
-          .describe(
-            "[longitude, latitude] in WGS84. Note the order: longitude first."
-          ),
+          .describe("[longitude, latitude] in WGS84. Note the order: longitude first."),
         zoom: z
           .number()
           .optional()
-          .describe(
-            "Zoom level, 0 (whole world) to 24 (building); about 10 is a city."
-          ),
+          .describe("Zoom level, 0 (whole world) to 24 (building); about 10 is a city."),
         bearing: z
           .number()
           .optional()
           .describe("Rotation in degrees clockwise from north; 0 is north-up."),
-        pitch: z
-          .number()
-          .optional()
-          .describe("Tilt in degrees, 0 (straight down) to 85."),
+        pitch: z.number().optional().describe("Tilt in degrees, 0 (straight down) to 85."),
       })
       .refine(
         (value) =>
@@ -1068,7 +982,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
           value.zoom !== undefined ||
           value.bearing !== undefined ||
           value.pitch !== undefined,
-        { message: "Provide at least one of center, zoom, bearing, or pitch." }
+        { message: "Provide at least one of center, zoom, bearing, or pitch." },
       ),
     callback: async (input) => {
       const controller = deps.getMapController();
@@ -1082,7 +996,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       // report that instead of letting the model claim a move that did not happen.
       if (!sameCamera(target, previous) && sameCamera(view, previous)) {
         throw new Error(
-          "The map did not move. It may be mid-drag, or the requested view is outside the limits set in Map preferences. Try again or pick another view."
+          "The map did not move. It may be mid-drag, or the requested view is outside the limits set in Map preferences. Try again or pick another view.",
         );
       }
       return json({
@@ -1123,11 +1037,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
     description:
       "Fallback for tasks with no dedicated tool (e.g. globe projection, terrain, sky, custom paint/layout properties, controls, markers). Runs a small JavaScript snippet against the live map. The snippet is a function body with `map` (the MapLibre GL JS map) and `maplibregl` (the MapLibre GL JS module, e.g. `maplibregl.TerrainControl`, `maplibregl.Marker`) in scope, and may `return` a JSON-serializable value. Example — switch to globe: `map.setProjection({ type: 'globe' })`. Prefer dedicated tools when one exists; changes made here bypass the store and are NOT undoable. map.setStyle() and map.remove() are blocked: use set_basemap to change the basemap and remove_layer to remove a layer.",
     inputSchema: z.object({
-      code: z
-        .string()
-        .describe(
-          "JavaScript function body; `map` and `maplibregl` are in scope."
-        ),
+      code: z.string().describe("JavaScript function body; `map` and `maplibregl` are in scope."),
     }),
     callback: async (input) => {
       if (!(await approveCodeExecution("run_maplibre_js", input.code))) {
@@ -1140,7 +1050,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       if (!map) throw new Error("The map is not ready yet.");
       const run = new Function("map", "maplibregl", input.code) as (
         map: unknown,
-        maplibregl: unknown
+        maplibregl: unknown,
       ) => unknown;
       // Whole-map mutations (setStyle, remove) are blocked: they bypass the
       // store, so the Layers panel and undo would stop matching the map.
@@ -1165,20 +1075,14 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       layer: z.string().describe("Layer name or id."),
       property: z.string().describe("Attribute field to style by."),
       mode: z.enum(["graduated", "categorized"]),
-      color_ramp: z
-        .string()
-        .optional()
-        .describe("Color ramp id (e.g. reds, viridis)."),
-      class_count: z
-        .number()
-        .optional()
-        .describe("Number of classes for graduated mode."),
+      color_ramp: z.string().optional().describe("Color ramp id (e.g. reds, viridis)."),
+      class_count: z.number().optional().describe("Number of classes for graduated mode."),
       scheme: z.enum(["equal-interval", "quantile"]).optional(),
       breaks: z
         .array(z.number())
         .optional()
         .describe(
-          "Explicit class lower bounds for graduated mode, e.g. [0, 25, 37, 50, 90]. Overrides class_count and scheme. Each value opens a class that runs up to the next one; the last class is open-ended above. At least two distinct values are required; past 12 the map still paints every break but the Style panel's class count reads 12."
+          "Explicit class lower bounds for graduated mode, e.g. [0, 25, 37, 50, 90]. Overrides class_count and scheme. Each value opens a class that runs up to the next one; the last class is open-ended above. At least two distinct values are required; past 12 the map still paints every break but the Style panel's class count reads 12.",
         ),
     }),
     callback: (input) => {
@@ -1213,8 +1117,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
     description:
       "List the available client-side processing algorithms (vector geometry/overlay tools like buffer, clip, dissolve, intersection, difference, union, spatial-join, summarize-within; spatial-statistics tools; and the discrete-global-grid tools dggs-grid and dggs-bin, which build H3, S2, A5, DGGRID and DGGAL grids through their dggsType parameter, plus dggs-compact, which compacts or expands an existing cell layer for H3, S2, A5 and DGGAL but not DGGRID — there is no separate h3-grid id) with their id, name, group, and typed parameters. Call this before run_algorithm. These are vector-only — for raster work (hydrology, terrain, LiDAR, image processing) use list_whitebox_tools and run_whitebox_tool instead.",
     inputSchema: z.object({}),
-    callback: async () =>
-      json({ algorithms: (await getScripting()).listAlgorithms() }),
+    callback: async () => json({ algorithms: (await getScripting()).listAlgorithms() }),
   });
 
   const runAlgorithm = tool({
@@ -1222,15 +1125,11 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
     description:
       "Run a processing algorithm by id (from list_algorithms) and add its result as a new layer. `params` is an object keyed by parameter id; a 'layer' parameter takes a layer id (from list_layers). Build a pipeline by running one algorithm, then passing its returned result layer id into the next. Returns the run log and the new layer id(s).",
     inputSchema: z.object({
-      id: z
-        .string()
-        .describe("Algorithm id, e.g. 'buffer', 'clip', 'dissolve'."),
+      id: z.string().describe("Algorithm id, e.g. 'buffer', 'clip', 'dissolve'."),
       params: z
         .record(z.string(), z.unknown())
         .optional()
-        .describe(
-          "Parameter values keyed by parameter id; layer params take a layer id."
-        ),
+        .describe("Parameter values keyed by parameter id; layer params take a layer id."),
     }),
     callback: async (input) => {
       const result = await (
@@ -1255,7 +1154,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
         .string()
         .optional()
         .describe(
-          "What you are looking for: a description of the operation ('separate bare earth returns from vegetation in a point cloud') or a keyword ('slope')."
+          "What you are looking for: a description of the operation ('separate bare earth returns from vegetation in a point cloud') or a keyword ('slope').",
         ),
     }),
     callback: async (input) => {
@@ -1270,12 +1169,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
           summary: item.description,
         }));
         const selected = await rankWhiteboxSearch(query, tools, keywordMatches);
-        const merged = mergeCatalogMatches(
-          selected,
-          keywordMatches,
-          tools,
-          MAX_WHITEBOX_MATCHES
-        );
+        const merged = mergeCatalogMatches(selected, keywordMatches, tools, MAX_WHITEBOX_MATCHES);
         return json({ search: query, selected: selected !== null, ...merged });
       }
       // ~1000 tools with full parameter lists is far too much to serialize, so
@@ -1299,15 +1193,11 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
     description:
       "Run a Whitebox tool by id (from list_whitebox_tools) in the browser via WASM and add its results as new layers. `params` is keyed by the tool's exact parameter names; a raster/vector input parameter takes a layer id (from list_layers). Chain steps by feeding one run's returned result layer id into the next. Returns the run log and the new layer id(s).",
     inputSchema: z.object({
-      id: z
-        .string()
-        .describe("Whitebox tool id, e.g. 'fill_depressions', 'slope'."),
+      id: z.string().describe("Whitebox tool id, e.g. 'fill_depressions', 'slope'."),
       params: z
         .record(z.string(), z.unknown())
         .optional()
-        .describe(
-          "Parameter values keyed by parameter name; input parameters take a layer id."
-        ),
+        .describe("Parameter values keyed by parameter name; input parameters take a layer id."),
     }),
     callback: async (input) => {
       const result = await (
@@ -1328,9 +1218,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       search: z
         .string()
         .optional()
-        .describe(
-          "Filter by tool name, id or group, e.g. 'stream' or 'hydrology'."
-        ),
+        .describe("Filter by tool name, id or group, e.g. 'stream' or 'hydrology'."),
     }),
     callback: async (input) => {
       const [catalog, { searchModelTools }] = await Promise.all([
@@ -1346,9 +1234,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
           // Enough for the model to pick from without flooding the context; a
           // narrower search is the way to see the rest.
           truncated: matches.length > MAX_MODEL_ALGORITHM_MATCHES,
-          algorithms: matches
-            .slice(0, MAX_MODEL_ALGORITHM_MATCHES)
-            .map(modelAlgorithmDetail),
+          algorithms: matches.slice(0, MAX_MODEL_ALGORITHM_MATCHES).map(modelAlgorithmDetail),
         });
       }
       // Unfiltered, the Whitebox half is far too large to serialize, so it is
@@ -1360,9 +1246,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
         groups.set(descriptor.group, (groups.get(descriptor.group) ?? 0) + 1);
       }
       return json({
-        algorithms: catalog
-          .filter((d) => d.provider === "vector")
-          .map(modelAlgorithmDetail),
+        algorithms: catalog.filter((d) => d.provider === "vector").map(modelAlgorithmDetail),
         rasterGroups: [...groups]
           .sort((a, b) => a[0].localeCompare(b[0]))
           .map(([group, tools]) => ({ group, tools })),
@@ -1380,36 +1264,32 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       inputs: z.array(
         z.object({
           key: z.string(),
-          layer: z
-            .string()
-            .describe("Layer id (from list_layers), or the layer's name."),
-        })
+          layer: z.string().describe("Layer id (from list_layers), or the layer's name."),
+        }),
       ),
       steps: z.array(
         z.object({
           key: z.string(),
           algorithm: z
             .string()
-            .describe(
-              "Algorithm id from list_model_algorithms, e.g. 'vector:buffer'."
-            ),
+            .describe("Algorithm id from list_model_algorithms, e.g. 'vector:buffer'."),
           parameters: z.record(z.string(), z.unknown()).optional(),
           inputs: z
             .record(z.string(), z.string())
             .describe(
-              "Maps an input-port id to an earlier input or step key. A step whose tool has several outputs must name the port too, as 'stepKey.portId'."
+              "Maps an input-port id to an earlier input or step key. A step whose tool has several outputs must name the port too, as 'stepKey.portId'.",
             ),
-        })
+        }),
       ),
       outputs: z.array(
         z.object({
           source: z
             .string()
             .describe(
-              "The step key whose result to add to the map, or 'stepKey.portId' when the tool has several outputs."
+              "The step key whose result to add to the map, or 'stepKey.portId' when the tool has several outputs.",
             ),
           name: z.string(),
-        })
+        }),
       ),
     }),
     callback: async (input) => {
@@ -1444,15 +1324,13 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
 
   /** Planetary Computer search filters shared by the STAC tools. */
   const stacSearchFields = {
-    collection: z
-      .string()
-      .describe("STAC collection id, e.g. 'sentinel-2-l2a'."),
+    collection: z.string().describe("STAC collection id, e.g. 'sentinel-2-l2a'."),
     bbox: z
       .array(z.number())
       .length(4)
       .optional()
       .describe(
-        "[west, south, east, north]. A search defaults to the current view; a mosaic is not limited to the view and uses a bbox only as the layer's extent."
+        "[west, south, east, north]. A search defaults to the current view; a mosaic is not limited to the view and uses a bbox only as the layer's extent.",
       ),
     datetime: z
       .string()
@@ -1463,9 +1341,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       .min(0)
       .max(100)
       .optional()
-      .describe(
-        "Keep only scenes at or below this cloud cover percentage (optical collections)."
-      ),
+      .describe("Keep only scenes at or below this cloud cover percentage (optical collections)."),
   };
 
   const searchStac = tool({
@@ -1484,15 +1360,11 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       // The plugin's search client sends a GET /search: the Planetary Computer
       // API has rejected the CORS preflight a JSON POST needs, which made this
       // tool fail with "Failed to fetch" in the browser and the desktop webview.
-      const { searchPlanetaryComputerItems } = await import(
-        "@geolibre/plugins"
-      );
+      const { searchPlanetaryComputerItems } = await import("@geolibre/plugins");
       const items = await searchPlanetaryComputerItems({
         collection: input.collection,
         bbox:
-          (input.bbox as [number, number, number, number] | undefined) ??
-          viewBbox() ??
-          undefined,
+          (input.bbox as [number, number, number, number] | undefined) ?? viewBbox() ?? undefined,
         datetime: input.datetime,
         maxCloudCover: input.maxCloudCover,
         limit: input.limit ?? 10,
@@ -1519,19 +1391,12 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       itemId: z
         .string()
         .optional()
-        .describe(
-          "A specific item id; otherwise the latest over the view is used."
-        ),
+        .describe("A specific item id; otherwise the latest over the view is used."),
       mosaic: z
         .boolean()
         .optional()
-        .describe(
-          "Composite all matching items into one layer instead of adding one item."
-        ),
-      preset: z
-        .string()
-        .optional()
-        .describe("Render preset name, e.g. 'ndvi'."),
+        .describe("Composite all matching items into one layer instead of adding one item."),
+      preset: z.string().optional().describe("Render preset name, e.g. 'ndvi'."),
       name: z.string().optional(),
     }),
     callback: async (input) => {
@@ -1540,9 +1405,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       const appApi = deps.getAppApi?.();
       if (!appApi) throw new Error("The map is not ready yet.");
       const bbox =
-        (input.bbox as [number, number, number, number] | undefined) ??
-        viewBbox() ??
-        undefined;
+        (input.bbox as [number, number, number, number] | undefined) ?? viewBbox() ?? undefined;
       const style = { presetName: input.preset, name: input.name };
 
       if (input.mosaic && input.itemId) {
@@ -1565,9 +1428,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
 
       let item;
       if (!input.itemId) {
-        const { searchPlanetaryComputerItems } = await import(
-          "@geolibre/plugins"
-        );
+        const { searchPlanetaryComputerItems } = await import("@geolibre/plugins");
         const items = await searchPlanetaryComputerItems({
           collection: input.collection,
           bbox,
@@ -1576,9 +1437,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
           limit: 1,
         });
         if (!items.length) {
-          throw new Error(
-            `No ${input.collection} items found for the given area/time.`
-          );
+          throw new Error(`No ${input.collection} items found for the given area/time.`);
         }
         item = items[0];
       }
@@ -1613,7 +1472,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
         .boolean()
         .optional()
         .describe(
-          "Include a base64 PNG data URL in addition to structured QA diagnostics (default false to keep context compact)."
+          "Include a base64 PNG data URL in addition to structured QA diagnostics (default false to keep context compact).",
         ),
     }),
     callback: async (input) => {
@@ -1640,14 +1499,10 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
         .min(0)
         .max(1)
         .optional()
-        .describe(
-          "Null-rate fraction above which fields are flagged (default 0.5)."
-        ),
+        .describe("Null-rate fraction above which fields are flagged (default 0.5)."),
     }),
     callback: async (input) => {
-      const layer = useAppStore
-        .getState()
-        .layers.find((l) => l.id === input.layerId);
+      const layer = useAppStore.getState().layers.find((l) => l.id === input.layerId);
       if (!layer) throw new Error(`Layer "${input.layerId}" was not found.`);
       const report = inspectLayerSanity(layer, {
         nullThreshold: input.nullThreshold,
@@ -1675,8 +1530,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
         } else if (Array.isArray(val)) {
           for (const item of val) collectRefs(item);
         } else if (val && typeof val === "object") {
-          for (const v of Object.values(val as Record<string, unknown>))
-            collectRefs(v);
+          for (const v of Object.values(val as Record<string, unknown>)) collectRefs(v);
         }
       };
       for (const step of model.steps) {

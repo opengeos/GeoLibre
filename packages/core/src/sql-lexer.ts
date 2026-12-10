@@ -40,9 +40,7 @@ function isPrecededByIdentifierChar(sql: string, pos: number): boolean {
   const prevCode = sql.charCodeAt(pos - 1);
   // Handle UTF-16 surrogate pairs so astral Unicode letters are checked as one code point.
   const prevChar =
-    prevCode >= 0xdc00 && prevCode <= 0xdfff && pos >= 2
-      ? sql.slice(pos - 2, pos)
-      : sql[pos - 1];
+    prevCode >= 0xdc00 && prevCode <= 0xdfff && pos >= 2 ? sql.slice(pos - 2, pos) : sql[pos - 1];
   return IDENTIFIER_PREFIX_CHAR_RE.test(prevChar);
 }
 
@@ -76,9 +74,7 @@ export function lexSql(sql: string): SqlSpan[] {
     // Single-quoted string literal ('...' with '' escapes, plus PostgreSQL/DuckDB
     // E'...' escape strings where backslash escapes the following character).
     const isEscapeString =
-      (ch === "E" || ch === "e") &&
-      next === "'" &&
-      !isPrecededByIdentifierChar(sql, i);
+      (ch === "E" || ch === "e") && next === "'" && !isPrecededByIdentifierChar(sql, i);
     if (ch === "'" || isEscapeString) {
       flushCode(i);
       const start = i;
@@ -213,8 +209,7 @@ export function lexSql(sql: string): SqlSpan[] {
 export function unquoteSqlSpan(span: SqlSpan): string {
   const { kind, text } = span;
   if (kind === "single-quoted") {
-    const isEscape =
-      (text.startsWith("E'") || text.startsWith("e'")) && text.length >= 2;
+    const isEscape = (text.startsWith("E'") || text.startsWith("e'")) && text.length >= 2;
     const prefixLen = isEscape ? 2 : 1;
     const inner =
       text.endsWith("'") && text.length >= prefixLen + 1
@@ -242,10 +237,7 @@ export function unquoteSqlSpan(span: SqlSpan): string {
     return out;
   }
   if (kind === "double-quoted") {
-    const inner =
-      text.endsWith('"') && text.length >= 2
-        ? text.slice(1, -1)
-        : text.slice(1);
+    const inner = text.endsWith('"') && text.length >= 2 ? text.slice(1, -1) : text.slice(1);
     return inner.replaceAll('""', '"');
   }
   if (kind === "dollar-quoted") {

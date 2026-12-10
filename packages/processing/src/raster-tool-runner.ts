@@ -31,8 +31,7 @@ export interface RasterToolBackgroundOptions {
   stripRows?: number;
 }
 
-const aborted = () =>
-  new DOMException("The raster tool run was cancelled.", "AbortError");
+const aborted = () => new DOMException("The raster tool run was cancelled.", "AbortError");
 
 function spawnWorker(): Worker {
   return new Worker(new URL("./raster-tool.worker.ts", import.meta.url), {
@@ -51,23 +50,16 @@ async function runInline(
   toolId: string,
   inputs: ClientToolInputs,
   parameters: Record<string, unknown>,
-  options: RasterToolBackgroundOptions
+  options: RasterToolBackgroundOptions,
 ): Promise<ClientToolResult> {
   if (!inputs.raster && inputs.primaryBytes) {
-    const hasSecondaries = Boolean(
-      inputs.rasters && Object.keys(inputs.rasters).length > 0
-    );
+    const hasSecondaries = Boolean(inputs.rasters && Object.keys(inputs.rasters).length > 0);
     if (supportsStripStreamedRaster(toolId, hasSecondaries)) {
-      const result = await runRasterToolStripStreamed(
-        toolId,
-        inputs.primaryBytes,
-        parameters,
-        {
-          onProgress: options.onProgress,
-          signal: options.signal,
-          stripRows: options.stripRows,
-        }
-      );
+      const result = await runRasterToolStripStreamed(toolId, inputs.primaryBytes, parameters, {
+        onProgress: options.onProgress,
+        signal: options.signal,
+        stripRows: options.stripRows,
+      });
       if (options.signal?.aborted) throw aborted();
       return result;
     }
@@ -93,15 +85,9 @@ export function runRasterToolFromBytesInBackground(
   toolId: string,
   bytes: ArrayBuffer,
   parameters: Record<string, unknown>,
-  options: RasterToolBackgroundOptions &
-    Pick<StripStreamedRasterOptions, "stripRows"> = {}
+  options: RasterToolBackgroundOptions & Pick<StripStreamedRasterOptions, "stripRows"> = {},
 ): Promise<ClientToolResult> {
-  return runRasterToolInBackground(
-    toolId,
-    { primaryBytes: bytes },
-    parameters,
-    options
-  );
+  return runRasterToolInBackground(toolId, { primaryBytes: bytes }, parameters, options);
 }
 
 /**
@@ -128,12 +114,11 @@ export function runRasterToolInBackground(
   toolId: string,
   inputs: ClientToolInputs,
   parameters: Record<string, unknown>,
-  options: RasterToolBackgroundOptions = {}
+  options: RasterToolBackgroundOptions = {},
 ): Promise<ClientToolResult> {
   const { signal, onProgress } = options;
   if (signal?.aborted) return Promise.reject(aborted());
-  if (typeof Worker === "undefined")
-    return runInline(toolId, inputs, parameters, options);
+  if (typeof Worker === "undefined") return runInline(toolId, inputs, parameters, options);
   let worker: Worker;
   try {
     worker = spawnWorker();
@@ -158,44 +143,39 @@ export function runRasterToolInBackground(
         runInline(toolId, inputs, parameters, options).then(resolve, reject);
       });
     let posted = false;
-    worker.addEventListener(
-      "message",
-      (event: MessageEvent<RasterToolWorkerMessage>) => {
-        const data = event.data;
-        if (data.type === "ready") {
-          if (settled || posted) return;
-          posted = true;
-          // Omit primaryBytes when a decoded raster is already supplied so a
-          // redundant raw buffer is neither detached nor structured-cloned.
-          let workerInputs = inputs;
-          if (inputs.raster && inputs.primaryBytes) {
-            const { primaryBytes: _ignored, ...rest } = inputs;
-            workerInputs = rest;
-          }
-          const request: RasterToolWorkerRequest = {
-            toolId,
-            inputs: workerInputs,
-            parameters,
-            ...(options.stripRows !== undefined
-              ? { stripRows: options.stripRows }
-              : {}),
-          };
-          try {
-            worker.postMessage(request, requestTransferables(request));
-          } catch {
-            // Something in the inputs cannot be cloned; nothing was transferred.
-            fallBackInline();
-          }
-          return;
+    worker.addEventListener("message", (event: MessageEvent<RasterToolWorkerMessage>) => {
+      const data = event.data;
+      if (data.type === "ready") {
+        if (settled || posted) return;
+        posted = true;
+        // Omit primaryBytes when a decoded raster is already supplied so a
+        // redundant raw buffer is neither detached nor structured-cloned.
+        let workerInputs = inputs;
+        if (inputs.raster && inputs.primaryBytes) {
+          const { primaryBytes: _ignored, ...rest } = inputs;
+          workerInputs = rest;
         }
-        if (data.type === "progress") {
-          if (!settled) onProgress?.(data.progress);
-          return;
+        const request: RasterToolWorkerRequest = {
+          toolId,
+          inputs: workerInputs,
+          parameters,
+          ...(options.stripRows !== undefined ? { stripRows: options.stripRows } : {}),
+        };
+        try {
+          worker.postMessage(request, requestTransferables(request));
+        } catch {
+          // Something in the inputs cannot be cloned; nothing was transferred.
+          fallBackInline();
         }
-        if (data.type === "result") settle(() => resolve(data.result));
-        else settle(() => reject(workerError(data.name, data.message)));
+        return;
       }
-    );
+      if (data.type === "progress") {
+        if (!settled) onProgress?.(data.progress);
+        return;
+      }
+      if (data.type === "result") settle(() => resolve(data.result));
+      else settle(() => reject(workerError(data.name, data.message)));
+    });
     worker.addEventListener("error", (event) => {
       // Before `ready` the module never loaded (a CSP without worker-src, a
       // host that cannot serve the chunk): run on this thread, as before
@@ -205,16 +185,10 @@ export function runRasterToolInBackground(
         fallBackInline();
         return;
       }
-      settle(() =>
-        reject(new Error(event.message || "The raster tool worker failed."))
-      );
+      settle(() => reject(new Error(event.message || "The raster tool worker failed.")));
     });
     worker.addEventListener("messageerror", () =>
-      settle(() =>
-        reject(
-          new Error("The raster tool worker posted an unreadable message.")
-        )
-      )
+      settle(() => reject(new Error("The raster tool worker posted an unreadable message."))),
     );
   });
 }

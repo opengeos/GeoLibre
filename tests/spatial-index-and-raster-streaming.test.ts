@@ -110,14 +110,14 @@ describe("StaticRTree and UnitSphereKdTree", () => {
           .filter((e) => e.j !== i)
           .sort((a, b) => a.d - b.d || a.j - b.j)
           .slice(0, k)
-          .map((e) => e.j)
+          .map((e) => e.j),
       );
     const bruteDist = (km: number): number[][] =>
       coords.map((p, i) =>
         coords
           .map((q, j) => ({ j, d: geodesicDistance(p, q, ellipsoid) }))
           .filter((e) => e.j !== i && e.d <= km * 1000)
-          .map((e) => e.j)
+          .map((e) => e.j),
       );
     const bruteMnn = (): number => {
       let sum = 0;
@@ -137,10 +137,7 @@ describe("StaticRTree and UnitSphereKdTree", () => {
       assert.deepEqual(buildNeighbors(coords, "knn", k, 0), bruteKnn(k));
     }
     for (const km of [0, 50, 150, 500, 3000]) {
-      assert.deepEqual(
-        buildNeighbors(coords, "distance", 0, km),
-        bruteDist(km)
-      );
+      assert.deepEqual(buildNeighbors(coords, "distance", 0, km), bruteDist(km));
     }
     assert.equal(meanNearestNeighborDistance(coords), bruteMnn());
 
@@ -178,7 +175,7 @@ describe("strip-streamed browser raster processing", () => {
   function makeSyntheticMultiBandGeoTiff(
     width: number,
     height: number,
-    bandCount: number
+    bandCount: number,
   ): ArrayBuffer {
     const bands: Float32Array[] = [];
     for (let b = 0; b < bandCount; b += 1) {
@@ -189,8 +186,7 @@ describe("strip-streamed browser raster processing", () => {
           if (r === 5 && c === 4) {
             arr[r * width + c] = -9999;
           } else {
-            arr[r * width + c] =
-              (b + 1) * 100 + r * 3.5 + c * 1.25 + ((r * c) % 7);
+            arr[r * width + c] = (b + 1) * 100 + r * 3.5 + c * 1.25 + ((r * c) % 7);
           }
         }
       }
@@ -216,20 +212,17 @@ describe("strip-streamed browser raster processing", () => {
   function assertFloatArraysBitEqual(
     actual: Float32Array,
     expected: Float32Array,
-    label: string
+    label: string,
   ): void {
     assert.equal(actual.length, expected.length, `${label}: length mismatch`);
     for (let i = 0; i < actual.length; i += 1) {
       if (Number.isNaN(expected[i])) {
-        assert.ok(
-          Number.isNaN(actual[i]),
-          `${label}[${i}]: expected NaN, got ${actual[i]}`
-        );
+        assert.ok(Number.isNaN(actual[i]), `${label}[${i}]: expected NaN, got ${actual[i]}`);
       } else {
         assert.equal(
           actual[i],
           expected[i],
-          `${label}[${i}]: expected ${expected[i]}, got ${actual[i]}`
+          `${label}[${i}]: expected ${expected[i]}, got ${actual[i]}`,
         );
       }
     }
@@ -276,47 +269,30 @@ describe("strip-streamed browser raster processing", () => {
 
     for (const { toolId, params } of cases) {
       assert.equal(supportsStripStreamedRaster(toolId), true);
-      const fullRes = await runRasterToolClientAsync(
-        toolId,
-        { raster: fullRaster },
-        params
-      );
+      const fullRes = await runRasterToolClientAsync(toolId, { raster: fullRaster }, params);
       assert.equal(fullRes.kind, "raster");
 
       const progressSteps: number[] = [];
-      const streamedRes = await runRasterToolStripStreamed(
-        toolId,
-        tiffBytes,
-        params,
-        {
-          stripRows: 4,
-          onProgress: (p) => {
-            assert.equal(p.stage, "strips");
-            progressSteps.push(p.done);
-          },
-        }
-      );
+      const streamedRes = await runRasterToolStripStreamed(toolId, tiffBytes, params, {
+        stripRows: 4,
+        onProgress: (p) => {
+          assert.equal(p.stage, "strips");
+          progressSteps.push(p.done);
+        },
+      });
       assert.equal(streamedRes.kind, "raster");
-      assert.deepEqual(
-        progressSteps,
-        [4, 8, 12, 16, 17],
-        `${toolId}: strip progress`
-      );
-      assert.equal(
-        streamedRes.raster.nodata,
-        fullRes.raster.nodata,
-        `${toolId}: nodata`
-      );
+      assert.deepEqual(progressSteps, [4, 8, 12, 16, 17], `${toolId}: strip progress`);
+      assert.equal(streamedRes.raster.nodata, fullRes.raster.nodata, `${toolId}: nodata`);
       assert.equal(
         streamedRes.raster.bands.length,
         fullRes.raster.bands.length,
-        `${toolId}: band count`
+        `${toolId}: band count`,
       );
       for (let b = 0; b < fullRes.raster.bands.length; b += 1) {
         assertFloatArraysBitEqual(
           streamedRes.raster.bands[b],
           fullRes.raster.bands[b],
-          `${toolId}[band ${b}]`
+          `${toolId}[band ${b}]`,
         );
       }
     }
@@ -333,43 +309,31 @@ describe("strip-streamed browser raster processing", () => {
           assert.equal(p.stage, "strips");
           bgSteps.push(p.done);
         },
-      }
+      },
     );
-    assert.deepEqual(
-      bgSteps,
-      [5, 10, 15, 17],
-      "background inline strip progress"
-    );
+    assert.deepEqual(bgSteps, [5, 10, 15, 17], "background inline strip progress");
     assert.equal(bgRes.kind, "raster");
     const directRes = await runRasterToolClientAsync(
       "spectral-index",
       { raster: fullRaster },
-      { index: "ndvi", sensor: "custom", red: 4, nir: 5 }
+      { index: "ndvi", sensor: "custom", red: 4, nir: 5 },
     );
     assert.equal(directRes.kind, "raster");
-    assertFloatArraysBitEqual(
-      bgRes.raster.bands[0],
-      directRes.raster.bands[0],
-      "bg-streamed"
-    );
+    assertFloatArraysBitEqual(bgRes.raster.bands[0], directRes.raster.bands[0], "bg-streamed");
 
     // Non-finite stripRows falls back cleanly instead of hanging.
     const nanStripRes = await runRasterToolStripStreamed(
       "hillshade",
       tiffBytes,
       {},
-      { stripRows: Number.NaN }
+      { stripRows: Number.NaN },
     );
-    const fullHillshade = await runRasterToolClientAsync(
-      "hillshade",
-      { raster: fullRaster },
-      {}
-    );
+    const fullHillshade = await runRasterToolClientAsync("hillshade", { raster: fullRaster }, {});
     assert.equal(fullHillshade.kind, "raster");
     assertFloatArraysBitEqual(
       nanStripRes.raster.bands[0],
       fullHillshade.raster.bands[0],
-      "nan-stripRows"
+      "nan-stripRows",
     );
 
     // Mutating parameters inside onProgress does not alter mid-run strips.
@@ -378,22 +342,17 @@ describe("strip-streamed browser raster processing", () => {
       altitude: 45,
       z_factor: 1,
     };
-    const snapshotted = await runRasterToolStripStreamed(
-      "hillshade",
-      tiffBytes,
-      mutableParams,
-      {
-        stripRows: 4,
-        onProgress: () => {
-          mutableParams.azimuth = 90;
-          mutableParams.z_factor = 10;
-        },
-      }
-    );
+    const snapshotted = await runRasterToolStripStreamed("hillshade", tiffBytes, mutableParams, {
+      stripRows: 4,
+      onProgress: () => {
+        mutableParams.azimuth = 90;
+        mutableParams.z_factor = 10;
+      },
+    });
     assertFloatArraysBitEqual(
       snapshotted.raster.bands[0],
       fullHillshade.raster.bands[0],
-      "parameter-snapshot"
+      "parameter-snapshot",
     );
   });
 
@@ -411,9 +370,9 @@ describe("strip-streamed browser raster processing", () => {
           onProgress: (p) => {
             if (p.done >= 4) controller.abort();
           },
-        }
+        },
       ),
-      (err: Error) => err.name === "AbortError"
+      (err: Error) => err.name === "AbortError",
     );
 
     // Aborting inside the final strip's onProgress still rejects before encoding the output.
@@ -429,9 +388,9 @@ describe("strip-streamed browser raster processing", () => {
           onProgress: (p) => {
             if (p.done === p.total) finalController.abort();
           },
-        }
+        },
       ),
-      (err: Error) => err.name === "AbortError"
+      (err: Error) => err.name === "AbortError",
     );
   });
 });

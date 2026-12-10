@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type {
-  GeoLibreAppAPI,
-  GeoLibreExternalPluginManifest,
-} from "@geolibre/plugins";
+import type { GeoLibreAppAPI, GeoLibreExternalPluginManifest } from "@geolibre/plugins";
 import { PluginManager } from "../packages/plugins/src/plugin-manager";
 import {
   isExternalPluginManifest,
@@ -115,48 +112,30 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     assert.equal(resolvePluginRuntimeMode(validManifest), "iframe");
 
     // Reject unknown capabilities, wildcard hosts, and invalid maxUiNodes
-    assert.equal(
-      isPluginPermissionManifest({ capabilities: ["rootAccess"] }),
-      false
-    );
+    assert.equal(isPluginPermissionManifest({ capabilities: ["rootAccess"] }), false);
     assert.equal(
       isPluginPermissionManifest({
         capabilities: ["network"],
         allowedHosts: ["*.example.com"],
       }),
-      false
+      false,
     );
-    assert.equal(
-      isPluginPermissionManifest({ capabilities: ["ui"], maxUiNodes: 0 }),
-      false
-    );
-    assert.equal(
-      isExternalPluginManifest({ ...validManifest, runtime: "eval" }),
-      false
-    );
+    assert.equal(isPluginPermissionManifest({ capabilities: ["ui"], maxUiNodes: 0 }), false);
+    assert.equal(isExternalPluginManifest({ ...validManifest, runtime: "eval" }), false);
     // Contradictory host runtime + declared permissions is rejected
-    assert.equal(
-      isExternalPluginManifest({ ...validManifest, runtime: "host" }),
-      false
-    );
+    assert.equal(isExternalPluginManifest({ ...validManifest, runtime: "host" }), false);
     assert.throws(
       () =>
         resolvePluginRuntimeMode({
           runtime: "host",
           permissions: { capabilities: ["ui"] },
         }),
-      /cannot declare "permissions"/
+      /cannot declare "permissions"/,
     );
     // Manifest with permissions but omitted runtime defaults to iframe CSP isolation
-    assert.equal(
-      resolvePluginRuntimeMode({ permissions: { capabilities: ["ui"] } }),
-      "iframe"
-    );
+    assert.equal(resolvePluginRuntimeMode({ permissions: { capabilities: ["ui"] } }), "iframe");
     // Untrusted policy forces iframe CSP isolation even on legacy manifests
-    assert.equal(
-      resolvePluginRuntimeMode({}, { requireSandboxForUntrusted: true }),
-      "iframe"
-    );
+    assert.equal(resolvePluginRuntimeMode({}, { requireSandboxForUntrusted: true }), "iframe");
   });
 
   it("enforces capabilities and blocks non-HTTPS, private-IP, and non-allowlisted network hosts", () => {
@@ -167,15 +146,10 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
 
     assert.equal(enforcer.has("mapRead"), true);
     assert.equal(enforcer.has("mapWrite"), false);
-    assert.throws(
-      () => enforcer.assertCapability("mapWrite", "map.setView"),
-      /Permission denied/
-    );
+    assert.throws(() => enforcer.assertCapability("mapWrite", "map.setView"), /Permission denied/);
 
     // Allowed public HTTPS host succeeds
-    const ok = enforcer.assertNetworkUrlAllowed(
-      "https://api.open-meteo.com/v1/forecast"
-    );
+    const ok = enforcer.assertNetworkUrlAllowed("https://api.open-meteo.com/v1/forecast");
     assert.equal(ok.hostname, "api.open-meteo.com");
 
     // Public domains starting with "fd" (e.g. fdsn.org) must NOT be misclassified as IPv6 ULA
@@ -184,38 +158,30 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
       allowedHosts: ["fdsn.org"],
     });
     assert.equal(
-      fdsnEnforcer.assertNetworkUrlAllowed("https://fdsn.org/ws/event/1")
-        .hostname,
-      "fdsn.org"
+      fdsnEnforcer.assertNetworkUrlAllowed("https://fdsn.org/ws/event/1").hostname,
+      "fdsn.org",
     );
     assert.throws(
-      () =>
-        fdsnEnforcer.assertNetworkUrlAllowed("https://[fd12:3456::1]/secret"),
-      /private\/local host/
+      () => fdsnEnforcer.assertNetworkUrlAllowed("https://[fd12:3456::1]/secret"),
+      /private\/local host/,
     );
 
     // Non-HTTPS, localhost/SSRF, and non-allowlisted hosts are blocked
     assert.throws(
-      () =>
-        enforcer.assertNetworkUrlAllowed(
-          "http://api.open-meteo.com/v1/forecast"
-        ),
-      /only HTTPS/
+      () => enforcer.assertNetworkUrlAllowed("http://api.open-meteo.com/v1/forecast"),
+      /only HTTPS/,
     );
     assert.throws(
       () => enforcer.assertNetworkUrlAllowed("https://127.0.0.1/secret"),
-      /private\/local host/
+      /private\/local host/,
     );
     assert.throws(
-      () =>
-        enforcer.assertNetworkUrlAllowed(
-          "https://169.254.169.254/latest/meta-data"
-        ),
-      /private\/local host/
+      () => enforcer.assertNetworkUrlAllowed("https://169.254.169.254/latest/meta-data"),
+      /private\/local host/,
     );
     assert.throws(
       () => enforcer.assertNetworkUrlAllowed("https://evil.example.org/exfil"),
-      /allowedHosts/
+      /allowedHosts/,
     );
   });
 
@@ -246,35 +212,27 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
           kind: "html",
           content: "<script>alert(1)</script>",
         }),
-      /Unsupported declarative UI node kind/
+      /Unsupported declarative UI node kind/,
     );
     assert.throws(
       () =>
         validateDeclarativeUiTree(
           {
             kind: "stack",
-            children: [
-              { kind: "divider" },
-              { kind: "divider" },
-              { kind: "divider" },
-            ],
+            children: [{ kind: "divider" }, { kind: "divider" }, { kind: "divider" }],
           },
-          3
+          3,
         ),
-      /exceeds maximum node limit/
+      /exceeds maximum node limit/,
     );
   });
 
   it("generates isolated worker bootstrap and CSP-hardened iframe sandbox srcdoc", () => {
-    const workerSrc = buildWorkerSandboxBootstrap(
-      "module.exports = { activate() {} };"
-    );
+    const workerSrc = buildWorkerSandboxBootstrap("module.exports = { activate() {} };");
     assert.ok(workerSrc.includes('kind: "rpc:request"'));
     assert.ok(workerSrc.includes('kind: "lifecycle:ready"'));
 
-    const iframeDoc = buildIframeSandboxSrcdoc(
-      "module.exports = { activate() {} };</script>"
-    );
+    const iframeDoc = buildIframeSandboxSrcdoc("module.exports = { activate() {} };</script>");
     assert.ok(iframeDoc.includes("Content-Security-Policy"));
     assert.ok(iframeDoc.includes("connect-src 'none'"));
     assert.ok(iframeDoc.includes("<\\/script"));
@@ -293,14 +251,7 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
         entry: "index.js",
         runtime: "worker",
         permissions: {
-          capabilities: [
-            "mapRead",
-            "layersRead",
-            "layersWrite",
-            "ui",
-            "network",
-            "storage",
-          ],
+          capabilities: ["mapRead", "layersRead", "layersWrite", "ui", "network", "storage"],
           allowedHosts: ["api.open-meteo.com"],
         },
       },
@@ -375,7 +326,7 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
           params: { key: "unit", value: "metric" },
         })
       ).ok,
-      true
+      true,
     );
     assert.equal(
       (
@@ -386,7 +337,7 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
           params: { key: "unit" },
         })
       ).result,
-      "metric"
+      "metric",
     );
     const fetchResp = await host.handleRpc({
       kind: "rpc:request",
@@ -417,10 +368,7 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
       params: { layerId: "layer-1" },
     });
     assert.equal(foreignRemove.ok, false);
-    assert.match(
-      foreignRemove.error ?? "",
-      /only remove layers created by this plugin/
-    );
+    assert.match(foreignRemove.error ?? "", /only remove layers created by this plugin/);
     const ownRemove = await host.handleRpc({
       kind: "rpc:request",
       id: "9",
@@ -448,40 +396,27 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
   it("hardens IPv6/CGNAT SSRF checks, blob iframe CSP, storage types, fetch credentials/abort, and bundle hashing", async () => {
     const enforcer = new PluginPermissionEnforcer("net-test", {
       capabilities: ["network"],
-      allowedHosts: [
-        "[::]",
-        "[::ffff:127.0.0.1]",
-        "100.64.0.1",
-        "api.example.com",
-      ],
+      allowedHosts: ["[::]", "[::ffff:127.0.0.1]", "100.64.0.1", "api.example.com"],
     });
-    assert.throws(
-      () => enforcer.assertNetworkUrlAllowed("https://[::]/"),
-      /private|local|not in/
-    );
+    assert.throws(() => enforcer.assertNetworkUrlAllowed("https://[::]/"), /private|local|not in/);
     assert.throws(
       () => enforcer.assertNetworkUrlAllowed("https://[::ffff:127.0.0.1]/"),
-      /private|local|not in/
+      /private|local|not in/,
     );
     assert.throws(
       () => enforcer.assertNetworkUrlAllowed("https://100.64.0.1/"),
-      /private|local|not in/
+      /private|local|not in/,
     );
     assert.equal(
       enforcer.assertNetworkUrlAllowed("https://api.example.com/v1").hostname,
-      "api.example.com"
+      "api.example.com",
     );
 
     // Blob-loaded iframe srcdoc uses script-src blob: with no unsafe-inline
-    const blobDoc = buildIframeSandboxSrcdoc(
-      "module.exports = {};",
-      "blob:https://app.test/123"
-    );
+    const blobDoc = buildIframeSandboxSrcdoc("module.exports = {};", "blob:https://app.test/123");
     assert.ok(blobDoc.includes("script-src blob:"));
     assert.ok(!blobDoc.includes("unsafe-inline"));
-    assert.ok(
-      blobDoc.includes('<script src="blob:https://app.test/123"></script>')
-    );
+    assert.ok(blobDoc.includes('<script src="blob:https://app.test/123"></script>'));
 
     // Top-level entry errors post lifecycle:activate-result instead of hanging
     const workerSrc = buildWorkerSandboxBootstrap("throw new Error('boom');");
@@ -510,14 +445,11 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
       "iframe",
       {
         transportFactory: () => createMockTransport().transport,
-        fetchImpl: (async (
-          _url: string | URL | Request,
-          init?: RequestInit
-        ) => {
+        fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
           capturedInit = init;
           return { ok: false, status: 404, text: async () => "" };
         }) as unknown as typeof fetch,
-      }
+      },
     );
     host.start(createFakeAppApi());
     const errResp = await host.handleRpc({
@@ -614,10 +546,7 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     assert.equal(reportedErrors.length, 1);
     assert.equal(reportedErrors[0]![0], "sandbox-fail");
     assert.match(String(reportedErrors[0]![1]), /bad init/);
-    assert.match(
-      String(manager.getLastActivationError("sandbox-fail")),
-      /bad init/
-    );
+    assert.match(String(manager.getLastActivationError("sandbox-fail")), /bad init/);
 
     // Activation timeout also surfaces an error cleanly
     const timeoutMock = createMockTransport();
@@ -627,35 +556,27 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
       {
         transportFactory: () => timeoutMock.transport,
         activationTimeoutMs: 20,
-      }
+      },
     );
     manager.register(slowPlugin);
-    const timeoutResult = await manager.activate(
-      "sandbox-timeout",
-      createFakeAppApi()
-    );
+    const timeoutResult = await manager.activate("sandbox-timeout", createFakeAppApi());
     assert.equal(timeoutResult, false);
     assert.equal(manager.isActive("sandbox-timeout"), false);
-    assert.match(
-      String(manager.getLastActivationError("sandbox-timeout")),
-      /timed out/
-    );
+    assert.match(String(manager.getLastActivationError("sandbox-timeout")), /timed out/);
     assert.equal(timeoutMock.isTerminated(), true);
 
     // User deactivation while activation is still pending resolves cleanly without reporting an error.
     const cancelMock = createMockTransport();
     const cancelErrors: Array<[string, unknown]> = [];
     const cancelManager = new PluginManager();
-    cancelManager.onActivationError((pluginId, error) =>
-      cancelErrors.push([pluginId, error])
-    );
+    cancelManager.onActivationError((pluginId, error) => cancelErrors.push([pluginId, error]));
     const { plugin: cancelPlugin } = createSandboxedExternalPlugin(
       { ...bundle, manifest: { ...bundle.manifest, id: "sandbox-cancel" } },
       "iframe",
       {
         transportFactory: () => cancelMock.transport,
         activationTimeoutMs: 500,
-      }
+      },
     );
     cancelManager.register(cancelPlugin);
     const appApi = createFakeAppApi();
@@ -663,9 +584,6 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     cancelPlugin.deactivate?.(appApi);
     assert.equal(await pendingActivation, false);
     assert.equal(cancelErrors.length, 0);
-    assert.equal(
-      cancelManager.getLastActivationError("sandbox-cancel"),
-      undefined
-    );
+    assert.equal(cancelManager.getLastActivationError("sandbox-cancel"), undefined);
   });
 });

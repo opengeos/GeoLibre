@@ -25,21 +25,14 @@ import {
 const originalWorker = globalThis.Worker;
 
 afterEach(() => {
-  if (originalWorker === undefined)
-    delete (globalThis as { Worker?: typeof Worker }).Worker;
+  if (originalWorker === undefined) delete (globalThis as { Worker?: typeof Worker }).Worker;
   else globalThis.Worker = originalWorker;
 });
 
 const M = 1 / 111_320; // degrees per metre at the equator
 
 /** A rectangular footprint at the equator, in metres east/north of (0, 0). */
-function box(
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  height: number
-): Feature {
+function box(x0: number, y0: number, x1: number, y1: number, height: number): Feature {
   return {
     type: "Feature",
     properties: { height },
@@ -79,8 +72,7 @@ function dem(): RasterData {
   const band = new Float32Array(width * height);
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
-      band[y * width + x] =
-        100 + 2 * x + y + 15 * Math.exp(-((x - 12) ** 2 + (y - 9) ** 2) / 20);
+      band[y * width + x] = 100 + 2 * x + y + 15 * Math.exp(-((x - 12) ** 2 + (y - 9) ** 2) / 20);
     }
   }
   return {
@@ -118,8 +110,7 @@ class LoopbackWorker {
   }
 
   private emit(data: unknown) {
-    for (const listener of this.listeners.get("message") ?? [])
-      listener({ data });
+    for (const listener of this.listeners.get("message") ?? []) listener({ data });
   }
 
   addEventListener(type: string, listener: (event: unknown) => void) {
@@ -173,7 +164,7 @@ describe("raster tool worker protocol", () => {
         inputs: { vectors: { input: buildings } },
         parameters: sunHoursParams,
       },
-      (message, transfer) => messages.push({ message, transfer })
+      (message, transfer) => messages.push({ message, transfer }),
     );
     const progress = messages
       .map(({ message }) => message)
@@ -187,10 +178,7 @@ describe("raster tool worker protocol", () => {
     });
     const last = messages.at(-1)!;
     assert.equal(last.message.type, "result");
-    if (
-      last.message.type !== "result" ||
-      last.message.result.kind !== "raster"
-    ) {
+    if (last.message.type !== "result" || last.message.result.kind !== "raster") {
       throw new Error("expected a raster result");
     }
     const { raster, bytes } = last.message.result;
@@ -201,7 +189,7 @@ describe("raster tool worker protocol", () => {
     const messages: RasterToolWorkerMessage[] = [];
     await handleRasterToolRequest(
       { toolId: "no-such-tool", inputs: { raster: dem() }, parameters: {} },
-      (message) => messages.push(message)
+      (message) => messages.push(message),
     );
     assert.deepEqual(messages, [
       {
@@ -221,9 +209,7 @@ describe("raster tool worker protocol", () => {
     };
     const c: RasterData = {
       ...dem(),
-      bands: [
-        new Float32Array(new SharedArrayBuffer(16) as unknown as ArrayBuffer),
-      ],
+      bands: [new Float32Array(new SharedArrayBuffer(16) as unknown as ArrayBuffer)],
     };
     assert.deepEqual(rasterTransferables([a, b, c, undefined]), [shared]);
   });
@@ -232,16 +218,8 @@ describe("raster tool worker protocol", () => {
 describe("runRasterToolInBackground", () => {
   it("runs inline where there is no Worker, with the direct call's result", async () => {
     delete (globalThis as { Worker?: typeof Worker }).Worker;
-    const direct = await runRasterToolClientAsync(
-      "hillshade",
-      { raster: dem() },
-      {}
-    );
-    const background = await runRasterToolInBackground(
-      "hillshade",
-      { raster: dem() },
-      {}
-    );
+    const direct = await runRasterToolClientAsync("hillshade", { raster: dem() }, {});
+    const background = await runRasterToolInBackground("hillshade", { raster: dem() }, {});
     assert.deepEqual(background, direct);
   });
 
@@ -249,11 +227,7 @@ describe("runRasterToolInBackground", () => {
     ["hillshade", () => ({ raster: dem() }), { azimuth: 300, altitude: 40 }],
     ["slope", () => ({ raster: dem() }), { units: "percent" }],
     ["contour", () => ({ raster: dem() }), { interval: 5 }],
-    [
-      "building-shadows",
-      () => ({ vectors: { input: buildings } }),
-      sunHoursParams,
-    ],
+    ["building-shadows", () => ({ vectors: { input: buildings } }), sunHoursParams],
   ] as const) {
     it(`returns what a direct call does on a worker (${toolId})`, async () => {
       globalThis.Worker = LoopbackWorker as unknown as typeof Worker;
@@ -269,15 +243,11 @@ describe("runRasterToolInBackground", () => {
         { ...parameters },
         {
           onProgress: (step) => progress.push(step),
-        }
+        },
       );
       assert.deepEqual(background, direct);
       assert.equal(LoopbackWorker.instances.length, 1);
-      assert.equal(
-        LoopbackWorker.instances[0].terminated,
-        true,
-        "the worker ends with the run"
-      );
+      assert.equal(LoopbackWorker.instances[0].terminated, true, "the worker ends with the run");
       if ("raster" in sent && sent.raster) {
         // The input bands moved to the worker rather than being copied.
         assert.equal(sent.raster.bands[0].buffer.byteLength, 0);
@@ -299,10 +269,7 @@ describe("runRasterToolInBackground", () => {
       listeners = new Map<string, (event: unknown) => void>();
       terminated = false;
       constructor() {
-        setTimeout(
-          () => this.listeners.get("error")?.({ message: "blocked" }),
-          0
-        );
+        setTimeout(() => this.listeners.get("error")?.({ message: "blocked" }), 0);
       }
       addEventListener(type: string, listener: (event: unknown) => void) {
         this.listeners.set(type, listener);
@@ -316,26 +283,19 @@ describe("runRasterToolInBackground", () => {
       }
     }
     globalThis.Worker = UnloadableWorker as unknown as typeof Worker;
-    const direct = await runRasterToolClientAsync(
-      "hillshade",
-      { raster: dem() },
-      {}
-    );
+    const direct = await runRasterToolClientAsync("hillshade", { raster: dem() }, {});
     const sent = { raster: dem() };
     const background = await runRasterToolInBackground("hillshade", sent, {});
     assert.deepEqual(background, direct);
     assert.equal(posted.length, 0, "nothing was posted to the dead worker");
-    assert.ok(
-      sent.raster.bands[0].byteLength > 0,
-      "the inputs were not transferred away"
-    );
+    assert.ok(sent.raster.bands[0].byteLength > 0, "the inputs were not transferred away");
   });
 
   it("rejects with the worker's error", async () => {
     globalThis.Worker = LoopbackWorker as unknown as typeof Worker;
     await assert.rejects(
       runRasterToolInBackground("no-such-tool", { raster: dem() }, {}),
-      /no client-side implementation/
+      /no client-side implementation/,
     );
   });
 
@@ -349,7 +309,7 @@ describe("runRasterToolInBackground", () => {
       {},
       {
         signal: controller.signal,
-      }
+      },
     );
     controller.abort();
     await assert.rejects(run, (error: Error) => error.name === "AbortError");
@@ -374,7 +334,7 @@ describe("runRasterToolInBackground", () => {
             // Cancel mid-run, after the third sun position.
             if (step.done === 3) controller.abort();
           },
-        }
+        },
       );
       await assert.rejects(run, (error: Error) => error.name === "AbortError");
       assert.equal(LoopbackWorker.instances[0].terminated, true);
@@ -383,7 +343,7 @@ describe("runRasterToolInBackground", () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
       assert.deepEqual(
         progress.map((step) => step.done),
-        [1, 2, 3]
+        [1, 2, 3],
       );
       assert.ok(progress[0].total > 3, "the run had more positions to go");
     } finally {
@@ -397,13 +357,8 @@ describe("runRasterToolInBackground", () => {
     const controller = new AbortController();
     controller.abort();
     await assert.rejects(
-      runRasterToolInBackground(
-        "hillshade",
-        { raster: dem() },
-        {},
-        { signal: controller.signal }
-      ),
-      (error: Error) => error.name === "AbortError"
+      runRasterToolInBackground("hillshade", { raster: dem() }, {}, { signal: controller.signal }),
+      (error: Error) => error.name === "AbortError",
     );
     assert.equal(HangingWorker.spawned, 0);
   });
@@ -414,11 +369,7 @@ describe("runRasterToolInBackground", () => {
 
     const inputDem = dem();
     const tiffBytes = writeRasterBands(inputDem);
-    const direct = await runRasterToolClientAsync(
-      "hillshade",
-      { raster: inputDem },
-      {}
-    );
+    const direct = await runRasterToolClientAsync("hillshade", { raster: inputDem }, {});
     const progress: ClientToolProgress[] = [];
 
     const fromWorker = await runRasterToolFromBytesInBackground(
@@ -428,7 +379,7 @@ describe("runRasterToolInBackground", () => {
       {
         stripRows: 5,
         onProgress: (step) => progress.push(step),
-      }
+      },
     );
 
     assert.equal(fromWorker.kind, "raster");
@@ -441,13 +392,13 @@ describe("runRasterToolInBackground", () => {
         { stage: "strips", done: 15, total: 18 },
         { stage: "strips", done: 18, total: 18 },
       ],
-      "worker must honor custom stripRows instead of defaulting to 256"
+      "worker must honor custom stripRows instead of defaulting to 256",
     );
     assert.deepEqual(fromWorker.raster.bands[0], direct.raster.bands[0]);
     assert.equal(
       tiffBytes.byteLength,
       0,
-      "primaryBytes ArrayBuffer is transferred (detached) to the worker"
+      "primaryBytes ArrayBuffer is transferred (detached) to the worker",
     );
   });
 
@@ -470,13 +421,13 @@ describe("runRasterToolInBackground", () => {
     const result = await runRasterToolInBackground(
       "hillshade",
       { raster: inputDem, primaryBytes: rawBytes },
-      {}
+      {},
     );
     assert.equal(result.kind, "raster");
     assert.equal(
       rawBytes.byteLength,
       initialByteLength,
-      "redundant primaryBytes must remain intact when raster is provided"
+      "redundant primaryBytes must remain intact when raster is provided",
     );
   });
 });

@@ -10,30 +10,16 @@ describe("shared SQL lexer (sql-lexer.ts)", () => {
   it("emits contiguous typed spans for quotes, comments, and dollar-quoted literals", () => {
     const sql = `SELECT 'it''s', "my""col", $$raw$$, $tag$body$tag$ -- line\n/* block */ FROM t`;
     const spans = lexSql(sql);
-    assert.equal(
-      spans.map((s) => s.text).join(""),
-      sql,
-      "spans must cover the input contiguously"
-    );
+    assert.equal(spans.map((s) => s.text).join(""), sql, "spans must cover the input contiguously");
     let offset = 0;
     for (const span of spans) {
-      assert.equal(
-        span.start,
-        offset,
-        `span start must equal running offset (${span.kind})`
-      );
-      assert.equal(
-        span.end,
-        span.start + span.text.length,
-        "span end must match start + length"
-      );
+      assert.equal(span.start, offset, `span start must equal running offset (${span.kind})`);
+      assert.equal(span.end, span.start + span.text.length, "span end must match start + length");
       assert.equal(sql.slice(span.start, span.end), span.text);
       offset = span.end;
     }
     assert.equal(offset, sql.length);
-    const nonCode = spans
-      .filter((s) => s.kind !== "code")
-      .map((s) => [s.kind, unquoteSqlSpan(s)]);
+    const nonCode = spans.filter((s) => s.kind !== "code").map((s) => [s.kind, unquoteSqlSpan(s)]);
     assert.deepEqual(nonCode, [
       ["single-quoted", "it's"],
       ["double-quoted", 'my"col'],
@@ -47,18 +33,13 @@ describe("shared SQL lexer (sql-lexer.ts)", () => {
   it("handles non-ASCII dollar tags/identifiers, E-strings, CR line comments, and nested block comments", () => {
     // Non-ASCII dollar tag
     const nonAsciiTag = "SELECT $é$abc$é$ FROM t";
-    const tagSpans = lexSql(nonAsciiTag).filter(
-      (s) => s.kind === "dollar-quoted"
-    );
+    const tagSpans = lexSql(nonAsciiTag).filter((s) => s.kind === "dollar-quoted");
     assert.equal(tagSpans.length, 1);
     assert.equal(unquoteSqlSpan(tagSpans[0]!), "abc");
 
     // Non-ASCII identifier preceding $ must NOT open a dollar-quoted string
     const nonAsciiIdent = "SELECT é$tag$ FROM t";
-    assert.equal(
-      lexSql(nonAsciiIdent).filter((s) => s.kind === "dollar-quoted").length,
-      0
-    );
+    assert.equal(lexSql(nonAsciiIdent).filter((s) => s.kind === "dollar-quoted").length, 0);
 
     // PostgreSQL/DuckDB E'...' escape-string preserves backslash-escaped apostrophe
     const eStringSql = "SELECT E'it\\'s; ok', 'plain\\' + 1";
@@ -76,19 +57,14 @@ describe("shared SQL lexer (sql-lexer.ts)", () => {
         ["code", "SELECT 1 "],
         ["line-comment", "-- comment"],
         ["code", "\r + 2"],
-      ]
+      ],
     );
 
     // Nested /* outer /* inner */ still comment */ stays a single block-comment span
     const nestedSql = "SELECT /* outer /* inner */ ; still comment */ 1";
-    const blockSpans = lexSql(nestedSql).filter(
-      (s) => s.kind === "block-comment"
-    );
+    const blockSpans = lexSql(nestedSql).filter((s) => s.kind === "block-comment");
     assert.equal(blockSpans.length, 1);
-    assert.equal(
-      blockSpans[0]?.text,
-      "/* outer /* inner */ ; still comment */"
-    );
+    assert.equal(blockSpans[0]?.text, "/* outer /* inner */ ; still comment */");
   });
 
   it("enforces identifier-prefix guard so identifiers containing $ do not start dollar-quotes", () => {
@@ -116,38 +92,28 @@ describe("shared SQL lexer (sql-lexer.ts)", () => {
       "sniff_csv",
       "glob",
     ]) {
-      assert.equal(
-        EXTERNAL_READER_FN_RE.test(fn),
-        true,
-        `expected ${fn} to match`
-      );
+      assert.equal(EXTERNAL_READER_FN_RE.test(fn), true, `expected ${fn} to match`);
     }
     assert.equal(EXTERNAL_READER_FN_RE.test("st_buffer"), false);
     assert.equal(EXTERNAL_READER_FN_RE.test("json_extract"), false);
 
     assert.equal(
-      statementHasExternalSource(
-        "SELECT * FROM read_parquet($$https://example.org/a.parquet$$)"
-      ),
-      true
+      statementHasExternalSource("SELECT * FROM read_parquet($$https://example.org/a.parquet$$)"),
+      true,
+    );
+    assert.equal(
+      statementHasExternalSource("SELECT * FROM sqlite_scan($u$https://example.org/db.sqlite$u$)"),
+      true,
+    );
+    assert.equal(
+      statementHasExternalSource("SELECT * FROM $$https://example.org/a.parquet$$"),
+      true,
     );
     assert.equal(
       statementHasExternalSource(
-        "SELECT * FROM sqlite_scan($u$https://example.org/db.sqlite$u$)"
+        "SELECT $$https://example.org/just-a-literal$$ AS url FROM local_tbl",
       ),
-      true
-    );
-    assert.equal(
-      statementHasExternalSource(
-        "SELECT * FROM $$https://example.org/a.parquet$$"
-      ),
-      true
-    );
-    assert.equal(
-      statementHasExternalSource(
-        "SELECT $$https://example.org/just-a-literal$$ AS url FROM local_tbl"
-      ),
-      false
+      false,
     );
   });
 });

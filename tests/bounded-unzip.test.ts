@@ -1,13 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-  strFromU8,
-  strToU8,
-  Zip,
-  ZipDeflate,
-  ZipPassThrough,
-  zipSync,
-} from "fflate";
+import { strFromU8, strToU8, Zip, ZipDeflate, ZipPassThrough, zipSync } from "fflate";
 import { readZipCentralDirectoryInfo } from "@geolibre/core";
 import {
   DEFAULT_MAX_ZIP_ENTRIES,
@@ -24,7 +17,7 @@ import { unzipArchive } from "../apps/geolibre-desktop/src/lib/file-io/vector-sh
 /** Create a streaming ZIP with data descriptors (local headers omit `originalSize`). */
 function makeStreamingZip(
   files: Record<string, Uint8Array>,
-  mode: "deflate" | "store" = "deflate"
+  mode: "deflate" | "store" = "deflate",
 ): Uint8Array {
   const chunks: Uint8Array[] = [];
   const zipper = new Zip((err, data) => {
@@ -32,10 +25,7 @@ function makeStreamingZip(
     chunks.push(data);
   });
   for (const [name, payload] of Object.entries(files)) {
-    const entry =
-      mode === "store"
-        ? new ZipPassThrough(name)
-        : new ZipDeflate(name, { level: 9 });
+    const entry = mode === "store" ? new ZipPassThrough(name) : new ZipDeflate(name, { level: 9 });
     zipper.add(entry);
     entry.push(payload, true);
   }
@@ -61,10 +51,7 @@ describe("bounded ZIP decompression", () => {
 
     const entries = await unzipBounded(zip);
     assert.equal(strFromU8(entries["stored.txt"]), "hello stored");
-    assert.equal(
-      strFromU8(entries["deflated.txt"]),
-      "hello deflated ".repeat(200)
-    );
+    assert.equal(strFromU8(entries["deflated.txt"]), "hello deflated ".repeat(200));
     assert.equal(entries["empty.txt"].byteLength, 0);
     assert.equal(entries["dir/"].byteLength, 0);
 
@@ -94,13 +81,11 @@ describe("bounded ZIP decompression", () => {
 
     assert.throws(
       () => unzipBoundedSync(zip, { maxEntries: 10 }),
-      (error: unknown) =>
-        error instanceof ZipLimitError && error.reason === "entries"
+      (error: unknown) => error instanceof ZipLimitError && error.reason === "entries",
     );
     await assert.rejects(
       unzipArchive(zip, { maxEntries: 10 }),
-      (error: unknown) =>
-        error instanceof ZipLimitError && error.reason === "entries"
+      (error: unknown) => error instanceof ZipLimitError && error.reason === "entries",
     );
   });
 
@@ -110,10 +95,8 @@ describe("bounded ZIP decompression", () => {
       "b.bin": new Uint8Array(6000),
     });
     assert.throws(
-      () =>
-        unzipBoundedSync(zip, { maxEntryBytes: 10_000, maxTotalBytes: 10_000 }),
-      (error: unknown) =>
-        error instanceof ZipLimitError && error.reason === "total-size"
+      () => unzipBoundedSync(zip, { maxEntryBytes: 10_000, maxTotalBytes: 10_000 }),
+      (error: unknown) => error instanceof ZipLimitError && error.reason === "total-size",
     );
   });
 
@@ -130,8 +113,7 @@ describe("bounded ZIP decompression", () => {
           maxEntryBytes: 64 * 1024,
           maxTotalBytes: 64 * 1024,
         }),
-      (error: unknown) =>
-        error instanceof ZipLimitError && error.reason === "entry-size"
+      (error: unknown) => error instanceof ZipLimitError && error.reason === "entry-size",
     );
 
     // Multi-entry streaming bomb exceeding total cap while each entry stays under entry cap.
@@ -145,15 +127,14 @@ describe("bounded ZIP decompression", () => {
           maxEntryBytes: 64 * 1024,
           maxTotalBytes: 64 * 1024,
         }),
-      (error: unknown) =>
-        error instanceof ZipLimitError && error.reason === "total-size"
+      (error: unknown) => error instanceof ZipLimitError && error.reason === "total-size",
     );
   });
 
   it("rejects non-ZIP input cleanly", async () => {
     await assert.rejects(
       unzipBounded(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])),
-      /Invalid ZIP archive/
+      /Invalid ZIP archive/,
     );
   });
 
@@ -168,18 +149,10 @@ describe("bounded ZIP decompression", () => {
     for (const mode of ["store", "deflate"] as const) {
       const zip = makeStreamingZip({ "nested.bin": payload }, mode);
       const syncResult = unzipBoundedSync(zip);
-      assert.deepEqual(
-        syncResult["nested.bin"],
-        payload,
-        `${mode} sync payload intact`
-      );
+      assert.deepEqual(syncResult["nested.bin"], payload, `${mode} sync payload intact`);
 
       const asyncResult = await unzipBounded(zip);
-      assert.deepEqual(
-        asyncResult["nested.bin"],
-        payload,
-        `${mode} async payload intact`
-      );
+      assert.deepEqual(asyncResult["nested.bin"], payload, `${mode} async payload intact`);
     }
   });
 
@@ -202,7 +175,7 @@ describe("bounded ZIP decompression", () => {
           name: "Demo",
           version: "1.0.0",
           entry: "index.js",
-        })
+        }),
       ),
       "index.js": strToU8("export default {};"),
     };
@@ -212,8 +185,7 @@ describe("bounded ZIP decompression", () => {
     const zip = zipSync(files, { level: 0 });
     await assert.rejects(
       bundleFromZipBytes("too-many.zip", zip),
-      (error: unknown) =>
-        error instanceof ZipLimitError && error.reason === "entries"
+      (error: unknown) => error instanceof ZipLimitError && error.reason === "entries",
     );
   });
 
@@ -228,19 +200,14 @@ describe("bounded ZIP decompression", () => {
     combined.set(valid, 0);
     combined.set(fakeEocd, valid.byteLength);
     // Patch the real EOCD comment length to cover the appended fake EOCD bytes.
-    const realEocdView = new DataView(
-      combined.buffer,
-      valid.byteLength - 22,
-      22
-    );
+    const realEocdView = new DataView(combined.buffer, valid.byteLength - 22, 22);
     realEocdView.setUint16(20, fakeEocd.byteLength, true);
 
     // Must resolve the real EOCD (1 entry), NOT the spoofed 0-entry EOCD in the comment,
     // and must reject under default limits as ambiguous rather than returning {}.
     assert.throws(
       () => unzipBoundedSync(combined, { maxEntries: 0 }),
-      (error: unknown) =>
-        error instanceof ZipLimitError && error.reason === "entries"
+      (error: unknown) => error instanceof ZipLimitError && error.reason === "entries",
     );
     assert.throws(() => unzipBoundedSync(combined), /Invalid ZIP archive/);
   });

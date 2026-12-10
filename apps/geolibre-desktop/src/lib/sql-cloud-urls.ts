@@ -33,7 +33,7 @@ import {
 export function maskSqlLiterals(
   sql: string,
   blankLiterals = true,
-  blankIdentifiers = blankLiterals
+  blankIdentifiers = blankLiterals,
 ): string {
   const out: string[] = [];
   for (const span of lexSql(sql)) {
@@ -41,8 +41,7 @@ export function maskSqlLiterals(
       span.kind === "line-comment" ||
       span.kind === "block-comment" ||
       (span.kind === "double-quoted" && blankIdentifiers) ||
-      ((span.kind === "single-quoted" || span.kind === "dollar-quoted") &&
-        blankLiterals);
+      ((span.kind === "single-quoted" || span.kind === "dollar-quoted") && blankLiterals);
     if (shouldBlank) {
       out.push(span.text.replace(/[^\r\n]/g, " "));
     } else {
@@ -96,10 +95,7 @@ export function rewriteCloudUrls(sql: string): string {
  * Replaces each cloud URL in code or string literals (not comments or quoted
  * identifiers) with `replacement(match)`.
  */
-function replaceCloudUrls(
-  sql: string,
-  replacement: (match: RegExpMatchArray) => string
-): string {
+function replaceCloudUrls(sql: string, replacement: (match: RegExpMatchArray) => string): string {
   // Mask only comments and quoted identifiers (keep string literals intact) —
   // cloud URLs inside reader args like read_parquet('s3://…') must be rewritten.
   const masked = maskSqlLiterals(sql, false, true);
@@ -134,13 +130,11 @@ export async function resolveCloudUrls(sql: string): Promise<string> {
     return match[0];
   });
   await Promise.all(
-    [...signed.keys()].map(async (url) =>
-      signed.set(url, await resolveReadableUrl(url))
-    )
+    [...signed.keys()].map(async (url) => signed.set(url, await resolveReadableUrl(url))),
   );
   return replaceCloudUrls(
     sql,
-    (match) => signed.get(match[0]) || cloudUrlToHttps(match[1], match[2])
+    (match) => signed.get(match[0]) || cloudUrlToHttps(match[1], match[2]),
   );
 }
 
@@ -148,8 +142,7 @@ export async function resolveCloudUrls(sql: string): Promise<string> {
 // External-source guard for automatic/reactive SQL queries
 // ---------------------------------------------------------------------------
 
-const REMOTE_URI_SCHEME_RE =
-  /(?:https?|s3|gs|az|abfss?|hf|geolibre-s3):\/\/|\/vsicurl\//i;
+const REMOTE_URI_SCHEME_RE = /(?:https?|s3|gs|az|abfss?|hf|geolibre-s3):\/\/|\/vsicurl\//i;
 
 type SqlScanToken =
   | { kind: "word"; value: string }
@@ -259,11 +252,7 @@ export function statementHasExternalSource(sql: string): boolean {
         }
         if (depth > 0) continue;
         if (next.kind === "other" && next.value === ";") break;
-        if (
-          next.kind === "word" &&
-          FROM_LIST_END_KEYWORDS.has(next.value.toLowerCase())
-        )
-          break;
+        if (next.kind === "word" && FROM_LIST_END_KEYWORDS.has(next.value.toLowerCase())) break;
         if (
           (next.kind === "string" || next.kind === "word") &&
           REMOTE_URI_SCHEME_RE.test(next.value)
@@ -275,10 +264,7 @@ export function statementHasExternalSource(sql: string): boolean {
     // Check the unqualified function name so schema-qualified calls like
     // `main.read_csv(...)` or `system.main.read_parquet(...)` are also caught.
     const fnName = tok.value.split(".").pop() ?? tok.value;
-    if (
-      EXTERNAL_READER_FN_RE.test(fnName) &&
-      tokens[i + 1]?.kind === "lparen"
-    ) {
+    if (EXTERNAL_READER_FN_RE.test(fnName) && tokens[i + 1]?.kind === "lparen") {
       let depth = 1;
       for (let j = i + 2; j < tokens.length && depth > 0; j += 1) {
         const inner = tokens[j];

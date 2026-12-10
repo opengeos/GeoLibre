@@ -47,9 +47,7 @@ function canonicalizeJson(value: unknown): string {
   const entries = Object.entries(value as Record<string, unknown>)
     .filter(([, v]) => v !== undefined)
     .sort(([a], [b]) => a.localeCompare(b));
-  return `{${entries
-    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalizeJson(v)}`)
-    .join(",")}}`;
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalizeJson(v)}`).join(",")}}`;
 }
 
 function toHex(buffer: ArrayBuffer): string {
@@ -64,12 +62,11 @@ function toHex(buffer: ArrayBuffer): string {
  * records, registry hashes, and blocklist entries.
  */
 export async function computeLegacyPluginBundleHash(
-  bundle: PluginBundleForHashing
+  bundle: PluginBundleForHashing,
 ): Promise<string> {
   const encoder = new TextEncoder();
   const hasSecurityMeta =
-    bundle.manifest?.runtime !== undefined ||
-    bundle.manifest?.permissions !== undefined;
+    bundle.manifest?.runtime !== undefined || bundle.manifest?.permissions !== undefined;
   const digests = await Promise.all([
     crypto.subtle.digest("SHA-256", encoder.encode(bundle.entrySource)),
     crypto.subtle.digest("SHA-256", encoder.encode(bundle.styleSource ?? "")),
@@ -81,15 +78,13 @@ export async function computeLegacyPluginBundleHash(
               canonicalizeJson({
                 runtime: bundle.manifest?.runtime ?? null,
                 permissions: bundle.manifest?.permissions ?? null,
-              })
-            )
+              }),
+            ),
           ),
         ]
       : []),
   ]);
-  const combined = new Uint8Array(
-    digests.flatMap((d) => Array.from(new Uint8Array(d)))
-  );
+  const combined = new Uint8Array(digests.flatMap((d) => Array.from(new Uint8Array(d))));
   return toHex(await crypto.subtle.digest("SHA-256", combined));
 }
 
@@ -102,9 +97,7 @@ export async function computeLegacyPluginBundleHash(
  * @param bundle - The fetched entry source, optional style source, and optional manifest metadata.
  * @returns The versioned digest in the form `v2:<64 lowercase hex characters>`.
  */
-export async function computePluginBundleHash(
-  bundle: PluginBundleForHashing
-): Promise<string> {
+export async function computePluginBundleHash(bundle: PluginBundleForHashing): Promise<string> {
   // Hash each component independently to fixed-length SHA-256 digests before
   // combining them, avoiding delimiter-boundary ambiguity.
   const encoder = new TextEncoder();
@@ -116,17 +109,12 @@ export async function computePluginBundleHash(
     activeByDefault: bundle.manifest?.activeByDefault ?? false,
   });
   const digests = await Promise.all([
-    crypto.subtle.digest(
-      "SHA-256",
-      encoder.encode("geolibre-plugin-bundle-v2")
-    ),
+    crypto.subtle.digest("SHA-256", encoder.encode("geolibre-plugin-bundle-v2")),
     crypto.subtle.digest("SHA-256", encoder.encode(bundle.entrySource)),
     crypto.subtle.digest("SHA-256", encoder.encode(bundle.styleSource ?? "")),
     crypto.subtle.digest("SHA-256", encoder.encode(manifestMeta)),
   ]);
-  const combined = new Uint8Array(
-    digests.flatMap((d) => Array.from(new Uint8Array(d)))
-  );
+  const combined = new Uint8Array(digests.flatMap((d) => Array.from(new Uint8Array(d))));
   const hex = toHex(await crypto.subtle.digest("SHA-256", combined));
   return `${PLUGIN_BUNDLE_HASH_V2_PREFIX}${hex}`;
 }
@@ -142,7 +130,7 @@ export async function computePluginBundleHash(
 export async function matchesPluginBundleHash(
   bundle: PluginBundleForHashing,
   expectedHash: string,
-  precomputedV2Hash?: string
+  precomputedV2Hash?: string,
 ): Promise<boolean> {
   if (isLegacyPluginBundleHash(expectedHash)) {
     return (
@@ -150,8 +138,7 @@ export async function matchesPluginBundleHash(
       !hasUnreviewedV2ManifestFields(bundle.manifest)
     );
   }
-  const currentHash =
-    precomputedV2Hash ?? (await computePluginBundleHash(bundle));
+  const currentHash = precomputedV2Hash ?? (await computePluginBundleHash(bundle));
   return currentHash === expectedHash;
 }
 
@@ -163,9 +150,7 @@ interface PinRecord {
   pluginId?: string;
 }
 
-function hasUnreviewedV2ManifestFields(
-  manifest: PluginBundleForHashing["manifest"]
-): boolean {
+function hasUnreviewedV2ManifestFields(manifest: PluginBundleForHashing["manifest"]): boolean {
   if (!manifest) return false;
   if (manifest.activeByDefault === true) return true;
   const assistant = manifest.assistant;
@@ -189,9 +174,7 @@ function readPins(): Record<string, PinRecord> {
     if (!raw) return pins;
     const parsed = JSON.parse(raw) as unknown;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      for (const [url, value] of Object.entries(
-        parsed as Record<string, unknown>
-      )) {
+      for (const [url, value] of Object.entries(parsed as Record<string, unknown>)) {
         // Legacy pins are a bare hash string.
         if (typeof value === "string") {
           pins[url] = { hash: value };
@@ -244,7 +227,7 @@ export function pinPluginBundle(
   url: string,
   hash: string,
   version?: string,
-  pluginId?: string
+  pluginId?: string,
 ): void {
   const pins = readPins();
   pins[url] = {
@@ -307,10 +290,9 @@ export async function verifyPluginBundleIntegrity(
   bundle: PluginBundleForHashing,
   version?: string,
   precomputedHash?: string,
-  expectedPluginId?: string
+  expectedPluginId?: string,
 ): Promise<PluginBundleIntegrity> {
-  const currentHash =
-    precomputedHash ?? (await computePluginBundleHash(bundle));
+  const currentHash = precomputedHash ?? (await computePluginBundleHash(bundle));
   const pin = readPins()[url];
   if (!pin) {
     pinPluginBundle(url, currentHash, version, bundle.manifest?.id);
@@ -322,25 +304,15 @@ export async function verifyPluginBundleIntegrity(
     // is fetched. The update check compares against this, so it must describe
     // the bundle the hash belongs to.
     if (version !== undefined && pin.version !== version) {
-      pinPluginBundle(
-        url,
-        currentHash,
-        version,
-        bundle.manifest?.id ?? pin.pluginId
-      );
+      pinPluginBundle(url, currentHash, version, bundle.manifest?.id ?? pin.pluginId);
     }
     return { status: "unchanged" };
   }
   if (isLegacyPluginBundleHash(pin.hash)) {
     const legacyHash = await computeLegacyPluginBundleHash(bundle);
     const knownPluginId = pin.pluginId ?? expectedPluginId;
-    const idMatches =
-      knownPluginId === undefined || bundle.manifest?.id === knownPluginId;
-    if (
-      pin.hash === legacyHash &&
-      idMatches &&
-      !hasUnreviewedV2ManifestFields(bundle.manifest)
-    ) {
+    const idMatches = knownPluginId === undefined || bundle.manifest?.id === knownPluginId;
+    if (pin.hash === legacyHash && idMatches && !hasUnreviewedV2ManifestFields(bundle.manifest)) {
       // Only auto-upgrade a legacy v1 pin silently when the manifest carries no
       // unreviewed assistant or activeByDefault declarations (and matches any
       // pinned or expected plugin id). Otherwise report "changed" so the user
@@ -349,7 +321,7 @@ export async function verifyPluginBundleIntegrity(
         url,
         currentHash,
         version ?? pin.version,
-        bundle.manifest?.id ?? knownPluginId
+        bundle.manifest?.id ?? knownPluginId,
       );
       return { status: "unchanged" };
     }

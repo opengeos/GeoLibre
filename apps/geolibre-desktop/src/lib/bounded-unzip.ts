@@ -73,10 +73,7 @@ function findLastEocdSignatureOffset(bytes: Uint8Array): number {
  * entry-count, per-entry byte, and cumulative byte caps before any output
  * buffers are allocated or worker decompression starts.
  */
-function planBoundedUnzip(
-  bytes: Uint8Array,
-  options: BoundedUnzipOptions
-): UnzipPlan {
+function planBoundedUnzip(bytes: Uint8Array, options: BoundedUnzipOptions): UnzipPlan {
   const maxEntries = options.maxEntries ?? DEFAULT_MAX_ZIP_ENTRIES;
   const maxEntryBytes = options.maxEntryBytes ?? DEFAULT_MAX_ZIP_ENTRY_BYTES;
   const maxTotalBytes = options.maxTotalBytes ?? DEFAULT_MAX_ZIP_TOTAL_BYTES;
@@ -91,16 +88,14 @@ function planBoundedUnzip(
     throw new ZipLimitError(
       "entries",
       maxEntries,
-      `ZIP archive exceeds the maximum entry count of ${maxEntries}.`
+      `ZIP archive exceeds the maximum entry count of ${maxEntries}.`,
     );
   }
   // Ensure `fflate` will read the same EOCD record that preflight validated;
   // reject ambiguous archives (such as a spoofed EOCD signature inside a comment)
   // rather than letting `fflate` silently extract from a different record.
   if (findLastEocdSignatureOffset(bytes) !== centralDirectory.eocdOffset) {
-    throw new Error(
-      "Invalid ZIP archive: ambiguous end-of-central-directory record."
-    );
+    throw new Error("Invalid ZIP archive: ambiguous end-of-central-directory record.");
   }
   if (declaredCount === 0) {
     return { selected: [], maxEntryBytes, maxTotalBytes, hasSelected: false };
@@ -122,7 +117,7 @@ function planBoundedUnzip(
         throw new ZipLimitError(
           "entries",
           maxEntries,
-          `ZIP archive exceeds the maximum entry count of ${maxEntries}.`
+          `ZIP archive exceeds the maximum entry count of ${maxEntries}.`,
         );
       }
       const keep = filter
@@ -138,13 +133,12 @@ function planBoundedUnzip(
         return false;
       }
 
-      const effectiveSize =
-        file.compression === 0 ? file.size : file.originalSize;
+      const effectiveSize = file.compression === 0 ? file.size : file.originalSize;
       if (effectiveSize > maxEntryBytes) {
         throw new ZipLimitError(
           "entry-size",
           maxEntryBytes,
-          `ZIP entry '${file.name}' exceeds the ${maxEntryBytes}-byte size limit.`
+          `ZIP entry '${file.name}' exceeds the ${maxEntryBytes}-byte size limit.`,
         );
       }
       totalBytes += effectiveSize;
@@ -152,7 +146,7 @@ function planBoundedUnzip(
         throw new ZipLimitError(
           "total-size",
           maxTotalBytes,
-          `ZIP archive exceeds the ${maxTotalBytes}-byte total decompressed size limit.`
+          `ZIP archive exceeds the ${maxTotalBytes}-byte total decompressed size limit.`,
         );
       }
       selected.push(true);
@@ -162,9 +156,7 @@ function planBoundedUnzip(
   });
 
   if (entryCount !== declaredCount) {
-    throw new Error(
-      "Invalid ZIP archive: central directory entry count mismatch."
-    );
+    throw new Error("Invalid ZIP archive: central directory entry count mismatch.");
   }
 
   return { selected, maxEntryBytes, maxTotalBytes, hasSelected };
@@ -173,7 +165,7 @@ function planBoundedUnzip(
 function assertDecompressedBounds(
   entries: Record<string, Uint8Array>,
   maxEntryBytes: number,
-  maxTotalBytes: number
+  maxTotalBytes: number,
 ): Record<string, Uint8Array> {
   let totalBytes = 0;
   for (const [name, payload] of Object.entries(entries)) {
@@ -181,7 +173,7 @@ function assertDecompressedBounds(
       throw new ZipLimitError(
         "entry-size",
         maxEntryBytes,
-        `ZIP entry '${name}' exceeds the ${maxEntryBytes}-byte size limit.`
+        `ZIP entry '${name}' exceeds the ${maxEntryBytes}-byte size limit.`,
       );
     }
     totalBytes += payload.byteLength;
@@ -189,7 +181,7 @@ function assertDecompressedBounds(
       throw new ZipLimitError(
         "total-size",
         maxTotalBytes,
-        `ZIP archive exceeds the ${maxTotalBytes}-byte total decompressed size limit.`
+        `ZIP archive exceeds the ${maxTotalBytes}-byte total decompressed size limit.`,
       );
     }
   }
@@ -203,7 +195,7 @@ function assertDecompressedBounds(
  */
 export function unzipBoundedSync(
   data: ArrayBuffer | Uint8Array,
-  options: BoundedUnzipOptions = {}
+  options: BoundedUnzipOptions = {},
 ): Record<string, Uint8Array> {
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
   const plan = planBoundedUnzip(bytes, options);
@@ -213,11 +205,7 @@ export function unzipBoundedSync(
   const entries = unzipSync(bytes, {
     filter: () => plan.selected[idx++] ?? false,
   });
-  return assertDecompressedBounds(
-    entries,
-    plan.maxEntryBytes,
-    plan.maxTotalBytes
-  );
+  return assertDecompressedBounds(entries, plan.maxEntryBytes, plan.maxTotalBytes);
 }
 
 /**
@@ -227,7 +215,7 @@ export function unzipBoundedSync(
  */
 export function unzipBounded(
   data: ArrayBuffer | Uint8Array,
-  options: BoundedUnzipOptions = {}
+  options: BoundedUnzipOptions = {},
 ): Promise<Record<string, Uint8Array>> {
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
   let plan: UnzipPlan;
@@ -251,17 +239,11 @@ export function unzipBounded(
           return;
         }
         try {
-          resolve(
-            assertDecompressedBounds(
-              entries,
-              plan.maxEntryBytes,
-              plan.maxTotalBytes
-            )
-          );
+          resolve(assertDecompressedBounds(entries, plan.maxEntryBytes, plan.maxTotalBytes));
         } catch (boundsError) {
           reject(boundsError);
         }
-      }
+      },
     );
   });
 }

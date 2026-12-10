@@ -113,13 +113,12 @@ describe("plugin bundle integrity pinning", () => {
           assistant: { description: "tampered" },
         },
       },
-      "1.0.0"
+      "1.0.0",
     );
     assert.equal(changedAfterUpgrade.status, "changed");
 
     // Legacy v1 pin whose manifest introduces unreviewed assistant text is NOT silently upgraded.
-    const assistantUrl =
-      "https://plugins.example.com/legacy-assistant/plugin.json";
+    const assistantUrl = "https://plugins.example.com/legacy-assistant/plugin.json";
     const assistantBundle = {
       entrySource: "export const plugin = {}",
       styleSource: ".x{}",
@@ -132,14 +131,13 @@ describe("plugin bundle integrity pinning", () => {
     const assistantVerdict = await verifyPluginBundleIntegrity(
       assistantUrl,
       assistantBundle,
-      "1.0.0"
+      "1.0.0",
     );
     assert.equal(assistantVerdict.status, "changed");
     assert.equal(getPluginBundlePin(assistantUrl), legacyHash);
 
     // Legacy v1 pin whose manifest introduces activeByDefault: true is NOT silently upgraded.
-    const defaultActiveUrl =
-      "https://plugins.example.com/legacy-default/plugin.json";
+    const defaultActiveUrl = "https://plugins.example.com/legacy-default/plugin.json";
     pinPluginBundle(defaultActiveUrl, legacyHash, "1.0.0", "legacy-plugin");
     const defaultActiveVerdict = await verifyPluginBundleIntegrity(
       defaultActiveUrl,
@@ -147,7 +145,7 @@ describe("plugin bundle integrity pinning", () => {
         ...safeBundle,
         manifest: { id: "legacy-plugin", activeByDefault: true },
       },
-      "1.0.0"
+      "1.0.0",
     );
     assert.equal(defaultActiveVerdict.status, "changed");
     assert.equal(getPluginBundlePin(defaultActiveUrl), legacyHash);
@@ -158,21 +156,20 @@ describe("plugin bundle integrity pinning", () => {
     const idVerdict = await verifyPluginBundleIntegrity(
       mismatchedIdUrl,
       { ...safeBundle, manifest: { id: "spoofed-id" } },
-      "1.0.0"
+      "1.0.0",
     );
     assert.equal(idVerdict.status, "changed");
     assert.equal(getPluginBundlePin(mismatchedIdUrl), legacyHash);
 
     // Legacy v1 pin without a recorded pluginId still honors caller-supplied expectedPluginId.
-    const callerIdUrl =
-      "https://plugins.example.com/legacy-caller-id/plugin.json";
+    const callerIdUrl = "https://plugins.example.com/legacy-caller-id/plugin.json";
     pinPluginBundle(callerIdUrl, legacyHash, "1.0.0");
     const callerIdVerdict = await verifyPluginBundleIntegrity(
       callerIdUrl,
       { ...safeBundle, manifest: { id: "spoofed-id" } },
       "1.0.0",
       undefined,
-      "expected-id"
+      "expected-id",
     );
     assert.equal(callerIdVerdict.status, "changed");
     assert.equal(getPluginBundlePin(callerIdUrl), legacyHash);
@@ -190,9 +187,9 @@ describe("plugin bundle integrity pinning", () => {
             },
           },
         },
-        legacyHash
+        legacyHash,
       ),
-      false
+      false,
     );
     assert.equal(
       await matchesPluginBundleHash(
@@ -200,9 +197,9 @@ describe("plugin bundle integrity pinning", () => {
           ...safeBundle,
           manifest: { id: "legacy-plugin", activeByDefault: true },
         },
-        legacyHash
+        legacyHash,
       ),
-      false
+      false,
     );
   });
 
@@ -212,10 +209,7 @@ describe("plugin bundle integrity pinning", () => {
 
     const first = await verifyPluginBundleIntegrity(url, bundle);
     assert.equal(first.status, "pinned-first-use");
-    assert.equal(
-      getPluginBundlePin(url),
-      await computePluginBundleHash(bundle)
-    );
+    assert.equal(getPluginBundlePin(url), await computePluginBundleHash(bundle));
 
     const second = await verifyPluginBundleIntegrity(url, bundle);
     assert.equal(second.status, "unchanged");
@@ -224,10 +218,7 @@ describe("plugin bundle integrity pinning", () => {
     const tampered = { entrySource: "v2-evil", styleSource: null };
     const changed = await verifyPluginBundleIntegrity(url, tampered);
     assert.equal(changed.status, "changed");
-    assert.equal(
-      getPluginBundlePin(url),
-      await computePluginBundleHash(bundle)
-    );
+    assert.equal(getPluginBundlePin(url), await computePluginBundleHash(bundle));
 
     // Removing the pin resets to first-use trust.
     removePluginBundlePin(url);
