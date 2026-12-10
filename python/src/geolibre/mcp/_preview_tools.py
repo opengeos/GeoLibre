@@ -69,7 +69,7 @@ def register_preview_tools(
             )
         return html_path.read_text(encoding="utf-8")
 
-    @tool(meta={"ui": {"resourceUri": SHOW_MAP_URI}})
+    @tool(kind="read", meta={"ui": {"resourceUri": SHOW_MAP_URI}})
     def show_map(path: str) -> dict[str, Any]:
         """Show an existing project as an interactive map inline.
 
@@ -95,7 +95,8 @@ def register_preview_tools(
             basemap=_project.redact_url(project.get("basemapStyleUrl") or ""),
         )
 
-    @tool(meta={"ui": {"visibility": ["app"]}})
+    # Opens an in-memory preview session; the file is only read.
+    @tool(kind="read", meta={"ui": {"visibility": ["app"]}})
     def get_map_preview(path: str) -> dict[str, Any]:
         """Internal: the project data behind the show_map preview.
 
@@ -179,7 +180,7 @@ def register_preview_tools(
             **details,
         }
 
-    @tool(meta={"ui": {"visibility": ["app"]}})
+    @tool(kind="update", meta={"ui": {"visibility": ["app"]}})
     def save_map_preview_state(
         preview_id: str,
         expected_version: str,
@@ -229,7 +230,7 @@ def register_preview_tools(
 
         return _preview_write_transaction(preview_id, expected_version, _apply)
 
-    @tool(meta={"ui": {"visibility": ["app"]}})
+    @tool(kind="update", meta={"ui": {"visibility": ["app"]}})
     def apply_map_preview_style(
         preview_id: str,
         expected_version: str,
@@ -268,12 +269,12 @@ def register_preview_tools(
 
         return _preview_write_transaction(preview_id, expected_version, _apply)
 
-    @tool(meta={"ui": {"visibility": ["app"]}})
+    @tool(kind="update", meta={"ui": {"visibility": ["app"]}})
     def approve_map_origin(preview_id: str, origin: str) -> dict[str, Any]:
         """Internal: grant this preview five minutes of access to one public origin."""
         return preview_sessions.approve(preview_id, origin)
 
-    @tool(meta={"ui": {"visibility": ["app"]}})
+    @tool(kind="read", open_world=True, meta={"ui": {"visibility": ["app"]}})
     async def fetch_map_resource(
         preview_id: str,
         grant: str,
@@ -290,7 +291,7 @@ def register_preview_tools(
         # Avoid emitting a second, plain-text JSON copy of a potentially 4 MiB body.
         return wrap_structured_result(result)
 
-    @tool(meta={"ui": {"visibility": ["app"]}})
+    @tool(kind="update", meta={"ui": {"visibility": ["app"]}})
     def close_map_preview(preview_id: str) -> dict[str, bool]:
         """Internal: revoke one preview session; safe to call repeatedly."""
         return preview_sessions.close(preview_id)

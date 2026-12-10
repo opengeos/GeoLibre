@@ -12,6 +12,7 @@ import asyncio
 import builtins
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from geolibre.mcp.workspace import Workspace, WorkspaceError
 mcp = pytest.importorskip("mcp", reason="the mcp SDK is an optional extra")
 
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError  # noqa: E402
+from mcp.types import ToolAnnotations  # noqa: E402
 
 import geolibre.mcp.server as server_module  # noqa: E402 - after the skip guard
 from geolibre.mcp.server import (  # noqa: E402 - after the skip guard
@@ -226,6 +228,156 @@ def test_an_async_tool_reports_its_validation_error():
     wrapped = _reports_its_errors(make_map)
     with pytest.raises(ToolError, match="async validation rejected"):
         asyncio.run(wrapped())
+
+
+def test_every_tool_declares_what_a_call_does(server):
+    """Every registered tool sends all four ``ToolAnnotations`` hints.
+
+    Clients run a read-only tool without asking and confirm a destructive one
+    first, and they read a missing hint as its most cautious default:
+    destructive, not idempotent, open-world. This reads the server's own tool
+    list rather than the source, so a tool that reached the server any way
+    other than ``build_server``'s ``tool()`` wrapper, which requires a
+    ``kind``, still fails here.
+    """
+    tools = asyncio.run(server.list_tools())
+    unannotated = sorted(
+        tool.name
+        for tool in tools
+        if tool.annotations is None
+        or None
+        in (
+            tool.annotations.read_only_hint,
+            tool.annotations.destructive_hint,
+            tool.annotations.idempotent_hint,
+            tool.annotations.open_world_hint,
+        )
+    )
+    assert not unannotated, f"tools missing an annotation hint: {unannotated}"
+    contradictory = sorted(
+        tool.name
+        for tool in tools
+        if tool.annotations.read_only_hint and tool.annotations.destructive_hint
+    )
+    assert not contradictory, f"read-only tools marked destructive: {contradictory}"
+
+
+def test_tool_names_agree_with_their_hints(server):
+    """A name that promises a read or a removal is not contradicted by its hints.
+
+    Each tool's kind comes from what its body does, not its name; this only
+    catches the two slips that would mislead a client the most.
+    """
+    tools = asyncio.run(server.list_tools())
+    reads = ("list_", "get_", "describe_", "live_list_", "live_get_")
+    not_read_only = sorted(
+        tool.name
+        for tool in tools
+        if tool.name.startswith(reads) and not tool.annotations.read_only_hint
+    )
+    assert not not_read_only, f"read tools not marked read-only: {not_read_only}"
+    not_destructive = sorted(
+        tool.name
+        for tool in tools
+        if tool.name.startswith(("remove_", "live_remove_"))
+        and not tool.annotations.destructive_hint
+    )
+    assert not not_destructive, f"removal tools not marked destructive: {not_destructive}"
+
+
+@pytest.mark.parametrize(
+    ("name", "read_only", "destructive", "idempotent", "open_world"),
+    [
+        ("describe_project", True, False, True, False),
+        ("live_get_view", True, False, True, False),
+        # A read that fetches a public URL through an approved preview grant.
+        ("fetch_map_resource", True, False, True, True),
+        # A URL stored for the app to load later reaches no network now...
+        ("add_raster_layer", False, False, False, False),
+        # ...but one fetched while the tool runs does, here or in the desktop.
+        ("add_geojson_layer", False, False, False, True),
+        ("live_add_cog", False, False, False, True),
+        ("set_view", False, False, True, False),
+        ("live_set_style", False, False, True, False),
+        # Given by index, the same call moves whichever chapter is there next.
+        ("move_story_chapter", False, False, False, False),
+        ("remove_layer", False, True, False, False),
+        ("live_remove_layer", False, True, False, False),
+        # overwrite=True replaces an existing project.
+        ("create_project", False, True, False, False),
+        # clear=True wipes a plugin's saved state, such as point cloud labels.
+        ("set_plugin_state", False, True, False, False),
+        # A plugin's tool can do anything: the protocol's cautious defaults.
+        ("live_call_plugin_tool", False, True, False, True),
+    ],
+)
+def test_known_tools_send_the_hints_their_bodies_justify(
+    server, name, read_only, destructive, idempotent, open_world
+):
+    """Pin a few tools' hints, in the camelCase form clients receive."""
+    tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+    assert tools[name].annotations.model_dump(by_alias=True, exclude_none=True) == {
+        "readOnlyHint": read_only,
+        "destructiveHint": destructive,
+        "idempotentHint": idempotent,
+        "openWorldHint": open_world,
+    }
+
+
+MCP_DOCS = Path(__file__).resolve().parents[2] / "docs" / "mcp.md"
+
+
+def documented_tools(heading: str, names: set[str]) -> set[str]:
+    """Return the tool names one ``###`` section of ``docs/mcp.md`` mentions.
+
+    Args:
+        heading: The section's heading text, without the hashes.
+        names: Every registered tool name, so argument names such as
+            ``overwrite`` in the same section are left out.
+
+    Returns:
+        The backticked tool names in that section.
+    """
+    text = MCP_DOCS.read_text(encoding="utf-8")
+    match = re.search(rf"^### {re.escape(heading)}\n(.*?)(?=^#)", text, re.M | re.S)
+    assert match, f"no '### {heading}' section in docs/mcp.md"
+    return set(re.findall(r"`([a-z_][a-z0-9_]*)`", match.group(1))) & names
+
+
+@pytest.mark.skipif(not MCP_DOCS.is_file(), reason="the docs ship in the repo, not the package")
+def test_mcp_docs_list_every_destructive_and_open_world_tool(server):
+    """The docs' two lists name exactly the tools that send those hints.
+
+    Those are the lists a reader checks before letting a client run tools
+    unasked, so a tool that changes kind without the docs changing fails here.
+    """
+    tools = asyncio.run(server.list_tools())
+    names = {tool.name for tool in tools}
+    destructive = {tool.name for tool in tools if tool.annotations.destructive_hint}
+    open_world = {tool.name for tool in tools if tool.annotations.open_world_hint}
+    assert documented_tools("Destructive tools", names) == destructive
+    assert documented_tools("Tools that reach the network", names) == open_world
+
+
+@pytest.fixture
+def register_tool(monkeypatch, tmp_path):
+    """``build_server``'s ``tool()`` wrapper, captured as the live tools receive it."""
+    captured = []
+    monkeypatch.setattr(
+        server_module, "register_live_tools", lambda tool, *_: captured.append(tool)
+    )
+    build_server(Workspace([tmp_path]))
+    return captured[0]
+
+
+def test_a_tool_cannot_register_without_a_kind(register_tool):
+    """Classifying a new tool is not optional, and has one way in."""
+    with pytest.raises(TypeError, match="kind"):
+        register_tool()
+    with pytest.raises(ValueError, match="unknown tool kind 'delete'"):
+        register_tool(kind="delete")
+    with pytest.raises(TypeError, match="instead of annotations="):
+        register_tool(kind="read", annotations=ToolAnnotations(read_only_hint=True))
 
 
 def test_create_project_writes_a_file(server, tmp_path):

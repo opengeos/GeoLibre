@@ -512,6 +512,82 @@ will not load for anyone else, so use hosted URLs for a shareable export.
     choose, that is worth a second look. Only accept an `app_url` you
     intended.
 
+## Tool annotations
+
+Every tool declares the standard MCP
+[tool annotations](https://modelcontextprotocol.io/specification/2026-07-28/server/tools),
+so a client can tell what a call does before running it: whether it only reads
+(`readOnlyHint`), whether it can delete or overwrite something
+(`destructiveHint`), whether repeating it changes anything more
+(`idempotentHint`), and whether it reaches the network (`openWorldHint`).
+Clients typically run read-only tools without asking and confirm destructive
+ones first. The hints are advice to the client; the workspace guards above
+apply either way.
+
+Each tool is one of four kinds, chosen from what its code does rather than from
+its name:
+
+| Kind | Read-only | Destructive | Idempotent | What a call does |
+| --- | --- | --- | --- | --- |
+| Read | yes | no | yes | Changes nothing: `describe_project`, the `list_*` and `get_*` tools, `validate_project`, `show_map`, and the `live_*` tools that read the open map. |
+| Add | no | no | no | Adds something and leaves the rest alone: a layer, legend, colorbar, chapter, bookmark, group, or widget, or a `live_run_*` tool's result layers. The same call again adds another. |
+| Update | no | no | yes | Sets how existing things look or behave (camera, basemap, renderer, style, labels, popups, filters, layout, visibility, order) to the values given. Nothing is deleted, and the same call again changes nothing more. |
+| Destructive | no | yes | no | Can delete something, replace stored content wholesale, overwrite a file, or run code the server cannot vouch for. |
+
+The idempotent column errs on the side of "no". Several destructive tools take
+a name, a title, or an index, so the same call again can remove the next match.
+`move_story_chapter` is an update that is not marked idempotent for the same
+reason: given an index, the same call moves whichever chapter is there next.
+
+### Destructive tools
+
+- **They delete something:** `remove_layer`, `remove_story_chapter`,
+  `remove_bookmark`, `remove_layer_group`, `remove_dashboard_widget`,
+  `remove_model`, `remove_app_parameter`, and `live_remove_layer`.
+- **They can replace or clear stored content:** `set_plugin_state` (a
+  plugin's saved state, such as the point cloud annotator's labels),
+  `set_app_parameters`, `set_point_cloud_classes`, `set_layer_metadata`
+  (`merge=false` replaces the whole block), `prelabel_point_cloud`
+  (`only_unclassified=false` relabels points a user classified), and
+  `add_model` and `add_app_parameter` (`overwrite=true` replaces the entry with
+  that id).
+- **They can overwrite a file:** `create_project`, `export_html`,
+  `render_project_image`, `write_labeled_point_cloud`, and `live_to_image`.
+  Each replaces an existing file only when called with `overwrite=true`, but a
+  hint describes the tool, not one call.
+- **It runs plugin code:** `live_call_plugin_tool`. A plugin's tool can do
+  anything, so it keeps the protocol's cautious defaults: destructive, not
+  idempotent, and open-world.
+
+### Tools that reach the network
+
+A tool is open-world only when a call reaches the network while it runs:
+
+- **The server fetches a URL:** `add_geojson_layer`, `add_sql_query_layer`,
+  and `live_add_geojson` when `data` is a URL, `add_arcgis_layer` with
+  `tiled=true`, `add_arcgis_vector_tile_layer`, and the preview's
+  `fetch_map_resource`.
+- **The desktop loads a URL the call passes:** `live_add_tile_layer`,
+  `live_add_cog`, `live_add_raster`, and `live_set_basemap`.
+- **Plugin code runs:** `live_set_plugin_active` and `live_call_plugin_tool`.
+
+The other tools that take a URL only store it in the project. The app loads it
+when the project opens, which is not part of the call.
+
+### The live tools
+
+The `live_*` tools are classified by what they do to the map on screen, the
+same way the file tools are classified by what they do to the project. A
+`live_set_*` call or a camera move changes a setting in place, `live_add_*` and
+`live_run_*` add layers, and `live_remove_layer` is destructive. The app's undo
+history can usually bring a removed layer back, but an MCP client has no undo
+tool, and a layer that was never saved has nowhere else to come back from.
+
+To add a tool, pass `kind=` to the `tool()` wrapper in `build_server`, plus
+`open_world=True` if a call reaches the network. A tool without a kind fails to
+register, and `python/tests/test_mcp_server.py` checks that every registered
+tool sends all four hints and that the two lists above match the server.
+
 ## Notes and limits
 
 - **`set_view` with a `bbox` is approximate.** A saved project stores a center
