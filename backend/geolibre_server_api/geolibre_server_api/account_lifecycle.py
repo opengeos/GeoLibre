@@ -396,6 +396,15 @@ def _hash_backup_code(code: str) -> str:
     return password_hash(_normalize_backup_code(code))
 
 
+_BACKUP_CODE_HEX_LEN = 20
+_HEX_CHARS = frozenset("0123456789ABCDEF")
+
+
+def _is_backup_code_candidate(code: str) -> bool:
+    normalized = _normalize_backup_code(code)
+    return len(normalized) == _BACKUP_CODE_HEX_LEN and all(ch in _HEX_CHARS for ch in normalized)
+
+
 def _matches_backup_code(code: str, stored: str) -> bool:
     return password_matches(_normalize_backup_code(code), stored)
 
@@ -448,6 +457,8 @@ def verify_account_mfa(
         if commit:
             session.commit()
         return True, None
+    if not _is_backup_code_candidate(code):
+        return False, "invalid_mfa_code"
     raw_hashes_json = mfa.backup_code_hashes_json or "[]"
     hashes: list[str] = json.loads(raw_hashes_json)
     for idx, stored in enumerate(hashes):
@@ -719,7 +730,7 @@ def build_lifecycle_router() -> APIRouter:
         )
         if row is None or row.consumed_at is not None or row.expires_at < now_ts:
             raise HTTPException(400, "invalid or expired password reset token")
-        account = session.get(Account, row.account_id)
+        account = session.get(Account, row.account_id, with_for_update=True)
         if account is None or is_deactivated(session, account.id):
             raise HTTPException(400, "account is unavailable")
         current_email = (account.email or "").strip().lower()

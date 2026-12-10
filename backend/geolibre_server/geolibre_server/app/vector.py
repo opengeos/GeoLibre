@@ -152,7 +152,10 @@ def _validate_write_path(path: str) -> Path:
     if not path or not path.strip():
         raise HTTPException(status_code=400, detail="path is required")
     target = Path(path).expanduser()
-    resolved = target.resolve()
+    try:
+        resolved = target.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid file path") from exc
     # Confine writes (and the temp files beside the target) to the allowlisted
     # roots BEFORE checking existence so callers cannot probe files outside
     # GEOLIBRE_CONVERSION_ROOTS, and validate the extension on the resolved path

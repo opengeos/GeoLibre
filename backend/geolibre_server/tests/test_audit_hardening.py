@@ -295,3 +295,107 @@ def test_raster_workers_reject_nan_and_huge_grids(tmp_path: Path) -> None:
     )
     assert res_int.returncode != 0
     assert "power" in res_int.stderr.lower()
+
+
+def test_sedona_sql_rejects_keyword_alias_and_table_expressions() -> None:
+    from geolibre_server.sedona_ops import _validate_read_only_sql
+
+    blocked_queries = [
+        "SELECT * FROM (SELECT 1) AS offset, '/etc/passwd'",
+        "SELECT * FROM (SELECT 1) AS set, st_read('/etc/passwd')",
+        (
+            "SELECT * FROM (SELECT 1 AS set) a "
+            "JOIN (SELECT 1 AS set) b ON a.set = b.set, "
+            "parquet_metadata('/tmp/secret.parquet')"
+        ),
+        "SELECT * FROM (SELECT 1) AS window, read_ndjson('/etc/passwd')",
+        "SELECT * FROM (TABLE '/etc/passwd')",
+        "WITH t AS (TABLE '/etc/passwd') SELECT * FROM t",
+        "SELECT * FROM iceberg_metadata('/tmp/table')",
+        "SELECT * FROM iceberg_snapshots('/tmp/table')",
+    ]
+    for query in blocked_queries:
+        with pytest.raises(ValueError):
+            _validate_read_only_sql(query)
+
+    # Legitimate read-only queries must continue to pass.
+    for query in [
+        "SELECT * FROM layer_a WHERE id = 1 ORDER BY id LIMIT 10 OFFSET 5",
+        "SELECT a.id FROM layer_a AS a JOIN layer_b AS b ON a.id = b.id",
+        "SELECT * FROM UNNEST(ARRAY[1, 2, 3])",
+    ]:
+        _validate_read_only_sql(query)
+
+
+def test_whitebox_ensure_cog_resolves_working_directory_and_confines_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from geolibre_server.app import conversion, whitebox
+
+    allowed_root = tmp_path / "workspace"
+    allowed_root.mkdir()
+    inside = allowed_root / "sub" / "dem.tif"
+    inside.parent.mkdir()
+    inside.write_bytes(b"fake-tif")
+
+    outside_cwd = tmp_path / "sidecar_cwd"
+    outside_cwd.mkdir()
+    decoy = outside_cwd / "sub" / "dem.tif"
+    decoy.parent.mkdir()
+    decoy.write_bytes(b"decoy")
+
+    monkeypatch.setattr(conversion, "_CONVERSION_ROOTS", [allowed_root.resolve()])
+    monkeypatch.chdir(outside_cwd)
+
+    tool = {"params": [{"name": "output", "kind": "raster_out"}]}
+
+    # Relative path must resolve against working_directory (inside allowed_root),
+    # never against the sidecar process CWD.
+    resolved = whitebox._raster_output_paths(
+        {"output": "sub/dem.tif"}, tool, working_directory=str(allowed_root)
+    )
+    assert resolved == [str(inside.resolve())]
+
+    # Relative traversal or out-of-root path must be refused.
+    escaped = whitebox._raster_output_paths(
+        {"output": "../sidecar_cwd/sub/dem.tif"}, tool, working_directory=str(allowed_root)
+    )
+    assert escaped == []
+
+    # Without working_directory, CWD file outside roots must still be refused.
+    no_wd = whitebox._raster_output_paths({"output": "sub/dem.tif"}, tool)
+    assert no_wd == []
+
+
+def test_shutdown_disabled_in_multi_tenant_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi import HTTPException
+
+    from geolibre_server.app import main as sidecar_main
+
+    monkeypatch.delenv("GEOLIBRE_DISABLE_SHUTDOWN", raising=False)
+    monkeypatch.setenv("GEOLIBRE_MULTI_TENANT", "1")
+    monkeypatch.setattr(sidecar_main, "_terminate_current_process", lambda: None)
+    monkeypatch.setattr(sidecar_main, "stop_child_server", lambda: None)
+    monkeypatch.setattr(sidecar_main, "close_postgis_pool", lambda: None)
+    monkeypatch.setattr(sidecar_main, "close_mssql_pool", lambda: None)
+    with pytest.raises(HTTPException) as exc_info:
+        sidecar_main.shutdown()
+    assert exc_info.value.status_code == 403
+
+
+def test_raster_and_vector_validate_paths_handle_nul_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import HTTPException
+
+    from geolibre_server.app import raster, vector
+
+    monkeypatch.setenv("GEOLIBRE_CONVERSION_ROOTS", str(tmp_path))
+
+    with pytest.raises(HTTPException) as raster_exc:
+        raster._validate_extra_input(str(tmp_path / "bad\x00.geojson"), "mask")
+    assert raster_exc.value.status_code in (400, 403)
+
+    with pytest.raises(HTTPException) as vector_exc:
+        vector._validate_write_path(str(tmp_path / "bad\x00.geojson"))
+    assert vector_exc.value.status_code in (400, 403)

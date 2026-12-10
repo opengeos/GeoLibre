@@ -218,7 +218,7 @@ def health():
 @app.post("/shutdown")
 def shutdown():
     """Request graceful shutdown of the local sidecar process."""
-    if os.environ.get("GEOLIBRE_DISABLE_SHUTDOWN") == "1":
+    if os.environ.get("GEOLIBRE_DISABLE_SHUTDOWN") == "1" or is_multi_tenant_enabled():
         raise HTTPException(status_code=403, detail="Sidecar shutdown is disabled")
     # Stop the launched samgeo-api child (if any) and drain pooled resources so
     # nothing outlives this sidecar.

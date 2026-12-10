@@ -123,7 +123,10 @@ def _validate_extra_input(path: str, label: str, allowed_extensions: set[str] | 
     if not path.strip():
         raise HTTPException(status_code=400, detail=f"{label} is required")
     source = Path(path).expanduser()
-    resolved = source.resolve()
+    try:
+        resolved = source.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid {label} path") from exc
     # Confine to allowed roots BEFORE probing existence so callers cannot use
     # 400 vs 403 as a filesystem existence oracle, and check extensions on the
     # resolved path so symlinks cannot bypass the format filter.

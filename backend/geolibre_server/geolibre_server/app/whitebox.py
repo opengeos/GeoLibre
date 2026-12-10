@@ -924,15 +924,30 @@ def _extract_outputs(
     return outputs
 
 
-def _raster_output_paths(args: dict[str, Any], tool: dict[str, Any] | None) -> list[str]:
-    """Return existing filesystem paths declared as raster outputs."""
+def _raster_output_paths(
+    args: dict[str, Any],
+    tool: dict[str, Any] | None,
+    working_directory: str | None = None,
+) -> list[str]:
+    """Return existing confined filesystem paths declared as raster outputs."""
     paths: list[str] = []
     for param in (tool or {}).get("params", []):
         if not isinstance(param, dict) or str(param.get("kind") or "") != "raster_out":
             continue
         value = args.get(str(param.get("name") or ""))
-        if isinstance(value, str) and value.strip() and Path(value).is_file():
-            paths.append(value)
+        if not isinstance(value, str) or not value.strip():
+            continue
+        resolved_str = _resolve_output_value(value, working_directory)
+        if not isinstance(resolved_str, str) or not resolved_str.strip():
+            continue
+        try:
+            resolved = Path(resolved_str).resolve()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if not conversion._is_within_roots(resolved):
+            continue
+        if resolved.is_file():
+            paths.append(str(resolved))
     return paths
 
 
@@ -941,9 +956,10 @@ def _ensure_raster_outputs_are_cogs(
     tool: dict[str, Any] | None,
     on_message: Callable[[str], None],
     temp_paths: list[Path],
+    working_directory: str | None = None,
 ) -> None:
     """Convert striped Whitebox raster outputs to valid COGs in place."""
-    paths = _raster_output_paths(args, tool)
+    paths = _raster_output_paths(args, tool, working_directory=working_directory)
     if not paths:
         return
     python = conversion._runtime_python()
@@ -1063,6 +1079,7 @@ def _run_job(job_id: str, request: WhiteboxRunRequest) -> None:
             request.tool,
             lambda message: _append_job_message(job_id, message),
             temp_paths,
+            working_directory=working_directory,
         )
         _raise_if_cancelled(job_id)
         _job_update(

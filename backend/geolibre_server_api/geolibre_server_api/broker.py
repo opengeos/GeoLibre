@@ -19,6 +19,7 @@ import re
 import secrets
 import threading
 import zlib
+from collections import OrderedDict
 from datetime import UTC, datetime
 from http.cookiejar import CookieJar
 from typing import Literal
@@ -41,6 +42,7 @@ from geolibre_server_api.auth import (
 )
 from geolibre_server_api.broker_models import BrokerCredential
 from geolibre_server_api.egress import GuardedTransport, _internal
+from geolibre_server_api.limits import client_rate_limit_key
 from geolibre_server_api.proxy_identity import client_ip
 
 _in_broker_outbound: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -578,26 +580,33 @@ class _MinuteRateLimiter:
     the strict cross-worker spending boundary.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, max_keys: int = 4096) -> None:
         self._lock = threading.Lock()
-        self._hits: dict[str, list[int]] = {}
+        self._hits: OrderedDict[str, list[int]] = OrderedDict()
+        self._max_keys = max(1, max_keys)
         self._last_cleanup = 0
 
     def allow(self, bucket_key: str, limit: int, now_epoch: int) -> tuple[bool, int]:
         cutoff = now_epoch - 60
         with self._lock:
-            if len(self._hits) > 2048 and now_epoch - self._last_cleanup >= 30:
+            if len(self._hits) >= self._max_keys or (
+                len(self._hits) > 2048 and now_epoch - self._last_cleanup >= 30
+            ):
                 self._last_cleanup = now_epoch
                 stale_keys = [k for k, v in self._hits.items() if not v or max(v) <= cutoff]
                 for stale in stale_keys:
                     del self._hits[stale]
+                while len(self._hits) >= self._max_keys and bucket_key not in self._hits:
+                    self._hits.popitem(last=False)
             recent = [stamp for stamp in self._hits.get(bucket_key, []) if stamp > cutoff]
             if len(recent) >= limit:
                 self._hits[bucket_key] = recent
+                self._hits.move_to_end(bucket_key)
                 retry_after = max(1, 60 - (now_epoch - min(recent)))
                 return False, retry_after
             recent.append(now_epoch)
             self._hits[bucket_key] = recent
+            self._hits.move_to_end(bucket_key)
             return True, 0
 
 
@@ -1100,7 +1109,7 @@ def build_broker_router(base_url: str) -> APIRouter:
                     else row.rate_limit_per_minute
                 )
                 ip_allowed, ip_retry = minute_limiter.allow(
-                    f"ip:{peer_ip}:{row.id}", per_ip_limit, now_epoch
+                    f"ip:{client_rate_limit_key(peer_ip)}:{row.id}", per_ip_limit, now_epoch
                 )
                 if not ip_allowed:
                     return _broker_error(

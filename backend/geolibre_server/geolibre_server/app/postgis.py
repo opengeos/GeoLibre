@@ -329,20 +329,6 @@ def _open_validated_connection(
         ) from exc
 
 
-def _connect(connection: str) -> Any:
-    """Open a psycopg connection with a bounded statement timeout.
-
-    Args:
-        connection: A libpq connection string (URI or keyword/value form).
-
-    Returns:
-        An open psycopg connection.
-
-    Raises:
-        HTTPException: The connection string is empty or the connection fails.
-    """
-
-
 def _validate_connection_string(connection: str) -> tuple[str, Optional[tuple[str, int]], Any]:
     """Validate *connection* against the PostGIS host allowlist and return parsed parts."""
     if not connection or not connection.strip():
