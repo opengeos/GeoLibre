@@ -144,6 +144,18 @@ describe("tauri-s3-media registration and revocation lifecycle", () => {
       secretAccessKey: "miniosecret",
       sessionToken: "tok",
     });
+
+    // Standard AWS endpoints must NOT waive private/loopback IP blocking.
+    const awsEndpointConn = makeConnection("aws-explicit", {
+      source: "profile",
+      profile: "default",
+      endpoint: "https://s3.us-west-2.amazonaws.com",
+    });
+    const awsEndpointReq = buildS3MediaRegistrationRequest(awsEndpointConn, {
+      bucket: "public-cogs",
+      key: "dem.tif",
+    });
+    assert.equal(awsEndpointReq.allowPrivateEndpoint, false);
   });
 
   it("invokes register, revoke, and clear Tauri commands cleanly", async () => {

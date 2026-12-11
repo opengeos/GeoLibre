@@ -431,7 +431,7 @@ fn download_martin_asset(asset_name: &str) -> Result<Vec<u8>, String> {
         .user_agent(crate::http_client::DEFAULT_USER_AGENT)
         .connect_timeout(Duration::from_secs(MARTIN_CONNECT_TIMEOUT_SECS))
         .timeout(Duration::from_secs(MARTIN_DOWNLOAD_TIMEOUT_SECS));
-    let response = crate::http_client::apply_tls_config_blocking(builder)?
+    let response = crate::http_client::apply_extra_ca_blocking(builder)?
         .build()
         .map_err(|error| format!("Could not create HTTP client: {error}"))?
         .get(&url)

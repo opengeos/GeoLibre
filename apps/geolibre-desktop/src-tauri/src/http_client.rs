@@ -214,31 +214,28 @@ pub(crate) fn apply_tls_config_async(
     })
 }
 
-/// Apply enterprise custom CA certificates (`GEOLIBRE_HTTP_CA_CERT`) and
-/// optional mutual-TLS client identity (`GEOLIBRE_HTTP_CLIENT_CERT` /
-/// `GEOLIBRE_HTTP_CLIENT_CERT_PASSWORD`) to a blocking
-/// `reqwest::blocking::ClientBuilder`.
-pub(crate) fn apply_tls_config_blocking(
+/// Apply enterprise custom CA certificates (`GEOLIBRE_HTTP_CA_CERT`) to a
+/// blocking `reqwest::blocking::ClientBuilder` WITHOUT attaching a mutual-TLS
+/// client identity (`GEOLIBRE_HTTP_CLIENT_CERT`). Used for public bootstrap
+/// downloads (Martin, `uv`) and AWS OAuth/STS endpoints so corporate
+/// TLS-inspecting proxies work without presenting a client certificate to
+/// unrelated public hosts.
+pub(crate) fn apply_extra_ca_blocking(
     mut builder: reqwest::blocking::ClientBuilder,
 ) -> Result<reqwest::blocking::ClientBuilder, String> {
     for certificate in extra_ca_certificates()? {
         builder = builder.add_root_certificate(certificate);
     }
-    Ok(match client_identity()? {
-        #[cfg(not(target_os = "android"))]
-        Some(ClientIdentity::Pkcs12(identity)) => builder.use_native_tls().identity(identity),
-        Some(ClientIdentity::Pem(identity)) => builder.use_rustls_tls().identity(identity),
-        None => builder.use_rustls_tls(),
-    })
+    Ok(builder.use_rustls_tls())
 }
 
 /// Build a blocking `reqwest` client with GeoLibre's standard User-Agent,
-/// timeout, and enterprise CA / mTLS configuration.
+/// timeout, and enterprise CA configuration (without client mTLS identity).
 pub(crate) fn blocking_client(timeout: Duration) -> Result<reqwest::blocking::Client, AppError> {
     let builder = reqwest::blocking::Client::builder()
         .timeout(timeout)
         .user_agent(DEFAULT_USER_AGENT);
-    apply_tls_config_blocking(builder)
+    apply_extra_ca_blocking(builder)
         .map_err(AppError::Http)?
         .build()
         .map_err(|error| AppError::Http(error.to_string()))

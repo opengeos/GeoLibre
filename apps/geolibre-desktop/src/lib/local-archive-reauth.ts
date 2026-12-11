@@ -221,14 +221,39 @@ function baseNameOf(filePath: string): string {
   return lastSlash === -1 ? normalized : normalized.slice(lastSlash + 1);
 }
 
+/** Whether a Tauri scope-reauthorization error reflects user cancellation. */
+export function isScopeReauthCancelledError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /\bcancell?ed\b/i.test(message);
+}
+
+function normalizePathForPrefixCheck(filePath: string): string {
+  const normalized = filePath.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  const canonical = normalized === "" ? "/" : normalized;
+  return /^[a-z]:/i.test(canonical) ? canonical.toLowerCase() : canonical;
+}
+
+function isPathWithinDirectory(filePath: string, directoryPath: string): boolean {
+  const fileNorm = normalizePathForPrefixCheck(filePath);
+  const dirNorm = normalizePathForPrefixCheck(directoryPath);
+  if (fileNorm === dirNorm) return true;
+  if (dirNorm === "/") return fileNorm.startsWith("/");
+  return fileNorm.startsWith(`${dirNorm}/`);
+}
+
 function isGeoTiffPath(filePath: string): boolean {
   const lower = filePath.toLowerCase();
   return lower.endsWith(".tif") || lower.endsWith(".tiff");
 }
 
+interface VerifyAuthorizedState {
+  unrevokeFailed: boolean;
+  restartRequiredDir?: string;
+}
+
 async function verifyAuthorizedLocalPaths(
   unauthorizedPaths: readonly string[],
-  unrevokeFailed: boolean,
+  state: VerifyAuthorizedState,
   onAuthorized?: (authorizedPaths: string[]) => void,
   options?: LocalArchiveReauthOptions,
 ): Promise<boolean> {
@@ -266,12 +291,9 @@ async function verifyAuthorizedLocalPaths(
         action: {
           label: i18next.t("notifications.localArchiveReauthRetryCheck"),
           onClick: () => {
-            void verifyAuthorizedLocalPaths(
-              unauthorizedPaths,
-              unrevokeFailed,
-              onAuthorized,
-              options,
-            ).catch(() => {});
+            void verifyAuthorizedLocalPaths(unauthorizedPaths, state, onAuthorized, options).catch(
+              () => {},
+            );
           },
         },
       },
@@ -285,24 +307,40 @@ async function verifyAuthorizedLocalPaths(
     remainingSet.add(failed);
   }
   const remaining = unauthorizedPaths.filter((path) => remainingSet.has(path));
+  const newlyAuthorized = unauthorizedPaths.filter((path) => !remainingSet.has(path));
+  const restartPending = state.restartRequiredDir
+    ? remaining.filter((path) => isPathWithinDirectory(path, state.restartRequiredDir!))
+    : [];
+  const restartPendingSet = new Set(restartPending);
+  const otherRemaining = remaining.filter((path) => !restartPendingSet.has(path));
 
-  if (remaining.length < unauthorizedPaths.length) {
-    const newlyAuthorized = unauthorizedPaths.filter((path) => !remainingSet.has(path));
+  if (newlyAuthorized.length > 0 || restartPending.length > 0) {
     dismissLocalArchiveReauthPrompt();
-    onAuthorized?.(newlyAuthorized);
-    if (unrevokeFailed) {
+    if (newlyAuthorized.length > 0) {
+      onAuthorized?.(newlyAuthorized);
+    }
+    if (restartPending.length > 0) {
+      notify.info(
+        i18next.t("notifications.localArchiveReauthRestartRequired", {
+          count: restartPending.length,
+        }),
+        {
+          dedupeKey: "local-archive-reauth-restart",
+        },
+      );
+    } else if (state.unrevokeFailed) {
       notify.warning(i18next.t("notifications.localArchiveReauthSessionOnly"), {
         dedupeKey: "local-archive-reauth-session-only",
       });
-    } else if (remaining.length === 0) {
+    } else if (otherRemaining.length === 0) {
       notify.success(i18next.t("notifications.localArchiveReauthDone"), {
         dedupeKey: "local-archive-reauth-done",
       });
     }
-    if (remaining.length > 0) {
-      promptReauthorizeLocalPaths(remaining, onAuthorized, options);
+    if (otherRemaining.length > 0) {
+      promptReauthorizeLocalPaths(otherRemaining, onAuthorized, options);
     }
-    return true;
+    return newlyAuthorized.length > 0;
   }
 
   // Keep the retry button directly on the mismatch notice so the user can pick
@@ -381,15 +419,33 @@ export async function reauthorizeLocalPaths(
   }
 
   let unrevokeFailed = false;
+  let restartRequiredDir: string | undefined;
   try {
-    await invokeFn<unknown>("unrevoke_persisted_scope_path", { path: pickedDir });
+    const unrevokeResult = await invokeFn<{ restartRequired?: boolean } | void>(
+      "unrevoke_persisted_scope_path",
+      { path: pickedDir },
+    );
+    if (unrevokeResult && typeof unrevokeResult === "object" && unrevokeResult.restartRequired) {
+      restartRequiredDir = pickedDir;
+    }
   } catch (error) {
+    if (isScopeReauthCancelledError(error)) {
+      if (!options?.isCancelled?.()) {
+        promptReauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options);
+      }
+      return false;
+    }
     unrevokeFailed = true;
     console.warn("[GeoLibre] Could not clear persisted scope revocation", error);
   }
   if (options?.isCancelled?.()) return false;
 
-  return verifyAuthorizedLocalPaths(unauthorizedPaths, unrevokeFailed, onAuthorized, options);
+  return verifyAuthorizedLocalPaths(
+    unauthorizedPaths,
+    { unrevokeFailed, restartRequiredDir },
+    onAuthorized,
+    options,
+  );
 }
 
 /**
@@ -427,6 +483,52 @@ export function promptReauthorizeLocalPaths(
       },
     },
   );
+}
+
+/**
+ * Offer a retry prompt when the initial `check_local_paths_authorized` call
+ * failed on project load, keeping unchecked local rasters deferred until the
+ * check succeeds.
+ */
+export function promptRetryLocalArchiveScopeCheck(
+  layers: readonly GeoLibreLayer[],
+  onAuthorized?: (authorizedPaths: string[]) => void,
+  options?: LocalArchiveReauthOptions,
+): void {
+  const allLocalPaths = extractProjectLocalPaths(layers);
+  if (!isTauri() || allLocalPaths.length === 0 || options?.isCancelled?.()) return;
+  activeReauthToastId = notify.warning(i18next.t("notifications.localArchiveReauthVerifyFailed"), {
+    durationMs: null,
+    pinned: true,
+    dedupeKey: "local-archive-reauth",
+    action: {
+      label: i18next.t("notifications.localArchiveReauthRetryCheck"),
+      onClick: () => {
+        void (async () => {
+          try {
+            const unauthorized = await findUnauthorizedProjectLocalPaths(layers, {
+              invokeFn: options?.invokeFn,
+            });
+            if (options?.isCancelled?.()) return;
+            const unauthorizedSet = new Set(unauthorized);
+            const authorized = allLocalPaths.filter((p) => !unauthorizedSet.has(p));
+            dismissLocalArchiveReauthPrompt();
+            if (authorized.length > 0) {
+              onAuthorized?.(authorized);
+            }
+            if (unauthorized.length > 0) {
+              promptReauthorizeLocalPaths(unauthorized, onAuthorized, options);
+            }
+          } catch (error) {
+            console.warn("[GeoLibre] Could not verify local archive scope authorization", error);
+            if (!options?.isCancelled?.()) {
+              promptRetryLocalArchiveScopeCheck(layers, onAuthorized, options);
+            }
+          }
+        })();
+      },
+    },
+  });
 }
 
 /**

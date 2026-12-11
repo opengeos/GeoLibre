@@ -3,14 +3,18 @@ import { describe, it } from "node:test";
 import { useAppStore, type GeoLibreLayer } from "../packages/core/src/index";
 import {
   clearAllDeferredRasterLayerIds,
+  isRasterLayerDeferred,
   markRasterLayersDeferred,
+  markRasterLayersRestorePending,
   RASTER_SOURCE_KIND,
   syncRasterLayersToStoreWithOptions,
+  unmarkRasterLayersRestorePending,
 } from "../packages/plugins/src/plugins/raster-layer-sync";
 import {
   extractLocalPathFromReference,
   extractProjectLocalPaths,
   findUnauthorizedProjectLocalPaths,
+  isScopeReauthCancelledError,
 } from "../apps/geolibre-desktop/src/lib/local-archive-reauth";
 import { selectLocalFileLayersToReload } from "../apps/geolibre-desktop/src/lib/restore-local-layers";
 
@@ -222,5 +226,80 @@ describe("local-archive-reauth", () => {
       clearAllDeferredRasterLayerIds();
       useAppStore.setState({ layers: prevLayers });
     }
+  });
+
+  it("protects in-flight remote rasters from targeted sync and scopes deferrals to project generation", () => {
+    const prevLayers = useAppStore.getState().layers;
+    const prevGen = useAppStore.getState().projectGeneration;
+    try {
+      clearAllDeferredRasterLayerIds();
+      useAppStore.setState({
+        projectGeneration: prevGen + 10,
+        layers: [
+          makeLayer("deferred-tif", {
+            type: "cog",
+            metadata: {
+              sourceKind: RASTER_SOURCE_KIND,
+              externalNativeLayer: true,
+              localFilePath: "/pending/dem.tif",
+            },
+          }),
+          makeLayer("pending-remote", {
+            type: "cog",
+            source: { type: "raster", url: "s3://bucket/ortho.tif" },
+            metadata: {
+              sourceKind: RASTER_SOURCE_KIND,
+              externalNativeLayer: true,
+            },
+          }),
+        ],
+      });
+      markRasterLayersDeferred(["deferred-tif"]);
+      markRasterLayersRestorePending(["pending-remote"]);
+      assert.equal(isRasterLayerDeferred("deferred-tif"), true);
+
+      syncRasterLayersToStoreWithOptions({
+        getRasters: () => [],
+        removeRaster: () => {},
+        reorderRaster: () => {},
+        setRasterState: () => {},
+        setVisible: () => {},
+      });
+      assert.deepEqual(
+        useAppStore.getState().layers.map((l) => l.id),
+        ["deferred-tif", "pending-remote"],
+      );
+
+      unmarkRasterLayersRestorePending(["pending-remote"]);
+      syncRasterLayersToStoreWithOptions({
+        getRasters: () => [],
+        removeRaster: () => {},
+        reorderRaster: () => {},
+        setRasterState: () => {},
+        setVisible: () => {},
+      });
+      assert.deepEqual(
+        useAppStore.getState().layers.map((l) => l.id),
+        ["deferred-tif"],
+      );
+
+      // Advancing projectGeneration automatically drops stale deferrals.
+      useAppStore.setState({ projectGeneration: prevGen + 11 });
+      assert.equal(isRasterLayerDeferred("deferred-tif"), false);
+    } finally {
+      clearAllDeferredRasterLayerIds();
+      useAppStore.setState({ layers: prevLayers, projectGeneration: prevGen });
+    }
+  });
+
+  it("detects user cancellation errors from native scope re-authorization prompts", () => {
+    assert.equal(
+      isScopeReauthCancelledError(
+        new Error("Re-authorization of the revoked folder was cancelled."),
+      ),
+      true,
+    );
+    assert.equal(isScopeReauthCancelledError("Operation canceled by user"), true);
+    assert.equal(isScopeReauthCancelledError(new Error("Permission denied")), false);
   });
 });

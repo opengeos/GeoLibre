@@ -27,7 +27,8 @@ import {
   pickLocalDirectory,
   saveTextFileWithFallback,
 } from "../../lib/tauri-io";
-import { pinFolder, tryUnpinFolder } from "../../lib/browser-folders";
+import { tryPinFolder, tryUnpinFolder } from "../../lib/browser-folders";
+import { isScopeReauthCancelledError } from "../../lib/local-archive-reauth";
 import { notify } from "../../lib/notify";
 import { addFavorite, isFavoritableKind, removeFavorite } from "../../lib/browser-favorites";
 import { createAppAPI } from "../../hooks/usePlugins";
@@ -733,7 +734,11 @@ export function BrowserPanel({
           );
           restartRequired = Boolean(res && res.restartRequired);
         }
-        pinFolder(picked);
+        const { persisted } = tryPinFolder(picked);
+        if (!persisted) {
+          setError(isTauri() ? t("browser.addFolderPinWriteFailed") : t("browser.addFolderFailed"));
+          return;
+        }
         if (restartRequired) {
           notify.info(t("browser.folderRestoredNextLaunch", { name: folderDisplayName(picked) }), {
             dedupeKey: `folder-restored:${picked}`,
@@ -741,6 +746,9 @@ export function BrowserPanel({
         }
       }
     } catch (err) {
+      if (isScopeReauthCancelledError(err)) {
+        return;
+      }
       console.error("Failed to add folder", err);
       setError(t("browser.addFolderFailed"));
     }

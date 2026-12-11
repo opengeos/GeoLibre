@@ -32,7 +32,9 @@ import {
   clearAllDeferredRasterLayerIds,
   clearDeferredRasterLayerId,
   isRasterControlStoreLayer,
+  isRasterLayerDeferred,
   markRasterLayersDeferred,
+  markRasterLayersRestorePending,
   rememberLocalRasterPath,
   rememberControlRasterRenderState,
   rendersNativeMapLibreLayer,
@@ -41,6 +43,7 @@ import {
   savedRasterState,
   setTransientRasterVisibility,
   syncRasterLayersToStoreWithOptions,
+  unmarkRasterLayersRestorePending,
   unwireRasterStoreSync,
   wireRasterStoreSync,
 } from "./raster-layer-sync";
@@ -888,11 +891,6 @@ export function restoreRasterLayers(
 ): void {
   const skipPaths = options?.skipPaths;
   const onlyPaths = options?.onlyPaths;
-  if (!onlyPaths) {
-    // Starting a full project restore: clear any stale deferred raster IDs from
-    // a previous project before marking newly skipped paths below.
-    clearAllDeferredRasterLayerIds();
-  }
   if (drawsCogNatively(app)) {
     void import("./native-raster-import")
       .then(({ restoreNativeRasterFiles }) =>
@@ -911,178 +909,208 @@ export function restoreRasterLayers(
     const control = await ensureRasterControl(app);
     if (!control) return;
 
-    // Read every local raster off disk BEFORE the suspension block below, so
-    // the replay stays synchronous. An await inside it would end the window
-    // early, and the next control event would then prune the not-yet-replayed
-    // layers out of the store.
-    const localFiles = await readLocalRasterFiles(control, skipPaths, onlyPaths);
-    // When replaying only newly authorized local paths (`onlyPaths`), skip
-    // resolving remote S3/STAC URLs so unrelated remote rasters never delay
-    // local TIFF recovery.
-    const remoteSources = onlyPaths
-      ? new Map<string, { sourceUrl: string; href: string }>()
-      : new Map(
-          await Promise.all(
-            useAppStore
-              .getState()
-              .layers.filter(isRasterControlStoreLayer)
-              .flatMap((layer) => {
-                const url =
-                  typeof layer.source.url === "string" && layer.source.url
-                    ? layer.source.url
-                    : undefined;
-                return url
-                  ? [
-                      readableStacLayerHref(layer, url)
-                        // An `s3://` source (or a private bucket's object URL) is
-                        // signed afresh on every load; the saved URL holds no
-                        // signature.
-                        .then((href) =>
-                          resolveReadableUrl(href).catch((error: unknown) => {
-                            // One bucket's missing credentials must not stop the
-                            // other rasters from restoring.
-                            console.error(
-                              `[GeoLibre] Could not sign S3 raster "${layer.name}"`,
-                              error,
-                            );
-                            return href;
-                          }),
-                        )
-                        .then((href) => [layer.id, { sourceUrl: url, href }] as const),
-                    ]
-                  : [];
-              }),
-          ),
-        );
-
-    // Drop a stale restore if the control was torn down or another project was
-    // loaded while local files or remote URLs were resolving.
-    if (
-      control !== rasterControl ||
-      useAppStore.getState().projectGeneration !== restoreGeneration
-    ) {
-      return;
+    // Protect unmounted remote rasters whose URL resolution / mounting is in
+    // flight during a full restore so a concurrent targeted `onlyPaths` TIFF
+    // replay's final sync never prunes them out of the store.
+    const pendingRemoteIds = onlyPaths
+      ? []
+      : useAppStore
+          .getState()
+          .layers.filter(
+            (layer) =>
+              isRasterControlStoreLayer(layer) &&
+              !control.getRaster(layer.id) &&
+              typeof layer.source.url === "string" &&
+              layer.source.url.length > 0,
+          )
+          .map((layer) => layer.id);
+    let pendingRemoteMarked = false;
+    if (pendingRemoteIds.length > 0) {
+      markRasterLayersRestorePending(pendingRemoteIds);
+      pendingRemoteMarked = true;
     }
 
-    // Re-read the store after the await: the project may have changed while
-    // the control class was loading.
-    const storeLayerIds = new Set(
-      useAppStore
-        .getState()
-        .layers.filter(isRasterControlStoreLayer)
-        .map((layer) => layer.id),
-    );
+    try {
+      // Read every local raster off disk BEFORE the suspension block below, so
+      // the replay stays synchronous. An await inside it would end the window
+      // early, and the next control event would then prune the not-yet-replayed
+      // layers out of the store.
+      const localFiles = await readLocalRasterFiles(control, skipPaths, onlyPaths);
+      // When replaying only newly authorized local paths (`onlyPaths`), skip
+      // resolving remote S3/STAC URLs so unrelated remote rasters never delay
+      // local TIFF recovery.
+      const remoteSources = onlyPaths
+        ? new Map<string, { sourceUrl: string; href: string }>()
+        : new Map(
+            await Promise.all(
+              useAppStore
+                .getState()
+                .layers.filter(isRasterControlStoreLayer)
+                .flatMap((layer) => {
+                  const url =
+                    typeof layer.source.url === "string" && layer.source.url
+                      ? layer.source.url
+                      : undefined;
+                  return url
+                    ? [
+                        readableStacLayerHref(layer, url)
+                          // An `s3://` source (or a private bucket's object URL) is
+                          // signed afresh on every load; the saved URL holds no
+                          // signature.
+                          .then((href) =>
+                            resolveReadableUrl(href).catch((error: unknown) => {
+                              // One bucket's missing credentials must not stop the
+                              // other rasters from restoring.
+                              console.error(
+                                `[GeoLibre] Could not sign S3 raster "${layer.name}"`,
+                                error,
+                              );
+                              return href;
+                            }),
+                          )
+                          .then((href) => [layer.id, { sourceUrl: url, href }] as const),
+                      ]
+                    : [];
+                }),
+            ),
+          );
 
-    const pending: Promise<unknown>[] = [];
-    const unrestorable: string[] = [];
-    const panelCollapsed = rasterPanelCollapsedFromLayers(useAppStore.getState().layers);
-    // The suspension covers the synchronous events fired inside this block:
-    // removeRaster's rasterremove, and the rasteradd each addRaster emits
-    // before it awaits the GeoTIFF header (without it, the first rasteradd
-    // sync would prune store layers not yet replayed). The rasterchange
-    // events that follow header loads land after this window and sync
-    // incrementally; the Promise.allSettled pass below settles the rest.
-    runWithRasterStoreSyncSuspended(() => {
-      // Isolated so a DOM error from the panel-state restore cannot abort
-      // the raster replay below.
-      try {
-        // The user opened the panel after this project loaded, so their choice
-        // is newer than the saved state; leave the panel as they left it.
-        if (panelOpenedInGeneration !== useAppStore.getState().projectGeneration) {
-          applyRestoredRasterPanelState(control, panelCollapsed);
-        }
-      } catch (error) {
-        console.error("[GeoLibre] Failed to restore raster panel state", error);
+      // Drop a stale restore if the control was torn down or another project was
+      // loaded while local files or remote URLs were resolving.
+      if (
+        control !== rasterControl ||
+        useAppStore.getState().projectGeneration !== restoreGeneration
+      ) {
+        return;
       }
 
-      for (const info of control.getRasters()) {
-        if (!storeLayerIds.has(info.id)) control.removeRaster(info.id);
-      }
-
-      // Built once here rather than handed to effectiveLayerRenderState as an
-      // array, which would rebuild it for every grouped raster in the loop.
-      const restoredGroups = new Map(
-        useAppStore.getState().layerGroups.map((group) => [group.id, group] as const),
+      // Re-read the store after the await: the project may have changed while
+      // the control class was loading.
+      const storeLayerIds = new Set(
+        useAppStore
+          .getState()
+          .layers.filter(isRasterControlStoreLayer)
+          .map((layer) => layer.id),
       );
-      for (const layer of useAppStore.getState().layers) {
-        if (!isRasterControlStoreLayer(layer)) continue;
-        if (control.getRaster(layer.id)) continue;
-        if (onlyPaths) {
-          const localPath = layer.metadata.localFilePath;
-          if (typeof localPath !== "string" || !onlyPaths.has(localPath)) continue;
+
+      const pending: Promise<unknown>[] = [];
+      const unrestorable: string[] = [];
+      const panelCollapsed = rasterPanelCollapsedFromLayers(useAppStore.getState().layers);
+      // The suspension covers the synchronous events fired inside this block:
+      // removeRaster's rasterremove, and the rasteradd each addRaster emits
+      // before it awaits the GeoTIFF header (without it, the first rasteradd
+      // sync would prune store layers not yet replayed). The rasterchange
+      // events that follow header loads land after this window and sync
+      // incrementally; the Promise.allSettled pass below settles the rest.
+      runWithRasterStoreSyncSuspended(() => {
+        // Isolated so a DOM error from the panel-state restore cannot abort
+        // the raster replay below.
+        try {
+          // The user opened the panel after this project loaded, so their choice
+          // is newer than the saved state; leave the panel as they left it.
+          if (panelOpenedInGeneration !== useAppStore.getState().projectGeneration) {
+            applyRestoredRasterPanelState(control, panelCollapsed);
+          }
+        } catch (error) {
+          console.error("[GeoLibre] Failed to restore raster panel state", error);
         }
 
-        const storedUrl =
-          typeof layer.source.url === "string" && layer.source.url ? layer.source.url : undefined;
-        const resolvedSource = remoteSources.get(layer.id);
-        const url =
-          resolvedSource && resolvedSource.sourceUrl === storedUrl
-            ? resolvedSource.href
-            : storedUrl;
-        // A local file that was re-read above replays from its bytes; the
-        // control re-derives its own blob URL from the File, as on a fresh add.
-        const source = url ?? localFiles.get(layer.id);
-        if (!source) {
-          const localPath = layer.metadata.localFilePath;
-          if (skipPaths && typeof localPath === "string" && skipPaths.has(localPath)) {
-            // Keep unauthorized local rasters in the store (and exempt them
-            // from control-to-store pruning) until the user grants folder
-            // access via the re-authorization toast.
-            markRasterLayersDeferred([layer.id]);
+        for (const info of control.getRasters()) {
+          if (!storeLayerIds.has(info.id)) control.removeRaster(info.id);
+        }
+
+        // Built once here rather than handed to effectiveLayerRenderState as an
+        // array, which would rebuild it for every grouped raster in the loop.
+        const restoredGroups = new Map(
+          useAppStore.getState().layerGroups.map((group) => [group.id, group] as const),
+        );
+        for (const layer of useAppStore.getState().layers) {
+          if (!isRasterControlStoreLayer(layer)) continue;
+          if (control.getRaster(layer.id)) continue;
+          if (onlyPaths) {
+            const localPath = layer.metadata.localFilePath;
+            if (typeof localPath !== "string" || !onlyPaths.has(localPath)) continue;
+          } else if (isRasterLayerDeferred(layer.id)) {
+            // Preserve still-deferred local rasters during same-project replays
+            // (for example when My Data re-adds another raster).
             continue;
           }
+
+          const storedUrl =
+            typeof layer.source.url === "string" && layer.source.url ? layer.source.url : undefined;
+          const resolvedSource = remoteSources.get(layer.id);
+          const url =
+            resolvedSource && resolvedSource.sourceUrl === storedUrl
+              ? resolvedSource.href
+              : storedUrl;
+          // A local file that was re-read above replays from its bytes; the
+          // control re-derives its own blob URL from the File, as on a fresh add.
+          const source = url ?? localFiles.get(layer.id);
+          if (!source) {
+            const localPath = layer.metadata.localFilePath;
+            if (skipPaths && typeof localPath === "string" && skipPaths.has(localPath)) {
+              // Keep unauthorized local rasters in the store (and exempt them
+              // from control-to-store pruning) until the user grants folder
+              // access via the re-authorization toast.
+              markRasterLayersDeferred([layer.id]);
+              continue;
+            }
+            clearDeferredRasterLayerId(layer.id);
+            // The host turns these into an in-app notice after the replay.
+            unrestorable.push(layer.name);
+            console.info(
+              `[GeoLibre] Raster layer "${layer.name}" came from a local file and cannot be restored from the saved project.`,
+            );
+            // removeLayer fires the store subscriber synchronously; the
+            // suspension guard keeps it from echoing back at the control.
+            useAppStore.getState().removeLayer(layer.id);
+            continue;
+          }
+
+          // A parent group's visibility/opacity never touch the child layer's
+          // own fields, so replay the folded values; otherwise a project saved
+          // with a hidden group reopens with its rasters painted on the map.
+          // Recorded so the first control event after the restore reads them as
+          // this replay's echo rather than as a control-side edit.
           clearDeferredRasterLayerId(layer.id);
-          // The host turns these into an in-app notice after the replay.
-          unrestorable.push(layer.name);
-          console.info(
-            `[GeoLibre] Raster layer "${layer.name}" came from a local file and cannot be restored from the saved project.`,
+          const effective = effectiveLayerRenderState(layer, restoredGroups);
+          rememberControlRasterRenderState(layer.id, effective);
+
+          pending.push(
+            control
+              .addRaster(source, {
+                id: layer.id,
+                name: layer.name,
+                state: {
+                  ...savedRasterState(layer),
+                  opacity: effective.opacity,
+                  visible: effective.visible,
+                  // The zoom range lives on layer.style (the shared Style-panel
+                  // control), not in metadata.rasterState, so it is replayed here
+                  // to survive a project reload / map reinitialisation.
+                  minZoom: styleValue(layer.style, "minZoom"),
+                  maxZoom: styleValue(layer.style, "maxZoom"),
+                },
+                zoomTo: false,
+              })
+              .catch((error) => {
+                console.error(`[GeoLibre] Failed to restore raster layer "${layer.name}"`, error);
+                // A re-read local file that no longer opens is reported with the
+                // dropped ones; a remote failure is not a local-raster problem.
+                if (url === undefined) unrestorable.push(layer.name);
+              }),
           );
-          // removeLayer fires the store subscriber synchronously; the
-          // suspension guard keeps it from echoing back at the control.
-          useAppStore.getState().removeLayer(layer.id);
-          continue;
         }
+      });
 
-        // A parent group's visibility/opacity never touch the child layer's
-        // own fields, so replay the folded values — otherwise a project saved
-        // with a hidden group reopens with its rasters painted on the map.
-        // Recorded so the first control event after the restore reads them as
-        // this replay's echo rather than as a control-side edit.
-        clearDeferredRasterLayerId(layer.id);
-        const effective = effectiveLayerRenderState(layer, restoredGroups);
-        rememberControlRasterRenderState(layer.id, effective);
-
-        pending.push(
-          control
-            .addRaster(source, {
-              id: layer.id,
-              name: layer.name,
-              state: {
-                ...savedRasterState(layer),
-                opacity: effective.opacity,
-                visible: effective.visible,
-                // The zoom range lives on layer.style (the shared Style-panel
-                // control), not in metadata.rasterState, so it is replayed here
-                // to survive a project reload / map reinitialisation.
-                minZoom: styleValue(layer.style, "minZoom"),
-                maxZoom: styleValue(layer.style, "maxZoom"),
-              },
-              zoomTo: false,
-            })
-            .catch((error) => {
-              console.error(`[GeoLibre] Failed to restore raster layer "${layer.name}"`, error);
-              // A re-read local file that no longer opens is reported with the
-              // dropped ones; a remote failure is not a local-raster problem.
-              if (url === undefined) unrestorable.push(layer.name);
-            }),
-        );
+      // Each addRaster syncs on its own events too, but those run while other
+      // restores may still be loading; this final pass settles the store once
+      // every raster has either loaded or failed.
+      await Promise.allSettled(pending);
+      if (pendingRemoteMarked) {
+        pendingRemoteMarked = false;
+        unmarkRasterLayersRestorePending(pendingRemoteIds);
       }
-    });
-
-    // Each addRaster syncs on its own events too, but those run while other
-    // restores may still be loading; this final pass settles the store once
-    // every raster has either loaded or failed.
-    void Promise.allSettled(pending).then(() => {
       // After every replay settled, so local files that failed to load are
       // included. Not once the control or the project was replaced
       // mid-restore: the names would describe a project that is gone.
@@ -1106,7 +1134,14 @@ export function restoreRasterLayers(
         if (control !== rasterControl) return;
         syncRasterLayersToStoreForRuntime(control);
       }, 0);
-    });
+    } finally {
+      // Ensure early returns (stale generation / torn-down control) and thrown
+      // errors release in-flight remote restore protection exactly once.
+      if (pendingRemoteMarked) {
+        pendingRemoteMarked = false;
+        unmarkRasterLayersRestorePending(pendingRemoteIds);
+      }
+    }
   })().catch((error) => {
     console.error("[GeoLibre] Failed to restore raster layers", error);
   });
@@ -1139,6 +1174,8 @@ async function readLocalRasterFiles(
     if (onlyPaths) {
       const localPath = layer.metadata.localFilePath;
       if (typeof localPath !== "string" || !onlyPaths.has(localPath)) continue;
+    } else if (isRasterLayerDeferred(layer.id)) {
+      continue;
     }
     // A virtual mosaic replays from its saved tile list. It has to be a File: the control tells a
     // mosaic from a GeoTIFF by name, which a blob URL does not have.

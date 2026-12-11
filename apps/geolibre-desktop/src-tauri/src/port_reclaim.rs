@@ -691,23 +691,40 @@ fn extract_jupyter_config_args<'a>(
         };
 
         let tail = &command_line[value_start..];
-        let unquoted_tail = tail
-            .strip_prefix('"')
-            .or_else(|| tail.strip_prefix('\''))
-            .unwrap_or(tail);
+        let (quote_char, unquoted_tail) = if let Some(rest) = tail.strip_prefix('"') {
+            (Some('"'), rest)
+        } else if let Some(rest) = tail.strip_prefix('\'') {
+            (Some('\''), rest)
+        } else {
+            (None, tail)
+        };
         // When an expected config path is known, recognize its complete value
         // before applying the whitespace-plus-dash option heuristic (so paths
-        // containing ` - ` like `GeoLibre - Dev` are never truncated).
+        // containing ` - ` like `GeoLibre - Dev` are never truncated), while
+        // requiring a true value terminator or option boundary (` -...`) so
+        // unrelated paths like `jupyter_server_config.py backup.py` are never
+        // shortened to match the expected prefix.
         let mut matched_expected = None;
         for expected in expected_prefixes {
             if !expected.is_empty() {
                 if let Some(after_match) = unquoted_tail.strip_prefix(expected.as_str()) {
-                    let boundary_ok = after_match.is_empty()
-                        || after_match.starts_with(char::is_whitespace)
-                        || after_match.starts_with('"')
-                        || after_match.starts_with('\'');
+                    let boundary_ok = match quote_char {
+                        Some(q) => after_match.strip_prefix(q).is_some_and(|after_quote| {
+                            after_quote.is_empty() || after_quote.starts_with(char::is_whitespace)
+                        }),
+                        None => {
+                            after_match.is_empty()
+                                || after_match.starts_with('\n')
+                                || after_match.starts_with('\r')
+                                || (after_match.starts_with(char::is_whitespace) && {
+                                    let next_token = after_match.trim_start();
+                                    next_token.is_empty() || next_token.starts_with('-')
+                                })
+                        }
+                    };
                     if boundary_ok {
-                        matched_expected = Some((&unquoted_tail[..expected.len()], expected.len()));
+                        let consumed = quote_char.map_or(expected.len(), |_| expected.len() + 2);
+                        matched_expected = Some((&unquoted_tail[..expected.len()], consumed));
                         break;
                     }
                 }
@@ -945,6 +962,16 @@ mod tests {
         let custom = "/Users/me/Library/Application Support/GeoLibre - Dev/custom_sidecar/jupyter_server_config.py";
         assert!(is_geolibre_jupyter_command_line(
             &format!("python3 -m jupyterlab --no-browser --config={custom} --ServerApp.port=8766"),
+            Some(std::path::Path::new(custom))
+        ));
+        // Unrelated listener whose config filename merely starts with the
+        // expected path followed by space-separated text must NOT match.
+        assert!(!is_geolibre_jupyter_command_line(
+            &format!("python3 -m jupyter_server --config {custom} backup.py --port 8766"),
+            Some(std::path::Path::new(custom))
+        ));
+        assert!(!is_geolibre_jupyter_command_line(
+            &format!("python3 -m jupyter_server --config \"{custom} backup.py\" --port 8766"),
             Some(std::path::Path::new(custom))
         ));
         // Unrelated user Jupyter / JupyterHub instances must never be matched.

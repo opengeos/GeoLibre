@@ -1221,10 +1221,22 @@ impl S3MediaRegistry {
     /// Validate `request` against the Rust-owned ambient endpoint allowlist,
     /// resolve initial credentials inside Rust, and mint an unguessable
     /// capability handle.
+    #[cfg(test)]
     pub(crate) fn register_with_ambient_allowlist(
         &self,
         request: RegisterS3MediaObjectRequest,
         allowed_ambient_origins: &HashSet<String>,
+    ) -> Result<RegisteredS3MediaObject, String> {
+        self.register_with_ambient_allowlist_loader(request, || allowed_ambient_origins.clone())
+    }
+
+    /// Capture revocation generations BEFORE loading the ambient allowlist
+    /// snapshot so a revocation completing while the allowlist is being read
+    /// or credentials are resolving can never be bypassed by a stale snapshot.
+    pub(crate) fn register_with_ambient_allowlist_loader(
+        &self,
+        request: RegisterS3MediaObjectRequest,
+        load_allowlist: impl FnOnce() -> HashSet<String>,
     ) -> Result<RegisteredS3MediaObject, String> {
         let bucket = request.bucket.trim().to_string();
         // Preserve the raw key (including any leading `/` from double-slash S3
@@ -1245,12 +1257,14 @@ impl S3MediaRegistry {
             .endpoint
             .map(|value| value.trim().trim_end_matches('/').to_string())
             .filter(|value| !value.is_empty());
-        validate_ambient_custom_endpoint(&source, endpoint.as_deref(), allowed_ambient_origins)?;
         let has_custom_endpoint = endpoint.is_some();
-        // Private/loopback endpoints are only permitted when a custom endpoint
-        // is configured and `allow_private_endpoint` is true (default AWS
+        let is_custom_non_aws = endpoint
+            .as_deref()
+            .is_some_and(|ep| !is_standard_aws_s3_endpoint(ep));
+        // Private/loopback endpoints are only permitted for custom non-AWS
+        // endpoints when `allow_private_endpoint` is true (standard AWS S3
         // endpoints always enforce public IPs).
-        let allow_private_endpoint = has_custom_endpoint && request.allow_private_endpoint;
+        let allow_private_endpoint = is_custom_non_aws && request.allow_private_endpoint;
 
         let connection_id = request
             .connection_id
@@ -1267,9 +1281,10 @@ impl S3MediaRegistry {
 
         let ambient_custom_origin = entry_ambient_custom_origin(&source, endpoint.as_deref());
 
-        // Capture clear generations before resolving credentials so a `clear()`
-        // or ambient endpoint revocation that runs while credentials are
-        // resolving prevents this registration from publishing a stale handle.
+        // Capture clear generations BEFORE reading the ambient allowlist
+        // snapshot or resolving credentials so a `clear()` or ambient endpoint
+        // revocation that runs at any point afterward prevents publishing a
+        // stale handle.
         let (start_global_gen, start_conn_gen, start_ambient_origin_gen) = {
             let guard = self
                 .inner
@@ -1286,6 +1301,15 @@ impl S3MediaRegistry {
                 .unwrap_or(0);
             (guard.global_clear_gen, conn_gen, ambient_gen)
         };
+
+        if ambient_custom_origin.is_some() {
+            let allowed_ambient_origins = load_allowlist();
+            validate_ambient_custom_endpoint(
+                &source,
+                endpoint.as_deref(),
+                &allowed_ambient_origins,
+            )?;
+        }
 
         let credential_config = S3CredentialConfig {
             source,
@@ -2282,6 +2306,58 @@ fn build_s3_xml_target_url(
     ))
 }
 
+/// Restrict `s3_signed_xml_request` strictly to bucket/service listing
+/// operations (`ListBuckets`, `ListObjectsV2`, `ListObjects`) so a compromised
+/// webview cannot use it as a general-purpose signed GET to read arbitrary
+/// objects or bucket subresources (`acl`, `policy`, `tagging`, `versions`, etc.).
+fn validate_s3_listing_xml_request(
+    bucket: &str,
+    key: &str,
+    query: &[(String, String)],
+) -> Result<(), String> {
+    if !key.trim().is_empty() {
+        return Err(
+            "s3_signed_xml_request only supports bucket and service listing operations (key must be empty)."
+                .to_string(),
+        );
+    }
+    for (param_name, param_value) in query {
+        let trimmed = param_name.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let allowed = if bucket.is_empty() {
+            matches!(
+                lower.as_str(),
+                "max-buckets" | "continuation-token" | "prefix" | "bucket-region"
+            )
+        } else {
+            matches!(
+                lower.as_str(),
+                "list-type"
+                    | "prefix"
+                    | "delimiter"
+                    | "continuation-token"
+                    | "max-keys"
+                    | "start-after"
+                    | "marker"
+                    | "encoding-type"
+                    | "fetch-owner"
+            )
+        };
+        if !allowed {
+            return Err(format!(
+                "Query parameter \"{trimmed}\" is not permitted for S3 listing requests."
+            ));
+        }
+        if lower == "list-type" && param_value.trim() != "2" {
+            return Err(format!(
+                "Unsupported S3 list-type \"{}\" (expected \"2\").",
+                param_value.trim()
+            ));
+        }
+    }
+    Ok(())
+}
+
 async fn execute_s3_signed_xml_request_with_resolver(
     request: S3SignedXmlRequest,
     auto_retry_region: bool,
@@ -2290,11 +2366,9 @@ async fn execute_s3_signed_xml_request_with_resolver(
 ) -> Result<S3SignedXmlResponse, String> {
     let bucket = request.bucket.trim().to_string();
     let key = request.key;
+    validate_s3_listing_xml_request(&bucket, &key, &request.query)?;
     if !bucket.is_empty() {
         validate_bucket_name(&bucket)?;
-    }
-    if !key.is_empty() {
-        validate_object_key(&key)?;
     }
     let source = request.source.trim().to_ascii_lowercase();
     if !matches!(
@@ -2309,7 +2383,10 @@ async fn execute_s3_signed_xml_request_with_resolver(
         .filter(|value| !value.is_empty());
     validate_ambient_custom_endpoint(&source, endpoint.as_deref(), allowed_ambient_origins)?;
     let has_custom_endpoint = endpoint.is_some();
-    let allow_private_endpoint = has_custom_endpoint && request.allow_private_endpoint;
+    let is_custom_non_aws = endpoint
+        .as_deref()
+        .is_some_and(|ep| !is_standard_aws_s3_endpoint(ep));
+    let allow_private_endpoint = is_custom_non_aws && request.allow_private_endpoint;
 
     let requested_region = request
         .region
@@ -2591,8 +2668,9 @@ pub async fn register_s3_media_object(
 ) -> Result<RegisteredS3MediaObject, String> {
     let registry = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let allowed_ambient = load_effective_ambient_allowlist(&app);
-        registry.register_with_ambient_allowlist(request, &allowed_ambient)
+        registry.register_with_ambient_allowlist_loader(request, || {
+            load_effective_ambient_allowlist(&app)
+        })
     })
     .await
     .map_err(|error| format!("S3 media registration task failed: {error}"))?
@@ -4322,5 +4400,101 @@ mod tests {
         assert_eq!(explicit_region.as_deref(), Some("eu-central-1"));
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn signed_xml_request_rejects_object_keys_and_non_listing_subresources() {
+        let resolver: Arc<CredentialResolverFn> =
+            Arc::new(|_| Ok(test_creds("AKIALIST", "list-secret", None, None)));
+        let allowlist = HashSet::new();
+
+        let key_err = tauri::async_runtime::block_on(execute_s3_signed_xml_request_with_resolver(
+            S3SignedXmlRequest {
+                bucket: "geo-bucket".to_string(),
+                key: "secrets/data.json".to_string(),
+                query: Vec::new(),
+                region: Some("us-east-1".to_string()),
+                endpoint: None,
+                path_style: false,
+                allow_private_endpoint: false,
+                source: "profile".to_string(),
+                profile: Some("dev".to_string()),
+                keys: None,
+                role: None,
+            },
+            false,
+            &allowlist,
+            Arc::clone(&resolver),
+        ))
+        .unwrap_err();
+        assert!(key_err.contains("key must be empty"), "{key_err}");
+
+        for subresource in [
+            "acl", "policy", "tagging", "versions", "uploads", "location",
+        ] {
+            let err = tauri::async_runtime::block_on(execute_s3_signed_xml_request_with_resolver(
+                S3SignedXmlRequest {
+                    bucket: "geo-bucket".to_string(),
+                    key: String::new(),
+                    query: vec![(subresource.to_string(), String::new())],
+                    region: Some("us-east-1".to_string()),
+                    endpoint: None,
+                    path_style: false,
+                    allow_private_endpoint: false,
+                    source: "profile".to_string(),
+                    profile: Some("dev".to_string()),
+                    keys: None,
+                    role: None,
+                },
+                false,
+                &allowlist,
+                Arc::clone(&resolver),
+            ))
+            .unwrap_err();
+            assert!(
+                err.contains("not permitted"),
+                "expected subresource {subresource} to be rejected, got {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn registration_rejects_stale_allowlist_when_revoked_before_publish() {
+        let resolver: Arc<CredentialResolverFn> =
+            Arc::new(|_| Ok(test_creds("AKIARACE", "race-secret", None, None)));
+        let registry = S3MediaRegistry::with_resolver_and_limits(
+            16,
+            DEFAULT_MAX_RANGE_RESPONSE_BYTES,
+            DEFAULT_MAX_UNRANGED_RESPONSE_BYTES,
+            resolver,
+        );
+        let registry_for_revoke = registry.clone();
+        let err = registry
+            .register_with_ambient_allowlist_loader(
+                RegisterS3MediaObjectRequest {
+                    bucket: "geo".to_string(),
+                    key: "a.tif".to_string(),
+                    region: Some("us-east-1".to_string()),
+                    endpoint: Some("http://127.0.0.1:9000".to_string()),
+                    path_style: true,
+                    requester_pays: false,
+                    allow_private_endpoint: true,
+                    connection_id: None,
+                    source: "profile".to_string(),
+                    profile: Some("dev".to_string()),
+                    keys: None,
+                    role: None,
+                    ttl_secs: None,
+                },
+                move || {
+                    // Simulate reading `{A}` and then a concurrent revocation
+                    // removing A before registration publishes the handle.
+                    let snapshot = HashSet::from(["http://127.0.0.1:9000".to_string()]);
+                    registry_for_revoke.revoke_ambient_endpoint_origin("http://127.0.0.1:9000");
+                    snapshot
+                },
+            )
+            .unwrap_err();
+        assert!(err.contains("cancelled"), "{err}");
     }
 }

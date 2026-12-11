@@ -16,7 +16,11 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { usesLocalhostCustomSchemeOrigin, type NativeMediaPlatform } from "./local-media-url";
-import type { S3Connection, S3CredentialSource } from "./s3-connections";
+import {
+  isCustomNonAwsS3Endpoint,
+  type S3Connection,
+  type S3CredentialSource,
+} from "./s3-connections";
 
 export const S3_MEDIA_PROTOCOL_SCHEME = "geolibre-s3";
 
@@ -201,7 +205,7 @@ export function buildS3MediaRegistrationRequest(
     ...(endpoint ? { endpoint } : {}),
     pathStyle: connection.pathStyle,
     requesterPays: target.requesterPays ?? false,
-    allowPrivateEndpoint: Boolean(endpoint),
+    allowPrivateEndpoint: isCustomNonAwsS3Endpoint(endpoint),
     connectionId: connection.id,
     source: connection.source,
     ...(connection.source === "profile" && connection.profile.trim()
@@ -303,7 +307,7 @@ export function buildS3SignedXmlRequest(
     ...(region ? { region } : {}),
     ...(endpoint ? { endpoint } : {}),
     pathStyle: connection.pathStyle,
-    allowPrivateEndpoint: Boolean(endpoint),
+    allowPrivateEndpoint: isCustomNonAwsS3Endpoint(endpoint),
     source: connection.source,
     ...(connection.source === "profile" && connection.profile.trim()
       ? { profile: connection.profile.trim() }

@@ -356,27 +356,26 @@ pub fn run() {
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        // Runs before persisted-scope's setup hook so legacy photo grants are
-        // removed before its synchronous restore can delay window creation.
+        // Runs before persisted-scope's setup hook so legacy photo grants and
+        // user-revoked folders are stripped before persisted-scope replays them.
+        // When `revoked-scopes.json` hits a transient read error, skip
+        // registering `tauri_plugin_persisted_scope` for this launch so
+        // snapshots stay intact on disk without replaying unverified grants.
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("photo-scope-cleanup")
                 .setup(|app, _api| {
-                    image_scope::prune_persisted_image_scopes(app);
+                    match image_scope::prune_persisted_image_scopes(app) {
+                        image_scope::ScopePruneOutcome::AllowReplay => {
+                            app.plugin(tauri_plugin_persisted_scope::init())?;
+                        }
+                        image_scope::ScopePruneOutcome::SuppressReplay => {
+                            image_scope::forbid_persisted_scope_state_files(app);
+                        }
+                    }
                     Ok(())
                 })
                 .build(),
         )
-        // Must init after the fs plugin: it restores previously-granted fs
-        // scope (e.g. Browser-panel pinned folders) so they survive a restart.
-        //
-        // Per-path revocation: unpinning a folder in the Browser panel calls
-        // `revoke_persisted_scope_path`, which records the path in
-        // `<app_data_dir>/revoked-scopes.json` and strips matching grants from
-        // `.persisted-scope` and `.persisted-scope-asset`. The startup
-        // `photo-scope-cleanup` plugin above also prunes revoked entries before
-        // `tauri_plugin_persisted_scope` restores scopes, and re-pinning clears
-        // the revocation entry via `unrevoke_persisted_scope_path`.
-        .plugin(tauri_plugin_persisted_scope::init())
         .plugin(tauri_plugin_geolocation::init())
         .plugin(tauri_plugin_gnss_bluetooth::init())
         .plugin(tauri_plugin_http::init())

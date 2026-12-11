@@ -70,6 +70,7 @@ import {
   pickLocalPathWithFallback,
 } from "../../lib/tauri-io";
 import { openExternalLink } from "../../lib/open-external";
+import { notify } from "../../lib/notify";
 import { pluginDisplayName } from "../../lib/plugin-display-name";
 import { getDeploymentPolicy } from "../../lib/deployment-env";
 import { useDeploymentPolicy } from "../../hooks/useDeploymentPolicy";
@@ -359,11 +360,21 @@ export function ManagePluginsDialog({
       if (!trimmed) return;
       const submittedVersion = directoryDraftVersionRef.current;
       let resolvedPath = trimmed;
+      let restartRequired = false;
       if (isTauri()) {
         try {
-          resolvedPath = await invoke<string>("authorize_external_plugin_directory", {
-            path: trimmed,
-          });
+          const result = await invoke<string | { path: string; restartRequired?: boolean }>(
+            "authorize_external_plugin_directory",
+            {
+              path: trimmed,
+            },
+          );
+          if (typeof result === "string") {
+            resolvedPath = result;
+          } else {
+            resolvedPath = result.path;
+            restartRequired = Boolean(result.restartRequired);
+          }
         } catch (error: unknown) {
           if (!fromInput || directoryDraftVersionRef.current === submittedVersion) {
             setDirectoryError(error instanceof Error ? error.message : String(error));
@@ -378,6 +389,11 @@ export function ManagePluginsDialog({
           resolvedPath,
         ]),
       });
+      if (restartRequired) {
+        notify.info(t("managePlugins.directoryRestoredNextLaunch", { path: resolvedPath }), {
+          dedupeKey: `plugin-dir-restored:${resolvedPath}`,
+        });
+      }
       if (fromInput && directoryDraftVersionRef.current === submittedVersion) {
         setNewDirectory("");
         setDirectoryError(null);
@@ -385,7 +401,7 @@ export function ManagePluginsDialog({
         setDirectoryError(null);
       }
     },
-    [setDesktopSettings],
+    [setDesktopSettings, t],
   );
 
   const removeDirectory = useCallback(

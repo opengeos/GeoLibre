@@ -74,18 +74,19 @@ function writePinnedFoldersResult(paths: string[]): { folders: string[]; persist
   }
 }
 
-function writePinnedFolders(paths: string[]): string[] {
-  return writePinnedFoldersResult(paths).folders;
+/** Add a folder to the front of the pinned list and report whether persistence succeeded. */
+export function tryPinFolder(path: string): { folders: string[]; persisted: boolean } {
+  if (!path.trim()) return { folders: readPinnedFolders(), persisted: true };
+  const normalized = normalizeFolderPath(path);
+  return writePinnedFoldersResult([
+    normalized,
+    ...readPinnedFolders().filter((value) => value !== normalized),
+  ]);
 }
 
 /** Add a folder to the front of the pinned list (normalized, deduped, capped). */
 export function pinFolder(path: string): string[] {
-  if (!path.trim()) return readPinnedFolders();
-  const normalized = normalizeFolderPath(path);
-  return writePinnedFolders([
-    normalized,
-    ...readPinnedFolders().filter((value) => value !== normalized),
-  ]);
+  return tryPinFolder(path).folders;
 }
 
 /** Remove a folder from the pinned list and report whether persistence succeeded. */

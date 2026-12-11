@@ -787,22 +787,35 @@ fn current_user_home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Result of `authorize_external_plugin_directory`, distinguishing a folder
+/// immediately usable from one whose earlier startup `forbidden_patterns`
+/// exclusion still applies until the next launch.
+#[cfg(not(feature = "mas"))]
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AuthorizePluginDirectoryResult {
+    pub path: String,
+    pub restart_required: bool,
+}
+
 /// Authorize a user-typed external plugin directory in Tauri's `fs_scope`.
-/// If the directory is not yet in `fs_scope` (and not already trusted by the
-/// machine deployment policy), Rust presents a native OS confirmation dialog
-/// before calling `fs_scope.allow_directory`, so a compromised webview cannot
-/// silently widen filesystem access while typed paths in Manage Plugins work.
+/// If the directory is not yet in `fs_scope` (or has a recorded revocation and
+/// is not trusted by the machine deployment policy), Rust presents a native OS
+/// confirmation dialog before clearing revocations or calling
+/// `fs_scope.allow_directory`, so a compromised webview cannot silently widen
+/// filesystem access or undo a prior revocation.
 #[cfg(not(feature = "mas"))]
 #[tauri::command]
 pub(crate) async fn authorize_external_plugin_directory(
     app: tauri::AppHandle,
     path: String,
-) -> Result<String, String> {
+) -> Result<AuthorizePluginDirectoryResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let scope = app.fs_scope();
         let machine_dirs = crate::deployment::machine_policy_plugin_directories();
         let app_for_dialog = app.clone();
         let app_for_scope = app.clone();
+        let app_for_revoked_check = app.clone();
         let app_for_unrevoke = app.clone();
         let home_dir = current_user_home_dir();
         let canonical = authorize_plugin_directory_checked(
@@ -814,6 +827,19 @@ pub(crate) async fn authorize_external_plugin_directory(
             |dir| {
                 crate::local_files::scope_allows_directory_recursively(&scope, dir)
                     || machine_dirs.contains(dir)
+            },
+            |dir| {
+                if machine_dirs.contains(dir) {
+                    return Ok(false);
+                }
+                let app_data_dir = app_for_revoked_check
+                    .path()
+                    .app_data_dir()
+                    .map_err(|error| format!("Could not resolve app data directory: {error}"))?;
+                crate::image_scope::has_matching_revoked_scope_in_dir(
+                    &app_data_dir,
+                    &dir.to_string_lossy(),
+                )
             },
             crate::deployment::check_machine_plugin_policy,
             |canonical_dir| {
@@ -850,7 +876,12 @@ pub(crate) async fn authorize_external_plugin_directory(
                 )
             },
         )?;
-        crate::local_files::canonical_local_path_string(&canonical)
+        let restart_required = !machine_dirs.contains(&canonical) && scope.is_forbidden(&canonical);
+        let path = crate::local_files::canonical_local_path_string(&canonical)?;
+        Ok(AuthorizePluginDirectoryResult {
+            path,
+            restart_required,
+        })
     })
     .await
     .map_err(|error| format!("Plugin directory authorization task failed: {error}"))?
@@ -862,6 +893,7 @@ fn authorize_plugin_directory_checked(
     raw_path: &str,
     home_dir: Option<&Path>,
     is_already_allowed: impl Fn(&Path) -> bool,
+    has_recorded_revocation: impl Fn(&Path) -> Result<bool, String>,
     check_policy: impl Fn(Option<&str>) -> Result<(), String>,
     confirm_grant: impl FnOnce(&Path) -> bool,
     grant_directory: impl FnOnce(&Path) -> Result<(), String>,
@@ -886,10 +918,8 @@ fn authorize_plugin_directory_checked(
                 .to_string(),
         );
     }
-    if is_already_allowed(&canonical) {
-        // Still clear any persisted revocation so a folder unpinned earlier in
-        // this session and re-added as a plugin directory survives restart.
-        clear_revocation(&canonical)?;
+    let is_revoked = has_recorded_revocation(&canonical)?;
+    if is_already_allowed(&canonical) && !is_revoked {
         return Ok(canonical);
     }
     if !confirm_grant(&canonical) {
@@ -940,8 +970,23 @@ fn read_external_plugin_asset_blocking(
         .map_err(|error| format!("Plugin source is unavailable: {error}"))?
         .is_dir();
     if is_directory {
+        let canonical_app_plugins = app
+            .path()
+            .app_data_dir()
+            .ok()
+            .and_then(|dir| fs::canonicalize(dir.join("plugins")).ok());
+        let machine_dirs = crate::deployment::machine_policy_plugin_directories();
+        let is_managed_root = canonical_app_plugins
+            .as_ref()
+            .is_some_and(|app_dir| canonical_source.starts_with(app_dir))
+            || machine_dirs
+                .iter()
+                .any(|dir| canonical_source.starts_with(dir));
+        let scope = app.fs_scope();
         Ok(tauri::ipc::Response::new(
-            read_directory_plugin_asset_bytes(&canonical_source, relative_path)?,
+            read_directory_plugin_asset_bytes_checked(&canonical_source, relative_path, |p| {
+                !is_managed_root && scope.is_forbidden(p)
+            })?,
         ))
     } else {
         Ok(tauri::ipc::Response::new(read_zip_plugin_asset_bytes(
@@ -988,24 +1033,38 @@ fn read_zip_plugin_asset_bytes(
     Ok(bytes)
 }
 
-#[cfg(not(feature = "mas"))]
+#[cfg(all(test, not(feature = "mas")))]
 fn read_directory_plugin_asset_bytes(
     plugin_dir: &Path,
     relative_path: &str,
+) -> Result<Vec<u8>, String> {
+    read_directory_plugin_asset_bytes_checked(plugin_dir, relative_path, |_| false)
+}
+
+#[cfg(not(feature = "mas"))]
+fn read_directory_plugin_asset_bytes_checked(
+    plugin_dir: &Path,
+    relative_path: &str,
+    is_explicitly_forbidden: impl Fn(&Path) -> bool,
 ) -> Result<Vec<u8>, String> {
     let canonical_root = plugin_dir
         .canonicalize()
         .unwrap_or_else(|_| plugin_dir.to_path_buf());
     let entry_path = canonical_root.join(relative_path);
     // Resolve through path metadata so a symlink inside the plugin directory
-    // cannot redirect the read outside it, then re-check containment on the
-    // resolved path (same resolved-path re-check read_project_file applies).
+    // cannot redirect the read outside it, then re-check containment and
+    // explicit scope denials on the resolved path.
     let canonical_entry = entry_path
         .canonicalize()
         .map_err(|_| format!("Plugin asset '{relative_path}' does not exist"))?;
     if !canonical_entry.starts_with(&canonical_root) {
         return Err(format!(
             "Refusing to read \"{relative_path}\": it resolves outside the plugin directory"
+        ));
+    }
+    if is_explicitly_forbidden(&canonical_entry) {
+        return Err(format!(
+            "Refusing to read \"{relative_path}\": path is explicitly forbidden by filesystem scope"
         ));
     }
     if !canonical_entry.is_file() {
@@ -1081,7 +1140,11 @@ fn scan_external_plugin_directory_checked(
 
     if canonical_root.join("plugin.json").is_file() {
         let bundle_name = canonical_root.to_string_lossy().to_string();
-        match load_external_plugin_directory(&canonical_root, &bundle_name) {
+        match load_external_plugin_directory_checked(
+            &canonical_root,
+            &bundle_name,
+            &is_explicitly_forbidden,
+        ) {
             Ok(bundle) => bundles.push(bundle),
             Err(message) => errors.push(ExternalPluginBundleError {
                 archive_name: bundle_name,
@@ -1163,7 +1226,11 @@ fn scan_external_plugin_directory_checked(
                 }),
             }
         } else {
-            match load_external_plugin_directory(&canonical, &bundle_name) {
+            match load_external_plugin_directory_checked(
+                &canonical,
+                &bundle_name,
+                &is_explicitly_forbidden,
+            ) {
                 Ok(bundle) => bundles.push(bundle),
                 Err(message) => errors.push(ExternalPluginBundleError {
                     archive_name: bundle_name,
@@ -1253,18 +1320,34 @@ fn find_zip_manifest_path<R: Read + std::io::Seek>(archive: &zip::ZipArchive<R>)
 }
 
 #[cfg(not(feature = "mas"))]
-fn load_external_plugin_directory(
+fn load_external_plugin_directory_checked(
     path: &Path,
     archive_name: &str,
+    is_explicitly_forbidden: &impl Fn(&Path) -> bool,
 ) -> Result<ExternalPluginBundle, String> {
-    let manifest_text = read_fs_text_entry(path, "plugin.json", "plugin manifest")?;
+    let manifest_text = read_fs_text_entry_checked(
+        path,
+        "plugin.json",
+        "plugin manifest",
+        is_explicitly_forbidden,
+    )?;
     let manifest: ExternalPluginManifest = serde_json::from_str(&manifest_text)
         .map_err(|error| format!("Could not parse plugin.json: {error}"))?;
     validate_external_plugin_manifest(&manifest)?;
 
-    let entry_source = read_fs_text_entry(path, &manifest.entry, "plugin entry")?;
+    let entry_source = read_fs_text_entry_checked(
+        path,
+        &manifest.entry,
+        "plugin entry",
+        is_explicitly_forbidden,
+    )?;
     let style_source = match manifest.style.as_deref() {
-        Some(style) => Some(read_fs_text_entry(path, style, "plugin style")?),
+        Some(style) => Some(read_fs_text_entry_checked(
+            path,
+            style,
+            "plugin style",
+            is_explicitly_forbidden,
+        )?),
         None => None,
     };
 
@@ -1277,7 +1360,12 @@ fn load_external_plugin_directory(
 }
 
 #[cfg(not(feature = "mas"))]
-fn read_fs_text_entry(root: &Path, entry_name: &str, label: &str) -> Result<String, String> {
+fn read_fs_text_entry_checked(
+    root: &Path,
+    entry_name: &str,
+    label: &str,
+    is_explicitly_forbidden: &impl Fn(&Path) -> bool,
+) -> Result<String, String> {
     let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let entry_path = canonical_root.join(entry_name);
     let canonical_entry = entry_path
@@ -1286,6 +1374,11 @@ fn read_fs_text_entry(root: &Path, entry_name: &str, label: &str) -> Result<Stri
     if !canonical_entry.starts_with(&canonical_root) {
         return Err(format!(
             "Refusing to read {label} '{entry_name}': resolves outside the plugin directory"
+        ));
+    }
+    if is_explicitly_forbidden(&canonical_entry) {
+        return Err(format!(
+            "Refusing to read {label} '{entry_name}': path is explicitly forbidden by filesystem scope"
         ));
     }
     if !canonical_entry.is_file() {
@@ -1814,8 +1907,9 @@ mod tests {
         let outside = base.join("outside.txt");
         std::fs::write(&outside, "outside").unwrap();
         std::os::unix::fs::symlink(&outside, plugin_dir.join("entry.js")).unwrap();
-        let err = super::read_fs_text_entry(&plugin_dir, "entry.js", "plugin entry")
-            .expect_err("symlink escaping plugin dir must fail");
+        let err =
+            super::read_fs_text_entry_checked(&plugin_dir, "entry.js", "plugin entry", &|_| false)
+                .expect_err("symlink escaping plugin dir must fail");
         assert!(err.contains("resolves outside the plugin directory"));
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1939,6 +2033,7 @@ mod tests {
             &root.path().to_string_lossy(),
             Some(root.path()),
             |_| false,
+            |_| Ok(false),
             |_| Ok(()),
             |_| true,
             |_| Ok(()),
@@ -1954,6 +2049,7 @@ mod tests {
             &typed_str,
             Some(root.path()),
             |dir| granted.borrow().contains(dir),
+            |_| Ok(false),
             |_| Ok(()),
             |_| false,
             |dir| {
@@ -1974,6 +2070,7 @@ mod tests {
             &typed_str,
             Some(root.path()),
             |dir| granted.borrow().contains(dir),
+            |_| Ok(false),
             |_| Ok(()),
             |_| true,
             |dir| {
@@ -1989,22 +2086,54 @@ mod tests {
         assert_eq!(authorized, fs::canonicalize(&typed_dir).unwrap());
         assert_eq!(unrevoked_calls.get(), 1);
 
-        // Even when live scope already allows the directory, persisted revocation
-        // cleanup still runs so the folder survives restart.
+        // Non-revoked already-allowed directory takes the shortcut without prompting.
         let reauthorized = super::authorize_plugin_directory_checked(
             &typed_str,
             Some(root.path()),
             |dir| granted.borrow().contains(dir),
+            |_| Ok(false),
             |_| Ok(()),
-            |_| panic!("should not re-prompt when already allowed"),
-            |_| panic!("should not re-grant when already allowed"),
+            |_| panic!("should not re-prompt when already allowed and not revoked"),
+            |_| panic!("should not re-grant when already allowed and not revoked"),
+            |_| panic!("should not clear revocation when none is recorded"),
+        )
+        .unwrap();
+        assert_eq!(reauthorized, authorized);
+
+        // When a recorded revocation exists, even an already-allowed live scope
+        // MUST require native confirmation before clearing the revocation.
+        let revoked_declined = super::authorize_plugin_directory_checked(
+            &typed_str,
+            Some(root.path()),
+            |dir| granted.borrow().contains(dir),
+            |_| Ok(true),
+            |_| Ok(()),
+            |_| false,
+            |_| Ok(()),
+            |_| {
+                unrevoked_calls.set(unrevoked_calls.get() + 1);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(revoked_declined.contains("cancelled"));
+        assert_eq!(unrevoked_calls.get(), 1);
+
+        let revoked_confirmed = super::authorize_plugin_directory_checked(
+            &typed_str,
+            Some(root.path()),
+            |dir| granted.borrow().contains(dir),
+            |_| Ok(true),
+            |_| Ok(()),
+            |_| true,
+            |_| Ok(()),
             |_| {
                 unrevoked_calls.set(unrevoked_calls.get() + 1);
                 Ok(())
             },
         )
         .unwrap();
-        assert_eq!(reauthorized, authorized);
+        assert_eq!(revoked_confirmed, authorized);
         assert_eq!(unrevoked_calls.get(), 2);
 
         let mut typed_errors = Vec::new();
@@ -2061,6 +2190,41 @@ mod tests {
         assert!(denied_errors
             .iter()
             .any(|e| e.message.contains("explicitly forbidden")));
+
+        // Unpacked bundle whose entry or asset resides in an explicitly forbidden
+        // subfolder is rejected during scan and asset read.
+        let unpacked_root = root.path().join("unpacked-denied-entry");
+        let private_sub = unpacked_root.join("private");
+        fs::create_dir_all(&private_sub).unwrap();
+        fs::write(
+            unpacked_root.join("plugin.json"),
+            r#"{"id":"sub-plugin","name":"Sub","version":"1.0.0","entry":"private/index.js"}"#,
+        )
+        .unwrap();
+        let private_entry = private_sub.join("index.js");
+        fs::write(&private_entry, "export default {};").unwrap();
+        let canonical_private_entry = fs::canonicalize(&private_entry).unwrap();
+        let mut sub_bundles = Vec::new();
+        let mut sub_errors = Vec::new();
+        super::scan_external_plugin_directory_checked(
+            &unpacked_root,
+            &mut sub_bundles,
+            &mut sub_errors,
+            |_| true,
+            |p| p == canonical_private_entry,
+        );
+        assert!(sub_bundles.is_empty());
+        assert!(sub_errors
+            .iter()
+            .any(|e| e.message.contains("explicitly forbidden")));
+
+        let asset_err = super::read_directory_plugin_asset_bytes_checked(
+            &unpacked_root,
+            "private/index.js",
+            |p| p == canonical_private_entry,
+        )
+        .unwrap_err();
+        assert!(asset_err.contains("explicitly forbidden"), "{asset_err}");
 
         // Nonexistent additional plugin directory is skipped silently without error.
         let missing_dir = root.path().join("does-not-exist-yet");

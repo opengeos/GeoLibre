@@ -232,7 +232,7 @@ fn download_archive(url: &str) -> Result<Vec<u8>, String> {
         .user_agent("GeoLibre Desktop uv-bootstrap")
         .connect_timeout(std::time::Duration::from_secs(30))
         .timeout(std::time::Duration::from_secs(600));
-    let response = crate::http_client::apply_tls_config_blocking(builder)?
+    let response = crate::http_client::apply_extra_ca_blocking(builder)?
         .build()
         .map_err(|error| format!("Could not create HTTP client: {error}"))?
         .get(url)

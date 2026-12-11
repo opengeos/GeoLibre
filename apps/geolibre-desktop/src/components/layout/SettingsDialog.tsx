@@ -243,6 +243,21 @@ const SECTION_GATE: Partial<Record<SettingsSection, string>> = {
   cloudStorage: "settings.cloudStorage",
 };
 
+// Serialize ambient S3 custom-endpoint allowlist reconciliation across save
+// sessions so closing and reopening Settings while an allowlist IPC is in
+// flight never lets a stale session interleave mutations or roll back a newer
+// session's grants.
+let ambientEndpointReconcileTail: Promise<void> = Promise.resolve();
+
+function enqueueAmbientEndpointReconcile<T>(op: () => Promise<T>): Promise<T> {
+  const run = ambientEndpointReconcileTail.then(op, op);
+  ambientEndpointReconcileTail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 export function SettingsDialog({
   buttonClassName,
   buttonSize = "sm",
@@ -613,36 +628,63 @@ export function SettingsDialog({
       const savedConnections = useDesktopSettingsStore.getState().desktopSettings.s3Connections;
       const previousOrigins = optedInAmbientS3EndpointOrigins(savedConnections);
       const nextOrigins = optedInAmbientS3EndpointOrigins(draftDesktopSettings.s3Connections);
+      const isStaleSession = () =>
+        saveSessionRef.current !== sessionToken ||
+        useAppStore.getState().projectGeneration !== initialProjectGeneration;
       setSavingSettings(true);
       setError(null);
-      const addedOrigins: string[] = [];
+      let abortedByStaleSession = false;
       try {
-        const currentlyAllowed = new Set(await listS3AmbientCustomEndpoints());
-        const toAdd = [...nextOrigins].filter((origin) => !currentlyAllowed.has(origin));
-        const toRevoke = [...new Set([...previousOrigins, ...currentlyAllowed])].filter(
-          (origin) => !nextOrigins.has(origin),
-        );
-        for (const origin of toAdd) {
-          await setS3AmbientCustomEndpointAllowed(origin, true);
-          addedOrigins.push(origin);
-        }
-        if (
-          saveSessionRef.current !== sessionToken ||
-          useAppStore.getState().projectGeneration !== initialProjectGeneration
-        ) {
-          for (const origin of addedOrigins) {
-            await setS3AmbientCustomEndpointAllowed(origin, false).catch(() => undefined);
+        abortedByStaleSession = await enqueueAmbientEndpointReconcile(async () => {
+          if (isStaleSession()) return true;
+          const addedOrigins: string[] = [];
+          const revokedOrigins: string[] = [];
+          const rollbackMutations = async () => {
+            for (const origin of addedOrigins) {
+              await setS3AmbientCustomEndpointAllowed(origin, false).catch(() => undefined);
+            }
+            for (const origin of revokedOrigins) {
+              await setS3AmbientCustomEndpointAllowed(origin, true).catch(() => undefined);
+            }
+          };
+          try {
+            const currentlyAllowed = new Set(await listS3AmbientCustomEndpoints());
+            if (isStaleSession()) return true;
+            const toAdd = [...nextOrigins].filter((origin) => !currentlyAllowed.has(origin));
+            const toRevoke = [...new Set([...previousOrigins, ...currentlyAllowed])].filter(
+              (origin) => !nextOrigins.has(origin),
+            );
+            for (const origin of toAdd) {
+              if (isStaleSession()) {
+                await rollbackMutations();
+                return true;
+              }
+              await setS3AmbientCustomEndpointAllowed(origin, true);
+              addedOrigins.push(origin);
+            }
+            if (isStaleSession()) {
+              await rollbackMutations();
+              return true;
+            }
+            for (const origin of toRevoke) {
+              if (isStaleSession()) {
+                await rollbackMutations();
+                return true;
+              }
+              await setS3AmbientCustomEndpointAllowed(origin, false);
+              revokedOrigins.push(origin);
+            }
+            if (isStaleSession()) {
+              await rollbackMutations();
+              return true;
+            }
+            return false;
+          } catch (err) {
+            await rollbackMutations();
+            throw err;
           }
-          setSavingSettings(false);
-          return;
-        }
-        for (const origin of toRevoke) {
-          await setS3AmbientCustomEndpointAllowed(origin, false);
-        }
+        });
       } catch (err) {
-        for (const origin of addedOrigins) {
-          await setS3AmbientCustomEndpointAllowed(origin, false).catch(() => undefined);
-        }
         if (saveSessionRef.current === sessionToken) {
           setError(err instanceof Error ? err.message : String(err));
           setSection("cloudStorage");
@@ -650,14 +692,10 @@ export function SettingsDialog({
         }
         return;
       }
-      if (
-        saveSessionRef.current !== sessionToken ||
-        useAppStore.getState().projectGeneration !== initialProjectGeneration
-      ) {
-        for (const origin of addedOrigins) {
-          await setS3AmbientCustomEndpointAllowed(origin, false).catch(() => undefined);
+      if (abortedByStaleSession || isStaleSession()) {
+        if (saveSessionRef.current === sessionToken) {
+          setSavingSettings(false);
         }
-        setSavingSettings(false);
         return;
       }
       setSavingSettings(false);

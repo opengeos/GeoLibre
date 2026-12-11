@@ -41,6 +41,7 @@ import {
   checkAndPromptLocalArchiveReauth,
   dismissLocalArchiveReauthPrompt,
   extractProjectLocalPaths,
+  promptRetryLocalArchiveScopeCheck,
 } from "../../lib/local-archive-reauth";
 import { isTauri } from "../../lib/is-tauri";
 import { startupActivationSettled } from "../../lib/settle-gate";
@@ -282,99 +283,97 @@ export function usePluginStateRestore({
     // BEFORE running `restoreLocalFileLayers` / `restoreRasterLayers`, so
     // unauthorized layers stay intact in the store until the user grants folder
     // access via the re-authorization prompt instead of being dropped immediately.
-    const restoreLocalAndRasters = (skipPaths?: ReadonlySet<string>, includeRasters = true) => {
+    const restoreLocalAndRasters = (skipPaths?: ReadonlySet<string>) => {
       if (!current) return;
-      if (includeRasters) {
-        restoreRasterLayers(appAPI, skipPaths ? { skipPaths } : undefined);
-      }
+      restoreRasterLayers(appAPI, skipPaths ? { skipPaths } : undefined);
       void restoreLocalFileLayers(skipPaths ? { skipPaths } : undefined);
     };
-    const runWithLocalReauthGate = (includeRasters: boolean) => {
+    const runWithLocalReauthGate = () => {
       const layers = useAppStore.getState().layers;
-      if (!isTauri() || extractProjectLocalPaths(layers).length === 0) {
-        restoreLocalAndRasters(undefined, includeRasters);
+      const projectLocalPaths = extractProjectLocalPaths(layers);
+      if (!isTauri() || projectLocalPaths.length === 0) {
+        restoreLocalAndRasters(undefined);
         return;
       }
-      void checkAndPromptLocalArchiveReauth(
-        layers,
-        (authorizedPaths) => {
-          if (!current || authorizedPaths.length === 0) return;
-          const authorizedSet = new Set(authorizedPaths);
-          // Replay only layers backed by the newly authorized paths so
-          // already-restored layers are never re-run unnecessarily.
-          void restoreLocalFileLayers({ onlyPaths: authorizedSet });
-          if (includeRasters) {
-            restoreRasterLayers(appAPI, { onlyPaths: authorizedSet });
-          }
-          const currentLayers = useAppStore.getState().layers;
-          // Refresh MapLibre tile sources (e.g. `mbtiles://`, `local-pmtiles://`,
-          // `local-vector://`) whose tile requests failed before authorization so
-          // tiles reload immediately without waiting for a pan/zoom.
-          const map = appAPI.getMap?.();
-          if (map) {
-            let refreshedAnyTileSource = false;
-            for (const layer of currentLayers) {
-              if (!extractProjectLocalPaths([layer]).some((p) => authorizedSet.has(p))) continue;
-              const src = map.getSource?.(sourceId(layer.id)) as
-                | {
-                    setTiles?: (tiles: string[]) => void;
-                    setUrl?: (url: string) => void;
-                  }
-                | undefined;
-              if (!src) continue;
-              const tiles = Array.isArray(layer.source?.tiles)
-                ? layer.source.tiles.filter((t): t is string => typeof t === "string")
-                : [];
-              if (tiles.length > 0 && typeof src.setTiles === "function") {
-                src.setTiles(tiles);
-                refreshedAnyTileSource = true;
-              } else if (
-                typeof layer.source?.url === "string" &&
-                typeof src.setUrl === "function"
-              ) {
-                src.setUrl(layer.source.url);
-                refreshedAnyTileSource = true;
-              }
-            }
-            if (refreshedAnyTileSource) {
-              map.triggerRepaint?.();
+      const handleAuthorizedPaths = (authorizedPaths: string[]) => {
+        if (!current || authorizedPaths.length === 0) return;
+        const authorizedSet = new Set(authorizedPaths);
+        // Replay only layers backed by the newly authorized paths so
+        // already-restored layers are never re-run unnecessarily.
+        void restoreLocalFileLayers({ onlyPaths: authorizedSet });
+        restoreRasterLayers(appAPI, { onlyPaths: authorizedSet });
+        const currentLayers = useAppStore.getState().layers;
+        // Refresh MapLibre tile sources (e.g. `mbtiles://`, `local-pmtiles://`,
+        // `local-vector://`) whose tile requests failed before authorization so
+        // tiles reload immediately without waiting for a pan/zoom.
+        const map = appAPI.getMap?.();
+        if (map) {
+          let refreshedAnyTileSource = false;
+          for (const layer of currentLayers) {
+            if (!extractProjectLocalPaths([layer]).some((p) => authorizedSet.has(p))) continue;
+            const src = map.getSource?.(sourceId(layer.id)) as
+              | {
+                  setTiles?: (tiles: string[]) => void;
+                  setUrl?: (url: string) => void;
+                }
+              | undefined;
+            if (!src) continue;
+            const tiles = Array.isArray(layer.source?.tiles)
+              ? layer.source.tiles.filter((t): t is string => typeof t === "string")
+              : [];
+            if (tiles.length > 0 && typeof src.setTiles === "function") {
+              src.setTiles(tiles);
+              refreshedAnyTileSource = true;
+            } else if (typeof layer.source?.url === "string" && typeof src.setUrl === "function") {
+              src.setUrl(layer.source.url);
+              refreshedAnyTileSource = true;
             }
           }
-          const hasAuthorizedVector = currentLayers.some(
-            (layer) =>
-              layer.type !== "lidar" &&
-              layer.type !== "cog" &&
-              extractProjectLocalPaths([layer]).some((p) => authorizedSet.has(p)),
-          );
-          if (hasAuthorizedVector) {
-            // `restoreVectorLayers` skips already-loaded and in-flight layer IDs.
-            restoreVectorLayers(appAPI);
+          if (refreshedAnyTileSource) {
+            map.triggerRepaint?.();
           }
-          const hasAuthorizedLidar = currentLayers.some(
-            (layer) =>
-              layer.type === "lidar" &&
-              extractProjectLocalPaths([layer]).some((p) => authorizedSet.has(p)),
-          );
-          if (hasAuthorizedLidar) {
-            // `restoreLidarLayers` skips already-loaded and pending point clouds.
-            void restoreLidarLayers(appAPI, { keepCamera: true }).catch(notifyLidarRestoreFailed);
-          }
-        },
-        { isCancelled: () => !current },
-      )
+        }
+        const hasAuthorizedVector = currentLayers.some(
+          (layer) =>
+            layer.type !== "lidar" &&
+            layer.type !== "cog" &&
+            extractProjectLocalPaths([layer]).some((p) => authorizedSet.has(p)),
+        );
+        if (hasAuthorizedVector) {
+          // `restoreVectorLayers` skips already-loaded and in-flight layer IDs.
+          restoreVectorLayers(appAPI);
+        }
+        const hasAuthorizedLidar = currentLayers.some(
+          (layer) =>
+            layer.type === "lidar" &&
+            extractProjectLocalPaths([layer]).some((p) => authorizedSet.has(p)),
+        );
+        if (hasAuthorizedLidar) {
+          // `restoreLidarLayers` skips already-loaded and pending point clouds.
+          void restoreLidarLayers(appAPI, { keepCamera: true }).catch(notifyLidarRestoreFailed);
+        }
+      };
+      void checkAndPromptLocalArchiveReauth(layers, handleAuthorizedPaths, {
+        isCancelled: () => !current,
+      })
         .then((unauthorized) => {
           const skipPaths = unauthorized.length > 0 ? new Set(unauthorized) : undefined;
-          restoreLocalAndRasters(skipPaths, includeRasters);
+          restoreLocalAndRasters(skipPaths);
         })
         .catch((error: unknown) => {
           console.warn("[GeoLibre] Could not verify local archive scope authorization", error);
-          restoreLocalAndRasters(undefined, includeRasters);
+          // Keep unchecked local rasters deferred and offer a retry-check
+          // prompt while continuing to restore remote rasters normally.
+          restoreLocalAndRasters(new Set(projectLocalPaths));
+          promptRetryLocalArchiveScopeCheck(layers, handleAuthorizedPaths, {
+            isCancelled: () => !current,
+          });
         });
     };
     if (!engine.capabilities.nativeMapInstance) {
-      // eslint-disable-next-line local/no-renderer-kind-checks -- the globe draws COGs from the record; the 2D engines restore through the raster plugin's own per-engine path
-      const restoreRastersHere = engine.kind === "mapbox" || engine.kind === "arcgis";
-      runWithLocalReauthGate(restoreRastersHere);
+      // Mapbox replays via its raster control; ArcGIS and Cesium replay local
+      // COG files via native-raster-import without mounting a MapLibre control.
+      runWithLocalReauthGate();
       // Both draw Zarr from the layer record, so only the Time Slider binding
       // needs restoring (opengeos/GeoLibre#2261). Mapbox hosts the MapLibre
       // Zarr control, so its saved layers are re-added through it.
@@ -391,7 +390,7 @@ export function usePluginStateRestore({
       };
     }
     restoreThreeDTilesLayers(appAPI);
-    runWithLocalReauthGate(true);
+    runWithLocalReauthGate();
     restorePlanetaryComputerLayers(appAPI);
     // Re-draw saved Zarr layers. Like a COG or a point cloud, a `zarr` layer
     // restores into the store as an inert record: the Zarr control draws it,

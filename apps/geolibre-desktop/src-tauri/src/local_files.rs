@@ -478,18 +478,22 @@ fn extract_qgis_datasource_values(xml: &str) -> Vec<String> {
     let mut results = Vec::new();
     let lower = xml.to_ascii_lowercase();
     let mut cursor = 0usize;
-    // Cache the next XML comment position and refresh only when `cursor`
-    // advances past it so scanning a large `.qgs` with many `<datasource>` tags
-    // stays O(n) instead of O(k * n).
+    // Cache BOTH the next XML comment position and the next `<datasource` tag
+    // position and refresh each only when `cursor` advances past it, so
+    // scanning a `.qgs` with many comments or many `<datasource>` tags stays
+    // strictly O(n) instead of rescanning the remainder on every iteration.
     let mut next_comment = lower.find("<!--");
+    let mut next_datasource = lower.find("<datasource");
     while cursor < lower.len() {
         if next_comment.is_some_and(|pos| pos < cursor) {
             next_comment = lower[cursor..].find("<!--").map(|rel| cursor + rel);
         }
-        let Some(open_rel) = lower[cursor..].find("<datasource") else {
+        if next_datasource.is_some_and(|pos| pos < cursor) {
+            next_datasource = lower[cursor..].find("<datasource").map(|rel| cursor + rel);
+        }
+        let Some(tag_start) = next_datasource else {
             break;
         };
-        let tag_start = cursor + open_rel;
         // Skip XML comments so commented-out `<datasource>` tags cannot grant access.
         if let Some(comment_pos) = next_comment {
             if comment_pos < tag_start {
@@ -725,8 +729,10 @@ fn project_file_references_raster(
             // Match the exact authoritative archive members each importer reads:
             // - `.qgz` (QGIS): ONLY the first `.qgs` member (ignoring extra `.qgs`
             //   or auxiliary XML/JSON metadata).
-            // - `.aprx` (ArcGIS Pro): ONLY CIM JSON members (`gisproject.json`,
-            //   `.mapx`, `.lyrx`, `.json`), never arbitrary XML metadata.
+            // - `.aprx` (ArcGIS Pro): CIM JSON members (`gisproject.json`,
+            //   `.mapx`, `.lyrx`, `.json`, and `.xml` members that parse strictly
+            //   as CIM JSON, matching `arcgis-project-import.ts`; non-JSON XML
+            //   fails `serde_json::from_str` and is never accepted as a reference).
             let (format, stop_after_entry) = if ext == "qgz" {
                 if name_lower.ends_with(".qgs") {
                     (ProjectTextFormat::QgisXml, true)
@@ -737,6 +743,7 @@ fn project_file_references_raster(
                 || name_lower.ends_with(".json")
                 || name_lower.ends_with(".mapx")
                 || name_lower.ends_with(".lyrx")
+                || name_lower.ends_with(".xml")
             {
                 (ProjectTextFormat::ArcgisJson, false)
             } else {
@@ -766,9 +773,18 @@ fn project_file_references_raster(
 }
 
 /// Verify that `canonical_raster` is authorized via an imported QGIS or ArcGIS
-/// Pro project file: the project itself must be canonicalized, allowed by
-/// `is_allowed`, and `canonical_raster` must either sit under the project's
-/// canonical parent directory or be explicitly referenced inside the project.
+/// Pro project file.
+///
+/// Trust model: a project file that the user explicitly opened (so it is
+/// canonicalized and present in `fs_scope`) is treated as a trusted import
+/// manifest for the GeoTIFFs (`.tif`/`.tiff`) it directly references. Direct
+/// sibling GeoTIFFs in the project's parent folder are also accepted, whereas
+/// files in nested subdirectories or external paths (such as `../rasters/dem.tif`,
+/// common in GIS layouts) require an explicit datasource entry in the project's
+/// structured XML `<datasource>` or ArcGIS CIM JSON `dataConnection` fields
+/// (never prose/comments), canonicalization, UNC rejection, and `.tif`/`.tiff`
+/// extension validation, and only grant read access to that single file on the
+/// asset protocol.
 fn raster_authorized_by_import_project(
     canonical_raster: &Path,
     project_path: &str,
@@ -1851,5 +1867,68 @@ mod tests {
             "/data/a/b.tif",
             r"/data/a\b.tif"
         ));
+    }
+
+    #[test]
+    fn aprx_xml_member_accepts_cim_json_only_and_qgis_scan_handles_many_comments() {
+        let dir = crate::test_support::ScratchDir::new("aprx-xml-cim-json");
+        let sub = dir.path().join("rasters");
+        std::fs::create_dir_all(&sub).unwrap();
+        let cim_tif = sub.join("cim.tif");
+        let raw_xml_tif = sub.join("raw.tif");
+        std::fs::write(&cim_tif, b"II*\0").unwrap();
+        std::fs::write(&raw_xml_tif, b"II*\0").unwrap();
+        let canonical_cim = std::fs::canonicalize(&cim_tif).unwrap();
+        let canonical_raw = std::fs::canonicalize(&raw_xml_tif).unwrap();
+
+        let aprx_path = dir.path().join("project.aprx");
+        {
+            use std::io::Write;
+            let file = std::fs::File::create(&aprx_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("Map/Layer.xml", opts).unwrap();
+            let cim_json = serde_json::json!({
+                "type": "CIMRasterLayer",
+                "dataConnection": {
+                    "workspaceConnectionString": format!("DATABASE={}", sub.display()),
+                    "dataset": "cim.tif"
+                }
+            })
+            .to_string();
+            zip.write_all(cim_json.as_bytes()).unwrap();
+            zip.start_file("Metadata/info.xml", opts).unwrap();
+            zip.write_all(
+                format!(
+                    "<metadata><datasource>{}</datasource></metadata>",
+                    raw_xml_tif.display()
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+        let canonical_aprx = std::fs::canonicalize(&aprx_path).unwrap();
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_cim,
+            &aprx_path.to_string_lossy(),
+            |p| p == canonical_aprx
+        ));
+        assert!(!super::raster_authorized_by_import_project(
+            &canonical_raw,
+            &aprx_path.to_string_lossy(),
+            |p| p == canonical_aprx
+        ));
+
+        // Linear scan across thousands of preceding XML comments before `<datasource>`.
+        let mut xml = String::with_capacity(64 * 1024);
+        for _ in 0..5_000 {
+            xml.push_str("<!-- x -->");
+        }
+        xml.push_str("<datasource>rasters/cim.tif</datasource>");
+        assert_eq!(
+            super::extract_qgis_datasource_values(&xml),
+            vec!["rasters/cim.tif".to_string()]
+        );
     }
 }

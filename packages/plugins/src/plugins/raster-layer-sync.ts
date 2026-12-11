@@ -26,10 +26,30 @@ const localRasterPaths = new Map<string, string>();
 // event-driven and final control-to-store sync preserve these records instead
 // of pruning them because they are not yet mounted in the raster control.
 const deferredRasterLayerIds = new Set<string>();
+let deferredRasterProjectGeneration: number | null = null;
+// Ref-counted store layer IDs whose full-restore URL resolution / mounting is
+// currently in flight. Protects pending remote rasters from being pruned by a
+// concurrent targeted local TIFF replay's final sync.
+const pendingRestoreRasterCounts = new Map<string, number>();
+
+function syncDeferredRasterGeneration(generation = useAppStore.getState().projectGeneration): void {
+  if (deferredRasterProjectGeneration !== null && deferredRasterProjectGeneration !== generation) {
+    deferredRasterLayerIds.clear();
+    pendingRestoreRasterCounts.clear();
+  }
+  deferredRasterProjectGeneration = generation;
+}
 
 /** Mark raster store layer IDs as awaiting desktop folder re-authorization. */
 export function markRasterLayersDeferred(ids: Iterable<string>): void {
+  syncDeferredRasterGeneration();
   for (const id of ids) deferredRasterLayerIds.add(id);
+}
+
+/** Whether a raster store layer ID is currently deferred for the active project. */
+export function isRasterLayerDeferred(id: string): boolean {
+  syncDeferredRasterGeneration();
+  return deferredRasterLayerIds.has(id);
 }
 
 /** Clear one deferred raster layer ID once restored or explicitly removed. */
@@ -37,9 +57,28 @@ export function clearDeferredRasterLayerId(id: string): void {
   deferredRasterLayerIds.delete(id);
 }
 
-/** Clear all deferred raster layer IDs (e.g. when a project closes or resets). */
+/** Clear all deferred and in-flight restore raster layer IDs (project reset / panel close). */
 export function clearAllDeferredRasterLayerIds(): void {
   deferredRasterLayerIds.clear();
+  pendingRestoreRasterCounts.clear();
+  deferredRasterProjectGeneration = null;
+}
+
+/** Protect store layer IDs whose full-restore resolution/mounting is currently in flight. */
+export function markRasterLayersRestorePending(ids: Iterable<string>): void {
+  syncDeferredRasterGeneration();
+  for (const id of ids) {
+    pendingRestoreRasterCounts.set(id, (pendingRestoreRasterCounts.get(id) ?? 0) + 1);
+  }
+}
+
+/** Release in-flight restore protection for the given layer IDs. */
+export function unmarkRasterLayersRestorePending(ids: Iterable<string>): void {
+  for (const id of ids) {
+    const next = (pendingRestoreRasterCounts.get(id) ?? 0) - 1;
+    if (next <= 0) pendingRestoreRasterCounts.delete(id);
+    else pendingRestoreRasterCounts.set(id, next);
+  }
 }
 
 /**
@@ -374,6 +413,7 @@ export function syncRasterLayersToStoreWithOptions(
 
   syncingLayersToStore = true;
   try {
+    syncDeferredRasterGeneration();
     // Drop any deferred ID whose store layer was explicitly removed by the user.
     const currentStoreIds = new Set(useAppStore.getState().layers.map((layer) => layer.id));
     for (const id of [...deferredRasterLayerIds]) {
@@ -384,7 +424,11 @@ export function syncRasterLayersToStoreWithOptions(
 
     for (const storeLayer of useAppStore.getState().layers) {
       if (!isRasterControlStoreLayer(storeLayer)) continue;
-      if (!infoIds.has(storeLayer.id) && !deferredRasterLayerIds.has(storeLayer.id)) {
+      if (
+        !infoIds.has(storeLayer.id) &&
+        !deferredRasterLayerIds.has(storeLayer.id) &&
+        !pendingRestoreRasterCounts.has(storeLayer.id)
+      ) {
         useAppStore.getState().removeLayer(storeLayer.id);
       }
     }
