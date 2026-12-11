@@ -22,6 +22,7 @@ import {
 import { addProtocol, type RequestParameters } from "maplibre-gl";
 import { getActiveMapCrs } from "./active-map-crs";
 import { hasRegisteredProtocol } from "./protocol-tiles";
+import { isViteDevServer } from "./wms-proxy";
 import type * as maplibregl from "maplibre-gl";
 
 export const WMTS_TILE_PROTOCOL = "geolibre-wmts";
@@ -98,21 +99,9 @@ export function parseWmtsProtocolUrl(
   return { key, z, x, y };
 }
 
-const WMTS_DEV_PROXY_PATH = "/__geolibre_wmts_proxy";
-
-function isViteDevOrigin(): boolean {
-  try {
-    const meta = import.meta as unknown as { env?: { DEV?: boolean } };
-    if (meta.env?.DEV) return true;
-  } catch {
-    // Non-Vite runtime (Node tests).
-  }
-  return false;
-}
-
 function proxiedDevWmtsUrl(url: string): string {
-  if (isViteDevOrigin() && /^https?:\/\//i.test(url)) {
-    return `${WMTS_DEV_PROXY_PATH}?url=${encodeURIComponent(url)}`;
+  if (isViteDevServer() && /^https?:\/\//i.test(url)) {
+    return `${WMTS_PROXY_PATH}?url=${encodeURIComponent(url)}`;
   }
   return url;
 }
