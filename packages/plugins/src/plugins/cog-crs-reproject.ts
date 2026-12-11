@@ -127,16 +127,18 @@ function chooseMercatorSourceZoom(
   minMy: number,
   maxMy: number,
   targetGroundSpanMeters: number,
+  wrapsLongitude = false,
 ): number {
   let srcZ = Math.round(Math.log2(EARTH_CIRCUMFERENCE_M / Math.max(targetGroundSpanMeters, 1)));
   srcZ = Math.max(0, Math.min(22, srcZ));
   while (srcZ > 0) {
     const scale = 2 ** srcZ;
-    const tx0 = Math.max(0, Math.floor(minMx * scale));
-    const tx1 = Math.min(scale - 1, Math.floor(maxMx * scale));
+    const cols = wrapsLongitude
+      ? Math.min(scale, Math.floor(maxMx * scale) - Math.floor(minMx * scale) + 1)
+      : Math.min(scale - 1, Math.floor(maxMx * scale)) - Math.max(0, Math.floor(minMx * scale)) + 1;
     const ty0 = Math.max(0, Math.floor(minMy * scale));
     const ty1 = Math.min(scale - 1, Math.floor(maxMy * scale));
-    const count = (tx1 - tx0 + 1) * (ty1 - ty0 + 1);
+    const count = Math.max(0, cols) * Math.max(0, ty1 - ty0 + 1);
     if (count <= MAX_SOURCE_TILES) break;
     srcZ--;
   }
@@ -273,6 +275,7 @@ export async function reprojectCogTileForCrs(
     lookupMinMy,
     lookupMaxMy,
     mercSpanMeters,
+    wrapsLongitude,
   );
   const scale = 2 ** srcZ;
   const rawTx0 = Math.floor(lookupMinMx * scale);
