@@ -83,6 +83,16 @@ describe("wms-tile-response validators", () => {
     assert.equal(looksLikeImageBytes(new Uint8Array([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00])), true);
     assert.equal(looksLikeImageBytes(new TextEncoder().encode("\x00\x00\x00\x1cftypavif")), true);
     assert.equal(looksLikeImageBytes(new TextEncoder().encode("\x00\x00\x00\x1cftypisom")), false);
+    // ICO, CUR, JP2, J2K signatures
+    assert.equal(looksLikeImageBytes(new Uint8Array([0x00, 0x00, 0x01, 0x00, 0x01, 0x00])), true);
+    assert.equal(looksLikeImageBytes(new Uint8Array([0x00, 0x00, 0x02, 0x00, 0x01, 0x00])), true);
+    assert.equal(
+      looksLikeImageBytes(
+        new Uint8Array([0x00, 0x00, 0x00, 0x0c, 0x6a, 0x50, 0x20, 0x20, 0x0d, 0x0a, 0x87, 0x0a]),
+      ),
+      true,
+    );
+    assert.equal(looksLikeImageBytes(new Uint8Array([0xff, 0x4f, 0xff, 0x51])), true);
   });
 
   it("extracts WMS ServiceException messages even with prepended stray headers", () => {
@@ -216,7 +226,12 @@ describe("webWmsProtocolHandler", () => {
             headers: { "Content-Type": "image/png" },
           });
         }) as typeof fetch,
-        decodeImage: async () => fakeBitmap,
+        decodeImage: async (bytes) => {
+          if (!looksLikeImageBytes(bytes)) {
+            throw new DOMException("The image could not be decoded", "EncodingError");
+          }
+          return fakeBitmap;
+        },
       },
     );
 
@@ -424,11 +439,26 @@ describe("fetchNativeWmsBytes (desktop Tauri retry)", () => {
       (err: unknown) => err instanceof Error && err.name === "AbortError",
     );
   });
+
+  it("accepts ICO tiles on desktop without rejecting or retrying", async () => {
+    const icoBytes = new Uint8Array([0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x10, 0x10]);
+    let calls = 0;
+    const result = await fetchNativeWmsBytes(
+      SAMPLE_WMS_TILE,
+      new AbortController().signal,
+      async () => {
+        calls += 1;
+        return { data: toArrayBuffer(icoBytes) };
+      },
+    );
+    assert.equal(calls, 1);
+    assert.equal(result.data.byteLength, icoBytes.byteLength);
+  });
 });
 
 describe("webWmsProtocolHandler decoder authority and error preservation", () => {
   it("accepts browser-decodable formats not in the signature allowlist when decodeImage succeeds", async () => {
-    const icoBytes = new Uint8Array([0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x10, 0x10]);
+    const customBytes = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04]);
     const fakeBitmap = { width: 16, height: 16, close() {} } as unknown as ImageBitmap;
     let calls = 0;
 
@@ -438,9 +468,37 @@ describe("webWmsProtocolHandler decoder authority and error preservation", () =>
       {
         fetchImpl: (async () => {
           calls += 1;
-          return new Response(toArrayBuffer(icoBytes), {
+          return new Response(toArrayBuffer(customBytes), {
             status: 200,
-            headers: { "Content-Type": "image/x-icon" },
+            headers: { "Content-Type": "image/x-custom" },
+          });
+        }) as typeof fetch,
+        decodeImage: async () => fakeBitmap,
+      },
+    );
+
+    assert.equal(calls, 1);
+    assert.equal(result.data, fakeBitmap);
+  });
+
+  it("does not misclassify a valid PNG whose metadata contains ServiceException text", async () => {
+    const meta = new TextEncoder().encode("<ServiceException>metadata</ServiceException>");
+    const pngWithMeta = new Uint8Array(VALID_PNG.length + meta.length);
+    pngWithMeta.set(VALID_PNG.subarray(0, 33), 0);
+    pngWithMeta.set(meta, 33);
+    pngWithMeta.set(VALID_PNG.subarray(33), 33 + meta.length);
+    const fakeBitmap = { width: 1, height: 1, close() {} } as unknown as ImageBitmap;
+    let calls = 0;
+
+    const result = await webWmsProtocolHandler(
+      { url: webWmsTileUrl(SAMPLE_WMS_TILE) },
+      new AbortController(),
+      {
+        fetchImpl: (async () => {
+          calls += 1;
+          return new Response(toArrayBuffer(pngWithMeta), {
+            status: 200,
+            headers: { "Content-Type": "image/png" },
           });
         }) as typeof fetch,
         decodeImage: async () => fakeBitmap,
@@ -470,6 +528,61 @@ describe("webWmsProtocolHandler decoder authority and error preservation", () =>
         return true;
       },
     );
+  });
+
+  it("preserves the first WMS exception when the web reload retry fails with HTTP 503 or corrupt bytes", async () => {
+    let calls = 0;
+    await assert.rejects(
+      webWmsProtocolHandler({ url: webWmsTileUrl(SAMPLE_WMS_TILE) }, new AbortController(), {
+        fetchImpl: (async () => {
+          calls += 1;
+          if (calls === 1) {
+            return new Response(toArrayBuffer(GEBCO_POISONED_XML), {
+              status: 200,
+              headers: { "Content-Type": "image/png" },
+            });
+          }
+          return new Response("Unavailable", { status: 503, statusText: "Service Unavailable" });
+        }) as typeof fetch,
+        decodeImage: async () => {
+          throw new DOMException("The image could not be decoded", "EncodingError");
+        },
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof WmsTileError);
+        assert.equal(err.status, 503);
+        assert.match(err.message, /WMS GetMap error: msSaveImageGDAL.*retry failed:.*503/);
+        return true;
+      },
+    );
+    assert.equal(calls, 2);
+
+    const corrupt = new Uint8Array([0x00, 0x01, 0x02, 0x03, 0xff, 0xfe]);
+    let corruptCalls = 0;
+    await assert.rejects(
+      webWmsProtocolHandler({ url: webWmsTileUrl(SAMPLE_WMS_TILE) }, new AbortController(), {
+        fetchImpl: (async () => {
+          corruptCalls += 1;
+          const body = corruptCalls === 1 ? GEBCO_POISONED_XML : corrupt;
+          return new Response(toArrayBuffer(body), {
+            status: 200,
+            headers: { "Content-Type": "image/png" },
+          });
+        }) as typeof fetch,
+        decodeImage: async () => {
+          throw new DOMException("The image could not be decoded", "EncodingError");
+        },
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof WmsTileError);
+        assert.match(
+          err.message,
+          /WMS GetMap error: msSaveImageGDAL.*retry failed:.*EncodingError: The image could not be decoded/,
+        );
+        return true;
+      },
+    );
+    assert.equal(corruptCalls, 2);
   });
 });
 

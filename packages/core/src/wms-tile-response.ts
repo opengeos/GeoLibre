@@ -122,6 +122,42 @@ export function looksLikeImageBytes(data: ArrayBuffer | Uint8Array): boolean {
     return true;
   }
 
+  // ICO / CUR: 00 00 01 00 or 00 00 02 00 with at least one image entry
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x00 &&
+    bytes[1] === 0x00 &&
+    (bytes[2] === 0x01 || bytes[2] === 0x02) &&
+    bytes[3] === 0x00 &&
+    (bytes[4] !== 0x00 || bytes[5] !== 0x00)
+  ) {
+    return true;
+  }
+
+  // JPEG 2000: JP2 signature box (00 00 00 0C 6A 50 20 20 0D 0A 87 0A) or J2K codestream (FF 4F FF 51)
+  if (
+    (bytes.length >= 12 &&
+      bytes[0] === 0x00 &&
+      bytes[1] === 0x00 &&
+      bytes[2] === 0x00 &&
+      bytes[3] === 0x0c &&
+      bytes[4] === 0x6a &&
+      bytes[5] === 0x50 &&
+      bytes[6] === 0x20 &&
+      bytes[7] === 0x20 &&
+      bytes[8] === 0x0d &&
+      bytes[9] === 0x0a &&
+      bytes[10] === 0x87 &&
+      bytes[11] === 0x0a) ||
+    (bytes.length >= 4 &&
+      bytes[0] === 0xff &&
+      bytes[1] === 0x4f &&
+      bytes[2] === 0xff &&
+      bytes[3] === 0x51)
+  ) {
+    return true;
+  }
+
   return false;
 }
 

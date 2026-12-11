@@ -180,12 +180,9 @@ export async function webWmsProtocolHandler(
     }
 
     if (decodeImage) {
-      // Short-circuit definite XML ServiceException payloads before hitting the
-      // browser decoder, while letting `createImageBitmap` remain the authority
-      // for every image format the browser supports (including ICO / JPEG 2000).
-      if (extractWmsServiceException(buffer)) {
-        return { kind: "invalid", buffer };
-      }
+      // Let `createImageBitmap` remain the authority for every browser-supported
+      // format (and avoid misclassifying a valid PNG whose `tEXt` chunk contains
+      // XML-like text). Exception extraction runs only after decoding fails.
       try {
         const bitmap = await decodeImage(buffer, response.headers.get("Content-Type"));
         if (abortController.signal.aborted) {
@@ -225,18 +222,28 @@ export async function webWmsProtocolHandler(
     };
   }
 
+  const firstFailure = describeWmsTileFailure(first.buffer, first.decodeError);
   // Permanent OGC client-parameter exceptions (LayerNotDefined, InvalidCRS, ...)
   // will not change on reload; report the server's message immediately.
   if (isPermanentWmsException(first.buffer) || abortController.signal.aborted) {
-    throw new WmsTileError(describeWmsTileFailure(first.buffer, first.decodeError), {
-      url: targetUrl,
-    });
+    throw new WmsTileError(firstFailure, { url: targetUrl });
   }
 
   // Retry once with `cache: "reload"` to bypass poisoned browser or reverse-proxy
   // caches (e.g. MapServer + Squid serving a cached ServiceExceptionReport under
   // image/png) without adding author headers that would trigger a CORS preflight.
-  const retry = await attempt("reload");
+  let retry: TileAttemptResult;
+  try {
+    retry = await attempt("reload");
+  } catch (retryError) {
+    if (abortController.signal.aborted) throw retryError;
+    const retryMessage = retryError instanceof Error ? retryError.message : String(retryError);
+    const retryStatus = retryError instanceof WmsTileError ? retryError.status : undefined;
+    throw new WmsTileError(`${firstFailure} (retry failed: ${retryMessage})`, {
+      ...(retryStatus !== undefined ? { status: retryStatus } : {}),
+      url: targetUrl,
+    });
+  }
   if (retry.kind === "empty") {
     return {
       data: new ArrayBuffer(0),
@@ -252,9 +259,12 @@ export async function webWmsProtocolHandler(
     };
   }
 
-  throw new WmsTileError(describeWmsTileFailure(retry.buffer, retry.decodeError), {
-    url: targetUrl,
-  });
+  const retryFailure = describeWmsTileFailure(retry.buffer, retry.decodeError);
+  const message =
+    extractWmsServiceException(first.buffer) && !extractWmsServiceException(retry.buffer)
+      ? `${firstFailure} (retry failed: ${retryFailure})`
+      : retryFailure;
+  throw new WmsTileError(message, { url: targetUrl });
 }
 
 /** Registers the `geolibre-web-wms://` protocol with MapLibre once per page. */
