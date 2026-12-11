@@ -1,7 +1,8 @@
 import { useAppStore } from "@geolibre/core";
+import type { MapEngine } from "@geolibre/map";
 import { cn } from "@geolibre/ui";
 import { Bug, Navigation } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import {
   createProjectedReadout,
@@ -12,10 +13,12 @@ import {
   type ProjectedReadout,
 } from "../../../lib/coordinate-format";
 import { formatAccuracy } from "../../../lib/gps-tracking";
+import { useMapCrsLabel } from "../../../hooks/useMapCrsLabel";
 
 export interface MobileStatusPillProps {
   diagnosticsErrorCount: number;
   diagnosticsWarningCount: number;
+  engineRef?: RefObject<MapEngine | null>;
   onOpenDiagnostics: () => void;
 }
 
@@ -32,11 +35,13 @@ export interface MobileStatusPillProps {
 export function MobileStatusPill({
   diagnosticsErrorCount,
   diagnosticsWarningCount,
+  engineRef,
   onOpenDiagnostics,
 }: MobileStatusPillProps) {
   const { t } = useTranslation();
   const mapView = useAppStore((s) => s.mapView);
   const gpsStatus = useAppStore((s) => s.gpsStatus);
+  const mapCrsLabel = useMapCrsLabel(engineRef);
   const coordinateFormat = normalizeCoordinateFormat(
     useAppStore((s) => s.preferences.map.coordinateFormat),
   );
@@ -70,7 +75,6 @@ export function MobileStatusPill({
   });
 
   const diagnosticsCount = diagnosticsErrorCount + diagnosticsWarningCount;
-
   return (
     <div
       data-testid="mobile-status-pill"
@@ -96,6 +100,13 @@ export function MobileStatusPill({
         </span>
       </button>
       <div className="flex shrink-0 items-center gap-1 pe-1">
+        <span
+          aria-label={`${t("statusBar.mapCrs")}: ${mapCrsLabel}`}
+          className="block max-w-[8rem] truncate"
+          title={t("statusBar.mapCrsHint")}
+        >
+          {mapCrsLabel}
+        </span>
         <span>
           {t("statusBar.zoom")}: {mapView.zoom.toFixed(1)}
         </span>

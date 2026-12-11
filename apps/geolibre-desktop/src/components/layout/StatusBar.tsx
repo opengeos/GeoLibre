@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type RefObject } from "react";
 import {
   FEET_PER_METER,
   formatCameraAltitude,
   useAppStore,
   type MapScaleUnit,
 } from "@geolibre/core";
+import type { MapEngine } from "@geolibre/map";
 import {
   createProjectedReadout,
   formatCoordinate,
@@ -21,6 +22,7 @@ import { getIsCoarsePointer } from "../../hooks/useTouchUi";
 import { formatAccuracy, formatSpeedKmh } from "../../lib/gps-tracking";
 import { isMobile } from "../../lib/is-mobile";
 import { autosavePausedMessage } from "../../lib/autosave-status";
+import { useMapCrsLabel } from "../../hooks/useMapCrsLabel";
 import { EditOutboxStatus } from "./EditOutboxStatus";
 
 /**
@@ -47,6 +49,7 @@ interface StatusBarProps {
   compact?: boolean;
   diagnosticsErrorCount: number;
   diagnosticsWarningCount: number;
+  engineRef?: RefObject<MapEngine | null>;
   onOpenDiagnostics: () => void;
 }
 
@@ -56,6 +59,7 @@ export function StatusBar({
   compact = false,
   diagnosticsErrorCount,
   diagnosticsWarningCount,
+  engineRef,
   onOpenDiagnostics,
 }: StatusBarProps) {
   const { t, i18n } = useTranslation();
@@ -63,6 +67,7 @@ export function StatusBar({
   const pointerElevation = useAppStore((s) => s.pointerElevation);
   const cameraAltitude = useAppStore((s) => s.cameraAltitude);
   const scaleUnit = useAppStore((s) => s.preferences.map.scaleUnit);
+  const mapCrsLabel = useMapCrsLabel(engineRef);
   const coordinateFormat = normalizeCoordinateFormat(
     useAppStore((s) => s.preferences.map.coordinateFormat),
   );
@@ -248,15 +253,24 @@ export function StatusBar({
           {autosaveNotice.label}
         </span>
       ) : null}
+      {compact ? null : (
+        <span
+          aria-label={`${t("statusBar.mapCrs")}: ${mapCrsLabel}. ${t("statusBar.mapCrsHint")}`}
+          className={cn("shrink-0", !autosaveNotice && "ms-auto")}
+          title={t("statusBar.mapCrsHint")}
+        >
+          {t("statusBar.mapCrs")}: {mapCrsLabel}
+        </span>
+      )}
       <button
         type="button"
         className={cn(
           "inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent hover:text-accent-foreground",
-          !autosaveNotice && "ms-auto",
           diagnosticsErrorCount > 0 && "text-red-700 dark:text-red-300",
           diagnosticsErrorCount === 0 &&
             diagnosticsWarningCount > 0 &&
             "text-amber-700 dark:text-amber-300",
+          compact && !autosaveNotice && "ms-auto",
         )}
         onClick={onOpenDiagnostics}
       >

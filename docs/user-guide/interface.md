@@ -115,6 +115,7 @@ The status bar along the bottom reports the live state of the map, from left to 
 | **Eye alt** | The camera's altitude above sea level — the same quantity Google Earth Pro calls *Eye alt*. |
 | **Bearing** / **Pitch** | The camera rotation and tilt, in degrees. |
 | **BBox** | The bounding box of the current view (hidden on narrow windows). |
+| **Map CRS** | The coordinate reference system the map is drawn in, distinct from the coordinate readout format. |
 
 It also holds a **Diagnostics: N** button (also under **Help → Diagnostics**) that counts the errors and warnings captured this session and opens the [Diagnostics dialog](troubleshooting.md#the-diagnostics-dialog). It turns red when there are errors and amber when there are only warnings. While autosave is paused for a very large project, an **Autosave paused** notice appears here too.
 

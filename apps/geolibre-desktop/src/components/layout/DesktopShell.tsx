@@ -943,6 +943,7 @@ export function DesktopShell({
             <MobileStatusPill
               diagnosticsErrorCount={diagnostics.errorCount}
               diagnosticsWarningCount={diagnostics.warningCount}
+              engineRef={mapControllerRef}
               onOpenDiagnostics={() => setDiagnosticsOpen(true)}
             />
           ) : null}
@@ -1105,6 +1106,7 @@ export function DesktopShell({
             compact={layoutOptions.compact}
             diagnosticsErrorCount={diagnostics.errorCount}
             diagnosticsWarningCount={diagnostics.warningCount}
+            engineRef={mapControllerRef}
             onOpenDiagnostics={() => setDiagnosticsOpen(true)}
           />
         </SectionErrorBoundary>
