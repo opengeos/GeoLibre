@@ -57,6 +57,7 @@ export interface ExternalProjectImportsDeps {
   ) => void;
   setActionError: (message: string | null) => void;
   projectGeneration: number;
+  confirmUnsavedChanges?: () => Promise<boolean>;
 }
 
 /**
@@ -68,6 +69,7 @@ export function useExternalProjectImports({
   loadProject,
   setActionError,
   projectGeneration,
+  confirmUnsavedChanges,
 }: ExternalProjectImportsDeps) {
   const { t } = useTranslation();
   const [qgisImportWarnings, setQgisImportWarnings] = useState<QgisProjectImportWarning[] | null>(
@@ -153,6 +155,8 @@ export function useExternalProjectImports({
       imported.formNotes = imported.formNotes.filter((note) => loadedNames.has(note.layerName));
       imported.styleNotes = imported.styleNotes.filter((note) => loadedNames.has(note.layerName));
       await materializeQgisFormRelations(imported, readQgisSnapshotTable);
+      if (session.superseded()) return;
+      if (confirmUnsavedChanges && !(await confirmUnsavedChanges())) return;
       if (session.superseded() || !confirmDiscardAttributeDrafts()) return;
       const mapReady = importedProjectMapReady(
         mapControllerRef,
@@ -345,6 +349,8 @@ export function useExternalProjectImports({
           if (progressId !== null) dismissNotification(progressId);
         }
       }
+      if (session.superseded()) return;
+      if (confirmUnsavedChanges && !(await confirmUnsavedChanges())) return;
       if (session.superseded()) return;
       if (
         useAppStore.getState().ui.attributeTableDrafts !== approvedDrafts &&

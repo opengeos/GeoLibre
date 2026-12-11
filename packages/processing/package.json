@@ -8,7 +8,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./parameters": "./src/parameters.ts",
-    "./output-format": "./src/output-format.ts"
+    "./output-format": "./src/output-format.ts",
+    "./wasm-input-limits": "./src/wasm-input-limits.ts"
   },
   "dependencies": {
     "@bjorn3/browser_wasi_shim": "^0.4.2",

@@ -18,6 +18,7 @@ import {
 } from "@geolibre/processing";
 import type { TFunction } from "i18next";
 import { createDuckDbCapability } from "../../../lib/duckdb-processing";
+import { MAX_WASM_RASTER_INPUT_BYTES } from "@geolibre/processing/wasm-input-limits";
 import { fetchLayerBytes } from "../../../lib/whitebox-layer-inputs";
 import { descriptorName, portLabel } from "./model-builder-labels";
 
@@ -87,7 +88,10 @@ export async function layerToModelValue(
   if (!layer) return null;
   if (layer.geojson) return { kind: "vector", geojson: layer.geojson };
   if (["raster", "cog", "wms", "wmts", "xyz", "zarr"].includes(layer.type)) {
-    const bytes = await fetchLayerBytes(layer);
+    const bytes = await fetchLayerBytes(layer, {
+      maxBytes: MAX_WASM_RASTER_INPUT_BYTES,
+      inputName: layer.name,
+    });
     if (bytes) return { kind: "raster", bytes, name: layer.name };
   }
   return null;

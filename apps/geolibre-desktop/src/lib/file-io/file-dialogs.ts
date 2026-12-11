@@ -280,6 +280,14 @@ export async function openLocalDataFilesWithFallback(
       filters: nativeFileDialogFilters(options.filters, options.androidFilters),
     });
     const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
+    if (options.maxBytes !== undefined) {
+      for (const path of paths) {
+        const size = await localFileSizeBytes(path);
+        if (size !== undefined && size > options.maxBytes) {
+          throw new FileTooLargeError(size);
+        }
+      }
+    }
     const files = await Promise.all(
       paths.map(async (path) => ({
         data: toArrayBuffer(await readFile(path)),
@@ -298,6 +306,13 @@ export async function openLocalDataFilesWithFallback(
     input.onchange = async () => {
       try {
         const files = Array.from(input.files ?? []);
+        if (options.maxBytes !== undefined) {
+          for (const file of files) {
+            if (file.size > options.maxBytes) {
+              throw new FileTooLargeError(file.size);
+            }
+          }
+        }
         resolve(
           await Promise.all(
             files.map(async (file) => ({

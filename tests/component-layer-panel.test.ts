@@ -588,4 +588,85 @@ describe("LayerPanel", () => {
     });
     assert.equal(screen.queryAllByRole("dialog").length, 0);
   });
+
+  // Issue #3985: right-clicking in the Layers panel must suppress the browser
+  // context menu (which carries a page-level "Refresh" that wipes the project)
+  // and open the layer/group actions menu instead.
+  it("suppresses the native context menu in the Layers panel and opens row/group actions on right-click", () => {
+    useAppStore.getState().newProject({ name: "Unsaved work" });
+    const groupId = useAppStore.getState().addLayerGroup("Hydrology");
+    const layerId = useAppStore.getState().addGeoJsonLayer("Rivers", {
+      type: "FeatureCollection",
+      features: [],
+    });
+    useAppStore.getState().moveLayerToGroup(layerId, groupId);
+    assert.equal(useAppStore.getState().isDirty, true);
+
+    renderLayerPanel();
+
+    const list = screen.getByRole("list", { name: "Layers" });
+    const panelEvent = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    act(() => {
+      list.dispatchEvent(panelEvent);
+    });
+    assert.equal(panelEvent.defaultPrevented, true);
+    assert.equal(useAppStore.getState().layers.length, 1);
+    assert.equal(useAppStore.getState().isDirty, true);
+
+    // Right-clicking a layer row suppresses the native menu and opens its actions menu.
+    const riversRow = row("Rivers");
+    const rowEvent = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    act(() => {
+      riversRow.dispatchEvent(rowEvent);
+    });
+    assert.equal(rowEvent.defaultPrevented, true);
+    assert.ok(screen.getByRole("menu"));
+
+    // Right-clicking an unselected layer row with ctrlKey (macOS Ctrl+click)
+    // selects only that layer rather than toggling multi-selection.
+    let lakesId = "";
+    act(() => {
+      lakesId = useAppStore.getState().addGeoJsonLayer("Lakes", {
+        type: "FeatureCollection",
+        features: [],
+      });
+    });
+    assert.equal(useAppStore.getState().selectedLayerId, lakesId);
+    const ctrlRightClick = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+    });
+    act(() => {
+      row("Rivers").dispatchEvent(ctrlRightClick);
+    });
+    assert.equal(ctrlRightClick.defaultPrevented, true);
+    assert.equal(useAppStore.getState().selectedLayerId, layerId);
+    assert.equal(
+      row("Rivers").querySelector("[data-layer-select]")?.getAttribute("aria-pressed"),
+      "true",
+    );
+    assert.equal(
+      row("Lakes").querySelector("[data-layer-select]")?.getAttribute("aria-pressed"),
+      "false",
+    );
+
+    // Right-clicking a group header suppresses the native menu and opens its actions menu.
+    const groupHeader = screen.getByTestId("layer-group-header");
+    const groupEvent = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    act(() => {
+      groupHeader.dispatchEvent(groupEvent);
+    });
+    assert.equal(groupEvent.defaultPrevented, true);
+    assert.ok(screen.getByRole("menuitem", { name: "Rename group" }));
+
+    // Right-clicking an editable text input inside the panel keeps the native menu.
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename group" }));
+    const renameInput = screen.getByRole("textbox", { name: "Rename Hydrology" });
+    const inputEvent = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    act(() => {
+      renameInput.dispatchEvent(inputEvent);
+    });
+    assert.equal(inputEvent.defaultPrevented, false);
+  });
 });
