@@ -56,11 +56,7 @@ export function useLayerSelection({
     }
   }, [layers]);
   useEffect(() => {
-    const validGroupIds = new Set(
-      (visibleGroups.length > 0 || layerGroups.length === 0 ? visibleGroups : layerGroups).map(
-        (group) => group.id,
-      ),
-    );
+    const validGroupIds = new Set(visibleGroups.map((group) => group.id));
     setSelectedGroupIds((current) => {
       if (current.size === 0) return current;
       const next = new Set([...current].filter((id) => validGroupIds.has(id)));
@@ -70,7 +66,7 @@ export function useLayerSelection({
     if (groupSelectionAnchorRef.current && !validGroupIds.has(groupSelectionAnchorRef.current)) {
       groupSelectionAnchorRef.current = null;
     }
-  }, [layerGroups, visibleGroups]);
+  }, [visibleGroups]);
   useEffect(() => {
     if (!selectedLayerId) return;
     setSelectedLayerIds((current) =>

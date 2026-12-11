@@ -255,7 +255,7 @@ export function LayerGroupHeader({
                   <FolderPlus className="h-3.5 w-3.5" />
                   {t("layers.addDataToGroup")}
                 </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent>
+                <DropdownMenuSubContent onClick={(e: ReactMouseEvent) => e.stopPropagation()}>
                   {addDataGroupSources.map((entry) => (
                     <DropdownMenuItem
                       key={entry.id}
@@ -275,7 +275,7 @@ export function LayerGroupHeader({
                     ? t("layers.moveSelectedGroupsToGroup", { count: movingIds.length })
                     : t("layers.moveToGroup")}
                 </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent>
+                <DropdownMenuSubContent onClick={(e: ReactMouseEvent) => e.stopPropagation()}>
                   {moveTargets.map((target) => (
                     <DropdownMenuItem
                       key={target.id}

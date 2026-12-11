@@ -10,6 +10,7 @@ import {
   normalizeGroupContiguity,
   reorderLayerGroupInPanel,
   sortLayerGroupInPanel,
+  wouldCreateLayerGroupCycle,
   type LayerGroupSortOrder,
 } from "../layer-groups";
 import {
@@ -273,14 +274,7 @@ export const createLayerGroupsSlice: SliceCreator<LayerGroupsSlice> = (set, get)
       if (parentId !== null) {
         const byId = new Map(s.layerGroups.map((g) => [g.id, g]));
         if (!byId.has(parentId)) return s;
-        // Walk up from the proposed parent; hitting `id` would make a cycle.
-        let cur: string | undefined = parentId;
-        const visited = new Set<string>();
-        while (cur && !visited.has(cur)) {
-          if (cur === id) return s;
-          visited.add(cur);
-          cur = byId.get(cur)?.parentId;
-        }
+        if (wouldCreateLayerGroupCycle(new Set([id]), parentId, byId)) return s;
       }
       const nextParent = parentId ?? undefined;
       if (target.parentId === nextParent) return s;

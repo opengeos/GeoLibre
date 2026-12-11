@@ -296,18 +296,26 @@ export function visibleLayerGroupOrder(
 }
 
 /**
- * Reparent one or more layer groups under `parentId` (or to the top level when
- * `parentId` is `null`) in one atomic operation, preserving each moved group's
- * contents, nested hierarchy, and relative top-to-bottom panel order
- * (GeoLibre#3981).
- *
- * - When both an ancestor group and one of its descendants are listed in `ids`,
- *   only the top-most selected ancestor is reparented so the internal hierarchy
- *   is preserved rather than flattened.
- * - Rejects moves that would create a cycle (`parentId` is a moved group or a
- *   descendant of any moved group).
- * - Returns `null` when nothing valid would change.
+ * Return true if reparenting any group in `movedIds` under `parentId` would
+ * create a cycle (i.e. `parentId` is itself in `movedIds` or descends from one).
  */
+export function wouldCreateLayerGroupCycle(
+  movedIds: ReadonlySet<string>,
+  parentId: string | null,
+  groupById: ReadonlyMap<string, LayerGroup>,
+): boolean {
+  if (parentId === null) return false;
+  let ancestorId: string | null = parentId;
+  const visited = new Set<string>();
+  while (ancestorId && !visited.has(ancestorId)) {
+    if (movedIds.has(ancestorId)) return true;
+    visited.add(ancestorId);
+    const ancestor = groupById.get(ancestorId);
+    ancestorId = ancestor ? effectiveParentId(ancestor, groupById) : null;
+  }
+  return false;
+}
+
 /**
  * Return the top-most group IDs from `ids`: any group whose ancestor is also
  * present in `ids` is excluded so nested subtrees move intact beneath their
@@ -366,16 +374,7 @@ export function moveLayerGroupsInPanel(
   if (movedRoots.size === 0) return null;
 
   // Prevent cycles: walking up from the proposed parent must never hit any moved root.
-  if (parentId !== null) {
-    let ancestorId: string | null = parentId;
-    const visited = new Set<string>();
-    while (ancestorId && !visited.has(ancestorId)) {
-      if (movedRoots.has(ancestorId)) return null;
-      visited.add(ancestorId);
-      const ancestor = groupById.get(ancestorId);
-      ancestorId = ancestor ? effectiveParentId(ancestor, groupById) : null;
-    }
-  }
+  if (wouldCreateLayerGroupCycle(movedRoots, parentId, groupById)) return null;
 
   const nextParentId = parentId ?? undefined;
   let anyChanged = false;
@@ -431,6 +430,7 @@ export function moveLayerGroupsInPanel(
   );
   const updatedById = new Map(updatedGroups.map((g) => [g.id, g]));
 
+  const preRanges = groupUnitRanges(units, groupById);
   let insertAt = remaining.length;
   if (parentId !== null) {
     const remainingRanges = groupUnitRanges(remaining, updatedById);
@@ -442,7 +442,6 @@ export function moveLayerGroupsInPanel(
       // when its only populated child was among the moved groups. Anchor the
       // insertion at the destination's pre-removal position among surviving
       // units so the destination itself does not jump below later siblings.
-      const preRanges = groupUnitRanges(units, groupById);
       const preTargetRange = preRanges.get(parentId);
       if (preTargetRange) {
         let survivedBefore = 0;
@@ -459,8 +458,23 @@ export function moveLayerGroupsInPanel(
 
   const nextLayers = reordered.flatMap((unit) => unit.layers).reverse();
   const ranges = groupUnitRanges(reordered, updatedById);
+  const sortPosition = (id: string): number => {
+    const liveRange = ranges.get(id);
+    if (liveRange) return liveRange[0];
+    // An organizer whose descendant layers all moved away has no post-move unit
+    // range; anchor it at its surviving pre-move slot instead of jumping to 0.
+    const preRange = preRanges.get(id);
+    if (preRange) {
+      let survivedBefore = 0;
+      for (let i = 0; i < preRange[0]; i++) {
+        if (unitOwner[i] === null) survivedBefore++;
+      }
+      return survivedBefore < insertAt ? survivedBefore : survivedBefore + movedUnits.length;
+    }
+    return groupIndexById.get(id) ?? 0;
+  };
   const nextGroups = [...updatedGroups].sort((a, b) => {
-    const byPosition = (ranges.get(a.id)?.[0] ?? 0) - (ranges.get(b.id)?.[0] ?? 0);
+    const byPosition = sortPosition(a.id) - sortPosition(b.id);
     return byPosition !== 0
       ? byPosition
       : layerGroupDepth(a, updatedById) - layerGroupDepth(b, updatedById);
