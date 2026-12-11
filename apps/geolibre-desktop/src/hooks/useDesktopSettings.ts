@@ -812,9 +812,26 @@ export function useDesktopSettingsPersistence() {
     saveDesktopSettings(useDesktopSettingsStore.getState().desktopSettings);
 
     let applyingStorageSync = false;
+    // When another window adds a keychain-backed AI profile this window cannot
+    // hydrate after boot, keep this window's in-memory AI profiles while
+    // preserving the newer persisted list on subsequent unrelated saves.
+    let persistedAiProfilesBaseline: Pick<
+      DesktopSettings,
+      "aiProfiles" | "defaultAiProfileId"
+    > | null = null;
     const unsubscribe = useDesktopSettingsStore.subscribe((state, previous) => {
       if (state.desktopSettings !== previous.desktopSettings && !applyingStorageSync) {
-        saveDesktopSettings(state.desktopSettings);
+        const aiProfilesEditedHere =
+          state.desktopSettings.aiProfiles !== previous.desktopSettings.aiProfiles ||
+          state.desktopSettings.defaultAiProfileId !== previous.desktopSettings.defaultAiProfileId;
+        if (aiProfilesEditedHere) {
+          persistedAiProfilesBaseline = null;
+        }
+        const toPersist =
+          persistedAiProfilesBaseline !== null
+            ? { ...state.desktopSettings, ...persistedAiProfilesBaseline }
+            : state.desktopSettings;
+        saveDesktopSettings(toPersist);
         if (credentialStorageLocation() === "keychain" && settingsKeychainWritable) {
           void queueCredentialChanges(
             splitDesktopSettingsSecrets(previous.desktopSettings).secrets,
@@ -846,11 +863,17 @@ export function useDesktopSettingsPersistence() {
             (profile) => !currentProfileIds.has(profile.id) && profile.provider !== "ollama",
           );
           if (hasUnreadableNewProfile) {
+            persistedAiProfilesBaseline = {
+              aiProfiles: incoming.aiProfiles,
+              defaultAiProfileId: incoming.defaultAiProfileId,
+            };
             withSecrets = {
               ...withSecrets,
               aiProfiles: current.aiProfiles,
               defaultAiProfileId: current.defaultAiProfileId,
             };
+          } else {
+            persistedAiProfilesBaseline = null;
           }
         }
         const merged =

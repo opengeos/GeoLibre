@@ -120,6 +120,13 @@ impl WindowLaunchIntents {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(label)
     }
+
+    pub(crate) fn contains(&self, label: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(label)
+    }
 }
 
 impl OpenProjectWindows {
@@ -305,9 +312,15 @@ pub(crate) fn focus_any_workspace_window(app: &tauri::AppHandle) {
 
 fn find_and_focus_open_project(app: &tauri::AppHandle, path: &str) -> Option<String> {
     let open_windows = app.state::<OpenProjectWindows>();
+    let intents = app.state::<WindowLaunchIntents>();
     for label in open_windows.find_labels_for_path(path) {
         if let Some(window) = app.get_webview_window(&label) {
             focus_window(&window);
+            return Some(label);
+        }
+        // Keep in-flight launches whose webview window is still building so a
+        // concurrent open request does not prune the entry and spawn a duplicate.
+        if intents.contains(&label) {
             return Some(label);
         }
         // Prune stale entry if a window was destroyed before cleanup ran.
