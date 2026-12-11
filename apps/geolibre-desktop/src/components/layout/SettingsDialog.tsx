@@ -678,6 +678,7 @@ export function SettingsDialog({
                 await rollbackMutations();
                 return true;
               }
+              if (!currentlyAllowed.has(origin)) continue;
               await setS3AmbientCustomEndpointAllowed(origin, false);
               revokedOrigins.push(origin);
             }
