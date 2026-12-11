@@ -5,6 +5,32 @@ export interface ActiveMapCrsLabelValue {
   code: string;
 }
 
+export interface LiveMapCrsSnapshot {
+  activeMapCrs: ActiveMapCrsLabelValue | null;
+  projection: MapProjection | null;
+}
+
+export interface MapCrsReadableEngine {
+  getMapCrs?: () => ActiveMapCrsLabelValue | null;
+  readProjection?: () => MapProjection;
+}
+
+/**
+ * Snapshot the active CRS and projection reported by the live map engine.
+ * Returns null values when no engine is mounted so callers fall back to the
+ * stored map preference.
+ */
+export function readEngineMapCrsSnapshot(
+  engine: MapCrsReadableEngine | null | undefined,
+): LiveMapCrsSnapshot {
+  if (!engine) return { activeMapCrs: null, projection: null };
+  const crs = engine.getMapCrs?.();
+  return {
+    activeMapCrs: crs ? { id: crs.id, code: crs.code } : null,
+    projection: engine.readProjection?.() ?? null,
+  };
+}
+
 export interface MapCrsLabelOptions {
   /** Localized label for the non-planar globe projection. */
   globeLabel?: string;

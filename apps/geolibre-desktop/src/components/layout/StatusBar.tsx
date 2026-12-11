@@ -255,6 +255,7 @@ export function StatusBar({
       ) : null}
       {compact ? null : (
         <span
+          role="note"
           aria-label={`${t("statusBar.mapCrs")}: ${mapCrsLabel}. ${t("statusBar.mapCrsHint")}`}
           className={cn("shrink-0", !autosaveNotice && "ms-auto")}
           title={t("statusBar.mapCrsHint")}

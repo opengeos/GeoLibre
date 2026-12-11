@@ -7,6 +7,7 @@ import {
   TerrainProvider,
 } from "@cesium/engine";
 import { beforeEach, describe, it } from "node:test";
+import { MAP_CRS_CHANGE_EVENT } from "../packages/core/src/map-crs";
 import { useAppStore } from "../packages/core/src/store";
 import { DEFAULT_LAYER_STYLE, type MapViewState } from "../packages/core/src/types";
 import {
@@ -1947,6 +1948,37 @@ it("reports the projected scene modes and the 3D globe", () => {
   f.setSceneMode(C.SceneMode.SCENE3D);
   assert.equal(engine.readProjection(), "globe");
   engine.destroy();
+});
+
+it("dispatches MAP_CRS_CHANGE_EVENT when a native scene-mode morph completes", () => {
+  const C = makeCesium();
+  const f = makeViewer();
+  const engine = new CesiumEngine(C, f.viewer);
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const target = new EventTarget();
+  let notifications = 0;
+  target.addEventListener(MAP_CRS_CHANGE_EVENT, () => {
+    notifications += 1;
+  });
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: target,
+  });
+  try {
+    f.setSceneMode(C.SceneMode.SCENE2D);
+    f.morphComplete.emit();
+    assert.equal(notifications, 1);
+    assert.equal(engine.readProjection(), "mercator");
+
+    f.setSceneMode(C.SceneMode.SCENE3D);
+    f.morphComplete.emit();
+    assert.equal(notifications, 2);
+    assert.equal(engine.readProjection(), "globe");
+  } finally {
+    if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+    engine.destroy();
+  }
 });
 
 it("remembers a hidden control's corner and refuses unregistered/pane controls", () => {

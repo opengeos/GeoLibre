@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { formatMapCrsLabel } from "../apps/geolibre-desktop/src/lib/map-crs-label";
+import {
+  formatMapCrsLabel,
+  readEngineMapCrsSnapshot,
+} from "../apps/geolibre-desktop/src/lib/map-crs-label";
 
 describe("formatMapCrsLabel", () => {
   it("reports an active EPSG CRS", () => {
@@ -33,5 +36,32 @@ describe("formatMapCrsLabel", () => {
 
   it("labels a globe without implying a planar CRS when no CRS is active", () => {
     assert.equal(formatMapCrsLabel(null, "globe", "mars"), "Globe");
+  });
+});
+
+describe("readEngineMapCrsSnapshot", () => {
+  it("returns null fields when no engine is mounted so callers fall back to preferences", () => {
+    assert.deepEqual(readEngineMapCrsSnapshot(null), { activeMapCrs: null, projection: null });
+    assert.deepEqual(readEngineMapCrsSnapshot(undefined), { activeMapCrs: null, projection: null });
+  });
+
+  it("reads the live projection from engines without getMapCrs (e.g. Cesium after a 2D morph)", () => {
+    const snapshot = readEngineMapCrsSnapshot({ readProjection: () => "mercator" });
+    assert.deepEqual(snapshot, { activeMapCrs: null, projection: "mercator" });
+    assert.equal(
+      formatMapCrsLabel(snapshot.activeMapCrs, snapshot.projection ?? "globe", "earth"),
+      "EPSG:3857",
+    );
+  });
+
+  it("reads both activeMapCrs and live projection when available", () => {
+    const snapshot = readEngineMapCrsSnapshot({
+      getMapCrs: () => ({ id: "EPSG:3035", code: "EPSG:3035" }),
+      readProjection: () => "mercator",
+    });
+    assert.deepEqual(snapshot, {
+      activeMapCrs: { id: "EPSG:3035", code: "EPSG:3035" },
+      projection: "mercator",
+    });
   });
 });

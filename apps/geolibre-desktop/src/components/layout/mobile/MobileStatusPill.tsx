@@ -75,6 +75,7 @@ export function MobileStatusPill({
   });
 
   const diagnosticsCount = diagnosticsErrorCount + diagnosticsWarningCount;
+
   return (
     <div
       data-testid="mobile-status-pill"
@@ -101,7 +102,8 @@ export function MobileStatusPill({
       </button>
       <div className="flex shrink-0 items-center gap-1 pe-1">
         <span
-          aria-label={`${t("statusBar.mapCrs")}: ${mapCrsLabel}`}
+          role="note"
+          aria-label={`${t("statusBar.mapCrs")}: ${mapCrsLabel}. ${t("statusBar.mapCrsHint")}`}
           className="block max-w-[8rem] truncate"
           title={t("statusBar.mapCrsHint")}
         >

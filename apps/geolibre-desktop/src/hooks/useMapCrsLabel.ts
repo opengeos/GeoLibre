@@ -2,11 +2,16 @@ import { MAP_CRS_CHANGE_EVENT, useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { useEffect, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { formatMapCrsLabel, type ActiveMapCrsLabelValue } from "../lib/map-crs-label";
+import {
+  formatMapCrsLabel,
+  readEngineMapCrsSnapshot,
+  type LiveMapCrsSnapshot,
+} from "../lib/map-crs-label";
 
-function sameMapCrs(a: ActiveMapCrsLabelValue | null, b: ActiveMapCrsLabelValue | null): boolean {
-  if (a === null || b === null) return a === b;
-  return a.id === b.id && a.code === b.code;
+function sameSnapshot(a: LiveMapCrsSnapshot, b: LiveMapCrsSnapshot): boolean {
+  if (a.projection !== b.projection) return false;
+  if (a.activeMapCrs === null || b.activeMapCrs === null) return a.activeMapCrs === b.activeMapCrs;
+  return a.activeMapCrs.id === b.activeMapCrs.id && a.activeMapCrs.code === b.activeMapCrs.code;
 }
 
 /** Build the localized label for the CRS the primary engine is currently drawing. */
@@ -15,21 +20,28 @@ export function useMapCrsLabel(engineRef: RefObject<MapEngine | null> | undefine
   const primaryRenderer = useAppStore((s) => s.primaryRenderer);
   const projection = useAppStore((s) => s.preferences.map.projection);
   const ellipsoidId = useAppStore((s) => s.preferences.map.ellipsoidId);
-  const [activeMapCrs, setActiveMapCrs] = useState<ActiveMapCrsLabelValue | null>(null);
+  const [snapshot, setSnapshot] = useState<LiveMapCrsSnapshot>(() =>
+    readEngineMapCrsSnapshot(engineRef?.current),
+  );
 
   useEffect(() => {
     const sync = () => {
-      const crs = engineRef?.current?.getMapCrs?.();
-      const next = crs ? { id: crs.id, code: crs.code } : null;
-      setActiveMapCrs((previous) => (sameMapCrs(previous, next) ? previous : next));
+      const next = readEngineMapCrsSnapshot(engineRef?.current);
+      setSnapshot((previous) => (sameSnapshot(previous, next) ? previous : next));
     };
 
     sync();
     window.addEventListener(MAP_CRS_CHANGE_EVENT, sync);
     return () => window.removeEventListener(MAP_CRS_CHANGE_EVENT, sync);
-  }, [engineRef, primaryRenderer]);
+  }, [
+    engineRef,
+    // Re-sync when the primary engine instance is swapped (engineRef.current is not reactive).
+    primaryRenderer,
+    // Re-sync when the stored projection preference changes on engines whose toggle updates the store.
+    projection,
+  ]);
 
-  return formatMapCrsLabel(activeMapCrs, projection, ellipsoidId, {
+  return formatMapCrsLabel(snapshot.activeMapCrs, snapshot.projection ?? projection, ellipsoidId, {
     globeLabel: t("statusBar.mapCrsGlobe"),
     webMercatorLabel: t("statusBar.mapCrsWebMercator"),
     presetName: (preset) =>
