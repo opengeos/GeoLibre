@@ -41,6 +41,7 @@ import {
   type QuickBufferPreset,
 } from "../../../lib/quick-analysis";
 import { layerParquetKeyValueMetadata } from "../../../lib/parquet-kv-metadata";
+import { clearLayerProcessingOutputFlag } from "../../../lib/processing-output";
 import { exportLidarLayer, type LidarExportFormat } from "../../../lib/lidar-export";
 import { exportRasterLayer } from "../../../lib/raster-export";
 import type { ExtrusionModelFormat } from "../../../lib/extrusion-model";
@@ -328,6 +329,7 @@ export function useLayerActions({
         );
         // A null path means the user cancelled the save dialog, so no note.
         if (savedPath !== null) {
+          clearLayerProcessingOutputFlag(layer.id);
           // Surface Shapefile field-name limitations so renamed/merged
           // attributes do not come as a surprise to QGIS/ArcGIS users.
           const warnings = format === "shapefile" ? shapefileFieldWarnings(geojson) : [];
@@ -808,6 +810,7 @@ export function useLayerActions({
         const savedPath = await exportRasterLayer(layer, sanitizeExportFileName(layer.name));
         // A null path means the user cancelled the save dialog, so no note.
         if (savedPath !== null) {
+          clearLayerProcessingOutputFlag(layer.id);
           setRefreshStatuses((current) => ({
             ...current,
             [layer.id]: {
@@ -851,6 +854,7 @@ export function useLayerActions({
           });
           return;
         }
+        clearLayerProcessingOutputFlag(layer.id);
         setRefreshStatuses((current) => ({
           ...current,
           [layer.id]: { type: "success", message: t("layers.exportLidarSuccess") },

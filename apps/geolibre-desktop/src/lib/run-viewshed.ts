@@ -159,6 +159,7 @@ export async function runViewshed(options: RunViewshedOptions): Promise<Viewshed
       bounds: result.bbox,
       sourceKind: VIEWSHED_SOURCE_KIND,
       metadata: {
+        processingOutput: true,
         viewshed: {
           lng: options.lng,
           lat: options.lat,

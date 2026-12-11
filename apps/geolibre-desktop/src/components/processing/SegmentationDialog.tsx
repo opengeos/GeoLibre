@@ -26,6 +26,7 @@ import type { FeatureCollection } from "geojson";
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { IS_MAS_BUILD } from "../../lib/build-flags";
+import { markLayerAsProcessingOutput } from "../../lib/processing-output";
 import { uniqueLayerName } from "../../lib/unique-layer-name";
 import { isTauri, openLocalDataFileWithFallback } from "../../lib/tauri-io";
 import { startGeoLibreSidecar } from "../../lib/sidecar";
@@ -194,6 +195,7 @@ export function SegmentationDialog({ mapControllerRef }: SegmentationDialogProps
         useAppStore.getState().layers,
       );
       const layerId = addGeoJsonLayer(name, fc);
+      markLayerAsProcessingOutput(layerId);
       const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
       if (layer && shouldZoomToNewLayers()) mapControllerRef.current?.fitLayer(layer);
       setResultMessage(t("segmentation.added", { count: features.length, name }));

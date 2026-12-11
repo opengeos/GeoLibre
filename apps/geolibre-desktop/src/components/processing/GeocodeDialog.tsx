@@ -1,3 +1,4 @@
+import { markLayerAsProcessingOutput } from "../../lib/processing-output";
 import {
   arcgisLocatorRequiresStructuredInput,
   arcgisLocatorStructuredFields,
@@ -295,6 +296,7 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
         features,
       };
       const layerId = addGeoJsonLayer(layerNameFromFile(csv.fileName), fc);
+      markLayerAsProcessingOutput(layerId);
       const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
       if (layer && shouldZoomToNewLayers()) mapControllerRef.current?.fitLayer(layer);
     }

@@ -35,6 +35,7 @@ import { Loader2, Play } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { buildSymbologyStyle } from "../../lib/assistant/symbology";
+import { markLayerAsProcessingOutput } from "../../lib/processing-output";
 import { uniqueLayerName } from "../../lib/unique-layer-name";
 import { beginProcessingRun, type ProcessingRunTracker } from "../../lib/processing-history";
 import {
@@ -245,6 +246,7 @@ export function StatisticsToolsDialog({
       }
       const layerName = uniqueLayerName(name, useAppStore.getState().layers);
       const layerId = addGeoJsonLayer(layerName, fc);
+      markLayerAsProcessingOutput(layerId);
       runTrackerRef.current?.addOutputLayer(layerName);
       const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
       // A score column says nothing under the default single color, so a tool

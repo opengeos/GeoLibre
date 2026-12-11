@@ -1,3 +1,4 @@
+import { markLayerAsProcessingOutput } from "../../../lib/processing-output";
 import {
   useAppStore,
   type ModelGraphNode,
@@ -1263,7 +1264,8 @@ export function ModelBuilderPanel({
           // A cancelled run must not drop layers into the session that replaced it.
           if (controller.signal.aborted) return;
           if (value.kind === "vector") {
-            addGeoJsonLayer(name, value.geojson);
+            const vectorId = addGeoJsonLayer(name, value.geojson);
+            markLayerAsProcessingOutput(vectorId);
           } else if (value.kind === "raster") {
             if (onAddRaster) {
               pendingAdds.push(

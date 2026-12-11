@@ -74,6 +74,7 @@ import {
 } from "../lib/share-oauth";
 import { shareAuthorizedFetch } from "../lib/share-gallery";
 import { normalizeProjectUrl } from "../lib/urls";
+import { clearPersistedProcessingOutputFlags } from "../lib/processing-output";
 import { recordExplicitProjectSave } from "../lib/project-history-session";
 import {
   canSaveVectorFileReferences,
@@ -1381,6 +1382,16 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       }
       if (liveContent && sharedProjectContentMatches(startContent, liveContent)) {
         markSaved();
+        clearPersistedProcessingOutputFlags({
+          layerIds: new Set(
+            project.layers
+              .filter(
+                (l) =>
+                  Boolean(l.geojson) || (l.type === "image" && typeof l.source?.url === "string"),
+              )
+              .map((l) => l.id),
+          ),
+        });
         recordExplicitProjectSave();
       }
       setRemoteSaveWarning(updated.warning ? updatedRemoteProject : null);
@@ -1542,6 +1553,16 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       }
       if (startContent && liveContent && sharedProjectContentMatches(startContent, liveContent)) {
         markSaved();
+        clearPersistedProcessingOutputFlags({
+          layerIds: new Set(
+            builtLayers
+              .filter(
+                (l) =>
+                  Boolean(l.geojson) || (l.type === "image" && typeof l.source?.url === "string"),
+              )
+              .map((l) => l.id),
+          ),
+        });
         recordExplicitProjectSave();
       }
       notifyUnsavedLocalRasters(builtLayers);
@@ -1758,6 +1779,15 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     // saved rather than the state the project was opened in.
     rememberStartupProjectSnapshot(path, contentToSave);
     markSaved();
+    clearPersistedProcessingOutputFlags({
+      layerIds: new Set(
+        projectToEgress.layers
+          .filter(
+            (l) => Boolean(l.geojson) || (l.type === "image" && typeof l.source?.url === "string"),
+          )
+          .map((l) => l.id),
+      ),
+    });
     recordExplicitProjectSave();
     // A local raster's data cannot go in the file, so it would vanish on reopen.
     notifyUnsavedLocalRasters(project.layers);

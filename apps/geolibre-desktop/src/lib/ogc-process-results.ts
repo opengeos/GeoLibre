@@ -143,7 +143,11 @@ export async function importOgcProcessOutput(
     const state = useAppStore.getState();
     if (state.projectLoadCount === project) {
       const layer = state.layers.find((item) => item.id === id);
-      if (layer) state.updateLayer(id, { metadata: { ...layer.metadata, ...metadata } });
+      if (layer) {
+        state.updateLayer(id, {
+          metadata: { ...layer.metadata, ...metadata, processingOutput: true },
+        });
+      }
     }
     return id;
   }
@@ -190,7 +194,9 @@ export async function importOgcProcessOutput(
   signal.throwIfAborted();
   const state = useAppStore.getState();
   if (state.projectLoadCount !== project) throw new DOMException("Project changed", "AbortError");
-  const id = state.addGeoJsonLayer(name, data, undefined, null, { metadata });
+  const id = state.addGeoJsonLayer(name, data, undefined, null, {
+    metadata: { ...metadata, processingOutput: true },
+  });
   if (shouldZoomToNewLayers()) app.fitLayer?.(id);
   return id;
 }

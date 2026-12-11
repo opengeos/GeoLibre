@@ -15,6 +15,7 @@ import {
 } from "@geolibre/processing";
 import type { Feature, FeatureCollection } from "geojson";
 import { beginProcessingRun } from "./processing-history";
+import { markLayerAsProcessingOutput } from "./processing-output";
 import { buildToolDefaultParameters } from "./processing-tool-defaults";
 import { uniqueLayerName } from "./unique-layer-name";
 
@@ -376,6 +377,7 @@ export async function runQuickAnalysis(request: QuickAnalysisRequest): Promise<s
     const layerId = useAppStore
       .getState()
       .addGeoJsonLayer(resultName, captured as FeatureCollection);
+    markLayerAsProcessingOutput(layerId);
     tracker.addOutputLayer(resultName);
     tracker.finish("success");
     const layer = useAppStore.getState().layers.find((item) => item.id === layerId);

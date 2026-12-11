@@ -16,6 +16,7 @@ import {
   type RunnerHost,
 } from "@geolibre/processing";
 import { createDuckDbCapability } from "../../lib/duckdb-processing";
+import { markLayerAsProcessingOutput } from "../../lib/processing-output";
 import { uniqueLayerName } from "../../lib/unique-layer-name";
 import {
   Button,
@@ -363,10 +364,11 @@ function BatchPanel({ mapControllerRef }: BatchToolsDialogProps): ReactElement {
           rejectOnAbort(signal),
         ]);
         if (output && output.features.length) {
-          addGeoJsonLayer(
+          const id = addGeoJsonLayer(
             uniqueLayerName(`${tool.name}: ${layer.name}`, useAppStore.getState().layers),
             output,
           );
+          markLayerAsProcessingOutput(id);
           produced++;
         } else {
           appendLog(`No features produced for ${layer.name}`);

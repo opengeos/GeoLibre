@@ -5,6 +5,7 @@ import { addRasterToMap } from "@geolibre/plugins/maplibre-raster";
 import { Suspense, type RefObject } from "react";
 import { createAppAPI } from "../../hooks/usePlugins";
 import { lidarOutputForMap } from "../../lib/lidar-export";
+import { markLayerAsProcessingOutput } from "../../lib/processing-output";
 import {
   BatchToolsDialog,
   ConversionDialog,
@@ -45,10 +46,11 @@ export function DesktopShellProcessingDialogs({
               });
               // `signal` aborts once another project opens, so a raster still
               // reading its header never lands in that project.
-              await addRasterToMap(createAppAPI(mapControllerRef), file, {
+              const id = await addRasterToMap(createAppAPI(mapControllerRef), file, {
                 name,
                 signal,
               });
+              markLayerAsProcessingOutput(id);
             }}
             onAddLidar={async (bytes, name, fileName, { signal }) => {
               try {
@@ -66,6 +68,7 @@ export function DesktopShellProcessingDialogs({
                     signal,
                   },
                 );
+                if (id !== null) markLayerAsProcessingOutput(id);
                 return id !== null;
               } catch (error) {
                 // Superseded by another project: the dialog drops the output.

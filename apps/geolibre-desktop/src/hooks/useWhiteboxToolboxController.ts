@@ -47,6 +47,7 @@ import {
 import { clearPrintExtent, drawPrintExtent } from "../lib/print-extent";
 import { IS_MAS_BUILD } from "../lib/build-flags";
 import { startGeoLibreSidecar, stopGeoLibreSidecar } from "../lib/sidecar";
+import { markLayerAsProcessingOutput } from "../lib/processing-output";
 import { startProjectImportSession } from "../lib/project-import-session";
 import {
   beginProcessingRun,
@@ -1197,6 +1198,8 @@ export function useWhiteboxToolboxController({
             useAppStore.getState().layers,
           );
           const layerId = addGeoJsonLayer(layerName, data, path || undefined);
+          // Only mark in-memory WASM outputs (no persistent output path on disk).
+          if (!path) markLayerAsProcessingOutput(layerId);
           historyTrackersRef.current.get(nextJob.id)?.addOutputLayer(layerName);
           const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
           if (layer && shouldZoomToNewLayers()) mapControllerRef.current?.fitLayer(layer);

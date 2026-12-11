@@ -1,0 +1,201 @@
+import { act, cleanup, render, resetStores, screen, useAppStore, within } from "./helpers/dom";
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+import { createElement } from "react";
+import {
+  DEFAULT_LAYER_STYLE,
+  layerPersistedInProjectSave,
+  parseProject,
+  processingOutputStatus,
+  projectFromStore,
+  serializeProject,
+  withProcessingOutputMetadata,
+  type GeoLibreLayer,
+} from "@geolibre/core";
+import {
+  clearLayerProcessingOutputFlag,
+  clearPersistedProcessingOutputFlags,
+  markLayerAsProcessingOutput,
+} from "../apps/geolibre-desktop/src/lib/processing-output";
+
+const { LayerPanel } = await import("../apps/geolibre-desktop/src/components/panels/LayerPanel");
+const { useLayerRefresh } =
+  await import("../apps/geolibre-desktop/src/components/panels/layer-panel/useLayerRefresh");
+
+const noop = () => {};
+
+function LayerPanelHarness() {
+  const refresh = useLayerRefresh({ isCollapsed: false });
+  return createElement(LayerPanel, {
+    themeMode: "light",
+    mapControllerRef: { current: null },
+    refresh,
+    onResizeStart: noop,
+    geometryEditLayerId: null,
+    onToggleGeometryEdit: noop,
+    onCancelGeometryEdit: noop,
+    onMaterializeDuckDBLayer: noop,
+    onOpenRasterStylePanel: noop,
+    onOpenRasterSubset: noop,
+  });
+}
+
+function makeLayer(overrides: Partial<GeoLibreLayer> = {}): GeoLibreLayer {
+  return {
+    id: overrides.id ?? "l-1",
+    name: overrides.name ?? "Result",
+    type: overrides.type ?? "geojson",
+    visible: true,
+    opacity: 1,
+    source: overrides.source ?? { type: "geojson" },
+    style: { ...DEFAULT_LAYER_STYLE },
+    metadata: overrides.metadata ?? {},
+    geojson: overrides.geojson ?? {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: {},
+          geometry: { type: "Point", coordinates: [0, 0] },
+        },
+      ],
+    },
+    ...overrides,
+  };
+}
+
+describe("processing output unsaved indicator (#3984)", () => {
+  afterEach(() => {
+    cleanup();
+    resetStores();
+  });
+
+  it("classifies in-memory vector/image vs non-project raster/lidar processing outputs accurately", () => {
+    const ordinary = makeLayer({ id: "ordinary" });
+    assert.equal(processingOutputStatus(ordinary), null);
+
+    const vectorOutput = makeLayer({
+      id: "vec",
+      type: "geojson",
+      metadata: withProcessingOutputMetadata(),
+    });
+    assert.equal(processingOutputStatus(vectorOutput), "unsaved-in-memory");
+    assert.equal(layerPersistedInProjectSave(vectorOutput), true);
+    assert.equal(layerPersistedInProjectSave(vectorOutput, { embedData: false }), false);
+
+    const diskVector = makeLayer({
+      id: "disk-vec",
+      type: "geojson",
+      metadata: withProcessingOutputMetadata({ localFilePath: "/tmp/out.geojson" }),
+    });
+    assert.equal(processingOutputStatus(diskVector), null);
+
+    const inMemoryRaster = makeLayer({
+      id: "ras",
+      type: "cog",
+      geojson: undefined,
+      source: { type: "raster" },
+      metadata: withProcessingOutputMetadata({ localBytesUrl: "blob:https://geolibre.app/1" }),
+    });
+    assert.equal(processingOutputStatus(inMemoryRaster), "unsaved-not-in-project");
+    assert.equal(layerPersistedInProjectSave(inMemoryRaster), false);
+
+    const inMemoryLidar = makeLayer({
+      id: "lid",
+      type: "lidar",
+      geojson: undefined,
+      source: { type: "lidar" },
+      metadata: withProcessingOutputMetadata({ localBytesUrl: "blob:https://geolibre.app/2" }),
+    });
+    assert.equal(processingOutputStatus(inMemoryLidar), "unsaved-not-in-project");
+    assert.equal(layerPersistedInProjectSave(inMemoryLidar), false);
+  });
+
+  it("strips the unsaved marker on embedded processing outputs during project serialization", () => {
+    const vectorOutput = makeLayer({
+      id: "vec",
+      type: "geojson",
+      metadata: withProcessingOutputMetadata(),
+    });
+    useAppStore.setState({ layers: [vectorOutput] });
+    const serialized = serializeProject(projectFromStore(useAppStore.getState()));
+    const reopened = parseProject(serialized);
+    assert.equal(reopened.layers[0]?.metadata.processingOutput, undefined);
+    assert.equal(processingOutputStatus(reopened.layers[0]!), null);
+  });
+
+  it("marks and clears processing output flags via store helpers without affecting non-persisted rasters", () => {
+    const vec = makeLayer({ id: "vec", name: "Buffered" });
+    const ras = makeLayer({
+      id: "ras",
+      name: "Slope",
+      type: "cog",
+      geojson: undefined,
+      source: { type: "raster" },
+      metadata: { localBytesUrl: "blob:https://geolibre.app/slope" },
+    });
+    useAppStore.setState({ layers: [vec, ras], isDirty: false });
+
+    markLayerAsProcessingOutput("vec");
+    markLayerAsProcessingOutput("ras");
+    const marked = useAppStore.getState().layers;
+    assert.equal(processingOutputStatus(marked[0]!), "unsaved-in-memory");
+    assert.equal(processingOutputStatus(marked[1]!), "unsaved-not-in-project");
+
+    // Saving a project clears embedded vector output but keeps the non-project raster flagged.
+    clearPersistedProcessingOutputFlags();
+    const afterProjectSave = useAppStore.getState().layers;
+    assert.equal(processingOutputStatus(afterProjectSave[0]!), null);
+    assert.equal(processingOutputStatus(afterProjectSave[1]!), "unsaved-not-in-project");
+    assert.equal(useAppStore.getState().isDirty, false);
+
+    // Exporting the raster clears its badge.
+    clearLayerProcessingOutputFlag("ras");
+    assert.equal(processingOutputStatus(useAppStore.getState().layers[1]!), null);
+  });
+
+  it("renders the Unsaved indicator badge with storage-status tooltip in LayerPanel and clears it on save", () => {
+    const vec = makeLayer({
+      id: "vec",
+      name: "Buffered roads",
+      metadata: withProcessingOutputMetadata(),
+    });
+    const ras = makeLayer({
+      id: "ras",
+      name: "Viewshed raster",
+      type: "cog",
+      geojson: undefined,
+      source: { type: "raster" },
+      metadata: withProcessingOutputMetadata({ localBytesUrl: "blob:https://geolibre.app/ras" }),
+    });
+    useAppStore.setState({ layers: [vec, ras] });
+
+    render(createElement(LayerPanelHarness));
+
+    const vecRow = document.querySelector<HTMLElement>(
+      '[data-testid="layer-row"][data-layer-name="Buffered roads"]',
+    );
+    const rasRow = document.querySelector<HTMLElement>(
+      '[data-testid="layer-row"][data-layer-name="Viewshed raster"]',
+    );
+    assert.ok(vecRow);
+    assert.ok(rasRow);
+
+    const vecBadge = within(vecRow).getByTestId("unsaved-processing-output-badge");
+    assert.equal(vecBadge.getAttribute("data-output-status"), "unsaved-in-memory");
+    assert.match(vecBadge.getAttribute("title") ?? "", /Save the project or export/i);
+
+    const rasBadge = within(rasRow).getByTestId("unsaved-processing-output-badge");
+    assert.equal(rasBadge.getAttribute("data-output-status"), "unsaved-not-in-project");
+    assert.match(rasBadge.getAttribute("title") ?? "", /not saved inside the project file/i);
+
+    // Project save clears vector badge while raster badge stays visible until exported.
+    act(() => clearPersistedProcessingOutputFlags());
+    assert.equal(within(vecRow).queryByTestId("unsaved-processing-output-badge"), null);
+    assert.ok(within(rasRow).getByTestId("unsaved-processing-output-badge"));
+
+    // Exporting the raster clears its badge too.
+    act(() => clearLayerProcessingOutputFlag("ras"));
+    assert.equal(screen.queryByTestId("unsaved-processing-output-badge"), null);
+  });
+});

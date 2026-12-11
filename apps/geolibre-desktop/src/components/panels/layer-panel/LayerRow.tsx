@@ -14,6 +14,7 @@ import {
   isDuckDBQueryLayer,
   layerSavedViewRef,
   pluginOwnsPaint,
+  processingOutputStatus,
   rendererAppliesOpacity,
   resolveLayerCapabilities,
   supportsBridgedOpacity,
@@ -181,6 +182,7 @@ export function LayerRow({
   // paths that copy the layer's data out.
   const layerCaps = resolveLayerCapabilities(layer);
   const savedViewRef = layerSavedViewRef(layer);
+  const unsavedOutputStatus = processingOutputStatus(layer);
   const canIdentify =
     layerCaps.query &&
     (layer.type === "geojson" ||
@@ -486,6 +488,25 @@ export function LayerRow({
               </span>
             );
           })()}
+        {unsavedOutputStatus && (
+          <span
+            data-testid="unsaved-processing-output-badge"
+            data-output-status={unsavedOutputStatus}
+            title={
+              unsavedOutputStatus === "unsaved-not-in-project"
+                ? t("layers.unsavedProcessingOutputNotInProjectHint")
+                : t("layers.unsavedProcessingOutputInMemoryHint")
+            }
+            aria-label={
+              unsavedOutputStatus === "unsaved-not-in-project"
+                ? t("layers.unsavedProcessingOutputNotInProjectHint")
+                : t("layers.unsavedProcessingOutputInMemoryHint")
+            }
+            className="shrink-0 rounded-sm border border-amber-500/40 bg-amber-500/15 px-1 text-[10px] font-medium text-amber-800 dark:text-amber-300"
+          >
+            {t("layers.unsavedProcessingOutputBadge")}
+          </span>
+        )}
         {/* The 3D globe renders a subset of the layer kinds the
             2D map does (#2217). An unsupported layer stays in the
             project and comes back when MapLibre does, so flag the

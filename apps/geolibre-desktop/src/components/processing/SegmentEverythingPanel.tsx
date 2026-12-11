@@ -30,6 +30,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { clamp } from "../../lib/clamp";
+import { markLayerAsProcessingOutput } from "../../lib/processing-output";
 import { uniqueLayerName } from "../../lib/unique-layer-name";
 import { openLocalDataFileWithFallback } from "../../lib/tauri-io";
 import {
@@ -262,6 +263,7 @@ export function SegmentEverythingPanel({
         uniqueLayerName(t("segmentEverything.layerName"), useAppStore.getState().layers),
         fc,
       );
+      markLayerAsProcessingOutput(layerId);
       const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
       if (layer && shouldZoomToNewLayers()) mapControllerRef.current?.fitLayer(layer);
       setResultMessage(t("segmentEverything.added", { count: masks.length }));

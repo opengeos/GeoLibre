@@ -1,4 +1,5 @@
 import { isProcessingParameterVisible } from "../../lib/processing-parameter-visibility";
+import { markLayerAsProcessingOutput } from "../../lib/processing-output";
 import { useAppCapability, useAppStore, useLayersWhen } from "@geolibre/core";
 import type { GeoLibreLayer } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
@@ -864,7 +865,8 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
           kind: "vector",
         });
         if (run.wgs84) {
-          addGeoJsonLayer(outName.replace(/\.(geo)?json$/i, ""), run.wgs84);
+          const vectorId = addGeoJsonLayer(outName.replace(/\.(geo)?json$/i, ""), run.wgs84);
+          markLayerAsProcessingOutput(vectorId);
           setClientLog((prev) => [...prev, t("toolbar.rasterTool.addedToMap", { name: outName })]);
           tracker.addOutputLayer(outName);
         }
@@ -894,7 +896,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
           nanNodata: true,
         });
         if (isStale()) return;
-        await addRasterToMap(
+        const rasterId = await addRasterToMap(
           app,
           // TypeScript widens wasm byte buffers to ArrayBufferLike, which is
           // not directly assignable to BlobPart's ArrayBufferView.
@@ -906,6 +908,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
           },
         );
         if (isStale()) return;
+        markLayerAsProcessingOutput(rasterId);
         setClientLog((prev) => [...prev, t("toolbar.rasterTool.addedToMap", { name: outName })]);
         tracker.addOutputLayer(outName);
       } catch (mapError) {
