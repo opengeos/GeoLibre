@@ -241,6 +241,7 @@ struct ExtractionProgress {
 #[tauri::command]
 pub(crate) async fn extract_native_mbtiles_package(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, NativeOfflinePackages>,
     job_id: String,
     path: String,
@@ -287,7 +288,7 @@ pub(crate) async fn extract_native_mbtiles_package(
         let store = open_store(&app)?;
         let mut stats = None;
         let mut last_progress = Instant::now();
-        let _ = app.emit(
+        let _ = window.emit(
             "native-offline-extraction-progress",
             ExtractionProgress {
                 job_id: job_id.clone(),
@@ -306,7 +307,7 @@ pub(crate) async fn extract_native_mbtiles_package(
                     || _job.cancelled.load(Ordering::Relaxed),
                     |tile_count, payload_bytes| {
                         if last_progress.elapsed() >= Duration::from_millis(100) {
-                            let _ = app.emit(
+                            let _ = window.emit(
                                 "native-offline-extraction-progress",
                                 ExtractionProgress {
                                     job_id: job_id.clone(),
@@ -335,7 +336,7 @@ pub(crate) async fn extract_native_mbtiles_package(
             ));
         }
         let stats = stats.ok_or("MBTiles extraction did not produce a result")?;
-        let _ = app.emit(
+        let _ = window.emit(
             "native-offline-extraction-progress",
             ExtractionProgress {
                 job_id,

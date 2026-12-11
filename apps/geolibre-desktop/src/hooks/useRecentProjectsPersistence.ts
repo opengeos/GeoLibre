@@ -56,11 +56,29 @@ export function useRecentProjectsPersistence() {
     // never be written back and the raw entries would reappear next load.
     saveRecentProjects(useAppStore.getState().recentProjects);
 
-    return useAppStore.subscribe((state, previous) => {
-      if (state.recentProjects !== previous.recentProjects) {
+    let applyingStorageSync = false;
+    const unsubscribe = useAppStore.subscribe((state, previous) => {
+      if (state.recentProjects !== previous.recentProjects && !applyingStorageSync) {
         saveRecentProjects(state.recentProjects);
       }
     });
+
+    // Keep open project windows in sync when another window opens or saves a project.
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== RECENT_PROJECTS_STORAGE_KEY) return;
+      applyingStorageSync = true;
+      try {
+        setRecentProjects(loadRecentProjects());
+      } finally {
+        applyingStorageSync = false;
+      }
+    };
+    window.addEventListener("storage", handleStorage);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener("storage", handleStorage);
+    };
     // `setRecentProjects` is a stable Zustand action, so this runs once on mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

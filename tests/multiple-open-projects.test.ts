@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  buildNewWindowUrl,
+  formatWorkspaceWindowTitle,
+  isNewWindowQuery,
+  NEW_WINDOW_QUERY_PARAM,
+  NEW_WINDOW_QUERY_VALUE,
+} from "../apps/geolibre-desktop/src/lib/project-window";
+import {
+  initialNativeProjectPath,
+  isBlankNewWindowLaunch,
+  resetNativeProjectOpenStateForTests,
+} from "../apps/geolibre-desktop/src/lib/native-project-open";
+
+describe("multiple open projects helpers (#3983)", () => {
+  it("recognizes windowMode=new query strings", () => {
+    assert.equal(isNewWindowQuery(`?${NEW_WINDOW_QUERY_PARAM}=${NEW_WINDOW_QUERY_VALUE}`), true);
+    assert.equal(isNewWindowQuery("?locale=de&windowMode=new"), true);
+    assert.equal(isNewWindowQuery("?windowMode=file"), false);
+    assert.equal(isNewWindowQuery(""), false);
+  });
+
+  it("builds clean blank and project-targeted new window URLs", () => {
+    const blank = buildNewWindowUrl(
+      "https://geolibre.app/?url=https://example.com/a.geolibre&locale=fr&lat=47&lon=8#section",
+    );
+    const blankUrl = new URL(blank);
+    assert.equal(blankUrl.searchParams.get("windowMode"), "new");
+    assert.equal(blankUrl.searchParams.get("url"), null);
+    assert.equal(blankUrl.searchParams.get("lat"), null);
+    assert.equal(blankUrl.searchParams.get("locale"), "fr");
+    assert.equal(blankUrl.hash, "");
+
+    const bare = buildNewWindowUrl("https://geolibre.app/?https://example.com/a.geolibre");
+    assert.equal(new URL(bare).search, "?windowMode=new");
+
+    const targeted = buildNewWindowUrl(
+      "https://geolibre.app/?windowMode=new&data=https://example.com/layer.geojson",
+      "https://example.com/b.geolibre",
+    );
+    const targetedUrl = new URL(targeted);
+    assert.equal(targetedUrl.searchParams.get("url"), "https://example.com/b.geolibre");
+    assert.equal(targetedUrl.searchParams.get("windowMode"), null);
+    assert.equal(targetedUrl.searchParams.get("data"), null);
+  });
+
+  it("formats workspace window titles with dirty markers", () => {
+    assert.equal(
+      formatWorkspaceWindowTitle("Zurich Analysis", false, "GeoLibre Desktop"),
+      "Zurich Analysis - GeoLibre Desktop",
+    );
+    assert.equal(
+      formatWorkspaceWindowTitle("Zurich Analysis", true, "GeoLibre Desktop"),
+      "Zurich Analysis * - GeoLibre Desktop",
+    );
+    assert.equal(formatWorkspaceWindowTitle("  ", false, "GeoLibre"), "GeoLibre");
+  });
+
+  it("tracks blank new-window and targeted-file native launch states", () => {
+    resetNativeProjectOpenStateForTests({ blankNewWindow: true, isPrimary: false });
+    assert.equal(isBlankNewWindowLaunch(), true);
+    assert.equal(initialNativeProjectPath(), null);
+
+    resetNativeProjectOpenStateForTests({
+      startupPath: "/tmp/second.geolibre",
+      blankNewWindow: false,
+      isPrimary: false,
+    });
+    assert.equal(isBlankNewWindowLaunch(), false);
+    assert.equal(initialNativeProjectPath(), "/tmp/second.geolibre");
+
+    resetNativeProjectOpenStateForTests();
+    assert.equal(isBlankNewWindowLaunch(), false);
+    assert.equal(initialNativeProjectPath(), null);
+  });
+});

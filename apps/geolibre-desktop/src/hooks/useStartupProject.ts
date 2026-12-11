@@ -24,7 +24,8 @@ import {
   consumeInlineProjectFragment,
   parseInlineProjectFragment,
 } from "../lib/inline-project-fragment";
-import { initialNativeProjectPath } from "../lib/native-project-open";
+import { initialNativeProjectPath, isBlankNewWindowLaunch } from "../lib/native-project-open";
+import { clearNewWindowQueryParam, isNewWindowQuery } from "../lib/project-window";
 import { coordinateTargetFromSearch, type CoordinateTarget } from "../lib/coordinate-url";
 import { mapCrsRequestFromSearch } from "../lib/map-crs-url";
 import {
@@ -75,17 +76,24 @@ function hasExplicitLaunchPayload(): boolean {
  * render (`useDesktopSettingsStore` hydrates from localStorage at store-creation
  * time), so both calls see the same answer.
  */
-function currentStartupPlan(openedProjectPath: string | null = null): StartupPlan {
+function currentStartupPlan(
+  openedProjectPath: string | null = null,
+  forceBlankWorkspace = false,
+): StartupPlan {
   // `useRecentProjectsPersistence` hydrates the store from localStorage in its
   // own mount effect. Fall back to reading storage directly when that has not
   // happened yet, so "last project" mode does not silently no-op if this hook is
   // ever ordered above it in `App.tsx`.
+  const settings = useDesktopSettingsStore.getState().desktopSettings.startup;
+  if (forceBlankWorkspace && !openedProjectPath) {
+    return { kind: "default", ...startupDefaultWorkspace(settings) };
+  }
   const stored = useAppStore.getState().recentProjects;
   return planStartup({
     explicitPayload: hasExplicitLaunchPayload(),
     desktop: isTauri(),
     openedProjectPath,
-    settings: useDesktopSettingsStore.getState().desktopSettings.startup,
+    settings,
     recentProjects: stored.length > 0 ? stored : loadRecentProjects(),
   });
 }
@@ -179,6 +187,9 @@ export function useStartupProject(): {
     }
   });
   const [openedProjectPath] = useState(initialNativeProjectPath);
+  const [forceBlankWorkspace] = useState(
+    () => isBlankNewWindowLaunch() || isNewWindowQuery(window.location.search),
+  );
   // Keep the workspace unmounted while a configured startup project is being
   // read. Otherwise MapCanvas is created from the empty project's defaults
   // (notably globe projection), and the asynchronous project restore has to
@@ -221,7 +232,7 @@ export function useStartupProject(): {
       seedLinkedMapCrs(location);
       return false;
     }
-    const plan = currentStartupPlan(openedProjectPath);
+    const plan = currentStartupPlan(openedProjectPath, forceBlankWorkspace);
     if (plan.kind === "default") {
       seededLayerIds.current = seedStartupLayers();
       applyDefaultWorkspace(plan);
@@ -231,6 +242,10 @@ export function useStartupProject(): {
     return false;
   });
   const [settled, setSettled] = useState(!restoring);
+
+  useEffect(() => {
+    clearNewWindowQueryParam();
+  }, []);
 
   // Fetch the features of the URL layers the seeding above added, and only
   // those. In an effect, not the initializer, so a render that is thrown away
@@ -251,7 +266,7 @@ export function useStartupProject(): {
       !openedProjectPath
     )
       return;
-    const plan = currentStartupPlan(openedProjectPath);
+    const plan = currentStartupPlan(openedProjectPath, forceBlankWorkspace);
     // Both other cases were settled by the initializer above.
     if (plan.kind !== "restore") return;
     const path = plan.path;

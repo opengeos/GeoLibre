@@ -811,8 +811,9 @@ export function useDesktopSettingsPersistence() {
     if (!shouldPersistDesktopSettings()) return;
     saveDesktopSettings(useDesktopSettingsStore.getState().desktopSettings);
 
-    return useDesktopSettingsStore.subscribe((state, previous) => {
-      if (state.desktopSettings !== previous.desktopSettings) {
+    let applyingStorageSync = false;
+    const unsubscribe = useDesktopSettingsStore.subscribe((state, previous) => {
+      if (state.desktopSettings !== previous.desktopSettings && !applyingStorageSync) {
         saveDesktopSettings(state.desktopSettings);
         if (credentialStorageLocation() === "keychain" && settingsKeychainWritable) {
           void queueCredentialChanges(
@@ -822,5 +823,36 @@ export function useDesktopSettingsPersistence() {
         }
       }
     });
+
+    // Synchronize non-secret settings changes made in another open window while
+    // preserving this window's keychain-hydrated secrets and any group policy UI override.
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== DESKTOP_SETTINGS_STORAGE_KEY) return;
+      applyingStorageSync = true;
+      try {
+        const current = useDesktopSettingsStore.getState().desktopSettings;
+        const incoming = loadDesktopSettings();
+        const withSecrets =
+          credentialStorageLocation() === "keychain"
+            ? mergeDesktopSettingsSecrets(incoming, splitDesktopSettingsSecrets(current).secrets)
+            : incoming;
+        const merged =
+          persistedUiProfileBaseline !== null
+            ? { ...withSecrets, uiProfile: current.uiProfile }
+            : withSecrets;
+        if (persistedUiProfileBaseline !== null) {
+          persistedUiProfileBaseline = incoming.uiProfile;
+        }
+        useDesktopSettingsStore.getState().setDesktopSettings(merged);
+      } finally {
+        applyingStorageSync = false;
+      }
+    };
+    window.addEventListener("storage", handleStorage);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener("storage", handleStorage);
+    };
   }, []);
 }

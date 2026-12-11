@@ -41,9 +41,11 @@ const COMMAND_MENU_PREFIXES: ReadonlyArray<readonly [string, TopLevelMenuId]> = 
  * entry are governed by their menu alone.
  */
 const COMMAND_MENU_ITEMS: ReadonlyArray<readonly [string, string]> = [
+  ["project.new-window", "project.newWindow"],
   ["project.new", "project.new"],
   // The starter examples open inside the New Project dialog.
   ["project.examples", "project.new"],
+  ["project.open-file-new-window", "project.openFrom"],
   ["project.open-file", "project.openFrom"],
   ["project.open-url", "project.openFrom"],
   ["project.save-as", "project.saveAs"],

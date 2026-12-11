@@ -251,6 +251,7 @@ export function filterCommandsByPrivileges(
  */
 const PROJECT_MENU_ITEM_CAPABILITIES: Readonly<Record<string, DeploymentCapability>> = {
   "project.new": "project:edit",
+  "project.newWindow": "project:edit",
   // Opening (from a file, from the recent list, from a QGIS/ArcGIS import) puts
   // a different project on screen, which is exactly what a pinned deployment
   // does not want; it is also the path by which the app reads arbitrary files.

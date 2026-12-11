@@ -19,6 +19,7 @@ import {
 import { buildProjectSnapshot } from "../lib/build-project-snapshot";
 import { isEmbedded } from "./embedHost";
 import { isTauri } from "../lib/is-tauri";
+import { getCurrentWindowLabel } from "../lib/project-window";
 import { projectChanged } from "../lib/project-broadcast-changed";
 import {
   addProjectSnapshot,
@@ -42,12 +43,30 @@ import { createAppAPI } from "./usePlugins";
 import { notify } from "../lib/notify";
 const AUTOSAVE_DELAY_MS = 3_000;
 
+let cachedSecondaryWindowScope: string | null = null;
+let secondaryWindowScopeLoaded = false;
+
+function ensureSecondaryWindowScope(): void {
+  if (secondaryWindowScopeLoaded || !isTauri()) return;
+  secondaryWindowScopeLoaded = true;
+  void getCurrentWindowLabel().then((label) => {
+    if (label && label !== "main") {
+      cachedSecondaryWindowScope = label;
+    }
+  });
+}
+
 function currentProjectKey(): string {
   const { projectPath, projectName } = useAppStore.getState();
-  return projectPath ? `path:${projectPath}` : `unsaved:${projectName}`;
+  if (projectPath) return `path:${projectPath}`;
+  if (cachedSecondaryWindowScope) {
+    return `unsaved:${cachedSecondaryWindowScope}:${projectName}`;
+  }
+  return `unsaved:${projectName}`;
 }
 
 export function useProjectHistory(mapControllerRef: RefObject<MapEngine | null>) {
+  ensureSecondaryWindowScope();
   const { t } = useTranslation();
   const [snapshots, setSnapshots] = useState<ProjectHistorySnapshot[]>([]);
   const [recoverySnapshot, setRecoverySnapshot] = useState<ProjectHistorySnapshot | null>(null);

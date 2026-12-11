@@ -3,6 +3,7 @@ import type { MapEngine } from "@geolibre/map";
 import type { GeoLibrePlugin } from "@geolibre/plugins";
 import type { TFunction } from "i18next";
 import {
+  AppWindow,
   Archive,
   ArrowLeft,
   ArrowRight,
@@ -11,6 +12,7 @@ import {
   Compass,
   Crosshair,
   Database,
+  ExternalLink,
   Eye,
   EyeOff,
   FilePen,
@@ -57,6 +59,12 @@ import { WORKSPACE_MODES, applyWorkspaceMode } from "../../../lib/workspace-mode
 import { IS_MAS_BUILD } from "../../../lib/build-flags";
 import type { Command } from "../../../lib/commands";
 import { resolveProjectStorage } from "../../../lib/project-storage";
+import {
+  canOpenLocalProjectInNewWindow,
+  canOpenNewProjectWindow,
+  openNewProjectWindow,
+  openProjectInNewWindow,
+} from "../../../lib/project-window";
 import { CVD_MODE_LABEL_KEYS, useCvdPreviewStore } from "../../../lib/cvd-preview-store";
 import { CVD_MODES } from "../../../lib/cvd-simulation";
 import { useCogoTool } from "../../../lib/cogo-store";
@@ -268,6 +276,21 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
       shortcut: { key: "n", mod: true, shift: false },
       run: () => setNewProjectDialogOpen(true),
     },
+    ...(canOpenNewProjectWindow()
+      ? [
+          {
+            id: "project.new-window",
+            title: t("toolbar.command.projectNewWindow"),
+            group: t("toolbar.commandGroup.project"),
+            keywords: "window tab multiple side by side compare workspace",
+            icon: AppWindow,
+            ...(canOpenLocalProjectInNewWindow()
+              ? { shortcut: { key: "n", mod: true, shift: true } }
+              : {}),
+            run: () => void openNewProjectWindow(),
+          },
+        ]
+      : []),
     // The starter projects sit in a collapsed section of the New Project
     // dialog; this opens it already expanded (#2884).
     {
@@ -293,6 +316,18 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
         }
       },
     },
+    ...(canOpenLocalProjectInNewWindow()
+      ? [
+          {
+            id: "project.open-file-new-window",
+            title: t("toolbar.command.projectOpenFileInNewWindow"),
+            group: t("toolbar.commandGroup.project"),
+            keywords: "load window multiple side by side compare",
+            icon: ExternalLink,
+            run: () => void openProjectInNewWindow(),
+          },
+        ]
+      : []),
     {
       id: "project.open-url",
       title: t("toolbar.command.projectOpenUrl"),

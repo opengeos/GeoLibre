@@ -12,10 +12,12 @@ import {
   DropdownMenuTrigger,
 } from "@geolibre/ui";
 import {
+  AppWindow,
   Archive,
   BookOpen,
   Bookmark,
   Copy,
+  ExternalLink,
   FileCode2,
   FileInput,
   FileOutput,
@@ -70,13 +72,16 @@ interface ProjectMenuProps {
    */
   shareHostStatus: ShareHostStatus;
   onNewProject: () => void;
+  onNewWindow?: () => void;
   onOpenFromFile: () => void;
+  onOpenFromFileInNewWindow?: () => void;
   onOpenFromUrl: () => void;
   onOpenGallery: () => void;
   onImportQgisProject: () => void;
   onImportArcgisProject: () => void;
   onImportLayerStyles: () => void;
   onOpenRecent: (path: string) => void;
+  onOpenRecentInNewWindow?: (path: string) => void;
   onOpenHistory: () => void;
   onSave: () => void;
   onSaveAs: () => void;
@@ -102,13 +107,16 @@ export function ProjectMenu({
   collaborationEnabled,
   shareHostStatus,
   onNewProject,
+  onNewWindow,
   onOpenFromFile,
+  onOpenFromFileInNewWindow,
   onOpenFromUrl,
   onOpenGallery,
   onImportQgisProject,
   onImportArcgisProject,
   onImportLayerStyles,
   onOpenRecent,
+  onOpenRecentInNewWindow,
   onOpenHistory,
   onSave,
   onSaveAs,
@@ -247,6 +255,7 @@ export function ProjectMenu({
     showPrintGroup ||
     [
       "project.new",
+      "project.newWindow",
       "project.openFrom",
       "project.openRecent",
       "project.history",
@@ -278,6 +287,12 @@ export function ProjectMenu({
             {t("toolbar.item.newEllipsis")}
           </DropdownMenuItem>
         )}
+        {show("project.newWindow") && onNewWindow && (
+          <DropdownMenuItem onSelect={onNewWindow}>
+            <AppWindow className="me-2 h-3.5 w-3.5" />
+            {t("toolbar.item.newWindow")}
+          </DropdownMenuItem>
+        )}
         {show("project.openFrom") && (
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>
@@ -289,6 +304,12 @@ export function ProjectMenu({
                 <FileText className="me-2 h-3.5 w-3.5" />
                 {t("toolbar.item.fileEllipsis")}
               </DropdownMenuItem>
+              {onOpenFromFileInNewWindow && (
+                <DropdownMenuItem onSelect={onOpenFromFileInNewWindow}>
+                  <ExternalLink className="me-2 h-3.5 w-3.5" />
+                  {t("toolbar.item.openFileInNewWindowEllipsis")}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onSelect={onOpenFromUrl}>
                 <Link2 className="me-2 h-3.5 w-3.5" />
                 {t("toolbar.item.urlEllipsis")}
@@ -340,22 +361,43 @@ export function ProjectMenu({
                           </span>
                         </span>
                       </span>
-                      <button
-                        type="button"
-                        aria-label={t("toolbar.item.removeFromRecent", {
-                          name: label,
-                        })}
-                        className="mt-0.5 shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
-                        onClick={(event) => {
-                          // Keep the menu open and prevent the row's onSelect
-                          // (which would reopen the project) from firing.
-                          event.stopPropagation();
-                          event.preventDefault();
-                          forgetRecentProject(project.path);
-                        }}
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
+                      <span className="mt-0.5 flex shrink-0 items-center gap-0.5">
+                        {onOpenRecentInNewWindow && (
+                          <button
+                            type="button"
+                            aria-label={t("toolbar.item.openInNewWindow", {
+                              name: label,
+                            })}
+                            title={t("toolbar.item.openInNewWindow", {
+                              name: label,
+                            })}
+                            className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              event.preventDefault();
+                              onOpenRecentInNewWindow(project.path);
+                            }}
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          aria-label={t("toolbar.item.removeFromRecent", {
+                            name: label,
+                          })}
+                          className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+                          onClick={(event) => {
+                            // Keep the menu open and prevent the row's onSelect
+                            // (which would reopen the project) from firing.
+                            event.stopPropagation();
+                            event.preventDefault();
+                            forgetRecentProject(project.path);
+                          }}
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </span>
                     </DropdownMenuItem>
                   );
                 })

@@ -60,6 +60,7 @@ const ids = (overrides?: Partial<ToolbarCommandContext>) =>
 // Vision Preview commands.
 const FULL_REGISTRY_IDS = [
   "project.new",
+  "project.new-window",
   "project.examples",
   "project.open-file",
   "project.open-url",

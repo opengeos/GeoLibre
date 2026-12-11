@@ -1,0 +1,230 @@
+import i18next from "i18next";
+import { isDesktopRuntime, isMobile } from "./is-mobile";
+import { isTauri } from "./is-tauri";
+import { notify } from "./notify";
+
+/** True when opening a second workspace window/tab is supported (desktop or web, not mobile Tauri). */
+export function canOpenNewProjectWindow(): boolean {
+  return !isTauri() || !isMobile();
+}
+
+/** True when opening a local project file in another native window is supported (desktop Tauri). */
+export function canOpenLocalProjectInNewWindow(): boolean {
+  return isDesktopRuntime();
+}
+
+/**
+ * Query parameter used on the web build to open a clean blank workspace in a
+ * new browser tab or window without restoring a previous project URL.
+ */
+export const NEW_WINDOW_QUERY_PARAM = "windowMode";
+export const NEW_WINDOW_QUERY_VALUE = "new";
+
+/** Query parameters that carry an explicit single-project or data payload. */
+const LAUNCH_PAYLOAD_QUERY_KEYS = [
+  "url",
+  "project",
+  "projectUrl",
+  "data",
+  "service",
+  "stac",
+  "lat",
+  "lon",
+  "lng",
+  "zoom",
+  "z",
+  "center",
+  "crs",
+  NEW_WINDOW_QUERY_PARAM,
+] as const;
+
+export interface OpenProjectWindowResult {
+  label: string;
+  focusedExisting: boolean;
+}
+
+/** Whether `search` asks the web app to start a fresh blank workspace. */
+export function isNewWindowQuery(search: string): boolean {
+  try {
+    const params = new URLSearchParams(search);
+    return params.get(NEW_WINDOW_QUERY_PARAM) === NEW_WINDOW_QUERY_VALUE;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Remove `windowMode=new` from the current URL after startup has consumed it
+ * so a subsequent page reload behaves normally.
+ */
+export function clearNewWindowQueryParam(): void {
+  if (typeof window === "undefined") return;
+  if (!isNewWindowQuery(window.location.search)) return;
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete(NEW_WINDOW_QUERY_PARAM);
+    window.history.replaceState(window.history.state, "", url.toString());
+  } catch {
+    // Best effort: ignore history restrictions in embedded/opaque origins.
+  }
+}
+
+/**
+ * Build a URL for opening a new workspace tab/window on the web build.
+ *
+ * Strips any existing project/data payload parameters from `baseHref` (and
+ * bare `?https://...` query payloads) so the new window starts either blank
+ * (`?windowMode=new`) or loading `projectUrl` (`?url=...`).
+ */
+export function buildNewWindowUrl(baseHref: string, projectUrl?: string | null): string {
+  const url = new URL(baseHref);
+  // Bare `?https://...` project links occupy the search string without a key.
+  const bareUrlKeys: string[] = [];
+  url.searchParams.forEach((value, key) => {
+    if (value === "" && /^https?:\/\//i.test(key)) {
+      bareUrlKeys.push(key);
+    }
+  });
+  for (const key of bareUrlKeys) {
+    url.searchParams.delete(key);
+  }
+  for (const key of LAUNCH_PAYLOAD_QUERY_KEYS) {
+    url.searchParams.delete(key);
+  }
+  url.hash = "";
+  const trimmedProjectUrl = projectUrl?.trim();
+  if (trimmedProjectUrl) {
+    url.searchParams.set("url", trimmedProjectUrl);
+  } else {
+    url.searchParams.set(NEW_WINDOW_QUERY_PARAM, NEW_WINDOW_QUERY_VALUE);
+  }
+  return url.toString();
+}
+
+/**
+ * Format the window / document title for an open project workspace.
+ */
+export function formatWorkspaceWindowTitle(
+  projectName: string,
+  isDirty: boolean,
+  appName: string,
+): string {
+  const cleanAppName = appName.trim() || "GeoLibre Desktop";
+  const cleanProjectName = projectName.trim();
+  if (!cleanProjectName) return cleanAppName;
+  const dirtySuffix = isDirty ? " *" : "";
+  return `${cleanProjectName}${dirtySuffix} - ${cleanAppName}`;
+}
+
+/** Return the active Tauri window label, or `null` outside Tauri. */
+export async function getCurrentWindowLabel(): Promise<string | null> {
+  if (!isTauri()) return null;
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    return getCurrentWindow().label;
+  } catch {
+    return null;
+  }
+}
+
+/** True on web or in the primary `"main"` Tauri workspace window. */
+export async function isPrimaryWorkspaceWindow(): Promise<boolean> {
+  const label = await getCurrentWindowLabel();
+  return label === null || label === "main";
+}
+
+/**
+ * Tell the desktop shell which local project file this window holds so
+ * reopening the same file from another window or the OS focuses this window.
+ */
+export async function registerCurrentWindowProjectPath(path: string | null): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("register_window_project_path", { path: path?.trim() || null });
+  } catch {
+    // Best-effort tracking; never interrupt project load/save.
+  }
+}
+
+/**
+ * Open a brand-new blank GeoLibre workspace in a separate window (desktop) or
+ * browser tab/window (web).
+ */
+export async function openNewProjectWindow(): Promise<void> {
+  if (isDesktopRuntime()) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke<OpenProjectWindowResult>("open_project_window", {
+        path: null,
+        mode: "new",
+      });
+    } catch (error) {
+      console.error("[GeoLibre] Could not open a new window", error);
+      notify.error(i18next.t("notifications.newWindowFailed"), {
+        dedupeKey: "open-project-window",
+        error,
+      });
+    }
+    return;
+  }
+  if (isTauri()) return;
+
+  if (typeof window === "undefined") return;
+  const targetUrl = buildNewWindowUrl(window.location.href);
+  const popup = window.open(targetUrl, "_blank", "noopener");
+  if (!popup) {
+    notify.warning(i18next.t("notifications.newWindowBlocked"), {
+      dedupeKey: "open-project-window-blocked",
+    });
+  }
+}
+
+/**
+ * Open a project file (desktop) or project URL (web) in a separate workspace
+ * window without replacing the current project.
+ *
+ * When `pathOrUrl` is omitted on desktop, prompts with a native project file
+ * picker first.
+ */
+export async function openProjectInNewWindow(pathOrUrl?: string): Promise<void> {
+  if (isDesktopRuntime()) {
+    let targetPath = pathOrUrl?.trim() || null;
+    if (!targetPath) {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const selected = await open({
+        multiple: false,
+        title: i18next.t("toolbar.item.openFileInNewWindowEllipsis"),
+        filters: [{ name: "GeoLibre Project", extensions: ["geolibre", "json"] }],
+      });
+      if (typeof selected !== "string" || !selected.trim()) return;
+      targetPath = selected.trim();
+    }
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke<OpenProjectWindowResult>("open_project_window", {
+        path: targetPath,
+        mode: "file",
+      });
+    } catch (error) {
+      console.error("[GeoLibre] Could not open project in a new window", error);
+      notify.error(i18next.t("notifications.openProjectNewWindowFailed"), {
+        dedupeKey: "open-project-window",
+        error,
+      });
+    }
+    return;
+  }
+  if (isTauri()) return;
+
+  if (typeof window === "undefined") return;
+  const trimmed = pathOrUrl?.trim() ?? "";
+  const projectUrl = /^https?:\/\//i.test(trimmed) ? trimmed : null;
+  const targetUrl = buildNewWindowUrl(window.location.href, projectUrl);
+  const popup = window.open(targetUrl, "_blank", "noopener");
+  if (!popup) {
+    notify.warning(i18next.t("notifications.newWindowBlocked"), {
+      dedupeKey: "open-project-window-blocked",
+    });
+  }
+}

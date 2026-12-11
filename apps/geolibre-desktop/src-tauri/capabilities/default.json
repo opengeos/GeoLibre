@@ -2,9 +2,13 @@
   "$schema": "https://schema.tauri.app/config/2",
   "identifier": "default",
   "description": "Default capabilities for GeoLibre Desktop",
-  "windows": ["main"],
+  "windows": ["main", "workspace-*"],
   "permissions": [
     "core:default",
+    {
+      "comment": "Keep each project workspace window's title bar in sync with its open project name and dirty indicator (GeoLibre#3983).",
+      "identifier": "core:window:allow-set-title"
+    },
     {
       "comment": "The unsaved-changes guard on the title-bar close (GeoLibre#2809, hooks/useWindowCloseGuard.ts). Once the webview listens for close-requested, Tauri holds every close open and the page must destroy the window itself, which core:default does not grant.",
       "identifier": "core:window:allow-destroy"

@@ -32,6 +32,7 @@ import { useGroupDeploymentPolicy } from "./hooks/useGroupDeploymentPolicy";
 import { useUiProfileBootstrap } from "./hooks/useUiProfileBootstrap";
 import { useUndoRedoShortcuts } from "./hooks/useUndoRedoShortcuts";
 import { useWhiteboxToolUrl } from "./hooks/useWhiteboxToolUrl";
+import { useWindowTitle } from "./hooks/useWindowTitle";
 import { createAppAPI } from "./hooks/usePlugins";
 import { languageDirection } from "./i18n/languages";
 
@@ -71,6 +72,7 @@ export default function App() {
   useRuntimeEnvironmentVariables();
   useUndoRedoShortcuts();
   useBeforeUnloadGuard();
+  useWindowTitle();
   useWhiteboxToolUrl();
   useEditOutboxRunner();
   return (
