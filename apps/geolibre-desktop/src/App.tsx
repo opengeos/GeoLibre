@@ -72,7 +72,7 @@ export default function App() {
   useRuntimeEnvironmentVariables();
   useUndoRedoShortcuts();
   useBeforeUnloadGuard();
-  useWindowTitle();
+  useWindowTitle(startupProjectSettled);
   useWhiteboxToolUrl();
   useEditOutboxRunner();
   return (

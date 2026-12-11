@@ -23,11 +23,14 @@ describe("multiple open projects helpers (#3983)", () => {
 
   it("builds clean blank and project-targeted new window URLs", () => {
     const blank = buildNewWindowUrl(
-      "https://geolibre.app/?url=https://example.com/a.geolibre&locale=fr&lat=47&lon=8#section",
+      "https://geolibre.app/?project_url=https://example.com/a.geolibre&add=wms&serviceUrl=https://example.org/wms&tool=viewshed&locale=fr&lat=47&lon=8#section",
     );
     const blankUrl = new URL(blank);
     assert.equal(blankUrl.searchParams.get("windowMode"), "new");
-    assert.equal(blankUrl.searchParams.get("url"), null);
+    assert.equal(blankUrl.searchParams.get("project_url"), null);
+    assert.equal(blankUrl.searchParams.get("add"), null);
+    assert.equal(blankUrl.searchParams.get("serviceUrl"), null);
+    assert.equal(blankUrl.searchParams.get("tool"), null);
     assert.equal(blankUrl.searchParams.get("lat"), null);
     assert.equal(blankUrl.searchParams.get("locale"), "fr");
     assert.equal(blankUrl.hash, "");

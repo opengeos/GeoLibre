@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager};
+use tauri_plugin_fs::FsExt;
 
 const OPEN_PROJECT_FILES_EVENT: &str = "open-project-files";
 /// Maximum bytes `read_project_file` will read into memory over the IPC bridge.
@@ -57,8 +58,41 @@ pub(crate) fn is_workspace_window_label(label: &str) -> bool {
     label == "main" || label.starts_with(WORKSPACE_WINDOW_PREFIX)
 }
 
+pub(crate) fn is_allowed_http_project_url(value: &str) -> bool {
+    let trimmed = value.trim();
+    tauri::Url::parse(trimmed)
+        .ok()
+        .is_some_and(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+}
+
+fn is_allowed_window_project_target(app: &tauri::AppHandle, value: &str) -> bool {
+    let trimmed = value.trim();
+    if is_allowed_project_path(trimmed) || is_allowed_http_project_url(trimmed) {
+        return true;
+    }
+    // Allow a bare `.json` file only when the user explicitly authorized it via
+    // a native file picker (so Tauri's fs scope already grants access).
+    if crate::local_files::is_safe_absolute_path(trimmed)
+        && trimmed.to_ascii_lowercase().ends_with(".json")
+    {
+        if let Ok(canonical) = fs::canonicalize(trimmed) {
+            let resolved_raw = canonical.to_string_lossy();
+            if !crate::local_files::is_unc_resolved_path(&resolved_raw)
+                && resolved_raw.to_ascii_lowercase().ends_with(".json")
+                && app.fs_scope().is_allowed(&canonical)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn normalize_project_key(path: &str) -> String {
     let trimmed = path.trim();
+    if is_allowed_http_project_url(trimmed) {
+        return trimmed.to_string();
+    }
     let resolved = fs::canonicalize(trimmed)
         .map(|canonical| project_path_string(&canonical))
         .unwrap_or_else(|_| trimmed.to_string());
@@ -109,6 +143,14 @@ impl OpenProjectWindows {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(label);
+    }
+
+    pub(crate) fn get(&self, label: &str) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(label)
+            .cloned()
     }
 
     pub(crate) fn find_labels_for_path(&self, path: &str) -> Vec<String> {
@@ -202,6 +244,22 @@ where
         .collect()
 }
 
+fn first_live_workspace_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    if let Some(window) = app.get_webview_window("main") {
+        return Some(window);
+    }
+    let mut labels: Vec<String> = app
+        .webview_windows()
+        .keys()
+        .filter(|label| is_workspace_window_label(label))
+        .cloned()
+        .collect();
+    labels.sort();
+    labels
+        .first()
+        .and_then(|label| app.get_webview_window(label))
+}
+
 pub(crate) fn enqueue_project_paths(app: &tauri::AppHandle, paths: Vec<String>) {
     if paths.is_empty() {
         return;
@@ -211,7 +269,15 @@ pub(crate) fn enqueue_project_paths(app: &tauri::AppHandle, paths: Vec<String>) 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .extend(paths);
-    let _ = app.emit(OPEN_PROJECT_FILES_EVENT, ());
+    if let Some(target_window) = first_live_workspace_window(app) {
+        let _ = app.emit_to(
+            tauri::EventTarget::webview_window(target_window.label()),
+            OPEN_PROJECT_FILES_EVENT,
+            (),
+        );
+    } else {
+        let _ = app.emit(OPEN_PROJECT_FILES_EVENT, ());
+    }
 }
 
 pub(crate) fn focus_window(window: &tauri::WebviewWindow) {
@@ -224,6 +290,7 @@ pub(crate) fn focus_window(window: &tauri::WebviewWindow) {
     let _ = window.set_focus();
 }
 
+#[cfg(mobile)]
 pub(crate) fn focus_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         focus_window(&window);
@@ -231,21 +298,8 @@ pub(crate) fn focus_main_window(app: &tauri::AppHandle) {
 }
 
 pub(crate) fn focus_any_workspace_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = first_live_workspace_window(app) {
         focus_window(&window);
-        return;
-    }
-    let mut labels: Vec<String> = app
-        .webview_windows()
-        .keys()
-        .filter(|label| is_workspace_window_label(label))
-        .cloned()
-        .collect();
-    labels.sort();
-    if let Some(label) = labels.first() {
-        if let Some(window) = app.get_webview_window(label) {
-            focus_window(&window);
-        }
     }
 }
 
@@ -321,34 +375,47 @@ fn spawn_workspace_window(
 ///
 /// Each file opens in its own workspace window (or focuses the window that
 /// already holds it) so opening a second project does not replace the user's
-/// active workspace (GeoLibre#3983).
+/// active workspace (GeoLibre#3983). Window creation is dispatched onto Tauri's
+/// async runtime so synchronous single-instance callbacks on Windows never
+/// deadlock WebView2's event loop.
 pub(crate) fn handle_external_project_paths(app: &tauri::AppHandle, paths: Vec<String>) {
     if paths.is_empty() {
         focus_any_workspace_window(app);
         return;
     }
-    let mut fallback = Vec::new();
+    let mut to_spawn = Vec::new();
     for path in paths {
         if find_and_focus_open_project(app, &path).is_some() {
             continue;
         }
-        #[cfg(desktop)]
-        {
-            let intent = WindowLaunchIntent {
-                mode: "file".to_string(),
-                path: Some(path.clone()),
-            };
-            if spawn_workspace_window(app, intent).is_err() {
-                fallback.push(path);
-            }
-        }
-        #[cfg(mobile)]
-        {
-            fallback.push(path);
-        }
+        to_spawn.push(path);
     }
-    if !fallback.is_empty() {
-        enqueue_project_paths(app, fallback);
+    if to_spawn.is_empty() {
+        return;
+    }
+    #[cfg(desktop)]
+    {
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut fallback = Vec::new();
+            for path in to_spawn {
+                let intent = WindowLaunchIntent {
+                    mode: "file".to_string(),
+                    path: Some(path.clone()),
+                };
+                if spawn_workspace_window(&app_handle, intent).is_err() {
+                    fallback.push(path);
+                }
+            }
+            if !fallback.is_empty() {
+                enqueue_project_paths(&app_handle, fallback);
+                focus_any_workspace_window(&app_handle);
+            }
+        });
+    }
+    #[cfg(mobile)]
+    {
+        enqueue_project_paths(app, to_spawn);
         focus_main_window(app);
     }
 }
@@ -364,19 +431,22 @@ pub(crate) fn cleanup_window_state(app: &tauri::AppHandle, label: &str) {
 }
 
 /// Open a new workspace window, either blank (`path: None`) or pointing at an
-/// existing `.geolibre` / `.geolibre.json` file (`path: Some(...)`). If that
-/// project file is already open in another window, focus that window instead.
+/// existing project file / URL (`path: Some(...)`). If that project is already
+/// open in another window, focus that window instead.
+///
+/// Declared `async` so Tauri executes it off the main thread and
+/// `WebviewWindowBuilder::build()` cannot deadlock on Windows WebView2.
 #[tauri::command]
-pub(crate) fn open_project_window(
+pub(crate) async fn open_project_window(
     app: tauri::AppHandle,
     path: Option<String>,
     mode: Option<String>,
 ) -> Result<OpenProjectWindowResult, String> {
     if let Some(raw_path) = path {
         let trimmed = raw_path.trim().to_string();
-        if !is_allowed_project_path(&trimmed) {
+        if !is_allowed_window_project_target(&app, &trimmed) {
             return Err(format!(
-                "Refusing to open \"{trimmed}\": a project file must be an absolute local path whose name ends in .geolibre or .geolibre.json"
+                "Refusing to open \"{trimmed}\": a project must be a valid local project file or HTTP(S) URL"
             ));
         }
         if let Some(existing_label) = find_and_focus_open_project(&app, &trimmed) {
@@ -418,23 +488,38 @@ pub(crate) fn open_project_window(
 }
 
 /// Consume the launch intent for the calling window, if it was spawned via
-/// `open_project_window` or an OS open-file event.
+/// `open_project_window` or an OS open-file event. On a webview reload of a
+/// secondary workspace window that already had a project open, falls back to
+/// its registered open project path so recovery reloads reopen the same project.
 #[tauri::command]
 pub(crate) fn take_window_launch_intent(
     webview: tauri::WebviewWindow,
-    state: tauri::State<'_, WindowLaunchIntents>,
+    intents: tauri::State<'_, WindowLaunchIntents>,
+    open_windows: tauri::State<'_, OpenProjectWindows>,
 ) -> Option<WindowLaunchIntent> {
-    state.take(webview.label())
+    if let Some(intent) = intents.take(webview.label()) {
+        return Some(intent);
+    }
+    if webview.label() != "main" {
+        if let Some(path) = open_windows.get(webview.label()) {
+            return Some(WindowLaunchIntent {
+                mode: "file".to_string(),
+                path: Some(path),
+            });
+        }
+    }
+    None
 }
 
-/// Record (or clear) the local project path currently open in the calling window.
+/// Record (or clear) the project path or URL currently open in the calling window.
 #[tauri::command]
 pub(crate) fn register_window_project_path(
+    app: tauri::AppHandle,
     webview: tauri::WebviewWindow,
     path: Option<String>,
     state: tauri::State<'_, OpenProjectWindows>,
 ) {
-    let valid_path = path.filter(|value| is_allowed_project_path(value.trim()));
+    let valid_path = path.filter(|value| is_allowed_window_project_target(&app, value));
     state.set_path(webview.label(), valid_path.as_deref());
 }
 

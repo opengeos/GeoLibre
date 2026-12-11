@@ -250,12 +250,13 @@ export function ProjectMenu({
   // empty menu reads as broken, so drop the button (issue #3474).
   // Keep the ids below in step with the top-level `show(...)` gates in the JSX
   // that are not already covered by the group flags.
+  const showNewWindow = show("project.newWindow") && Boolean(onNewWindow);
   const hasVisibleItem =
     showSaveGroup ||
     showPrintGroup ||
+    showNewWindow ||
     [
       "project.new",
-      "project.newWindow",
       "project.openFrom",
       "project.openRecent",
       "project.history",

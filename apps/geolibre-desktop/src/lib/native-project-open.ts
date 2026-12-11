@@ -121,9 +121,9 @@ export function resetNativeProjectOpenStateForTests(options?: {
 export async function listenForNativeProjectOpen(
   openPath: (path: string) => Promise<unknown>,
 ): Promise<() => void> {
-  if (!isTauri() || !currentWindowIsPrimary) return () => undefined;
+  if (!isTauri()) return () => undefined;
 
-  const { listen } = await import("@tauri-apps/api/event");
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
   let disposed = false;
   let draining = false;
   let drainRequested = false;
@@ -156,10 +156,14 @@ export async function listenForNativeProjectOpen(
     }
   };
 
-  const unlisten = await listen<void>(OPEN_PROJECT_FILES_EVENT, () => {
+  // Listen on this window specifically so targeted fallback deliveries reach
+  // whichever surviving workspace window Rust selects if `main` was closed.
+  const unlisten = await getCurrentWindow().listen<void>(OPEN_PROJECT_FILES_EVENT, () => {
     void drain();
   });
-  await drain();
+  if (currentWindowIsPrimary) {
+    await drain();
+  }
 
   return () => {
     disposed = true;

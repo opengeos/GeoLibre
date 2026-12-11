@@ -20,14 +20,19 @@ export function canOpenLocalProjectInNewWindow(): boolean {
 export const NEW_WINDOW_QUERY_PARAM = "windowMode";
 export const NEW_WINDOW_QUERY_VALUE = "new";
 
-/** Query parameters that carry an explicit single-project or data payload. */
+/** Query parameters that carry an explicit single-project, service, tool, or data payload. */
 const LAUNCH_PAYLOAD_QUERY_KEYS = [
   "url",
   "project",
   "projectUrl",
+  "project_url",
   "data",
   "service",
+  "serviceUrl",
+  "add",
   "stac",
+  "tool",
+  "whitebox",
   "lat",
   "lon",
   "lng",
@@ -172,8 +177,13 @@ export async function openNewProjectWindow(): Promise<void> {
 
   if (typeof window === "undefined") return;
   const targetUrl = buildNewWindowUrl(window.location.href);
-  const popup = window.open(targetUrl, "_blank", "noopener");
-  if (!popup) {
+  // Do not pass `"noopener"` in windowFeatures: per the HTML spec `window.open`
+  // returns `null` whenever `noopener` is set, making a blocked popup
+  // indistinguishable from a successful open. Null `opener` manually instead.
+  const popup = window.open(targetUrl, "_blank");
+  if (popup) {
+    popup.opener = null;
+  } else {
     notify.warning(i18next.t("notifications.newWindowBlocked"), {
       dedupeKey: "open-project-window-blocked",
     });
@@ -181,26 +191,26 @@ export async function openNewProjectWindow(): Promise<void> {
 }
 
 /**
- * Open a project file (desktop) or project URL (web) in a separate workspace
- * window without replacing the current project.
+ * Open a project file or project URL in a separate workspace window without
+ * replacing the current project.
  *
  * When `pathOrUrl` is omitted on desktop, prompts with a native project file
  * picker first.
  */
 export async function openProjectInNewWindow(pathOrUrl?: string): Promise<void> {
   if (isDesktopRuntime()) {
-    let targetPath = pathOrUrl?.trim() || null;
-    if (!targetPath) {
-      const { open } = await import("@tauri-apps/plugin-dialog");
-      const selected = await open({
-        multiple: false,
-        title: i18next.t("toolbar.item.openFileInNewWindowEllipsis"),
-        filters: [{ name: "GeoLibre Project", extensions: ["geolibre", "json"] }],
-      });
-      if (typeof selected !== "string" || !selected.trim()) return;
-      targetPath = selected.trim();
-    }
     try {
+      let targetPath = pathOrUrl?.trim() || null;
+      if (!targetPath) {
+        const { open } = await import("@tauri-apps/plugin-dialog");
+        const selected = await open({
+          multiple: false,
+          title: i18next.t("toolbar.item.openFileInNewWindowEllipsis"),
+          filters: [{ name: "GeoLibre Project", extensions: ["geolibre", "json"] }],
+        });
+        if (typeof selected !== "string" || !selected.trim()) return;
+        targetPath = selected.trim();
+      }
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke<OpenProjectWindowResult>("open_project_window", {
         path: targetPath,
@@ -221,8 +231,10 @@ export async function openProjectInNewWindow(pathOrUrl?: string): Promise<void> 
   const trimmed = pathOrUrl?.trim() ?? "";
   const projectUrl = /^https?:\/\//i.test(trimmed) ? trimmed : null;
   const targetUrl = buildNewWindowUrl(window.location.href, projectUrl);
-  const popup = window.open(targetUrl, "_blank", "noopener");
-  if (!popup) {
+  const popup = window.open(targetUrl, "_blank");
+  if (popup) {
+    popup.opener = null;
+  } else {
     notify.warning(i18next.t("notifications.newWindowBlocked"), {
       dedupeKey: "open-project-window-blocked",
     });

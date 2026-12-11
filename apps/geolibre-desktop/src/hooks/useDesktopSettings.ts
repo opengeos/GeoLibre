@@ -826,16 +826,33 @@ export function useDesktopSettingsPersistence() {
 
     // Synchronize non-secret settings changes made in another open window while
     // preserving this window's keychain-hydrated secrets and any group policy UI override.
+    // On desktop keychain builds, secondary windows cannot re-read newly created
+    // AI provider keys after startup (the keychain read gate seals on boot), so
+    // preserve this window's AI profiles when an incoming sync would switch to a
+    // profile whose secret is not already hydrated in memory.
     const handleStorage = (event: StorageEvent) => {
       if (event.key !== DESKTOP_SETTINGS_STORAGE_KEY) return;
       applyingStorageSync = true;
       try {
         const current = useDesktopSettingsStore.getState().desktopSettings;
         const incoming = loadDesktopSettings();
-        const withSecrets =
+        let withSecrets =
           credentialStorageLocation() === "keychain"
             ? mergeDesktopSettingsSecrets(incoming, splitDesktopSettingsSecrets(current).secrets)
             : incoming;
+        if (credentialStorageLocation() === "keychain") {
+          const currentProfileIds = new Set(current.aiProfiles.map((profile) => profile.id));
+          const hasUnreadableNewProfile = withSecrets.aiProfiles.some(
+            (profile) => !currentProfileIds.has(profile.id) && profile.provider !== "ollama",
+          );
+          if (hasUnreadableNewProfile) {
+            withSecrets = {
+              ...withSecrets,
+              aiProfiles: current.aiProfiles,
+              defaultAiProfileId: current.defaultAiProfileId,
+            };
+          }
+        }
         const merged =
           persistedUiProfileBaseline !== null
             ? { ...withSecrets, uiProfile: current.uiProfile }

@@ -288,7 +288,9 @@ pub(crate) async fn extract_native_mbtiles_package(
         let store = open_store(&app)?;
         let mut stats = None;
         let mut last_progress = Instant::now();
-        let _ = window.emit(
+        let target = tauri::EventTarget::webview_window(window.label());
+        let _ = app.emit_to(
+            target.clone(),
             "native-offline-extraction-progress",
             ExtractionProgress {
                 job_id: job_id.clone(),
@@ -307,7 +309,8 @@ pub(crate) async fn extract_native_mbtiles_package(
                     || _job.cancelled.load(Ordering::Relaxed),
                     |tile_count, payload_bytes| {
                         if last_progress.elapsed() >= Duration::from_millis(100) {
-                            let _ = window.emit(
+                            let _ = app.emit_to(
+                                target.clone(),
                                 "native-offline-extraction-progress",
                                 ExtractionProgress {
                                     job_id: job_id.clone(),
@@ -336,7 +339,8 @@ pub(crate) async fn extract_native_mbtiles_package(
             ));
         }
         let stats = stats.ok_or("MBTiles extraction did not produce a result")?;
-        let _ = window.emit(
+        let _ = app.emit_to(
+            target,
             "native-offline-extraction-progress",
             ExtractionProgress {
                 job_id,

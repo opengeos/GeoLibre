@@ -17,7 +17,7 @@ const DEFAULT_WEB_APP_NAME = "GeoLibre";
  * the desktop multi-window registry updated with this window's open file path
  * (GeoLibre#3983).
  */
-export function useWindowTitle(): void {
+export function useWindowTitle(startupSettled = true): void {
   const projectName = useAppStore((s) => s.projectName);
   const projectPath = useAppStore((s) => s.projectPath);
   const isDirty = useAppStore((s) => s.isDirty);
@@ -46,6 +46,9 @@ export function useWindowTitle(): void {
   }, [projectName, isDirty]);
 
   useEffect(() => {
+    // Do not clear Rust's launch-path reservation before startup finishes loading
+    // the file, or reopening the same file during load would spawn a duplicate window.
+    if (!startupSettled && projectPath === null) return;
     void registerCurrentWindowProjectPath(projectPath);
-  }, [projectPath]);
+  }, [projectPath, startupSettled]);
 }
