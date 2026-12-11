@@ -72,6 +72,23 @@ fn normalize_literal_path(path: &str) -> String {
     normalized
 }
 
+/// Escape a literal path so Tauri's glob matcher treats it verbatim (inverse of
+/// `unescape_tauri_scope_glob`). Single pass so `[`/`]` escapes are not
+/// re-escaped.
+fn escape_tauri_scope_glob(literal: &str) -> String {
+    let mut out = String::with_capacity(literal.len());
+    for ch in literal.chars() {
+        match ch {
+            '[' => out.push_str("[[]"),
+            ']' => out.push_str("[]]"),
+            '*' => out.push_str("[*]"),
+            '?' => out.push_str("[?]"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn normalize_scope_pattern(pattern: &str) -> String {
     let mut normalized = pattern.trim().replace('\\', "/");
     if let Some(rest) = normalized.strip_prefix("//?/") {
@@ -611,11 +628,11 @@ fn prune_persisted_image_scopes_in_dir_locked(
                     if !covered_by_ancestor {
                         continue;
                     }
-                    let exact = rev.clone();
+                    let exact = escape_tauri_scope_glob(rev);
                     let recursive = if rev == "/" {
                         "/**".to_string()
                     } else {
-                        format!("{rev}/**")
+                        format!("{exact}/**")
                     };
                     for exclusion in [exact, recursive] {
                         if !state.forbidden_patterns.contains(&exclusion) {
@@ -1487,5 +1504,29 @@ mod tests {
         let blocked = crate::test_support::ScratchDir::new("persisted-scope-write-blocked");
         std::fs::create_dir(blocked.path().join(".persisted-scope")).unwrap();
         assert!(super::persist_scope_snapshots_in_dir(blocked.path(), &state, &state).is_err());
+    }
+
+    #[test]
+    fn escapes_glob_metacharacters_in_revoked_child_forbidden_patterns() {
+        let dir = crate::test_support::ScratchDir::new("persisted-scope-escape-child");
+        let scope_path = dir.path().join(".persisted-scope");
+        let initial = super::PersistedScopeState {
+            allowed_paths: vec!["/data/**".to_string()],
+            forbidden_patterns: Vec::new(),
+        };
+        std::fs::write(&scope_path, bincode::serialize(&initial).unwrap()).unwrap();
+
+        super::record_revoked_scope_in_dir(dir.path(), "/data/survey[1]*?").unwrap();
+        let updated: super::PersistedScopeState =
+            bincode::deserialize(&std::fs::read(&scope_path).unwrap()).unwrap();
+        assert!(updated
+            .forbidden_patterns
+            .contains(&"/data/survey[[]1[]][*][?]".to_string()));
+        assert!(updated
+            .forbidden_patterns
+            .contains(&"/data/survey[[]1[]][*][?]/**".to_string()));
+        assert!(!updated
+            .forbidden_patterns
+            .contains(&"/data/survey[1]*?".to_string()));
     }
 }
