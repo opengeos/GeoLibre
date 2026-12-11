@@ -1,4 +1,5 @@
 import {
+  getRoutingConfig,
   shouldZoomToNewLayers,
   DEFAULT_LAYER_STYLE,
   useAppStore,
@@ -14,6 +15,8 @@ import {
 } from "@geolibre/processing";
 import type { Feature, FeatureCollection } from "geojson";
 import { beginProcessingRun } from "./processing-history";
+import { buildToolDefaultParameters } from "./processing-tool-defaults";
+import { uniqueLayerName } from "./unique-layer-name";
 
 /**
  * Quick analysis (issue #1523): run the most-asked-for processing tools straight
@@ -118,6 +121,93 @@ export function clickedPointLayer(lng: number, lat: number): GeoLibreLayer {
     metadata: {},
     geojson: { type: "FeatureCollection", features: [feature] },
   };
+}
+
+/**
+ * Add a clicked map coordinate to the project as a real 1-feature Point layer
+ * so Processing dialogs can select it directly and run any tool against it.
+ */
+export function addClickedPointLayer(lng: number, lat: number, baseName = "Clicked point"): string {
+  const store = useAppStore.getState();
+  const layerName = uniqueLayerName(baseName, store.layers);
+  const fc: FeatureCollection = {
+    type: "FeatureCollection",
+    features: [
+      {
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [lng, lat] },
+        properties: {
+          lng: Number(lng.toFixed(6)),
+          lat: Number(lat.toFixed(6)),
+        },
+      },
+    ],
+  };
+  return store.addGeoJsonLayer(layerName, fc);
+}
+
+/**
+ * Materialize the clicked point as a layer and open Buffer in the Vector tools
+ * dialog with that point pre-selected, carried across compatible tools in the
+ * toolbox for this session, and units matching the map's scale bar.
+ */
+export function openQuickBufferInProcessing(
+  lng: number,
+  lat: number,
+  options: { scaleUnit: MapScaleUnit; pointLayerName?: string },
+): string {
+  const layerId = addClickedPointLayer(lng, lat, options.pointLayerName);
+  const preset = bufferPresetsFor(options.scaleUnit)[0];
+  const parameters: Record<string, unknown> = {
+    ...buildToolDefaultParameters(getVectorTool("buffer")),
+    layer: layerId,
+    distance: preset.distance,
+    units: preset.units,
+  };
+  const store = useAppStore.getState();
+  store.setProcessingRerun({
+    kind: "vector",
+    toolId: "buffer",
+    parameters,
+    engine: "client",
+    autoRun: false,
+    carryLayerAcrossTools: true,
+  });
+  store.setVectorToolOpen("buffer");
+  return layerId;
+}
+
+/**
+ * Materialize the clicked point as a layer and open the Network Isochrone tool
+ * with that point pre-selected so the user can customize travel mode, time or
+ * distance metric, and contour breaks.
+ */
+export function openQuickTravelTimeInProcessing(
+  lng: number,
+  lat: number,
+  options: { mode?: "auto" | "pedestrian"; pointLayerName?: string } = {},
+): string {
+  const layerId = addClickedPointLayer(lng, lat, options.pointLayerName);
+  const parameters: Record<string, unknown> = {
+    ...buildToolDefaultParameters(getNetworkTool("isochrone"), {
+      endpoint: getRoutingConfig().endpoint,
+    }),
+    layer: layerId,
+    mode: options.mode ?? "auto",
+    metric: "time",
+    contours: QUICK_TRAVEL_CONTOURS,
+  };
+  const store = useAppStore.getState();
+  store.setProcessingRerun({
+    kind: "network",
+    toolId: "isochrone",
+    parameters,
+    engine: "client",
+    autoRun: false,
+    carryLayerAcrossTools: true,
+  });
+  store.setNetworkToolOpen("isochrone");
+  return layerId;
 }
 
 /* -------------------------------------------------------------------------- */

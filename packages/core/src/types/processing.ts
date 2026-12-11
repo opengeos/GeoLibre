@@ -190,4 +190,10 @@ export interface ProcessingRerunRequest {
   /** Engine to preselect, when the dialog offers a choice. */
   engine?: string;
   autoRun?: boolean;
+  /**
+   * When true (Quick Analysis launches), keep the seeded primary layer
+   * selected if the user switches to another compatible tool in the same open
+   * dialog session, and clear that seed when the dialog closes.
+   */
+  carryLayerAcrossTools?: boolean;
 }

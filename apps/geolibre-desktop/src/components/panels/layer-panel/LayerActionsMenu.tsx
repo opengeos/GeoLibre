@@ -251,6 +251,7 @@ export function LayerActionsMenuItems({
   const exportDataCapability = useAppCapability("export:data");
   const setSqlWorkspaceOpen = useAppStore((s) => s.setSqlWorkspaceOpen);
   const setVectorToolOpen = useAppStore((s) => s.setVectorToolOpen);
+  const setProcessingRerun = useAppStore((s) => s.setProcessingRerun);
   const canEditGeometry = canEditLayerGeometry(layer) && layerCaps.update;
   // A vector layer whose in-view features can be loaded into the
   // GeoEditor (a copy, not in-place): geojson and vector tile layers
@@ -667,6 +668,14 @@ export function LayerActionsMenuItems({
             <DropdownMenuItem
               onSelect={() => {
                 activateLayerPreservingSelection(layer.id);
+                setProcessingRerun({
+                  kind: "vector",
+                  toolId: "buffer",
+                  parameters: { layer: layer.id },
+                  engine: "client",
+                  autoRun: false,
+                  carryLayerAcrossTools: true,
+                });
                 setVectorToolOpen("buffer");
               }}
             >
