@@ -250,6 +250,7 @@ describe("COG render options", () => {
     const options = cogRenderOptions(layer, { b2: { percentile_2: 10, percentile_98: 200 } });
     assert.deepEqual(options, {
       bidx: [2],
+      resampling: "nearest",
       stretch: "sqrt",
       gamma: 1.4,
       reversed: true,
@@ -350,7 +351,26 @@ describe("createCogImageryProvider", () => {
     assert.ok(Math.abs(Rectangle.computeWidth(provider.rectangle) - (0.1 * Math.PI) / 180) < 1e-6);
     const tile = await provider.requestImage(3, 5, 12);
     assert.deepEqual(tile, fakeTile("256:255"));
-    assert.deepEqual(renders[0], [12, 3, 5, { bidx: [1], colormap: "gray", rescale: [[20, 220]] }]);
+    assert.deepEqual(renders[0], [
+      12,
+      3,
+      5,
+      { bidx: [1], resampling: "nearest", colormap: "gray", rescale: [[20, 220]] },
+    ]);
+
+    const bilinearProvider = await createCogImageryProvider(
+      Cesium,
+      tiler,
+      cogLayer({}, { mode: "single", bands: [1], colormap: "gray", resampling: "linear" }),
+      async (rgba, size) => fakeTile(`${size}:${rgba[0]}`),
+    );
+    assert.deepEqual(await bilinearProvider.requestImage(3, 5, 12), fakeTile("256:255"));
+    assert.deepEqual(renders[1], [
+      12,
+      3,
+      5,
+      { bidx: [1], resampling: "linear", colormap: "gray", rescale: [[20, 220]] },
+    ]);
   });
 
   it("discards a tile whose render outlived the provider without decoding it", async () => {

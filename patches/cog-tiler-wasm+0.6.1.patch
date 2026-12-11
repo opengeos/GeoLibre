@@ -1,0 +1,53 @@
+diff --git a/node_modules/cog-tiler-wasm/cog-tiler.d.ts b/node_modules/cog-tiler-wasm/cog-tiler.d.ts
+index a19101f..7197405 100644
+--- a/node_modules/cog-tiler-wasm/cog-tiler.d.ts
++++ b/node_modules/cog-tiler-wasm/cog-tiler.d.ts
+@@ -15,6 +15,8 @@ export interface RenderOptions {
+   /** 1-based band indices. One band -> palette/colormap; three -> RGB composite.
+    *  Default: all-bands RGB if the source has >= 3 bands, else band 1. */
+   bidx?: number[];
++  /** Source-pixel sampling for continuous bands. Default "linear". */
++  resampling?: "linear" | "nearest";
+   /** Override the source nodata value for transparency. */
+   nodata?: number;
+   /** Transfer curve applied to the rescaled value before the colormap.
+diff --git a/node_modules/cog-tiler-wasm/cog-tiler.js b/node_modules/cog-tiler-wasm/cog-tiler.js
+index 4b625e4..a247ff8 100644
+--- a/node_modules/cog-tiler-wasm/cog-tiler.js
++++ b/node_modules/cog-tiler-wasm/cog-tiler.js
+@@ -690,5 +690,11 @@ export class CogSource {
+     const out = new Uint8ClampedArray(outW * outH * 4);
+     const grid = !pal && !rgb ? new Float64Array(outW * outH).fill(NaN) : null;
++    const sample = opts.resampling === "nearest"
++      ? (buf, col, row) => {
++          const c = Math.floor(col), r = Math.floor(row);
++          return c >= 0 && c < ww && r >= 0 && r < hh ? buf[r * ww + c] : NaN;
++        }
++      : (buf, col, row) => sampleWindowBilinear(buf, ww, hh, col, row, ndSet ? nodata : undefined);
+     for (let py = 0; py < outH; py++) {
+       const fy = (py / outH) * NG, gy0 = Math.min(NG - 1, Math.floor(fy)), ty = fy - gy0;
+       for (let px = 0; px < outW; px++) {
+@@ -713,10 +719,10 @@ export class CogSource {
+           out[o] = pal[ci * 4]; out[o + 1] = pal[ci * 4 + 1];
+           out[o + 2] = pal[ci * 4 + 2]; out[o + 3] = alpha;
+         } else if (rgb) {
+-          // RGB composite: bilinear-sample each band, rescale -> curve -> gamma.
++          // RGB composite: sample each band, rescale -> curve -> gamma.
+           let ok = true;
+           for (let k = 0; k < 3; k++) {
+-            const v = sampleWindowBilinear(bufs[k], ww, hh, fcol, frow, ndSet ? nodata : undefined);
++            const v = sample(bufs[k], fcol, frow);
+             if (!isFinite(v) || (ndSet && v === nodata)) { ok = false; break; }
+             const [mn, mx] = rescales[k] || rescales[0];
+             const t = transferCurve(Math.max(0, Math.min(1, (v - mn) / ((mx - mn) || 1))), stretch, gamma);
+@@ -725,8 +731,8 @@ export class CogSource {
+           if (ok) out[o + 3] = alpha;
+           else { out[o] = out[o + 1] = out[o + 2] = 0; }
+         } else {
+-          // Continuous single band: bilinear; colormap applied below.
+-          const v = sampleWindowBilinear(bufs[0], ww, hh, fcol, frow, ndSet ? nodata : undefined);
++          // Continuous single band; colormap applied below.
++          const v = sample(bufs[0], fcol, frow);
+           if (!isFinite(v) || (ndSet && v === nodata)) continue;
+           grid[py * outW + px] = v;
+         }

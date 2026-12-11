@@ -46,6 +46,7 @@ interface PersistedRasterState {
   nodata?: number | "auto" | "off" | null;
   stretch?: "linear" | "sqrt" | "log";
   gamma?: number;
+  resampling?: "linear" | "nearest";
 }
 
 /** Per-band statistics as `CogSource.statistics()` reports them. */
@@ -105,7 +106,10 @@ export function cogRenderOptions(
   const colormapped = state.mode === "single" || state.mode === "index";
   const bandCount = layer.metadata?.bandCount;
   const bidx = cogRenderBands(state, typeof bandCount === "number" ? bandCount : null);
-  const options: RenderOptions = { bidx };
+  const options: RenderOptions = {
+    bidx,
+    resampling: state.resampling === "linear" ? "linear" : "nearest",
+  };
   if (state.stretch) options.stretch = state.stretch;
   if (typeof state.gamma === "number" && Number.isFinite(state.gamma)) options.gamma = state.gamma;
   if (colormapped) {
