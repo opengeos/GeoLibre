@@ -103,7 +103,10 @@ export function MobileStatusPill({
       <div className="flex shrink-0 items-center gap-1 pe-1">
         <span
           role="note"
-          aria-label={`${t("statusBar.mapCrs")}: ${mapCrsLabel}. ${t("statusBar.mapCrsHint")}`}
+          aria-label={t("statusBar.mapCrsAria", {
+            crs: mapCrsLabel,
+            hint: t("statusBar.mapCrsHint"),
+          })}
           className="block max-w-[8rem] truncate"
           title={t("statusBar.mapCrsHint")}
         >

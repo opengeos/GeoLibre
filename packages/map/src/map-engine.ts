@@ -113,6 +113,12 @@ export interface MapEngine {
   isLayerOutsideMapCrs?(layer: GeoLibreLayer): boolean;
   /** The projection the map is currently drawing in. */
   readProjection(): MapProjection;
+  /**
+   * The spatial reference WKID an engine is drawing its flat map in when it
+   * differs from default Web Mercator (for example ArcGIS custom WKIDs such as
+   * 4326 or 54030), or `null` on a globe or default Web Mercator map.
+   */
+  readDisplayWkid?(): number | null;
   /** Apply min/max zoom, max pitch, and bounds constraints from the project. */
   applyMapPreferences(preferences: MapPreferences): void;
 

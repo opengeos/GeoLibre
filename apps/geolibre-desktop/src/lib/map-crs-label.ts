@@ -12,6 +12,7 @@ export interface LiveMapCrsSnapshot {
 
 export interface MapCrsReadableEngine {
   getMapCrs?: () => ActiveMapCrsLabelValue | null;
+  readDisplayWkid?: () => number | null;
   readProjection?: () => MapProjection;
 }
 
@@ -24,11 +25,18 @@ export function readEngineMapCrsSnapshot(
   engine: MapCrsReadableEngine | null | undefined,
 ): LiveMapCrsSnapshot {
   if (!engine) return { activeMapCrs: null, projection: null };
+  const projection = engine.readProjection?.() ?? null;
   const crs = engine.getMapCrs?.();
-  return {
-    activeMapCrs: crs ? { id: crs.id, code: crs.code } : null,
-    projection: engine.readProjection?.() ?? null,
-  };
+  if (crs) {
+    return { activeMapCrs: { id: crs.id, code: crs.code }, projection };
+  }
+  const wkid = engine.readDisplayWkid?.() ?? null;
+  if (wkid !== null) {
+    // EPSG authority codes occupy < 32768; Esri authority codes occupy >= 32768.
+    const code = wkid < 32768 ? `EPSG:${wkid}` : `ESRI:${wkid}`;
+    return { activeMapCrs: { id: code, code }, projection };
+  }
+  return { activeMapCrs: null, projection };
 }
 
 export interface MapCrsLabelOptions {
@@ -53,7 +61,7 @@ export function formatMapCrsLabel(
   options: MapCrsLabelOptions = {},
 ): string {
   if (activeMapCrs) {
-    if (/^EPSG:\d+$/i.test(activeMapCrs.code)) return activeMapCrs.code.toUpperCase();
+    if (/^(?:EPSG|ESRI):\d+$/i.test(activeMapCrs.code)) return activeMapCrs.code.toUpperCase();
     const preset = getMapCrsPreset(activeMapCrs.id);
     if (preset) return options.presetName?.(preset) ?? preset.name;
   }

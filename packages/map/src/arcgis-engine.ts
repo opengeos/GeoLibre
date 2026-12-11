@@ -4,6 +4,7 @@ import { createArcgisScaleBar, type ArcgisScaleBar } from "./arcgis-scale-bar";
 import type * as maplibregl from "maplibre-gl";
 import type { Position } from "geojson";
 import {
+  normalizeArcgisWkid,
   type MapPreferences,
   type MapProjection,
   type StoryChapterAnimation,
@@ -486,6 +487,12 @@ export class ArcgisEngine extends ArcgisEngineBasemap implements MapEngine {
   }
   readProjection(): MapProjection {
     return this.sceneView()?.viewingMode === "global" ? "globe" : "mercator";
+  }
+  readDisplayWkid(): number | null {
+    if (this.readProjection() === "globe") return null;
+    const sr = this.view?.spatialReference;
+    if (!sr || sr.isWebMercator) return null;
+    return normalizeArcgisWkid(sr.latestWkid ?? sr.wkid) ?? null;
   }
   applyMapPreferences(p: MapPreferences): void {
     this.preferences = p;

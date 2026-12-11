@@ -54,6 +54,7 @@ export interface ArcgisHandle {
 
 export interface ArcgisSpatialReference {
   wkid?: number;
+  latestWkid?: number;
   isWebMercator?: boolean;
   isWGS84?: boolean;
   /** Whether coordinates are degrees (a geographic system) rather than metres. */

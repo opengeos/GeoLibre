@@ -64,4 +64,27 @@ describe("readEngineMapCrsSnapshot", () => {
       projection: "mercator",
     });
   });
+
+  it("reads an active ArcGIS display WKID before falling back to Web Mercator", () => {
+    const plateCarree = readEngineMapCrsSnapshot({
+      readDisplayWkid: () => 4326,
+      readProjection: () => "mercator",
+    });
+    assert.equal(formatMapCrsLabel(plateCarree.activeMapCrs, plateCarree.projection), "EPSG:4326");
+
+    const robinson = readEngineMapCrsSnapshot({
+      readDisplayWkid: () => 54030,
+      readProjection: () => "mercator",
+    });
+    assert.equal(formatMapCrsLabel(robinson.activeMapCrs, robinson.projection), "ESRI:54030");
+
+    const defaultMercator = readEngineMapCrsSnapshot({
+      readDisplayWkid: () => null,
+      readProjection: () => "mercator",
+    });
+    assert.equal(
+      formatMapCrsLabel(defaultMercator.activeMapCrs, defaultMercator.projection),
+      "EPSG:3857",
+    );
+  });
 });
