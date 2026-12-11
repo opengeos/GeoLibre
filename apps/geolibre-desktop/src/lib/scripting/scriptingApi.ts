@@ -34,6 +34,7 @@ import {
   tileOptionsFromParams,
 } from "./raster-params";
 import { parameterKind } from "../whitebox-param-kind";
+import { wasmByteLimitForKind } from "@geolibre/processing/wasm-input-limits";
 import { canUseLayerForParameter, fetchLayerBytes } from "../whitebox-layer-inputs";
 import { createAppAPI } from "../../hooks/usePlugins";
 import { buildModelToolCatalog } from "../model-tool-catalog";
@@ -592,7 +593,12 @@ export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers 
             }
             inputs.push({ name: layer.name, kind, geojson: materialized });
           } else {
-            const bytes = await fetchLayerBytes(layer);
+            const bytes = await fetchLayerBytes(layer, {
+              maxBytes: wasmByteLimitForKind(
+                kind === "raster_in" || kind === "lidar_in" ? kind : "file_in",
+              ),
+              inputName: param.name,
+            });
             if (!bytes) {
               throw new Error(`Layer "${layer.name}" is not fetchable for "${param.name}"`);
             }

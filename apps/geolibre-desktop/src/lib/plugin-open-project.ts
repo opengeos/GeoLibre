@@ -6,10 +6,12 @@ import {
   s3ObjectHttpsUrl,
   useAppStore,
 } from "@geolibre/core";
+import { confirmDiscardAttributeDrafts } from "./attribute-draft-guard";
 import { readLimitedBody } from "./bounded-response";
 import { fetchUrlBytes } from "./native-http";
 import { isTauri } from "./tauri-io";
 import { isNativeS3MediaUrl } from "./tauri-s3-media";
+import { confirmUnsavedProjectBeforeOpen } from "./unsaved-project-prompt";
 import { resolveProjectXyzLayers } from "./xyz-url";
 
 /** Same cap as opening a project from a URL in the toolbar. */
@@ -34,6 +36,7 @@ export async function openProjectFromUrlForPlugin(
   translate?: (key: string, fallback: string, params?: Record<string, unknown>) => string,
   signal?: AbortSignal,
 ): Promise<void> {
+  const startGeneration = useAppStore.getState().projectGeneration;
   const location = parseS3Url(sourceUrl);
   const readUrl = location ? await resolveReadableUrl(sourceUrl, signal) : sourceUrl;
   // Whether the read was actually signed or routed through a session-scoped
@@ -77,6 +80,9 @@ export async function openProjectFromUrlForPlugin(
   }
 
   const project = await resolveProjectXyzLayers(parseProject(text), signal);
-  if (signal?.aborted) return;
+  if (signal?.aborted || useAppStore.getState().projectGeneration !== startGeneration) return;
+  if (!(await confirmUnsavedProjectBeforeOpen())) return;
+  if (signal?.aborted || useAppStore.getState().projectGeneration !== startGeneration) return;
+  if (!confirmDiscardAttributeDrafts()) return;
   useAppStore.getState().loadProject(project, rememberedUrl);
 }

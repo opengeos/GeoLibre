@@ -4,6 +4,7 @@ import type { GeoLibreLayer } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { addRasterToMap } from "@geolibre/plugins/maplibre-raster";
 import {
+  MAX_CLIENT_RASTER_BYTES,
   RASTER_TOOLS,
   getRasterTool,
   fetchRasterStatus,
@@ -83,6 +84,8 @@ import {
   type ClientRasterInputEntry,
 } from "../../lib/client-raster-inputs";
 import { RasterParameterField } from "./RasterParameterField";
+import { readLimitedBody, ResponseLimitError } from "../../lib/bounded-response";
+import { localFileSizeBytes } from "../../lib/file-io/local-fs";
 import { canExportRasterLayer, rasterExportUrl } from "../../lib/raster-export";
 import { fetchableUrl } from "../../lib/url-utils";
 import {
@@ -437,7 +440,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
                 ? ".tif,.tiff,image/tiff"
                 : ".geojson,.json,application/geo+json,application/json",
             readBinary: true,
-            maxBytes: kind === "vector" ? MAX_CLIENT_VECTOR_BYTES : undefined,
+            maxBytes: kind === "vector" ? MAX_CLIENT_VECTOR_BYTES : MAX_CLIENT_RASTER_BYTES,
           });
           if (
             session !== formSessionRef.current ||
@@ -464,9 +467,13 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
           }
           setError(
             err instanceof FileTooLargeError
-              ? t("toolbar.rasterTool.vectorMemoryLimit", {
-                  limit: MAX_CLIENT_VECTOR_BYTES / 1024 ** 2,
-                })
+              ? kind === "vector"
+                ? t("toolbar.rasterTool.vectorMemoryLimit", {
+                    limit: MAX_CLIENT_VECTOR_BYTES / 1024 ** 2,
+                  })
+                : t("toolbar.rasterTool.rasterMemoryLimit", {
+                    limit: MAX_CLIENT_RASTER_BYTES / 1024 ** 2,
+                  })
               : err instanceof Error
                 ? err.message
                 : t("toolbar.rasterTool.layerLoadError"),
@@ -545,7 +552,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
           ? ".geojson,.json,application/geo+json,application/json"
           : ".tif,.tiff,image/tiff",
         readBinary: true,
-        maxBytes: vectorPrimaryInput ? MAX_CLIENT_VECTOR_BYTES : undefined,
+        maxBytes: vectorPrimaryInput ? MAX_CLIENT_VECTOR_BYTES : MAX_CLIENT_RASTER_BYTES,
       });
       if (stale()) return;
       if (picked?.data) {
@@ -562,9 +569,13 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       if (!stale())
         setError(
           err instanceof FileTooLargeError
-            ? t("toolbar.rasterTool.vectorMemoryLimit", {
-                limit: MAX_CLIENT_VECTOR_BYTES / 1024 ** 2,
-              })
+            ? vectorPrimaryInput
+              ? t("toolbar.rasterTool.vectorMemoryLimit", {
+                  limit: MAX_CLIENT_VECTOR_BYTES / 1024 ** 2,
+                })
+              : t("toolbar.rasterTool.rasterMemoryLimit", {
+                  limit: MAX_CLIENT_RASTER_BYTES / 1024 ** 2,
+                })
             : err instanceof Error
               ? err.message
               : t("toolbar.rasterTool.layerLoadError"),
@@ -620,9 +631,17 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       layerFetchAbortRef.current = controller;
       setResolvingLayer(true);
       try {
+        const localFilePath = layer.metadata.localFilePath;
+        if (typeof localFilePath === "string" && localFilePath.trim()) {
+          const fileSize = await localFileSizeBytes(localFilePath);
+          if (fileSize !== undefined && fileSize > MAX_CLIENT_RASTER_BYTES) {
+            throw new ResponseLimitError(MAX_CLIENT_RASTER_BYTES);
+          }
+        }
         const response = await fetch(url, { signal: controller.signal });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const bytes = await response.arrayBuffer();
+        const limited = await readLimitedBody(response, MAX_CLIENT_RASTER_BYTES);
+        const bytes = limited.buffer;
         if (controller.signal.aborted || stale()) return;
         clientRunIdRef.current += 1;
         clientAbortRef.current?.abort();
@@ -632,7 +651,15 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
         setClientLog([]);
       } catch (err) {
         if (controller.signal.aborted || stale()) return;
-        setError(err instanceof Error ? err.message : t("toolbar.rasterTool.layerLoadError"));
+        setError(
+          err instanceof ResponseLimitError
+            ? t("toolbar.rasterTool.rasterMemoryLimit", {
+                limit: MAX_CLIENT_RASTER_BYTES / 1024 ** 2,
+              })
+            : err instanceof Error
+              ? err.message
+              : t("toolbar.rasterTool.layerLoadError"),
+        );
       } finally {
         if (!controller.signal.aborted && !stale()) setResolvingLayer(false);
       }
