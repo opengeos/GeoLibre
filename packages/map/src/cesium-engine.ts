@@ -1,5 +1,5 @@
 import { SEARCH_HIGHLIGHT_COLOR } from "./map-engine";
-import { notifyMapCrsChange } from "./active-map-crs";
+import { notifyMapDisplayCrsChange } from "./active-map-crs";
 import {
   shortestLongitudeExtent,
   useAppStore,
@@ -725,14 +725,14 @@ export class CesiumEngine implements MapEngine {
       if (typeof scene.morphTo2D === "function") scene.morphTo2D(0);
       else {
         viewer.scene.mode = this.Cesium.SceneMode.SCENE2D;
-        notifyMapCrsChange();
+        notifyMapDisplayCrsChange();
       }
     } else if (projection === "globe") {
       if (viewer.scene.mode === this.Cesium.SceneMode.SCENE3D) return;
       if (typeof scene.morphTo3D === "function") scene.morphTo3D(0);
       else {
         viewer.scene.mode = this.Cesium.SceneMode.SCENE3D;
-        notifyMapCrsChange();
+        notifyMapDisplayCrsChange();
       }
     }
   }
@@ -1914,7 +1914,7 @@ export class CesiumEngine implements MapEngine {
       this.supersedePlacement();
       this.clampCameraToZoomRange();
       this.publishCameraView();
-      notifyMapCrsChange();
+      notifyMapDisplayCrsChange();
       // A projection preference that landed mid-morph is applied now.
       if (this.pendingProjection) this.applyProjection(this.pendingProjection);
     };

@@ -1,4 +1,4 @@
-import { MAP_CRS_CHANGE_EVENT, useAppStore } from "@geolibre/core";
+import { MAP_CRS_CHANGE_EVENT, MAP_DISPLAY_CRS_EVENT, useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { useEffect, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
@@ -32,7 +32,11 @@ export function useMapCrsLabel(engineRef: RefObject<MapEngine | null> | undefine
 
     sync();
     window.addEventListener(MAP_CRS_CHANGE_EVENT, sync);
-    return () => window.removeEventListener(MAP_CRS_CHANGE_EVENT, sync);
+    window.addEventListener(MAP_DISPLAY_CRS_EVENT, sync);
+    return () => {
+      window.removeEventListener(MAP_CRS_CHANGE_EVENT, sync);
+      window.removeEventListener(MAP_DISPLAY_CRS_EVENT, sync);
+    };
   }, [
     engineRef,
     // Re-sync when the primary engine instance is swapped (engineRef.current is not reactive).

@@ -12,7 +12,7 @@ import {
   type MapProjection,
 } from "@geolibre/core";
 import type { BuiltInMapControl, MapEngine } from "./map-engine";
-import { notifyMapCrsChange } from "./active-map-crs";
+import { notifyMapDisplayCrsChange } from "./active-map-crs";
 import type { MapDiagnosticEvent } from "./map-diagnostic";
 import {
   attachFeatureSelection,
@@ -896,7 +896,7 @@ export function ArcgisCanvas({
             if (!viewId) useAppStore.getState().setCameraAltitude(current.readCameraAltitude());
             if (engineRef) {
               engineRef.current = current;
-              notifyMapCrsChange();
+              notifyMapDisplayCrsChange();
             }
             setReady(true);
             readyCallback.current?.();

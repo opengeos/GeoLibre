@@ -39,7 +39,11 @@ import {
   installMapTransformCompat,
   type ProjectedCameraLike,
 } from "./map-transform-compat";
-import { isInitialMapCrsFrameRequested, notifyMapCrsChange } from "./active-map-crs";
+import {
+  isInitialMapCrsFrameRequested,
+  notifyMapCrsChange,
+  notifyMapDisplayCrsChange,
+} from "./active-map-crs";
 import { transformTileRequest } from "./tile-request-headers";
 import {
   type BuiltInMapControl,
@@ -190,7 +194,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
       // are installed once), so the repeat costs a feature probe.
       if (this.map) installLayerBlendModes(this.map);
       this.enforceProjection();
-      notifyMapCrsChange();
+      notifyMapDisplayCrsChange();
       this.addTerrainSource();
       // If the Terrain control was switched on before the style finished
       // loading, the DEM source didn't exist yet and auto-enable was deferred;

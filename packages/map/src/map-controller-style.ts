@@ -24,7 +24,7 @@ import {
 } from "./map-bounds";
 import { resolveMapStyle } from "./basemap-style";
 import {
-  notifyMapCrsChange,
+  notifyMapDisplayCrsChange,
   requestInitialMapCrsFrame,
   setActiveMapCrs,
   type ResolvedMapCrs,
@@ -667,7 +667,7 @@ export class MapControllerStyle extends MapControllerControls {
     try {
       if (this.map.getProjection()?.type === desired) return;
       this.map.setProjection({ type: desired });
-      notifyMapCrsChange();
+      notifyMapDisplayCrsChange();
     } catch {
       this.map.once("idle", () => this.enforceProjection());
     }
