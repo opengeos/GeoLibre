@@ -581,15 +581,9 @@ def _load_geojson_input(
     if isinstance(raw_input, str):
         in_path = Path(raw_input).expanduser() if allow_external_paths else Path(raw_input)
         if allow_external_paths:
-            if in_path.is_absolute():
-                resolved_input = in_path.resolve()
-            else:
-                cwd_candidate = (Path.cwd() / in_path).resolve()
-                resolved_input = (
-                    cwd_candidate
-                    if cwd_candidate.exists()
-                    else (base_dir.resolve() / in_path).resolve()
-                )
+            resolved_input = (
+                in_path.resolve() if in_path.is_absolute() else (Path.cwd() / in_path).resolve()
+            )
         else:
             if in_path.is_absolute():
                 raise ValueError(
