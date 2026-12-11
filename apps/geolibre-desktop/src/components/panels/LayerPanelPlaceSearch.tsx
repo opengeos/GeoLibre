@@ -339,42 +339,48 @@ export function LayerPanelPlaceSearch({
       setOpen(true);
       return;
     }
-    const defaultEpsgCode = activeSearchEpsgCode(useAppStore.getState().preferences);
+    const storeState = useAppStore.getState();
+    const defaultEpsgCode = activeSearchEpsgCode(
+      storeState.preferences,
+      storeState.primaryRenderer,
+    );
     if (looksLikeProjectedCoordinate(trimmed, defaultEpsgCode)) {
       let cancelled = false;
       let handle: ReturnType<typeof setTimeout> | undefined;
       abortRef.current?.abort();
       setPlaceRows([]);
       setStatus("loading");
-      void parseProjectedCoordinate(trimmed, { defaultEpsgCode }).then((projected) => {
-        if (cancelled || settledQuery.current !== null) return;
-        if (projected) {
-          setPlaceRows([
-            {
-              kind: "coordinate",
-              match: {
-                lat: projected.lat,
-                lon: projected.lon,
-                displayName: projected.displayName,
-                score: null,
-              },
-            },
-          ]);
-          setStatus("idle");
-          setOpen(true);
-          return;
-        }
-        if (requiresStructured) {
-          setPlaceRows([]);
-          setStatus("idle");
-          if (document.activeElement === inputRef.current) setOpen(true);
-          return;
-        }
-        handle = setTimeout(() => {
+      void parseProjectedCoordinate(trimmed, { defaultEpsgCode })
+        .catch(() => null)
+        .then((projected) => {
           if (cancelled || settledQuery.current !== null) return;
-          void runSearch(trimmed);
-        }, debounceMs);
-      });
+          if (projected) {
+            setPlaceRows([
+              {
+                kind: "coordinate",
+                match: {
+                  lat: projected.lat,
+                  lon: projected.lon,
+                  displayName: projected.displayName,
+                  score: null,
+                },
+              },
+            ]);
+            setStatus("idle");
+            setOpen(true);
+            return;
+          }
+          if (requiresStructured) {
+            setPlaceRows([]);
+            setStatus("idle");
+            if (document.activeElement === inputRef.current) setOpen(true);
+            return;
+          }
+          handle = setTimeout(() => {
+            if (cancelled || settledQuery.current !== null) return;
+            void runSearch(trimmed);
+          }, debounceMs);
+        });
       return () => {
         cancelled = true;
         if (handle !== undefined) clearTimeout(handle);

@@ -487,7 +487,10 @@ export const MapCanvas = memo(function MapCanvas({
     // `onControllerReady` once the replacement style finishes loading so plugin
     // raster/vector/effect layers are restored onto the new style instead of
     // disappearing.
+    let crsStyleLoadPending = false;
     const handleCrsStyleLoad = () => {
+      if (!crsStyleLoadPending) return;
+      crsStyleLoadPending = false;
       const state = useAppStore.getState();
       mc.setBasemapVisible(state.basemapVisible);
       mc.setBasemapOpacity(state.basemapOpacity);
@@ -498,6 +501,7 @@ export const MapCanvas = memo(function MapCanvas({
       onControllerReadyRef.current?.();
     };
     const handleMapCrsChange = () => {
+      crsStyleLoadPending = true;
       map.off("style.load", handleCrsStyleLoad);
       map.once("style.load", handleCrsStyleLoad);
     };
@@ -506,6 +510,7 @@ export const MapCanvas = memo(function MapCanvas({
     }
 
     return () => {
+      crsStyleLoadPending = false;
       if (typeof window !== "undefined") {
         window.removeEventListener(MAP_CRS_CHANGE_EVENT, handleMapCrsChange);
       }

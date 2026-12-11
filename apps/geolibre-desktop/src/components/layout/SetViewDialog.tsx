@@ -116,6 +116,7 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
   // the shortcut an obvious affordance instead of hiding it behind a hover-only
   // icon (#1033). Collapsed each time the dialog opens; clicking toggles it.
   const [pasteOpen, setPasteOpen] = useState(false);
+  const processRequestRef = useRef(0);
 
   // Fill all three center representations from one decimal lon/lat, so the value
   // is in place whichever format the user switches to or submits in.
@@ -164,6 +165,7 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
     setPaste("");
     setPasteStatus("idle");
     setPasteOpen(false);
+    processRequestRef.current += 1;
   }, [open, mapControllerRef]);
 
   // Editing the longitude/latitude by hand dismisses a stale Process
@@ -171,11 +173,15 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
   // box. Zoom/pitch/bearing are independent of the pasted center, so editing
   // them must not clear the confirmation.
   const update = (key: keyof ViewFields) => (value: string) => {
-    if (key === "longitude" || key === "latitude") setPasteStatus("idle");
+    if (key === "longitude" || key === "latitude") {
+      processRequestRef.current += 1;
+      setPasteStatus("idle");
+    }
     setFields((current) => ({ ...current, [key]: value }));
   };
 
   const updateDms = (axis: keyof DmsFields, part: keyof DmsAxis) => (value: string) => {
+    processRequestRef.current += 1;
     setPasteStatus("idle");
     setDms((current) => ({
       ...current,
@@ -184,6 +190,7 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
   };
 
   const updateDdm = (axis: keyof DdmFields, part: keyof DdmAxis) => (value: string) => {
+    processRequestRef.current += 1;
     setPasteStatus("idle");
     setDdm((current) => ({
       ...current,
@@ -241,11 +248,10 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
   // Typing only updates the box and clears any prior outcome; the parse waits
   // for an explicit Process so the manual fields are never mutated mid-keystroke.
   const handlePaste = (value: string) => {
+    processRequestRef.current += 1;
     setPaste(value);
     setPasteStatus("idle");
   };
-
-  const processRequestRef = useRef(0);
 
   // The "Process input" action (button or Enter in the box): parse on demand and
   // fill the DD, DMS, and DDM fields so the result shows in whichever format is
@@ -264,7 +270,11 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
       setPasteStatus("ok");
       return;
     }
-    const defaultEpsgCode = activeSearchEpsgCode(useAppStore.getState().preferences);
+    const storeState = useAppStore.getState();
+    const defaultEpsgCode = activeSearchEpsgCode(
+      storeState.preferences,
+      storeState.primaryRenderer,
+    );
     const projected = await parseProjectedCoordinate(trimmed, { defaultEpsgCode });
     if (req !== processRequestRef.current) return;
     if (!projected) {

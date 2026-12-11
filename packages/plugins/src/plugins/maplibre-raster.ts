@@ -1362,22 +1362,40 @@ function guardCustomProjectionEngineSwitch(control: RasterControl): void {
   const mutable = control as unknown as {
     setEngine: (engine: RenderEngine) => void;
     _geolibreCustomCrsEngineGuarded?: boolean;
+    _layerManager?: {
+      setEngine?: (engine: RenderEngine) => void;
+      _geolibreCustomCrsEngineGuarded?: boolean;
+    };
   };
-  if (mutable._geolibreCustomCrsEngineGuarded) return;
-  const originalSetEngine = mutable.setEngine.bind(control);
-  mutable.setEngine = (engine: RenderEngine) => {
-    if (engine === "maplibre-gl-raster" && isCustomMapLibreProjection(control.getMap())) {
-      console.warn(
-        "[GeoLibre] Deck.gl GPU raster rendering is not supported on a custom MapLibre CRS; keeping cog-tiler-wasm.",
-      );
-      if (control.getEngine() !== "cog-tiler-wasm") {
-        originalSetEngine("cog-tiler-wasm");
+  const guard = (
+    target: {
+      setEngine?: (engine: RenderEngine) => void;
+      _geolibreCustomCrsEngineGuarded?: boolean;
+    },
+    bindTarget: unknown,
+  ) => {
+    if (!target.setEngine || target._geolibreCustomCrsEngineGuarded) return;
+    const originalSetEngine = target.setEngine.bind(bindTarget);
+    target.setEngine = (engine: RenderEngine) => {
+      if (engine === "maplibre-gl-raster" && isCustomMapLibreProjection(control.getMap())) {
+        console.warn(
+          "[GeoLibre] Deck.gl GPU raster rendering is not supported on a custom MapLibre CRS; keeping cog-tiler-wasm.",
+        );
+        if (control.getEngine() !== "cog-tiler-wasm") {
+          originalSetEngine("cog-tiler-wasm");
+        }
+        return;
       }
-      return;
-    }
-    originalSetEngine(engine);
+      originalSetEngine(engine);
+    };
+    target._geolibreCustomCrsEngineGuarded = true;
   };
-  mutable._geolibreCustomCrsEngineGuarded = true;
+
+  guard(mutable, control);
+  // The RasterControl panel invokes `_layerManager.setEngine` directly.
+  if (mutable._layerManager) {
+    guard(mutable._layerManager, mutable._layerManager);
+  }
 }
 
 /**

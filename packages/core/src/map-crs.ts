@@ -440,25 +440,6 @@ export function mapCrsPreferencePatch(mapCrs: string | null): {
 }
 
 /**
- * Point a Web Mercator WMS or ArcGIS export template at a map CRS.
- *
- * GeoLibre's WMS layers request `BBOX={bbox-epsg-3857}` in `EPSG:3857`. On a
- * map in another CRS each tile is a box in that CRS instead, which MapLibre
- * writes into the `{bbox}` token, so the template asks for `{bbox}` in `code`.
- * WMS requests move to version 1.1.1, whose `SRS` BBOX is east, north for every
- * CRS (1.3.0 swaps the axes of geographic ones), and an ArcGIS `export`
- * template has its `bboxSR`/`imageSR` set to the EPSG number.
- *
- * Args:
- *   template: A raster tile template.
- *   code: The map CRS's authority code, e.g. `EPSG:3031` or `IAU_2015:49918`.
- *
- * Returns:
- *   The template for the CRS, the template unchanged when it already uses
- *   `{bbox}`, or `null` for a template with no bounding box (an XYZ or TMS
- *   template), which cannot be drawn in another CRS.
- */
-/**
  * Minimal runtime CRS descriptor attached to a MapLibre map instance so
  * plugins (such as the WASM COG tiler) can reproject tiles into the active
  * custom CRS without creating a circular dependency on `@geolibre/map`.
@@ -512,6 +493,25 @@ function adaptWrappedWmsTemplateToCrs(template: string, code: string): string | 
   return `${prefix}url=${encodedInner}`;
 }
 
+/**
+ * Point a Web Mercator WMS or ArcGIS export template at a map CRS.
+ *
+ * GeoLibre's WMS layers request `BBOX={bbox-epsg-3857}` in `EPSG:3857`. On a
+ * map in another CRS each tile is a box in that CRS instead, which MapLibre
+ * writes into the `{bbox}` token, so the template asks for `{bbox}` in `code`.
+ * WMS requests move to version 1.1.1, whose `SRS` BBOX is east, north for every
+ * CRS (1.3.0 swaps the axes of geographic ones), and an ArcGIS `export`
+ * template has its `bboxSR`/`imageSR` set to the EPSG number.
+ *
+ * Args:
+ *   template: A raster tile template.
+ *   code: The map CRS's authority code, e.g. `EPSG:3031` or `IAU_2015:49918`.
+ *
+ * Returns:
+ *   The template for the CRS, the template unchanged when it already uses
+ *   `{bbox}`, or `null` for a template with no bounding box (an XYZ or TMS
+ *   template), which cannot be drawn in another CRS.
+ */
 export function adaptBboxTemplateToCrs(template: string, code: string): string | null {
   const wrapped = adaptWrappedWmsTemplateToCrs(template, code);
   if (wrapped !== undefined) return wrapped;

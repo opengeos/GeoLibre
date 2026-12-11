@@ -130,11 +130,11 @@ describe("COG tile reprojection for custom MapLibre CRS (#3988)", () => {
 
     const source = {
       boundsLonLat: [5.9, 45.8, 10.5, 47.9],
-      renderTilePNG: async () => {
+      renderTilePNG: async (_z: number, _x: number, _y: number, _options?: unknown) => {
         pngCalls++;
         return new Uint8Array([1, 2, 3]);
       },
-      renderTileRGBA: async () => {
+      renderTileRGBA: async (_z: number, _x: number, _y: number, _options?: unknown) => {
         rgbaCalls++;
         return redTile;
       },
@@ -203,6 +203,19 @@ describe("EPSG:2056 (LV95) and projected coordinate search (#3988)", () => {
     assert.ok(Math.abs(match.lat - 46.95108) < 0.002);
     assert.ok(Math.abs(match.lon - 7.43863) < 0.002);
 
+    // Prefix form preserves negative coordinates (e.g. Web Mercator western hemisphere).
+    const negativeMercator = await parseProjectedCoordinate("EPSG:3857 -8237642 4970351");
+    assert.ok(negativeMercator);
+    assert.equal(negativeMercator.code, 3857);
+    assert.ok(
+      negativeMercator.lon < -73 && negativeMercator.lon > -75,
+      `lon=${negativeMercator.lon}`,
+    );
+    assert.ok(
+      negativeMercator.lat > 40 && negativeMercator.lat < 41.5,
+      `lat=${negativeMercator.lat}`,
+    );
+
     // Ordinary place names are never treated as projected coordinates.
     assert.equal(looksLikeProjectedCoordinate("Zurich", 2056), false);
     assert.equal(await parseProjectedCoordinate("Zurich", { defaultEpsgCode: 2056 }), null);
@@ -234,6 +247,33 @@ describe("EPSG:2056 (LV95) and projected coordinate search (#3988)", () => {
           arcgisWkid: 2056,
         } as never,
       }),
+      2056,
+    );
+    // Respects the active rendering engine when both mapCrs and arcgisWkid are stored.
+    assert.equal(
+      activeSearchEpsgCode(
+        {
+          map: {
+            coordinateFormat: "dd",
+            mapCrs: "EPSG:2056",
+            arcgisWkid: 21781,
+          } as never,
+        },
+        "arcgis",
+      ),
+      21781,
+    );
+    assert.equal(
+      activeSearchEpsgCode(
+        {
+          map: {
+            coordinateFormat: "dd",
+            mapCrs: "EPSG:2056",
+            arcgisWkid: 21781,
+          } as never,
+        },
+        "maplibre",
+      ),
       2056,
     );
     assert.equal(

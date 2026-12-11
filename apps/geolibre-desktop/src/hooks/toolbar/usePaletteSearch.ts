@@ -86,36 +86,42 @@ export function usePaletteSearch(mapControllerRef: RefObject<MapEngine | null>):
         });
         return;
       }
-      const defaultEpsgCode = activeSearchEpsgCode(useAppStore.getState().preferences);
-      void parseProjectedCoordinate(query, { defaultEpsgCode }).then((projected) => {
-        if (!current()) return;
-        if (projected) {
-          flyToGeocodeMatch(engine, {
-            lat: projected.lat,
-            lon: projected.lon,
-            displayName: projected.displayName,
-            score: null,
-          });
-          notify.info(t("commandPalette.placeClosestMatch", { name: projected.displayName }));
-          return;
-        }
-        const config = resolveGeocoderConfig(useAppStore.getState().preferences.geocoding);
-        geocodeForward(query, { config, limit: 1 }).then(
-          (matches) => {
-            if (!current()) return;
-            const match = matches[0];
-            if (!match) {
-              notify.info(t("commandPalette.placeNotFound", { query }));
-              return;
-            }
-            flyToGeocodeMatch(engine, match);
-            notify.info(t("commandPalette.placeClosestMatch", { name: match.displayName }));
-          },
-          () => {
-            if (current()) notify.error(t("layers.searchPlacesError"));
-          },
-        );
-      });
+      const storeState = useAppStore.getState();
+      const defaultEpsgCode = activeSearchEpsgCode(
+        storeState.preferences,
+        storeState.primaryRenderer,
+      );
+      void parseProjectedCoordinate(query, { defaultEpsgCode })
+        .catch(() => null)
+        .then((projected) => {
+          if (!current()) return;
+          if (projected) {
+            flyToGeocodeMatch(engine, {
+              lat: projected.lat,
+              lon: projected.lon,
+              displayName: projected.displayName,
+              score: null,
+            });
+            notify.info(t("commandPalette.placeClosestMatch", { name: projected.displayName }));
+            return;
+          }
+          const config = resolveGeocoderConfig(useAppStore.getState().preferences.geocoding);
+          geocodeForward(query, { config, limit: 1 }).then(
+            (matches) => {
+              if (!current()) return;
+              const match = matches[0];
+              if (!match) {
+                notify.info(t("commandPalette.placeNotFound", { query }));
+                return;
+              }
+              flyToGeocodeMatch(engine, match);
+              notify.info(t("commandPalette.placeClosestMatch", { name: match.displayName }));
+            },
+            () => {
+              if (current()) notify.error(t("layers.searchPlacesError"));
+            },
+          );
+        });
     };
 
     const options: PaletteSearchOptions = {

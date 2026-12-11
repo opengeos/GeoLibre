@@ -1,4 +1,9 @@
-import { getMapCrsPreset, parseMapCrsEpsgCode, type ProjectPreferences } from "@geolibre/core";
+import {
+  getMapCrsPreset,
+  parseMapCrsEpsgCode,
+  type PrimaryRenderer,
+  type ProjectPreferences,
+} from "@geolibre/core";
 import { resolveEpsgProjection } from "@geolibre/map/epsg-proj4";
 import { formatLatLon } from "./coordinates";
 
@@ -16,8 +21,11 @@ export interface ProjectedCoordinateMatch {
 const NUMBER_TOKEN = String.raw`[+-]?\d(?:[\d'\u2019]*\d)?(?:\.\d+)?`;
 const SEPARATOR = String.raw`(?:\s*[,;/]\s*|\s+)`;
 const PAIR_RE = new RegExp(`^(${NUMBER_TOKEN})${SEPARATOR}(${NUMBER_TOKEN})$`);
-const EPSG_PREFIX_RE = /^\(?EPSG\s*:\s*(\d{1,6})\)?[\s:,-]+(.+)$/i;
-const EPSG_SUFFIX_RE = /^(.+?)[\s,;/-]*\(?EPSG\s*:\s*(\d{1,6})\)?$/i;
+// Do not consume `-` in the prefix delimiter so negative coordinates such as
+// `EPSG:3857 -8237642 4970351` preserve their sign.
+const EPSG_PREFIX_RE = /^\(?EPSG\s*:\s*(\d{1,6})\)?[\s:,]+(.+)$/i;
+// Anchored suffix match (linear time, no quadratic backtracking on long whitespace).
+const EPSG_TRAILING_TAG_RE = /\(?EPSG\s*:\s*(\d{1,6})\)?$/i;
 
 function parseNumberToken(token: string): number {
   const cleaned = token.replace(/['\u2019]/g, "");
@@ -27,11 +35,12 @@ function parseNumberToken(token: string): number {
 
 /**
  * Determine the active projected EPSG code from the project's map preferences
- * so bare coordinate pairs (e.g. `2600000, 1200000` in LV95) resolve in the
- * CRS the user is currently viewing or reading out.
+ * and active rendering engine so bare coordinate pairs (e.g. `2600000, 1200000`
+ * in LV95) resolve in the CRS the user is currently viewing or reading out.
  */
 export function activeSearchEpsgCode(
   preferences: Pick<ProjectPreferences, "map"> | undefined,
+  primaryRenderer?: PrimaryRenderer,
 ): number | null {
   const map = preferences?.map;
   if (!map) return null;
@@ -44,24 +53,33 @@ export function activeSearchEpsgCode(
   ) {
     return map.coordinateEpsgCode;
   }
-  if (map.mapCrs) {
+  const mapCrsEpsg = (() => {
+    if (!map.mapCrs) return null;
     const direct = parseMapCrsEpsgCode(map.mapCrs);
     if (direct && direct !== 4326) return direct;
     const preset = getMapCrsPreset(map.mapCrs);
     const presetEpsg = preset ? parseMapCrsEpsgCode(preset.code) : null;
-    if (presetEpsg && presetEpsg !== 4326) return presetEpsg;
-  }
-  if (
+    return presetEpsg && presetEpsg !== 4326 ? presetEpsg : null;
+  })();
+  const arcgisEpsg =
     typeof map.arcgisWkid === "number" &&
     Number.isInteger(map.arcgisWkid) &&
     map.arcgisWkid > 0 &&
     map.arcgisWkid !== 4326 &&
     map.arcgisWkid !== 3857 &&
     map.arcgisWkid !== 102100
-  ) {
-    return map.arcgisWkid;
+      ? map.arcgisWkid
+      : null;
+
+  // eslint-disable-next-line local/no-renderer-kind-checks -- selects ArcGIS's arcgisWkid preference field when ArcGIS is active
+  if (primaryRenderer === "arcgis") {
+    return arcgisEpsg;
   }
-  return null;
+  // eslint-disable-next-line local/no-renderer-kind-checks -- selects MapLibre's mapCrs preference field when MapLibre is active
+  if (primaryRenderer === "maplibre") {
+    return mapCrsEpsg;
+  }
+  return mapCrsEpsg ?? arcgisEpsg;
 }
 
 function extractCodeAndPair(
@@ -76,10 +94,13 @@ function extractCodeAndPair(
     code = Number(prefixMatch[1]);
     pairText = prefixMatch[2].trim();
   } else {
-    const suffixMatch = EPSG_SUFFIX_RE.exec(trimmed);
-    if (suffixMatch) {
-      pairText = suffixMatch[1].trim();
-      code = Number(suffixMatch[2]);
+    const suffixMatch = EPSG_TRAILING_TAG_RE.exec(trimmed);
+    if (suffixMatch && suffixMatch.index > 0) {
+      pairText = trimmed
+        .slice(0, suffixMatch.index)
+        .replace(/[\s,;/-]+$/, "")
+        .trim();
+      code = Number(suffixMatch[1]);
     } else if (
       typeof defaultEpsgCode === "number" &&
       Number.isInteger(defaultEpsgCode) &&
@@ -107,12 +128,17 @@ export function looksLikeProjectedCoordinate(
 }
 
 /**
- * Parse a projected EPSG coordinate string into WGS84 `(lat, lon)`.
+ * Parse a projected or explicitly EPSG-tagged coordinate string into WGS84 `(lat, lon)`.
+ *
+ * Coordinates follow GeoLibre's status-bar `(x, y)` / `(easting, northing)` /
+ * `(lon, lat)` order (matching `formatCoordinate`), so pasting
+ * `2600000.00, 1200000.00 (EPSG:2056)` or `7.438632, 46.951083 (EPSG:4326)`
+ * round-trips directly back to the exact map point.
  *
  * Accepts:
  * - Explicit EPSG-tagged inputs matching the status bar format and common variants:
  *   `2600000.00, 1200000.00 (EPSG:2056)`, `EPSG:2056 2600000 1200000`,
- *   `2'600'000, 1'200'000 EPSG:2056`
+ *   `EPSG:3857 -8237642 4970351`, `2'600'000, 1'200'000 EPSG:2056`
  * - Bare numeric pairs (`2600000, 1200000`, `2'600'000 1'200'000`) when
  *   `defaultEpsgCode` is provided (from the active Map CRS or EPSG readout).
  */
@@ -134,18 +160,16 @@ export async function parseProjectedCoordinate(
   const y = parseNumberToken(pairMatch[2]);
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
 
-  // Reject bare geographic-range pairs when no explicit EPSG tag was supplied,
-  // unless the caller already failed WGS84 parsing. When an explicit EPSG:4326
-  // tag is given, treat it directly as lon/lat only if in range.
-  const projection = await resolveEpsgProjection(code);
-  if (!projection) return null;
-
-  const scaledX = x * projection.conversionFactors.x;
-  const scaledY = y * projection.conversionFactors.y;
-
   let lon: number;
   let lat: number;
+  let geographic = false;
   try {
+    const projection = await resolveEpsgProjection(code);
+    if (!projection) return null;
+    geographic = projection.geographic;
+
+    const scaledX = x * projection.conversionFactors.x;
+    const scaledY = y * projection.conversionFactors.y;
     const converter = projection.proj4(projection.definition, "EPSG:4326");
     const result = converter.forward([scaledX, scaledY]);
     lon = result[0];
@@ -160,8 +184,8 @@ export async function parseProjectedCoordinate(
     ) {
       return null;
     }
-    // Verify the point round-trips cleanly back into the CRS so out-of-domain
-    // numbers do not silently jump to an unrelated spot on Earth.
+    // Check numerical invertibility (catches singular/wrapped inputs where
+    // proj4 folds extreme coordinates into a different spot on the sphere).
     const back = converter.inverse([lon, lat]);
     if (!back || !Number.isFinite(back[0]) || !Number.isFinite(back[1])) return null;
     const backX = back[0] / projection.conversionFactors.x;
@@ -172,7 +196,7 @@ export async function parseProjectedCoordinate(
     return null;
   }
 
-  const digits = projection.geographic ? 6 : 2;
+  const digits = geographic ? 6 : 2;
   const formatted = `${x.toFixed(digits)}, ${y.toFixed(digits)} (EPSG:${code})`;
   return {
     kind: "epsg",

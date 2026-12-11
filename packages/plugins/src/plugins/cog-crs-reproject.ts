@@ -188,17 +188,38 @@ export async function reprojectCogTileForCrs(
   const rows = ty1 - ty0 + 1;
   if (cols <= 0 || rows <= 0 || cols * rows > MAX_SOURCE_TILES) return null;
 
-  const fetched = await Promise.all(
-    Array.from({ length: cols * rows }, (_, i) => {
-      const tx = tx0 + (i % cols);
-      const ty = ty0 + Math.floor(i / cols);
-      return source.renderTileRGBA!(srcZ, tx, ty, renderOptions).catch(() => null);
-    }),
-  );
-
-  if (!fetched.some((tile) => tile && tile.length === TILE_SIZE * TILE_SIZE * 4)) {
-    return null;
+  // Fetch source tiles in small bounded batches to cap concurrent COG decodes,
+  // and let genuine read/decode rejections propagate instead of turning them
+  // into silent transparent gaps.
+  const totalTiles = cols * rows;
+  const fetched: Array<Uint8Array | null> = new Array(totalTiles).fill(null);
+  const CONCURRENCY = 4;
+  for (let start = 0; start < totalTiles; start += CONCURRENCY) {
+    const end = Math.min(totalTiles, start + CONCURRENCY);
+    const batch = await Promise.all(
+      Array.from({ length: end - start }, (_, offset) => {
+        const idx = start + offset;
+        const tx = tx0 + (idx % cols);
+        const ty = ty0 + Math.floor(idx / cols);
+        return source.renderTileRGBA!(srcZ, tx, ty, renderOptions);
+      }),
+    );
+    for (let offset = 0; offset < batch.length; offset++) {
+      fetched[start + offset] = batch[offset] ?? null;
+    }
   }
+
+  let srcTileSize = 0;
+  for (const tile of fetched) {
+    if (!tile || tile.length === 0 || tile.length % 4 !== 0) continue;
+    const side = Math.round(Math.sqrt(tile.length / 4));
+    if (side > 0 && side * side * 4 === tile.length) {
+      srcTileSize = side;
+      break;
+    }
+  }
+  if (srcTileSize === 0) return null;
+  const expectedTileBytes = srcTileSize * srcTileSize * 4;
 
   const dst = new Uint8ClampedArray(TILE_SIZE * TILE_SIZE * 4);
   let hasOpaquePixel = false;
@@ -242,17 +263,17 @@ export async function reprojectCogTileForCrs(
           const ty = Math.floor(tileYFloat);
           if (tx < tx0 || tx > tx1 || ty < ty0 || ty > ty1) continue;
           const tile = fetched[(ty - ty0) * cols + (tx - tx0)];
-          if (!tile || tile.length !== TILE_SIZE * TILE_SIZE * 4) continue;
+          if (!tile || tile.length !== expectedTileBytes) continue;
 
           const sx = Math.min(
-            TILE_SIZE - 1,
-            Math.max(0, Math.floor((tileXFloat - tx) * TILE_SIZE)),
+            srcTileSize - 1,
+            Math.max(0, Math.floor((tileXFloat - tx) * srcTileSize)),
           );
           const sy = Math.min(
-            TILE_SIZE - 1,
-            Math.max(0, Math.floor((tileYFloat - ty) * TILE_SIZE)),
+            srcTileSize - 1,
+            Math.max(0, Math.floor((tileYFloat - ty) * srcTileSize)),
           );
-          const sOff = (sy * TILE_SIZE + sx) * 4;
+          const sOff = (sy * srcTileSize + sx) * 4;
           const alpha = tile[sOff + 3];
           if (alpha === 0) continue;
 
@@ -287,7 +308,7 @@ export function patchCogSourceForCustomCrs<T extends ReprojectableCogSource>(
   }
   const boundRenderTilePNG = originalRenderTilePNG.bind(source);
   const emptyPng = module.rgbaToPng
-    ? module.rgbaToPng(new Uint8ClampedArray(4))
+    ? module.rgbaToPng(new Uint8ClampedArray(TILE_SIZE * TILE_SIZE * 4))
     : new Uint8Array(0);
 
   source.renderTilePNG = async (z: number, x: number, y: number, options?: unknown) => {
