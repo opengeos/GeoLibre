@@ -909,27 +909,26 @@ export function restoreRasterLayers(
 
   // The project this restore replays; a report for an older one is dropped.
   const restoreGeneration = useAppStore.getState().projectGeneration;
+  // Protect ALL unmounted raster records owned by this full restore BEFORE
+  // `ensureRasterControl` begins awaiting async control/WASM setup, so a
+  // concurrent targeted `onlyPaths` restore that completes during that window
+  // cannot prune unrelated unmounted rasters out of the store. Uses a unique
+  // ownership token released on every exit path in `finally`.
+  const pendingRestoreIds = onlyPaths
+    ? []
+    : useAppStore
+        .getState()
+        .layers.filter(
+          (layer) => isRasterControlStoreLayer(layer) && !rasterControl?.getRaster(layer.id),
+        )
+        .map((layer) => layer.id);
+  let pendingRestoreToken: symbol | null =
+    pendingRestoreIds.length > 0 ? markRasterLayersRestorePending(pendingRestoreIds) : null;
+
   void (async () => {
-    const control = await ensureRasterControl(app);
-    if (!control) return;
-
-    // Protect ALL unmounted raster records owned by this full restore (both
-    // remote URLs and local TIFFs) across its async work so a concurrent
-    // targeted `onlyPaths` TIFF replay's sync never prunes them out of the
-    // store. Uses a unique ownership token so a stale restore can never release
-    // protection held by a newer restore for the same layer ID.
-    const pendingRestoreIds = onlyPaths
-      ? []
-      : useAppStore
-          .getState()
-          .layers.filter(
-            (layer) => isRasterControlStoreLayer(layer) && !control.getRaster(layer.id),
-          )
-          .map((layer) => layer.id);
-    let pendingRestoreToken: symbol | null =
-      pendingRestoreIds.length > 0 ? markRasterLayersRestorePending(pendingRestoreIds) : null;
-
     try {
+      const control = await ensureRasterControl(app);
+      if (!control) return;
       // Read every local raster off disk BEFORE the suspension block below, so
       // the replay stays synchronous. An await inside it would end the window
       // early, and the next control event would then prune the not-yet-replayed

@@ -26,7 +26,7 @@ const IMAGE_PICKER_EXTENSIONS: [&str; 8] =
 /// Maximum bytes `read_selected_image` will transfer across the IPC bridge.
 const MAX_SELECTED_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct PersistedScopeState {
     allowed_paths: Vec<String>,
     forbidden_patterns: Vec<String>,
@@ -225,6 +225,36 @@ fn write_persisted_scope_state_atomic(
     .map_err(|error| format!("Could not update {}: {error}", path.display()))
 }
 
+fn persist_scope_snapshots_in_dir_locked(
+    app_data_dir: &Path,
+    fs_state: &mut PersistedScopeState,
+    asset_state: &mut PersistedScopeState,
+) -> Result<(), String> {
+    let revoked_list = read_revoked_scopes_in_dir(app_data_dir)?;
+    let mut managed_exclusions = read_managed_exclusions_in_dir_strict(app_data_dir)?;
+    let mut added_managed_exclusions = false;
+    sanitize_scope_state_against_revocations(
+        fs_state,
+        &revoked_list,
+        &mut managed_exclusions,
+        &mut added_managed_exclusions,
+    );
+    sanitize_scope_state_against_revocations(
+        asset_state,
+        &revoked_list,
+        &mut managed_exclusions,
+        &mut added_managed_exclusions,
+    );
+    if added_managed_exclusions {
+        managed_exclusions.sort();
+        write_managed_exclusions_in_dir(app_data_dir, &managed_exclusions)?;
+    }
+    write_persisted_scope_state_atomic(&app_data_dir.join(PERSISTED_SCOPE_FILES[0]), fs_state)?;
+    write_persisted_scope_state_atomic(&app_data_dir.join(PERSISTED_SCOPE_FILES[1]), asset_state)?;
+    Ok(())
+}
+
+#[cfg(test)]
 fn persist_scope_snapshots_in_dir(
     app_data_dir: &Path,
     fs_state: &PersistedScopeState,
@@ -233,15 +263,17 @@ fn persist_scope_snapshots_in_dir(
     let _guard = REVOKED_SCOPES_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    write_persisted_scope_state_atomic(&app_data_dir.join(PERSISTED_SCOPE_FILES[0]), fs_state)?;
-    write_persisted_scope_state_atomic(&app_data_dir.join(PERSISTED_SCOPE_FILES[1]), asset_state)?;
-    Ok(())
+    let mut fs_copy = fs_state.clone();
+    let mut asset_copy = asset_state.clone();
+    persist_scope_snapshots_in_dir_locked(app_data_dir, &mut fs_copy, &mut asset_copy)
 }
 
 /// Explicitly persist live `fs_scope` and `asset_protocol_scope` snapshots and
 /// return the actual write result (unlike `tauri-plugin-persisted-scope`'s
-/// fire-and-forget listener, which discards write errors). Refuses to write
-/// when startup replay was suppressed so unverified snapshots stay intact.
+/// fire-and-forget listener, which discards write errors). Acquires
+/// `REVOKED_SCOPES_LOCK` before reading live patterns and holds it through both
+/// writes so concurrent checked saves commit in capture order and never write
+/// back revoked grants or cleared managed exclusions.
 pub(crate) fn persist_live_scopes_checked(app: &tauri::AppHandle) -> Result<(), String> {
     if is_persisted_scope_session_only(app) {
         return Err("Persisted scope replay was suppressed at startup.".to_string());
@@ -250,9 +282,12 @@ pub(crate) fn persist_live_scopes_checked(app: &tauri::AppHandle) -> Result<(), 
         .path()
         .app_data_dir()
         .map_err(|error| format!("Could not resolve app data directory: {error}"))?;
+    let _guard = REVOKED_SCOPES_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let fs_scope = app.fs_scope();
     let asset_scope = app.asset_protocol_scope();
-    let fs_state = PersistedScopeState {
+    let mut fs_state = PersistedScopeState {
         allowed_paths: fs_scope
             .allowed_patterns()
             .into_iter()
@@ -264,7 +299,7 @@ pub(crate) fn persist_live_scopes_checked(app: &tauri::AppHandle) -> Result<(), 
             .map(|p| p.as_str().to_string())
             .collect(),
     };
-    let asset_state = PersistedScopeState {
+    let mut asset_state = PersistedScopeState {
         allowed_paths: asset_scope
             .allowed_patterns()
             .into_iter()
@@ -276,7 +311,7 @@ pub(crate) fn persist_live_scopes_checked(app: &tauri::AppHandle) -> Result<(), 
             .map(|p| p.as_str().to_string())
             .collect(),
     };
-    persist_scope_snapshots_in_dir(&app_data_dir, &fs_state, &asset_state)
+    persist_scope_snapshots_in_dir_locked(&app_data_dir, &mut fs_state, &mut asset_state)
 }
 
 fn write_persisted_scope_state_or_unlink(
@@ -309,11 +344,91 @@ fn write_revoked_scopes_in_dir(app_data_dir: &Path, paths: &[String]) -> Result<
 }
 
 fn read_managed_exclusions_in_dir(app_data_dir: &Path) -> Vec<String> {
+    read_managed_exclusions_in_dir_strict(app_data_dir).unwrap_or_default()
+}
+
+fn read_managed_exclusions_in_dir_strict(app_data_dir: &Path) -> Result<Vec<String>, String> {
     let path = app_data_dir.join(MANAGED_EXCLUSIONS_FILE);
-    let Ok(bytes) = fs::read(&path) else {
-        return Vec::new();
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
     };
-    serde_json::from_slice::<Vec<String>>(&bytes).unwrap_or_default()
+    serde_json::from_slice::<Vec<String>>(&bytes)
+        .map_err(|error| format!("Could not parse {}: {error}", path.display()))
+}
+
+fn sanitize_scope_state_against_revocations(
+    state: &mut PersistedScopeState,
+    revoked_list: &[String],
+    managed_exclusions: &mut Vec<String>,
+    added_managed_exclusions: &mut bool,
+) -> bool {
+    let mut modified = false;
+    let original_allowed = state.allowed_paths.len();
+    state.allowed_paths.retain(|allowed| {
+        if is_persisted_image_file(allowed) {
+            return false;
+        }
+        !revoked_list
+            .iter()
+            .any(|rev| scope_pattern_matches_revoked(allowed, rev))
+    });
+    if state.allowed_paths.len() != original_allowed {
+        modified = true;
+    }
+    // Strip any GeoLibre-managed child exclusions that are no longer present in
+    // `revoked-scopes.json`, even if the live `fs::Scope` (which has no
+    // `unforbid`) still carried them after a same-session re-pin.
+    if !managed_exclusions.is_empty() {
+        let before_forbidden = state.forbidden_patterns.len();
+        state.forbidden_patterns.retain(|pat| {
+            let pat_norm = normalize_scope_pattern(pat);
+            let is_managed = managed_exclusions
+                .iter()
+                .any(|m| normalize_scope_pattern(m) == pat_norm);
+            if !is_managed {
+                return true;
+            }
+            revoked_list
+                .iter()
+                .any(|rev| scope_pattern_matches_revoked(pat, rev))
+        });
+        if state.forbidden_patterns.len() != before_forbidden {
+            modified = true;
+        }
+    }
+    // If a revoked child folder is still covered by a remaining recursive
+    // ancestor grant (e.g. `/data/**` remains while `/data/surveys` was
+    // unpinned), add explicit exclusions to `forbidden_patterns` so sibling
+    // paths under `/data` remain accessible while the revoked child is excluded
+    // on replay.
+    for rev in revoked_list {
+        let covered_by_ancestor = state
+            .allowed_paths
+            .iter()
+            .any(|allowed| is_recursive_ancestor_grant(allowed, rev));
+        if !covered_by_ancestor {
+            continue;
+        }
+        let exact = escape_tauri_scope_glob(rev);
+        let recursive = if rev == "/" {
+            "/**".to_string()
+        } else {
+            format!("{exact}/**")
+        };
+        for exclusion in [exact, recursive] {
+            if !state.forbidden_patterns.contains(&exclusion) {
+                state.forbidden_patterns.push(exclusion.clone());
+                modified = true;
+            }
+            if !managed_exclusions.contains(&exclusion) {
+                managed_exclusions.push(exclusion);
+                *added_managed_exclusions = true;
+            }
+        }
+    }
+    modified
 }
 
 fn write_managed_exclusions_in_dir(
@@ -397,7 +512,11 @@ fn record_revoked_scope_in_dir(
         revoked.sort();
         write_revoked_scopes_in_dir(app_data_dir, &revoked)?;
     }
-    match prune_persisted_image_scopes_in_dir_locked(app_data_dir).1 {
+    // Preserve managed-exclusion ownership records during a live session
+    // (`gc_stale_managed = false`) because live `fs::Scope` has no `unforbid`:
+    // previously re-authorized exclusions remain in live scope until restart
+    // and must stay recognized as managed if another save occurs before exit.
+    match prune_persisted_image_scopes_in_dir_locked(app_data_dir, false).1 {
         Ok(()) => Ok(RevokeScopeResult::default()),
         Err(cleanup_error) => {
             eprintln!("GeoLibre: revocation saved, but snapshot cleanup failed: {cleanup_error}");
@@ -531,11 +650,12 @@ fn prune_persisted_image_scopes_in_dir_outcome(
     let _guard = REVOKED_SCOPES_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    prune_persisted_image_scopes_in_dir_locked(app_data_dir)
+    prune_persisted_image_scopes_in_dir_locked(app_data_dir, true)
 }
 
 fn prune_persisted_image_scopes_in_dir_locked(
     app_data_dir: &Path,
+    gc_stale_managed: bool,
 ) -> (ScopePruneOutcome, Result<(), String>) {
     enum RevocationReadOutcome {
         Loaded(Vec<String>),
@@ -581,69 +701,13 @@ fn prune_persisted_image_scopes_in_dir_locked(
         let mut modified = false;
         match &outcome {
             RevocationReadOutcome::Loaded(revoked_list) => {
-                let original_allowed = state.allowed_paths.len();
-                state.allowed_paths.retain(|allowed| {
-                    if is_persisted_image_file(allowed) {
-                        return false;
-                    }
-                    !revoked_list
-                        .iter()
-                        .any(|rev| scope_pattern_matches_revoked(allowed, rev))
-                });
-                if state.allowed_paths.len() != original_allowed {
+                if sanitize_scope_state_against_revocations(
+                    &mut state,
+                    revoked_list,
+                    &mut managed_exclusions,
+                    &mut added_managed_exclusions,
+                ) {
                     modified = true;
-                }
-                // Strip any GeoLibre-managed child exclusions that are no
-                // longer present in `revoked-scopes.json`, even if a subsequent
-                // `persisted-scope` save during the previous session re-wrote
-                // the live `forbidden_patterns` back to disk after a re-pin.
-                if !managed_exclusions.is_empty() {
-                    let before_forbidden = state.forbidden_patterns.len();
-                    state.forbidden_patterns.retain(|pat| {
-                        let pat_norm = normalize_scope_pattern(pat);
-                        let is_managed = managed_exclusions
-                            .iter()
-                            .any(|m| normalize_scope_pattern(m) == pat_norm);
-                        if !is_managed {
-                            return true;
-                        }
-                        revoked_list
-                            .iter()
-                            .any(|rev| scope_pattern_matches_revoked(pat, rev))
-                    });
-                    if state.forbidden_patterns.len() != before_forbidden {
-                        modified = true;
-                    }
-                }
-                // If a revoked child folder is still covered by a remaining
-                // recursive ancestor grant (e.g. `/data/**` remains while
-                // `/data/surveys` was unpinned), add explicit exclusions to
-                // `forbidden_patterns` so sibling paths under `/data` remain
-                // accessible while the revoked child is excluded on replay.
-                for rev in revoked_list {
-                    let covered_by_ancestor = state
-                        .allowed_paths
-                        .iter()
-                        .any(|allowed| is_recursive_ancestor_grant(allowed, rev));
-                    if !covered_by_ancestor {
-                        continue;
-                    }
-                    let exact = escape_tauri_scope_glob(rev);
-                    let recursive = if rev == "/" {
-                        "/**".to_string()
-                    } else {
-                        format!("{exact}/**")
-                    };
-                    for exclusion in [exact, recursive] {
-                        if !state.forbidden_patterns.contains(&exclusion) {
-                            state.forbidden_patterns.push(exclusion.clone());
-                            modified = true;
-                        }
-                        if !managed_exclusions.contains(&exclusion) {
-                            managed_exclusions.push(exclusion);
-                            added_managed_exclusions = true;
-                        }
-                    }
                 }
             }
             // Fail closed when the revocation registry is corrupt JSON so
@@ -687,18 +751,22 @@ fn prune_persisted_image_scopes_in_dir_locked(
             }
         }
     }
-    if let RevocationReadOutcome::Loaded(revoked_list) = &outcome {
-        let before_managed = managed_exclusions.len();
-        managed_exclusions.retain(|entry| {
-            revoked_list
-                .iter()
-                .any(|rev| scope_pattern_matches_revoked(entry, rev))
-        });
-        if managed_exclusions.len() != before_managed {
-            managed_exclusions.sort();
-            if let Err(error) = write_managed_exclusions_in_dir(app_data_dir, &managed_exclusions) {
-                if first_error.is_none() {
-                    first_error = Some(error);
+    if gc_stale_managed && first_error.is_none() {
+        if let RevocationReadOutcome::Loaded(revoked_list) = &outcome {
+            let before_managed = managed_exclusions.len();
+            managed_exclusions.retain(|entry| {
+                revoked_list
+                    .iter()
+                    .any(|rev| scope_pattern_matches_revoked(entry, rev))
+            });
+            if managed_exclusions.len() != before_managed {
+                managed_exclusions.sort();
+                if let Err(error) =
+                    write_managed_exclusions_in_dir(app_data_dir, &managed_exclusions)
+                {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
                 }
             }
         }
@@ -1528,5 +1596,73 @@ mod tests {
         assert!(!updated
             .forbidden_patterns
             .contains(&"/data/survey[1]*?".to_string()));
+    }
+
+    #[test]
+    fn stale_live_managed_exclusion_is_not_repersisted_after_unrelated_revocation() {
+        let dir = crate::test_support::ScratchDir::new("persisted-scope-stale-managed-excl");
+        let scope_path = dir.path().join(".persisted-scope");
+        let initial = super::PersistedScopeState {
+            allowed_paths: vec!["/data/**".to_string(), "/other/**".to_string()],
+            forbidden_patterns: Vec::new(),
+        };
+        std::fs::write(&scope_path, bincode::serialize(&initial).unwrap()).unwrap();
+
+        // Session 1: revoke child `/data/sub` under `/data/**`, installing
+        // managed exclusions in `.persisted-scope` and `managed-scope-exclusions.json`.
+        super::record_revoked_scope_in_dir(dir.path(), "/data/sub").unwrap();
+        // Session 2: user re-authorizes `/data/sub`, then revokes unrelated `/other`.
+        super::clear_revoked_scope_in_dir(dir.path(), "/data/sub").unwrap();
+        super::record_revoked_scope_in_dir(dir.path(), "/other").unwrap();
+
+        // Simulate `persist_live_scopes_checked` from a live `fs::Scope` that
+        // still carries the startup-replayed `/data/sub` exclusions (since
+        // Tauri has no `unforbid`) plus an unrelated folder authorization.
+        let stale_live = super::PersistedScopeState {
+            allowed_paths: vec![
+                "/data/**".to_string(),
+                "/other/**".to_string(),
+                "/extra/**".to_string(),
+            ],
+            forbidden_patterns: vec![
+                "/data/sub".to_string(),
+                "/data/sub/**".to_string(),
+                "/system/protected".to_string(),
+            ],
+        };
+        super::persist_scope_snapshots_in_dir(dir.path(), &stale_live, &stale_live).unwrap();
+
+        let saved: super::PersistedScopeState =
+            bincode::deserialize(&std::fs::read(&scope_path).unwrap()).unwrap();
+        // Cleared managed exclusions for `/data/sub` must be stripped, while
+        // non-managed forbidden patterns stay intact and revoked `/other/**`
+        // is also stripped from `allowed_paths`.
+        assert!(!saved.forbidden_patterns.contains(&"/data/sub".to_string()));
+        assert!(!saved
+            .forbidden_patterns
+            .contains(&"/data/sub/**".to_string()));
+        assert!(saved
+            .forbidden_patterns
+            .contains(&"/system/protected".to_string()));
+        assert!(!saved.allowed_paths.contains(&"/other/**".to_string()));
+        assert!(saved.allowed_paths.contains(&"/extra/**".to_string()));
+
+        // Even if `tauri-plugin-persisted-scope`'s background listener later
+        // writes the stale live forbidden_patterns back to disk before exit,
+        // `managed-scope-exclusions.json` still owns `/data/sub` so startup
+        // strips it cleanly on the next launch.
+        std::fs::write(&scope_path, bincode::serialize(&stale_live).unwrap()).unwrap();
+        super::prune_persisted_image_scopes_in_dir(dir.path()).unwrap();
+        let after_restart: super::PersistedScopeState =
+            bincode::deserialize(&std::fs::read(&scope_path).unwrap()).unwrap();
+        assert!(!after_restart
+            .forbidden_patterns
+            .contains(&"/data/sub".to_string()));
+        assert!(!after_restart
+            .forbidden_patterns
+            .contains(&"/data/sub/**".to_string()));
+        assert!(after_restart
+            .forbidden_patterns
+            .contains(&"/system/protected".to_string()));
     }
 }

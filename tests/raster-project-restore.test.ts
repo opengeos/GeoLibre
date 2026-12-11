@@ -297,3 +297,57 @@ it("still syncs populated rasterchange and removes the last raster after restore
   harness.control?.removeRaster(layer.id);
   assert.deepEqual(useAppStore.getState().layers, []);
 });
+
+it("protects unmounted rasters from a concurrent targeted restore during initial control setup", async () => {
+  const harness = desktopApp();
+  const pathA = "C:\\projects\\COG\\a.tif";
+  const pathB = "C:\\projects\\COG\\b.tif";
+  const layerA: GeoLibreLayer = {
+    ...savedLocalRaster(),
+    id: "saved-raster-a",
+    name: "a.tif",
+    metadata: { ...savedLocalRaster().metadata, localFilePath: pathA },
+  };
+  const layerB: GeoLibreLayer = {
+    ...savedLocalRaster(),
+    id: "saved-raster-b",
+    name: "b.tif",
+    metadata: { ...savedLocalRaster().metadata, localFilePath: pathB },
+  };
+  useAppStore.setState({ layers: [layerA, layerB] });
+
+  let releaseFullB!: (url: string) => void;
+  const fullBRead = new Promise<string>((resolve) => {
+    releaseFullB = resolve;
+  });
+  setLocalRasterFileReader((path) => {
+    if (path === pathA) return Promise.resolve("http://asset.localhost/a.tif");
+    if (path === pathB) return fullBRead;
+    return Promise.resolve(null);
+  });
+
+  // Start the full restore (which begins async `ensureRasterControl` setup)
+  // AND immediately launch a targeted `onlyPaths` restore for A during that
+  // setup window before B can be read or mounted.
+  restoreRasterLayers(harness.app);
+  restoreRasterLayers(harness.app, { onlyPaths: new Set([pathA]) });
+
+  await waitFor(() => assert.ok(harness.control?.getRaster(layerA.id)));
+  // Let the targeted restore's zero-delay sync run while the full restore is
+  // still awaiting B.
+  await nextTask();
+  await nextTask();
+  assert.deepEqual(
+    useAppStore.getState().layers.map(({ id }) => id),
+    [layerA.id, layerB.id],
+    "targeted restore must not prune unmounted raster B while full restore is in progress",
+  );
+
+  releaseFullB("http://asset.localhost/b.tif");
+  await waitFor(() => assert.ok(harness.control?.getRaster(layerB.id)));
+  await nextTask();
+  assert.deepEqual(
+    useAppStore.getState().layers.map(({ id }) => id),
+    [layerA.id, layerB.id],
+  );
+});

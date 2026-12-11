@@ -50,6 +50,20 @@ export function ensurePMTilesProtocol(url: string): void {
 }
 
 /**
+ * Replaces a cached remote `PMTiles` instance with a fresh one so a source
+ * reload (for example after authorizing a previously denied local folder)
+ * re-fetches the archive header and directories instead of reusing stale state.
+ * In-memory / caller-owned archives registered via `registerPMTilesArchive` or
+ * `registerPMTilesSource` are left untouched.
+ */
+export function resetRemotePMTilesArchive(url: string): void {
+  const protocol = getSharedPMTilesProtocol();
+  const key = stripPMTilesProtocol(url);
+  if (getRegisteredPMTilesArchiveKeys().has(key)) return;
+  protocol.tiles.set(key, remotePMTilesArchive(key));
+}
+
+/**
  * Registers an in-memory PMTiles archive (e.g. an offline basemap extract)
  * under a synthetic key so store layers can reference it like any remote
  * archive. Returns the `pmtiles://<key>` URL to use as the layer's

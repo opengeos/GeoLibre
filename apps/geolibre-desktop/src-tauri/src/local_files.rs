@@ -418,7 +418,7 @@ struct ImportProjectCacheKey {
     len: u64,
 }
 
-type ImportProjectCacheEntry = (ImportProjectCacheKey, Result<Vec<String>, String>);
+type ImportProjectCacheEntry = (ImportProjectCacheKey, Vec<String>);
 
 static IMPORT_PROJECT_CANDIDATE_CACHE: std::sync::LazyLock<
     std::sync::Mutex<Vec<ImportProjectCacheEntry>>,
@@ -745,6 +745,12 @@ fn unwrap_arcgis_layer(value: &serde_json::Value) -> Option<&serde_json::Value> 
     None
 }
 
+/// Match `arcgis-project-import.ts:MAX_GROUP_DEPTH` (64 nested `CIMGroupLayer`
+/// ancestors). Each group increments `group_depth` once; a raster leaf directly
+/// inside 64 nested groups arrives at `group_depth == 64` and is accepted, while
+/// a 65th nested group is skipped.
+const MAX_ARCGIS_GROUP_DEPTH: usize = 64;
+
 /// Mirror `arcgis-project-import.ts:importLayer`: recurse ONLY into
 /// `CIMGroupLayer` children and read ONLY the direct `dataConnection` on
 /// `CIMRasterLayer` leaves (ignoring connections nested under non-raster layers).
@@ -753,11 +759,8 @@ fn collect_arcgis_layer_node(
     files: &std::collections::HashMap<String, serde_json::Value>,
     visited_paths: &mut std::collections::HashSet<String>,
     out: &mut Vec<String>,
-    depth: usize,
+    group_depth: usize,
 ) {
-    if depth > 32 {
-        return;
-    }
     let Some(obj) = layer.as_object() else {
         return;
     };
@@ -766,7 +769,10 @@ fn collect_arcgis_layer_node(
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
     if layer_type.contains("CIMGroupLayer") {
-        collect_reachable_aprx_layer_datasources(layer, files, visited_paths, out, depth + 1);
+        if group_depth >= MAX_ARCGIS_GROUP_DEPTH {
+            return;
+        }
+        collect_reachable_aprx_layer_datasources(layer, files, visited_paths, out, group_depth + 1);
         return;
     }
     if layer_type.contains("CIMRasterLayer") {
@@ -781,11 +787,8 @@ fn collect_reachable_aprx_layer_datasources(
     files: &std::collections::HashMap<String, serde_json::Value>,
     visited_paths: &mut std::collections::HashSet<String>,
     out: &mut Vec<String>,
-    depth: usize,
+    group_depth: usize,
 ) {
-    if depth > 32 {
-        return;
-    }
     let Some(obj) = container.as_object() else {
         return;
     };
@@ -796,20 +799,20 @@ fn collect_reachable_aprx_layer_datasources(
         .unwrap_or_default();
     if !inline_defs.is_empty() {
         for layer in inline_defs {
-            collect_arcgis_layer_node(layer, files, visited_paths, out, depth + 1);
+            collect_arcgis_layer_node(layer, files, visited_paths, out, group_depth);
         }
         return;
     }
     if let Some(refs) = obj.get("layers").and_then(serde_json::Value::as_array) {
         for reference in refs {
             if reference.is_object() {
-                collect_arcgis_layer_node(reference, files, visited_paths, out, depth + 1);
+                collect_arcgis_layer_node(reference, files, visited_paths, out, group_depth);
             } else if let Some(path) = normalize_cim_path(reference) {
                 if !visited_paths.insert(path.clone()) {
                     continue;
                 }
                 if let Some(target) = files.get(&path).and_then(unwrap_arcgis_layer) {
-                    collect_arcgis_layer_node(target, files, visited_paths, out, depth + 1);
+                    collect_arcgis_layer_node(target, files, visited_paths, out, group_depth);
                 }
             }
         }
@@ -886,11 +889,10 @@ fn extract_project_file_candidates_uncached(
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     if matches!(ext.as_str(), "qgs" | "mapx") {
-        let Ok(bytes) =
-            fs_util::read_file_bounded(canonical_project, MAX_IMPORT_PROJECT_INSPECT_BYTES)
-        else {
-            return Ok(Vec::new());
-        };
+        // Propagate read errors instead of collapsing them to an empty list so
+        // transient read failures are never cached as "no datasource candidates".
+        let bytes = fs_util::read_file_bounded(canonical_project, MAX_IMPORT_PROJECT_INSPECT_BYTES)
+            .map_err(|error| format!("Could not read project file: {error}"))?;
         let text = String::from_utf8_lossy(&bytes);
         return Ok(if ext == "qgs" {
             extract_qgis_datasource_values(&text)
@@ -904,9 +906,8 @@ fn extract_project_file_candidates_uncached(
     }
     if matches!(ext.as_str(), "qgz" | "aprx") {
         use std::io::Read;
-        let Ok(file) = fs::File::open(canonical_project) else {
-            return Ok(Vec::new());
-        };
+        let file = fs::File::open(canonical_project)
+            .map_err(|error| format!("Could not open project archive: {error}"))?;
         let Ok(mut archive) = zip::ZipArchive::new(file) else {
             return Ok(Vec::new());
         };
@@ -933,13 +934,10 @@ fn extract_project_file_candidates_uncached(
                     continue;
                 }
                 let mut buf = Vec::new();
-                if entry
+                entry
                     .take(MAX_IMPORT_PROJECT_INSPECT_BYTES)
                     .read_to_end(&mut buf)
-                    .is_err()
-                {
-                    break;
-                }
+                    .map_err(|error| format!("Could not read .qgs member from archive: {error}"))?;
                 let text = String::from_utf8_lossy(&buf);
                 return Ok(extract_qgis_datasource_values(&text));
             }
@@ -1005,10 +1003,12 @@ fn project_file_candidates_cached(canonical_project: &Path) -> Result<Vec<String
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((_, cached)) = guard.iter().find(|(k, _)| k == cache_key) {
-            return cached.clone();
+            return Ok(cached.clone());
         }
     }
-    let extracted = extract_project_file_candidates_uncached(canonical_project);
+    // Only cache successful parses (including empty candidate lists); never
+    // cache transient read/I/O failures under `(path, mtime, len)`.
+    let extracted = extract_project_file_candidates_uncached(canonical_project)?;
     if let Some(cache_key) = key {
         let mut guard = IMPORT_PROJECT_CANDIDATE_CACHE
             .lock()
@@ -1019,7 +1019,7 @@ fn project_file_candidates_cached(canonical_project: &Path) -> Result<Vec<String
         }
         guard.push((cache_key, extracted.clone()));
     }
-    extracted
+    Ok(extracted)
 }
 
 fn project_file_references_raster(
@@ -2375,5 +2375,167 @@ mod tests {
             &aprx_path.to_string_lossy(),
             |p| p == canonical_aprx
         ));
+    }
+
+    #[test]
+    fn aprx_nested_group_depth_boundary_matches_64_group_limit_and_breaks_cycles() {
+        use std::io::Write;
+        let dir = crate::test_support::ScratchDir::new("aprx-nested-group-depth");
+        let sub = dir.path().join("rasters");
+        std::fs::create_dir_all(&sub).unwrap();
+        let at_limit_tif = sub.join("at_64.tif");
+        let over_limit_tif = sub.join("at_65.tif");
+        std::fs::write(&at_limit_tif, b"II*\0").unwrap();
+        std::fs::write(&over_limit_tif, b"II*\0").unwrap();
+        let canonical_at_limit = std::fs::canonicalize(&at_limit_tif).unwrap();
+        let canonical_over_limit = std::fs::canonicalize(&over_limit_tif).unwrap();
+
+        let aprx_path = dir.path().join("nested_groups.aprx");
+        {
+            let file = std::fs::File::create(&aprx_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+
+            zip.start_file("GISProject.json", opts).unwrap();
+            zip.write_all(
+                br#"{"projectItems":[{"itemType":"Map","catalogPath":"Maps/Main.mapx"}]}"#,
+            )
+            .unwrap();
+
+            zip.start_file("Maps/Main.mapx", opts).unwrap();
+            zip.write_all(
+                br#"{
+                    "type": "CIMMap",
+                    "mapType": "Map",
+                    "layers": [
+                        "CIMPATH=Layers/group_0.json",
+                        "CIMPATH=Layers/cycle_a.json"
+                    ]
+                }"#,
+            )
+            .unwrap();
+
+            // Chain of 65 nested CIMGroupLayer files referencing each other via
+            // `layers` (not inline `layerDefinitions`) so every group enters
+            // `collect_arcgis_layer_node` with `group_depth` incrementing once.
+            // Group 63 (the 64th ancestor, depth 63 -> children at depth 64)
+            // contains `at_64.tif` (allowed) AND links to group 64 (the 65th
+            // group, depth 64 >= MAX_ARCGIS_GROUP_DEPTH, skipped) which holds
+            // `at_65.tif` (denied).
+            for i in 0..65usize {
+                let mut children = Vec::new();
+                if i < 64 {
+                    children.push(format!("CIMPATH=Layers/group_{}.json", i + 1));
+                }
+                if i == 63 {
+                    children.push("CIMPATH=Layers/leaf_64.json".to_string());
+                }
+                if i == 64 {
+                    children.push("CIMPATH=Layers/leaf_65.json".to_string());
+                }
+                zip.start_file(format!("Layers/group_{i}.json"), opts)
+                    .unwrap();
+                zip.write_all(
+                    serde_json::json!({
+                        "type": "CIMGroupLayer",
+                        "layers": children
+                    })
+                    .to_string()
+                    .as_bytes(),
+                )
+                .unwrap();
+            }
+
+            zip.start_file("Layers/leaf_64.json", opts).unwrap();
+            zip.write_all(
+                serde_json::json!({
+                    "type": "CIMRasterLayer",
+                    "dataConnection": {
+                        "workspaceConnectionString": format!("DATABASE={}", sub.display()),
+                        "dataset": "at_64.tif"
+                    }
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+
+            zip.start_file("Layers/leaf_65.json", opts).unwrap();
+            zip.write_all(
+                serde_json::json!({
+                    "type": "CIMRasterLayer",
+                    "dataConnection": {
+                        "workspaceConnectionString": format!("DATABASE={}", sub.display()),
+                        "dataset": "at_65.tif"
+                    }
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+
+            // Cycle between two groups must terminate without infinite recursion.
+            zip.start_file("Layers/cycle_a.json", opts).unwrap();
+            zip.write_all(br#"{"type":"CIMGroupLayer","layers":["CIMPATH=Layers/cycle_b.json"]}"#)
+                .unwrap();
+            zip.start_file("Layers/cycle_b.json", opts).unwrap();
+            zip.write_all(br#"{"type":"CIMGroupLayer","layers":["CIMPATH=Layers/cycle_a.json"]}"#)
+                .unwrap();
+
+            zip.finish().unwrap();
+        }
+
+        let canonical_aprx = std::fs::canonicalize(&aprx_path).unwrap();
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_at_limit,
+            &aprx_path.to_string_lossy(),
+            |p| p == canonical_aprx
+        ));
+        assert!(!super::raster_authorized_by_import_project(
+            &canonical_over_limit,
+            &aprx_path.to_string_lossy(),
+            |p| p == canonical_aprx
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transient_qgs_read_failure_is_not_cached_as_empty_candidates() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_support::ScratchDir::new("qgs-transient-read-cache");
+        let sub = dir.path().join("nested");
+        std::fs::create_dir_all(&sub).unwrap();
+        let raster_path = sub.join("dem.tif");
+        std::fs::write(&raster_path, b"II*\0").unwrap();
+        let canonical_raster = std::fs::canonicalize(&raster_path).unwrap();
+
+        let qgs_path = dir.path().join("project.qgs");
+        std::fs::write(
+            &qgs_path,
+            "<qgis><projectlayers><maplayer><datasource>./nested/dem.tif</datasource></maplayer></projectlayers></qgis>",
+        )
+        .unwrap();
+        let canonical_qgs = std::fs::canonicalize(&qgs_path).unwrap();
+
+        // Remove read permissions so metadata succeeds while `read_file_bounded`
+        // fails; `chmod` back restores readability without changing mtime/len.
+        std::fs::set_permissions(&qgs_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let failed = super::raster_authorized_by_import_project_checked(
+            &canonical_raster,
+            &qgs_path.to_string_lossy(),
+            |p| p == canonical_qgs,
+        );
+        std::fs::set_permissions(&qgs_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(
+            failed.is_err(),
+            "unreadable .qgs should propagate read error"
+        );
+        let recovered = super::raster_authorized_by_import_project_checked(
+            &canonical_raster,
+            &qgs_path.to_string_lossy(),
+            |p| p == canonical_qgs,
+        );
+        assert_eq!(recovered, Ok(true));
     }
 }

@@ -864,6 +864,23 @@ fn env_allowed_ambient_endpoints() -> HashSet<String> {
         .collect()
 }
 
+fn load_effective_ambient_allowlist_in_dir_checked(
+    app_data_dir: &Path,
+) -> Result<HashSet<String>, String> {
+    let mut allowed = env_allowed_ambient_endpoints();
+    let persisted = read_ambient_endpoint_allowlist_in_dir(app_data_dir)?;
+    allowed.extend(persisted);
+    Ok(allowed)
+}
+
+fn load_effective_ambient_allowlist_checked(app: &AppHandle) -> Result<HashSet<String>, String> {
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("Could not resolve app data directory: {error}"))?;
+    load_effective_ambient_allowlist_in_dir_checked(&app_data_dir)
+}
+
 fn load_effective_ambient_allowlist(app: &AppHandle) -> HashSet<String> {
     let mut allowed = env_allowed_ambient_endpoints();
     if let Ok(app_data_dir) = app.path().app_data_dir() {
@@ -2625,18 +2642,20 @@ pub async fn s3_set_ambient_custom_endpoint_allowed(
 
 /// List custom non-AWS endpoint origins currently opted into ambient AWS
 /// credentials (combining persisted settings and `GEOLIBRE_S3_ALLOW_AMBIENT_ENDPOINTS`).
+/// Propagates persisted allowlist read errors so Settings never treats a
+/// partial env-only list as proof that a saved origin is already revoked.
 #[tauri::command]
 pub async fn s3_list_ambient_custom_endpoints(app: AppHandle) -> Result<Vec<String>, String> {
     let app_for_allowlist = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut list: Vec<String> = load_effective_ambient_allowlist(&app_for_allowlist)
+        let mut list: Vec<String> = load_effective_ambient_allowlist_checked(&app_for_allowlist)?
             .into_iter()
             .collect();
         list.sort();
-        list
+        Ok(list)
     })
     .await
-    .map_err(|error| format!("Could not list ambient S3 endpoints: {error}"))
+    .map_err(|error| format!("Could not list ambient S3 endpoints: {error}"))?
 }
 
 // ---------------------------------------------------------------------------
@@ -4499,5 +4518,23 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.contains("cancelled"), "{err}");
+    }
+
+    #[test]
+    fn checked_ambient_allowlist_loader_propagates_persisted_read_errors() {
+        let dir = crate::test_support::ScratchDir::new("s3-ambient-list-checked");
+        // Missing allowlist file succeeds cleanly with an empty persisted set.
+        assert!(load_effective_ambient_allowlist_in_dir_checked(dir.path()).is_ok());
+
+        // Corrupt JSON must return Err instead of silently returning an incomplete list.
+        std::fs::write(dir.path().join(AMBIENT_ENDPOINTS_FILE), b"{not valid json").unwrap();
+        let corrupt_err = load_effective_ambient_allowlist_in_dir_checked(dir.path()).unwrap_err();
+        assert!(corrupt_err.contains("parse"), "{corrupt_err}");
+
+        // I/O read failure (directory in place of file) must also return Err.
+        let io_dir = crate::test_support::ScratchDir::new("s3-ambient-list-io-err");
+        std::fs::create_dir(io_dir.path().join(AMBIENT_ENDPOINTS_FILE)).unwrap();
+        let io_err = load_effective_ambient_allowlist_in_dir_checked(io_dir.path()).unwrap_err();
+        assert!(io_err.contains("read"), "{io_err}");
     }
 }

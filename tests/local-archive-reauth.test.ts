@@ -12,11 +12,16 @@ import {
   unmarkRasterLayersRestorePending,
 } from "../packages/plugins/src/plugins/raster-layer-sync";
 import {
+  dismissLocalArchiveReauthPrompt,
   extractLocalPathFromReference,
   extractProjectLocalPaths,
   findUnauthorizedProjectLocalPaths,
   isScopeReauthCancelledError,
+  reauthorizeLocalPaths,
 } from "../apps/geolibre-desktop/src/lib/local-archive-reauth";
+import { useNotificationStore } from "../apps/geolibre-desktop/src/lib/notify";
+import { ensurePMTilesExternalLayer } from "../packages/map/src/layer-sync-external-tiles";
+import type * as maplibregl from "maplibre-gl";
 import { selectLocalFileLayersToReload } from "../apps/geolibre-desktop/src/lib/restore-local-layers";
 
 function makeLayer(id: string, patch: Partial<GeoLibreLayer>): GeoLibreLayer {
@@ -361,5 +366,146 @@ describe("local-archive-reauth", () => {
       false,
     );
     assert.equal(isLocalScopeDeniedError(new Error("ENOENT: file not found")), false);
+  });
+
+  it("retains retry action for paths denied while a picker is open", async () => {
+    const prevTauri = (globalThis as Record<string, unknown>).__TAURI_INTERNALS__;
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+    const prevNotifications = useNotificationStore.getState().notifications;
+    try {
+      const fakeWindow = { __TAURI_INTERNALS__: {} };
+      Object.assign(globalThis, { window: fakeWindow, __TAURI_INTERNALS__: {} });
+      useNotificationStore.setState({ notifications: [] });
+
+      const pathA = "/folderA/demA.tif";
+      const pathB = "/folderB/demB.tif";
+      const pending = new Set<string>([pathA]);
+      const authorizedCalls: string[][] = [];
+
+      const ok = await reauthorizeLocalPaths(
+        [pathA],
+        (authorized) => {
+          authorizedCalls.push(authorized);
+          for (const p of authorized) pending.delete(p);
+        },
+        {
+          getPendingPaths: () => [...pending],
+          invokeFn: async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+            if (cmd === "pick_and_authorize_folder") {
+              // Simulate a runtime scope denial for TIFF B arriving while the
+              // picker for TIFF A is still open.
+              pending.add(pathB);
+              return { path: "/folderA", cancelled: false } as T;
+            }
+            if (cmd === "allow_raster_asset") {
+              if (args?.path === pathB) {
+                throw new Error(
+                  `Refusing to expose "${pathB}": target path is outside the authorized filesystem scope.`,
+                );
+              }
+              return undefined as T;
+            }
+            if (cmd === "check_local_paths_authorized") {
+              const requested = (args?.paths as string[]) ?? [];
+              return requested.filter((p) => p === pathB) as T;
+            }
+            throw new Error(`Unexpected command ${cmd}`);
+          },
+        },
+      );
+
+      assert.equal(ok, true);
+      assert.deepEqual(authorizedCalls, [[pathA]]);
+      assert.deepEqual([...pending], [pathB]);
+
+      const active = useNotificationStore.getState().notifications;
+      const reauthToast = active.find((n) => n.dedupeKey === "local-archive-reauth");
+      assert.ok(reauthToast, "expected retry toast to remain for still-pending TIFF B");
+      assert.ok(reauthToast.action, "expected actionable Authorize button on retry toast");
+      assert.ok(
+        reauthToast.description?.includes("demB.tif"),
+        `expected retry toast to reference demB.tif, got ${reauthToast.description}`,
+      );
+      assert.equal(
+        active.some((n) => n.dedupeKey === "local-archive-reauth-done"),
+        false,
+        "should not emit Done notice while TIFF B is still pending",
+      );
+    } finally {
+      dismissLocalArchiveReauthPrompt();
+      useNotificationStore.setState({ notifications: prevNotifications });
+      if (prevTauri === undefined) {
+        delete (globalThis as Record<string, unknown>).__TAURI_INTERNALS__;
+      } else {
+        (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = prevTauri;
+      }
+      if (prevWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = prevWindow;
+      }
+    }
+  });
+
+  it("reloads an existing external PMTiles source once per sourceReloadRevision increment", () => {
+    const sources = new Map<
+      string,
+      { url: string; setUrlCalls: string[]; setUrl(url: string): void }
+    >();
+    let repaints = 0;
+    const fakeMap = {
+      getSource: (id: string) => sources.get(id),
+      addSource: (id: string, spec: { url: string }) => {
+        const entry = {
+          url: spec.url,
+          setUrlCalls: [] as string[],
+          setUrl(nextUrl: string) {
+            entry.url = nextUrl;
+            entry.setUrlCalls.push(nextUrl);
+          },
+        };
+        sources.set(id, entry);
+      },
+      getLayer: () => undefined,
+      addLayer: () => {},
+      triggerRepaint: () => {
+        repaints += 1;
+      },
+    } as unknown as maplibregl.Map;
+
+    const baseLayer = makeLayer("local-pmtiles-1", {
+      type: "pmtiles",
+      style: {} as GeoLibreLayer["style"],
+      source: { type: "vector", url: "local-pmtiles://localhost/tile?path=%2Fdata%2Fa.pmtiles" },
+      metadata: {
+        sourceKind: "pmtiles-url",
+        externalNativeLayer: true,
+        sourceId: "pmtiles-src-1",
+        tileType: "raster",
+      },
+    });
+
+    ensurePMTilesExternalLayer(fakeMap, baseLayer, ["pmtiles-layer-1"]);
+    const source = sources.get("pmtiles-src-1");
+    assert.ok(source, "initial sync should add PMTiles source");
+    assert.equal(source.setUrlCalls.length, 0);
+    assert.equal(repaints, 0);
+
+    // Bumping sourceReloadRevision reloads the existing source once.
+    const rev1 = { ...baseLayer, metadata: { ...baseLayer.metadata, sourceReloadRevision: 1 } };
+    ensurePMTilesExternalLayer(fakeMap, rev1, ["pmtiles-layer-1"]);
+    assert.equal(source.setUrlCalls.length, 1);
+    assert.equal(repaints, 1);
+
+    // Repeating sync with the same revision is a no-op.
+    ensurePMTilesExternalLayer(fakeMap, rev1, ["pmtiles-layer-1"]);
+    assert.equal(source.setUrlCalls.length, 1);
+    assert.equal(repaints, 1);
+
+    // A subsequent revision bump reloads once more.
+    const rev2 = { ...baseLayer, metadata: { ...baseLayer.metadata, sourceReloadRevision: 2 } };
+    ensurePMTilesExternalLayer(fakeMap, rev2, ["pmtiles-layer-1"]);
+    assert.equal(source.setUrlCalls.length, 2);
+    assert.equal(repaints, 2);
   });
 });

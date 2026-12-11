@@ -11,7 +11,7 @@ import {
   pmtilesVectorLayerId,
 } from "./pmtiles-layer";
 import type * as maplibregl from "maplibre-gl";
-import { ensurePMTilesProtocol } from "./pmtiles-archive";
+import { ensurePMTilesProtocol, resetRemotePMTilesArchive } from "./pmtiles-archive";
 import { ensureGeneratedImageHandler } from "./generated-images";
 import { prepareLineDecoration } from "./line-decorations";
 import { circlePaint, fillPaint, linePaint, rasterPaint } from "./style-mapper";
@@ -27,6 +27,7 @@ import {
   ensureLayer,
   removeIfExists,
   getExternalSourceIds,
+  consumeSourceReloadRevision,
 } from "./layer-sync-common";
 
 export function isPMTilesExternalLayer(layer: GeoLibreLayer): boolean {
@@ -49,7 +50,11 @@ export function ensurePMTilesExternalLayer(
 
   ensurePMTilesProtocol(rawUrl);
 
-  if (!map.getSource(sourceId)) {
+  const existingSource = map.getSource(sourceId);
+  if (!existingSource) {
+    // Record any pre-existing reload revision on initial mount so the newly
+    // created source is not immediately reloaded on the next sync pass.
+    consumeSourceReloadRevision(map, layer);
     const tileUrl = normalizePMTilesUrl(rawUrl);
     if (getPMTilesTileType(layer) === "raster") {
       map.addSource(sourceId, {
@@ -66,6 +71,14 @@ export function ensurePMTilesExternalLayer(
         ...(encoding === "mlt" ? { encoding } : {}),
       });
     }
+  } else if (consumeSourceReloadRevision(map, layer)) {
+    resetRemotePMTilesArchive(rawUrl);
+    const tileUrl = normalizePMTilesUrl(rawUrl);
+    const tileSource = existingSource as { setUrl?: (url: string) => void };
+    if (typeof tileSource.setUrl === "function") {
+      tileSource.setUrl(tileUrl);
+    }
+    map.triggerRepaint();
   }
 
   if (getPMTilesTileType(layer) === "raster") {

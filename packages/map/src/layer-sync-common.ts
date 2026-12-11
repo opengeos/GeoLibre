@@ -571,3 +571,25 @@ export function getExternalSourceIds(layer?: GeoLibreLayer): string[] {
 
   return typeof layer?.metadata.sourceId === "string" ? [layer.metadata.sourceId] : [];
 }
+
+// Tracks per-map `metadata.sourceReloadRevision` counters already applied to
+// an existing MapLibre tile source so a store-driven reload request (such as
+// after desktop local-archive folder re-authorization) re-requests tiles once
+// through `MapController.syncLayers` instead of mutating MapLibre from UI hooks.
+const appliedSourceReloadRevision = new WeakMap<maplibregl.Map, Map<string, number>>();
+
+export function consumeSourceReloadRevision(map: maplibregl.Map, layer: GeoLibreLayer): boolean {
+  const rev =
+    typeof layer.metadata.sourceReloadRevision === "number"
+      ? layer.metadata.sourceReloadRevision
+      : 0;
+  if (rev <= 0) return false;
+  let perMap = appliedSourceReloadRevision.get(map);
+  if (!perMap) {
+    perMap = new Map();
+    appliedSourceReloadRevision.set(map, perMap);
+  }
+  if ((perMap.get(layer.id) ?? 0) >= rev) return false;
+  perMap.set(layer.id, rev);
+  return true;
+}

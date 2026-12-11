@@ -302,6 +302,20 @@ export function usePluginStateRestore({
       // TIFFs rejected on read) merge into earlier unresolved paths rather than
       // replacing the active prompt and stranding them.
       const pendingReauthPaths = new Set<string>();
+      const getPendingReauthPaths = (): string[] => {
+        const activeLocalPaths = new Set(extractProjectLocalPaths(useAppStore.getState().layers));
+        for (const existing of [...pendingReauthPaths]) {
+          if (!activeLocalPaths.has(existing)) pendingReauthPaths.delete(existing);
+        }
+        return [...pendingReauthPaths];
+      };
+      const reauthOptions = {
+        isCancelled: () => !current,
+        getPendingPaths: getPendingReauthPaths,
+        onRestartPending: (restartPaths: string[]) => {
+          for (const path of restartPaths) pendingReauthPaths.delete(path);
+        },
+      };
       const handleRuntimeScopeDenied = (deniedPaths: string[]) => {
         if (!current || deniedPaths.length === 0) return;
         const activeLocalPaths = new Set(extractProjectLocalPaths(useAppStore.getState().layers));
@@ -312,9 +326,11 @@ export function usePluginStateRestore({
           if (activeLocalPaths.has(path)) pendingReauthPaths.add(path);
         }
         if (pendingReauthPaths.size > 0) {
-          promptReauthorizeLocalPaths([...pendingReauthPaths], handleAuthorizedPaths, {
-            isCancelled: () => !current,
-          });
+          promptReauthorizeLocalPaths(
+            [...pendingReauthPaths],
+            handleAuthorizedPaths,
+            reauthOptions,
+          );
         }
       };
       const handleAuthorizedPaths = (authorizedPaths: string[]) => {
@@ -375,9 +391,7 @@ export function usePluginStateRestore({
         restoreLocalAndRasters(undefined, isTauri() ? handleRuntimeScopeDenied : undefined);
         return;
       }
-      void checkAndPromptLocalArchiveReauth(layers, handleAuthorizedPaths, {
-        isCancelled: () => !current,
-      })
+      void checkAndPromptLocalArchiveReauth(layers, handleAuthorizedPaths, reauthOptions)
         .then((unauthorized) => {
           for (const path of unauthorized) pendingReauthPaths.add(path);
           const skipPaths = unauthorized.length > 0 ? new Set(unauthorized) : undefined;
@@ -389,9 +403,7 @@ export function usePluginStateRestore({
           // Keep unchecked local rasters deferred and offer a retry-check
           // prompt while continuing to restore remote rasters normally.
           restoreLocalAndRasters(new Set(projectLocalPaths), handleRuntimeScopeDenied);
-          promptRetryLocalArchiveScopeCheck(layers, handleAuthorizedPaths, {
-            isCancelled: () => !current,
-          });
+          promptRetryLocalArchiveScopeCheck(layers, handleAuthorizedPaths, reauthOptions);
         });
     };
     if (!engine.capabilities.nativeMapInstance) {

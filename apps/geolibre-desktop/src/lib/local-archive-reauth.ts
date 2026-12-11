@@ -22,6 +22,17 @@ export interface LocalArchiveReauthOptions {
   isCancelled?: () => boolean;
   /** Optional invoke override for unit tests. */
   invokeFn?: LocalPathsInvokeFn;
+  /**
+   * Returns the latest project-scoped pending unauthorized paths so paths
+   * denied while a folder picker or verification IPC is in flight are retained
+   * in the next retry prompt.
+   */
+  getPendingPaths?: () => readonly string[];
+  /**
+   * Notifies the caller when one or more pending paths were unrevoked and now
+   * only require an app restart (no further folder picking in this session).
+   */
+  onRestartPending?: (paths: string[]) => void;
 }
 
 /** Tracks the currently visible re-authorization toast so project switches can dismiss it. */
@@ -255,17 +266,36 @@ interface VerifyAuthorizedState {
   restartRequiredDir?: string;
 }
 
+function mergeCurrentPendingPaths(
+  fallbackPaths: readonly string[],
+  options?: LocalArchiveReauthOptions,
+  exclude?: ReadonlySet<string>,
+): string[] {
+  const merged = new Set<string>();
+  const livePending = options?.getPendingPaths?.();
+  if (livePending) {
+    for (const p of livePending) {
+      if (!exclude?.has(p)) merged.add(p);
+    }
+  }
+  for (const p of fallbackPaths) {
+    if (!exclude?.has(p)) merged.add(p);
+  }
+  return [...merged];
+}
+
 async function verifyAuthorizedLocalPaths(
   unauthorizedPaths: readonly string[],
   state: VerifyAuthorizedState,
   onAuthorized?: (authorizedPaths: string[]) => void,
   options?: LocalArchiveReauthOptions,
 ): Promise<boolean> {
-  if (!isTauri() || unauthorizedPaths.length === 0 || options?.isCancelled?.()) return false;
+  const pathsToCheck = mergeCurrentPendingPaths(unauthorizedPaths, options);
+  if (!isTauri() || pathsToCheck.length === 0 || options?.isCancelled?.()) return false;
   const invokeFn = options?.invokeFn ?? invoke;
 
   const failedGeoTiffs = new Set<string>();
-  for (const path of unauthorizedPaths) {
+  for (const path of pathsToCheck) {
     if (isGeoTiffPath(path)) {
       try {
         await invokeFn<void>("allow_raster_asset", { path, importProjectPath: null });
@@ -279,11 +309,12 @@ async function verifyAuthorizedLocalPaths(
   let scopeRemaining: string[];
   try {
     scopeRemaining = await invokeFn<string[]>("check_local_paths_authorized", {
-      paths: [...unauthorizedPaths],
+      paths: [...pathsToCheck],
     });
   } catch (error) {
     console.warn("[GeoLibre] Could not verify local archive scope authorization", error);
     if (options?.isCancelled?.()) return false;
+    const retryPaths = mergeCurrentPendingPaths(pathsToCheck, options);
     // Do not misreport a rejected verification IPC as a folder mismatch; keep
     // paths pending and let the user retry verification without re-picking.
     activeReauthToastId = notify.warning(
@@ -295,7 +326,7 @@ async function verifyAuthorizedLocalPaths(
         action: {
           label: i18next.t("notifications.localArchiveReauthRetryCheck"),
           onClick: () => {
-            void verifyAuthorizedLocalPaths(unauthorizedPaths, state, onAuthorized, options).catch(
+            void verifyAuthorizedLocalPaths(retryPaths, state, onAuthorized, options).catch(
               () => {},
             );
           },
@@ -310,8 +341,9 @@ async function verifyAuthorizedLocalPaths(
   for (const failed of failedGeoTiffs) {
     remainingSet.add(failed);
   }
-  const remaining = unauthorizedPaths.filter((path) => remainingSet.has(path));
-  const newlyAuthorized = unauthorizedPaths.filter((path) => !remainingSet.has(path));
+  const remaining = pathsToCheck.filter((path) => remainingSet.has(path));
+  const newlyAuthorized = pathsToCheck.filter((path) => !remainingSet.has(path));
+  const newlyAuthorizedSet = new Set(newlyAuthorized);
   const restartPending = state.restartRequiredDir
     ? remaining.filter((path) => isPathWithinDirectory(path, state.restartRequiredDir!))
     : [];
@@ -323,6 +355,14 @@ async function verifyAuthorizedLocalPaths(
     if (newlyAuthorized.length > 0) {
       onAuthorized?.(newlyAuthorized);
     }
+    if (restartPending.length > 0) {
+      options?.onRestartPending?.(restartPending);
+    }
+    // Re-read project-scoped pending paths AFTER `onAuthorized` updates them
+    // so any path denied while the picker or verification IPC was in flight
+    // retains its retry action instead of being dropped.
+    const resolvedSet = new Set<string>([...newlyAuthorizedSet, ...restartPendingSet]);
+    const effectiveRemaining = mergeCurrentPendingPaths(otherRemaining, options, resolvedSet);
     if (restartPending.length > 0) {
       notify.info(
         i18next.t("notifications.localArchiveReauthRestartRequired", {
@@ -336,22 +376,23 @@ async function verifyAuthorizedLocalPaths(
       notify.warning(i18next.t("notifications.localArchiveReauthSessionOnly"), {
         dedupeKey: "local-archive-reauth-session-only",
       });
-    } else if (otherRemaining.length === 0) {
+    } else if (effectiveRemaining.length === 0) {
       notify.success(i18next.t("notifications.localArchiveReauthDone"), {
         dedupeKey: "local-archive-reauth-done",
       });
     }
-    if (otherRemaining.length > 0) {
-      promptReauthorizeLocalPaths(otherRemaining, onAuthorized, options);
+    if (effectiveRemaining.length > 0) {
+      promptReauthorizeLocalPaths(effectiveRemaining, onAuthorized, options);
     }
     return newlyAuthorized.length > 0;
   }
 
+  const mismatchPaths = mergeCurrentPendingPaths(pathsToCheck, options);
   // Keep the retry button directly on the mismatch notice so the user can pick
   // a different folder after NotificationRegion dismissed the prior toast.
   activeReauthToastId = notify.warning(i18next.t("notifications.localArchiveReauthMismatch"), {
     description: i18next.t("notifications.localArchiveReauthMismatchHint", {
-      file: baseNameOf(unauthorizedPaths[0]),
+      file: baseNameOf(mismatchPaths[0]),
     }),
     durationMs: null,
     pinned: true,
@@ -359,7 +400,7 @@ async function verifyAuthorizedLocalPaths(
     action: {
       label: i18next.t("notifications.localArchiveReauthAction"),
       onClick: () => {
-        void reauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options).catch(() => {});
+        void reauthorizeLocalPaths(mismatchPaths, onAuthorized, options).catch(() => {});
       },
     },
   });
@@ -399,6 +440,7 @@ export async function reauthorizeLocalPaths(
     });
     if (options?.isCancelled?.()) return false;
     if (res.blockedByRevokedAncestor) {
+      const retryPaths = mergeCurrentPendingPaths(unauthorizedPaths, options);
       activeReauthToastId = notify.warning(
         i18next.t("notifications.localArchiveReauthBlockedByParent", {
           parent: res.blockedByRevokedAncestor,
@@ -410,7 +452,7 @@ export async function reauthorizeLocalPaths(
           action: {
             label: i18next.t("notifications.localArchiveReauthAction"),
             onClick: () => {
-              void reauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options).catch(() => {});
+              void reauthorizeLocalPaths(retryPaths, onAuthorized, options).catch(() => {});
             },
           },
         },
@@ -418,7 +460,11 @@ export async function reauthorizeLocalPaths(
       return false;
     }
     if (res.cancelled || !res.path) {
-      promptReauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options);
+      promptReauthorizeLocalPaths(
+        mergeCurrentPendingPaths(unauthorizedPaths, options),
+        onAuthorized,
+        options,
+      );
       return false;
     }
     pickedDir = res.path;
@@ -429,7 +475,11 @@ export async function reauthorizeLocalPaths(
   } catch (error) {
     if (isScopeReauthCancelledError(error)) {
       if (!options?.isCancelled?.()) {
-        promptReauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options);
+        promptReauthorizeLocalPaths(
+          mergeCurrentPendingPaths(unauthorizedPaths, options),
+          onAuthorized,
+          options,
+        );
       }
       return false;
     }
@@ -438,6 +488,7 @@ export async function reauthorizeLocalPaths(
       error,
     );
     if (options?.isCancelled?.()) return false;
+    const retryPaths = mergeCurrentPendingPaths(unauthorizedPaths, options);
     const errorDesc =
       typeof error === "string" && error.trim()
         ? error.trim()
@@ -454,7 +505,7 @@ export async function reauthorizeLocalPaths(
         action: {
           label: i18next.t("notifications.localArchiveReauthAction"),
           onClick: () => {
-            void reauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options).catch(() => {});
+            void reauthorizeLocalPaths(retryPaths, onAuthorized, options).catch(() => {});
           },
         },
       },

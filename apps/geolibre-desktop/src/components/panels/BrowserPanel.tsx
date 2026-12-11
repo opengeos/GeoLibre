@@ -719,9 +719,9 @@ export function BrowserPanel({
   // The Files section's ＋ picks a folder to pin (native directory dialog); the
   // pinned-folders change event refreshes the tree via useBrowserTree.
   const addFolder = async () => {
-    setError(null);
-    try {
-      await enqueueBrowserFolderOp(async () => {
+    await enqueueBrowserFolderOp(async () => {
+      setError(null);
+      try {
         let picked: string | null = null;
         let restartRequired = false;
         let sessionOnly = false;
@@ -780,15 +780,15 @@ export function BrowserPanel({
             );
           }
         }
-      });
-    } catch (err) {
-      if (isScopeReauthCancelledError(err)) {
-        return;
+      } catch (err) {
+        if (isScopeReauthCancelledError(err)) {
+          return;
+        }
+        console.error("Failed to add folder", err);
+        const detail = extractInvokeErrorText(err);
+        setError(detail || t("browser.addFolderFailed"));
       }
-      console.error("Failed to add folder", err);
-      const detail = extractInvokeErrorText(err);
-      setError(detail || t("browser.addFolderFailed"));
-    }
+    });
   };
 
   // A pinned root folder's (×) unpins it from the Files section, resets cached
@@ -799,8 +799,8 @@ export function BrowserPanel({
   // would break re-pinning in the same session), so persisted-scope revocation
   // takes effect on subsequent launches while removing the pin immediately.
   const removeFolder = async (path: string) => {
-    setError(null);
     await enqueueBrowserFolderOp(async () => {
+      setError(null);
       let snapshotCleanupError: string | undefined;
       if (isTauri()) {
         try {
