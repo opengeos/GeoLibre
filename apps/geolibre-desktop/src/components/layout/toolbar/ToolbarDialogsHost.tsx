@@ -104,7 +104,11 @@ export function ToolbarDialogsHost({
           onSaveCurrentProject={projectFiles.handleSave}
           onProjectCreated={onProjectCreated}
           onOpenExample={(url, signal) =>
-            projectFiles.openProjectFromShareUrl(url, { asCopy: true, signal })
+            projectFiles.openProjectFromShareUrl(url, {
+              asCopy: true,
+              signal,
+              skipUnsavedPrompt: true,
+            })
           }
         />
       </MountWhenOpened>

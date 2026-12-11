@@ -563,6 +563,20 @@ export {
   isTiff,
 } from "./wasm-client";
 export {
+  MAX_WASM_RASTER_INPUT_BYTES,
+  MAX_WASM_BINARY_INPUT_BYTES,
+  MAX_WASM_RASTER_SAMPLES,
+  WasmInputTooLargeError,
+  inspectTiffDimensions,
+  readBoundedResponseBytes,
+  validateWasmBinaryInput,
+  wasmByteLimitError,
+  wasmByteLimitForKind,
+  wasmSampleLimitError,
+  type TiffDimensions,
+  type WasmBinaryInputKind,
+} from "./wasm-input-limits";
+export {
   initCogWasm,
   readGeoTiffInfo,
   isTiledGeoTiff,
