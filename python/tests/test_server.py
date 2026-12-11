@@ -552,6 +552,83 @@ def test_add_cog_retains_token_before_project_observer_fires(served, tmp_path, m
     assert token not in _server._local_files
 
 
+def test_token_ownership_handles_raising_and_mutating_observers(served, tmp_path, monkeypatch):
+    import geolibre.geolibre as gmod
+    from geolibre import Map
+
+    monkeypatch.setattr(gmod, "serve_app", lambda *_a, **_k: _server._base_url)
+    monkeypatch.setattr(gmod, "app_port", lambda: _server._port or 0)
+
+    raster = tmp_path / "observer_commit.tif"
+    raster.write_bytes(b"tiff-bytes")
+
+    m = Map()
+    monkeypatch.setattr(m, "_running_on_colab", lambda: False)
+
+    fail_next = [True]
+
+    def _raising_observer(_change):
+        if fail_next[0]:
+            fail_next[0] = False
+            raise RuntimeError("observer boom")
+
+    m.observe(_raising_observer, names=["project"])
+
+    # 1. Observer raises after add_cog commits: layer stays in project and keeps its token.
+    with pytest.raises(RuntimeError, match="observer boom"):
+        m.add_cog(raster, name="KeepOnError")
+    assert len(m.project["layers"]) == 1
+    layer_1_id = m.project["layers"][0]["id"]
+    token = _server.extract_server_token(m.project["layers"][0]["source"]["url"])[1]
+    assert token in _server._local_files
+    assert layer_1_id in m._layer_tokens
+
+    # 2. Observer raises after duplicate_layer commits: duplicate keeps its token.
+    fail_next[0] = True
+    with pytest.raises(RuntimeError, match="observer boom"):
+        m.duplicate_layer(layer_1_id, name="DupKeep")
+    assert len(m.project["layers"]) == 2
+    layer_2_id = m.project["layers"][1]["id"]
+    assert layer_2_id in m._layer_tokens
+
+    # 3. Observer raises after remove_layer commits: removed layer releases its token.
+    fail_next[0] = True
+    with pytest.raises(RuntimeError, match="observer boom"):
+        m.remove_layer(layer_2_id)
+    assert len(m.project["layers"]) == 1
+    assert layer_2_id not in m._layer_tokens
+    assert token in _server._local_files
+
+    # 4. Observer adds a new COG sharing the same token during clear_layers:
+    #    outgoing layer_1_id is released while the observer's new COG stays registered.
+    m.unobserve(_raising_observer, names=["project"])
+    readded_ids: list[str] = []
+
+    def _readd_on_empty(change):
+        new_proj = change.get("new") or {}
+        if not new_proj.get("layers") and not readded_ids:
+            readded_ids.append(m.add_cog(raster, name="ReaddedByObserver"))
+
+    m.observe(_readd_on_empty, names=["project"])
+    m.clear_layers()
+    assert len(readded_ids) == 1
+    assert len(m.project["layers"]) == 1
+    assert m.project["layers"][0]["id"] == readded_ids[0]
+    assert layer_1_id not in m._layer_tokens
+    assert readded_ids[0] in m._layer_tokens
+    assert token in _server._local_files
+
+    # 5. Observer raises after clear_layers commits: outgoing token is released.
+    m.unobserve(_readd_on_empty, names=["project"])
+    fail_next[0] = True
+    m.observe(_raising_observer, names=["project"])
+    with pytest.raises(RuntimeError, match="observer boom"):
+        m.clear_layers()
+    assert m.project["layers"] == []
+    assert token not in _server._local_files
+    m.close()
+
+
 def test_tile_handler_closes_pooled_reader_on_non_oob_error(served, tmp_path, monkeypatch):
     import sys
     import types

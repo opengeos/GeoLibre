@@ -1377,10 +1377,40 @@ class TestCliDagExecution:
         # Model default (80) beats project appParameters (95) -> 2 features
         model_report = run_workflow(proj_path)
         assert model_report.output_feature_count == 2
+        assert model_report.applied_parameters["min_score"] == 80
+        assert model_report.model_parameters["graph-precedence"]["min_score"] == 80
 
         # CLI override (30) beats both model default and project default -> 3 features
         cli_report = run_workflow(proj_path, params={"min_score": 30})
         assert cli_report.output_feature_count == 3
+        assert cli_report.applied_parameters["min_score"] == 30
+        assert cli_report.model_parameters["graph-precedence"]["min_score"] == 30
+
+        # Multi-model project records distinct per-model overrides without collapsing them
+        proj_data["processingModels"].append(
+            {
+                "id": "linear-override",
+                "name": "Linear Override",
+                "parameters": [{"id": "min_score", "defaultValue": 50}],
+                "steps": [
+                    {
+                        "id": "s1",
+                        "toolId": "filter",
+                        "parameters": {
+                            "layer": "base-layer",
+                            "field": "score",
+                            "operator": ">=",
+                            "value": "$param:min_score",
+                        },
+                    }
+                ],
+            }
+        )
+        proj_path.write_text(json.dumps(proj_data), encoding="utf-8")
+        multi_report = run_workflow(proj_path)
+        assert multi_report.applied_parameters["min_score"] == 95
+        assert multi_report.model_parameters["graph-precedence"]["min_score"] == 80
+        assert multi_report.model_parameters["linear-override"]["min_score"] == 50
 
     def test_unary_tool_rejects_multiple_distinct_to_ports(self, tmp_path: Path) -> None:
         proj_data = _sample_project()
@@ -1672,6 +1702,12 @@ class TestCliDagExecution:
 
         # CLI --input flag overrides an input node cleanly
         assert main(["run", str(override_path), "--input", "src=base-layer"]) == 0
+
+        # Unknown --input override key (typo or non-input node id) raises clearly
+        with pytest.raises(ValueError, match="Unknown graph input override"):
+            run_workflow(override_path, inputs={"src": "base-layer", "raw-dta": "base-layer"})
+        with pytest.raises(ValueError, match="Unknown graph input override"):
+            run_workflow(override_path, inputs={"src": "base-layer", "cent": "base-layer"})
 
         # Explicit graph missing 'nodes' (with no usable linear steps) fails validation
         bad_graph_model = tmp_path / "graph_missing_nodes.json"

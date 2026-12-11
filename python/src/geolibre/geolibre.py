@@ -500,6 +500,32 @@ class Map(
         for kind, token in tokens:
             release_token(kind, token, owner)
 
+    def _has_committed_layer(self, layer_id: str) -> bool:
+        """Return True if ``layer_id`` is currently present in ``self.project``."""
+        return any(
+            isinstance(lyr, dict) and lyr.get("id") == layer_id
+            for lyr in self.project.get("layers", [])
+        )
+
+    def _release_captured_layer_tokens(self, captured: dict[str, set[tuple[str, str]]]) -> None:
+        """Release only captured layer-token pairs whose layers are no longer committed."""
+        current_ids = {
+            lyr.get("id")
+            for lyr in self.project.get("layers", [])
+            if isinstance(lyr, dict) and isinstance(lyr.get("id"), str)
+        }
+        for layer_id, tokens in captured.items():
+            if layer_id in current_ids:
+                continue
+            owner = f"{self._token_owner_prefix}:{layer_id}"
+            for kind, token in tokens:
+                release_token(kind, token, owner)
+            remaining = self._layer_tokens.get(layer_id)
+            if remaining is not None:
+                remaining.difference_update(tokens)
+                if not remaining:
+                    self._layer_tokens.pop(layer_id, None)
+
     def _release_all_layer_tokens(self) -> None:
         """Release all server tokens currently owned by layers on this map."""
         _release_map_tokens(self._layer_tokens, self._token_owner_prefix)
@@ -549,7 +575,7 @@ class Map(
             self._update_project(lambda p: p["layers"].append(layer))
         except Exception:
             layer_id = layer.get("id")
-            if isinstance(layer_id, str) and layer_id:
+            if isinstance(layer_id, str) and layer_id and not self._has_committed_layer(layer_id):
                 self._release_layer_tokens(layer_id)
             raise
         return layer["id"]

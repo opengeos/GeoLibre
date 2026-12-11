@@ -1891,3 +1891,42 @@ def test_mcp_vrt_root_detection_shapefile_companions_and_bounded_crs(
     assert "Point" in inspected_geom["geometryTypes"]
     assert all(len(gt) <= 64 for gt in inspected_geom["geometryTypes"])
     assert inspected_geom["truncatedGeometryTypes"] is True
+
+    # 6. convert_dataset refuses in-place overwrite (dst == src) and existing .shp companions
+    #    when overwrite=False.
+    assert (
+        "in place"
+        in call_error(
+            server,
+            "convert_dataset",
+            input_path="note.geojson",
+            output_path="note.geojson",
+            overwrite=True,
+        ).lower()
+    )
+
+    (root / "target.dbf").write_bytes(b"existing-dbf")
+    assert (
+        "companion"
+        in call_error(
+            server,
+            "convert_dataset",
+            input_path="note.geojson",
+            output_path="target.shp",
+            overwrite=False,
+        ).lower()
+    )
+
+
+def test_safe_gdal_env_logs_warning_when_pyogrio_unavailable(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from geolibre import _datasets
+
+    monkeypatch.setitem(sys.modules, "pyogrio", None)
+    with caplog.at_level(logging.WARNING, logger=_datasets.__name__):
+        with _datasets.safe_gdal_env():
+            pass
+    assert any("pyogrio" in rec.message for rec in caplog.records)

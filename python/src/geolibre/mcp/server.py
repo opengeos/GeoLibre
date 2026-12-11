@@ -225,12 +225,15 @@ def _tool_annotations(kind: str, open_world: bool, idempotent: bool | None) -> T
 _SHAPEFILE_COMPANION_SUFFIXES = (".shx", ".dbf", ".prj", ".cpg")
 
 
-def _validate_shapefile_companions(workspace: Workspace, path: Path) -> None:
-    """Validate Shapefile companion files stay inside the workspace."""
+def _validate_shapefile_companions(
+    workspace: Workspace, path: Path, *, check_absent: bool = False
+) -> None:
+    """Validate Shapefile companion files stay inside the workspace (and are absent if required)."""
     if path.suffix.lower() != ".shp":
         return
-    for ext in _SHAPEFILE_COMPANION_SUFFIXES:
-        workspace.resolve(path.with_suffix(ext))
+    companions: list[Path] = [
+        workspace.resolve(path.with_suffix(ext)) for ext in _SHAPEFILE_COMPANION_SUFFIXES
+    ]
     parent = path.parent
     if parent.is_dir():
         stem_lower = path.stem.lower()
@@ -239,7 +242,16 @@ def _validate_shapefile_companions(workspace: Workspace, path: Path) -> None:
                 sibling.stem.lower() == stem_lower
                 and sibling.suffix.lower() in _SHAPEFILE_COMPANION_SUFFIXES
             ):
-                workspace.resolve(sibling)
+                resolved_sibling = workspace.resolve(sibling)
+                if resolved_sibling not in companions:
+                    companions.append(resolved_sibling)
+    if check_absent:
+        for companion in companions:
+            if companion.exists():
+                raise WorkspaceError(
+                    f"Shapefile companion {companion.name} already exists. "
+                    "Pass overwrite=true to replace it."
+                )
 
 
 def build_server(workspace: Workspace) -> MCPServer:
@@ -2827,7 +2839,9 @@ def build_server(workspace: Workspace) -> MCPServer:
         if src.stat().st_size > authoring.MAX_PROJECT_BYTES:
             raise ValueError(f"Input dataset exceeds the 256 MB read limit: {src.name}")
         dst = workspace.resolve_output(output_path, suffixes=DATASET_SUFFIXES, overwrite=overwrite)
-        _validate_shapefile_companions(workspace, dst)
+        if dst == src:
+            raise ValueError(f"Refusing to overwrite input dataset in place: {src.name}")
+        _validate_shapefile_companions(workspace, dst, check_absent=not overwrite)
         try:
             report = _cli_convert.convert_dataset(
                 src,

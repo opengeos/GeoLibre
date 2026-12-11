@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import logging
 import math
 import re
 import threading
@@ -19,6 +20,8 @@ from typing import Any
 
 from . import project as _project
 from .cli import convert as _cli_convert
+
+_logger = logging.getLogger(__name__)
 
 _WGS84_CRS_ALIASES = frozenset(
     {
@@ -72,7 +75,8 @@ def safe_gdal_env() -> Iterator[None]:
 
     Applies defense-in-depth config options through ``pyogrio`` (when
     installed) and ``rasterio.Env`` (when installed), restoring previous
-    ``pyogrio`` values on exit.
+    ``pyogrio`` values on exit and logging a warning if either hardening layer
+    cannot be applied.
     """
     with _GDAL_ENV_LOCK, contextlib.ExitStack() as stack:
         try:
@@ -81,14 +85,14 @@ def safe_gdal_env() -> Iterator[None]:
             previous = {k: pyogrio.get_gdal_config_option(k) for k in _GDAL_SAFE_OPTIONS}
             pyogrio.set_gdal_config_options(_GDAL_SAFE_OPTIONS)
             stack.callback(pyogrio.set_gdal_config_options, previous)
-        except Exception:
-            pass
+        except Exception as exc:
+            _logger.warning("Could not apply pyogrio GDAL safety options: %s", exc)
         try:
             import rasterio  # type: ignore[import-untyped]
 
             stack.enter_context(rasterio.Env(**_GDAL_SAFE_OPTIONS))
-        except Exception:
-            pass
+        except Exception as exc:
+            _logger.warning("Could not apply rasterio GDAL safety environment: %s", exc)
         yield
 
 

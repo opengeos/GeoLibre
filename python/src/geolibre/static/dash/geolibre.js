@@ -96,7 +96,7 @@
     var lowered = decoded.toLowerCase();
     var normalized = lowered.replace(/[-_]/g, "");
     return Boolean(
-      URL_CREDENTIAL_PARAMS[normalized] ||
+      Object.prototype.hasOwnProperty.call(URL_CREDENTIAL_PARAMS, normalized) ||
       lowered.indexOf("x-amz-") === 0 ||
       lowered.indexOf("x-goog-") === 0
     );

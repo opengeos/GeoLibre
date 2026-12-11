@@ -33,6 +33,7 @@ class RunReport:
     output_path: str | None
     steps_executed: list[StepRunSummary] = field(default_factory=list)
     applied_parameters: dict[str, Any] = field(default_factory=dict)
+    model_parameters: dict[str, dict[str, Any]] = field(default_factory=dict)
     output_feature_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
@@ -761,6 +762,7 @@ def _resolve_input_node_features(
     effective_params: dict[str, Any],
     cli_overrides: dict[str, Any],
     node_inputs: dict[str, Any],
+    consumed_inputs: set[str],
     known_param_names: set[str],
     is_project: bool,
     default_features: list[dict[str, Any]],
@@ -771,6 +773,7 @@ def _resolve_input_node_features(
 
     # Dedicated --input / inputs namespace never collides with --param values.
     if node_id in node_inputs:
+        consumed_inputs.add(node_id)
         return _resolve_input_override(
             node_id,
             node_inputs[node_id],
@@ -842,6 +845,7 @@ def _execute_model_graph(
     effective_params: dict[str, Any],
     cli_overrides: dict[str, Any],
     node_inputs: dict[str, Any],
+    consumed_inputs: set[str],
     declared_param_names: set[str],
     is_project: bool,
     default_features: list[dict[str, Any]],
@@ -906,6 +910,7 @@ def _execute_model_graph(
                 effective_params=effective_params,
                 cli_overrides=cli_overrides,
                 node_inputs=node_inputs,
+                consumed_inputs=consumed_inputs,
                 known_param_names=known_param_names,
                 is_project=is_project,
                 default_features=default_features,
@@ -1009,9 +1014,15 @@ def run_workflow(
     Supports both linear ``steps`` models and directed ``ProcessingModelGraph``
     DAGs (``nodes`` and ``edges``). Applies optional parameter overrides
     (``$param:name`` bindings, top-level ``parameters``, and ``appParameters``
-    defaults), optional per-node input overrides (``inputs``), executes each
-    model, and writes the resulting GeoJSON or updated project JSON when
-    ``output_path`` is set.
+    defaults with precedence project defaults < model defaults < CLI overrides),
+    optional per-node input overrides (``inputs``, validated against actual
+    ``input`` node IDs), executes each model, and writes the resulting GeoJSON
+    or updated project JSON when ``output_path`` is set.
+
+    Tool parity notes: ``bounding-box`` (``bounding_box``, ``bbox``, ``envelope``)
+    emits a single collection-wide envelope polygon by default to match the
+    desktop processing toolbox; pass ``perFeature: true`` (or ``per_feature: true``)
+    to emit per-feature envelopes instead.
     """
     payload = json.loads(target_path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
@@ -1037,6 +1048,8 @@ def run_workflow(
     initial_features: list[dict[str, Any]] = []
     summaries: list[StepRunSummary] = []
     graph_named_outputs: list[tuple[str, list[dict[str, Any]]]] = []
+    per_model_parameters: dict[str, dict[str, Any]] = {}
+    consumed_inputs: set[str] = set()
     ran_linear = False
 
     if is_project:
@@ -1055,7 +1068,7 @@ def run_workflow(
         models = payload.get("processingModels") or payload.get("models") or []
         ran_any_model = False
         linear_step_counter = 0
-        for model in models:
+        for model_idx, model in enumerate(models):
             if not isinstance(model, dict):
                 continue
             model_defaults: dict[str, Any] = {}
@@ -1063,6 +1076,12 @@ def run_workflow(
             model_declared_params = base_declared_params | set(model_defaults)
             # Precedence: project defaults < model defaults < CLI overrides.
             model_params = {**project_defaults, **model_defaults, **overrides}
+            base_model_key = str(model.get("id") or model.get("name") or f"model-{model_idx + 1}")
+            model_key = base_model_key
+            key_suffix = 2
+            while model_key in per_model_parameters:
+                model_key = f"{base_model_key}-{key_suffix}"
+                key_suffix += 1
             graph = model.get("graph")
             raw_steps = model.get("steps")
             model_steps = (
@@ -1083,11 +1102,13 @@ def run_workflow(
                     effective_params=model_params,
                     cli_overrides=overrides,
                     node_inputs=node_inputs,
+                    consumed_inputs=consumed_inputs,
                     declared_param_names=model_declared_params,
                     is_project=True,
                     default_features=initial_features,
                     base_dir=base_dir,
                 )
+                per_model_parameters[model_key] = dict(model_params)
                 summaries.extend(g_summaries)
                 graph_named_outputs.extend(g_outputs)
                 if g_outputs:
@@ -1106,6 +1127,7 @@ def run_workflow(
                         layers_by_name.setdefault(out_name, []).append(synthetic_layer)
                 ran_any_model = True
             elif model_steps:
+                per_model_parameters[model_key] = dict(model_params)
                 for local_idx, step in enumerate(model_steps):
                     linear_step_counter += 1
                     step_id = str(step.get("id") or f"step-{linear_step_counter}")
@@ -1182,6 +1204,7 @@ def run_workflow(
                 effective_params=effective_params,
                 cli_overrides=overrides,
                 node_inputs=node_inputs,
+                consumed_inputs=consumed_inputs,
                 declared_param_names=base_declared_params,
                 is_project=False,
                 default_features=initial_features,
@@ -1210,6 +1233,14 @@ def run_workflow(
                         output_count=len(current_features),
                     )
                 )
+
+    unused_inputs = sorted(set(node_inputs) - consumed_inputs)
+    if unused_inputs:
+        raise ValueError(
+            "Unknown graph input override(s) did not match any 'input' node: "
+            + ", ".join(unused_inputs)
+            + "."
+        )
 
     result_fc = {"type": "FeatureCollection", "features": current_features}
     if output_path is not None:
@@ -1254,10 +1285,16 @@ def run_workflow(
         else:
             output_path.write_text(json.dumps(result_fc, indent=2), encoding="utf-8")
 
+    reported_parameters = (
+        dict(next(iter(per_model_parameters.values())))
+        if len(per_model_parameters) == 1
+        else effective_params
+    )
     return RunReport(
         input_path=str(target_path),
         output_path=str(output_path) if output_path is not None else None,
         steps_executed=summaries,
-        applied_parameters=effective_params,
+        applied_parameters=reported_parameters,
+        model_parameters=per_model_parameters,
         output_feature_count=len(current_features),
     )

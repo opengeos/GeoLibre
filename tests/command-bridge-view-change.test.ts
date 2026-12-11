@@ -157,7 +157,7 @@ describe("DashMap front end (geolibre.js)", () => {
     const authoritativeProject = {
       version: 1,
       name: "Demo",
-      basemapStyleUrl: "https://tiles.example.com/style.json?key=SECRET&v=2",
+      basemapStyleUrl: "https://tiles.example.com/style.json?key=SECRET&v=2&constructor=1",
       basemapVisible: true,
       basemapOpacity: 1,
       preferences: { geocoding: { apiKeys: { nominatim: "geo-secret" } } },
@@ -252,7 +252,7 @@ describe("DashMap front end (geolibre.js)", () => {
     const redactedLiveProject = {
       version: 1,
       name: "Demo",
-      basemapStyleUrl: "https://tiles.example.com/style.json?v=2",
+      basemapStyleUrl: "https://tiles.example.com/style.json?v=2&constructor=1",
       basemapVisible: false,
       basemapOpacity: 0.4,
       preferences: { geocoding: { apiKeys: {} } },
@@ -290,7 +290,10 @@ describe("DashMap front end (geolibre.js)", () => {
     const reloaded = JSON.parse(
       JSON.stringify((posted[1].msg as { project: Record<string, unknown> }).project),
     );
-    assert.equal(reloaded.basemapStyleUrl, "https://tiles.example.com/style.json?key=SECRET&v=2");
+    assert.equal(
+      reloaded.basemapStyleUrl,
+      "https://tiles.example.com/style.json?key=SECRET&v=2&constructor=1",
+    );
     assert.equal(reloaded.basemapVisible, false);
     assert.equal(reloaded.basemapOpacity, 0.4);
     assert.deepEqual(reloaded.preferences, { geocoding: { apiKeys: { nominatim: "geo-secret" } } });
