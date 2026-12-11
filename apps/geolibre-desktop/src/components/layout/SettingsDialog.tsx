@@ -640,12 +640,21 @@ export function SettingsDialog({
           if (isStaleSession()) return true;
           const addedOrigins: string[] = [];
           const revokedOrigins: string[] = [];
-          const rollbackMutations = async () => {
+          const rollbackMutations = async (): Promise<string[]> => {
+            const failedRollback: string[] = [];
             for (const origin of addedOrigins) {
-              await setS3AmbientCustomEndpointAllowed(origin, false).catch(() => undefined);
+              try {
+                await setS3AmbientCustomEndpointAllowed(origin, false);
+              } catch {
+                failedRollback.push(origin);
+              }
             }
             for (const origin of revokedOrigins) {
-              await setS3AmbientCustomEndpointAllowed(origin, true).catch(() => undefined);
+              try {
+                await setS3AmbientCustomEndpointAllowed(origin, true);
+              } catch {
+                failedRollback.push(origin);
+              }
             }
             if (revokedOrigins.length > 0) {
               // Revoking an origin evicted its native `geolibre-s3://` handles
@@ -653,6 +662,7 @@ export function SettingsDialog({
               // read registers a fresh handle instead of hitting 403.
               clearS3SignerCaches();
             }
+            return failedRollback;
           };
           try {
             const currentlyAllowed = new Set(await listS3AmbientCustomEndpoints());
@@ -688,7 +698,13 @@ export function SettingsDialog({
             }
             return false;
           } catch (err) {
-            await rollbackMutations();
+            const failedRollback = await rollbackMutations();
+            if (failedRollback.length > 0) {
+              const baseMessage = err instanceof Error ? err.message : String(err);
+              throw new Error(
+                `${baseMessage} (Could not restore ambient endpoint allowlist for: ${failedRollback.join(", ")}. Re-open Cloud Storage settings to verify.)`,
+              );
+            }
             throw err;
           }
         });

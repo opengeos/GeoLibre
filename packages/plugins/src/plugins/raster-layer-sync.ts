@@ -98,15 +98,16 @@ export function unmarkRasterLayersRestorePending(token: symbol): void {
  * authorized folder) rather than a missing/deleted file or generic denial.
  */
 export function isLocalScopeDeniedError(error: unknown): boolean {
-  if (
-    error &&
-    typeof error === "object" &&
-    "code" in error &&
-    (error as { code?: unknown }).code === "SCOPE_DENIED"
-  ) {
+  if (error && typeof error === "object" && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    if (code === "SCOPE_DENIED" || code === "SCOPE_RESTART_REQUIRED") {
+      return true;
+    }
+  }
+  const message = (error instanceof Error ? error.message : String(error ?? "")).trim();
+  if (/^\[(SCOPE_DENIED|SCOPE_RESTART_REQUIRED)\]/.test(message)) {
     return true;
   }
-  const message = error instanceof Error ? error.message : String(error ?? "");
   return /outside the authorized filesystem scope|explicitly forbidden/i.test(message);
 }
 

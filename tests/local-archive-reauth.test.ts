@@ -17,6 +17,7 @@ import {
   extractProjectLocalPaths,
   findUnauthorizedProjectLocalPaths,
   isScopeReauthCancelledError,
+  promptRetryLocalArchiveScopeCheck,
   reauthorizeLocalPaths,
 } from "../apps/geolibre-desktop/src/lib/local-archive-reauth";
 import { useNotificationStore } from "../apps/geolibre-desktop/src/lib/notify";
@@ -336,13 +337,25 @@ describe("local-archive-reauth", () => {
       ),
       true,
     );
-    assert.equal(isScopeReauthCancelledError("Operation canceled by user"), true);
+    assert.equal(
+      isScopeReauthCancelledError("Plugin directory authorization was cancelled."),
+      true,
+    );
+    assert.equal(isScopeReauthCancelledError("Download cancelled"), false);
     assert.equal(isScopeReauthCancelledError(new Error("Permission denied")), false);
 
     assert.equal(
       isLocalScopeDeniedError(
         new Error(
-          'Refusing to expose "/pinned/link.tif": target path is outside the authorized filesystem scope.',
+          '[SCOPE_DENIED] Refusing to expose "/pinned/link.tif": target path is outside the authorized filesystem scope.',
+        ),
+      ),
+      true,
+    );
+    assert.equal(
+      isLocalScopeDeniedError(
+        new Error(
+          '[SCOPE_RESTART_REQUIRED] Access to "/pinned/sub/dem.tif" was restored for future launches, but requires restarting GeoLibre to take effect.',
         ),
       ),
       true,
@@ -494,15 +507,17 @@ describe("local-archive-reauth", () => {
       );
 
       // Restart-required directory must NOT retire a GeoTIFF that failed for a
-      // non-exclusion reason (e.g. deleted file or out-of-scope symlink).
-      const realBlocked = "/revoked/real.tif";
-      const missingTif = "/revoked/missing.tif";
+      // non-exclusion reason (including a filename containing "requires restarting"),
+      // while picking a parent folder (`restartRequired: false`) STILL honors a
+      // verified `[SCOPE_RESTART_REQUIRED]` TIFF error.
+      const realBlocked = "/data/surveys/real.tif";
+      const spoofedMissing = "/data/surveys/area requires restarting.tif";
       pending.clear();
       pending.add(realBlocked);
-      pending.add(missingTif);
+      pending.add(spoofedMissing);
       const restartRetired: string[][] = [];
       useNotificationStore.setState({ notifications: [] });
-      await reauthorizeLocalPaths([realBlocked, missingTif], undefined, {
+      await reauthorizeLocalPaths([realBlocked, spoofedMissing], undefined, {
         getPendingPaths: () => [...pending],
         onRestartPending: (paths) => {
           restartRetired.push(paths);
@@ -510,16 +525,17 @@ describe("local-archive-reauth", () => {
         },
         invokeFn: async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
           if (cmd === "pick_and_authorize_folder") {
-            return { path: "/revoked", cancelled: false, restartRequired: true } as T;
+            // Parent folder itself is not forbidden, only child `/data/surveys` is.
+            return { path: "/data", cancelled: false, restartRequired: false } as T;
           }
           if (cmd === "allow_raster_asset") {
             if (args?.path === realBlocked) {
               throw new Error(
-                `Access to "${realBlocked}" was restored for future launches, but requires restarting GeoLibre to take effect.`,
+                `[SCOPE_RESTART_REQUIRED] Access to "${realBlocked}" was restored for future launches, but requires restarting GeoLibre to take effect.`,
               );
             }
             throw new Error(
-              `Refusing to expose "${missingTif}": path is not authorized or could not be resolved`,
+              `Refusing to expose "${spoofedMissing}": path is not authorized or could not be resolved`,
             );
           }
           if (cmd === "check_local_paths_authorized") {
@@ -529,12 +545,67 @@ describe("local-archive-reauth", () => {
         },
       });
       assert.deepEqual(restartRetired, [[realBlocked]]);
-      assert.deepEqual([...pending], [missingTif]);
+      assert.deepEqual([...pending], [spoofedMissing]);
       const remainingMissingToast = useNotificationStore
         .getState()
         .notifications.find((n) => n.dedupeKey === "local-archive-reauth");
       assert.ok(remainingMissingToast?.action);
-      assert.ok(remainingMissingToast.description?.includes("missing.tif"));
+      assert.ok(remainingMissingToast.description?.includes("area requires restarting.tif"));
+
+      // Retry Check must verify lexically allowed GeoTIFFs via `allow_raster_asset`
+      // before invoking `onAuthorized` so an out-of-scope symlink alias stays pending.
+      const symlinkAlias = "/allowed/alias.tif";
+      const okVector = "/allowed/parcels.gpkg";
+      const retryLayers = [
+        makeLayer("tif-alias", {
+          type: "cog",
+          metadata: { localFilePath: symlinkAlias },
+        }),
+        makeLayer("vec-ok", {
+          type: "geojson",
+          sourcePath: okVector,
+        }),
+      ];
+      pending.clear();
+      pending.add(symlinkAlias);
+      pending.add(okVector);
+      const retryAuthorized: string[][] = [];
+      useNotificationStore.setState({ notifications: [] });
+      promptRetryLocalArchiveScopeCheck(
+        retryLayers,
+        (authorized) => {
+          retryAuthorized.push(authorized);
+          for (const p of authorized) pending.delete(p);
+        },
+        {
+          getPendingPaths: () => [...pending],
+          invokeFn: async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+            if (cmd === "check_local_paths_authorized") {
+              // Lexical check reports both paths as allowed.
+              return [] as T;
+            }
+            if (cmd === "allow_raster_asset" && args?.path === symlinkAlias) {
+              throw new Error(
+                `[SCOPE_DENIED] Refusing to expose "${symlinkAlias}": target path is outside the authorized filesystem scope.`,
+              );
+            }
+            throw new Error(`Unexpected command ${cmd}`);
+          },
+        },
+      );
+      const retryToast = useNotificationStore
+        .getState()
+        .notifications.find((n) => n.dedupeKey === "local-archive-reauth");
+      assert.ok(retryToast?.action);
+      retryToast.action.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.deepEqual(retryAuthorized, [[okVector]]);
+      assert.deepEqual([...pending], [symlinkAlias]);
+      const stillPendingAliasToast = useNotificationStore
+        .getState()
+        .notifications.find((n) => n.dedupeKey === "local-archive-reauth");
+      assert.ok(stillPendingAliasToast?.action);
+      assert.ok(stillPendingAliasToast.description?.includes("alias.tif"));
     } finally {
       dismissLocalArchiveReauthPrompt();
       useNotificationStore.setState({ notifications: prevNotifications });
@@ -638,5 +709,20 @@ describe("local-archive-reauth", () => {
     assert.ok(recreatedSource);
     ensurePMTilesExternalLayer(fakeMap, rev1, ["pmtiles-layer-1"]);
     assert.equal(recreatedSource.setUrlCalls.length, 1);
+
+    // Advancing `projectGeneration` (opening project B with the same basemap
+    // and layer ID so the existing MapLibre source survives) still resets the
+    // reload ledger so revision 1 reloads the surviving source cleanly.
+    const prevGen = useAppStore.getState().projectGeneration;
+    try {
+      useAppStore.setState({ projectGeneration: prevGen + 1 });
+      ensurePMTilesExternalLayer(fakeMap, rev1, ["pmtiles-layer-1"]);
+      assert.equal(recreatedSource.setUrlCalls.length, 2);
+      // Duplicate suppression still holds within the new project generation.
+      ensurePMTilesExternalLayer(fakeMap, rev1, ["pmtiles-layer-1"]);
+      assert.equal(recreatedSource.setUrlCalls.length, 2);
+    } finally {
+      useAppStore.setState({ projectGeneration: prevGen });
+    }
   });
 });

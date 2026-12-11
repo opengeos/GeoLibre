@@ -19,6 +19,7 @@ const REVOKED_SCOPES_CORRUPT_FILE: &str = "revoked-scopes.json.corrupt";
 /// `tauri-plugin-persisted-scope` re-saved live `forbidden_patterns` after a
 /// re-pin during a previous session.
 const MANAGED_EXCLUSIONS_FILE: &str = "managed-scope-exclusions.json";
+const MANAGED_EXCLUSIONS_CORRUPT_FILE: &str = "managed-scope-exclusions.json.corrupt";
 static REVOKED_SCOPES_LOCK: Mutex<()> = Mutex::new(());
 const PERSISTED_PHOTO_EXTENSIONS: [&str; 6] = [".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"];
 const IMAGE_PICKER_EXTENSIONS: [&str; 8] =
@@ -343,15 +344,49 @@ fn write_revoked_scopes_in_dir(app_data_dir: &Path, paths: &[String]) -> Result<
     .map_err(|error| format!("Could not persist revoked scopes: {error}"))
 }
 
-fn read_managed_exclusions_in_dir_strict(app_data_dir: &Path) -> Result<Vec<String>, String> {
+enum ManagedExclusionsReadError {
+    Corrupt(String),
+    Io(String),
+}
+
+impl ManagedExclusionsReadError {
+    fn into_string(self) -> String {
+        match self {
+            Self::Corrupt(msg) | Self::Io(msg) => msg,
+        }
+    }
+}
+
+fn read_managed_exclusions_in_dir_typed(
+    app_data_dir: &Path,
+) -> Result<Vec<String>, ManagedExclusionsReadError> {
     let path = app_data_dir.join(MANAGED_EXCLUSIONS_FILE);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
+        Err(error) => {
+            return Err(ManagedExclusionsReadError::Io(format!(
+                "Could not read {}: {error}",
+                path.display()
+            )));
+        }
     };
-    serde_json::from_slice::<Vec<String>>(&bytes)
-        .map_err(|error| format!("Could not parse {}: {error}", path.display()))
+    serde_json::from_slice::<Vec<String>>(&bytes).map_err(|error| {
+        ManagedExclusionsReadError::Corrupt(format!("Could not parse {}: {error}", path.display()))
+    })
+}
+
+fn read_managed_exclusions_in_dir_strict(app_data_dir: &Path) -> Result<Vec<String>, String> {
+    read_managed_exclusions_in_dir_typed(app_data_dir)
+        .map_err(ManagedExclusionsReadError::into_string)
+}
+
+fn quarantine_corrupt_managed_exclusions(app_data_dir: &Path) {
+    let src = app_data_dir.join(MANAGED_EXCLUSIONS_FILE);
+    let dst = app_data_dir.join(MANAGED_EXCLUSIONS_CORRUPT_FILE);
+    if fs::rename(&src, &dst).is_err() {
+        let _ = fs::remove_file(&src);
+    }
 }
 
 fn sanitize_scope_state_against_revocations(
@@ -682,15 +717,31 @@ fn prune_persisted_image_scopes_in_dir_locked(
             ScopePruneOutcome::AllowReplay
         }
     };
-    // Use the strict sidecar reader so an unreadable or corrupt
-    // `managed-scope-exclusions.json` is NEVER overwritten with a partial list
-    // when a new child exclusion is added. Treat a missing file as empty, but
-    // preserve an existing unreadable sidecar and fail closed.
-    let mut managed_exclusions = match read_managed_exclusions_in_dir_strict(app_data_dir) {
+    // Use the typed sidecar reader so:
+    // - Missing sidecar -> empty list.
+    // - Transient I/O error -> preserve sidecar & snapshots, suppress replay.
+    // - Confirmed corrupt JSON -> at startup (`gc_stale_managed`), clear
+    //   unverified snapshot grants/exclusions, quarantine the corrupt sidecar
+    //   for diagnosis, and allow replay/persistence to recover; during live
+    //   sessions, preserve the corrupt sidecar and fail closed until startup.
+    let mut managed_exclusions_corrupt = false;
+    let mut managed_exclusions = match read_managed_exclusions_in_dir_typed(app_data_dir) {
         Ok(list) => list,
-        Err(error) => {
+        Err(ManagedExclusionsReadError::Io(error)) => {
             if matches!(outcome, RevocationReadOutcome::Loaded(_)) {
                 return (ScopePruneOutcome::SuppressReplay, Err(error));
+            }
+            Vec::new()
+        }
+        Err(ManagedExclusionsReadError::Corrupt(error)) => {
+            if matches!(outcome, RevocationReadOutcome::Loaded(_)) {
+                if !gc_stale_managed {
+                    return (ScopePruneOutcome::SuppressReplay, Err(error));
+                }
+                eprintln!(
+                    "GeoLibre: {error}; failing closed by clearing persisted scope grants and quarantining the corrupt managed-exclusions file."
+                );
+                managed_exclusions_corrupt = true;
             }
             Vec::new()
         }
@@ -705,10 +756,11 @@ fn prune_persisted_image_scopes_in_dir_locked(
             Ok(Some(state)) => state,
             Ok(None) => continue,
             Err(error) => {
-                // Keep managed-exclusion ownership intact and surface the
-                // snapshot read error so a later launch can finish cleanup
-                // once the snapshot is readable again.
+                // Suppress replay so `tauri-plugin-persisted-scope` does not
+                // default to an empty snapshot and overwrite the unreadable
+                // file on disk, while keeping ownership records intact.
                 all_snapshots_checked = false;
+                replay_outcome = ScopePruneOutcome::SuppressReplay;
                 if first_error.is_none() {
                     first_error = Some(error);
                 }
@@ -716,35 +768,46 @@ fn prune_persisted_image_scopes_in_dir_locked(
             }
         };
         let mut modified = false;
-        match &outcome {
-            RevocationReadOutcome::Loaded(revoked_list) => {
-                if sanitize_scope_state_against_revocations(
-                    &mut state,
-                    revoked_list,
-                    &mut managed_exclusions,
-                    &mut added_managed_exclusions,
-                ) {
-                    modified = true;
-                }
+        if managed_exclusions_corrupt {
+            // Cannot verify which exclusions were managed vs user-set; fail
+            // closed by clearing persisted grants and exclusions before
+            // quarantining the corrupt sidecar so startup recovers cleanly.
+            if !state.allowed_paths.is_empty() || !state.forbidden_patterns.is_empty() {
+                state.allowed_paths.clear();
+                state.forbidden_patterns.clear();
+                modified = true;
             }
-            // Fail closed when the revocation registry is corrupt JSON so
-            // previously revoked paths are never silently re-granted.
-            RevocationReadOutcome::Corrupt => {
-                if !state.allowed_paths.is_empty() {
-                    state.allowed_paths.clear();
-                    modified = true;
+        } else {
+            match &outcome {
+                RevocationReadOutcome::Loaded(revoked_list) => {
+                    if sanitize_scope_state_against_revocations(
+                        &mut state,
+                        revoked_list,
+                        &mut managed_exclusions,
+                        &mut added_managed_exclusions,
+                    ) {
+                        modified = true;
+                    }
                 }
-            }
-            // On a transient I/O error reading `revoked-scopes.json`, keep
-            // non-image pinned folders intact on disk while startup suppresses
-            // replay for this launch; still prune legacy image files.
-            RevocationReadOutcome::TransientIo(_) => {
-                let original_allowed = state.allowed_paths.len();
-                state
-                    .allowed_paths
-                    .retain(|allowed| !is_persisted_image_file(allowed));
-                if state.allowed_paths.len() != original_allowed {
-                    modified = true;
+                // Fail closed when the revocation registry is corrupt JSON so
+                // previously revoked paths are never silently re-granted.
+                RevocationReadOutcome::Corrupt => {
+                    if !state.allowed_paths.is_empty() {
+                        state.allowed_paths.clear();
+                        modified = true;
+                    }
+                }
+                // On a transient I/O error reading `revoked-scopes.json`, keep
+                // non-image pinned folders intact on disk while startup suppresses
+                // replay for this launch; still prune legacy image files.
+                RevocationReadOutcome::TransientIo(_) => {
+                    let original_allowed = state.allowed_paths.len();
+                    state
+                        .allowed_paths
+                        .retain(|allowed| !is_persisted_image_file(allowed));
+                    if state.allowed_paths.len() != original_allowed {
+                        modified = true;
+                    }
                 }
             }
         }
@@ -763,12 +826,26 @@ fn prune_persisted_image_scopes_in_dir_locked(
     }
     for (path, state) in &pending_writes {
         if let Err(error) = write_persisted_scope_state_or_unlink(path, state) {
+            if path.exists() {
+                replay_outcome = ScopePruneOutcome::SuppressReplay;
+            }
             if first_error.is_none() {
                 first_error = Some(error);
             }
         }
     }
-    if gc_stale_managed && all_snapshots_checked && first_error.is_none() {
+    if managed_exclusions_corrupt {
+        if all_snapshots_checked && first_error.is_none() {
+            quarantine_corrupt_managed_exclusions(app_data_dir);
+        } else {
+            replay_outcome = ScopePruneOutcome::SuppressReplay;
+        }
+    }
+    if gc_stale_managed
+        && !managed_exclusions_corrupt
+        && all_snapshots_checked
+        && first_error.is_none()
+    {
         if let RevocationReadOutcome::Loaded(revoked_list) = &outcome {
             let before_managed = managed_exclusions.len();
             managed_exclusions.retain(|entry| {
@@ -889,6 +966,36 @@ pub(crate) fn find_enclosing_revoked_ancestor_in_dir(
         }
     }
     Ok(None)
+}
+
+/// Returns `true` when `path` (or any ancestor of `path`) is currently
+/// recorded in `<app_data_dir>/revoked-scopes.json`, or when the revocation
+/// registry cannot be read (failing closed).
+pub(crate) fn is_path_revoked_in_app(app: &tauri::AppHandle, path: &Path) -> bool {
+    let Ok(app_data_dir) = app.path().app_data_dir() else {
+        return true;
+    };
+    is_path_revoked_in_dir(&app_data_dir, &path.to_string_lossy())
+}
+
+fn is_path_revoked_in_dir(app_data_dir: &Path, path: &str) -> bool {
+    let variants = collect_normalized_variants(path);
+    if variants.is_empty() {
+        return false;
+    }
+    let _guard = REVOKED_SCOPES_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Ok(revoked) = read_revoked_scopes_in_dir(app_data_dir) else {
+        return true;
+    };
+    revoked.iter().any(|entry| {
+        let entry_norm = normalize_literal_path(entry);
+        !entry_norm.is_empty()
+            && variants
+                .iter()
+                .any(|v| v == &entry_norm || normalized_path_within(v, &entry_norm))
+    })
 }
 
 pub(crate) fn has_matching_revoked_scope_in_dir(
@@ -1684,38 +1791,66 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_managed_exclusions_sidecar_is_preserved_and_fails_closed() {
-        let dir = crate::test_support::ScratchDir::new("persisted-scope-unreadable-managed");
+    fn corrupt_managed_exclusions_recovers_fail_closed_while_io_error_suppresses_replay() {
+        let dir = crate::test_support::ScratchDir::new("persisted-scope-corrupt-managed");
         let scope_path = dir.path().join(".persisted-scope");
         let managed_path = dir.path().join(super::MANAGED_EXCLUSIONS_FILE);
+        let corrupt_backup = dir.path().join(super::MANAGED_EXCLUSIONS_CORRUPT_FILE);
         let initial = super::PersistedScopeState {
             allowed_paths: vec!["/data/**".to_string()],
-            forbidden_patterns: Vec::new(),
+            forbidden_patterns: vec!["/data/sub".to_string()],
         };
         std::fs::write(&scope_path, bincode::serialize(&initial).unwrap()).unwrap();
-        // Corrupt existing sidecar JSON so strict read fails while the
-        // directory itself remains writable.
         std::fs::write(&managed_path, b"{corrupt managed exclusions").unwrap();
 
+        // Live-session revocation must NOT replace the corrupt sidecar with a partial list.
         let result = super::record_revoked_scope_in_dir(dir.path(), "/data/surveys").unwrap();
         assert!(result.snapshot_cleanup_error.is_some(), "{result:?}");
-        // Existing sidecar MUST NOT be replaced with a partial list.
         assert_eq!(
             std::fs::read(&managed_path).unwrap(),
             b"{corrupt managed exclusions"
         );
+
+        // Startup clears unverified grants/exclusions, quarantines the corrupt
+        // sidecar for diagnosis, and allows replay + future checked saves to recover.
         let (outcome, startup_res) = super::prune_persisted_image_scopes_in_dir_outcome(dir.path());
-        assert_eq!(outcome, super::ScopePruneOutcome::SuppressReplay);
-        assert!(startup_res.is_err());
+        assert_eq!(outcome, super::ScopePruneOutcome::AllowReplay);
+        assert!(startup_res.is_ok(), "{startup_res:?}");
+        assert!(!managed_path.exists());
         assert_eq!(
-            std::fs::read(&managed_path).unwrap(),
+            std::fs::read(&corrupt_backup).unwrap(),
             b"{corrupt managed exclusions"
         );
+        let cleared: super::PersistedScopeState =
+            bincode::deserialize(&std::fs::read(&scope_path).unwrap()).unwrap();
+        assert!(cleared.allowed_paths.is_empty());
+        assert!(cleared.forbidden_patterns.is_empty());
+
+        // Checked folder saves now succeed cleanly on the recovered directory.
+        let next_grant = super::PersistedScopeState {
+            allowed_paths: vec!["/fresh/**".to_string()],
+            forbidden_patterns: Vec::new(),
+        };
+        super::persist_scope_snapshots_in_dir(dir.path(), &next_grant, &next_grant).unwrap();
+
+        // Transient I/O error reading sidecar keeps snapshots & sidecar intact
+        // and suppresses replay.
+        let io_dir = crate::test_support::ScratchDir::new("persisted-scope-io-managed");
+        let io_scope = io_dir.path().join(".persisted-scope");
+        std::fs::write(&io_scope, bincode::serialize(&initial).unwrap()).unwrap();
+        std::fs::create_dir(io_dir.path().join(super::MANAGED_EXCLUSIONS_FILE)).unwrap();
+        let (io_outcome, io_res) =
+            super::prune_persisted_image_scopes_in_dir_outcome(io_dir.path());
+        assert_eq!(io_outcome, super::ScopePruneOutcome::SuppressReplay);
+        assert!(io_res.is_err());
+        let preserved: super::PersistedScopeState =
+            bincode::deserialize(&std::fs::read(&io_scope).unwrap()).unwrap();
+        assert_eq!(preserved.allowed_paths, vec!["/data/**".to_string()]);
     }
 
     #[cfg(unix)]
     #[test]
-    fn unreadable_snapshot_preserves_managed_exclusion_ownership_until_readable() {
+    fn unreadable_snapshot_suppresses_replay_and_preserves_managed_exclusion_ownership() {
         use std::os::unix::fs::PermissionsExt;
         let dir = crate::test_support::ScratchDir::new("persisted-scope-unreadable-snap");
         let fs_scope_path = dir.path().join(".persisted-scope");
@@ -1729,15 +1864,17 @@ mod tests {
 
         // Revoke child under `/data/**`, then re-authorize it via
         // `revoked-scopes.json` alone while `.persisted-scope-asset` still
-        // holds the exclusion and is temporarily unreadable at startup.
+        // holds the exclusion and is temporarily write-only (`0200`) at startup.
         super::record_revoked_scope_in_dir(dir.path(), "/data/sub").unwrap();
         super::write_revoked_scopes_in_dir(dir.path(), &[]).unwrap();
 
-        std::fs::set_permissions(&asset_scope_path, std::fs::Permissions::from_mode(0o000))
+        std::fs::set_permissions(&asset_scope_path, std::fs::Permissions::from_mode(0o200))
             .unwrap();
-        let (_, first_prune) = super::prune_persisted_image_scopes_in_dir_outcome(dir.path());
+        let (first_outcome, first_prune) =
+            super::prune_persisted_image_scopes_in_dir_outcome(dir.path());
         std::fs::set_permissions(&asset_scope_path, std::fs::Permissions::from_mode(0o644))
             .unwrap();
+        assert_eq!(first_outcome, super::ScopePruneOutcome::SuppressReplay);
         assert!(first_prune.is_err());
 
         // Ownership record must still exist in `managed-scope-exclusions.json`
@@ -1748,7 +1885,9 @@ mod tests {
             "{still_owned:?}"
         );
 
-        let (_, second_prune) = super::prune_persisted_image_scopes_in_dir_outcome(dir.path());
+        let (second_outcome, second_prune) =
+            super::prune_persisted_image_scopes_in_dir_outcome(dir.path());
+        assert_eq!(second_outcome, super::ScopePruneOutcome::AllowReplay);
         assert!(second_prune.is_ok(), "{second_prune:?}");
         let asset_after: super::PersistedScopeState =
             bincode::deserialize(&std::fs::read(&asset_scope_path).unwrap()).unwrap();

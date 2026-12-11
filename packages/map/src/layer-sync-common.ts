@@ -6,6 +6,7 @@ import {
   DEFAULT_LAYER_STYLE,
   ruleBasedVisibilityFilter,
   styleValue,
+  useAppStore,
   type GeoLibreLayer,
   type LayerStyle,
 } from "@geolibre/core";
@@ -576,7 +577,27 @@ export function getExternalSourceIds(layer?: GeoLibreLayer): string[] {
 // an existing MapLibre tile source so a store-driven reload request (such as
 // after desktop local-archive folder re-authorization) re-requests tiles once
 // through `MapController.syncLayers` instead of mutating MapLibre from UI hooks.
-const appliedSourceReloadRevision = new WeakMap<maplibregl.Map, Map<string, number>>();
+// Scoped to `projectGeneration` so opening a new project that reuses the same
+// basemap and layer ID resets the ledger even when the underlying source survives.
+interface SourceReloadLedger {
+  generation: number;
+  revisions: Map<string, number>;
+}
+
+const appliedSourceReloadRevision = new WeakMap<maplibregl.Map, SourceReloadLedger>();
+
+function getProjectReloadRevisions(map: maplibregl.Map): Map<string, number> {
+  const generation = useAppStore.getState().projectGeneration;
+  let ledger = appliedSourceReloadRevision.get(map);
+  if (!ledger) {
+    ledger = { generation, revisions: new Map() };
+    appliedSourceReloadRevision.set(map, ledger);
+  } else if (ledger.generation !== generation) {
+    ledger.generation = generation;
+    ledger.revisions.clear();
+  }
+  return ledger.revisions;
+}
 
 /**
  * Initialize or reset the applied reload revision for a newly mounted source
@@ -589,17 +610,12 @@ export function resetSourceReloadRevision(map: maplibregl.Map, layer: GeoLibreLa
     typeof layer.metadata.sourceReloadRevision === "number"
       ? layer.metadata.sourceReloadRevision
       : 0;
-  let perMap = appliedSourceReloadRevision.get(map);
-  if (!perMap) {
-    perMap = new Map();
-    appliedSourceReloadRevision.set(map, perMap);
-  }
-  perMap.set(layer.id, Math.max(0, rev));
+  getProjectReloadRevisions(map).set(layer.id, Math.max(0, rev));
 }
 
 /** Drop the tracked reload revision when a layer/source is removed from `map`. */
 export function forgetSourceReloadRevision(map: maplibregl.Map, layerId: string): void {
-  appliedSourceReloadRevision.get(map)?.delete(layerId);
+  appliedSourceReloadRevision.get(map)?.revisions.delete(layerId);
 }
 
 export function consumeSourceReloadRevision(map: maplibregl.Map, layer: GeoLibreLayer): boolean {
@@ -608,11 +624,7 @@ export function consumeSourceReloadRevision(map: maplibregl.Map, layer: GeoLibre
       ? layer.metadata.sourceReloadRevision
       : 0;
   if (rev <= 0) return false;
-  let perMap = appliedSourceReloadRevision.get(map);
-  if (!perMap) {
-    perMap = new Map();
-    appliedSourceReloadRevision.set(map, perMap);
-  }
+  const perMap = getProjectReloadRevisions(map);
   if ((perMap.get(layer.id) ?? 0) >= rev) return false;
   perMap.set(layer.id, rev);
   return true;

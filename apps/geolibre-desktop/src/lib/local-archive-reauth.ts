@@ -236,10 +236,20 @@ function baseNameOf(filePath: string): string {
   return lastSlash === -1 ? normalized : normalized.slice(lastSlash + 1);
 }
 
-/** Whether a Tauri scope-reauthorization error reflects user cancellation. */
+const SCOPE_REAUTH_CANCEL_PHRASES = [
+  "re-authorization of the revoked folder was cancelled",
+  "plugin directory authorization was cancelled",
+  "allowing ambient aws credentials for this custom s3 endpoint was cancelled",
+];
+
+/**
+ * Whether an error reflects an explicit user cancellation of one of the native
+ * Rust scope or credential confirmation prompts (rather than an unrelated
+ * failure such as a cancelled download).
+ */
 export function isScopeReauthCancelledError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? "");
-  return /\bcancell?ed\b/i.test(message);
+  const message = (error instanceof Error ? error.message : String(error ?? "")).toLowerCase();
+  return SCOPE_REAUTH_CANCEL_PHRASES.some((phrase) => message.includes(phrase));
 }
 
 function normalizePathForPrefixCheck(filePath: string): string {
@@ -267,13 +277,20 @@ interface VerifyAuthorizedState {
 }
 
 function isRestartRequiredError(error: unknown): boolean {
-  const message =
-    typeof error === "string"
-      ? error
-      : error instanceof Error
-        ? error.message
-        : String(error ?? "");
-  return /requires restarting/i.test(message);
+  if (
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "SCOPE_RESTART_REQUIRED"
+  ) {
+    return true;
+  }
+  const message = (
+    typeof error === "string" ? error : error instanceof Error ? error.message : String(error ?? "")
+  ).trim();
+  // Match ONLY the leading structured native error code so filenames containing
+  // words like "requires restarting" can never spoof restart-only status.
+  return /^\[SCOPE_RESTART_REQUIRED\]/.test(message);
 }
 
 /**
@@ -367,17 +384,20 @@ async function verifyAuthorizedLocalPaths(
   const remaining = pathsToCheck.filter((path) => remainingSet.has(path));
   const newlyAuthorized = pathsToCheck.filter((path) => !remainingSet.has(path));
   const newlyAuthorizedSet = new Set(newlyAuthorized);
-  // For GeoTIFFs under a live-forbidden folder (`restartRequiredDir`), only
-  // classify a file as restart-only when `allow_raster_asset` confirmed the
-  // canonical file exists and is blocked solely by the live exclusion (not a
-  // missing file or an out-of-scope symlink).
-  const restartPending = state.restartRequiredDir
-    ? remaining.filter(
-        (path) =>
-          isPathWithinDirectory(path, state.restartRequiredDir!) &&
-          (!isGeoTiffPath(path) || restartBlockedGeoTiffs.has(path)),
-      )
-    : [];
+  // For GeoTIFFs, rely on the verified per-TIFF `[SCOPE_RESTART_REQUIRED]`
+  // result from `allow_raster_asset` (which confirms the canonical file exists,
+  // matches an authorized grant, has no active revocation on disk, and is
+  // blocked solely by a live session exclusion), even when a parent folder was
+  // selected so `state.restartRequiredDir` is unset. For non-GeoTIFFs, require
+  // `state.restartRequiredDir` containment.
+  const restartPending = remaining.filter((path) => {
+    if (isGeoTiffPath(path)) {
+      return restartBlockedGeoTiffs.has(path);
+    }
+    return Boolean(
+      state.restartRequiredDir && isPathWithinDirectory(path, state.restartRequiredDir),
+    );
+  });
   const restartPendingSet = new Set(restartPending);
   const otherRemaining = remaining.filter((path) => !restartPendingSet.has(path));
 
@@ -634,16 +654,48 @@ export function promptRetryLocalArchiveScopeCheck(
               invokeFn: options?.invokeFn,
             });
             if (options?.isCancelled?.()) return;
+            const invokeFn = options?.invokeFn ?? invoke;
             const unauthorizedSet = new Set(unauthorized);
             // Classify ONLY paths from the checked snapshot (`allLocalPaths`)
             // as authorized; never mark paths added outside this snapshot.
-            const authorized = allLocalPaths.filter((p) => !unauthorizedSet.has(p));
-            const authorizedSet = new Set(authorized);
+            const lexicallyAuthorized = allLocalPaths.filter((p) => !unauthorizedSet.has(p));
+            const authorized: string[] = [];
+            const restartPending: string[] = [];
+            for (const path of lexicallyAuthorized) {
+              if (isGeoTiffPath(path)) {
+                try {
+                  await invokeFn<void>("allow_raster_asset", { path, importProjectPath: null });
+                } catch (error) {
+                  if (options?.isCancelled?.()) return;
+                  if (isRestartRequiredError(error)) {
+                    restartPending.push(path);
+                  } else {
+                    unauthorizedSet.add(path);
+                  }
+                  continue;
+                }
+                if (options?.isCancelled?.()) return;
+              }
+              authorized.push(path);
+            }
+            const resolvedSet = new Set([...authorized, ...restartPending]);
             dismissLocalArchiveReauthPrompt();
             if (authorized.length > 0) {
               onAuthorized?.(authorized);
             }
-            const remainingPending = resolvePendingPaths(unauthorized, options, authorizedSet);
+            if (restartPending.length > 0) {
+              options?.onRestartPending?.(restartPending);
+              notify.info(
+                i18next.t("notifications.localArchiveReauthRestartRequired", {
+                  count: restartPending.length,
+                }),
+                {
+                  dedupeKey: "local-archive-reauth-restart",
+                },
+              );
+            }
+            const stillUnauthorized = allLocalPaths.filter((p) => unauthorizedSet.has(p));
+            const remainingPending = resolvePendingPaths(stillUnauthorized, options, resolvedSet);
             if (remainingPending.length > 0) {
               promptReauthorizeLocalPaths(remainingPending, onAuthorized, options);
             }

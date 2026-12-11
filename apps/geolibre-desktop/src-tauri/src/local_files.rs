@@ -1170,16 +1170,22 @@ pub(crate) fn allow_raster_asset(
     };
     if !authorized_direct && !authorized_by_project {
         // Distinguish a real GeoTIFF whose canonical target IS inside an
-        // authorized folder but still blocked only by a live session exclusion
-        // (until restart) from a missing file or out-of-scope symlink.
-        if scope.is_forbidden(&canonical) && scope_matches_allowed_pattern(&scope, &canonical) {
+        // authorized folder, has NO active revocation on disk, and is blocked
+        // solely by a live session exclusion (until restart) from a missing
+        // file, an actively revoked path, or an out-of-scope symlink.
+        // Prefix errors with a structured code so JS callers never infer
+        // denial reasons from arbitrary filename text.
+        if scope.is_forbidden(&canonical)
+            && scope_matches_allowed_pattern(&scope, &canonical)
+            && !crate::image_scope::is_path_revoked_in_app(&app, &canonical)
+        {
             return Err(format!(
-                "Access to \"{path}\" was restored for future launches, but requires restarting GeoLibre to take effect."
+                "[SCOPE_RESTART_REQUIRED] Access to \"{path}\" was restored for future launches, but requires restarting GeoLibre to take effect."
             ));
         }
         if lexically_authorized {
             return Err(format!(
-                "Refusing to expose \"{path}\": target path is outside the authorized filesystem scope."
+                "[SCOPE_DENIED] Refusing to expose \"{path}\": target path is outside the authorized filesystem scope."
             ));
         }
         return Err(denied());
