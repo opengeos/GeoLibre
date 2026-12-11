@@ -1,6 +1,7 @@
 import {
   effectiveLayerRenderState,
   explainS3ReadError,
+  getActiveMapCrsInfo,
   isMapClickClaimed,
   resolveReadableUrl,
   shouldZoomToNewLayers,
@@ -22,7 +23,12 @@ import type {
   RenderEngine,
 } from "maplibre-gl-raster";
 import type { GeoLibreAppAPI, GeoLibreCogRenderEngine, GeoLibreMapControlPosition } from "../types";
-import { ensureMercatorProjection } from "./map-projection-utils";
+import { ensureMercatorProjection, isCustomMapLibreProjection } from "./map-projection-utils";
+import {
+  patchCogSourceForCustomCrs,
+  type ReprojectableCogModule,
+  type ReprojectableCogSource,
+} from "./cog-crs-reproject";
 import {
   ensureSharedDeckOverlay,
   onSharedDeckDevice,
@@ -1268,6 +1274,7 @@ async function ensureRasterControl(app: GeoLibreAppAPI): Promise<RasterControl |
     // button the user never asked for. openRasterLayerPanel shows it.
     await patchTauriRasterOverlayFactory(rasterControl);
     patchCogTilerJpegTables(rasterControl);
+    guardCustomProjectionEngineSwitch(rasterControl);
     defaultRasterZoomToPreference(rasterControl);
     await warmTauriWasmEngine(rasterControl);
     // On web the control renders interleaved, which shares deck.gl's per-map
@@ -1333,10 +1340,44 @@ function patchCogTilerJpegTables(control: RasterControl): void {
     await configureLercWasmUrl(module);
     return {
       ...module,
-      openCog: async (input: unknown) => patchJpegCogSource(await module.openCog(input)),
+      openCog: async (input: unknown) => {
+        const opened = patchJpegCogSource(await module.openCog(input));
+        return patchCogSourceForCustomCrs(
+          opened as ReprojectableCogSource,
+          module as ReprojectableCogModule,
+          () => getActiveMapCrsInfo(control.getMap()),
+        );
+      },
     };
   };
   deps.geolibreJpegTablesPatched = true;
+}
+
+/**
+ * Prevent switching to the deck.gl GPU raster engine while a custom MapLibre
+ * projection (e.g. EPSG:2056) is active, since `@deck.gl/mapbox` throws
+ * `Unsupported projection` on non-Mercator/Globe projections.
+ */
+function guardCustomProjectionEngineSwitch(control: RasterControl): void {
+  const mutable = control as unknown as {
+    setEngine: (engine: RenderEngine) => void;
+    _geolibreCustomCrsEngineGuarded?: boolean;
+  };
+  if (mutable._geolibreCustomCrsEngineGuarded) return;
+  const originalSetEngine = mutable.setEngine.bind(control);
+  mutable.setEngine = (engine: RenderEngine) => {
+    if (engine === "maplibre-gl-raster" && isCustomMapLibreProjection(control.getMap())) {
+      console.warn(
+        "[GeoLibre] Deck.gl GPU raster rendering is not supported on a custom MapLibre CRS; keeping cog-tiler-wasm.",
+      );
+      if (control.getEngine() !== "cog-tiler-wasm") {
+        originalSetEngine("cog-tiler-wasm");
+      }
+      return;
+    }
+    originalSetEngine(engine);
+  };
+  mutable._geolibreCustomCrsEngineGuarded = true;
 }
 
 /**
@@ -1646,6 +1687,10 @@ async function patchTauriRasterOverlayFactory(control: RasterControl): Promise<v
  */
 async function warmTauriWasmEngine(control: RasterControl): Promise<void> {
   if (!isTauriRuntime() || control.getEngine() !== "cog-tiler-wasm") return;
+  // `@deck.gl/mapbox` throws `Unsupported projection` on custom MapLibre
+  // projections (e.g. EPSG:2056); skip the GPU engine warmup there so
+  // `ensureRasterControl` and `restoreRasterLayers` never fail.
+  if (isCustomMapLibreProjection(control.getMap())) return;
 
   const manager = (control as unknown as RasterControlInternals)._layerManager;
   if (!manager) return;
@@ -1656,6 +1701,8 @@ async function warmTauriWasmEngine(control: RasterControl): Promise<void> {
     while (!manager._device && performance.now() < deadline) {
       await new Promise<void>((resolve) => window.setTimeout(resolve, 16));
     }
+  } catch (error) {
+    console.warn("[GeoLibre] Skipping Tauri raster GPU warmup:", error);
   } finally {
     control.setEngine("cog-tiler-wasm");
   }

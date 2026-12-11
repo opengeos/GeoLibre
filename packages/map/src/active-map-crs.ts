@@ -10,6 +10,7 @@ import {
   adaptBboxTemplateToCrs,
   MAP_CRS_CHANGE_EVENT,
   MAP_DISPLAY_CRS_EVENT,
+  setActiveMapCrsInfo,
   type MapCrsBasemap,
   type MapCrsTileMatrixSet,
 } from "@geolibre/core";
@@ -66,8 +67,17 @@ export function notifyMapDisplayCrsChange(): void {
  */
 export function setActiveMapCrs(map: maplibregl.Map, crs: ResolvedMapCrs | null): void {
   const previous = activeCrsByMap.get(map) ?? null;
-  if (crs) activeCrsByMap.set(map, crs);
-  else activeCrsByMap.delete(map);
+  if (crs) {
+    activeCrsByMap.set(map, crs);
+    setActiveMapCrsInfo(map, {
+      code: crs.code,
+      definition: crs.definition,
+      tileMatrixSet: crs.tileMatrixSet,
+    });
+  } else {
+    activeCrsByMap.delete(map);
+    setActiveMapCrsInfo(map, null);
+  }
   if (previous !== crs) notifyMapCrsChange();
 }
 

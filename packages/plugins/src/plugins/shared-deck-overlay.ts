@@ -3,6 +3,7 @@ import type { Layer } from "@deck.gl/core";
 import type { MapboxOverlay } from "@deck.gl/mapbox";
 import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../types";
 import { setPluginDeckLayerReleaser } from "../plugin-deck-layer-release";
+import { isCustomMapLibreProjection } from "./map-projection-utils";
 
 /**
  * The single interleaved deck.gl overlay shared by every GeoLibre feature that
@@ -408,6 +409,15 @@ function renderSharedDeckOverlay(): void {
     return;
   }
 
+  // `@deck.gl/mapbox` only supports MapLibre's built-in `"mercator"` and
+  // `"globe"` projections; attaching or updating it while a custom CRS (e.g.
+  // EPSG:2056) is active throws `Error("Unsupported projection")`.
+  // engine-audit-allow: arcgis-null-map (checked only on non-ArcGIS branch above)
+  const currentMap = appRef.getMap?.();
+  if (isCustomMapLibreProjection(currentMap)) {
+    return;
+  }
+
   // Mount lazily: the map must be ready for addMapControl to succeed, and there
   // is nothing to show until a producer registers layers. Once mounted the
   // overlay stays attached (even when momentarily empty) so its luma device --
@@ -415,9 +425,17 @@ function renderSharedDeckOverlay(): void {
   // recreated on every layer add/remove.
   if (!overlayMounted) {
     if (layers.length === 0) return;
-    if (!appRef.addMapControl(overlay, "top-left")) {
-      scheduleMountRetry();
-      return;
+    try {
+      if (!appRef.addMapControl(overlay, "top-left")) {
+        scheduleMountRetry();
+        return;
+      }
+    } catch (error) {
+      if (error instanceof Error && /unsupported projection/i.test(error.message)) {
+        console.warn("[GeoLibre] shared-deck-overlay skipped on unsupported custom projection.");
+        return;
+      }
+      throw error;
     }
     overlayMounted = true;
     mountRetries = 0;
@@ -430,7 +448,15 @@ function renderSharedDeckOverlay(): void {
     boundMap = appRef.getMap?.() ?? appRef.getMapboxMap?.() ?? boundMap;
   }
 
-  overlay.setProps({ layers });
+  try {
+    overlay.setProps({ layers });
+  } catch (error) {
+    if (error instanceof Error && /unsupported projection/i.test(error.message)) {
+      console.warn("[GeoLibre] shared-deck-overlay skipped on unsupported custom projection.");
+      return;
+    }
+    throw error;
+  }
 }
 
 function scheduleMountRetry(): void {

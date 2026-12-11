@@ -14,6 +14,7 @@ import {
   isDuckDBQueryLayer,
   isMapClickClaimed,
   isPopupClickEnabled,
+  MAP_CRS_CHANGE_EVENT,
   comparePinFor,
   wantsHoverTooltip,
   NETCDF_IMAGE_SOURCE_KIND,
@@ -481,7 +482,34 @@ export const MapCanvas = memo(function MapCanvas({
       container: containerRef.current,
     });
 
+    // When `mapCrs` changes (e.g. switching to or from EPSG:2056), MapController
+    // swaps the map style directly without changing `basemapStyleUrl`. Notify
+    // `onControllerReady` once the replacement style finishes loading so plugin
+    // raster/vector/effect layers are restored onto the new style instead of
+    // disappearing.
+    const handleCrsStyleLoad = () => {
+      const state = useAppStore.getState();
+      mc.setBasemapVisible(state.basemapVisible);
+      mc.setBasemapOpacity(state.basemapOpacity);
+      mc.highlightFeature(
+        state.layers.find((layer) => layer.id === state.selectedLayerId),
+        resolveHighlightIds(state),
+      );
+      onControllerReadyRef.current?.();
+    };
+    const handleMapCrsChange = () => {
+      map.off("style.load", handleCrsStyleLoad);
+      map.once("style.load", handleCrsStyleLoad);
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener(MAP_CRS_CHANGE_EVENT, handleMapCrsChange);
+    }
+
     return () => {
+      if (typeof window !== "undefined") {
+        window.removeEventListener(MAP_CRS_CHANGE_EVENT, handleMapCrsChange);
+      }
+      map.off("style.load", handleCrsStyleLoad);
       disposeResizeScheduler();
       pointerElevation.dispose();
       map.getContainer().removeEventListener("click", handleProjectionControlClick);

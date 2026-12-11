@@ -16,9 +16,11 @@ import {
 import type { MapEngine } from "@geolibre/map";
 import type { ParseKeys } from "i18next";
 import { ChevronDown, ClipboardPaste, Info } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useAppStore } from "@geolibre/core";
 import { parseLocationInput } from "../../lib/grid-reference";
+import { activeSearchEpsgCode, parseProjectedCoordinate } from "../../lib/projected-coordinate";
 import {
   type DdmAxis,
   type DmsAxis,
@@ -243,19 +245,33 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
     setPasteStatus("idle");
   };
 
+  const processRequestRef = useRef(0);
+
   // The "Process input" action (button or Enter in the box): parse on demand and
   // fill the DD, DMS, and DDM fields so the result shows in whichever format is
   // active, confirming inline without closing the dialog so a novice can verify
   // it before going. Unrecognized text is left in place and flagged below.
-  const handleProcess = () => {
-    if (paste.trim() === "") return;
-    // Accepts lat/lon in DD/DMS/DDM and grid references (MGRS, USNG, UTM).
-    const parsed = parseLocationInput(paste);
-    if (!parsed) {
+  const handleProcess = async () => {
+    const trimmed = paste.trim();
+    if (trimmed === "") return;
+    const req = ++processRequestRef.current;
+    // Accepts lat/lon in DD/DMS/DDM, grid references (MGRS, USNG, UTM), and
+    // projected EPSG coordinates (e.g. EPSG:2056 LV95).
+    const parsed = parseLocationInput(trimmed);
+    if (parsed) {
+      fillFromDecimal(parsed.lon, parsed.lat);
+      setError(null);
+      setPasteStatus("ok");
+      return;
+    }
+    const defaultEpsgCode = activeSearchEpsgCode(useAppStore.getState().preferences);
+    const projected = await parseProjectedCoordinate(trimmed, { defaultEpsgCode });
+    if (req !== processRequestRef.current) return;
+    if (!projected) {
       setPasteStatus("error");
       return;
     }
-    fillFromDecimal(parsed.lon, parsed.lat);
+    fillFromDecimal(projected.lon, projected.lat);
     setError(null);
     setPasteStatus("ok");
   };
