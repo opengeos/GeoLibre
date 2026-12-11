@@ -34,6 +34,8 @@ from mcp.types import CallToolResult, ImageContent, ToolAnnotations
 
 from .. import __version__, authoring
 from .. import project as _project
+from ..cli import convert as _cli_convert
+from ..cli import diff as _cli_diff
 from ..cli import render as _cli_render
 from ..cli import validate as _cli_validate
 from ..geolibre import render_project_html
@@ -59,6 +61,7 @@ from ._live_tools import register_live_tools
 from ._preview_tools import register_preview_tools
 from .network import PreviewSessions
 from .workspace import (
+    DATASET_SUFFIXES,
     EXPORT_SUFFIXES,
     PROJECT_SUFFIXES,
     RENDER_SUFFIXES,
@@ -217,6 +220,38 @@ def _tool_annotations(kind: str, open_world: bool, idempotent: bool | None) -> T
         idempotent_hint=kind_idempotent if idempotent is None else idempotent,
         open_world_hint=open_world,
     )
+
+
+_SHAPEFILE_COMPANION_SUFFIXES = (".shx", ".dbf", ".prj", ".cpg")
+
+
+def _validate_shapefile_companions(
+    workspace: Workspace, path: Path, *, check_absent: bool = False
+) -> None:
+    """Validate Shapefile companion files stay inside the workspace (and are absent if required)."""
+    if path.suffix.lower() != ".shp":
+        return
+    companions: list[Path] = [
+        workspace.resolve(path.with_suffix(ext)) for ext in _SHAPEFILE_COMPANION_SUFFIXES
+    ]
+    parent = path.parent
+    if parent.is_dir():
+        stem_lower = path.stem.lower()
+        for sibling in parent.iterdir():
+            if (
+                sibling.stem.lower() == stem_lower
+                and sibling.suffix.lower() in _SHAPEFILE_COMPANION_SUFFIXES
+            ):
+                resolved_sibling = workspace.resolve(sibling)
+                if resolved_sibling not in companions:
+                    companions.append(resolved_sibling)
+    if check_absent:
+        for companion in companions:
+            if companion.exists():
+                raise WorkspaceError(
+                    f"Shapefile companion {companion.name} already exists. "
+                    "Pass overwrite=true to replace it."
+                )
 
 
 def build_server(workspace: Workspace) -> MCPServer:
@@ -544,6 +579,62 @@ def build_server(workspace: Workspace) -> MCPServer:
             style=style,
         )
         return add(path, layer, index)
+
+    @tool(kind="add")
+    def add_vector_file(
+        path: str,
+        name: str,
+        input_file: str,
+        data_format: str | None = None,
+        source_layer: str | None = None,
+        lon_field: str | None = None,
+        lat_field: str | None = None,
+        style: dict[str, Any] | None = None,
+        index: int | None = None,
+    ) -> dict[str, Any]:
+        """Load a local vector file from the workspace into a project as an inline GeoJSON layer.
+
+        Supports GeoJSON, NDJSON/GeoJSONL, CSV/TSV (lon/lat or WKT), Shapefile,
+        GeoPackage, GeoParquet, FlatGeobuf, and KML. Reprojects to EPSG:4326 and
+        enforces the 50 MB inlined GeoJSON cap.
+
+        Args:
+            path: Path to the ``.geolibre.json`` file.
+            name: The new layer's display name.
+            input_file: Path to the local vector file inside the workspace.
+            data_format: Optional format override (e.g. ``"geojson"``,
+                ``"csv"``, ``"geoparquet"``, ``"flatgeobuf"``, ``"gpkg"``,
+                ``"shapefile"``, ``"kml"``).
+            source_layer: Optional layer name for multi-layer containers such as
+                GeoPackage.
+            lon_field: Optional longitude column name for CSV/TSV inputs.
+            lat_field: Optional latitude column name for CSV/TSV inputs.
+            style: Style overrides merged into the layer's default style.
+            index: Draw-order position; appended on top when omitted.
+
+        Returns:
+            Project summary including the new ``layerId``, ``layerName``, and
+            ``featureCount``.
+        """
+        with edit(path) as (file, project):
+            src = workspace.resolve(input_file, must_exist=True)
+            _validate_shapefile_companions(workspace, src)
+            collection = authoring.load_vector_file_collection(
+                src,
+                data_format=data_format,
+                source_layer=source_layer,
+                lon_field=lon_field,
+                lat_field=lat_field,
+            )
+            layer = _build_layer(_project.geojson_layer, name, collection, style=style)
+            layer_id = authoring.add_layer(project, layer, index=index)
+        return _summarize(
+            file,
+            project,
+            layerId=layer_id,
+            layerName=layer.get("name"),
+            featureCount=len(collection.get("features") or []),
+        )
 
     @tool(kind="add")
     def add_raster_layer(
@@ -2662,6 +2753,142 @@ def build_server(workspace: Workspace) -> MCPServer:
             "errors": [asdict(issue) for issue in report.errors],
             "warnings": [asdict(issue) for issue in report.warnings],
         }
+
+    @tool(kind="read")
+    def diff_projects(
+        before_path: str,
+        after_path: str,
+        image_before: str | None = None,
+        image_after: str | None = None,
+        tolerance: float = 0.01,
+    ) -> dict[str, Any]:
+        """Compare two GeoLibre projects structurally and optionally compare rendered PNGs.
+
+        Reports added, removed, and modified layers (with feature deltas and
+        changed field names) plus top-level project field changes without
+        exposing raw credential values.
+
+        Args:
+            before_path: Path to the baseline ``.geolibre.json`` project.
+            after_path: Path to the updated ``.geolibre.json`` project.
+            image_before: Optional baseline rendered PNG path inside the workspace.
+            image_after: Optional updated rendered PNG path inside the workspace.
+            tolerance: Maximum allowed changed-pixel ratio (0 to 1) for visual diff.
+
+        Returns:
+            Structured diff report matching ``geolibre diff --json``.
+        """
+        if (
+            isinstance(tolerance, bool)
+            or not isinstance(tolerance, (int, float))
+            or not math.isfinite(tolerance)
+            or not (0.0 <= float(tolerance) <= 1.0)
+        ):
+            raise ValueError("tolerance must be a finite number between 0 and 1.")
+        before_file = workspace.resolve(before_path, must_exist=True)
+        after_file = workspace.resolve(after_path, must_exist=True)
+        _require_project(before_file, authoring.load_project(before_file))
+        _require_project(after_file, authoring.load_project(after_file))
+
+        img_before = (
+            workspace.resolve(image_before, must_exist=True) if image_before is not None else None
+        )
+        img_after = (
+            workspace.resolve(image_after, must_exist=True) if image_after is not None else None
+        )
+        report = _cli_diff.diff_projects(
+            before_file,
+            after_file,
+            image_before=img_before,
+            image_after=img_after,
+            tolerance=float(tolerance),
+        )
+        return report.to_dict()
+
+    # overwrite=True replaces an existing output dataset.
+    @tool(kind="destructive")
+    def convert_dataset(
+        input_path: str,
+        output_path: str,
+        lon_field: str | None = None,
+        lat_field: str | None = None,
+        layer_name: str | None = None,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Convert a local vector dataset between supported geospatial formats.
+
+        Supports GeoJSON, NDJSON, CSV/TSV, GeoParquet, FlatGeobuf, GeoPackage,
+        and Shapefile. Both ``input_path`` and ``output_path`` are confined to
+        the server's configured workspace roots.
+
+        Args:
+            input_path: Source vector dataset path inside the workspace.
+            output_path: Destination path inside the workspace with a supported
+                dataset extension.
+            lon_field: Optional longitude column name for CSV/TSV inputs.
+            lat_field: Optional latitude column name for CSV/TSV inputs.
+            layer_name: Optional layer name for GeoPackage inputs or outputs.
+            overwrite: Replace ``output_path`` if it already exists.
+
+        Returns:
+            Conversion summary with input/output formats and ``feature_count``.
+        """
+        src = workspace.resolve(input_path, must_exist=True)
+        _validate_shapefile_companions(workspace, src)
+        authoring.reject_vrt_file(src)
+        if src.stat().st_size > authoring.MAX_PROJECT_BYTES:
+            raise ValueError(f"Input dataset exceeds the 256 MB read limit: {src.name}")
+        dst = workspace.resolve_output(output_path, suffixes=DATASET_SUFFIXES, overwrite=overwrite)
+        if dst == src or (dst.exists() and dst.samefile(src)):
+            raise ValueError(f"Refusing to overwrite input dataset in place: {src.name}")
+        _validate_shapefile_companions(workspace, dst, check_absent=not overwrite)
+        try:
+            report = _cli_convert.convert_dataset(
+                src,
+                dst,
+                lon_field=lon_field,
+                lat_field=lat_field,
+                layer_name=layer_name,
+            )
+        except (ImportError, RuntimeError) as exc:
+            raise ValueError(str(exc)) from exc
+        return report.to_dict()
+
+    @tool(kind="read")
+    def inspect_dataset(
+        path: str,
+        layer_name: str | None = None,
+        lon_field: str | None = None,
+        lat_field: str | None = None,
+        sample_rows: int = 5,
+    ) -> dict[str, Any]:
+        """Inspect a local vector or raster geospatial file and return bounded metadata.
+
+        Reports schema, geometry types, feature counts, CRS, bounds, and a small
+        sample of properties for vector datasets, or dimensions, bands, dtypes,
+        CRS, bounds, nodata, and COG/overview status for rasters.
+
+        Args:
+            path: Path to the local vector or raster file inside the workspace.
+            layer_name: Optional layer name for multi-layer containers such as
+                GeoPackage.
+            lon_field: Optional longitude column name for CSV/TSV inputs.
+            lat_field: Optional latitude column name for CSV/TSV inputs.
+            sample_rows: Number of sample feature property records to include
+                for vector datasets (0 to 20, default 5).
+
+        Returns:
+            Bounded metadata dictionary describing the dataset.
+        """
+        file = workspace.resolve(path, must_exist=True)
+        _validate_shapefile_companions(workspace, file)
+        return authoring.inspect_dataset_file(
+            file,
+            layer_name=layer_name,
+            lon_field=lon_field,
+            lat_field=lat_field,
+            sample_rows=sample_rows,
+        )
 
     # overwrite=True replaces an existing out_path.
     @tool(kind="destructive")

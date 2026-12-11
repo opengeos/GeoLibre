@@ -35,7 +35,7 @@ Pick by what the data **is**:
 | A CZML (Cesium Language) dynamic scene: orbits, tracks, moving models | `add_czml_layer` | 3D globe only: `url` for a `.czml` document, or `data` for its packet array inline. The globe follows the document's `clock`. |
 | Native KML/KMZ with document styling | `add_cesium_kml_layer` | 3D globe only. Supply `url`, inline XML in `data`, or a KMZ data URL. Package local icons and overlays in KMZ for sharing. |
 | A WebSocket, SSE, MQTT, or OGC SensorThings stream configuration | `add_streaming_layer` | Persists the `streaming` config (trails, temporal window, geofences) and an initial GeoJSON snapshot; projects currently render the saved snapshot statically until live subscription startup is wired on project open. |
-| A Shapefile, GeoPackage, KML, CSV | Convert first | Read it with GeoPandas and pass GeoJSON to `add_geojson_layer`, or use the Python API's `Map.add_shp` / `Map.add_gpkg` / `Map.add_kml` / `Map.add_csv`. |
+| A local Shapefile, GeoPackage, GeoParquet, FlatGeobuf, KML, CSV, TSV, or NDJSON file | `add_vector_file` | Reads from the workspace, reprojects to EPSG:4326, and inlines into the project (50 MB cap). |
 
 Layers draw bottom-first. Every `add_*` takes an optional `index` (draw-order
 position); omitted, the layer goes on top.
@@ -87,6 +87,8 @@ add_geojson_layer(path, name, data, style=None, index=None)
 add_sql_query_layer(path, name, data, sql, style=None, index=None)
 add_vector_layer(path, name, url, render_mode="geojson", data_format=None,
                  source_layer=None, style=None, index=None)
+add_vector_file(path, name, input_file, data_format=None, source_layer=None,
+                lon_field=None, lat_field=None, style=None, index=None)
 add_raster_layer(path, name, url, bands=None, colormap=None, rescale=None,
                  style=None, index=None)
 add_tile_layer(path, name, url, tile_size=256, attribution=None, index=None)
@@ -130,6 +132,12 @@ add_streaming_layer(path, name, protocol, url, topic=None, entity_id_field=None,
 - `add_vector_layer(render_mode=...)`: `"geojson"` loads it into a GeoJSON
   source; `"tiles"` tiles it in the browser as you pan. `data_format` overrides
   the format detected from the URL (`flatgeobuf`, `geoparquet`, `geojson`).
+- `add_vector_file(input_file=...)`: reads a local vector file inside the
+  workspace (GeoJSON, NDJSON/GeoJSONL, CSV/TSV, Shapefile, GeoPackage,
+  GeoParquet, FlatGeobuf, KML), reprojects to EPSG:4326, enforces the 50 MB
+  inlined GeoJSON cap, and adds it as an inline GeoJSON layer. Use
+  `source_layer` for multi-layer GeoPackages and `lon_field`/`lat_field` for
+  CSV/TSV files.
 - `add_raster_layer`: `bands` are **1-based** (`[1]` single-band, `[1, 2, 3]`
   RGB), and `rescale` is a list of `[min, max]` pairs, one per band
   (`[[0, 3000]]`). The COG URL must be publicly readable **and CORS-enabled** —
@@ -476,6 +484,12 @@ remove_app_parameter(path, param_id)
 
 ```text
 validate_project(path, strict=False, check_files=False)
+diff_projects(before_path, after_path, image_before=None, image_after=None,
+              tolerance=0.01)
+convert_dataset(input_path, output_path, lon_field=None, lat_field=None,
+                layer_name=None, overwrite=False)
+inspect_dataset(path, layer_name=None, lon_field=None, lat_field=None,
+                sample_rows=5)
 render_project_image(path, out_path=None, width=800, height=600, bbox=None,
                      fmt=None, overwrite=False)
 export_html(path, out_path, title="GeoLibre Map", width="100%", height="800px",
@@ -489,6 +503,19 @@ export_html(path, out_path, title="GeoLibre Map", width="100%", height="800px",
   layers' `derivation.upstreamLayerIds`, so a passing result does not guarantee
   the full reactive graph is cycle-free), credential leaks, and (with
   `check_files=True`) local source files within the allowed workspace.
+- `diff_projects` compares two `.geolibre.json` projects structurally (added,
+  removed, and modified layers with feature deltas and changed field names, plus
+  top-level project field changes) and optionally compares two rendered PNG
+  images within `tolerance`. Read-only; never exposes raw credential values.
+- `convert_dataset` converts a local vector file inside the workspace between
+  GeoJSON, NDJSON/GeoJSONL, CSV/TSV, GeoParquet, FlatGeobuf, GeoPackage, and
+  Shapefile. Refuses to overwrite an existing destination without
+  `overwrite=True`.
+- `inspect_dataset` inspects a local vector or raster file inside the workspace
+  and returns bounded metadata (format, feature count, CRS, bounds, geometry
+  types, field schema, and up to 20 sample property rows for vector files;
+  dimensions, bands, dtypes, CRS, bounds, nodata, overviews, and COG status for
+  rasters).
 - `render_project_image` renders a headless PNG, SVG, or GeoPDF via the pure-Python
   renderer; PNG responses include an inline image block alongside metadata.
   Omitting `out_path` writes the rendered PNG to a temporary file outside the
@@ -592,11 +619,11 @@ before running it. A client may run read tools without asking and stop for
 the user's approval before a destructive one. Each tool is one of four kinds:
 
 - **Read** tools change nothing: `describe_project`, `validate_project`,
-  `show_map`, and the `list_*`, `get_*`, `live_list_*`, and `live_get_*`
-  tools.
+  `diff_projects`, `inspect_dataset`, `show_map`, and the `list_*`, `get_*`,
+  `live_list_*`, and `live_get_*` tools.
 - **Add** tools add something and leave the rest alone, so the same call again
-  adds a second copy: the `add_*_layer` tools, `duplicate_layer`,
-  `add_legend`, and the `live_add_*` and `live_run_*` tools.
+  adds a second copy: the `add_*_layer` tools, `add_vector_file`,
+  `duplicate_layer`, `add_legend`, and the `live_add_*` and `live_run_*` tools.
 - **Update** tools set or reset display settings in place; most are
   idempotent (`set_view`, `set_basemap`, `style_layer`, `live_set_view`,
   `live_set_style`, `live_set_visibility`), except `update_layer` and
@@ -634,8 +661,10 @@ app loads it when the project opens.
 ## Workspace rules
 
 - Writes are limited to `.json` (projects), `.html`/`.htm` (exports), `.png`
-  (live map captures), `.png`/`.svg`/`.pdf` (headless renders), and `.las`/`.laz`
-  (labeled point clouds). A bare `.json` with no name is refused.
+  (live map captures), `.png`/`.svg`/`.pdf` (headless renders), `.las`/`.laz`
+  (labeled point clouds), and supported vector formats for `convert_dataset`
+  (`.geojson`, `.ndjson`, `.geojsonl`, `.csv`, `.tsv`, `.parquet`,
+  `.geoparquet`, `.fgb`, `.gpkg`, `.shp`). A bare `.json` with no name is refused.
 - Existing files are never replaced without `overwrite=True`.
 - A tool that edits an existing project first checks the file really is one.
 - Reads are capped at 256 MB per project file.

@@ -15,7 +15,14 @@ import geolibre.dash_component as dmod
 def test_dash_bundle_is_packaged():
     bundle = Path(dmod.__file__).parent / "static" / "dash" / "geolibre.js"
     assert bundle.is_file()
-    assert "clickData" in bundle.read_text(encoding="utf-8")
+    source = bundle.read_text(encoding="utf-8")
+    assert "clickData" in source
+    assert "selectionData" in source
+    assert "viewData" in source
+    assert "view-change" in source
+    assert "layerPanel" in source
+    assert "stylePanel" in source
+    assert "statusBar" in source
 
 
 def test_dashmap_requires_dash_or_has_component():
@@ -25,7 +32,55 @@ def test_dashmap_requires_dash_or_has_component():
     else:
         assert dmod.DashMap._namespace == "geolibre"
         assert dmod.DashMap._type == "DashMap"
-        assert "clickData" in dmod.DashMap._prop_names
+        for prop in (
+            "clickData",
+            "selectionData",
+            "viewData",
+            "toolbar",
+            "layer_panel",
+            "style_panel",
+            "status_bar",
+        ):
+            assert prop in dmod.DashMap._prop_names
+
+
+def test_dashmap_chrome_props_and_serialization(monkeypatch):
+    if dmod.Component is None:
+        pytest.skip("Dash is not installed")
+    monkeypatch.setattr(dmod, "serve_app", lambda *_a, **_k: "http://127.0.0.1:4321/")
+    monkeypatch.setattr(dmod, "app_port", lambda: 4321)
+    monkeypatch.setenv("GEOLIBRE_STATUS_BAR", "false")
+
+    comp = dmod.DashMap(
+        center=(-83.92, 35.96),
+        zoom=11,
+        layout="embed",
+        theme="dark",
+        toolbar=False,
+        layer_panel=True,
+        style_panel=False,
+        id="dash-map-test",
+    )
+    serialized = comp.to_plotly_json()
+    props = serialized["props"]
+    assert props["id"] == "dash-map-test"
+    assert props["layout"] == "embed"
+    assert props["theme"] == "dark"
+    assert props["toolbar"] is False
+    assert props["layer_panel"] is True
+    assert props["style_panel"] is False
+    assert props["status_bar"] is False
+    assert props["appUrl"] == "http://127.0.0.1:4321/"
+    assert props["appPort"] == 4321
+
+    # Invalid chrome type raises TypeError
+    with pytest.raises(TypeError, match="toolbar must be True, False, or None"):
+        dmod.DashMap(toolbar="yes")  # type: ignore[arg-type]
+
+    # Event properties remain read-only
+    for event_prop in ("clickData", "selectionData", "viewData"):
+        with pytest.raises(TypeError, match="read-only"):
+            dmod.DashMap(**{event_prop: {}})
 
 
 def test_importing_geolibre_does_not_import_dash():

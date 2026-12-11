@@ -395,9 +395,21 @@ class _MapLayersMixin:
 
         def _dup(p: dict[str, Any]) -> None:
             summary = _authoring.duplicate_layer(p, handle.id, name=name)
-            created_id.append(str(summary["id"]))
+            dup_id = str(summary["id"])
+            created_id.append(dup_id)
+            dup_layer = next(
+                (lyr for lyr in p["layers"] if isinstance(lyr, dict) and lyr.get("id") == dup_id),
+                None,
+            )
+            if dup_layer is not None:
+                self._retain_layer_tokens(dup_layer)
 
-        self._update_project(_dup)
+        try:
+            self._update_project(_dup)
+        except Exception:
+            if created_id and not self._has_committed_layer(created_id[0]):
+                self._release_layer_tokens(created_id[0])
+            raise
         return created_id[0]
 
     def show_layer(self, layer: str | Layer) -> None:
@@ -453,12 +465,19 @@ class _MapLayersMixin:
         # independently, so clearing second leaves a window where the front end
         # replays `identify` for a layer the project push just deleted.
         self._drop_identify_layers(lambda layer_id: layer_id == resolved_id)
-        self._update_project(lambda p: _authoring.remove_layer(p, resolved_id))
+        try:
+            self._update_project(lambda p: _authoring.remove_layer(p, resolved_id))
+        finally:
+            if not self._has_committed_layer(resolved_id):
+                self._release_layer_tokens(resolved_id)
 
     def clear_layers(self) -> None:
         """Remove all layers from the map."""
         # Disarm first, for the reason given in `remove_layer`.
         self._drop_identify_layers(lambda _layer_id: True)
+        outgoing_snapshot: dict[str, set[tuple[str, str]]] = {
+            layer_id: set(tokens) for layer_id, tokens in self._layer_tokens.items()
+        }
 
         def _clear(project: dict[str, Any]) -> None:
             for layer in list(project.get("layers", [])):
@@ -467,4 +486,12 @@ class _MapLayersMixin:
                     _authoring.remove_layer(project, layer_id)
             project["layers"] = []
 
-        self._update_project(_clear)
+        committed = False
+        try:
+            self._update_project(_clear)
+            committed = True
+        finally:
+            if committed or any(
+                not self._has_committed_layer(layer_id) for layer_id in outgoing_snapshot
+            ):
+                self._release_captured_layer_tokens(outgoing_snapshot)

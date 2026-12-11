@@ -302,7 +302,14 @@ def _read_feature_collection(
 ) -> dict[str, Any]:
     if fmt == "geojson":
         loaded = json.loads(input_path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            raise ValueError(f"Expected a GeoJSON object, got {type(loaded).__name__}.")
         if loaded.get("type") == "FeatureCollection":
+            raw_features = loaded.get("features")
+            if not isinstance(raw_features, list) or not all(
+                isinstance(feat, dict) for feat in raw_features
+            ):
+                raise ValueError("GeoJSON FeatureCollection 'features' must be a list of objects.")
             return loaded
         if loaded.get("type") == "Feature":
             return {"type": "FeatureCollection", "features": [loaded]}
@@ -313,6 +320,8 @@ def _read_feature_collection(
             for line in input_path.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
+        if not all(isinstance(feat, dict) for feat in feats):
+            raise ValueError("NDJSON lines must each decode to a GeoJSON Feature object.")
         return {"type": "FeatureCollection", "features": feats}
     if fmt in ("csv", "tsv"):
         return _read_tabular_geojson(
@@ -332,10 +341,14 @@ def _read_feature_collection(
 
     if fmt == "geoparquet":
         gdf = gpd.read_parquet(input_path)
-    elif layer_name:
-        gdf = gpd.read_file(input_path, layer=layer_name)
     else:
-        gdf = gpd.read_file(input_path)
+        from .._datasets import safe_gdal_env
+
+        with safe_gdal_env():
+            if layer_name:
+                gdf = gpd.read_file(input_path, layer=layer_name)
+            else:
+                gdf = gpd.read_file(input_path)
     if gdf.crs is not None and gdf.crs.to_epsg() != 4326:
         gdf = gdf.to_crs(epsg=4326)
     return json.loads(gdf.to_json())

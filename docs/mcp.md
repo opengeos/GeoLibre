@@ -568,10 +568,10 @@ whichever chapter is there next, and given a layer name while renaming,
   (`only_unclassified=false` relabels points a user classified), and
   `add_model` and `add_app_parameter` (`overwrite=true` replaces the entry with
   that id).
-- **They can overwrite a file:** `create_project`, `export_html`,
-  `render_project_image`, `write_labeled_point_cloud`, and `live_to_image`.
-  Each replaces an existing file only when called with `overwrite=true`, but a
-  hint describes the tool, not one call.
+- **They can overwrite a file:** `create_project`, `convert_dataset`,
+  `export_html`, `render_project_image`, `write_labeled_point_cloud`, and
+  `live_to_image`. Each replaces an existing file only when called with
+  `overwrite=true`, but a hint describes the tool, not one call.
 - **They run plugin code:** `live_set_plugin_active` and
   `live_call_plugin_tool`. Turning a plugin on runs its `activate` code with a
   scoped app that can remove layers, and a plugin's tool can do anything, so

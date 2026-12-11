@@ -93,7 +93,16 @@ from ._map_support import (
     MEASURE_DISTANCE_UNITS as MEASURE_DISTANCE_UNITS,
 )
 from ._map_support import (
+    _layer_server_tokens as _layer_server_tokens,
+)
+from ._map_support import (
+    _queue_map_token_releases as _queue_map_token_releases,
+)
+from ._map_support import (
     _read_local_vector as _read_local_vector,
+)
+from ._map_support import (
+    _release_map_tokens as _release_map_tokens,
 )
 from ._map_support import (
     _remove_temporary_rasters as _remove_temporary_rasters,
@@ -102,6 +111,8 @@ from ._map_vector import _MapVectorMixin
 from ._map_view import _MapViewMixin
 from ._server import (
     app_port,
+    release_token,
+    retain_token,
     serve_app,
 )
 from .basemaps import resolve_basemap
@@ -340,6 +351,8 @@ class Map(
         # disk while the widget is alive because the app reads them lazily via
         # HTTP Range requests.
         self._temporary_rasters: list[pathlib.Path] = []
+        self._token_owner_prefix: str = uuid.uuid4().hex
+        self._layer_tokens: dict[str, set[tuple[str, str]]] = {}
         # ``close()`` is easy to forget, so the same list is handed to a
         # finalizer, which weakref runs when the Map is collected and, because
         # ipywidgets keeps widgets referenced until then, at interpreter exit.
@@ -347,6 +360,9 @@ class Map(
         # finalizer stays valid for anything materialized afterwards.
         self._raster_cleanup = weakref.finalize(
             self, _remove_temporary_rasters, self._temporary_rasters
+        )
+        self._token_cleanup = weakref.finalize(
+            self, _queue_map_token_releases, self._layer_tokens, self._token_owner_prefix
         )
         self.on_msg(self._on_custom_msg)
 
@@ -400,6 +416,10 @@ class Map(
                     layout.unobserve(self._on_layout_height, "height")
             super().close()
         finally:
+            _release_map_tokens(
+                getattr(self, "_layer_tokens", {}),
+                getattr(self, "_token_owner_prefix", ""),
+            )
             _remove_temporary_rasters(getattr(self, "_temporary_rasters", []))
 
     @staticmethod
@@ -458,8 +478,106 @@ class Map(
         self._seq += 1
         self.project = proj
 
+    def _retain_layer_tokens(self, layer: dict[str, Any]) -> None:
+        """Register this map's ownership of any server tokens referenced by ``layer``."""
+        layer_id = layer.get("id")
+        if not isinstance(layer_id, str) or not layer_id:
+            return
+        tokens = _layer_server_tokens(layer)
+        if not tokens:
+            return
+        owner = f"{self._token_owner_prefix}:{layer_id}"
+        for kind, token in tokens:
+            retain_token(kind, token, owner)
+        self._layer_tokens.setdefault(layer_id, set()).update(tokens)
+
+    def _release_layer_tokens(self, layer_id: str) -> None:
+        """Release any server tokens owned by ``layer_id`` on this map."""
+        tokens = self._layer_tokens.pop(layer_id, None)
+        if not tokens:
+            return
+        owner = f"{self._token_owner_prefix}:{layer_id}"
+        for kind, token in tokens:
+            release_token(kind, token, owner)
+
+    def _has_committed_layer(self, layer_id: str) -> bool:
+        """Return True if ``layer_id`` is currently present in ``self.project``."""
+        return any(
+            isinstance(lyr, dict) and lyr.get("id") == layer_id
+            for lyr in self.project.get("layers", [])
+        )
+
+    def _release_captured_layer_tokens(self, captured: dict[str, set[tuple[str, str]]]) -> None:
+        """Release only captured layer-token pairs whose layers are no longer committed."""
+        current_ids = {
+            lyr.get("id")
+            for lyr in self.project.get("layers", [])
+            if isinstance(lyr, dict) and isinstance(lyr.get("id"), str)
+        }
+        for layer_id, tokens in captured.items():
+            if layer_id in current_ids:
+                continue
+            owner = f"{self._token_owner_prefix}:{layer_id}"
+            for kind, token in tokens:
+                release_token(kind, token, owner)
+            remaining = self._layer_tokens.get(layer_id)
+            if remaining is not None:
+                remaining.difference_update(tokens)
+                if not remaining:
+                    self._layer_tokens.pop(layer_id, None)
+
+    def _release_all_layer_tokens(self) -> None:
+        """Release all server tokens currently owned by layers on this map."""
+        _release_map_tokens(self._layer_tokens, self._token_owner_prefix)
+
+    def _reconcile_layer_tokens(self, incoming_layers: list[Any]) -> None:
+        """Reconcile token ownership when replacing the map's project.
+
+        Retains incoming layer tokens before releasing outgoing ones so tokens
+        shared between the previous and replacement projects stay registered.
+        """
+        incoming_by_layer: dict[str, set[tuple[str, str]]] = {}
+        for layer in incoming_layers:
+            if not isinstance(layer, dict):
+                continue
+            layer_id = layer.get("id")
+            if not isinstance(layer_id, str) or not layer_id:
+                continue
+            tokens = _layer_server_tokens(layer)
+            if tokens:
+                incoming_by_layer.setdefault(layer_id, set()).update(tokens)
+
+        # Retain incoming references first so shared tokens never drop to zero owners.
+        for layer_id, tokens in incoming_by_layer.items():
+            owner = f"{self._token_owner_prefix}:{layer_id}"
+            for kind, token in tokens:
+                retain_token(kind, token, owner)
+
+        # Release any previous (layer_id, (kind, token)) pairs no longer present.
+        previous = dict(self._layer_tokens)
+        self._layer_tokens.clear()
+        for layer_id, tokens in incoming_by_layer.items():
+            self._layer_tokens[layer_id] = set(tokens)
+        for layer_id, old_tokens in previous.items():
+            keep_tokens = incoming_by_layer.get(layer_id, set())
+            removed_tokens = old_tokens - keep_tokens
+            if removed_tokens:
+                owner = f"{self._token_owner_prefix}:{layer_id}"
+                for kind, token in removed_tokens:
+                    release_token(kind, token, owner)
+
     def _add_layer(self, layer: dict[str, Any]) -> str:
-        self._update_project(lambda p: p["layers"].append(layer))
+        # Retain tokens before assigning self.project so synchronous traitlets
+        # observers (e.g. closing another Map sharing the file) cannot drop the
+        # token before this Map records its ownership.
+        self._retain_layer_tokens(layer)
+        try:
+            self._update_project(lambda p: p["layers"].append(layer))
+        except Exception:
+            layer_id = layer.get("id")
+            if isinstance(layer_id, str) and layer_id and not self._has_committed_layer(layer_id):
+                self._release_layer_tokens(layer_id)
+            raise
         return layer["id"]
 
     # -- scripting RPC ---------------------------------------------------
@@ -1108,6 +1226,7 @@ class Map(
         # up disarmed anyway, just via a stray error. "all" and None survive any
         # project, as in `clear_layers`.
         self._drop_identify_layers(lambda layer_id: layer_id not in layer_ids)
+        self._reconcile_layer_tokens(project["layers"])
         self._seq += 1
         self.project = project
         if isinstance(interaction, dict):

@@ -1401,3 +1401,532 @@ def test_show_map_refuses_paths_outside_the_workspace(server, tool):
 def test_show_map_refuses_non_projects(server, tmp_path, tool):
     (tmp_path / "package.json").write_text('{"name": "x"}', encoding="utf-8")
     assert "missing version, mapView" in call_error(server, tool, path="package.json")
+
+
+# New MCP parity tools: diff_projects, convert_dataset, inspect_dataset, add_vector_file
+
+
+def test_diff_projects_reports_structural_changes_and_enforces_workspace(server, tmp_path):
+    call(server, "create_project", path="before.geolibre.json", name="Before")
+    call(server, "create_project", path="after.geolibre.json", name="After")
+    call(
+        server,
+        "add_geojson_layer",
+        path="after.geolibre.json",
+        name="Points",
+        data=json.dumps(POINT_FC),
+    )
+
+    diff = call(
+        server,
+        "diff_projects",
+        before_path="before.geolibre.json",
+        after_path="after.geolibre.json",
+    )
+    assert diff["has_structural_changes"] is True
+    assert diff["passed"] is False
+    assert len(diff["added_layers"]) == 1
+    assert "name" in diff["project_field_changes"]
+
+    same = call(
+        server,
+        "diff_projects",
+        before_path="before.geolibre.json",
+        after_path="before.geolibre.json",
+    )
+    assert same["has_structural_changes"] is False
+    assert same["passed"] is True
+
+    # Rejects non-project JSON files and paths outside workspace
+    (tmp_path / "other.json").write_text('{"secret": "nope"}', encoding="utf-8")
+    assert "does not look like a GeoLibre project" in call_error(
+        server, "diff_projects", before_path="before.geolibre.json", after_path="other.json"
+    )
+    assert "outside this server's workspace" in call_error(
+        server, "diff_projects", before_path="/etc/passwd", after_path="before.geolibre.json"
+    )
+
+
+def test_convert_dataset_converts_formats_and_enforces_overwrite_and_workspace(server, tmp_path):
+    csv_file = tmp_path / "cities.csv"
+    csv_file.write_text(
+        "name,lon,lat,pop\nKnoxville,-83.92,35.96,195000\nNashville,-86.78,36.16,689000\n",
+        encoding="utf-8",
+    )
+
+    result = call(server, "convert_dataset", input_path="cities.csv", output_path="cities.geojson")
+    assert result["input_format"] == "csv"
+    assert result["output_format"] == "geojson"
+    assert result["feature_count"] == 2
+    fc = json.loads((tmp_path / "cities.geojson").read_text(encoding="utf-8"))
+    assert len(fc["features"]) == 2
+    assert fc["features"][0]["geometry"] == {"type": "Point", "coordinates": [-83.92, 35.96]}
+
+    # Refuses overwrite without overwrite=True
+    assert "already exists" in call_error(
+        server, "convert_dataset", input_path="cities.csv", output_path="cities.geojson"
+    )
+    overwritten = call(
+        server,
+        "convert_dataset",
+        input_path="cities.csv",
+        output_path="cities.geojson",
+        overwrite=True,
+    )
+    assert overwritten["feature_count"] == 2
+
+    # Refuses unsupported extensions, plain .json / .geolibre.json projects, and outside paths
+    assert "Refusing to write" in call_error(
+        server, "convert_dataset", input_path="cities.csv", output_path="cities.txt"
+    )
+    call(server, "create_project", path="protected.geolibre.json", name="Keep Me")
+    original_project = (tmp_path / "protected.geolibre.json").read_text(encoding="utf-8")
+    assert "Refusing to write" in call_error(
+        server,
+        "convert_dataset",
+        input_path="cities.csv",
+        output_path="protected.geolibre.json",
+        overwrite=True,
+    )
+    assert (tmp_path / "protected.geolibre.json").read_text(encoding="utf-8") == original_project
+    (tmp_path / "package.json").write_text('{"name": "app"}', encoding="utf-8")
+    assert "Refusing to write" in call_error(
+        server,
+        "convert_dataset",
+        input_path="cities.csv",
+        output_path="package.json",
+        overwrite=True,
+    )
+    assert "outside this server's workspace" in call_error(
+        server, "convert_dataset", input_path="/etc/hosts", output_path="out.geojson"
+    )
+
+
+def test_inspect_dataset_vector_field_bounds_crs_and_confinement(server, tmp_path):
+    geojson_file = tmp_path / "points.geojson"
+    long_text = "x" * 300
+    long_key_a = "k" * 200 + "_a"
+    long_key_b = "k" * 200 + "_b"
+    fc = {
+        "type": "FeatureCollection",
+        "crs": {"type": "name", "properties": {"name": "EPSG:3857"}},
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [-84.0, 36.0]},
+                "properties": {
+                    "name": "A",
+                    "pop": 10,
+                    "notes": long_text,
+                    long_key_a: 1,
+                    long_key_b: 2,
+                },
+            },
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [-83.0, 35.0]},
+                "properties": {"name": "B", "pop": 90, "notes": "short"},
+            },
+        ],
+    }
+    geojson_file.write_text(json.dumps(fc), encoding="utf-8")
+
+    info = call(server, "inspect_dataset", path="points.geojson", sample_rows=1)
+    assert info["kind"] == "vector"
+    assert info["format"] == "geojson"
+    assert info["featureCount"] == 2
+    assert info["crs"] == "EPSG:3857"
+    assert info["geometryTypes"] == ["Point"]
+    assert info["bounds"] == [-84.0, 35.0, -83.0, 36.0]
+    assert info["truncatedFieldNames"] is True
+    field_names = [f["name"] for f in info["fields"]]
+    assert all(len(name) <= 128 for name in field_names)
+    # Two distinct overly-long keys remain distinct after truncation
+    assert len(set(field_names)) == len(field_names)
+    assert len(info["sampleProperties"]) == 1
+    assert info["sampleProperties"][0]["notes"].endswith("...")
+    assert len(info["sampleProperties"][0]["notes"]) == 203
+
+    # Workspace confinement runs without optional raster dependencies
+    assert "outside this server's workspace" in call_error(
+        server, "inspect_dataset", path="/etc/hosts"
+    )
+
+
+def test_inspect_dataset_raster(server, tmp_path):
+    rasterio = pytest.importorskip("rasterio")
+    np = pytest.importorskip("numpy")
+    from rasterio.transform import from_bounds
+
+    tif = tmp_path / "dem.tif"
+    with rasterio.open(
+        tif,
+        "w",
+        driver="GTiff",
+        width=16,
+        height=12,
+        count=1,
+        dtype="float32",
+        crs="EPSG:4326",
+        transform=from_bounds(-10, 40, -9, 41, 16, 12),
+        nodata=-9999.0,
+    ) as dst:
+        dst.write(np.ones((1, 12, 16), dtype="float32"))
+
+    rinfo = call(server, "inspect_dataset", path="dem.tif")
+    assert rinfo["kind"] == "raster"
+    assert rinfo["width"] == 16
+    assert rinfo["height"] == 12
+    assert rinfo["bandCount"] == 1
+    assert rinfo["crs"] == "EPSG:4326"
+    assert rinfo["nodata"] == -9999.0
+
+
+def test_inspect_dataset_rejects_vrt_and_disguised_vrt(server, tmp_path):
+    vrt_xml = (
+        '<VRTDataset rasterXSize="1" rasterYSize="1">'
+        '<VRTRasterBand dataType="Byte" band="1">'
+        "<SimpleSource>"
+        '<SourceFilename relativeToVRT="0">/etc/passwd</SourceFilename>'
+        "<SourceBand>1</SourceBand>"
+        "</SimpleSource>"
+        "</VRTRasterBand>"
+        "</VRTDataset>"
+    )
+    vrt_file = tmp_path / "evil.vrt"
+    vrt_file.write_text(vrt_xml, encoding="utf-8")
+    assert "vrt" in call_error(server, "inspect_dataset", path="evil.vrt").lower()
+
+    fake_tif = tmp_path / "disguised.tif"
+    fake_tif.write_text(vrt_xml, encoding="utf-8")
+    assert "vrt" in call_error(server, "inspect_dataset", path="disguised.tif").lower()
+
+
+def test_inspect_dataset_handles_non_spatial_table(server, tmp_path, monkeypatch):
+    gpd = pytest.importorskip("geopandas")
+    pd = pytest.importorskip("pandas")
+
+    gpkg = tmp_path / "attrs.gpkg"
+    gpkg.write_bytes(b"placeholder")
+    non_spatial_df = pd.DataFrame({"code": [1, 2], "label": ["north", "south"]})
+    monkeypatch.setattr(gpd, "read_file", lambda *_a, **_k: non_spatial_df)
+
+    info = call(server, "inspect_dataset", path="attrs.gpkg")
+    assert info["kind"] == "vector"
+    assert info["featureCount"] == 2
+    assert info["crs"] is None
+    assert info["bounds"] is None
+    assert info["geometryTypes"] == []
+    assert [f["name"] for f in info["fields"]] == ["code", "label"]
+    assert info["sampleProperties"] == [
+        {"code": 1, "label": "north"},
+        {"code": 2, "label": "south"},
+    ]
+
+
+def test_add_vector_file_csv_confinement_non_finite_and_vrt(server, project_path, tmp_path):
+    csv_file = tmp_path / "sites.csv"
+    csv_file.write_text("site,x,y\nAlpha,-84.0,36.0\nBeta,-83.5,35.5\n", encoding="utf-8")
+
+    added = call(
+        server,
+        "add_vector_file",
+        path=project_path,
+        name="Sites",
+        input_file="sites.csv",
+        lon_field="x",
+        lat_field="y",
+        style={"circleRadius": 6},
+    )
+    assert added["layerName"] == "Sites"
+    assert added["featureCount"] == 2
+    assert added["layerCount"] == 1
+
+    # Workspace confinement on input_file
+    assert "outside this server's workspace" in call_error(
+        server, "add_vector_file", path=project_path, name="Escape", input_file="/etc/hosts"
+    )
+
+    # OGR VRT content is rejected even when disguised with a non-.vrt extension
+    ogr_vrt = (
+        "<OGRVRTDataSource><OGRVRTLayer name='x'>"
+        "<SrcDataSource>/etc/passwd</SrcDataSource>"
+        "</OGRVRTLayer></OGRVRTDataSource>"
+    )
+    (tmp_path / "evil.vrt").write_text(ogr_vrt, encoding="utf-8")
+    assert (
+        "vrt"
+        in call_error(
+            server, "add_vector_file", path=project_path, name="EvilVrt", input_file="evil.vrt"
+        ).lower()
+    )
+    (tmp_path / "disguised.gpkg").write_text(ogr_vrt, encoding="utf-8")
+    assert (
+        "vrt"
+        in call_error(
+            server,
+            "add_vector_file",
+            path=project_path,
+            name="DisguisedVrt",
+            input_file="disguised.gpkg",
+        ).lower()
+    )
+
+    # Non-finite values raise a clear descriptive error
+    nan_geojson = tmp_path / "nan.geojson"
+    nan_geojson.write_text(
+        '{"type":"FeatureCollection","features":[{"type":"Feature",'
+        '"geometry":{"type":"Point","coordinates":[0,0]},"properties":{"v":NaN}}]}',
+        encoding="utf-8",
+    )
+    assert "non-finite" in call_error(
+        server, "add_vector_file", path=project_path, name="BadNaN", input_file="nan.geojson"
+    )
+
+
+def test_add_vector_file_geopackage_and_save_project_size_guard(
+    server, project_path, tmp_path, monkeypatch
+):
+    from geolibre import authoring
+
+    gpd = pytest.importorskip("geopandas")
+    from shapely.geometry import Point
+
+    gpkg = tmp_path / "parks.gpkg"
+    gdf = gpd.GeoDataFrame(
+        {"park": ["Smokies"]},
+        geometry=[Point(-83.5, 35.6)],
+        crs="EPSG:4326",
+    )
+    gdf.to_file(gpkg, driver="GPKG", layer="parks")
+
+    added_gpkg = call(
+        server,
+        "add_vector_file",
+        path=project_path,
+        name="Parks",
+        input_file="parks.gpkg",
+        source_layer="parks",
+    )
+    assert added_gpkg["layerName"] == "Parks"
+    assert added_gpkg["featureCount"] == 1
+
+    # Non-WGS84 legacy GeoJSON is reprojected to EPSG:4326 rather than stored as meters
+    projected_gj = tmp_path / "mercator.geojson"
+    projected_gj.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "crs": {"type": "name", "properties": {"name": "EPSG:3857"}},
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
+                        "properties": {"name": "Origin"},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    added_proj = call(
+        server,
+        "add_vector_file",
+        path=project_path,
+        name="Mercator",
+        input_file="mercator.geojson",
+    )
+    assert added_proj["featureCount"] == 1
+
+    # Enforcing MAX_PROJECT_BYTES leaves the existing project untouched on disk
+    before_bytes = (tmp_path / project_path).read_bytes()
+    monkeypatch.setattr(authoring, "MAX_PROJECT_BYTES", len(before_bytes) + 10)
+    assert "save limit" in call_error(
+        server,
+        "add_geojson_layer",
+        path=project_path,
+        name="TooBig",
+        data=json.dumps(POINT_FC),
+    )
+    assert (tmp_path / project_path).read_bytes() == before_bytes
+
+
+def test_mcp_vrt_root_detection_shapefile_companions_and_bounded_crs(
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path / "outside"
+    root = tmp_path / "workspace"
+    outside.mkdir()
+    root.mkdir()
+    server = build_server(Workspace([root]))
+
+    project_path = "map.geolibre.json"
+    call(server, "create_project", path=project_path, name="Security Checks")
+
+    # 1. Valid GeoJSON containing literal "<VRTDataset>" inside property text is NOT rejected.
+    note_gj = root / "note.geojson"
+    note_gj.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
+                        "properties": {"note": "<VRTDataset> literal text"},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    inspected_note = call(server, "inspect_dataset", path="note.geojson")
+    assert inspected_note["featureCount"] == 1
+    added_note = call(
+        server,
+        "add_vector_file",
+        path=project_path,
+        name="NoteLayer",
+        input_file="note.geojson",
+    )
+    assert added_note["featureCount"] == 1
+
+    # Disguised XML VRT with declaration + comment prologue is still rejected.
+    prologued_vrt = root / "prologued.geojson"
+    prologued_vrt.write_text(
+        '<?xml version="1.0"?><!-- comment --><VRTDataset rasterXSize="1" rasterYSize="1">'
+        "</VRTDataset>",
+        encoding="utf-8",
+    )
+    assert "VRT" in call_error(server, "inspect_dataset", path="prologued.geojson")
+    assert "VRT" in call_error(
+        server,
+        "add_vector_file",
+        path=project_path,
+        name="Bad",
+        input_file="prologued.geojson",
+    )
+
+    # 2. Shapefile input companion symlink escaping workspace is rejected before GDAL opens it.
+    secret_dbf = outside / "secret.dbf"
+    secret_dbf.write_bytes(b"secret-dbf-bytes")
+    shp = root / "roads.shp"
+    shp.write_bytes(b"stub-shp")
+    (root / "roads.dbf").symlink_to(secret_dbf)
+
+    for tool_name, kwargs in (
+        ("inspect_dataset", {"path": "roads.shp"}),
+        ("convert_dataset", {"input_path": "roads.shp", "output_path": "out.geojson"}),
+        (
+            "add_vector_file",
+            {"path": project_path, "name": "Roads", "input_file": "roads.shp"},
+        ),
+    ):
+        err = call_error(server, tool_name, **kwargs)
+        assert "outside" in err.lower()
+
+    # 3. Oversized GeoJSON crs.properties.name is bounded in inspect_dataset responses.
+    long_crs_gj = root / "long_crs.geojson"
+    long_crs_gj.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "crs": {"type": "name", "properties": {"name": "EPSG:" + ("9" * 4000)}},
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [1.0, 2.0]},
+                        "properties": {"id": 1},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    inspected_crs = call(server, "inspect_dataset", path="long_crs.geojson")
+    assert len(inspected_crs["crs"]) <= 256
+    assert inspected_crs["crs"].endswith("...")
+    assert inspected_crs["truncatedCrs"] is True
+
+    # 4. Oversized XML prologue (>64 KiB comment) and >64 KiB whitespace fail closed.
+    padded_comment_vrt = root / "padded_comment.gpkg"
+    padded_comment_vrt.write_text(
+        "<!-- <OGRVRTDataSource> " + ("a" * 70000) + " --><OGRVRTDataSource></OGRVRTDataSource>",
+        encoding="utf-8",
+    )
+    assert (
+        "probe window" in call_error(server, "inspect_dataset", path="padded_comment.gpkg").lower()
+    )
+
+    padded_ws_vrt = root / "padded_ws.gpkg"
+    padded_ws_vrt.write_text(
+        (" " * 70000) + "<OGRVRTDataSource></OGRVRTDataSource>",
+        encoding="utf-8",
+    )
+    assert "probe window" in call_error(server, "inspect_dataset", path="padded_ws.gpkg").lower()
+
+    # 5. Oversized unknown geometry.type is bounded in inspect_dataset responses.
+    weird_geom_gj = root / "weird_geom.geojson"
+    weird_geom_gj.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "X" * 5000, "coordinates": [0.0, 0.0]},
+                        "properties": {"id": 1},
+                    },
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [1.0, 1.0]},
+                        "properties": {"id": 2},
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    inspected_geom = call(server, "inspect_dataset", path="weird_geom.geojson")
+    assert "Point" in inspected_geom["geometryTypes"]
+    assert all(len(gt) <= 64 for gt in inspected_geom["geometryTypes"])
+    assert inspected_geom["truncatedGeometryTypes"] is True
+
+    # 6. convert_dataset refuses in-place overwrite (dst == src) and existing .shp companions
+    #    when overwrite=False.
+    assert (
+        "in place"
+        in call_error(
+            server,
+            "convert_dataset",
+            input_path="note.geojson",
+            output_path="note.geojson",
+            overwrite=True,
+        ).lower()
+    )
+
+    (root / "target.dbf").write_bytes(b"existing-dbf")
+    assert (
+        "companion"
+        in call_error(
+            server,
+            "convert_dataset",
+            input_path="note.geojson",
+            output_path="target.shp",
+            overwrite=False,
+        ).lower()
+    )
+
+
+def test_safe_gdal_env_logs_warning_when_pyogrio_unavailable(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from geolibre import _datasets
+
+    monkeypatch.setitem(sys.modules, "pyogrio", None)
+    with caplog.at_level(logging.WARNING, logger=_datasets.__name__):
+        with _datasets.safe_gdal_env():
+            pass
+    assert any("pyogrio" in rec.message for rec in caplog.records)

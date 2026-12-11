@@ -32,6 +32,22 @@ IMAGE_SUFFIXES = (".png",)
 #: Extensions the server will write a headless rendered map to.
 RENDER_SUFFIXES = (".png", ".svg", ".pdf")
 
+#: Extensions the server will write a converted vector dataset to.
+#: Plain ``.json`` is omitted so dataset conversion cannot overwrite arbitrary
+#: workspace JSON files or ``.geolibre.json`` projects; use ``.geojson``.
+DATASET_SUFFIXES = (
+    ".geojson",
+    ".ndjson",
+    ".geojsonl",
+    ".csv",
+    ".tsv",
+    ".parquet",
+    ".geoparquet",
+    ".fgb",
+    ".gpkg",
+    ".shp",
+)
+
 
 class WorkspaceError(ValueError):
     """A path was outside the workspace, or otherwise not writable."""

@@ -1,18 +1,89 @@
-"""Headless GeoLibre CLI for CI/CD workflows (run, render, convert, validate, diff)."""
+"""Headless GeoLibre CLI for CI/CD workflows (run, render, export-html, convert, validate, diff)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
+from .. import authoring as _authoring
+from .._html_export import render_project_html
 from .convert import convert_dataset
 from .diff import diff_projects
 from .render import render_project
 from .run import parse_param_overrides, run_workflow
 from .validate import validate_project
+
+
+@dataclass
+class ExportHtmlReport:
+    """Structured result from exporting a GeoLibre project to standalone HTML."""
+
+    project_path: str
+    output_path: str
+    title: str
+    bytes: int
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the report to a JSON-compatible dictionary."""
+        return asdict(self)
+
+
+def _default_html_output_path(project_path: Path) -> Path:
+    name = project_path.name
+    if name.endswith(".geolibre.json"):
+        stem = name[: -len(".geolibre.json")]
+    elif name.endswith(".json"):
+        stem = name[: -len(".json")]
+    else:
+        stem = project_path.stem
+    return project_path.parent / f"{stem}.html"
+
+
+def export_project_html(
+    project_path: Path,
+    output_path: Path | None = None,
+    *,
+    title: str = "GeoLibre Map",
+    width: str = "100%",
+    height: str = "800px",
+    app_url: str | None = None,
+    layout: str | None = None,
+    theme: str | None = None,
+    chrome: dict[str, bool | None] | None = None,
+) -> ExportHtmlReport:
+    """Load a ``.geolibre.json`` project and write a standalone HTML export."""
+    if not project_path.is_file():
+        raise FileNotFoundError(f"Project file not found: {project_path}")
+    project = _authoring.load_project(project_path)
+    html_text = render_project_html(
+        project,
+        title=title,
+        width=width,
+        height=height,
+        app_url=app_url,
+        layout=layout,
+        theme=theme,
+        chrome=chrome,
+    )
+    destination = (
+        output_path if output_path is not None else _default_html_output_path(project_path)
+    ).expanduser()
+    if destination.resolve() == project_path.expanduser().resolve():
+        raise ValueError(
+            f"Refusing to overwrite source project file with HTML output: {destination}"
+        )
+    payload = html_text.encode("utf-8")
+    _authoring.write_bytes_atomic(destination, payload)
+    return ExportHtmlReport(
+        project_path=str(project_path),
+        output_path=str(destination),
+        title=title,
+        bytes=len(payload),
+    )
 
 
 def _parse_bbox(raw: str | None) -> tuple[float, float, float, float] | None:
@@ -32,7 +103,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="geolibre",
         description=(
-            "Headless GeoLibre CLI for CI/CD pipelines (run, render, convert, validate, diff)."
+            "Headless GeoLibre CLI for CI/CD pipelines "
+            "(run, render, export-html, convert, validate, diff)."
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -47,6 +119,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         help="Parameter override in KEY=VALUE form (repeatable).",
+    )
+    p_run.add_argument(
+        "--input",
+        action="append",
+        default=[],
+        dest="inputs",
+        help="Graph input node override in NODE_ID=LAYER_OR_PATH form (repeatable).",
     )
     p_run.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output.")
 
@@ -71,6 +150,66 @@ def build_parser() -> argparse.ArgumentParser:
         "--atlas-field", default=None, help="Feature property used for atlas page names."
     )
     p_render.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output.")
+
+    p_html = sub.add_parser(
+        "export-html",
+        help="Export a .geolibre.json project as a standalone HTML page.",
+    )
+    p_html.add_argument("project", type=Path, help="Path to a .geolibre.json project.")
+    p_html.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Output .html path (defaults to <project>.html alongside the project).",
+    )
+    p_html.add_argument("--title", default="GeoLibre Map", help="HTML document <title>.")
+    p_html.add_argument("--width", default="100%", help="Embedded map CSS width.")
+    p_html.add_argument("--height", default="800px", help="Embedded map CSS height.")
+    p_html.add_argument(
+        "--app-url",
+        "--base-url",
+        dest="app_url",
+        default=None,
+        help="Base URL of the GeoLibre app to embed (defaults to hosted viewer).",
+    )
+    p_html.add_argument(
+        "--layout",
+        choices=("embed", "full", "maponly"),
+        default=None,
+        help="Viewer chrome preset.",
+    )
+    p_html.add_argument(
+        "--theme",
+        choices=("light", "dark"),
+        default=None,
+        help="Viewer color scheme.",
+    )
+    p_html.add_argument(
+        "--toolbar",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Show or hide the top toolbar.",
+    )
+    p_html.add_argument(
+        "--layer-panel",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Show or hide the Layers panel.",
+    )
+    p_html.add_argument(
+        "--style-panel",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Show or hide the Style panel.",
+    )
+    p_html.add_argument(
+        "--status-bar",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Show or hide the bottom status bar.",
+    )
+    p_html.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output.")
 
     p_convert = sub.add_parser(
         "convert",
@@ -126,6 +265,24 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _parse_input_overrides(pairs: Sequence[str]) -> dict[str, Any]:
+    """Parse ``NODE_ID=LAYER_OR_PATH`` CLI overrides without coercing scalar layer names."""
+    parsed: dict[str, Any] = {}
+    for pair in pairs:
+        key, sep, raw = pair.partition("=")
+        if not sep or not key.strip():
+            raise ValueError(f"Invalid --input value '{pair}'; expected NODE_ID=LAYER_OR_PATH.")
+        name = key.strip()
+        if raw.lstrip().startswith("{"):
+            try:
+                parsed[name] = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid inline GeoJSON for --input '{name}': {exc}") from exc
+        else:
+            parsed[name] = raw
+    return parsed
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point returning a POSIX exit code."""
     parser = build_parser()
@@ -134,7 +291,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "run":
             overrides = parse_param_overrides(args.param)
-            report = run_workflow(args.target, output_path=args.output, params=overrides)
+            node_inputs = _parse_input_overrides(args.inputs)
+            report = run_workflow(
+                args.target,
+                output_path=args.output,
+                params=overrides,
+                inputs=node_inputs or None,
+            )
             if args.as_json:
                 print(json.dumps(report.to_dict(), indent=2))
             else:
@@ -159,6 +322,31 @@ def main(argv: Sequence[str] | None = None) -> int:
             else:
                 outputs_list = ", ".join(report.outputs)
                 print(f"Rendered {report.format} ({len(report.outputs)} file(s)): {outputs_list}")
+            return 0
+
+        if args.command == "export-html":
+            chrome_flags = {
+                "toolbar": args.toolbar,
+                "layer_panel": args.layer_panel,
+                "style_panel": args.style_panel,
+                "status_bar": args.status_bar,
+            }
+            chrome = {k: v for k, v in chrome_flags.items() if v is not None} or None
+            report = export_project_html(
+                args.project,
+                args.output,
+                title=args.title,
+                width=args.width,
+                height=args.height,
+                app_url=args.app_url,
+                layout=args.layout,
+                theme=args.theme,
+                chrome=chrome,
+            )
+            if args.as_json:
+                print(json.dumps(report.to_dict(), indent=2))
+            else:
+                print(f"Exported HTML ({report.bytes} bytes): {report.output_path}")
             return 0
 
         if args.command == "convert":
@@ -224,9 +412,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 __all__ = [
+    "ExportHtmlReport",
     "build_parser",
     "convert_dataset",
     "diff_projects",
+    "export_project_html",
     "main",
     "render_project",
     "run_workflow",

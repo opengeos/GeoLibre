@@ -15,13 +15,18 @@ in ``_extension.py`` instead of this localhost server.
 
 from __future__ import annotations
 
+import atexit
+import logging
 import os
 import secrets
 import sys
 import threading
+from collections import OrderedDict, deque
+from dataclasses import dataclass
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 
 _lock = threading.Lock()
@@ -37,12 +42,186 @@ _LOCAL_FILE_PREFIX = "/_geolibre_local/"
 _RASTER_TILE_PREFIX = "/_geolibre_tiles/"
 # token -> absolute filesystem path for files registered via register_local_file.
 _local_files: dict[str, Path] = {}
+# token -> set of owner identifiers referencing each local-file token.
+_local_file_owners: dict[str, set[str]] = {}
 # token -> (path, bands, colormap, rescale) for Colab-safe XYZ rendering.
 _raster_tiles: dict[
     str, tuple[Path, tuple[int, ...] | None, str | None, tuple[tuple[float, float], ...] | None]
 ] = {}
+# token -> set of owner identifiers referencing each raster-tile token.
+_raster_tile_owners: dict[str, set[str]] = {}
+# Lock-free queue for GC finalizer token releases so weakref.finalize callbacks
+# never acquire _lock on a thread that may already hold it.
+_pending_token_releases: deque[tuple[str, str, str]] = deque()
 # Chunk size for streaming a (possibly ranged) local file response.
 _STREAM_CHUNK = 64 * 1024
+
+# Maximum number of idle rio_tiler.io.Reader instances retained across all tokens.
+_MAX_CACHED_READERS = 32
+# Maximum number of idle Reader handles pooled per token for parallel tile reads.
+_MAX_READERS_PER_TOKEN = 4
+
+
+@dataclass
+class _PooledReader:
+    """One pooled ``rio_tiler.io.Reader`` handle checked out exclusively by one thread."""
+
+    reader: Any
+    path: Path
+    mtime_ns: int
+    size: int
+    generation: int = 0
+
+
+_reader_cache_lock = threading.Lock()
+# Monotonic generation bumped when _close_cached_readers runs so late checkins close
+# instead of repopulating a shut-down pool.
+_reader_pool_generation = 0
+# token -> list of idle _PooledReader handles, OrderedDict ordered by recency across tokens.
+_reader_cache: OrderedDict[str, list[_PooledReader]] = OrderedDict()
+
+
+_logger = logging.getLogger(__name__)
+
+
+def _close_pooled_reader(entry: _PooledReader) -> None:
+    """Close a pooled ``Reader`` instance safely."""
+    try:
+        close_fn = getattr(entry.reader, "close", None)
+        if callable(close_fn):
+            close_fn()
+        else:
+            exit_fn = getattr(entry.reader, "__exit__", None)
+            if callable(exit_fn):
+                exit_fn(None, None, None)
+    except Exception as exc:  # pragma: no cover - best-effort GDAL close
+        _logger.warning("Failed to close pooled raster Reader for %s: %s", entry.path, exc)
+
+
+def _evict_cached_reader(token: str) -> None:
+    """Remove and close all idle cached ``Reader`` handles for ``token``, if present."""
+    with _reader_cache_lock:
+        entries = _reader_cache.pop(token, [])
+    for entry in entries:
+        _close_pooled_reader(entry)
+
+
+def _close_cached_readers() -> None:
+    """Close and clear every idle cached ``Reader`` instance across all tokens."""
+    global _reader_pool_generation
+    _drain_pending_token_releases()
+    with _reader_cache_lock:
+        _reader_pool_generation += 1
+        entries = [entry for bucket in _reader_cache.values() for entry in bucket]
+        _reader_cache.clear()
+    for entry in entries:
+        _close_pooled_reader(entry)
+
+
+atexit.register(_close_cached_readers)
+
+
+def _checkout_reader(token: str, file_path: Path, reader_cls: type[Any]) -> _PooledReader:
+    """Check out an idle ``Reader`` for ``token`` or open a fresh one outside the lock.
+
+    Each checked-out handle is owned exclusively by the calling thread for the
+    duration of ``reader.tile(...)``, preserving GDAL thread safety while
+    allowing concurrent tile requests on the same raster to execute in parallel.
+    """
+    stat = os.stat(file_path)
+    mtime_ns = stat.st_mtime_ns
+    size = stat.st_size
+
+    stale: list[_PooledReader] = []
+    chosen: _PooledReader | None = None
+    with _reader_cache_lock:
+        generation = _reader_pool_generation
+        bucket = _reader_cache.get(token)
+        if bucket is not None:
+            fresh: list[_PooledReader] = []
+            for entry in bucket:
+                if entry.path == file_path and entry.mtime_ns == mtime_ns and entry.size == size:
+                    fresh.append(entry)
+                else:
+                    stale.append(entry)
+            if fresh:
+                chosen = fresh.pop()
+                if fresh:
+                    _reader_cache[token] = fresh
+                    _reader_cache.move_to_end(token)
+                else:
+                    del _reader_cache[token]
+            else:
+                del _reader_cache[token]
+
+    for old_entry in stale:
+        _close_pooled_reader(old_entry)
+
+    if chosen is not None:
+        return chosen
+
+    new_reader = reader_cls(file_path)
+    return _PooledReader(
+        reader=new_reader,
+        path=file_path,
+        mtime_ns=mtime_ns,
+        size=size,
+        generation=generation,
+    )
+
+
+def _checkin_reader(token: str, entry: _PooledReader) -> None:
+    """Return a checked-out ``Reader`` to the pool, or close it if stale or over cap."""
+    try:
+        stat = os.stat(entry.path)
+    except OSError:
+        _close_pooled_reader(entry)
+        return
+    if stat.st_mtime_ns != entry.mtime_ns or stat.st_size != entry.size:
+        _close_pooled_reader(entry)
+        return
+
+    _drain_pending_token_releases()
+    to_close: list[_PooledReader] = []
+    with _lock, _reader_cache_lock:
+        registered = _raster_tiles.get(token)
+        if (
+            entry.generation != _reader_pool_generation
+            or registered is None
+            or registered[0] != entry.path
+        ):
+            to_close.append(entry)
+        else:
+            bucket = _reader_cache.get(token, [])
+            fresh: list[_PooledReader] = []
+            for existing in bucket:
+                if (
+                    existing.path == entry.path
+                    and existing.mtime_ns == entry.mtime_ns
+                    and existing.size == entry.size
+                ):
+                    fresh.append(existing)
+                else:
+                    to_close.append(existing)
+            if len(fresh) >= _MAX_READERS_PER_TOKEN:
+                to_close.append(entry)
+                _reader_cache[token] = fresh
+                _reader_cache.move_to_end(token)
+            else:
+                fresh.append(entry)
+                _reader_cache[token] = fresh
+                _reader_cache.move_to_end(token)
+
+            total_idle = sum(len(handles) for handles in _reader_cache.values())
+            while total_idle > _MAX_CACHED_READERS and _reader_cache:
+                oldest_token, oldest_bucket = next(iter(_reader_cache.items()))
+                to_close.append(oldest_bucket.pop(0))
+                total_idle -= 1
+                if not oldest_bucket:
+                    del _reader_cache[oldest_token]
+
+    for old_entry in to_close:
+        _close_pooled_reader(old_entry)
 
 
 class _QuietHandler(SimpleHTTPRequestHandler):
@@ -131,6 +310,7 @@ class _QuietHandler(SimpleHTTPRequestHandler):
         self,
     ) -> (
         tuple[
+            str,
             Path,
             tuple[int, ...] | None,
             str | None,
@@ -157,18 +337,26 @@ class _QuietHandler(SimpleHTTPRequestHandler):
             registered = _raster_tiles.get(token)
         if registered is None:
             return None
-        return (*registered, z, x, y)
+        return (token, *registered, z, x, y)
 
     def _serve_raster_tile(self, matched: tuple, *, head_only: bool) -> None:
         """Render one PNG tile from a registered kernel-side raster."""
-        file_path, bands, colormap, rescale, z, x, y = matched
+        token, file_path, bands, colormap, rescale, z, x, y = matched
         try:
             from rio_tiler.colormap import cmap
             from rio_tiler.errors import TileOutsideBounds
             from rio_tiler.io import Reader
 
-            with Reader(file_path) as source:
-                image = source.tile(x, y, z, indexes=bands)
+            entry = _checkout_reader(token, file_path, Reader)
+            try:
+                image = entry.reader.tile(x, y, z, indexes=bands)
+            except TileOutsideBounds:
+                _checkin_reader(token, entry)
+                raise
+            except Exception:
+                _close_pooled_reader(entry)
+                raise
+            _checkin_reader(token, entry)
             if rescale:
                 image.rescale(rescale)
             color_map = cmap.get(colormap) if colormap and len(image.data) == 1 else None
@@ -278,6 +466,12 @@ class _QuietServer(ThreadingHTTPServer):
             return
         super().handle_error(request, client_address)
 
+    def server_close(self) -> None:
+        try:
+            super().server_close()
+        finally:
+            _close_cached_readers()
+
 
 def ensure_bundle(static_dir: Path) -> None:
     """Verify the bundled app is present, raising a helpful error if not.
@@ -360,6 +554,7 @@ def register_local_file(path: str | os.PathLike[str]) -> str:
         ValueError: If the path does not point to an existing file.
         RuntimeError: If the static server has not been started yet.
     """
+    _drain_pending_token_releases()
     file_path = Path(path).expanduser().resolve()
     if not file_path.is_file():
         raise ValueError(f"Local file not found: {path}")
@@ -387,6 +582,7 @@ def register_raster_tiles(
     rescale: list[list[float]] | None = None,
 ) -> str:
     """Register a raster and return a tokenized XYZ URL on the app server."""
+    _drain_pending_token_releases()
     file_path = Path(path).expanduser().resolve()
     if not file_path.is_file():
         raise ValueError(f"Local file not found: {path}")
@@ -406,6 +602,126 @@ def register_raster_tiles(
     return f"{base}{_RASTER_TILE_PREFIX.lstrip('/')}{token}/{{z}}/{{x}}/{{y}}.png"
 
 
+def extract_server_token(url: Any) -> tuple[str, str] | None:
+    """Extract ``(kind, token)`` from a local-file or raster-tile server URL.
+
+    Returns:
+        ``("local", token)``, ``("tiles", token)``, or ``None`` if ``url`` is
+        not a tokenized GeoLibre server route.
+    """
+    if not isinstance(url, str):
+        return None
+    path = unquote(urlsplit(url).path)
+    if path.startswith(_LOCAL_FILE_PREFIX):
+        token = path[len(_LOCAL_FILE_PREFIX) :].split("/", 1)[0]
+        return ("local", token) if token else None
+    if path.startswith(_RASTER_TILE_PREFIX):
+        token = path[len(_RASTER_TILE_PREFIX) :].split("/", 1)[0]
+        return ("tiles", token) if token else None
+    return None
+
+
+def queue_token_release(kind: str, token: str, owner: str) -> None:
+    """Enqueue an owner release without acquiring locks (safe from GC finalizers)."""
+    _pending_token_releases.append((kind, token, owner))
+
+
+def _drain_pending_token_releases() -> None:
+    """Apply any queued finalizer token releases and evict newly unowned tile readers."""
+    if not _pending_token_releases:
+        return
+    pending: list[tuple[str, str, str]] = []
+    while True:
+        try:
+            pending.append(_pending_token_releases.popleft())
+        except IndexError:
+            break
+    if not pending:
+        return
+    evicted_readers: list[_PooledReader] = []
+    with _lock, _reader_cache_lock:
+        for kind, token, owner in pending:
+            if kind == "local":
+                owners = _local_file_owners.get(token)
+                if owners is not None:
+                    owners.discard(owner)
+                    if not owners:
+                        _local_files.pop(token, None)
+                        _local_file_owners.pop(token, None)
+            elif kind == "tiles":
+                owners = _raster_tile_owners.get(token)
+                if owners is not None:
+                    owners.discard(owner)
+                    if not owners:
+                        if _raster_tiles.pop(token, None) is not None:
+                            evicted_readers.extend(_reader_cache.pop(token, []))
+                        _raster_tile_owners.pop(token, None)
+    for entry in evicted_readers:
+        _close_pooled_reader(entry)
+
+
+def retain_token(kind: str, token: str, owner: str) -> None:
+    """Associate ``owner`` with an existing server token for ref-counted cleanup."""
+    _drain_pending_token_releases()
+    with _lock:
+        if kind == "local" and token in _local_files:
+            _local_file_owners.setdefault(token, set()).add(owner)
+        elif kind == "tiles" and token in _raster_tiles:
+            _raster_tile_owners.setdefault(token, set()).add(owner)
+
+
+def release_token(kind: str, token: str, owner: str) -> bool:
+    """Release ``owner`` from a token, unregistering it when no owners remain.
+
+    Returns:
+        ``True`` if the token was unregistered because its last owner left.
+    """
+    _drain_pending_token_releases()
+    removed_local = False
+    removed_tile = False
+    evicted_readers: list[_PooledReader] = []
+    with _lock, _reader_cache_lock:
+        if kind == "local":
+            owners = _local_file_owners.get(token)
+            if owners is not None:
+                owners.discard(owner)
+                if not owners:
+                    removed_local = _local_files.pop(token, None) is not None
+                    _local_file_owners.pop(token, None)
+        elif kind == "tiles":
+            owners = _raster_tile_owners.get(token)
+            if owners is not None:
+                owners.discard(owner)
+                if not owners:
+                    removed_tile = _raster_tiles.pop(token, None) is not None
+                    _raster_tile_owners.pop(token, None)
+                    if removed_tile:
+                        evicted_readers.extend(_reader_cache.pop(token, []))
+    for entry in evicted_readers:
+        _close_pooled_reader(entry)
+    return removed_local or removed_tile
+
+
+def unregister_token(token: str, *, kind: str | None = None, only_if_unowned: bool = False) -> bool:
+    """Drop ``token`` from the registries and close any cached readers."""
+    _drain_pending_token_releases()
+    removed_local = False
+    removed_tile = False
+    evicted_readers: list[_PooledReader] = []
+    with _lock, _reader_cache_lock:
+        if kind in (None, "local") and (not only_if_unowned or not _local_file_owners.get(token)):
+            removed_local = _local_files.pop(token, None) is not None
+            _local_file_owners.pop(token, None)
+        if kind in (None, "tiles") and (not only_if_unowned or not _raster_tile_owners.get(token)):
+            removed_tile = _raster_tiles.pop(token, None) is not None
+            _raster_tile_owners.pop(token, None)
+            if removed_tile:
+                evicted_readers.extend(_reader_cache.pop(token, []))
+    for entry in evicted_readers:
+        _close_pooled_reader(entry)
+    return removed_local or removed_tile
+
+
 def unregister_local_file(path: str | os.PathLike[str]) -> None:
     """Drop the registration for ``path``, if it has one.
 
@@ -413,7 +729,7 @@ def unregister_local_file(path: str | os.PathLike[str]) -> None:
     file's lifetime (``Map`` deleting a GeoTIFF it materialized from an xarray
     object) can also drop the token instead of leaving a dead entry behind. Each
     materialization writes to a fresh temporary path, so without this the
-    registry — which ``register_local_file`` scans linearly to dedup — would grow
+    registry (which ``register_local_file`` scans linearly to dedup) would grow
     for the life of the kernel.
 
     Args:
@@ -421,17 +737,24 @@ def unregister_local_file(path: str | os.PathLike[str]) -> None:
             resolved the same way, so the caller can pass what it handed in.
             A path that is not registered is ignored.
     """
+    _drain_pending_token_releases()
     try:
         file_path = Path(path).expanduser().resolve()
     except OSError:  # pragma: no cover - best-effort during interpreter exit
         return
+    tile_tokens_to_evict: list[str] = []
     with _lock:
         for token, registered in list(_local_files.items()):
             if registered == file_path:
                 del _local_files[token]
+                _local_file_owners.pop(token, None)
         for token, registered in list(_raster_tiles.items()):
             if registered[0] == file_path:
                 del _raster_tiles[token]
+                _raster_tile_owners.pop(token, None)
+                tile_tokens_to_evict.append(token)
+    for token in tile_tokens_to_evict:
+        _evict_cached_reader(token)
 
 
 def app_port() -> int | None:
