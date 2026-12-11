@@ -12,6 +12,7 @@ import {
   isBlankNewWindowLaunch,
   resetNativeProjectOpenStateForTests,
 } from "../apps/geolibre-desktop/src/lib/native-project-open";
+import { mergeDeferredListById } from "../apps/geolibre-desktop/src/hooks/useDesktopSettings";
 
 describe("multiple open projects helpers (#3983)", () => {
   it("recognizes windowMode=new query strings", () => {
@@ -108,5 +109,44 @@ describe("multiple open projects helpers (#3983)", () => {
     resetNativeProjectOpenStateForTests();
     assert.equal(isBlankNewWindowLaunch(), false);
     assert.equal(initialNativeProjectPath(), null);
+  });
+
+  it("merges cross-window deferred settings lists by ID using 3-way signatures", () => {
+    type Item = { id: string; name: string };
+    const sig = (item: Item) => JSON.stringify(item);
+
+    // Window A renamed P -> P-renamed, deleted D, and added deferred X.
+    // Window B still had [P, D, E] in memory, then edited E -> E-local and added Y.
+    const baseline: Item[] = [
+      { id: "p", name: "P-renamed" },
+      { id: "e", name: "E" },
+      { id: "x", name: "X-deferred" },
+    ];
+    const previous: Item[] = [
+      { id: "p", name: "P" },
+      { id: "d", name: "D" },
+      { id: "e", name: "E" },
+    ];
+    const next: Item[] = [
+      { id: "p", name: "P" },
+      { id: "d", name: "D" },
+      { id: "e", name: "E-local" },
+      { id: "y", name: "Y-added" },
+    ];
+
+    const merged = mergeDeferredListById(baseline, previous, next, sig);
+    assert.deepEqual(merged, [
+      { id: "p", name: "P-renamed" },
+      { id: "e", name: "E-local" },
+      { id: "x", name: "X-deferred" },
+      { id: "y", name: "Y-added" },
+    ]);
+
+    // Local deletion removes E while keeping deferred X.
+    const afterDelete = mergeDeferredListById(baseline, previous, [{ id: "p", name: "P" }], sig);
+    assert.deepEqual(afterDelete, [
+      { id: "p", name: "P-renamed" },
+      { id: "x", name: "X-deferred" },
+    ]);
   });
 });

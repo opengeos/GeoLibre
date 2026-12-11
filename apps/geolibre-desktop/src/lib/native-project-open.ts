@@ -43,7 +43,7 @@ async function takeWindowLaunchIntent(): Promise<WindowLaunchIntent | null> {
 async function detectPrimaryWindow(): Promise<boolean> {
   try {
     const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-    return getCurrentWindow().label === "main";
+    return getCurrentWebviewWindow().label === "main";
   } catch {
     return true;
   }

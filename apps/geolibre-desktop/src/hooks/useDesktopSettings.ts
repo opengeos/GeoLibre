@@ -18,6 +18,7 @@ import {
   reportCredentialStorageError,
 } from "../lib/credential-store";
 import {
+  isSecretAssistantField,
   mergeDesktopSettingsSecrets,
   splitDesktopSettingsSecrets,
 } from "../lib/desktop-settings-secrets";
@@ -817,7 +818,7 @@ export function shouldPersistDesktopSettings(): boolean {
  * - Items newly added locally (present in `next`, absent from `previous`) are
  *   appended.
  */
-function mergeDeferredListById<T extends { id: string }>(
+export function mergeDeferredListById<T extends { id: string }>(
   baseline: readonly T[],
   previous: readonly T[],
   next: readonly T[],
@@ -858,8 +859,20 @@ function mergeDeferredListById<T extends { id: string }>(
 }
 
 function publicAiProfileSignature(profile: DesktopSettings["aiProfiles"][number]): string {
-  const { apiKey: _apiKey, ...rest } = profile;
-  return JSON.stringify(rest);
+  const publicFieldValues: Record<string, string> = {};
+  for (const [key, value] of Object.entries(profile.fieldValues)) {
+    if (!isSecretAssistantField(profile.provider, key)) {
+      publicFieldValues[key] = value;
+    }
+  }
+  return JSON.stringify({ ...profile, fieldValues: publicFieldValues });
+}
+
+function hasHydratedAiProfileSecret(profile: DesktopSettings["aiProfiles"][number]): boolean {
+  if (profile.provider === "ollama") return true;
+  return Object.entries(profile.fieldValues).some(
+    ([key, value]) => isSecretAssistantField(profile.provider, key) && value.trim().length > 0,
+  );
 }
 
 function publicS3ConnectionSignature(conn: DesktopSettings["s3Connections"][number]): string {
@@ -966,25 +979,34 @@ export function useDesktopSettingsPersistence() {
             ? mergeDesktopSettingsSecrets(incoming, splitDesktopSettingsSecrets(current).secrets)
             : incoming;
         if (credentialStorageLocation() === "keychain") {
-          const currentProfileIds = new Set(current.aiProfiles.map((profile) => profile.id));
-          const deferredProfileIds = new Set(
-            withSecrets.aiProfiles
-              .filter(
-                (profile) => !currentProfileIds.has(profile.id) && profile.provider !== "ollama",
-              )
-              .map((profile) => profile.id),
+          const currentProfilesById = new Map(
+            current.aiProfiles.map((profile) => [profile.id, profile]),
           );
+          const deferredProfileIds = new Set<string>();
+          const visibleProfiles: DesktopSettings["aiProfiles"] = [];
+          for (const profile of withSecrets.aiProfiles) {
+            if (!hasHydratedAiProfileSecret(profile)) {
+              const previousLocal = currentProfilesById.get(profile.id);
+              // Defer any new or provider-switched profile whose secret is not
+              // hydrated in this window; preserve this window's prior readable
+              // copy if one existed (e.g. Ollama -> Anthropic switch elsewhere).
+              if (!previousLocal || hasHydratedAiProfileSecret(previousLocal)) {
+                deferredProfileIds.add(profile.id);
+                if (previousLocal) visibleProfiles.push(previousLocal);
+                continue;
+              }
+            }
+            visibleProfiles.push(profile);
+          }
           if (deferredProfileIds.size > 0) {
             persistedAiProfilesBaseline = {
               aiProfiles: incoming.aiProfiles,
               defaultAiProfileId: incoming.defaultAiProfileId,
             };
-            const visibleProfiles = withSecrets.aiProfiles.filter(
-              (profile) => !deferredProfileIds.has(profile.id),
-            );
             const visibleDefaultId =
               withSecrets.defaultAiProfileId &&
-              deferredProfileIds.has(withSecrets.defaultAiProfileId)
+              deferredProfileIds.has(withSecrets.defaultAiProfileId) &&
+              !visibleProfiles.some((p) => p.id === withSecrets.defaultAiProfileId)
                 ? visibleProfiles.some((p) => p.id === current.defaultAiProfileId)
                   ? current.defaultAiProfileId
                   : (visibleProfiles[0]?.id ?? null)
@@ -998,22 +1020,29 @@ export function useDesktopSettingsPersistence() {
             persistedAiProfilesBaseline = null;
           }
 
-          const currentS3Ids = new Set(current.s3Connections.map((conn) => conn.id));
-          const deferredS3Ids = new Set(
-            withSecrets.s3Connections
-              .filter(
-                (conn) =>
-                  !currentS3Ids.has(conn.id) && conn.source === "keys" && !conn.secretAccessKey,
-              )
-              .map((conn) => conn.id),
-          );
+          const currentS3ById = new Map(current.s3Connections.map((conn) => [conn.id, conn]));
+          const deferredS3Ids = new Set<string>();
+          const visibleS3Connections: DesktopSettings["s3Connections"] = [];
+          for (const conn of withSecrets.s3Connections) {
+            if (conn.source === "keys" && !conn.secretAccessKey) {
+              const previousLocal = currentS3ById.get(conn.id);
+              if (
+                !previousLocal ||
+                previousLocal.source !== "keys" ||
+                previousLocal.secretAccessKey
+              ) {
+                deferredS3Ids.add(conn.id);
+                if (previousLocal) visibleS3Connections.push(previousLocal);
+                continue;
+              }
+            }
+            visibleS3Connections.push(conn);
+          }
           if (deferredS3Ids.size > 0) {
             persistedS3ConnectionsBaseline = incoming.s3Connections;
             withSecrets = {
               ...withSecrets,
-              s3Connections: withSecrets.s3Connections.filter(
-                (conn) => !deferredS3Ids.has(conn.id),
-              ),
+              s3Connections: visibleS3Connections,
             };
           } else {
             persistedS3ConnectionsBaseline = null;

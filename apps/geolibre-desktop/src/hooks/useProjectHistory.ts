@@ -73,7 +73,11 @@ export function useProjectHistory(mapControllerRef: RefObject<MapEngine | null>)
     secondaryWindowScopeLoading = true;
     void getCurrentWindowLabel()
       .then((label) => {
-        if (label && label !== "main") {
+        if (label === null) {
+          secondaryWindowScopeLoading = false;
+          return;
+        }
+        if (label !== "main") {
           cachedSecondaryWindowScope = label;
         }
       })
