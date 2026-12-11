@@ -1303,15 +1303,18 @@ describe("tiles singleflight request coalescing", () => {
       let probeCancelled = false;
       globalThis.fetch = (async () =>
         new Response(
-          new ReadableStream<Uint8Array>({
-            pull() {
-              probeStarted();
-              return new Promise(() => {});
+          new ReadableStream<Uint8Array>(
+            {
+              pull() {
+                probeStarted();
+                return new Promise(() => {});
+              },
+              cancel() {
+                probeCancelled = true;
+              },
             },
-            cancel() {
-              probeCancelled = true;
-            },
-          }),
+            { highWaterMark: 0 },
+          ),
           { status: 200 },
         )) as typeof fetch;
 
@@ -1338,20 +1341,23 @@ describe("tiles singleflight request coalescing", () => {
       const validHead = new TextEncoder().encode("latitude,longitude,frp\n" + "1,2,3\n".repeat(60));
       globalThis.fetch = (async () =>
         new Response(
-          new ReadableStream<Uint8Array>({
-            pull(controller) {
-              if (chunkIndex === 0) {
-                chunkIndex += 1;
-                controller.enqueue(validHead);
-                return;
-              }
-              bodyStalled();
-              return new Promise(() => {});
+          new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                if (chunkIndex === 0) {
+                  chunkIndex += 1;
+                  controller.enqueue(validHead);
+                  return;
+                }
+                bodyStalled();
+                return new Promise(() => {});
+              },
+              cancel() {
+                bodyCancelled = true;
+              },
             },
-            cancel() {
-              bodyCancelled = true;
-            },
-          }),
+            { highWaterMark: 0 },
+          ),
           { status: 200 },
         )) as typeof fetch;
 
@@ -1390,28 +1396,31 @@ describe("tiles singleflight request coalescing", () => {
       let slowStep = 0;
       globalThis.fetch = (async () =>
         new Response(
-          new ReadableStream<Uint8Array>({
-            async pull(controller) {
-              slowStep += 1;
-              if (slowStep === 1) {
-                controller.enqueue(validHead);
-                return;
-              }
-              if (slowStep === 2) {
-                waitingForChunk2();
-                await chunk2Gate;
-                controller.enqueue(new TextEncoder().encode("4,5,6\n"));
-                return;
-              }
-              if (slowStep === 3) {
-                waitingForChunk3();
-                await chunk3Gate;
-                controller.enqueue(new TextEncoder().encode("7,8,9\n"));
-                return;
-              }
-              controller.close();
+          new ReadableStream<Uint8Array>(
+            {
+              async pull(controller) {
+                slowStep += 1;
+                if (slowStep === 1) {
+                  controller.enqueue(validHead);
+                  return;
+                }
+                if (slowStep === 2) {
+                  waitingForChunk2();
+                  await chunk2Gate;
+                  controller.enqueue(new TextEncoder().encode("4,5,6\n"));
+                  return;
+                }
+                if (slowStep === 3) {
+                  waitingForChunk3();
+                  await chunk3Gate;
+                  controller.enqueue(new TextEncoder().encode("7,8,9\n"));
+                  return;
+                }
+                controller.close();
+              },
             },
-          }),
+            { highWaterMark: 0 },
+          ),
           { status: 200 },
         )) as typeof fetch;
 
@@ -1440,18 +1449,21 @@ describe("tiles singleflight request coalescing", () => {
       let pausedStep = 0;
       globalThis.fetch = (async () =>
         new Response(
-          new ReadableStream<Uint8Array>({
-            pull(controller) {
-              pausedStep += 1;
-              if (pausedStep === 1) {
-                controller.enqueue(validHead);
-              } else if (pausedStep === 2) {
-                controller.enqueue(new TextEncoder().encode("11,12,13\n"));
-              } else {
-                controller.close();
-              }
+          new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                pausedStep += 1;
+                if (pausedStep === 1) {
+                  controller.enqueue(validHead);
+                } else if (pausedStep === 2) {
+                  controller.enqueue(new TextEncoder().encode("11,12,13\n"));
+                } else {
+                  controller.close();
+                }
+              },
             },
-          }),
+            { highWaterMark: 0 },
+          ),
           { status: 200 },
         )) as typeof fetch;
 
@@ -1491,6 +1503,7 @@ describe("tiles singleflight request coalescing", () => {
       await Promise.all(store.waitPromises);
       assert.deepEqual(store.putUrls, []);
     } finally {
+      t.mock.timers.reset();
       releaseInFlightBytes(MAX_IN_FLIGHT_BUFFER_BYTES);
     }
     assert.equal(inFlightCoalesceBytes(), 0);
