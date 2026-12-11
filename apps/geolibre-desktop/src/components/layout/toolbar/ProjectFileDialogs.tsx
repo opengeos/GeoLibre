@@ -242,22 +242,17 @@ export function ProjectFileDialogs({ projectFiles }: ProjectFileDialogsProps) {
           <div className="flex justify-end gap-2">
             <Button
               variant="outline"
-              disabled={projectFiles.openProjectSaving}
               onClick={() => void projectFiles.resolveOpenProjectPrompt("cancel")}
             >
               {t("common.cancel")}
             </Button>
             <Button
               variant="secondary"
-              disabled={projectFiles.openProjectSaving}
               onClick={() => void projectFiles.resolveOpenProjectPrompt("discard")}
             >
               {t("newProject.doNotSave")}
             </Button>
-            <Button
-              disabled={projectFiles.openProjectSaving}
-              onClick={() => void projectFiles.resolveOpenProjectPrompt("save")}
-            >
+            <Button onClick={() => void projectFiles.resolveOpenProjectPrompt("save")}>
               {t("common.save")}
             </Button>
           </div>

@@ -161,7 +161,6 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
   const droppedProjectOperationRef = useRef(0);
 
   const [openProjectPromptOpen, setOpenProjectPromptOpen] = useState(false);
-  const [openProjectSaving, setOpenProjectSaving] = useState(false);
   const openProjectPromptRef = useRef<{
     promptGeneration: number;
     resolve: (proceed: boolean) => void;
@@ -375,7 +374,6 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
 
       if (choice === "save") {
         openProjectSavingRef.current = true;
-        setOpenProjectSaving(true);
       }
       let proceed = false;
       try {
@@ -395,7 +393,6 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       } finally {
         if (choice === "save") {
           openProjectSavingRef.current = false;
-          setOpenProjectSaving(false);
         }
       }
       pending.resolve(proceed);
@@ -429,6 +426,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       ) {
         return;
       }
+      const wasDirtyBeforeConfirm = useAppStore.getState().isDirty;
       if (!(await confirmUnsavedChangesBeforeOpen())) return;
       if (
         controller.signal.aborted ||
@@ -436,12 +434,35 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       ) {
         return;
       }
+      let projectToLoad = project;
+      let textToRemember = result.text;
+      const savedPath = useAppStore.getState().projectPath;
+      if (
+        wasDirtyBeforeConfirm &&
+        !useAppStore.getState().isDirty &&
+        isTauri() &&
+        result.path &&
+        savedPath &&
+        result.path.replace(/\\/g, "/") === savedPath.replace(/\\/g, "/")
+      ) {
+        // The user saved into the same file they are reopening; re-read it so
+        // the newly written edits are not replaced by the pre-save snapshot.
+        const fresh = await openRecentProjectFile(result.path, controller.signal);
+        projectToLoad = await resolveProjectXyzLayers(fresh.project, controller.signal);
+        textToRemember = fresh.text;
+        if (
+          controller.signal.aborted ||
+          useAppStore.getState().projectGeneration !== startGeneration
+        ) {
+          return;
+        }
+      }
       // Asked after the awaits, so drafts made meanwhile are covered too.
       if (!confirmDiscardAttributeDrafts()) return;
-      loadProject(project, result.path, {
+      loadProject(projectToLoad, result.path, {
         rememberRecent: isTauri(),
       });
-      rememberStartupProjectSnapshot(result.path, result.text);
+      rememberStartupProjectSnapshot(result.path, textToRemember);
     } catch (error) {
       if (controller.signal.aborted) return;
       console.error("Failed to open project", error);
@@ -551,7 +572,9 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       try {
         const saved = await saveProject();
         if (!saved || useAppStore.getState().isDirty) {
-          droppedProjectPromptRef.current = null;
+          if (droppedProjectPromptRef.current === candidate) {
+            droppedProjectPromptRef.current = null;
+          }
           return;
         }
       } finally {
@@ -720,6 +743,8 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       if (
         controller.signal.aborted ||
         useAppStore.getState().projectGeneration !== startGeneration ||
+        (options.oauthSessionRevision !== undefined &&
+          options.oauthSessionRevision !== useShareOAuthStore.getState().sessionRevision) ||
         !confirmDiscardAttributeDrafts()
       ) {
         return false;
@@ -832,16 +857,39 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       ) {
         return null;
       }
+      const wasDirtyBeforeConfirm = useAppStore.getState().isDirty;
       if (!(await confirmUnsavedChangesBeforeOpen())) return null;
       if (
         controller.signal.aborted ||
-        useAppStore.getState().projectGeneration !== startGeneration ||
-        !confirmDiscardAttributeDrafts()
+        useAppStore.getState().projectGeneration !== startGeneration
       ) {
         return null;
       }
-      loadProject(project, result.path);
-      if (result.fromStoredCopy) {
+      let projectToLoad = project;
+      let textToRemember = result.text;
+      let fromStoredCopy = result.fromStoredCopy;
+      const savedPath = useAppStore.getState().projectPath;
+      if (
+        wasDirtyBeforeConfirm &&
+        !useAppStore.getState().isDirty &&
+        result.path &&
+        savedPath &&
+        result.path.replace(/\\/g, "/") === savedPath.replace(/\\/g, "/")
+      ) {
+        const fresh = await openRecentProjectFile(result.path, controller.signal);
+        projectToLoad = await resolveProjectXyzLayers(fresh.project, controller.signal);
+        textToRemember = fresh.text;
+        fromStoredCopy = fresh.fromStoredCopy;
+        if (
+          controller.signal.aborted ||
+          useAppStore.getState().projectGeneration !== startGeneration
+        ) {
+          return null;
+        }
+      }
+      if (!confirmDiscardAttributeDrafts()) return null;
+      loadProject(projectToLoad, result.path);
+      if (fromStoredCopy) {
         notify.warning(t("settings.startup.storedCopyWarning"), {
           dedupeKey: "stored-project-copy",
           durationMs: null,
@@ -853,7 +901,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       // copy on disk holding whichever project was opened through the picker
       // last, and the next cold start would find no copy matching the path it
       // resolves (GeoLibre#1948 review).
-      rememberStartupProjectSnapshot(result.path, result.text);
+      rememberStartupProjectSnapshot(result.path, textToRemember);
       return null;
     } catch (error) {
       if (controller.signal.aborted) return null;
@@ -1842,6 +1890,24 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     }
     if (contentToSave === null) return false;
 
+    // Track whether any project-mutating edit lands while prompts or disk writes
+    // are in flight, so we never clear `isDirty` over unsaved concurrent edits.
+    let mutatedDuringWrite = false;
+    const unsubscribeWriteWatch = useAppStore.subscribe((next, prev) => {
+      if (
+        next.layers !== prev.layers ||
+        next.layerGroups !== prev.layerGroups ||
+        next.projectName !== prev.projectName ||
+        next.preferences !== prev.preferences ||
+        next.basemapStyleUrl !== prev.basemapStyleUrl ||
+        next.legend !== prev.legend ||
+        next.printLayout !== prev.printLayout ||
+        next.projectPlugins !== prev.projectPlugins
+      ) {
+        mutatedDuringWrite = true;
+      }
+    });
+
     // Projects opened from a URL have no writable path, so both Save and
     // Save As fall back to the save dialog for them.
     const existingLocalPath = projectPath && !isHttpUrl(projectPath) ? projectPath : null;
@@ -1853,36 +1919,40 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     let saveName = `${suggestedProjectName(defaultProjectName, untitledLabel)}.geolibre`;
     const promptForName =
       browserSaveFallsBackToDownload() && (options?.saveAs === true || !existingLocalPath);
-    if (promptForName) {
-      const chosen = await askSaveName(
-        saveName,
-        {
-          title: t("toolbar.item.saveProjectAsTitle"),
-          description: t("toolbar.item.saveProjectAsDesc"),
-          label: t("toolbar.item.saveProjectFileName"),
-          placeholder: t("toolbar.item.saveProjectFileNamePlaceholder"),
-        },
-        saveProjectGeneration,
-      );
-      if (chosen === null) return false;
-      saveName = ensureProjectFileName(chosen);
-    }
-    if (useAppStore.getState().projectGeneration !== saveProjectGeneration) return false;
-    let path: string | null;
+    let path: string | null = null;
     try {
-      path =
-        !options?.saveAs && existingLocalPath
-          ? await saveProjectFileToPath(contentToSave, existingLocalPath, saveName)
-          : await saveProjectFile(
-              contentToSave,
-              promptForName ? saveName : (existingLocalPath ?? saveName),
-            );
-    } catch (error) {
-      console.error("Failed to save project", error);
-      setActionError(
-        error instanceof Error ? error.message : t("toolbar.error.couldNotSaveProject"),
-      );
-      return false;
+      if (promptForName) {
+        const chosen = await askSaveName(
+          saveName,
+          {
+            title: t("toolbar.item.saveProjectAsTitle"),
+            description: t("toolbar.item.saveProjectAsDesc"),
+            label: t("toolbar.item.saveProjectFileName"),
+            placeholder: t("toolbar.item.saveProjectFileNamePlaceholder"),
+          },
+          saveProjectGeneration,
+        );
+        if (chosen === null) return false;
+        saveName = ensureProjectFileName(chosen);
+      }
+      if (useAppStore.getState().projectGeneration !== saveProjectGeneration) return false;
+      try {
+        path =
+          !options?.saveAs && existingLocalPath
+            ? await saveProjectFileToPath(contentToSave, existingLocalPath, saveName)
+            : await saveProjectFile(
+                contentToSave,
+                promptForName ? saveName : (existingLocalPath ?? saveName),
+              );
+      } catch (error) {
+        console.error("Failed to save project", error);
+        setActionError(
+          error instanceof Error ? error.message : t("toolbar.error.couldNotSaveProject"),
+        );
+        return false;
+      }
+    } finally {
+      unsubscribeWriteWatch();
     }
     if (!path) return false;
     credentials.written = true;
@@ -1914,7 +1984,9 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     // Refresh the restorable copy so a startup restore reopens what was just
     // saved rather than the state the project was opened in.
     rememberStartupProjectSnapshot(path, contentToSave);
-    markSaved();
+    if (!mutatedDuringWrite) {
+      markSaved();
+    }
     recordExplicitProjectSave();
     // A local raster's data cannot go in the file, so it would vanish on reopen.
     notifyUnsavedLocalRasters(project.layers);
@@ -1933,7 +2005,9 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
   };
 
   const handleSave = () => saveProject();
-  saveProjectRef.current = handleSave;
+  useLayoutEffect(() => {
+    saveProjectRef.current = handleSave;
+  });
   const handleSaveAs = () => saveProject({ saveAs: true });
   // The desktop window's title-bar X asks before dropping unsaved work.
   const windowCloseGuard = useWindowCloseGuard(handleSave);
@@ -1978,7 +2052,6 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     droppedProjectSaving,
     resolveDroppedProjectPrompt,
     openProjectPromptOpen,
-    openProjectSaving,
     resolveOpenProjectPrompt,
     ...windowCloseGuard,
     ...externalProjectImports,
