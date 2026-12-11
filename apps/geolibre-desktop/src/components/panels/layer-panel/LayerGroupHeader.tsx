@@ -34,6 +34,7 @@ import type { ADD_DATA_DIALOG_SOURCES } from "./layer-panel-utils";
 import { LayerOpacitySlider } from "./LayerOpacitySlider";
 import { useCompactLayerList } from "./useCompactLayerList";
 import type { LayerRename } from "./useLayerRename";
+import type { SelectionModifierEvent } from "./useLayerSelection";
 
 interface LayerGroupHeaderProps {
   group: LayerGroup;
@@ -47,8 +48,8 @@ interface LayerGroupHeaderProps {
   anyMovedGroupHasParent?: boolean;
   /** Whether every group in `moveGroupIds` already has `targetId` as its parent. */
   allMovedGroupsHaveParent?: (targetId: string) => boolean;
-  /** Click handler for single / Ctrl-Cmd / Shift group selection. */
-  onSelect?: (event: ReactMouseEvent<HTMLDivElement>, groupId: string) => void;
+  /** Click or keyboard handler for single / Ctrl-Cmd / Shift group selection. */
+  onSelect?: (event: SelectionModifierEvent, groupId: string) => void;
   /** Called after moving selected groups so the panel can clear batch selection if desired. */
   onGroupsMoved?: () => void;
   /** Whether a dragged layer is hovering this header. */
@@ -92,6 +93,7 @@ export function LayerGroupHeader({
   const setLayerGroupVisibility = useAppStore((s) => s.setLayerGroupVisibility);
   const setLayerGroupOpacity = useAppStore((s) => s.setLayerGroupOpacity);
   const toggleLayerGroupCollapsed = useAppStore((s) => s.toggleLayerGroupCollapsed);
+  const moveLayerGroupToGroup = useAppStore((s) => s.moveLayerGroupToGroup);
   const moveLayerGroupsToGroup = useAppStore((s) => s.moveLayerGroupsToGroup);
   const reorderLayerGroup = useAppStore((s) => s.reorderLayerGroup);
   const sortLayerGroup = useAppStore((s) => s.sortLayerGroup);
@@ -117,10 +119,10 @@ export function LayerGroupHeader({
       data-group-id={group.id}
       data-selected={selected ? "true" : undefined}
       // Its level in the layer list's hierarchy; the expanded state is on
-      // the collapse toggle, which is where a listitem may carry it.
+      // the collapse toggle, and the selected state is exposed via
+      // `aria-pressed` on the focusable group title button.
       role="listitem"
       aria-level={depth + 1}
-      aria-selected={selected || undefined}
       onClick={(e) => onSelect?.(e, group.id)}
       className={`w-full min-w-0 max-w-full rounded-md border transition-colors ${
         compactLayerList ? "px-2 py-0.5" : "p-2"
@@ -198,16 +200,22 @@ export function LayerGroupHeader({
             }}
           />
         ) : (
-          <span
-            className="min-w-0 flex-1 truncate text-sm font-semibold"
+          <button
+            type="button"
+            aria-pressed={selected}
+            className="min-w-0 flex-1 truncate text-start text-sm font-semibold focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded-sm"
             title={`${group.name}\n${t("layers.doubleClickToRename")}`}
-            onDoubleClick={(e: ReactMouseEvent) => {
+            onClick={(e: ReactMouseEvent<HTMLButtonElement>) => {
+              e.stopPropagation();
+              onSelect?.(e, group.id);
+            }}
+            onDoubleClick={(e: ReactMouseEvent<HTMLButtonElement>) => {
               e.stopPropagation();
               beginGroupRename(group);
             }}
           >
             {group.name}
-          </span>
+          </button>
         )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -264,8 +272,12 @@ export function LayerGroupHeader({
                       key={target.id}
                       disabled={isTargetDisabled(target.id)}
                       onSelect={() => {
-                        moveLayerGroupsToGroup(movingIds, target.id);
-                        if (isMultiMove) onGroupsMoved?.();
+                        if (isMultiMove) {
+                          moveLayerGroupsToGroup(movingIds, target.id);
+                          onGroupsMoved?.();
+                        } else {
+                          moveLayerGroupToGroup(group.id, target.id);
+                        }
                       }}
                     >
                       {target.name}
@@ -277,8 +289,12 @@ export function LayerGroupHeader({
             {canRemoveFromParent && (
               <DropdownMenuItem
                 onSelect={() => {
-                  moveLayerGroupsToGroup(movingIds, null);
-                  if (isMultiMove) onGroupsMoved?.();
+                  if (isMultiMove) {
+                    moveLayerGroupsToGroup(movingIds, null);
+                    onGroupsMoved?.();
+                  } else {
+                    moveLayerGroupToGroup(group.id, null);
+                  }
                 }}
               >
                 <FolderMinus className="me-2 h-3.5 w-3.5" />

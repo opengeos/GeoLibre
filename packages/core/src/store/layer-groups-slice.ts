@@ -267,9 +267,27 @@ export const createLayerGroupsSlice: SliceCreator<LayerGroupsSlice> = (set, get)
 
   moveLayerGroupToGroup: (id, parentId) =>
     set((s) => {
-      const moved = moveLayerGroupsInPanel(s.layers, s.layerGroups, [id], parentId);
-      if (!moved) return s;
-      return { layers: moved.layers, layerGroups: moved.groups, isDirty: true };
+      if (id === parentId) return s;
+      const target = s.layerGroups.find((g) => g.id === id);
+      if (!target) return s;
+      if (parentId !== null) {
+        const byId = new Map(s.layerGroups.map((g) => [g.id, g]));
+        if (!byId.has(parentId)) return s;
+        // Walk up from the proposed parent; hitting `id` would make a cycle.
+        let cur: string | undefined = parentId;
+        const visited = new Set<string>();
+        while (cur && !visited.has(cur)) {
+          if (cur === id) return s;
+          visited.add(cur);
+          cur = byId.get(cur)?.parentId;
+        }
+      }
+      const nextParent = parentId ?? undefined;
+      if (target.parentId === nextParent) return s;
+      return {
+        layerGroups: s.layerGroups.map((g) => (g.id === id ? { ...g, parentId: nextParent } : g)),
+        isDirty: true,
+      };
     }),
 
   moveLayerGroupsToGroup: (ids, parentId) =>

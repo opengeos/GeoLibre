@@ -630,5 +630,59 @@ describe("LayerPanel", () => {
     fireEvent.click(header("Group A"));
     fireEvent.click(header("Group B"), { shiftKey: true });
     assert.ok(screen.getByTestId("multi-group-selection-bar"));
+
+    // Listitem must not carry invalid `aria-selected`; selection state lives on
+    // the focusable group title button via `aria-pressed` (keyboard accessible).
+    assert.equal(header("Group A").getAttribute("aria-selected"), null);
+    const groupAButton = within(header("Group A")).getByRole("button", { name: "Group A" });
+    assert.equal(groupAButton.getAttribute("aria-pressed"), "true");
+    assert.equal(
+      within(header("Target Group"))
+        .getByRole("button", { name: "Target Group" })
+        .getAttribute("aria-pressed"),
+      "false",
+    );
+  });
+
+  it("prunes hidden child groups from selection when their parent collapses (#3981)", () => {
+    useAppStore.setState({
+      layers: [
+        geojsonLayer({ id: "l-c", name: "Child Layer", groupId: "g-child" }),
+        geojsonLayer({ id: "l-b", name: "B Layer", groupId: "g-b" }),
+      ],
+      layerGroups: [
+        { id: "g-parent", name: "Parent", collapsed: false, visible: true, opacity: 1 },
+        {
+          id: "g-child",
+          name: "Child",
+          parentId: "g-parent",
+          collapsed: false,
+          visible: true,
+          opacity: 1,
+        },
+        { id: "g-b", name: "Group B", collapsed: false, visible: true, opacity: 1 },
+      ],
+    });
+    renderLayerPanel();
+
+    const header = (name: string) =>
+      document.querySelector<HTMLElement>(
+        `[data-testid="layer-group-header"][data-group-name="${name}"]`,
+      )!;
+
+    fireEvent.click(within(header("Child")).getByRole("button", { name: "Child" }));
+    fireEvent.click(within(header("Group B")).getByRole("button", { name: "Group B" }), {
+      ctrlKey: true,
+    });
+    assert.ok(screen.getByTestId("multi-group-selection-bar"));
+
+    // Collapsing Parent hides Child and drops it from the selection set.
+    fireEvent.click(within(header("Parent")).getByRole("button", { name: "Collapse group" }));
+    assert.equal(screen.queryByTestId("multi-group-selection-bar"), null);
+
+    // Expanding Parent again does not revive the stale Child selection.
+    fireEvent.click(within(header("Parent")).getByRole("button", { name: "Expand group" }));
+    assert.equal(screen.queryByTestId("multi-group-selection-bar"), null);
+    assert.equal(header("Child").getAttribute("data-selected"), null);
   });
 });

@@ -308,25 +308,21 @@ export function visibleLayerGroupOrder(
  *   descendant of any moved group).
  * - Returns `null` when nothing valid would change.
  */
-export function moveLayerGroupsInPanel(
-  layers: GeoLibreLayer[],
-  groups: LayerGroup[],
+/**
+ * Return the top-most group IDs from `ids`: any group whose ancestor is also
+ * present in `ids` is excluded so nested subtrees move intact beneath their
+ * selected ancestor. Preserves deduplicated input order.
+ */
+export function topMostSelectedGroupIds(
   ids: readonly string[],
-  parentId: string | null,
-): { layers: GeoLibreLayer[]; groups: LayerGroup[] } | null {
-  if (ids.length === 0) return null;
+  groups: readonly LayerGroup[],
+): string[] {
   const groupById = new Map(groups.map((g) => [g.id, g]));
-  if (parentId !== null && !groupById.has(parentId)) return null;
-
   const requested = new Set<string>();
   for (const id of ids) {
     if (groupById.has(id)) requested.add(id);
   }
-  if (requested.size === 0) return null;
-
-  // Filter out descendants whose ancestor is also selected so nested subtrees
-  // stay intact beneath their selected ancestor.
-  const movedRoots = new Set<string>();
+  const roots: string[] = [];
   for (const id of requested) {
     let ancestorId = effectiveParentId(groupById.get(id)!, groupById);
     const visited = new Set([id]);
@@ -340,8 +336,34 @@ export function moveLayerGroupsInPanel(
       const ancestor = groupById.get(ancestorId);
       ancestorId = ancestor ? effectiveParentId(ancestor, groupById) : null;
     }
-    if (!hasSelectedAncestor) movedRoots.add(id);
+    if (!hasSelectedAncestor) roots.push(id);
   }
+  return roots;
+}
+
+/**
+ * Move one or more layer groups under `parentId` (or to the top level when
+ * `parentId` is `null`) in one atomic operation.
+ *
+ * - If both an ancestor group and one of its descendants are listed in `ids`,
+ *   only the top-most selected ancestor is reparented so the internal hierarchy
+ *   is preserved rather than flattened.
+ * - Rejects moves that would create a cycle (`parentId` is a moved group or a
+ *   descendant of any moved group).
+ * - Returns `null` when nothing valid would change.
+ */
+export function moveLayerGroupsInPanel(
+  layers: GeoLibreLayer[],
+  groups: LayerGroup[],
+  ids: readonly string[],
+  parentId: string | null,
+): { layers: GeoLibreLayer[]; groups: LayerGroup[] } | null {
+  if (ids.length === 0) return null;
+  const groupById = new Map(groups.map((g) => [g.id, g]));
+  if (parentId !== null && !groupById.has(parentId)) return null;
+
+  const movedRoots = new Set(topMostSelectedGroupIds(ids, groups));
+  if (movedRoots.size === 0) return null;
 
   // Prevent cycles: walking up from the proposed parent must never hit any moved root.
   if (parentId !== null) {
@@ -413,7 +435,23 @@ export function moveLayerGroupsInPanel(
   if (parentId !== null) {
     const remainingRanges = groupUnitRanges(remaining, updatedById);
     const targetRange = remainingRanges.get(parentId);
-    if (targetRange) insertAt = targetRange[1] + 1;
+    if (targetRange) {
+      insertAt = targetRange[1] + 1;
+    } else {
+      // Removing moved units can eliminate the destination's remaining range
+      // when its only populated child was among the moved groups. Anchor the
+      // insertion at the destination's pre-removal position among surviving
+      // units so the destination itself does not jump below later siblings.
+      const preRanges = groupUnitRanges(units, groupById);
+      const preTargetRange = preRanges.get(parentId);
+      if (preTargetRange) {
+        let survivedBefore = 0;
+        for (let i = 0; i < preTargetRange[0]; i++) {
+          if (unitOwner[i] === null) survivedBefore++;
+        }
+        insertAt = survivedBefore;
+      }
+    }
   }
 
   const reordered = [...remaining];

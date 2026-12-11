@@ -1251,4 +1251,37 @@ describe("moveLayerGroupsToGroup (#3981)", () => {
     assert.equal(byId.get("a")?.parentId, undefined);
     assert.equal(byId.get("b")?.parentId, undefined);
   });
+
+  it("retains destination position when moving its only populated child alongside a sibling", () => {
+    // Panel order (top to bottom): X (containing Y), Z, W.
+    // Moving [Y, Z] into X removes Y (X's only populated child) from `remaining`,
+    // so X must stay anchored before W rather than jumping below W.
+    useAppStore.getState().newProject();
+    useAppStore.setState({
+      layers: [
+        layer("w1", { name: "w1", groupId: "w" }),
+        layer("z1", { name: "z1", groupId: "z" }),
+        layer("y1", { name: "y1", groupId: "y" }),
+      ],
+      layerGroups: [
+        group("x", { name: "X" }),
+        group("y", { name: "Y", parentId: "x" }),
+        group("z", { name: "Z" }),
+        group("w", { name: "W" }),
+      ],
+    });
+
+    useAppStore.getState().moveLayerGroupsToGroup(["y", "z"], "x");
+
+    const state = useAppStore.getState();
+    const byId = new Map(state.layerGroups.map((g) => [g.id, g]));
+    assert.equal(byId.get("y")?.parentId, "x");
+    assert.equal(byId.get("z")?.parentId, "x");
+    const panelGroups = buildLayerPanelUnits(state.layers, state.layerGroups).map((u) => u.groupId);
+    assert.deepEqual(panelGroups, ["y", "z", "w"]);
+    assert.deepEqual(
+      state.layerGroups.map((g) => g.id),
+      ["x", "y", "z", "w"],
+    );
+  });
 });

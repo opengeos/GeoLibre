@@ -1,6 +1,8 @@
 import { type MouseEvent as ReactMouseEvent, useEffect, useRef, useState } from "react";
 import type { GeoLibreLayer, LayerGroup } from "@geolibre/core";
 
+export type SelectionModifierEvent = Pick<MouseEvent, "shiftKey" | "ctrlKey" | "metaKey">;
+
 interface UseLayerSelectionOptions {
   /** The project's layers, in store order. */
   layers: GeoLibreLayer[];
@@ -54,17 +56,21 @@ export function useLayerSelection({
     }
   }, [layers]);
   useEffect(() => {
-    const existingGroupIds = new Set(layerGroups.map((group) => group.id));
+    const validGroupIds = new Set(
+      (visibleGroups.length > 0 || layerGroups.length === 0 ? visibleGroups : layerGroups).map(
+        (group) => group.id,
+      ),
+    );
     setSelectedGroupIds((current) => {
       if (current.size === 0) return current;
-      const next = new Set([...current].filter((id) => existingGroupIds.has(id)));
+      const next = new Set([...current].filter((id) => validGroupIds.has(id)));
       if (next.size === current.size) return current;
       return next;
     });
-    if (groupSelectionAnchorRef.current && !existingGroupIds.has(groupSelectionAnchorRef.current)) {
+    if (groupSelectionAnchorRef.current && !validGroupIds.has(groupSelectionAnchorRef.current)) {
       groupSelectionAnchorRef.current = null;
     }
-  }, [layerGroups]);
+  }, [layerGroups, visibleGroups]);
   useEffect(() => {
     if (!selectedLayerId) return;
     setSelectedLayerIds((current) =>
@@ -117,7 +123,7 @@ export function useLayerSelection({
     activateLayer(layerId);
   };
 
-  const handleGroupSelection = (event: ReactMouseEvent<HTMLDivElement>, groupId: string) => {
+  const handleGroupSelection = (event: SelectionModifierEvent, groupId: string) => {
     if (event.shiftKey && groupSelectionAnchorRef.current) {
       const anchorIndex = visibleGroups.findIndex(
         (group) => group.id === groupSelectionAnchorRef.current,

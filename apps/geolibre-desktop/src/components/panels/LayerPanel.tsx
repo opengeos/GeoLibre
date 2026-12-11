@@ -24,6 +24,7 @@ import {
   layerGroupMoveability,
   layerGroupSortability,
   layerPanelGroupHeaders,
+  topMostSelectedGroupIds,
   visibleLayerGroupOrder,
 } from "@geolibre/core";
 import type { EllipsoidId, GeoLibreLayer, LayerGroup } from "@geolibre/core";
@@ -529,19 +530,26 @@ export function LayerPanel({
         .map((group) => group.id),
     [visibleGroups, selection.selectedGroupIds],
   );
+  const effectiveSelectedMoveRoots = useMemo(
+    () => topMostSelectedGroupIds(selectedGroupIdsList, layerGroups),
+    [selectedGroupIdsList, layerGroups],
+  );
   const selectedGroupsMoveTargets = useMemo(
     () => (selectedGroupIdsList.length > 1 ? groupsMoveTargets(selectedGroupIdsList) : []),
     [selectedGroupIdsList, groupsMoveTargets],
   );
   const anySelectedGroupHasParent = useMemo(
-    () => selectedGroupIdsList.some((id) => Boolean(groupById.get(id)?.parentId)),
-    [selectedGroupIdsList, groupById],
+    () => effectiveSelectedMoveRoots.some((id) => Boolean(groupById.get(id)?.parentId)),
+    [effectiveSelectedMoveRoots, groupById],
   );
 
   const renderGroupHeader = (group: LayerGroup) => {
     if (hasCollapsedAncestor(group)) return null;
     const movingIds = selection.selectedMoveGroupIds(group.id);
-    const anyMovedHasParent = movingIds.some((id) => Boolean(groupById.get(id)?.parentId));
+    const effectiveMovingRoots = topMostSelectedGroupIds(movingIds, layerGroups);
+    const anyMovedHasParent = effectiveMovingRoots.some((id) =>
+      Boolean(groupById.get(id)?.parentId),
+    );
     return (
       <LayerGroupHeader
         group={group}
@@ -550,7 +558,7 @@ export function LayerPanel({
         moveGroupIds={movingIds}
         anyMovedGroupHasParent={anyMovedHasParent}
         allMovedGroupsHaveParent={(targetId) =>
-          movingIds.every((id) => groupById.get(id)?.parentId === targetId)
+          effectiveMovingRoots.every((id) => groupById.get(id)?.parentId === targetId)
         }
         onSelect={selection.handleGroupSelection}
         onGroupsMoved={selection.clearGroupSelection}
@@ -678,7 +686,7 @@ export function LayerPanel({
                     {selectedGroupsMoveTargets.map((target) => (
                       <DropdownMenuItem
                         key={target.id}
-                        disabled={selectedGroupIdsList.every(
+                        disabled={effectiveSelectedMoveRoots.every(
                           (id) => groupById.get(id)?.parentId === target.id,
                         )}
                         onSelect={() => {
