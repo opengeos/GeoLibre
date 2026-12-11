@@ -95,6 +95,7 @@ export {
   textFontForMapStyle,
   styleValuesEqual,
   externalSourceIdsFor,
+  normalizeSourceReloadRevision,
 } from "./layer-sync-common";
 
 // Existing importers (MapController, tests) read it from here.

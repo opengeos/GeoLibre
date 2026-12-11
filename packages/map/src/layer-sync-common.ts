@@ -600,17 +600,29 @@ function getProjectReloadRevisions(map: maplibregl.Map): Map<string, number> {
 }
 
 /**
+ * Normalize a stored `metadata.sourceReloadRevision` value into a safe
+ * non-negative integer strictly below `Number.MAX_SAFE_INTEGER` so crafted or
+ * out-of-range values imported from a project file can always advance cleanly
+ * on `+ 1` without stalling at floating-point saturation.
+ */
+export function normalizeSourceReloadRevision(value: unknown): number {
+  return typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value > 0 &&
+    value < Number.MAX_SAFE_INTEGER
+    ? value
+    : 0;
+}
+
+/**
  * Initialize or reset the applied reload revision for a newly mounted source
  * lifetime so a later project reusing the same `layer.id` accepts a fresh
  * `sourceReloadRevision: 1` while an initial mount with a pre-existing revision
  * does not trigger an immediate redundant reload.
  */
 export function resetSourceReloadRevision(map: maplibregl.Map, layer: GeoLibreLayer): void {
-  const rev =
-    typeof layer.metadata.sourceReloadRevision === "number"
-      ? layer.metadata.sourceReloadRevision
-      : 0;
-  getProjectReloadRevisions(map).set(layer.id, Math.max(0, rev));
+  const rev = normalizeSourceReloadRevision(layer.metadata.sourceReloadRevision);
+  getProjectReloadRevisions(map).set(layer.id, rev);
 }
 
 /** Drop the tracked reload revision when a layer/source is removed from `map`. */
@@ -619,10 +631,7 @@ export function forgetSourceReloadRevision(map: maplibregl.Map, layerId: string)
 }
 
 export function consumeSourceReloadRevision(map: maplibregl.Map, layer: GeoLibreLayer): boolean {
-  const rev =
-    typeof layer.metadata.sourceReloadRevision === "number"
-      ? layer.metadata.sourceReloadRevision
-      : 0;
+  const rev = normalizeSourceReloadRevision(layer.metadata.sourceReloadRevision);
   if (rev <= 0) return false;
   const perMap = getProjectReloadRevisions(map);
   if ((perMap.get(layer.id) ?? 0) >= rev) return false;

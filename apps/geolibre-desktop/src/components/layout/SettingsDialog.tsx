@@ -640,9 +640,11 @@ export function SettingsDialog({
           if (isStaleSession()) return true;
           const addedOrigins: string[] = [];
           const revokedOrigins: string[] = [];
+          let attemptedRevoke = false;
           const rollbackMutations = async (): Promise<string[]> => {
             const failedRollback: string[] = [];
             for (const origin of addedOrigins) {
+              attemptedRevoke = true;
               try {
                 await setS3AmbientCustomEndpointAllowed(origin, false);
               } catch {
@@ -656,13 +658,30 @@ export function SettingsDialog({
                 failedRollback.push(origin);
               }
             }
-            if (revokedOrigins.length > 0) {
-              // Revoking an origin evicted its native `geolibre-s3://` handles
-              // in Rust; drop stale cached handles in the signer so the next
-              // read registers a fresh handle instead of hitting 403.
+            if (attemptedRevoke || revokedOrigins.length > 0) {
+              // Any attempted revocation (even one whose persistence write
+              // failed) may have evicted native `geolibre-s3://` handles in
+              // Rust; drop stale cached handles in the signer so the next read
+              // registers a fresh handle instead of hitting 403.
               clearS3SignerCaches();
             }
             return failedRollback;
+          };
+          const rollbackForStaleSession = async (): Promise<true> => {
+            const failedRollback = await rollbackMutations();
+            if (failedRollback.length > 0) {
+              notify.warning(
+                t("settings.cloudStorage.ambientRollbackFailedNotice", {
+                  origins: failedRollback.join(", "),
+                }),
+                {
+                  durationMs: null,
+                  pinned: true,
+                  dedupeKey: "s3-ambient-rollback-failed",
+                },
+              );
+            }
+            return true;
           };
           try {
             const currentlyAllowed = new Set(await listS3AmbientCustomEndpoints());
@@ -673,28 +692,25 @@ export function SettingsDialog({
             );
             for (const origin of toAdd) {
               if (isStaleSession()) {
-                await rollbackMutations();
-                return true;
+                return await rollbackForStaleSession();
               }
               await setS3AmbientCustomEndpointAllowed(origin, true);
               addedOrigins.push(origin);
             }
             if (isStaleSession()) {
-              await rollbackMutations();
-              return true;
+              return await rollbackForStaleSession();
             }
             for (const origin of toRevoke) {
               if (isStaleSession()) {
-                await rollbackMutations();
-                return true;
+                return await rollbackForStaleSession();
               }
               if (!currentlyAllowed.has(origin)) continue;
+              attemptedRevoke = true;
               await setS3AmbientCustomEndpointAllowed(origin, false);
               revokedOrigins.push(origin);
             }
             if (isStaleSession()) {
-              await rollbackMutations();
-              return true;
+              return await rollbackForStaleSession();
             }
             return false;
           } catch (err) {
@@ -702,7 +718,10 @@ export function SettingsDialog({
             if (failedRollback.length > 0) {
               const baseMessage = err instanceof Error ? err.message : String(err);
               throw new Error(
-                `${baseMessage} (Could not restore ambient endpoint allowlist for: ${failedRollback.join(", ")}. Re-open Cloud Storage settings to verify.)`,
+                t("settings.cloudStorage.ambientRollbackFailed", {
+                  message: baseMessage,
+                  origins: failedRollback.join(", "),
+                }),
               );
             }
             throw err;

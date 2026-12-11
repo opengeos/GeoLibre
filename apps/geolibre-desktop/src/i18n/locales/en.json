@@ -3669,6 +3669,8 @@
       "allowAmbientCustomEndpoint": "Allow ambient AWS credentials for this custom endpoint",
       "allowAmbientCustomEndpointHelp": "Only enable this for endpoints you trust. GeoLibre will send your AWS profile, environment, or instance credentials (including session tokens) to this host.",
       "saveBeforeTestAmbient": "Save Settings first to allow ambient AWS credentials for this custom endpoint, then run Test connection.",
+      "ambientRollbackFailed": "{{message}} Could not restore ambient AWS endpoint settings for: {{origins}}. Re-open Cloud Storage settings to verify.",
+      "ambientRollbackFailedNotice": "Could not restore ambient AWS endpoint settings for: {{origins}}. Re-open Cloud Storage settings to verify.",
       "test": "Test connection",
       "testListed": "Connected: listed bucket {{bucket}}.",
       "testCredentials": "Credentials resolved (access key …{{hint}}). Add a bucket name to test access.",

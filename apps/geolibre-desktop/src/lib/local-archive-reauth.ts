@@ -656,12 +656,16 @@ export function promptRetryLocalArchiveScopeCheck(
             if (options?.isCancelled?.()) return;
             const invokeFn = options?.invokeFn ?? invoke;
             const unauthorizedSet = new Set(unauthorized);
+            const isStillLivePending = (path: string) =>
+              !options?.getPendingPaths || new Set(options.getPendingPaths()).has(path);
             // Classify ONLY paths from the checked snapshot (`allLocalPaths`)
-            // as authorized; never mark paths added outside this snapshot.
+            // as authorized; never mark paths added outside this snapshot, and
+            // skip any layer removed while the check was in flight.
             const lexicallyAuthorized = allLocalPaths.filter((p) => !unauthorizedSet.has(p));
             const authorized: string[] = [];
             const restartPending: string[] = [];
             for (const path of lexicallyAuthorized) {
+              if (!isStillLivePending(path)) continue;
               if (isGeoTiffPath(path)) {
                 try {
                   await invokeFn<void>("allow_raster_asset", { path, importProjectPath: null });
@@ -678,16 +682,23 @@ export function promptRetryLocalArchiveScopeCheck(
               }
               authorized.push(path);
             }
-            const resolvedSet = new Set([...authorized, ...restartPending]);
+            // Re-check live pending paths before emitting callbacks or notices
+            // so a layer removed mid-verification cannot trigger a stale notice.
+            const liveNow = options?.getPendingPaths ? new Set(options.getPendingPaths()) : null;
+            const liveAuthorized = liveNow ? authorized.filter((p) => liveNow.has(p)) : authorized;
+            const liveRestartPending = liveNow
+              ? restartPending.filter((p) => liveNow.has(p))
+              : restartPending;
+            const resolvedSet = new Set([...liveAuthorized, ...liveRestartPending]);
             dismissLocalArchiveReauthPrompt();
-            if (authorized.length > 0) {
-              onAuthorized?.(authorized);
+            if (liveAuthorized.length > 0) {
+              onAuthorized?.(liveAuthorized);
             }
-            if (restartPending.length > 0) {
-              options?.onRestartPending?.(restartPending);
+            if (liveRestartPending.length > 0) {
+              options?.onRestartPending?.(liveRestartPending);
               notify.info(
                 i18next.t("notifications.localArchiveReauthRestartRequired", {
-                  count: restartPending.length,
+                  count: liveRestartPending.length,
                 }),
                 {
                   dedupeKey: "local-archive-reauth-restart",

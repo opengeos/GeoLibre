@@ -199,12 +199,25 @@ fn read_revoked_scopes_in_dir(app_data_dir: &Path) -> Result<Vec<String>, String
     read_revoked_scopes_in_dir_typed(app_data_dir).map_err(RevokedScopesReadError::into_string)
 }
 
-fn quarantine_corrupt_revoked_scopes(app_data_dir: &Path) {
-    let src = app_data_dir.join(REVOKED_SCOPES_FILE);
-    let dst = app_data_dir.join(REVOKED_SCOPES_CORRUPT_FILE);
-    if fs::rename(&src, &dst).is_err() {
-        let _ = fs::remove_file(&src);
+fn quarantine_corrupt_file(src: &Path, dst: &Path) -> Result<(), String> {
+    if fs::rename(src, dst).is_ok() {
+        return Ok(());
     }
+    match fs::remove_file(src) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!(
+            "Could not quarantine or remove corrupt {}: {error}",
+            src.display()
+        )),
+    }
+}
+
+fn quarantine_corrupt_revoked_scopes(app_data_dir: &Path) -> Result<(), String> {
+    quarantine_corrupt_file(
+        &app_data_dir.join(REVOKED_SCOPES_FILE),
+        &app_data_dir.join(REVOKED_SCOPES_CORRUPT_FILE),
+    )
 }
 
 fn write_persisted_scope_state_atomic(
@@ -381,12 +394,11 @@ fn read_managed_exclusions_in_dir_strict(app_data_dir: &Path) -> Result<Vec<Stri
         .map_err(ManagedExclusionsReadError::into_string)
 }
 
-fn quarantine_corrupt_managed_exclusions(app_data_dir: &Path) {
-    let src = app_data_dir.join(MANAGED_EXCLUSIONS_FILE);
-    let dst = app_data_dir.join(MANAGED_EXCLUSIONS_CORRUPT_FILE);
-    if fs::rename(&src, &dst).is_err() {
-        let _ = fs::remove_file(&src);
-    }
+fn quarantine_corrupt_managed_exclusions(app_data_dir: &Path) -> Result<(), String> {
+    quarantine_corrupt_file(
+        &app_data_dir.join(MANAGED_EXCLUSIONS_FILE),
+        &app_data_dir.join(MANAGED_EXCLUSIONS_CORRUPT_FILE),
+    )
 }
 
 fn sanitize_scope_state_against_revocations(
@@ -482,15 +494,41 @@ fn write_managed_exclusions_in_dir(
     .map_err(|error| format!("Could not persist managed scope exclusions: {error}"))
 }
 
-fn read_persisted_scope_state_strict(path: &Path) -> Result<Option<PersistedScopeState>, String> {
+enum PersistedScopeReadError {
+    Corrupt(String),
+    Io(String),
+}
+
+impl PersistedScopeReadError {
+    fn into_string(self) -> String {
+        match self {
+            Self::Corrupt(msg) | Self::Io(msg) => msg,
+        }
+    }
+}
+
+fn read_persisted_scope_state_typed(
+    path: &Path,
+) -> Result<Option<PersistedScopeState>, PersistedScopeReadError> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
+        Err(error) => {
+            return Err(PersistedScopeReadError::Io(format!(
+                "Could not read {}: {error}",
+                path.display()
+            )));
+        }
     };
     bincode::deserialize::<PersistedScopeState>(&bytes)
         .map(Some)
-        .map_err(|error| format!("Could not parse {}: {error}", path.display()))
+        .map_err(|error| {
+            PersistedScopeReadError::Corrupt(format!("Could not parse {}: {error}", path.display()))
+        })
+}
+
+fn read_persisted_scope_state_strict(path: &Path) -> Result<Option<PersistedScopeState>, String> {
+    read_persisted_scope_state_typed(path).map_err(PersistedScopeReadError::into_string)
 }
 
 fn collect_normalized_variants(path: &str) -> Vec<String> {
@@ -752,10 +790,10 @@ fn prune_persisted_image_scopes_in_dir_locked(
     let mut all_snapshots_checked = true;
     for file_name in PERSISTED_SCOPE_FILES {
         let path = app_data_dir.join(file_name);
-        let mut state = match read_persisted_scope_state_strict(&path) {
+        let mut state = match read_persisted_scope_state_typed(&path) {
             Ok(Some(state)) => state,
             Ok(None) => continue,
-            Err(error) => {
+            Err(PersistedScopeReadError::Io(error)) => {
                 // Suppress replay so `tauri-plugin-persisted-scope` does not
                 // default to an empty snapshot and overwrite the unreadable
                 // file on disk, while keeping ownership records intact.
@@ -763,6 +801,33 @@ fn prune_persisted_image_scopes_in_dir_locked(
                 replay_outcome = ScopePruneOutcome::SuppressReplay;
                 if first_error.is_none() {
                     first_error = Some(error);
+                }
+                continue;
+            }
+            Err(PersistedScopeReadError::Corrupt(error)) => {
+                // Confirmed corrupt bincode snapshot (e.g. truncated/0-byte):
+                // at startup (`gc_stale_managed`), quarantine it to
+                // `<file>.corrupt` so persisted-scope can rebuild cleanly on
+                // recovery instead of trapping the app in session-only mode.
+                if gc_stale_managed {
+                    let corrupt_dst = app_data_dir.join(format!("{file_name}.corrupt"));
+                    if let Err(quarantine_err) = quarantine_corrupt_file(&path, &corrupt_dst) {
+                        all_snapshots_checked = false;
+                        replay_outcome = ScopePruneOutcome::SuppressReplay;
+                        if first_error.is_none() {
+                            first_error = Some(quarantine_err);
+                        }
+                    } else {
+                        eprintln!(
+                            "GeoLibre: {error}; quarantined corrupt scope snapshot for diagnosis."
+                        );
+                    }
+                } else {
+                    all_snapshots_checked = false;
+                    replay_outcome = ScopePruneOutcome::SuppressReplay;
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
                 }
                 continue;
             }
@@ -836,7 +901,10 @@ fn prune_persisted_image_scopes_in_dir_locked(
     }
     if managed_exclusions_corrupt {
         if all_snapshots_checked && first_error.is_none() {
-            quarantine_corrupt_managed_exclusions(app_data_dir);
+            if let Err(error) = quarantine_corrupt_managed_exclusions(app_data_dir) {
+                replay_outcome = ScopePruneOutcome::SuppressReplay;
+                first_error = Some(error);
+            }
         } else {
             replay_outcome = ScopePruneOutcome::SuppressReplay;
         }
@@ -869,10 +937,13 @@ fn prune_persisted_image_scopes_in_dir_locked(
         RevocationReadOutcome::Corrupt => {
             if first_error.is_none() {
                 // Quarantine ONLY after every snapshot was sanitized or
-                // removed; if cleanup failed, keep the corrupt registry intact
-                // and suppress replay so the next launch still fails closed
-                // instead of treating a missing registry as empty.
-                quarantine_corrupt_revoked_scopes(app_data_dir);
+                // removed; if cleanup or quarantine fails, keep the corrupt
+                // registry intact and suppress replay so the next launch still
+                // fails closed instead of treating a missing registry as empty.
+                if let Err(error) = quarantine_corrupt_revoked_scopes(app_data_dir) {
+                    replay_outcome = ScopePruneOutcome::SuppressReplay;
+                    first_error = Some(error);
+                }
             } else {
                 replay_outcome = ScopePruneOutcome::SuppressReplay;
             }
@@ -1897,5 +1968,45 @@ mod tests {
         assert!(!asset_after
             .forbidden_patterns
             .contains(&"/data/sub/**".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_quarantine_of_corrupt_managed_exclusions_suppresses_replay() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_support::ScratchDir::new("persisted-scope-quarantine-fail");
+        let managed_path = dir.path().join(super::MANAGED_EXCLUSIONS_FILE);
+        std::fs::write(&managed_path, b"{corrupt managed exclusions").unwrap();
+
+        // Make app_data_dir read-only with NO snapshots present so the only
+        // failing step is quarantining the corrupt sidecar.
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let (outcome, result) = super::prune_persisted_image_scopes_in_dir_outcome(dir.path());
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(outcome, super::ScopePruneOutcome::SuppressReplay);
+        assert!(result.is_err());
+        assert!(managed_path.exists());
+    }
+
+    #[test]
+    fn corrupt_zero_byte_scope_snapshot_is_quarantined_and_recovers() {
+        let dir = crate::test_support::ScratchDir::new("persisted-scope-zero-byte-snap");
+        let asset_scope_path = dir.path().join(".persisted-scope-asset");
+        let asset_corrupt_path = dir.path().join(".persisted-scope-asset.corrupt");
+        std::fs::write(&asset_scope_path, b"").unwrap();
+
+        let (outcome, result) = super::prune_persisted_image_scopes_in_dir_outcome(dir.path());
+        assert_eq!(outcome, super::ScopePruneOutcome::AllowReplay);
+        assert!(result.is_ok(), "{result:?}");
+        assert!(!asset_scope_path.exists());
+        assert!(asset_corrupt_path.exists());
+
+        // Subsequent checked folder saves succeed cleanly after recovery.
+        let grant = super::PersistedScopeState {
+            allowed_paths: vec!["/recovered/**".to_string()],
+            forbidden_patterns: Vec::new(),
+        };
+        super::persist_scope_snapshots_in_dir(dir.path(), &grant, &grant).unwrap();
     }
 }

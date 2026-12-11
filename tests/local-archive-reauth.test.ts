@@ -22,6 +22,7 @@ import {
 } from "../apps/geolibre-desktop/src/lib/local-archive-reauth";
 import { useNotificationStore } from "../apps/geolibre-desktop/src/lib/notify";
 import { ensurePMTilesExternalLayer } from "../packages/map/src/layer-sync-external-tiles";
+import { normalizeSourceReloadRevision } from "../packages/map/src/layer-sync-common";
 import type * as maplibregl from "maplibre-gl";
 import { selectLocalFileLayersToReload } from "../apps/geolibre-desktop/src/lib/restore-local-layers";
 
@@ -344,10 +345,14 @@ describe("local-archive-reauth", () => {
     assert.equal(isScopeReauthCancelledError("Download cancelled"), false);
     assert.equal(isScopeReauthCancelledError(new Error("Permission denied")), false);
 
+    // Prefix-only fixture with neutral message text proves `[SCOPE_DENIED]` is
+    // recognized independently of the legacy phrase fallback.
+    assert.equal(isLocalScopeDeniedError(new Error("[SCOPE_DENIED] access blocked")), true);
+    // Separate legacy phrase-only assertion without structured prefix.
     assert.equal(
       isLocalScopeDeniedError(
         new Error(
-          '[SCOPE_DENIED] Refusing to expose "/pinned/link.tif": target path is outside the authorized filesystem scope.',
+          'Refusing to expose "/pinned/link.tif": target path is outside the authorized filesystem scope.',
         ),
       ),
       true,
@@ -721,6 +726,29 @@ describe("local-archive-reauth", () => {
       // Duplicate suppression still holds within the new project generation.
       ensurePMTilesExternalLayer(fakeMap, rev1, ["pmtiles-layer-1"]);
       assert.equal(recreatedSource.setUrlCalls.length, 2);
+
+      // Imported out-of-range revisions (>= Number.MAX_SAFE_INTEGER) normalize
+      // to 0 on mount/increment/consume so re-authorization always advances.
+      sources.delete("pmtiles-src-1");
+      const saturatedLayer = {
+        ...baseLayer,
+        metadata: { ...baseLayer.metadata, sourceReloadRevision: Number.MAX_SAFE_INTEGER + 10 },
+      };
+      ensurePMTilesExternalLayer(fakeMap, saturatedLayer, ["pmtiles-layer-1"]);
+      const saturatedSource = sources.get("pmtiles-src-1");
+      assert.ok(saturatedSource);
+      const nextRev =
+        normalizeSourceReloadRevision(saturatedLayer.metadata.sourceReloadRevision) + 1;
+      assert.equal(nextRev, 1);
+      ensurePMTilesExternalLayer(
+        fakeMap,
+        {
+          ...saturatedLayer,
+          metadata: { ...saturatedLayer.metadata, sourceReloadRevision: nextRev },
+        },
+        ["pmtiles-layer-1"],
+      );
+      assert.equal(saturatedSource.setUrlCalls.length, 1);
     } finally {
       useAppStore.setState({ projectGeneration: prevGen });
     }
