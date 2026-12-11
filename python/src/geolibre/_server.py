@@ -628,8 +628,8 @@ def _drain_pending_token_releases() -> None:
             break
     if not pending:
         return
-    tile_tokens_to_evict: list[str] = []
-    with _lock:
+    evicted_readers: list[_PooledReader] = []
+    with _lock, _reader_cache_lock:
         for kind, token, owner in pending:
             if kind == "local":
                 owners = _local_file_owners.get(token)
@@ -644,10 +644,10 @@ def _drain_pending_token_releases() -> None:
                     owners.discard(owner)
                     if not owners:
                         if _raster_tiles.pop(token, None) is not None:
-                            tile_tokens_to_evict.append(token)
+                            evicted_readers.extend(_reader_cache.pop(token, []))
                         _raster_tile_owners.pop(token, None)
-    for token in tile_tokens_to_evict:
-        _evict_cached_reader(token)
+    for entry in evicted_readers:
+        _close_pooled_reader(entry)
 
 
 def retain_token(kind: str, token: str, owner: str) -> None:
@@ -667,24 +667,29 @@ def release_token(kind: str, token: str, owner: str) -> bool:
         ``True`` if the token was unregistered because its last owner left.
     """
     _drain_pending_token_releases()
-    should_unregister = False
-    with _lock:
-        owners_map = (
-            _local_file_owners
-            if kind == "local"
-            else _raster_tile_owners
-            if kind == "tiles"
-            else None
-        )
-        if owners_map is not None:
-            owners = owners_map.get(token)
+    removed_local = False
+    removed_tile = False
+    evicted_readers: list[_PooledReader] = []
+    with _lock, _reader_cache_lock:
+        if kind == "local":
+            owners = _local_file_owners.get(token)
             if owners is not None:
                 owners.discard(owner)
                 if not owners:
-                    should_unregister = True
-    if not should_unregister:
-        return False
-    return unregister_token(token, kind=kind, only_if_unowned=True)
+                    removed_local = _local_files.pop(token, None) is not None
+                    _local_file_owners.pop(token, None)
+        elif kind == "tiles":
+            owners = _raster_tile_owners.get(token)
+            if owners is not None:
+                owners.discard(owner)
+                if not owners:
+                    removed_tile = _raster_tiles.pop(token, None) is not None
+                    _raster_tile_owners.pop(token, None)
+                    if removed_tile:
+                        evicted_readers.extend(_reader_cache.pop(token, []))
+    for entry in evicted_readers:
+        _close_pooled_reader(entry)
+    return removed_local or removed_tile
 
 
 def unregister_token(token: str, *, kind: str | None = None, only_if_unowned: bool = False) -> bool:
@@ -692,15 +697,18 @@ def unregister_token(token: str, *, kind: str | None = None, only_if_unowned: bo
     _drain_pending_token_releases()
     removed_local = False
     removed_tile = False
-    with _lock:
+    evicted_readers: list[_PooledReader] = []
+    with _lock, _reader_cache_lock:
         if kind in (None, "local") and (not only_if_unowned or not _local_file_owners.get(token)):
             removed_local = _local_files.pop(token, None) is not None
             _local_file_owners.pop(token, None)
         if kind in (None, "tiles") and (not only_if_unowned or not _raster_tile_owners.get(token)):
             removed_tile = _raster_tiles.pop(token, None) is not None
             _raster_tile_owners.pop(token, None)
-    if removed_tile:
-        _evict_cached_reader(token)
+            if removed_tile:
+                evicted_readers.extend(_reader_cache.pop(token, []))
+    for entry in evicted_readers:
+        _close_pooled_reader(entry)
     return removed_local or removed_tile
 
 

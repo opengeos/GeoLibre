@@ -395,12 +395,22 @@ class _MapLayersMixin:
 
         def _dup(p: dict[str, Any]) -> None:
             summary = _authoring.duplicate_layer(p, handle.id, name=name)
-            created_id.append(str(summary["id"]))
+            dup_id = str(summary["id"])
+            created_id.append(dup_id)
+            dup_layer = next(
+                (lyr for lyr in p["layers"] if isinstance(lyr, dict) and lyr.get("id") == dup_id),
+                None,
+            )
+            if dup_layer is not None:
+                self._retain_layer_tokens(dup_layer)
 
-        self._update_project(_dup)
-        new_id = created_id[0]
-        self._retain_layer_tokens(self.get_layer(new_id)._layer())
-        return new_id
+        try:
+            self._update_project(_dup)
+        except Exception:
+            if created_id:
+                self._release_layer_tokens(created_id[0])
+            raise
+        return created_id[0]
 
     def show_layer(self, layer: str | Layer) -> None:
         """Show a layer."""

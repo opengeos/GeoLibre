@@ -7,10 +7,13 @@ extraction stay out of ``mcp/server.py``.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
 import re
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +39,57 @@ _VRT_ROOT_RE = re.compile(
 )
 
 _MAX_CRS_LABEL_LEN = 256
+_MAX_GEOMETRY_TYPE_LEN = 64
+_MAX_GEOMETRY_TYPES = 32
 _VRT_HEAD_BYTES = 65536
+
+_STANDARD_GEOJSON_GEOMETRY_TYPES = frozenset(
+    {
+        "Point",
+        "MultiPoint",
+        "LineString",
+        "MultiLineString",
+        "Polygon",
+        "MultiPolygon",
+        "GeometryCollection",
+    }
+)
+
+_GDAL_SAFE_OPTIONS: dict[str, str] = {
+    "GDAL_SKIP": "VRT OGR_VRT",
+    "OGR_SKIP": "OGR_VRT VRT",
+    "GDAL_VRT_ENABLE_PYTHON": "NO",
+    "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
+    "GDAL_HTTP_MAX_RETRY": "0",
+    "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".none",
+}
+_GDAL_ENV_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def safe_gdal_env() -> Iterator[None]:
+    """Restrict GDAL driver/network options around vector and raster opens.
+
+    Applies defense-in-depth config options through ``pyogrio`` (when
+    installed) and ``rasterio.Env`` (when installed), restoring previous
+    ``pyogrio`` values on exit.
+    """
+    with _GDAL_ENV_LOCK, contextlib.ExitStack() as stack:
+        try:
+            import pyogrio  # type: ignore[import-untyped]
+
+            previous = {k: pyogrio.get_gdal_config_option(k) for k in _GDAL_SAFE_OPTIONS}
+            pyogrio.set_gdal_config_options(_GDAL_SAFE_OPTIONS)
+            stack.callback(pyogrio.set_gdal_config_options, previous)
+        except Exception:
+            pass
+        try:
+            import rasterio  # type: ignore[import-untyped]
+
+            stack.enter_context(rasterio.Env(**_GDAL_SAFE_OPTIONS))
+        except Exception:
+            pass
+        yield
 
 
 def _decode_xml_head(raw: bytes) -> str:
@@ -109,10 +162,19 @@ def reject_vrt_file(file: Path) -> None:
     except OSError:
         return
     text = _decode_xml_head(head_bytes).lstrip()
+    if not text and len(head_bytes) == _VRT_HEAD_BYTES:
+        raise ValueError(
+            "Leading whitespace exceeds the VRT probe window; the file type cannot be determined."
+        )
     if not text.startswith("<"):
         return
     root = _skip_xml_prologue(text)
-    if root and _VRT_ROOT_RE.match(root):
+    if not root:
+        raise ValueError(
+            "XML prologue exceeds the VRT probe window or is incomplete; "
+            "the file type cannot be determined."
+        )
+    if _VRT_ROOT_RE.match(root):
         raise ValueError(
             "VRT datasets are not allowed because they can reference external paths or remote URLs."
         )
@@ -155,6 +217,24 @@ def _bound_crs_label(
     if len(raw_crs) <= max_len:
         return raw_crs, False
     return f"{raw_crs[: max(1, max_len - 3)]}...", True
+
+
+def _bound_geometry_types(raw_types: Any) -> tuple[list[str], bool]:
+    """Return bounded, sorted geometry-type labels and whether truncation occurred."""
+    bounded: set[str] = set()
+    truncated = False
+    for raw in raw_types:
+        text = str(raw)
+        if text in _STANDARD_GEOJSON_GEOMETRY_TYPES or len(text) <= _MAX_GEOMETRY_TYPE_LEN:
+            bounded.add(text)
+        else:
+            bounded.add(f"{text[: _MAX_GEOMETRY_TYPE_LEN - 3]}...")
+            truncated = True
+    sorted_types = sorted(bounded)
+    if len(sorted_types) > _MAX_GEOMETRY_TYPES:
+        sorted_types = sorted_types[:_MAX_GEOMETRY_TYPES]
+        truncated = True
+    return sorted_types, truncated
 
 
 def load_vector_file_collection(
@@ -398,12 +478,10 @@ def inspect_dataset_file(
             "EPSG:4326" if declared_crs is None or _is_wgs84_crs(declared_crs) else declared_crs
         )
         crs_label, truncated_crs = _bound_crs_label(raw_crs_label)
-        geom_types = sorted(
-            {
-                str(f["geometry"]["type"])
-                for f in features
-                if isinstance(f.get("geometry"), dict) and f["geometry"].get("type")
-            }
+        geom_types, truncated_geom_types = _bound_geometry_types(
+            f["geometry"]["type"]
+            for f in features
+            if isinstance(f.get("geometry"), dict) and f["geometry"].get("type")
         )
         fields_list = _infer_field_types(features)
         samples = [_truncate_sample(f.get("properties")) for f in features[:sample_limit]]
@@ -423,6 +501,8 @@ def inspect_dataset_file(
             payload["truncatedFieldNames"] = True
         if truncated_crs:
             payload["truncatedCrs"] = True
+        if truncated_geom_types:
+            payload["truncatedGeometryTypes"] = True
         return payload
 
     # GeoPandas-backed vector formats (Shapefile, GeoPackage, GeoParquet, FlatGeobuf, KML)
@@ -450,17 +530,20 @@ def inspect_dataset_file(
         try:
             import pyogrio
 
-            layers_list = [str(row[0]) for row in pyogrio.list_layers(file)]
+            with safe_gdal_env():
+                layers_list = [str(row[0]) for row in pyogrio.list_layers(file)]
         except Exception:
             layers_list = None
 
     try:
         if fmt == "geoparquet":
             gdf = gpd.read_parquet(file)
-        elif layer_name:
-            gdf = gpd.read_file(file, layer=layer_name)
         else:
-            gdf = gpd.read_file(file)
+            with safe_gdal_env():
+                if layer_name:
+                    gdf = gpd.read_file(file, layer=layer_name)
+                else:
+                    gdf = gpd.read_file(file)
     except Exception as exc:
         raise ValueError(f"Could not inspect vector file {file.name}: {exc}") from exc
 
@@ -477,10 +560,10 @@ def inspect_dataset_file(
 
     raw_crs = getattr(gdf, "crs", None)
     crs_str, truncated_crs = _bound_crs_label(str(raw_crs) if raw_crs is not None else None)
-    geom_types = (
-        sorted({str(gt) for gt in geom_series.geom_type.dropna().unique().tolist()})
+    geom_types, truncated_geom_types = (
+        _bound_geometry_types(geom_series.geom_type.dropna().unique().tolist())
         if geom_series is not None and len(gdf) > 0
-        else []
+        else ([], False)
     )
     raw_bounds = (
         gdf.total_bounds.tolist()
@@ -526,6 +609,8 @@ def inspect_dataset_file(
         result["truncatedFieldNames"] = True
     if truncated_crs:
         result["truncatedCrs"] = True
+    if truncated_geom_types:
+        result["truncatedGeometryTypes"] = True
     if layers_list is not None:
         result["layers"] = layers_list
     return result

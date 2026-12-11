@@ -158,13 +158,33 @@ describe("DashMap front end (geolibre.js)", () => {
       version: 1,
       name: "Demo",
       basemapStyleUrl: "https://tiles.example.com/style.json?key=SECRET&v=2",
+      basemapVisible: true,
+      basemapOpacity: 1,
       preferences: { geocoding: { apiKeys: { nominatim: "geo-secret" } } },
+      styles: {
+        l1: { fillColor: "#ff0000" },
+        l2: { fillColor: "#00ff00" },
+      },
       layers: [
         {
           id: "l1",
           name: "Roads",
           visible: true,
+          style: { fillColor: "#ff0000" },
           source: { type: "vector", url: "https://api.example.com/tiles.json?token=TOPSECRET" },
+        },
+        {
+          id: "l2",
+          name: "Parcels",
+          visible: true,
+          style: { fillColor: "#00ff00" },
+          source: { type: "geojson", url: "https://api.example.com/parcels.geojson" },
+          metadata: {
+            sourceKind: "maplibre-gl-vector",
+            originalUrl: "https://api.example.com/parcels.geojson",
+            localFileReloadable: true,
+          },
+          geojson: { type: "FeatureCollection", features: [] },
         },
       ],
     };
@@ -216,12 +236,25 @@ describe("DashMap front end (geolibre.js)", () => {
     });
     assert.deepEqual(JSON.parse(JSON.stringify(propsUpdates)), [{ viewData: viewPayload }]);
 
-    // Live redacted state (seq: 1) preserves camera + visibility across chrome reload
-    // while retaining authoritative credentials from props.project.
+    // Live redacted state (seq: 1) preserves camera, basemap display settings, restyles,
+    // and committed GeoJSON/source-backed edits while retaining authoritative credentials
+    // and unchanged top-level styles.
+    const editedFc = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [1, 2] },
+          properties: { ok: 1 },
+        },
+      ],
+    };
     const redactedLiveProject = {
       version: 1,
       name: "Demo",
       basemapStyleUrl: "https://tiles.example.com/style.json?v=2",
+      basemapVisible: false,
+      basemapOpacity: 0.4,
       preferences: { geocoding: { apiKeys: {} } },
       mapView: { zoom: 10, center: [-83.92, 35.96] },
       layers: [
@@ -229,7 +262,17 @@ describe("DashMap front end (geolibre.js)", () => {
           id: "l1",
           name: "Roads",
           visible: false,
+          style: { fillColor: "#0000ff" },
           source: { type: "vector", url: "https://api.example.com/tiles.json" },
+        },
+        {
+          id: "l2",
+          name: "Parcels",
+          visible: true,
+          style: { fillColor: "#00ff00" },
+          source: { type: "geojson" },
+          metadata: { sourceKind: "maplibre-gl-vector", embeddedGeoJSON: editedFc },
+          geojson: editedFc,
         },
       ],
     };
@@ -248,13 +291,23 @@ describe("DashMap front end (geolibre.js)", () => {
       JSON.stringify((posted[1].msg as { project: Record<string, unknown> }).project),
     );
     assert.equal(reloaded.basemapStyleUrl, "https://tiles.example.com/style.json?key=SECRET&v=2");
+    assert.equal(reloaded.basemapVisible, false);
+    assert.equal(reloaded.basemapOpacity, 0.4);
     assert.deepEqual(reloaded.preferences, { geocoding: { apiKeys: { nominatim: "geo-secret" } } });
     assert.deepEqual(reloaded.mapView, { zoom: 10, center: [-83.92, 35.96] });
     assert.equal(reloaded.layers[0].visible, false);
+    assert.deepEqual(reloaded.layers[0].style, { fillColor: "#0000ff" });
     assert.equal(
       reloaded.layers[0].source.url,
       "https://api.example.com/tiles.json?token=TOPSECRET",
     );
+    // Restyled l1 clears stale top-level styles.l1 while unchanged l2 retains styles.l2.
+    assert.equal("l1" in reloaded.styles, false);
+    assert.deepEqual(reloaded.styles.l2, { fillColor: "#00ff00" });
+    // Source-backed committed edit preserves edited GeoJSON and drops source.url.
+    assert.deepEqual(reloaded.layers[1].geojson, editedFc);
+    assert.equal("url" in reloaded.layers[1].source, false);
+    assert.equal("originalUrl" in reloaded.layers[1].metadata, false);
 
     // Reject stale geolibre:state from an earlier load sequence (seq: 1 < current seq: 2).
     onMessage({
@@ -276,5 +329,31 @@ describe("DashMap front end (geolibre.js)", () => {
       JSON.stringify((posted[2].msg as { project: Record<string, unknown> }).project),
     );
     assert.deepEqual(afterStale.mapView, { zoom: 10, center: [-83.92, 35.96] });
+
+    // Intentionally removing a non-credential query parameter (v=2) is NOT treated as redaction.
+    onMessage({
+      source: fakeContentWindow,
+      origin: "http://127.0.0.1:8765",
+      data: {
+        type: "geolibre:state",
+        seq: 3,
+        project: {
+          version: 1,
+          name: "Demo",
+          basemapStyleUrl: "https://tiles.example.com/style.json",
+          layers: [],
+        },
+      },
+    });
+    onMessage({
+      source: fakeContentWindow,
+      origin: "http://127.0.0.1:8765",
+      data: { type: "geolibre:ready" },
+    });
+    assert.equal(posted.length, 4);
+    const afterBasemapChange = JSON.parse(
+      JSON.stringify((posted[3].msg as { project: Record<string, unknown> }).project),
+    );
+    assert.equal(afterBasemapChange.basemapStyleUrl, "https://tiles.example.com/style.json");
   });
 });

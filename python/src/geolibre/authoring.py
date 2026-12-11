@@ -3346,9 +3346,6 @@ def flatten_positions(coords: Any, out: list[tuple[float, float]]) -> None:
         flatten_positions(item, out)
 
 
-_flatten_positions = flatten_positions
-
-
 def _collect_geometry_positions(geom: Any, out: list[tuple[float, float]]) -> None:
     """Recursively collect finite 2D positions from a GeoJSON geometry or collection."""
     if not isinstance(geom, dict):
@@ -3421,7 +3418,12 @@ def read_local_vector(
             )
         gdf = geopandas.read_parquet(file_path)
     else:
-        gdf = geopandas.read_file(file_path, **({"layer": source_layer} if source_layer else {}))
+        from ._datasets import safe_gdal_env
+
+        with safe_gdal_env():
+            gdf = geopandas.read_file(
+                file_path, **({"layer": source_layer} if source_layer else {})
+            )
     if gdf.crs is not None:
         gdf = gdf.to_crs(epsg=4326)
     geojson = gdf.to_json()

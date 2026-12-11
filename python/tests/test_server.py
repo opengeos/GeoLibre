@@ -514,6 +514,44 @@ def test_finalizer_token_release_is_lock_free_and_drains_cleanly(served, tmp_pat
     assert token not in _server._local_files
 
 
+def test_add_cog_retains_token_before_project_observer_fires(served, tmp_path, monkeypatch):
+    import geolibre.geolibre as gmod
+    from geolibre import Map
+
+    monkeypatch.setattr(gmod, "serve_app", lambda *_a, **_k: _server._base_url)
+    monkeypatch.setattr(gmod, "app_port", lambda: _server._port or 0)
+
+    raster = tmp_path / "observer_race.tif"
+    raster.write_bytes(b"tiff-bytes")
+
+    map_a = Map()
+    map_b = Map()
+    monkeypatch.setattr(map_a, "_running_on_colab", lambda: False)
+    monkeypatch.setattr(map_b, "_running_on_colab", lambda: False)
+
+    layer_a = map_a.add_cog(raster, name="A")
+    url_a = map_a.get_layer(layer_a)._layer()["source"]["url"]
+    token = _server.extract_server_token(url_a)[1]
+    assert token in _server._local_files
+
+    closed_a = []
+
+    def _on_project_change(_change):
+        if not closed_a:
+            closed_a.append(True)
+            map_a.close()
+
+    map_b.observe(_on_project_change, names=["project"])
+    map_b.add_cog(raster, name="B")
+
+    assert closed_a == [True]
+    # Because map_b retained the token before _update_project fired observers,
+    # map_a.close() did not unregister the shared token.
+    assert token in _server._local_files
+    map_b.close()
+    assert token not in _server._local_files
+
+
 def test_tile_handler_closes_pooled_reader_on_non_oob_error(served, tmp_path, monkeypatch):
     import sys
     import types

@@ -37,7 +37,11 @@
     "camera",
     "projection",
     "terrain",
-    "renderer"
+    "renderer",
+    "basemapVisible",
+    "basemapOpacity",
+    "blankBackgroundColor",
+    "basemapLabelLanguage"
   ];
   var LIVE_LAYER_FIELDS = [
     "visible",
@@ -52,24 +56,153 @@
     "blendMode",
     "order"
   ];
+  var URL_CREDENTIAL_PARAMS = {
+    requestheaders: true,
+    headers: true,
+    authorization: true,
+    apikey: true,
+    apikeys: true,
+    accesstoken: true,
+    token: true,
+    password: true,
+    clientsecret: true,
+    connectionstring: true,
+    secret: true,
+    bearer: true,
+    auth: true,
+    authkey: true,
+    sastoken: true,
+    subscriptionkey: true,
+    signature: true,
+    pwd: true,
+    key: true,
+    tk: true,
+    sig: true,
+    se: true,
+    sp: true,
+    sv: true,
+    sr: true,
+    st: true,
+    skoid: true
+  };
+
+  function isCredentialUrlParam(name) {
+    var decoded = String(name).replace(/\+/g, " ");
+    try {
+      decoded = decodeURIComponent(decoded);
+    } catch (_err) {
+      // Keep original when percent-encoding is malformed.
+    }
+    var lowered = decoded.toLowerCase();
+    var normalized = lowered.replace(/[-_]/g, "");
+    return Boolean(
+      URL_CREDENTIAL_PARAMS[normalized] ||
+      lowered.indexOf("x-amz-") === 0 ||
+      lowered.indexOf("x-goog-") === 0
+    );
+  }
+
+  function redactParamString(raw) {
+    var parts = raw.split("&");
+    var kept = [];
+    for (var i = 0; i < parts.length; i += 1) {
+      var pair = parts[i];
+      if (!pair) continue;
+      var eqIdx = pair.indexOf("=");
+      var key = eqIdx === -1 ? pair : pair.slice(0, eqIdx);
+      if (!isCredentialUrlParam(key)) kept.push(pair);
+    }
+    return kept.join("&");
+  }
+
+  function redactUrlCredentials(value) {
+    if (typeof value !== "string" || !value) return value;
+    var hashIdx = value.indexOf("#");
+    var beforeHash = hashIdx === -1 ? value : value.slice(0, hashIdx);
+    var fragment = hashIdx === -1 ? null : value.slice(hashIdx + 1);
+    var queryIdx = beforeHash.indexOf("?");
+    var base = queryIdx === -1 ? beforeHash : beforeHash.slice(0, queryIdx);
+    var query = queryIdx === -1 ? null : beforeHash.slice(queryIdx + 1);
+
+    var schemeIdx = base.indexOf("://");
+    if (schemeIdx !== -1) {
+      var authStart = schemeIdx + 3;
+      var authEnd = base.indexOf("/", authStart);
+      var authority = authEnd === -1 ? base.slice(authStart) : base.slice(authStart, authEnd);
+      var atIdx = authority.lastIndexOf("@");
+      if (atIdx !== -1) {
+        base = base.slice(0, authStart) + authority.slice(atIdx + 1) + (authEnd === -1 ? "" : base.slice(authEnd));
+      }
+    }
+
+    var out = base;
+    if (query !== null) {
+      var cleanQuery = redactParamString(query);
+      if (cleanQuery) out += "?" + cleanQuery;
+    }
+    if (fragment !== null) {
+      var cleanFragment = fragment.indexOf("=") !== -1 ? redactParamString(fragment) : fragment;
+      if (cleanFragment) out += "#" + cleanFragment;
+    }
+    return out;
+  }
 
   function isRedactedVersionOfUrl(authoritativeUrl, liveUrl) {
     if (typeof authoritativeUrl !== "string" || typeof liveUrl !== "string") return false;
-    if (authoritativeUrl === liveUrl) return true;
-    try {
-      var auth = new URL(authoritativeUrl);
-      var live = new URL(liveUrl);
-      if (auth.protocol !== live.protocol || auth.host !== live.host || auth.pathname !== live.pathname) {
-        return false;
+    return authoritativeUrl === liveUrl || redactUrlCredentials(authoritativeUrl) === liveUrl;
+  }
+
+  function mergeLayerSource(baseLayer, liveLayer, updatedLayer) {
+    var baseSource = baseLayer.source && typeof baseLayer.source === "object" ? baseLayer.source : null;
+    var liveSource = liveLayer.source && typeof liveLayer.source === "object" ? liveLayer.source : null;
+    if (!baseSource || !liveSource) return;
+
+    var updatedSource = Object.assign({}, baseSource);
+    var hasLiveGeojson = Boolean(
+      (liveLayer.geojson && typeof liveLayer.geojson === "object") ||
+      (liveLayer.metadata && typeof liveLayer.metadata === "object" && liveLayer.metadata.embeddedGeoJSON)
+    );
+
+    if (typeof baseSource.url === "string") {
+      if (typeof liveSource.url === "string") {
+        if (!isRedactedVersionOfUrl(baseSource.url, liveSource.url)) {
+          updatedSource.url = liveSource.url;
+        }
+      } else if (
+        (!Object.prototype.hasOwnProperty.call(liveSource, "url") || liveSource.url === undefined) &&
+        hasLiveGeojson
+      ) {
+        // Source-backed committed edits remove source.url (embedEditedGeometry) so reload
+        // keeps edited features instead of re-fetching the original remote dataset.
+        delete updatedSource.url;
+        if (updatedLayer.metadata && typeof updatedLayer.metadata === "object") {
+          var cleanMeta = Object.assign({}, updatedLayer.metadata);
+          delete cleanMeta.originalUrl;
+          delete cleanMeta.localFileReloadable;
+          delete cleanMeta.geometryEdited;
+          if (liveLayer.metadata && typeof liveLayer.metadata === "object" && liveLayer.metadata.embeddedGeoJSON) {
+            cleanMeta.embeddedGeoJSON = liveLayer.metadata.embeddedGeoJSON;
+          }
+          updatedLayer.metadata = cleanMeta;
+        }
       }
-      var match = true;
-      live.searchParams.forEach(function (val, key) {
-        if (auth.searchParams.getAll(key).indexOf(val) === -1) match = false;
-      });
-      return match;
-    } catch (_err) {
-      return false;
+    } else if (typeof liveSource.url === "string") {
+      updatedSource.url = liveSource.url;
     }
+
+    if (Array.isArray(liveSource.tiles) && Array.isArray(baseSource.tiles)) {
+      var mergedTiles = [];
+      for (var t = 0; t < liveSource.tiles.length; t += 1) {
+        var liveTile = liveSource.tiles[t];
+        var baseTile = baseSource.tiles[t];
+        mergedTiles.push(
+          isRedactedVersionOfUrl(baseTile, liveTile) ? baseTile : liveTile
+        );
+      }
+      updatedSource.tiles = mergedTiles;
+    }
+
+    updatedLayer.source = updatedSource;
   }
 
   function buildReloadProject(authoritative, liveSnapshot) {
@@ -105,7 +238,8 @@
           mergedLayers.push(liveLayer);
           continue;
         }
-        var baseLayer = liveLayer.id !== undefined ? authById[String(liveLayer.id)] : null;
+        var layerId = liveLayer.id !== undefined ? String(liveLayer.id) : null;
+        var baseLayer = layerId !== null ? authById[layerId] : null;
         if (!baseLayer) {
           mergedLayers.push(liveLayer);
           continue;
@@ -115,6 +249,30 @@
           var lf = LIVE_LAYER_FIELDS[f];
           if (Object.prototype.hasOwnProperty.call(liveLayer, lf)) {
             updatedLayer[lf] = liveLayer[lf];
+          }
+        }
+        // Preserve committed GeoJSON geometry/attribute edits when present in the snapshot.
+        if (liveLayer.geojson && typeof liveLayer.geojson === "object") {
+          updatedLayer.geojson = liveLayer.geojson;
+        }
+        mergeLayerSource(baseLayer, liveLayer, updatedLayer);
+        // Keep top-level project.styles consistent with live layer restyles so
+        // hydrateProjectLayer does not override updatedLayer.style on reload.
+        if (
+          layerId !== null &&
+          merged.styles &&
+          typeof merged.styles === "object" &&
+          Object.prototype.hasOwnProperty.call(merged.styles, layerId) &&
+          Object.prototype.hasOwnProperty.call(liveLayer, "style")
+        ) {
+          var baseStyleStr = JSON.stringify(baseLayer.style);
+          var liveStyleStr = JSON.stringify(liveLayer.style);
+          var topStyleStr = JSON.stringify(merged.styles[layerId]);
+          if (liveStyleStr !== baseStyleStr && liveStyleStr !== topStyleStr) {
+            if (merged.styles === authoritative.styles) {
+              merged.styles = Object.assign({}, authoritative.styles);
+            }
+            delete merged.styles[layerId];
           }
         }
         mergedLayers.push(updatedLayer);

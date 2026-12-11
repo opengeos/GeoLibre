@@ -1847,3 +1847,47 @@ def test_mcp_vrt_root_detection_shapefile_companions_and_bounded_crs(
     assert len(inspected_crs["crs"]) <= 256
     assert inspected_crs["crs"].endswith("...")
     assert inspected_crs["truncatedCrs"] is True
+
+    # 4. Oversized XML prologue (>64 KiB comment) and >64 KiB whitespace fail closed.
+    padded_comment_vrt = root / "padded_comment.gpkg"
+    padded_comment_vrt.write_text(
+        "<!-- <OGRVRTDataSource> " + ("a" * 70000) + " --><OGRVRTDataSource></OGRVRTDataSource>",
+        encoding="utf-8",
+    )
+    assert (
+        "probe window" in call_error(server, "inspect_dataset", path="padded_comment.gpkg").lower()
+    )
+
+    padded_ws_vrt = root / "padded_ws.gpkg"
+    padded_ws_vrt.write_text(
+        (" " * 70000) + "<OGRVRTDataSource></OGRVRTDataSource>",
+        encoding="utf-8",
+    )
+    assert "probe window" in call_error(server, "inspect_dataset", path="padded_ws.gpkg").lower()
+
+    # 5. Oversized unknown geometry.type is bounded in inspect_dataset responses.
+    weird_geom_gj = root / "weird_geom.geojson"
+    weird_geom_gj.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "X" * 5000, "coordinates": [0.0, 0.0]},
+                        "properties": {"id": 1},
+                    },
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [1.0, 1.0]},
+                        "properties": {"id": 2},
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    inspected_geom = call(server, "inspect_dataset", path="weird_geom.geojson")
+    assert "Point" in inspected_geom["geometryTypes"]
+    assert all(len(gt) <= 64 for gt in inspected_geom["geometryTypes"])
+    assert inspected_geom["truncatedGeometryTypes"] is True

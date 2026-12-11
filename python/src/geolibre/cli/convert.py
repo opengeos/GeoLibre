@@ -332,10 +332,14 @@ def _read_feature_collection(
 
     if fmt == "geoparquet":
         gdf = gpd.read_parquet(input_path)
-    elif layer_name:
-        gdf = gpd.read_file(input_path, layer=layer_name)
     else:
-        gdf = gpd.read_file(input_path)
+        from .._datasets import safe_gdal_env
+
+        with safe_gdal_env():
+            if layer_name:
+                gdf = gpd.read_file(input_path, layer=layer_name)
+            else:
+                gdf = gpd.read_file(input_path)
     if gdf.crs is not None and gdf.crs.to_epsg() != 4326:
         gdf = gdf.to_crs(epsg=4326)
     return json.loads(gdf.to_json())

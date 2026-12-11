@@ -541,8 +541,17 @@ class Map(
                     release_token(kind, token, owner)
 
     def _add_layer(self, layer: dict[str, Any]) -> str:
-        self._update_project(lambda p: p["layers"].append(layer))
+        # Retain tokens before assigning self.project so synchronous traitlets
+        # observers (e.g. closing another Map sharing the file) cannot drop the
+        # token before this Map records its ownership.
         self._retain_layer_tokens(layer)
+        try:
+            self._update_project(lambda p: p["layers"].append(layer))
+        except Exception:
+            layer_id = layer.get("id")
+            if isinstance(layer_id, str) and layer_id:
+                self._release_layer_tokens(layer_id)
+            raise
         return layer["id"]
 
     # -- scripting RPC ---------------------------------------------------

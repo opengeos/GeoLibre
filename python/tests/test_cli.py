@@ -1330,18 +1330,16 @@ class TestCliDagExecution:
         override_report = run_workflow(proj_path, params={"threshold": 50})
         assert override_report.output_feature_count == 2
 
-    def test_param_precedence_model_defaults_under_app_parameters_under_cli(
-        self, tmp_path: Path
-    ) -> None:
+    def test_param_precedence_project_under_model_under_cli(self, tmp_path: Path) -> None:
         # Scores in _sample_project(): 40, 85, 95
-        # model default = 90 (1 feat) < appParameters = 80 (2 feats) < CLI = 30 (3 feats)
+        # project default = 95 (1 feat) < model default = 80 (2 feats) < CLI = 30 (3 feats)
         proj_data = _sample_project()
-        proj_data["appParameters"] = [{"id": "min_score", "value": 80}]
+        proj_data["appParameters"] = [{"id": "min_score", "value": 95}]
         proj_data["processingModels"] = [
             {
                 "id": "graph-precedence",
                 "name": "Graph Precedence",
-                "parameters": [{"id": "min_score", "defaultValue": 90}],
+                "parameters": [{"id": "min_score", "defaultValue": 80}],
                 "steps": [],
                 "graph": {
                     "nodes": [
@@ -1376,11 +1374,11 @@ class TestCliDagExecution:
         proj_path = tmp_path / "precedence.geolibre.json"
         proj_path.write_text(json.dumps(proj_data), encoding="utf-8")
 
-        # Project appParameters (80) beats model default (90) -> 2 features
-        app_report = run_workflow(proj_path)
-        assert app_report.output_feature_count == 2
+        # Model default (80) beats project appParameters (95) -> 2 features
+        model_report = run_workflow(proj_path)
+        assert model_report.output_feature_count == 2
 
-        # CLI override (30) beats both project appParameters and model default -> 3 features
+        # CLI override (30) beats both model default and project default -> 3 features
         cli_report = run_workflow(proj_path, params={"min_score": 30})
         assert cli_report.output_feature_count == 3
 
@@ -1598,6 +1596,20 @@ class TestCliDagExecution:
         proj_data["processingModels"][0]["graph"]["edges"][0]["fromPort"] = "missing"
         null_ports_path.write_text(json.dumps(proj_data), encoding="utf-8")
         with pytest.raises(ValueError, match="unknown source port 'missing'"):
+            run_workflow(null_ports_path)
+
+        # Unknown explicit destination port on tool node is rejected
+        proj_data["processingModels"][0]["graph"]["edges"][0]["fromPort"] = "out"
+        proj_data["processingModels"][0]["graph"]["edges"][0]["toPort"] = "missing"
+        null_ports_path.write_text(json.dumps(proj_data), encoding="utf-8")
+        with pytest.raises(ValueError, match="unknown destination port 'missing'"):
+            run_workflow(null_ports_path)
+
+        # Unknown explicit destination port on output node is rejected
+        proj_data["processingModels"][0]["graph"]["edges"][0]["toPort"] = "layer"
+        proj_data["processingModels"][0]["graph"]["edges"][1]["toPort"] = "bogus"
+        null_ports_path.write_text(json.dumps(proj_data), encoding="utf-8")
+        with pytest.raises(ValueError, match="unknown destination port 'bogus'"):
             run_workflow(null_ports_path)
 
         # Direct CLI override beats unbound $param and parameter defaults do not clobber input id

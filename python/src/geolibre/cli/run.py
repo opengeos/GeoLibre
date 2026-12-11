@@ -14,8 +14,6 @@ from typing import Any
 from ..authoring import feature_bbox as _feature_bbox
 from ..authoring import flatten_positions
 
-_flatten_positions = flatten_positions
-
 
 @dataclass
 class StepRunSummary:
@@ -889,10 +887,18 @@ def _execute_model_graph(
             by_port.setdefault(to_port, []).extend(copy.deepcopy(feats))
         return by_port
 
+    def _valid_tool_input_ports(tool_id: str) -> frozenset[str]:
+        normalized = tool_id.strip().lower().replace("-", "_")
+        if normalized in ("merge", "concat", "combine"):
+            return frozenset({"input", "layer", "in", "layers"})
+        return frozenset({"input", "layer", "in"})
+
     for node in ordered:
         node_id = str(node["id"])
         kind = str(node.get("kind") or "").strip().lower()
         if kind == "input":
+            if incoming[node_id]:
+                raise ValueError(f"Input node '{node_id}' cannot receive incoming edges.")
             feats = _resolve_input_node_features(
                 node,
                 layers_by_id=layers_by_id,
@@ -927,7 +933,13 @@ def _execute_model_graph(
                         f"distinct input ports ({ports_list}), which is unsupported by unary "
                         "headless tools."
                     )
-                in_features = next(iter(incoming_by_port.values()))
+                target_port, in_features = next(iter(incoming_by_port.items()))
+                valid_ports = _valid_tool_input_ports(tool_id)
+                if target_port not in valid_ports:
+                    raise ValueError(
+                        f"Tool node '{node_id}' ('{tool_id}') received edge targeting unknown "
+                        f"destination port '{target_port}'."
+                    )
             elif isinstance(step_params.get("layer"), str):
                 ref = step_params["layer"]
                 target_layer = _resolve_layer_ref(
@@ -961,9 +973,14 @@ def _execute_model_graph(
         if kind == "output":
             if not incoming[node_id]:
                 raise ValueError(f"Output node '{node_id}' has no incoming edge.")
-            out_features = [
-                feat for feats in _collect_incoming_by_port(node_id).values() for feat in feats
-            ]
+            incoming_by_port = _collect_incoming_by_port(node_id)
+            unknown_out_ports = sorted(p for p in incoming_by_port if p not in ("in", "input"))
+            if unknown_out_ports:
+                raise ValueError(
+                    f"Output node '{node_id}' received edge targeting unknown destination port "
+                    f"'{unknown_out_ports[0]}'."
+                )
+            out_features = [feat for feats in incoming_by_port.values() for feat in feats]
             raw_name = node.get("name") or node_id
             resolved_name = str(_resolve_param_value(raw_name, effective_params))
             node_outputs[node_id] = {"in": out_features, "out": out_features}
@@ -1003,12 +1020,13 @@ def run_workflow(
     overrides = dict(params or {})
     node_inputs = dict(inputs or {})
 
-    # Merge project/model parameter defaults before CLI overrides
-    effective_params: dict[str, Any] = {}
-    _collect_param_defaults(payload.get("parameters"), effective_params)
-    _collect_param_defaults(payload.get("appParameters"), effective_params)
-    base_declared_params = set(effective_params)
-    effective_params.update(overrides)
+    # Merge project-level defaults before CLI overrides (precedence:
+    # project defaults < model defaults < CLI overrides).
+    project_defaults: dict[str, Any] = {}
+    _collect_param_defaults(payload.get("parameters"), project_defaults)
+    _collect_param_defaults(payload.get("appParameters"), project_defaults)
+    base_declared_params = set(project_defaults)
+    effective_params: dict[str, Any] = {**project_defaults, **overrides}
 
     # Determine whether this is a project (with layers + processingModels) or standalone model
     is_project = "layers" in payload and isinstance(payload["layers"], list)
@@ -1040,10 +1058,11 @@ def run_workflow(
         for model in models:
             if not isinstance(model, dict):
                 continue
-            model_params: dict[str, Any] = {}
-            _collect_param_defaults(model.get("parameters"), model_params)
-            model_declared_params = base_declared_params | set(model_params)
-            model_params.update(effective_params)
+            model_defaults: dict[str, Any] = {}
+            _collect_param_defaults(model.get("parameters"), model_defaults)
+            model_declared_params = base_declared_params | set(model_defaults)
+            # Precedence: project defaults < model defaults < CLI overrides.
+            model_params = {**project_defaults, **model_defaults, **overrides}
             graph = model.get("graph")
             raw_steps = model.get("steps")
             model_steps = (
