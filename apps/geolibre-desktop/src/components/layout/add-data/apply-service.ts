@@ -19,7 +19,12 @@
  *   importable under Node for tests.
  */
 
-import { shouldZoomToNewLayers, type GeoLibreLayer } from "@geolibre/core";
+import {
+  shouldZoomToNewLayers,
+  standardWebMercatorTileUrl,
+  type GeoLibreLayer,
+  type WmtsLayerConfig,
+} from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 // Type-only: erased at compile time, so importing it does not pull maplibre-gl
 // (which `xyz-url` imports at runtime) into the pure builder surface.
@@ -204,28 +209,60 @@ export interface WmtsLayerParams {
   name: string;
   url: string;
   tileSize: string;
+  /** Optional TileMatrixSet configuration parsed from WMTS GetCapabilities. */
+  wmts?: WmtsLayerConfig;
 }
 
 /**
- * Builds a WMTS raster layer from a tile URL template, matching `WmtsSource`.
+ * Builds a WMTS raster layer from either a GetCapabilities-discovered
+ * {@link WmtsLayerConfig} or a manual tile URL template, matching `WmtsSource`.
  *
- * @param params - The layer name, tile URL template, and tile size.
+ * @param params - The layer name, tile URL template, tile size, and optional WMTS config.
  * @returns The constructed WMTS layer.
  */
 export function buildWmtsLayer(params: WmtsLayerParams): GeoLibreLayer {
-  const url = params.url.trim();
+  const wmts = params.wmts;
+  const directMercator = wmts ? standardWebMercatorTileUrl(wmts) : null;
+  const url = (directMercator ?? wmts?.tileUrlTemplate ?? params.url).trim();
   const attribution = attributionForTileUrl(url);
+  const tileSize = wmts?.tileWidth || toTileSize(params.tileSize);
+  // For non-standard / custom-CRS WMTS configs (`directMercator === null`),
+  // `source.wmts` is the authoritative tile configuration: MapLibre routes it
+  // through `geolibre-wmts://` at sync time, ArcGIS uses `BaseTileLayer`, and
+  // Cesium uses `WebMapTileServiceImageryProvider`. Avoid storing an unexpanded
+  // `{TileMatrix}/{TileRow}/{TileCol}` URL in `source.tiles` where non-WMTS
+  // readers might attempt direct `{z}/{x}/{y}` requests.
+  const tiles = wmts ? (directMercator ? [directMercator] : []) : [url];
   return createBaseLayer(
     params.name,
     "wmts",
     {
       type: "raster",
-      tiles: [url],
-      tileSize: toTileSize(params.tileSize),
-      url,
+      tiles,
+      tileSize,
+      url: wmts?.capabilitiesUrl ?? url,
       ...(attribution ? { attribution } : {}),
+      ...(wmts
+        ? {
+            wmts,
+            layer: wmts.layer,
+            style: wmts.style,
+            format: wmts.format,
+            tileMatrixSetID: wmts.tileMatrixSetId,
+            ...(wmts.wgs84Bbox ? { bounds: wmts.wgs84Bbox } : {}),
+          }
+        : {}),
     },
-    { service: "wmts" },
+    {
+      service: "wmts",
+      ...(wmts
+        ? {
+            wmtsCrs: wmts.epsgCode ?? wmts.crs,
+            wmtsTileMatrixSet: wmts.tileMatrixSetId,
+            wmtsEncoding: wmts.requestEncoding,
+          }
+        : {}),
+    },
   );
 }
 

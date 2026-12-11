@@ -7,13 +7,16 @@
  */
 
 import {
+  createWmtsGetCapabilitiesUrl,
   localFileName,
   DEFAULT_LAYER_STYLE,
   type GeoLibreLayer,
   hasSimpleStyleProperties,
   initialLayerStyle,
+  parseWmtsCapabilities,
   type LayerStyle,
   useAppStore,
+  type WmtsCapabilities,
 } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import type { TFunction } from "i18next";
@@ -30,6 +33,7 @@ import {
   GEBCO_ATTRIBUTION,
   WFS_PROXY_PATH,
   WMS_PROXY_PATH,
+  WMTS_PROXY_PATH,
 } from "./constants";
 import type { DelimitedTextDelimiter } from "./types";
 
@@ -997,6 +1001,36 @@ export async function fetchWfsFeatureTypes(
     throw new Error(`Request failed with status ${status}`);
   }
   return parseWfsCapabilitiesFeatureTypes(text);
+}
+
+const MAX_WMTS_CAPABILITIES_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Fetches and parses a WMTS 1.0.0 GetCapabilities document, returning its
+ * advertised layers, styles, formats, dimensions, endpoints, and
+ * TileMatrixSets. Works cross-origin in Tauri desktop and Vite dev server; in
+ * the hosted web build it relies on the service's own CORS headers.
+ */
+export async function fetchWmtsCapabilities(
+  endpoint: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<WmtsCapabilities> {
+  const requestUrl = createWmtsGetCapabilitiesUrl(endpoint.trim());
+  const { ok, status, text } = await fetchCapabilitiesText(
+    requestUrl,
+    WMTS_PROXY_PATH,
+    options.signal,
+    MAX_WMTS_CAPABILITIES_BYTES,
+  );
+  if (!ok) {
+    // Surface OGC ExceptionReport messages when present, but always reject
+    // non-2xx responses even if the body happens to contain capabilities XML.
+    if (/^\s*</.test(text) && /ExceptionReport|ServiceException/i.test(text)) {
+      parseWmtsCapabilities(text);
+    }
+    throw new Error(`Request failed with status ${status}`);
+  }
+  return parseWmtsCapabilities(text);
 }
 
 export function resolveDelimitedTextDelimiter(
