@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { abortReason } from "./abortable";
 import type { MbtilesMetadata } from "./mbtiles-sqljs";
 import type { NativeOfflinePackage } from "./native-offline-packages";
@@ -47,7 +48,7 @@ async function withExtractionJob<T>(
     jobId = await invoke<string>("prepare_native_offline_extraction");
     if (signal.aborted) throw abortReason(signal);
     if (onProgress)
-      unlisten = await listen<NativeExtractionProgress>(
+      unlisten = await getCurrentWindow().listen<NativeExtractionProgress>(
         "native-offline-extraction-progress",
         ({ payload }) => {
           if (payload.jobId === jobId && !signal.aborted) onProgress(payload);

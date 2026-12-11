@@ -84,15 +84,15 @@ export function clearNewWindowQueryParam(): void {
  */
 export function buildNewWindowUrl(baseHref: string, projectUrl?: string | null): string {
   const url = new URL(baseHref);
-  // Bare `?https://...` project links occupy the search string without a key.
-  const bareUrlKeys: string[] = [];
-  url.searchParams.forEach((value, key) => {
-    if (value === "" && /^https?:\/\//i.test(key)) {
-      bareUrlKeys.push(key);
-    }
-  });
-  for (const key of bareUrlKeys) {
-    url.searchParams.delete(key);
+  // Bare `?https://...` project links occupy the search string without a key
+  // and may themselves contain `?token=x` query parameters, so strip any raw
+  // `http(s)://...` segment before parsing named parameters.
+  if (url.search.length > 1) {
+    const keptSegments = url.search
+      .slice(1)
+      .split("&")
+      .filter((segment) => !/^https?:\/\//i.test(segment));
+    url.search = keptSegments.length > 0 ? `?${keptSegments.join("&")}` : "";
   }
   for (const key of LAUNCH_PAYLOAD_QUERY_KEYS) {
     url.searchParams.delete(key);

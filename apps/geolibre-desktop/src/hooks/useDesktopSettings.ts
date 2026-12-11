@@ -803,6 +803,44 @@ export function shouldPersistDesktopSettings(): boolean {
   return !desktopSettingsAreTemporary;
 }
 
+/**
+ * Apply this window's additions, edits, and deletions (relative to `previous`)
+ * onto `baseline` by item ID while preserving deferred items created by other
+ * windows that this window never saw or touched.
+ */
+function mergeDeferredListById<T extends { id: string }>(
+  baseline: readonly T[],
+  previous: readonly T[],
+  next: readonly T[],
+): T[] {
+  const prevById = new Map(previous.map((item) => [item.id, item]));
+  const nextById = new Map(next.map((item) => [item.id, item]));
+  const result: T[] = [];
+  const seen = new Set<string>();
+
+  for (const item of baseline) {
+    const edited = nextById.get(item.id);
+    if (edited) {
+      result.push(edited);
+      seen.add(item.id);
+    } else if (!prevById.has(item.id)) {
+      // Deferred item from another window that was never in this window's list.
+      result.push(item);
+      seen.add(item.id);
+    }
+    // Otherwise it existed in `previous` and was deleted in `next`: drop it.
+  }
+
+  for (const item of next) {
+    if (!seen.has(item.id)) {
+      result.push(item);
+      seen.add(item.id);
+    }
+  }
+
+  return result;
+}
+
 export function useDesktopSettingsPersistence() {
   useEffect(() => {
     // Keep the entire shared-settings session ephemeral. Persisting a later
@@ -812,25 +850,67 @@ export function useDesktopSettingsPersistence() {
     saveDesktopSettings(useDesktopSettingsStore.getState().desktopSettings);
 
     let applyingStorageSync = false;
-    // When another window adds a keychain-backed AI profile this window cannot
-    // hydrate after boot, keep this window's in-memory AI profiles while
-    // preserving the newer persisted list on subsequent unrelated saves.
+    // When another window adds a keychain-backed AI profile or access-key S3
+    // connection this window cannot hydrate after boot, keep this window's
+    // in-memory list clean while preserving the deferred items across unrelated
+    // saves and merging intentional local edits by ID.
     let persistedAiProfilesBaseline: Pick<
       DesktopSettings,
       "aiProfiles" | "defaultAiProfileId"
     > | null = null;
+    let persistedS3ConnectionsBaseline: DesktopSettings["s3Connections"] | null = null;
     const unsubscribe = useDesktopSettingsStore.subscribe((state, previous) => {
       if (state.desktopSettings !== previous.desktopSettings && !applyingStorageSync) {
-        const aiProfilesEditedHere =
-          state.desktopSettings.aiProfiles !== previous.desktopSettings.aiProfiles ||
-          state.desktopSettings.defaultAiProfileId !== previous.desktopSettings.defaultAiProfileId;
-        if (aiProfilesEditedHere) {
-          persistedAiProfilesBaseline = null;
+        const prevPublic = splitDesktopSettingsSecrets(previous.desktopSettings).publicSettings;
+        const nextPublic = splitDesktopSettingsSecrets(state.desktopSettings).publicSettings;
+
+        let toPersist = state.desktopSettings;
+
+        if (persistedAiProfilesBaseline !== null) {
+          const aiProfilesChanged =
+            JSON.stringify(nextPublic.aiProfiles) !== JSON.stringify(prevPublic.aiProfiles);
+          const defaultChanged =
+            state.desktopSettings.defaultAiProfileId !==
+            previous.desktopSettings.defaultAiProfileId;
+          if (aiProfilesChanged || defaultChanged) {
+            const mergedProfiles = aiProfilesChanged
+              ? mergeDeferredListById(
+                  persistedAiProfilesBaseline.aiProfiles,
+                  previous.desktopSettings.aiProfiles,
+                  state.desktopSettings.aiProfiles,
+                )
+              : persistedAiProfilesBaseline.aiProfiles;
+            const mergedDefaultId = defaultChanged
+              ? state.desktopSettings.defaultAiProfileId
+              : persistedAiProfilesBaseline.defaultAiProfileId;
+            persistedAiProfilesBaseline = {
+              aiProfiles: mergedProfiles,
+              defaultAiProfileId: mergedDefaultId,
+            };
+          }
+          toPersist = {
+            ...toPersist,
+            aiProfiles: persistedAiProfilesBaseline.aiProfiles,
+            defaultAiProfileId: persistedAiProfilesBaseline.defaultAiProfileId,
+          };
         }
-        const toPersist =
-          persistedAiProfilesBaseline !== null
-            ? { ...state.desktopSettings, ...persistedAiProfilesBaseline }
-            : state.desktopSettings;
+
+        if (persistedS3ConnectionsBaseline !== null) {
+          const s3Changed =
+            JSON.stringify(nextPublic.s3Connections) !== JSON.stringify(prevPublic.s3Connections);
+          if (s3Changed) {
+            persistedS3ConnectionsBaseline = mergeDeferredListById(
+              persistedS3ConnectionsBaseline,
+              previous.desktopSettings.s3Connections,
+              state.desktopSettings.s3Connections,
+            );
+          }
+          toPersist = {
+            ...toPersist,
+            s3Connections: persistedS3ConnectionsBaseline,
+          };
+        }
+
         saveDesktopSettings(toPersist);
         if (credentialStorageLocation() === "keychain" && settingsKeychainWritable) {
           void queueCredentialChanges(
@@ -844,9 +924,9 @@ export function useDesktopSettingsPersistence() {
     // Synchronize non-secret settings changes made in another open window while
     // preserving this window's keychain-hydrated secrets and any group policy UI override.
     // On desktop keychain builds, secondary windows cannot re-read newly created
-    // AI provider keys after startup (the keychain read gate seals on boot), so
-    // preserve this window's AI profiles when an incoming sync would switch to a
-    // profile whose secret is not already hydrated in memory.
+    // keychain secrets after startup (the keychain read gate seals on boot), so
+    // defer newly added non-Ollama AI profiles and access-key S3 connections
+    // whose secrets are not already hydrated in this window's memory.
     const handleStorage = (event: StorageEvent) => {
       if (event.key !== DESKTOP_SETTINGS_STORAGE_KEY) return;
       applyingStorageSync = true;
@@ -874,6 +954,20 @@ export function useDesktopSettingsPersistence() {
             };
           } else {
             persistedAiProfilesBaseline = null;
+          }
+
+          const currentS3Ids = new Set(current.s3Connections.map((conn) => conn.id));
+          const hasUnreadableNewS3 = withSecrets.s3Connections.some(
+            (conn) => !currentS3Ids.has(conn.id) && conn.source === "keys" && !conn.secretAccessKey,
+          );
+          if (hasUnreadableNewS3) {
+            persistedS3ConnectionsBaseline = incoming.s3Connections;
+            withSecrets = {
+              ...withSecrets,
+              s3Connections: current.s3Connections,
+            };
+          } else {
+            persistedS3ConnectionsBaseline = null;
           }
         }
         const merged =

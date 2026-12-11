@@ -409,7 +409,12 @@ pub(crate) fn handle_external_project_paths(app: &tauri::AppHandle, paths: Vec<S
         return;
     }
     let mut to_spawn = Vec::new();
+    let mut seen_keys = std::collections::HashSet::new();
     for path in paths {
+        let key = normalize_project_key(&path);
+        if !seen_keys.insert(key) {
+            continue;
+        }
         if find_and_focus_open_project(app, &path).is_some() {
             continue;
         }
@@ -424,6 +429,11 @@ pub(crate) fn handle_external_project_paths(app: &tauri::AppHandle, paths: Vec<S
         tauri::async_runtime::spawn(async move {
             let mut fallback = Vec::new();
             for path in to_spawn {
+                // Recheck immediately before spawning so concurrent OS-open
+                // deliveries for the same project focus the existing window.
+                if find_and_focus_open_project(&app_handle, &path).is_some() {
+                    continue;
+                }
                 let intent = WindowLaunchIntent {
                     mode: "file".to_string(),
                     path: Some(path.clone()),

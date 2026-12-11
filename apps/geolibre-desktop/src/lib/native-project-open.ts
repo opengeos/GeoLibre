@@ -2,6 +2,7 @@ import i18next from "i18next";
 import { afterI18nInit } from "./after-i18n-init";
 import { isTauri } from "./is-tauri";
 import { notify } from "./notify";
+import { isPrimaryWorkspaceWindow } from "./project-window";
 
 /**
  * Tells the user that a project file the operating system handed over (a
@@ -161,7 +162,9 @@ export async function listenForNativeProjectOpen(
   const unlisten = await getCurrentWindow().listen<void>(OPEN_PROJECT_FILES_EVENT, () => {
     void drain();
   });
-  if (currentWindowIsPrimary) {
+  // Drain if this window is primary now (either `main` or the surviving
+  // fallback workspace window promoted after `main` closed).
+  if (currentWindowIsPrimary || (await isPrimaryWorkspaceWindow())) {
     await drain();
   }
 
