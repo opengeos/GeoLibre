@@ -641,10 +641,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
         const response = await fetch(url, { signal: controller.signal });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const limited = await readLimitedBody(response, MAX_CLIENT_RASTER_BYTES);
-        const bytes = limited.buffer.slice(
-          limited.byteOffset,
-          limited.byteOffset + limited.byteLength,
-        );
+        const bytes = limited.buffer;
         if (controller.signal.aborted || stale()) return;
         clientRunIdRef.current += 1;
         clientAbortRef.current?.abort();

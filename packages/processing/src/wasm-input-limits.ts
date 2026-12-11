@@ -235,7 +235,8 @@ export async function readBoundedResponseBytes(
   maxBytes: number,
   inputName: string,
 ): Promise<Uint8Array> {
-  const declared = Number(response.headers.get("content-length"));
+  const rawLength = response.headers.get("content-length");
+  const declared = rawLength !== null && rawLength.trim() !== "" ? Number(rawLength) : Number.NaN;
   if (Number.isFinite(declared) && declared > maxBytes) {
     void response.body?.cancel().catch(() => {});
     throw wasmByteLimitError(inputName, declared, maxBytes);
@@ -248,20 +249,41 @@ export async function readBoundedResponseBytes(
     }
     return bytes;
   }
+  // When Content-Length is known and within the ceiling, fill one preallocated
+  // buffer directly to avoid a 2x peak memory spike while concatenating chunks.
+  let target: Uint8Array | null =
+    Number.isInteger(declared) && declared > 0 && declared <= maxBytes
+      ? new Uint8Array(declared)
+      : null;
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        throw wasmByteLimitError(inputName, total, maxBytes);
+      const nextTotal = total + value.byteLength;
+      if (nextTotal > maxBytes) {
+        throw wasmByteLimitError(inputName, nextTotal, maxBytes);
       }
-      chunks.push(value);
+      if (target) {
+        if (nextTotal <= target.byteLength) {
+          target.set(value, total);
+        } else {
+          // Server sent more bytes than declared (still within maxBytes): spill to chunk list.
+          if (total > 0) chunks.push(target.subarray(0, total));
+          target = null;
+          chunks.push(value);
+        }
+      } else {
+        chunks.push(value);
+      }
+      total = nextTotal;
     }
   } finally {
     await reader.cancel().catch(() => {});
+  }
+  if (target) {
+    return total === target.byteLength ? target : target.subarray(0, total);
   }
   const result = new Uint8Array(total);
   let offset = 0;

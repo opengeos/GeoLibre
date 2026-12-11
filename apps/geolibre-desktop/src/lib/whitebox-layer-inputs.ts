@@ -1,8 +1,6 @@
 import type { GeoLibreLayer } from "@geolibre/core";
 import type { WhiteboxToolParameter } from "@geolibre/processing";
 import {
-  MAX_WASM_BINARY_INPUT_BYTES,
-  MAX_WASM_RASTER_INPUT_BYTES,
   WasmInputTooLargeError,
   readBoundedResponseBytes,
   wasmByteLimitError,
@@ -59,31 +57,47 @@ export function canUseLayerForParameter(
   return Boolean(layerPath(layer));
 }
 
+export interface FetchLayerBytesOptions {
+  /**
+   * Optional byte ceiling enforced before buffering (via desktop `stat`,
+   * `Content-Length`, and bounded streaming). Callers running local WASM
+   * tools pass their WASM ceiling explicitly so non-WASM callers (such as
+   * OBIA header reads) are not constrained by WASM's 256 MiB limit.
+   */
+  maxBytes?: number;
+  /** Label used in {@link WasmInputTooLargeError} messages. */
+  inputName?: string;
+}
+
 /**
- * Fetch a raster/LiDAR layer's underlying bytes for the in-browser WASM runner.
+ * Fetch a raster/LiDAR layer's underlying bytes.
  *
  * Candidates are resolved through {@link fetchableUrl}, so a wrapped source
- * scheme (`cog://https://.../x.tif`) is unwrapped rather than rejected. Checks
- * file size before buffering so oversized local GeoTIFFs (>256 MiB) fail fast
- * with {@link WasmInputTooLargeError} instead of exhausting renderer memory.
+ * scheme (`cog://https://.../x.tif`) is unwrapped rather than rejected. When
+ * `options.maxBytes` is provided, checks file size before buffering so
+ * oversized local GeoTIFFs fail fast with {@link WasmInputTooLargeError}
+ * instead of exhausting renderer memory.
  *
  * @param layer - The layer to read bytes from.
  * @param options - Optional byte ceiling and label for error reporting.
  * @returns The bytes, or null when the data is not directly fetchable (e.g. a
  *   desktop file path or a tile template), in which case the caller falls back
  *   to the sidecar.
- * @throws {WasmInputTooLargeError} When the layer exceeds the WASM input ceiling.
+ * @throws {WasmInputTooLargeError} When `options.maxBytes` is set and exceeded.
  */
 export async function fetchLayerBytes(
   layer: GeoLibreLayer,
-  options?: { maxBytes?: number; inputName?: string },
+  options?: FetchLayerBytesOptions,
 ): Promise<Uint8Array | null> {
-  const maxBytes =
-    options?.maxBytes ??
-    (layer.type === "lidar" ? MAX_WASM_BINARY_INPUT_BYTES : MAX_WASM_RASTER_INPUT_BYTES);
+  const maxBytes = options?.maxBytes;
   const inputName = options?.inputName ?? layer.name;
   const localFilePath = layer.metadata?.localFilePath;
-  if (isTauri() && typeof localFilePath === "string" && localFilePath.trim()) {
+  if (
+    maxBytes !== undefined &&
+    isTauri() &&
+    typeof localFilePath === "string" &&
+    localFilePath.trim()
+  ) {
     const { localFileSizeBytes } = await import("./file-io/local-fs");
     const fileSize = await localFileSizeBytes(localFilePath);
     if (fileSize !== undefined && fileSize > maxBytes) {
@@ -102,7 +116,10 @@ export async function fetchLayerBytes(
     try {
       const res = await fetch(url);
       if (!res.ok) continue;
-      const bytes = await readBoundedResponseBytes(res, maxBytes, inputName);
+      const bytes =
+        maxBytes !== undefined
+          ? await readBoundedResponseBytes(res, maxBytes, inputName)
+          : new Uint8Array(await res.arrayBuffer());
       if (bytes.length === 0 || bytes[0] === 0x3c) continue; // 0x3c '<' = HTML
       return bytes;
     } catch (error) {

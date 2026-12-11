@@ -227,14 +227,17 @@ describe("whitebox-layer-inputs (#3987)", () => {
       metadata: { localBytesUrl: "blob:https://geolibre.app/large-dem" },
     });
 
-    await assert.rejects(() => fetchLayerBytes(layer), WasmInputTooLargeError);
+    await assert.rejects(
+      () => fetchLayerBytes(layer, { maxBytes: MAX_WASM_RASTER_INPUT_BYTES, inputName: "input" }),
+      WasmInputTooLargeError,
+    );
 
     const resolved = await resolveRunInputs({
       tool: {
         id: "viewshed",
-        name: "Viewshed",
+        display_name: "Viewshed",
         category: "Terrain Analysis",
-        description: "Compute viewshed",
+        summary: "Compute viewshed",
         params: [
           {
             name: "input",
