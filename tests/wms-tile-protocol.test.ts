@@ -64,11 +64,17 @@ describe("wms-tile-response validators", () => {
     assert.equal(looksLikeImageBytes(VALID_PNG), true);
     assert.equal(looksLikeImageBytes(VALID_PNG.subarray(0, 32)), false);
     assert.equal(looksLikeImageBytes(GEBCO_POISONED_XML), false);
-    assert.equal(looksLikeImageBytes(new TextEncoder().encode("<html>502 Bad Gateway</html>")), false);
+    assert.equal(
+      looksLikeImageBytes(new TextEncoder().encode("<html>502 Bad Gateway</html>")),
+      false,
+    );
     assert.equal(looksLikeImageBytes(new Uint8Array(0)), false);
 
     // JPEG, GIF, WebP, BMP, TIFF, AVIF signatures
-    assert.equal(looksLikeImageBytes(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new Array(16).fill(0)])), true);
+    assert.equal(
+      looksLikeImageBytes(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new Array(16).fill(0)])),
+      true,
+    );
     assert.equal(looksLikeImageBytes(new TextEncoder().encode("GIF89a\x01\x00")), true);
     assert.equal(looksLikeImageBytes(new TextEncoder().encode("RIFF\x00\x00\x00\x00WEBP")), true);
     assert.equal(looksLikeImageBytes(new Uint8Array([0x42, 0x4d, ...new Array(14).fill(0)])), true);
@@ -288,7 +294,8 @@ describe("webWmsProtocolHandler", () => {
   it("preserves HTTP status and URL on non-2xx responses and treats 204 as empty", async () => {
     await assert.rejects(
       webWmsProtocolHandler({ url: webWmsTileUrl(SAMPLE_WMS_TILE) }, new AbortController(), {
-        fetchImpl: (async () => new Response("Not Found", { status: 404, statusText: "Not Found" })) as typeof fetch,
+        fetchImpl: (async () =>
+          new Response("Not Found", { status: 404, statusText: "Not Found" })) as typeof fetch,
         decodeImage: null,
       }),
       (err: unknown) => {

@@ -218,10 +218,7 @@ export function syncImageLayer(map: maplibregl.Map, layer: GeoLibreLayer, before
 function getRenderableRasterTiles(map: maplibregl.Map, layer: GeoLibreLayer): string[] {
   return webWmsTiles(
     layer.type,
-    proxyWmsTiles(
-      layer.type,
-      tileTemplatesForMapCrs(map, (layer.source.tiles as string[]) ?? []),
-    ),
+    proxyWmsTiles(layer.type, tileTemplatesForMapCrs(map, (layer.source.tiles as string[]) ?? [])),
   );
 }
 

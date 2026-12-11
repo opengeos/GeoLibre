@@ -154,7 +154,11 @@ export function extractWmsServiceException(
   data: ArrayBuffer | Uint8Array,
 ): WmsServiceExceptionInfo | null {
   const text = decodeSnippet(data);
-  if (!/<(?:[\w-]+:)?(?:ServiceExceptionReport|ServiceException|ExceptionReport|ExceptionText)\b/i.test(text)) {
+  if (
+    !/<(?:[\w-]+:)?(?:ServiceExceptionReport|ServiceException|ExceptionReport|ExceptionText)\b/i.test(
+      text,
+    )
+  ) {
     return null;
   }
 
@@ -162,8 +166,9 @@ export function extractWmsServiceException(
     /<(?:[\w-]+:)?(ServiceException|ExceptionText)\b([^>]*)>([\s\S]*?)<\/(?:[\w-]+:)?\1>/i.exec(
       text,
     );
-  const parentCodeMatch =
-    /<(?:[\w-]+:)?Exception\b[^>]*\bexceptionCode=["']([^"']+)["']/i.exec(text);
+  const parentCodeMatch = /<(?:[\w-]+:)?Exception\b[^>]*\bexceptionCode=["']([^"']+)["']/i.exec(
+    text,
+  );
   const attrCodeMatch = tagMatch
     ? /\b(?:code|exceptionCode)=["']([^"']+)["']/i.exec(tagMatch[2])
     : /\b(?:code|exceptionCode)=["']([^"']+)["']/i.exec(text);
