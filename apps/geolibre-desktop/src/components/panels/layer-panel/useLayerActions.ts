@@ -33,6 +33,7 @@ import {
 import { importStyleText } from "@geolibre/map/style-import";
 import { commitPendingAttributeDrafts } from "../../../lib/attribute-draft-commit";
 import { writeLayerEditsToSource } from "../../../lib/batch-layer-save";
+import { isTauri } from "../../../lib/is-tauri";
 import { bindTemporalLayer, createAppAPI, usePluginRegistry } from "../../../hooks/usePlugins";
 import {
   bufferPresetsFor,
@@ -329,7 +330,16 @@ export function useLayerActions({
         );
         // A null path means the user cancelled the save dialog, so no note.
         if (savedPath !== null) {
-          clearLayerProcessingOutputFlag(layer.id);
+          // CSV export drops non-Point geometries (`vector-csv.ts`), so only
+          // clear the unsaved badge when the exported file preserves geometry.
+          const lossyCsvExport =
+            format === "csv" &&
+            egressGeojson.features.some(
+              (feature) => feature.geometry !== null && feature.geometry.type !== "Point",
+            );
+          if (!lossyCsvExport) {
+            clearLayerProcessingOutputFlag(layer.id);
+          }
           // Surface Shapefile field-name limitations so renamed/merged
           // attributes do not come as a surprise to QGIS/ArcGIS users.
           const warnings = format === "shapefile" ? shapefileFieldWarnings(geojson) : [];
@@ -810,7 +820,12 @@ export function useLayerActions({
         const savedPath = await exportRasterLayer(layer, sanitizeExportFileName(layer.name));
         // A null path means the user cancelled the save dialog, so no note.
         if (savedPath !== null) {
-          clearLayerProcessingOutputFlag(layer.id);
+          // On desktop, link `localFilePath` to the exported file before clearing
+          // the unsaved indicator so saving/reopening the project can restore it;
+          // in browser downloads the layer still depends on session-local bytes.
+          if (isTauri() && savedPath.trim()) {
+            clearLayerProcessingOutputFlag(layer.id, { localFilePath: savedPath });
+          }
           setRefreshStatuses((current) => ({
             ...current,
             [layer.id]: {
@@ -854,7 +869,9 @@ export function useLayerActions({
           });
           return;
         }
-        clearLayerProcessingOutputFlag(layer.id);
+        if (isTauri() && savedPath.trim()) {
+          clearLayerProcessingOutputFlag(layer.id, { localFilePath: savedPath });
+        }
         setRefreshStatuses((current) => ({
           ...current,
           [layer.id]: { type: "success", message: t("layers.exportLidarSuccess") },

@@ -1198,8 +1198,11 @@ export function useWhiteboxToolboxController({
             useAppStore.getState().layers,
           );
           const layerId = addGeoJsonLayer(layerName, data, path || undefined);
-          // Only mark in-memory WASM outputs (no persistent output path on disk).
-          if (!path) markLayerAsProcessingOutput(layerId);
+          // Mark in-memory WASM outputs and sidecar outputs whose path was left
+          // blank (auto-generated in a temporary directory rather than a user-chosen path).
+          const userSpecifiedOutput =
+            typeof runParameters[name] === "string" && runParameters[name].trim().length > 0;
+          if (!path || !userSpecifiedOutput) markLayerAsProcessingOutput(layerId);
           historyTrackersRef.current.get(nextJob.id)?.addOutputLayer(layerName);
           const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
           if (layer && shouldZoomToNewLayers()) mapControllerRef.current?.fitLayer(layer);

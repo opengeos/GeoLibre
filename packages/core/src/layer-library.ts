@@ -11,6 +11,7 @@
 // re-fetchable source, so those embed their features behind a size cap.
 
 import { cesiumIonAssetId } from "./cesium-ion";
+import { PROCESSING_OUTPUT_METADATA_KEY } from "./processing-output-status";
 import type { FeatureCollection } from "geojson";
 import {
   DEFAULT_LAYER_STYLE,
@@ -307,6 +308,7 @@ export function captureLayerLibraryEntry(
 
   const metadata: Record<string, unknown> = { ...(layer.metadata ?? {}) };
   for (const key of TRANSIENT_METADATA_KEYS) delete metadata[key];
+  delete metadata[PROCESSING_OUTPUT_METADATA_KEY];
   // A stale embedded copy from the project this layer was loaded from: the
   // capture below re-embeds current data (or drops the copy when the source can
   // re-fetch it), so never carry the old blob through.

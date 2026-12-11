@@ -71,12 +71,6 @@ export function processingOutputStatus(layer: GeoLibreLayer): ProcessingOutputSt
  * this temporary processing output (so its unsaved indicator should clear on
  * project save).
  */
-export function layerPersistedInProjectSave(
-  layer: GeoLibreLayer,
-  options?: { embedData?: boolean },
-): boolean {
-  const status = processingOutputStatus(layer);
-  if (status !== "unsaved-in-memory") return false;
-  if (options?.embedData === false) return false;
-  return true;
+export function layerPersistedInProjectSave(layer: GeoLibreLayer): boolean {
+  return processingOutputStatus(layer) === "unsaved-in-memory";
 }

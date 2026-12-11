@@ -907,8 +907,10 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
             name: outName.replace(/\.tiff?$/i, ""),
           },
         );
-        if (isStale()) return;
+        // Mark the added layer before the stale guard so an output left on the
+        // map after switching tools still shows the unsaved indicator.
         markLayerAsProcessingOutput(rasterId);
+        if (isStale()) return;
         setClientLog((prev) => [...prev, t("toolbar.rasterTool.addedToMap", { name: outName })]);
         tracker.addOutputLayer(outName);
       } catch (mapError) {

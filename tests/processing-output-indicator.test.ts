@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { createElement } from "react";
 import {
+  captureLayerLibraryEntry,
   DEFAULT_LAYER_STYLE,
   layerPersistedInProjectSave,
   parseProject,
@@ -16,6 +17,7 @@ import {
   clearLayerProcessingOutputFlag,
   clearPersistedProcessingOutputFlags,
   markLayerAsProcessingOutput,
+  snapshotPersistedProcessingOutputs,
 } from "../apps/geolibre-desktop/src/lib/processing-output";
 
 const { LayerPanel } = await import("../apps/geolibre-desktop/src/components/panels/LayerPanel");
@@ -81,7 +83,6 @@ describe("processing output unsaved indicator (#3984)", () => {
     });
     assert.equal(processingOutputStatus(vectorOutput), "unsaved-in-memory");
     assert.equal(layerPersistedInProjectSave(vectorOutput), true);
-    assert.equal(layerPersistedInProjectSave(vectorOutput, { embedData: false }), false);
 
     const diskVector = makeLayer({
       id: "disk-vec",
@@ -122,6 +123,32 @@ describe("processing output unsaved indicator (#3984)", () => {
     const reopened = parseProject(serialized);
     assert.equal(reopened.layers[0]?.metadata.processingOutput, undefined);
     assert.equal(processingOutputStatus(reopened.layers[0]!), null);
+
+    // Capturing into the Layer Library also strips the transient unsaved flag.
+    const captured = captureLayerLibraryEntry(vectorOutput, {
+      id: "lib-1",
+      addedAt: "2026-01-01T00:00:00.000Z",
+    });
+    assert.equal(captured.ok, true);
+    if (captured.ok) {
+      assert.equal(captured.entry.metadata.processingOutput, undefined);
+    }
+  });
+
+  it("keeps the badge if a linked output recomputed while a project save was in flight", () => {
+    const initial = makeLayer({
+      id: "linked",
+      name: "Linked buffer",
+      metadata: withProcessingOutputMetadata(),
+    });
+    const snapshot = snapshotPersistedProcessingOutputs([initial]);
+    const recomputed = {
+      ...initial,
+      geojson: { type: "FeatureCollection" as const, features: [] },
+    };
+    useAppStore.setState({ layers: [recomputed] });
+    clearPersistedProcessingOutputFlags({ expectedDataByLayerId: snapshot });
+    assert.equal(processingOutputStatus(useAppStore.getState().layers[0]!), "unsaved-in-memory");
   });
 
   it("marks and clears processing output flags via store helpers without affecting non-persisted rasters", () => {
@@ -181,21 +208,21 @@ describe("processing output unsaved indicator (#3984)", () => {
     assert.ok(vecRow);
     assert.ok(rasRow);
 
-    const vecBadge = within(vecRow).getByTestId("unsaved-processing-output-badge");
+    const vecBadge = within(vecRow).getByLabelText(/Save the project or export/i);
     assert.equal(vecBadge.getAttribute("data-output-status"), "unsaved-in-memory");
-    assert.match(vecBadge.getAttribute("title") ?? "", /Save the project or export/i);
+    assert.equal(vecBadge.getAttribute("role"), "note");
 
-    const rasBadge = within(rasRow).getByTestId("unsaved-processing-output-badge");
+    const rasBadge = within(rasRow).getByLabelText(/not saved inside the project file/i);
     assert.equal(rasBadge.getAttribute("data-output-status"), "unsaved-not-in-project");
-    assert.match(rasBadge.getAttribute("title") ?? "", /not saved inside the project file/i);
+    assert.equal(rasBadge.getAttribute("role"), "note");
 
     // Project save clears vector badge while raster badge stays visible until exported.
     act(() => clearPersistedProcessingOutputFlags());
-    assert.equal(within(vecRow).queryByTestId("unsaved-processing-output-badge"), null);
-    assert.ok(within(rasRow).getByTestId("unsaved-processing-output-badge"));
+    assert.equal(within(vecRow).queryByLabelText(/Save the project or export/i), null);
+    assert.ok(within(rasRow).getByLabelText(/not saved inside the project file/i));
 
     // Exporting the raster clears its badge too.
     act(() => clearLayerProcessingOutputFlag("ras"));
-    assert.equal(screen.queryByTestId("unsaved-processing-output-badge"), null);
+    assert.equal(screen.queryByLabelText(/not saved inside the project file/i), null);
   });
 });

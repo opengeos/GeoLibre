@@ -1,6 +1,12 @@
 import { OgcProcessError } from "./ogc-process-errors";
 import i18next from "i18next";
-import { redactUrlCredentials, shouldZoomToNewLayers, useAppStore } from "@geolibre/core";
+import {
+  PROCESSING_OUTPUT_METADATA_KEY,
+  redactUrlCredentials,
+  shouldZoomToNewLayers,
+  useAppStore,
+  withProcessingOutputMetadata,
+} from "@geolibre/core";
 import type { GeoLibreAppAPI } from "@geolibre/plugins";
 import { addRasterToMap } from "@geolibre/plugins/maplibre-raster";
 import { downloadOgcProcessOutput, type OgcProcessOutput } from "./ogc-api-processes";
@@ -145,7 +151,7 @@ export async function importOgcProcessOutput(
       const layer = state.layers.find((item) => item.id === id);
       if (layer) {
         state.updateLayer(id, {
-          metadata: { ...layer.metadata, ...metadata, processingOutput: true },
+          metadata: withProcessingOutputMetadata({ ...layer.metadata, ...metadata }),
         });
       }
     }
@@ -195,7 +201,7 @@ export async function importOgcProcessOutput(
   const state = useAppStore.getState();
   if (state.projectLoadCount !== project) throw new DOMException("Project changed", "AbortError");
   const id = state.addGeoJsonLayer(name, data, undefined, null, {
-    metadata: { ...metadata, processingOutput: true },
+    metadata: { ...metadata, [PROCESSING_OUTPUT_METADATA_KEY]: true },
   });
   if (shouldZoomToNewLayers()) app.fitLayer?.(id);
   return id;

@@ -490,6 +490,7 @@ export function LayerRow({
           })()}
         {unsavedOutputStatus && (
           <span
+            role="note"
             data-testid="unsaved-processing-output-badge"
             data-output-status={unsavedOutputStatus}
             title={
