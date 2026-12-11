@@ -216,13 +216,55 @@ describe("processing output unsaved indicator (#3984)", () => {
     assert.equal(rasBadge.getAttribute("data-output-status"), "unsaved-not-in-project");
     assert.equal(rasBadge.getAttribute("role"), "note");
 
-    // Project save clears vector badge while raster badge stays visible until exported.
-    act(() => clearPersistedProcessingOutputFlags());
+    // Project save snapshots persisted outputs before writing, then clears only
+    // layers whose in-memory data still matches the saved snapshot.
+    const savedSnapshot = snapshotPersistedProcessingOutputs(useAppStore.getState().layers);
+    act(() =>
+      clearPersistedProcessingOutputFlags({
+        expectedDataByLayerId: savedSnapshot,
+      }),
+    );
     assert.equal(within(vecRow).queryByLabelText(/Save the project or export/i), null);
     assert.ok(within(rasRow).getByLabelText(/not saved inside the project file/i));
 
     // Exporting the raster clears its badge too.
     act(() => clearLayerProcessingOutputFlag("ras"));
     assert.equal(screen.queryByLabelText(/not saved inside the project file/i), null);
+  });
+
+  it("keeps the Unsaved badge if a layer mutates between snapshot capture and save completion", () => {
+    const untouched = makeLayer({
+      id: "vec-clean",
+      name: "Clean buffer",
+      metadata: withProcessingOutputMetadata(),
+    });
+    const edited = makeLayer({
+      id: "vec-edited",
+      name: "Edited buffer",
+      metadata: withProcessingOutputMetadata(),
+    });
+    useAppStore.setState({ layers: [untouched, edited] });
+
+    const savedSnapshot = snapshotPersistedProcessingOutputs(useAppStore.getState().layers);
+
+    // Simulate an edit to vec-edited arriving while the save write is still in flight.
+    useAppStore.getState().updateLayer("vec-edited", {
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [1, 2] },
+            properties: { updated: true },
+          },
+        ],
+      },
+    });
+
+    clearPersistedProcessingOutputFlags({ expectedDataByLayerId: savedSnapshot });
+
+    const layersAfter = useAppStore.getState().layers;
+    assert.equal(processingOutputStatus(layersAfter[0]!), null);
+    assert.equal(processingOutputStatus(layersAfter[1]!), "unsaved-in-memory");
   });
 });
