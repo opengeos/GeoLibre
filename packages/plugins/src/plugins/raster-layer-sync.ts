@@ -338,6 +338,7 @@ export function createRasterStoreLayer(
       // The visualization state is persisted so restoreRasterLayers can
       // replay URL-backed rasters when a saved project is reopened.
       rasterSource: localFilePath ? "file" : info.source.kind,
+      rasterRenderEngine: options.engine ?? "maplibre-gl-raster",
       rasterState: serializableRasterState(info.state),
       // Band metadata powers the symbology panel's band / RGB pickers. Known
       // only once the GeoTIFF header loads (null until then). The Map is
@@ -408,6 +409,7 @@ const CONTROL_METADATA_KEYS: ReadonlySet<string> = new Set([
   "nativeLayerIds",
   "panelCollapsed",
   "rasterOverlayMode",
+  "rasterRenderEngine",
   "rasterSource",
   "rasterState",
   "bandCount",
@@ -711,6 +713,7 @@ const SYNCED_RASTER_STATE_KEYS = [
   "nodata",
   "stretch",
   "gamma",
+  "resampling",
 ] as const;
 
 /**
@@ -932,6 +935,9 @@ export function savedRasterState(layer: GeoLibreLayer): Partial<RasterLayerState
     candidate.stretch === "sqrt"
   ) {
     state.stretch = candidate.stretch;
+  }
+  if (candidate.resampling === "nearest" || candidate.resampling === "linear") {
+    state.resampling = candidate.resampling;
   }
 
   return state;

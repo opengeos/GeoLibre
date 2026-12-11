@@ -73,6 +73,7 @@ type RasterStateRecord = {
   nodata: number | "auto" | "off";
   stretch: "linear" | "log" | "sqrt";
   gamma: number;
+  resampling?: "linear" | "nearest";
   viewportStretchAuto?: boolean;
   viewportStretchMethod?: ViewportStretchMethod;
 };
@@ -137,6 +138,8 @@ function readRasterState(layer: GeoLibreLayer): RasterStateRecord {
         : "auto",
     stretch: raw.stretch === "log" || raw.stretch === "sqrt" ? raw.stretch : "linear",
     gamma: typeof raw.gamma === "number" && raw.gamma > 0 ? raw.gamma : 1,
+    resampling:
+      raw.resampling === "linear" || raw.resampling === "nearest" ? raw.resampling : undefined,
     viewportStretchAuto: raw.viewportStretchAuto === true,
     viewportStretchMethod: normalizeStretchMethod(raw.viewportStretchMethod),
   };
@@ -612,12 +615,31 @@ export function RasterSymbologySection({
     </div>
   );
 
+  const resamplingControl = layer.metadata.rasterRenderEngine === "cog-tiler-wasm" && (
+    <div className="space-y-2">
+      <Label htmlFor="cogResampling">{t("rasterSymbology.resampling")}</Label>
+      <Select
+        id="cogResampling"
+        value={state.resampling ?? "nearest"}
+        onChange={(event) =>
+          commit({
+            statePatch: { resampling: event.target.value === "nearest" ? "nearest" : "linear" },
+          })
+        }
+      >
+        <option value="nearest">{t("rasterSymbology.resamplingNearest")}</option>
+        <option value="linear">{t("rasterSymbology.resamplingBilinear")}</option>
+      </Select>
+    </div>
+  );
+
   if (state.mode === "rgb") {
     return (
       <div className="space-y-3">
         <Separator />
         <p className="text-xs font-semibold">{t("rasterSymbology.heading")}</p>
         {modeControl}
+        {resamplingControl}
         <RgbControls
           state={state}
           bandOptions={bandOptions}
@@ -767,6 +789,7 @@ export function RasterSymbologySection({
       <Separator />
       <p className="text-xs font-semibold">{t("rasterSymbology.heading")}</p>
       {modeControl}
+      {resamplingControl}
 
       {state.mode === "index" ? (
         <IndexControls

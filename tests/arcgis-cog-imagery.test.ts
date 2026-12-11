@@ -167,6 +167,7 @@ describe("ArcGIS COG imagery", () => {
         7,
         {
           bidx: [4, 3, 2],
+          resampling: "nearest",
           gamma: 1.5,
           rescale: [
             [4, 40],

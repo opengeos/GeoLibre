@@ -757,6 +757,7 @@ describe("wireRasterStoreSync", () => {
           nodata: 0,
           stretch: "sqrt",
           gamma: 2,
+          resampling: "nearest",
         },
       },
     });
@@ -774,6 +775,7 @@ describe("wireRasterStoreSync", () => {
             nodata: 0,
             stretch: "sqrt",
             gamma: 2,
+            resampling: "nearest",
           },
         ],
       },
@@ -1066,6 +1068,7 @@ describe("savedRasterState", () => {
       nodata: "off",
       gamma: 1.4,
       stretch: "log",
+      resampling: "nearest",
     });
     const layer = createRasterStoreLayer(rasterInfo({ state }));
 
@@ -1078,6 +1081,7 @@ describe("savedRasterState", () => {
       nodata: "off",
       gamma: 1.4,
       stretch: "log",
+      resampling: "nearest",
     });
   });
 
