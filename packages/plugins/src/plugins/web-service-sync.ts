@@ -342,18 +342,27 @@ export function readNativeRasterSource(
   return { tiles, source };
 }
 
-// Mirrors WMS_PROXY_PATH in @geolibre/map's layer-sync. In dev the map's
-// native sources can carry proxied tile URLs; those must be unwrapped before
-// they are persisted into store layers, or project files would record
-// dev-only proxy URLs (and re-proxying would nest them).
+// Mirrors WEB_WMS_TILE_PROTOCOL and WMS_PROXY_PATH in @geolibre/map. Live
+// MapLibre WMS sources carry `geolibre-web-wms://tile?url=...` (and in dev, an
+// inner `/__geolibre_wms_proxy?url=...`); unwrap both before persisting into
+// store layers so saved projects and other renderers receive plain HTTP(S) URLs.
+const WEB_WMS_PREFIX = "geolibre-web-wms://tile?url=";
 const WMS_PROXY_PREFIX = "/__geolibre_wms_proxy?url=";
 
 function unproxyWmsTileUrl(tile: string): string {
-  if (!tile.startsWith(WMS_PROXY_PREFIX)) return tile;
+  let current = tile;
+  if (current.startsWith(WEB_WMS_PREFIX)) {
+    try {
+      current = decodeURIComponent(current.slice(WEB_WMS_PREFIX.length));
+    } catch {
+      return tile;
+    }
+  }
+  if (!current.startsWith(WMS_PROXY_PREFIX)) return current;
   try {
-    return decodeURIComponent(tile.slice(WMS_PROXY_PREFIX.length));
+    return decodeURIComponent(current.slice(WMS_PROXY_PREFIX.length));
   } catch {
-    return tile;
+    return current;
   }
 }
 

@@ -113,8 +113,12 @@ export function looksLikeImageBytes(data: ArrayBuffer | Uint8Array): boolean {
     return true;
   }
 
-  // AVIF / HEIF ISO BMFF container: ....ftyp
-  if (bytes.length >= 12 && matchesAscii(bytes, 4, "ftyp")) {
+  // AVIF / HEIF ISO BMFF container: ....ftyp<brand>
+  if (
+    bytes.length >= 12 &&
+    matchesAscii(bytes, 4, "ftyp") &&
+    ["avif", "avis", "heic", "heix", "mif1"].some((brand) => matchesAscii(bytes, 8, brand))
+  ) {
     return true;
   }
 
@@ -166,12 +170,11 @@ export function extractWmsServiceException(
     /<(?:[\w-]+:)?(ServiceException|ExceptionText)\b([^>]*)>([\s\S]*?)<\/(?:[\w-]+:)?\1>/i.exec(
       text,
     );
-  const parentCodeMatch = /<(?:[\w-]+:)?Exception\b[^>]*\bexceptionCode=["']([^"']+)["']/i.exec(
-    text,
-  );
+  const parentCodeMatch =
+    /<(?:[\w-]+:)?Exception\b[^>]*\bexceptionCode\s*=\s*["']([^"']+)["']/i.exec(text);
   const attrCodeMatch = tagMatch
-    ? /\b(?:code|exceptionCode)=["']([^"']+)["']/i.exec(tagMatch[2])
-    : /\b(?:code|exceptionCode)=["']([^"']+)["']/i.exec(text);
+    ? /\b(?:code|exceptionCode)\s*=\s*["']([^"']+)["']/i.exec(tagMatch[2])
+    : /\b(?:code|exceptionCode)\s*=\s*["']([^"']+)["']/i.exec(text);
   const code = (attrCodeMatch?.[1] ?? parentCodeMatch?.[1])?.trim() || undefined;
   const message = tagMatch ? cleanXmlText(tagMatch[3]) : "";
 
@@ -204,11 +207,29 @@ function looksLikePrintableText(bytes: Uint8Array): boolean {
   return controlCount / limit < 0.1;
 }
 
+function formatDecodeError(error: unknown): string | null {
+  if (!error) return null;
+  if (typeof error === "string") return error.trim() || null;
+  if (typeof error === "object") {
+    const record = error as { name?: unknown; message?: unknown };
+    const name = typeof record.name === "string" && record.name.trim() ? record.name.trim() : "";
+    const message =
+      typeof record.message === "string" && record.message.trim() ? record.message.trim() : "";
+    if (name && message && !message.startsWith(name)) return `${name}: ${message}`;
+    if (message) return message;
+    if (name) return name;
+  }
+  return null;
+}
+
 /**
  * Produces a concise, readable error message for a WMS GetMap response whose
  * body is not a decodable raster image.
  */
-export function describeWmsTileFailure(data: ArrayBuffer | Uint8Array): string {
+export function describeWmsTileFailure(
+  data: ArrayBuffer | Uint8Array,
+  decodeError?: unknown,
+): string {
   const exception = extractWmsServiceException(data);
   if (exception) {
     const detail =
@@ -226,5 +247,8 @@ export function describeWmsTileFailure(data: ArrayBuffer | Uint8Array): string {
     }
   }
 
-  return "WMS GetMap returned an unreadable image";
+  const reason = formatDecodeError(decodeError);
+  return reason
+    ? `WMS GetMap returned an unreadable image (${truncateMessage(reason)})`
+    : "WMS GetMap returned an unreadable image";
 }

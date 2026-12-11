@@ -15,6 +15,7 @@
 
 import {
   describeWmsTileFailure,
+  extractWmsServiceException,
   isPermanentWmsException,
   looksLikeImageBytes,
 } from "@geolibre/core";
@@ -108,7 +109,7 @@ type TileAttemptResult =
       cacheControl: string | null;
       expires: string | null;
     }
-  | { kind: "invalid"; buffer: ArrayBuffer };
+  | { kind: "invalid"; buffer: ArrayBuffer; decodeError?: unknown };
 
 function createAbortError(): Error {
   if (typeof DOMException !== "undefined") {
@@ -178,25 +179,31 @@ export async function webWmsProtocolHandler(
       return { kind: "empty", cacheControl, expires };
     }
 
-    if (!looksLikeImageBytes(buffer)) {
-      return { kind: "invalid", buffer };
-    }
-
     if (decodeImage) {
+      // Short-circuit definite XML ServiceException payloads before hitting the
+      // browser decoder, while letting `createImageBitmap` remain the authority
+      // for every image format the browser supports (including ICO / JPEG 2000).
+      if (extractWmsServiceException(buffer)) {
+        return { kind: "invalid", buffer };
+      }
       try {
         const bitmap = await decodeImage(buffer, response.headers.get("Content-Type"));
         if (abortController.signal.aborted) {
           bitmap.close?.();
           throw createAbortError();
         }
+        // MapLibre GL JS (pinned at 6.21.0) handles `ImageBitmap` directly in
+        // `ImageRequest.doImageRequest` (`isImageBitmap(response.data)`) on the
+        // main-thread raster tile loader without re-decoding or worker transfer.
         return { kind: "ok", data: bitmap, cacheControl, expires };
       } catch (error) {
         if (abortController.signal.aborted) throw createAbortError();
-        // A server can send valid PNG/JPEG header bytes with a corrupted payload;
-        // treat it like any other undecodable response so cache-bypass retry runs.
-        void error;
-        return { kind: "invalid", buffer };
+        return { kind: "invalid", buffer, decodeError: error };
       }
+    }
+
+    if (!looksLikeImageBytes(buffer)) {
+      return { kind: "invalid", buffer };
     }
 
     return { kind: "ok", data: buffer, cacheControl, expires };
@@ -221,7 +228,9 @@ export async function webWmsProtocolHandler(
   // Permanent OGC client-parameter exceptions (LayerNotDefined, InvalidCRS, ...)
   // will not change on reload; report the server's message immediately.
   if (isPermanentWmsException(first.buffer) || abortController.signal.aborted) {
-    throw new WmsTileError(describeWmsTileFailure(first.buffer), { url: targetUrl });
+    throw new WmsTileError(describeWmsTileFailure(first.buffer, first.decodeError), {
+      url: targetUrl,
+    });
   }
 
   // Retry once with `cache: "reload"` to bypass poisoned browser or reverse-proxy
@@ -243,7 +252,9 @@ export async function webWmsProtocolHandler(
     };
   }
 
-  throw new WmsTileError(describeWmsTileFailure(retry.buffer), { url: targetUrl });
+  throw new WmsTileError(describeWmsTileFailure(retry.buffer, retry.decodeError), {
+    url: targetUrl,
+  });
 }
 
 /** Registers the `geolibre-web-wms://` protocol with MapLibre once per page. */

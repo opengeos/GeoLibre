@@ -145,7 +145,14 @@ export async function fetchNativeWmsBytes(
   if (isPermanentWmsException(first.data) || signal.aborted) {
     throw new Error(describeWmsTileFailure(first.data));
   }
-  const retry = await fetchBytes(url, signal, { noCache: true });
+  let retry: { data: ArrayBuffer };
+  try {
+    retry = await fetchBytes(url, signal, { noCache: true });
+  } catch (retryError) {
+    if (signal.aborted || isAbortError(retryError)) throw retryError;
+    const retryMessage = retryError instanceof Error ? retryError.message : String(retryError);
+    throw new Error(`${describeWmsTileFailure(first.data)} (retry failed: ${retryMessage})`);
+  }
   if (retry.data.byteLength === 0 || looksLikeImageBytes(retry.data)) {
     return retry;
   }

@@ -24,6 +24,8 @@ import {
   webWmsTileUrl,
   WmsTileError,
 } from "../packages/map/src/wms-tile-protocol";
+import { proxyWmsTileUrl } from "../packages/map/src/wms-proxy";
+import { readNativeRasterSource } from "../packages/plugins/src/plugins/web-service-sync";
 
 // Minimal valid 1x1 transparent PNG (67 bytes, includes IEND chunk).
 const VALID_PNG = Uint8Array.from([
@@ -80,6 +82,7 @@ describe("wms-tile-response validators", () => {
     assert.equal(looksLikeImageBytes(new Uint8Array([0x42, 0x4d, ...new Array(14).fill(0)])), true);
     assert.equal(looksLikeImageBytes(new Uint8Array([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00])), true);
     assert.equal(looksLikeImageBytes(new TextEncoder().encode("\x00\x00\x00\x1cftypavif")), true);
+    assert.equal(looksLikeImageBytes(new TextEncoder().encode("\x00\x00\x00\x1cftypisom")), false);
   });
 
   it("extracts WMS ServiceException messages even with prepended stray headers", () => {
@@ -104,10 +107,19 @@ describe("wms-tile-response validators", () => {
 
   it("extracts OWS ExceptionReport exceptionCode and ExceptionText", () => {
     const ows = new TextEncoder().encode(
-      '<ows:ExceptionReport><ows:Exception exceptionCode="InvalidCRS"><ows:ExceptionText><![CDATA[CRS not supported]]></ows:ExceptionText></ows:Exception></ows:ExceptionReport>',
+      '<ows:ExceptionReport><ows:Exception exceptionCode = "InvalidCRS"><ows:ExceptionText><![CDATA[CRS not supported]]></ows:ExceptionText></ows:Exception></ows:ExceptionReport>',
     );
     assert.equal(isPermanentWmsException(ows), true);
     assert.equal(describeWmsTileFailure(ows), "WMS GetMap error: InvalidCRS: CRS not supported");
+
+    const spacedWms = new TextEncoder().encode(
+      '<ServiceExceptionReport><ServiceException code = "LayerNotDefined">Layer not found</ServiceException></ServiceExceptionReport>',
+    );
+    assert.equal(isPermanentWmsException(spacedWms), true);
+    assert.equal(
+      describeWmsTileFailure(spacedWms),
+      "WMS GetMap error: LayerNotDefined: Layer not found",
+    );
   });
 
   it("falls back cleanly for HTML error pages and binary garbage", () => {
@@ -386,6 +398,102 @@ describe("fetchNativeWmsBytes (desktop Tauri retry)", () => {
       /WMS GetMap error: LayerNotDefined/,
     );
     assert.equal(calls, 1);
+  });
+
+  it("preserves the first WMS exception when the noCache retry fails, while propagating aborts", async () => {
+    let calls = 0;
+    await assert.rejects(
+      fetchNativeWmsBytes(SAMPLE_WMS_TILE, new AbortController().signal, async () => {
+        calls += 1;
+        if (calls === 1) return { data: toArrayBuffer(GEBCO_POISONED_XML) };
+        throw new Error("Request failed with status 503 Service Unavailable");
+      }),
+      /WMS GetMap error: msSaveImageGDAL.*retry failed: Request failed with status 503/,
+    );
+    assert.equal(calls, 2);
+
+    const abortController = new AbortController();
+    let abortCalls = 0;
+    await assert.rejects(
+      fetchNativeWmsBytes(SAMPLE_WMS_TILE, abortController.signal, async () => {
+        abortCalls += 1;
+        if (abortCalls === 1) return { data: toArrayBuffer(GEBCO_POISONED_XML) };
+        abortController.abort();
+        throw new DOMException("Aborted", "AbortError");
+      }),
+      (err: unknown) => err instanceof Error && err.name === "AbortError",
+    );
+  });
+});
+
+describe("webWmsProtocolHandler decoder authority and error preservation", () => {
+  it("accepts browser-decodable formats not in the signature allowlist when decodeImage succeeds", async () => {
+    const icoBytes = new Uint8Array([0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x10, 0x10]);
+    const fakeBitmap = { width: 16, height: 16, close() {} } as unknown as ImageBitmap;
+    let calls = 0;
+
+    const result = await webWmsProtocolHandler(
+      { url: webWmsTileUrl(SAMPLE_WMS_TILE) },
+      new AbortController(),
+      {
+        fetchImpl: (async () => {
+          calls += 1;
+          return new Response(toArrayBuffer(icoBytes), {
+            status: 200,
+            headers: { "Content-Type": "image/x-icon" },
+          });
+        }) as typeof fetch,
+        decodeImage: async () => fakeBitmap,
+      },
+    );
+
+    assert.equal(calls, 1);
+    assert.equal(result.data, fakeBitmap);
+  });
+
+  it("retains the browser decode error detail when both attempts fail to decode", async () => {
+    const corrupt = new Uint8Array([0x00, 0x01, 0x02, 0x03, 0xff, 0xfe]);
+    await assert.rejects(
+      webWmsProtocolHandler({ url: webWmsTileUrl(SAMPLE_WMS_TILE) }, new AbortController(), {
+        fetchImpl: (async () =>
+          new Response(toArrayBuffer(corrupt), {
+            status: 200,
+            headers: { "Content-Type": "image/png" },
+          })) as typeof fetch,
+        decodeImage: async () => {
+          throw new DOMException("The image could not be decoded", "EncodingError");
+        },
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof WmsTileError);
+        assert.match(err.message, /EncodingError: The image could not be decoded/);
+        return true;
+      },
+    );
+  });
+});
+
+describe("readNativeRasterSource unwraps geolibre-web-wms:// templates", () => {
+  it("strips both the web WMS protocol and inner dev-proxy wrapper before storing tiles", () => {
+    const template =
+      "https://hazards.fema.gov/arcgis/services/public/NFHLWMS/MapServer/WMSServer?BBOX={bbox-epsg-3857}";
+    const wrappedDirect = webWmsTileUrl(template);
+    const wrappedProxied = webWmsTileUrl(proxyWmsTileUrl(template));
+
+    const mapStub = {
+      getStyle: () => ({
+        sources: {
+          "fema-source": {
+            type: "raster",
+            tiles: [wrappedDirect, wrappedProxied],
+            tileSize: 256,
+          },
+        },
+      }),
+    };
+    const captured = readNativeRasterSource(mapStub as never, "fema-source");
+    assert.ok(captured);
+    assert.deepEqual(captured.tiles, [template, template]);
   });
 });
 
