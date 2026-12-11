@@ -488,6 +488,9 @@ describe("Import ArcGIS Pro project with File Geodatabase layers (desktop)", () 
       const store = useAppStore.getState();
       store.loadProject({ ...createEmptyProject(), name: "Edited" });
       const id = store.addGeoJsonLayer("Edited layer", PARCELS);
+      // Mark the project itself clean so these tests isolate the unsaved
+      // attribute-drafts prompt rather than the unsaved-project prompt (#3986).
+      useAppStore.getState().markSaved();
       useAppStore.getState().setAttributeTableDrafts(id, { "0": { name: "edited" } });
     });
   }

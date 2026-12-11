@@ -228,6 +228,36 @@ export function ProjectFileDialogs({ projectFiles }: ProjectFileDialogsProps) {
           projectFiles.openProjectFromShareUrl(rawUrl, { authToken: token, asCopy: true })
         }
       />
+      <Dialog
+        open={projectFiles.openProjectPromptOpen}
+        onOpenChange={(open: boolean) => {
+          if (!open) void projectFiles.resolveOpenProjectPrompt("cancel");
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{t("toolbar.openProject.savePromptTitle")}</DialogTitle>
+            <DialogDescription>{t("toolbar.openProject.savePromptDescription")}</DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              onClick={() => void projectFiles.resolveOpenProjectPrompt("cancel")}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => void projectFiles.resolveOpenProjectPrompt("discard")}
+            >
+              {t("newProject.doNotSave")}
+            </Button>
+            <Button onClick={() => void projectFiles.resolveOpenProjectPrompt("save")}>
+              {t("common.save")}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
       <QgisImportReportDialog projectFiles={projectFiles} />
       <Dialog
         open={projectFiles.layerStyleImportResult !== null}
