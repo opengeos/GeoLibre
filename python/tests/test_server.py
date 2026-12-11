@@ -512,3 +512,49 @@ def test_finalizer_token_release_is_lock_free_and_drains_cleanly(served, tmp_pat
     # The next server entry point drains the queue and drops the unowned token.
     _server._drain_pending_token_releases()
     assert token not in _server._local_files
+
+
+def test_tile_handler_closes_pooled_reader_on_non_oob_error(served, tmp_path, monkeypatch):
+    import sys
+    import types
+    import urllib.error
+    import urllib.request
+
+    raster = tmp_path / "broken_tile.tif"
+    raster.write_bytes(b"tiff-bytes")
+    tile_url = _server.register_raster_tiles(raster)
+    _, token = _server.extract_server_token(tile_url)
+
+    closed: list[object] = []
+
+    class FakeTileOutsideBounds(Exception):
+        pass
+
+    class FakeReader:
+        def __init__(self, path: str) -> None:
+            self.path = path
+
+        def tile(self, x: int, y: int, z: int, indexes=None):
+            raise RuntimeError("GDAL I/O failure")
+
+        def close(self) -> None:
+            closed.append(self)
+
+    fake_rio = types.ModuleType("rio_tiler")
+    fake_io = types.ModuleType("rio_tiler.io")
+    fake_errors = types.ModuleType("rio_tiler.errors")
+    fake_cmap = types.ModuleType("rio_tiler.colormap")
+    fake_io.Reader = FakeReader  # type: ignore[attr-defined]
+    fake_errors.TileOutsideBounds = FakeTileOutsideBounds  # type: ignore[attr-defined]
+    fake_cmap.cmap = types.SimpleNamespace(get=lambda _name: None)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "rio_tiler", fake_rio)
+    monkeypatch.setitem(sys.modules, "rio_tiler.io", fake_io)
+    monkeypatch.setitem(sys.modules, "rio_tiler.errors", fake_errors)
+    monkeypatch.setitem(sys.modules, "rio_tiler.colormap", fake_cmap)
+
+    req_url = tile_url.replace("{z}", "0").replace("{x}", "0").replace("{y}", "0")
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        urllib.request.urlopen(req_url, timeout=5)
+    assert exc_info.value.code == 500
+    assert len(closed) == 1
+    assert token not in _server._reader_cache

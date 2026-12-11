@@ -1465,11 +1465,11 @@ class TestCliDagExecution:
         assert [s.step_id for s in rep.steps_executed] == ["s1"]
         assert rep.output_feature_count == 2
 
-        # Empty graph with no steps still raises a clear validation error.
+        # Empty graph placeholder with no steps skips cleanly instead of raising.
         proj_data["processingModels"][0]["steps"] = []
         proj_path.write_text(json.dumps(proj_data), encoding="utf-8")
-        with pytest.raises(ValueError, match="non-empty list"):
-            run_workflow(proj_path)
+        empty_rep = run_workflow(proj_path)
+        assert empty_rep.steps_executed == []
 
     def test_linear_then_graph_cli_output_matches_report_feature_count(
         self, tmp_path: Path
@@ -1963,3 +1963,78 @@ class TestCliExportHtml:
         assert Path(report.output_path) == expected
         assert expected.is_file()
         assert not (Path.cwd() / "~").exists()
+
+    def test_input_overrides_preserve_scalar_names_and_empty_graph_skips(
+        self, tmp_path: Path
+    ) -> None:
+        from geolibre.authoring import flatten_positions
+        from geolibre.cli import _parse_input_overrides
+
+        # Numeric/boolean/null layer names stay raw strings; inline JSON objects decode.
+        parsed = _parse_input_overrides(
+            [
+                "stations=2024",
+                "flag=true",
+                "empty=null",
+                'inline={"type":"FeatureCollection","features":[]}',
+            ]
+        )
+        assert parsed["stations"] == "2024"
+        assert parsed["flag"] == "true"
+        assert parsed["empty"] == "null"
+        assert parsed["inline"] == {"type": "FeatureCollection", "features": []}
+
+        # Malformed or huge coordinates are skipped instead of raising TypeError/OverflowError.
+        positions: list[tuple[float, float]] = []
+        flatten_positions([[1, "a"], [1, None], [True, 2], [10**400, 0], [3, 4]], positions)
+        assert positions == [(3.0, 4.0)]
+
+        # Empty graph placeholder with no steps skips cleanly.
+        proj = _sample_project()
+        proj["processingModels"] = [
+            {"id": "empty-placeholder", "name": "Empty", "graph": {"nodes": []}, "steps": []}
+        ]
+        proj_path = tmp_path / "empty_placeholder.geolibre.json"
+        proj_path.write_text(json.dumps(proj), encoding="utf-8")
+        rep = run_workflow(proj_path)
+        assert rep.steps_executed == []
+
+        # bounding-box supports perFeature=True when per-feature envelopes are desired.
+        per_feat_model = tmp_path / "bbox_per_feature.json"
+        per_feat_model.write_text(
+            json.dumps(
+                {
+                    "id": "bbox-per-feature",
+                    "input": {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "id": "f1",
+                                "geometry": {"type": "Point", "coordinates": [0, 0]},
+                                "properties": {"name": "a"},
+                            },
+                            {
+                                "type": "Feature",
+                                "id": "f2",
+                                "geometry": {"type": "Point", "coordinates": [2, 3]},
+                                "properties": {"name": "b"},
+                            },
+                        ],
+                    },
+                    "steps": [
+                        {
+                            "id": "s1",
+                            "toolId": "bounding_box",
+                            "parameters": {"perFeature": True},
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        per_feat_out = tmp_path / "bbox_per_feature_out.geojson"
+        per_feat_rep = run_workflow(per_feat_model, output_path=per_feat_out)
+        assert per_feat_rep.output_feature_count == 2
+        out_fc = json.loads(per_feat_out.read_text(encoding="utf-8"))
+        assert [f["id"] for f in out_fc["features"]] == ["f1", "f2"]

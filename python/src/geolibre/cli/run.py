@@ -299,6 +299,34 @@ def _execute_step(
         return out
 
     if normalized in ("bounding_box", "bbox", "envelope"):
+        per_feature = bool(params.get("per_feature", params.get("perFeature", False)))
+        if per_feature:
+            out: list[dict[str, Any]] = []
+            for feat in features:
+                b = _feature_bbox(feat)
+                if b is None:
+                    continue
+                minx, miny, maxx, maxy = b
+                out.append(
+                    {
+                        "type": "Feature",
+                        "id": feat.get("id"),
+                        "geometry": {
+                            "type": "Polygon",
+                            "coordinates": [
+                                [
+                                    [minx, miny],
+                                    [maxx, miny],
+                                    [maxx, maxy],
+                                    [minx, maxy],
+                                    [minx, miny],
+                                ]
+                            ],
+                        },
+                        "properties": copy.deepcopy(feat.get("properties") or {}),
+                    }
+                )
+            return out
         minx = miny = float("inf")
         maxx = maxy = float("-inf")
         found = False
@@ -680,21 +708,26 @@ def _resolve_layer_ref(
 def _should_run_graph(graph: Any, model_steps: list[dict[str, Any]]) -> bool:
     """Return True when a model should execute via its ``graph`` rather than ``steps``.
 
-    An absent ``graph`` (``None``) runs linear ``steps``. An empty placeholder
-    ``graph: {"nodes": []}`` (or ``{}``) falls back to linear ``steps`` when
-    usable steps exist; explicit malformed graphs (such as non-dict values or
-    objects missing ``nodes`` when no usable fallback applies) route to the
-    graph validator so they raise instead of silently succeeding.
+    An absent ``graph`` (``None``) or an empty placeholder (``{}`` or
+    ``{"nodes": []}`` with no non-empty ``edges``) falls back to linear
+    ``steps`` (or skips cleanly when there are no steps). Explicit malformed
+    graphs (such as non-dict values, objects missing ``nodes`` with non-empty
+    keys, or non-list ``nodes``) route to the graph validator so they raise
+    instead of silently succeeding.
     """
     if graph is None:
         return False
     if not isinstance(graph, dict):
         return True
-    if "nodes" not in graph:
-        return not (len(graph) == 0 and bool(model_steps))
-    raw_nodes = graph.get("nodes")
-    if isinstance(raw_nodes, list) and len(raw_nodes) == 0 and model_steps:
+    if len(graph) == 0:
         return False
+    if "nodes" not in graph:
+        return True
+    raw_nodes = graph.get("nodes")
+    if isinstance(raw_nodes, list) and len(raw_nodes) == 0:
+        raw_edges = graph.get("edges")
+        if raw_edges is None or (isinstance(raw_edges, list) and len(raw_edges) == 0):
+            return False
     return True
 
 

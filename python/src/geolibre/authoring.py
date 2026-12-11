@@ -3329,9 +3329,18 @@ def flatten_positions(coords: Any, out: list[tuple[float, float]]) -> None:
     """Collect finite 2D ``(x, y)`` positions from nested GeoJSON coordinate arrays."""
     if not isinstance(coords, list) or not coords:
         return
-    if isinstance(coords[0], (int, float)):
-        if len(coords) >= 2 and math.isfinite(coords[0]) and math.isfinite(coords[1]):
-            out.append((float(coords[0]), float(coords[1])))
+    first = coords[0]
+    if isinstance(first, (int, float)) and not isinstance(first, bool):
+        if len(coords) >= 2:
+            second = coords[1]
+            if isinstance(second, (int, float)) and not isinstance(second, bool):
+                try:
+                    x = float(first)
+                    y = float(second)
+                except OverflowError:
+                    return
+                if math.isfinite(x) and math.isfinite(y):
+                    out.append((x, y))
         return
     for item in coords:
         flatten_positions(item, out)

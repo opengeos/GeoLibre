@@ -265,6 +265,24 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _parse_input_overrides(pairs: Sequence[str]) -> dict[str, Any]:
+    """Parse ``NODE_ID=LAYER_OR_PATH`` CLI overrides without coercing scalar layer names."""
+    parsed: dict[str, Any] = {}
+    for pair in pairs:
+        key, sep, raw = pair.partition("=")
+        if not sep or not key.strip():
+            raise ValueError(f"Invalid --input value '{pair}'; expected NODE_ID=LAYER_OR_PATH.")
+        name = key.strip()
+        if raw.lstrip().startswith("{"):
+            try:
+                parsed[name] = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid inline GeoJSON for --input '{name}': {exc}") from exc
+        else:
+            parsed[name] = raw
+    return parsed
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point returning a POSIX exit code."""
     parser = build_parser()
@@ -273,7 +291,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "run":
             overrides = parse_param_overrides(args.param)
-            node_inputs = parse_param_overrides(args.inputs)
+            node_inputs = _parse_input_overrides(args.inputs)
             report = run_workflow(
                 args.target,
                 output_path=args.output,

@@ -340,8 +340,13 @@ class _QuietHandler(SimpleHTTPRequestHandler):
             entry = _checkout_reader(token, file_path, Reader)
             try:
                 image = entry.reader.tile(x, y, z, indexes=bands)
-            finally:
+            except TileOutsideBounds:
                 _checkin_reader(token, entry)
+                raise
+            except Exception:
+                _close_pooled_reader(entry)
+                raise
+            _checkin_reader(token, entry)
             if rescale:
                 image.rescale(rescale)
             color_map = cmap.get(colormap) if colormap and len(image.data) == 1 else None
