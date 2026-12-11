@@ -929,7 +929,12 @@ export async function proxyBinaryRequestGuarded(
   req: IncomingMessage,
   res: ServerResponse,
   proxyPath: string,
-  options: { forwardAccept?: boolean; discardErrorBody?: boolean; maxBodyBytes?: number } = {},
+  options: {
+    forwardAccept?: boolean;
+    forwardNoCache?: boolean;
+    discardErrorBody?: boolean;
+    maxBodyBytes?: number;
+  } = {},
 ): Promise<void> {
   const requestUrl = new URL(req.url ?? "", `http://localhost${proxyPath}`);
   const target = requestUrl.searchParams.get("url");
@@ -953,6 +958,17 @@ export async function proxyBinaryRequestGuarded(
   if (range) headers.set("range", range);
   const accept = req.headers.accept;
   if (options.forwardAccept && accept) headers.set("accept", accept);
+  if (options.forwardNoCache) {
+    const cacheControl = req.headers["cache-control"];
+    const pragma = req.headers.pragma;
+    if (
+      (typeof cacheControl === "string" && /\bno-cache\b/i.test(cacheControl)) ||
+      (typeof pragma === "string" && /\bno-cache\b/i.test(pragma))
+    ) {
+      headers.set("cache-control", "no-cache");
+      headers.set("pragma", "no-cache");
+    }
+  }
 
   let response: Response;
   try {

@@ -10,6 +10,7 @@ export {
 } from "./geo-editor-settings";
 export * from "./types";
 export * from "./tile-address";
+export * from "./wms-tile-response";
 export * from "./diagram";
 export * from "./marker-shape";
 export * from "./hyperlink";

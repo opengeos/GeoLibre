@@ -16,6 +16,7 @@ import { ensureGeneratedImageHandler } from "./generated-images";
 import { prepareLineDecoration } from "./line-decorations";
 import { circlePaint, fillPaint, linePaint, rasterPaint } from "./style-mapper";
 import { isViteDevServer, proxyWmsTileUrl } from "./wms-proxy";
+import { webWmsTiles } from "./wms-tile-protocol";
 import { getActiveMapCrs, tileTemplatesForMapCrs } from "./active-map-crs";
 import {
   withFeatureFilters,
@@ -573,12 +574,17 @@ export function syncWebServiceTileRasterLayer(
 // getRenderableRasterTiles, hence the dedicated proxying here.
 function getWebServiceTiles(map: maplibregl.Map, layer: GeoLibreLayer): string[] {
   const tiles = tileTemplatesForMapCrs(map, getBasemapControlTiles(layer));
-  if (layer.type !== "wms" || !isViteDevServer()) return tiles;
-  return tiles.map((tile) =>
-    // Skip already proxied templates so repeated sync passes cannot nest
-    // proxy URLs.
-    /\{bbox(-epsg-3857)?\}/.test(tile) && /^https?:\/\//i.test(tile) ? proxyWmsTileUrl(tile) : tile,
-  );
+  if (layer.type !== "wms") return tiles;
+  const proxied = isViteDevServer()
+    ? tiles.map((tile) =>
+        // Skip already proxied templates so repeated sync passes cannot nest
+        // proxy URLs.
+        /\{bbox(-epsg-3857)?\}/.test(tile) && /^https?:\/\//i.test(tile)
+          ? proxyWmsTileUrl(tile)
+          : tile,
+      )
+    : tiles;
+  return webWmsTiles(layer.type, proxied);
 }
 
 // Concrete XYZ tile templates from the registration's own `source.tiles`. This

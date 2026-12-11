@@ -79,7 +79,11 @@ import {
 import { applySelectionHighlight, resolveHighlightIds, selectionFitKey } from "./map-selection";
 import { createMapResizeScheduler } from "./map-resize";
 import { useBasemapLabelLanguage } from "./use-basemap-label-language";
-import { type MapDiagnosticEvent, summarizeDiagnosticTile } from "./map-diagnostic";
+import {
+  type MapDiagnosticEvent,
+  summarizeDiagnosticError,
+  summarizeDiagnosticTile,
+} from "./map-diagnostic";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "maplibre-gl-layer-control/style.css";
 import "./layer-control-overrides.css";
@@ -251,7 +255,7 @@ function mapErrorDiagnosticEvent(event: maplibregl.ErrorEvent): MapDiagnosticEve
       dataType: eventRecord?.dataType,
       sourceDataType: eventRecord?.sourceDataType,
       tile: summarizeDiagnosticTile(eventRecord?.tile),
-      error: event.error,
+      error: summarizeDiagnosticError(event.error),
     }),
     source,
     status,
