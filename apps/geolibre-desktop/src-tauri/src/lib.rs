@@ -356,28 +356,6 @@ pub fn run() {
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        // Runs before persisted-scope's setup hook so legacy photo grants are
-        // removed before its synchronous restore can delay window creation.
-        .plugin(
-            tauri::plugin::Builder::<tauri::Wry>::new("photo-scope-cleanup")
-                .setup(|app, _api| {
-                    image_scope::prune_persisted_image_scopes(app);
-                    Ok(())
-                })
-                .build(),
-        )
-        // Must init after the fs plugin: it restores previously-granted fs
-        // scope (e.g. Browser-panel pinned folders) so they survive a restart.
-        //
-        // SECURITY / SCOPE NOTE (deliberate, maintainer-approved): this persists
-        // *every* dialog-granted fs scope for the life of the install, not just
-        // Browser-panel folder pins — "Open Vector File", "Open Raster", "Save
-        // Project As", etc. also extend fs scope to the picked path, and all of
-        // those now survive a restart. There is also no per-path "forget", so
-        // unpinning a folder in the Browser panel removes the UI pin but does
-        // not revoke its (persisted) read scope. Accepted for durable pins;
-        // revisit if a narrower per-source scope or a revoke path is wanted.
-        .plugin(tauri_plugin_persisted_scope::init())
         .plugin(tauri_plugin_geolocation::init())
         .plugin(tauri_plugin_gnss_bluetooth::init())
         .plugin(tauri_plugin_http::init())
@@ -481,12 +459,15 @@ pub fn run() {
             remote_download::write_file_to_folder,
             remote_download::take_cached_download,
             aws_credentials::aws_list_profiles,
-            aws_credentials::aws_resolve_credentials,
+            aws_credentials::aws_test_credentials,
             aws_credentials::aws_sso_login_start,
             aws_credentials::aws_sso_login_poll,
             s3_media_protocol::register_s3_media_object,
             s3_media_protocol::revoke_s3_media_object,
             s3_media_protocol::clear_s3_media_objects,
+            s3_media_protocol::s3_signed_xml_request,
+            s3_media_protocol::s3_set_ambient_custom_endpoint_allowed,
+            s3_media_protocol::s3_list_ambient_custom_endpoints,
             plugins_io::install_external_plugin_archive,
             plugins_io::list_installed_plugin_archives,
             plugins_io::uninstall_external_plugin_archive,
@@ -495,9 +476,13 @@ pub fn run() {
             desktop_updater::check_desktop_update,
             desktop_updater::install_desktop_update,
             plugins_io::load_external_plugin_bundles,
+            plugins_io::authorize_external_plugin_directory,
             plugins_io::read_external_plugin_asset,
             image_scope::pick_image_paths,
             image_scope::read_selected_image,
+            image_scope::revoke_persisted_scope_path,
+            image_scope::unrevoke_persisted_scope_path,
+            image_scope::pick_and_authorize_folder,
             deployment::read_admin_profile,
             deployment::read_deployment_policy,
             deployment::is_machine_deployment_policy,
@@ -506,6 +491,7 @@ pub fn run() {
             project_launch::take_pending_project_paths,
             native_document_copies::initialize_native_document_copies,
             local_files::allow_raster_asset,
+            local_files::check_local_paths_authorized,
             local_files::sandbox_hidden_drop_paths,
             local_files::read_local_file,
             local_files::write_local_geojson_file,
@@ -571,6 +557,31 @@ pub fn run() {
             let _ = (window, event);
         })
         .setup(|app| {
+            // Persisted dialog/folder grants: `tauri_plugin_persisted_scope`
+            // restores previously granted fs and asset scopes (such as pinned
+            // Browser folders) across restarts. Accepted risk: grants made via
+            // native dialogs persist until revoked. Unpinning a folder records
+            // it in `<app_data_dir>/revoked-scopes.json` and strips it from
+            // `.persisted-scope*`; `prune_persisted_image_scopes` also strips
+            // legacy photo grants and any revoked paths here BEFORE replaying
+            // scopes and BEFORE `create_main_window` creates the webview.
+            //
+            // Registered here inside `Builder::setup` (outside `PluginStore::initialize_all`,
+            // which holds `manager.plugins`) so calling `app.handle().plugin(...)`
+            // never deadlocks on Tauri's plugin mutex. If `revoked-scopes.json`
+            // hit a transient I/O error, skip registering persisted-scope for
+            // this launch so snapshots remain intact on disk without replaying
+            // unverified grants, and expose session-only status to UI commands.
+            let replay_outcome = image_scope::prune_persisted_image_scopes(app.handle());
+            app.manage(image_scope::PersistedScopeSessionState::new(replay_outcome));
+            match replay_outcome {
+                image_scope::ScopePruneOutcome::AllowReplay => {
+                    app.handle().plugin(tauri_plugin_persisted_scope::init())?;
+                }
+                image_scope::ScopePruneOutcome::SuppressReplay => {
+                    image_scope::forbid_persisted_scope_state_files(app.handle());
+                }
+            }
             #[cfg(desktop)]
             app.manage(live_relay::commands::state(app.handle()));
             create_main_window(app)?;

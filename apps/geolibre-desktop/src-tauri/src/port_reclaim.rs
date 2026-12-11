@@ -12,7 +12,13 @@ use crate::child_process::{terminate_pid, SIGKILL, SIGTERM};
 use std::collections::HashSet;
 #[cfg(all(target_os = "linux", not(feature = "mas")))]
 use std::fs;
-#[cfg(any(all(target_os = "windows", not(feature = "mas")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "macos", target_os = "windows"),
+        not(feature = "mas")
+    ),
+    test
+))]
 use std::path::Path;
 #[cfg(all(target_os = "windows", not(feature = "mas")))]
 use std::path::PathBuf;
@@ -35,24 +41,21 @@ pub(crate) fn terminate_sidecar_listeners_on_port(port: u16) -> Result<(), Strin
 pub(crate) fn terminate_jupyter_listeners_on_port(
     port: u16,
     _runtime_dir: &std::path::Path,
+    expected_config_path: Option<&Path>,
 ) -> Result<(), String> {
-    terminate_listeners_on_port(port, is_geolibre_jupyter_process)
+    terminate_listeners_on_port(port, |pid| {
+        is_geolibre_jupyter_process(pid, expected_config_path)
+    })
 }
 
-// Known gap: still a no-op on macOS (there is no /proc, and the Windows IP
-// Helper route below does not exist either). The current session's child is
-// reaped on exit via JupyterProcess::Drop, but an orphan left by a *previous*
-// crashed session can keep holding the port, in which case the next launch
-// fails to bind and surfaces "exited before it was ready". An lsof-based
-// port-owner lookup would be needed to close this.
 #[cfg(all(
-    not(target_os = "linux"),
-    not(target_os = "windows"),
+    not(any(target_os = "linux", target_os = "windows", target_os = "macos")),
     not(feature = "mas")
 ))]
 pub(crate) fn terminate_jupyter_listeners_on_port(
     _port: u16,
     _runtime_dir: &std::path::Path,
+    _expected_config_path: Option<&std::path::Path>,
 ) -> Result<(), String> {
     Ok(())
 }
@@ -74,6 +77,7 @@ pub(crate) fn terminate_jupyter_listeners_on_port(
 pub(crate) fn terminate_jupyter_listeners_on_port(
     port: u16,
     runtime_dir: &std::path::Path,
+    _expected_config_path: Option<&Path>,
 ) -> Result<(), String> {
     for pid in listening_tcp_pids(port) {
         terminate_listener_if(pid, |process| process_image_is_under(process, runtime_dir));
@@ -389,7 +393,7 @@ fn path_is_under(path: &Path, root: &Path) -> bool {
 // SIGKILL). The `is_ours` guard prevents killing an unrelated process that
 // happens to hold the port.
 #[cfg(all(target_os = "linux", not(feature = "mas")))]
-fn terminate_listeners_on_port(port: u16, is_ours: fn(i32) -> bool) -> Result<(), String> {
+fn terminate_listeners_on_port(port: u16, is_ours: impl Fn(i32) -> bool) -> Result<(), String> {
     let inodes = listening_tcp_inodes(port)?;
     if inodes.is_empty() {
         return Ok(());
@@ -444,9 +448,31 @@ pub(crate) fn terminate_sidecar_listeners_on_port(port: u16) -> Result<(), Strin
 }
 
 #[cfg(all(target_os = "macos", not(feature = "mas")))]
+pub(crate) fn terminate_jupyter_listeners_on_port(
+    port: u16,
+    _runtime_dir: &std::path::Path,
+    expected_config_path: Option<&Path>,
+) -> Result<(), String> {
+    let is_ours = |pid: i32| is_geolibre_jupyter_pid(pid, expected_config_path);
+    let pids: HashSet<i32> = listening_tcp_pids_lsof(port)
+        .into_iter()
+        .filter(|pid| is_ours(*pid))
+        .collect();
+    terminate_pids(&pids, is_ours);
+    Ok(())
+}
+
+#[cfg(all(target_os = "macos", not(feature = "mas")))]
 fn is_geolibre_sidecar_pid(pid: i32) -> bool {
     process_command_line_ps(pid)
         .is_some_and(|command_line| is_geolibre_sidecar_command_line(&command_line))
+}
+
+#[cfg(all(target_os = "macos", not(feature = "mas")))]
+fn is_geolibre_jupyter_pid(pid: i32, expected_config_path: Option<&Path>) -> bool {
+    process_command_line_ps(pid).is_some_and(|command_line| {
+        is_geolibre_jupyter_command_line(&command_line, expected_config_path)
+    })
 }
 
 #[cfg(all(target_os = "macos", not(feature = "mas")))]
@@ -492,7 +518,7 @@ fn process_command_line_ps(pid: i32) -> Option<String> {
 // again right before each signal: a sidecar that exited on SIGTERM frees its
 // PID, and the OS may hand it to an unrelated process during the grace period.
 #[cfg(all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")))]
-fn terminate_pids(pids: &HashSet<i32>, is_ours: fn(i32) -> bool) {
+fn terminate_pids(pids: &HashSet<i32>, is_ours: impl Fn(i32) -> bool) {
     if pids.is_empty() {
         return;
     }
@@ -606,22 +632,215 @@ pub(crate) fn is_geolibre_sidecar_command_line(command_line: &str) -> bool {
     command_line.contains("geolibre_server.app.main")
 }
 
-// Recognize OUR Jupyter server (started by start_jupyter_server) by the bundled
-// config path on its command line — specific enough not to match the user's own
-// jupyter/JupyterHub processes.
+/// Extract `--config=<path>` or `--config <path>` argument values from either a
+/// NUL-delimited `/proc/<pid>/cmdline` or a whitespace-delimited `ps` command
+/// line (preserving spaces and ` - ` segments inside paths such as
+/// `/Users/me/GeoLibre - Dev/geolibre_server/jupyter_server_config.py`).
+#[cfg(any(
+    all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")),
+    test
+))]
+fn extract_jupyter_config_args<'a>(
+    command_line: &'a str,
+    expected_prefixes: &[String],
+) -> Vec<&'a str> {
+    if command_line.contains('\0') {
+        let mut results = Vec::new();
+        let mut args = command_line.split('\0');
+        while let Some(arg) = args.next() {
+            if let Some(value) = arg.strip_prefix("--config=") {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    results.push(trimmed);
+                }
+            } else if arg == "--config" {
+                if let Some(next) = args.next() {
+                    let trimmed = next.trim();
+                    if !trimmed.is_empty() {
+                        results.push(trimmed);
+                    }
+                }
+            }
+        }
+        return results;
+    }
+
+    let mut results = Vec::new();
+    let bytes = command_line.as_bytes();
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        let Some(rel) = command_line[offset..].find("--config") else {
+            break;
+        };
+        let pos = offset + rel;
+        let preceded_by_boundary = pos == 0 || command_line[..pos].ends_with(char::is_whitespace);
+        let after_flag = pos + "--config".len();
+        if !preceded_by_boundary || after_flag >= bytes.len() {
+            offset = after_flag;
+            continue;
+        }
+        let rest = &command_line[after_flag..];
+        let value_start = if let Some(after_eq) = rest.strip_prefix('=') {
+            after_flag + 1 + (after_eq.len() - after_eq.trim_start().len())
+        } else if rest.starts_with(char::is_whitespace) {
+            let trimmed = rest.trim_start();
+            after_flag + (rest.len() - trimmed.len())
+        } else {
+            offset = after_flag;
+            continue;
+        };
+
+        let tail = &command_line[value_start..];
+        let (quote_char, unquoted_tail) = if let Some(rest) = tail.strip_prefix('"') {
+            (Some('"'), rest)
+        } else if let Some(rest) = tail.strip_prefix('\'') {
+            (Some('\''), rest)
+        } else {
+            (None, tail)
+        };
+        // When an expected config path is known, recognize its complete value
+        // before applying the whitespace-plus-dash option heuristic (so paths
+        // containing ` - ` like `GeoLibre - Dev` are never truncated), while
+        // requiring a true value terminator or option boundary (` -...`) so
+        // unrelated paths like `jupyter_server_config.py backup.py` are never
+        // shortened to match the expected prefix.
+        let mut matched_expected = None;
+        for expected in expected_prefixes {
+            if !expected.is_empty() {
+                if let Some(after_match) = unquoted_tail.strip_prefix(expected.as_str()) {
+                    let boundary_ok = match quote_char {
+                        Some(q) => after_match.strip_prefix(q).is_some_and(|after_quote| {
+                            after_quote.is_empty() || after_quote.starts_with(char::is_whitespace)
+                        }),
+                        None => {
+                            after_match.is_empty()
+                                || after_match.starts_with('\n')
+                                || after_match.starts_with('\r')
+                                || (after_match.starts_with(char::is_whitespace) && {
+                                    let next_token = after_match.trim_start();
+                                    next_token.is_empty() || next_token.starts_with('-')
+                                })
+                        }
+                    };
+                    if boundary_ok {
+                        let consumed = quote_char.map_or(expected.len(), |_| expected.len() + 2);
+                        matched_expected = Some((&unquoted_tail[..expected.len()], consumed));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((candidate, len)) = matched_expected {
+            results.push(candidate);
+            offset = value_start + len;
+            continue;
+        }
+
+        // Stop before the next CLI option (` -...`) or line break.
+        let mut end = tail.len();
+        for (idx, ch) in tail.char_indices() {
+            if ch == '\n' || ch == '\r' {
+                end = idx;
+                break;
+            }
+            if ch.is_whitespace() && tail[idx..].trim_start().starts_with('-') {
+                end = idx;
+                break;
+            }
+        }
+        let candidate = tail[..end].trim().trim_matches('"').trim_matches('\'');
+        if !candidate.is_empty() {
+            results.push(candidate);
+        }
+        offset = value_start + end;
+    }
+    results
+}
+
+#[cfg(any(
+    all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")),
+    test
+))]
+fn normalize_config_path_str(value: &str) -> String {
+    value.trim().replace('\\', "/")
+}
+
+#[cfg(any(
+    all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")),
+    test
+))]
+fn config_arg_matches_geolibre(arg: &str, expected_config_path: Option<&Path>) -> bool {
+    let normalized_arg = normalize_config_path_str(arg);
+    if normalized_arg.is_empty() {
+        return false;
+    }
+    if let Some(expected) = expected_config_path {
+        let expected_raw = normalize_config_path_str(&expected.to_string_lossy());
+        if normalized_arg == expected_raw {
+            return true;
+        }
+        if let Ok(expected_canon) = std::fs::canonicalize(expected) {
+            let expected_canon_str = normalize_config_path_str(&expected_canon.to_string_lossy());
+            if normalized_arg == expected_canon_str {
+                return true;
+            }
+            if let Ok(arg_canon) = std::fs::canonicalize(Path::new(arg)) {
+                if arg_canon == expected_canon {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    normalized_arg == "geolibre_server/jupyter_server_config.py"
+        || normalized_arg.ends_with("/geolibre_server/jupyter_server_config.py")
+}
+
+// Recognize our Jupyter server (started by start_jupyter_server) by the actual
+// `--config` argument on its command line, so an unrelated Jupyter server whose
+// other arguments happen to mention `geolibre_server` is never terminated.
+#[cfg(any(
+    all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")),
+    test
+))]
+pub(crate) fn is_geolibre_jupyter_command_line(
+    command_line: &str,
+    expected_config_path: Option<&Path>,
+) -> bool {
+    let mut expected_prefixes = Vec::new();
+    if let Some(expected) = expected_config_path {
+        let raw = expected.to_string_lossy().into_owned();
+        if !raw.is_empty() {
+            expected_prefixes.push(raw);
+        }
+        if let Ok(canon) = std::fs::canonicalize(expected) {
+            let canon_str = canon.to_string_lossy().into_owned();
+            if !canon_str.is_empty() && !expected_prefixes.contains(&canon_str) {
+                expected_prefixes.push(canon_str);
+            }
+        }
+    }
+    extract_jupyter_config_args(command_line, &expected_prefixes)
+        .into_iter()
+        .any(|arg| config_arg_matches_geolibre(arg, expected_config_path))
+}
+
 #[cfg(all(target_os = "linux", not(feature = "mas")))]
-fn is_geolibre_jupyter_process(pid: i32) -> bool {
+fn is_geolibre_jupyter_process(pid: i32, expected_config_path: Option<&Path>) -> bool {
     let path = format!("/proc/{pid}/cmdline");
     let Ok(command_line) = fs::read(path) else {
         return false;
     };
     let command_line = String::from_utf8_lossy(&command_line);
-    command_line.contains("jupyter_server_config.py") && command_line.contains("geolibre_server")
+    is_geolibre_jupyter_command_line(&command_line, expected_config_path)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_geolibre_sidecar_command_line, path_is_under, tcp_table_port};
+    use super::{
+        is_geolibre_jupyter_command_line, is_geolibre_sidecar_command_line, path_is_under,
+        tcp_table_port,
+    };
 
     // The Windows reaper reads the local port out of a DWORD that holds it in
     // network byte order in its low word. Getting this wrong would match the
@@ -708,6 +927,63 @@ mod tests {
             "python /src/geolibre_server/app/other_server.py --port 8765"
         ));
         assert!(!is_geolibre_sidecar_command_line(""));
+    }
+
+    #[test]
+    fn recognizes_only_geolibre_jupyter_command_lines() {
+        let bundled = "/Applications/GeoLibre.app/Contents/Resources/geolibre_server/jupyter_server_config.py";
+        // macOS `ps -ww -o command=` output
+        assert!(is_geolibre_jupyter_command_line(
+            &format!(
+                "/Users/me/Library/Application Support/org.geolibre.desktop/runtime/jupyter-server/bin/python3 -m jupyter_server --config={bundled} --port 8766"
+            ),
+            Some(std::path::Path::new(bundled))
+        ));
+        assert!(is_geolibre_jupyter_command_line(
+            "/Users/me/Library/Application Support/org.geolibre.desktop/runtime/jupyter-server/bin/python3 -m jupyter_server --config /Applications/GeoLibre.app/Contents/Resources/geolibre_server/jupyter_server_config.py --port 8766",
+            None
+        ));
+        // Linux /proc/<pid>/cmdline (NUL-separated)
+        assert!(is_geolibre_jupyter_command_line(
+            "/runtime/bin/python3\0-m\0jupyter_server\0--config\0/opt/geolibre_server/jupyter_server_config.py\0",
+            None
+        ));
+        // Unrelated user Jupyter whose root_dir happens to mention geolibre_server must NOT match.
+        assert!(!is_geolibre_jupyter_command_line(
+            "/usr/local/bin/python3 -m jupyter_server --config /Users/me/.jupyter/jupyter_server_config.py --ServerApp.root_dir=/Users/me/projects/geolibre_server",
+            None
+        ));
+        assert!(!is_geolibre_jupyter_command_line(
+            "/usr/local/bin/python3 -m jupyter_server --config /Users/me/.jupyter/jupyter_server_config.py --ServerApp.root_dir=/Users/me/projects/geolibre_server",
+            Some(std::path::Path::new(bundled))
+        ));
+        // Custom dev/override config path containing spaces and ` - ` matches
+        // when provided explicitly without being truncated at ` -`.
+        let custom = "/Users/me/Library/Application Support/GeoLibre - Dev/custom_sidecar/jupyter_server_config.py";
+        assert!(is_geolibre_jupyter_command_line(
+            &format!("python3 -m jupyterlab --no-browser --config={custom} --ServerApp.port=8766"),
+            Some(std::path::Path::new(custom))
+        ));
+        // Unrelated listener whose config filename merely starts with the
+        // expected path followed by space-separated text must NOT match.
+        assert!(!is_geolibre_jupyter_command_line(
+            &format!("python3 -m jupyter_server --config {custom} backup.py --port 8766"),
+            Some(std::path::Path::new(custom))
+        ));
+        assert!(!is_geolibre_jupyter_command_line(
+            &format!("python3 -m jupyter_server --config \"{custom} backup.py\" --port 8766"),
+            Some(std::path::Path::new(custom))
+        ));
+        // Unrelated user Jupyter / JupyterHub instances must never be matched.
+        assert!(!is_geolibre_jupyter_command_line(
+            "/usr/local/bin/python3 -m jupyter_server --config /Users/me/.jupyter/jupyter_server_config.py --port 8766",
+            None
+        ));
+        assert!(!is_geolibre_jupyter_command_line(
+            "/runtime/bin/python3 -m geolibre_server.app.main",
+            None
+        ));
+        assert!(!is_geolibre_jupyter_command_line("", None));
     }
 
     #[cfg(all(target_os = "linux", not(feature = "mas")))]

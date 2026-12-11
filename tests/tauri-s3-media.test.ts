@@ -20,10 +20,12 @@ import {
   clearS3MediaObjects,
   extractNativeS3MediaHandle,
   isNativeS3MediaUrl,
+  listS3AmbientCustomEndpoints,
   nativeS3MediaOrigin,
   nativeS3MediaProtocolUrl,
   registerS3MediaObject,
   revokeS3MediaObject,
+  setS3AmbientCustomEndpointAllowed,
   type S3MediaInvokeFn,
 } from "../apps/geolibre-desktop/src/lib/tauri-s3-media";
 
@@ -142,6 +144,18 @@ describe("tauri-s3-media registration and revocation lifecycle", () => {
       secretAccessKey: "miniosecret",
       sessionToken: "tok",
     });
+
+    // Standard AWS endpoints must NOT waive private/loopback IP blocking.
+    const awsEndpointConn = makeConnection("aws-explicit", {
+      source: "profile",
+      profile: "default",
+      endpoint: "https://s3.us-west-2.amazonaws.com",
+    });
+    const awsEndpointReq = buildS3MediaRegistrationRequest(awsEndpointConn, {
+      bucket: "public-cogs",
+      key: "dem.tif",
+    });
+    assert.equal(awsEndpointReq.allowPrivateEndpoint, false);
   });
 
   it("invokes register, revoke, and clear Tauri commands cleanly", async () => {
@@ -603,5 +617,72 @@ describe("desktop S3 signer native protocol resolution and web fallback", () => 
       /^https:\/\/web-private\.s3\.amazonaws\.com\/rasters\/dem\.tif\?.*X-Amz-Signature=/,
     );
     assert.equal(unsignedSourceUrl(url), "s3://web-private/rasters/dem.tif");
+  });
+
+  it("routes desktop ListBuckets and ListObjectsV2 through s3_signed_xml_request without exposing credentials", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invokeFn: S3MediaInvokeFn = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      if (cmd === "s3_signed_xml_request") {
+        return {
+          status: 200,
+          body: "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>",
+          region: "eu-west-1",
+        } as T;
+      }
+      return 0 as T;
+    };
+
+    const profileConn = makeConnection("corp-profile", {
+      source: "profile",
+      profile: "prod",
+      buckets: ["corp-bucket"],
+      endpoint: "https://minio.corp.example",
+      allowAmbientCustomEndpoint: true,
+    });
+    const signer = createS3Signer(() => [profileConn], undefined, {
+      useNativeProtocol: true,
+      invokeFn,
+      platform: "linux",
+    });
+
+    assert.ok(signer.signedXmlRequest);
+    const resp = await signer.signedXmlRequest({
+      bucket: "corp-bucket",
+      key: "",
+      query: { "list-type": "2", prefix: "tiles/" },
+    });
+    assert.equal(resp?.status, 200);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].cmd, "s3_signed_xml_request");
+    const req = calls[0].args?.request as Record<string, unknown>;
+    assert.equal(req.bucket, "corp-bucket");
+    assert.equal(req.source, "profile");
+    // Ambient custom-endpoint opt-in is enforced via Rust's allowlist, not a per-request flag.
+    assert.equal("allowAmbientCustomEndpoint" in req, false);
+    assert.equal(
+      calls.some((call) => call.cmd === "aws_resolve_credentials"),
+      false,
+    );
+
+    // Rust allowlist commands invoke cleanly.
+    const allowlistCalls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const allowInvoke: S3MediaInvokeFn = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      allowlistCalls.push({ cmd, args });
+      return ["https://minio.corp.example"] as T;
+    };
+    assert.deepEqual(
+      await setS3AmbientCustomEndpointAllowed("https://minio.corp.example", true, {
+        invokeFn: allowInvoke,
+      }),
+      ["https://minio.corp.example"],
+    );
+    assert.deepEqual(await listS3AmbientCustomEndpoints({ invokeFn: allowInvoke }), [
+      "https://minio.corp.example",
+    ]);
+    assert.deepEqual(
+      allowlistCalls.map((c) => c.cmd),
+      ["s3_set_ambient_custom_endpoint_allowed", "s3_list_ambient_custom_endpoints"],
+    );
   });
 });

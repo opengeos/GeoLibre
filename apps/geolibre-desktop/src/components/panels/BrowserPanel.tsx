@@ -9,9 +9,18 @@ import {
 } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { fetchArcGISMapServiceSublayers } from "@geolibre/plugins/arcgis-layer";
+import { invoke } from "@tauri-apps/api/core";
 import { Input, ScrollArea } from "@geolibre/ui";
 import { Search } from "lucide-react";
-import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { fetchMssqlBrowserTables, forgetMssqlBrowserConnection } from "../../lib/mssql-browser";
 import {
@@ -20,12 +29,20 @@ import {
 } from "../../lib/postgres-browser";
 import {
   isLoadableFilePath,
+  isTauri,
   listDirectory,
   openLocalDataFileWithFallback,
   pickLocalDirectory,
   saveTextFileWithFallback,
 } from "../../lib/tauri-io";
-import { pinFolder, unpinFolder } from "../../lib/browser-folders";
+import {
+  PINNED_FOLDERS_CHANGED_EVENT,
+  tryPinFolder,
+  tryUnpinFolder,
+  type PinnedFoldersChangedDetail,
+} from "../../lib/browser-folders";
+import { isScopeReauthCancelledError } from "../../lib/local-archive-reauth";
+import { notify } from "../../lib/notify";
 import { addFavorite, isFavoritableKind, removeFavorite } from "../../lib/browser-favorites";
 import { createAppAPI } from "../../hooks/usePlugins";
 import { restoreLibraryLayer } from "../../lib/restore-library-layer";
@@ -55,6 +72,37 @@ const MSSQL_CONNECTION_ID_PREFIX = "mssql-connection:";
 const FOLDER_ID_PREFIX = "folder:";
 /** The `service:` id prefix (id = prefix + saved-service id). */
 const SERVICE_ID_PREFIX = "service:";
+
+/**
+ * Module-level queue serializing Browser folder add/remove operations across
+ * BrowserPanel remounts so an in-flight `revoke_persisted_scope_path` + unpin
+ * finishes before a new `pick_and_authorize_folder` + pin runs (preventing
+ * stale unpins from deleting a newer pin or racing the revocation registry).
+ * Stores an always-settled sentinel so failed calls never emit unhandled
+ * rejections, while returning `tracked` to the caller.
+ */
+let browserFolderOpTail: Promise<void> = Promise.resolve();
+
+function enqueueBrowserFolderOp<T>(op: () => Promise<T>): Promise<T> {
+  const tracked = browserFolderOpTail.then(op, op);
+  browserFolderOpTail = tracked.then(
+    () => undefined,
+    () => undefined,
+  );
+  return tracked;
+}
+
+function extractInvokeErrorText(err: unknown): string {
+  if (typeof err === "string") return err.trim();
+  if (err instanceof Error) return err.message.trim();
+  return "";
+}
+
+function folderDisplayName(path: string): string {
+  const normalized = path.replace(/[\\/]+$/, "");
+  const lastSep = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
+  return lastSep >= 0 ? normalized.slice(lastSep + 1) || path : normalized || path;
+}
 
 interface BrowserPanelProps {
   mapControllerRef: RefObject<MapEngine | null>;
@@ -684,62 +732,170 @@ export function BrowserPanel({
   // The Files section's ＋ picks a folder to pin (native directory dialog); the
   // pinned-folders change event refreshes the tree via useBrowserTree.
   const addFolder = async () => {
-    setError(null);
-    try {
-      const picked = await pickLocalDirectory();
-      if (picked) pinFolder(picked);
-    } catch (err) {
-      console.error("Failed to add folder", err);
-      setError(t("browser.addFolderFailed"));
-    }
+    await enqueueBrowserFolderOp(async () => {
+      setError(null);
+      try {
+        let picked: string | null = null;
+        let restartRequired = false;
+        let sessionOnly = false;
+        if (isTauri()) {
+          // Use Rust's `pick_and_authorize_folder` so selecting a previously
+          // revoked folder prompts confirmation BEFORE widening fs/asset scopes
+          // (and rejects children of a still-revoked ancestor before granting).
+          const res = await invoke<{
+            path?: string | null;
+            cancelled?: boolean;
+            restartRequired?: boolean;
+            sessionOnly?: boolean;
+            blockedByRevokedAncestor?: string | null;
+          }>("pick_and_authorize_folder", {
+            defaultPath: null,
+            title: null,
+          });
+          if (res.blockedByRevokedAncestor) {
+            setError(
+              t("browser.folderBlockedByRevokedParent", {
+                parent: res.blockedByRevokedAncestor,
+              }),
+            );
+            return;
+          }
+          if (res.cancelled || !res.path) {
+            return;
+          }
+          picked = res.path;
+          restartRequired = Boolean(res.restartRequired);
+          sessionOnly = Boolean(res.sessionOnly);
+        } else {
+          picked = await pickLocalDirectory();
+        }
+        if (picked) {
+          const { persisted } = tryPinFolder(picked);
+          if (!persisted) {
+            setError(
+              isTauri() ? t("browser.addFolderPinWriteFailed") : t("browser.addFolderFailed"),
+            );
+            return;
+          }
+          if (restartRequired) {
+            notify.info(
+              t("browser.folderRestoredNextLaunch", { name: folderDisplayName(picked) }),
+              {
+                dedupeKey: `folder-restored:${picked}`,
+              },
+            );
+          } else if (sessionOnly) {
+            notify.warning(
+              t("browser.folderAddedSessionOnly", { name: folderDisplayName(picked) }),
+              {
+                dedupeKey: `folder-session-only:${picked}`,
+              },
+            );
+          }
+        }
+      } catch (err) {
+        if (isScopeReauthCancelledError(err)) {
+          return;
+        }
+        console.error("Failed to add folder", err);
+        const detail = extractInvokeErrorText(err);
+        setError(detail || t("browser.addFolderFailed"));
+      }
+    });
   };
 
-  // A pinned root folder's (×) unpins it from the Files section. Also reset the
-  // folder and any expanded descendants — clear their cached listings + fetch
-  // markers and collapse them — so re-pinning the same path re-reads from disk
-  // and expands cleanly (toggle only fetches on a collapsed→expanded change;
-  // the panel stays mounted while hidden, so this state would otherwise persist).
-  //
-  // Note: this removes the pin from the UI/localStorage but does NOT revoke the
-  // underlying fs scope the picker granted (persisted app-wide via
-  // tauri-plugin-persisted-scope, see src-tauri/src/lib.rs) — there is no clean
-  // per-path "forget". Unpin means "stop listing it here", not "revoke access".
-  const removeFolder = (path: string) => {
-    setError(null);
-    // `path` may itself end in a separator (a normalized root: "/" or "C:\"),
-    // so build the descendant prefix from the path's own trailing separator
-    // rather than blindly appending one (which would yield "//" / "C:\\" and
-    // match no real descendant).
-    const separator = path.includes("\\") ? "\\" : "/";
-    const prefix = path.endsWith(separator) ? path : `${path}${separator}`;
-    const isWithin = (candidate: string) => candidate === path || candidate.startsWith(prefix);
-    for (const key of [...folderFetchedRef.current]) {
-      if (isWithin(key)) folderFetchedRef.current.delete(key);
-    }
-    // Invalidate any in-flight fetch for the folder/descendants so a late
-    // resolution can't repopulate cleared state.
-    for (const key of [...folderGenRef.current.keys()]) {
-      if (isWithin(key)) {
-        folderGenRef.current.set(key, (folderGenRef.current.get(key) ?? 0) + 1);
+  // Clear cached directory listings, expansion state, and in-flight reads for
+  // any folder unpinned by this panel or an earlier unmounted panel instance
+  // whose queued removal finished after remount.
+  useEffect(() => {
+    const handlePinnedFoldersChanged = (event: Event) => {
+      const removedPath = (event as CustomEvent<PinnedFoldersChangedDetail | undefined>).detail
+        ?.removedPath;
+      if (!removedPath) return;
+      // `removedPath` may itself end in a separator (a normalized root: "/" or
+      // "C:\"), so build the descendant prefix from its own trailing separator.
+      const separator = removedPath.includes("\\") ? "\\" : "/";
+      const prefix = removedPath.endsWith(separator) ? removedPath : `${removedPath}${separator}`;
+      const isWithin = (candidate: string) =>
+        candidate === removedPath || candidate.startsWith(prefix);
+      for (const key of [...folderFetchedRef.current]) {
+        if (isWithin(key)) folderFetchedRef.current.delete(key);
       }
-    }
-    setFolderLoads((prev) => {
-      const next: Record<string, FolderLoad> = {};
-      for (const [key, value] of Object.entries(prev)) {
-        if (!isWithin(key)) next[key] = value;
-      }
-      return next;
-    });
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      for (const id of prev) {
-        if (id.startsWith(FOLDER_ID_PREFIX) && isWithin(id.slice(FOLDER_ID_PREFIX.length))) {
-          next.delete(id);
+      for (const key of [...folderGenRef.current.keys()]) {
+        if (isWithin(key)) {
+          folderGenRef.current.set(key, (folderGenRef.current.get(key) ?? 0) + 1);
         }
       }
-      return next;
+      setFolderLoads((prev) => {
+        const next: Record<string, FolderLoad> = {};
+        for (const [key, value] of Object.entries(prev)) {
+          if (!isWithin(key)) next[key] = value;
+        }
+        return next;
+      });
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        for (const id of prev) {
+          if (id.startsWith(FOLDER_ID_PREFIX) && isWithin(id.slice(FOLDER_ID_PREFIX.length))) {
+            next.delete(id);
+          }
+        }
+        return next;
+      });
+    };
+    window.addEventListener(PINNED_FOLDERS_CHANGED_EVENT, handlePinnedFoldersChanged);
+    return () => {
+      window.removeEventListener(PINNED_FOLDERS_CHANGED_EVENT, handlePinnedFoldersChanged);
+    };
+  }, []);
+
+  // A pinned root folder's (×) unpins it from the Files section, resets cached
+  // listings and expanded descendants, and records the path as revoked in
+  // Rust (`revoke_persisted_scope_path`) so persisted-scope grants for that
+  // folder are stripped from `.persisted-scope` and `.persisted-scope-asset`.
+  // Note: Tauri's live `fs::Scope` has no `unforbid` method (forbidding live
+  // would break re-pinning in the same session), so persisted-scope revocation
+  // takes effect on subsequent launches while removing the pin immediately.
+  const removeFolder = async (path: string) => {
+    await enqueueBrowserFolderOp(async () => {
+      setError(null);
+      let snapshotCleanupError: string | undefined;
+      if (isTauri()) {
+        try {
+          const res = await invoke<{ snapshotCleanupError?: string } | void>(
+            "revoke_persisted_scope_path",
+            { path },
+          );
+          snapshotCleanupError =
+            res && typeof res === "object" ? res.snapshotCleanupError : undefined;
+        } catch (err) {
+          console.error("[BrowserPanel] Failed to revoke persisted scope path", err);
+          setError(t("browser.removeFolderFailed"));
+          return;
+        }
+      }
+      const { persisted } = tryUnpinFolder(path);
+      if (!persisted) {
+        setError(
+          isTauri() ? t("browser.removeFolderPinWriteFailed") : t("browser.removeFolderFailed"),
+        );
+        return;
+      }
+      if (isTauri()) {
+        if (snapshotCleanupError) {
+          notify.warning(
+            t("browser.folderRevokedCleanupWarning", { name: folderDisplayName(path) }),
+            {
+              dedupeKey: `folder-revoked:${path}`,
+            },
+          );
+        } else {
+          notify.info(t("browser.folderRevokedNextLaunch", { name: folderDisplayName(path) }), {
+            dedupeKey: `folder-revoked:${path}`,
+          });
+        }
+      }
     });
-    unpinFolder(path);
   };
 
   // Toggle a node's presence in the Favorites section; the favorites change
@@ -934,7 +1090,9 @@ export function BrowserPanel({
                 onActivate={activate}
                 onNewConnection={newConnection}
                 onAddFolder={addFolder}
-                onRemoveFolder={removeFolder}
+                onRemoveFolder={(path) => {
+                  void removeFolder(path);
+                }}
                 favoriteIds={favoriteIds}
                 onToggleFavorite={toggleFavorite}
                 renamingId={renamingId}

@@ -1,8 +1,12 @@
 import { PluginOperationSupersededError } from "@geolibre/plugins/runtime";
 import { useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
-import { setExternalDeckLayerOrderHandler } from "@geolibre/map";
-import { applyRasterLayerOrder, restoreRasterLayers } from "@geolibre/plugins/maplibre-raster";
+import { nextSourceReloadRevision, setExternalDeckLayerOrderHandler } from "@geolibre/map";
+import {
+  applyRasterLayerOrder,
+  clearAllDeferredRasterLayerIds,
+  restoreRasterLayers,
+} from "@geolibre/plugins/maplibre-raster";
 import {
   applyStacSearchLayerOrder,
   restoreArcgisZarrLayers,
@@ -33,6 +37,14 @@ import { restoreVectorLayers } from "@geolibre/plugins/maplibre-vector";
 import i18next from "i18next";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { notify } from "../../lib/notify";
+import {
+  dismissLocalArchiveReauthPrompt,
+  extractProjectLocalPaths,
+  findUnauthorizedProjectLocalPaths,
+  promptReauthorizeLocalPaths,
+  promptRetryLocalArchiveScopeCheck,
+} from "../../lib/local-archive-reauth";
+import { isTauri } from "../../lib/is-tauri";
 import { startupActivationSettled } from "../../lib/settle-gate";
 import { restoreLocalFileLayers } from "../../lib/restore-local-layers";
 import { restoreRemoteGeoJsonLayers } from "../../lib/restore-remote-geojson-layers";
@@ -268,25 +280,161 @@ export function usePluginStateRestore({
     // facade after a re-init/swap, since restoreProjectState skips an
     // already-active plugin.
     restoreDirections(appAPI, pluginManager.isActive(DIRECTIONS_PLUGIN_ID));
+    // Check whether any local files in this project lack Tauri scope access
+    // BEFORE running `restoreLocalFileLayers` / `restoreRasterLayers`, so
+    // unauthorized layers stay intact in the store until the user grants folder
+    // access via the re-authorization prompt instead of being dropped immediately.
+    const restoreLocalAndRasters = (
+      skipPaths?: ReadonlySet<string>,
+      onScopeDenied?: (paths: string[]) => void,
+    ) => {
+      if (!current) return;
+      restoreRasterLayers(appAPI, {
+        ...(skipPaths ? { skipPaths } : {}),
+        ...(onScopeDenied ? { onScopeDenied } : {}),
+      });
+      void restoreLocalFileLayers(skipPaths ? { skipPaths } : undefined);
+    };
+    const runWithLocalReauthGate = () => {
+      const layers = useAppStore.getState().layers;
+      const projectLocalPaths = extractProjectLocalPaths(layers);
+      // Single per-project pending set so runtime scope denials (e.g. symlinked
+      // TIFFs rejected on read) merge into earlier unresolved paths rather than
+      // replacing the active prompt and stranding them.
+      const pendingReauthPaths = new Set<string>();
+      const getPendingReauthPaths = (): string[] => {
+        const activeLocalPaths = new Set(extractProjectLocalPaths(useAppStore.getState().layers));
+        for (const existing of [...pendingReauthPaths]) {
+          if (!activeLocalPaths.has(existing)) pendingReauthPaths.delete(existing);
+        }
+        return [...pendingReauthPaths];
+      };
+      const reauthOptions = {
+        isCancelled: () => !current,
+        getPendingPaths: getPendingReauthPaths,
+        onRestartPending: (restartPaths: string[]) => {
+          for (const path of restartPaths) pendingReauthPaths.delete(path);
+        },
+      };
+      const handleRuntimeScopeDenied = (deniedPaths: string[]) => {
+        if (!current || deniedPaths.length === 0) return;
+        const activeLocalPaths = new Set(extractProjectLocalPaths(useAppStore.getState().layers));
+        for (const existing of [...pendingReauthPaths]) {
+          if (!activeLocalPaths.has(existing)) pendingReauthPaths.delete(existing);
+        }
+        for (const path of deniedPaths) {
+          if (activeLocalPaths.has(path)) pendingReauthPaths.add(path);
+        }
+        if (pendingReauthPaths.size > 0) {
+          promptReauthorizeLocalPaths(
+            [...pendingReauthPaths],
+            handleAuthorizedPaths,
+            reauthOptions,
+          );
+        }
+      };
+      const handleAuthorizedPaths = (authorizedPaths: string[]) => {
+        if (!current || authorizedPaths.length === 0) return;
+        const authorizedSet = new Set(authorizedPaths);
+        for (const path of authorizedSet) {
+          pendingReauthPaths.delete(path);
+        }
+        // Replay only layers backed by the newly authorized paths so
+        // already-restored layers are never re-run unnecessarily, and retain
+        // the denial callback in case a canonical target changes before read.
+        void restoreLocalFileLayers({ onlyPaths: authorizedSet });
+        restoreRasterLayers(appAPI, {
+          onlyPaths: authorizedSet,
+          onScopeDenied: handleRuntimeScopeDenied,
+        });
+        const currentLayers = useAppStore.getState().layers;
+        // Signal `MapController.syncLayers` via the store (rather than mutating
+        // MapLibre directly) to reload tile sources (e.g. `mbtiles://`,
+        // `local-pmtiles://`, `local-vector://`) whose tile requests failed
+        // before authorization.
+        for (const layer of currentLayers) {
+          if (!extractProjectLocalPaths([layer]).some((p) => authorizedSet.has(p))) continue;
+          const hasTiles =
+            Array.isArray(layer.source?.tiles) &&
+            layer.source.tiles.some((t): t is string => typeof t === "string" && t.length > 0);
+          const hasUrl = typeof layer.source?.url === "string" && layer.source.url.length > 0;
+          if (!hasTiles && !hasUrl) continue;
+          const nextRev = nextSourceReloadRevision(layer.metadata.sourceReloadRevision);
+          useAppStore.getState().updateLayer(layer.id, {
+            metadata: { ...layer.metadata, sourceReloadRevision: nextRev },
+          });
+        }
+        const hasAuthorizedVector = currentLayers.some(
+          (layer) =>
+            layer.type !== "lidar" &&
+            layer.type !== "cog" &&
+            extractProjectLocalPaths([layer]).some((p) => authorizedSet.has(p)),
+        );
+        if (hasAuthorizedVector) {
+          // `restoreVectorLayers` skips already-loaded and in-flight layer IDs.
+          restoreVectorLayers(appAPI);
+        }
+        const hasAuthorizedLidar = currentLayers.some(
+          (layer) =>
+            layer.type === "lidar" &&
+            extractProjectLocalPaths([layer]).some((p) => authorizedSet.has(p)),
+        );
+        if (hasAuthorizedLidar) {
+          // `restoreLidarLayers` skips already-loaded and pending point clouds.
+          void restoreLidarLayers(appAPI, { keepCamera: true }).catch(notifyLidarRestoreFailed);
+        }
+      };
+      if (!isTauri() || projectLocalPaths.length === 0) {
+        restoreLocalAndRasters(undefined, isTauri() ? handleRuntimeScopeDenied : undefined);
+        return;
+      }
+      void findUnauthorizedProjectLocalPaths(layers)
+        .then((unauthorized) => {
+          if (!current) return;
+          for (const path of unauthorized) pendingReauthPaths.add(path);
+          if (unauthorized.length > 0) {
+            promptReauthorizeLocalPaths(
+              getPendingReauthPaths(),
+              handleAuthorizedPaths,
+              reauthOptions,
+            );
+          }
+          const skipPaths = unauthorized.length > 0 ? new Set(unauthorized) : undefined;
+          restoreLocalAndRasters(skipPaths, handleRuntimeScopeDenied);
+        })
+        .catch((error: unknown) => {
+          console.warn("[GeoLibre] Could not verify local archive scope authorization", error);
+          for (const path of projectLocalPaths) pendingReauthPaths.add(path);
+          // Keep unchecked local rasters deferred and offer a retry-check
+          // prompt while continuing to restore remote rasters normally.
+          restoreLocalAndRasters(new Set(projectLocalPaths), handleRuntimeScopeDenied);
+          promptRetryLocalArchiveScopeCheck(layers, handleAuthorizedPaths, reauthOptions);
+        });
+    };
     if (!engine.capabilities.nativeMapInstance) {
-      // eslint-disable-next-line local/no-renderer-kind-checks -- the globe draws COGs from the record; the 2D engines restore through the raster plugin's own per-engine path
-      if (engine.kind === "mapbox" || engine.kind === "arcgis") restoreRasterLayers(appAPI);
+      // Safe for every non-nativeMapInstance engine: Mapbox replays via its
+      // raster control, while ArcGIS and Cesium hit `drawsCogNatively` ->
+      // `restoreNativeRasterFiles`, which ONLY populates `localBytesUrl` for
+      // local file COGs (never touching remote URL COGs or mounting a MapLibre
+      // raster control).
+      runWithLocalReauthGate();
       // Both draw Zarr from the layer record, so only the Time Slider binding
       // needs restoring (opengeos/GeoLibre#2261). Mapbox hosts the MapLibre
       // Zarr control, so its saved layers are re-added through it.
       if (engine.capabilities.nativeZarr) restoreArcgisZarrLayers();
       else void restoreZarrLayers(appAPI);
-      void restoreLocalFileLayers();
       void restoreRemoteGeoJsonLayers();
       // Same cleanup as the native path: this branch also starts an async
       // handleUrlParameters above, so an older completion must not publish its
       // generation after a newer restore has started.
       return () => {
         current = false;
+        dismissLocalArchiveReauthPrompt();
+        clearAllDeferredRasterLayerIds();
       };
     }
     restoreThreeDTilesLayers(appAPI);
-    restoreRasterLayers(appAPI);
+    runWithLocalReauthGate();
     restorePlanetaryComputerLayers(appAPI);
     // Re-draw saved Zarr layers. Like a COG or a point cloud, a `zarr` layer
     // restores into the store as an inert record: the Zarr control draws it,
@@ -309,9 +457,6 @@ export function usePluginStateRestore({
         dedupeKey: "restore-splatting",
       });
     });
-    // Re-read drag-dropped / Add Data local-file GeoJSON layers from disk
-    // (their data was saved as a path, not embedded).
-    void restoreLocalFileLayers();
     // Fetch plain GeoJSON layers that reference their data by URL (#3508).
     void restoreRemoteGeoJsonLayers();
     // Let layer-sync push the store-derived beforeId into the control that owns
@@ -328,6 +473,8 @@ export function usePluginStateRestore({
     reverseGeocodeRuntime.restore(appAPI, pluginManager.isActive(REVERSE_GEOCODE_PLUGIN_ID));
     return () => {
       current = false;
+      dismissLocalArchiveReauthPrompt();
+      clearAllDeferredRasterLayerIds();
     };
   }, [
     enforceViewerPlugins,

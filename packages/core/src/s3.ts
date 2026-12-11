@@ -384,6 +384,15 @@ export interface S3UrlSigner {
    */
   fetchText?(url: string, signal?: AbortSignal): Promise<{ status: number; body: string }>;
   /**
+   * Executes a signed service- or bucket-level XML request (`ListBuckets`,
+   * `ListObjectsV2`) natively without returning raw credentials to JavaScript.
+   * Returns `null` when no configured connection covers the request.
+   */
+  signedXmlRequest?(
+    request: S3PresignRequest,
+    signal?: AbortSignal,
+  ): Promise<{ status: number; body: string } | null>;
+  /**
    * Drops the cached credentials and signed URLs of the connection that
    * serves `target`, so the next `presign` resolves them afresh. Called when S3
    * refuses a request as expired.

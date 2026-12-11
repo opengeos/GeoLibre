@@ -16,7 +16,11 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { usesLocalhostCustomSchemeOrigin, type NativeMediaPlatform } from "./local-media-url";
-import type { S3Connection, S3CredentialSource } from "./s3-connections";
+import {
+  isCustomNonAwsS3Endpoint,
+  type S3Connection,
+  type S3CredentialSource,
+} from "./s3-connections";
 
 export const S3_MEDIA_PROTOCOL_SCHEME = "geolibre-s3";
 
@@ -48,6 +52,26 @@ export interface RegisterS3MediaObjectInput {
   keys?: RegisterS3MediaKeysInput;
   role?: RegisterS3MediaRoleInput;
   ttlSecs?: number;
+}
+
+export interface S3SignedXmlRequestInput {
+  bucket: string;
+  key?: string;
+  query?: Array<[string, string]>;
+  region?: string;
+  endpoint?: string;
+  pathStyle?: boolean;
+  allowPrivateEndpoint?: boolean;
+  source: S3CredentialSource;
+  profile?: string;
+  keys?: RegisterS3MediaKeysInput;
+  role?: RegisterS3MediaRoleInput;
+}
+
+export interface S3SignedXmlResponse {
+  status: number;
+  body: string;
+  region?: string;
 }
 
 interface NativeRegisteredS3MediaObject {
@@ -181,7 +205,7 @@ export function buildS3MediaRegistrationRequest(
     ...(endpoint ? { endpoint } : {}),
     pathStyle: connection.pathStyle,
     requesterPays: target.requesterPays ?? false,
-    allowPrivateEndpoint: Boolean(endpoint),
+    allowPrivateEndpoint: isCustomNonAwsS3Endpoint(endpoint),
     connectionId: connection.id,
     source: connection.source,
     ...(connection.source === "profile" && connection.profile.trim()
@@ -258,4 +282,85 @@ export async function clearS3MediaObjects(
   return invokeFn<number>("clear_s3_media_objects", {
     connectionId: connectionId ?? null,
   });
+}
+
+/**
+ * Build the payload for Rust's `s3_signed_xml_request` command from an app
+ * {@link S3Connection}.
+ */
+export function buildS3SignedXmlRequest(
+  connection: S3Connection,
+  target: {
+    bucket: string;
+    key?: string;
+    region?: string;
+    query?: Record<string, string>;
+  },
+): S3SignedXmlRequestInput {
+  const endpoint = connection.endpoint.trim();
+  const region = (target.region || connection.region || "").trim().toLowerCase();
+  const queryEntries = target.query ? Object.entries(target.query) : [];
+  return {
+    bucket: target.bucket,
+    ...(target.key ? { key: target.key } : {}),
+    ...(queryEntries.length > 0 ? { query: queryEntries } : {}),
+    ...(region ? { region } : {}),
+    ...(endpoint ? { endpoint } : {}),
+    pathStyle: connection.pathStyle,
+    allowPrivateEndpoint: isCustomNonAwsS3Endpoint(endpoint),
+    source: connection.source,
+    ...(connection.source === "profile" && connection.profile.trim()
+      ? { profile: connection.profile.trim() }
+      : {}),
+    ...(connection.source === "keys"
+      ? {
+          keys: {
+            accessKeyId: connection.accessKeyId,
+            secretAccessKey: connection.secretAccessKey,
+            ...(connection.sessionToken ? { sessionToken: connection.sessionToken } : {}),
+          },
+        }
+      : {}),
+    ...(connection.source !== "anonymous" && connection.roleArn.trim()
+      ? {
+          role: {
+            roleArn: connection.roleArn.trim(),
+            ...(connection.externalId.trim() ? { externalId: connection.externalId.trim() } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+/** Execute a signed S3 XML request (`ListBuckets`, `ListObjectsV2`) natively inside Rust. */
+export async function executeS3SignedXmlRequest(
+  request: S3SignedXmlRequestInput,
+  options?: { invokeFn?: S3MediaInvokeFn },
+): Promise<S3SignedXmlResponse> {
+  const invokeFn = options?.invokeFn ?? invoke;
+  return invokeFn<S3SignedXmlResponse>("s3_signed_xml_request", { request });
+}
+
+/**
+ * Add or remove a custom non-AWS endpoint origin in Rust's persisted ambient
+ * AWS credential allowlist (`s3-ambient-endpoints.json`).
+ */
+export async function setS3AmbientCustomEndpointAllowed(
+  endpoint: string,
+  allowed: boolean,
+  options?: { invokeFn?: S3MediaInvokeFn },
+): Promise<string[]> {
+  const invokeFn = options?.invokeFn ?? invoke;
+  return invokeFn<string[]>("s3_set_ambient_custom_endpoint_allowed", {
+    endpoint,
+    allowed,
+  });
+}
+
+/** List custom non-AWS endpoint origins currently allowed for ambient AWS credentials. */
+export async function listS3AmbientCustomEndpoints(options?: {
+  invokeFn?: S3MediaInvokeFn;
+}): Promise<string[]> {
+  const invokeFn = options?.invokeFn ?? invoke;
+  return invokeFn<string[]>("s3_list_ambient_custom_endpoints");
 }

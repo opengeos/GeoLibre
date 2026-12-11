@@ -33,13 +33,15 @@ fn read_admin_profile_file(path: &Path) -> Result<Option<String>, String> {
 /// Returns `Ok(None)` when the file is absent so a missing file is not an error.
 /// See `docs/ui-profiles.md`.
 #[tauri::command]
-pub(crate) fn read_admin_profile(app: tauri::AppHandle) -> Result<Option<String>, String> {
+pub(crate) async fn read_admin_profile(app: tauri::AppHandle) -> Result<Option<String>, String> {
     let config_dir = app
         .path()
         .app_config_dir()
         .map_err(|error| format!("Could not resolve config directory: {error}"))?;
     let path = config_dir.join("admin-profile.json");
-    read_admin_profile_file(&path)
+    tauri::async_runtime::spawn_blocking(move || read_admin_profile_file(&path))
+        .await
+        .map_err(|error| format!("Could not read admin profile: {error}"))?
 }
 
 /// Returns the platform-specific machine-wide deployment policy path, if any.
@@ -78,31 +80,40 @@ fn machine_deployment_policy_path() -> Option<std::path::PathBuf> {
 
 /// Whether the active deployment policy originates from a machine-wide deployment.json file.
 #[tauri::command]
-pub(crate) fn is_machine_deployment_policy() -> bool {
-    machine_deployment_policy_path()
-        .and_then(|p| fs::metadata(p).ok())
-        .is_some_and(|m| m.is_file())
+pub(crate) async fn is_machine_deployment_policy() -> bool {
+    tauri::async_runtime::spawn_blocking(|| {
+        machine_deployment_policy_path()
+            .and_then(|p| fs::metadata(p).ok())
+            .is_some_and(|m| m.is_file())
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// Read the optional deployment policy. Honours machine-wide deployment.json
 /// with documented precedence over per-user `<app_config_dir>/deployment.json`.
 /// Returns raw UTF-8 text, or `None` only when both files are absent.
 #[tauri::command]
-pub(crate) fn read_deployment_policy(app: tauri::AppHandle) -> Result<Option<String>, String> {
-    if let Some(machine_path) = machine_deployment_policy_path() {
-        if let Some(policy) = read_optional_config_file(&machine_path)
-            .map_err(|error| format!("Could not read machine deployment policy: {error}"))?
-        {
-            return Ok(Some(policy));
-        }
-    }
-
+pub(crate) async fn read_deployment_policy(
+    app: tauri::AppHandle,
+) -> Result<Option<String>, String> {
     let config_dir = app
         .path()
         .app_config_dir()
         .map_err(|error| format!("Could not resolve config directory: {error}"))?;
-    read_optional_config_file(&config_dir.join("deployment.json"))
-        .map_err(|error| format!("Could not read deployment policy: {error}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(machine_path) = machine_deployment_policy_path() {
+            if let Some(policy) = read_optional_config_file(&machine_path)
+                .map_err(|error| format!("Could not read machine deployment policy: {error}"))?
+            {
+                return Ok(Some(policy));
+            }
+        }
+        read_optional_config_file(&config_dir.join("deployment.json"))
+            .map_err(|error| format!("Could not read deployment policy: {error}"))
+    })
+    .await
+    .map_err(|error| format!("Could not read deployment policy: {error}"))?
 }
 
 /// Read an allowed file for an external plugin, gated by the machine-wide
@@ -113,12 +124,165 @@ pub(crate) fn read_deployment_policy(app: tauri::AppHandle) -> Result<Option<Str
 /// entries are canonicalised before comparison to prevent path traversal and symlink
 /// escapes.
 #[tauri::command]
-pub(crate) fn read_allowed_file(plugin_id: String, path: String) -> Result<String, String> {
-    read_allowed_file_impl(
-        &plugin_id,
-        &path,
-        machine_deployment_policy_path().as_deref(),
-    )
+pub(crate) async fn read_allowed_file(plugin_id: String, path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read_allowed_file_impl(
+            &plugin_id,
+            &path,
+            machine_deployment_policy_path().as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| format!("Could not read allowed file: {error}"))?
+}
+
+fn parse_policy_id_list(value: &Value, field: &str) -> Result<HashSet<String>, String> {
+    let list = value
+        .as_array()
+        .ok_or_else(|| format!("Machine deployment policy has an invalid plugins.{field} list"))?;
+    let mut ids = HashSet::with_capacity(list.len());
+    for item in list {
+        let id = item
+            .as_str()
+            .map(|entry| entry.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}'))
+            .filter(|entry| !entry.is_empty())
+            .ok_or_else(|| {
+                format!("Machine deployment policy has an invalid plugins.{field} list")
+            })?;
+        ids.insert(id.to_string());
+    }
+    Ok(ids)
+}
+
+/// Enforce `plugins.sideload`, `plugins.allowed`, and `plugins.blocked` from
+/// the machine-wide `deployment.json` (when present) inside Rust so external
+/// plugin archive installation and bundle loading cannot bypass administrator
+/// policy even from a compromised webview.
+#[cfg_attr(feature = "mas", allow(dead_code))]
+pub(crate) fn check_machine_plugin_policy(plugin_id: Option<&str>) -> Result<(), String> {
+    check_machine_plugin_policy_at(plugin_id, machine_deployment_policy_path().as_deref())
+}
+
+#[cfg_attr(feature = "mas", allow(dead_code))]
+pub(crate) fn check_machine_plugin_policy_at(
+    plugin_id: Option<&str>,
+    policy_path: Option<&Path>,
+) -> Result<(), String> {
+    let Some(policy_path) = policy_path else {
+        return Ok(());
+    };
+    let Some(policy_contents) = read_optional_config_file(policy_path)
+        .map_err(|error| format!("Could not read machine deployment policy: {error}"))?
+    else {
+        return Ok(());
+    };
+    let policy_text = policy_contents
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&policy_contents);
+    let policy: Value = serde_json::from_str(policy_text)
+        .map_err(|error| format!("Could not parse machine deployment policy: {error}"))?;
+    if policy.get("version").and_then(Value::as_u64) != Some(1) {
+        return Err(
+            "Machine deployment policy has an unsupported version; external plugins are denied"
+                .to_string(),
+        );
+    }
+    let Some(plugins) = policy.get("plugins") else {
+        return Ok(());
+    };
+    let Some(plugins_obj) = plugins.as_object() else {
+        return Err(
+            "Machine deployment policy has an invalid plugins section; external plugins are denied"
+                .to_string(),
+        );
+    };
+    if let Some(sideload) = plugins_obj.get("sideload") {
+        let Some(enabled) = sideload.as_bool() else {
+            return Err(
+                "Machine deployment policy has an invalid plugins.sideload value; external plugins are denied"
+                    .to_string(),
+            );
+        };
+        if !enabled {
+            return Err(
+                "Machine deployment policy disables external plugin sideloading".to_string(),
+            );
+        }
+    }
+    if let Some(raw_id) = plugin_id {
+        let id = raw_id.trim();
+        if let Some(blocked_val) = plugins_obj.get("blocked") {
+            let blocked = parse_policy_id_list(blocked_val, "blocked")?;
+            if blocked.contains(id) {
+                return Err(format!(
+                    "Plugin '{id}' is blocked by machine deployment policy"
+                ));
+            }
+        }
+        if let Some(allowed_val) = plugins_obj.get("allowed") {
+            let allowed = parse_policy_id_list(allowed_val, "allowed")?;
+            if !allowed.contains(id) {
+                return Err(format!(
+                    "Plugin '{id}' is not in the machine deployment policy allowlist"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Canonical local plugin directories explicitly configured in the verified
+/// machine-wide `deployment.json` (`plugins.directories`), if any. Admin-managed
+/// directories are trusted without requiring a webview `fs_scope` grant.
+#[cfg_attr(feature = "mas", allow(dead_code))]
+pub(crate) fn machine_policy_plugin_directories() -> HashSet<std::path::PathBuf> {
+    machine_policy_plugin_directories_at(machine_deployment_policy_path().as_deref())
+}
+
+#[cfg_attr(feature = "mas", allow(dead_code))]
+pub(crate) fn machine_policy_plugin_directories_at(
+    policy_path: Option<&Path>,
+) -> HashSet<std::path::PathBuf> {
+    let mut dirs = HashSet::new();
+    let Some(policy_path) = policy_path else {
+        return dirs;
+    };
+    let Ok(Some(policy_contents)) = read_optional_config_file(policy_path) else {
+        return dirs;
+    };
+    let policy_text = policy_contents
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&policy_contents);
+    let Ok(policy) = serde_json::from_str::<Value>(policy_text) else {
+        return dirs;
+    };
+    if policy.get("version").and_then(Value::as_u64) != Some(1) {
+        return dirs;
+    }
+    let Some(list) = policy
+        .get("plugins")
+        .and_then(|p| p.get("directories"))
+        .and_then(Value::as_array)
+    else {
+        return dirs;
+    };
+    for raw in list {
+        let Some(entry) = raw
+            .as_str()
+            .map(|e| e.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}'))
+            .filter(|e| !e.is_empty() && is_safe_absolute_path(e))
+        else {
+            continue;
+        };
+        if let Ok(canonical) = fs::canonicalize(entry) {
+            if canonical.is_dir()
+                && !crate::local_files::is_unc_resolved_path(&canonical.to_string_lossy())
+            {
+                dirs.insert(canonical);
+            }
+        }
+    }
+    dirs
 }
 
 /// The `plugins.fileAccess` entries for `plugin_id`, validated with the UI
@@ -490,5 +654,58 @@ mod tests {
         let res = super::read_allowed_file_impl("my-plugin", link_str, Some(&policy_path));
         assert!(res.is_err());
         assert!(res.unwrap_err().contains("not in the fileAccess allowlist"));
+    }
+
+    #[test]
+    fn machine_plugin_policy_enforces_sideload_blocked_and_allowed() {
+        let root = ScratchDir::new("machine-plugin-policy");
+        let missing = root.path().join("missing.json");
+        assert!(super::check_machine_plugin_policy_at(Some("any"), Some(&missing)).is_ok());
+
+        let no_sideload = root.path().join("no-sideload.json");
+        fs::write(
+            &no_sideload,
+            r#"{"version":1,"plugins":{"sideload":false}}"#,
+        )
+        .unwrap();
+        let err =
+            super::check_machine_plugin_policy_at(Some("alpha"), Some(&no_sideload)).unwrap_err();
+        assert!(
+            err.contains("disables external plugin sideloading"),
+            "{err}"
+        );
+
+        let allow_block = root.path().join("allow-block.json");
+        fs::write(
+            &allow_block,
+            r#"{"version":1,"plugins":{"sideload":true,"allowed":["alpha","beta"],"blocked":["beta"]}}"#,
+        )
+        .unwrap();
+        assert!(super::check_machine_plugin_policy_at(Some("alpha"), Some(&allow_block)).is_ok());
+        assert!(
+            super::check_machine_plugin_policy_at(Some("beta"), Some(&allow_block))
+                .unwrap_err()
+                .contains("blocked")
+        );
+        assert!(
+            super::check_machine_plugin_policy_at(Some("gamma"), Some(&allow_block))
+                .unwrap_err()
+                .contains("allowlist")
+        );
+
+        // Machine policy directories are canonicalized and returned for trusted scanning.
+        let admin_plugins = root.path().join("admin-plugins");
+        fs::create_dir_all(&admin_plugins).unwrap();
+        let dir_policy = root.path().join("dirs.json");
+        fs::write(
+            &dir_policy,
+            format!(
+                r#"{{"version":1,"plugins":{{"directories":["{}"]}}}}"#,
+                admin_plugins.to_str().unwrap().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+        let trusted = super::machine_policy_plugin_directories_at(Some(&dir_policy));
+        assert!(trusted.contains(&fs::canonicalize(&admin_plugins).unwrap()));
     }
 }

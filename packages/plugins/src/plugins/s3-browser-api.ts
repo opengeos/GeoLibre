@@ -167,16 +167,16 @@ export function createS3BrowserClient(
    * URL or token outlived them), drops the signer's caches and signs once more.
    */
   async function fetchSigned(
-    sign: () => Promise<string>,
+    run: () => Promise<{ status: number; body: string }>,
     target: { bucket?: string; connectionId?: string },
     signal?: AbortSignal,
   ): Promise<{ status: number; body: string }> {
-    const response = await fetchText(await sign(), signal);
+    const response = await run();
     if (signer?.invalidateCredentials && isExpiredCredentialError(response.status, response.body)) {
       // The native fetch ignores the signal, so a cancelled listing stops here.
       signal?.throwIfAborted();
       signer.invalidateCredentials(target);
-      return fetchText(await sign(), signal);
+      return run();
     }
     return response;
   }
@@ -186,9 +186,17 @@ export function createS3BrowserClient(
       if (!signer) throw new Error("No S3 connection is configured.");
       const response = await fetchSigned(
         async () => {
+          if (signer.signedXmlRequest) {
+            const nativeResp = await signer.signedXmlRequest(
+              { bucket: "", key: "", connectionId },
+              signal,
+            );
+            if (!nativeResp) throw new Error("No S3 connection is configured.");
+            return nativeResp;
+          }
           const signed = await signer.presign({ bucket: "", key: "", connectionId }, signal);
           if (!signed) throw new Error("No S3 connection is configured.");
-          return signed.href;
+          return fetchText(signed.href, signal);
         },
         { connectionId },
         signal,
@@ -206,7 +214,16 @@ export function createS3BrowserClient(
         ...(continuationToken ? { "continuation-token": continuationToken } : {}),
       };
       let response = await fetchSigned(
-        () => listUrl(location, query, signal),
+        async () => {
+          if (signer?.covers(location.bucket) && signer.signedXmlRequest) {
+            const nativeResp = await signer.signedXmlRequest(
+              { bucket: location.bucket, key: "", query },
+              signal,
+            );
+            if (nativeResp) return nativeResp;
+          }
+          return fetchText(await listUrl(location, query, signal), signal);
+        },
         { bucket: location.bucket },
         signal,
       );

@@ -1,5 +1,6 @@
 import { isAllowedPluginManifestUrl } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
+import { invoke } from "@tauri-apps/api/core";
 import {
   Button,
   Dialog,
@@ -28,6 +29,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ComponentType,
@@ -68,6 +70,7 @@ import {
   pickLocalPathWithFallback,
 } from "../../lib/tauri-io";
 import { openExternalLink } from "../../lib/open-external";
+import { notify } from "../../lib/notify";
 import { pluginDisplayName } from "../../lib/plugin-display-name";
 import { getDeploymentPolicy } from "../../lib/deployment-env";
 import { useDeploymentPolicy } from "../../hooks/useDeploymentPolicy";
@@ -144,7 +147,9 @@ export function ManagePluginsDialog({
   const [reloadToken, setReloadToken] = useState(0);
   const [actionError, setActionError] = useState<(PolicyErrorState & { id: string }) | null>(null);
   const [newDirectory, setNewDirectory] = useState("");
+  const directoryDraftVersionRef = useRef(0);
   const [newManifestUrl, setNewManifestUrl] = useState("");
+  const [directoryError, setDirectoryError] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
   const [installError, setInstallError] = useState<PolicyErrorState | null>(null);
@@ -349,21 +354,59 @@ export function ManagePluginsDialog({
   );
 
   const addDirectory = useCallback(
-    (path: string) => {
+    async (path: string, fromInput = true) => {
       if (getDeploymentPolicy()?.plugins?.sideload === false) return;
       const trimmed = path.trim();
       if (!trimmed) return;
+      const submittedVersion = directoryDraftVersionRef.current;
+      let resolvedPath = trimmed;
+      let restartRequired = false;
+      let sessionOnly = false;
+      if (isTauri()) {
+        try {
+          const result = await invoke<
+            string | { path: string; restartRequired?: boolean; sessionOnly?: boolean }
+          >("authorize_external_plugin_directory", {
+            path: trimmed,
+          });
+          if (typeof result === "string") {
+            resolvedPath = result;
+          } else {
+            resolvedPath = result.path;
+            restartRequired = Boolean(result.restartRequired);
+            sessionOnly = Boolean(result.sessionOnly);
+          }
+        } catch (error: unknown) {
+          if (!fromInput || directoryDraftVersionRef.current === submittedVersion) {
+            setDirectoryError(error instanceof Error ? error.message : String(error));
+          }
+          return;
+        }
+      }
       const current = useDesktopSettingsStore.getState().desktopSettings;
       setDesktopSettings({
         ...current,
         additionalPluginDirectories: mergeStringLists(current.additionalPluginDirectories, [
-          trimmed,
+          resolvedPath,
         ]),
       });
-      setNewDirectory("");
-      setSettingsError(null);
+      if (restartRequired) {
+        notify.info(t("managePlugins.directoryRestoredNextLaunch", { path: resolvedPath }), {
+          dedupeKey: `plugin-dir-restored:${resolvedPath}`,
+        });
+      } else if (sessionOnly) {
+        notify.warning(t("managePlugins.directorySessionOnly", { path: resolvedPath }), {
+          dedupeKey: `plugin-dir-session-only:${resolvedPath}`,
+        });
+      }
+      if (fromInput && directoryDraftVersionRef.current === submittedVersion) {
+        setNewDirectory("");
+        setDirectoryError(null);
+      } else if (!fromInput) {
+        setDirectoryError(null);
+      }
     },
-    [setDesktopSettings],
+    [setDesktopSettings, t],
   );
 
   const removeDirectory = useCallback(
@@ -383,13 +426,13 @@ export function ManagePluginsDialog({
     if (getDeploymentPolicy()?.plugins?.sideload === false) return;
     try {
       const path = await pickLocalPathWithFallback({ directory: true });
-      if (path) addDirectory(path);
+      if (path) await addDirectory(path, false);
     } catch (error) {
-      setSettingsError(
+      setDirectoryError(
         error instanceof Error ? error.message : t("managePlugins.errorDirectoryPicker"),
       );
     }
-  }, [addDirectory]);
+  }, [addDirectory, t]);
 
   const installFromFile = useCallback(async () => {
     if (getDeploymentPolicy()?.plugins?.sideload === false) return;
@@ -610,6 +653,7 @@ export function ManagePluginsDialog({
                 manifestUrls={desktopSettings.pluginManifestUrls}
                 newDirectory={newDirectory}
                 newManifestUrl={newManifestUrl}
+                directoryError={directoryError}
                 error={settingsError}
                 installing={installing}
                 installError={installError}
@@ -618,12 +662,16 @@ export function ManagePluginsDialog({
                 onInstallFromFile={() => void installFromFile()}
                 onReloadFromFile={(id) => void reloadArchivePlugin(id)}
                 onUninstallFromFile={(id) => void removeWebPlugin(id)}
-                onNewDirectoryChange={setNewDirectory}
+                onNewDirectoryChange={(value) => {
+                  directoryDraftVersionRef.current += 1;
+                  setNewDirectory(value);
+                  setDirectoryError(null);
+                }}
                 onNewManifestUrlChange={(value) => {
                   setNewManifestUrl(value);
                   setSettingsError(null);
                 }}
-                onAddDirectory={() => addDirectory(newDirectory)}
+                onAddDirectory={() => void addDirectory(newDirectory)}
                 onBrowseDirectory={() => void browseDirectory()}
                 onRemoveDirectory={removeDirectory}
                 onAddManifestUrl={addManifestUrl}
@@ -894,6 +942,7 @@ interface SettingsTabProps {
   manifestUrls: string[];
   newDirectory: string;
   newManifestUrl: string;
+  directoryError: string | null;
   error: string | null;
   installing: boolean;
   installError: PolicyErrorState | null;
@@ -917,6 +966,7 @@ function SettingsTab({
   manifestUrls,
   newDirectory,
   newManifestUrl,
+  directoryError,
   error,
   installing,
   installError,
@@ -1081,6 +1131,7 @@ function SettingsTab({
               </Button>
             </div>
           ) : null}
+          {directoryError ? <p className="text-xs text-destructive">{directoryError}</p> : null}
           {directories.length === 0 ? (
             <div className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
               {t("managePlugins.noDirectories")}

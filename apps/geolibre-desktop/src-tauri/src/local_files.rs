@@ -400,12 +400,726 @@ pub(crate) async fn write_local_geojson_file(path: String, contents: String) -> 
     .map_err(|error| format!("Could not save to source file: {error}"))?
 }
 
+/// Maximum combined bytes inspected when verifying a GeoTIFF reference inside
+/// an imported `.qgs`/`.qgz`/`.aprx`/`.mapx` project file.
+const MAX_IMPORT_PROJECT_INSPECT_BYTES: u64 = 32 * 1024 * 1024;
+/// Match `DEFAULT_MAX_ZIP_ENTRIES` in `bounded-unzip.ts` so every `.aprx`/`.qgz`
+/// archive accepted by the TypeScript importer is inspected in full without
+/// silent truncation.
+const MAX_IMPORT_PROJECT_ZIP_ENTRIES: usize = 16_384;
+/// Bounded cache size for extracted import-project datasource candidates so
+/// verifying N GeoTIFFs from one large `.qgs`/`.qgz`/`.aprx` parses it once.
+const MAX_IMPORT_PROJECT_CACHE_ENTRIES: usize = 8;
+
+#[derive(Clone, PartialEq, Eq)]
+struct ImportProjectCacheKey {
+    canonical_project: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+}
+
+type ImportProjectCacheEntry = (ImportProjectCacheKey, Vec<String>);
+
+static IMPORT_PROJECT_CANDIDATE_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<Vec<ImportProjectCacheEntry>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+
+fn is_import_project_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("qgs")
+                || ext.eq_ignore_ascii_case("qgz")
+                || ext.eq_ignore_ascii_case("aprx")
+                || ext.eq_ignore_ascii_case("mapx")
+        })
+}
+
+/// Maximum raw bytes inside a single `<datasource>...</datasource>` tag before
+/// XML entity unescaping so adversarial tags cannot cause excessive work.
+const MAX_DATASOURCE_RAW_BYTES: usize = 16 * 1024;
+/// Maximum byte span of a single XML character/entity reference (`&#x10FFFF;` is 10 bytes).
+const MAX_XML_ENTITY_LEN: usize = 16;
+
+/// Unescape XML character references (named and numeric `&#...;` / `&#x...;`)
+/// in strictly linear time by bounding each semicolon lookup to
+/// [`MAX_XML_ENTITY_LEN`] bytes.
+fn unescape_xml_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        let search_limit = after.floor_char_boundary(after.len().min(MAX_XML_ENTITY_LEN));
+        let Some(semi) = after[..search_limit].find(';') else {
+            out.push('&');
+            rest = after;
+            continue;
+        };
+        let entity = &after[..semi];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                u32::from_str_radix(&entity[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+            }
+            _ if entity.starts_with('#') => {
+                entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+            }
+            _ => None,
+        };
+        if let Some(ch) = decoded {
+            out.push(ch);
+            rest = &after[semi + 1..];
+        } else {
+            out.push('&');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Extract `<datasource>...</datasource>` element bodies from a QGIS `.qgs` XML
+/// document, ignoring comments, titles, abstracts, and other non-datasource text.
+fn extract_qgis_datasource_values(xml: &str) -> Vec<String> {
+    let mut results = Vec::new();
+    let lower = xml.to_ascii_lowercase();
+    let mut cursor = 0usize;
+    // Cache BOTH the next XML comment position and the next `<datasource` tag
+    // position and refresh each only when `cursor` advances past it, so
+    // scanning a `.qgs` with many comments or many `<datasource>` tags stays
+    // strictly O(n) instead of rescanning the remainder on every iteration.
+    let mut next_comment = lower.find("<!--");
+    let mut next_datasource = lower.find("<datasource");
+    while cursor < lower.len() {
+        if next_comment.is_some_and(|pos| pos < cursor) {
+            next_comment = lower[cursor..].find("<!--").map(|rel| cursor + rel);
+        }
+        if next_datasource.is_some_and(|pos| pos < cursor) {
+            next_datasource = lower[cursor..].find("<datasource").map(|rel| cursor + rel);
+        }
+        let Some(tag_start) = next_datasource else {
+            break;
+        };
+        // Skip XML comments so commented-out `<datasource>` tags cannot grant access.
+        if let Some(comment_pos) = next_comment {
+            if comment_pos < tag_start {
+                let comment_start = comment_pos + 4;
+                if let Some(end_rel) = lower[comment_start..].find("-->") {
+                    cursor = comment_start + end_rel + 3;
+                    continue;
+                }
+                break;
+            }
+        }
+        let after_name = tag_start + "<datasource".len();
+        let next_byte = lower.as_bytes().get(after_name).copied();
+        if !matches!(next_byte, Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')) {
+            cursor = after_name;
+            continue;
+        }
+        let Some(gt_rel) = lower[after_name..].find('>') else {
+            break;
+        };
+        let content_start = after_name + gt_rel + 1;
+        // Self-closing `<datasource .../>` carries no path.
+        if xml[after_name..content_start - 1].trim_end().ends_with('/') {
+            cursor = content_start;
+            continue;
+        }
+        let Some(close_rel) = lower[content_start..].find("</datasource>") else {
+            break;
+        };
+        let raw_inner = xml[content_start..content_start + close_rel].trim();
+        if raw_inner.is_empty() || raw_inner.len() > MAX_DATASOURCE_RAW_BYTES {
+            cursor = content_start + close_rel + "</datasource>".len();
+            continue;
+        }
+        let inner = if let Some(cdata) = raw_inner
+            .strip_prefix("<![CDATA[")
+            .and_then(|s| s.strip_suffix("]]>"))
+        {
+            cdata.trim().to_string()
+        } else {
+            unescape_xml_text(raw_inner)
+        };
+        if !inner.is_empty() && inner.len() <= 4096 {
+            // Strip QGIS provider sub-layer options (`path.tif|option=...`).
+            let before_pipe = inner.split('|').next().unwrap_or(&inner).trim();
+            if !before_pipe.is_empty() {
+                results.push(before_pipe.to_string());
+            }
+        }
+        cursor = content_start + close_rel + "</datasource>".len();
+    }
+    results
+}
+
+fn parse_arcgis_workspace_path(connection_string: &str) -> Option<String> {
+    let trimmed = connection_string.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    for part in trimmed.split(';') {
+        let part = part.trim();
+        if let Some((key, value)) = part.split_once('=') {
+            if key.trim().eq_ignore_ascii_case("DATABASE") {
+                let unquoted = value.trim().trim_matches('"');
+                if !unquoted.is_empty() {
+                    return Some(unquoted.to_string());
+                }
+            }
+        }
+    }
+    if !trimmed.contains('=') {
+        return Some(trimmed.trim_matches('"').to_string());
+    }
+    None
+}
+
+fn extract_single_arcgis_data_connection(
+    conn: &serde_json::Map<String, serde_json::Value>,
+    out: &mut Vec<String>,
+) {
+    let workspace = conn
+        .get("workspaceConnectionString")
+        .and_then(serde_json::Value::as_str)
+        .and_then(parse_arcgis_workspace_path);
+    let dataset = conn
+        .get("dataset")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let (Some(ws), Some(ds)) = (workspace.as_deref(), dataset) {
+        let joined = Path::new(ws).join(ds);
+        out.push(joined.to_string_lossy().into_owned());
+    } else if let Some(ds) = dataset {
+        out.push(ds.to_string());
+    }
+    for key in ["path", "url", "uri"] {
+        if let Some(s) = conn.get(key).and_then(serde_json::Value::as_str) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() && trimmed.len() <= 4096 {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+}
+
+/// Extract raster path candidates exclusively from `CIMRasterLayer` direct
+/// `dataConnection` objects in a standalone `.mapx` CIM JSON document.
+fn collect_arcgis_datasource_values(value: &serde_json::Value, out: &mut Vec<String>) {
+    let empty_files = std::collections::HashMap::new();
+    let mut visited = std::collections::HashMap::new();
+    if let Some(map) = unwrap_arcgis_2d_map(value) {
+        collect_reachable_aprx_layer_datasources(map, &empty_files, &mut visited, out, 0);
+        return;
+    }
+    if let Some(layer) = unwrap_arcgis_layer(value) {
+        collect_arcgis_layer_node(layer, &empty_files, &mut visited, out, 0);
+    }
+}
+
+fn candidate_resolves_to_raster(
+    candidate: &str,
+    project_dir: &Path,
+    canonical_raster: &Path,
+) -> bool {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() || trimmed.len() > 4096 {
+        return false;
+    }
+    // Percent-decode ONLY `file://` URLs; plain datasource paths preserve
+    // literal percent sequences (e.g. `layers/a%20b.tif`) verbatim.
+    let resolved_str = if let Some(rest) = trimmed
+        .strip_prefix("file:///")
+        .or_else(|| trimmed.strip_prefix("FILE:///"))
+    {
+        #[cfg(windows)]
+        let raw_path = rest.to_string();
+        #[cfg(not(windows))]
+        let raw_path = format!("/{rest}");
+        crate::http_client::percent_decode_lossy(&raw_path)
+    } else if let Some(rest) = trimmed
+        .strip_prefix("file://")
+        .or_else(|| trimmed.strip_prefix("FILE://"))
+    {
+        crate::http_client::percent_decode_lossy(rest)
+    } else {
+        trimmed.to_string()
+    };
+    let lower = resolved_str.to_ascii_lowercase();
+    if !(lower.ends_with(".tif") || lower.ends_with(".tiff")) {
+        return false;
+    }
+    let candidate_path = if Path::new(&resolved_str).is_absolute() {
+        PathBuf::from(&resolved_str)
+    } else {
+        project_dir.join(&resolved_str)
+    };
+    fs::canonicalize(&candidate_path).is_ok_and(|resolved| resolved == canonical_raster)
+}
+
+/// Strip a single leading UTF-8 BOM (`\u{feff}`) and parse CIM JSON, matching
+/// `arcgis-project-import.ts:parseCimJson`. Non-JSON XML returns `None`.
+fn parse_cim_json_object(text: &str) -> Option<serde_json::Value> {
+    let stripped = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let value = serde_json::from_str::<serde_json::Value>(stripped).ok()?;
+    if value.is_object() {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn normalize_aprx_entry_name(name: &str) -> String {
+    let replaced = name.trim().replace('\\', "/");
+    let stripped = replaced
+        .strip_prefix("./")
+        .or_else(|| replaced.strip_prefix('/'))
+        .unwrap_or(&replaced);
+    // Match `arcgis-project-import.ts:normalizeEntryName` Unicode lowercasing
+    // so names like `Maps/Äpfel.mapx` and `Maps/äpfel.mapx` resolve identically.
+    stripped.to_lowercase()
+}
+
+fn normalize_cim_path(value: &serde_json::Value) -> Option<String> {
+    let raw = value.as_str()?.trim();
+    // Use checked `get(..8)` so a multi-byte UTF-8 character straddling byte 8
+    // (such as `Layers/é.json`) never panics.
+    let without_prefix = raw
+        .get(..8)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("CIMPATH="))
+        .map_or(raw, |_| &raw[8..]);
+    let normalized = normalize_aprx_entry_name(without_prefix);
+    if normalized.is_empty() {
+        None
+    } else {
+        Some(normalized)
+    }
+}
+
+fn unwrap_arcgis_2d_map(value: &serde_json::Value) -> Option<&serde_json::Value> {
+    let map_obj = value.as_object()?;
+    let candidate = if map_obj.get("type").and_then(serde_json::Value::as_str) == Some("CIMMap") {
+        value
+    } else if let Some(def) = map_obj.get("mapDefinition").filter(|v| v.is_object()) {
+        def
+    } else {
+        map_obj.get("map").filter(|v| v.is_object())?
+    };
+    let map_type = candidate
+        .get("mapType")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if map_type.is_empty() || map_type == "map" {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+fn unwrap_arcgis_layer(value: &serde_json::Value) -> Option<&serde_json::Value> {
+    let obj = value.as_object()?;
+    if let Some(first) = obj
+        .get("layerDefinitions")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|defs| defs.iter().find(|v| v.is_object()))
+    {
+        return Some(first);
+    }
+    if obj
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|t| t.contains("Layer"))
+    {
+        return Some(value);
+    }
+    None
+}
+
+/// Match `arcgis-project-import.ts:MAX_GROUP_DEPTH` (64 nested `CIMGroupLayer`
+/// ancestors). Each group increments `group_depth` once; a raster leaf directly
+/// inside 64 nested groups arrives at `group_depth == 64` and is accepted, while
+/// a 65th nested group is skipped.
+const MAX_ARCGIS_GROUP_DEPTH: usize = 64;
+
+/// Mirror `arcgis-project-import.ts:importLayer`: recurse ONLY into
+/// `CIMGroupLayer` children and read ONLY the direct `dataConnection` on
+/// `CIMRasterLayer` leaves (ignoring connections nested under non-raster layers).
+fn collect_arcgis_layer_node(
+    layer: &serde_json::Value,
+    files: &std::collections::HashMap<String, serde_json::Value>,
+    visited_depths: &mut std::collections::HashMap<String, usize>,
+    out: &mut Vec<String>,
+    group_depth: usize,
+) {
+    let Some(obj) = layer.as_object() else {
+        return;
+    };
+    let layer_type = obj
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if layer_type.contains("CIMGroupLayer") {
+        if group_depth >= MAX_ARCGIS_GROUP_DEPTH {
+            return;
+        }
+        collect_reachable_aprx_layer_datasources(
+            layer,
+            files,
+            visited_depths,
+            out,
+            group_depth + 1,
+        );
+        return;
+    }
+    if layer_type.contains("CIMRasterLayer") {
+        if let Some(serde_json::Value::Object(conn)) = obj.get("dataConnection") {
+            extract_single_arcgis_data_connection(conn, out);
+        }
+    }
+}
+
+fn collect_reachable_aprx_layer_datasources(
+    container: &serde_json::Value,
+    files: &std::collections::HashMap<String, serde_json::Value>,
+    visited_depths: &mut std::collections::HashMap<String, usize>,
+    out: &mut Vec<String>,
+    group_depth: usize,
+) {
+    let Some(obj) = container.as_object() else {
+        return;
+    };
+    let inline_defs: Vec<&serde_json::Value> = obj
+        .get("layerDefinitions")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| arr.iter().filter(|v| v.is_object()).collect())
+        .unwrap_or_default();
+    if !inline_defs.is_empty() {
+        for layer in inline_defs {
+            collect_arcgis_layer_node(layer, files, visited_depths, out, group_depth);
+        }
+        return;
+    }
+    if let Some(refs) = obj.get("layers").and_then(serde_json::Value::as_array) {
+        for reference in refs {
+            if reference.is_object() {
+                collect_arcgis_layer_node(reference, files, visited_depths, out, group_depth);
+            } else if let Some(path) = normalize_cim_path(reference) {
+                // Record the shallowest depth processed for each referenced
+                // member: revisit if a shallower reference arrives later, and
+                // skip equal or deeper revisits so cycles terminate.
+                if visited_depths
+                    .get(&path)
+                    .is_some_and(|&prev_depth| prev_depth <= group_depth)
+                {
+                    continue;
+                }
+                visited_depths.insert(path.clone(), group_depth);
+                if let Some(target) = files.get(&path).and_then(unwrap_arcgis_layer) {
+                    collect_arcgis_layer_node(target, files, visited_depths, out, group_depth);
+                }
+            }
+        }
+    }
+}
+
+/// Resolve datasource candidates ONLY from 2D maps and their reachable layer
+/// references inside an `.aprx` archive (mirroring `arcgis-project-import.ts`),
+/// so unreferenced orphan JSON/XML members cannot authorize arbitrary rasters.
+fn collect_aprx_reachable_datasources(
+    files: &std::collections::HashMap<String, serde_json::Value>,
+) -> Vec<String> {
+    let mut maps: Vec<&serde_json::Value> = Vec::new();
+    let mut seen_map_paths = std::collections::HashSet::new();
+    if let Some(project_items) = files
+        .get("gisproject.json")
+        .and_then(|proj| proj.get("projectItems"))
+        .and_then(serde_json::Value::as_array)
+    {
+        for item in project_items {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let item_type = obj
+                .get("itemType")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let cim_type = obj
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if item_type != "map" && !cim_type.contains("cimmapdocument") {
+                continue;
+            }
+            let path = obj
+                .get("catalogPath")
+                .or_else(|| obj.get("uRI"))
+                .or_else(|| obj.get("uri"))
+                .and_then(normalize_cim_path);
+            let Some(path) = path else {
+                continue;
+            };
+            if !seen_map_paths.insert(path.clone()) {
+                continue;
+            }
+            if let Some(map) = files.get(&path).and_then(unwrap_arcgis_2d_map) {
+                maps.push(map);
+            }
+        }
+    }
+    if maps.is_empty() {
+        for value in files.values() {
+            if let Some(map) = unwrap_arcgis_2d_map(value) {
+                maps.push(map);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for map in maps {
+        let mut visited_depths = std::collections::HashMap::new();
+        collect_reachable_aprx_layer_datasources(map, files, &mut visited_depths, &mut out, 0);
+    }
+    out
+}
+
+fn extract_project_file_candidates_uncached(
+    canonical_project: &Path,
+) -> Result<Vec<String>, String> {
+    let ext = canonical_project
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if matches!(ext.as_str(), "qgs" | "mapx") {
+        // Propagate read errors instead of collapsing them to an empty list so
+        // transient read failures are never cached as "no datasource candidates".
+        let bytes = fs_util::read_file_bounded(canonical_project, MAX_IMPORT_PROJECT_INSPECT_BYTES)
+            .map_err(|error| format!("Could not read project file: {error}"))?;
+        let text = String::from_utf8_lossy(&bytes);
+        return Ok(if ext == "qgs" {
+            extract_qgis_datasource_values(&text)
+        } else if let Some(value) = parse_cim_json_object(&text) {
+            let mut vals = Vec::new();
+            collect_arcgis_datasource_values(&value, &mut vals);
+            vals
+        } else {
+            Vec::new()
+        });
+    }
+    if matches!(ext.as_str(), "qgz" | "aprx") {
+        use std::io::Read;
+        let file = fs::File::open(canonical_project)
+            .map_err(|error| format!("Could not open project archive: {error}"))?;
+        let mut archive = match zip::ZipArchive::new(file) {
+            Ok(archive) => archive,
+            Err(zip::result::ZipError::Io(error)) => {
+                return Err(format!("Could not read project archive: {error}"));
+            }
+            Err(_) => return Ok(Vec::new()),
+        };
+        if archive.len() > MAX_IMPORT_PROJECT_ZIP_ENTRIES {
+            return Err(format!(
+                "Project archive exceeds the maximum inspectable entry count ({MAX_IMPORT_PROJECT_ZIP_ENTRIES})."
+            ));
+        }
+        let count = archive.len();
+        if ext == "qgz" {
+            // `.qgz` (QGIS): inspect ONLY the first `.qgs` member (ignoring
+            // extra `.qgs` or auxiliary XML/JSON metadata).
+            for index in 0..count {
+                let entry = match archive.by_index(index) {
+                    Ok(entry) => entry,
+                    Err(zip::result::ZipError::Io(error)) => {
+                        return Err(format!("Could not read project archive entry: {error}"));
+                    }
+                    Err(_) => continue,
+                };
+                if entry.is_dir() {
+                    continue;
+                }
+                let Ok(entry_name) = entry.name() else {
+                    continue;
+                };
+                if !entry_name.to_ascii_lowercase().ends_with(".qgs") {
+                    continue;
+                }
+                let mut buf = Vec::new();
+                entry
+                    .take(MAX_IMPORT_PROJECT_INSPECT_BYTES)
+                    .read_to_end(&mut buf)
+                    .map_err(|error| format!("Could not read .qgs member from archive: {error}"))?;
+                let text = String::from_utf8_lossy(&buf);
+                return Ok(extract_qgis_datasource_values(&text));
+            }
+            return Ok(Vec::new());
+        }
+        let mut remaining = MAX_IMPORT_PROJECT_INSPECT_BYTES;
+        // `.aprx` (ArcGIS Pro): parse importer-supported CIM JSON members
+        // (`gisproject.json`, `.json`, `.mapx`, `.lyrx`, and `.xml` members
+        // containing CIM JSON with optional UTF-8 BOM) into a lookup map, then
+        // authorize ONLY rasters reachable from the imported 2D maps.
+        let mut cim_files = std::collections::HashMap::new();
+        for index in 0..count {
+            if remaining == 0 {
+                return Err(format!(
+                    "Project archive exceeds the maximum inspectable decompressed size ({} MiB).",
+                    MAX_IMPORT_PROJECT_INSPECT_BYTES / (1024 * 1024)
+                ));
+            }
+            let entry = match archive.by_index(index) {
+                Ok(entry) => entry,
+                Err(zip::result::ZipError::Io(error)) => {
+                    return Err(format!("Could not read project archive entry: {error}"));
+                }
+                Err(_) => continue,
+            };
+            if entry.is_dir() {
+                continue;
+            }
+            let Ok(entry_name) = entry.name() else {
+                continue;
+            };
+            let name_lower = normalize_aprx_entry_name(&entry_name);
+            let supported = name_lower == "gisproject.json"
+                || name_lower.ends_with(".json")
+                || name_lower.ends_with(".mapx")
+                || name_lower.ends_with(".lyrx")
+                || name_lower.ends_with(".xml");
+            if !supported {
+                continue;
+            }
+            let mut buf = Vec::new();
+            let read_result = entry.take(remaining).read_to_end(&mut buf);
+            remaining = remaining.saturating_sub(buf.len() as u64);
+            read_result.map_err(|error| {
+                format!("Could not read member \"{name_lower}\" from project archive: {error}")
+            })?;
+            let text = String::from_utf8_lossy(&buf);
+            if let Some(parsed) = parse_cim_json_object(&text) {
+                cim_files.insert(name_lower, parsed);
+            }
+        }
+        return Ok(collect_aprx_reachable_datasources(&cim_files));
+    }
+    Ok(Vec::new())
+}
+
+fn project_file_candidates_cached(canonical_project: &Path) -> Result<Vec<String>, String> {
+    let key = fs::metadata(canonical_project)
+        .ok()
+        .map(|meta| ImportProjectCacheKey {
+            canonical_project: canonical_project.to_path_buf(),
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        });
+    if let Some(cache_key) = key.as_ref() {
+        let guard = IMPORT_PROJECT_CANDIDATE_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, cached)) = guard.iter().find(|(k, _)| k == cache_key) {
+            return Ok(cached.clone());
+        }
+    }
+    // Only cache successful parses (including empty candidate lists); never
+    // cache transient read/I/O failures under `(path, mtime, len)`.
+    let extracted = extract_project_file_candidates_uncached(canonical_project)?;
+    if let Some(cache_key) = key {
+        let mut guard = IMPORT_PROJECT_CANDIDATE_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.retain(|(k, _)| k.canonical_project != cache_key.canonical_project);
+        if guard.len() >= MAX_IMPORT_PROJECT_CACHE_ENTRIES {
+            let _ = guard.remove(0);
+        }
+        guard.push((cache_key, extracted.clone()));
+    }
+    Ok(extracted)
+}
+
+fn project_file_references_raster(
+    canonical_project: &Path,
+    project_dir: &Path,
+    canonical_raster: &Path,
+) -> Result<bool, String> {
+    let candidates = project_file_candidates_cached(canonical_project)?;
+    Ok(candidates
+        .iter()
+        .any(|candidate| candidate_resolves_to_raster(candidate, project_dir, canonical_raster)))
+}
+
+/// Verify that `canonical_raster` is authorized via an imported QGIS or ArcGIS
+/// Pro project file.
+///
+/// Trust model: a project file that the user explicitly opened (so it is
+/// canonicalized and present in `fs_scope`) is treated as a trusted import
+/// manifest for the GeoTIFFs (`.tif`/`.tiff`) it directly references. Direct
+/// sibling GeoTIFFs in the project's parent folder are also accepted, whereas
+/// files in nested subdirectories or external paths (such as `../rasters/dem.tif`,
+/// common in GIS layouts) require an explicit datasource entry in the project's
+/// structured XML `<datasource>` or ArcGIS CIM JSON `CIMRasterLayer`
+/// `dataConnection` fields (never prose/comments), canonicalization, UNC
+/// rejection, and `.tif`/`.tiff` extension validation, and only grant read
+/// access to that single file on the asset protocol.
+fn raster_authorized_by_import_project_checked(
+    canonical_raster: &Path,
+    project_path: &str,
+    is_allowed: impl Fn(&Path) -> bool,
+) -> Result<bool, String> {
+    if !is_safe_absolute_path(project_path) {
+        return Ok(false);
+    }
+    let raw_project = Path::new(project_path);
+    if !is_import_project_path(raw_project) {
+        return Ok(false);
+    }
+    let Ok(canonical_project) = fs::canonicalize(raw_project) else {
+        return Ok(false);
+    };
+    let resolved_project = canonical_project.to_string_lossy().to_ascii_lowercase();
+    if is_unc_resolved_path(&resolved_project)
+        || !canonical_project.is_file()
+        || !is_import_project_path(&canonical_project)
+        || !is_allowed(&canonical_project)
+    {
+        return Ok(false);
+    }
+    let Some(project_dir) = canonical_project.parent() else {
+        return Ok(false);
+    };
+    if canonical_raster.parent() == Some(project_dir) {
+        return Ok(true);
+    }
+    project_file_references_raster(&canonical_project, project_dir, canonical_raster)
+}
+
+#[cfg(test)]
+fn raster_authorized_by_import_project(
+    canonical_raster: &Path,
+    project_path: &str,
+    is_allowed: impl Fn(&Path) -> bool,
+) -> bool {
+    raster_authorized_by_import_project_checked(canonical_raster, project_path, is_allowed)
+        .unwrap_or(false)
+}
+
 /// Add one GeoTIFF to the asset-protocol scope. The filesystem and asset scopes
 /// are separate in Tauri; dialogs and native drops grant the former, but
 /// maplibre-gl-raster fetches through the latter for range reads. A GeoTIFF
-/// referenced by an imported project -- QGIS (`.qgs`/`.qgz`) or ArcGIS Pro
-/// (`.aprx`/`.mapx`) -- is also accepted when that project file itself was
-/// explicitly selected by the user.
+/// referenced by an imported project (QGIS `.qgs`/`.qgz` or ArcGIS Pro
+/// `.aprx`/`.mapx`) is also accepted when that project file itself is in the
+/// authorized filesystem scope and the GeoTIFF either is a direct sibling in
+/// the project's parent directory or is explicitly referenced by the project.
 #[tauri::command]
 pub(crate) fn allow_raster_asset(
     app: tauri::AppHandle,
@@ -418,35 +1132,63 @@ pub(crate) fn allow_raster_asset(
             "Refusing to expose \"{path}\": not an absolute GeoTIFF path"
         ));
     }
-    let selected_import_project = import_project_path.is_some_and(|project_path| {
-        let lower = project_path.to_ascii_lowercase();
-        is_safe_absolute_path(&project_path)
-            && (lower.ends_with(".qgs")
-                || lower.ends_with(".qgz")
-                || lower.ends_with(".aprx")
-                || lower.ends_with(".mapx"))
-            && app.fs_scope().is_allowed(&project_path)
-    });
-    if !app.fs_scope().is_allowed(&path) && !selected_import_project {
-        return Err(format!(
-            "Refusing to expose \"{path}\": neither the file nor its imported project was selected by the user"
-        ));
+    let scope = app.fs_scope();
+    // Zero-I/O check of whether the raw path is already inside an authorized
+    // folder. Arbitrary out-of-scope paths MUST receive one uniform denial
+    // message (no existence oracle); when the raw path IS already under an
+    // authorized folder, distinguish a deleted/missing file from a symlink
+    // whose canonical target escapes the authorized scope.
+    let lexically_authorized = scope_allows_lexical(&scope, Path::new(&path));
+    let denied = || {
+        format!("Refusing to expose \"{path}\": path is not authorized or could not be resolved")
+    };
+    let canonical = match fs::canonicalize(&path) {
+        Ok(resolved) => resolved,
+        Err(error) if lexically_authorized && error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!(
+                "Local raster file could not be found: \"{path}\" (it may have been moved or deleted)."
+            ));
+        }
+        Err(_) => return Err(denied()),
+    };
+    let resolved = canonical.to_str().ok_or_else(denied)?.to_ascii_lowercase();
+    if is_unc_resolved_path(&resolved)
+        || !(resolved.ends_with(".tif") || resolved.ends_with(".tiff"))
+        || !canonical.is_file()
+    {
+        return Err(denied());
     }
-    let canonical = fs::canonicalize(&path)
-        .map_err(|error| format!("Could not authorize local raster: {error}"))?;
-    let resolved = canonical
-        .to_str()
-        .ok_or_else(|| format!("Refusing to expose \"{path}\": resolved path is not valid UTF-8"))?
-        .to_ascii_lowercase();
-    if is_unc_resolved_path(&resolved) {
-        return Err(format!(
-            "Refusing to expose \"{path}\": resolves to a network path"
-        ));
-    }
-    if !(resolved.ends_with(".tif") || resolved.ends_with(".tiff")) || !canonical.is_file() {
-        return Err(format!(
-            "Refusing to expose \"{path}\": resolves to a non-GeoTIFF file"
-        ));
+    let authorized_direct = scope.is_allowed(&canonical);
+    let authorized_by_project = if authorized_direct {
+        false
+    } else if let Some(project_path) = import_project_path.as_deref() {
+        raster_authorized_by_import_project_checked(&canonical, project_path, |p| {
+            scope.is_allowed(p)
+        })?
+    } else {
+        false
+    };
+    if !authorized_direct && !authorized_by_project {
+        // Distinguish a real GeoTIFF whose canonical target IS inside an
+        // authorized folder, has NO active revocation on disk, and is blocked
+        // solely by a live session exclusion (until restart) from a missing
+        // file, an actively revoked path, or an out-of-scope symlink.
+        // Prefix errors with a structured code so JS callers never infer
+        // denial reasons from arbitrary filename text.
+        if scope.is_forbidden(&canonical)
+            && scope_matches_allowed_pattern(&scope, &canonical)
+            && !crate::image_scope::is_path_revoked_in_app(&app, &canonical)
+        {
+            return Err(format!(
+                "[SCOPE_RESTART_REQUIRED] Access to \"{path}\" was restored for future launches, but requires restarting GeoLibre to take effect."
+            ));
+        }
+        if lexically_authorized {
+            return Err(format!(
+                "[SCOPE_DENIED] Refusing to expose \"{path}\": target path is outside the authorized filesystem scope."
+            ));
+        }
+        return Err(denied());
     }
     let allowed_path = PathBuf::from(
         canonical_local_path_string(&canonical)
@@ -490,6 +1232,260 @@ fn hidden_drop_paths(
         // is a different problem than the sandbox hiding the path.
         .filter(|path| is_allowed(path) && matches!(Path::new(path).try_exists(), Ok(false)))
         .collect()
+}
+
+/// Lexically normalize a path string for zero-I/O scope matching according to
+/// the host platform: on Windows converts `\` to `/`, strips verbatim `//?/`,
+/// and lowercases; on Unix preserves literal `\` characters distinct from `/`.
+/// Collapses duplicate `/` and `.` segments.
+fn normalize_lexical_scope_path(path: &str) -> String {
+    #[cfg(windows)]
+    let normalized = {
+        let mut s = path.trim().replace('\\', "/");
+        if let Some(rest) = s.strip_prefix("//?/") {
+            s = rest.to_string();
+        }
+        s
+    };
+    #[cfg(not(windows))]
+    let normalized = path.trim().to_string();
+    let leading_slash = normalized.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for segment in normalized.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        parts.push(segment);
+    }
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut joined = if leading_slash {
+        format!("/{}", parts.join("/"))
+    } else {
+        parts.join("/")
+    };
+    #[cfg(windows)]
+    {
+        joined.make_ascii_lowercase();
+    }
+    joined
+}
+
+/// Unescape Tauri's glob-escaped literal pattern tokens (`[*]`, `[?]`, `[[]`, `[]]`).
+pub(crate) fn unescape_tauri_scope_glob(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '[' {
+            let mut look = chars.clone();
+            if let (Some(inner), Some(']')) = (look.next(), look.next()) {
+                if matches!(inner, '*' | '?' | '[' | ']') {
+                    out.push(inner);
+                    chars.next();
+                    chars.next();
+                    continue;
+                }
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Match a lexically normalized target path against one Tauri `Scope` pattern
+/// string without touching the filesystem. Enforces `require_literal_separator`
+/// (`/*` matches only direct children, `/**` matches nested descendants) and
+/// Unix hidden-dotfile semantics (`require_literal_leading_dot` on Unix).
+fn lexical_scope_pattern_matches(pattern_raw: &str, target_norm: &str) -> bool {
+    let pattern_norm = normalize_lexical_scope_path(pattern_raw);
+    if pattern_norm.is_empty() || target_norm.is_empty() {
+        return false;
+    }
+    if let Some(base) = pattern_norm.strip_suffix("/**") {
+        let base_literal = unescape_tauri_scope_glob(if base.is_empty() { "/" } else { base });
+        let rel = if base_literal == "/" {
+            target_norm.strip_prefix('/')
+        } else {
+            target_norm
+                .strip_prefix(&base_literal)
+                .and_then(|rest| rest.strip_prefix('/'))
+        };
+        let Some(rel) = rel else {
+            return false;
+        };
+        if rel.is_empty() {
+            return false;
+        }
+        #[cfg(unix)]
+        if rel.split('/').any(|seg| seg.starts_with('.')) {
+            return false;
+        }
+        return true;
+    }
+    if let Some(base) = pattern_norm.strip_suffix("/*") {
+        let base_literal = unescape_tauri_scope_glob(if base.is_empty() { "/" } else { base });
+        let rel = if base_literal == "/" {
+            target_norm.strip_prefix('/')
+        } else {
+            target_norm
+                .strip_prefix(&base_literal)
+                .and_then(|rest| rest.strip_prefix('/'))
+        };
+        let Some(rel) = rel else {
+            return false;
+        };
+        if rel.is_empty() || rel.contains('/') {
+            return false;
+        }
+        #[cfg(unix)]
+        if rel.starts_with('.') {
+            return false;
+        }
+        return true;
+    }
+    unescape_tauri_scope_glob(&pattern_norm) == target_norm
+}
+
+fn scope_matches_allowed_pattern(scope: &tauri::fs::Scope, path: &Path) -> bool {
+    let target_norm = normalize_lexical_scope_path(&path.to_string_lossy());
+    if target_norm.is_empty() {
+        return false;
+    }
+    scope
+        .allowed_patterns()
+        .iter()
+        .any(|pat| lexical_scope_pattern_matches(pat.as_str(), &target_norm))
+}
+
+fn scope_allows_lexical(scope: &tauri::fs::Scope, path: &Path) -> bool {
+    let target_norm = normalize_lexical_scope_path(&path.to_string_lossy());
+    if target_norm.is_empty() {
+        return false;
+    }
+    let forbidden = scope.forbidden_patterns();
+    if forbidden
+        .iter()
+        .any(|pat| lexical_scope_pattern_matches(pat.as_str(), &target_norm))
+    {
+        return false;
+    }
+    let allowed = scope.allowed_patterns();
+    allowed
+        .iter()
+        .any(|pat| lexical_scope_pattern_matches(pat.as_str(), &target_norm))
+}
+
+/// Returns `true` when `pattern_raw` is a recursive (`/**`) scope grant whose
+/// root equals or is an ancestor of `dir_norm`.
+pub(crate) fn lexical_scope_pattern_allows_dir_recursively(
+    pattern_raw: &str,
+    dir_norm: &str,
+) -> bool {
+    let pattern_norm = normalize_lexical_scope_path(pattern_raw);
+    let Some(base) = pattern_norm.strip_suffix("/**") else {
+        return false;
+    };
+    let base_literal = unescape_tauri_scope_glob(if base.is_empty() { "/" } else { base });
+    if base_literal == dir_norm {
+        return true;
+    }
+    if base_literal == "/" {
+        return dir_norm.starts_with('/');
+    }
+    dir_norm
+        .strip_prefix(&base_literal)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Returns `true` when `scope` grants recursive (`/**`) access to `dir` and
+/// does not explicitly forbid `dir`. A non-recursive directory picker grant
+/// (`/*` + exact dir) returns `false`.
+#[cfg(not(feature = "mas"))]
+pub(crate) fn scope_allows_directory_recursively(scope: &tauri::fs::Scope, dir: &Path) -> bool {
+    if scope.is_forbidden(dir) {
+        return false;
+    }
+    let dir_norm = normalize_lexical_scope_path(&dir.to_string_lossy());
+    if dir_norm.is_empty() {
+        return false;
+    }
+    scope
+        .allowed_patterns()
+        .iter()
+        .any(|pat| lexical_scope_pattern_allows_dir_recursively(pat.as_str(), &dir_norm))
+}
+
+/// Local archive extensions served via `local_media_protocol` (which accepts
+/// either `fs_scope` or `asset_protocol_scope`).
+fn path_accepts_asset_scope_fallback(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".mbtiles")
+        || lower.ends_with(".pmtiles")
+        || lower.ends_with(".las")
+        || lower.ends_with(".laz")
+        || lower.ends_with(".parquet")
+        || lower.ends_with(".geoparquet")
+}
+
+/// Plain local vector formats that `readLocalFileBytes` reloads via the
+/// scope-free `read_local_file` command fallback (excluding `.parquet` and
+/// `.geoparquet`, which `local-vector://` serves through `local_media_protocol`
+/// with scope checks).
+fn path_reloads_without_fs_scope(path: &str) -> bool {
+    is_allowed_local_vector_path(path) && !path_accepts_asset_scope_fallback(path)
+}
+
+/// Return the subset of `paths` not currently authorized in Tauri's scopes.
+/// GeoTIFFs require `fs_scope` (for `allow_raster_asset`), local-media archives
+/// accept either `fs_scope` or `asset_protocol_scope`, and plain local vector
+/// files handled by `read_local_file` are not flagged as needing folder re-auth.
+fn unauthorized_local_paths(
+    paths: Vec<String>,
+    is_fs_allowed: impl Fn(&Path) -> bool,
+    is_asset_allowed: impl Fn(&Path) -> bool,
+) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut unauthorized = Vec::new();
+    for raw in paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || !seen.insert(trimmed.to_string()) {
+            continue;
+        }
+        if !is_safe_absolute_path(trimmed) {
+            unauthorized.push(trimmed.to_string());
+            continue;
+        }
+        if path_reloads_without_fs_scope(trimmed) {
+            continue;
+        }
+        let path = Path::new(trimmed);
+        let allowed = if path_accepts_asset_scope_fallback(trimmed) {
+            is_fs_allowed(path) || is_asset_allowed(path)
+        } else {
+            is_fs_allowed(path)
+        };
+        if !allowed {
+            unauthorized.push(trimmed.to_string());
+        }
+    }
+    unauthorized
+}
+
+/// Return any local paths referenced by a saved project that are not currently
+/// granted in the persisted Tauri scopes, using lexical pattern matching with
+/// zero filesystem probing so out-of-scope calls never act as a file-existence
+/// oracle.
+#[tauri::command]
+pub(crate) fn check_local_paths_authorized(
+    app: tauri::AppHandle,
+    paths: Vec<String>,
+) -> Vec<String> {
+    let fs_scope = app.fs_scope();
+    let asset_scope = app.asset_protocol_scope();
+    unauthorized_local_paths(
+        paths,
+        |path| scope_allows_lexical(&fs_scope, path),
+        |path| scope_allows_lexical(&asset_scope, path),
+    )
 }
 
 /// Return the dropped paths the Flatpak sandbox cannot read, so the drop
@@ -987,5 +1983,641 @@ mod tests {
             super::geojson_write_lock_key(aliased.to_str().unwrap())
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_project_authorizes_only_sibling_or_referenced_rasters() {
+        use std::io::Write;
+        let root = crate::test_support::ScratchDir::new("raster-import-scope");
+        let project_dir = root.path().join("project");
+        let external_dir = root.path().join("external");
+        let unrelated_dir = root.path().join("unrelated");
+        fs::create_dir_all(project_dir.join("layers")).unwrap();
+        fs::create_dir_all(&external_dir).unwrap();
+        fs::create_dir_all(&unrelated_dir).unwrap();
+
+        let sibling_tif = project_dir.join("sibling.tif");
+        let referenced_sub_tif = project_dir.join("layers").join("referenced_sub.tif");
+        let ampersand_sub_tif = project_dir.join("layers").join("A&B.tif");
+        let unreferenced_sub_tif = project_dir.join("layers").join("unreferenced_sub.tif");
+        let referenced_tif = external_dir.join("referenced.tif");
+        let unrelated_tif = unrelated_dir.join("secret.tif");
+        fs::write(&sibling_tif, b"II*\0").unwrap();
+        fs::write(&referenced_sub_tif, b"II*\0").unwrap();
+        fs::write(&ampersand_sub_tif, b"II*\0").unwrap();
+        fs::write(&unreferenced_sub_tif, b"II*\0").unwrap();
+        fs::write(&referenced_tif, b"II*\0").unwrap();
+        fs::write(&unrelated_tif, b"II*\0").unwrap();
+
+        let qgs = project_dir.join("map.qgs");
+        fs::write(
+            &qgs,
+            "<qgis><abstract>../unrelated/secret.tif</abstract><!-- <datasource>../unrelated/secret.tif</datasource> --><maplayer><datasource>../external/referenced.tif</datasource></maplayer><maplayer><datasource>layers/referenced_sub.tif</datasource></maplayer><maplayer><datasource>layers/A&amp;B.tif</datasource></maplayer></qgis>",
+        )
+        .unwrap();
+
+        let canonical_sibling = fs::canonicalize(&sibling_tif).unwrap();
+        let canonical_ref_sub = fs::canonicalize(&referenced_sub_tif).unwrap();
+        let canonical_amp_sub = fs::canonicalize(&ampersand_sub_tif).unwrap();
+        let canonical_unref_sub = fs::canonicalize(&unreferenced_sub_tif).unwrap();
+        let canonical_ref = fs::canonicalize(&referenced_tif).unwrap();
+        let canonical_unrelated = fs::canonicalize(&unrelated_tif).unwrap();
+        let qgs_str = qgs.to_string_lossy().into_owned();
+
+        // Authorized project grants direct sibling and explicitly referenced rasters
+        // (including XML-escaped filenames such as `A&amp;B.tif`).
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_sibling,
+            &qgs_str,
+            |_| true
+        ));
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_ref_sub,
+            &qgs_str,
+            |_| true
+        ));
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_amp_sub,
+            &qgs_str,
+            |_| true
+        ));
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_ref,
+            &qgs_str,
+            |_| true
+        ));
+        // Unreferenced raster in a nested subfolder is refused (no subtree wildcard).
+        assert!(!super::raster_authorized_by_import_project(
+            &canonical_unref_sub,
+            &qgs_str,
+            |_| true
+        ));
+        // A path mentioned only in <abstract> or XML comments is NOT authorized.
+        assert!(!super::raster_authorized_by_import_project(
+            &canonical_unrelated,
+            &qgs_str,
+            |_| true
+        ));
+        // ArcGIS `.mapx` JSON checks `CIMRasterLayer` `dataConnection` fields only, ignoring prose.
+        let mapx = project_dir.join("scene.mapx");
+        fs::write(
+            &mapx,
+            r#"{"type":"CIMMap","description":"../unrelated/secret.tif","layerDefinitions":[{"type":"CIMRasterLayer","dataConnection":{"workspaceConnectionString":"DATABASE=../external","dataset":"referenced.tif"}}]}"#,
+        )
+        .unwrap();
+        let mapx_str = mapx.to_string_lossy().into_owned();
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_ref,
+            &mapx_str,
+            |_| true
+        ));
+        assert!(!super::raster_authorized_by_import_project(
+            &canonical_unrelated,
+            &mapx_str,
+            |_| true
+        ));
+        // Unauthorized project grants nothing.
+        assert!(!super::raster_authorized_by_import_project(
+            &canonical_sibling,
+            &qgs_str,
+            |_| false
+        ));
+
+        // `.qgz` zip archive inspects ONLY the first `.qgs` member (ignoring
+        // extra `.qgs` members and auxiliary `.xml` metadata).
+        let qgz = project_dir.join("bundle.qgz");
+        {
+            let file = fs::File::create(&qgz).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("project.qgs", options).unwrap();
+            write!(
+                zip,
+                "<qgis><datasource>{}</datasource></qgis>",
+                canonical_ref.display()
+            )
+            .unwrap();
+            zip.start_file("ignored.qgs", options).unwrap();
+            write!(
+                zip,
+                "<qgis><datasource>{}</datasource></qgis>",
+                canonical_unrelated.display()
+            )
+            .unwrap();
+            zip.start_file("meta.xml", options).unwrap();
+            write!(
+                zip,
+                "<meta><datasource>{}</datasource></meta>",
+                canonical_unrelated.display()
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+        let qgz_str = qgz.to_string_lossy().into_owned();
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_ref,
+            &qgz_str,
+            |_| true
+        ));
+        assert!(!super::raster_authorized_by_import_project(
+            &canonical_unrelated,
+            &qgz_str,
+            |_| true
+        ));
+
+        // Plain datasource path with literal `%20` is NOT percent-decoded,
+        // while `file://` URLs are decoded once.
+        let literal_pct_tif = project_dir.join("layers").join("a%20b.tif");
+        fs::write(&literal_pct_tif, b"II*\0").unwrap();
+        let canonical_pct = fs::canonicalize(&literal_pct_tif).unwrap();
+        let pct_qgs = project_dir.join("pct.qgs");
+        fs::write(
+            &pct_qgs,
+            "<qgis><maplayer><datasource>layers/a%20b.tif</datasource></maplayer></qgis>",
+        )
+        .unwrap();
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_pct,
+            &pct_qgs.to_string_lossy(),
+            |_| true
+        ));
+    }
+
+    #[test]
+    fn check_local_paths_authorized_deduplicates_and_enforces_fs_scope_for_rasters() {
+        let paths = vec![
+            "/allowed/fs/tiles.mbtiles".to_string(),
+            "/allowed/asset/archive.pmtiles".to_string(),
+            "/allowed/asset/ortho.tif".to_string(),
+            "/ungranted/vector/roads.geojson".to_string(),
+            "/ungranted/nonexistent/archive.pmtiles".to_string(),
+            "/ungranted/nonexistent/archive.pmtiles".to_string(),
+            "relative/path.geojson".to_string(),
+            "   ".to_string(),
+        ];
+        let missing = super::unauthorized_local_paths(
+            paths,
+            |p| p == std::path::Path::new("/allowed/fs/tiles.mbtiles"),
+            |p| {
+                p == std::path::Path::new("/allowed/asset/archive.pmtiles")
+                    || p == std::path::Path::new("/allowed/asset/ortho.tif")
+            },
+        );
+        // GeoTIFFs require fs_scope (so asset-only `/allowed/asset/ortho.tif` is
+        // still reported unauthorized), `.pmtiles` accepts asset_scope, and
+        // plain vector files (`.geojson`) reload via `read_local_file` without
+        // requiring `fs_scope`.
+        assert_eq!(
+            missing,
+            vec![
+                "/allowed/asset/ortho.tif".to_string(),
+                "/ungranted/nonexistent/archive.pmtiles".to_string(),
+                "relative/path.geojson".to_string(),
+            ]
+        );
+
+        // Lexical matcher respects literal separator (`/*` vs `/**`) without I/O,
+        // and distinguishes non-recursive (`/*`) from recursive (`/**`) dir grants.
+        assert!(super::lexical_scope_pattern_matches(
+            "/data/*",
+            "/data/dem.tif"
+        ));
+        assert!(!super::lexical_scope_pattern_matches(
+            "/data/*",
+            "/data/sub/dem.tif"
+        ));
+        assert!(super::lexical_scope_pattern_matches(
+            "/data/**",
+            "/data/sub/dem.tif"
+        ));
+        assert!(super::lexical_scope_pattern_matches(
+            "/data/[[]v1[]]/**",
+            "/data/[v1]/sub/dem.tif"
+        ));
+        assert!(!super::lexical_scope_pattern_allows_dir_recursively(
+            "/data/*", "/data"
+        ));
+        assert!(super::lexical_scope_pattern_allows_dir_recursively(
+            "/data/**", "/data"
+        ));
+        assert!(super::lexical_scope_pattern_allows_dir_recursively(
+            "/data/**",
+            "/data/plugins"
+        ));
+        #[cfg(unix)]
+        assert!(!super::lexical_scope_pattern_matches(
+            "/data/a/b.tif",
+            r"/data/a\b.tif"
+        ));
+    }
+
+    #[test]
+    fn aprx_xml_member_accepts_cim_json_only_and_qgis_scan_handles_many_comments() {
+        let dir = crate::test_support::ScratchDir::new("aprx-xml-cim-json");
+        let sub = dir.path().join("rasters");
+        std::fs::create_dir_all(&sub).unwrap();
+        let cim_tif = sub.join("cim.tif");
+        let orphan_tif = sub.join("orphan.tif");
+        let raw_xml_tif = sub.join("raw.tif");
+        std::fs::write(&cim_tif, b"II*\0").unwrap();
+        std::fs::write(&orphan_tif, b"II*\0").unwrap();
+        std::fs::write(&raw_xml_tif, b"II*\0").unwrap();
+        let canonical_cim = std::fs::canonicalize(&cim_tif).unwrap();
+        let canonical_orphan = std::fs::canonicalize(&orphan_tif).unwrap();
+        let canonical_raw = std::fs::canonicalize(&raw_xml_tif).unwrap();
+
+        let aprx_path = dir.path().join("project.aprx");
+        {
+            use std::io::Write;
+            let file = std::fs::File::create(&aprx_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            // Project catalog points to 2D map `Map/Main.mapx`, which references
+            // `Map/Layer.xml` (with a leading UTF-8 BOM). `Orphan/Layer.xml` is
+            // valid CIM JSON but NOT referenced by any imported 2D map.
+            zip.start_file("GISProject.json", opts).unwrap();
+            let project_json = serde_json::json!({
+                "projectItems": [
+                    {
+                        "itemType": "Map",
+                        "catalogPath": "CIMPATH=Map/Main.mapx"
+                    }
+                ]
+            })
+            .to_string();
+            zip.write_all(project_json.as_bytes()).unwrap();
+
+            zip.start_file("Map/Main.mapx", opts).unwrap();
+            let map_json = serde_json::json!({
+                "type": "CIMMap",
+                "mapType": "Map",
+                "layers": ["CIMPATH=Map/Layer.xml"]
+            })
+            .to_string();
+            zip.write_all(map_json.as_bytes()).unwrap();
+
+            zip.start_file("Map/Layer.xml", opts).unwrap();
+            let cim_json = format!(
+                "\u{feff}{}",
+                serde_json::json!({
+                    "type": "CIMRasterLayer",
+                    "dataConnection": {
+                        "workspaceConnectionString": format!("DATABASE={}", sub.display()),
+                        "dataset": "cim.tif"
+                    }
+                })
+            );
+            zip.write_all(cim_json.as_bytes()).unwrap();
+
+            zip.start_file("Orphan/Layer.xml", opts).unwrap();
+            let orphan_json = serde_json::json!({
+                "type": "CIMRasterLayer",
+                "dataConnection": {
+                    "workspaceConnectionString": format!("DATABASE={}", sub.display()),
+                    "dataset": "orphan.tif"
+                }
+            })
+            .to_string();
+            zip.write_all(orphan_json.as_bytes()).unwrap();
+
+            zip.start_file("Metadata/info.xml", opts).unwrap();
+            zip.write_all(
+                format!(
+                    "<metadata><datasource>{}</datasource></metadata>",
+                    raw_xml_tif.display()
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+        let canonical_aprx = std::fs::canonicalize(&aprx_path).unwrap();
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_cim,
+            &aprx_path.to_string_lossy(),
+            |p| p == canonical_aprx
+        ));
+        assert!(!super::raster_authorized_by_import_project(
+            &canonical_orphan,
+            &aprx_path.to_string_lossy(),
+            |p| p == canonical_aprx
+        ));
+        assert!(!super::raster_authorized_by_import_project(
+            &canonical_raw,
+            &aprx_path.to_string_lossy(),
+            |p| p == canonical_aprx
+        ));
+
+        // Linear scan across thousands of preceding XML comments before `<datasource>`.
+        let mut xml = String::with_capacity(64 * 1024);
+        for _ in 0..5_000 {
+            xml.push_str("<!-- x -->");
+        }
+        xml.push_str("<datasource>rasters/cim.tif</datasource>");
+        assert_eq!(
+            super::extract_qgis_datasource_values(&xml),
+            vec!["rasters/cim.tif".to_string()]
+        );
+    }
+
+    #[test]
+    fn aprx_unicode_paths_group_traversal_non_raster_exclusion_and_over_256_entries() {
+        let dir = crate::test_support::ScratchDir::new("aprx-unicode-and-groups");
+        let sub = dir.path().join("rasters");
+        std::fs::create_dir_all(&sub).unwrap();
+        let grouped_tif = sub.join("grouped.tif");
+        let feature_nested_tif = sub.join("feature_nested.tif");
+        std::fs::write(&grouped_tif, b"II*\0").unwrap();
+        std::fs::write(&feature_nested_tif, b"II*\0").unwrap();
+        let canonical_grouped = std::fs::canonicalize(&grouped_tif).unwrap();
+        let canonical_feature_nested = std::fs::canonicalize(&feature_nested_tif).unwrap();
+
+        // Must NOT panic when a multi-byte UTF-8 character straddles byte 8.
+        assert_eq!(
+            super::normalize_cim_path(&serde_json::json!("Layers/é.json")),
+            Some("layers/é.json".to_string())
+        );
+
+        let aprx_path = dir.path().join("unicode_many.aprx");
+        {
+            use std::io::Write;
+            let file = std::fs::File::create(&aprx_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+
+            // Place >256 auxiliary members before the map so the archive tests
+            // inspection beyond the old 256-entry cap.
+            for idx in 0..270 {
+                zip.start_file(format!("Aux/item_{idx}.txt"), opts).unwrap();
+                zip.write_all(b"noop").unwrap();
+            }
+
+            zip.start_file("GISProject.json", opts).unwrap();
+            zip.write_all(
+                serde_json::json!({
+                    "projectItems": [
+                        { "itemType": "Map", "catalogPath": "CIMPATH=Maps/äpfel.mapx" }
+                    ]
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+
+            // Differently cased Unicode ZIP member name (`Äpfel` vs `äpfel`),
+            // referencing a CIMGroupLayer + a CIMFeatureLayer with nested dataConnection.
+            zip.start_file("Maps/Äpfel.mapx", opts).unwrap();
+            zip.write_all(
+                serde_json::json!({
+                    "type": "CIMMap",
+                    "mapType": "Map",
+                    "layers": ["Layers/Group.lyrx", "Layers/é.json"]
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+
+            zip.start_file("Layers/Group.lyrx", opts).unwrap();
+            zip.write_all(
+                serde_json::json!({
+                    "type": "CIMGroupLayer",
+                    "layerDefinitions": [
+                        {
+                            "type": "CIMRasterLayer",
+                            "dataConnection": {
+                                "workspaceConnectionString": format!("DATABASE={}", sub.display()),
+                                "dataset": "grouped.tif"
+                            }
+                        }
+                    ]
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+
+            // Non-raster layer carrying a nested dataConnection must NOT authorize a GeoTIFF.
+            zip.start_file("Layers/é.json", opts).unwrap();
+            zip.write_all(
+                serde_json::json!({
+                    "type": "CIMFeatureLayer",
+                    "dataConnection": {
+                        "workspaceConnectionString": format!("DATABASE={}", sub.display()),
+                        "dataset": "feature_nested.tif"
+                    }
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+
+            zip.finish().unwrap();
+        }
+        let canonical_aprx = std::fs::canonicalize(&aprx_path).unwrap();
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_grouped,
+            &aprx_path.to_string_lossy(),
+            |p| p == canonical_aprx
+        ));
+        assert!(!super::raster_authorized_by_import_project(
+            &canonical_feature_nested,
+            &aprx_path.to_string_lossy(),
+            |p| p == canonical_aprx
+        ));
+    }
+
+    #[test]
+    fn aprx_nested_group_depth_boundary_matches_64_group_limit_and_breaks_cycles() {
+        use std::io::Write;
+        let dir = crate::test_support::ScratchDir::new("aprx-nested-group-depth");
+        let sub = dir.path().join("rasters");
+        std::fs::create_dir_all(&sub).unwrap();
+        let at_limit_tif = sub.join("at_64.tif");
+        let over_limit_tif = sub.join("at_65.tif");
+        let shared_shallow_tif = sub.join("shared_shallow.tif");
+        std::fs::write(&at_limit_tif, b"II*\0").unwrap();
+        std::fs::write(&over_limit_tif, b"II*\0").unwrap();
+        std::fs::write(&shared_shallow_tif, b"II*\0").unwrap();
+        let canonical_at_limit = std::fs::canonicalize(&at_limit_tif).unwrap();
+        let canonical_over_limit = std::fs::canonicalize(&over_limit_tif).unwrap();
+        let canonical_shared_shallow = std::fs::canonicalize(&shared_shallow_tif).unwrap();
+
+        let aprx_path = dir.path().join("nested_groups.aprx");
+        {
+            let file = std::fs::File::create(&aprx_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+
+            zip.start_file("GISProject.json", opts).unwrap();
+            zip.write_all(
+                br#"{"projectItems":[{"itemType":"Map","catalogPath":"Maps/Main.mapx"}]}"#,
+            )
+            .unwrap();
+
+            zip.start_file("Maps/Main.mapx", opts).unwrap();
+            zip.write_all(
+                br#"{
+                    "type": "CIMMap",
+                    "mapType": "Map",
+                    "layers": [
+                        "CIMPATH=Layers/group_0.json",
+                        "CIMPATH=Layers/shared_group.json",
+                        "CIMPATH=Layers/cycle_a.json"
+                    ]
+                }"#,
+            )
+            .unwrap();
+
+            // Chain of 65 nested CIMGroupLayer files referencing each other via
+            // `layers` (not inline `layerDefinitions`) so every group enters
+            // `collect_arcgis_layer_node` with `group_depth` incrementing once.
+            // Group 63 (the 64th ancestor, depth 63 -> children at depth 64)
+            // contains `at_64.tif` (allowed), links to `shared_group.json`
+            // (first visited at depth 64 and skipped, then revisited at depth 0
+            // from the map root -> allowed!), and links to group 64 (the 65th
+            // group, depth 64 >= MAX_ARCGIS_GROUP_DEPTH, skipped) which holds
+            // `at_65.tif` (denied).
+            for i in 0..65usize {
+                let mut children = Vec::new();
+                if i < 64 {
+                    children.push(format!("CIMPATH=Layers/group_{}.json", i + 1));
+                }
+                if i == 63 {
+                    children.push("CIMPATH=Layers/leaf_64.json".to_string());
+                    children.push("CIMPATH=Layers/shared_group.json".to_string());
+                }
+                if i == 64 {
+                    children.push("CIMPATH=Layers/leaf_65.json".to_string());
+                }
+                zip.start_file(format!("Layers/group_{i}.json"), opts)
+                    .unwrap();
+                zip.write_all(
+                    serde_json::json!({
+                        "type": "CIMGroupLayer",
+                        "layers": children
+                    })
+                    .to_string()
+                    .as_bytes(),
+                )
+                .unwrap();
+            }
+
+            zip.start_file("Layers/shared_group.json", opts).unwrap();
+            zip.write_all(
+                br#"{"type":"CIMGroupLayer","layers":["CIMPATH=Layers/leaf_shared.json"]}"#,
+            )
+            .unwrap();
+
+            zip.start_file("Layers/leaf_shared.json", opts).unwrap();
+            zip.write_all(
+                serde_json::json!({
+                    "type": "CIMRasterLayer",
+                    "dataConnection": {
+                        "workspaceConnectionString": format!("DATABASE={}", sub.display()),
+                        "dataset": "shared_shallow.tif"
+                    }
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+
+            zip.start_file("Layers/leaf_64.json", opts).unwrap();
+            zip.write_all(
+                serde_json::json!({
+                    "type": "CIMRasterLayer",
+                    "dataConnection": {
+                        "workspaceConnectionString": format!("DATABASE={}", sub.display()),
+                        "dataset": "at_64.tif"
+                    }
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+
+            zip.start_file("Layers/leaf_65.json", opts).unwrap();
+            zip.write_all(
+                serde_json::json!({
+                    "type": "CIMRasterLayer",
+                    "dataConnection": {
+                        "workspaceConnectionString": format!("DATABASE={}", sub.display()),
+                        "dataset": "at_65.tif"
+                    }
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+
+            // Cycle between two groups must terminate without infinite recursion.
+            zip.start_file("Layers/cycle_a.json", opts).unwrap();
+            zip.write_all(br#"{"type":"CIMGroupLayer","layers":["CIMPATH=Layers/cycle_b.json"]}"#)
+                .unwrap();
+            zip.start_file("Layers/cycle_b.json", opts).unwrap();
+            zip.write_all(br#"{"type":"CIMGroupLayer","layers":["CIMPATH=Layers/cycle_a.json"]}"#)
+                .unwrap();
+
+            zip.finish().unwrap();
+        }
+
+        let canonical_aprx = std::fs::canonicalize(&aprx_path).unwrap();
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_at_limit,
+            &aprx_path.to_string_lossy(),
+            |p| p == canonical_aprx
+        ));
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_shared_shallow,
+            &aprx_path.to_string_lossy(),
+            |p| p == canonical_aprx
+        ));
+        assert!(!super::raster_authorized_by_import_project(
+            &canonical_over_limit,
+            &aprx_path.to_string_lossy(),
+            |p| p == canonical_aprx
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transient_qgs_read_failure_is_not_cached_as_empty_candidates() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_support::ScratchDir::new("qgs-transient-read-cache");
+        let sub = dir.path().join("nested");
+        std::fs::create_dir_all(&sub).unwrap();
+        let raster_path = sub.join("dem.tif");
+        std::fs::write(&raster_path, b"II*\0").unwrap();
+        let canonical_raster = std::fs::canonicalize(&raster_path).unwrap();
+
+        let qgs_path = dir.path().join("project.qgs");
+        std::fs::write(
+            &qgs_path,
+            "<qgis><projectlayers><maplayer><datasource>./nested/dem.tif</datasource></maplayer></projectlayers></qgis>",
+        )
+        .unwrap();
+        let canonical_qgs = std::fs::canonicalize(&qgs_path).unwrap();
+
+        // Remove read permissions so metadata succeeds while `read_file_bounded`
+        // fails; `chmod` back restores readability without changing mtime/len.
+        std::fs::set_permissions(&qgs_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let failed = super::raster_authorized_by_import_project_checked(
+            &canonical_raster,
+            &qgs_path.to_string_lossy(),
+            |p| p == canonical_qgs,
+        );
+        std::fs::set_permissions(&qgs_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(
+            failed.is_err(),
+            "unreadable .qgs should propagate read error"
+        );
+        let recovered = super::raster_authorized_by_import_project_checked(
+            &canonical_raster,
+            &qgs_path.to_string_lossy(),
+            |p| p == canonical_qgs,
+        );
+        assert_eq!(recovered, Ok(true));
     }
 }

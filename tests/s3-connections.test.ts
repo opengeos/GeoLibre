@@ -3,11 +3,14 @@ import { afterEach, describe, it } from "node:test";
 import { registerS3UrlSigner } from "../packages/core/src/s3";
 import {
   createS3Connection,
+  isCustomNonAwsS3Endpoint,
   isS3ConnectionComplete,
   matchS3Connection,
   needsDesktopResolution,
   normalizeS3Connections,
   normalizeS3DefaultLocation,
+  normalizeS3EndpointOrigin,
+  optedInAmbientS3EndpointOrigins,
   parseBucketPatterns,
   presignLifetimeSeconds,
   type S3Connection,
@@ -288,6 +291,68 @@ describe("S3 connection secrets", () => {
     const merged = mergeDesktopSettingsSecrets(publicSettings, secrets);
     assert.equal(merged.s3Connections[0].secretAccessKey, "secret");
     assert.equal(merged.s3Connections[0].sessionToken, "token");
+  });
+});
+
+describe("S3 ambient endpoint origin normalization", () => {
+  it("normalizes custom endpoints to canonical origins and deduplicates across paths", () => {
+    assert.equal(
+      normalizeS3EndpointOrigin("https://MinIO.Example.com:443/bucket-a/"),
+      "https://minio.example.com",
+    );
+    assert.equal(
+      normalizeS3EndpointOrigin("http://127.0.0.1:9000/bucket-b"),
+      "http://127.0.0.1:9000",
+    );
+    assert.equal(normalizeS3EndpointOrigin("minio.example.com/sub"), "https://minio.example.com");
+    assert.equal(normalizeS3EndpointOrigin("https://user:pass@minio.example.com"), null);
+    assert.equal(normalizeS3EndpointOrigin(""), null);
+
+    // Standard AWS S3 service endpoints require `s3` or `s3-*` as the FIRST
+    // label before `.amazonaws.com`; bucket-prefixed hosts must be treated as
+    // custom endpoints so ambient credentials are not sent without opt-in.
+    assert.equal(isCustomNonAwsS3Endpoint("https://s3.amazonaws.com"), false);
+    assert.equal(isCustomNonAwsS3Endpoint("https://s3.us-west-2.amazonaws.com"), false);
+    assert.equal(isCustomNonAwsS3Endpoint("https://s3.dualstack.eu-west-1.amazonaws.com"), false);
+    assert.equal(isCustomNonAwsS3Endpoint("https://s3-fips.us-east-1.amazonaws.com"), false);
+    assert.equal(
+      isCustomNonAwsS3Endpoint("https://s3-fips.dualstack.us-gov-west-1.amazonaws.com"),
+      false,
+    );
+    assert.equal(isCustomNonAwsS3Endpoint("https://s3-us-west-2.amazonaws.com"), false);
+    assert.equal(isCustomNonAwsS3Endpoint("https://s3.cn-north-1.amazonaws.com.cn"), false);
+    assert.equal(isCustomNonAwsS3Endpoint("https://attacker-bucket.s3.amazonaws.com"), true);
+    assert.equal(
+      isCustomNonAwsS3Endpoint("https://attacker-bucket.s3.us-east-1.amazonaws.com"),
+      true,
+    );
+    assert.equal(isCustomNonAwsS3Endpoint("https://s3-owned.s3.us-east-1.amazonaws.com"), true);
+    assert.equal(isCustomNonAwsS3Endpoint("https://s3-owned.amazonaws.com"), true);
+    assert.equal(isCustomNonAwsS3Endpoint("https://minio.example.com"), true);
+
+    const origins = optedInAmbientS3EndpointOrigins([
+      connection("a", {
+        source: "profile",
+        endpoint: "https://minio.example.com/bucket-a",
+        allowAmbientCustomEndpoint: true,
+      }),
+      connection("b", {
+        source: "environment",
+        endpoint: "https://MINIO.EXAMPLE.COM:443/bucket-b",
+        allowAmbientCustomEndpoint: true,
+      }),
+      connection("c", {
+        source: "keys",
+        endpoint: "https://keys-only.example.com",
+        allowAmbientCustomEndpoint: true,
+      }),
+      connection("d", {
+        source: "profile",
+        endpoint: "https://s3.us-west-2.amazonaws.com",
+        allowAmbientCustomEndpoint: true,
+      }),
+    ]);
+    assert.deepEqual([...origins], ["https://minio.example.com"]);
   });
 });
 

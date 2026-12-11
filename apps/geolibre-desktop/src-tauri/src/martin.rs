@@ -203,9 +203,17 @@ fn start_martin_server_blocking(
     default_srid: Option<String>,
     start_gen: u64,
 ) -> Result<MartinServerInfo, String> {
-    if connection_string.trim().is_empty() {
+    let trimmed_connection = connection_string.trim();
+    if trimmed_connection.is_empty() {
         return Err("Enter a PostgreSQL connection string.".to_string());
     }
+    // Validate SRID and PostgreSQL target once up front so invalid inputs fail
+    // immediately without downloading Martin or retrying across startup attempts.
+    let validated_srid = validate_martin_default_srid(default_srid.as_deref())?;
+    crate::postgis_tiles::validate_postgres_connection_string(
+        trimmed_connection,
+        crate::postgis_tiles::allow_postgres_unix_socket(),
+    )?;
 
     let state = app.state::<MartinServerState>();
     if state.generation.load(std::sync::atomic::Ordering::SeqCst) != start_gen {
@@ -237,11 +245,7 @@ fn start_martin_server_blocking(
         if state.generation.load(std::sync::atomic::Ordering::SeqCst) != start_gen {
             return Err("Martin server startup was cancelled.".to_string());
         }
-        match spawn_martin_server(
-            &binary.path,
-            connection_string.trim(),
-            default_srid.as_deref(),
-        ) {
+        match spawn_martin_server(&binary.path, trimmed_connection, validated_srid) {
             Ok(info) => {
                 let mut process = state
                     .process
@@ -423,10 +427,11 @@ fn martin_executable_name_for_asset(asset_name: &str) -> &'static str {
 #[cfg(not(feature = "mas"))]
 fn download_martin_asset(asset_name: &str) -> Result<Vec<u8>, String> {
     let url = format!("{MARTIN_RELEASE_BASE_URL}/{MARTIN_VERSION}/{asset_name}");
-    let response = reqwest::blocking::Client::builder()
+    let builder = reqwest::blocking::Client::builder()
         .user_agent(crate::http_client::DEFAULT_USER_AGENT)
         .connect_timeout(Duration::from_secs(MARTIN_CONNECT_TIMEOUT_SECS))
-        .timeout(Duration::from_secs(MARTIN_DOWNLOAD_TIMEOUT_SECS))
+        .timeout(Duration::from_secs(MARTIN_DOWNLOAD_TIMEOUT_SECS));
+    let response = crate::http_client::apply_extra_ca_blocking(builder)?
         .build()
         .map_err(|error| format!("Could not create HTTP client: {error}"))?
         .get(&url)
@@ -671,10 +676,27 @@ struct SpawnedMartinServer {
 }
 
 #[cfg(not(feature = "mas"))]
+fn validate_martin_default_srid(default_srid: Option<&str>) -> Result<Option<u32>, String> {
+    let Some(trimmed) = default_srid
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    let srid = trimmed
+        .parse::<u32>()
+        .map_err(|_| format!("Invalid default SRID \"{trimmed}\": expected a positive integer."))?;
+    if srid == 0 {
+        return Err("Invalid default SRID \"0\": expected a positive integer.".to_string());
+    }
+    Ok(Some(srid))
+}
+
+#[cfg(not(feature = "mas"))]
 fn spawn_martin_server(
     binary_path: &str,
     connection_string: &str,
-    default_srid: Option<&str>,
+    validated_srid: Option<u32>,
 ) -> Result<SpawnedMartinServer, String> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|error| format!("Could not reserve a local Martin port: {error}"))?;
@@ -693,11 +715,8 @@ fn spawn_martin_server(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    if let Some(default_srid) = default_srid
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        command.env("DEFAULT_SRID", default_srid);
+    if let Some(srid) = validated_srid {
+        command.env("DEFAULT_SRID", srid.to_string());
     }
 
     // Martin is a console program too, and it runs for as long as the PostGIS
@@ -1064,5 +1083,18 @@ mod tests {
 
         let mut empty: Option<MartinProcess> = None;
         assert!(!martin_slot_is_busy(&mut empty));
+    }
+
+    #[test]
+    fn validates_martin_default_srid() {
+        assert_eq!(super::validate_martin_default_srid(None), Ok(None));
+        assert_eq!(super::validate_martin_default_srid(Some("  ")), Ok(None));
+        assert_eq!(
+            super::validate_martin_default_srid(Some("4326")),
+            Ok(Some(4326))
+        );
+        assert!(super::validate_martin_default_srid(Some("0")).is_err());
+        assert!(super::validate_martin_default_srid(Some("-1")).is_err());
+        assert!(super::validate_martin_default_srid(Some("EPSG:4326")).is_err());
     }
 }

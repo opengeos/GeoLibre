@@ -186,19 +186,34 @@ async function invokeNativeHttp<T>(
 }
 
 /**
+ * Normalizes a native binary IPC response (`ArrayBuffer`, `Uint8Array`, or
+ * legacy `number[]`) into a `Uint8Array` without unnecessary copies.
+ */
+export function normalizeNativeBytes(raw: ArrayBuffer | Uint8Array | number[]): Uint8Array {
+  if (raw instanceof Uint8Array) return raw;
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+  return Uint8Array.from(raw);
+}
+
+/**
  * Fetches a URL's bytes through the native `fetch_url_bytes` command (not
  * subject to browser CORS), recording the request in the diagnostics log.
  *
  * @param url - The absolute HTTP(S) URL to fetch.
  * @param options - Optional context label for the diagnostics record, and an
  *   optional request budget for callers downloading more than a tile.
- * @returns The response body bytes (Tauri may hand back a plain number array).
+ * @returns The response body bytes normalized to a `Uint8Array`.
  */
-export function fetchUrlBytes(
+export async function fetchUrlBytes(
   url: string,
   options?: FetchUrlBytesOptions,
-): Promise<number[] | Uint8Array> {
-  return invokeNativeHttp<number[] | Uint8Array>("fetch_url_bytes", url, options);
+): Promise<Uint8Array> {
+  const raw = await invokeNativeHttp<ArrayBuffer | Uint8Array | number[]>(
+    "fetch_url_bytes",
+    url,
+    options,
+  );
+  return normalizeNativeBytes(raw);
 }
 
 /** A native response that keeps the status and body of a non-2xx answer. */

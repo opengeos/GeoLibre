@@ -85,7 +85,15 @@ import {
 } from "../../lib/ui-profile";
 import type { RuntimeEnv } from "../../lib/assistant/provider";
 import { loadOsEnvVars, readOsEnv } from "../../lib/assistant/os-env";
-import { normalizeS3DefaultLocation } from "../../lib/s3-connections";
+import {
+  normalizeS3DefaultLocation,
+  optedInAmbientS3EndpointOrigins,
+} from "../../lib/s3-connections";
+import { clearS3SignerCaches } from "../../lib/s3-signer";
+import {
+  listS3AmbientCustomEndpoints,
+  setS3AmbientCustomEndpointAllowed,
+} from "../../lib/tauri-s3-media";
 import {
   credentialStorageLocation,
   hasPendingCredential,
@@ -235,6 +243,21 @@ const SECTION_GATE: Partial<Record<SettingsSection, string>> = {
   environment: "settings.environment",
   cloudStorage: "settings.cloudStorage",
 };
+
+// Serialize ambient S3 custom-endpoint allowlist reconciliation across save
+// sessions so closing and reopening Settings while an allowlist IPC is in
+// flight never lets a stale session interleave mutations or roll back a newer
+// session's grants.
+let ambientEndpointReconcileTail: Promise<void> = Promise.resolve();
+
+function enqueueAmbientEndpointReconcile<T>(op: () => Promise<T>): Promise<T> {
+  const run = ambientEndpointReconcileTail.then(op, op);
+  ambientEndpointReconcileTail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
 
 export function SettingsDialog({
   buttonClassName,
@@ -575,7 +598,21 @@ export function SettingsDialog({
     updateSavedUiProfile({ enabled: true, level: null });
   };
 
-  const saveSettings = () => {
+  const [savingSettings, setSavingSettings] = useState(false);
+  const saveSessionRef = useRef(0);
+
+  // Invalidate any in-flight async save whenever the dialog opens/closes so a
+  // slow allowlist IPC from a cancelled dialog or prior project can never
+  // overwrite the next project's preferences.
+  useEffect(() => {
+    saveSessionRef.current += 1;
+    setSavingSettings(false);
+  }, [open]);
+
+  const saveSettings = async () => {
+    if (savingSettings) return;
+    const sessionToken = ++saveSessionRef.current;
+    const initialProjectGeneration = useAppStore.getState().projectGeneration;
     const normalized = normalizePreferences(draftPreferences);
     const validationError = validateEnvironmentVariables(normalized.environmentVariables);
     if (validationError) {
@@ -586,6 +623,125 @@ export function SettingsDialog({
       );
       setSection("environment");
       return;
+    }
+
+    if (isTauri()) {
+      const savedConnections = useDesktopSettingsStore.getState().desktopSettings.s3Connections;
+      const previousOrigins = optedInAmbientS3EndpointOrigins(savedConnections);
+      const nextOrigins = optedInAmbientS3EndpointOrigins(draftDesktopSettings.s3Connections);
+      const isStaleSession = () =>
+        saveSessionRef.current !== sessionToken ||
+        useAppStore.getState().projectGeneration !== initialProjectGeneration;
+      setSavingSettings(true);
+      setError(null);
+      let abortedByStaleSession = false;
+      try {
+        abortedByStaleSession = await enqueueAmbientEndpointReconcile(async () => {
+          if (isStaleSession()) return true;
+          const addedOrigins: string[] = [];
+          const revokedOrigins: string[] = [];
+          let attemptedRevoke = false;
+          const rollbackMutations = async (): Promise<string[]> => {
+            const failedRollback: string[] = [];
+            for (const origin of addedOrigins) {
+              attemptedRevoke = true;
+              try {
+                await setS3AmbientCustomEndpointAllowed(origin, false);
+              } catch {
+                failedRollback.push(origin);
+              }
+            }
+            for (const origin of revokedOrigins) {
+              try {
+                await setS3AmbientCustomEndpointAllowed(origin, true);
+              } catch {
+                failedRollback.push(origin);
+              }
+            }
+            if (attemptedRevoke || revokedOrigins.length > 0) {
+              // Any attempted revocation (even one whose persistence write
+              // failed) may have evicted native `geolibre-s3://` handles in
+              // Rust; drop stale cached handles in the signer so the next read
+              // registers a fresh handle instead of hitting 403.
+              clearS3SignerCaches();
+            }
+            return failedRollback;
+          };
+          const rollbackForStaleSession = async (): Promise<true> => {
+            const failedRollback = await rollbackMutations();
+            if (failedRollback.length > 0) {
+              notify.warning(
+                t("settings.cloudStorage.ambientRollbackFailedNotice", {
+                  origins: failedRollback.join(", "),
+                }),
+                {
+                  durationMs: null,
+                  pinned: true,
+                  dedupeKey: "s3-ambient-rollback-failed",
+                },
+              );
+            }
+            return true;
+          };
+          try {
+            const currentlyAllowed = new Set(await listS3AmbientCustomEndpoints());
+            if (isStaleSession()) return true;
+            const toAdd = [...nextOrigins].filter((origin) => !currentlyAllowed.has(origin));
+            const toRevoke = [...new Set([...previousOrigins, ...currentlyAllowed])].filter(
+              (origin) => !nextOrigins.has(origin),
+            );
+            for (const origin of toAdd) {
+              if (isStaleSession()) {
+                return await rollbackForStaleSession();
+              }
+              await setS3AmbientCustomEndpointAllowed(origin, true);
+              addedOrigins.push(origin);
+            }
+            if (isStaleSession()) {
+              return await rollbackForStaleSession();
+            }
+            for (const origin of toRevoke) {
+              if (isStaleSession()) {
+                return await rollbackForStaleSession();
+              }
+              if (!currentlyAllowed.has(origin)) continue;
+              attemptedRevoke = true;
+              await setS3AmbientCustomEndpointAllowed(origin, false);
+              revokedOrigins.push(origin);
+            }
+            if (isStaleSession()) {
+              return await rollbackForStaleSession();
+            }
+            return false;
+          } catch (err) {
+            const failedRollback = await rollbackMutations();
+            if (failedRollback.length > 0) {
+              const baseMessage = err instanceof Error ? err.message : String(err);
+              throw new Error(
+                t("settings.cloudStorage.ambientRollbackFailed", {
+                  message: baseMessage,
+                  origins: failedRollback.join(", "),
+                }),
+              );
+            }
+            throw err;
+          }
+        });
+      } catch (err) {
+        if (saveSessionRef.current === sessionToken) {
+          setError(err instanceof Error ? err.message : String(err));
+          setSection("cloudStorage");
+          setSavingSettings(false);
+        }
+        return;
+      }
+      if (abortedByStaleSession || isStaleSession()) {
+        if (saveSessionRef.current === sessionToken) {
+          setSavingSettings(false);
+        }
+        return;
+      }
+      setSavingSettings(false);
     }
 
     let preferencesToCommit = normalized;
@@ -1247,7 +1403,7 @@ export function SettingsDialog({
               <Button type="button" variant="outline" onClick={() => setOpen(false)}>
                 {t("common.cancel")}
               </Button>
-              <Button type="button" onClick={saveSettings}>
+              <Button type="button" disabled={savingSettings} onClick={() => void saveSettings()}>
                 {t("settings.saveButton")}
               </Button>
             </div>

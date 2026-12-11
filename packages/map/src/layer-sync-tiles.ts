@@ -15,6 +15,8 @@ import {
   stringSource,
   ensureLayer,
   removeIfExists,
+  consumeSourceReloadRevision,
+  resetSourceReloadRevision,
 } from "./layer-sync-common";
 
 export function syncRasterTileLayer(
@@ -40,6 +42,7 @@ export function syncRasterTileLayer(
     return;
   }
   if (!map.getSource(src)) {
+    resetSourceReloadRevision(map, layer);
     const bounds = boundsSource(layer.source.bounds);
     const minzoom = numberSource(layer.source.minzoom);
     const maxzoom = numberSource(layer.source.maxzoom);
@@ -71,6 +74,12 @@ export function syncRasterTileLayer(
       current.length === addressed.tiles.length &&
       current.every((tile, index) => tile === addressed.tiles[index]);
     if (source?.setTiles && !same) source.setTiles(addressed.tiles);
+  } else if (consumeSourceReloadRevision(map, layer)) {
+    const source = map.getSource(src) as { setTiles?: (tiles: string[]) => void } | undefined;
+    if (source?.setTiles && addressed.tiles.length > 0) {
+      source.setTiles(addressed.tiles);
+      map.triggerRepaint();
+    }
   }
   ensureLayer(
     map,
@@ -260,6 +269,7 @@ export function syncVectorTileLayer(
   if (!url && !(tiles && tiles.length > 0)) return;
   const existingSource = map.getSource(src) as VectorSourceLike | undefined;
   if (!existingSource) {
+    resetSourceReloadRevision(map, layer);
     if (url) {
       map.addSource(src, { type: "vector", url });
     } else {
@@ -273,6 +283,14 @@ export function syncVectorTileLayer(
           ? { bounds: bounds as [number, number, number, number] }
           : {}),
       });
+    }
+  } else if (consumeSourceReloadRevision(map, layer)) {
+    if (url && typeof existingSource.setUrl === "function") {
+      existingSource.setUrl(url);
+      map.triggerRepaint();
+    } else if (tiles && tiles.length > 0 && typeof existingSource.setTiles === "function") {
+      existingSource.setTiles(tiles);
+      map.triggerRepaint();
     }
   } else {
     // The source already exists, so a changed endpoint has to be pushed into it:
@@ -407,7 +425,11 @@ function syncMbtilesVectorLayer(
   const tiles = (layer.source.tiles as string[] | undefined) ?? [];
   if (tiles.length === 0) return;
 
-  if (!map.getSource(src)) {
+  const existingMbtilesSource = map.getSource(src) as
+    | { setTiles?: (tiles: string[]) => void }
+    | undefined;
+  if (!existingMbtilesSource) {
+    resetSourceReloadRevision(map, layer);
     map.addSource(src, {
       type: "vector",
       tiles,
@@ -415,6 +437,12 @@ function syncMbtilesVectorLayer(
       maxzoom: layer.source.maxzoom as number | undefined,
       minzoom: layer.source.minzoom as number | undefined,
     });
+  } else if (
+    consumeSourceReloadRevision(map, layer) &&
+    typeof existingMbtilesSource.setTiles === "function"
+  ) {
+    existingMbtilesSource.setTiles(tiles);
+    map.triggerRepaint();
   }
 
   const visibility = layer.visible ? "visible" : "none";

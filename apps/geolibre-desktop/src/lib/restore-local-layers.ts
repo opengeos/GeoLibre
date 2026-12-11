@@ -51,6 +51,34 @@ function needsLocalFileReload(layer: GeoLibreLayer): boolean {
   );
 }
 
+export interface RestoreLocalFileLayersOptions {
+  /** Local paths awaiting user folder re-authorization; leave those layers intact in the store. */
+  skipPaths?: ReadonlySet<string>;
+  /** When set, restore only layers whose `sourcePath` is in this set (e.g. newly authorized paths). */
+  onlyPaths?: ReadonlySet<string>;
+}
+
+/**
+ * Return the subset of `layers` that still need their features reloaded from
+ * disk, honoring optional `skipPaths` and `onlyPaths` filters. Because
+ * `needsLocalFileReload` requires `!layer.geojson`, already-restored layers are
+ * naturally excluded on repeat calls.
+ */
+export function selectLocalFileLayersToReload(
+  layers: readonly GeoLibreLayer[],
+  options?: RestoreLocalFileLayersOptions,
+): GeoLibreLayer[] {
+  const skipPaths = options?.skipPaths;
+  const onlyPaths = options?.onlyPaths;
+  return layers.filter((layer) => {
+    if (!needsLocalFileReload(layer)) return false;
+    const path = layer.sourcePath as string;
+    if (skipPaths?.has(path)) return false;
+    if (onlyPaths && !onlyPaths.has(path)) return false;
+    return true;
+  });
+}
+
 /**
  * Re-reads desktop local-file GeoJSON layers (drag-dropped or Add Data imports)
  * from their absolute `sourcePath` when a project is reopened, repopulating the
@@ -58,9 +86,11 @@ function needsLocalFileReload(layer: GeoLibreLayer): boolean {
  * whose file can no longer be read (moved or deleted) is removed with a console
  * notice. A no-op off the desktop host (the web cannot read a filesystem path).
  */
-export async function restoreLocalFileLayers(): Promise<void> {
+export async function restoreLocalFileLayers(
+  options?: RestoreLocalFileLayersOptions,
+): Promise<void> {
   if (!isTauri()) return;
-  const pending = useAppStore.getState().layers.filter(needsLocalFileReload);
+  const pending = selectLocalFileLayersToReload(useAppStore.getState().layers, options);
   if (pending.length === 0) return;
 
   // Group by path so a multi-layer file (or repeated path) is read only once.

@@ -21,6 +21,96 @@ export const RASTER_SOURCE_KIND = "maplibre-gl-raster";
 // `metadata.localFilePath` so it survives into the project file (issue #1463).
 const localRasterPaths = new Map<string, string>();
 
+// Store layer IDs of unauthorized local rasters intentionally deferred until
+// the user grants folder access via the desktop re-authorization prompt. Both
+// event-driven and final control-to-store sync preserve these records instead
+// of pruning them because they are not yet mounted in the raster control.
+const deferredRasterLayerIds = new Set<string>();
+let deferredRasterProjectGeneration: number | null = null;
+// Token-owned sets of store layer IDs whose full-restore resolution/mounting is
+// currently in flight. Each restore owns its own unique Symbol token so a stale
+// restore's release can never decrement or clear protection held by a newer
+// restore for the same layer ID.
+const pendingRestoreTokens = new Map<symbol, Set<string>>();
+
+function syncDeferredRasterGeneration(generation = useAppStore.getState().projectGeneration): void {
+  if (deferredRasterProjectGeneration !== null && deferredRasterProjectGeneration !== generation) {
+    deferredRasterLayerIds.clear();
+    pendingRestoreTokens.clear();
+  }
+  deferredRasterProjectGeneration = generation;
+}
+
+function isRasterLayerRestorePending(id: string): boolean {
+  for (const ids of pendingRestoreTokens.values()) {
+    if (ids.has(id)) return true;
+  }
+  return false;
+}
+
+/** Mark raster store layer IDs as awaiting desktop folder re-authorization. */
+export function markRasterLayersDeferred(ids: Iterable<string>): void {
+  syncDeferredRasterGeneration();
+  for (const id of ids) deferredRasterLayerIds.add(id);
+}
+
+/** Whether a raster store layer ID is currently deferred for the active project. */
+export function isRasterLayerDeferred(id: string): boolean {
+  syncDeferredRasterGeneration();
+  return deferredRasterLayerIds.has(id);
+}
+
+/** Clear one deferred raster layer ID once restored or explicitly removed. */
+export function clearDeferredRasterLayerId(id: string): void {
+  deferredRasterLayerIds.delete(id);
+}
+
+/** Clear all deferred and in-flight restore raster layer IDs (project reset / panel close). */
+export function clearAllDeferredRasterLayerIds(): void {
+  deferredRasterLayerIds.clear();
+  pendingRestoreTokens.clear();
+  deferredRasterProjectGeneration = null;
+}
+
+/**
+ * Protect store layer IDs whose full-restore resolution/mounting is currently
+ * in flight, returning an ownership token that only releases this restore's
+ * own mark.
+ */
+export function markRasterLayersRestorePending(ids: Iterable<string>): symbol {
+  syncDeferredRasterGeneration();
+  const token = Symbol("raster-restore-pending");
+  const set = new Set(ids);
+  if (set.size > 0) {
+    pendingRestoreTokens.set(token, set);
+  }
+  return token;
+}
+
+/** Release in-flight restore protection owned by `token`. */
+export function unmarkRasterLayersRestorePending(token: symbol): void {
+  pendingRestoreTokens.delete(token);
+}
+
+/**
+ * Whether an error from a desktop local raster reader indicates a confirmed
+ * Tauri filesystem-scope denial (such as a symlink target escaping an
+ * authorized folder) rather than a missing/deleted file or generic denial.
+ */
+export function isLocalScopeDeniedError(error: unknown): boolean {
+  if (error && typeof error === "object" && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    if (code === "SCOPE_DENIED" || code === "SCOPE_RESTART_REQUIRED") {
+      return true;
+    }
+  }
+  const message = (error instanceof Error ? error.message : String(error ?? "")).trim();
+  if (/^\[(SCOPE_DENIED|SCOPE_RESTART_REQUIRED)\]/.test(message)) {
+    return true;
+  }
+  return /outside the authorized filesystem scope|explicitly forbidden/i.test(message);
+}
+
 /**
  * Record (or, with `undefined`, forget) the absolute path a File-backed raster
  * was read from, so a saved project can reload it. Callers that only have a
@@ -353,9 +443,22 @@ export function syncRasterLayersToStoreWithOptions(
 
   syncingLayersToStore = true;
   try {
+    syncDeferredRasterGeneration();
+    // Drop any deferred ID whose store layer was explicitly removed by the user.
+    const currentStoreIds = new Set(useAppStore.getState().layers.map((layer) => layer.id));
+    for (const id of [...deferredRasterLayerIds]) {
+      if (!currentStoreIds.has(id) || infoIds.has(id)) {
+        deferredRasterLayerIds.delete(id);
+      }
+    }
+
     for (const storeLayer of useAppStore.getState().layers) {
       if (!isRasterControlStoreLayer(storeLayer)) continue;
-      if (!infoIds.has(storeLayer.id)) {
+      if (
+        !infoIds.has(storeLayer.id) &&
+        !deferredRasterLayerIds.has(storeLayer.id) &&
+        !isRasterLayerRestorePending(storeLayer.id)
+      ) {
         useAppStore.getState().removeLayer(storeLayer.id);
       }
     }

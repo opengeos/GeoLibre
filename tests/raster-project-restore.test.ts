@@ -53,8 +53,9 @@ class TestLayerManager {
   engine: RenderEngine = "cog-tiler-wasm";
   engineChanges: RenderEngine[] = [];
   layers: RasterLayerInfo[] = [];
-  // warmTauriWasmEngine need not wait for a GPU in this test.
-  _device = {};
+  // warmTauriWasmEngine need not wait for a GPU in most tests; clearing this
+  // pauses ensureRasterControl inside warmTauriWasmEngine until restored.
+  _device: Record<string, unknown> | undefined = {};
   private handlers = new Map<string, ((event: ManagerEvent) => void)[]>();
 
   on(type: string, handler: (event: ManagerEvent) => void): void {
@@ -296,4 +297,66 @@ it("still syncs populated rasterchange and removes the last raster after restore
   assert.equal(useAppStore.getState().layers[0]?.opacity, 0.4);
   harness.control?.removeRaster(layer.id);
   assert.deepEqual(useAppStore.getState().layers, []);
+});
+
+it("protects unmounted rasters from a concurrent targeted restore during initial control setup", async () => {
+  const harness = desktopApp();
+  const pathA = "C:\\projects\\COG\\a.tif";
+  const pathB = "C:\\projects\\COG\\b.tif";
+  const layerA: GeoLibreLayer = {
+    ...savedLocalRaster(),
+    id: "saved-raster-a",
+    name: "a.tif",
+    metadata: { ...savedLocalRaster().metadata, localFilePath: pathA },
+  };
+  const layerB: GeoLibreLayer = {
+    ...savedLocalRaster(),
+    id: "saved-raster-b",
+    name: "b.tif",
+    metadata: { ...savedLocalRaster().metadata, localFilePath: pathB },
+  };
+  useAppStore.setState({ layers: [layerA, layerB] });
+
+  // Pause `ensureRasterControl` inside `warmTauriWasmEngine` (after
+  // `rasterControlMounted = true`) so the targeted `onlyPaths` restore runs
+  // and completes its zero-delay sync BEFORE the full restore returns from
+  // control initialization.
+  harness.manager._device = undefined;
+  let bReads = 0;
+  setLocalRasterFileReader((path) => {
+    if (path === pathA) return Promise.resolve("http://asset.localhost/a.tif");
+    if (path === pathB) {
+      bReads += 1;
+      return Promise.resolve("http://asset.localhost/b.tif");
+    }
+    return Promise.reject(new Error(`unexpected path: ${path}`));
+  });
+
+  // Start the full restore (which pauses inside `ensureRasterControl`), wait
+  // for `rasterControlMounted` to become true, then launch a targeted
+  // `onlyPaths` restore for A while control setup is still paused.
+  restoreRasterLayers(harness.app);
+  await waitFor(() => assert.ok(harness.control));
+  restoreRasterLayers(harness.app, { onlyPaths: new Set([pathA]) });
+
+  await waitFor(() => assert.ok(harness.control?.getRaster(layerA.id)));
+  // Let the targeted restore's zero-delay sync run while control setup is still
+  // paused (confirming B has not even begun reading yet).
+  await nextTask();
+  await nextTask();
+  assert.equal(bReads, 0, "full restore must still be paused inside ensureRasterControl");
+  assert.deepEqual(
+    useAppStore.getState().layers.map(({ id }) => id),
+    [layerA.id, layerB.id],
+    "targeted restore must not prune unmounted raster B while control setup is still paused",
+  );
+
+  // Release `warmTauriWasmEngine` and verify the full restore finishes and mounts B.
+  harness.manager._device = {};
+  await waitFor(() => assert.ok(harness.control?.getRaster(layerB.id)));
+  await nextTask();
+  assert.deepEqual(
+    useAppStore.getState().layers.map(({ id }) => id),
+    [layerA.id, layerB.id],
+  );
 });

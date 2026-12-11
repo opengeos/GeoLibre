@@ -454,12 +454,18 @@ Convert a PKCS#12 export to PEM with
 `openssl pkcs12 -in cert.p12 -out cert.pem -nodes` if you prefer the rustls path.
 A set-but-empty value for any of these variables is treated as unset.
 
-The configured client certificate is held on the shared native HTTP client and
-is therefore **presented to any HTTPS server that requests one** during a native
-fetch (tile, style, and OGC hosts a project points at), not only the endpoint the
-certificate was issued for. TLS sends a client certificate only when the server
-asks for one, so this is not an unconditional disclosure, but configure a client
-certificate only when the hosts the app talks to are trusted.
+`GEOLIBRE_HTTP_CA_CERT` is applied across native HTTP clients (data/S3 fetches,
+AWS SSO/STS calls, and Martin/`uv` binary downloads) so corporate
+TLS-inspecting proxies are trusted consistently. The configured mutual-TLS
+client certificate (`GEOLIBRE_HTTP_CLIENT_CERT`) is scoped only to data and S3
+clients (`guarded_http` and `s3_media_protocol`), and is not presented to public
+bootstrap downloaders (Martin, `uv`) or AWS OAuth/STS endpoints. On those
+data/S3 clients, the certificate is **presented to any HTTPS server that
+requests one** during a native fetch (tile, style, OGC, and S3 hosts a project
+points at), not only the endpoint the certificate was issued for. TLS sends a
+client certificate only when the server asks for one, so this is not an
+unconditional disclosure, but configure a client certificate only when the
+hosts the app talks to are trusted.
 
 ## Performance: map rendering on Linux (WebKitGTK)
 

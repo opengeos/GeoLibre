@@ -8,13 +8,17 @@ import { openExternalLink } from "../../lib/open-external";
 import {
   createS3Connection,
   DESKTOP_ONLY_S3_SOURCES,
+  isAmbientS3Source,
+  isCustomNonAwsS3Endpoint,
   needsDesktopResolution,
   normalizeS3DefaultLocation,
+  normalizeS3EndpointOrigin,
   parseBucketPatterns,
   S3_CREDENTIAL_SOURCES,
   type S3Connection,
   type S3CredentialSource,
 } from "../../lib/s3-connections";
+import { listS3AmbientCustomEndpoints } from "../../lib/tauri-s3-media";
 import {
   listAwsProfiles,
   signInWithAwsSso,
@@ -87,14 +91,41 @@ export function CloudStorageSection({
     setExpandedId(connection.id);
   };
 
+  // Ambient custom-endpoint allowlist changes are staged on the Settings draft
+  // and reconciled with Rust only when the user clicks Save, so Cancel never
+  // leaves persistent allowlist grants or revocations behind.
   const remove = (id: string) => {
-    onChange(connections.filter((connection) => connection.id !== id));
+    const remaining = connections.filter((connection) => connection.id !== id);
+    onChange(remaining);
     if (expandedId === id) setExpandedId(null);
+  };
+
+  const toggleAmbientEndpoint = (connection: S3Connection, checked: boolean) => {
+    update(connection.id, { allowAmbientCustomEndpoint: checked });
   };
 
   const runTest = async (connection: S3Connection) => {
     setTests((current) => ({ ...current, [connection.id]: { status: "running" } }));
     try {
+      if (
+        desktop &&
+        isAmbientS3Source(connection.source) &&
+        isCustomNonAwsS3Endpoint(connection.endpoint) &&
+        connection.allowAmbientCustomEndpoint === true
+      ) {
+        const origin = normalizeS3EndpointOrigin(connection.endpoint);
+        const allowlisted = await listS3AmbientCustomEndpoints();
+        if (!origin || !allowlisted.includes(origin)) {
+          setTests((current) => ({
+            ...current,
+            [connection.id]: {
+              status: "error",
+              message: t("settings.cloudStorage.saveBeforeTestAmbient"),
+            },
+          }));
+          return;
+        }
+      }
       const result = await testS3Connection(connection);
       const message =
         result.kind === "listed"
@@ -411,6 +442,27 @@ export function CloudStorageSection({
                   />
                   {t("settings.cloudStorage.pathStyle")}
                 </label>
+
+                {desktop &&
+                isAmbientS3Source(connection.source) &&
+                isCustomNonAwsS3Endpoint(connection.endpoint) ? (
+                  <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2">
+                    <label className="flex items-start gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        checked={connection.allowAmbientCustomEndpoint === true}
+                        onChange={(event) =>
+                          toggleAmbientEndpoint(connection, event.target.checked)
+                        }
+                      />
+                      <span>{t("settings.cloudStorage.allowAmbientCustomEndpoint")}</span>
+                    </label>
+                    <p className="ps-6 text-xs text-muted-foreground">
+                      {t("settings.cloudStorage.allowAmbientCustomEndpointHelp")}
+                    </p>
+                  </div>
+                ) : null}
 
                 {ssoCode?.id === connection.id ? (
                   <div className="rounded-md bg-muted px-3 py-2 text-xs">

@@ -5,9 +5,6 @@
 
 use serde::Serialize;
 use serde_json::Value;
-use std::env;
-use std::fs;
-use std::path::PathBuf;
 use std::time::Duration;
 
 const REMOTE_TILE_TIMEOUT_SECS: u64 = 8;
@@ -21,17 +18,6 @@ const MAX_FETCH_TIMEOUT_SECS: u64 = 600;
 /// Error surfaced when a fetch would reach a blocked address.
 pub(crate) const SSRF_BLOCKED_MESSAGE: &str =
     "Refusing to fetch a link-local, unspecified, or multicast address";
-
-/// Path to a PEM bundle of extra CA certificate(s) to trust for server
-/// verification, on top of the OS trust store (issue #1220).
-const HTTP_CA_CERT_ENV: &str = "GEOLIBRE_HTTP_CA_CERT";
-/// Path to the client certificate to present for mutual TLS. A `.pem` file
-/// (certificate chain plus an unencrypted PKCS#8 private key) or a PKCS#12
-/// bundle (`.p12`/`.pfx`, optionally passphrase-protected).
-const HTTP_CLIENT_CERT_ENV: &str = "GEOLIBRE_HTTP_CLIENT_CERT";
-/// Passphrase for a PKCS#12 client certificate. Its presence also forces the
-/// PKCS#12 code path for a client cert that lacks a recognised extension.
-const HTTP_CLIENT_CERT_PASSWORD_ENV: &str = "GEOLIBRE_HTTP_CLIENT_CERT_PASSWORD";
 
 /// Whether an IP sits in a range a webview- or plugin-triggered fetch must not
 /// reach. This is the SSRF guard for [`fetch_url_bytes`] and
@@ -293,127 +279,6 @@ impl reqwest::dns::Resolve for GuardedDnsResolver {
     }
 }
 
-/// A client certificate for mutual TLS, tagged by the backend it needs.
-///
-/// The rustls backend (our default) reads a PEM identity directly. PKCS#12
-/// bundles, which is what Windows exports and what carries a passphrase, are
-/// only parseable by the native-tls backend, so those requests switch backends
-/// for that one client (issue #1220).
-enum ClientIdentity {
-    /// PEM identity (certificate chain plus an unencrypted PKCS#8 key), rustls.
-    Pem(reqwest::Identity),
-    /// PKCS#12 identity, native-tls. Not available on Android, which does not
-    /// ship the native-tls backend (openssl-sys has no NDK cross build).
-    #[cfg(not(target_os = "android"))]
-    Pkcs12(reqwest::Identity),
-}
-
-/// Whether a client certificate should be read as PKCS#12 rather than PEM.
-///
-/// A `.p12`/`.pfx` extension or a supplied passphrase selects PKCS#12; anything
-/// else is treated as PEM.
-fn client_cert_is_pkcs12(path: &std::path::Path, has_password: bool) -> bool {
-    if has_password {
-        return true;
-    }
-    matches!(
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("p12") | Some("pfx")
-    )
-}
-
-/// A passphrase without a certificate path is a misconfiguration: the passphrase
-/// alone configures nothing, so it is surfaced as an error rather than silently
-/// dropped (issue #1220).
-fn client_cert_password_without_path(has_cert_path: bool, has_password: bool) -> bool {
-    has_password && !has_cert_path
-}
-
-/// Load extra CA certificate(s) named by [`HTTP_CA_CERT_ENV`], if any. A
-/// set-but-empty value (common from `CA_CERT=${SECRET:-}` env interpolation) is
-/// treated as unset rather than read as the path `""`.
-fn extra_ca_certificates() -> Result<Vec<reqwest::Certificate>, String> {
-    let Some(path) = env::var_os(HTTP_CA_CERT_ENV).filter(|value| !value.is_empty()) else {
-        return Ok(Vec::new());
-    };
-    let path = PathBuf::from(path);
-    let pem = fs::read(&path)
-        .map_err(|error| format!("Could not read CA certificate {}: {error}", path.display()))?;
-    reqwest::Certificate::from_pem_bundle(&pem)
-        .map_err(|error| format!("Could not parse CA certificate {}: {error}", path.display()))
-}
-
-/// Load the mutual-TLS client identity named by [`HTTP_CLIENT_CERT_ENV`], if any.
-fn client_identity() -> Result<Option<ClientIdentity>, String> {
-    // Treat missing or empty as unset: env interpolation in Docker/K8s/.env
-    // tooling (e.g. `PASSWORD=${SECRET:-}`) commonly yields "" rather than
-    // leaving the variable unset, which must not force the PKCS#12 path or trip
-    // the stray-passphrase error below. A non-UTF-8 value is surfaced as an error
-    // rather than dropped, since the PKCS#12 loader takes a `&str` passphrase.
-    let password = match env::var(HTTP_CLIENT_CERT_PASSWORD_ENV) {
-        Ok(value) if value.is_empty() => None,
-        Ok(value) => Some(value),
-        Err(env::VarError::NotPresent) => None,
-        Err(env::VarError::NotUnicode(_)) => {
-            return Err(format!(
-                "{HTTP_CLIENT_CERT_PASSWORD_ENV} is not valid UTF-8"
-            ));
-        }
-    };
-    // A set-but-empty cert path is likewise treated as unset, so it does not
-    // bypass the stray-passphrase guard below or fail later on `fs::read("")`.
-    let Some(path) = env::var_os(HTTP_CLIENT_CERT_ENV).filter(|value| !value.is_empty()) else {
-        if client_cert_password_without_path(false, password.is_some()) {
-            return Err(format!(
-                "{HTTP_CLIENT_CERT_PASSWORD_ENV} is set but {HTTP_CLIENT_CERT_ENV} is not; \
-                 set the client certificate path or unset the passphrase"
-            ));
-        }
-        return Ok(None);
-    };
-    let path = PathBuf::from(path);
-    let bytes = fs::read(&path).map_err(|error| {
-        format!(
-            "Could not read client certificate {}: {error}",
-            path.display()
-        )
-    })?;
-    if client_cert_is_pkcs12(&path, password.is_some()) {
-        #[cfg(not(target_os = "android"))]
-        {
-            let identity =
-                reqwest::Identity::from_pkcs12_der(&bytes, password.as_deref().unwrap_or(""))
-                    .map_err(|error| {
-                        format!(
-                            "Could not load PKCS#12 client certificate {}: {error}",
-                            path.display()
-                        )
-                    })?;
-            Ok(Some(ClientIdentity::Pkcs12(identity)))
-        }
-        // Android lacks the native-tls backend that parses PKCS#12, so surface a
-        // clear error rather than silently misreading the bundle as PEM.
-        #[cfg(target_os = "android")]
-        {
-            Err(format!(
-                "PKCS#12 client certificates are not supported on this platform: {}",
-                path.display()
-            ))
-        }
-    } else {
-        let identity = reqwest::Identity::from_pem(&bytes).map_err(|error| {
-            format!(
-                "Could not load PEM client certificate {}: {error}",
-                path.display()
-            )
-        })?;
-        Ok(Some(ClientIdentity::Pem(identity)))
-    }
-}
-
 /// An async `reqwest` client builder with the SSRF guard
 /// ([`GuardedDnsResolver`] + caller-chosen redirect policy), enterprise CAs
 /// (via `rustls-tls-native-roots` and optional `GEOLIBRE_HTTP_CA_CERT`), and
@@ -424,23 +289,12 @@ fn client_identity() -> Result<Option<ClientIdentity>, String> {
 pub(crate) fn guarded_async_client_builder(
     redirects: reqwest::redirect::Policy,
 ) -> Result<reqwest::ClientBuilder, String> {
-    let mut builder = reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(REMOTE_TILE_CONNECT_TIMEOUT_SECS))
         .dns_resolver(std::sync::Arc::new(GuardedDnsResolver))
         .user_agent("GeoLibre Desktop")
         .redirect(redirects);
-    for certificate in extra_ca_certificates()? {
-        builder = builder.add_root_certificate(certificate);
-    }
-    Ok(match client_identity()? {
-        // PKCS#12 identities are only understood by native-tls, which also reads
-        // the OS trust store on every platform; switch this one client over.
-        // (Not reachable on Android, where client_identity errors out.)
-        #[cfg(not(target_os = "android"))]
-        Some(ClientIdentity::Pkcs12(identity)) => builder.use_native_tls().identity(identity),
-        Some(ClientIdentity::Pem(identity)) => builder.use_rustls_tls().identity(identity),
-        None => builder.use_rustls_tls(),
-    })
+    crate::http_client::apply_tls_config_async(builder)
 }
 
 /// Shared async HTTP client for `fetch_url_bytes`, `fetch_url_response`, and
@@ -477,7 +331,7 @@ pub(crate) async fn fetch_url_bytes(
     url: String,
     timeout_secs: Option<u64>,
     max_bytes: Option<u64>,
-) -> Result<Vec<u8>, String> {
+) -> Result<tauri::ipc::Response, String> {
     ensure_fetchable_url_async(&url).await?;
 
     let client = guarded_async_http_client()?;
@@ -497,7 +351,8 @@ pub(crate) async fn fetch_url_bytes(
     }
 
     let effective_limit = resolve_max_fetch_bytes(max_bytes);
-    crate::http_body::read_limited_response_body(response, effective_limit).await
+    let bytes = crate::http_body::read_limited_response_body(response, effective_limit).await?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 /// A native response that keeps the status and body even when the status is
@@ -704,11 +559,11 @@ fn http_url(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        client_cert_is_pkcs12, client_cert_password_without_path, ensure_fetchable_url,
-        is_disallowed_ip, is_ssrf_guard_error, resolve_fetch_timeout_secs, MAX_FETCH_TIMEOUT_SECS,
-        REMOTE_TILE_TIMEOUT_SECS, SSRF_BLOCKED_MESSAGE,
+        ensure_fetchable_url, is_disallowed_ip, is_ssrf_guard_error, resolve_fetch_timeout_secs,
+        MAX_FETCH_TIMEOUT_SECS, REMOTE_TILE_TIMEOUT_SECS, SSRF_BLOCKED_MESSAGE,
     };
     use std::net::IpAddr;
+    use tauri::ipc::IpcResponse;
 
     #[test]
     fn response_negotiates_content_and_preserves_redirect_url() {
@@ -894,20 +749,27 @@ mod tests {
                 Some(1024),
             )
             .await
-            .unwrap_err();
+            .err()
+            .expect("direct SSRF must fail");
             assert_eq!(direct_ssrf, SSRF_BLOCKED_MESSAGE);
 
             // Redirect to link-local IMDS must surface SSRF_BLOCKED_MESSAGE verbatim.
             let redirect_ssrf =
                 super::fetch_url_bytes(format!("http://{address}/to-imds"), Some(10), Some(1024))
                     .await
-                    .unwrap_err();
+                    .err()
+                    .expect("redirect to IMDS must fail");
             assert_eq!(redirect_ssrf, SSRF_BLOCKED_MESSAGE);
 
             let ok = super::fetch_url_bytes(format!("http://{address}/ok"), Some(10), Some(1024))
                 .await
                 .unwrap();
-            assert_eq!(ok, b"hello");
+            match ok.body().unwrap() {
+                tauri::ipc::InvokeResponseBody::Raw(bytes) => assert_eq!(bytes, b"hello"),
+                tauri::ipc::InvokeResponseBody::Json(_) => {
+                    panic!("fetch_url_bytes must return raw binary IPC response")
+                }
+            }
 
             // Chunked body exceeding max_bytes must fail incrementally.
             let chunked_err = super::fetch_url_bytes(
@@ -916,13 +778,15 @@ mod tests {
                 Some(16),
             )
             .await
-            .unwrap_err();
+            .err()
+            .expect("chunked oversize must fail");
             assert!(chunked_err.contains("download limit"));
 
             let status_err =
                 super::fetch_url_bytes(format!("http://{address}/not-found"), Some(10), Some(1024))
                     .await
-                    .unwrap_err();
+                    .err()
+                    .expect("404 status must fail");
             assert!(status_err.contains("Request failed with status 404"));
 
             let resolved = super::resolve_url_redirect(format!("http://{address}/resolve-xyz"))
@@ -943,6 +807,7 @@ mod tests {
     // else is treated as PEM.
     #[test]
     fn classifies_client_cert_format() {
+        use crate::http_client::client_cert_is_pkcs12;
         use std::path::Path;
         // Extension selects PKCS#12, case-insensitively.
         assert!(client_cert_is_pkcs12(Path::new("/certs/id.p12"), false));
@@ -960,6 +825,7 @@ mod tests {
     // (it configures nothing on its own) and must be surfaced, not dropped.
     #[test]
     fn flags_passphrase_without_certificate_path() {
+        use crate::http_client::client_cert_password_without_path;
         assert!(client_cert_password_without_path(false, true));
         // A passphrase with a cert path, or no passphrase at all, is fine.
         assert!(!client_cert_password_without_path(true, true));

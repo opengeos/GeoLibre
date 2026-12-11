@@ -228,10 +228,11 @@ pub fn install_from_archive(
 }
 
 fn download_archive(url: &str) -> Result<Vec<u8>, String> {
-    let response = reqwest::blocking::Client::builder()
+    let builder = reqwest::blocking::Client::builder()
         .user_agent("GeoLibre Desktop uv-bootstrap")
         .connect_timeout(std::time::Duration::from_secs(30))
-        .timeout(std::time::Duration::from_secs(600))
+        .timeout(std::time::Duration::from_secs(600));
+    let response = crate::http_client::apply_extra_ca_blocking(builder)?
         .build()
         .map_err(|error| format!("Could not create HTTP client: {error}"))?
         .get(url)
@@ -243,17 +244,9 @@ fn download_archive(url: &str) -> Result<Vec<u8>, String> {
             "uv download from {url} failed with status {status}"
         ));
     }
-    let mut data = Vec::new();
-    response
-        .take(UV_MAX_ARCHIVE_BYTES + 1)
-        .read_to_end(&mut data)
-        .map_err(|error| format!("Could not read uv download: {error}"))?;
-    if data.len() as u64 > UV_MAX_ARCHIVE_BYTES {
-        return Err(format!(
-            "uv download from {url} exceeds {UV_MAX_ARCHIVE_BYTES} bytes"
-        ));
-    }
-    Ok(data)
+    let content_length = response.content_length();
+    crate::http_body::read_limited_body(response, content_length, UV_MAX_ARCHIVE_BYTES)
+        .map_err(|error| format!("Could not read uv download from {url}: {error}"))
 }
 
 /// Download, verify, and install the pinned uv into `install_dir`.

@@ -43,6 +43,108 @@ export const DESKTOP_ONLY_S3_SOURCES: ReadonlySet<S3CredentialSource> = new Set(
   "instance",
 ]);
 
+/** Whether `source` resolves ambient machine/session AWS credentials. */
+export function isAmbientS3Source(source: S3CredentialSource): boolean {
+  return DESKTOP_ONLY_S3_SOURCES.has(source);
+}
+
+/**
+ * Normalize a custom S3 endpoint URL to its canonical origin
+ * (`scheme://host[:port]`, lowercased host, default port stripped) matching
+ * Rust's `normalize_ambient_endpoint_origin`, or `null` when blank/invalid.
+ */
+export function normalizeS3EndpointOrigin(endpoint: string): string | null {
+  const trimmed = endpoint.trim().replace(/\/+$/, "");
+  if (!trimmed) return null;
+  const withScheme = trimmed.includes("://") ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (parsed.username || parsed.password) return null;
+    if (!parsed.hostname) return null;
+    const host = parsed.hostname.toLowerCase();
+    const scheme = parsed.protocol.slice(0, -1);
+    return parsed.port ? `${scheme}://${host}:${parsed.port}` : `${scheme}://${host}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Return the set of canonical custom non-AWS endpoint origins explicitly opted
+ * into ambient AWS credentials across `connections`.
+ */
+export function optedInAmbientS3EndpointOrigins(connections: readonly S3Connection[]): Set<string> {
+  const origins = new Set<string>();
+  for (const connection of connections) {
+    if (
+      connection.allowAmbientCustomEndpoint === true &&
+      isAmbientS3Source(connection.source) &&
+      isCustomNonAwsS3Endpoint(connection.endpoint)
+    ) {
+      const origin = normalizeS3EndpointOrigin(connection.endpoint);
+      if (origin) origins.add(origin);
+    }
+  }
+  return origins;
+}
+
+function isAwsRegionLabel(label: string): boolean {
+  if (label === "external-1") return true;
+  return /^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(label);
+}
+
+/**
+ * Whether `endpoint` names a custom non-AWS S3 endpoint (anything non-empty
+ * that does not match a standard HTTPS AWS S3 service hostname, including
+ * bucket-prefixed virtual hosts such as `s3-owned.s3.us-east-1.amazonaws.com`).
+ */
+export function isCustomNonAwsS3Endpoint(endpoint: string): boolean {
+  const trimmed = endpoint.trim().replace(/\/+$/, "");
+  if (!trimmed) return false;
+  const withScheme = trimmed.includes("://") ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== "https:") return true;
+    if (parsed.username || parsed.password) return true;
+    const host = parsed.hostname.toLowerCase();
+    if (host === "s3.amazonaws.com") return false;
+    const prefix = host.endsWith(".amazonaws.com")
+      ? host.slice(0, -".amazonaws.com".length)
+      : host.endsWith(".amazonaws.com.cn")
+        ? host.slice(0, -".amazonaws.com.cn".length)
+        : null;
+    if (!prefix) return true;
+    const labels = prefix.split(".");
+    if (labels.length === 1) {
+      if (labels[0] === "s3" || labels[0] === "s3-accelerate") return false;
+      return !(labels[0].startsWith("s3-") && isAwsRegionLabel(labels[0].slice(3)));
+    }
+    if (labels.length === 2) {
+      if (labels[0] === "s3-accelerate" && labels[1] === "dualstack") return false;
+      return !((labels[0] === "s3" || labels[0] === "s3-fips") && isAwsRegionLabel(labels[1]));
+    }
+    if (labels.length === 3) {
+      return !(
+        ((labels[0] === "s3" && (labels[1] === "dualstack" || labels[1] === "fips")) ||
+          (labels[0] === "s3-fips" && labels[1] === "dualstack")) &&
+        isAwsRegionLabel(labels[2])
+      );
+    }
+    if (labels.length === 4) {
+      return !(
+        labels[0] === "s3" &&
+        labels[1] === "dualstack" &&
+        labels[2] === "fips" &&
+        isAwsRegionLabel(labels[3])
+      );
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 export interface S3Connection {
   id: string;
   name: string;
@@ -74,6 +176,11 @@ export interface S3Connection {
   roleArn: string;
   /** External ID the role's trust policy requires, if any. */
   externalId: string;
+  /**
+   * Explicit opt-in allowing ambient AWS credentials (`profile`, `environment`,
+   * or `instance`) to sign requests against a custom non-AWS `endpoint`.
+   */
+  allowAmbientCustomEndpoint?: boolean;
 }
 
 /** Fields of {@link S3Connection} that hold secrets. */
@@ -151,6 +258,9 @@ export function normalizeS3Connections(value: unknown): S3Connection[] {
       sessionToken: text(candidate.sessionToken),
       roleArn: text(candidate.roleArn),
       externalId: text(candidate.externalId),
+      ...(candidate.allowAmbientCustomEndpoint === true
+        ? { allowAmbientCustomEndpoint: true }
+        : {}),
     });
   }
   return connections;
