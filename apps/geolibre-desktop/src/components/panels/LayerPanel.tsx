@@ -392,7 +392,8 @@ export function LayerPanel({
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
-      event.shiftKey
+      event.shiftKey ||
+      selection.selectedGroupIds.size > 0
     ) {
       return;
     }
@@ -539,6 +540,13 @@ export function LayerPanel({
     () => (selectedGroupIdsList.length > 1 ? groupsMoveTargets(selectedGroupIdsList) : []),
     [selectedGroupIdsList, groupsMoveTargets],
   );
+  const singleGroupMoveTargets = useMemo(() => {
+    const map = new Map<string, LayerGroup[]>();
+    for (const group of layerGroups) {
+      map.set(group.id, groupsMoveTargets([group.id]));
+    }
+    return map;
+  }, [layerGroups, groupsMoveTargets]);
   const anySelectedGroupHasParent = useMemo(
     () => effectiveSelectedMoveRoots.some((id) => Boolean(groupById.get(id)?.parentId)),
     [effectiveSelectedMoveRoots, groupById],
@@ -555,7 +563,7 @@ export function LayerPanel({
       : Boolean(group.parentId);
     const headerMoveTargets = useMultiSelection
       ? selectedGroupsMoveTargets
-      : groupsMoveTargets(movingIds);
+      : (singleGroupMoveTargets.get(group.id) ?? []);
     return (
       <LayerGroupHeader
         group={group}

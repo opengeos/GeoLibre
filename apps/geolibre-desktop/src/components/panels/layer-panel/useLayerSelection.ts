@@ -80,11 +80,6 @@ export function useLayerSelection({
       ? layers.filter((layer) => selectedLayerIds.has(layer.id)).map((layer) => layer.id)
       : [layerId];
 
-  const selectedMoveGroupIds = (groupId: string) =>
-    selectedGroupIds.has(groupId) && selectedGroupIds.size > 1
-      ? visibleGroups.filter((group) => selectedGroupIds.has(group.id)).map((group) => group.id)
-      : [groupId];
-
   const clearGroupSelection = () => {
     setSelectedGroupIds((current) => (current.size === 0 ? current : new Set()));
     groupSelectionAnchorRef.current = null;
@@ -93,7 +88,6 @@ export function useLayerSelection({
   const clearLayerSelection = () => {
     setSelectedLayerIds((current) => (current.size === 0 ? current : new Set()));
     selectionAnchorRef.current = null;
-    if (selectedLayerId !== null) selectLayer(null);
   };
 
   const handleLayerSelection = (event: ReactMouseEvent<HTMLDivElement>, layerId: string) => {
@@ -165,7 +159,6 @@ export function useLayerSelection({
     handleLayerSelection,
     selectOnlyLayer,
     selectedGroupIds,
-    selectedMoveGroupIds,
     handleGroupSelection,
     clearGroupSelection,
   };
