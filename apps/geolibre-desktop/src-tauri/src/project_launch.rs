@@ -394,11 +394,16 @@ fn spawn_workspace_window(
     window_config.label = label.clone();
 
     let intents = app.state::<WindowLaunchIntents>();
+    // Insert the launch intent before publishing the path reservation so a
+    // concurrent `find_and_focus_open_project` never sees an unbacked reservation
+    // and prunes it as stale.
+    intents.insert(label.clone(), intent.clone());
     if let Some(path) = intent.path.as_deref() {
         let open_windows = app.state::<OpenProjectWindows>();
         if let Err(existing_label) = open_windows.try_reserve_path(&label, path, |owner| {
             app.get_webview_window(owner).is_some() || intents.contains(owner)
         }) {
+            intents.take(&label);
             if let Some(existing_window) = app.get_webview_window(&existing_label) {
                 focus_window(&existing_window);
             }
@@ -408,7 +413,6 @@ fn spawn_workspace_window(
             });
         }
     }
-    intents.insert(label.clone(), intent.clone());
 
     let app_handle = app.clone();
     let build_result =
