@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { adaptBboxTemplateToCrs, type ActiveMapCrsInfo } from "@geolibre/core";
+import { adaptBboxTemplateToCrs, getMapCrsPreset, type ActiveMapCrsInfo } from "@geolibre/core";
 import { resolveEpsgProjection } from "@geolibre/map/epsg-proj4";
 import {
   ensureMercatorProjection,
@@ -169,6 +169,40 @@ describe("COG tile reprojection for custom MapLibre CRS (#3988)", () => {
     assert.deepEqual([...customPng], [137, 80, 78, 71]);
     assert.equal(pngCalls, 1);
   });
+
+  it("handles longitude-wrapping tiles in earth-arctic instead of returning empty", async () => {
+    const arctic = getMapCrsPreset("earth-arctic");
+    assert.ok(arctic, "expected earth-arctic preset");
+    const crs: ActiveMapCrsInfo = {
+      code: arctic.code,
+      definition: arctic.definition,
+      tileMatrixSet: arctic.tileMatrixSet,
+    };
+
+    const blueTile = new Uint8Array(256 * 256 * 4);
+    for (let i = 0; i < blueTile.length; i += 4) {
+      blueTile[i] = 30;
+      blueTile[i + 1] = 120;
+      blueTile[i + 2] = 240;
+      blueTile[i + 3] = 255;
+    }
+
+    let rgbaCalls = 0;
+    const source = {
+      boundsLonLat: [175, 70, 179, 80],
+      renderTileRGBA: async () => {
+        rgbaCalls++;
+        return blueTile;
+      },
+    };
+    const module = {
+      rgbaToPng: () => new Uint8Array([137, 80, 78, 71]),
+    };
+
+    const png = await reprojectCogTileForCrs(source, module, crs, 1, 0, 0, {});
+    assert.ok(png, "expected non-empty reprojected PNG for earth-arctic tile 1/0/0");
+    assert.ok(rgbaCalls > 0, "expected source tiles to be fetched");
+  });
 });
 
 describe("EPSG:2056 (LV95) and projected coordinate search (#3988)", () => {
@@ -286,9 +320,15 @@ describe("EPSG:2056 (LV95) and projected coordinate search (#3988)", () => {
     );
   });
 
-  it("rejects out-of-domain bare numeric pairs when EPSG:2056 is active and rewrites wrapped {bbox} Web Mercator WMS URLs", async () => {
+  it("rejects out-of-domain bare numeric pairs when EPSG:2056 is active, accepts bare UTM pairs, and rewrites wrapped {bbox} Web Mercator WMS URLs", async () => {
     assert.equal(await parseProjectedCoordinate("150, 200", { defaultEpsgCode: 2056 }), null);
     assert.equal(await parseProjectedCoordinate("12, 34", { defaultEpsgCode: 2056 }), null);
+
+    // UTM zones have +lat_0=0 yet validly span high latitudes (e.g. ~46.95 N for EPSG:32632).
+    const utm = await parseProjectedCoordinate("500000, 5200000", { defaultEpsgCode: 32632 });
+    assert.ok(utm, "expected bare UTM 32N coordinate to resolve");
+    assert.ok(Math.abs(utm.lat - 46.95) < 0.1, `unexpected UTM lat ${utm.lat}`);
+    assert.ok(Math.abs(utm.lon - 9.0) < 0.1, `unexpected UTM lon ${utm.lon}`);
 
     const wrappedMercatorBbox =
       "geolibre-wms://tile?url=" +

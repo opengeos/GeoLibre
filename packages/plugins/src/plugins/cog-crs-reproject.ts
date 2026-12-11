@@ -171,51 +171,100 @@ export async function reprojectCogTileForCrs(
 
   // Quick reject when the target tile's geographic footprint misses the COG.
   const bounds = source.boundsLonLat;
-  if (bounds && bounds.length === 4 && bounds.every(Number.isFinite)) {
-    const [bWest, bSouth, bEast, bNorth] = bounds;
+  const hasBounds = Boolean(bounds && bounds.length === 4 && bounds.every(Number.isFinite));
+  if (hasBounds) {
+    const [bWest, bSouth, bEast, bNorth] = bounds!;
     if (maxLon < bWest || minLon > bEast || maxLat < bSouth || minLat > bNorth) {
       return null;
     }
   }
 
-  // Avoid antimeridian wrap distortion for single-tile lookup.
-  if (maxMx - minMx > 0.5) return null;
+  const wrapsLongitude = maxMx - minMx > 0.5;
+  let lookupMinMx = minMx;
+  let lookupMaxMx = maxMx;
+  let lookupMinMy = minMy;
+  let lookupMaxMy = maxMy;
 
-  const mercSpanMeters = Math.max(maxMx - minMx, maxMy - minMy) * EARTH_CIRCUMFERENCE_M;
-  const srcZ = chooseMercatorSourceZoom(minMx, maxMx, minMy, maxMy, mercSpanMeters);
+  if (wrapsLongitude) {
+    // Handle antimeridian crossings and polar tiles (e.g. earth-arctic) where
+    // sampled longitudes span across +/-180 deg. First test whether shifting
+    // eastern-edge samples (`mx < 0.5`) by +1 produces a compact wrapped arc;
+    // otherwise, when the tile covers a full polar cap and COG bounds are
+    // known, narrow the source lookup to the COG's Mercator window.
+    let shiftedMin = Infinity;
+    let shiftedMax = -Infinity;
+    for (let i = 0; i < gridValid.length; i++) {
+      if (!gridValid[i]) continue;
+      const sx = gridMx[i] < 0.5 ? gridMx[i] + 1 : gridMx[i];
+      if (sx < shiftedMin) shiftedMin = sx;
+      if (sx > shiftedMax) shiftedMax = sx;
+    }
+    if (shiftedMax - shiftedMin <= 0.5) {
+      lookupMinMx = shiftedMin;
+      lookupMaxMx = shiftedMax;
+    } else if (hasBounds) {
+      const [bWest, bSouth, bEast, bNorth] = bounds!;
+      const nw = lonLatToNormalizedMercator(bWest, bNorth);
+      const se = lonLatToNormalizedMercator(bEast, bSouth);
+      if (!nw || !se) return null;
+      lookupMinMx = Math.min(nw[0], se[0]);
+      lookupMaxMx = Math.max(nw[0], se[0]);
+      lookupMinMy = Math.max(minMy, Math.min(nw[1], se[1]));
+      lookupMaxMy = Math.min(maxMy, Math.max(nw[1], se[1]));
+      if (lookupMaxMy < lookupMinMy) return null;
+    } else {
+      return null;
+    }
+  }
+
+  const mercSpanMeters =
+    Math.max(lookupMaxMx - lookupMinMx, lookupMaxMy - lookupMinMy) * EARTH_CIRCUMFERENCE_M;
+  const srcZ = chooseMercatorSourceZoom(
+    lookupMinMx,
+    lookupMaxMx,
+    lookupMinMy,
+    lookupMaxMy,
+    mercSpanMeters,
+  );
   const scale = 2 ** srcZ;
-  const tx0 = Math.max(0, Math.floor(minMx * scale));
-  const tx1 = Math.min(scale - 1, Math.floor(maxMx * scale));
-  const ty0 = Math.max(0, Math.floor(minMy * scale));
-  const ty1 = Math.min(scale - 1, Math.floor(maxMy * scale));
+  const rawTx0 = Math.floor(lookupMinMx * scale);
+  const rawTx1 = Math.floor(lookupMaxMx * scale);
+  const ty0 = Math.max(0, Math.floor(lookupMinMy * scale));
+  const ty1 = Math.min(scale - 1, Math.floor(lookupMaxMy * scale));
 
-  const cols = tx1 - tx0 + 1;
-  const rows = ty1 - ty0 + 1;
-  if (cols <= 0 || rows <= 0 || cols * rows > MAX_SOURCE_TILES) return null;
+  const uniqueCoords: Array<{ tx: number; ty: number; key: string }> = [];
+  const seenKeys = new Set<string>();
+  const startTx = wrapsLongitude ? rawTx0 : Math.max(0, rawTx0);
+  const endTx = wrapsLongitude ? rawTx1 : Math.min(scale - 1, rawTx1);
+  for (let ty = ty0; ty <= ty1; ty++) {
+    for (let rawTx = startTx; rawTx <= endTx; rawTx++) {
+      const tx = ((rawTx % scale) + scale) % scale;
+      const key = `${tx},${ty}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      uniqueCoords.push({ tx, ty, key });
+    }
+  }
+  if (uniqueCoords.length === 0 || uniqueCoords.length > MAX_SOURCE_TILES) return null;
 
   // Fetch source tiles in small bounded batches to cap concurrent COG decodes,
   // and let genuine read/decode rejections propagate instead of turning them
   // into silent transparent gaps.
-  const totalTiles = cols * rows;
-  const fetched: Array<Uint8Array | null> = new Array(totalTiles).fill(null);
+  const fetchedByKey = new Map<string, Uint8Array | null>();
   const CONCURRENCY = 4;
-  for (let start = 0; start < totalTiles; start += CONCURRENCY) {
-    const end = Math.min(totalTiles, start + CONCURRENCY);
+  for (let start = 0; start < uniqueCoords.length; start += CONCURRENCY) {
+    const end = Math.min(uniqueCoords.length, start + CONCURRENCY);
+    const slice = uniqueCoords.slice(start, end);
     const batch = await Promise.all(
-      Array.from({ length: end - start }, (_, offset) => {
-        const idx = start + offset;
-        const tx = tx0 + (idx % cols);
-        const ty = ty0 + Math.floor(idx / cols);
-        return source.renderTileRGBA!(srcZ, tx, ty, renderOptions);
-      }),
+      slice.map(({ tx, ty }) => source.renderTileRGBA!(srcZ, tx, ty, renderOptions)),
     );
     for (let offset = 0; offset < batch.length; offset++) {
-      fetched[start + offset] = batch[offset] ?? null;
+      fetchedByKey.set(slice[offset].key, batch[offset] ?? null);
     }
   }
 
   let srcTileSize = 0;
-  for (const tile of fetched) {
+  for (const tile of fetchedByKey.values()) {
     if (!tile || tile.length === 0 || tile.length % 4 !== 0) continue;
     const side = Math.round(Math.sqrt(tile.length / 4));
     if (side > 0 && side * side * 4 === tile.length) {
@@ -239,9 +288,17 @@ export async function reprojectCogTileForCrs(
       if (!gridValid[i00] || !gridValid[i10] || !gridValid[i01] || !gridValid[i11]) continue;
 
       const mx00 = gridMx[i00];
-      const mx10 = gridMx[i10];
-      const mx01 = gridMx[i01];
-      const mx11 = gridMx[i11];
+      let mx10 = gridMx[i10];
+      let mx01 = gridMx[i01];
+      let mx11 = gridMx[i11];
+      if (wrapsLongitude) {
+        if (mx10 - mx00 > 0.5) mx10 -= 1;
+        else if (mx10 - mx00 < -0.5) mx10 += 1;
+        if (mx01 - mx00 > 0.5) mx01 -= 1;
+        else if (mx01 - mx00 < -0.5) mx01 += 1;
+        if (mx11 - mx00 > 0.5) mx11 -= 1;
+        else if (mx11 - mx00 < -0.5) mx11 += 1;
+      }
       const my00 = gridMy[i00];
       const my10 = gridMy[i10];
       const my01 = gridMy[i01];
@@ -257,8 +314,10 @@ export async function reprojectCogTileForCrs(
         for (let lx = 0; lx < stepPixels; lx++) {
           const txFrac = (lx + 0.5) / stepPixels;
           const invTx = 1 - txFrac;
-          const mx =
-            (mx00 * invTx + mx10 * txFrac) * invTy + (mx01 * invTx + mx11 * txFrac) * tyFrac;
+          let mx = (mx00 * invTx + mx10 * txFrac) * invTy + (mx01 * invTx + mx11 * txFrac) * tyFrac;
+          if (wrapsLongitude) {
+            mx = ((mx % 1) + 1) % 1;
+          }
           const my =
             (my00 * invTx + my10 * txFrac) * invTy + (my01 * invTx + my11 * txFrac) * tyFrac;
 
@@ -266,8 +325,8 @@ export async function reprojectCogTileForCrs(
           const tileYFloat = my * scale;
           const tx = Math.floor(tileXFloat);
           const ty = Math.floor(tileYFloat);
-          if (tx < tx0 || tx > tx1 || ty < ty0 || ty > ty1) continue;
-          const tile = fetched[(ty - ty0) * cols + (tx - tx0)];
+          if (tx < 0 || tx >= scale || ty < ty0 || ty > ty1) continue;
+          const tile = fetchedByKey.get(`${tx},${ty}`);
           if (!tile || tile.length !== expectedTileBytes) continue;
 
           const sx = Math.min(

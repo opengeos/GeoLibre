@@ -1,4 +1,9 @@
-import { getMapCrsPreset, parseMapCrsEpsgCode, type ProjectPreferences } from "@geolibre/core";
+import {
+  getMapCrsPreset,
+  MAP_CRS_PRESETS,
+  parseMapCrsEpsgCode,
+  type ProjectPreferences,
+} from "@geolibre/core";
 import { resolveEpsgProjection } from "@geolibre/map/epsg-proj4";
 import { formatLatLon } from "./coordinates";
 
@@ -17,9 +22,9 @@ export interface ProjectedCoordinateMatch {
 const NUMBER_TOKEN = String.raw`[+-]?\d+(?:['\u2019]\d+)*(?:\.\d+)?`;
 const SEPARATOR = String.raw`(?:\s*[,;/]\s*|\s+)`;
 const PAIR_RE = new RegExp(`^(${NUMBER_TOKEN})${SEPARATOR}(${NUMBER_TOKEN})$`);
-// Do not consume `-` in the prefix delimiter so negative coordinates such as
-// `EPSG:3857 -8237642 4970351` preserve their sign.
-const EPSG_PREFIX_RE = /^\(?EPSG\s*:\s*(\d{1,6})\)?[\s:,]+(.+)$/i;
+// Linear-time prefix tag match: slice the coordinate body after the delimiter
+// instead of running a backtracking `.+` across whitespace/line separators.
+const EPSG_PREFIX_TAG_RE = /^\(?EPSG\s*:\s*(\d{1,6})\)?[\s:,]+/i;
 // Anchored suffix match (linear time, no quadratic backtracking on long whitespace).
 const EPSG_TRAILING_TAG_RE = /\(?EPSG\s*:\s*(\d{1,6})\)?$/i;
 
@@ -109,10 +114,10 @@ function extractCodeAndPair(
   let pairText = trimmed;
   let explicit = false;
 
-  const prefixMatch = EPSG_PREFIX_RE.exec(trimmed);
+  const prefixMatch = EPSG_PREFIX_TAG_RE.exec(trimmed);
   if (prefixMatch) {
     code = Number(prefixMatch[1]);
-    pairText = prefixMatch[2].trim();
+    pairText = trimmed.slice(prefixMatch[0].length).trim();
     explicit = true;
   } else {
     const suffixMatch = EPSG_TRAILING_TAG_RE.exec(trimmed);
@@ -215,7 +220,8 @@ export async function parseProjectedCoordinate(
     // that fall outside the CRS's expected domain (e.g. `150, 200` when
     // EPSG:2056 is active) so ordinary numbers do not hijack place search.
     if (!explicit && !geographic) {
-      const preset = getMapCrsPreset(`EPSG:${code}`);
+      const epsgTag = `EPSG:${code}`;
+      const preset = MAP_CRS_PRESETS.find((candidate) => candidate.code.toUpperCase() === epsgTag);
       if (preset?.bounds) {
         const [west, south, east, north] = preset.bounds;
         if (lon < west - 5 || lon > east + 5 || lat < south - 5 || lat > north + 5) {
@@ -235,12 +241,23 @@ export async function parseProjectedCoordinate(
         if (!isGlobalProj) {
           const lon0Match = /\+lon_0=([+-]?\d+(?:\.\d+)?)/.exec(projection.definition);
           const lat0Match = /\+lat_0=([+-]?\d+(?:\.\d+)?)/.exec(projection.definition);
-          if (lon0Match && lat0Match) {
-            const lon0 = Number(lon0Match[1]);
+          const zoneMatch = /\+zone=(\d+)/.exec(projection.definition);
+          const centralLon = lon0Match
+            ? Number(lon0Match[1])
+            : zoneMatch
+              ? Number(zoneMatch[1]) * 6 - 183
+              : null;
+          if (centralLon !== null) {
+            const dLon = Math.abs(((lon - centralLon + 540) % 360) - 180);
+            if (dLon > 25) return null;
+          }
+          // Only enforce a latitude window around `+lat_0` when the projection
+          // has a non-equatorial latitude of origin (e.g. national grids like
+          // LV95). UTM and equator-origin transverse Mercator zones have
+          // `+lat_0=0` yet validly span up to +/-84 degrees latitude.
+          if (lat0Match) {
             const lat0 = Number(lat0Match[1]);
-            const dLon = Math.abs(((lon - lon0 + 540) % 360) - 180);
-            const dLat = Math.abs(lat - lat0);
-            if (dLon > 25 || dLat > 20) return null;
+            if (Math.abs(lat0) > 1e-6 && Math.abs(lat - lat0) > 20) return null;
           }
           const x0Match = /\+x_0=([+-]?\d+(?:\.\d+)?)/.exec(projection.definition);
           const y0Match = /\+y_0=([+-]?\d+(?:\.\d+)?)/.exec(projection.definition);
