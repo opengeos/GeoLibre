@@ -15,6 +15,7 @@ import {
 } from "@geolibre/processing";
 import type { Feature, FeatureCollection } from "geojson";
 import { beginProcessingRun } from "./processing-history";
+import { buildToolDefaultParameters } from "./processing-tool-defaults";
 import { uniqueLayerName } from "./unique-layer-name";
 
 /**
@@ -145,19 +146,10 @@ export function addClickedPointLayer(lng: number, lat: number, baseName = "Click
   return store.addGeoJsonLayer(layerName, fc);
 }
 
-function toolDefaultParameters(tool: ProcessingAlgorithm | undefined): Record<string, unknown> {
-  const defaults: Record<string, unknown> = {};
-  if (!tool) return defaults;
-  for (const param of tool.parameters) {
-    if (param.default !== undefined) defaults[param.id] = param.default;
-  }
-  return defaults;
-}
-
 /**
- * Materialize the clicked point as a layer and open the Buffer tool in the
- * Processing dialog with that layer pre-selected and units matching the map's
- * scale bar so the user can customize the distance and parameters.
+ * Materialize the clicked point as a layer and open Buffer in the Vector tools
+ * dialog with that point pre-selected, carried across compatible tools in the
+ * toolbox for this session, and units matching the map's scale bar.
  */
 export function openQuickBufferInProcessing(
   lng: number,
@@ -167,7 +159,7 @@ export function openQuickBufferInProcessing(
   const layerId = addClickedPointLayer(lng, lat, options.pointLayerName);
   const preset = bufferPresetsFor(options.scaleUnit)[0];
   const parameters: Record<string, unknown> = {
-    ...toolDefaultParameters(getVectorTool("buffer")),
+    ...buildToolDefaultParameters(getVectorTool("buffer")),
     layer: layerId,
     distance: preset.distance,
     units: preset.units,
@@ -179,6 +171,7 @@ export function openQuickBufferInProcessing(
     parameters,
     engine: "client",
     autoRun: false,
+    carryLayerAcrossTools: true,
   });
   store.setVectorToolOpen("buffer");
   return layerId;
@@ -196,12 +189,13 @@ export function openQuickTravelTimeInProcessing(
 ): string {
   const layerId = addClickedPointLayer(lng, lat, options.pointLayerName);
   const parameters: Record<string, unknown> = {
-    ...toolDefaultParameters(getNetworkTool("isochrone")),
+    ...buildToolDefaultParameters(getNetworkTool("isochrone"), {
+      endpoint: getRoutingConfig().endpoint,
+    }),
     layer: layerId,
     mode: options.mode ?? "auto",
     metric: "time",
     contours: QUICK_TRAVEL_CONTOURS,
-    endpoint: getRoutingConfig().endpoint,
   };
   const store = useAppStore.getState();
   store.setProcessingRerun({
@@ -210,21 +204,10 @@ export function openQuickTravelTimeInProcessing(
     parameters,
     engine: "client",
     autoRun: false,
+    carryLayerAcrossTools: true,
   });
   store.setNetworkToolOpen("isochrone");
   return layerId;
-}
-
-/**
- * Materialize the clicked point as a layer and open the Processing toolbox
- * with that point pre-selected and carried across tool switches.
- */
-export function openQuickPointInProcessing(
-  lng: number,
-  lat: number,
-  options: { scaleUnit: MapScaleUnit; pointLayerName?: string },
-): string {
-  return openQuickBufferInProcessing(lng, lat, options);
 }
 
 /* -------------------------------------------------------------------------- */

@@ -674,6 +674,7 @@ export function LayerActionsMenuItems({
                   parameters: { layer: layer.id },
                   engine: "client",
                   autoRun: false,
+                  carryLayerAcrossTools: true,
                 });
                 setVectorToolOpen("buffer");
               }}

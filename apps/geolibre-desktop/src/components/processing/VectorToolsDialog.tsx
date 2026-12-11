@@ -1,7 +1,12 @@
 import { isProcessingParameterVisible } from "../../lib/processing-parameter-visibility";
 import {
+  buildToolDefaultParameters,
+  clearSeededLayerParams,
+  layerMatchesGeometryFilter,
+  primaryLayerParameter,
+} from "../../lib/processing-tool-defaults";
+import {
   DEFAULT_LAYER_STYLE,
-  geoArrowGeometryFamily,
   getGeoArrowColumnNames,
   materializeLayerGeoJson,
   resolveLayerGeoArrow,
@@ -9,10 +14,9 @@ import {
   shouldZoomToNewLayers,
   useAppStore,
   useLayersWhen,
-  type GeoLibreLayer,
   type LayerDerivation,
 } from "@geolibre/core";
-import { detectGeometryProfile, type MapEngine } from "@geolibre/map";
+import type { MapEngine } from "@geolibre/map";
 import {
   VECTOR_TOOLS,
   WORKER_VECTOR_TOOL_IDS,
@@ -24,7 +28,6 @@ import {
   maxResolutionForDggs,
   type AlgorithmParameter,
   type GeometryFamily,
-  type ProcessingAlgorithm,
   type ProcessingContext,
   type VectorToolRequest,
   type VectorToolResult,
@@ -98,60 +101,6 @@ function isGeoJsonAoiGeometry(
   );
 }
 
-function layerMatchesGeometryFilter(
-  layer: GeoLibreLayer,
-  filter: GeometryFamily[] | undefined,
-  supportsBatchOnly: boolean,
-): boolean {
-  if (layer.type !== "geojson") return false;
-  const batch = supportsBatchOnly ? resolveLayerGeoArrow(layer) : undefined;
-  if (!layer.geojson && !batch) return false;
-  if (!filter?.length) return true;
-  if (batch && !layer.geojson) {
-    return filter.includes(geoArrowGeometryFamily(batch.geometryType));
-  }
-  const profile = detectGeometryProfile(layer.geojson!);
-  return filter.some(
-    (family) =>
-      (family === "point" && profile.hasPoint) ||
-      (family === "line" && profile.hasLine) ||
-      (family === "polygon" && profile.hasPolygon),
-  );
-}
-
-function primaryLayerParameter(
-  tool: Pick<ProcessingAlgorithm, "parameters">,
-): AlgorithmParameter | undefined {
-  return (
-    tool.parameters.find((param) => param.type === "layer" && param.id === "layer") ??
-    tool.parameters.find((param) => param.type === "layer")
-  );
-}
-
-function buildToolDefaults(
-  tool: Pick<ProcessingAlgorithm, "id" | "parameters">,
-  carriedLayerId: string | null,
-  supportsBatchOnly: boolean,
-): Record<string, unknown> {
-  const defaults: Record<string, unknown> = {};
-  for (const param of tool.parameters) {
-    if (param.default !== undefined) defaults[param.id] = param.default;
-  }
-  if (carriedLayerId) {
-    const layerParam = primaryLayerParameter(tool);
-    if (layerParam) {
-      const candidate = useAppStore.getState().layers.find((l) => l.id === carriedLayerId);
-      if (
-        candidate &&
-        layerMatchesGeometryFilter(candidate, layerParam.geometryFilter, supportsBatchOnly)
-      ) {
-        defaults[layerParam.id] = carriedLayerId;
-      }
-    }
-  }
-  return defaults;
-}
-
 export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps): ReactElement {
   const { t } = useTranslation();
   const openTool = useAppStore((s) => s.ui.vectorToolOpen);
@@ -193,8 +142,16 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
   const duckdb = useMemo(() => createDuckDbCapability(), []);
 
   useEffect(() => {
-    if (!open) seededLayerIdRef.current = null;
-  }, [open]);
+    if (open) return;
+    const seededId = seededLayerIdRef.current;
+    seededLayerIdRef.current = null;
+    if (seededId) {
+      // The dialog stays mounted when closed, so strip the Quick Analysis seed
+      // from retained form state too; otherwise reopening the same tool later
+      // from the Processing menu would still show the previous clicked point.
+      setParams((prev) => clearSeededLayerParams(prev, tool, seededId));
+    }
+  }, [open, tool]);
 
   // When the menu opens the dialog with a specific tool, preselect it.
   useEffect(() => {
@@ -214,7 +171,13 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
         ? "client"
         : engineRef.current;
     const supportsBatch = nextEngine !== "client" || WORKER_VECTOR_TOOL_IDS.has(tool.id);
-    setParams(buildToolDefaults(tool, seededLayerIdRef.current, supportsBatch));
+    setParams(
+      buildToolDefaultParameters(tool, {
+        carriedLayerId: seededLayerIdRef.current,
+        layers: useAppStore.getState().layers,
+        supportsBatchOnly: supportsBatch,
+      }),
+    );
     setParamBindings({});
     setLog([]);
     // Pick the engine that can actually run this tool: sidecar-only tools (e.g.
@@ -252,15 +215,18 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
       if (selectedId !== resolved.toolId) setSelectedId(resolved.toolId);
       return;
     }
-    const baseDefaults = buildToolDefaults(tool, null, false);
+    const baseDefaults = buildToolDefaultParameters(tool);
     const mergedParams = { ...baseDefaults, ...resolved.parameters };
     const layerParam = primaryLayerParameter(tool);
     const seededCandidate = layerParam ? mergedParams[layerParam.id] : undefined;
     if (
+      rerun.carryLayerAcrossTools &&
       typeof seededCandidate === "string" &&
       useAppStore.getState().layers.some((layer) => layer.id === seededCandidate)
     ) {
       seededLayerIdRef.current = seededCandidate;
+    } else {
+      seededLayerIdRef.current = null;
     }
     setParams(mergedParams);
     // Clear live parameter linking on Processing History replay so the replay

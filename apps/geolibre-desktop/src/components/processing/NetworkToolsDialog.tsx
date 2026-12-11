@@ -1,19 +1,23 @@
 import { isProcessingParameterVisible } from "../../lib/processing-parameter-visibility";
 import {
+  buildToolDefaultParameters,
+  clearSeededLayerParams,
+  layerMatchesGeometryFilter,
+  primaryLayerParameter,
+} from "../../lib/processing-tool-defaults";
+import {
   shouldZoomToNewLayers,
   getRoutingConfig,
   useAppStore,
   useLayersWhen,
-  type GeoLibreLayer,
 } from "@geolibre/core";
-import { detectGeometryProfile, type MapEngine } from "@geolibre/map";
+import type { MapEngine } from "@geolibre/map";
 import {
   NETWORK_TOOLS,
   getNetworkTool,
   runAlgorithmInBackground,
   type AlgorithmParameter,
   type GeometryFamily,
-  type ProcessingAlgorithm,
   type ProcessingContext,
   type ResultLayerOptions,
 } from "@geolibre/processing";
@@ -55,48 +59,6 @@ interface NetworkToolsDialogProps {
  *
  * @param props.mapControllerRef - Map controller, used to zoom to result layers.
  */
-function networkLayerMatchesFilter(layer: GeoLibreLayer, filter?: GeometryFamily[]): boolean {
-  if (layer.type !== "geojson" || !layer.geojson) return false;
-  if (!filter?.length) return true;
-  const profile = detectGeometryProfile(layer.geojson);
-  return filter.some(
-    (family) =>
-      (family === "point" && profile.hasPoint) ||
-      (family === "line" && profile.hasLine) ||
-      (family === "polygon" && profile.hasPolygon),
-  );
-}
-
-function primaryNetworkLayerParameter(
-  tool: Pick<ProcessingAlgorithm, "parameters">,
-): AlgorithmParameter | undefined {
-  return (
-    tool.parameters.find((param) => param.type === "layer" && param.id === "layer") ??
-    tool.parameters.find((param) => param.type === "layer")
-  );
-}
-
-function buildNetworkToolDefaults(
-  tool: Pick<ProcessingAlgorithm, "parameters">,
-  carriedLayerId: string | null,
-): Record<string, unknown> {
-  const defaults: Record<string, unknown> = {};
-  for (const param of tool.parameters) {
-    if (param.id === "endpoint") defaults[param.id] = getRoutingConfig().endpoint;
-    else if (param.default !== undefined) defaults[param.id] = param.default;
-  }
-  if (carriedLayerId) {
-    const layerParam = primaryNetworkLayerParameter(tool);
-    if (layerParam) {
-      const candidate = useAppStore.getState().layers.find((l) => l.id === carriedLayerId);
-      if (candidate && networkLayerMatchesFilter(candidate, layerParam.geometryFilter)) {
-        defaults[layerParam.id] = carriedLayerId;
-      }
-    }
-  }
-  return defaults;
-}
-
 export function NetworkToolsDialog({ mapControllerRef }: NetworkToolsDialogProps): ReactElement {
   const { t } = useTranslation();
   const openTool = useAppStore((s) => s.ui.networkToolOpen);
@@ -126,8 +88,15 @@ export function NetworkToolsDialog({ mapControllerRef }: NetworkToolsDialogProps
   const tool = useMemo(() => getNetworkTool(selectedId) ?? NETWORK_TOOLS[0], [selectedId]);
 
   useEffect(() => {
-    if (!open) seededLayerIdRef.current = null;
-  }, [open]);
+    if (open) return;
+    const seededId = seededLayerIdRef.current;
+    seededLayerIdRef.current = null;
+    if (seededId) {
+      // Strip the Quick Analysis seed from retained form state on close so a
+      // normal reopen of the same tool does not inherit the old clicked point.
+      setParams((prev) => clearSeededLayerParams(prev, tool, seededId));
+    }
+  }, [open, tool]);
 
   // When the menu opens the dialog with a specific tool, preselect it.
   useEffect(() => {
@@ -138,7 +107,13 @@ export function NetworkToolsDialog({ mapControllerRef }: NetworkToolsDialogProps
   // endpoint is seeded from the live routing config so a project-configured
   // VITE_ROUTING_ENDPOINT wins over the registry's static default.
   useEffect(() => {
-    setParams(buildNetworkToolDefaults(tool, seededLayerIdRef.current));
+    setParams(
+      buildToolDefaultParameters(tool, {
+        endpoint: getRoutingConfig().endpoint,
+        carriedLayerId: seededLayerIdRef.current,
+        layers: useAppStore.getState().layers,
+      }),
+    );
     setLog([]);
   }, [tool]);
 
@@ -158,14 +133,20 @@ export function NetworkToolsDialog({ mapControllerRef }: NetworkToolsDialogProps
       return;
     }
     if (rerun.toolId !== tool.id) return;
-    const mergedParams = { ...buildNetworkToolDefaults(tool, null), ...rerun.parameters };
-    const layerParam = primaryNetworkLayerParameter(tool);
+    const mergedParams = {
+      ...buildToolDefaultParameters(tool, { endpoint: getRoutingConfig().endpoint }),
+      ...rerun.parameters,
+    };
+    const layerParam = primaryLayerParameter(tool);
     const seededCandidate = layerParam ? mergedParams[layerParam.id] : undefined;
     if (
+      rerun.carryLayerAcrossTools &&
       typeof seededCandidate === "string" &&
       useAppStore.getState().layers.some((layer) => layer.id === seededCandidate)
     ) {
       seededLayerIdRef.current = seededCandidate;
+    } else {
+      seededLayerIdRef.current = null;
     }
     setParams(mergedParams);
     setProcessingRerun(null);
@@ -190,7 +171,7 @@ export function NetworkToolsDialog({ mapControllerRef }: NetworkToolsDialogProps
 
   const layerOptions = useCallback(
     (filter?: GeometryFamily[]) =>
-      layers.filter((layer) => networkLayerMatchesFilter(layer, filter)),
+      layers.filter((layer) => layerMatchesGeometryFilter(layer, filter)),
     [layers],
   );
 

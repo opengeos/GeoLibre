@@ -177,6 +177,58 @@ describe("Quick analysis custom parameter workflows (#3975)", () => {
       const metricSelect = within(dialog).getByLabelText(/^Metric/) as HTMLSelectElement;
       fireEvent.change(metricSelect, { target: { value: "distance" } });
       assert.equal(metricSelect.value, "distance");
+
+      // Closing and reopening Isochrone normally clears the Quick Analysis seed
+      // even when the same tool stays selected while the dialog remains mounted.
+      act(() => useAppStore.getState().setNetworkToolOpen(null));
+      act(() => useAppStore.getState().setNetworkToolOpen("isochrone"));
+      const reopened = await screen.findByRole("dialog", { name: "Network analysis" });
+      const reopenedOrigin = within(reopened).getByLabelText(/^Origin points/) as HTMLSelectElement;
+      await waitFor(() => assert.equal(reopenedOrigin.value, ""));
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("clears the Quick Analysis seed on same-tool reopen and does not carry History replays", async () => {
+    const { canvas, cleanup } = mountMapMenuAndDialogs();
+    try {
+      const menu = await openQuickAnalysisMenu(canvas);
+      fireEvent.click(
+        await within(menu).findByRole("menuitem", {
+          name: i18n.t("quickAnalysis.bufferCustomHere"),
+        }),
+      );
+
+      const dialog = await screen.findByRole("dialog", { name: "Vector tools" });
+      const pointLayer = useAppStore.getState().layers.find((l) => l.name === "Clicked point");
+      assert.ok(pointLayer);
+      const input = within(dialog).getByLabelText(/^Input layer/) as HTMLSelectElement;
+      await waitFor(() => assert.equal(input.value, pointLayer.id));
+
+      // Close without switching tools, then reopen Buffer directly from Processing.
+      act(() => useAppStore.getState().setVectorToolOpen(null));
+      act(() => useAppStore.getState().setVectorToolOpen("buffer"));
+      const reopened = await screen.findByRole("dialog", { name: "Vector tools" });
+      const reopenedInput = within(reopened).getByLabelText(/^Input layer/) as HTMLSelectElement;
+      await waitFor(() => assert.equal(reopenedInput.value, ""));
+
+      // A Processing History replay (carryLayerAcrossTools unset) pre-fills its
+      // own tool but must not carry that layer when switching to another tool.
+      act(() => {
+        useAppStore.getState().setProcessingRerun({
+          kind: "vector",
+          toolId: "buffer",
+          parameters: { layer: pointLayer.id, distance: 2, units: "kilometers" },
+          engine: "client",
+          autoRun: false,
+        });
+      });
+      await waitFor(() => assert.equal(reopenedInput.value, pointLayer.id));
+
+      fireEvent.click(within(reopened).getByRole("button", { name: "Centroids" }));
+      const centroidsInput = within(reopened).getByLabelText(/^Input layer/) as HTMLSelectElement;
+      await waitFor(() => assert.equal(centroidsInput.value, ""));
     } finally {
       cleanup();
     }

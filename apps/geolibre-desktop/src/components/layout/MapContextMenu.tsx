@@ -50,7 +50,6 @@ import {
   clickedPointLayer,
   formatBufferDistance,
   openQuickBufferInProcessing,
-  openQuickPointInProcessing,
   openQuickTravelTimeInProcessing,
   QUICK_TRAVEL_CONTOURS,
   QUICK_TRAVEL_CONTOURS_LABEL,
@@ -363,14 +362,6 @@ export function MapContextMenu({
     });
   }, [menu, scaleUnit, t]);
 
-  const openPointInProcessing = useCallback(() => {
-    if (!menu) return;
-    openQuickPointInProcessing(menu.lng, menu.lat, {
-      scaleUnit,
-      pointLayerName: t("quickAnalysis.clickedPointLayerName"),
-    });
-  }, [menu, scaleUnit, t]);
-
   // Travel time sends the clicked coordinate to a public Valhalla server, so it
   // is gated on the same one-time privacy notice as the Network tools — that
   // consent flag is documented as covering every activation path, and a menu
@@ -485,7 +476,7 @@ export function MapContextMenu({
             onTravelTimeCustomHere={travelTimeCustomHere}
             onViewshedHere={viewshedHere}
             onLineOfSightHere={lineOfSightHere}
-            onOpenBufferProcessing={openPointInProcessing}
+            onOpenBufferProcessing={bufferCustomHere}
             onViewInGoogleMaps={viewInGoogleMaps}
             onViewInGoogleEarth={viewInGoogleEarth}
           />
@@ -637,9 +628,9 @@ export function MapContextMenu({
               ) : null}
               <DropdownMenuSeparator />
               {/* Escape hatch when the presets aren't what was wanted: loads
-                the clicked point as a layer and opens the Processing toolbox
-                with it pre-selected across tools (#3975). */}
-              <DropdownMenuItem onSelect={openPointInProcessing} className="gap-2">
+                the clicked point as a layer and opens the Vector tools dialog
+                with it pre-selected and carried across tools (#3975). */}
+              <DropdownMenuItem onSelect={bufferCustomHere} className="gap-2">
                 <Sparkles className="h-4 w-4 shrink-0 text-muted-foreground" />
                 {t("quickAnalysis.openInProcessing")}
               </DropdownMenuItem>

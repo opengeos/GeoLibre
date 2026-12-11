@@ -9,7 +9,6 @@ import {
   formatBufferDistance,
   getQuickAnalysisStatus,
   openQuickBufferInProcessing,
-  openQuickPointInProcessing,
   openQuickTravelTimeInProcessing,
   QUICK_BUFFER_PRESETS,
   QUICK_TRAVEL_CONTOURS,
@@ -286,6 +285,7 @@ describe("custom Quick Analysis Processing launchers (#3975)", () => {
     assert.equal(state.ui.processingRerun?.kind, "vector");
     assert.equal(state.ui.processingRerun?.toolId, "buffer");
     assert.equal(state.ui.processingRerun?.autoRun, false);
+    assert.equal(state.ui.processingRerun?.carryLayerAcrossTools, true);
     assert.equal(state.ui.processingRerun?.parameters.layer, pointId);
     assert.equal(state.ui.processingRerun?.parameters.units, "miles");
     assert.equal(state.ui.processingRerun?.parameters.distance, 0.25);
@@ -300,18 +300,8 @@ describe("custom Quick Analysis Processing launchers (#3975)", () => {
     assert.equal(state.ui.processingRerun?.kind, "network");
     assert.equal(state.ui.processingRerun?.toolId, "isochrone");
     assert.equal(state.ui.processingRerun?.autoRun, false);
+    assert.equal(state.ui.processingRerun?.carryLayerAcrossTools, true);
     assert.equal(state.ui.processingRerun?.parameters.layer, pointId);
     assert.equal(state.ui.processingRerun?.parameters.contours, QUICK_TRAVEL_CONTOURS);
-  });
-
-  it("openQuickPointInProcessing adds the clicked point and opens the vector toolbox", () => {
-    const pointId = openQuickPointInProcessing(10.5, 45.2, {
-      scaleUnit: "metric",
-      pointLayerName: "Clicked point",
-    });
-    const state = useAppStore.getState();
-    assert.equal(state.ui.vectorToolOpen, "buffer");
-    assert.equal(state.ui.processingRerun?.parameters.layer, pointId);
-    assert.equal(state.ui.processingRerun?.parameters.units, "meters");
   });
 });
