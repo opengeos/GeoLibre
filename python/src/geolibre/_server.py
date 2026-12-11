@@ -20,7 +20,7 @@ import os
 import secrets
 import sys
 import threading
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -49,6 +49,9 @@ _raster_tiles: dict[
 ] = {}
 # token -> set of owner identifiers referencing each raster-tile token.
 _raster_tile_owners: dict[str, set[str]] = {}
+# Lock-free queue for GC finalizer token releases so weakref.finalize callbacks
+# never acquire _lock on a thread that may already hold it.
+_pending_token_releases: deque[tuple[str, str, str]] = deque()
 # Chunk size for streaming a (possibly ranged) local file response.
 _STREAM_CHUNK = 64 * 1024
 
@@ -96,6 +99,7 @@ def _evict_cached_reader(token: str) -> None:
 def _close_cached_readers() -> None:
     """Close and clear every idle cached ``Reader`` instance across all tokens."""
     global _reader_pool_generation
+    _drain_pending_token_releases()
     with _reader_cache_lock:
         _reader_pool_generation += 1
         entries = [entry for bucket in _reader_cache.values() for entry in bucket]
@@ -167,6 +171,7 @@ def _checkin_reader(token: str, entry: _PooledReader) -> None:
         _close_pooled_reader(entry)
         return
 
+    _drain_pending_token_releases()
     to_close: list[_PooledReader] = []
     with _lock, _reader_cache_lock:
         registered = _raster_tiles.get(token)
@@ -510,7 +515,7 @@ def serve_app(static_dir: Path) -> str:
         return _base_url
 
 
-def register_local_file(path: str | os.PathLike[str], *, owner: str | None = None) -> str:
+def register_local_file(path: str | os.PathLike[str]) -> str:
     """Register a kernel-side local file and return a URL the app can fetch.
 
     The bundled static server gains a ``/_geolibre_local/<token>/<name>`` route
@@ -526,7 +531,6 @@ def register_local_file(path: str | os.PathLike[str], *, owner: str | None = Non
 
     Args:
         path: Filesystem path to the file to serve.
-        owner: Optional owner identifier used for reference-counted cleanup.
 
     Returns:
         An absolute URL on the static server that serves the file.
@@ -535,6 +539,7 @@ def register_local_file(path: str | os.PathLike[str], *, owner: str | None = Non
         ValueError: If the path does not point to an existing file.
         RuntimeError: If the static server has not been started yet.
     """
+    _drain_pending_token_releases()
     file_path = Path(path).expanduser().resolve()
     if not file_path.is_file():
         raise ValueError(f"Local file not found: {path}")
@@ -550,8 +555,6 @@ def register_local_file(path: str | os.PathLike[str], *, owner: str | None = Non
         if token is None:
             token = secrets.token_urlsafe(16)
             _local_files[token] = file_path
-        if owner is not None:
-            _local_file_owners.setdefault(token, set()).add(owner)
         base = _base_url
     return f"{base}{_LOCAL_FILE_PREFIX.lstrip('/')}{token}/{quote(file_path.name)}"
 
@@ -562,9 +565,9 @@ def register_raster_tiles(
     bands: list[int] | None = None,
     colormap: str | None = None,
     rescale: list[list[float]] | None = None,
-    owner: str | None = None,
 ) -> str:
     """Register a raster and return a tokenized XYZ URL on the app server."""
+    _drain_pending_token_releases()
     file_path = Path(path).expanduser().resolve()
     if not file_path.is_file():
         raise ValueError(f"Local file not found: {path}")
@@ -580,8 +583,6 @@ def register_raster_tiles(
         if token is None:
             token = secrets.token_urlsafe(16)
             _raster_tiles[token] = settings
-        if owner is not None:
-            _raster_tile_owners.setdefault(token, set()).add(owner)
         base = _base_url
     return f"{base}{_RASTER_TILE_PREFIX.lstrip('/')}{token}/{{z}}/{{x}}/{{y}}.png"
 
@@ -605,8 +606,48 @@ def extract_server_token(url: Any) -> tuple[str, str] | None:
     return None
 
 
+def queue_token_release(kind: str, token: str, owner: str) -> None:
+    """Enqueue an owner release without acquiring locks (safe from GC finalizers)."""
+    _pending_token_releases.append((kind, token, owner))
+
+
+def _drain_pending_token_releases() -> None:
+    """Apply any queued finalizer token releases and evict newly unowned tile readers."""
+    if not _pending_token_releases:
+        return
+    pending: list[tuple[str, str, str]] = []
+    while True:
+        try:
+            pending.append(_pending_token_releases.popleft())
+        except IndexError:
+            break
+    if not pending:
+        return
+    tile_tokens_to_evict: list[str] = []
+    with _lock:
+        for kind, token, owner in pending:
+            if kind == "local":
+                owners = _local_file_owners.get(token)
+                if owners is not None:
+                    owners.discard(owner)
+                    if not owners:
+                        _local_files.pop(token, None)
+                        _local_file_owners.pop(token, None)
+            elif kind == "tiles":
+                owners = _raster_tile_owners.get(token)
+                if owners is not None:
+                    owners.discard(owner)
+                    if not owners:
+                        if _raster_tiles.pop(token, None) is not None:
+                            tile_tokens_to_evict.append(token)
+                        _raster_tile_owners.pop(token, None)
+    for token in tile_tokens_to_evict:
+        _evict_cached_reader(token)
+
+
 def retain_token(kind: str, token: str, owner: str) -> None:
     """Associate ``owner`` with an existing server token for ref-counted cleanup."""
+    _drain_pending_token_releases()
     with _lock:
         if kind == "local" and token in _local_files:
             _local_file_owners.setdefault(token, set()).add(owner)
@@ -620,6 +661,7 @@ def release_token(kind: str, token: str, owner: str) -> bool:
     Returns:
         ``True`` if the token was unregistered because its last owner left.
     """
+    _drain_pending_token_releases()
     should_unregister = False
     with _lock:
         owners_map = (
@@ -642,6 +684,7 @@ def release_token(kind: str, token: str, owner: str) -> bool:
 
 def unregister_token(token: str, *, kind: str | None = None, only_if_unowned: bool = False) -> bool:
     """Drop ``token`` from the registries and close any cached readers."""
+    _drain_pending_token_releases()
     removed_local = False
     removed_tile = False
     with _lock:
@@ -671,6 +714,7 @@ def unregister_local_file(path: str | os.PathLike[str]) -> None:
             resolved the same way, so the caller can pass what it handed in.
             A path that is not registered is ignored.
     """
+    _drain_pending_token_releases()
     try:
         file_path = Path(path).expanduser().resolve()
     except OSError:  # pragma: no cover - best-effort during interpreter exit

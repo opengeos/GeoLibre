@@ -3421,3 +3421,52 @@ def read_local_vector(
             f"Vector file exceeds the 50 MB GeoJSON size limit after conversion: {path}"
         )
     return json.loads(geojson)
+
+
+def reject_vrt_file(file: Path) -> None:
+    """Reject GDAL/OGR VRT files by suffix or XML root element before GDAL opens them."""
+    from ._datasets import reject_vrt_file as _reject_vrt_file
+
+    _reject_vrt_file(file)
+
+
+def load_vector_file_collection(
+    src: Path,
+    *,
+    data_format: str | None = None,
+    source_layer: str | None = None,
+    lon_field: str | None = None,
+    lat_field: str | None = None,
+) -> dict[str, Any]:
+    """Load a local vector file into a bounded EPSG:4326 GeoJSON FeatureCollection."""
+    from ._datasets import load_vector_file_collection as _load_vector_file_collection
+
+    return _load_vector_file_collection(
+        src,
+        data_format=data_format,
+        source_layer=source_layer,
+        lon_field=lon_field,
+        lat_field=lat_field,
+        max_file_bytes=MAX_PROJECT_BYTES,
+    )
+
+
+def inspect_dataset_file(
+    file: Path,
+    *,
+    layer_name: str | None = None,
+    lon_field: str | None = None,
+    lat_field: str | None = None,
+    sample_rows: int = 5,
+) -> dict[str, Any]:
+    """Inspect a local vector or raster geospatial file and return bounded metadata."""
+    from ._datasets import inspect_dataset_file as _inspect_dataset_file
+
+    return _inspect_dataset_file(
+        file,
+        layer_name=layer_name,
+        lon_field=lon_field,
+        lat_field=lat_field,
+        sample_rows=sample_rows,
+        max_file_bytes=MAX_PROJECT_BYTES,
+    )

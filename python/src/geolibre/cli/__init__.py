@@ -71,8 +71,8 @@ def export_project_html(
     )
     destination = (
         output_path if output_path is not None else _default_html_output_path(project_path)
-    )
-    if destination.expanduser().resolve() == project_path.expanduser().resolve():
+    ).expanduser()
+    if destination.resolve() == project_path.expanduser().resolve():
         raise ValueError(
             f"Refusing to overwrite source project file with HTML output: {destination}"
         )
@@ -119,6 +119,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         help="Parameter override in KEY=VALUE form (repeatable).",
+    )
+    p_run.add_argument(
+        "--input",
+        action="append",
+        default=[],
+        dest="inputs",
+        help="Graph input node override in NODE_ID=LAYER_OR_PATH form (repeatable).",
     )
     p_run.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output.")
 
@@ -266,7 +273,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "run":
             overrides = parse_param_overrides(args.param)
-            report = run_workflow(args.target, output_path=args.output, params=overrides)
+            node_inputs = parse_param_overrides(args.inputs)
+            report = run_workflow(
+                args.target,
+                output_path=args.output,
+                params=overrides,
+                inputs=node_inputs or None,
+            )
             if args.as_json:
                 print(json.dumps(report.to_dict(), indent=2))
             else:

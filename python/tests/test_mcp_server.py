@@ -1749,3 +1749,101 @@ def test_add_vector_file_geopackage_and_save_project_size_guard(
         data=json.dumps(POINT_FC),
     )
     assert (tmp_path / project_path).read_bytes() == before_bytes
+
+
+def test_mcp_vrt_root_detection_shapefile_companions_and_bounded_crs(
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path / "outside"
+    root = tmp_path / "workspace"
+    outside.mkdir()
+    root.mkdir()
+    server = build_server(Workspace([root]))
+
+    project_path = "map.geolibre.json"
+    call(server, "create_project", path=project_path, name="Security Checks")
+
+    # 1. Valid GeoJSON containing literal "<VRTDataset>" inside property text is NOT rejected.
+    note_gj = root / "note.geojson"
+    note_gj.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
+                        "properties": {"note": "<VRTDataset> literal text"},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    inspected_note = call(server, "inspect_dataset", path="note.geojson")
+    assert inspected_note["featureCount"] == 1
+    added_note = call(
+        server,
+        "add_vector_file",
+        path=project_path,
+        name="NoteLayer",
+        input_file="note.geojson",
+    )
+    assert added_note["featureCount"] == 1
+
+    # Disguised XML VRT with declaration + comment prologue is still rejected.
+    prologued_vrt = root / "prologued.geojson"
+    prologued_vrt.write_text(
+        '<?xml version="1.0"?><!-- comment --><VRTDataset rasterXSize="1" rasterYSize="1">'
+        "</VRTDataset>",
+        encoding="utf-8",
+    )
+    assert "VRT" in call_error(server, "inspect_dataset", path="prologued.geojson")
+    assert "VRT" in call_error(
+        server,
+        "add_vector_file",
+        path=project_path,
+        name="Bad",
+        input_file="prologued.geojson",
+    )
+
+    # 2. Shapefile input companion symlink escaping workspace is rejected before GDAL opens it.
+    secret_dbf = outside / "secret.dbf"
+    secret_dbf.write_bytes(b"secret-dbf-bytes")
+    shp = root / "roads.shp"
+    shp.write_bytes(b"stub-shp")
+    (root / "roads.dbf").symlink_to(secret_dbf)
+
+    for tool_name, kwargs in (
+        ("inspect_dataset", {"path": "roads.shp"}),
+        ("convert_dataset", {"input_path": "roads.shp", "output_path": "out.geojson"}),
+        (
+            "add_vector_file",
+            {"path": project_path, "name": "Roads", "input_file": "roads.shp"},
+        ),
+    ):
+        err = call_error(server, tool_name, **kwargs)
+        assert "outside" in err.lower()
+
+    # 3. Oversized GeoJSON crs.properties.name is bounded in inspect_dataset responses.
+    long_crs_gj = root / "long_crs.geojson"
+    long_crs_gj.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "crs": {"type": "name", "properties": {"name": "EPSG:" + ("9" * 4000)}},
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [1.0, 2.0]},
+                        "properties": {"id": 1},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    inspected_crs = call(server, "inspect_dataset", path="long_crs.geojson")
+    assert len(inspected_crs["crs"]) <= 256
+    assert inspected_crs["crs"].endswith("...")
+    assert inspected_crs["truncatedCrs"] is True

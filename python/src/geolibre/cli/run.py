@@ -299,26 +299,33 @@ def _execute_step(
         return out
 
     if normalized in ("bounding_box", "bbox", "envelope"):
-        out = []
+        minx = miny = float("inf")
+        maxx = maxy = float("-inf")
+        found = False
         for feat in features:
             b = _feature_bbox(feat)
             if b is None:
                 continue
-            minx, miny, maxx, maxy = b
-            out.append(
-                {
-                    "type": "Feature",
-                    "id": feat.get("id"),
-                    "geometry": {
-                        "type": "Polygon",
-                        "coordinates": [
-                            [[minx, miny], [maxx, miny], [maxx, maxy], [minx, maxy], [minx, miny]]
-                        ],
-                    },
-                    "properties": copy.deepcopy(feat.get("properties") or {}),
-                }
-            )
-        return out
+            found = True
+            minx = min(minx, b[0])
+            miny = min(miny, b[1])
+            maxx = max(maxx, b[2])
+            maxy = max(maxy, b[3])
+        if not found:
+            return []
+        return [
+            {
+                "type": "Feature",
+                "id": None,
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [
+                        [[minx, miny], [maxx, miny], [maxx, maxy], [minx, maxy], [minx, miny]]
+                    ],
+                },
+                "properties": {},
+            }
+        ]
 
     if normalized == "buffer":
         distance = float(params.get("distance", 1.0))
@@ -500,6 +507,20 @@ def _resolve_param_refs(
     return resolved
 
 
+def _collect_param_refs(value: Any, target: set[str]) -> None:
+    """Collect parameter names referenced via ``$param:<name>`` inside ``value``."""
+    if isinstance(value, str) and value.startswith("$param:"):
+        param_name = value[len("$param:") :]
+        if param_name:
+            target.add(param_name)
+    elif isinstance(value, dict):
+        for v in value.values():
+            _collect_param_refs(v, target)
+    elif isinstance(value, list):
+        for item in value:
+            _collect_param_refs(item, target)
+
+
 def _collect_param_defaults(container: Any, target: dict[str, Any]) -> None:
     """Populate ``target`` with default parameter values from a dict or list."""
     if isinstance(container, dict):
@@ -565,6 +586,8 @@ def _topological_sort_graph(
         ValueError: On missing/duplicate node IDs, invalid edge endpoints,
             self-edges, or cycles.
     """
+    if not isinstance(graph, dict):
+        raise ValueError("ProcessingModelGraph must be a JSON object.")
     raw_nodes = graph.get("nodes")
     if not isinstance(raw_nodes, list) or not raw_nodes:
         raise ValueError("ProcessingModelGraph 'nodes' must be a non-empty list.")
@@ -657,16 +680,46 @@ def _resolve_layer_ref(
 def _should_run_graph(graph: Any, model_steps: list[dict[str, Any]]) -> bool:
     """Return True when a model should execute via its ``graph`` rather than ``steps``.
 
-    An empty placeholder ``graph: {"nodes": []}`` falls back to linear ``steps``
-    when usable steps exist; malformed ``nodes`` values still route to the graph
-    validator so they raise instead of silently falling back.
+    An absent ``graph`` (``None``) runs linear ``steps``. An empty placeholder
+    ``graph: {"nodes": []}`` (or ``{}``) falls back to linear ``steps`` when
+    usable steps exist; explicit malformed graphs (such as non-dict values or
+    objects missing ``nodes`` when no usable fallback applies) route to the
+    graph validator so they raise instead of silently succeeding.
     """
-    if not isinstance(graph, dict) or "nodes" not in graph:
+    if graph is None:
         return False
+    if not isinstance(graph, dict):
+        return True
+    if "nodes" not in graph:
+        return not (len(graph) == 0 and bool(model_steps))
     raw_nodes = graph.get("nodes")
     if isinstance(raw_nodes, list) and len(raw_nodes) == 0 and model_steps:
         return False
     return True
+
+
+def _resolve_input_override(
+    node_id: str,
+    override_val: Any,
+    *,
+    layers_by_id: dict[str, dict[str, Any]],
+    layers_by_name: dict[str, list[dict[str, Any]]],
+    base_dir: Path,
+) -> list[dict[str, Any]]:
+    if isinstance(override_val, dict):
+        return _load_geojson_input(override_val, base_dir=base_dir)
+    if isinstance(override_val, str):
+        ref = override_val.strip()
+        target_layer = _resolve_layer_ref(
+            ref, layers_by_id, layers_by_name, f"Input node '{node_id}'"
+        )
+        if target_layer is not None:
+            feats = (target_layer.get("geojson") or {}).get("features")
+            return copy.deepcopy(feats) if isinstance(feats, list) else []
+        return _load_geojson_input(override_val, base_dir=base_dir)
+    raise ValueError(
+        f"Input node '{node_id}' override must be a layer reference, path, or FeatureCollection."
+    )
 
 
 def _resolve_input_node_features(
@@ -676,6 +729,8 @@ def _resolve_input_node_features(
     layers_by_name: dict[str, list[dict[str, Any]]],
     effective_params: dict[str, Any],
     cli_overrides: dict[str, Any],
+    node_inputs: dict[str, Any],
+    known_param_names: set[str],
     is_project: bool,
     default_features: list[dict[str, Any]],
     base_dir: Path,
@@ -683,21 +738,32 @@ def _resolve_input_node_features(
     """Resolve features for a graph ``input`` node."""
     node_id = str(node["id"])
 
-    # Direct CLI override targeting the input node id takes precedence before
-    # evaluating any configured binding on the node.
+    # Dedicated --input / inputs namespace never collides with --param values.
+    if node_id in node_inputs:
+        return _resolve_input_override(
+            node_id,
+            node_inputs[node_id],
+            layers_by_id=layers_by_id,
+            layers_by_name=layers_by_name,
+            base_dir=base_dir,
+        )
+
+    # Legacy --param <nodeId>=... override is rejected if <nodeId> collides with
+    # a declared or referenced parameter name so values are never silently hijacked.
     if node_id in cli_overrides:
-        override_val = cli_overrides[node_id]
-        if isinstance(override_val, dict):
-            return _load_geojson_input(override_val, base_dir=base_dir)
-        if isinstance(override_val, str):
-            ref = override_val.strip()
-            target_layer = _resolve_layer_ref(
-                ref, layers_by_id, layers_by_name, f"Input node '{node_id}'"
+        if node_id in known_param_names:
+            raise ValueError(
+                f"Ambiguous parameter override '{node_id}': matches both an input node id "
+                f"and a model parameter. Pass '--input {node_id}=...' (or inputs={{...}}) "
+                "to override the input node."
             )
-            if target_layer is not None:
-                feats = (target_layer.get("geojson") or {}).get("features")
-                return copy.deepcopy(feats) if isinstance(feats, list) else []
-            return _load_geojson_input(override_val, base_dir=base_dir)
+        return _resolve_input_override(
+            node_id,
+            cli_overrides[node_id],
+            layers_by_id=layers_by_id,
+            layers_by_name=layers_by_name,
+            base_dir=base_dir,
+        )
 
     raw_params = node.get("parameters") if isinstance(node.get("parameters"), dict) else {}
     if "layerId" in node:
@@ -744,12 +810,16 @@ def _execute_model_graph(
     layers_by_name: dict[str, list[dict[str, Any]]],
     effective_params: dict[str, Any],
     cli_overrides: dict[str, Any],
+    node_inputs: dict[str, Any],
+    declared_param_names: set[str],
     is_project: bool,
     default_features: list[dict[str, Any]],
     base_dir: Path,
 ) -> tuple[list[StepRunSummary], list[tuple[str, list[dict[str, Any]]]]]:
     """Execute a ``ProcessingModelGraph`` DAG headlessly in topological order."""
     ordered, incoming, outgoing = _topological_sort_graph(graph)
+    known_param_names = set(declared_param_names)
+    _collect_param_refs(graph, known_param_names)
     node_outputs: dict[str, dict[str, list[dict[str, Any]]]] = {}
     summaries: list[StepRunSummary] = []
     named_outputs: list[tuple[str, list[dict[str, Any]]]] = []
@@ -796,6 +866,8 @@ def _execute_model_graph(
                 layers_by_name=layers_by_name,
                 effective_params=effective_params,
                 cli_overrides=cli_overrides,
+                node_inputs=node_inputs,
+                known_param_names=known_param_names,
                 is_project=is_project,
                 default_features=default_features,
                 base_dir=base_dir,
@@ -880,25 +952,29 @@ def run_workflow(
     *,
     output_path: Path | None = None,
     params: dict[str, Any] | None = None,
+    inputs: dict[str, Any] | None = None,
 ) -> RunReport:
     """Execute a GeoLibre project or processing model headlessly.
 
     Supports both linear ``steps`` models and directed ``ProcessingModelGraph``
     DAGs (``nodes`` and ``edges``). Applies optional parameter overrides
     (``$param:name`` bindings, top-level ``parameters``, and ``appParameters``
-    defaults), executes each model, and writes the resulting GeoJSON or updated
-    project JSON when ``output_path`` is set.
+    defaults), optional per-node input overrides (``inputs``), executes each
+    model, and writes the resulting GeoJSON or updated project JSON when
+    ``output_path`` is set.
     """
     payload = json.loads(target_path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise ValueError("Target file must be a JSON object (project or model).")
 
     overrides = dict(params or {})
+    node_inputs = dict(inputs or {})
 
     # Merge project/model parameter defaults before CLI overrides
     effective_params: dict[str, Any] = {}
     _collect_param_defaults(payload.get("parameters"), effective_params)
     _collect_param_defaults(payload.get("appParameters"), effective_params)
+    base_declared_params = set(effective_params)
     effective_params.update(overrides)
 
     # Determine whether this is a project (with layers + processingModels) or standalone model
@@ -933,6 +1009,7 @@ def run_workflow(
                 continue
             model_params: dict[str, Any] = {}
             _collect_param_defaults(model.get("parameters"), model_params)
+            model_declared_params = base_declared_params | set(model_params)
             model_params.update(effective_params)
             graph = model.get("graph")
             raw_steps = model.get("steps")
@@ -953,6 +1030,8 @@ def run_workflow(
                     layers_by_name=layers_by_name,
                     effective_params=model_params,
                     cli_overrides=overrides,
+                    node_inputs=node_inputs,
+                    declared_param_names=model_declared_params,
                     is_project=True,
                     default_features=initial_features,
                     base_dir=base_dir,
@@ -1050,6 +1129,8 @@ def run_workflow(
                 layers_by_name=layers_by_name,
                 effective_params=effective_params,
                 cli_overrides=overrides,
+                node_inputs=node_inputs,
+                declared_param_names=base_declared_params,
                 is_project=False,
                 default_features=initial_features,
                 base_dir=base_dir,

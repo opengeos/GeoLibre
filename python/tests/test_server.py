@@ -491,3 +491,24 @@ def test_map_load_project_reconciles_token_ownership(served, tmp_path, monkeypat
     assert token not in _server._local_files
     map_a.close()
     map_b.close()
+
+
+def test_finalizer_token_release_is_lock_free_and_drains_cleanly(served, tmp_path):
+    from geolibre._map_support import _queue_map_token_releases
+
+    raster = tmp_path / "gc_lock_free.tif"
+    raster.write_bytes(b"tiff-bytes")
+    url = _server.register_local_file(raster)
+    kind, token = _server.extract_server_token(url)
+    _server.retain_token(kind, token, "map-gc:layer-1")
+    layer_tokens = {"layer-1": {(kind, token)}}
+
+    # Must not deadlock even if GC runs the finalizer while the same thread holds _lock.
+    with _server._lock:
+        _queue_map_token_releases(layer_tokens, "map-gc")
+    assert layer_tokens == {}
+    assert token in _server._local_files
+
+    # The next server entry point drains the queue and drops the unowned token.
+    _server._drain_pending_token_releases()
+    assert token not in _server._local_files

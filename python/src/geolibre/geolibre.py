@@ -96,6 +96,9 @@ from ._map_support import (
     _layer_server_tokens as _layer_server_tokens,
 )
 from ._map_support import (
+    _queue_map_token_releases as _queue_map_token_releases,
+)
+from ._map_support import (
     _read_local_vector as _read_local_vector,
 )
 from ._map_support import (
@@ -359,7 +362,7 @@ class Map(
             self, _remove_temporary_rasters, self._temporary_rasters
         )
         self._token_cleanup = weakref.finalize(
-            self, _release_map_tokens, self._layer_tokens, self._token_owner_prefix
+            self, _queue_map_token_releases, self._layer_tokens, self._token_owner_prefix
         )
         self.on_msg(self._on_custom_msg)
 

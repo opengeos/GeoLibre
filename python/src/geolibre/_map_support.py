@@ -8,7 +8,12 @@ import warnings
 from typing import Any
 
 from . import project as _project
-from ._server import extract_server_token, release_token, unregister_local_file
+from ._server import (
+    extract_server_token,
+    queue_token_release,
+    release_token,
+    unregister_local_file,
+)
 from .authoring import read_local_vector as _read_local_vector  # noqa: F401
 
 _HERE = pathlib.Path(__file__).parent
@@ -205,6 +210,18 @@ def _release_map_tokens(
         owner = f"{owner_prefix}:{layer_id}"
         for kind, token in tokens:
             release_token(kind, token, owner)
+    layer_tokens.clear()
+
+
+def _queue_map_token_releases(
+    layer_tokens: dict[str, set[tuple[str, str]]],
+    owner_prefix: str,
+) -> None:
+    """Enqueue token releases without locking (safe inside ``weakref.finalize``)."""
+    for layer_id, tokens in list(layer_tokens.items()):
+        owner = f"{owner_prefix}:{layer_id}"
+        for kind, token in tokens:
+            queue_token_release(kind, token, owner)
     layer_tokens.clear()
 
 

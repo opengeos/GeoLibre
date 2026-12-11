@@ -154,7 +154,21 @@ describe("DashMap front end (geolibre.js)", () => {
         geolibre: { DashMap: (p: Record<string, unknown>) => { props: Record<string, unknown> } };
       }
     ).geolibre.DashMap;
-    const el = DashMap({
+    const authoritativeProject = {
+      version: 1,
+      name: "Demo",
+      basemapStyleUrl: "https://tiles.example.com/style.json?key=SECRET&v=2",
+      preferences: { geocoding: { apiKeys: { nominatim: "geo-secret" } } },
+      layers: [
+        {
+          id: "l1",
+          name: "Roads",
+          visible: true,
+          source: { type: "vector", url: "https://api.example.com/tiles.json?token=TOPSECRET" },
+        },
+      ],
+    };
+    const renderProps = {
       appUrl: "http://127.0.0.1:8765/",
       theme: "dark",
       layout: "embed",
@@ -163,9 +177,10 @@ describe("DashMap front end (geolibre.js)", () => {
       style_panel: false,
       status_bar: false,
       className: "custom-map",
-      project: { version: 1, name: "Demo", layers: [] },
+      project: authoritativeProject,
       setProps: (update: Record<string, unknown>) => propsUpdates.push(update),
-    });
+    };
+    const el = DashMap(renderProps);
 
     assert.equal(
       el.props.src,
@@ -185,6 +200,7 @@ describe("DashMap front end (geolibre.js)", () => {
       data: { type: "geolibre:ready" },
     });
     assert.equal(posted.length, 1);
+    assert.equal((posted[0].msg as { seq: number }).seq, 1);
 
     const viewPayload = {
       center: [-83.92, 35.96],
@@ -200,12 +216,27 @@ describe("DashMap front end (geolibre.js)", () => {
     });
     assert.deepEqual(JSON.parse(JSON.stringify(propsUpdates)), [{ viewData: viewPayload }]);
 
-    // Live state reported by geolibre:state is preserved across chrome-only reloads.
-    const liveProject = { version: 1, name: "Demo", mapView: { zoom: 10 }, layers: [] };
+    // Live redacted state (seq: 1) preserves camera + visibility across chrome reload
+    // while retaining authoritative credentials from props.project.
+    const redactedLiveProject = {
+      version: 1,
+      name: "Demo",
+      basemapStyleUrl: "https://tiles.example.com/style.json?v=2",
+      preferences: { geocoding: { apiKeys: {} } },
+      mapView: { zoom: 10, center: [-83.92, 35.96] },
+      layers: [
+        {
+          id: "l1",
+          name: "Roads",
+          visible: false,
+          source: { type: "vector", url: "https://api.example.com/tiles.json" },
+        },
+      ],
+    };
     onMessage({
       source: fakeContentWindow,
       origin: "http://127.0.0.1:8765",
-      data: { type: "geolibre:state", project: liveProject },
+      data: { type: "geolibre:state", seq: 1, project: redactedLiveProject },
     });
     onMessage({
       source: fakeContentWindow,
@@ -213,9 +244,37 @@ describe("DashMap front end (geolibre.js)", () => {
       data: { type: "geolibre:ready" },
     });
     assert.equal(posted.length, 2);
-    assert.deepEqual(
-      JSON.parse(JSON.stringify((posted[1].msg as { project: unknown }).project)),
-      liveProject,
+    const reloaded = JSON.parse(
+      JSON.stringify((posted[1].msg as { project: Record<string, unknown> }).project),
     );
+    assert.equal(reloaded.basemapStyleUrl, "https://tiles.example.com/style.json?key=SECRET&v=2");
+    assert.deepEqual(reloaded.preferences, { geocoding: { apiKeys: { nominatim: "geo-secret" } } });
+    assert.deepEqual(reloaded.mapView, { zoom: 10, center: [-83.92, 35.96] });
+    assert.equal(reloaded.layers[0].visible, false);
+    assert.equal(
+      reloaded.layers[0].source.url,
+      "https://api.example.com/tiles.json?token=TOPSECRET",
+    );
+
+    // Reject stale geolibre:state from an earlier load sequence (seq: 1 < current seq: 2).
+    onMessage({
+      source: fakeContentWindow,
+      origin: "http://127.0.0.1:8765",
+      data: {
+        type: "geolibre:state",
+        seq: 1,
+        project: { version: 1, name: "Stale", mapView: { zoom: 2 }, layers: [] },
+      },
+    });
+    onMessage({
+      source: fakeContentWindow,
+      origin: "http://127.0.0.1:8765",
+      data: { type: "geolibre:ready" },
+    });
+    assert.equal(posted.length, 3);
+    const afterStale = JSON.parse(
+      JSON.stringify((posted[2].msg as { project: Record<string, unknown> }).project),
+    );
+    assert.deepEqual(afterStale.mapView, { zoom: 10, center: [-83.92, 35.96] });
   });
 });

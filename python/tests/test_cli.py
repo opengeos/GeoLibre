@@ -1648,11 +1648,91 @@ class TestCliDagExecution:
         ]
         override_path = tmp_path / "override.geolibre.json"
         override_path.write_text(json.dumps(override_proj), encoding="utf-8")
-        # Direct CLI override resolves before evaluating unbound_ref
-        assert run_workflow(override_path, params={"src": "base-layer"}).output_feature_count == 3
-        # Without CLI override, parameter default 'src' does NOT hijack input node 'src'
+        # Dedicated inputs override resolves before evaluating unbound_ref even when
+        # a parameter shares the same name as the input node id.
+        assert run_workflow(override_path, inputs={"src": "base-layer"}).output_feature_count == 3
+        # Passing --param for a name shared by both a parameter and an input node raises.
+        with pytest.raises(ValueError, match="Ambiguous parameter override 'src'"):
+            run_workflow(override_path, params={"src": "base-layer"})
+        # Without any override, parameter default 'src' does NOT hijack input node 'src'
         with pytest.raises(ValueError, match="Unbound parameter reference"):
             run_workflow(override_path)
+
+        # CLI --input flag overrides an input node cleanly
+        assert main(["run", str(override_path), "--input", "src=base-layer"]) == 0
+
+        # Explicit graph missing 'nodes' (with no usable linear steps) fails validation
+        bad_graph_model = tmp_path / "graph_missing_nodes.json"
+        bad_graph_model.write_text(
+            json.dumps(
+                {
+                    "id": "bad-graph",
+                    "input": _sample_project()["layers"][0]["geojson"],
+                    "graph": {"edges": [{"id": "e1", "from": "a", "to": "b"}]},
+                    "steps": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="non-empty list"):
+            run_workflow(bad_graph_model)
+
+        # bounding-box returns a single collection-wide envelope across all features
+        bbox_fc = {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]],
+                    },
+                    "properties": {"id": 1},
+                },
+                {
+                    "type": "Feature",
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [[[10, 10], [11, 10], [11, 11], [10, 11], [10, 10]]],
+                    },
+                    "properties": {"id": 2},
+                },
+            ],
+        }
+        bbox_model = tmp_path / "bbox_graph.json"
+        bbox_out = tmp_path / "bbox_out.geojson"
+        bbox_model.write_text(
+            json.dumps(
+                {
+                    "id": "bbox-dag",
+                    "input": bbox_fc,
+                    "graph": {
+                        "nodes": [
+                            {"id": "in1", "kind": "input"},
+                            {
+                                "id": "bb",
+                                "kind": "tool",
+                                "toolId": "bounding-box",
+                                "parameters": {},
+                            },
+                            {"id": "out", "kind": "output", "name": "Envelope"},
+                        ],
+                        "edges": [
+                            {"id": "e1", "from": "in1", "to": "bb"},
+                            {"id": "e2", "from": "bb", "to": "out"},
+                        ],
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        bbox_rep = run_workflow(bbox_model, output_path=bbox_out)
+        assert bbox_rep.output_feature_count == 1
+        from geolibre.authoring import feature_bbox
+
+        written_bbox = json.loads(bbox_out.read_text(encoding="utf-8"))
+        assert len(written_bbox["features"]) == 1
+        assert feature_bbox(written_bbox["features"][0]) == (0.0, 0.0, 11.0, 11.0)
 
         # Unbound project input node without layerId raises instead of inheriting first layer
         unbound_proj = _sample_project()
@@ -1866,3 +1946,20 @@ class TestCliExportHtml:
         assert main(["export-html", str(proj), "-o", str(proj)]) == 2
         assert "Refusing to overwrite source project" in capsys.readouterr().err
         assert proj.read_text(encoding="utf-8") == original_text
+
+    def test_export_html_expands_tilde_output_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from geolibre.cli import export_project_html
+
+        fake_home = tmp_path / "home"
+        fake_home.mkdir()
+        monkeypatch.setenv("HOME", str(fake_home))
+        proj = tmp_path / "site.geolibre.json"
+        proj.write_text(json.dumps(_sample_project()), encoding="utf-8")
+
+        report = export_project_html(proj, Path("~/exported.html"))
+        expected = fake_home / "exported.html"
+        assert Path(report.output_path) == expected
+        assert expected.is_file()
+        assert not (Path.cwd() / "~").exists()
