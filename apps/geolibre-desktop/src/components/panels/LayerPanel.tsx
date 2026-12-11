@@ -41,6 +41,7 @@ import { useLayoutOptions } from "../../hooks/useLayoutOptions";
 import { entryMenuOffered } from "../../lib/deployment-gates";
 import { isMobile } from "../../lib/is-mobile";
 import { masHidesDataSource } from "../../lib/mas-build";
+import { shouldSuppressNativeContextMenu } from "../../lib/webview-context-guard";
 import {
   activeInterfaceProfile,
   isDataSourceVisible,
@@ -583,6 +584,13 @@ export function LayerPanel({
     <aside
       aria-label={t("sharedRail.layers")}
       onKeyDown={handlePanelKeyDown}
+      onContextMenu={(e) => {
+        if (e.defaultPrevented) return;
+        const selectionText = window.getSelection()?.toString() ?? "";
+        if (shouldSuppressNativeContextMenu(e.target, selectionText)) {
+          e.preventDefault();
+        }
+      }}
       className="relative grid max-h-[min(24rem,42vh)] supports-[max-height:1dvh]:max-h-[min(24rem,42dvh)] w-full shrink-0 grid-rows-[auto_minmax(0,1fr)] border-b bg-card max-md:absolute max-md:inset-x-0 max-md:top-0 max-md:z-30 max-md:shadow-xl md:max-h-none md:w-[var(--layer-panel-width)] md:border-b-0 md:border-e"
     >
       <div

@@ -60,6 +60,7 @@ import {
   type LayerRefreshStatus,
 } from "./layer-panel-utils";
 import { useTouchUi } from "../../../hooks/useTouchUi";
+import { shouldSuppressNativeContextMenu } from "../../../lib/webview-context-guard";
 import { LayerActionsMenuItems, type LayerActionsMenuShared } from "./LayerActionsMenu";
 import { LayerActionsTouchSheet } from "./LayerActionsTouchSheet";
 import { LayerOpacitySlider } from "./LayerOpacitySlider";
@@ -293,6 +294,7 @@ export function LayerRow({
   // Compact rows keep only the header line; the selected row (and any row
   // mid-rename or mid-edit) still shows its slider and actions.
   const [compactLayerList] = useCompactLayerList();
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const showDetails = !compactLayerList || selected || editing || geometryEditActive;
   return (
     <div
@@ -326,6 +328,16 @@ export function LayerRow({
       role="listitem"
       aria-level={group ? groupDepth(group) + 2 : 1}
       onClick={(e) => onSelect(e, layer.id)}
+      onContextMenu={(e) => {
+        if (e.defaultPrevented) return;
+        const selectionText = window.getSelection()?.toString() ?? "";
+        if (!shouldSuppressNativeContextMenu(e.target, selectionText)) return;
+        e.preventDefault();
+        if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
+        if (!selected) onSelect(e, layer.id);
+        if (touchUi) setTouchActionsOpen(true);
+        else setActionsMenuOpen(true);
+      }}
     >
       {dropTarget && draggedDisplayIndex > displayIndex && (
         <div className="pointer-events-none absolute -top-1 left-2 right-2 h-1 rounded-full bg-primary shadow-[0_0_0_2px_hsl(var(--background))]" />
@@ -736,7 +748,7 @@ export function LayerRow({
               />
             </>
           ) : (
-            <DropdownMenu>
+            <DropdownMenu open={actionsMenuOpen} onOpenChange={setActionsMenuOpen}>
               <DropdownMenuTrigger asChild>
                 <Button
                   variant="ghost"
