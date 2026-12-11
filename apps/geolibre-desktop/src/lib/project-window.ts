@@ -137,10 +137,26 @@ export async function getCurrentWindowLabel(): Promise<string | null> {
   }
 }
 
-/** True on web or in the primary `"main"` Tauri workspace window. */
+/**
+ * True on web, in the primary `"main"` Tauri workspace window, or in the first
+ * remaining `workspace-*` window when `"main"` has been closed.
+ */
 export async function isPrimaryWorkspaceWindow(): Promise<boolean> {
   const label = await getCurrentWindowLabel();
-  return label === null || label === "main";
+  if (label === null || label === "main") return true;
+  try {
+    const { getAllWindows } = await import("@tauri-apps/api/window");
+    const workspaceLabels = (await getAllWindows())
+      .map((win) => win.label)
+      .filter((winLabel) => winLabel === "main" || winLabel.startsWith("workspace-"))
+      .sort();
+    return (
+      workspaceLabels.length === 0 ||
+      (!workspaceLabels.includes("main") && workspaceLabels[0] === label)
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**

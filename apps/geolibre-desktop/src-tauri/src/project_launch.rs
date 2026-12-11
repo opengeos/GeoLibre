@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 #[cfg(desktop)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+#[cfg(desktop)]
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 use tauri_plugin_fs::FsExt;
 
@@ -131,13 +133,19 @@ impl WindowLaunchIntents {
 
 impl OpenProjectWindows {
     pub(crate) fn set_path(&self, label: &str, path: Option<&str>) {
+        // Normalize before taking the lock so `fs::canonicalize` does not stall
+        // lookups from other windows while holding the mutex.
+        let normalized = path
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(normalize_project_key);
         let mut guard = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match path.map(str::trim).filter(|value| !value.is_empty()) {
-            Some(trimmed) => {
-                guard.insert(label.to_string(), normalize_project_key(trimmed));
+        match normalized {
+            Some(key) => {
+                guard.insert(label.to_string(), key);
             }
             None => {
                 guard.remove(label);
@@ -342,7 +350,11 @@ fn spawn_workspace_window(
         .cloned()
         .ok_or_else(|| "GeoLibre Desktop requires a main window config".to_string())?;
     let id = WORKSPACE_WINDOW_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
-    let label = format!("{WORKSPACE_WINDOW_PREFIX}{id}");
+    let epoch_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let label = format!("{WORKSPACE_WINDOW_PREFIX}{epoch_ms}-{id}");
     window_config.label = label.clone();
 
     let intents = app.state::<WindowLaunchIntents>();
