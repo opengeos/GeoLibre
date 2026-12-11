@@ -24,6 +24,7 @@ import {
   layerGroupMoveability,
   layerGroupSortability,
   layerPanelGroupHeaders,
+  visibleLayerGroupOrder,
 } from "@geolibre/core";
 import type { EllipsoidId, GeoLibreLayer, LayerGroup } from "@geolibre/core";
 import { BASEMAP_CONTROL_PLUGIN_ID } from "@geolibre/plugins/plugin-ids";
@@ -47,8 +48,17 @@ import {
   isMenuVisible,
   isPluginVisible,
 } from "../../lib/ui-profile";
-import { Button, ScrollArea, Separator } from "@geolibre/ui";
-import { Layers, PanelLeftOpen } from "lucide-react";
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  ScrollArea,
+  Separator,
+} from "@geolibre/ui";
+import { Folder, FolderMinus, Layers, PanelLeftOpen, X } from "lucide-react";
 import { PasteStyleDialog } from "./PasteStyleDialog";
 import { participantCanEditLayer } from "../../lib/collab-protocol";
 import type { CollaborationApi } from "../../hooks/useCollaboration";
@@ -355,7 +365,19 @@ export function LayerPanel({
     }
   }, [autoCollapse, internalCollapsed, isControlled]);
   const visibleLayers = useMemo(() => [...layers].reverse(), [layers]);
-  const selection = useLayerSelection({ layers, visibleLayers, selectedLayerId, selectLayer });
+  const visibleGroups = useMemo(
+    () => visibleLayerGroupOrder(layers, layerGroups),
+    [layers, layerGroups],
+  );
+  const moveLayerGroupsToGroup = useAppStore((s) => s.moveLayerGroupsToGroup);
+  const selection = useLayerSelection({
+    layers,
+    visibleLayers,
+    layerGroups,
+    visibleGroups,
+    selectedLayerId,
+    selectLayer,
+  });
   // Delete opens the removal prompt for the selected layer. Bound to the
   // expanded panel (not the document) so the key only acts while focus is in
   // the layer list, never on the map, the attribute table or other panels.
@@ -433,19 +455,21 @@ export function LayerPanel({
     },
     [groupById],
   );
-  const groupMoveTargets = useCallback(
-    (group: LayerGroup) =>
-      layerGroups.filter((candidate) => {
-        if (candidate.id === group.id) return false;
+  const groupsMoveTargets = useCallback(
+    (movingIds: readonly string[]) => {
+      const movingSet = new Set(movingIds);
+      return layerGroups.filter((candidate) => {
+        if (movingSet.has(candidate.id)) return false;
         let parentId: string | undefined = candidate.parentId;
         const visited = new Set<string>();
         while (parentId && !visited.has(parentId)) {
-          if (parentId === group.id) return false;
+          if (movingSet.has(parentId)) return false;
           visited.add(parentId);
           parentId = groupById.get(parentId)?.parentId;
         }
         return true;
-      }),
+      });
+    },
     [groupById, layerGroups],
   );
   // Every group header — the group a row belongs to, the organizers above it
@@ -498,16 +522,42 @@ export function LayerPanel({
     if (basemap) applyPlanetaryBasemap(basemap);
   };
 
+  const selectedGroupIdsList = useMemo(
+    () =>
+      visibleGroups
+        .filter((group) => selection.selectedGroupIds.has(group.id))
+        .map((group) => group.id),
+    [visibleGroups, selection.selectedGroupIds],
+  );
+  const selectedGroupsMoveTargets = useMemo(
+    () => (selectedGroupIdsList.length > 1 ? groupsMoveTargets(selectedGroupIdsList) : []),
+    [selectedGroupIdsList, groupsMoveTargets],
+  );
+  const anySelectedGroupHasParent = useMemo(
+    () => selectedGroupIdsList.some((id) => Boolean(groupById.get(id)?.parentId)),
+    [selectedGroupIdsList, groupById],
+  );
+
   const renderGroupHeader = (group: LayerGroup) => {
     if (hasCollapsedAncestor(group)) return null;
+    const movingIds = selection.selectedMoveGroupIds(group.id);
+    const anyMovedHasParent = movingIds.some((id) => Boolean(groupById.get(id)?.parentId));
     return (
       <LayerGroupHeader
         group={group}
         depth={groupDepth(group)}
+        selected={selection.selectedGroupIds.has(group.id)}
+        moveGroupIds={movingIds}
+        anyMovedGroupHasParent={anyMovedHasParent}
+        allMovedGroupsHaveParent={(targetId) =>
+          movingIds.every((id) => groupById.get(id)?.parentId === targetId)
+        }
+        onSelect={selection.handleGroupSelection}
+        onGroupsMoved={selection.clearGroupSelection}
         isDropTarget={drag.dropTargetGroupId === group.id}
         moveability={groupMoveability.get(group.id)}
         sortability={groupSortability.get(group.id)}
-        moveTargets={groupMoveTargets(group)}
+        moveTargets={groupsMoveTargets(movingIds)}
         addDataGroupSources={addDataGroupSources}
         rename={rename}
       />
@@ -607,6 +657,70 @@ export function LayerPanel({
           onCollapse={() => setIsCollapsed(true)}
         />
         <LayerHoverControls className="border-b px-3 py-1.5" />
+        {selectedGroupIdsList.length > 1 && (
+          <div
+            data-testid="multi-group-selection-bar"
+            className="flex items-center justify-between gap-2 border-b bg-primary/5 px-3 py-1.5 text-xs"
+          >
+            <span className="truncate font-medium">
+              {t("layers.selectedGroupsCount", { count: selectedGroupIdsList.length })}
+            </span>
+            <div className="flex shrink-0 items-center gap-1">
+              {(selectedGroupsMoveTargets.length > 0 || anySelectedGroupHasParent) && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="outline" size="sm" className="h-6 px-2 text-xs">
+                      <Folder className="me-1 h-3 w-3" />
+                      {t("layers.moveToGroup")}
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    {selectedGroupsMoveTargets.map((target) => (
+                      <DropdownMenuItem
+                        key={target.id}
+                        disabled={selectedGroupIdsList.every(
+                          (id) => groupById.get(id)?.parentId === target.id,
+                        )}
+                        onSelect={() => {
+                          moveLayerGroupsToGroup(selectedGroupIdsList, target.id);
+                          selection.clearGroupSelection();
+                        }}
+                      >
+                        {target.name}
+                      </DropdownMenuItem>
+                    ))}
+                    {selectedGroupsMoveTargets.length > 0 && anySelectedGroupHasParent && (
+                      <DropdownMenuSeparator />
+                    )}
+                    {anySelectedGroupHasParent && (
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          moveLayerGroupsToGroup(selectedGroupIdsList, null);
+                          selection.clearGroupSelection();
+                        }}
+                      >
+                        <FolderMinus className="me-2 h-3.5 w-3.5" />
+                        {t("layers.removeSelectedGroupsFromGroup", {
+                          count: selectedGroupIdsList.length,
+                        })}
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6"
+                title={t("layers.clearGroupSelection")}
+                aria-label={t("layers.clearGroupSelection")}
+                onClick={selection.clearGroupSelection}
+              >
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
       <ScrollArea
         className="min-h-0 [&_[data-radix-scroll-area-viewport]]:touch-pan-y [&_[data-radix-scroll-area-viewport]]:overscroll-contain [&_[data-radix-scroll-area-viewport]>div]:block! [&_[data-radix-scroll-area-viewport]>div]:w-full! [&_[data-radix-scroll-area-viewport]>div]:min-w-0!"

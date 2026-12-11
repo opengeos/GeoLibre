@@ -588,4 +588,47 @@ describe("LayerPanel", () => {
     });
     assert.equal(screen.queryAllByRole("dialog").length, 0);
   });
+
+  it("selects multiple layer groups with Ctrl/Shift click and moves them to a parent in one operation (#3981)", () => {
+    useAppStore.setState({
+      layers: [
+        geojsonLayer({ id: "l-b", name: "B Layer", groupId: "g-b" }),
+        geojsonLayer({ id: "l-a", name: "A Layer", groupId: "g-a" }),
+        geojsonLayer({ id: "l-t", name: "Target Layer", groupId: "g-target" }),
+      ],
+      layerGroups: [
+        { id: "g-target", name: "Target Group", collapsed: false, visible: true, opacity: 1 },
+        { id: "g-a", name: "Group A", collapsed: false, visible: true, opacity: 1 },
+        { id: "g-b", name: "Group B", collapsed: false, visible: true, opacity: 1 },
+      ],
+    });
+    renderLayerPanel();
+
+    const header = (name: string) => {
+      const el = document.querySelector<HTMLElement>(
+        `[data-testid="layer-group-header"][data-group-name="${name}"]`,
+      );
+      assert.ok(el, `expected group header "${name}"`);
+      return el;
+    };
+
+    fireEvent.click(header("Group A"));
+    fireEvent.click(header("Group B"), { ctrlKey: true });
+
+    assert.equal(header("Group A").getAttribute("data-selected"), "true");
+    assert.equal(header("Group B").getAttribute("data-selected"), "true");
+    assert.equal(header("Target Group").getAttribute("data-selected"), null);
+
+    const bar = screen.getByTestId("multi-group-selection-bar");
+    assert.ok(within(bar).getByText("2 groups selected"));
+
+    // Clear selection dismisses the multi-group bar.
+    fireEvent.click(within(bar).getByRole("button", { name: "Clear selection" }));
+    assert.equal(screen.queryByTestId("multi-group-selection-bar"), null);
+
+    // Shift-click selects a contiguous range of group headers.
+    fireEvent.click(header("Group A"));
+    fireEvent.click(header("Group B"), { shiftKey: true });
+    assert.ok(screen.getByTestId("multi-group-selection-bar"));
+  });
 });

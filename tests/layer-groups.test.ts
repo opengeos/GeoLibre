@@ -1135,3 +1135,120 @@ describe("layer group serialization", () => {
     );
   });
 });
+
+describe("moveLayerGroupsToGroup (#3981)", () => {
+  it("moves multiple populated and empty groups to a new parent preserving contents and relative order in one undo step", () => {
+    useAppStore.getState().newProject();
+    useAppStore.setState({
+      layers: [
+        layer("b1", { name: "b1", groupId: "b" }),
+        layer("a1", { name: "a1", groupId: "a" }),
+        layer("t1", { name: "t1", groupId: "target" }),
+      ],
+      layerGroups: [
+        group("target", { name: "Target" }),
+        group("a", { name: "Group A" }),
+        group("b", { name: "Group B" }),
+        group("bChild", { name: "Group B Child", parentId: "b" }),
+        group("c", { name: "Group C" }),
+      ],
+    });
+
+    useAppStore.getState().moveLayerGroupsToGroup(["a", "b", "c"], "target");
+
+    const after = useAppStore.getState();
+    const byId = new Map(after.layerGroups.map((g) => [g.id, g]));
+    assert.equal(byId.get("a")?.parentId, "target");
+    assert.equal(byId.get("b")?.parentId, "target");
+    assert.equal(byId.get("bChild")?.parentId, "b");
+    assert.equal(byId.get("c")?.parentId, "target");
+    assert.equal(after.layers.find((l) => l.id === "a1")?.groupId, "a");
+    assert.equal(after.layers.find((l) => l.id === "b1")?.groupId, "b");
+    assert.deepEqual(panelOrder(after.layers, after.layerGroups), [
+      "group:target",
+      "group:a",
+      "group:b",
+      "group:bChild",
+      "group:c",
+    ]);
+    assert.deepEqual(
+      buildLayerPanelUnits(after.layers, after.layerGroups).map((unit) => [
+        unit.groupId,
+        unit.layers.map((l) => l.id),
+      ]),
+      [
+        ["target", ["t1"]],
+        ["a", ["a1"]],
+        ["b", ["b1"]],
+        ["bChild", []],
+        ["c", []],
+      ],
+    );
+
+    // A single undo restores all moved groups at once.
+    undo();
+    const undone = useAppStore.getState();
+    const undoneById = new Map(undone.layerGroups.map((g) => [g.id, g]));
+    assert.equal(undoneById.get("a")?.parentId, undefined);
+    assert.equal(undoneById.get("b")?.parentId, undefined);
+    assert.equal(undoneById.get("c")?.parentId, undefined);
+  });
+
+  it("preserves nested hierarchy when both an ancestor and descendant group are selected", () => {
+    useAppStore.getState().newProject();
+    useAppStore.setState({
+      layers: [layer("c1", { name: "c1", groupId: "child" })],
+      layerGroups: [
+        group("target", { name: "Target" }),
+        group("parent", { name: "Parent" }),
+        group("child", { name: "Child", parentId: "parent" }),
+      ],
+    });
+
+    useAppStore.getState().moveLayerGroupsToGroup(["parent", "child"], "target");
+
+    const byId = new Map(useAppStore.getState().layerGroups.map((g) => [g.id, g]));
+    assert.equal(byId.get("parent")?.parentId, "target");
+    // Child stays nested inside Parent instead of being flattened under Target.
+    assert.equal(byId.get("child")?.parentId, "parent");
+  });
+
+  it("rejects cyclic moves into a selected group or any descendant of a selected group", () => {
+    useAppStore.getState().newProject();
+    useAppStore.setState({
+      layers: [],
+      layerGroups: [
+        group("a", { name: "A" }),
+        group("a1", { name: "A1", parentId: "a" }),
+        group("b", { name: "B" }),
+      ],
+    });
+
+    // Cannot move [a, b] into a or into a1 (a descendant of a).
+    useAppStore.getState().moveLayerGroupsToGroup(["a", "b"], "a");
+    useAppStore.getState().moveLayerGroupsToGroup(["a", "b"], "a1");
+    const byId = new Map(useAppStore.getState().layerGroups.map((g) => [g.id, g]));
+    assert.equal(byId.get("a")?.parentId, undefined);
+    assert.equal(byId.get("b")?.parentId, undefined);
+  });
+
+  it("moves multiple nested groups back to top level in one operation", () => {
+    useAppStore.getState().newProject();
+    useAppStore.setState({
+      layers: [
+        layer("b1", { name: "b1", groupId: "b" }),
+        layer("a1", { name: "a1", groupId: "a" }),
+      ],
+      layerGroups: [
+        group("parent", { name: "Parent" }),
+        group("a", { name: "A", parentId: "parent" }),
+        group("b", { name: "B", parentId: "parent" }),
+      ],
+    });
+
+    useAppStore.getState().moveLayerGroupsToGroup(["a", "b"], null);
+    const byId = new Map(useAppStore.getState().layerGroups.map((g) => [g.id, g]));
+    assert.equal(byId.get("a")?.parentId, undefined);
+    assert.equal(byId.get("b")?.parentId, undefined);
+  });
+});

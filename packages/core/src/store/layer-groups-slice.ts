@@ -6,6 +6,7 @@
 import { v4 as uuidv4 } from "uuid";
 import {
   DEFAULT_LAYER_GROUP_OPACITY,
+  moveLayerGroupsInPanel,
   normalizeGroupContiguity,
   reorderLayerGroupInPanel,
   sortLayerGroupInPanel,
@@ -60,6 +61,7 @@ export interface LayerGroupsSlice {
     beforeLayerId?: string | null,
   ) => void;
   moveLayerGroupToGroup: (id: string, parentId: string | null) => void;
+  moveLayerGroupsToGroup: (ids: string[], parentId: string | null) => void;
   reorderLayerGroup: (id: string, direction: "up" | "down") => void;
   /**
    * Sort a group's direct children by name, A to Z or Z to A (top of panel
@@ -265,26 +267,16 @@ export const createLayerGroupsSlice: SliceCreator<LayerGroupsSlice> = (set, get)
 
   moveLayerGroupToGroup: (id, parentId) =>
     set((s) => {
-      if (parentId === id) return s;
-      const group = s.layerGroups.find((g) => g.id === id);
-      if (!group) return s;
-      if (parentId && !s.layerGroups.some((g) => g.id === parentId)) return s;
-      // Walking upward from the proposed parent must never reach the group
-      // being moved, otherwise the assignment would create a cycle.
-      const byId = new Map(s.layerGroups.map((g) => [g.id, g]));
-      let ancestorId = parentId ?? undefined;
-      const visited = new Set<string>();
-      while (ancestorId && !visited.has(ancestorId)) {
-        if (ancestorId === id) return s;
-        visited.add(ancestorId);
-        ancestorId = byId.get(ancestorId)?.parentId;
-      }
-      const nextParentId = parentId ?? undefined;
-      if (group.parentId === nextParentId) return s;
-      return {
-        layerGroups: s.layerGroups.map((g) => (g.id === id ? { ...g, parentId: nextParentId } : g)),
-        isDirty: true,
-      };
+      const moved = moveLayerGroupsInPanel(s.layers, s.layerGroups, [id], parentId);
+      if (!moved) return s;
+      return { layers: moved.layers, layerGroups: moved.groups, isDirty: true };
+    }),
+
+  moveLayerGroupsToGroup: (ids, parentId) =>
+    set((s) => {
+      const moved = moveLayerGroupsInPanel(s.layers, s.layerGroups, ids, parentId);
+      if (!moved) return s;
+      return { layers: moved.layers, layerGroups: moved.groups, isDirty: true };
     }),
 
   // A folder that owns no layers has no position in `layers` to move, so

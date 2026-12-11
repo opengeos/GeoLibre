@@ -1,26 +1,32 @@
 import { type MouseEvent as ReactMouseEvent, useEffect, useRef, useState } from "react";
-import type { GeoLibreLayer } from "@geolibre/core";
+import type { GeoLibreLayer, LayerGroup } from "@geolibre/core";
 
 interface UseLayerSelectionOptions {
   /** The project's layers, in store order. */
   layers: GeoLibreLayer[];
   /** The layers in panel (top-to-bottom) order. */
   visibleLayers: GeoLibreLayer[];
+  /** All layer groups in store order. */
+  layerGroups?: LayerGroup[];
+  /** Visible group headers in panel (top-to-bottom) order. */
+  visibleGroups?: LayerGroup[];
   /** The store's active layer. */
   selectedLayerId: string | null;
   selectLayer: (layerId: string | null) => void;
 }
 
 /**
- * The panel's multi-selection of layer rows (click, Shift range, Ctrl/Cmd
- * toggle), kept in step with the store's single active layer.
+ * The panel's multi-selection of layer rows and layer group headers (click,
+ * Shift range, Ctrl/Cmd toggle), kept in step with the store's active layer.
  *
- * @param options - The layers and the store's active-layer state.
- * @returns The selected ids, the range anchor, and the selection handlers.
+ * @param options - The layers, groups, and the store's active-layer state.
+ * @returns The selected layer/group ids and selection handlers.
  */
 export function useLayerSelection({
   layers,
   visibleLayers,
+  layerGroups = [],
+  visibleGroups = [],
   selectedLayerId,
   selectLayer,
 }: UseLayerSelectionOptions) {
@@ -28,6 +34,9 @@ export function useLayerSelection({
     () => new Set(selectedLayerId ? [selectedLayerId] : []),
   );
   const selectionAnchorRef = useRef<string | null>(selectedLayerId);
+  const [selectedGroupIds, setSelectedGroupIds] = useState<Set<string>>(() => new Set());
+  const groupSelectionAnchorRef = useRef<string | null>(null);
+
   // `selectLayer` clears the feature selection, so re-clicking the active
   // layer's row must not call it: that would wipe a selection made on it.
   const activateLayer = (layerId: string) => {
@@ -45,6 +54,18 @@ export function useLayerSelection({
     }
   }, [layers]);
   useEffect(() => {
+    const existingGroupIds = new Set(layerGroups.map((group) => group.id));
+    setSelectedGroupIds((current) => {
+      if (current.size === 0) return current;
+      const next = new Set([...current].filter((id) => existingGroupIds.has(id)));
+      if (next.size === current.size) return current;
+      return next;
+    });
+    if (groupSelectionAnchorRef.current && !existingGroupIds.has(groupSelectionAnchorRef.current)) {
+      groupSelectionAnchorRef.current = null;
+    }
+  }, [layerGroups]);
+  useEffect(() => {
     if (!selectedLayerId) return;
     setSelectedLayerIds((current) =>
       current.has(selectedLayerId) ? current : new Set([selectedLayerId]),
@@ -57,7 +78,20 @@ export function useLayerSelection({
       ? layers.filter((layer) => selectedLayerIds.has(layer.id)).map((layer) => layer.id)
       : [layerId];
 
+  const selectedMoveGroupIds = (groupId: string) =>
+    selectedGroupIds.has(groupId) && selectedGroupIds.size > 1
+      ? visibleGroups.filter((group) => selectedGroupIds.has(group.id)).map((group) => group.id)
+      : [groupId];
+
+  const clearGroupSelection = () => {
+    setSelectedGroupIds((current) => (current.size === 0 ? current : new Set()));
+    groupSelectionAnchorRef.current = null;
+  };
+
   const handleLayerSelection = (event: ReactMouseEvent<HTMLDivElement>, layerId: string) => {
+    if (!event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      clearGroupSelection();
+    }
     if (event.shiftKey && selectionAnchorRef.current) {
       const anchorIndex = visibleLayers.findIndex(
         (layer) => layer.id === selectionAnchorRef.current,
@@ -83,8 +117,36 @@ export function useLayerSelection({
     activateLayer(layerId);
   };
 
+  const handleGroupSelection = (event: ReactMouseEvent<HTMLDivElement>, groupId: string) => {
+    if (event.shiftKey && groupSelectionAnchorRef.current) {
+      const anchorIndex = visibleGroups.findIndex(
+        (group) => group.id === groupSelectionAnchorRef.current,
+      );
+      const groupIndex = visibleGroups.findIndex((group) => group.id === groupId);
+      if (anchorIndex >= 0 && groupIndex >= 0) {
+        const start = Math.min(anchorIndex, groupIndex);
+        const end = Math.max(anchorIndex, groupIndex);
+        setSelectedGroupIds(new Set(visibleGroups.slice(start, end + 1).map((group) => group.id)));
+        return;
+      }
+    }
+    if (event.ctrlKey || event.metaKey) {
+      setSelectedGroupIds((current) => {
+        const next = new Set(current);
+        if (next.has(groupId)) next.delete(groupId);
+        else next.add(groupId);
+        return next;
+      });
+      groupSelectionAnchorRef.current = groupId;
+      return;
+    }
+    setSelectedGroupIds(new Set([groupId]));
+    groupSelectionAnchorRef.current = groupId;
+  };
+
   // Make one layer the whole selection and the range anchor.
   const selectOnlyLayer = (layerId: string) => {
+    clearGroupSelection();
     setSelectedLayerIds(new Set([layerId]));
     selectionAnchorRef.current = layerId;
     activateLayer(layerId);
@@ -95,5 +157,9 @@ export function useLayerSelection({
     selectedMoveIds,
     handleLayerSelection,
     selectOnlyLayer,
+    selectedGroupIds,
+    selectedMoveGroupIds,
+    handleGroupSelection,
+    clearGroupSelection,
   };
 }
