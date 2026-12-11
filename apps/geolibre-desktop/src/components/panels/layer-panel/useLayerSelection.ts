@@ -8,8 +8,6 @@ interface UseLayerSelectionOptions {
   layers: GeoLibreLayer[];
   /** The layers in panel (top-to-bottom) order. */
   visibleLayers: GeoLibreLayer[];
-  /** All layer groups in store order. */
-  layerGroups?: LayerGroup[];
   /** Visible group headers in panel (top-to-bottom) order. */
   visibleGroups?: LayerGroup[];
   /** The store's active layer. */
@@ -27,7 +25,6 @@ interface UseLayerSelectionOptions {
 export function useLayerSelection({
   layers,
   visibleLayers,
-  layerGroups = [],
   visibleGroups = [],
   selectedLayerId,
   selectLayer,
@@ -69,6 +66,10 @@ export function useLayerSelection({
   }, [visibleGroups]);
   useEffect(() => {
     if (!selectedLayerId) return;
+    // Clear any stale group selection when another surface (e.g. command palette
+    // or place search) changes the active layer so Delete targets the new layer.
+    setSelectedGroupIds((current) => (current.size === 0 ? current : new Set()));
+    groupSelectionAnchorRef.current = null;
     setSelectedLayerIds((current) =>
       current.has(selectedLayerId) ? current : new Set([selectedLayerId]),
     );

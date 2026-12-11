@@ -1316,4 +1316,34 @@ describe("moveLayerGroupsToGroup (#3981)", () => {
       ["p", "t", "c", "y", "w"],
     );
   });
+
+  it("preserves vanished organizer before a surviving destination regardless of initial group array order", () => {
+    // Group array order is [T, P, C, B, W], while panel order is P(C, B), T, W.
+    // Moving [C, B] into T leaves P empty with survivedBefore = 0 and insertAt = 1.
+    // P must remain before T instead of tying with T and losing on array index.
+    useAppStore.getState().newProject();
+    useAppStore.setState({
+      layers: [
+        layer("w1", { name: "w1", groupId: "w" }),
+        layer("t1", { name: "t1", groupId: "t" }),
+        layer("b1", { name: "b1", groupId: "b" }),
+        layer("c1", { name: "c1", groupId: "c" }),
+      ],
+      layerGroups: [
+        group("t", { name: "T" }),
+        group("p", { name: "P" }),
+        group("c", { name: "C", parentId: "p" }),
+        group("b", { name: "B", parentId: "p" }),
+        group("w", { name: "W" }),
+      ],
+    });
+
+    useAppStore.getState().moveLayerGroupsToGroup(["c", "b"], "t");
+
+    const state = useAppStore.getState();
+    assert.deepEqual(
+      state.layerGroups.map((g) => g.id),
+      ["p", "t", "c", "b", "w"],
+    );
+  });
 });

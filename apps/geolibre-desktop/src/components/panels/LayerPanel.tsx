@@ -375,7 +375,6 @@ export function LayerPanel({
   const selection = useLayerSelection({
     layers,
     visibleLayers,
-    layerGroups,
     visibleGroups,
     selectedLayerId,
     selectLayer,
@@ -406,6 +405,7 @@ export function LayerPanel({
     ) {
       return;
     }
+    if (!selectedLayerId || !selection.selectedLayerIds.has(selectedLayerId)) return;
     const layer = layers.find((candidate) => candidate.id === selectedLayerId);
     if (!layer || !canEditLayer(layer.id)) return;
     event.preventDefault();

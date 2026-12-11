@@ -460,20 +460,20 @@ export function moveLayerGroupsInPanel(
     const liveRange = ranges.get(id);
     if (liveRange) return liveRange[0];
     // An organizer whose descendant layers all moved away has no post-move unit
-    // range; anchor it at its surviving pre-move slot instead of jumping to 0.
-    // When its surviving slot ties with `insertAt`, preserve whether it originally
-    // preceded the destination (e.g. emptied `P` before destination `T`).
+    // range; anchor it strictly before the surviving unit it originally preceded
+    // (`survivedBefore - 0.5`) so it never ties with that live unit and loses
+    // order due to array index.
     const preRange = preRanges.get(id);
     if (preRange) {
       let survivedBefore = 0;
       for (let i = 0; i < preRange[0]; i++) {
         if (unitOwner[i] === null) survivedBefore++;
       }
-      if (survivedBefore < insertAt) return survivedBefore;
+      if (survivedBefore < insertAt) return survivedBefore - 0.5;
       if (survivedBefore === insertAt && preTargetRange && preRange[0] < preTargetRange[0]) {
         return insertAt - 0.5;
       }
-      return survivedBefore + movedUnits.length;
+      return survivedBefore + movedUnits.length - 0.5;
     }
     return groupIndexById.get(id) ?? 0;
   };
@@ -482,6 +482,9 @@ export function moveLayerGroupsInPanel(
     if (byPosition !== 0) return byPosition;
     const byDepth = layerGroupDepth(a, updatedById) - layerGroupDepth(b, updatedById);
     if (byDepth !== 0) return byDepth;
+    const preA = preRanges.get(a.id)?.[0];
+    const preB = preRanges.get(b.id)?.[0];
+    if (preA !== undefined && preB !== undefined && preA !== preB) return preA - preB;
     return (groupIndexById.get(a.id) ?? 0) - (groupIndexById.get(b.id) ?? 0);
   });
 
