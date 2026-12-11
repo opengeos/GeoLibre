@@ -298,7 +298,7 @@ export function wmtsRenderableTilesForMap(
   // protocol overhead. When a custom fetcher (Tauri native HTTP) or Vite dev
   // proxy is active, keep aligned tiles on `geolibre-wmts://` (its 1-to-1 fast
   // path returns raw bytes without canvas compositing) so CORS-less services render.
-  if (!activeCrs && !customTileFetcher && !isViteDevOrigin()) {
+  if (!activeCrs && !customTileFetcher && !isViteDevServer()) {
     const directUrl = standardWebMercatorTileUrl(config);
     if (directUrl) return [directUrl];
   }
