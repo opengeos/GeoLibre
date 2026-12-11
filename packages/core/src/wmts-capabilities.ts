@@ -208,8 +208,7 @@ export function normalizeWmtsCrs(rawCrs: string): string | null {
   if (/^crs:?84$/i.test(trimmed) || /:crs84$/i.test(trimmed) || /\/CRS84$/i.test(trimmed)) {
     return "EPSG:4326";
   }
-  const match =
-    /epsg(?:::|:[^:]*:|\/[^/]*\/)(\d+)$/i.exec(trimmed) ?? /^epsg:(\d+)$/i.exec(trimmed);
+  const match = /epsg(?:::|:[^:]*:|:|\/[^/]*\/|\/)(\d+)$/i.exec(trimmed);
   if (!match) return null;
   const code = Number.parseInt(match[1], 10);
   if (!Number.isFinite(code)) return null;

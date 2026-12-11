@@ -166,7 +166,9 @@ const KVP_MERCATOR_CAPABILITIES_XML = `<?xml version="1.0" encoding="UTF-8"?>
 describe("WMTS capabilities parsing and TileMatrixSet planning (#3980)", () => {
   it("normalizes OGC CRS URNs, URIs, and aliases", () => {
     assert.equal(normalizeWmtsCrs("urn:ogc:def:crs:EPSG::2056"), "EPSG:2056");
+    assert.equal(normalizeWmtsCrs("urn:ogc:def:crs:EPSG:2056"), "EPSG:2056");
     assert.equal(normalizeWmtsCrs("urn:ogc:def:crs:EPSG:6.18.3:2056"), "EPSG:2056");
+    assert.equal(normalizeWmtsCrs("http://www.opengis.net/def/crs/EPSG/2056"), "EPSG:2056");
     assert.equal(normalizeWmtsCrs("http://www.opengis.net/def/crs/EPSG/0/3857"), "EPSG:3857");
     assert.equal(normalizeWmtsCrs("urn:ogc:def:crs:EPSG::900913"), "EPSG:3857");
     assert.equal(normalizeWmtsCrs("urn:ogc:def:crs:OGC:1.3:CRS84"), "EPSG:4326");

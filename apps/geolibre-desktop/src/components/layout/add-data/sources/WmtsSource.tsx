@@ -81,6 +81,7 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
 
   const retrieveTokenRef = useRef(0);
   const retrieveAbortRef = useRef<AbortController | null>(null);
+  const autoFilledLayerNameRef = useRef<string | null>(null);
 
   const cancelInFlightRetrieval = () => {
     retrieveTokenRef.current += 1;
@@ -203,8 +204,14 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
           }).status === "supported",
       ) ?? availableLinks[0];
     setSelectedTmsId(best?.tms.identifier ?? "");
-    if (!source.layerName.trim() || source.layerName === t("addData.wmts.defaultName")) {
-      source.setLayerName(layer.title || layer.identifier);
+    const nextTitle = layer.title || layer.identifier;
+    if (
+      !source.layerName.trim() ||
+      source.layerName === t("addData.wmts.defaultName") ||
+      source.layerName === autoFilledLayerNameRef.current
+    ) {
+      source.setLayerName(nextTitle);
+      autoFilledLayerNameRef.current = nextTitle;
     }
   };
 
