@@ -1353,6 +1353,8 @@ function patchCogTilerJpegTables(control: RasterControl): void {
   deps.geolibreJpegTablesPatched = true;
 }
 
+let warnedMissingRasterEngineGuard = false;
+
 /**
  * Prevent switching to the deck.gl GPU raster engine while a custom MapLibre
  * projection (e.g. EPSG:2056) is active, since `@deck.gl/mapbox` throws
@@ -1367,14 +1369,25 @@ function guardCustomProjectionEngineSwitch(control: RasterControl): void {
       _geolibreCustomCrsEngineGuarded?: boolean;
     };
   };
+
   const guard = (
     target: {
       setEngine?: (engine: RenderEngine) => void;
       _geolibreCustomCrsEngineGuarded?: boolean;
     },
     bindTarget: unknown,
+    label: string,
   ) => {
-    if (!target.setEngine || target._geolibreCustomCrsEngineGuarded) return;
+    if (target._geolibreCustomCrsEngineGuarded) return;
+    if (!target.setEngine) {
+      if (!warnedMissingRasterEngineGuard) {
+        warnedMissingRasterEngineGuard = true;
+        console.warn(
+          `[GeoLibre] RasterControl.${label}.setEngine is unavailable; custom-CRS engine guard could not attach.`,
+        );
+      }
+      return;
+    }
     const originalSetEngine = target.setEngine.bind(bindTarget);
     target.setEngine = (engine: RenderEngine) => {
       if (engine === "maplibre-gl-raster" && isCustomMapLibreProjection(control.getMap())) {
@@ -1391,10 +1404,15 @@ function guardCustomProjectionEngineSwitch(control: RasterControl): void {
     target._geolibreCustomCrsEngineGuarded = true;
   };
 
-  guard(mutable, control);
+  guard(mutable, control, "control");
   // The RasterControl panel invokes `_layerManager.setEngine` directly.
   if (mutable._layerManager) {
-    guard(mutable._layerManager, mutable._layerManager);
+    guard(mutable._layerManager, mutable._layerManager, "_layerManager");
+  } else if (!warnedMissingRasterEngineGuard) {
+    warnedMissingRasterEngineGuard = true;
+    console.warn(
+      "[GeoLibre] RasterControl._layerManager is unavailable; custom-CRS engine guard could not attach.",
+    );
   }
 }
 

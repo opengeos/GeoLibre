@@ -23,6 +23,54 @@ interface Proj4Converter {
 
 let proj4Promise: Promise<typeof proj4Type> | null = null;
 const converterCache = new Map<string, Proj4Converter>();
+const MAX_CACHED_SOURCE_TILES = 64;
+const sourceTileCacheBySource = new WeakMap<
+  ReprojectableCogSource,
+  Map<string, Promise<Uint8Array | null>>
+>();
+
+function fetchCachedSourceTile(
+  source: ReprojectableCogSource,
+  srcZ: number,
+  tx: number,
+  ty: number,
+  renderOptions: unknown,
+): Promise<Uint8Array | null> {
+  let cache = sourceTileCacheBySource.get(source);
+  if (!cache) {
+    cache = new Map();
+    sourceTileCacheBySource.set(source, cache);
+  }
+  // Scope the cache key by renderOptions serialization when present so colormap
+  // or rescale edits never serve stale RGBA buffers.
+  let optKey = "";
+  if (renderOptions && typeof renderOptions === "object") {
+    try {
+      optKey = JSON.stringify(renderOptions);
+    } catch {
+      return source.renderTileRGBA!(srcZ, tx, ty, renderOptions).then((buf) => buf ?? null);
+    }
+  }
+  const key = `${srcZ}/${tx}/${ty}|${optKey}`;
+  const existing = cache.get(key);
+  if (existing) {
+    cache.delete(key);
+    cache.set(key, existing);
+    return existing;
+  }
+  const pending = source.renderTileRGBA!(srcZ, tx, ty, renderOptions)
+    .then((buf) => buf ?? null)
+    .catch((error: unknown) => {
+      cache.delete(key);
+      throw error;
+    });
+  cache.set(key, pending);
+  if (cache.size > MAX_CACHED_SOURCE_TILES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  return pending;
+}
 
 async function getCrsToWgs84Converter(definition: string): Promise<Proj4Converter | null> {
   const cached = converterCache.get(definition);
@@ -256,7 +304,7 @@ export async function reprojectCogTileForCrs(
     const end = Math.min(uniqueCoords.length, start + CONCURRENCY);
     const slice = uniqueCoords.slice(start, end);
     const batch = await Promise.all(
-      slice.map(({ tx, ty }) => source.renderTileRGBA!(srcZ, tx, ty, renderOptions)),
+      slice.map(({ tx, ty }) => fetchCachedSourceTile(source, srcZ, tx, ty, renderOptions)),
     );
     for (let offset = 0; offset < batch.length; offset++) {
       fetchedByKey.set(slice[offset].key, batch[offset] ?? null);

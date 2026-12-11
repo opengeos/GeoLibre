@@ -5,9 +5,9 @@ type ProjectionMap = MapLibreMap | MapboxMap;
 const pendingMercatorIdleGuards = new WeakSet<ProjectionMap>();
 
 /**
- * Whether `map` is currently using a MapLibre projection other than `"mercator"`
- * or `"globe"` (including custom CRSs such as `EPSG:2056` and named projections
- * unsupported by `@deck.gl/mapbox`).
+ * Whether `map` is currently using a MapLibre custom projection (one whose
+ * `projection.type` is neither `"mercator"` nor `"globe"`, such as `EPSG:2056`).
+ * Mapbox GL maps (`"name" in projection`) return `false`.
  */
 export function isCustomMapLibreProjection(map: ProjectionMap | null | undefined): boolean {
   if (!map) return false;

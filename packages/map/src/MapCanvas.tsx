@@ -503,7 +503,7 @@ export const MapCanvas = memo(function MapCanvas({
       onControllerReadyRef.current?.();
     };
     const handleMapCrsChange = () => {
-      // Ignore CRS events emitted by other map instances in multi-map layouts.
+      // Only react when this map instance's own active CRS ID changed.
       const nextCrsId = getActiveMapCrs(map)?.id ?? null;
       if (nextCrsId === lastCrsId) return;
       lastCrsId = nextCrsId;

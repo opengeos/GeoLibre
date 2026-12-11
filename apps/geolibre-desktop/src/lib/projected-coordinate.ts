@@ -38,7 +38,15 @@ function parseNumberToken(token: string): number {
  * Determine the active projected EPSG code from the project's map preferences
  * and active rendering engine so bare coordinate pairs (e.g. `2600000, 1200000`
  * in LV95) resolve in the CRS the user is currently viewing or reading out.
+ *
+ * Precedence: an explicit EPSG coordinate readout (`coordinateFormat === "epsg"`)
+ * wins first; otherwise the active rendering engine's projected CRS (`mapCrs`
+ * for MapLibre, `arcgisWkid` for ArcGIS) is used. Geographic WGS84 (4326) and
+ * global Web Mercator (3857/900913/102100/102113) are excluded so ordinary
+ * two-number search queries do not hijack geocoder lookups.
  */
+const EXCLUDED_IMPLICIT_EPSG_CODES = new Set([4326, 3857, 900913, 102100, 102113]);
+
 export function activeSearchEpsgCode(
   preferences: Pick<ProjectPreferences, "map"> | undefined,
   primaryRenderer?: string,
@@ -50,30 +58,26 @@ export function activeSearchEpsgCode(
     typeof map.coordinateEpsgCode === "number" &&
     Number.isInteger(map.coordinateEpsgCode) &&
     map.coordinateEpsgCode > 0 &&
-    map.coordinateEpsgCode !== 4326
+    !EXCLUDED_IMPLICIT_EPSG_CODES.has(map.coordinateEpsgCode)
   ) {
     return map.coordinateEpsgCode;
   }
   const mapCrsEpsg = (() => {
     if (!map.mapCrs) return null;
     const direct = parseMapCrsEpsgCode(map.mapCrs);
-    if (direct && direct !== 4326) return direct;
+    if (direct && !EXCLUDED_IMPLICIT_EPSG_CODES.has(direct)) return direct;
     const preset = getMapCrsPreset(map.mapCrs);
     const presetEpsg = preset ? parseMapCrsEpsgCode(preset.code) : null;
-    return presetEpsg && presetEpsg !== 4326 ? presetEpsg : null;
+    return presetEpsg && !EXCLUDED_IMPLICIT_EPSG_CODES.has(presetEpsg) ? presetEpsg : null;
   })();
   const arcgisEpsg =
     typeof map.arcgisWkid === "number" &&
     Number.isInteger(map.arcgisWkid) &&
     map.arcgisWkid > 0 &&
-    map.arcgisWkid !== 4326 &&
-    map.arcgisWkid !== 3857 &&
-    map.arcgisWkid !== 102100
+    !EXCLUDED_IMPLICIT_EPSG_CODES.has(map.arcgisWkid)
       ? map.arcgisWkid
       : null;
 
-  // Map each engine ID to the preference field that owns its active CRS so
-  // switching engines picks the right fallback without hard-coding branches.
   const epsgByRenderer: Record<string, number | null> = {
     arcgis: arcgisEpsg,
     maplibre: mapCrsEpsg,
