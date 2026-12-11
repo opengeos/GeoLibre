@@ -17,16 +17,20 @@ export interface ReprojectableCogModule {
   rgbaToPng?: (rgba: Uint8ClampedArray | Uint8Array) => Uint8Array;
 }
 
-let proj4Promise: Promise<typeof proj4Type> | null = null;
-const converterCache = new Map<string, proj4Type.Converter>();
+interface Proj4Converter {
+  forward(coord: [number, number]): [number, number];
+}
 
-async function getCrsToWgs84Converter(definition: string): Promise<proj4Type.Converter | null> {
+let proj4Promise: Promise<typeof proj4Type> | null = null;
+const converterCache = new Map<string, Proj4Converter>();
+
+async function getCrsToWgs84Converter(definition: string): Promise<Proj4Converter | null> {
   const cached = converterCache.get(definition);
   if (cached) return cached;
   try {
     proj4Promise ??= import("proj4").then((mod) => mod.default);
     const proj4 = await proj4Promise;
-    const converter = proj4(definition, "EPSG:4326");
+    const converter = proj4(definition, "EPSG:4326") as unknown as Proj4Converter;
     converterCache.set(definition, converter);
     return converter;
   } catch {

@@ -527,7 +527,7 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
                     // submitting the form, so the user can verify before going.
                     if (event.key === "Enter") {
                       event.preventDefault();
-                      handleProcess();
+                      void handleProcess();
                     }
                   }}
                 />
@@ -554,7 +554,7 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
                     size="sm"
                     className="shrink-0"
                     disabled={paste.trim() === ""}
-                    onClick={handleProcess}
+                    onClick={() => void handleProcess()}
                   >
                     {t("toolbar.setView.processInput")}
                   </Button>
