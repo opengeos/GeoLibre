@@ -357,6 +357,20 @@ describe("createCogImageryProvider", () => {
       5,
       { bidx: [1], resampling: "nearest", colormap: "gray", rescale: [[20, 220]] },
     ]);
+
+    const bilinearProvider = await createCogImageryProvider(
+      Cesium,
+      tiler,
+      cogLayer({}, { mode: "single", bands: [1], colormap: "gray", resampling: "linear" }),
+      async (rgba, size) => fakeTile(`${size}:${rgba[0]}`),
+    );
+    assert.deepEqual(await bilinearProvider.requestImage(3, 5, 12), fakeTile("256:255"));
+    assert.deepEqual(renders[1], [
+      12,
+      3,
+      5,
+      { bidx: [1], resampling: "linear", colormap: "gray", rescale: [[20, 220]] },
+    ]);
   });
 
   it("discards a tile whose render outlived the provider without decoding it", async () => {
