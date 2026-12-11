@@ -2,6 +2,7 @@ import {
   resolveProjectHeaderReferences,
   resolveLayerTileAddress,
   type GeoLibreLayer,
+  type WmtsLayerConfig,
 } from "@geolibre/core";
 import {
   mercatorBbox,
@@ -157,6 +158,45 @@ export function wmsImageryProvider(
 }
 
 /** A capabilities-driven WMTS layer (see {@link wmtsCapabilities}). */
+/**
+ * Build a Cesium `WebMapTileServiceImageryProvider` directly from a parsed
+ * {@link WmtsLayerConfig} (supports EPSG:3857 and EPSG:4326 TileMatrixSets,
+ * both RESTful templates and KVP GetTile endpoints, with advertised
+ * `tileMatrixLabels`).
+ */
+export function wmtsConfigImageryProvider(
+  Cesium: CesiumNs,
+  layer: GeoLibreLayer,
+  config: WmtsLayerConfig,
+  makeResource: ImageryResourceFactory,
+): ImageryProvider {
+  const url =
+    config.requestEncoding === "KVP" && config.kvpBaseUrl
+      ? config.kvpBaseUrl
+      : config.tileUrlTemplate;
+  const resource = makeResource(url);
+  const tilingScheme =
+    config.epsgCode === "EPSG:4326"
+      ? new Cesium.GeographicTilingScheme()
+      : new Cesium.WebMercatorTilingScheme();
+  const sorted = [...config.tileMatrices].sort((a, b) => b.resolution - a.resolution);
+  const tileMatrixLabels = sorted.map((m) => m.identifier);
+  return new Cesium.WebMapTileServiceImageryProvider({
+    url: resource,
+    layer: config.layer,
+    style: config.style,
+    format: config.format,
+    tileMatrixSetID: config.tileMatrixSetId,
+    tileWidth: config.tileWidth,
+    tileHeight: config.tileHeight,
+    minimumLevel: 0,
+    maximumLevel: Math.max(0, tileMatrixLabels.length - 1),
+    tilingScheme,
+    tileMatrixLabels,
+    credit: layerCredit(layer),
+  });
+}
+
 export function wmtsImageryProvider(
   Cesium: CesiumNs,
   layer: GeoLibreLayer,

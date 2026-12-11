@@ -98,6 +98,27 @@ export function registerXyzTileProtocol(): void {
   addProtocol(WMS_TILE_PROTOCOL, async (request, abortController) =>
     fetchNativeWmsTile(parseWmsTileRequest(request), abortController.signal),
   );
+  void import("@geolibre/map")
+    .then(({ setWmtsTileFetcher }) => {
+      setWmtsTileFetcher(async (url, signal) => {
+        signal.throwIfAborted();
+        try {
+          const bytes = await fetchUrlBytes(url, { context: "WMTS tile" });
+          signal.throwIfAborted();
+          if (bytes.byteLength === 0) return null;
+          const copy = new Uint8Array(bytes.byteLength);
+          copy.set(bytes);
+          return copy.buffer;
+        } catch (error) {
+          if (signal.aborted) throw error;
+          if (error instanceof Error && /\b(404|204)\b/.test(error.message)) return null;
+          throw error;
+        }
+      });
+    })
+    .catch((error) => {
+      console.warn("[GeoLibre] Failed to register native WMTS tile fetcher", error);
+    });
   protocolRegistered = true;
 }
 

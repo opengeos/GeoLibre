@@ -29,6 +29,13 @@ export { rendererCapabilities } from "./renderer-capabilities";
 export { resolveMapCrs, type ResolvedMapCrs } from "./map-crs";
 export { requestInitialMapCrsFrame } from "./active-map-crs";
 export {
+  WMTS_PROXY_PATH,
+  WMTS_TILE_PROTOCOL,
+  ensureWmtsTileProtocol,
+  setWmtsTileFetcher,
+  type WmtsTileFetcher,
+} from "./wmts-tile-protocol";
+export {
   isMapboxSupportedLayer,
   mapboxUnsupportedStyleSettings,
   type MapboxUnsupportedStyleSetting,

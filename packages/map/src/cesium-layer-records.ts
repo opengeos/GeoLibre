@@ -8,8 +8,10 @@ import {
   compileLayerFilters,
   czmlSource,
   isCzmlLayer,
+  isWmtsLayerConfig,
   ruleBasedVisibilityFilter,
   type GeoLibreLayer,
+  type WmtsLayerConfig,
 } from "@geolibre/core";
 import { cogSourceUrl } from "./cesium-cog-imagery";
 import { isDrapedLayer } from "./cesium-drape";
@@ -362,6 +364,17 @@ export function imageBounds(layer: GeoLibreLayer): [number, number, number, numb
 }
 
 /**
+ * Returns the parsed {@link WmtsLayerConfig} if the layer carries one and its
+ * TileMatrixSet CRS is supported by Cesium (`EPSG:3857` or `EPSG:4326`).
+ */
+export function cesiumSupportedWmtsConfig(layer: GeoLibreLayer): WmtsLayerConfig | undefined {
+  if (layer.type !== "wmts" || !isWmtsLayerConfig(layer.source.wmts)) return undefined;
+  const epsg = layer.source.wmts.epsgCode?.toUpperCase();
+  if (epsg === "EPSG:3857" || epsg === "EPSG:4326") return layer.source.wmts;
+  return undefined;
+}
+
+/**
  * The pieces a capabilities-driven WMTS layer (no tile template) needs to build a
  * `WebMapTileServiceImageryProvider`, or undefined if any is missing.
  *
@@ -532,6 +545,9 @@ export function isSupported(layer: GeoLibreLayer): boolean {
   // has no branch to take and would register an entry that renders nothing.
   if (layer.type === "wms") return Boolean(str(layer.source.url)) || Boolean(firstTile(layer));
   if (layer.type === "wmts") {
+    if (isWmtsLayerConfig(layer.source.wmts)) {
+      return Boolean(cesiumSupportedWmtsConfig(layer));
+    }
     return Boolean(wmtsCapabilities(layer)) || Boolean(firstTile(layer));
   }
   if (isCogLayer(layer)) return Boolean(cogSourceUrl(layer));

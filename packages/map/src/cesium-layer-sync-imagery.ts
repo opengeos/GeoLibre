@@ -29,6 +29,7 @@ import {
   layerCredit,
   ARCGIS_REST_EXPORT,
   firstTile,
+  cesiumSupportedWmtsConfig,
   wmtsCapabilities,
   pmtilesArchiveUrl,
 } from "./cesium-layer-records";
@@ -39,6 +40,7 @@ import {
   arcgisMapServerImageryProvider,
   singleImageImageryProvider,
   wmsImageryProvider,
+  wmtsConfigImageryProvider,
   wmtsImageryProvider,
   tileTemplateImageryProvider,
 } from "./cesium-imagery-providers";
@@ -208,8 +210,11 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
     const layer = entry.layer;
     // A tile template wins over the capabilities metadata: it needs no
     // provider-side matrix-set negotiation.
+    const wmtsConfig = cesiumSupportedWmtsConfig(layer);
     const wmtsCaps =
-      layer.type === "wmts" && !firstTile(layer) ? wmtsCapabilities(layer) : undefined;
+      !wmtsConfig && layer.type === "wmts" && !firstTile(layer)
+        ? wmtsCapabilities(layer)
+        : undefined;
     const { requireSecure, makeResource } = imageryResourceFactory(Cesium, layer);
 
     const ionAsset = cesiumIonAssetId(layer);
@@ -255,6 +260,11 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
       return {
         isAsync: false,
         provider: wmsImageryProvider(Cesium, layer, makeResource),
+      };
+    } else if (wmtsConfig) {
+      return {
+        isAsync: false,
+        provider: wmtsConfigImageryProvider(Cesium, layer, wmtsConfig, makeResource),
       };
     } else if (wmtsCaps) {
       return {
