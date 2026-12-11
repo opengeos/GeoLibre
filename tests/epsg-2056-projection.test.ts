@@ -285,4 +285,19 @@ describe("EPSG:2056 (LV95) and projected coordinate search (#3988)", () => {
       null,
     );
   });
+
+  it("rejects out-of-domain bare numeric pairs when EPSG:2056 is active and rewrites wrapped {bbox} Web Mercator WMS URLs", async () => {
+    assert.equal(await parseProjectedCoordinate("150, 200", { defaultEpsgCode: 2056 }), null);
+    assert.equal(await parseProjectedCoordinate("12, 34", { defaultEpsgCode: 2056 }), null);
+
+    const wrappedMercatorBbox =
+      "geolibre-wms://tile?url=" +
+      encodeURIComponent(
+        "https://wms.geo.admin.ch/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=ch.swisstopo.pixelkarte-farbe&CRS=EPSG:3857&BBOX={bbox}",
+      );
+    const adapted = adaptBboxTemplateToCrs(wrappedMercatorBbox, "EPSG:2056");
+    assert.ok(adapted?.includes("nativeCrs=1"));
+    assert.ok(adapted?.includes("SRS%3DEPSG%3A2056"));
+    assert.ok(!adapted?.includes("3857"));
+  });
 });

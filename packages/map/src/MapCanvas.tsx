@@ -29,6 +29,7 @@ import * as maplibregl from "maplibre-gl";
 import type { Feature } from "geojson";
 import { memo, useEffect, useMemo, useRef } from "react";
 import { circleLayerId, markerLayerId } from "./geojson-loader";
+import { getActiveMapCrs } from "./active-map-crs";
 import { identifyStyleLayerIds } from "./identify-layer-ids";
 import {
   attachFeatureSelection,
@@ -487,6 +488,7 @@ export const MapCanvas = memo(function MapCanvas({
     // `onControllerReady` once the replacement style finishes loading so plugin
     // raster/vector/effect layers are restored onto the new style instead of
     // disappearing.
+    let lastCrsId = getActiveMapCrs(map)?.id ?? null;
     let crsStyleLoadPending = false;
     const handleCrsStyleLoad = () => {
       if (!crsStyleLoadPending) return;
@@ -501,6 +503,10 @@ export const MapCanvas = memo(function MapCanvas({
       onControllerReadyRef.current?.();
     };
     const handleMapCrsChange = () => {
+      // Ignore CRS events emitted by other map instances in multi-map layouts.
+      const nextCrsId = getActiveMapCrs(map)?.id ?? null;
+      if (nextCrsId === lastCrsId) return;
+      lastCrsId = nextCrsId;
       crsStyleLoadPending = true;
       map.off("style.load", handleCrsStyleLoad);
       map.once("style.load", handleCrsStyleLoad);

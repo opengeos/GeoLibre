@@ -515,8 +515,17 @@ function adaptWrappedWmsTemplateToCrs(template: string, code: string): string | 
 export function adaptBboxTemplateToCrs(template: string, code: string): string | null {
   const wrapped = adaptWrappedWmsTemplateToCrs(template, code);
   if (wrapped !== undefined) return wrapped;
-  if (template.includes("{bbox}")) return template;
-  if (!template.includes("{bbox-epsg-3857}")) return null;
+  const hasNativeBbox = template.includes("{bbox}");
+  if (!hasNativeBbox && !template.includes("{bbox-epsg-3857}")) return null;
+  if (hasNativeBbox) {
+    // Preserve already-targeted `{bbox}` templates unless they still ask for a
+    // mismatched Web Mercator SRS/CRS/bboxSR (e.g. wrapped desktop templates).
+    const hasWebMercatorSrs = /[?&](?:SRS|CRS)=EPSG:(?:3857|900913|102100|102113)(?:&|$)/i.test(
+      template,
+    );
+    const hasWebMercatorSr = /[?&]bboxSR=(?:3857|102100|102113)(?:&|$)/i.test(template);
+    if (!hasWebMercatorSrs && !hasWebMercatorSr) return template;
+  }
   let url = template.replace(/\{bbox-epsg-3857\}/g, "{bbox}");
   const epsg = /^EPSG:(\d+)$/i.exec(code)?.[1];
   // Replace (or append) one query parameter, matching its name in any case.

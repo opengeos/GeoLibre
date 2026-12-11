@@ -291,6 +291,7 @@ function refreshRetainedLayers(): void {
 }
 
 const warnedCollisions = new Set<string>();
+const customProjectionResumeMaps = new WeakSet<object>();
 
 /**
  * Drops layers whose id another owner already draws. deck.gl matches layers by
@@ -411,10 +412,18 @@ function renderSharedDeckOverlay(): void {
 
   // `@deck.gl/mapbox` only supports MapLibre's built-in `"mercator"` and
   // `"globe"` projections; attaching or updating it while a custom CRS (e.g.
-  // EPSG:2056) is active throws `Error("Unsupported projection")`.
+  // EPSG:2056) is active throws `Error("Unsupported projection")`. Defer until
+  // the map switches back to a standard projection and triggers `style.load`.
   // engine-audit-allow: arcgis-null-map (checked only on non-ArcGIS branch above)
   const currentMap = appRef.getMap?.();
   if (isCustomMapLibreProjection(currentMap)) {
+    if (currentMap && !customProjectionResumeMaps.has(currentMap)) {
+      customProjectionResumeMaps.add(currentMap);
+      currentMap.once("style.load", () => {
+        customProjectionResumeMaps.delete(currentMap);
+        renderSharedDeckOverlay();
+      });
+    }
     return;
   }
 

@@ -28,7 +28,12 @@ async function getCrsToWgs84Converter(definition: string): Promise<Proj4Converte
   const cached = converterCache.get(definition);
   if (cached) return cached;
   try {
-    proj4Promise ??= import("proj4").then((mod) => mod.default);
+    proj4Promise ??= import("proj4")
+      .then((mod) => mod.default)
+      .catch((error: unknown) => {
+        proj4Promise = null;
+        throw error;
+      });
     const proj4 = await proj4Promise;
     const converter = proj4(definition, "EPSG:4326") as unknown as Proj4Converter;
     converterCache.set(definition, converter);

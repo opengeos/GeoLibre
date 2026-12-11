@@ -13,7 +13,8 @@ export interface ProjectedCoordinateMatch {
   displayName: string;
 }
 
-const NUMBER_TOKEN = String.raw`[+-]?\d(?:[\d'\u2019]*\d)?(?:\.\d+)?`;
+// Linear-time number token: avoid backtracking on long digit strings.
+const NUMBER_TOKEN = String.raw`[+-]?\d+(?:['\u2019]\d+)*(?:\.\d+)?`;
 const SEPARATOR = String.raw`(?:\s*[,;/]\s*|\s+)`;
 const PAIR_RE = new RegExp(`^(${NUMBER_TOKEN})${SEPARATOR}(${NUMBER_TOKEN})$`);
 // Do not consume `-` in the prefix delimiter so negative coordinates such as
@@ -66,36 +67,59 @@ export function activeSearchEpsgCode(
       ? map.arcgisWkid
       : null;
 
-  // eslint-disable-next-line local/no-renderer-kind-checks -- selects ArcGIS's arcgisWkid preference field when ArcGIS is active
-  if (primaryRenderer === "arcgis") {
-    return arcgisEpsg;
-  }
-  // eslint-disable-next-line local/no-renderer-kind-checks -- selects MapLibre's mapCrs preference field when MapLibre is active
-  if (primaryRenderer === "maplibre") {
-    return mapCrsEpsg;
+  // Map each engine ID to the preference field that owns its active CRS so
+  // switching engines picks the right fallback without hard-coding branches.
+  const epsgByRenderer: Record<string, number | null> = {
+    arcgis: arcgisEpsg,
+    maplibre: mapCrsEpsg,
+  };
+  if (primaryRenderer && Object.prototype.hasOwnProperty.call(epsgByRenderer, primaryRenderer)) {
+    return epsgByRenderer[primaryRenderer] ?? null;
   }
   return mapCrsEpsg ?? arcgisEpsg;
+}
+
+function trimTrailingSeparators(value: string): string {
+  let end = value.length;
+  while (end > 0) {
+    const ch = value[end - 1];
+    if (
+      ch === " " ||
+      ch === "\t" ||
+      ch === "\n" ||
+      ch === "\r" ||
+      ch === "," ||
+      ch === ";" ||
+      ch === "/" ||
+      ch === "-"
+    ) {
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  return value.slice(0, end).trim();
 }
 
 function extractCodeAndPair(
   trimmed: string,
   defaultEpsgCode?: number | null,
-): { code: number; pairText: string } | null {
+): { code: number; pairText: string; explicit: boolean } | null {
   let code: number | null = null;
   let pairText = trimmed;
+  let explicit = false;
 
   const prefixMatch = EPSG_PREFIX_RE.exec(trimmed);
   if (prefixMatch) {
     code = Number(prefixMatch[1]);
     pairText = prefixMatch[2].trim();
+    explicit = true;
   } else {
     const suffixMatch = EPSG_TRAILING_TAG_RE.exec(trimmed);
     if (suffixMatch && suffixMatch.index > 0) {
-      pairText = trimmed
-        .slice(0, suffixMatch.index)
-        .replace(/[\s,;/-]+$/, "")
-        .trim();
+      pairText = trimTrailingSeparators(trimmed.slice(0, suffixMatch.index));
       code = Number(suffixMatch[1]);
+      explicit = true;
     } else if (
       typeof defaultEpsgCode === "number" &&
       Number.isInteger(defaultEpsgCode) &&
@@ -107,7 +131,7 @@ function extractCodeAndPair(
 
   if (!code || !Number.isInteger(code) || code <= 0) return null;
   if (!PAIR_RE.test(pairText)) return null;
-  return { code, pairText };
+  return { code, pairText, explicit };
 }
 
 /**
@@ -146,7 +170,7 @@ export async function parseProjectedCoordinate(
 
   const extracted = extractCodeAndPair(trimmed, options.defaultEpsgCode);
   if (!extracted) return null;
-  const { code, pairText } = extracted;
+  const { code, pairText, explicit } = extracted;
 
   const pairMatch = PAIR_RE.exec(pairText);
   if (!pairMatch) return null;
@@ -163,10 +187,11 @@ export async function parseProjectedCoordinate(
     if (!projection) return null;
     geographic = projection.geographic;
 
-    const scaledX = x * projection.conversionFactors.x;
-    const scaledY = y * projection.conversionFactors.y;
+    // Match `createProjectedReadout` in `coordinate-format.ts`, which passes
+    // coordinates directly to/from proj4 so pasted status-bar readouts always
+    // round-trip in identical units.
     const converter = projection.proj4(projection.definition, "EPSG:4326");
-    const result = converter.forward([scaledX, scaledY]);
+    const result = converter.forward([x, y]);
     lon = result[0];
     lat = result[1];
     if (
@@ -183,10 +208,51 @@ export async function parseProjectedCoordinate(
     // proj4 folds extreme coordinates into a different spot on the sphere).
     const back = converter.inverse([lon, lat]);
     if (!back || !Number.isFinite(back[0]) || !Number.isFinite(back[1])) return null;
-    const backX = back[0] / projection.conversionFactors.x;
-    const backY = back[1] / projection.conversionFactors.y;
-    const tol = Math.max(1, 1e-3 * Math.max(Math.abs(x), Math.abs(y)));
-    if (Math.hypot(backX - x, backY - y) > tol) return null;
+    const tol = Math.max(1e-3, 1e-6 * Math.max(Math.abs(x), Math.abs(y)));
+    if (Math.hypot(back[0] - x, back[1] - y) > tol) return null;
+
+    // For bare numeric pairs without an explicit `EPSG:` tag, reject inputs
+    // that fall outside the CRS's expected domain (e.g. `150, 200` when
+    // EPSG:2056 is active) so ordinary numbers do not hijack place search.
+    if (!explicit && !geographic) {
+      const preset = getMapCrsPreset(`EPSG:${code}`);
+      if (preset?.bounds) {
+        const [west, south, east, north] = preset.bounds;
+        if (lon < west - 5 || lon > east + 5 || lat < south - 5 || lat > north + 5) {
+          return null;
+        }
+      } else {
+        const projMatch = /\+proj=(\S+)/.exec(projection.definition);
+        const projName = projMatch?.[1]?.toLowerCase() ?? "";
+        const isGlobalProj =
+          projName === "merc" ||
+          projName === "webmerc" ||
+          projName === "eqc" ||
+          projName === "robin" ||
+          projName === "moll" ||
+          projName === "eck4" ||
+          projName === "eqearth";
+        if (!isGlobalProj) {
+          const lon0Match = /\+lon_0=([+-]?\d+(?:\.\d+)?)/.exec(projection.definition);
+          const lat0Match = /\+lat_0=([+-]?\d+(?:\.\d+)?)/.exec(projection.definition);
+          if (lon0Match && lat0Match) {
+            const lon0 = Number(lon0Match[1]);
+            const lat0 = Number(lat0Match[1]);
+            const dLon = Math.abs(((lon - lon0 + 540) % 360) - 180);
+            const dLat = Math.abs(lat - lat0);
+            if (dLon > 25 || dLat > 20) return null;
+          }
+          const x0Match = /\+x_0=([+-]?\d+(?:\.\d+)?)/.exec(projection.definition);
+          const y0Match = /\+y_0=([+-]?\d+(?:\.\d+)?)/.exec(projection.definition);
+          const hasLargeFalseOrigin =
+            (x0Match && Math.abs(Number(x0Match[1])) >= 10_000) ||
+            (y0Match && Math.abs(Number(y0Match[1])) >= 10_000);
+          if (hasLargeFalseOrigin && Math.abs(x) < 1000 && Math.abs(y) < 1000) {
+            return null;
+          }
+        }
+      }
+    }
   } catch {
     return null;
   }
