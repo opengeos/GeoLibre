@@ -58,6 +58,22 @@ describe("multiple open projects helpers (#3983)", () => {
       "Zurich Analysis * - GeoLibre Desktop",
     );
     assert.equal(formatWorkspaceWindowTitle("  ", false, "GeoLibre"), "GeoLibre");
+    assert.equal(
+      formatWorkspaceWindowTitle("Untitled Project", false, "Acme Maps", {
+        omitDefaultUntitled: true,
+      }),
+      "Acme Maps",
+    );
+    assert.equal(
+      formatWorkspaceWindowTitle("Untitled Project", true, "Acme Maps", {
+        omitDefaultUntitled: true,
+      }),
+      "Untitled Project * - Acme Maps",
+    );
+    assert.equal(
+      formatWorkspaceWindowTitle("Untitled Project", false, "GeoLibre Desktop"),
+      "Untitled Project - GeoLibre Desktop",
+    );
   });
 
   it("tracks blank new-window and targeted-file native launch states", () => {

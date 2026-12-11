@@ -1,3 +1,4 @@
+import { DEFAULT_PROJECT_NAME } from "@geolibre/core";
 import i18next from "i18next";
 import { isDesktopRuntime, isMobile } from "./is-mobile";
 import { isTauri } from "./is-tauri";
@@ -113,10 +114,14 @@ export function formatWorkspaceWindowTitle(
   projectName: string,
   isDirty: boolean,
   appName: string,
+  options?: { omitDefaultUntitled?: boolean },
 ): string {
   const cleanAppName = appName.trim() || "GeoLibre Desktop";
   const cleanProjectName = projectName.trim();
   if (!cleanProjectName) return cleanAppName;
+  if (options?.omitDefaultUntitled && !isDirty && cleanProjectName === DEFAULT_PROJECT_NAME) {
+    return cleanAppName;
+  }
   const dirtySuffix = isDirty ? " *" : "";
   return `${cleanProjectName}${dirtySuffix} - ${cleanAppName}`;
 }

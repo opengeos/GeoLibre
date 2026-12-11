@@ -2,11 +2,11 @@ import { useAppStore } from "@geolibre/core";
 import { useEffect } from "react";
 import { readConfiguredAppName } from "../lib/app-name";
 import { isDesktopRuntime } from "../lib/is-mobile";
-import { isTauri } from "../lib/is-tauri";
 import {
   formatWorkspaceWindowTitle,
   registerCurrentWindowProjectPath,
 } from "../lib/project-window";
+import { useDeploymentPolicyRevision } from "./useDeploymentPolicy";
 
 const DEFAULT_DESKTOP_APP_NAME = "GeoLibre Desktop";
 const DEFAULT_WEB_APP_NAME = "GeoLibre";
@@ -21,16 +21,21 @@ export function useWindowTitle(startupSettled = true): void {
   const projectName = useAppStore((s) => s.projectName);
   const projectPath = useAppStore((s) => s.projectPath);
   const isDirty = useAppStore((s) => s.isDirty);
+  const deploymentPolicyRevision = useDeploymentPolicyRevision();
 
   useEffect(() => {
+    const desktop = isDesktopRuntime();
     const appName =
-      readConfiguredAppName() ??
-      (isDesktopRuntime() ? DEFAULT_DESKTOP_APP_NAME : DEFAULT_WEB_APP_NAME);
-    const title = formatWorkspaceWindowTitle(projectName, isDirty, appName);
+      readConfiguredAppName() ?? (desktop ? DEFAULT_DESKTOP_APP_NAME : DEFAULT_WEB_APP_NAME);
+    const title = formatWorkspaceWindowTitle(projectName, isDirty, appName, {
+      // Preserve plain branded tab titles (e.g. deployment `branding.appName`) on
+      // a fresh untouched web workspace until the project is named, opened, or edited.
+      omitDefaultUntitled: !desktop && projectPath === null,
+    });
     if (typeof document !== "undefined") {
       document.title = title;
     }
-    if (!isDesktopRuntime()) return;
+    if (!desktop) return;
     let cancelled = false;
     void import("@tauri-apps/api/window")
       .then(({ getCurrentWindow }) => {
@@ -43,7 +48,7 @@ export function useWindowTitle(startupSettled = true): void {
     return () => {
       cancelled = true;
     };
-  }, [projectName, isDirty]);
+  }, [projectName, projectPath, isDirty, deploymentPolicyRevision]);
 
   useEffect(() => {
     // Do not clear Rust's launch-path reservation before startup finishes loading
