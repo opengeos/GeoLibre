@@ -467,11 +467,9 @@ class _MapLayersMixin:
         self._drop_identify_layers(lambda layer_id: layer_id == resolved_id)
         try:
             self._update_project(lambda p: _authoring.remove_layer(p, resolved_id))
-        except Exception:
+        finally:
             if not self._has_committed_layer(resolved_id):
                 self._release_layer_tokens(resolved_id)
-            raise
-        self._release_layer_tokens(resolved_id)
 
     def clear_layers(self) -> None:
         """Remove all layers from the map."""

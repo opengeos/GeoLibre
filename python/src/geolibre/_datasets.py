@@ -66,7 +66,7 @@ _GDAL_SAFE_OPTIONS: dict[str, str] = {
     "GDAL_HTTP_MAX_RETRY": "0",
     "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".none",
 }
-_GDAL_ENV_LOCK = threading.Lock()
+_GDAL_ENV_LOCK = threading.RLock()
 
 
 @contextlib.contextmanager
@@ -420,7 +420,9 @@ def inspect_dataset_file(
             key, was_trunc = _bound_field_name(k)
             if was_trunc:
                 truncated_field_names = True
-            if isinstance(v, str) and len(v) > 200:
+            if isinstance(v, float) and not math.isfinite(v):
+                out[key] = None
+            elif isinstance(v, str) and len(v) > 200:
                 out[key] = v[:200] + "..."
             elif isinstance(v, (dict, list)):
                 out[key] = f"<{type(v).__name__} len={len(v)}>"

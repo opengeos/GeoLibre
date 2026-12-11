@@ -956,6 +956,10 @@ def _execute_model_graph(
                 feats = fc.get("features") if isinstance(fc, dict) else None
                 in_features = copy.deepcopy(feats) if isinstance(feats, list) else []
             else:
+                if is_project:
+                    raise ValueError(
+                        f"Tool node '{node_id}' has no incoming edge or 'layer' parameter."
+                    )
                 in_features = copy.deepcopy(default_features)
 
             out_features = _execute_step(tool_id, in_features, step_params, allow_merge=True)

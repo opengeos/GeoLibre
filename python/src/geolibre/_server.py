@@ -16,6 +16,7 @@ in ``_extension.py`` instead of this localhost server.
 from __future__ import annotations
 
 import atexit
+import logging
 import os
 import secrets
 import sys
@@ -80,12 +81,21 @@ _reader_pool_generation = 0
 _reader_cache: OrderedDict[str, list[_PooledReader]] = OrderedDict()
 
 
+_logger = logging.getLogger(__name__)
+
+
 def _close_pooled_reader(entry: _PooledReader) -> None:
     """Close a pooled ``Reader`` instance safely."""
     try:
-        entry.reader.close()
-    except Exception:  # pragma: no cover - best-effort GDAL close
-        pass
+        close_fn = getattr(entry.reader, "close", None)
+        if callable(close_fn):
+            close_fn()
+        else:
+            exit_fn = getattr(entry.reader, "__exit__", None)
+            if callable(exit_fn):
+                exit_fn(None, None, None)
+    except Exception as exc:  # pragma: no cover - best-effort GDAL close
+        _logger.warning("Failed to close pooled raster Reader for %s: %s", entry.path, exc)
 
 
 def _evict_cached_reader(token: str) -> None:

@@ -2839,7 +2839,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         if src.stat().st_size > authoring.MAX_PROJECT_BYTES:
             raise ValueError(f"Input dataset exceeds the 256 MB read limit: {src.name}")
         dst = workspace.resolve_output(output_path, suffixes=DATASET_SUFFIXES, overwrite=overwrite)
-        if dst == src:
+        if dst == src or (dst.exists() and dst.samefile(src)):
             raise ValueError(f"Refusing to overwrite input dataset in place: {src.name}")
         _validate_shapefile_companions(workspace, dst, check_absent=not overwrite)
         try:
