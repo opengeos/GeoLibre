@@ -344,13 +344,7 @@ def inspect_dataset_file(
                 "Inspecting raster files requires rasterio: pip install 'geolibre[raster]'"
             ) from exc
         try:
-            with rasterio.Env(
-                GDAL_SKIP="VRT",
-                GDAL_VRT_ENABLE_PYTHON="NO",
-                GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
-                GDAL_HTTP_MAX_RETRY="0",
-                CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".none",
-            ):
+            with safe_gdal_env():
                 with rasterio.open(file) as ds:
                     if str(ds.driver).upper() == "VRT":
                         raise ValueError("Inspecting VRT datasets is not allowed.")
@@ -478,7 +472,10 @@ def inspect_dataset_file(
         fc = _cli_convert._read_feature_collection(
             file, fmt, lon_field=lon_field, lat_field=lat_field, layer_name=layer_name
         )
-        features = fc.get("features") or []
+        raw_features = fc.get("features")
+        if raw_features is not None and not isinstance(raw_features, list):
+            raise ValueError("GeoJSON FeatureCollection 'features' must be a list.")
+        features = [f for f in (raw_features or []) if isinstance(f, dict)]
         declared_crs = _geojson_declared_crs(fc) if fmt == "geojson" else None
         raw_crs_label = (
             "EPSG:4326" if declared_crs is None or _is_wgs84_crs(declared_crs) else declared_crs

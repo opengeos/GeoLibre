@@ -302,7 +302,14 @@ def _read_feature_collection(
 ) -> dict[str, Any]:
     if fmt == "geojson":
         loaded = json.loads(input_path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            raise ValueError(f"Expected a GeoJSON object, got {type(loaded).__name__}.")
         if loaded.get("type") == "FeatureCollection":
+            raw_features = loaded.get("features")
+            if not isinstance(raw_features, list) or not all(
+                isinstance(feat, dict) for feat in raw_features
+            ):
+                raise ValueError("GeoJSON FeatureCollection 'features' must be a list of objects.")
             return loaded
         if loaded.get("type") == "Feature":
             return {"type": "FeatureCollection", "features": [loaded]}
@@ -313,6 +320,8 @@ def _read_feature_collection(
             for line in input_path.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
+        if not all(isinstance(feat, dict) for feat in feats):
+            raise ValueError("NDJSON lines must each decode to a GeoJSON Feature object.")
         return {"type": "FeatureCollection", "features": feats}
     if fmt in ("csv", "tsv"):
         return _read_tabular_geojson(

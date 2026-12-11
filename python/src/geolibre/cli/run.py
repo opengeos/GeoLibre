@@ -568,8 +568,10 @@ def _collect_param_defaults(container: Any, target: dict[str, Any]) -> None:
                     target[pid] = param_def["default"]
 
 
-def _load_geojson_input(raw_input: Any, *, base_dir: Path) -> list[dict[str, Any]]:
-    """Load a GeoJSON FeatureCollection from an inline dict or relative file path."""
+def _load_geojson_input(
+    raw_input: Any, *, base_dir: Path, allow_external_paths: bool = False
+) -> list[dict[str, Any]]:
+    """Load a GeoJSON FeatureCollection from an inline dict or file path."""
     if isinstance(raw_input, dict):
         if raw_input.get("type") != "FeatureCollection" or not isinstance(
             raw_input.get("features"), list
@@ -577,15 +579,28 @@ def _load_geojson_input(raw_input: Any, *, base_dir: Path) -> list[dict[str, Any
             raise ValueError("Model inline input must be a GeoJSON FeatureCollection.")
         return copy.deepcopy(raw_input["features"])
     if isinstance(raw_input, str):
-        in_path = Path(raw_input)
-        if in_path.is_absolute():
-            raise ValueError(
-                f"Model input path '{raw_input}' must be relative to the model directory."
-            )
-        resolved_base = base_dir.resolve()
-        resolved_input = (resolved_base / in_path).resolve()
-        if not resolved_input.is_relative_to(resolved_base):
-            raise ValueError(f"Model input path '{raw_input}' resolves outside '{resolved_base}'.")
+        in_path = Path(raw_input).expanduser() if allow_external_paths else Path(raw_input)
+        if allow_external_paths:
+            if in_path.is_absolute():
+                resolved_input = in_path.resolve()
+            else:
+                cwd_candidate = (Path.cwd() / in_path).resolve()
+                resolved_input = (
+                    cwd_candidate
+                    if cwd_candidate.exists()
+                    else (base_dir.resolve() / in_path).resolve()
+                )
+        else:
+            if in_path.is_absolute():
+                raise ValueError(
+                    f"Model input path '{raw_input}' must be relative to the model directory."
+                )
+            resolved_base = base_dir.resolve()
+            resolved_input = (resolved_base / in_path).resolve()
+            if not resolved_input.is_relative_to(resolved_base):
+                raise ValueError(
+                    f"Model input path '{raw_input}' resolves outside '{resolved_base}'."
+                )
         if not resolved_input.exists():
             raise ValueError(f"Model input file not found: {resolved_input}")
         loaded = json.loads(resolved_input.read_text(encoding="utf-8"))
@@ -739,7 +754,7 @@ def _resolve_input_override(
     base_dir: Path,
 ) -> list[dict[str, Any]]:
     if isinstance(override_val, dict):
-        return _load_geojson_input(override_val, base_dir=base_dir)
+        return _load_geojson_input(override_val, base_dir=base_dir, allow_external_paths=True)
     if isinstance(override_val, str):
         ref = override_val.strip()
         target_layer = _resolve_layer_ref(
@@ -748,7 +763,7 @@ def _resolve_input_override(
         if target_layer is not None:
             feats = (target_layer.get("geojson") or {}).get("features")
             return copy.deepcopy(feats) if isinstance(feats, list) else []
-        return _load_geojson_input(override_val, base_dir=base_dir)
+        return _load_geojson_input(override_val, base_dir=base_dir, allow_external_paths=True)
     raise ValueError(
         f"Input node '{node_id}' override must be a layer reference, path, or FeatureCollection."
     )
