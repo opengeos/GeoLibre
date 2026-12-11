@@ -281,8 +281,8 @@ export async function clearS3MediaObjects(
 }
 
 /**
- * Build the payload for Rust's `s3_signed_xml_request` or
- * `s3_probe_bucket_region` command from an app {@link S3Connection}.
+ * Build the payload for Rust's `s3_signed_xml_request` command from an app
+ * {@link S3Connection}.
  */
 export function buildS3SignedXmlRequest(
   connection: S3Connection,
@@ -335,15 +335,6 @@ export async function executeS3SignedXmlRequest(
 ): Promise<S3SignedXmlResponse> {
   const invokeFn = options?.invokeFn ?? invoke;
   return invokeFn<S3SignedXmlResponse>("s3_signed_xml_request", { request });
-}
-
-/** Probe an S3 bucket's signing region natively inside Rust. */
-export async function probeS3BucketRegionNative(
-  request: S3SignedXmlRequestInput,
-  options?: { invokeFn?: S3MediaInvokeFn },
-): Promise<string | null> {
-  const invokeFn = options?.invokeFn ?? invoke;
-  return invokeFn<string | null>("s3_probe_bucket_region", { request });
 }
 
 /**

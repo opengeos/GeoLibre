@@ -2125,7 +2125,7 @@ fn execute_s3_media_request_blocking(
 // Native signed S3 XML operations (ListBuckets, ListObjectsV2, region probe)
 // ---------------------------------------------------------------------------
 
-/// Input payload for `s3_signed_xml_request` and `s3_probe_bucket_region`.
+/// Input payload for `s3_signed_xml_request`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct S3SignedXmlRequest {
@@ -2500,58 +2500,6 @@ pub async fn s3_signed_xml_request(
     .await
 }
 
-async fn probe_bucket_region_with_resolver(
-    mut request: S3SignedXmlRequest,
-    allowed_ambient: &HashSet<String>,
-    resolver: Arc<CredentialResolverFn>,
-) -> Result<Option<String>, String> {
-    let is_standard_aws = request
-        .endpoint
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .is_none_or(is_standard_aws_s3_endpoint);
-    if request.bucket.trim().is_empty() {
-        return Ok(if is_standard_aws {
-            Some(DEFAULT_S3_REGION.to_string())
-        } else {
-            None
-        });
-    }
-    request.key = String::new();
-    request.region = Some(DEFAULT_S3_REGION.to_string());
-    request.query = vec![
-        ("list-type".to_string(), "2".to_string()),
-        ("max-keys".to_string(), "0".to_string()),
-    ];
-    let response =
-        execute_s3_signed_xml_request_with_resolver(request, false, allowed_ambient, resolver)
-            .await?;
-    Ok(response.region)
-}
-
-/// Probe an AWS S3 bucket's signing region inside Rust using a zero-key
-/// `ListObjectsV2` request without returning Rust-resolved ambient credentials
-/// over IPC.
-#[tauri::command]
-pub async fn s3_probe_bucket_region(
-    app: AppHandle,
-    request: S3SignedXmlRequest,
-) -> Result<Option<String>, String> {
-    let app_for_allowlist = app.clone();
-    let allowed_ambient = tauri::async_runtime::spawn_blocking(move || {
-        load_effective_ambient_allowlist(&app_for_allowlist)
-    })
-    .await
-    .map_err(|error| format!("Could not read ambient S3 endpoint allowlist: {error}"))?;
-    probe_bucket_region_with_resolver(
-        request,
-        &allowed_ambient,
-        Arc::new(default_credential_resolver),
-    )
-    .await
-}
-
 /// Add or remove a custom non-AWS endpoint origin in the Rust-owned ambient
 /// credential allowlist (`<app_data_dir>/s3-ambient-endpoints.json`).
 /// Adding a new origin requires native OS confirmation so webview JavaScript
@@ -2572,6 +2520,9 @@ pub async fn s3_set_ambient_custom_endpoint_allowed(
     let endpoint_for_eviction = endpoint.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         set_ambient_endpoint_allowed_checked(&app_data_dir, &endpoint, allowed, |origin| {
+            // Security-boundary dialog copy intentionally stays owned by trusted
+            // Rust rather than webview IPC arguments so a compromised webview
+            // cannot spoof the confirmation prompt.
             app_for_dialog
                 .dialog()
                 .message(format!(
@@ -4352,20 +4303,22 @@ mod tests {
             role: None,
         };
 
-        let inferred_none = tauri::async_runtime::block_on(probe_bucket_region_with_resolver(
-            make_req(),
-            &allowlist,
-            Arc::clone(&resolver),
-        ))
-        .unwrap();
+        let inferred_none =
+            tauri::async_runtime::block_on(execute_s3_signed_xml_request_with_resolver(
+                make_req(),
+                false,
+                &allowlist,
+                Arc::clone(&resolver),
+            ))
+            .unwrap()
+            .region;
         assert_eq!(inferred_none, None);
 
-        let explicit_region = tauri::async_runtime::block_on(probe_bucket_region_with_resolver(
-            make_req(),
-            &allowlist,
-            resolver,
-        ))
-        .unwrap();
+        let explicit_region = tauri::async_runtime::block_on(
+            execute_s3_signed_xml_request_with_resolver(make_req(), false, &allowlist, resolver),
+        )
+        .unwrap()
+        .region;
         assert_eq!(explicit_region.as_deref(), Some("eu-central-1"));
 
         server.join().unwrap();

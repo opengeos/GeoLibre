@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::Manager;
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_fs::FsExt;
 
 const PERSISTED_SCOPE_FILES: [&str; 2] = [".persisted-scope", ".persisted-scope-asset"];
@@ -538,8 +538,43 @@ pub(crate) struct UnrevokeScopeResult {
     pub restart_required: bool,
 }
 
+fn has_matching_revoked_scope_in_dir(app_data_dir: &Path, path: &str) -> Result<bool, String> {
+    let variants = collect_normalized_variants(path);
+    if variants.is_empty() {
+        return Ok(false);
+    }
+    let _guard = REVOKED_SCOPES_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let revoked = read_revoked_scopes_in_dir(app_data_dir)?;
+    Ok(revoked.iter().any(|entry| {
+        variants
+            .iter()
+            .any(|v| scope_entry_matches_revoked(entry, v))
+    }))
+}
+
+fn unrevoke_persisted_scope_with_confirm<F>(
+    app_data_dir: &Path,
+    path: &str,
+    confirm: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&str) -> bool,
+{
+    if !has_matching_revoked_scope_in_dir(app_data_dir, path)? {
+        return Ok(());
+    }
+    if !confirm(path) {
+        return Err("Re-authorization of the revoked folder was cancelled.".to_string());
+    }
+    clear_revoked_scope_in_dir(app_data_dir, path)
+}
+
 /// Clear `path` from `<app_data_dir>/revoked-scopes.json` when the user
-/// explicitly re-pins or re-authorizes that folder.
+/// explicitly re-pins or re-authorizes that folder. If `path` is currently
+/// recorded as revoked, requires native OS confirmation so webview JavaScript
+/// cannot silently undo a prior user revocation.
 #[tauri::command]
 pub(crate) async fn unrevoke_persisted_scope_path(
     app: tauri::AppHandle,
@@ -551,8 +586,25 @@ pub(crate) async fn unrevoke_persisted_scope_path(
         .map_err(|error| format!("Could not resolve app data directory: {error}"))?;
     let path_for_check = path.clone();
     let app_for_check = app.clone();
+    let app_for_dialog = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        clear_revoked_scope_in_dir(&app_data_dir, &path)?;
+        unrevoke_persisted_scope_with_confirm(&app_data_dir, &path, |target_path| {
+            // Security-boundary dialog copy intentionally stays owned by trusted
+            // Rust rather than webview IPC arguments so a compromised webview
+            // cannot spoof confirmation prompts.
+            app_for_dialog
+                .dialog()
+                .message(format!(
+                    "Allow GeoLibre to restore persistent folder access for a folder you previously removed?\n\n{target_path}"
+                ))
+                .title("Re-authorize folder access")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    "Re-authorize".to_string(),
+                    "Cancel".to_string(),
+                ))
+                .blocking_show()
+        })?;
         let restart_required = app_for_check.fs_scope().is_forbidden(&path_for_check);
         Ok(UnrevokeScopeResult { restart_required })
     })
@@ -902,5 +954,35 @@ mod tests {
             updated.allowed_paths,
             vec!["/projects/map.geolibre".to_string()]
         );
+    }
+
+    #[test]
+    fn unrevoke_requires_confirmation_only_when_path_is_revoked() {
+        let dir = crate::test_support::ScratchDir::new("persisted-scope-unrevoke-confirm");
+
+        // Non-revoked path succeeds without prompting.
+        let mut prompted = false;
+        super::unrevoke_persisted_scope_with_confirm(dir.path(), "/data/fresh", |_| {
+            prompted = true;
+            false
+        })
+        .unwrap();
+        assert!(!prompted);
+
+        // Revoked path requires confirmation; declining preserves the revocation.
+        super::record_revoked_scope_in_dir(dir.path(), "/data/revoked").unwrap();
+        let declined =
+            super::unrevoke_persisted_scope_with_confirm(dir.path(), "/data/revoked", |_| {
+                prompted = true;
+                false
+            });
+        assert!(prompted);
+        assert!(declined.is_err());
+        assert!(super::has_matching_revoked_scope_in_dir(dir.path(), "/data/revoked").unwrap());
+
+        // Confirming clears the revocation.
+        super::unrevoke_persisted_scope_with_confirm(dir.path(), "/data/revoked", |_| true)
+            .unwrap();
+        assert!(!super::has_matching_revoked_scope_in_dir(dir.path(), "/data/revoked").unwrap());
     }
 }

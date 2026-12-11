@@ -613,41 +613,54 @@ export function SettingsDialog({
       const savedConnections = useDesktopSettingsStore.getState().desktopSettings.s3Connections;
       const previousOrigins = optedInAmbientS3EndpointOrigins(savedConnections);
       const nextOrigins = optedInAmbientS3EndpointOrigins(draftDesktopSettings.s3Connections);
-      const needsSync =
-        [...nextOrigins].some((origin) => !previousOrigins.has(origin)) ||
-        [...previousOrigins].some((origin) => !nextOrigins.has(origin));
-      if (needsSync || nextOrigins.size > 0) {
-        setSavingSettings(true);
-        setError(null);
-        try {
-          const currentlyAllowed = new Set(await listS3AmbientCustomEndpoints());
-          for (const origin of nextOrigins) {
-            if (!currentlyAllowed.has(origin)) {
-              await setS3AmbientCustomEndpointAllowed(origin, true);
-            }
-          }
-          for (const origin of previousOrigins) {
-            if (!nextOrigins.has(origin)) {
-              await setS3AmbientCustomEndpointAllowed(origin, false);
-            }
-          }
-        } catch (err) {
-          if (saveSessionRef.current === sessionToken) {
-            setError(err instanceof Error ? err.message : String(err));
-            setSection("cloudStorage");
-            setSavingSettings(false);
-          }
-          return;
+      setSavingSettings(true);
+      setError(null);
+      const addedOrigins: string[] = [];
+      try {
+        const currentlyAllowed = new Set(await listS3AmbientCustomEndpoints());
+        const toAdd = [...nextOrigins].filter((origin) => !currentlyAllowed.has(origin));
+        const toRevoke = [...new Set([...previousOrigins, ...currentlyAllowed])].filter(
+          (origin) => !nextOrigins.has(origin),
+        );
+        for (const origin of toAdd) {
+          await setS3AmbientCustomEndpointAllowed(origin, true);
+          addedOrigins.push(origin);
         }
         if (
           saveSessionRef.current !== sessionToken ||
           useAppStore.getState().projectGeneration !== initialProjectGeneration
         ) {
+          for (const origin of addedOrigins) {
+            await setS3AmbientCustomEndpointAllowed(origin, false).catch(() => undefined);
+          }
           setSavingSettings(false);
           return;
         }
-        setSavingSettings(false);
+        for (const origin of toRevoke) {
+          await setS3AmbientCustomEndpointAllowed(origin, false);
+        }
+      } catch (err) {
+        for (const origin of addedOrigins) {
+          await setS3AmbientCustomEndpointAllowed(origin, false).catch(() => undefined);
+        }
+        if (saveSessionRef.current === sessionToken) {
+          setError(err instanceof Error ? err.message : String(err));
+          setSection("cloudStorage");
+          setSavingSettings(false);
+        }
+        return;
       }
+      if (
+        saveSessionRef.current !== sessionToken ||
+        useAppStore.getState().projectGeneration !== initialProjectGeneration
+      ) {
+        for (const origin of addedOrigins) {
+          await setS3AmbientCustomEndpointAllowed(origin, false).catch(() => undefined);
+        }
+        setSavingSettings(false);
+        return;
+      }
+      setSavingSettings(false);
     }
 
     let preferencesToCommit = normalized;

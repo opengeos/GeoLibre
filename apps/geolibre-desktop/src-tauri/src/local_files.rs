@@ -478,12 +478,22 @@ fn extract_qgis_datasource_values(xml: &str) -> Vec<String> {
     let mut results = Vec::new();
     let lower = xml.to_ascii_lowercase();
     let mut cursor = 0usize;
+    // Cache the next XML comment position and refresh only when `cursor`
+    // advances past it so scanning a large `.qgs` with many `<datasource>` tags
+    // stays O(n) instead of O(k * n).
+    let mut next_comment = lower.find("<!--");
     while cursor < lower.len() {
+        if next_comment.is_some_and(|pos| pos < cursor) {
+            next_comment = lower[cursor..].find("<!--").map(|rel| cursor + rel);
+        }
+        let Some(open_rel) = lower[cursor..].find("<datasource") else {
+            break;
+        };
+        let tag_start = cursor + open_rel;
         // Skip XML comments so commented-out `<datasource>` tags cannot grant access.
-        if let Some(comment_rel) = lower[cursor..].find("<!--") {
-            let open_rel = lower[cursor..].find("<datasource");
-            if open_rel.is_none_or(|o| comment_rel < o) {
-                let comment_start = cursor + comment_rel + 4;
+        if let Some(comment_pos) = next_comment {
+            if comment_pos < tag_start {
+                let comment_start = comment_pos + 4;
                 if let Some(end_rel) = lower[comment_start..].find("-->") {
                     cursor = comment_start + end_rel + 3;
                     continue;
@@ -491,10 +501,6 @@ fn extract_qgis_datasource_values(xml: &str) -> Vec<String> {
                 break;
             }
         }
-        let Some(open_rel) = lower[cursor..].find("<datasource") else {
-            break;
-        };
-        let tag_start = cursor + open_rel;
         let after_name = tag_start + "<datasource".len();
         let next_byte = lower.as_bytes().get(after_name).copied();
         if !matches!(next_byte, Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')) {

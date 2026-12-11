@@ -487,7 +487,6 @@ pub fn run() {
             s3_media_protocol::revoke_s3_media_object,
             s3_media_protocol::clear_s3_media_objects,
             s3_media_protocol::s3_signed_xml_request,
-            s3_media_protocol::s3_probe_bucket_region,
             s3_media_protocol::s3_set_ambient_custom_endpoint_allowed,
             s3_media_protocol::s3_list_ambient_custom_endpoints,
             plugins_io::install_external_plugin_archive,

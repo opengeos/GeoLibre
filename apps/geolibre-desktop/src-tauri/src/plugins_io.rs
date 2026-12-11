@@ -817,6 +817,9 @@ pub(crate) async fn authorize_external_plugin_directory(
             },
             crate::deployment::check_machine_plugin_policy,
             |canonical_dir| {
+                // Security-boundary dialog copy intentionally stays owned by
+                // trusted Rust rather than webview IPC arguments so a
+                // compromised webview cannot spoof the confirmation prompt.
                 app_for_dialog
                     .dialog()
                     .message(format!(
