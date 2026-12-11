@@ -16,7 +16,10 @@ export async function readLimitedBody(
   maxBytes: number,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const tooLarge = () => new ResponseLimitError(maxBytes);
-  if (Number(response.headers.get("content-length")) > maxBytes) throw tooLarge();
+  if (Number(response.headers.get("content-length")) > maxBytes) {
+    await response.body?.cancel().catch(() => {});
+    throw tooLarge();
+  }
   const reader = response.body?.getReader();
   // A bodyless response (an empty 204, a stubbed fetch) has nothing to stream;
   // `arrayBuffer` resolves it without reading past the ceiling.
