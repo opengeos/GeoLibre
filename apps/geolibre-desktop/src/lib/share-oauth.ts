@@ -229,7 +229,7 @@ export type CallbackVerdict =
  */
 export function validateCallbackPayload(
   payload: unknown,
-  expected: { state: string; issuer: string },
+  expected: { state: string; issuer: string; requireIssuer?: boolean },
 ): CallbackVerdict {
   if (!payload || typeof payload !== "object") return { ok: false, code: "malformed" };
   const data = payload as CallbackPayload;
@@ -240,7 +240,12 @@ export function validateCallbackPayload(
   if (typeof data.state !== "string" || data.state !== expected.state) {
     return { ok: false, code: "state-mismatch" };
   }
-  if (data.iss !== undefined && data.iss !== null && data.iss !== expected.issuer) {
+  const issPresent = data.iss !== undefined && data.iss !== null;
+  if (
+    expected.requireIssuer
+      ? data.iss !== expected.issuer
+      : issPresent && data.iss !== expected.issuer
+  ) {
     return { ok: false, code: "issuer-mismatch" };
   }
   if (typeof data.code !== "string" || !data.code) return { ok: false, code: "malformed" };

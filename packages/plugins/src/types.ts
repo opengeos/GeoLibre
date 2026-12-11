@@ -1859,13 +1859,23 @@ export interface GeoLibreAppAPI {
    * callback is accepted only when its `state` matches. The plugin keeps its
    * PKCE verifier and exchanges the code itself. On the web, call it from a
    * click handler before any `await`, or the browser blocks the popup.
+   *
+   * `options.issuer` is the provider's issuer identifier, an absolute `https:`
+   * or `http:` URL (RFC 9207), for example the issuer a Keycloak realm
+   * publishes. When given, the callback must carry an `iss` parameter that
+   * equals it exactly; a missing or different `iss` rejects with
+   * `invalid-callback`. Providers that always send `iss` (Keycloak 23 and later)
+   * need it. When omitted, a callback that carries any `iss` is refused.
+   * `options.timeoutMs` is how long the user has to finish (default five
+   * minutes).
+   *
    * Rejects with an error whose `reason` is a {@link GeoLibreOAuthFailure}.
    * Typed optional for forward-compatibility with host variants, so call it
    * with optional chaining.
    */
   authorizeInPopup?: (
     authorizationUrl: string,
-    options?: { timeoutMs?: number },
+    options?: { timeoutMs?: number; issuer?: string },
   ) => Promise<string>;
   /**
    * Register a plugin-owned top-level toolbar menu shown in the GeoLibre banner

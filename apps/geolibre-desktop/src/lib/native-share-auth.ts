@@ -6,6 +6,10 @@ type Callback =
   | { state: string; issuer: string; code: string; error?: never }
   | { state: string; issuer: string; error: string; code?: never };
 
+type RawCallback =
+  | { state: string; issuer: string | null; code: string; error?: never }
+  | { state: string; issuer: string | null; error: string; code?: never };
+
 /**
  * Sentinel issuer for a flow whose server sends no `iss` (RFC 9207) parameter,
  * such as an ArcGIS portal. The callback must then carry none either.
@@ -26,8 +30,8 @@ export class NativeShareCallbackError extends Error {
   }
 }
 
-/** Reject ambiguous callbacks before any authorization code can reach the token endpoint. */
-export function parseNativeShareCallback(raw: string, requireIssuer = true): Callback | null {
+/** Parse the structural fields of a desktop OAuth callback regardless of issuer mode. */
+function parseRawNativeShareCallback(raw: string): RawCallback | null {
   try {
     const url = new URL(raw);
     if (
@@ -46,28 +50,42 @@ export function parseNativeShareCallback(raw: string, requireIssuer = true): Cal
       state: true,
       iss: true,
     };
+    // Keycloak includes session_state in authorization responses by default.
+    // Accept (and ignore) a single occurrence while still rejecting duplicates
+    // and any other unexpected query parameter.
+    const ignored: Record<string, true> = { session_state: true };
     for (const key of url.searchParams.keys()) {
-      if (!Object.hasOwn(allowed, key) || url.searchParams.getAll(key).length !== 1) return null;
+      if (url.searchParams.getAll(key).length !== 1) return null;
+      if (!Object.hasOwn(allowed, key) && !Object.hasOwn(ignored, key)) return null;
     }
     const state = url.searchParams.get("state");
-    const issuer = requireIssuer ? url.searchParams.get("iss") : NO_ISSUER;
-    if (!requireIssuer && url.searchParams.has("iss")) return null;
+    const hasIss = url.searchParams.has("iss");
+    const issuer = hasIss ? url.searchParams.get("iss") : null;
+    if (hasIss && !issuer) return null;
     const code = url.searchParams.get("code");
     const error = url.searchParams.get("error");
-    if (
-      !state ||
-      (requireIssuer && !issuer) ||
-      issuer === null ||
-      !!code === !!error ||
-      code === "" ||
-      error === ""
-    )
-      return null;
+    if (!state || !!code === !!error || code === "" || error === "") return null;
     if (code && url.searchParams.has("error_description")) return null;
     return code ? { state, issuer, code } : { state, issuer, error: error! };
   } catch {
     return null;
   }
+}
+
+/** Reject ambiguous callbacks before any authorization code can reach the token endpoint. */
+export function parseNativeShareCallback(raw: string, requireIssuer = true): Callback | null {
+  const parsed = parseRawNativeShareCallback(raw);
+  if (!parsed) return null;
+  if (requireIssuer) {
+    if (!parsed.issuer) return null;
+    return parsed.code !== undefined
+      ? { state: parsed.state, issuer: parsed.issuer, code: parsed.code }
+      : { state: parsed.state, issuer: parsed.issuer, error: parsed.error };
+  }
+  if (parsed.issuer !== null) return null;
+  return parsed.code !== undefined
+    ? { state: parsed.state, issuer: NO_ISSUER, code: parsed.code }
+    : { state: parsed.state, issuer: NO_ISSUER, error: parsed.error };
 }
 
 type Pending = {
@@ -140,8 +158,10 @@ export class NativeShareAuthReceiver {
     // Other deep links belong to the coordinate/file listeners. Never pass an
     // OAuth URL through those queues and never log its raw value.
     if (!raw.toLowerCase().startsWith("org.geolibre.desktop:")) return false;
-    // A flow registered with NO_ISSUER expects a callback without `iss`.
-    const callback = parseNativeShareCallback(raw, this.pending?.issuer !== NO_ISSUER);
+    // Parse structurally independent of the current flow's issuer mode so
+    // retired states from an earlier flow (with or without `iss`) are always
+    // ignored instead of consuming the pending attempt.
+    const callback = parseRawNativeShareCallback(raw);
     // A callback for any terminated transaction is stale — never consume the
     // pending attempt with it. Replays of a consumed state are ignored too.
     if (callback && this.retired.includes(callback.state)) return true;
@@ -162,10 +182,15 @@ export class NativeShareAuthReceiver {
       pending.reject(new NativeShareCallbackError("timeout"));
     else if (callback.state !== pending.state)
       pending.reject(new NativeShareCallbackError("state-mismatch"));
+    else if (callback.error !== undefined)
+      pending.reject(new NativeShareCallbackError("access-denied"));
+    else if (pending.issuer === NO_ISSUER) {
+      if (callback.issuer !== null) pending.reject(new NativeShareCallbackError("malformed"));
+      else pending.resolve(callback.code);
+    } else if (callback.issuer === null) pending.reject(new NativeShareCallbackError("malformed"));
     else if (callback.issuer !== pending.issuer)
       pending.reject(new NativeShareCallbackError("issuer-mismatch"));
-    else if (callback.code) pending.resolve(callback.code);
-    else pending.reject(new NativeShareCallbackError("access-denied"));
+    else pending.resolve(callback.code);
     return true;
   }
 }

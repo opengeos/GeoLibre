@@ -63,12 +63,15 @@ export function getPluginOAuthRedirectUri(): string {
  * @param authorizationUrl - The provider's authorization URL, with `state` and
  *   a `redirect_uri` equal to {@link getPluginOAuthRedirectUri}.
  * @param options - `timeoutMs`: how long the user has to finish (default five
- *   minutes).
- * @returns The authorization code, once the callback's `state` matches.
+ *   minutes). `issuer`: the provider's issuer identifier; the callback must
+ *   then carry an `iss` equal to it (RFC 9207). Without it, a callback that
+ *   carries any `iss` is refused.
+ * @returns The authorization code, once the callback's `state` (and `iss`, when
+ *   an issuer was given) matches.
  */
 export async function authorizeInPopup(
   authorizationUrl: string,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; issuer?: string } = {},
 ): Promise<string> {
   // Everything up to window.open is synchronous, so the browser still treats
   // the popup as part of the user's click. Refuse a second sign-in before
@@ -80,6 +83,7 @@ export async function authorizeInPopup(
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMEOUT_MS) {
     throw new PluginOAuthError("invalid-request");
   }
+  const issuer = options.issuer === undefined ? NO_ISSUER : parseExpectedIssuer(options.issuer);
   const desktop = isDesktopRuntime();
   const popup = desktop
     ? null
@@ -88,9 +92,9 @@ export async function authorizeInPopup(
 
   pendingFlow = true;
   try {
-    if (desktop) return await authorizeInSystemBrowser(url, state, timeoutMs);
+    if (desktop) return await authorizeInSystemBrowser(url, state, timeoutMs, issuer);
     popup!.location.href = url.toString();
-    return await waitForPopupCode(popup!, state, timeoutMs);
+    return await waitForPopupCode(popup!, state, timeoutMs, issuer);
   } catch (error) {
     // The callback page closes the popup on success; after a timeout, denial or
     // bad callback it would stay on the provider's page, and the next sign-in
@@ -129,15 +133,44 @@ function parseAuthorizationRequest(authorizationUrl: string): { url: URL; state:
 }
 
 /**
+ * Check the issuer a plugin expects the callback to name: an absolute HTTP(S)
+ * URL string.
+ *
+ * @param issuer - The plugin's `issuer` option.
+ * @returns The issuer, unchanged (callbacks are matched by exact string).
+ */
+function parseExpectedIssuer(issuer: unknown): string {
+  if (typeof issuer !== "string" || issuer.trim() !== issuer) {
+    throw new PluginOAuthError("invalid-request");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(issuer);
+  } catch {
+    throw new PluginOAuthError("invalid-request");
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new PluginOAuthError("invalid-request");
+  }
+  return issuer;
+}
+
+/**
  * The desktop round trip: open the authorization page in the system browser
  * and wait for the app's deep-link callback.
  *
  * @param url - The validated authorization URL.
  * @param state - Its `state`.
  * @param timeoutMs - How long the user has to finish.
+ * @param issuer - The issuer the callback's `iss` must equal, or `NO_ISSUER`.
  * @returns The authorization code.
  */
-async function authorizeInSystemBrowser(url: URL, state: string, timeoutMs: number) {
+async function authorizeInSystemBrowser(
+  url: URL,
+  state: string,
+  timeoutMs: number,
+  issuer: string,
+) {
   try {
     // The deep-link receiver starts asynchronously after launch.
     await waitForDesktopOAuthReady();
@@ -146,7 +179,7 @@ async function authorizeInSystemBrowser(url: URL, state: string, timeoutMs: numb
   }
   let waiter: ReturnType<typeof waitForNativeShareCode>;
   try {
-    waiter = waitForNativeShareCode(state, NO_ISSUER, timeoutMs);
+    waiter = waitForNativeShareCode(state, issuer, timeoutMs);
   } catch (error) {
     // The receiver is shared with the app's own sign-ins; it refuses a second
     // waiter while one of them is in progress.

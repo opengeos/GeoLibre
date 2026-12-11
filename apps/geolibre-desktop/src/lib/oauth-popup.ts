@@ -29,9 +29,16 @@ export class OAuthPopupError extends Error {
  * @param popup - The popup window the flow navigated to the provider.
  * @param state - The `state` sent in the authorization request.
  * @param timeoutMs - How long to wait for the user to finish.
+ * @param issuer - The issuer the callback's `iss` must equal (RFC 9207). With
+ *   the default {@link NO_ISSUER}, a callback carrying any `iss` is refused.
  * @returns The authorization code.
  */
-export function waitForPopupCode(popup: Window, state: string, timeoutMs: number): Promise<string> {
+export function waitForPopupCode(
+  popup: Window,
+  state: string,
+  timeoutMs: number,
+  issuer: string = NO_ISSUER,
+): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     let settled = false;
     const finish = (run: () => void) => {
@@ -44,8 +51,14 @@ export function waitForPopupCode(popup: Window, state: string, timeoutMs: number
     };
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin || event.source !== popup) return;
-      // Providers that send no `iss` bind the callback to the flow by state alone.
-      const verdict = validateCallbackPayload(event.data, { state, issuer: NO_ISSUER });
+      // Without an expected issuer, providers that send no `iss` bind the
+      // callback to the flow by state alone. With one, requireIssuer enforces
+      // an exact RFC 9207 `iss` match on code callbacks.
+      const verdict = validateCallbackPayload(event.data, {
+        state,
+        issuer,
+        requireIssuer: issuer !== NO_ISSUER,
+      });
       if (!verdict.ok) {
         finish(() =>
           reject(
