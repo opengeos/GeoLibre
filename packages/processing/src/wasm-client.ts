@@ -15,6 +15,13 @@ import {
   normalizeVectorOutputFormat,
 } from "./sidecar-client";
 import { runWasmToolInBackground } from "./wasm-tool-runner";
+import {
+  MAX_WASM_BINARY_INPUT_BYTES,
+  WasmInputTooLargeError,
+  readBoundedResponseBytes,
+  validateWasmBinaryInput,
+  wasmByteLimitForKind,
+} from "./wasm-input-limits";
 import type {
   RunWhiteboxToolRequest,
   VectorOutputFormat,
@@ -702,13 +709,18 @@ function describeBytes(b: Uint8Array): string {
     .join(" ")}]`;
 }
 
-async function fetchBytes(source: unknown): Promise<Uint8Array | null> {
+async function fetchBytes(
+  source: unknown,
+  maxBytes: number,
+  inputName: string,
+): Promise<Uint8Array | null> {
   if (typeof source !== "string" || source.length === 0) return null;
   try {
     const res = await fetch(source);
     if (!res.ok) return null;
-    return new Uint8Array(await res.arrayBuffer());
-  } catch {
+    return await readBoundedResponseBytes(res, maxBytes, inputName);
+  } catch (error) {
+    if (error instanceof WasmInputTooLargeError) throw error;
     return null;
   }
 }
@@ -838,7 +850,7 @@ export async function runWhiteboxToolWasm(request: RunWhiteboxToolRequest): Prom
               : [String(provided)];
         layerInputs = await Promise.all(
           paths.map(async (path) => {
-            const bytes = (await fetchBytes(path)) ?? undefined;
+            const bytes = (await fetchBytes(path, MAX_WASM_BINARY_INPUT_BYTES, name)) ?? undefined;
             // A fetched URL is untyped: parse it as GeoJSON when it is one, and
             // fail fast on an unrecognised payload (e.g. an HTML error page)
             // rather than handing Whitebox an opaque `.dat`.
@@ -895,9 +907,10 @@ export async function runWhiteboxToolWasm(request: RunWhiteboxToolRequest): Prom
           : hasValue
             ? [provided]
             : [];
+      const maxBytes = wasmByteLimitForKind(kind);
       const byteInputs = suppliedInputs.length
         ? suppliedInputs.map((item) => item.bytes ?? null)
-        : await Promise.all(paths.map((path) => fetchBytes(path)));
+        : await Promise.all(paths.map((path) => fetchBytes(path, maxBytes, name)));
       if (!byteInputs.length || byteInputs.some((bytes) => !bytes)) {
         // An optional data input the user left blank is simply omitted rather
         // than force-fetched: e.g. extract_cog_subset's `input` when a `url` is
@@ -918,6 +931,9 @@ export async function runWhiteboxToolWasm(request: RunWhiteboxToolRequest): Prom
         throw new Error(
           `Input "${name}" is not a readable LAS/LAZ file in the browser. Load LAS/LAZ files, or use the sidecar.`,
         );
+      }
+      for (const bytes of byteInputs) {
+        validateWasmBinaryInput(bytes!, kind, name);
       }
       const files = byteInputs.map((bytes, index) => {
         // A LiDAR input is named for its own encoding: Whitebox reads by

@@ -1,5 +1,13 @@
 import type { GeoLibreLayer } from "@geolibre/core";
 import type { WhiteboxToolParameter } from "@geolibre/processing";
+import {
+  MAX_WASM_BINARY_INPUT_BYTES,
+  MAX_WASM_RASTER_INPUT_BYTES,
+  WasmInputTooLargeError,
+  readBoundedResponseBytes,
+  wasmByteLimitError,
+} from "@geolibre/processing/wasm-input-limits";
+import { isTauri } from "./is-tauri";
 import { parameterKind } from "./whitebox-param-kind";
 import { fetchableUrl } from "./url-utils";
 
@@ -18,6 +26,8 @@ import { fetchableUrl } from "./url-utils";
  * @returns The source path/URL, or `""` when the layer carries neither.
  */
 export function layerPath(layer: GeoLibreLayer): string {
+  const localFilePath = layer.metadata?.localFilePath;
+  if (typeof localFilePath === "string" && localFilePath.trim()) return localFilePath;
   if (layer.sourcePath) return layer.sourcePath;
   const url = layer.source.url;
   if (typeof url === "string") return url;
@@ -53,30 +63,50 @@ export function canUseLayerForParameter(
  * Fetch a raster/LiDAR layer's underlying bytes for the in-browser WASM runner.
  *
  * Candidates are resolved through {@link fetchableUrl}, so a wrapped source
- * scheme (`cog://https://.../x.tif`) is unwrapped rather than rejected.
+ * scheme (`cog://https://.../x.tif`) is unwrapped rather than rejected. Checks
+ * file size before buffering so oversized local GeoTIFFs (>256 MiB) fail fast
+ * with {@link WasmInputTooLargeError} instead of exhausting renderer memory.
  *
  * @param layer - The layer to read bytes from.
+ * @param options - Optional byte ceiling and label for error reporting.
  * @returns The bytes, or null when the data is not directly fetchable (e.g. a
  *   desktop file path or a tile template), in which case the caller falls back
  *   to the sidecar.
+ * @throws {WasmInputTooLargeError} When the layer exceeds the WASM input ceiling.
  */
-export async function fetchLayerBytes(layer: GeoLibreLayer): Promise<Uint8Array | null> {
+export async function fetchLayerBytes(
+  layer: GeoLibreLayer,
+  options?: { maxBytes?: number; inputName?: string },
+): Promise<Uint8Array | null> {
+  const maxBytes =
+    options?.maxBytes ??
+    (layer.type === "lidar" ? MAX_WASM_BINARY_INPUT_BYTES : MAX_WASM_RASTER_INPUT_BYTES);
+  const inputName = options?.inputName ?? layer.name;
+  const localFilePath = layer.metadata?.localFilePath;
+  if (isTauri() && typeof localFilePath === "string" && localFilePath.trim()) {
+    const { localFileSizeBytes } = await import("./file-io/local-fs");
+    const fileSize = await localFileSizeBytes(localFilePath);
+    if (fileSize !== undefined && fileSize > maxBytes) {
+      throw wasmByteLimitError(inputName, fileSize, maxBytes);
+    }
+  }
   const src = layer.source as Record<string, unknown>;
   const tiles = Array.isArray(src.tiles) ? src.tiles : [];
   // localBytesUrl is a blob URL retaining a File-loaded raster's bytes (the
   // raster control's source.objectUrl, surfaced by the raster store sync);
   // prefer it so locally loaded rasters are WASM-runnable.
-  const candidates = [layer.metadata.localBytesUrl, src.url, tiles[0], layer.sourcePath];
+  const candidates = [layer.metadata?.localBytesUrl, src.url, tiles[0], layer.sourcePath];
   for (const candidate of candidates) {
     const url = fetchableUrl(candidate);
     if (!url) continue;
     try {
       const res = await fetch(url);
       if (!res.ok) continue;
-      const bytes = new Uint8Array(await res.arrayBuffer());
+      const bytes = await readBoundedResponseBytes(res, maxBytes, inputName);
       if (bytes.length === 0 || bytes[0] === 0x3c) continue; // 0x3c '<' = HTML
       return bytes;
-    } catch {
+    } catch (error) {
+      if (error instanceof WasmInputTooLargeError) throw error;
       // try the next candidate
     }
   }

@@ -9,6 +9,7 @@ import {
   type WhiteboxTool,
   type WhiteboxToolParameter,
 } from "@geolibre/processing/parameters";
+import { WasmInputTooLargeError } from "@geolibre/processing/wasm-input-limits";
 import type { FeatureCollection } from "geojson";
 import type { TFunction } from "i18next";
 import { DOWNLOAD_GLOBAL_DEM_TOOL_ID } from "./global-dem-id";
@@ -652,7 +653,15 @@ export async function resolveRunInputs(options: ResolveRunInputsOptions): Promis
       } else if (runLocal) {
         const inputs: WhiteboxLayerInput[] = [];
         for (const layer of selectedLayers) {
-          const bytes = await fetchLayerBytes(layer);
+          let bytes: Uint8Array | null;
+          try {
+            bytes = await fetchLayerBytes(layer);
+          } catch (error) {
+            if (error instanceof WasmInputTooLargeError) {
+              return { ok: false, error: error.message };
+            }
+            throw error;
+          }
           if (!bytes) {
             return {
               ok: false,
@@ -705,7 +714,15 @@ export async function resolveRunInputs(options: ResolveRunInputsOptions): Promis
         // WASM runs in-browser: pass the layer's actual bytes, not a path. When
         // they are not fetchable (e.g. a desktop file path), fall back to the
         // path, which the WASM runner reports clearly if it cannot fetch it.
-        const bytes = await fetchLayerBytes(layer);
+        let bytes: Uint8Array | null;
+        try {
+          bytes = await fetchLayerBytes(layer);
+        } catch (error) {
+          if (error instanceof WasmInputTooLargeError) {
+            return { ok: false, error: error.message };
+          }
+          throw error;
+        }
         if (bytes) {
           layerInputs[param.name] = { name: layer.name, kind, bytes };
         } else {
