@@ -431,25 +431,23 @@ export function moveLayerGroupsInPanel(
   const updatedById = new Map(updatedGroups.map((g) => [g.id, g]));
 
   const preRanges = groupUnitRanges(units, groupById);
+  const preTargetRange = parentId !== null ? preRanges.get(parentId) : undefined;
   let insertAt = remaining.length;
   if (parentId !== null) {
     const remainingRanges = groupUnitRanges(remaining, updatedById);
     const targetRange = remainingRanges.get(parentId);
     if (targetRange) {
       insertAt = targetRange[1] + 1;
-    } else {
+    } else if (preTargetRange) {
       // Removing moved units can eliminate the destination's remaining range
       // when its only populated child was among the moved groups. Anchor the
       // insertion at the destination's pre-removal position among surviving
       // units so the destination itself does not jump below later siblings.
-      const preTargetRange = preRanges.get(parentId);
-      if (preTargetRange) {
-        let survivedBefore = 0;
-        for (let i = 0; i < preTargetRange[0]; i++) {
-          if (unitOwner[i] === null) survivedBefore++;
-        }
-        insertAt = survivedBefore;
+      let survivedBefore = 0;
+      for (let i = 0; i < preTargetRange[0]; i++) {
+        if (unitOwner[i] === null) survivedBefore++;
       }
+      insertAt = survivedBefore;
     }
   }
 
@@ -463,21 +461,28 @@ export function moveLayerGroupsInPanel(
     if (liveRange) return liveRange[0];
     // An organizer whose descendant layers all moved away has no post-move unit
     // range; anchor it at its surviving pre-move slot instead of jumping to 0.
+    // When its surviving slot ties with `insertAt`, preserve whether it originally
+    // preceded the destination (e.g. emptied `P` before destination `T`).
     const preRange = preRanges.get(id);
     if (preRange) {
       let survivedBefore = 0;
       for (let i = 0; i < preRange[0]; i++) {
         if (unitOwner[i] === null) survivedBefore++;
       }
-      return survivedBefore < insertAt ? survivedBefore : survivedBefore + movedUnits.length;
+      if (survivedBefore < insertAt) return survivedBefore;
+      if (survivedBefore === insertAt && preTargetRange && preRange[0] < preTargetRange[0]) {
+        return insertAt - 0.5;
+      }
+      return survivedBefore + movedUnits.length;
     }
     return groupIndexById.get(id) ?? 0;
   };
   const nextGroups = [...updatedGroups].sort((a, b) => {
     const byPosition = sortPosition(a.id) - sortPosition(b.id);
-    return byPosition !== 0
-      ? byPosition
-      : layerGroupDepth(a, updatedById) - layerGroupDepth(b, updatedById);
+    if (byPosition !== 0) return byPosition;
+    const byDepth = layerGroupDepth(a, updatedById) - layerGroupDepth(b, updatedById);
+    if (byDepth !== 0) return byDepth;
+    return (groupIndexById.get(a.id) ?? 0) - (groupIndexById.get(b.id) ?? 0);
   });
 
   return { layers: nextLayers, groups: nextGroups };

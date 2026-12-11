@@ -546,16 +546,21 @@ export function LayerPanel({
 
   const renderGroupHeader = (group: LayerGroup) => {
     if (hasCollapsedAncestor(group)) return null;
-    const movingIds = selection.selectedMoveGroupIds(group.id);
-    const effectiveMovingRoots = topMostSelectedGroupIds(movingIds, layerGroups);
-    const anyMovedHasParent = effectiveMovingRoots.some((id) =>
-      Boolean(groupById.get(id)?.parentId),
-    );
+    const isSelected = selection.selectedGroupIds.has(group.id);
+    const useMultiSelection = isSelected && selectedGroupIdsList.length > 1;
+    const movingIds = useMultiSelection ? selectedGroupIdsList : [group.id];
+    const effectiveMovingRoots = useMultiSelection ? effectiveSelectedMoveRoots : [group.id];
+    const anyMovedHasParent = useMultiSelection
+      ? anySelectedGroupHasParent
+      : Boolean(group.parentId);
+    const headerMoveTargets = useMultiSelection
+      ? selectedGroupsMoveTargets
+      : groupsMoveTargets(movingIds);
     return (
       <LayerGroupHeader
         group={group}
         depth={groupDepth(group)}
-        selected={selection.selectedGroupIds.has(group.id)}
+        selected={isSelected}
         moveGroupIds={movingIds}
         anyMovedGroupHasParent={anyMovedHasParent}
         allMovedGroupsHaveParent={(targetId) =>
@@ -566,7 +571,7 @@ export function LayerPanel({
         isDropTarget={drag.dropTargetGroupId === group.id}
         moveability={groupMoveability.get(group.id)}
         sortability={groupSortability.get(group.id)}
-        moveTargets={groupsMoveTargets(movingIds)}
+        moveTargets={headerMoveTargets}
         addDataGroupSources={addDataGroupSources}
         rename={rename}
       />

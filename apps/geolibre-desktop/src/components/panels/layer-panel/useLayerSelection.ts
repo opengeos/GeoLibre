@@ -90,10 +90,14 @@ export function useLayerSelection({
     groupSelectionAnchorRef.current = null;
   };
 
+  const clearLayerSelection = () => {
+    setSelectedLayerIds((current) => (current.size === 0 ? current : new Set()));
+    selectionAnchorRef.current = null;
+    if (selectedLayerId !== null) selectLayer(null);
+  };
+
   const handleLayerSelection = (event: ReactMouseEvent<HTMLDivElement>, layerId: string) => {
-    if (!event.ctrlKey && !event.metaKey && !event.shiftKey) {
-      clearGroupSelection();
-    }
+    clearGroupSelection();
     if (event.shiftKey && selectionAnchorRef.current) {
       const anchorIndex = visibleLayers.findIndex(
         (layer) => layer.id === selectionAnchorRef.current,
@@ -120,6 +124,7 @@ export function useLayerSelection({
   };
 
   const handleGroupSelection = (event: SelectionModifierEvent, groupId: string) => {
+    clearLayerSelection();
     if (event.shiftKey && groupSelectionAnchorRef.current) {
       const anchorIndex = visibleGroups.findIndex(
         (group) => group.id === groupSelectionAnchorRef.current,

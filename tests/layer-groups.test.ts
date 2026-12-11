@@ -1284,4 +1284,36 @@ describe("moveLayerGroupsToGroup (#3981)", () => {
       ["x", "y", "z", "w"],
     );
   });
+
+  it("preserves emptied source organizer position before destination when surviving positions tie", () => {
+    // Panel order (top to bottom): P (containing C), T (containing Y), W.
+    // Moving [C, Y] into T empties P while T's surviving position also drops to 0.
+    // Unselected P must remain before T rather than moving below T.
+    useAppStore.getState().newProject();
+    useAppStore.setState({
+      layers: [
+        layer("w1", { name: "w1", groupId: "w" }),
+        layer("y1", { name: "y1", groupId: "y" }),
+        layer("c1", { name: "c1", groupId: "c" }),
+      ],
+      layerGroups: [
+        group("p", { name: "P" }),
+        group("c", { name: "C", parentId: "p" }),
+        group("t", { name: "T" }),
+        group("y", { name: "Y", parentId: "t" }),
+        group("w", { name: "W" }),
+      ],
+    });
+
+    useAppStore.getState().moveLayerGroupsToGroup(["c", "y"], "t");
+
+    const state = useAppStore.getState();
+    const byId = new Map(state.layerGroups.map((g) => [g.id, g]));
+    assert.equal(byId.get("c")?.parentId, "t");
+    assert.equal(byId.get("y")?.parentId, "t");
+    assert.deepEqual(
+      state.layerGroups.map((g) => g.id),
+      ["p", "t", "c", "y", "w"],
+    );
+  });
 });

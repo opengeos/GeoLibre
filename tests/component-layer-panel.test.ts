@@ -642,6 +642,25 @@ describe("LayerPanel", () => {
         .getAttribute("aria-pressed"),
       "false",
     );
+
+    // Activate the destination action in the multi-group bar and verify both
+    // groups move under Target Group in order and selection clears.
+    const multiBar = screen.getByTestId("multi-group-selection-bar");
+    const moveTrigger = within(multiBar).getByRole("button", { name: "Move to group" });
+    fireEvent.pointerDown(moveTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(moveTrigger);
+    const targetItem = screen.getByRole("menuitem", { name: "Target Group" });
+    fireEvent.click(targetItem);
+
+    const movedGroups = useAppStore.getState().layerGroups;
+    const byId = new Map(movedGroups.map((g) => [g.id, g]));
+    assert.equal(byId.get("g-a")?.parentId, "g-target");
+    assert.equal(byId.get("g-b")?.parentId, "g-target");
+    assert.deepEqual(
+      movedGroups.map((g) => g.id),
+      ["g-target", "g-a", "g-b"],
+    );
+    assert.equal(screen.queryByTestId("multi-group-selection-bar"), null);
   });
 
   it("prunes hidden child groups from selection when their parent collapses (#3981)", () => {
