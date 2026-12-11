@@ -337,10 +337,28 @@ describe("local-archive-reauth", () => {
     assert.equal(
       isLocalScopeDeniedError(
         new Error(
-          'Refusing to expose "/pinned/link.tif": path is not authorized or could not be resolved',
+          'Refusing to expose "/pinned/link.tif": target path is outside the authorized filesystem scope.',
         ),
       ),
       true,
+    );
+    // Deleted TIFFs inside an authorized folder and uniform out-of-scope errors
+    // must NOT trigger a futile folder re-authorization prompt.
+    assert.equal(
+      isLocalScopeDeniedError(
+        new Error(
+          'Local raster file could not be found: "/pinned/deleted.tif" (it may have been moved or deleted).',
+        ),
+      ),
+      false,
+    );
+    assert.equal(
+      isLocalScopeDeniedError(
+        new Error(
+          'Refusing to expose "/other/a.tif": path is not authorized or could not be resolved',
+        ),
+      ),
+      false,
     );
     assert.equal(isLocalScopeDeniedError(new Error("ENOENT: file not found")), false);
   });

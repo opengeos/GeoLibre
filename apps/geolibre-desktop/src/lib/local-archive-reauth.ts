@@ -392,11 +392,31 @@ export async function reauthorizeLocalPaths(
       cancelled?: boolean;
       restartRequired?: boolean;
       sessionOnly?: boolean;
+      blockedByRevokedAncestor?: string | null;
     }>("pick_and_authorize_folder", {
       defaultPath,
       title: i18next.t("notifications.localArchiveReauthDialogTitle"),
     });
     if (options?.isCancelled?.()) return false;
+    if (res.blockedByRevokedAncestor) {
+      activeReauthToastId = notify.warning(
+        i18next.t("notifications.localArchiveReauthBlockedByParent", {
+          parent: res.blockedByRevokedAncestor,
+        }),
+        {
+          durationMs: null,
+          pinned: true,
+          dedupeKey: "local-archive-reauth",
+          action: {
+            label: i18next.t("notifications.localArchiveReauthAction"),
+            onClick: () => {
+              void reauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options).catch(() => {});
+            },
+          },
+        },
+      );
+      return false;
+    }
     if (res.cancelled || !res.path) {
       promptReauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options);
       return false;
@@ -418,7 +438,12 @@ export async function reauthorizeLocalPaths(
       error,
     );
     if (options?.isCancelled?.()) return false;
-    const errorDesc = error instanceof Error && error.message ? error.message : undefined;
+    const errorDesc =
+      typeof error === "string" && error.trim()
+        ? error.trim()
+        : error instanceof Error && error.message
+          ? error.message
+          : undefined;
     activeReauthToastId = notify.warning(
       i18next.t("notifications.localArchiveReauthPickerFailed"),
       {

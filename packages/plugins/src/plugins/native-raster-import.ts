@@ -96,7 +96,7 @@ export async function restoreNativeRasterFiles(
   onScopeDenied?: (paths: string[]) => void,
 ): Promise<string[]> {
   const unrestorable: string[] = [];
-  const scopeDeniedPaths: string[] = [];
+  const scopeDeniedEntries: Array<{ layerId: string; path: string }> = [];
   const generation = useAppStore.getState().projectGeneration;
   for (const layer of useAppStore.getState().layers) {
     const path = layer.metadata.localFilePath;
@@ -128,7 +128,7 @@ export async function restoreNativeRasterFiles(
       console.warn(`[GeoLibre] Could not reopen raster ${layer.name}`, error);
       if (current() && isLocalScopeDeniedError(error)) {
         markRasterLayersDeferred([layer.id]);
-        if (!scopeDeniedPaths.includes(path)) scopeDeniedPaths.push(path);
+        scopeDeniedEntries.push({ layerId: layer.id, path });
         continue;
       }
       // Not for a layer the user removed (or a project they replaced) while
@@ -136,8 +136,24 @@ export async function restoreNativeRasterFiles(
       if (current()) unrestorable.push(layer.name);
     }
   }
-  if (scopeDeniedPaths.length > 0 && useAppStore.getState().projectGeneration === generation) {
-    onScopeDenied?.(scopeDeniedPaths);
+  if (scopeDeniedEntries.length > 0 && useAppStore.getState().projectGeneration === generation) {
+    // Only report paths still needed by a live layer (skipping layers deleted
+    // by the user while later COG reads were in flight).
+    const liveLayers = useAppStore.getState().layers;
+    const activePaths = Array.from(
+      new Set(
+        scopeDeniedEntries
+          .filter(({ layerId, path }) =>
+            liveLayers.some(
+              (candidate) => candidate.id === layerId && candidate.metadata.localFilePath === path,
+            ),
+          )
+          .map(({ path }) => path),
+      ),
+    );
+    if (activePaths.length > 0) {
+      onScopeDenied?.(activePaths);
+    }
   }
   // A project opened while a read was pending is not the one these names
   // came from, so report nothing rather than describe the wrong project.

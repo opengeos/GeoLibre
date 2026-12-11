@@ -895,7 +895,7 @@ pub(crate) async fn authorize_external_plugin_directory(
         )?;
         let restart_required = !machine_dirs.contains(&canonical) && scope.is_forbidden(&canonical);
         let session_only = !machine_dirs.contains(&canonical)
-            && crate::image_scope::is_persisted_scope_session_only(&app);
+            && crate::image_scope::persist_live_scopes_checked(&app).is_err();
         let path = crate::local_files::canonical_local_path_string(&canonical)?;
         Ok(AuthorizePluginDirectoryResult {
             path,

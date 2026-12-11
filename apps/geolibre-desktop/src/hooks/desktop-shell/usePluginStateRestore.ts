@@ -1,7 +1,7 @@
 import { PluginOperationSupersededError } from "@geolibre/plugins/runtime";
 import { useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
-import { setExternalDeckLayerOrderHandler, sourceId } from "@geolibre/map";
+import { setExternalDeckLayerOrderHandler } from "@geolibre/map";
 import {
   applyRasterLayerOrder,
   clearAllDeferredRasterLayerIds,
@@ -298,43 +298,58 @@ export function usePluginStateRestore({
     const runWithLocalReauthGate = () => {
       const layers = useAppStore.getState().layers;
       const projectLocalPaths = extractProjectLocalPaths(layers);
+      // Single per-project pending set so runtime scope denials (e.g. symlinked
+      // TIFFs rejected on read) merge into earlier unresolved paths rather than
+      // replacing the active prompt and stranding them.
+      const pendingReauthPaths = new Set<string>();
+      const handleRuntimeScopeDenied = (deniedPaths: string[]) => {
+        if (!current || deniedPaths.length === 0) return;
+        const activeLocalPaths = new Set(extractProjectLocalPaths(useAppStore.getState().layers));
+        for (const existing of [...pendingReauthPaths]) {
+          if (!activeLocalPaths.has(existing)) pendingReauthPaths.delete(existing);
+        }
+        for (const path of deniedPaths) {
+          if (activeLocalPaths.has(path)) pendingReauthPaths.add(path);
+        }
+        if (pendingReauthPaths.size > 0) {
+          promptReauthorizeLocalPaths([...pendingReauthPaths], handleAuthorizedPaths, {
+            isCancelled: () => !current,
+          });
+        }
+      };
       const handleAuthorizedPaths = (authorizedPaths: string[]) => {
         if (!current || authorizedPaths.length === 0) return;
         const authorizedSet = new Set(authorizedPaths);
+        for (const path of authorizedSet) {
+          pendingReauthPaths.delete(path);
+        }
         // Replay only layers backed by the newly authorized paths so
-        // already-restored layers are never re-run unnecessarily.
+        // already-restored layers are never re-run unnecessarily, and retain
+        // the denial callback in case a canonical target changes before read.
         void restoreLocalFileLayers({ onlyPaths: authorizedSet });
-        restoreRasterLayers(appAPI, { onlyPaths: authorizedSet });
+        restoreRasterLayers(appAPI, {
+          onlyPaths: authorizedSet,
+          onScopeDenied: handleRuntimeScopeDenied,
+        });
         const currentLayers = useAppStore.getState().layers;
-        // Refresh MapLibre tile sources (e.g. `mbtiles://`, `local-pmtiles://`,
-        // `local-vector://`) whose tile requests failed before authorization so
-        // tiles reload immediately without waiting for a pan/zoom.
-        const map = appAPI.getMap?.();
-        if (map) {
-          let refreshedAnyTileSource = false;
-          for (const layer of currentLayers) {
-            if (!extractProjectLocalPaths([layer]).some((p) => authorizedSet.has(p))) continue;
-            const src = map.getSource?.(sourceId(layer.id)) as
-              | {
-                  setTiles?: (tiles: string[]) => void;
-                  setUrl?: (url: string) => void;
-                }
-              | undefined;
-            if (!src) continue;
-            const tiles = Array.isArray(layer.source?.tiles)
-              ? layer.source.tiles.filter((t): t is string => typeof t === "string")
-              : [];
-            if (tiles.length > 0 && typeof src.setTiles === "function") {
-              src.setTiles(tiles);
-              refreshedAnyTileSource = true;
-            } else if (typeof layer.source?.url === "string" && typeof src.setUrl === "function") {
-              src.setUrl(layer.source.url);
-              refreshedAnyTileSource = true;
-            }
-          }
-          if (refreshedAnyTileSource) {
-            map.triggerRepaint?.();
-          }
+        // Signal `MapController.syncLayers` via the store (rather than mutating
+        // MapLibre directly) to reload tile sources (e.g. `mbtiles://`,
+        // `local-pmtiles://`, `local-vector://`) whose tile requests failed
+        // before authorization.
+        for (const layer of currentLayers) {
+          if (!extractProjectLocalPaths([layer]).some((p) => authorizedSet.has(p))) continue;
+          const hasTiles =
+            Array.isArray(layer.source?.tiles) &&
+            layer.source.tiles.some((t): t is string => typeof t === "string" && t.length > 0);
+          const hasUrl = typeof layer.source?.url === "string" && layer.source.url.length > 0;
+          if (!hasTiles && !hasUrl) continue;
+          const prevRev =
+            typeof layer.metadata.sourceReloadRevision === "number"
+              ? layer.metadata.sourceReloadRevision
+              : 0;
+          useAppStore.getState().updateLayer(layer.id, {
+            metadata: { ...layer.metadata, sourceReloadRevision: prevRev + 1 },
+          });
         }
         const hasAuthorizedVector = currentLayers.some(
           (layer) =>
@@ -356,12 +371,6 @@ export function usePluginStateRestore({
           void restoreLidarLayers(appAPI, { keepCamera: true }).catch(notifyLidarRestoreFailed);
         }
       };
-      const handleRuntimeScopeDenied = (deniedPaths: string[]) => {
-        if (!current || deniedPaths.length === 0) return;
-        promptReauthorizeLocalPaths(deniedPaths, handleAuthorizedPaths, {
-          isCancelled: () => !current,
-        });
-      };
       if (!isTauri() || projectLocalPaths.length === 0) {
         restoreLocalAndRasters(undefined, isTauri() ? handleRuntimeScopeDenied : undefined);
         return;
@@ -370,11 +379,13 @@ export function usePluginStateRestore({
         isCancelled: () => !current,
       })
         .then((unauthorized) => {
+          for (const path of unauthorized) pendingReauthPaths.add(path);
           const skipPaths = unauthorized.length > 0 ? new Set(unauthorized) : undefined;
           restoreLocalAndRasters(skipPaths, handleRuntimeScopeDenied);
         })
         .catch((error: unknown) => {
           console.warn("[GeoLibre] Could not verify local archive scope authorization", error);
+          for (const path of projectLocalPaths) pendingReauthPaths.add(path);
           // Keep unchecked local rasters deferred and offer a retry-check
           // prompt while continuing to restore remote rasters normally.
           restoreLocalAndRasters(new Set(projectLocalPaths), handleRuntimeScopeDenied);

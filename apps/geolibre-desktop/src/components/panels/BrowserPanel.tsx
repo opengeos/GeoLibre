@@ -61,30 +61,28 @@ const FOLDER_ID_PREFIX = "folder:";
 const SERVICE_ID_PREFIX = "service:";
 
 /**
- * Module-level per-path queue serializing `revoke_persisted_scope_path` and
- * `unrevoke_persisted_scope_path` IPC calls across BrowserPanel remounts.
- * Stores an always-settled sentinel in the map so failed calls never emit
- * unhandled rejections, while returning `tracked` to the caller so the caller
- * catches errors and waits for queue cleanup.
+ * Module-level queue serializing Browser folder add/remove operations across
+ * BrowserPanel remounts so an in-flight `revoke_persisted_scope_path` + unpin
+ * finishes before a new `pick_and_authorize_folder` + pin runs (preventing
+ * stale unpins from deleting a newer pin or racing the revocation registry).
+ * Stores an always-settled sentinel so failed calls never emit unhandled
+ * rejections, while returning `tracked` to the caller.
  */
-const persistedScopeOpQueue = new Map<string, Promise<void>>();
+let browserFolderOpTail: Promise<void> = Promise.resolve();
 
-function enqueuePersistedScopeOp<T>(path: string, op: () => Promise<T>): Promise<T> {
-  const key = path.trim().replace(/\\/g, "/");
-  const previous = persistedScopeOpQueue.get(key) ?? Promise.resolve();
-  const next = previous.then(op);
-  let settled: Promise<void>;
-  const tracked = next.finally(() => {
-    if (persistedScopeOpQueue.get(key) === settled) {
-      persistedScopeOpQueue.delete(key);
-    }
-  });
-  settled = tracked.then(
+function enqueueBrowserFolderOp<T>(op: () => Promise<T>): Promise<T> {
+  const tracked = browserFolderOpTail.then(op, op);
+  browserFolderOpTail = tracked.then(
     () => undefined,
     () => undefined,
   );
-  persistedScopeOpQueue.set(key, settled);
   return tracked;
+}
+
+function extractInvokeErrorText(err: unknown): string {
+  if (typeof err === "string") return err.trim();
+  if (err instanceof Error) return err.message.trim();
+  return "";
 }
 
 function folderDisplayName(path: string): string {
@@ -723,53 +721,73 @@ export function BrowserPanel({
   const addFolder = async () => {
     setError(null);
     try {
-      let picked: string | null = null;
-      let restartRequired = false;
-      let sessionOnly = false;
-      if (isTauri()) {
-        // Use Rust's `pick_and_authorize_folder` so selecting a previously
-        // revoked folder prompts confirmation BEFORE widening fs/asset scopes
-        // (and rejects children of a still-revoked ancestor before granting).
-        const res = await invoke<{
-          path?: string | null;
-          cancelled?: boolean;
-          restartRequired?: boolean;
-          sessionOnly?: boolean;
-        }>("pick_and_authorize_folder", {
-          defaultPath: null,
-          title: null,
-        });
-        if (res.cancelled || !res.path) {
-          return;
-        }
-        picked = res.path;
-        restartRequired = Boolean(res.restartRequired);
-        sessionOnly = Boolean(res.sessionOnly);
-      } else {
-        picked = await pickLocalDirectory();
-      }
-      if (picked) {
-        const { persisted } = tryPinFolder(picked);
-        if (!persisted) {
-          setError(isTauri() ? t("browser.addFolderPinWriteFailed") : t("browser.addFolderFailed"));
-          return;
-        }
-        if (restartRequired) {
-          notify.info(t("browser.folderRestoredNextLaunch", { name: folderDisplayName(picked) }), {
-            dedupeKey: `folder-restored:${picked}`,
+      await enqueueBrowserFolderOp(async () => {
+        let picked: string | null = null;
+        let restartRequired = false;
+        let sessionOnly = false;
+        if (isTauri()) {
+          // Use Rust's `pick_and_authorize_folder` so selecting a previously
+          // revoked folder prompts confirmation BEFORE widening fs/asset scopes
+          // (and rejects children of a still-revoked ancestor before granting).
+          const res = await invoke<{
+            path?: string | null;
+            cancelled?: boolean;
+            restartRequired?: boolean;
+            sessionOnly?: boolean;
+            blockedByRevokedAncestor?: string | null;
+          }>("pick_and_authorize_folder", {
+            defaultPath: null,
+            title: null,
           });
-        } else if (sessionOnly) {
-          notify.warning(t("browser.folderAddedSessionOnly", { name: folderDisplayName(picked) }), {
-            dedupeKey: `folder-session-only:${picked}`,
-          });
+          if (res.blockedByRevokedAncestor) {
+            setError(
+              t("browser.folderBlockedByRevokedParent", {
+                parent: res.blockedByRevokedAncestor,
+              }),
+            );
+            return;
+          }
+          if (res.cancelled || !res.path) {
+            return;
+          }
+          picked = res.path;
+          restartRequired = Boolean(res.restartRequired);
+          sessionOnly = Boolean(res.sessionOnly);
+        } else {
+          picked = await pickLocalDirectory();
         }
-      }
+        if (picked) {
+          const { persisted } = tryPinFolder(picked);
+          if (!persisted) {
+            setError(
+              isTauri() ? t("browser.addFolderPinWriteFailed") : t("browser.addFolderFailed"),
+            );
+            return;
+          }
+          if (restartRequired) {
+            notify.info(
+              t("browser.folderRestoredNextLaunch", { name: folderDisplayName(picked) }),
+              {
+                dedupeKey: `folder-restored:${picked}`,
+              },
+            );
+          } else if (sessionOnly) {
+            notify.warning(
+              t("browser.folderAddedSessionOnly", { name: folderDisplayName(picked) }),
+              {
+                dedupeKey: `folder-session-only:${picked}`,
+              },
+            );
+          }
+        }
+      });
     } catch (err) {
       if (isScopeReauthCancelledError(err)) {
         return;
       }
       console.error("Failed to add folder", err);
-      setError(err instanceof Error && err.message ? err.message : t("browser.addFolderFailed"));
+      const detail = extractInvokeErrorText(err);
+      setError(detail || t("browser.addFolderFailed"));
     }
   };
 
@@ -782,74 +800,77 @@ export function BrowserPanel({
   // takes effect on subsequent launches while removing the pin immediately.
   const removeFolder = async (path: string) => {
     setError(null);
-    let snapshotCleanupError: string | undefined;
-    if (isTauri()) {
-      try {
-        const res = await enqueuePersistedScopeOp(path, () =>
-          invoke<{ snapshotCleanupError?: string } | void>("revoke_persisted_scope_path", { path }),
-        );
-        snapshotCleanupError =
-          res && typeof res === "object" ? res.snapshotCleanupError : undefined;
-      } catch (err) {
-        console.error("[BrowserPanel] Failed to revoke persisted scope path", err);
-        setError(t("browser.removeFolderFailed"));
-        return;
-      }
-    }
-    const { persisted } = tryUnpinFolder(path);
-    if (!persisted) {
-      setError(
-        isTauri() ? t("browser.removeFolderPinWriteFailed") : t("browser.removeFolderFailed"),
-      );
-      return;
-    }
-    // `path` may itself end in a separator (a normalized root: "/" or "C:\"),
-    // so build the descendant prefix from the path's own trailing separator
-    // rather than blindly appending one (which would yield "//" / "C:\\" and
-    // match no real descendant).
-    const separator = path.includes("\\") ? "\\" : "/";
-    const prefix = path.endsWith(separator) ? path : `${path}${separator}`;
-    const isWithin = (candidate: string) => candidate === path || candidate.startsWith(prefix);
-    for (const key of [...folderFetchedRef.current]) {
-      if (isWithin(key)) folderFetchedRef.current.delete(key);
-    }
-    // Invalidate any in-flight fetch for the folder/descendants so a late
-    // resolution can't repopulate cleared state.
-    for (const key of [...folderGenRef.current.keys()]) {
-      if (isWithin(key)) {
-        folderGenRef.current.set(key, (folderGenRef.current.get(key) ?? 0) + 1);
-      }
-    }
-    setFolderLoads((prev) => {
-      const next: Record<string, FolderLoad> = {};
-      for (const [key, value] of Object.entries(prev)) {
-        if (!isWithin(key)) next[key] = value;
-      }
-      return next;
-    });
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      for (const id of prev) {
-        if (id.startsWith(FOLDER_ID_PREFIX) && isWithin(id.slice(FOLDER_ID_PREFIX.length))) {
-          next.delete(id);
+    await enqueueBrowserFolderOp(async () => {
+      let snapshotCleanupError: string | undefined;
+      if (isTauri()) {
+        try {
+          const res = await invoke<{ snapshotCleanupError?: string } | void>(
+            "revoke_persisted_scope_path",
+            { path },
+          );
+          snapshotCleanupError =
+            res && typeof res === "object" ? res.snapshotCleanupError : undefined;
+        } catch (err) {
+          console.error("[BrowserPanel] Failed to revoke persisted scope path", err);
+          setError(t("browser.removeFolderFailed"));
+          return;
         }
       }
-      return next;
-    });
-    if (isTauri()) {
-      if (snapshotCleanupError) {
-        notify.warning(
-          t("browser.folderRevokedCleanupWarning", { name: folderDisplayName(path) }),
-          {
-            dedupeKey: `folder-revoked:${path}`,
-          },
+      const { persisted } = tryUnpinFolder(path);
+      if (!persisted) {
+        setError(
+          isTauri() ? t("browser.removeFolderPinWriteFailed") : t("browser.removeFolderFailed"),
         );
-      } else {
-        notify.info(t("browser.folderRevokedNextLaunch", { name: folderDisplayName(path) }), {
-          dedupeKey: `folder-revoked:${path}`,
-        });
+        return;
       }
-    }
+      // `path` may itself end in a separator (a normalized root: "/" or "C:\"),
+      // so build the descendant prefix from the path's own trailing separator
+      // rather than blindly appending one (which would yield "//" / "C:\\" and
+      // match no real descendant).
+      const separator = path.includes("\\") ? "\\" : "/";
+      const prefix = path.endsWith(separator) ? path : `${path}${separator}`;
+      const isWithin = (candidate: string) => candidate === path || candidate.startsWith(prefix);
+      for (const key of [...folderFetchedRef.current]) {
+        if (isWithin(key)) folderFetchedRef.current.delete(key);
+      }
+      // Invalidate any in-flight fetch for the folder/descendants so a late
+      // resolution can't repopulate cleared state.
+      for (const key of [...folderGenRef.current.keys()]) {
+        if (isWithin(key)) {
+          folderGenRef.current.set(key, (folderGenRef.current.get(key) ?? 0) + 1);
+        }
+      }
+      setFolderLoads((prev) => {
+        const next: Record<string, FolderLoad> = {};
+        for (const [key, value] of Object.entries(prev)) {
+          if (!isWithin(key)) next[key] = value;
+        }
+        return next;
+      });
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        for (const id of prev) {
+          if (id.startsWith(FOLDER_ID_PREFIX) && isWithin(id.slice(FOLDER_ID_PREFIX.length))) {
+            next.delete(id);
+          }
+        }
+        return next;
+      });
+      if (isTauri()) {
+        if (snapshotCleanupError) {
+          notify.warning(
+            t("browser.folderRevokedCleanupWarning", { name: folderDisplayName(path) }),
+            {
+              dedupeKey: `folder-revoked:${path}`,
+            },
+          );
+        } else {
+          notify.info(t("browser.folderRevokedNextLaunch", { name: folderDisplayName(path) }), {
+            dedupeKey: `folder-revoked:${path}`,
+          });
+        }
+      }
+    });
   };
 
   // Toggle a node's presence in the Favorites section; the favorites change

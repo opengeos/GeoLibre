@@ -199,13 +199,67 @@ fn write_persisted_scope_state_atomic(
         path,
         &compacted,
         crate::fs_util::AtomicWriteOptions {
-            create_parents: false,
+            create_parents: true,
             owner_only_unix: true,
             sync: true,
             preserve_permissions: None,
         },
     )
     .map_err(|error| format!("Could not update {}: {error}", path.display()))
+}
+
+fn persist_scope_snapshots_in_dir(
+    app_data_dir: &Path,
+    fs_state: &PersistedScopeState,
+    asset_state: &PersistedScopeState,
+) -> Result<(), String> {
+    let _guard = REVOKED_SCOPES_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    write_persisted_scope_state_atomic(&app_data_dir.join(PERSISTED_SCOPE_FILES[0]), fs_state)?;
+    write_persisted_scope_state_atomic(&app_data_dir.join(PERSISTED_SCOPE_FILES[1]), asset_state)?;
+    Ok(())
+}
+
+/// Explicitly persist live `fs_scope` and `asset_protocol_scope` snapshots and
+/// return the actual write result (unlike `tauri-plugin-persisted-scope`'s
+/// fire-and-forget listener, which discards write errors). Refuses to write
+/// when startup replay was suppressed so unverified snapshots stay intact.
+pub(crate) fn persist_live_scopes_checked(app: &tauri::AppHandle) -> Result<(), String> {
+    if is_persisted_scope_session_only(app) {
+        return Err("Persisted scope replay was suppressed at startup.".to_string());
+    }
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("Could not resolve app data directory: {error}"))?;
+    let fs_scope = app.fs_scope();
+    let asset_scope = app.asset_protocol_scope();
+    let fs_state = PersistedScopeState {
+        allowed_paths: fs_scope
+            .allowed_patterns()
+            .into_iter()
+            .map(|p| p.as_str().to_string())
+            .collect(),
+        forbidden_patterns: fs_scope
+            .forbidden_patterns()
+            .into_iter()
+            .map(|p| p.as_str().to_string())
+            .collect(),
+    };
+    let asset_state = PersistedScopeState {
+        allowed_paths: asset_scope
+            .allowed_patterns()
+            .into_iter()
+            .map(|p| p.as_str().to_string())
+            .collect(),
+        forbidden_patterns: asset_scope
+            .forbidden_patterns()
+            .into_iter()
+            .map(|p| p.as_str().to_string())
+            .collect(),
+    };
+    persist_scope_snapshots_in_dir(&app_data_dir, &fs_state, &asset_state)
 }
 
 fn write_persisted_scope_state_or_unlink(
@@ -489,7 +543,7 @@ fn prune_persisted_image_scopes_in_dir_locked(
             RevocationReadOutcome::TransientIo(error)
         }
     };
-    let replay_outcome = match &outcome {
+    let mut replay_outcome = match &outcome {
         RevocationReadOutcome::TransientIo(_) => ScopePruneOutcome::SuppressReplay,
         RevocationReadOutcome::Loaded(_) | RevocationReadOutcome::Corrupt => {
             ScopePruneOutcome::AllowReplay
@@ -634,9 +688,15 @@ fn prune_persisted_image_scopes_in_dir_locked(
     }
     match outcome {
         RevocationReadOutcome::Corrupt => {
-            // Self-heal after clearing persisted grants for this launch so
-            // future pins and unpins work without requiring manual file deletion.
-            quarantine_corrupt_revoked_scopes(app_data_dir);
+            if first_error.is_none() {
+                // Quarantine ONLY after every snapshot was sanitized or
+                // removed; if cleanup failed, keep the corrupt registry intact
+                // and suppress replay so the next launch still fails closed
+                // instead of treating a missing registry as empty.
+                quarantine_corrupt_revoked_scopes(app_data_dir);
+            } else {
+                replay_outcome = ScopePruneOutcome::SuppressReplay;
+            }
         }
         RevocationReadOutcome::TransientIo(io_err) => {
             if first_error.is_none() {
@@ -694,6 +754,8 @@ pub(crate) struct PickAuthorizeFolderResult {
     pub cancelled: bool,
     pub restart_required: bool,
     pub session_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_by_revoked_ancestor: Option<String>,
 }
 
 /// Returns the first strict ancestor in `revoked-scopes.json` that encloses
@@ -852,6 +914,7 @@ pub(crate) async fn pick_and_authorize_folder(
                 cancelled: true,
                 restart_required: false,
                 session_only: false,
+                blocked_by_revoked_ancestor: None,
             });
         };
         let selected_path = selected
@@ -862,9 +925,13 @@ pub(crate) async fn pick_and_authorize_folder(
             .unwrap_or_else(|_| canonical.to_string_lossy().into_owned());
 
         if let Some(ancestor) = find_enclosing_revoked_ancestor_in_dir(&app_data_dir, &path_str)? {
-            return Err(format!(
-                "Cannot restore persistent access for this folder because its parent folder \"{ancestor}\" was previously removed. Re-authorize \"{ancestor}\" instead."
-            ));
+            return Ok(PickAuthorizeFolderResult {
+                path: None,
+                cancelled: false,
+                restart_required: false,
+                session_only: false,
+                blocked_by_revoked_ancestor: Some(ancestor),
+            });
         }
 
         if has_matching_revoked_scope_in_dir(&app_data_dir, &path_str)? {
@@ -874,6 +941,7 @@ pub(crate) async fn pick_and_authorize_folder(
                     cancelled: true,
                     restart_required: false,
                     session_only: false,
+                    blocked_by_revoked_ancestor: None,
                 });
             }
             clear_revoked_scope_in_dir(&app_data_dir, &path_str)?;
@@ -888,12 +956,22 @@ pub(crate) async fn pick_and_authorize_folder(
             .allow_directory(&canonical, true);
 
         let restart_required = app_for_task.fs_scope().is_forbidden(&canonical);
-        let session_only = is_persisted_scope_session_only(&app_for_task);
+        // Verify that the updated scope snapshots actually wrote to disk;
+        // if persistence fails (or was suppressed at startup), preserve the
+        // live grant but report `session_only = true`.
+        let session_only = match persist_live_scopes_checked(&app_for_task) {
+            Ok(()) => false,
+            Err(error) => {
+                eprintln!("GeoLibre: folder grant is session-only ({error})");
+                true
+            }
+        };
         Ok(PickAuthorizeFolderResult {
             path: Some(path_str),
             cancelled: false,
             restart_required,
             session_only,
+            blocked_by_revoked_ancestor: None,
         })
     })
     .await
@@ -1364,5 +1442,50 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("parent folder \"/data\""), "{err}");
         assert!(super::has_matching_revoked_scope_in_dir(dir.path(), "/data").unwrap());
+    }
+
+    #[test]
+    fn corrupt_revoked_scopes_kept_and_replay_suppressed_when_snapshot_cleanup_fails() {
+        let dir = crate::test_support::ScratchDir::new("persisted-scope-corrupt-keep");
+        let scope_path = dir.path().join(".persisted-scope");
+        let revoked_path = dir.path().join(super::REVOKED_SCOPES_FILE);
+        let initial = super::PersistedScopeState {
+            allowed_paths: vec!["/data/pinned/**".to_string()],
+            forbidden_patterns: Vec::new(),
+        };
+        std::fs::write(&scope_path, bincode::serialize(&initial).unwrap()).unwrap();
+        std::fs::write(&revoked_path, b"{not valid json").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Make app_data_dir read-only so both atomic rewrite and unlink fail.
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+            let (outcome, result) = super::prune_persisted_image_scopes_in_dir_outcome(dir.path());
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            assert_eq!(outcome, super::ScopePruneOutcome::SuppressReplay);
+            assert!(result.is_err());
+            // Corrupt registry must remain in place so the next launch still fails closed.
+            assert!(revoked_path.exists());
+            assert!(!dir.path().join(super::REVOKED_SCOPES_CORRUPT_FILE).exists());
+        }
+    }
+
+    #[test]
+    fn persist_scope_snapshots_reports_actual_write_result() {
+        let dir = crate::test_support::ScratchDir::new("persisted-scope-write-check");
+        let state = super::PersistedScopeState {
+            allowed_paths: vec!["/data/gis/**".to_string()],
+            forbidden_patterns: Vec::new(),
+        };
+        super::persist_scope_snapshots_in_dir(dir.path(), &state, &state).unwrap();
+        assert!(dir.path().join(".persisted-scope").is_file());
+        assert!(dir.path().join(".persisted-scope-asset").is_file());
+
+        // Block `.persisted-scope` with a directory so writing fails cleanly.
+        let blocked = crate::test_support::ScratchDir::new("persisted-scope-write-blocked");
+        std::fs::create_dir(blocked.path().join(".persisted-scope")).unwrap();
+        assert!(super::persist_scope_snapshots_in_dir(blocked.path(), &state, &state).is_err());
     }
 }

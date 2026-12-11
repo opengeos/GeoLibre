@@ -1128,7 +1128,22 @@ export function restoreRasterLayers(
       ) {
         reportUnrestorableRasters(unrestorable);
         if (scopeDeniedByLayer.size > 0) {
-          onScopeDenied?.(Array.from(new Set(scopeDeniedByLayer.values())));
+          const liveLayers = useAppStore.getState().layers;
+          const activeDeniedPaths = Array.from(
+            new Set(
+              Array.from(scopeDeniedByLayer.entries())
+                .filter(([layerId, path]) =>
+                  liveLayers.some(
+                    (candidate) =>
+                      candidate.id === layerId && candidate.metadata.localFilePath === path,
+                  ),
+                )
+                .map(([, path]) => path),
+            ),
+          );
+          if (activeDeniedPaths.length > 0) {
+            onScopeDenied?.(activeDeniedPaths);
+          }
         }
       }
       // Defer one task so this sync runs after the deferred panel expand in

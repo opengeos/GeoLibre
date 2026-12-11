@@ -93,9 +93,9 @@ export function unmarkRasterLayersRestorePending(token: symbol): void {
 }
 
 /**
- * Whether an error from a desktop local raster reader indicates a Tauri
- * filesystem-scope denial (e.g. a symlink target outside the pinned folder)
- * rather than a missing or corrupted file.
+ * Whether an error from a desktop local raster reader indicates a confirmed
+ * Tauri filesystem-scope denial (such as a symlink target escaping an
+ * authorized folder) rather than a missing/deleted file or generic denial.
  */
 export function isLocalScopeDeniedError(error: unknown): boolean {
   if (
@@ -107,9 +107,7 @@ export function isLocalScopeDeniedError(error: unknown): boolean {
     return true;
   }
   const message = error instanceof Error ? error.message : String(error ?? "");
-  return /path is not authorized|outside the authorized|filesystem scope|explicitly forbidden/i.test(
-    message,
-  );
+  return /outside the authorized filesystem scope|explicitly forbidden/i.test(message);
 }
 
 /**

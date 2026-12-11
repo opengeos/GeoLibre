@@ -17,6 +17,28 @@ import {
   removeIfExists,
 } from "./layer-sync-common";
 
+// Tracks per-map `metadata.sourceReloadRevision` counters already applied to
+// an existing MapLibre tile source so a store-driven reload request (such as
+// after desktop local-archive folder re-authorization) re-requests tiles once
+// through `MapController.syncLayers` instead of mutating MapLibre from UI hooks.
+const appliedSourceReloadRevision = new WeakMap<maplibregl.Map, Map<string, number>>();
+
+function consumeSourceReloadRevision(map: maplibregl.Map, layer: GeoLibreLayer): boolean {
+  const rev =
+    typeof layer.metadata.sourceReloadRevision === "number"
+      ? layer.metadata.sourceReloadRevision
+      : 0;
+  if (rev <= 0) return false;
+  let perMap = appliedSourceReloadRevision.get(map);
+  if (!perMap) {
+    perMap = new Map();
+    appliedSourceReloadRevision.set(map, perMap);
+  }
+  if ((perMap.get(layer.id) ?? 0) >= rev) return false;
+  perMap.set(layer.id, rev);
+  return true;
+}
+
 export function syncRasterTileLayer(
   map: maplibregl.Map,
   layer: GeoLibreLayer,
@@ -71,6 +93,12 @@ export function syncRasterTileLayer(
       current.length === addressed.tiles.length &&
       current.every((tile, index) => tile === addressed.tiles[index]);
     if (source?.setTiles && !same) source.setTiles(addressed.tiles);
+  } else if (consumeSourceReloadRevision(map, layer)) {
+    const source = map.getSource(src) as { setTiles?: (tiles: string[]) => void } | undefined;
+    if (source?.setTiles && addressed.tiles.length > 0) {
+      source.setTiles(addressed.tiles);
+      map.triggerRepaint();
+    }
   }
   ensureLayer(
     map,
@@ -274,6 +302,14 @@ export function syncVectorTileLayer(
           : {}),
       });
     }
+  } else if (consumeSourceReloadRevision(map, layer)) {
+    if (url && typeof existingSource.setUrl === "function") {
+      existingSource.setUrl(url);
+      map.triggerRepaint();
+    } else if (tiles && tiles.length > 0 && typeof existingSource.setTiles === "function") {
+      existingSource.setTiles(tiles);
+      map.triggerRepaint();
+    }
   } else {
     // The source already exists, so a changed endpoint has to be pushed into it:
     // MapLibre keeps serving whatever it has already cached otherwise, and the
@@ -407,7 +443,10 @@ function syncMbtilesVectorLayer(
   const tiles = (layer.source.tiles as string[] | undefined) ?? [];
   if (tiles.length === 0) return;
 
-  if (!map.getSource(src)) {
+  const existingMbtilesSource = map.getSource(src) as
+    | { setTiles?: (tiles: string[]) => void }
+    | undefined;
+  if (!existingMbtilesSource) {
     map.addSource(src, {
       type: "vector",
       tiles,
@@ -415,6 +454,12 @@ function syncMbtilesVectorLayer(
       maxzoom: layer.source.maxzoom as number | undefined,
       minzoom: layer.source.minzoom as number | undefined,
     });
+  } else if (
+    consumeSourceReloadRevision(map, layer) &&
+    typeof existingMbtilesSource.setTiles === "function"
+  ) {
+    existingMbtilesSource.setTiles(tiles);
+    map.triggerRepaint();
   }
 
   const visibility = layer.visible ? "visible" : "none";
