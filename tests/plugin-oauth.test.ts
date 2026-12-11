@@ -290,6 +290,12 @@ describe("plugin OAuth desktop sign-in", () => {
     assert.equal(await signIn({ issuer: ISSUER }), "kc-code");
   });
 
+  it("accepts a Keycloak deep-link callback that includes session_state", async () => {
+    reply = (state) =>
+      callback({ code: "kc-code", state, iss: ISSUER, session_state: "kc-session-1" });
+    assert.equal(await signIn({ issuer: ISSUER }), "kc-code");
+  });
+
   it("refuses a deep-link callback with another or no iss when an issuer was given", async () => {
     reply = (state) => callback({ code: "kc-code", state, iss: "https://other.example.org" });
     await assert.rejects(

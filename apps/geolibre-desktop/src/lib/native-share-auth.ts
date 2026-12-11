@@ -50,8 +50,13 @@ function parseRawNativeShareCallback(raw: string): RawCallback | null {
       state: true,
       iss: true,
     };
+    // Keycloak includes session_state in authorization responses by default.
+    // Accept (and ignore) a single occurrence while still rejecting duplicates
+    // and any other unexpected query parameter.
+    const ignored: Record<string, true> = { session_state: true };
     for (const key of url.searchParams.keys()) {
-      if (!Object.hasOwn(allowed, key) || url.searchParams.getAll(key).length !== 1) return null;
+      if (url.searchParams.getAll(key).length !== 1) return null;
+      if (!Object.hasOwn(allowed, key) && !Object.hasOwn(ignored, key)) return null;
     }
     const state = url.searchParams.get("state");
     const hasIss = url.searchParams.has("iss");

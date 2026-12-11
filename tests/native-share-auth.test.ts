@@ -105,6 +105,34 @@ describe("desktop OAuth callback", () => {
     assert.equal(await flowB.code, "one-time-code");
   });
 
+  it("ignores Keycloak session_state on active and retired callbacks while rejecting duplicates", async () => {
+    let cold = 0;
+    const receiver = new NativeShareAuthReceiver(() => {
+      cold += 1;
+    });
+    const withSession = `${callback}&session_state=kc-session-1`;
+    assert.deepEqual(parseNativeShareCallback(withSession), {
+      code: "one-time-code",
+      state,
+      issuer,
+    });
+    assert.equal(parseNativeShareCallback(`${withSession}&session_state=dup`), null);
+
+    const first = receiver.waitForCode(state, issuer, 300_000);
+    assert.equal(receiver.accept(withSession), true);
+    assert.equal(await first.code, "one-time-code");
+
+    // Replaying the retired callback with session_state must not disrupt the next flow.
+    const next = receiver.waitForCode("next-state", issuer, 300_000);
+    assert.equal(receiver.accept(withSession), true);
+    assert.equal(cold, 0);
+    assert.equal(
+      receiver.accept(`${callback.replace(state, "next-state")}&session_state=kc-session-2`),
+      true,
+    );
+    assert.equal(await next.code, "one-time-code");
+  });
+
   it("rejects ambiguous, authority-bearing, unknown, or fragment-bearing callbacks", () => {
     const invalid = [
       callback.replace(":/oauth/", "://host/oauth/"),
@@ -152,9 +180,11 @@ describe("desktop OAuth callback", () => {
     });
     assert.equal(receiver.accept(callback), true);
     assert.equal(cold, 1);
+    assert.equal(receiver.accept(`${DESKTOP_SHARE_CALLBACK}?code=plain-code&state=cold-s`), true);
+    assert.equal(cold, 2);
     assert.equal(receiver.accept("geo:1,2"), false);
     assert.equal(receiver.accept("org.geolibre.desktop:/oauth/callback"), true);
-    assert.equal(cold, 1);
+    assert.equal(cold, 2);
   });
 
   it("rejects expired transactions even with the correct callback", async () => {

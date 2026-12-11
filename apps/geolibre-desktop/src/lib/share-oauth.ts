@@ -240,10 +240,12 @@ export function validateCallbackPayload(
   if (typeof data.state !== "string" || data.state !== expected.state) {
     return { ok: false, code: "state-mismatch" };
   }
-  if (data.iss !== undefined && data.iss !== null && data.iss !== expected.issuer) {
-    return { ok: false, code: "issuer-mismatch" };
-  }
-  if (expected.requireIssuer && data.iss !== expected.issuer) {
+  const issPresent = data.iss !== undefined && data.iss !== null;
+  if (
+    expected.requireIssuer
+      ? data.iss !== expected.issuer
+      : issPresent && data.iss !== expected.issuer
+  ) {
     return { ok: false, code: "issuer-mismatch" };
   }
   if (typeof data.code !== "string" || !data.code) return { ok: false, code: "malformed" };
