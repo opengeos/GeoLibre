@@ -601,17 +601,20 @@ function getProjectReloadRevisions(map: maplibregl.Map): Map<string, number> {
 
 /**
  * Normalize a stored `metadata.sourceReloadRevision` value into a safe
- * non-negative integer strictly below `Number.MAX_SAFE_INTEGER` so crafted or
- * out-of-range values imported from a project file can always advance cleanly
- * on `+ 1` without stalling at floating-point saturation.
+ * non-negative integer (`0..=Number.MAX_SAFE_INTEGER`). Out-of-range or
+ * non-integer values normalize to `0`.
  */
 export function normalizeSourceReloadRevision(value: unknown): number {
-  return typeof value === "number" &&
-    Number.isSafeInteger(value) &&
-    value > 0 &&
-    value < Number.MAX_SAFE_INTEGER
-    ? value
-    : 0;
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+/**
+ * Compute the next reload revision from a stored revision value, wrapping from
+ * `Number.MAX_SAFE_INTEGER` back to `1` so increments never saturate.
+ */
+export function nextSourceReloadRevision(value: unknown): number {
+  const current = normalizeSourceReloadRevision(value);
+  return current >= Number.MAX_SAFE_INTEGER ? 1 : current + 1;
 }
 
 /**
@@ -634,7 +637,9 @@ export function consumeSourceReloadRevision(map: maplibregl.Map, layer: GeoLibre
   const rev = normalizeSourceReloadRevision(layer.metadata.sourceReloadRevision);
   if (rev <= 0) return false;
   const perMap = getProjectReloadRevisions(map);
-  if ((perMap.get(layer.id) ?? 0) >= rev) return false;
+  const prev = perMap.get(layer.id) ?? 0;
+  if (rev === prev) return false;
+  if (rev < prev && !(prev === Number.MAX_SAFE_INTEGER && rev === 1)) return false;
   perMap.set(layer.id, rev);
   return true;
 }

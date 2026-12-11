@@ -22,7 +22,7 @@ import {
 } from "../apps/geolibre-desktop/src/lib/local-archive-reauth";
 import { useNotificationStore } from "../apps/geolibre-desktop/src/lib/notify";
 import { ensurePMTilesExternalLayer } from "../packages/map/src/layer-sync-external-tiles";
-import { normalizeSourceReloadRevision } from "../packages/map/src/layer-sync-common";
+import { nextSourceReloadRevision } from "../packages/map/src/layer-sync-common";
 import type * as maplibregl from "maplibre-gl";
 import { selectLocalFileLayersToReload } from "../apps/geolibre-desktop/src/lib/restore-local-layers";
 
@@ -727,7 +727,7 @@ describe("local-archive-reauth", () => {
       ensurePMTilesExternalLayer(fakeMap, rev1, ["pmtiles-layer-1"]);
       assert.equal(recreatedSource.setUrlCalls.length, 2);
 
-      // Imported out-of-range revisions (>= Number.MAX_SAFE_INTEGER) normalize
+      // Imported out-of-range revisions (> Number.MAX_SAFE_INTEGER) normalize
       // to 0 on mount/increment/consume so re-authorization always advances.
       sources.delete("pmtiles-src-1");
       const saturatedLayer = {
@@ -737,8 +737,7 @@ describe("local-archive-reauth", () => {
       ensurePMTilesExternalLayer(fakeMap, saturatedLayer, ["pmtiles-layer-1"]);
       const saturatedSource = sources.get("pmtiles-src-1");
       assert.ok(saturatedSource);
-      const nextRev =
-        normalizeSourceReloadRevision(saturatedLayer.metadata.sourceReloadRevision) + 1;
+      const nextRev = nextSourceReloadRevision(saturatedLayer.metadata.sourceReloadRevision);
       assert.equal(nextRev, 1);
       ensurePMTilesExternalLayer(
         fakeMap,
@@ -749,6 +748,54 @@ describe("local-archive-reauth", () => {
         ["pmtiles-layer-1"],
       );
       assert.equal(saturatedSource.setUrlCalls.length, 1);
+
+      // Accepted upper-bound revision (`Number.MAX_SAFE_INTEGER - 1`) advances
+      // to `Number.MAX_SAFE_INTEGER`, wraps cleanly to `1`, and preserves
+      // duplicate suppression at each step.
+      sources.delete("pmtiles-src-1");
+      const nearMaxLayer = {
+        ...baseLayer,
+        metadata: { ...baseLayer.metadata, sourceReloadRevision: Number.MAX_SAFE_INTEGER - 1 },
+      };
+      ensurePMTilesExternalLayer(fakeMap, nearMaxLayer, ["pmtiles-layer-1"]);
+      const nearMaxSource = sources.get("pmtiles-src-1");
+      assert.ok(nearMaxSource);
+      assert.equal(nearMaxSource.setUrlCalls.length, 0);
+
+      const atMaxRev = nextSourceReloadRevision(nearMaxLayer.metadata.sourceReloadRevision);
+      assert.equal(atMaxRev, Number.MAX_SAFE_INTEGER);
+      const atMaxLayer = {
+        ...nearMaxLayer,
+        metadata: { ...nearMaxLayer.metadata, sourceReloadRevision: atMaxRev },
+      };
+      ensurePMTilesExternalLayer(fakeMap, atMaxLayer, ["pmtiles-layer-1"]);
+      assert.equal(nearMaxSource.setUrlCalls.length, 1);
+      // Duplicate at MAX_SAFE_INTEGER is suppressed.
+      ensurePMTilesExternalLayer(fakeMap, atMaxLayer, ["pmtiles-layer-1"]);
+      assert.equal(nearMaxSource.setUrlCalls.length, 1);
+
+      const wrappedRev = nextSourceReloadRevision(atMaxLayer.metadata.sourceReloadRevision);
+      assert.equal(wrappedRev, 1);
+      const wrappedLayer = {
+        ...atMaxLayer,
+        metadata: { ...atMaxLayer.metadata, sourceReloadRevision: wrappedRev },
+      };
+      ensurePMTilesExternalLayer(fakeMap, wrappedLayer, ["pmtiles-layer-1"]);
+      assert.equal(nearMaxSource.setUrlCalls.length, 2);
+      // Duplicate after rollover is suppressed, and subsequent increment advances.
+      ensurePMTilesExternalLayer(fakeMap, wrappedLayer, ["pmtiles-layer-1"]);
+      assert.equal(nearMaxSource.setUrlCalls.length, 2);
+      const postWrapRev = nextSourceReloadRevision(wrappedLayer.metadata.sourceReloadRevision);
+      assert.equal(postWrapRev, 2);
+      ensurePMTilesExternalLayer(
+        fakeMap,
+        {
+          ...wrappedLayer,
+          metadata: { ...wrappedLayer.metadata, sourceReloadRevision: postWrapRev },
+        },
+        ["pmtiles-layer-1"],
+      );
+      assert.equal(nearMaxSource.setUrlCalls.length, 3);
     } finally {
       useAppStore.setState({ projectGeneration: prevGen });
     }

@@ -220,7 +220,11 @@ export {
   unregisterPMTilesArchive,
   unregisterPMTilesSource,
 } from "./pmtiles-archive";
-export { normalizeSourceReloadRevision, setExternalDeckLayerOrderHandler } from "./layer-sync";
+export {
+  nextSourceReloadRevision,
+  normalizeSourceReloadRevision,
+  setExternalDeckLayerOrderHandler,
+} from "./layer-sync";
 export {
   createPMTilesStoreLayer,
   pmtilesNativeLayerIds,

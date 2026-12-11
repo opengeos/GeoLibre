@@ -95,6 +95,7 @@ export {
   textFontForMapStyle,
   styleValuesEqual,
   externalSourceIdsFor,
+  nextSourceReloadRevision,
   normalizeSourceReloadRevision,
 } from "./layer-sync-common";
 

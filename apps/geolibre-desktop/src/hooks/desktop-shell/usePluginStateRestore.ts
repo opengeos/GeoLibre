@@ -1,7 +1,7 @@
 import { PluginOperationSupersededError } from "@geolibre/plugins/runtime";
 import { useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
-import { normalizeSourceReloadRevision, setExternalDeckLayerOrderHandler } from "@geolibre/map";
+import { nextSourceReloadRevision, setExternalDeckLayerOrderHandler } from "@geolibre/map";
 import {
   applyRasterLayerOrder,
   clearAllDeferredRasterLayerIds,
@@ -359,9 +359,9 @@ export function usePluginStateRestore({
             layer.source.tiles.some((t): t is string => typeof t === "string" && t.length > 0);
           const hasUrl = typeof layer.source?.url === "string" && layer.source.url.length > 0;
           if (!hasTiles && !hasUrl) continue;
-          const prevRev = normalizeSourceReloadRevision(layer.metadata.sourceReloadRevision);
+          const nextRev = nextSourceReloadRevision(layer.metadata.sourceReloadRevision);
           useAppStore.getState().updateLayer(layer.id, {
-            metadata: { ...layer.metadata, sourceReloadRevision: prevRev + 1 },
+            metadata: { ...layer.metadata, sourceReloadRevision: nextRev },
           });
         }
         const hasAuthorizedVector = currentLayers.some(
