@@ -89,6 +89,7 @@ import {
   normalizeS3DefaultLocation,
   optedInAmbientS3EndpointOrigins,
 } from "../../lib/s3-connections";
+import { clearS3SignerCaches } from "../../lib/s3-signer";
 import {
   listS3AmbientCustomEndpoints,
   setS3AmbientCustomEndpointAllowed,
@@ -645,6 +646,12 @@ export function SettingsDialog({
             }
             for (const origin of revokedOrigins) {
               await setS3AmbientCustomEndpointAllowed(origin, true).catch(() => undefined);
+            }
+            if (revokedOrigins.length > 0) {
+              // Revoking an origin evicted its native `geolibre-s3://` handles
+              // in Rust; drop stale cached handles in the signer so the next
+              // read registers a fresh handle instead of hitting 403.
+              clearS3SignerCaches();
             }
           };
           try {

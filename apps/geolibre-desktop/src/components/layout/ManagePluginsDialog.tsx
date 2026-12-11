@@ -361,19 +361,20 @@ export function ManagePluginsDialog({
       const submittedVersion = directoryDraftVersionRef.current;
       let resolvedPath = trimmed;
       let restartRequired = false;
+      let sessionOnly = false;
       if (isTauri()) {
         try {
-          const result = await invoke<string | { path: string; restartRequired?: boolean }>(
-            "authorize_external_plugin_directory",
-            {
-              path: trimmed,
-            },
-          );
+          const result = await invoke<
+            string | { path: string; restartRequired?: boolean; sessionOnly?: boolean }
+          >("authorize_external_plugin_directory", {
+            path: trimmed,
+          });
           if (typeof result === "string") {
             resolvedPath = result;
           } else {
             resolvedPath = result.path;
             restartRequired = Boolean(result.restartRequired);
+            sessionOnly = Boolean(result.sessionOnly);
           }
         } catch (error: unknown) {
           if (!fromInput || directoryDraftVersionRef.current === submittedVersion) {
@@ -392,6 +393,10 @@ export function ManagePluginsDialog({
       if (restartRequired) {
         notify.info(t("managePlugins.directoryRestoredNextLaunch", { path: resolvedPath }), {
           dedupeKey: `plugin-dir-restored:${resolvedPath}`,
+        });
+      } else if (sessionOnly) {
+        notify.warning(t("managePlugins.directorySessionOnly", { path: resolvedPath }), {
+          dedupeKey: `plugin-dir-session-only:${resolvedPath}`,
         });
       }
       if (fromInput && directoryDraftVersionRef.current === submittedVersion) {

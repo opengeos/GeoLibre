@@ -653,6 +653,198 @@ fn candidate_resolves_to_raster(
     fs::canonicalize(&candidate_path).is_ok_and(|resolved| resolved == canonical_raster)
 }
 
+/// Strip a single leading UTF-8 BOM (`\u{feff}`) and parse CIM JSON, matching
+/// `arcgis-project-import.ts:parseCimJson`. Non-JSON XML returns `None`.
+fn parse_cim_json_object(text: &str) -> Option<serde_json::Value> {
+    let stripped = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let value = serde_json::from_str::<serde_json::Value>(stripped).ok()?;
+    if value.is_object() {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn normalize_aprx_entry_name(name: &str) -> String {
+    let replaced = name.trim().replace('\\', "/");
+    let stripped = replaced
+        .strip_prefix("./")
+        .or_else(|| replaced.strip_prefix('/'))
+        .unwrap_or(&replaced);
+    stripped.to_ascii_lowercase()
+}
+
+fn normalize_cim_path(value: &serde_json::Value) -> Option<String> {
+    let raw = value.as_str()?.trim();
+    let without_prefix = if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case("CIMPATH=") {
+        &raw[8..]
+    } else {
+        raw
+    };
+    let normalized = normalize_aprx_entry_name(without_prefix);
+    if normalized.is_empty() {
+        None
+    } else {
+        Some(normalized)
+    }
+}
+
+fn unwrap_arcgis_2d_map(value: &serde_json::Value) -> Option<&serde_json::Value> {
+    let map_obj = value.as_object()?;
+    let candidate = if map_obj.get("type").and_then(serde_json::Value::as_str) == Some("CIMMap") {
+        value
+    } else if let Some(def) = map_obj.get("mapDefinition").filter(|v| v.is_object()) {
+        def
+    } else {
+        map_obj.get("map").filter(|v| v.is_object())?
+    };
+    let map_type = candidate
+        .get("mapType")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if map_type.is_empty() || map_type == "map" {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+fn unwrap_arcgis_layer(value: &serde_json::Value) -> Option<&serde_json::Value> {
+    let obj = value.as_object()?;
+    if let Some(first) = obj
+        .get("layerDefinitions")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|defs| defs.iter().find(|v| v.is_object()))
+    {
+        return Some(first);
+    }
+    if obj
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|t| t.contains("Layer"))
+    {
+        return Some(value);
+    }
+    None
+}
+
+fn collect_reachable_aprx_layer_datasources(
+    container: &serde_json::Value,
+    files: &std::collections::HashMap<String, serde_json::Value>,
+    visited_paths: &mut std::collections::HashSet<String>,
+    out: &mut Vec<String>,
+    depth: usize,
+) {
+    if depth > 32 {
+        return;
+    }
+    let Some(obj) = container.as_object() else {
+        return;
+    };
+    let inline_defs: Vec<&serde_json::Value> = obj
+        .get("layerDefinitions")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| arr.iter().filter(|v| v.is_object()).collect())
+        .unwrap_or_default();
+    if !inline_defs.is_empty() {
+        for layer in inline_defs {
+            collect_arcgis_datasource_values(layer, out);
+            collect_reachable_aprx_layer_datasources(layer, files, visited_paths, out, depth + 1);
+        }
+        return;
+    }
+    if let Some(refs) = obj.get("layers").and_then(serde_json::Value::as_array) {
+        for reference in refs {
+            if reference.is_object() {
+                collect_arcgis_datasource_values(reference, out);
+                collect_reachable_aprx_layer_datasources(
+                    reference,
+                    files,
+                    visited_paths,
+                    out,
+                    depth + 1,
+                );
+            } else if let Some(path) = normalize_cim_path(reference) {
+                if !visited_paths.insert(path.clone()) {
+                    continue;
+                }
+                if let Some(target) = files.get(&path).and_then(unwrap_arcgis_layer) {
+                    collect_arcgis_datasource_values(target, out);
+                    collect_reachable_aprx_layer_datasources(
+                        target,
+                        files,
+                        visited_paths,
+                        out,
+                        depth + 1,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Resolve datasource candidates ONLY from 2D maps and their reachable layer
+/// references inside an `.aprx` archive (mirroring `arcgis-project-import.ts`),
+/// so unreferenced orphan JSON/XML members cannot authorize arbitrary rasters.
+fn collect_aprx_reachable_datasources(
+    files: &std::collections::HashMap<String, serde_json::Value>,
+) -> Vec<String> {
+    let mut maps: Vec<&serde_json::Value> = Vec::new();
+    let mut seen_map_paths = std::collections::HashSet::new();
+    if let Some(project_items) = files
+        .get("gisproject.json")
+        .and_then(|proj| proj.get("projectItems"))
+        .and_then(serde_json::Value::as_array)
+    {
+        for item in project_items {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let item_type = obj
+                .get("itemType")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let cim_type = obj
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if item_type != "map" && !cim_type.contains("cimmapdocument") {
+                continue;
+            }
+            let path = obj
+                .get("catalogPath")
+                .or_else(|| obj.get("uRI"))
+                .or_else(|| obj.get("uri"))
+                .and_then(normalize_cim_path);
+            let Some(path) = path else {
+                continue;
+            };
+            if !seen_map_paths.insert(path.clone()) {
+                continue;
+            }
+            if let Some(map) = files.get(&path).and_then(unwrap_arcgis_2d_map) {
+                maps.push(map);
+            }
+        }
+    }
+    if maps.is_empty() {
+        for value in files.values() {
+            if let Some(map) = unwrap_arcgis_2d_map(value) {
+                maps.push(map);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for map in maps {
+        let mut visited_paths = std::collections::HashSet::new();
+        collect_reachable_aprx_layer_datasources(map, files, &mut visited_paths, &mut out, 0);
+    }
+    out
+}
+
 /// Check whether `text` (QGIS XML or ArcGIS Pro CIM JSON from an imported
 /// project file) contains a datasource entry whose canonical form equals
 /// `canonical_raster`.
@@ -665,7 +857,7 @@ fn project_text_references_raster(
     let candidates = match format {
         ProjectTextFormat::QgisXml => extract_qgis_datasource_values(text),
         ProjectTextFormat::ArcgisJson => {
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+            let Some(value) = parse_cim_json_object(text) else {
                 return false;
             };
             let mut vals = Vec::new();
@@ -710,8 +902,47 @@ fn project_file_references_raster(
         let Ok(mut archive) = zip::ZipArchive::new(file) else {
             return false;
         };
-        let mut remaining = MAX_IMPORT_PROJECT_INSPECT_BYTES;
         let count = archive.len().min(MAX_IMPORT_PROJECT_ZIP_ENTRIES);
+        if ext == "qgz" {
+            // `.qgz` (QGIS): inspect ONLY the first `.qgs` member (ignoring
+            // extra `.qgs` or auxiliary XML/JSON metadata).
+            for index in 0..count {
+                let Ok(entry) = archive.by_index(index) else {
+                    continue;
+                };
+                if entry.is_dir() {
+                    continue;
+                }
+                let Ok(entry_name) = entry.name() else {
+                    continue;
+                };
+                if !entry_name.to_ascii_lowercase().ends_with(".qgs") {
+                    continue;
+                }
+                let mut buf = Vec::new();
+                if entry
+                    .take(MAX_IMPORT_PROJECT_INSPECT_BYTES)
+                    .read_to_end(&mut buf)
+                    .is_err()
+                {
+                    break;
+                }
+                let text = String::from_utf8_lossy(&buf);
+                return project_text_references_raster(
+                    &text,
+                    ProjectTextFormat::QgisXml,
+                    project_dir,
+                    canonical_raster,
+                );
+            }
+            return false;
+        }
+        let mut remaining = MAX_IMPORT_PROJECT_INSPECT_BYTES;
+        // `.aprx` (ArcGIS Pro): parse importer-supported CIM JSON members
+        // (`gisproject.json`, `.json`, `.mapx`, `.lyrx`, and `.xml` members
+        // containing CIM JSON with optional UTF-8 BOM) into a lookup map, then
+        // authorize ONLY rasters reachable from the imported 2D maps.
+        let mut cim_files = std::collections::HashMap::new();
         for index in 0..count {
             if remaining == 0 {
                 break;
@@ -725,49 +956,30 @@ fn project_file_references_raster(
             let Ok(entry_name) = entry.name() else {
                 continue;
             };
-            let name_lower = entry_name.to_ascii_lowercase();
-            // Match the exact authoritative archive members each importer reads:
-            // - `.qgz` (QGIS): ONLY the first `.qgs` member (ignoring extra `.qgs`
-            //   or auxiliary XML/JSON metadata).
-            // - `.aprx` (ArcGIS Pro): CIM JSON members (`gisproject.json`,
-            //   `.mapx`, `.lyrx`, `.json`, and `.xml` members that parse strictly
-            //   as CIM JSON, matching `arcgis-project-import.ts`; non-JSON XML
-            //   fails `serde_json::from_str` and is never accepted as a reference).
-            let (format, stop_after_entry) = if ext == "qgz" {
-                if name_lower.ends_with(".qgs") {
-                    (ProjectTextFormat::QgisXml, true)
-                } else {
-                    continue;
-                }
-            } else if name_lower == "gisproject.json"
+            let name_lower = normalize_aprx_entry_name(&entry_name);
+            let supported = name_lower == "gisproject.json"
                 || name_lower.ends_with(".json")
                 || name_lower.ends_with(".mapx")
                 || name_lower.ends_with(".lyrx")
-                || name_lower.ends_with(".xml")
-            {
-                (ProjectTextFormat::ArcgisJson, false)
-            } else {
+                || name_lower.ends_with(".xml");
+            if !supported {
                 continue;
-            };
+            }
             let mut buf = Vec::new();
             let read_result = entry.take(remaining).read_to_end(&mut buf);
-            // Always debit bytes read from the inspection budget, even if the
-            // entry failed partway through decompression.
             remaining = remaining.saturating_sub(buf.len() as u64);
             if read_result.is_err() {
-                if stop_after_entry {
-                    break;
-                }
                 continue;
             }
             let text = String::from_utf8_lossy(&buf);
-            if project_text_references_raster(&text, format, project_dir, canonical_raster) {
-                return true;
-            }
-            if stop_after_entry {
-                break;
+            if let Some(parsed) = parse_cim_json_object(&text) {
+                cim_files.insert(name_lower, parsed);
             }
         }
+        let candidates = collect_aprx_reachable_datasources(&cim_files);
+        return candidates.iter().any(|candidate| {
+            candidate_resolves_to_raster(candidate, project_dir, canonical_raster)
+        });
     }
     false
 }
@@ -1875,10 +2087,13 @@ mod tests {
         let sub = dir.path().join("rasters");
         std::fs::create_dir_all(&sub).unwrap();
         let cim_tif = sub.join("cim.tif");
+        let orphan_tif = sub.join("orphan.tif");
         let raw_xml_tif = sub.join("raw.tif");
         std::fs::write(&cim_tif, b"II*\0").unwrap();
+        std::fs::write(&orphan_tif, b"II*\0").unwrap();
         std::fs::write(&raw_xml_tif, b"II*\0").unwrap();
         let canonical_cim = std::fs::canonicalize(&cim_tif).unwrap();
+        let canonical_orphan = std::fs::canonicalize(&orphan_tif).unwrap();
         let canonical_raw = std::fs::canonicalize(&raw_xml_tif).unwrap();
 
         let aprx_path = dir.path().join("project.aprx");
@@ -1887,16 +2102,54 @@ mod tests {
             let file = std::fs::File::create(&aprx_path).unwrap();
             let mut zip = zip::ZipWriter::new(file);
             let opts = zip::write::SimpleFileOptions::default();
+            // Project catalog points to 2D map `Map/Main.mapx`, which references
+            // `Map/Layer.xml` (with a leading UTF-8 BOM). `Orphan/Layer.xml` is
+            // valid CIM JSON but NOT referenced by any imported 2D map.
+            zip.start_file("GISProject.json", opts).unwrap();
+            let project_json = serde_json::json!({
+                "projectItems": [
+                    {
+                        "itemType": "Map",
+                        "catalogPath": "CIMPATH=Map/Main.mapx"
+                    }
+                ]
+            })
+            .to_string();
+            zip.write_all(project_json.as_bytes()).unwrap();
+
+            zip.start_file("Map/Main.mapx", opts).unwrap();
+            let map_json = serde_json::json!({
+                "type": "CIMMap",
+                "mapType": "Map",
+                "layers": ["CIMPATH=Map/Layer.xml"]
+            })
+            .to_string();
+            zip.write_all(map_json.as_bytes()).unwrap();
+
             zip.start_file("Map/Layer.xml", opts).unwrap();
-            let cim_json = serde_json::json!({
+            let cim_json = format!(
+                "\u{feff}{}",
+                serde_json::json!({
+                    "type": "CIMRasterLayer",
+                    "dataConnection": {
+                        "workspaceConnectionString": format!("DATABASE={}", sub.display()),
+                        "dataset": "cim.tif"
+                    }
+                })
+            );
+            zip.write_all(cim_json.as_bytes()).unwrap();
+
+            zip.start_file("Orphan/Layer.xml", opts).unwrap();
+            let orphan_json = serde_json::json!({
                 "type": "CIMRasterLayer",
                 "dataConnection": {
                     "workspaceConnectionString": format!("DATABASE={}", sub.display()),
-                    "dataset": "cim.tif"
+                    "dataset": "orphan.tif"
                 }
             })
             .to_string();
-            zip.write_all(cim_json.as_bytes()).unwrap();
+            zip.write_all(orphan_json.as_bytes()).unwrap();
+
             zip.start_file("Metadata/info.xml", opts).unwrap();
             zip.write_all(
                 format!(
@@ -1911,6 +2164,11 @@ mod tests {
         let canonical_aprx = std::fs::canonicalize(&aprx_path).unwrap();
         assert!(super::raster_authorized_by_import_project(
             &canonical_cim,
+            &aprx_path.to_string_lossy(),
+            |p| p == canonical_aprx
+        ));
+        assert!(!super::raster_authorized_by_import_project(
+            &canonical_orphan,
             &aprx_path.to_string_lossy(),
             |p| p == canonical_aprx
         ));

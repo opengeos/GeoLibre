@@ -6,7 +6,11 @@ import {
 } from "@geolibre/core";
 import type { GeoLibreAppAPI } from "../types";
 import type { addRasterToMap, LocalRasterFileReader } from "./maplibre-raster";
-import { RASTER_SOURCE_KIND } from "./raster-layer-sync";
+import {
+  isLocalScopeDeniedError,
+  markRasterLayersDeferred,
+  RASTER_SOURCE_KIND,
+} from "./raster-layer-sync";
 
 /** Keep a browser file readable until its store layer is removed or replaced. */
 function retainFile(id: string, url: string): void {
@@ -89,8 +93,10 @@ export async function restoreNativeRasterFiles(
   reader: LocalRasterFileReader | null,
   skipPaths?: ReadonlySet<string>,
   onlyPaths?: ReadonlySet<string>,
+  onScopeDenied?: (paths: string[]) => void,
 ): Promise<string[]> {
   const unrestorable: string[] = [];
+  const scopeDeniedPaths: string[] = [];
   const generation = useAppStore.getState().projectGeneration;
   for (const layer of useAppStore.getState().layers) {
     const path = layer.metadata.localFilePath;
@@ -120,10 +126,18 @@ export async function restoreNativeRasterFiles(
       if (typeof source !== "string") retainFile(layer.id, url);
     } catch (error) {
       console.warn(`[GeoLibre] Could not reopen raster ${layer.name}`, error);
+      if (current() && isLocalScopeDeniedError(error)) {
+        markRasterLayersDeferred([layer.id]);
+        if (!scopeDeniedPaths.includes(path)) scopeDeniedPaths.push(path);
+        continue;
+      }
       // Not for a layer the user removed (or a project they replaced) while
       // the read was pending: the warning would describe the wrong project.
       if (current()) unrestorable.push(layer.name);
     }
+  }
+  if (scopeDeniedPaths.length > 0 && useAppStore.getState().projectGeneration === generation) {
+    onScopeDenied?.(scopeDeniedPaths);
   }
   // A project opened while a read was pending is not the one these names
   // came from, so report nothing rather than describe the wrong project.

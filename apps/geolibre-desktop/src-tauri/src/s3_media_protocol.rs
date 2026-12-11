@@ -2315,7 +2315,7 @@ fn validate_s3_listing_xml_request(
     key: &str,
     query: &[(String, String)],
 ) -> Result<(), String> {
-    if !key.trim().is_empty() {
+    if !key.is_empty() {
         return Err(
             "s3_signed_xml_request only supports bucket and service listing operations (key must be empty)."
                 .to_string(),
@@ -4408,26 +4408,29 @@ mod tests {
             Arc::new(|_| Ok(test_creds("AKIALIST", "list-secret", None, None)));
         let allowlist = HashSet::new();
 
-        let key_err = tauri::async_runtime::block_on(execute_s3_signed_xml_request_with_resolver(
-            S3SignedXmlRequest {
-                bucket: "geo-bucket".to_string(),
-                key: "secrets/data.json".to_string(),
-                query: Vec::new(),
-                region: Some("us-east-1".to_string()),
-                endpoint: None,
-                path_style: false,
-                allow_private_endpoint: false,
-                source: "profile".to_string(),
-                profile: Some("dev".to_string()),
-                keys: None,
-                role: None,
-            },
-            false,
-            &allowlist,
-            Arc::clone(&resolver),
-        ))
-        .unwrap_err();
-        assert!(key_err.contains("key must be empty"), "{key_err}");
+        for bad_key in ["secrets/data.json", " ", "\t"] {
+            let key_err =
+                tauri::async_runtime::block_on(execute_s3_signed_xml_request_with_resolver(
+                    S3SignedXmlRequest {
+                        bucket: "geo-bucket".to_string(),
+                        key: bad_key.to_string(),
+                        query: Vec::new(),
+                        region: Some("us-east-1".to_string()),
+                        endpoint: None,
+                        path_style: false,
+                        allow_private_endpoint: false,
+                        source: "profile".to_string(),
+                        profile: Some("dev".to_string()),
+                        keys: None,
+                        role: None,
+                    },
+                    false,
+                    &allowlist,
+                    Arc::clone(&resolver),
+                ))
+                .unwrap_err();
+            assert!(key_err.contains("key must be empty"), "{key_err}");
+        }
 
         for subresource in [
             "acl", "policy", "tagging", "versions", "uploads", "location",

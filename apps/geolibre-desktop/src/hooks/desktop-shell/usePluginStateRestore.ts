@@ -41,6 +41,7 @@ import {
   checkAndPromptLocalArchiveReauth,
   dismissLocalArchiveReauthPrompt,
   extractProjectLocalPaths,
+  promptReauthorizeLocalPaths,
   promptRetryLocalArchiveScopeCheck,
 } from "../../lib/local-archive-reauth";
 import { isTauri } from "../../lib/is-tauri";
@@ -283,18 +284,20 @@ export function usePluginStateRestore({
     // BEFORE running `restoreLocalFileLayers` / `restoreRasterLayers`, so
     // unauthorized layers stay intact in the store until the user grants folder
     // access via the re-authorization prompt instead of being dropped immediately.
-    const restoreLocalAndRasters = (skipPaths?: ReadonlySet<string>) => {
+    const restoreLocalAndRasters = (
+      skipPaths?: ReadonlySet<string>,
+      onScopeDenied?: (paths: string[]) => void,
+    ) => {
       if (!current) return;
-      restoreRasterLayers(appAPI, skipPaths ? { skipPaths } : undefined);
+      restoreRasterLayers(appAPI, {
+        ...(skipPaths ? { skipPaths } : {}),
+        ...(onScopeDenied ? { onScopeDenied } : {}),
+      });
       void restoreLocalFileLayers(skipPaths ? { skipPaths } : undefined);
     };
     const runWithLocalReauthGate = () => {
       const layers = useAppStore.getState().layers;
       const projectLocalPaths = extractProjectLocalPaths(layers);
-      if (!isTauri() || projectLocalPaths.length === 0) {
-        restoreLocalAndRasters(undefined);
-        return;
-      }
       const handleAuthorizedPaths = (authorizedPaths: string[]) => {
         if (!current || authorizedPaths.length === 0) return;
         const authorizedSet = new Set(authorizedPaths);
@@ -353,26 +356,39 @@ export function usePluginStateRestore({
           void restoreLidarLayers(appAPI, { keepCamera: true }).catch(notifyLidarRestoreFailed);
         }
       };
+      const handleRuntimeScopeDenied = (deniedPaths: string[]) => {
+        if (!current || deniedPaths.length === 0) return;
+        promptReauthorizeLocalPaths(deniedPaths, handleAuthorizedPaths, {
+          isCancelled: () => !current,
+        });
+      };
+      if (!isTauri() || projectLocalPaths.length === 0) {
+        restoreLocalAndRasters(undefined, isTauri() ? handleRuntimeScopeDenied : undefined);
+        return;
+      }
       void checkAndPromptLocalArchiveReauth(layers, handleAuthorizedPaths, {
         isCancelled: () => !current,
       })
         .then((unauthorized) => {
           const skipPaths = unauthorized.length > 0 ? new Set(unauthorized) : undefined;
-          restoreLocalAndRasters(skipPaths);
+          restoreLocalAndRasters(skipPaths, handleRuntimeScopeDenied);
         })
         .catch((error: unknown) => {
           console.warn("[GeoLibre] Could not verify local archive scope authorization", error);
           // Keep unchecked local rasters deferred and offer a retry-check
           // prompt while continuing to restore remote rasters normally.
-          restoreLocalAndRasters(new Set(projectLocalPaths));
+          restoreLocalAndRasters(new Set(projectLocalPaths), handleRuntimeScopeDenied);
           promptRetryLocalArchiveScopeCheck(layers, handleAuthorizedPaths, {
             isCancelled: () => !current,
           });
         });
     };
     if (!engine.capabilities.nativeMapInstance) {
-      // Mapbox replays via its raster control; ArcGIS and Cesium replay local
-      // COG files via native-raster-import without mounting a MapLibre control.
+      // Safe for every non-nativeMapInstance engine: Mapbox replays via its
+      // raster control, while ArcGIS and Cesium hit `drawsCogNatively` ->
+      // `restoreNativeRasterFiles`, which ONLY populates `localBytesUrl` for
+      // local file COGs (never touching remote URL COGs or mounting a MapLibre
+      // raster control).
       runWithLocalReauthGate();
       // Both draw Zarr from the layer record, so only the Time Slider binding
       // needs restoring (opengeos/GeoLibre#2261). Mapbox hosts the MapLibre

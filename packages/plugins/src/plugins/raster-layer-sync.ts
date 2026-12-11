@@ -27,17 +27,25 @@ const localRasterPaths = new Map<string, string>();
 // of pruning them because they are not yet mounted in the raster control.
 const deferredRasterLayerIds = new Set<string>();
 let deferredRasterProjectGeneration: number | null = null;
-// Ref-counted store layer IDs whose full-restore URL resolution / mounting is
-// currently in flight. Protects pending remote rasters from being pruned by a
-// concurrent targeted local TIFF replay's final sync.
-const pendingRestoreRasterCounts = new Map<string, number>();
+// Token-owned sets of store layer IDs whose full-restore resolution/mounting is
+// currently in flight. Each restore owns its own unique Symbol token so a stale
+// restore's release can never decrement or clear protection held by a newer
+// restore for the same layer ID.
+const pendingRestoreTokens = new Map<symbol, Set<string>>();
 
 function syncDeferredRasterGeneration(generation = useAppStore.getState().projectGeneration): void {
   if (deferredRasterProjectGeneration !== null && deferredRasterProjectGeneration !== generation) {
     deferredRasterLayerIds.clear();
-    pendingRestoreRasterCounts.clear();
+    pendingRestoreTokens.clear();
   }
   deferredRasterProjectGeneration = generation;
+}
+
+function isRasterLayerRestorePending(id: string): boolean {
+  for (const ids of pendingRestoreTokens.values()) {
+    if (ids.has(id)) return true;
+  }
+  return false;
 }
 
 /** Mark raster store layer IDs as awaiting desktop folder re-authorization. */
@@ -60,25 +68,48 @@ export function clearDeferredRasterLayerId(id: string): void {
 /** Clear all deferred and in-flight restore raster layer IDs (project reset / panel close). */
 export function clearAllDeferredRasterLayerIds(): void {
   deferredRasterLayerIds.clear();
-  pendingRestoreRasterCounts.clear();
+  pendingRestoreTokens.clear();
   deferredRasterProjectGeneration = null;
 }
 
-/** Protect store layer IDs whose full-restore resolution/mounting is currently in flight. */
-export function markRasterLayersRestorePending(ids: Iterable<string>): void {
+/**
+ * Protect store layer IDs whose full-restore resolution/mounting is currently
+ * in flight, returning an ownership token that only releases this restore's
+ * own mark.
+ */
+export function markRasterLayersRestorePending(ids: Iterable<string>): symbol {
   syncDeferredRasterGeneration();
-  for (const id of ids) {
-    pendingRestoreRasterCounts.set(id, (pendingRestoreRasterCounts.get(id) ?? 0) + 1);
+  const token = Symbol("raster-restore-pending");
+  const set = new Set(ids);
+  if (set.size > 0) {
+    pendingRestoreTokens.set(token, set);
   }
+  return token;
 }
 
-/** Release in-flight restore protection for the given layer IDs. */
-export function unmarkRasterLayersRestorePending(ids: Iterable<string>): void {
-  for (const id of ids) {
-    const next = (pendingRestoreRasterCounts.get(id) ?? 0) - 1;
-    if (next <= 0) pendingRestoreRasterCounts.delete(id);
-    else pendingRestoreRasterCounts.set(id, next);
+/** Release in-flight restore protection owned by `token`. */
+export function unmarkRasterLayersRestorePending(token: symbol): void {
+  pendingRestoreTokens.delete(token);
+}
+
+/**
+ * Whether an error from a desktop local raster reader indicates a Tauri
+ * filesystem-scope denial (e.g. a symlink target outside the pinned folder)
+ * rather than a missing or corrupted file.
+ */
+export function isLocalScopeDeniedError(error: unknown): boolean {
+  if (
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "SCOPE_DENIED"
+  ) {
+    return true;
   }
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /path is not authorized|outside the authorized|filesystem scope|explicitly forbidden/i.test(
+    message,
+  );
 }
 
 /**
@@ -427,7 +458,7 @@ export function syncRasterLayersToStoreWithOptions(
       if (
         !infoIds.has(storeLayer.id) &&
         !deferredRasterLayerIds.has(storeLayer.id) &&
-        !pendingRestoreRasterCounts.has(storeLayer.id)
+        !isRasterLayerRestorePending(storeLayer.id)
       ) {
         useAppStore.getState().removeLayer(storeLayer.id);
       }

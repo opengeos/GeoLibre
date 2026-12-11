@@ -723,17 +723,32 @@ export function BrowserPanel({
   const addFolder = async () => {
     setError(null);
     try {
-      const picked = await pickLocalDirectory();
-      if (picked) {
-        let restartRequired = false;
-        if (isTauri()) {
-          const res = await enqueuePersistedScopeOp(picked, () =>
-            invoke<{ restartRequired?: boolean } | void>("unrevoke_persisted_scope_path", {
-              path: picked,
-            }),
-          );
-          restartRequired = Boolean(res && res.restartRequired);
+      let picked: string | null = null;
+      let restartRequired = false;
+      let sessionOnly = false;
+      if (isTauri()) {
+        // Use Rust's `pick_and_authorize_folder` so selecting a previously
+        // revoked folder prompts confirmation BEFORE widening fs/asset scopes
+        // (and rejects children of a still-revoked ancestor before granting).
+        const res = await invoke<{
+          path?: string | null;
+          cancelled?: boolean;
+          restartRequired?: boolean;
+          sessionOnly?: boolean;
+        }>("pick_and_authorize_folder", {
+          defaultPath: null,
+          title: null,
+        });
+        if (res.cancelled || !res.path) {
+          return;
         }
+        picked = res.path;
+        restartRequired = Boolean(res.restartRequired);
+        sessionOnly = Boolean(res.sessionOnly);
+      } else {
+        picked = await pickLocalDirectory();
+      }
+      if (picked) {
         const { persisted } = tryPinFolder(picked);
         if (!persisted) {
           setError(isTauri() ? t("browser.addFolderPinWriteFailed") : t("browser.addFolderFailed"));
@@ -743,6 +758,10 @@ export function BrowserPanel({
           notify.info(t("browser.folderRestoredNextLaunch", { name: folderDisplayName(picked) }), {
             dedupeKey: `folder-restored:${picked}`,
           });
+        } else if (sessionOnly) {
+          notify.warning(t("browser.folderAddedSessionOnly", { name: folderDisplayName(picked) }), {
+            dedupeKey: `folder-session-only:${picked}`,
+          });
         }
       }
     } catch (err) {
@@ -750,7 +769,7 @@ export function BrowserPanel({
         return;
       }
       console.error("Failed to add folder", err);
-      setError(t("browser.addFolderFailed"));
+      setError(err instanceof Error && err.message ? err.message : t("browser.addFolderFailed"));
     }
   };
 
@@ -763,11 +782,14 @@ export function BrowserPanel({
   // takes effect on subsequent launches while removing the pin immediately.
   const removeFolder = async (path: string) => {
     setError(null);
+    let snapshotCleanupError: string | undefined;
     if (isTauri()) {
       try {
-        await enqueuePersistedScopeOp(path, () =>
-          invoke<void>("revoke_persisted_scope_path", { path }),
+        const res = await enqueuePersistedScopeOp(path, () =>
+          invoke<{ snapshotCleanupError?: string } | void>("revoke_persisted_scope_path", { path }),
         );
+        snapshotCleanupError =
+          res && typeof res === "object" ? res.snapshotCleanupError : undefined;
       } catch (err) {
         console.error("[BrowserPanel] Failed to revoke persisted scope path", err);
         setError(t("browser.removeFolderFailed"));
@@ -815,9 +837,18 @@ export function BrowserPanel({
       return next;
     });
     if (isTauri()) {
-      notify.info(t("browser.folderRevokedNextLaunch", { name: folderDisplayName(path) }), {
-        dedupeKey: `folder-revoked:${path}`,
-      });
+      if (snapshotCleanupError) {
+        notify.warning(
+          t("browser.folderRevokedCleanupWarning", { name: folderDisplayName(path) }),
+          {
+            dedupeKey: `folder-revoked:${path}`,
+          },
+        );
+      } else {
+        notify.info(t("browser.folderRevokedNextLaunch", { name: folderDisplayName(path) }), {
+          dedupeKey: `folder-revoked:${path}`,
+        });
+      }
     }
   };
 

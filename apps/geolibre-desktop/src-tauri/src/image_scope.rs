@@ -291,10 +291,25 @@ fn collect_normalized_variants(path: &str) -> Vec<String> {
     variants
 }
 
-fn record_revoked_scope_in_dir(app_data_dir: &Path, path: &str) -> Result<(), String> {
+/// Result of `revoke_persisted_scope_path`. When `revoked-scopes.json` is
+/// written successfully, the revocation is committed and will be enforced on
+/// subsequent launches even if updating `.persisted-scope*` snapshots failed;
+/// any cleanup error is returned in `snapshot_cleanup_error` so the UI can
+/// unpin the folder while surfacing the warning separately.
+#[derive(Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RevokeScopeResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot_cleanup_error: Option<String>,
+}
+
+fn record_revoked_scope_in_dir(
+    app_data_dir: &Path,
+    path: &str,
+) -> Result<RevokeScopeResult, String> {
     let variants = collect_normalized_variants(path);
     if variants.is_empty() {
-        return Ok(());
+        return Ok(RevokeScopeResult::default());
     }
     let _guard = REVOKED_SCOPES_LOCK
         .lock()
@@ -311,7 +326,15 @@ fn record_revoked_scope_in_dir(app_data_dir: &Path, path: &str) -> Result<(), St
         revoked.sort();
         write_revoked_scopes_in_dir(app_data_dir, &revoked)?;
     }
-    prune_persisted_image_scopes_in_dir_locked(app_data_dir).1
+    match prune_persisted_image_scopes_in_dir_locked(app_data_dir).1 {
+        Ok(()) => Ok(RevokeScopeResult::default()),
+        Err(cleanup_error) => {
+            eprintln!("GeoLibre: revocation saved, but snapshot cleanup failed: {cleanup_error}");
+            Ok(RevokeScopeResult {
+                snapshot_cleanup_error: Some(cleanup_error),
+            })
+        }
+    }
 }
 
 pub(crate) fn clear_revoked_scope_in_dir(app_data_dir: &Path, path: &str) -> Result<(), String> {
@@ -368,6 +391,26 @@ pub(crate) fn clear_revoked_scope_in_dir(app_data_dir: &Path, path: &str) -> Res
 pub(crate) enum ScopePruneOutcome {
     AllowReplay,
     SuppressReplay,
+}
+
+/// Managed Tauri state recording whether startup suppressed persisted-scope
+/// replay and persistence due to a transient revocation-registry read error.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PersistedScopeSessionState {
+    pub replay_suppressed: bool,
+}
+
+impl PersistedScopeSessionState {
+    pub(crate) fn new(outcome: ScopePruneOutcome) -> Self {
+        Self {
+            replay_suppressed: outcome == ScopePruneOutcome::SuppressReplay,
+        }
+    }
+}
+
+pub(crate) fn is_persisted_scope_session_only(app: &tauri::AppHandle) -> bool {
+    app.try_state::<PersistedScopeSessionState>()
+        .is_some_and(|state| state.replay_suppressed)
 }
 
 /// Remove legacy per-image grants and any user-revoked paths before
@@ -620,7 +663,7 @@ fn prune_persisted_image_scopes_in_dir_locked(
 pub(crate) async fn revoke_persisted_scope_path(
     app: tauri::AppHandle,
     path: String,
-) -> Result<(), String> {
+) -> Result<RevokeScopeResult, String> {
     let app_data_dir = app
         .path()
         .app_data_dir()
@@ -632,11 +675,56 @@ pub(crate) async fn revoke_persisted_scope_path(
 
 /// Result of `unrevoke_persisted_scope_path`, letting the UI distinguish a
 /// re-pin usable immediately from one blocked in the live session by an earlier
-/// startup `forbidden_patterns` exclusion until the next restart.
+/// startup `forbidden_patterns` exclusion until the next restart, or one
+/// granted for the current session only because persisted-scope was suppressed.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UnrevokeScopeResult {
     pub restart_required: bool,
+    pub session_only: bool,
+}
+
+/// Result of `pick_and_authorize_folder`, which picks a folder via native OS
+/// dialog WITHOUT granting filesystem or asset scopes until after revocation
+/// checks and confirmation succeed.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PickAuthorizeFolderResult {
+    pub path: Option<String>,
+    pub cancelled: bool,
+    pub restart_required: bool,
+    pub session_only: bool,
+}
+
+/// Returns the first strict ancestor in `revoked-scopes.json` that encloses
+/// `path` (e.g. `/data` when `path` is `/data/surveys`). Re-pinning or
+/// authorizing a child folder cannot clear an enclosing ancestor revocation
+/// without silently undoing the parent revocation.
+pub(crate) fn find_enclosing_revoked_ancestor_in_dir(
+    app_data_dir: &Path,
+    path: &str,
+) -> Result<Option<String>, String> {
+    let variants = collect_normalized_variants(path);
+    if variants.is_empty() {
+        return Ok(None);
+    }
+    let _guard = REVOKED_SCOPES_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let revoked = read_revoked_scopes_in_dir(app_data_dir)?;
+    for entry in revoked {
+        let entry_norm = normalize_literal_path(&entry);
+        if entry_norm.is_empty() {
+            continue;
+        }
+        if variants
+            .iter()
+            .any(|v| v != &entry_norm && normalized_path_within(v, &entry_norm))
+        {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) fn has_matching_revoked_scope_in_dir(
@@ -666,6 +754,11 @@ fn unrevoke_persisted_scope_with_confirm<F>(
 where
     F: FnOnce(&str) -> bool,
 {
+    if let Some(ancestor) = find_enclosing_revoked_ancestor_in_dir(app_data_dir, path)? {
+        return Err(format!(
+            "Cannot restore persistent access for this folder because its parent folder \"{ancestor}\" was previously removed. Re-authorize \"{ancestor}\" instead."
+        ));
+    }
     if !has_matching_revoked_scope_in_dir(app_data_dir, path)? {
         return Ok(());
     }
@@ -673,6 +766,23 @@ where
         return Err("Re-authorization of the revoked folder was cancelled.".to_string());
     }
     clear_revoked_scope_in_dir(app_data_dir, path)
+}
+
+fn confirm_folder_reauth_dialog(app: &tauri::AppHandle, target_path: &str) -> bool {
+    // Security-boundary dialog copy intentionally stays owned by trusted Rust
+    // rather than webview IPC arguments so a compromised webview cannot spoof
+    // confirmation prompts. See `docs/i18n.md`.
+    app.dialog()
+        .message(format!(
+            "Allow GeoLibre to restore persistent folder access for a folder you previously removed?\n\n{target_path}"
+        ))
+        .title("Re-authorize folder access")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Re-authorize".to_string(),
+            "Cancel".to_string(),
+        ))
+        .blocking_show()
 }
 
 /// Clear `path` from `<app_data_dir>/revoked-scopes.json` when the user
@@ -693,27 +803,101 @@ pub(crate) async fn unrevoke_persisted_scope_path(
     let app_for_dialog = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         unrevoke_persisted_scope_with_confirm(&app_data_dir, &path, |target_path| {
-            // Security-boundary dialog copy intentionally stays owned by trusted
-            // Rust rather than webview IPC arguments so a compromised webview
-            // cannot spoof confirmation prompts.
-            app_for_dialog
-                .dialog()
-                .message(format!(
-                    "Allow GeoLibre to restore persistent folder access for a folder you previously removed?\n\n{target_path}"
-                ))
-                .title("Re-authorize folder access")
-                .kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    "Re-authorize".to_string(),
-                    "Cancel".to_string(),
-                ))
-                .blocking_show()
+            confirm_folder_reauth_dialog(&app_for_dialog, target_path)
         })?;
         let restart_required = app_for_check.fs_scope().is_forbidden(&path_for_check);
-        Ok(UnrevokeScopeResult { restart_required })
+        let session_only = is_persisted_scope_session_only(&app_for_check);
+        Ok(UnrevokeScopeResult {
+            restart_required,
+            session_only,
+        })
     })
     .await
     .map_err(|error| format!("Could not clear revoked scope path: {error}"))?
+}
+
+/// Pick a local folder using the native OS dialog WITHOUT automatically
+/// widening Tauri's filesystem or asset scopes, verify enclosing/matching
+/// revocations (prompting native confirmation first if previously revoked),
+/// and ONLY THEN grant recursive filesystem and asset scope access.
+#[tauri::command]
+pub(crate) async fn pick_and_authorize_folder(
+    app: tauri::AppHandle,
+    default_path: Option<String>,
+    title: Option<String>,
+) -> Result<PickAuthorizeFolderResult, String> {
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("Could not resolve app data directory: {error}"))?;
+    let app_for_task = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut picker = app_for_task.dialog().file();
+        if let Some(t) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            picker = picker.set_title(t);
+        }
+        if let Some(dir) = default_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let dir_path = Path::new(dir);
+            if dir_path.is_dir() {
+                picker = picker.set_directory(dir_path);
+            }
+        }
+        let Some(selected) = picker.blocking_pick_folder() else {
+            return Ok(PickAuthorizeFolderResult {
+                path: None,
+                cancelled: true,
+                restart_required: false,
+                session_only: false,
+            });
+        };
+        let selected_path = selected
+            .into_path()
+            .map_err(|error| format!("Could not resolve selected folder path: {error}"))?;
+        let canonical = fs::canonicalize(&selected_path).unwrap_or(selected_path);
+        let path_str = crate::local_files::canonical_local_path_string(&canonical)
+            .unwrap_or_else(|_| canonical.to_string_lossy().into_owned());
+
+        if let Some(ancestor) = find_enclosing_revoked_ancestor_in_dir(&app_data_dir, &path_str)? {
+            return Err(format!(
+                "Cannot restore persistent access for this folder because its parent folder \"{ancestor}\" was previously removed. Re-authorize \"{ancestor}\" instead."
+            ));
+        }
+
+        if has_matching_revoked_scope_in_dir(&app_data_dir, &path_str)? {
+            if !confirm_folder_reauth_dialog(&app_for_task, &path_str) {
+                return Ok(PickAuthorizeFolderResult {
+                    path: None,
+                    cancelled: true,
+                    restart_required: false,
+                    session_only: false,
+                });
+            }
+            clear_revoked_scope_in_dir(&app_data_dir, &path_str)?;
+        }
+
+        app_for_task
+            .fs_scope()
+            .allow_directory(&canonical, true)
+            .map_err(|error| format!("Could not grant folder access: {error}"))?;
+        let _ = app_for_task
+            .asset_protocol_scope()
+            .allow_directory(&canonical, true);
+
+        let restart_required = app_for_task.fs_scope().is_forbidden(&canonical);
+        let session_only = is_persisted_scope_session_only(&app_for_task);
+        Ok(PickAuthorizeFolderResult {
+            path: Some(path_str),
+            cancelled: false,
+            restart_required,
+            session_only,
+        })
+    })
+    .await
+    .map_err(|error| format!("Could not pick and authorize folder: {error}"))?
 }
 
 /// Pick images without adding them to Tauri's filesystem or asset scopes. The
@@ -1145,10 +1329,40 @@ mod tests {
         // Block writing `managed-scope-exclusions.json` by placing a directory at that path.
         std::fs::create_dir(dir.path().join(super::MANAGED_EXCLUSIONS_FILE)).unwrap();
 
-        let err = super::record_revoked_scope_in_dir(dir.path(), "/data/surveys").unwrap_err();
-        assert!(err.contains("managed scope exclusions"), "{err}");
+        // The revocation itself committed to `revoked-scopes.json`, while the
+        // follow-on snapshot cleanup error is surfaced in `snapshot_cleanup_error`
+        // and the untracked exclusion was NOT written into `.persisted-scope`.
+        let result = super::record_revoked_scope_in_dir(dir.path(), "/data/surveys").unwrap();
+        assert!(
+            result
+                .snapshot_cleanup_error
+                .as_deref()
+                .is_some_and(|e| e.contains("managed scope exclusions")),
+            "{result:?}"
+        );
         let unchanged: super::PersistedScopeState =
             bincode::deserialize(&std::fs::read(&scope_path).unwrap()).unwrap();
         assert!(unchanged.forbidden_patterns.is_empty());
+        assert!(super::has_matching_revoked_scope_in_dir(dir.path(), "/data/surveys").unwrap());
+    }
+
+    #[test]
+    fn re_pinning_child_under_revoked_ancestor_is_rejected_and_preserves_ancestor() {
+        let dir = crate::test_support::ScratchDir::new("persisted-scope-enclosing-ancestor");
+        super::record_revoked_scope_in_dir(dir.path(), "/data").unwrap();
+        assert_eq!(
+            super::find_enclosing_revoked_ancestor_in_dir(dir.path(), "/data/surveys").unwrap(),
+            Some("/data".to_string())
+        );
+        assert_eq!(
+            super::find_enclosing_revoked_ancestor_in_dir(dir.path(), "/data").unwrap(),
+            None
+        );
+        let err = super::unrevoke_persisted_scope_with_confirm(dir.path(), "/data/surveys", |_| {
+            panic!("should reject child under revoked ancestor without prompting")
+        })
+        .unwrap_err();
+        assert!(err.contains("parent folder \"/data\""), "{err}");
+        assert!(super::has_matching_revoked_scope_in_dir(dir.path(), "/data").unwrap());
     }
 }

@@ -789,13 +789,15 @@ fn current_user_home_dir() -> Option<PathBuf> {
 
 /// Result of `authorize_external_plugin_directory`, distinguishing a folder
 /// immediately usable from one whose earlier startup `forbidden_patterns`
-/// exclusion still applies until the next launch.
+/// exclusion still applies until the next launch, or one granted for this
+/// session only because persisted-scope was suppressed at startup.
 #[cfg(not(feature = "mas"))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AuthorizePluginDirectoryResult {
     pub path: String,
     pub restart_required: bool,
+    pub session_only: bool,
 }
 
 /// Authorize a user-typed external plugin directory in Tauri's `fs_scope`.
@@ -815,6 +817,7 @@ pub(crate) async fn authorize_external_plugin_directory(
         let machine_dirs = crate::deployment::machine_policy_plugin_directories();
         let app_for_dialog = app.clone();
         let app_for_scope = app.clone();
+        let app_for_ancestor_check = app.clone();
         let app_for_revoked_check = app.clone();
         let app_for_unrevoke = app.clone();
         let home_dir = current_user_home_dir();
@@ -827,6 +830,19 @@ pub(crate) async fn authorize_external_plugin_directory(
             |dir| {
                 crate::local_files::scope_allows_directory_recursively(&scope, dir)
                     || machine_dirs.contains(dir)
+            },
+            |dir| {
+                if machine_dirs.contains(dir) {
+                    return Ok(None);
+                }
+                let app_data_dir = app_for_ancestor_check
+                    .path()
+                    .app_data_dir()
+                    .map_err(|error| format!("Could not resolve app data directory: {error}"))?;
+                crate::image_scope::find_enclosing_revoked_ancestor_in_dir(
+                    &app_data_dir,
+                    &dir.to_string_lossy(),
+                )
             },
             |dir| {
                 if machine_dirs.contains(dir) {
@@ -846,6 +862,7 @@ pub(crate) async fn authorize_external_plugin_directory(
                 // Security-boundary dialog copy intentionally stays owned by
                 // trusted Rust rather than webview IPC arguments so a
                 // compromised webview cannot spoof the confirmation prompt.
+                // See `docs/i18n.md`.
                 app_for_dialog
                     .dialog()
                     .message(format!(
@@ -877,10 +894,13 @@ pub(crate) async fn authorize_external_plugin_directory(
             },
         )?;
         let restart_required = !machine_dirs.contains(&canonical) && scope.is_forbidden(&canonical);
+        let session_only = !machine_dirs.contains(&canonical)
+            && crate::image_scope::is_persisted_scope_session_only(&app);
         let path = crate::local_files::canonical_local_path_string(&canonical)?;
         Ok(AuthorizePluginDirectoryResult {
             path,
             restart_required,
+            session_only,
         })
     })
     .await
@@ -893,6 +913,7 @@ fn authorize_plugin_directory_checked(
     raw_path: &str,
     home_dir: Option<&Path>,
     is_already_allowed: impl Fn(&Path) -> bool,
+    find_enclosing_revoked_ancestor: impl Fn(&Path) -> Result<Option<String>, String>,
     has_recorded_revocation: impl Fn(&Path) -> Result<bool, String>,
     check_policy: impl Fn(Option<&str>) -> Result<(), String>,
     confirm_grant: impl FnOnce(&Path) -> bool,
@@ -917,6 +938,14 @@ fn authorize_plugin_directory_checked(
             "Refusing to authorize a filesystem root, system folder, or user home directory as a plugin folder. Choose a dedicated plugin subfolder instead."
                 .to_string(),
         );
+    }
+    // Reject a child directory whose enclosing ancestor is still revoked so we
+    // never claim the child will persist across restart while startup pruning
+    // would strip it under the parent revocation.
+    if let Some(ancestor) = find_enclosing_revoked_ancestor(&canonical)? {
+        return Err(format!(
+            "Cannot authorize this plugin directory because its parent folder \"{ancestor}\" was previously removed. Re-authorize \"{ancestor}\" first."
+        ));
     }
     let is_revoked = has_recorded_revocation(&canonical)?;
     if is_already_allowed(&canonical) && !is_revoked {
@@ -2033,6 +2062,7 @@ mod tests {
             &root.path().to_string_lossy(),
             Some(root.path()),
             |_| false,
+            |_| Ok(None),
             |_| Ok(false),
             |_| Ok(()),
             |_| true,
@@ -2045,10 +2075,29 @@ mod tests {
             "{broad_err}"
         );
 
+        // Child under an enclosing revoked ancestor must be rejected clearly.
+        let ancestor_err = super::authorize_plugin_directory_checked(
+            &typed_str,
+            Some(root.path()),
+            |_| false,
+            |_| Ok(Some("/data/projects".to_string())),
+            |_| Ok(false),
+            |_| Ok(()),
+            |_| panic!("should not prompt when ancestor is revoked"),
+            |_| Ok(()),
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert!(
+            ancestor_err.contains("parent folder \"/data/projects\""),
+            "{ancestor_err}"
+        );
+
         let cancelled = super::authorize_plugin_directory_checked(
             &typed_str,
             Some(root.path()),
             |dir| granted.borrow().contains(dir),
+            |_| Ok(None),
             |_| Ok(false),
             |_| Ok(()),
             |_| false,
@@ -2070,6 +2119,7 @@ mod tests {
             &typed_str,
             Some(root.path()),
             |dir| granted.borrow().contains(dir),
+            |_| Ok(None),
             |_| Ok(false),
             |_| Ok(()),
             |_| true,
@@ -2091,6 +2141,7 @@ mod tests {
             &typed_str,
             Some(root.path()),
             |dir| granted.borrow().contains(dir),
+            |_| Ok(None),
             |_| Ok(false),
             |_| Ok(()),
             |_| panic!("should not re-prompt when already allowed and not revoked"),
@@ -2106,6 +2157,7 @@ mod tests {
             &typed_str,
             Some(root.path()),
             |dir| granted.borrow().contains(dir),
+            |_| Ok(None),
             |_| Ok(true),
             |_| Ok(()),
             |_| false,
@@ -2123,6 +2175,7 @@ mod tests {
             &typed_str,
             Some(root.path()),
             |dir| granted.borrow().contains(dir),
+            |_| Ok(None),
             |_| Ok(true),
             |_| Ok(()),
             |_| true,

@@ -107,18 +107,22 @@ export function extractLocalPathFromReference(value: string): string | null {
     if (LOCAL_PROTOCOL_SCHEMES.has(scheme)) {
       const rest = trimmed.slice(schemeMatch[0].length).split(/[?#]/)[0];
       const decoded = decodePathComponent(rest).trim();
-      if (isAbsoluteLocalFilePath(decoded)) {
-        return decoded;
-      }
-      // On Windows `geolibre-mbtiles:///C:/data/a.mbtiles` has a leading slash before drive letter.
+      // Check Windows `/C:/...` form BEFORE generic POSIX leading-slash check
+      // so `mbtiles:///C:/data/a.mbtiles` normalizes to `C:/data/a.mbtiles`.
       if (decoded.startsWith("/") && /^[a-z]:[\\/]/i.test(decoded.slice(1))) {
         return decoded.slice(1);
+      }
+      if (isAbsoluteLocalFilePath(decoded)) {
+        return decoded;
       }
     }
   } catch {
     if (LOCAL_PROTOCOL_SCHEMES.has(scheme)) {
       const rest = trimmed.slice(schemeMatch[0].length).split(/[?#]/)[0];
       const decoded = decodePathComponent(rest).trim();
+      if (decoded.startsWith("/") && /^[a-z]:[\\/]/i.test(decoded.slice(1))) {
+        return decoded.slice(1);
+      }
       if (isAbsoluteLocalFilePath(decoded)) {
         return decoded;
       }
@@ -375,26 +379,50 @@ export async function reauthorizeLocalPaths(
 ): Promise<boolean> {
   if (!isTauri() || unauthorizedPaths.length === 0 || options?.isCancelled?.()) return false;
   const invokeFn = options?.invokeFn ?? invoke;
-  let selected: unknown;
+  let pickedDir: string | null = null;
+  let restartRequiredDir: string | undefined;
+  let sessionOnly = false;
   try {
-    const { open } = await import("@tauri-apps/plugin-dialog");
     const defaultPath = parentDirectoryOf(unauthorizedPaths[0]);
-    selected = await open({
-      directory: true,
-      multiple: false,
-      recursive: true,
+    // Use Rust's `pick_and_authorize_folder` so picking NEVER widens scopes
+    // before re-authorization confirmation succeeds (and rejects children of a
+    // still-revoked ancestor before granting access).
+    const res = await invokeFn<{
+      path?: string | null;
+      cancelled?: boolean;
+      restartRequired?: boolean;
+      sessionOnly?: boolean;
+    }>("pick_and_authorize_folder", {
       defaultPath,
       title: i18next.t("notifications.localArchiveReauthDialogTitle"),
     });
+    if (options?.isCancelled?.()) return false;
+    if (res.cancelled || !res.path) {
+      promptReauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options);
+      return false;
+    }
+    pickedDir = res.path;
+    if (res.restartRequired) {
+      restartRequiredDir = pickedDir;
+    }
+    sessionOnly = Boolean(res.sessionOnly);
   } catch (error) {
+    if (isScopeReauthCancelledError(error)) {
+      if (!options?.isCancelled?.()) {
+        promptReauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options);
+      }
+      return false;
+    }
     console.warn(
       "[GeoLibre] Could not open folder picker for local archive re-authorization",
       error,
     );
     if (options?.isCancelled?.()) return false;
+    const errorDesc = error instanceof Error && error.message ? error.message : undefined;
     activeReauthToastId = notify.warning(
       i18next.t("notifications.localArchiveReauthPickerFailed"),
       {
+        description: errorDesc,
         durationMs: null,
         pinned: true,
         dedupeKey: "local-archive-reauth",
@@ -410,39 +438,9 @@ export async function reauthorizeLocalPaths(
   }
   if (options?.isCancelled?.()) return false;
 
-  const pickedDir = typeof selected === "string" ? selected : null;
-  if (!pickedDir) {
-    // NotificationRegion dismissed the toast on button click; re-offer it so
-    // the user can retry after cancelling the folder picker.
-    promptReauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options);
-    return false;
-  }
-
-  let unrevokeFailed = false;
-  let restartRequiredDir: string | undefined;
-  try {
-    const unrevokeResult = await invokeFn<{ restartRequired?: boolean } | void>(
-      "unrevoke_persisted_scope_path",
-      { path: pickedDir },
-    );
-    if (unrevokeResult && typeof unrevokeResult === "object" && unrevokeResult.restartRequired) {
-      restartRequiredDir = pickedDir;
-    }
-  } catch (error) {
-    if (isScopeReauthCancelledError(error)) {
-      if (!options?.isCancelled?.()) {
-        promptReauthorizeLocalPaths(unauthorizedPaths, onAuthorized, options);
-      }
-      return false;
-    }
-    unrevokeFailed = true;
-    console.warn("[GeoLibre] Could not clear persisted scope revocation", error);
-  }
-  if (options?.isCancelled?.()) return false;
-
   return verifyAuthorizedLocalPaths(
     unauthorizedPaths,
-    { unrevokeFailed, restartRequiredDir },
+    { unrevokeFailed: sessionOnly, restartRequiredDir },
     onAuthorized,
     options,
   );

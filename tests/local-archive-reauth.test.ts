@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { useAppStore, type GeoLibreLayer } from "../packages/core/src/index";
 import {
   clearAllDeferredRasterLayerIds,
+  isLocalScopeDeniedError,
   isRasterLayerDeferred,
   markRasterLayersDeferred,
   markRasterLayersRestorePending,
@@ -255,7 +256,7 @@ describe("local-archive-reauth", () => {
         ],
       });
       markRasterLayersDeferred(["deferred-tif"]);
-      markRasterLayersRestorePending(["pending-remote"]);
+      const staleToken = markRasterLayersRestorePending(["pending-remote"]);
       assert.equal(isRasterLayerDeferred("deferred-tif"), true);
 
       syncRasterLayersToStoreWithOptions({
@@ -270,7 +271,23 @@ describe("local-archive-reauth", () => {
         ["deferred-tif", "pending-remote"],
       );
 
-      unmarkRasterLayersRestorePending(["pending-remote"]);
+      // A newer restore marking the same ID must stay protected even if an
+      // earlier restore releases its stale token afterward.
+      const newerToken = markRasterLayersRestorePending(["pending-remote"]);
+      unmarkRasterLayersRestorePending(staleToken);
+      syncRasterLayersToStoreWithOptions({
+        getRasters: () => [],
+        removeRaster: () => {},
+        reorderRaster: () => {},
+        setRasterState: () => {},
+        setVisible: () => {},
+      });
+      assert.deepEqual(
+        useAppStore.getState().layers.map((l) => l.id),
+        ["deferred-tif", "pending-remote"],
+      );
+
+      unmarkRasterLayersRestorePending(newerToken);
       syncRasterLayersToStoreWithOptions({
         getRasters: () => [],
         removeRaster: () => {},
@@ -292,7 +309,22 @@ describe("local-archive-reauth", () => {
     }
   });
 
-  it("detects user cancellation errors from native scope re-authorization prompts", () => {
+  it("normalizes bare Windows archive URLs before checking POSIX leading slashes", () => {
+    assert.equal(
+      extractLocalPathFromReference("mbtiles:///C:/data/a.mbtiles"),
+      "C:/data/a.mbtiles",
+    );
+    assert.equal(
+      extractLocalPathFromReference("geolibre-mbtiles:///D:/maps/tiles.mbtiles"),
+      "D:/maps/tiles.mbtiles",
+    );
+    assert.equal(
+      extractLocalPathFromReference("mbtiles:///var/gis/a.mbtiles"),
+      "/var/gis/a.mbtiles",
+    );
+  });
+
+  it("detects user cancellation and native scope-denial errors", () => {
     assert.equal(
       isScopeReauthCancelledError(
         new Error("Re-authorization of the revoked folder was cancelled."),
@@ -301,5 +333,15 @@ describe("local-archive-reauth", () => {
     );
     assert.equal(isScopeReauthCancelledError("Operation canceled by user"), true);
     assert.equal(isScopeReauthCancelledError(new Error("Permission denied")), false);
+
+    assert.equal(
+      isLocalScopeDeniedError(
+        new Error(
+          'Refusing to expose "/pinned/link.tif": path is not authorized or could not be resolved',
+        ),
+      ),
+      true,
+    );
+    assert.equal(isLocalScopeDeniedError(new Error("ENOENT: file not found")), false);
   });
 });

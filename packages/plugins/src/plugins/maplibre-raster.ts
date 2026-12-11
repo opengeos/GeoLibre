@@ -31,6 +31,7 @@ import {
 import {
   clearAllDeferredRasterLayerIds,
   clearDeferredRasterLayerId,
+  isLocalScopeDeniedError,
   isRasterControlStoreLayer,
   isRasterLayerDeferred,
   markRasterLayersDeferred,
@@ -887,14 +888,17 @@ export function restoreRasterLayers(
     skipPaths?: ReadonlySet<string>;
     /** When set, replay only local rasters whose `metadata.localFilePath` is in this set. */
     onlyPaths?: ReadonlySet<string>;
+    /** Called when reading a local raster hits a native filesystem-scope denial (e.g. symlink target outside pinned folder). */
+    onScopeDenied?: (paths: string[]) => void;
   },
 ): void {
   const skipPaths = options?.skipPaths;
   const onlyPaths = options?.onlyPaths;
+  const onScopeDenied = options?.onScopeDenied;
   if (drawsCogNatively(app)) {
     void import("./native-raster-import")
       .then(({ restoreNativeRasterFiles }) =>
-        restoreNativeRasterFiles(localRasterFileReader, skipPaths, onlyPaths),
+        restoreNativeRasterFiles(localRasterFileReader, skipPaths, onlyPaths, onScopeDenied),
       )
       .then(reportUnrestorableRasters)
       .catch(console.error);
@@ -909,33 +913,34 @@ export function restoreRasterLayers(
     const control = await ensureRasterControl(app);
     if (!control) return;
 
-    // Protect unmounted remote rasters whose URL resolution / mounting is in
-    // flight during a full restore so a concurrent targeted `onlyPaths` TIFF
-    // replay's final sync never prunes them out of the store.
-    const pendingRemoteIds = onlyPaths
+    // Protect ALL unmounted raster records owned by this full restore (both
+    // remote URLs and local TIFFs) across its async work so a concurrent
+    // targeted `onlyPaths` TIFF replay's sync never prunes them out of the
+    // store. Uses a unique ownership token so a stale restore can never release
+    // protection held by a newer restore for the same layer ID.
+    const pendingRestoreIds = onlyPaths
       ? []
       : useAppStore
           .getState()
           .layers.filter(
-            (layer) =>
-              isRasterControlStoreLayer(layer) &&
-              !control.getRaster(layer.id) &&
-              typeof layer.source.url === "string" &&
-              layer.source.url.length > 0,
+            (layer) => isRasterControlStoreLayer(layer) && !control.getRaster(layer.id),
           )
           .map((layer) => layer.id);
-    let pendingRemoteMarked = false;
-    if (pendingRemoteIds.length > 0) {
-      markRasterLayersRestorePending(pendingRemoteIds);
-      pendingRemoteMarked = true;
-    }
+    let pendingRestoreToken: symbol | null =
+      pendingRestoreIds.length > 0 ? markRasterLayersRestorePending(pendingRestoreIds) : null;
 
     try {
       // Read every local raster off disk BEFORE the suspension block below, so
       // the replay stays synchronous. An await inside it would end the window
       // early, and the next control event would then prune the not-yet-replayed
       // layers out of the store.
-      const localFiles = await readLocalRasterFiles(control, skipPaths, onlyPaths);
+      const scopeDeniedByLayer = new Map<string, string>();
+      const localFiles = await readLocalRasterFiles(
+        control,
+        skipPaths,
+        onlyPaths,
+        scopeDeniedByLayer,
+      );
       // When replaying only newly authorized local paths (`onlyPaths`), skip
       // resolving remote S3/STAC URLs so unrelated remote rasters never delay
       // local TIFF recovery.
@@ -1048,10 +1053,13 @@ export function restoreRasterLayers(
           const source = url ?? localFiles.get(layer.id);
           if (!source) {
             const localPath = layer.metadata.localFilePath;
-            if (skipPaths && typeof localPath === "string" && skipPaths.has(localPath)) {
-              // Keep unauthorized local rasters in the store (and exempt them
-              // from control-to-store pruning) until the user grants folder
-              // access via the re-authorization toast.
+            if (
+              (skipPaths && typeof localPath === "string" && skipPaths.has(localPath)) ||
+              scopeDeniedByLayer.has(layer.id)
+            ) {
+              // Keep unauthorized local rasters (including symlinked TIFFs
+              // rejected by Rust's canonical scope check) in the store until
+              // the user grants folder access via the re-authorization toast.
               markRasterLayersDeferred([layer.id]);
               continue;
             }
@@ -1107,9 +1115,9 @@ export function restoreRasterLayers(
       // restores may still be loading; this final pass settles the store once
       // every raster has either loaded or failed.
       await Promise.allSettled(pending);
-      if (pendingRemoteMarked) {
-        pendingRemoteMarked = false;
-        unmarkRasterLayersRestorePending(pendingRemoteIds);
+      if (pendingRestoreToken !== null) {
+        unmarkRasterLayersRestorePending(pendingRestoreToken);
+        pendingRestoreToken = null;
       }
       // After every replay settled, so local files that failed to load are
       // included. Not once the control or the project was replaced
@@ -1119,6 +1127,9 @@ export function restoreRasterLayers(
         useAppStore.getState().projectGeneration === restoreGeneration
       ) {
         reportUnrestorableRasters(unrestorable);
+        if (scopeDeniedByLayer.size > 0) {
+          onScopeDenied?.(Array.from(new Set(scopeDeniedByLayer.values())));
+        }
       }
       // Defer one task so this sync runs after the deferred panel expand in
       // applyRestoredRasterPanelState: with no pending rasters, allSettled
@@ -1129,17 +1140,22 @@ export function restoreRasterLayers(
       // timers fire FIFO -- revisit if applyRestoredRasterPanelState ever
       // becomes async.
       window.setTimeout(() => {
-        // A control torn down mid-restore (map reinitialisation) must not
-        // let this stale callback rewrite layers owned by its successor.
-        if (control !== rasterControl) return;
+        // A control torn down mid-restore or a newer project opening must not
+        // let this stale callback rewrite or prune layers owned by its successor.
+        if (
+          control !== rasterControl ||
+          useAppStore.getState().projectGeneration !== restoreGeneration
+        ) {
+          return;
+        }
         syncRasterLayersToStoreForRuntime(control);
       }, 0);
     } finally {
       // Ensure early returns (stale generation / torn-down control) and thrown
-      // errors release in-flight remote restore protection exactly once.
-      if (pendingRemoteMarked) {
-        pendingRemoteMarked = false;
-        unmarkRasterLayersRestorePending(pendingRemoteIds);
+      // errors release only this restore's own ownership token.
+      if (pendingRestoreToken !== null) {
+        unmarkRasterLayersRestorePending(pendingRestoreToken);
+        pendingRestoreToken = null;
       }
     }
   })().catch((error) => {
@@ -1163,6 +1179,7 @@ async function readLocalRasterFiles(
   control: RasterControl,
   skipPaths?: ReadonlySet<string>,
   onlyPaths?: ReadonlySet<string>,
+  scopeDeniedByLayer?: Map<string, string>,
 ): Promise<Map<string, File | string>> {
   const files = new Map<string, File | string>();
   const reader = localRasterFileReader;
@@ -1200,6 +1217,9 @@ async function readLocalRasterFiles(
       // the raster would become unrestorable again.
       rememberLocalRasterPath(layer.id, path);
     } catch (error) {
+      if (isLocalScopeDeniedError(error)) {
+        scopeDeniedByLayer?.set(layer.id, path);
+      }
       console.warn(
         `[GeoLibre] Could not re-read raster layer "${layer.name}" from "${path}".`,
         error,
