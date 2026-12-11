@@ -38,6 +38,7 @@ import { useTranslation } from "react-i18next";
 import { buildSymbologyStyle } from "../../lib/assistant/symbology";
 import { beginProcessingRun, type ProcessingRunTracker } from "../../lib/processing-history";
 import { hasRoutingConsent } from "../../lib/routing-consent";
+import { markLayerAsProcessingOutput } from "../../lib/processing-output";
 import { uniqueLayerName } from "../../lib/unique-layer-name";
 import {
   translateParameter,
@@ -211,6 +212,7 @@ export function NetworkToolsDialog({ mapControllerRef }: NetworkToolsDialogProps
       }
       const layerName = uniqueLayerName(name, useAppStore.getState().layers);
       const layerId = addGeoJsonLayer(layerName, fc);
+      markLayerAsProcessingOutput(layerId);
       runTrackerRef.current?.addOutputLayer(layerName);
       const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
       // Service areas ask for a graduated renderer on their cost break, so the

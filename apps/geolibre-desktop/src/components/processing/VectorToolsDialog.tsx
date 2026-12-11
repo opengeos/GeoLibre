@@ -34,6 +34,7 @@ import {
   type VectorToolResult,
 } from "@geolibre/processing";
 import { rejectOnAbort } from "../../lib/abortable";
+import { markLayerAsProcessingOutput } from "../../lib/processing-output";
 import { uniqueLayerName } from "../../lib/unique-layer-name";
 import { IS_MAS_BUILD } from "../../lib/build-flags";
 import { onPyodideProgress, runVectorToolInPyodide } from "../../lib/pyodide/pyodide-vector-loader";
@@ -415,6 +416,7 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
         null,
         derivation ? { derivation } : undefined,
       );
+      markLayerAsProcessingOutput(layerId);
       runTrackerRef.current?.addOutputLayer(layerName);
       const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
       if (layer && fc.features.length > 0 && shouldZoomToNewLayers()) {

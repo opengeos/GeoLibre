@@ -80,6 +80,11 @@ import { withRasterSourceDefaults } from "./raster-source-defaults";
 import { validateMapExpression } from "./expressions";
 import { normalizeLayerDescriptiveMetadata } from "./layer-descriptive-metadata";
 import {
+  layerPersistedInProjectSave,
+  PROCESSING_OUTPUT_METADATA_KEY,
+  withoutProcessingOutputMetadata,
+} from "./processing-output-status";
+import {
   createDefaultPrintLayout,
   isDefaultPrintLayout,
   normalizePrintLayoutConfig,
@@ -3289,6 +3294,14 @@ function prepareLayerForSave(layer: GeoLibreLayer): GeoLibreLayer {
         },
       };
     }
+  }
+  // A temporary processing output whose data is embedded in the saved project
+  // is now persisted, so strip its transient unsaved marker from the saved copy.
+  if (
+    layer.metadata[PROCESSING_OUTPUT_METADATA_KEY] === true &&
+    layerPersistedInProjectSave(layer)
+  ) {
+    layer = { ...layer, metadata: withoutProcessingOutputMetadata(layer.metadata) };
   }
   // This flag describes unsaved changes to the live source, not persisted
   // project state. A reference-only save reloads the original geometries;

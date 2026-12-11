@@ -79,6 +79,10 @@ import {
 } from "../lib/share-oauth";
 import { shareAuthorizedFetch } from "../lib/share-gallery";
 import { normalizeProjectUrl } from "../lib/urls";
+import {
+  clearPersistedProcessingOutputFlags,
+  snapshotPersistedProcessingOutputs,
+} from "../lib/processing-output";
 import { recordExplicitProjectSave } from "../lib/project-history-session";
 import {
   canSaveVectorFileReferences,
@@ -1586,6 +1590,9 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       }
       if (liveContent && sharedProjectContentMatches(startContent, liveContent)) {
         markSaved();
+        clearPersistedProcessingOutputFlags({
+          expectedDataByLayerId: snapshotPersistedProcessingOutputs(project.layers),
+        });
         recordExplicitProjectSave();
       }
       setRemoteSaveWarning(updated.warning ? updatedRemoteProject : null);
@@ -1747,6 +1754,9 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       }
       if (startContent && liveContent && sharedProjectContentMatches(startContent, liveContent)) {
         markSaved();
+        clearPersistedProcessingOutputFlags({
+          expectedDataByLayerId: snapshotPersistedProcessingOutputs(builtLayers),
+        });
         recordExplicitProjectSave();
       }
       notifyUnsavedLocalRasters(builtLayers);
@@ -1987,6 +1997,9 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     if (!mutatedDuringWrite) {
       markSaved();
     }
+    clearPersistedProcessingOutputFlags({
+      expectedDataByLayerId: snapshotPersistedProcessingOutputs(projectToEgress.layers),
+    });
     recordExplicitProjectSave();
     // A local raster's data cannot go in the file, so it would vanish on reopen.
     notifyUnsavedLocalRasters(project.layers);

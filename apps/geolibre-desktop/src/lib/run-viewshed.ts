@@ -1,4 +1,4 @@
-import { shouldZoomToNewLayers, useAppStore } from "@geolibre/core";
+import { PROCESSING_OUTPUT_METADATA_KEY, shouldZoomToNewLayers, useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import {
   assembleTerrainDem,
@@ -159,6 +159,7 @@ export async function runViewshed(options: RunViewshedOptions): Promise<Viewshed
       bounds: result.bbox,
       sourceKind: VIEWSHED_SOURCE_KIND,
       metadata: {
+        [PROCESSING_OUTPUT_METADATA_KEY]: true,
         viewshed: {
           lng: options.lng,
           lat: options.lat,

@@ -78,6 +78,7 @@ export * from "./layer-style-file";
 export * from "./layers-file";
 export * from "./layer-groups";
 export * from "./pixel-format";
+export * from "./processing-output-status";
 export * from "./s3";
 export * from "./print-layout-config";
 export { createSampleStoryMap } from "./storymap-sample";
