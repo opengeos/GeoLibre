@@ -28,6 +28,7 @@ import {
   maxResolutionForDggs,
   type AlgorithmParameter,
   type GeometryFamily,
+  type ProcessingAlgorithm,
   type ProcessingContext,
   type VectorToolRequest,
   type VectorToolResult,
@@ -163,6 +164,13 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
 
   // Reset parameters to the selected tool's defaults whenever it changes.
   useEffect(() => {
+    // Pick the engine that can actually run this tool: sidecar-only tools (e.g.
+    // Reproject, whose client run just defers) default to "sidecar" so Run
+    // produces a result without touching the selector; client-only tools force
+    // "client". requiresSidecar is checked first so it wins even if a tool ever
+    // sets it without supportsSidecar (the JSDoc says it implies supportsSidecar).
+    // The Mac App Store build has no sidecar, so those tools run on Pyodide
+    // (the same Python, in-browser) instead.
     const nextEngine: Engine = tool.requiresSidecar
       ? IS_MAS_BUILD
         ? "pyodide"
@@ -180,15 +188,7 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
     );
     setParamBindings({});
     setLog([]);
-    // Pick the engine that can actually run this tool: sidecar-only tools (e.g.
-    // Reproject, whose client run just defers) default to "sidecar" so Run
-    // produces a result without touching the selector; client-only tools force
-    // "client". requiresSidecar is checked first so it wins even if a tool ever
-    // sets it without supportsSidecar (the JSDoc says it implies supportsSidecar).
-    // The Mac App Store build has no sidecar, so those tools run on Pyodide
-    // (the same Python, in-browser) instead.
-    if (tool.requiresSidecar) setEngine(IS_MAS_BUILD ? "pyodide" : "sidecar");
-    else if (!tool.supportsSidecar) setEngine("client");
+    if (nextEngine !== engineRef.current) setEngine(nextEngine);
   }, [tool]);
 
   // Pre-fill from a pending History re-run or Quick Analysis launch once the
