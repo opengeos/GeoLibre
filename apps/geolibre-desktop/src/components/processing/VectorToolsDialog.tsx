@@ -9,6 +9,7 @@ import {
   shouldZoomToNewLayers,
   useAppStore,
   useLayersWhen,
+  type GeoLibreLayer,
   type LayerDerivation,
 } from "@geolibre/core";
 import { detectGeometryProfile, type MapEngine } from "@geolibre/map";
@@ -97,6 +98,60 @@ function isGeoJsonAoiGeometry(
   );
 }
 
+function layerMatchesGeometryFilter(
+  layer: GeoLibreLayer,
+  filter: GeometryFamily[] | undefined,
+  supportsBatchOnly: boolean,
+): boolean {
+  if (layer.type !== "geojson") return false;
+  const batch = supportsBatchOnly ? resolveLayerGeoArrow(layer) : undefined;
+  if (!layer.geojson && !batch) return false;
+  if (!filter?.length) return true;
+  if (batch && !layer.geojson) {
+    return filter.includes(geoArrowGeometryFamily(batch.geometryType));
+  }
+  const profile = detectGeometryProfile(layer.geojson!);
+  return filter.some(
+    (family) =>
+      (family === "point" && profile.hasPoint) ||
+      (family === "line" && profile.hasLine) ||
+      (family === "polygon" && profile.hasPolygon),
+  );
+}
+
+function primaryLayerParameter(
+  tool: Pick<ProcessingAlgorithm, "parameters">,
+): AlgorithmParameter | undefined {
+  return (
+    tool.parameters.find((param) => param.type === "layer" && param.id === "layer") ??
+    tool.parameters.find((param) => param.type === "layer")
+  );
+}
+
+function buildToolDefaults(
+  tool: Pick<ProcessingAlgorithm, "id" | "parameters">,
+  carriedLayerId: string | null,
+  supportsBatchOnly: boolean,
+): Record<string, unknown> {
+  const defaults: Record<string, unknown> = {};
+  for (const param of tool.parameters) {
+    if (param.default !== undefined) defaults[param.id] = param.default;
+  }
+  if (carriedLayerId) {
+    const layerParam = primaryLayerParameter(tool);
+    if (layerParam) {
+      const candidate = useAppStore.getState().layers.find((l) => l.id === carriedLayerId);
+      if (
+        candidate &&
+        layerMatchesGeometryFilter(candidate, layerParam.geometryFilter, supportsBatchOnly)
+      ) {
+        defaults[layerParam.id] = carriedLayerId;
+      }
+    }
+  }
+  return defaults;
+}
+
 export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps): ReactElement {
   const { t } = useTranslation();
   const openTool = useAppStore((s) => s.ui.vectorToolOpen);
@@ -126,24 +181,40 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
   // recorded in the Processing History; a worker-run Turf tool is also stopped
   // (its worker is terminated).
   const abortRef = useRef<AbortController | null>(null);
+  // Carries an explicitly seeded input layer (e.g. from Quick Analysis's
+  // "Open in Processing…") when the user switches tools in the same open
+  // session (#3975). Cleared when the dialog closes so normal Processing opens
+  // keep the layer dropdown blank.
+  const seededLayerIdRef = useRef<string | null>(null);
 
   const tool = useMemo(() => getVectorTool(selectedId) ?? VECTOR_TOOLS[0], [selectedId]);
 
   // One DuckDB capability per dialog instance; the H3 tools use it via ctx.
   const duckdb = useMemo(() => createDuckDbCapability(), []);
 
+  useEffect(() => {
+    if (!open) seededLayerIdRef.current = null;
+  }, [open]);
+
   // When the menu opens the dialog with a specific tool, preselect it.
   useEffect(() => {
     if (openTool) setSelectedId(openTool);
   }, [openTool]);
 
+  const engineRef = useRef<Engine>(engine);
+  engineRef.current = engine;
+
   // Reset parameters to the selected tool's defaults whenever it changes.
   useEffect(() => {
-    const defaults: Record<string, unknown> = {};
-    for (const param of tool.parameters) {
-      if (param.default !== undefined) defaults[param.id] = param.default;
-    }
-    setParams(defaults);
+    const nextEngine: Engine = tool.requiresSidecar
+      ? IS_MAS_BUILD
+        ? "pyodide"
+        : "sidecar"
+      : !tool.supportsSidecar
+        ? "client"
+        : engineRef.current;
+    const supportsBatch = nextEngine !== "client" || WORKER_VECTOR_TOOL_IDS.has(tool.id);
+    setParams(buildToolDefaults(tool, seededLayerIdRef.current, supportsBatch));
     setParamBindings({});
     setLog([]);
     // Pick the engine that can actually run this tool: sidecar-only tools (e.g.
@@ -157,9 +228,9 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
     else if (!tool.supportsSidecar) setEngine("client");
   }, [tool]);
 
-  // Pre-fill from a pending History re-run once the requested tool is selected.
-  // Declared after the defaults-reset effect above so the recorded parameters
-  // win over the defaults when both effects fire in the same commit.
+  // Pre-fill from a pending History re-run or Quick Analysis launch once the
+  // requested tool is selected. Declared after the defaults-reset effect above
+  // so the supplied parameters win over defaults when both fire in one commit.
   useEffect(() => {
     if (!open || !rerun || rerun.kind !== "vector") return;
     // History may still carry pre-DGGS H3 tool ids — map them before lookup so
@@ -181,7 +252,17 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
       if (selectedId !== resolved.toolId) setSelectedId(resolved.toolId);
       return;
     }
-    setParams({ ...resolved.parameters });
+    const baseDefaults = buildToolDefaults(tool, null, false);
+    const mergedParams = { ...baseDefaults, ...resolved.parameters };
+    const layerParam = primaryLayerParameter(tool);
+    const seededCandidate = layerParam ? mergedParams[layerParam.id] : undefined;
+    if (
+      typeof seededCandidate === "string" &&
+      useAppStore.getState().layers.some((layer) => layer.id === seededCandidate)
+    ) {
+      seededLayerIdRef.current = seededCandidate;
+    }
+    setParams(mergedParams);
     // Clear live parameter linking on Processing History replay so the replay
     // uses the recorded parameters instead of live app control values.
     setKeepLinked(false);
@@ -259,22 +340,7 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
   const supportsBatchOnlyLayers = engine !== "client" || WORKER_VECTOR_TOOL_IDS.has(tool.id);
   const layerOptions = useCallback(
     (filter?: GeometryFamily[]) =>
-      layers.filter((layer) => {
-        if (layer.type !== "geojson") return false;
-        const batch = supportsBatchOnlyLayers ? resolveLayerGeoArrow(layer) : undefined;
-        if (!layer.geojson && !batch) return false;
-        if (!filter?.length) return true;
-        if (batch && !layer.geojson) {
-          return filter.includes(geoArrowGeometryFamily(batch.geometryType));
-        }
-        const profile = detectGeometryProfile(layer.geojson!);
-        return filter.some(
-          (family) =>
-            (family === "point" && profile.hasPoint) ||
-            (family === "line" && profile.hasLine) ||
-            (family === "polygon" && profile.hasPolygon),
-        );
-      }),
+      layers.filter((layer) => layerMatchesGeometryFilter(layer, filter, supportsBatchOnlyLayers)),
     [layers, supportsBatchOnlyLayers],
   );
 

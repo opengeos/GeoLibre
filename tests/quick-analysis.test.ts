@@ -2,12 +2,17 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 import { DEFAULT_LAYER_STYLE, useAppStore, type GeoLibreLayer } from "@geolibre/core";
 import {
+  addClickedPointLayer,
   bufferPresetsFor,
   clearQuickAnalysisStatus,
   clickedPointLayer,
   formatBufferDistance,
   getQuickAnalysisStatus,
+  openQuickBufferInProcessing,
+  openQuickPointInProcessing,
+  openQuickTravelTimeInProcessing,
   QUICK_BUFFER_PRESETS,
+  QUICK_TRAVEL_CONTOURS,
   resolveQuickTool,
   runQuickAnalysis,
 } from "../apps/geolibre-desktop/src/lib/quick-analysis";
@@ -40,6 +45,9 @@ function pointsLayer(id: string, coords: [number, number][]): GeoLibreLayer {
 
 beforeEach(() => {
   useAppStore.setState({ layers: [], processingHistory: [] });
+  useAppStore.getState().setVectorToolOpen(null);
+  useAppStore.getState().setNetworkToolOpen(null);
+  useAppStore.getState().setProcessingRerun(null);
   clearQuickAnalysisStatus();
 });
 
@@ -246,5 +254,64 @@ describe("the quick-analysis banner under concurrent runs", () => {
     // The superseded run still leaves its durable record.
     const history = useAppStore.getState().processingHistory;
     assert.equal(history.filter((run) => run.status === "error").length, 1);
+  });
+});
+
+describe("custom Quick Analysis Processing launchers (#3975)", () => {
+  it("addClickedPointLayer adds a visible 1-feature Point layer with unique names", () => {
+    const firstId = addClickedPointLayer(21.43, 41.99, "Clicked point");
+    const secondId = addClickedPointLayer(21.44, 42.0, "Clicked point");
+    const layers = useAppStore.getState().layers;
+    assert.equal(layers.length, 2);
+
+    const first = layers.find((l) => l.id === firstId);
+    const second = layers.find((l) => l.id === secondId);
+    assert.ok(first && second);
+    assert.equal(first.name, "Clicked point");
+    assert.equal(second.name, "Clicked point (2)");
+    assert.equal(first.visible, true);
+    assert.deepEqual(first.geojson?.features[0].geometry, {
+      type: "Point",
+      coordinates: [21.43, 41.99],
+    });
+  });
+
+  it("openQuickBufferInProcessing seeds Buffer with the clicked point and scale-bar units", () => {
+    const pointId = openQuickBufferInProcessing(-83.92, 35.96, {
+      scaleUnit: "imperial",
+      pointLayerName: "Clicked point",
+    });
+    const state = useAppStore.getState();
+    assert.equal(state.ui.vectorToolOpen, "buffer");
+    assert.equal(state.ui.processingRerun?.kind, "vector");
+    assert.equal(state.ui.processingRerun?.toolId, "buffer");
+    assert.equal(state.ui.processingRerun?.autoRun, false);
+    assert.equal(state.ui.processingRerun?.parameters.layer, pointId);
+    assert.equal(state.ui.processingRerun?.parameters.units, "miles");
+    assert.equal(state.ui.processingRerun?.parameters.distance, 0.25);
+  });
+
+  it("openQuickTravelTimeInProcessing seeds Isochrone with the clicked point", () => {
+    const pointId = openQuickTravelTimeInProcessing(-83.92, 35.96, {
+      pointLayerName: "Clicked point",
+    });
+    const state = useAppStore.getState();
+    assert.equal(state.ui.networkToolOpen, "isochrone");
+    assert.equal(state.ui.processingRerun?.kind, "network");
+    assert.equal(state.ui.processingRerun?.toolId, "isochrone");
+    assert.equal(state.ui.processingRerun?.autoRun, false);
+    assert.equal(state.ui.processingRerun?.parameters.layer, pointId);
+    assert.equal(state.ui.processingRerun?.parameters.contours, QUICK_TRAVEL_CONTOURS);
+  });
+
+  it("openQuickPointInProcessing adds the clicked point and opens the vector toolbox", () => {
+    const pointId = openQuickPointInProcessing(10.5, 45.2, {
+      scaleUnit: "metric",
+      pointLayerName: "Clicked point",
+    });
+    const state = useAppStore.getState();
+    assert.equal(state.ui.vectorToolOpen, "buffer");
+    assert.equal(state.ui.processingRerun?.parameters.layer, pointId);
+    assert.equal(state.ui.processingRerun?.parameters.units, "meters");
   });
 });

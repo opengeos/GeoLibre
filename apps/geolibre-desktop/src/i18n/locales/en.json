@@ -3348,9 +3348,12 @@
   "quickAnalysis": {
     "menu": "Quick analysis",
     "bufferHere": "Buffer {{distance}} here",
+    "bufferCustomHere": "Buffer here (custom)…",
     "bufferFeatures": "Buffer all features by {{distance}}",
     "driveTimeHere": "Drive time from here ({{contours}} min)",
     "walkTimeHere": "Walk time from here ({{contours}} min)",
+    "travelTimeCustomHere": "Travel time from here (custom)…",
+    "clickedPointLayerName": "Clicked point",
     "centroids": "Centroids",
     "convexHull": "Convex hull",
     "boundingBox": "Bounding box",
