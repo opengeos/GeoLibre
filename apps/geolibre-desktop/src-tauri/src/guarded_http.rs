@@ -331,15 +331,20 @@ pub(crate) async fn fetch_url_bytes(
     url: String,
     timeout_secs: Option<u64>,
     max_bytes: Option<u64>,
+    no_cache: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
     ensure_fetchable_url_async(&url).await?;
 
     let client = guarded_async_http_client()?;
     let timeout = resolve_fetch_timeout_secs(timeout_secs);
 
-    let response = client
-        .get(&url)
-        .timeout(Duration::from_secs(timeout))
+    let mut request = client.get(&url).timeout(Duration::from_secs(timeout));
+    if no_cache.unwrap_or(false) {
+        request = request
+            .header(reqwest::header::CACHE_CONTROL, "no-cache")
+            .header(reqwest::header::PRAGMA, "no-cache");
+    }
+    let response = request
         .send()
         .await
         .map_err(|error| request_error_message(&error))?;
@@ -664,7 +669,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
 
-        let expected_requests = 6usize;
+        let expected_requests = 7usize;
         let server = std::thread::spawn(move || {
             for _ in 0..expected_requests {
                 let deadline = Instant::now() + Duration::from_secs(10);
@@ -685,15 +690,36 @@ mod tests {
                 let mut reader = BufReader::new(socket.try_clone().unwrap());
                 let mut first_line = String::new();
                 assert!(reader.read_line(&mut first_line).unwrap() > 0);
+                let mut headers_lower = Vec::new();
                 loop {
                     let mut line = String::new();
                     assert!(reader.read_line(&mut line).unwrap() > 0);
                     if line == "\r\n" {
                         break;
                     }
+                    headers_lower.push(line.to_ascii_lowercase());
                 }
                 let path = first_line.split_whitespace().nth(1).unwrap_or("/");
                 match path {
+                    "/no-cache" => {
+                        let has_cc = headers_lower
+                            .iter()
+                            .any(|h| h.starts_with("cache-control:") && h.contains("no-cache"));
+                        let has_pragma = headers_lower
+                            .iter()
+                            .any(|h| h.starts_with("pragma:") && h.contains("no-cache"));
+                        let body: &[u8] = if has_cc && has_pragma {
+                            b"fresh"
+                        } else {
+                            b"stale"
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        socket.write_all(resp.as_bytes()).unwrap();
+                        socket.write_all(body).unwrap();
+                    }
                     "/to-imds" => {
                         socket
                             .write_all(
@@ -747,6 +773,7 @@ mod tests {
                 "http://169.254.169.254/latest/meta-data".to_string(),
                 Some(10),
                 Some(1024),
+                None,
             )
             .await
             .err()
@@ -754,18 +781,38 @@ mod tests {
             assert_eq!(direct_ssrf, SSRF_BLOCKED_MESSAGE);
 
             // Redirect to link-local IMDS must surface SSRF_BLOCKED_MESSAGE verbatim.
-            let redirect_ssrf =
-                super::fetch_url_bytes(format!("http://{address}/to-imds"), Some(10), Some(1024))
-                    .await
-                    .err()
-                    .expect("redirect to IMDS must fail");
+            let redirect_ssrf = super::fetch_url_bytes(
+                format!("http://{address}/to-imds"),
+                Some(10),
+                Some(1024),
+                None,
+            )
+            .await
+            .err()
+            .expect("redirect to IMDS must fail");
             assert_eq!(redirect_ssrf, SSRF_BLOCKED_MESSAGE);
 
-            let ok = super::fetch_url_bytes(format!("http://{address}/ok"), Some(10), Some(1024))
-                .await
-                .unwrap();
+            let ok =
+                super::fetch_url_bytes(format!("http://{address}/ok"), Some(10), Some(1024), None)
+                    .await
+                    .unwrap();
             match ok.body().unwrap() {
                 tauri::ipc::InvokeResponseBody::Raw(bytes) => assert_eq!(bytes, b"hello"),
+                tauri::ipc::InvokeResponseBody::Json(_) => {
+                    panic!("fetch_url_bytes must return raw binary IPC response")
+                }
+            }
+
+            let fresh = super::fetch_url_bytes(
+                format!("http://{address}/no-cache"),
+                Some(10),
+                Some(1024),
+                Some(true),
+            )
+            .await
+            .unwrap();
+            match fresh.body().unwrap() {
+                tauri::ipc::InvokeResponseBody::Raw(bytes) => assert_eq!(bytes, b"fresh"),
                 tauri::ipc::InvokeResponseBody::Json(_) => {
                     panic!("fetch_url_bytes must return raw binary IPC response")
                 }
@@ -776,17 +823,22 @@ mod tests {
                 format!("http://{address}/chunked-oversize"),
                 Some(10),
                 Some(16),
+                None,
             )
             .await
             .err()
             .expect("chunked oversize must fail");
             assert!(chunked_err.contains("download limit"));
 
-            let status_err =
-                super::fetch_url_bytes(format!("http://{address}/not-found"), Some(10), Some(1024))
-                    .await
-                    .err()
-                    .expect("404 status must fail");
+            let status_err = super::fetch_url_bytes(
+                format!("http://{address}/not-found"),
+                Some(10),
+                Some(1024),
+                None,
+            )
+            .await
+            .err()
+            .expect("404 status must fail");
             assert!(status_err.contains("Request failed with status 404"));
 
             let resolved = super::resolve_url_redirect(format!("http://{address}/resolve-xyz"))

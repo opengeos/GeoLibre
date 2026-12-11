@@ -1,4 +1,11 @@
-import { resolveTileAddress, type GeoLibreLayer, type GeoLibreProject } from "@geolibre/core";
+import {
+  describeWmsTileFailure,
+  isPermanentWmsException,
+  looksLikeImageBytes,
+  resolveTileAddress,
+  type GeoLibreLayer,
+  type GeoLibreProject,
+} from "@geolibre/core";
 import { invoke } from "@tauri-apps/api/core";
 import { addProtocol, type RequestParameters } from "maplibre-gl";
 import { fetchUrlBytes, resolveUrlRedirect } from "./native-http";
@@ -102,7 +109,7 @@ async function fetchNativeWmsTile(
   // tile's lon/lat extent in that CRS and redraw it into Web Mercator.
   const geographic = geographicWmsRequest(url);
   if (geographic) {
-    const { data } = await fetchNativeTile(geographic.url, signal);
+    const { data } = await fetchNativeWmsBytes(geographic.url, signal);
     return { data: await geographicTileToMercator(data, geographic) };
   }
   // A projected CRS (UTM, a national grid) is requested over an extent that
@@ -112,12 +119,44 @@ async function fetchNativeWmsTile(
   // converted (an unknown EPSG code, a degenerate BBOX) is sent as is, so the
   // server's own exception reaches the diagnostics panel instead of a
   // client-side guess.
-  if (!projected) return fetchNativeTile(url, signal);
-  const { data } = await fetchNativeTile(projected.url, signal);
+  if (!projected) return fetchNativeWmsBytes(url, signal);
+  const { data } = await fetchNativeWmsBytes(projected.url, signal);
   return { data: await projectedTileToMercator(data, projected) };
 }
 
-async function fetchNativeTile(url: string, signal: AbortSignal): Promise<{ data: ArrayBuffer }> {
+/**
+ * Fetches one WMS tile natively, retrying once with `Cache-Control: no-cache`
+ * when a 200 OK response is not a raster image (for example, a reverse proxy
+ * serving a cached MapServer `ServiceExceptionReport` under `image/png`).
+ */
+export async function fetchNativeWmsBytes(
+  url: string,
+  signal: AbortSignal,
+  fetchBytes: (
+    targetUrl: string,
+    abortSignal: AbortSignal,
+    options?: { noCache?: boolean },
+  ) => Promise<{ data: ArrayBuffer }> = fetchNativeTile,
+): Promise<{ data: ArrayBuffer }> {
+  const first = await fetchBytes(url, signal);
+  if (first.data.byteLength === 0 || looksLikeImageBytes(first.data)) {
+    return first;
+  }
+  if (isPermanentWmsException(first.data) || signal.aborted) {
+    throw new Error(describeWmsTileFailure(first.data));
+  }
+  const retry = await fetchBytes(url, signal, { noCache: true });
+  if (retry.data.byteLength === 0 || looksLikeImageBytes(retry.data)) {
+    return retry;
+  }
+  throw new Error(describeWmsTileFailure(retry.data));
+}
+
+async function fetchNativeTile(
+  url: string,
+  signal: AbortSignal,
+  options?: { noCache?: boolean },
+): Promise<{ data: ArrayBuffer }> {
   // This handler runs once per tile, so — unlike the one-shot native calls
   // routed through native-http — it deliberately calls `invoke` directly and
   // is NOT recorded in diagnostics: a fast pan over a tile server's coverage
@@ -125,8 +164,9 @@ async function fetchNativeTile(url: string, signal: AbortSignal): Promise<{ data
   // per tile and evict more relevant entries from the 500-record ring buffer.
   // A transient 5xx or 429 is retried: MapLibre would not ask for the tile
   // again until the view changes.
+  const payload = options?.noCache ? { url, noCache: true } : { url };
   const bytes = await fetchTileWithRetry(
-    () => invoke<ArrayBuffer | Uint8Array | number[]>("fetch_url_bytes", { url }),
+    () => invoke<ArrayBuffer | Uint8Array | number[]>("fetch_url_bytes", payload),
     { signal },
   );
   if (bytes instanceof ArrayBuffer) {

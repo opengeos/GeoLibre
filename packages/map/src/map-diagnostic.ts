@@ -39,6 +39,31 @@ function finiteNumber(record: Record<string, unknown> | null, key: string): numb
 }
 
 /**
+ * Reduces an `Error` or `DOMException` to plain enumerable fields so
+ * `JSON.stringify` preserves its name and message instead of writing `{}`.
+ */
+export function summarizeDiagnosticError(error: unknown): unknown {
+  if (!error || typeof error !== "object") return error;
+  const record = error as Record<string, unknown>;
+  const name = typeof record.name === "string" && record.name ? record.name : undefined;
+  const message = typeof record.message === "string" && record.message ? record.message : undefined;
+  if (!name && !message && !(error instanceof Error)) return error;
+  const status = finiteNumber(record, "status");
+  const url =
+    typeof record.url === "string" && record.url
+      ? record.url
+      : typeof record.resource === "string" && record.resource
+        ? record.resource
+        : undefined;
+  return {
+    ...(name ? { name } : {}),
+    ...(message ? { message } : {}),
+    ...(status !== undefined ? { status } : {}),
+    ...(url ? { url } : {}),
+  };
+}
+
+/**
  * Reduces the `tile` of a MapLibre error event to its coordinates and load
  * state. The tile object holds its worker actor, whose `globalScope` is the
  * whole `window`, so serializing it as-is dumped kilobytes of unrelated browser

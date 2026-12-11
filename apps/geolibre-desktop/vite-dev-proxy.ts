@@ -302,5 +302,5 @@ export function wmsProxyPlugin(): Plugin {
 }
 
 async function proxyWmsRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  await proxyBinaryRequestGuarded(req, res, WMS_PROXY_PATH);
+  await proxyBinaryRequestGuarded(req, res, WMS_PROXY_PATH, { forwardNoCache: true });
 }

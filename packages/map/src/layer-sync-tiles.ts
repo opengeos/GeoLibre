@@ -6,6 +6,7 @@ import type * as maplibregl from "maplibre-gl";
 import { sourceId } from "./geojson-loader";
 import { circlePaint, fillExtrusionPaint, fillPaint, linePaint, rasterPaint } from "./style-mapper";
 import { proxyWmsTiles } from "./wms-proxy";
+import { webWmsTiles } from "./wms-tile-protocol";
 import { tileTemplatesForMapCrs } from "./active-map-crs";
 import {
   withFeatureFilters,
@@ -211,12 +212,16 @@ export function syncImageLayer(map: maplibregl.Map, layer: GeoLibreLayer, before
   );
 }
 
-// Adapted to the map's CRS before the dev proxy wraps them: the adaptation
-// reads the template's query string, which the proxy URL-encodes.
+// Adapted to the map's CRS before the dev proxy and web WMS protocol wrap
+// them: the adaptation reads the template's query string, which the wrappers
+// URL-encode.
 function getRenderableRasterTiles(map: maplibregl.Map, layer: GeoLibreLayer): string[] {
-  return proxyWmsTiles(
+  return webWmsTiles(
     layer.type,
-    tileTemplatesForMapCrs(map, (layer.source.tiles as string[]) ?? []),
+    proxyWmsTiles(
+      layer.type,
+      tileTemplatesForMapCrs(map, (layer.source.tiles as string[]) ?? []),
+    ),
   );
 }
 
