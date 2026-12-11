@@ -82,6 +82,8 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
   const retrieveTokenRef = useRef(0);
   const retrieveAbortRef = useRef<AbortController | null>(null);
   const autoFilledLayerNameRef = useRef<string | null>(null);
+  const layerNameRef = useRef(source.layerName);
+  layerNameRef.current = source.layerName;
 
   const cancelInFlightRetrieval = () => {
     retrieveTokenRef.current += 1;
@@ -205,10 +207,11 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
       ) ?? availableLinks[0];
     setSelectedTmsId(best?.tms.identifier ?? "");
     const nextTitle = layer.title || layer.identifier;
+    const currentName = layerNameRef.current;
     if (
-      !source.layerName.trim() ||
-      source.layerName === t("addData.wmts.defaultName") ||
-      source.layerName === autoFilledLayerNameRef.current
+      !currentName.trim() ||
+      currentName === t("addData.wmts.defaultName") ||
+      currentName === autoFilledLayerNameRef.current
     ) {
       source.setLayerName(nextTitle);
       autoFilledLayerNameRef.current = nextTitle;
@@ -224,8 +227,8 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
     setCrsSwitchError(null);
   };
 
-  const handleRetrieveCapabilities = async () => {
-    const endpoint = capabilitiesUrl.trim();
+  const retrieveCapabilitiesFrom = async (endpointRaw: string) => {
+    const endpoint = endpointRaw.trim();
     if (!isServiceFormUrl(endpoint) || (isTauri() && !isHttpWmsUrl(endpoint))) {
       setRetrieveError(t("addData.wmts.errorCapabilitiesUrl"));
       return;
@@ -257,6 +260,8 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
       if (token === retrieveTokenRef.current) setIsRetrieving(false);
     }
   };
+
+  const handleRetrieveCapabilities = () => retrieveCapabilitiesFrom(capabilitiesUrl);
 
   const handleSwitchMapCrs = async (crsCode: string) => {
     setCrsSwitchError(null);
@@ -300,8 +305,15 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
     const cap = serviceFieldString(fields, "capabilitiesUrl");
     const tpl = serviceFieldString(fields, "url");
     setCapabilitiesUrl(cap);
-    setManualWmtsUrl(tpl);
+    // Avoid placing an unexpanded `{TileMatrix}` template into the manual XYZ
+    // field when a saved/sample entry points to a GetCapabilities document;
+    // trigger discovery so the full TileMatrixSet config is populated instead.
+    const hasWmtsTokens = /\{Tile(?:Matrix|Row|Col)\}/i.test(tpl);
+    setManualWmtsUrl(cap && hasWmtsTokens ? "" : tpl);
     setWmtsTileSize(serviceFieldString(fields, "tileSize", "256"));
+    if (cap) {
+      void retrieveCapabilitiesFrom(cap);
+    }
   };
 
   const handleSubmit = source.runSubmit(() => {
@@ -320,7 +332,7 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
       );
       return;
     }
-    if (!manualWmtsUrl.trim()) {
+    if (!manualWmtsUrl.trim() || /\{Tile(?:Matrix|Row|Col)\}/i.test(manualWmtsUrl)) {
       throw new Error(t("addData.wmts.errorUrl"));
     }
     source.addAndClose(buildWmtsLayer({ name, url: manualWmtsUrl, tileSize: wmtsTileSize }));

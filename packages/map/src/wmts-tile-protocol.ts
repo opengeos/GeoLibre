@@ -238,31 +238,29 @@ export async function wmtsProtocolHandler(
 
   const settled = await Promise.allSettled(
     plan.tiles.map(async (tile) => {
-      try {
-        const bytes = await fetchTile(tile.url, abortController.signal);
-        if (!bytes || bytes.byteLength === 0) return null;
-        const bitmap = await decodeTileImage(bytes);
-        return bitmap ? { bbox: tile.bbox, bitmap } : null;
-      } catch (error) {
-        if (abortController.signal.aborted) throw error;
-        return null;
-      }
+      // `defaultFetchTileBytes` already maps HTTP 204/404 to `null`. Let
+      // transient network/5xx errors reject so MapLibre retries instead of
+      // caching a permanent blank composite tile.
+      const bytes = await fetchTile(tile.url, abortController.signal);
+      if (!bytes || bytes.byteLength === 0) return null;
+      const bitmap = await decodeTileImage(bytes);
+      return bitmap ? { bbox: tile.bbox, bitmap } : null;
     }),
   );
 
   const valid: Array<{ bbox: [number, number, number, number]; bitmap: ImageBitmap }> = [];
-  let abortedError: unknown = null;
+  let firstError: unknown = null;
   for (const outcome of settled) {
     if (outcome.status === "fulfilled") {
       if (outcome.value) valid.push(outcome.value);
-    } else if (abortedError === null) {
-      abortedError = outcome.reason;
+    } else if (firstError === null) {
+      firstError = outcome.reason;
     }
   }
 
-  if (abortedError !== null || abortController.signal.aborted) {
+  if (firstError !== null || abortController.signal.aborted) {
     for (const item of valid) item.bitmap.close?.();
-    throw abortedError ?? abortController.signal.reason;
+    throw firstError ?? abortController.signal.reason;
   }
 
   if (valid.length === 0) return { data: new ArrayBuffer(0) };

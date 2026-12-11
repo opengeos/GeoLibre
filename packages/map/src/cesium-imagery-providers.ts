@@ -201,11 +201,23 @@ export function wmtsConfigImageryProvider(
   if (config.limits && config.limits.length > 0) {
     const limitsByMatrix = new Map(config.limits.map((limit) => [limit.tileMatrix, limit]));
     const originalRequestImage = provider.requestImage.bind(provider);
+    let emptyCanvas: HTMLCanvasElement | undefined;
+    const emptyTilePromise = () => {
+      if (typeof document === "undefined") return undefined;
+      if (!emptyCanvas) {
+        emptyCanvas = document.createElement("canvas");
+        emptyCanvas.width = 1;
+        emptyCanvas.height = 1;
+      }
+      // Return a resolved transparent canvas instead of `undefined` (which
+      // Cesium treats as deferred and retries on every frame).
+      return Promise.resolve(emptyCanvas);
+    };
     provider.requestImage = (x: number, y: number, level: number, request?: unknown) => {
       const matrix = sorted[level];
-      if (!matrix) return undefined;
+      if (!matrix) return emptyTilePromise();
       if (x < 0 || y < 0 || x >= matrix.matrixWidth || y >= matrix.matrixHeight) {
-        return undefined;
+        return emptyTilePromise();
       }
       const limit = limitsByMatrix.get(matrix.identifier);
       if (
@@ -215,7 +227,7 @@ export function wmtsConfigImageryProvider(
           x < limit.minTileCol ||
           x > limit.maxTileCol)
       ) {
-        return undefined;
+        return emptyTilePromise();
       }
       return originalRequestImage(x, y, level, request as never);
     };
