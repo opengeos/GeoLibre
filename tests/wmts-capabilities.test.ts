@@ -9,7 +9,10 @@ import {
   createWmtsGetCapabilitiesUrl,
   evaluateWmtsEngineCompatibility,
   formatWmtsTileUrl,
+  isStandardCesiumWmtsTms,
   isStandardWebMercatorTms,
+  isUniformOriginWmtsTms,
+  isWmtsLayerConfig,
   normalizeWmtsCrs,
   parseWmtsCapabilities,
   standardWebMercatorTileUrl,
@@ -217,12 +220,17 @@ describe("WMTS capabilities parsing and TileMatrixSet planning (#3980)", () => {
       "https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/2056_27/10/2/1.png",
     );
 
-    // Tile inside TileMatrix 10 bounds & limits (origin 2420000, 1350000; span = 256,000 m).
-    const plan = wmtsTilesCoveringBbox(config, [2500000, 1150000, 2700000, 1300000], 1000);
+    // Extend bbox into column 3 (exists in matrix 10 with MatrixWidth=4, outside MaxTileCol=2).
+    const plan = wmtsTilesCoveringBbox(config, [2500000, 1150000, 3300000, 1300000], 1000);
     assert.ok(plan);
     assert.equal(plan.matrix.identifier, "10");
     assert.ok(plan.tiles.length > 0);
-    // All tiles respect TileMatrixLimits (maxTileCol=2, maxTileRow=1).
+    // All tiles respect TileMatrixLimits (maxTileCol=2, maxTileRow=1); column 3 is omitted.
+    assert.ok(plan.tiles.some((tile) => tile.col === 2));
+    assert.equal(
+      plan.tiles.some((tile) => tile.col === 3),
+      false,
+    );
     for (const tile of plan.tiles) {
       assert.ok(tile.col >= 0 && tile.col <= 2);
       assert.ok(tile.row >= 0 && tile.row <= 1);
@@ -231,15 +239,19 @@ describe("WMTS capabilities parsing and TileMatrixSet planning (#3980)", () => {
     // Out-of-bounds bbox returns null (prevents HTTP 400).
     assert.equal(wmtsTilesCoveringBbox(config, [0, 0, 10000, 10000], 1000), null);
 
-    // ArcGIS tile info and bounds check honor advertised matrix limits.
+    // ArcGIS tile info includes spatialReference and fullExtent and honors matrix limits.
     const arcgisInfo = buildArcgisWmtsTileInfo(config);
     assert.equal(arcgisInfo.wkid, 2056);
+    assert.deepEqual(arcgisInfo.spatialReference, { wkid: 2056 });
+    assert.equal(arcgisInfo.fullExtent.xmin, 2420000);
+    assert.equal(arcgisInfo.fullExtent.ymax, 1350000);
     assert.equal(isWmtsTileInBounds(config, tms.tileMatrices[1], 1, 2), true);
     assert.equal(isWmtsTileInBounds(config, tms.tileMatrices[1], 2, 3), false);
 
-    // Cesium rejects EPSG:2056 WMTS layers cleanly.
+    // Cesium rejects EPSG:2056 WMTS layers cleanly, and buildWmtsLayer leaves source.tiles empty.
     const built = buildWmtsLayer({ name: "Swiss Map", url: "", tileSize: "256", wmts: config });
     assert.equal(cesiumSupportedWmtsConfig(built), undefined);
+    assert.deepEqual(built.source.tiles, []);
   });
 
   it("parses KVP GetTile endpoints and recognizes standard Web Mercator TileMatrixSets", () => {
@@ -315,6 +327,131 @@ describe("WMTS capabilities parsing and TileMatrixSet planning (#3980)", () => {
         arcgisWkid: null,
       }).status,
       "supported",
+    );
+    assert.equal(
+      evaluateWmtsEngineCompatibility(mercTms, {
+        engine: "mapbox",
+        mapCrs: null,
+        arcgisWkid: null,
+        hasLimits: true,
+      }).status,
+      "unsupported",
+    );
+  });
+
+  it("enforces strict grid geometry, EPSG:4258 axis order, REST-only encoding, and persisted config validation", () => {
+    const etrs89Xml = `<?xml version="1.0" encoding="UTF-8"?>
+<Capabilities xmlns="http://www.opengis.net/wmts/1.0"
+  xmlns:ows="http://www.opengis.net/ows/1.1"
+  xmlns:xlink="http://www.w3.org/1999/xlink" version="1.0.0">
+  <ows:OperationsMetadata>
+    <ows:Operation name="GetTile">
+      <ows:DCP><ows:HTTP>
+        <ows:Get xlink:href="https://example.org/rest-only/">
+          <ows:Constraint name="GetEncoding">
+            <ows:AllowedValues><ows:Value>REST</ows:Value></ows:AllowedValues>
+          </ows:Constraint>
+        </ows:Get>
+      </ows:HTTP></ows:DCP>
+    </ows:Operation>
+  </ows:OperationsMetadata>
+  <Contents>
+    <Layer>
+      <ows:Identifier>eu</ows:Identifier>
+      <Format>image/jpeg</Format>
+      <Format>image/png</Format>
+      <TileMatrixSetLink><TileMatrixSet>etrs89</TileMatrixSet></TileMatrixSetLink>
+      <ResourceURL format="image/jpeg" resourceType="tile" template="/tiles/{TileMatrix}/{TileRow}/{TileCol}.jpg"/>
+    </Layer>
+    <TileMatrixSet>
+      <ows:Identifier>etrs89</ows:Identifier>
+      <ows:SupportedCRS>urn:ogc:def:crs:EPSG::4258</ows:SupportedCRS>
+      <TileMatrix>
+        <ows:Identifier>0</ows:Identifier>
+        <ScaleDenominator>279541132.0143589</ScaleDenominator>
+        <TopLeftCorner>90.0 -180.0</TopLeftCorner>
+        <TileWidth>256</TileWidth><TileHeight>256</TileHeight>
+        <MatrixWidth>2</MatrixWidth><MatrixHeight>1</MatrixHeight>
+      </TileMatrix>
+    </TileMatrixSet>
+  </Contents>
+</Capabilities>`;
+
+    const caps = parseWmtsCapabilities(etrs89Xml);
+    // REST-only GetTile binding must not be treated as a KVP endpoint.
+    assert.equal(caps.kvpGetTileUrl, undefined);
+    // EPSG:4258 uses lat/lon axis order, so TopLeftCorner "90.0 -180.0" flips to [-180, 90].
+    assert.deepEqual(caps.tileMatrixSets.etrs89.tileMatrices[0].topLeftCorner, [-180, 90]);
+
+    // Relative REST template resolves against capabilitiesUrl.
+    const jpegConfig = buildWmtsLayerConfig(caps, {
+      layerId: "eu",
+      format: "image/jpeg",
+      tileMatrixSetId: "etrs89",
+      capabilitiesUrl: "https://example.org/wmts/1.0.0/WMTSCapabilities.xml",
+    });
+    assert.equal(formatWmtsTileUrl(jpegConfig, "0", 0, 1), "https://example.org/tiles/0/0/1.jpg");
+
+    // Selecting PNG when only JPEG REST exists (and no KVP endpoint) must throw rather than silently serve JPEG.
+    assert.throws(
+      () =>
+        buildWmtsLayerConfig(caps, {
+          layerId: "eu",
+          format: "image/png",
+          tileMatrixSetId: "etrs89",
+          capabilitiesUrl: "https://example.org/wmts/1.0.0/WMTSCapabilities.xml",
+        }),
+      /image\/png/,
+    );
+
+    // Non-contiguous zoom levels or shifted origin fail standard WebMercator / Cesium checks.
+    const mercTms = parseWmtsCapabilities(KVP_MERCATOR_CAPABILITIES_XML).tileMatrixSets
+      .GoogleMapsCompatible;
+    const gappedMercTms = {
+      ...mercTms,
+      tileMatrices: [
+        mercTms.tileMatrices[0],
+        {
+          ...mercTms.tileMatrices[1],
+          identifier: "2",
+          matrixWidth: 4,
+          matrixHeight: 4,
+          resolution: mercTms.tileMatrices[1].resolution / 2,
+        },
+      ],
+    };
+    assert.equal(isStandardWebMercatorTms(gappedMercTms), false);
+
+    const shiftedCesiumTms = {
+      ...mercTms,
+      tileMatrices: mercTms.tileMatrices.map((m) => ({
+        ...m,
+        topLeftCorner: [0, 0] as [number, number],
+      })),
+    };
+    assert.equal(isStandardCesiumWmtsTms(shiftedCesiumTms), false);
+
+    const mixedOriginTms = {
+      ...mercTms,
+      tileMatrices: [
+        mercTms.tileMatrices[0],
+        { ...mercTms.tileMatrices[1], topLeftCorner: [100, 100] as [number, number] },
+      ],
+    };
+    assert.equal(isUniformOriginWmtsTms(mixedOriginTms), false);
+
+    // Persisted config validation rejects malformed epsgCode or null matrix entries.
+    assert.equal(
+      isWmtsLayerConfig({
+        layer: "a",
+        tileMatrixSetId: "b",
+        tileUrlTemplate: "https://example.org/{TileMatrix}/{TileRow}/{TileCol}",
+        epsgCode: 3857,
+        tileWidth: 256,
+        tileHeight: 256,
+        tileMatrices: [null],
+      }),
+      false,
     );
   });
 

@@ -208,8 +208,9 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
   private requestImageryProvider(entry: LayerEntry): ImageryProviderRequest {
     const { Cesium } = this;
     const layer = entry.layer;
-    // A tile template wins over the capabilities metadata: it needs no
-    // provider-side matrix-set negotiation.
+    // A parsed WMTS config (`source.wmts`) takes precedence when Cesium
+    // supports its TileMatrixSet; otherwise a tile template wins over legacy
+    // capabilities metadata because it needs no provider-side negotiation.
     const wmtsConfig = cesiumSupportedWmtsConfig(layer);
     const wmtsCaps =
       !wmtsConfig && layer.type === "wmts" && !firstTile(layer)

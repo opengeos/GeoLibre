@@ -1,6 +1,7 @@
 import {
   buildWmtsLayerConfig,
   evaluateWmtsEngineCompatibility,
+  getMapCrsPreset,
   mapCrsPreferencePatch,
   normalizeArcgisWkid,
   normalizeMapCrs,
@@ -9,6 +10,7 @@ import {
   type WmtsCapabilities,
   type WmtsLayerConfig,
 } from "@geolibre/core";
+import { resolveMapCrs } from "@geolibre/map";
 import { Button, Input, Label, Select } from "@geolibre/ui";
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -61,6 +63,7 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
   const [capabilitiesUrl, setCapabilitiesUrl] = useState(
     initialLooksLikeCapabilities ? initialUrl : "",
   );
+  const [retrievedCapabilitiesUrl, setRetrievedCapabilitiesUrl] = useState<string | null>(null);
   const [capabilities, setCapabilities] = useState<WmtsCapabilities | null>(null);
   const [selectedLayerId, setSelectedLayerId] = useState("");
   const [selectedStyleId, setSelectedStyleId] = useState("");
@@ -69,22 +72,29 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
   const [selectedDimensions, setSelectedDimensions] = useState<Record<string, string>>({});
   const [isRetrieving, setIsRetrieving] = useState(false);
   const [retrieveError, setRetrieveError] = useState<string | null>(null);
+  const [crsSwitchError, setCrsSwitchError] = useState<string | null>(null);
 
-  const [wmtsUrl, setWmtsUrl] = useState(initialLooksLikeCapabilities ? "" : initialUrl);
+  const [manualWmtsUrl, setManualWmtsUrl] = useState(
+    initialLooksLikeCapabilities ? "" : initialUrl,
+  );
   const [wmtsTileSize, setWmtsTileSize] = useState("256");
 
   const retrieveTokenRef = useRef(0);
   const retrieveAbortRef = useRef<AbortController | null>(null);
 
-  useEffect(
-    () => () => {
-      retrieveTokenRef.current += 1;
-      retrieveAbortRef.current?.abort();
-    },
-    [],
-  );
+  const cancelInFlightRetrieval = () => {
+    retrieveTokenRef.current += 1;
+    retrieveAbortRef.current?.abort();
+    retrieveAbortRef.current = null;
+    setIsRetrieving(false);
+  };
 
-  const activeMapCrs = normalizeMapCrs(preferences.map.mapCrs) ?? null;
+  useEffect(() => () => cancelInFlightRetrieval(), []);
+
+  const normalizedMapCrs = normalizeMapCrs(preferences.map.mapCrs);
+  const activeMapCrs = normalizedMapCrs
+    ? (getMapCrsPreset(normalizedMapCrs)?.code ?? normalizedMapCrs)
+    : null;
   const activeArcgisWkid = normalizeArcgisWkid(preferences.map.arcgisWkid) ?? null;
 
   const selectedLayer = useMemo(
@@ -105,19 +115,36 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
     [capabilities, selectedTmsId],
   );
 
-  const resolvedConfig = useMemo<WmtsLayerConfig | null>(() => {
-    if (!capabilities || !selectedLayer || !selectedTms) return null;
+  const selectedLink = useMemo(
+    () =>
+      selectedLayer?.tileMatrixSetLinks.find((link) => link.tileMatrixSet === selectedTmsId) ??
+      null,
+    [selectedLayer, selectedTmsId],
+  );
+
+  const resolvedConfigResult = useMemo<{
+    config: WmtsLayerConfig | null;
+    error: string | null;
+  }>(() => {
+    if (!capabilities || !selectedLayer) return { config: null, error: null };
+    if (!selectedTms) {
+      return { config: null, error: t("addData.wmts.retrieveError") };
+    }
     try {
-      return buildWmtsLayerConfig(capabilities, {
+      const config = buildWmtsLayerConfig(capabilities, {
         layerId: selectedLayer.identifier,
         styleId: selectedStyleId || undefined,
         format: selectedFormat || undefined,
         tileMatrixSetId: selectedTms.identifier,
         dimensions: selectedDimensions,
-        capabilitiesUrl: capabilitiesUrl.trim() || undefined,
+        capabilitiesUrl: retrievedCapabilitiesUrl ?? undefined,
       });
-    } catch {
-      return null;
+      return { config, error: null };
+    } catch (error) {
+      return {
+        config: null,
+        error: error instanceof Error ? error.message : t("addData.wmts.retrieveError"),
+      };
     }
   }, [
     capabilities,
@@ -126,8 +153,16 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
     selectedStyleId,
     selectedFormat,
     selectedDimensions,
-    capabilitiesUrl,
+    retrievedCapabilitiesUrl,
+    t,
   ]);
+
+  const resolvedConfig = resolvedConfigResult.config;
+  const resolvedConfigError = resolvedConfigResult.error;
+  const displayedWmtsUrl = resolvedConfig
+    ? (standardWebMercatorTileUrl(resolvedConfig) ?? resolvedConfig.tileUrlTemplate)
+    : manualWmtsUrl;
+  const displayedTileSize = resolvedConfig ? String(resolvedConfig.tileWidth || 256) : wmtsTileSize;
 
   const compatibility = useMemo(() => {
     if (!selectedTms) return null;
@@ -135,8 +170,9 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
       engine: primaryRenderer,
       mapCrs: activeMapCrs,
       arcgisWkid: activeArcgisWkid,
+      hasLimits: Boolean(selectedLink?.limits && selectedLink.limits.length > 0),
     });
-  }, [selectedTms, primaryRenderer, activeMapCrs, activeArcgisWkid]);
+  }, [selectedTms, primaryRenderer, activeMapCrs, activeArcgisWkid, selectedLink]);
 
   const selectLayerOption = (caps: WmtsCapabilities, layerId: string) => {
     setSelectedLayerId(layerId);
@@ -145,31 +181,41 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
     setSelectedStyleId(defaultStyleForLayer(layer.styles));
     setSelectedFormat(defaultFormatForLayer(layer.formats));
     setSelectedDimensions(defaultDimensionsForLayer(layer.dimensions));
-    const availableTms = layer.tileMatrixSetLinks
-      .map((link) => caps.tileMatrixSets[link.tileMatrixSet])
-      .filter((tms): tms is NonNullable<typeof tms> => Boolean(tms));
+    const availableLinks = layer.tileMatrixSetLinks
+      .map((link) => ({ link, tms: caps.tileMatrixSets[link.tileMatrixSet] }))
+      .filter(
+        (
+          entry,
+        ): entry is {
+          link: (typeof layer.tileMatrixSetLinks)[number];
+          tms: NonNullable<(typeof caps.tileMatrixSets)[string]>;
+        } => Boolean(entry.tms),
+      );
     // Prefer a TileMatrixSet compatible with the active engine & map CRS.
-    const bestTms =
-      availableTms.find(
-        (tms) =>
+    const best =
+      availableLinks.find(
+        ({ link, tms }) =>
           evaluateWmtsEngineCompatibility(tms, {
             engine: primaryRenderer,
             mapCrs: activeMapCrs,
             arcgisWkid: activeArcgisWkid,
+            hasLimits: Boolean(link.limits && link.limits.length > 0),
           }).status === "supported",
-      ) ?? availableTms[0];
-    setSelectedTmsId(bestTms?.identifier ?? "");
+      ) ?? availableLinks[0];
+    setSelectedTmsId(best?.tms.identifier ?? "");
     if (!source.layerName.trim() || source.layerName === t("addData.wmts.defaultName")) {
       source.setLayerName(layer.title || layer.identifier);
     }
   };
 
-  useEffect(() => {
-    if (!resolvedConfig) return;
-    const direct = standardWebMercatorTileUrl(resolvedConfig);
-    setWmtsUrl(direct ?? resolvedConfig.tileUrlTemplate);
-    setWmtsTileSize(String(resolvedConfig.tileWidth || 256));
-  }, [resolvedConfig]);
+  const clearDiscoveredState = () => {
+    setCapabilities(null);
+    setRetrievedCapabilitiesUrl(null);
+    setSelectedLayerId("");
+    setSelectedTmsId("");
+    setRetrieveError(null);
+    setCrsSwitchError(null);
+  };
 
   const handleRetrieveCapabilities = async () => {
     const endpoint = capabilitiesUrl.trim();
@@ -184,26 +230,29 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
     const isStale = () => token !== retrieveTokenRef.current || controller.signal.aborted;
     setIsRetrieving(true);
     setRetrieveError(null);
+    setCrsSwitchError(null);
     try {
       const parsed = await fetchWmtsCapabilities(endpoint, { signal: controller.signal });
       if (isStale()) return;
       if (parsed.layers.length === 0) {
-        setCapabilities(null);
+        clearDiscoveredState();
         setRetrieveError(t("addData.wmts.noLayersFound"));
         return;
       }
       setCapabilities(parsed);
+      setRetrievedCapabilitiesUrl(endpoint);
       selectLayerOption(parsed, parsed.layers[0].identifier);
     } catch (error) {
       if (isStale()) return;
-      setCapabilities(null);
+      clearDiscoveredState();
       setRetrieveError(serviceRequestErrorMessage(error, t, t("addData.wmts.retrieveError")));
     } finally {
       if (token === retrieveTokenRef.current) setIsRetrieving(false);
     }
   };
 
-  const handleSwitchMapCrs = (crsCode: string) => {
+  const handleSwitchMapCrs = async (crsCode: string) => {
+    setCrsSwitchError(null);
     if (compatibility?.reason === "switch-arcgis-crs") {
       const match = /^EPSG:(\d+)$/i.exec(crsCode);
       const wkid = match ? Number.parseInt(match[1], 10) : undefined;
@@ -218,6 +267,13 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
       return;
     }
     const targetCrs = crsCode === "EPSG:3857" ? null : crsCode;
+    if (targetCrs !== null) {
+      const resolved = await resolveMapCrs(targetCrs);
+      if (!resolved) {
+        setCrsSwitchError(t("addData.wmts.unknownCrsWarning"));
+        return;
+      }
+    }
     const patch = mapCrsPreferencePatch(targetCrs);
     setPreferences({
       ...preferences,
@@ -226,42 +282,41 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
   };
 
   const getFields = (): ServiceFields => ({
-    url: wmtsUrl,
-    tileSize: wmtsTileSize,
+    url: displayedWmtsUrl,
+    tileSize: displayedTileSize,
     ...(capabilitiesUrl.trim() ? { capabilitiesUrl: capabilitiesUrl.trim() } : {}),
   });
 
   const applyFields = (fields: ServiceFields) => {
+    cancelInFlightRetrieval();
+    clearDiscoveredState();
     const cap = serviceFieldString(fields, "capabilitiesUrl");
     const tpl = serviceFieldString(fields, "url");
     setCapabilitiesUrl(cap);
-    if (cap) {
-      setCapabilities(null);
-      setSelectedLayerId("");
-      setSelectedTmsId("");
-      setRetrieveError(null);
-    }
-    setWmtsUrl(tpl);
+    setManualWmtsUrl(tpl);
     setWmtsTileSize(serviceFieldString(fields, "tileSize", "256"));
   };
 
   const handleSubmit = source.runSubmit(() => {
     const name = source.layerName.trim() || selectedLayer?.title || t("addData.wmts.defaultName");
-    if (resolvedConfig) {
+    if (capabilities) {
+      if (!resolvedConfig) {
+        throw new Error(resolvedConfigError ?? t("addData.wmts.retrieveError"));
+      }
       source.addAndClose(
         buildWmtsLayer({
           name,
-          url: wmtsUrl,
-          tileSize: wmtsTileSize,
+          url: displayedWmtsUrl,
+          tileSize: displayedTileSize,
           wmts: resolvedConfig,
         }),
       );
       return;
     }
-    if (!wmtsUrl.trim()) {
+    if (!manualWmtsUrl.trim()) {
       throw new Error(t("addData.wmts.errorUrl"));
     }
-    source.addAndClose(buildWmtsLayer({ name, url: wmtsUrl, tileSize: wmtsTileSize }));
+    source.addAndClose(buildWmtsLayer({ name, url: manualWmtsUrl, tileSize: wmtsTileSize }));
   });
 
   return (
@@ -294,8 +349,9 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
               placeholder={t("addData.wmts.capabilitiesPlaceholder")}
               value={capabilitiesUrl}
               onChange={(event) => {
+                cancelInFlightRetrieval();
                 setCapabilitiesUrl(event.target.value);
-                setRetrieveError(null);
+                clearDiscoveredState();
               }}
             />
             <Button
@@ -485,13 +541,17 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
                       size="sm"
                       variant="outline"
                       className="h-7 px-2 text-xs"
-                      onClick={() => handleSwitchMapCrs(compatibility.requiredCrs!)}
+                      onClick={() => void handleSwitchMapCrs(compatibility.requiredCrs!)}
                     >
                       {t("addData.wmts.switchMapCrsButton", { crs: compatibility.requiredCrs })}
                     </Button>
                   ) : null}
+                  {crsSwitchError ? <p className="text-destructive">{crsSwitchError}</p> : null}
                 </div>
               </div>
+            ) : null}
+            {resolvedConfigError ? (
+              <p className="text-xs text-destructive">{resolvedConfigError}</p>
             ) : null}
           </div>
         ) : null}
@@ -502,10 +562,11 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
             <Input
               id="wmts-url"
               placeholder={t("addData.wmts.urlPlaceholder")}
-              value={wmtsUrl}
+              value={displayedWmtsUrl}
               onChange={(event) => {
-                setWmtsUrl(event.target.value);
-                if (capabilities) setCapabilities(null);
+                cancelInFlightRetrieval();
+                clearDiscoveredState();
+                setManualWmtsUrl(event.target.value);
               }}
             />
           </div>
@@ -514,8 +575,11 @@ export function WmtsSource({ initialUrl = "" }: { initialUrl?: string }) {
             <Input
               id="wmts-tile-size"
               inputMode="numeric"
-              value={wmtsTileSize}
-              onChange={(event) => setWmtsTileSize(event.target.value)}
+              readOnly={Boolean(resolvedConfig)}
+              value={displayedTileSize}
+              onChange={(event) => {
+                if (!resolvedConfig) setWmtsTileSize(event.target.value);
+              }}
             />
           </div>
         </div>

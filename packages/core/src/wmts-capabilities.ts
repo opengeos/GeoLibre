@@ -223,8 +223,8 @@ function isGeographicCrs(rawCrs: string, epsgCode: string | null): boolean {
 }
 
 function isLatLonAxisOrder(rawCrs: string, epsgCode: string | null): boolean {
-  if (epsgCode !== "EPSG:4326") return false;
-  // OGC CRS84 is always lon/lat; EPSG:4326 URNs/URIs follow EPSG lat/lon order.
+  if (epsgCode !== "EPSG:4326" && epsgCode !== "EPSG:4258") return false;
+  // OGC CRS84 is always lon/lat; EPSG:4326 and EPSG:4258 follow EPSG lat/lon order.
   return !/crs:?84/i.test(rawCrs);
 }
 
@@ -329,21 +329,22 @@ function parseKvpGetTileUrl(root: Element): string | undefined {
   if (!ops) return undefined;
   for (const op of directChildrenByLocalName(ops, "Operation")) {
     if ((getAttrIgnoreNamespace(op, "name") ?? "").toLowerCase() !== "gettile") continue;
-    let fallbackHref: string | undefined;
+    let unconstrainedHref: string | undefined;
     for (const dcp of directChildrenByLocalName(op, "DCP")) {
       for (const http of directChildrenByLocalName(dcp, "HTTP")) {
         for (const get of directChildrenByLocalName(http, "Get")) {
           const href = getAttrIgnoreNamespace(get, "href")?.trim();
           if (!href) continue;
-          if (!fallbackHref) fallbackHref = href;
-          const constraints = directChildrenByLocalName(get, "Constraint");
-          if (constraints.length === 0) return href;
-          const allowsKvp = constraints.some((constraint) => {
-            if (
-              (getAttrIgnoreNamespace(constraint, "name") ?? "").toLowerCase() !== "getencoding"
-            ) {
-              return false;
-            }
+          const encodingConstraints = directChildrenByLocalName(get, "Constraint").filter(
+            (constraint) =>
+              (getAttrIgnoreNamespace(constraint, "name") ?? "").toLowerCase() === "getencoding",
+          );
+          if (encodingConstraints.length === 0) {
+            // No GetEncoding restriction: eligible as KVP fallback if no explicit KVP binding exists.
+            unconstrainedHref ??= href;
+            continue;
+          }
+          const allowsKvp = encodingConstraints.some((constraint) => {
             const allowed = directChildrenByLocalName(constraint, "AllowedValues")[0];
             if (!allowed) return false;
             return directChildrenByLocalName(allowed, "Value").some(
@@ -351,10 +352,11 @@ function parseKvpGetTileUrl(root: Element): string | undefined {
             );
           });
           if (allowsKvp) return href;
+          // Explicitly restricted (e.g. REST-only): never treat as a KVP endpoint.
         }
       }
     }
-    if (fallbackHref) return fallbackHref;
+    if (unconstrainedHref) return unconstrainedHref;
   }
   return undefined;
 }
@@ -572,17 +574,21 @@ export function parseWmtsCapabilities(xmlText: string): WmtsCapabilities {
 
 /**
  * Whether a TileMatrixSet matches the standard Web Mercator quadtree
- * (`EPSG:3857` / `GoogleMapsCompatible`) where matrix identifiers are `"0".."N"`
- * and MapLibre/Mapbox/Cesium can request `{z}/{x}/{y}` directly without
- * re-tiling.
+ * (`EPSG:3857` / `GoogleMapsCompatible`) with contiguous canonical zoom levels
+ * (`0..N`), standard dimensions (`2^z x 2^z`), and `256x256` tiles so
+ * MapLibre/Mapbox/Cesium can request `{z}/{x}/{y}` directly without re-tiling.
  */
 export function isStandardWebMercatorTms(tms: WmtsTileMatrixSet): boolean {
   if (tms.epsgCode !== "EPSG:3857" || tms.tileMatrices.length === 0) return false;
+  const zooms: number[] = [];
   for (const matrix of tms.tileMatrices) {
     if (matrix.tileWidth !== 256 || matrix.tileHeight !== 256) return false;
-    if (!/^\d+$/.test(matrix.identifier)) return false;
+    if (!/^(0|[1-9]\d*)$/.test(matrix.identifier)) return false;
     const z = Number.parseInt(matrix.identifier, 10);
-    const expectedRes = WEB_MERCATOR_ZOOM0_RES / 2 ** z;
+    if (z < 0 || z > 30) return false;
+    const expectedDim = 2 ** z;
+    if (matrix.matrixWidth !== expectedDim || matrix.matrixHeight !== expectedDim) return false;
+    const expectedRes = WEB_MERCATOR_ZOOM0_RES / expectedDim;
     if (Math.abs(matrix.resolution - expectedRes) / expectedRes > 0.01) return false;
     if (
       Math.abs(matrix.topLeftCorner[0] + WEB_MERCATOR_HALF_EXTENT) > 50 ||
@@ -590,8 +596,113 @@ export function isStandardWebMercatorTms(tms: WmtsTileMatrixSet): boolean {
     ) {
       return false;
     }
+    zooms.push(z);
+  }
+  zooms.sort((a, b) => a - b);
+  for (let i = 1; i < zooms.length; i++) {
+    if (zooms[i] !== zooms[i - 1] + 1) return false;
   }
   return true;
+}
+
+/**
+ * Whether all TileMatrices in `tms` share a single origin and tile size, as
+ * required by ArcGIS `BaseTileLayer` `tileInfo`.
+ */
+export function isUniformOriginWmtsTms(tms: WmtsTileMatrixSet): boolean {
+  if (tms.tileMatrices.length === 0) return false;
+  const first = tms.tileMatrices[0];
+  const tol = isGeographicCrs(tms.supportedCrs, tms.epsgCode) ? 1e-4 : 1.0;
+  for (const matrix of tms.tileMatrices) {
+    if (matrix.tileWidth !== first.tileWidth || matrix.tileHeight !== first.tileHeight) {
+      return false;
+    }
+    if (
+      Math.abs(matrix.topLeftCorner[0] - first.topLeftCorner[0]) > tol ||
+      Math.abs(matrix.topLeftCorner[1] - first.topLeftCorner[1]) > tol
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Whether `tms` matches Cesium's built-in `WebMercatorTilingScheme` (level 0 =
+ * 1x1 global tile over `EPSG:3857`) or `GeographicTilingScheme` (level 0 = 2x1
+ * global tiles over `EPSG:4326` from `[-180, 90]`) so `WebMapTileServiceImageryProvider`
+ * places tiles at accurate coordinates.
+ */
+export function isStandardCesiumWmtsTms(tms: WmtsTileMatrixSet): boolean {
+  if (tms.tileMatrices.length === 0) return false;
+  const sorted = [...tms.tileMatrices].sort((a, b) => b.resolution - a.resolution);
+  const tileW = sorted[0].tileWidth;
+  const tileH = sorted[0].tileHeight;
+  if (!(tileW > 0 && tileH > 0)) return false;
+
+  if (tms.epsgCode === "EPSG:3857") {
+    const level0Res = (WEB_MERCATOR_HALF_EXTENT * 2) / tileW;
+    for (let level = 0; level < sorted.length; level++) {
+      const m = sorted[level];
+      if (m.tileWidth !== tileW || m.tileHeight !== tileH) return false;
+      const expectedDim = 2 ** level;
+      if (m.matrixWidth !== expectedDim || m.matrixHeight !== expectedDim) return false;
+      const expectedRes = level0Res / expectedDim;
+      if (Math.abs(m.resolution - expectedRes) / expectedRes > 0.02) return false;
+      if (
+        Math.abs(m.topLeftCorner[0] + WEB_MERCATOR_HALF_EXTENT) > 50 ||
+        Math.abs(m.topLeftCorner[1] - WEB_MERCATOR_HALF_EXTENT) > 50
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  if (tms.epsgCode === "EPSG:4326") {
+    const level0Res = 180 / tileH;
+    for (let level = 0; level < sorted.length; level++) {
+      const m = sorted[level];
+      if (m.tileWidth !== tileW || m.tileHeight !== tileH) return false;
+      const expectedCols = 2 * 2 ** level;
+      const expectedRows = 2 ** level;
+      if (m.matrixWidth !== expectedCols || m.matrixHeight !== expectedRows) return false;
+      const expectedRes = level0Res / 2 ** level;
+      if (Math.abs(m.resolution - expectedRes) / expectedRes > 0.02) return false;
+      if (Math.abs(m.topLeftCorner[0] + 180) > 0.01 || Math.abs(m.topLeftCorner[1] - 90) > 0.01) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  return false;
+}
+
+function resolveEndpointUrl(href: string, baseUrl?: string): URL {
+  if (baseUrl) {
+    try {
+      return new URL(href, baseUrl);
+    } catch {
+      // Fall through to standalone URL parsing.
+    }
+  }
+  return new URL(href);
+}
+
+function looksLikeStaticCapabilitiesDoc(url: URL): boolean {
+  const pathLower = url.pathname.toLowerCase();
+  return pathLower.endsWith(".xml") || pathLower.includes("wmtscapabilities");
+}
+
+function sanitizeKvpBaseUrl(url: URL): string {
+  const clean = new URL(url.toString());
+  for (const key of [...clean.searchParams.keys()]) {
+    if (WMTS_KVP_OPERATION_PARAMS.has(key.toLowerCase())) {
+      clean.searchParams.delete(key);
+    }
+  }
+  return clean.toString();
 }
 
 function replacePlaceholderIgnoreCase(template: string, key: string, value: string): string {
@@ -641,10 +752,13 @@ export function buildWmtsLayerConfig(
     }
   }
 
-  const matchingRest = !selection.preferKvp
-    ? (layer.resourceUrls.find((r) => r.format.toLowerCase() === preferredFormat.toLowerCase()) ??
-      layer.resourceUrls[0])
+  const exactRest = !selection.preferKvp
+    ? layer.resourceUrls.find((r) => r.format.toLowerCase() === preferredFormat.toLowerCase())
     : undefined;
+  // Only fall back to the first REST template when the user did not explicitly request
+  // a different format (or when no KVP endpoint exists and the layer only lists that format).
+  const matchingRest =
+    exactRest ?? (!selection.preferKvp && !selection.format ? layer.resourceUrls[0] : undefined);
 
   let requestEncoding: "RESTful" | "KVP";
   let tileUrlTemplate: string;
@@ -653,6 +767,16 @@ export function buildWmtsLayerConfig(
   if (matchingRest) {
     requestEncoding = "RESTful";
     let tpl = matchingRest.template;
+    if (selection.capabilitiesUrl && !/^https?:\/\//i.test(tpl)) {
+      try {
+        tpl = new URL(tpl, selection.capabilitiesUrl)
+          .toString()
+          .replace(/%7B/gi, "{")
+          .replace(/%7D/gi, "}");
+      } catch {
+        // Keep template as advertised if resolution fails.
+      }
+    }
     tpl = replacePlaceholderIgnoreCase(tpl, "Style", encodeURIComponent(style));
     tpl = replacePlaceholderIgnoreCase(tpl, "TileMatrixSet", encodeURIComponent(tms.identifier));
     tpl = replacePlaceholderIgnoreCase(tpl, "Format", encodeURIComponent(preferredFormat));
@@ -662,17 +786,31 @@ export function buildWmtsLayerConfig(
     tileUrlTemplate = tpl;
   } else {
     requestEncoding = "KVP";
-    const base = capabilities.kvpGetTileUrl ?? selection.capabilitiesUrl ?? "";
-    if (!base) {
-      throw new Error("WMTS service does not advertise a RESTful template or KVP GetTile URL.");
+    let rawBase = capabilities.kvpGetTileUrl;
+    if (!rawBase && selection.capabilitiesUrl) {
+      try {
+        const capUrl = new URL(selection.capabilitiesUrl);
+        if (!looksLikeStaticCapabilitiesDoc(capUrl)) {
+          rawBase = selection.capabilitiesUrl;
+        }
+      } catch {
+        // Invalid URL handled below.
+      }
     }
-    kvpBaseUrl = base;
-    const parsed = new URL(base);
+    if (!rawBase) {
+      throw new Error(
+        selection.format && layer.resourceUrls.length > 0
+          ? `WMTS layer "${layer.identifier}" does not advertise a tile endpoint supporting "${preferredFormat}".`
+          : "WMTS service does not advertise a RESTful template or KVP GetTile URL.",
+      );
+    }
+    const parsed = resolveEndpointUrl(rawBase, selection.capabilitiesUrl);
     for (const key of [...parsed.searchParams.keys()]) {
       if (WMTS_KVP_OPERATION_PARAMS.has(key.toLowerCase())) {
         parsed.searchParams.delete(key);
       }
     }
+    kvpBaseUrl = sanitizeKvpBaseUrl(parsed);
     parsed.searchParams.set("SERVICE", "WMTS");
     parsed.searchParams.set("REQUEST", "GetTile");
     parsed.searchParams.set("VERSION", capabilities.version || "1.0.0");
@@ -896,7 +1034,7 @@ export function wmtsTilesCoveringBbox(
  */
 export function evaluateWmtsEngineCompatibility(
   tms: WmtsTileMatrixSet,
-  context: WmtsEngineContext,
+  context: WmtsEngineContext & { hasLimits?: boolean },
 ): WmtsCompatibilityResult {
   const epsg = tms.epsgCode;
   if (!epsg) {
@@ -917,6 +1055,13 @@ export function evaluateWmtsEngineCompatibility(
   }
 
   if (context.engine === "arcgis") {
+    if (!isUniformOriginWmtsTms(tms)) {
+      return {
+        status: "unsupported",
+        epsgCode: epsg,
+        reason: "mapbox-custom-tms-unsupported",
+      };
+    }
     const activeCode = context.arcgisWkid ? `EPSG:${context.arcgisWkid}` : "EPSG:3857";
     if (epsg === activeCode) {
       return { status: "supported", epsgCode: epsg, reason: "compatible" };
@@ -930,7 +1075,7 @@ export function evaluateWmtsEngineCompatibility(
   }
 
   if (context.engine === "cesium") {
-    if (epsg === "EPSG:3857" || epsg === "EPSG:4326") {
+    if (isStandardCesiumWmtsTms(tms)) {
       return { status: "supported", epsgCode: epsg, reason: "compatible" };
     }
     return {
@@ -940,8 +1085,8 @@ export function evaluateWmtsEngineCompatibility(
     };
   }
 
-  // Mapbox only supports standard Web Mercator tile grids.
-  if (isStandardWebMercatorTms(tms)) {
+  // Mapbox only supports standard Web Mercator tile grids without custom TileMatrixLimits.
+  if (isStandardWebMercatorTms(tms) && !context.hasLimits) {
     return { status: "supported", epsgCode: epsg, reason: "compatible" };
   }
   return {
@@ -951,15 +1096,58 @@ export function evaluateWmtsEngineCompatibility(
   };
 }
 
+function isValidTileMatrix(value: unknown): value is WmtsTileMatrix {
+  if (!value || typeof value !== "object") return false;
+  const m = value as Record<string, unknown>;
+  return (
+    typeof m.identifier === "string" &&
+    m.identifier.length > 0 &&
+    typeof m.scaleDenominator === "number" &&
+    Number.isFinite(m.scaleDenominator) &&
+    m.scaleDenominator > 0 &&
+    typeof m.resolution === "number" &&
+    Number.isFinite(m.resolution) &&
+    m.resolution > 0 &&
+    Array.isArray(m.topLeftCorner) &&
+    m.topLeftCorner.length === 2 &&
+    typeof m.topLeftCorner[0] === "number" &&
+    Number.isFinite(m.topLeftCorner[0]) &&
+    typeof m.topLeftCorner[1] === "number" &&
+    Number.isFinite(m.topLeftCorner[1]) &&
+    typeof m.tileWidth === "number" &&
+    Number.isFinite(m.tileWidth) &&
+    m.tileWidth > 0 &&
+    typeof m.tileHeight === "number" &&
+    Number.isFinite(m.tileHeight) &&
+    m.tileHeight > 0 &&
+    typeof m.matrixWidth === "number" &&
+    Number.isFinite(m.matrixWidth) &&
+    m.matrixWidth > 0 &&
+    typeof m.matrixHeight === "number" &&
+    Number.isFinite(m.matrixHeight) &&
+    m.matrixHeight > 0
+  );
+}
+
 /** Runtime type guard for persisted `layer.source.wmts` configurations. */
 export function isWmtsLayerConfig(value: unknown): value is WmtsLayerConfig {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Record<string, unknown>;
-  return (
-    typeof candidate.layer === "string" &&
-    typeof candidate.tileMatrixSetId === "string" &&
-    typeof candidate.tileUrlTemplate === "string" &&
-    Array.isArray(candidate.tileMatrices) &&
-    candidate.tileMatrices.length > 0
-  );
+  if (
+    typeof candidate.layer !== "string" ||
+    typeof candidate.tileMatrixSetId !== "string" ||
+    typeof candidate.tileUrlTemplate !== "string" ||
+    (candidate.epsgCode !== null && typeof candidate.epsgCode !== "string") ||
+    typeof candidate.tileWidth !== "number" ||
+    !Number.isFinite(candidate.tileWidth) ||
+    candidate.tileWidth <= 0 ||
+    typeof candidate.tileHeight !== "number" ||
+    !Number.isFinite(candidate.tileHeight) ||
+    candidate.tileHeight <= 0 ||
+    !Array.isArray(candidate.tileMatrices) ||
+    candidate.tileMatrices.length === 0
+  ) {
+    return false;
+  }
+  return candidate.tileMatrices.every(isValidTileMatrix);
 }

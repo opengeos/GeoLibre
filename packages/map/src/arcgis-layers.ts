@@ -10,6 +10,7 @@ import {
   extrusionHeightValue,
   generatorCircleRadiusValue,
   isAdoptedVectorAwaitingFeatures,
+  isUniformOriginWmtsTms,
   isWmtsLayerConfig,
   geojsonHasZCoordinates,
   heatmapRampColors,
@@ -2319,7 +2320,16 @@ export function compileArcgisLayer(
   const proxied = proxyWmsTiles(layer.type, tiles);
   if (layer.type === "wms" && tiles.length && isWmsGetMap(tiles[0]) && proxied[0] === tiles[0])
     return { ...base, kind: "wms", ...wmsLayerFromTemplate(proxied[0]) };
-  if (layer.type === "wmts" && isWmtsLayerConfig(layer.source.wmts)) {
+  if (
+    layer.type === "wmts" &&
+    isWmtsLayerConfig(layer.source.wmts) &&
+    isUniformOriginWmtsTms({
+      identifier: layer.source.wmts.tileMatrixSetId,
+      supportedCrs: layer.source.wmts.crs,
+      epsgCode: layer.source.wmts.epsgCode,
+      tileMatrices: layer.source.wmts.tileMatrices,
+    })
+  ) {
     const copyright =
       typeof layer.source.attribution === "string" ? { copyright: layer.source.attribution } : {};
     return { ...base, kind: "wmts-matrix", wmts: layer.source.wmts, ...copyright };

@@ -226,12 +226,19 @@ export function buildWmtsLayer(params: WmtsLayerParams): GeoLibreLayer {
   const url = (directMercator ?? wmts?.tileUrlTemplate ?? params.url).trim();
   const attribution = attributionForTileUrl(url);
   const tileSize = wmts?.tileWidth || toTileSize(params.tileSize);
+  // For non-standard / custom-CRS WMTS configs (`directMercator === null`),
+  // `source.wmts` is the authoritative tile configuration: MapLibre routes it
+  // through `geolibre-wmts://` at sync time, ArcGIS uses `BaseTileLayer`, and
+  // Cesium uses `WebMapTileServiceImageryProvider`. Avoid storing an unexpanded
+  // `{TileMatrix}/{TileRow}/{TileCol}` URL in `source.tiles` where non-WMTS
+  // readers might attempt direct `{z}/{x}/{y}` requests.
+  const tiles = wmts ? (directMercator ? [directMercator] : []) : [url];
   return createBaseLayer(
     params.name,
     "wmts",
     {
       type: "raster",
-      tiles: [url],
+      tiles,
       tileSize,
       url: wmts?.capabilitiesUrl ?? url,
       ...(attribution ? { attribution } : {}),

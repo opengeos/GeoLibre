@@ -8,6 +8,7 @@ import {
   compileLayerFilters,
   czmlSource,
   isCzmlLayer,
+  isStandardCesiumWmtsTms,
   isWmtsLayerConfig,
   ruleBasedVisibilityFilter,
   type GeoLibreLayer,
@@ -365,13 +366,19 @@ export function imageBounds(layer: GeoLibreLayer): [number, number, number, numb
 
 /**
  * Returns the parsed {@link WmtsLayerConfig} if the layer carries one and its
- * TileMatrixSet CRS is supported by Cesium (`EPSG:3857` or `EPSG:4326`).
+ * TileMatrixSet geometry matches Cesium's built-in `WebMercatorTilingScheme`
+ * or `GeographicTilingScheme`.
  */
 export function cesiumSupportedWmtsConfig(layer: GeoLibreLayer): WmtsLayerConfig | undefined {
   if (layer.type !== "wmts" || !isWmtsLayerConfig(layer.source.wmts)) return undefined;
-  const epsg = layer.source.wmts.epsgCode?.toUpperCase();
-  if (epsg === "EPSG:3857" || epsg === "EPSG:4326") return layer.source.wmts;
-  return undefined;
+  const wmts = layer.source.wmts;
+  const tms = {
+    identifier: wmts.tileMatrixSetId,
+    supportedCrs: wmts.crs,
+    epsgCode: wmts.epsgCode,
+    tileMatrices: wmts.tileMatrices,
+  };
+  return isStandardCesiumWmtsTms(tms) ? wmts : undefined;
 }
 
 /**

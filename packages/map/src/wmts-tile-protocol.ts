@@ -98,16 +98,44 @@ export function parseWmtsProtocolUrl(
   return { key, z, x, y };
 }
 
+const WMTS_DEV_PROXY_PATH = "/__geolibre_wmts_proxy";
+
+function isViteDevOrigin(): boolean {
+  try {
+    const meta = import.meta as unknown as { env?: { DEV?: boolean } };
+    if (meta.env?.DEV) return true;
+  } catch {
+    // Non-Vite runtime (Node tests).
+  }
+  return false;
+}
+
+function proxiedDevWmtsUrl(url: string): string {
+  if (isViteDevOrigin() && /^https?:\/\//i.test(url)) {
+    return `${WMTS_DEV_PROXY_PATH}?url=${encodeURIComponent(url)}`;
+  }
+  return url;
+}
+
 async function defaultFetchTileBytes(
   url: string,
   signal: AbortSignal,
 ): Promise<ArrayBuffer | null> {
-  const response = await fetch(url, { signal });
+  const response = await fetch(proxiedDevWmtsUrl(url), { signal });
   if (response.status === 204 || response.status === 404) return null;
   if (!response.ok) {
     throw new Error(`WMTS tile request failed with HTTP ${response.status}`);
   }
   return response.arrayBuffer();
+}
+
+/**
+ * Fetch a single WMTS tile using the configured desktop transport (when
+ * installed), the Vite dev proxy (in dev server), or direct browser `fetch`.
+ * Shared by MapLibre's `geolibre-wmts://` protocol and the ArcGIS WMTS adapter.
+ */
+export function fetchWmtsTileBytes(url: string, signal: AbortSignal): Promise<ArrayBuffer | null> {
+  return (customTileFetcher ?? defaultFetchTileBytes)(url, signal);
 }
 
 async function decodeTileImage(bytes: ArrayBuffer): Promise<ImageBitmap | null> {
@@ -208,7 +236,7 @@ export async function wmtsProtocolHandler(
     }
   }
 
-  const fetched = await Promise.all(
+  const settled = await Promise.allSettled(
     plan.tiles.map(async (tile) => {
       try {
         const bytes = await fetchTile(tile.url, abortController.signal);
@@ -222,10 +250,21 @@ export async function wmtsProtocolHandler(
     }),
   );
 
-  const valid = fetched.filter(
-    (item): item is { bbox: [number, number, number, number]; bitmap: ImageBitmap } =>
-      item !== null,
-  );
+  const valid: Array<{ bbox: [number, number, number, number]; bitmap: ImageBitmap }> = [];
+  let abortedError: unknown = null;
+  for (const outcome of settled) {
+    if (outcome.status === "fulfilled") {
+      if (outcome.value) valid.push(outcome.value);
+    } else if (abortedError === null) {
+      abortedError = outcome.reason;
+    }
+  }
+
+  if (abortedError !== null || abortController.signal.aborted) {
+    for (const item of valid) item.bitmap.close?.();
+    throw abortedError ?? abortController.signal.reason;
+  }
+
   if (valid.length === 0) return { data: new ArrayBuffer(0) };
 
   try {
@@ -267,9 +306,12 @@ export function wmtsRenderableTilesForMap(
     return [];
   }
 
-  // Standard Web Mercator TileMatrixSet on a Web Mercator map: use direct {z}/{x}/{y}
-  // tiles without protocol compositing overhead.
-  if (!activeCrs) {
+  // Standard Web Mercator TileMatrixSet on a Web Mercator map without a custom
+  // desktop or dev-proxy tile transport: use direct {z}/{x}/{y} tiles without
+  // protocol overhead. When a custom fetcher (Tauri native HTTP) or Vite dev
+  // proxy is active, keep aligned tiles on `geolibre-wmts://` (its 1-to-1 fast
+  // path returns raw bytes without canvas compositing) so CORS-less services render.
+  if (!activeCrs && !customTileFetcher && !isViteDevOrigin()) {
     const directUrl = standardWebMercatorTileUrl(config);
     if (directUrl) return [directUrl];
   }

@@ -157,12 +157,11 @@ export function wmsImageryProvider(
   });
 }
 
-/** A capabilities-driven WMTS layer (see {@link wmtsCapabilities}). */
 /**
  * Build a Cesium `WebMapTileServiceImageryProvider` directly from a parsed
- * {@link WmtsLayerConfig} (supports EPSG:3857 and EPSG:4326 TileMatrixSets,
- * both RESTful templates and KVP GetTile endpoints, with advertised
- * `tileMatrixLabels`).
+ * {@link WmtsLayerConfig} (supports standard EPSG:3857 and EPSG:4326
+ * TileMatrixSets, both RESTful templates and KVP GetTile URLs, with advertised
+ * `tileMatrixLabels`, dimensions, and `TileMatrixLimits` enforcement).
  */
 export function wmtsConfigImageryProvider(
   Cesium: CesiumNs,
@@ -170,18 +169,18 @@ export function wmtsConfigImageryProvider(
   config: WmtsLayerConfig,
   makeResource: ImageryResourceFactory,
 ): ImageryProvider {
-  const url =
-    config.requestEncoding === "KVP" && config.kvpBaseUrl
-      ? config.kvpBaseUrl
-      : config.tileUrlTemplate;
-  const resource = makeResource(url);
+  // `config.tileUrlTemplate` always carries `{TileMatrix}`, `{TileRow}`, and
+  // `{TileCol}` placeholders (and sanitized query params + selected dimensions
+  // for KVP), so Cesium's template substitution works uniformly for both
+  // RESTful and KVP services.
+  const resource = makeResource(config.tileUrlTemplate);
   const tilingScheme =
     config.epsgCode === "EPSG:4326"
       ? new Cesium.GeographicTilingScheme()
       : new Cesium.WebMercatorTilingScheme();
   const sorted = [...config.tileMatrices].sort((a, b) => b.resolution - a.resolution);
   const tileMatrixLabels = sorted.map((m) => m.identifier);
-  return new Cesium.WebMapTileServiceImageryProvider({
+  const provider = new Cesium.WebMapTileServiceImageryProvider({
     url: resource,
     layer: config.layer,
     style: config.style,
@@ -193,10 +192,39 @@ export function wmtsConfigImageryProvider(
     maximumLevel: Math.max(0, tileMatrixLabels.length - 1),
     tilingScheme,
     tileMatrixLabels,
+    ...(config.dimensions && Object.keys(config.dimensions).length > 0
+      ? { dimensions: config.dimensions }
+      : {}),
     credit: layerCredit(layer),
   });
+
+  if (config.limits && config.limits.length > 0) {
+    const limitsByMatrix = new Map(config.limits.map((limit) => [limit.tileMatrix, limit]));
+    const originalRequestImage = provider.requestImage.bind(provider);
+    provider.requestImage = (x: number, y: number, level: number, request?: unknown) => {
+      const matrix = sorted[level];
+      if (!matrix) return undefined;
+      if (x < 0 || y < 0 || x >= matrix.matrixWidth || y >= matrix.matrixHeight) {
+        return undefined;
+      }
+      const limit = limitsByMatrix.get(matrix.identifier);
+      if (
+        limit &&
+        (y < limit.minTileRow ||
+          y > limit.maxTileRow ||
+          x < limit.minTileCol ||
+          x > limit.maxTileCol)
+      ) {
+        return undefined;
+      }
+      return originalRequestImage(x, y, level, request as never);
+    };
+  }
+
+  return provider;
 }
 
+/** A capabilities-driven WMTS layer (see {@link wmtsCapabilities}). */
 export function wmtsImageryProvider(
   Cesium: CesiumNs,
   layer: GeoLibreLayer,

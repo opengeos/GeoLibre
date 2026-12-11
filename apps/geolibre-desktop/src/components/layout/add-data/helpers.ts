@@ -1003,6 +1003,8 @@ export async function fetchWfsFeatureTypes(
   return parseWfsCapabilitiesFeatureTypes(text);
 }
 
+const MAX_WMTS_CAPABILITIES_BYTES = 16 * 1024 * 1024;
+
 /**
  * Fetches and parses a WMTS 1.0.0 GetCapabilities document, returning its
  * advertised layers, styles, formats, dimensions, endpoints, and
@@ -1018,8 +1020,14 @@ export async function fetchWmtsCapabilities(
     requestUrl,
     WMTS_PROXY_PATH,
     options.signal,
+    MAX_WMTS_CAPABILITIES_BYTES,
   );
-  if (!ok && !/^\s*</.test(text)) {
+  if (!ok) {
+    // Surface OGC ExceptionReport messages when present, but always reject
+    // non-2xx responses even if the body happens to contain capabilities XML.
+    if (/^\s*</.test(text) && /ExceptionReport|ServiceException/i.test(text)) {
+      parseWmtsCapabilities(text);
+    }
     throw new Error(`Request failed with status ${status}`);
   }
   return parseWmtsCapabilities(text);

@@ -11,6 +11,7 @@
 
 import { formatWmtsTileUrl, type WmtsLayerConfig, type WmtsTileMatrix } from "@geolibre/core";
 import type { ArcgisRasterLayer, ArcgisSdk } from "./arcgis-sdk";
+import { fetchWmtsTileBytes } from "./wmts-tile-protocol";
 
 function epsgWkid(epsgCode: string | null): number {
   if (!epsgCode) return 3857;
@@ -39,10 +40,18 @@ export function isWmtsTileInBounds(
   );
 }
 
-/** Build the ArcGIS `tileInfo` descriptor from a {@link WmtsLayerConfig}. */
+/** Build the ArcGIS `tileInfo`, `spatialReference`, and `fullExtent` from a {@link WmtsLayerConfig}. */
 export function buildArcgisWmtsTileInfo(config: WmtsLayerConfig): {
   wkid: number;
   sortedMatrices: WmtsTileMatrix[];
+  spatialReference: { wkid: number };
+  fullExtent: {
+    xmin: number;
+    ymin: number;
+    xmax: number;
+    ymax: number;
+    spatialReference: { wkid: number };
+  };
   tileInfo: Record<string, unknown>;
 } {
   const wkid = epsgWkid(config.epsgCode);
@@ -50,17 +59,33 @@ export function buildArcgisWmtsTileInfo(config: WmtsLayerConfig): {
   const sortedMatrices = [...config.tileMatrices].sort((a, b) => b.resolution - a.resolution);
   const first = sortedMatrices[0];
   const spatialReference = { wkid };
+  const originX = first?.topLeftCorner[0] ?? -20_037_508.342789244;
+  const originY = first?.topLeftCorner[1] ?? 20_037_508.342789244;
+  const tileW = config.tileWidth || first?.tileWidth || 256;
+  const tileH = config.tileHeight || first?.tileHeight || 256;
+  const extentWidth = first
+    ? first.matrixWidth * first.tileWidth * first.resolution
+    : 40_075_016.68557849;
+  const extentHeight = first
+    ? first.matrixHeight * first.tileHeight * first.resolution
+    : 40_075_016.68557849;
+  const fullExtent = {
+    xmin: originX,
+    ymin: originY - extentHeight,
+    xmax: originX + extentWidth,
+    ymax: originY,
+    spatialReference,
+  };
   return {
     wkid,
     sortedMatrices,
+    spatialReference,
+    fullExtent,
     tileInfo: {
-      size: [
-        config.tileWidth || first?.tileWidth || 256,
-        config.tileHeight || first?.tileHeight || 256,
-      ],
+      size: [tileW, tileH],
       origin: {
-        x: first?.topLeftCorner[0] ?? -20_037_508.342789244,
-        y: first?.topLeftCorner[1] ?? 20_037_508.342789244,
+        x: originX,
+        y: originY,
         spatialReference,
       },
       spatialReference,
@@ -88,10 +113,10 @@ export function createArcgisWmtsMatrixLayer(
   sdk: ArcgisSdk,
   config: WmtsLayerConfig,
   properties: Record<string, unknown>,
-  fetchImpl: (url: string, init: RequestInit) => Promise<Response> = (url, init) =>
-    fetch(url, init),
+  fetchBytesOverride?: (url: string, signal: AbortSignal) => Promise<ArrayBuffer | null>,
 ): ArcgisRasterLayer {
-  const { sortedMatrices, tileInfo } = buildArcgisWmtsTileInfo(config);
+  const { sortedMatrices, spatialReference, fullExtent, tileInfo } =
+    buildArcgisWmtsTileInfo(config);
   const WmtsMatrixLayer = sdk.layers.BaseTileLayer.createSubclass({
     async fetchTile(
       this: ArcgisRasterLayer,
@@ -107,15 +132,12 @@ export function createArcgisWmtsMatrixLayer(
         return emptyTileCanvas(tileW, tileH);
       }
       const url = formatWmtsTileUrl(config, matrix.identifier, row, col);
-      const response = await fetchImpl(url, { signal: options?.signal });
-      if (response.status === 204 || response.status === 404) {
+      const signal = options?.signal ?? new AbortController().signal;
+      const bytes = await (fetchBytesOverride ?? fetchWmtsTileBytes)(url, signal);
+      if (!bytes || bytes.byteLength === 0) {
         return emptyTileCanvas(tileW, tileH);
       }
-      if (!response.ok) {
-        throw new Error(`WMTS tile request failed with HTTP ${response.status}`);
-      }
-      const blob = await response.blob();
-      const bitmap = await createImageBitmap(blob);
+      const bitmap = await createImageBitmap(new Blob([bytes]));
       try {
         const canvas = emptyTileCanvas(tileW, tileH);
         const ctx = canvas.getContext("2d");
@@ -129,6 +151,8 @@ export function createArcgisWmtsMatrixLayer(
 
   return new WmtsMatrixLayer({
     ...properties,
+    spatialReference,
+    fullExtent,
     tileInfo,
   });
 }
