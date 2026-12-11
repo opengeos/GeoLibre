@@ -24,25 +24,33 @@ function asElement(target: EventTarget | null): Element | null {
   return null;
 }
 
+function isTargetInsideRange(node: Node, range: Range): boolean {
+  const ancestor = range.commonAncestorContainer;
+  if (!ancestor) return false;
+  if (node === ancestor) return true;
+  // Target is inside the selected subtree (multi-node selection).
+  if (ancestor.contains(node)) return true;
+  // Single-text-node selection: commonAncestorContainer is the #text node while
+  // the MouseEvent target is its immediate parent element (e.g. <span> or <p>).
+  // Ancestors higher up (such as <aside> or <body>) are deliberately excluded so
+  // right-clicking blank space in a container never exposes the native Refresh menu.
+  if (ancestor.nodeType === 3 && ancestor.parentElement === node) return true;
+  return false;
+}
+
 function hasSelectionCoveringTarget(
   target: EventTarget | null,
-  selection: Selection | string | null | undefined,
+  selection: Selection | null | undefined,
 ): boolean {
-  if (!selection) return false;
-  if (typeof selection === "string") {
-    return selection.trim().length > 0;
-  }
+  if (!selection || selection.rangeCount === 0) return false;
   if (selection.toString().trim().length === 0) return false;
   const node = asNode(target);
-  if (!node || selection.rangeCount === 0) return false;
-  // Require the selection to intersect the clicked node so an unrelated
-  // selection in another panel cannot re-enable the native Refresh menu here.
-  if (typeof selection.containsNode === "function") {
-    return selection.containsNode(node, true);
-  }
+  if (!node) return false;
   for (let i = 0; i < selection.rangeCount; i++) {
     const range = selection.getRangeAt(i);
-    if (range.intersectsNode?.(node)) return true;
+    if (!range.collapsed && isTargetInsideRange(node, range)) {
+      return true;
+    }
   }
   return false;
 }
@@ -54,16 +62,16 @@ function hasSelectionCoveringTarget(
  * Native menus in desktop WebViews (such as Edge WebView2 on Windows) expose a
  * page-level "Refresh" / "Reload" command that reloads the entire application
  * and wipes an unsaved project. Keep the native menu only where users need
- * clipboard actions: editable text fields and right-clicks on actively
+ * clipboard actions: editable text fields and right-clicks directly on actively
  * selected text.
  *
  * @param target - The `event.target` of the `contextmenu` event.
- * @param selection - The active `Selection` (or selected text string), if any.
+ * @param selection - The active `Selection`, if any.
  * @returns `true` when the native menu should be suppressed via `preventDefault()`.
  */
 export function shouldSuppressNativeContextMenu(
   target: EventTarget | null,
-  selection?: Selection | string | null,
+  selection?: Selection | null,
 ): boolean {
   if (hasSelectionCoveringTarget(target, selection)) return false;
   const element = asElement(target);

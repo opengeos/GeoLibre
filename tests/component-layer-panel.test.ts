@@ -642,6 +642,14 @@ describe("LayerPanel", () => {
     });
     assert.equal(ctrlRightClick.defaultPrevented, true);
     assert.equal(useAppStore.getState().selectedLayerId, layerId);
+    assert.equal(
+      row("Rivers").querySelector("[data-layer-select]")?.getAttribute("aria-pressed"),
+      "true",
+    );
+    assert.equal(
+      row("Lakes").querySelector("[data-layer-select]")?.getAttribute("aria-pressed"),
+      "false",
+    );
 
     // Right-clicking a group header suppresses the native menu and opens its actions menu.
     const groupHeader = screen.getByTestId("layer-group-header");

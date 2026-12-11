@@ -10,11 +10,13 @@ import {
  * active project and discarding unsaved work (issue #3985).
  *
  * - Suppresses the WebView's native right-click menu (which includes "Refresh"
- *   / "Reload") outside text inputs and right-clicks on selected text, while
- *   letting custom app context menus run first.
+ *   / "Reload") outside text inputs and right-clicks on selected text in both
+ *   dev and packaged desktop builds so panel right-click behavior stays
+ *   consistent, while letting custom app context menus run first.
  * - Blocks `F5` and `Ctrl/Cmd+R` reload shortcuts in packaged desktop builds
- *   during the capture phase so inputs that call `stopPropagation()` (such as
- *   inline layer/group rename fields) cannot let a reload slip through.
+ *   only (keeping hot reload shortcuts available in `tauri:dev`) during the
+ *   capture phase so inputs that call `stopPropagation()` (such as inline
+ *   layer/group rename fields) cannot let a reload slip through.
  *
  * A no-op in the browser, where {@link useBeforeUnloadGuard} protects reloads.
  */

@@ -69,24 +69,39 @@ describe("shouldSuppressNativeContextMenu", () => {
     assert.equal(shouldSuppressNativeContextMenu(range), true);
   });
 
-  it("allows native context menus when the user has an active text selection", () => {
-    const div = document.createElement("div");
-    assert.equal(shouldSuppressNativeContextMenu(div, "selected text"), false);
-    assert.equal(shouldSuppressNativeContextMenu(div, "   "), true);
-  });
-
-  it("only exempts a Selection when it intersects the right-clicked target", () => {
+  it("only exempts a Selection when the right-clicked target is inside it, not on an ancestor container", () => {
+    const aside = document.createElement("aside");
     const selectedEl = document.createElement("span");
     selectedEl.textContent = "Copyable text";
     const otherPanel = document.createElement("div");
+    aside.appendChild(selectedEl);
+
+    const textNode = selectedEl.firstChild!;
+    const range = {
+      collapsed: false,
+      commonAncestorContainer: textNode,
+    } as unknown as Range;
     const mockSelection = {
       rangeCount: 1,
       toString: () => "Copyable text",
-      containsNode: (node: Node) => node === selectedEl || selectedEl.contains(node),
+      getRangeAt: () => range,
     } as unknown as Selection;
 
+    // Right-clicking directly on the selected text element allows native Copy.
     assert.equal(shouldSuppressNativeContextMenu(selectedEl, mockSelection), false);
+    assert.equal(shouldSuppressNativeContextMenu(textNode, mockSelection), false);
+    // Right-clicking an ancestor container (e.g. blank space in <aside>) or
+    // an unrelated panel still suppresses the native Refresh menu.
+    assert.equal(shouldSuppressNativeContextMenu(aside, mockSelection), true);
     assert.equal(shouldSuppressNativeContextMenu(otherPanel, mockSelection), true);
+
+    // Blank/whitespace selection suppresses everywhere.
+    const blankSelection = {
+      rangeCount: 1,
+      toString: () => "   ",
+      getRangeAt: () => range,
+    } as unknown as Selection;
+    assert.equal(shouldSuppressNativeContextMenu(selectedEl, blankSelection), true);
   });
 });
 
