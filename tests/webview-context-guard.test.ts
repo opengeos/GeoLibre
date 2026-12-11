@@ -74,6 +74,20 @@ describe("shouldSuppressNativeContextMenu", () => {
     assert.equal(shouldSuppressNativeContextMenu(div, "selected text"), false);
     assert.equal(shouldSuppressNativeContextMenu(div, "   "), true);
   });
+
+  it("only exempts a Selection when it intersects the right-clicked target", () => {
+    const selectedEl = document.createElement("span");
+    selectedEl.textContent = "Copyable text";
+    const otherPanel = document.createElement("div");
+    const mockSelection = {
+      rangeCount: 1,
+      toString: () => "Copyable text",
+      containsNode: (node: Node) => node === selectedEl || selectedEl.contains(node),
+    } as unknown as Selection;
+
+    assert.equal(shouldSuppressNativeContextMenu(selectedEl, mockSelection), false);
+    assert.equal(shouldSuppressNativeContextMenu(otherPanel, mockSelection), true);
+  });
 });
 
 describe("isBrowserReloadShortcut", () => {
@@ -150,6 +164,19 @@ describe("useDesktopWebviewGuard", () => {
         window.dispatchEvent(ctrlR);
       });
       assert.equal(ctrlR.defaultPrevented, true);
+
+      // Capture-phase guard must still block reloads even when a focused input
+      // calls stopPropagation() (like inline layer/group rename fields).
+      input.addEventListener("keydown", (event) => event.stopPropagation());
+      const inputReload = new KeyboardEvent("keydown", {
+        key: "F5",
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        input.dispatchEvent(inputReload);
+      });
+      assert.equal(inputReload.defaultPrevented, true);
 
       rendered.unmount();
     } finally {

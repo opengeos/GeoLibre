@@ -100,8 +100,7 @@ export function LayerGroupHeader({
       aria-level={depth + 1}
       onContextMenu={(e) => {
         if (e.defaultPrevented) return;
-        const selectionText = window.getSelection()?.toString() ?? "";
-        if (!shouldSuppressNativeContextMenu(e.target, selectionText)) return;
+        if (!shouldSuppressNativeContextMenu(e.target, window.getSelection())) return;
         e.preventDefault();
         if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
         setActionsMenuOpen(true);

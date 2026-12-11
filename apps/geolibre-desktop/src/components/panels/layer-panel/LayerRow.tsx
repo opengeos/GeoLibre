@@ -88,6 +88,8 @@ interface LayerRowProps {
   onPointerUp: (event: ReactPointerEvent<HTMLElement>) => void;
   onPointerCancel: () => void;
   onSelect: (event: ReactMouseEvent<HTMLDivElement>, layerId: string) => void;
+  /** Select only this layer (used by right-click so macOS Ctrl+click does not toggle multi-selection). */
+  onSelectOnly: (layerId: string) => void;
   /** Whether this row's name is open for inline rename. */
   editing: boolean;
   editingName: string;
@@ -130,6 +132,7 @@ export function LayerRow({
   onPointerUp,
   onPointerCancel,
   onSelect,
+  onSelectOnly,
   editing,
   editingName,
   setEditingName,
@@ -330,11 +333,10 @@ export function LayerRow({
       onClick={(e) => onSelect(e, layer.id)}
       onContextMenu={(e) => {
         if (e.defaultPrevented) return;
-        const selectionText = window.getSelection()?.toString() ?? "";
-        if (!shouldSuppressNativeContextMenu(e.target, selectionText)) return;
+        if (!shouldSuppressNativeContextMenu(e.target, window.getSelection())) return;
         e.preventDefault();
         if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
-        if (!selected) onSelect(e, layer.id);
+        if (!selected) onSelectOnly(layer.id);
         if (touchUi) setTouchActionsOpen(true);
         else setActionsMenuOpen(true);
       }}

@@ -586,8 +586,9 @@ export function LayerPanel({
       onKeyDown={handlePanelKeyDown}
       onContextMenu={(e) => {
         if (e.defaultPrevented) return;
-        const selectionText = window.getSelection()?.toString() ?? "";
-        if (shouldSuppressNativeContextMenu(e.target, selectionText)) {
+        // Intentional on both desktop and web: keeps Layers panel right-click
+        // behavior consistent and avoids exposing the browser's Reload menu.
+        if (shouldSuppressNativeContextMenu(e.target, window.getSelection())) {
           e.preventDefault();
         }
       }}
@@ -663,6 +664,7 @@ export function LayerPanel({
                     onPointerUp={drag.handlePointerUp}
                     onPointerCancel={drag.resetDragState}
                     onSelect={selection.handleLayerSelection}
+                    onSelectOnly={selection.selectOnlyLayer}
                     editing={rename.editingLayerId === layer.id}
                     editingName={rename.editingName}
                     setEditingName={rename.setEditingName}

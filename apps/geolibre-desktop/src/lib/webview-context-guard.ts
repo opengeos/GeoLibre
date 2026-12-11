@@ -10,14 +10,41 @@ const EDITABLE_INPUT_TYPES = new Set([
   "number",
 ]);
 
-function asElement(target: EventTarget | null): Element | null {
+function asNode(target: EventTarget | null): Node | null {
   if (!target || typeof target !== "object") return null;
-  if ("nodeType" in target) {
-    const node = target as Node;
-    if (node.nodeType === 1) return node as Element;
-    if (node.nodeType === 3) return node.parentElement;
-  }
+  if ("nodeType" in target) return target as Node;
   return null;
+}
+
+function asElement(target: EventTarget | null): Element | null {
+  const node = asNode(target);
+  if (!node) return null;
+  if (node.nodeType === 1) return node as Element;
+  if (node.nodeType === 3) return node.parentElement;
+  return null;
+}
+
+function hasSelectionCoveringTarget(
+  target: EventTarget | null,
+  selection: Selection | string | null | undefined,
+): boolean {
+  if (!selection) return false;
+  if (typeof selection === "string") {
+    return selection.trim().length > 0;
+  }
+  if (selection.toString().trim().length === 0) return false;
+  const node = asNode(target);
+  if (!node || selection.rangeCount === 0) return false;
+  // Require the selection to intersect the clicked node so an unrelated
+  // selection in another panel cannot re-enable the native Refresh menu here.
+  if (typeof selection.containsNode === "function") {
+    return selection.containsNode(node, true);
+  }
+  for (let i = 0; i < selection.rangeCount; i++) {
+    const range = selection.getRangeAt(i);
+    if (range.intersectsNode?.(node)) return true;
+  }
+  return false;
 }
 
 /**
@@ -27,17 +54,18 @@ function asElement(target: EventTarget | null): Element | null {
  * Native menus in desktop WebViews (such as Edge WebView2 on Windows) expose a
  * page-level "Refresh" / "Reload" command that reloads the entire application
  * and wipes an unsaved project. Keep the native menu only where users need
- * clipboard actions: editable text fields and active text selections.
+ * clipboard actions: editable text fields and right-clicks on actively
+ * selected text.
  *
  * @param target - The `event.target` of the `contextmenu` event.
- * @param selectionText - The currently selected text, if any.
+ * @param selection - The active `Selection` (or selected text string), if any.
  * @returns `true` when the native menu should be suppressed via `preventDefault()`.
  */
 export function shouldSuppressNativeContextMenu(
   target: EventTarget | null,
-  selectionText = "",
+  selection?: Selection | string | null,
 ): boolean {
-  if (selectionText.trim().length > 0) return false;
+  if (hasSelectionCoveringTarget(target, selection)) return false;
   const element = asElement(target);
   if (!element) return true;
 

@@ -622,6 +622,27 @@ describe("LayerPanel", () => {
     assert.equal(rowEvent.defaultPrevented, true);
     assert.ok(screen.getByRole("menu"));
 
+    // Right-clicking an unselected layer row with ctrlKey (macOS Ctrl+click)
+    // selects only that layer rather than toggling multi-selection.
+    let lakesId = "";
+    act(() => {
+      lakesId = useAppStore.getState().addGeoJsonLayer("Lakes", {
+        type: "FeatureCollection",
+        features: [],
+      });
+    });
+    assert.equal(useAppStore.getState().selectedLayerId, lakesId);
+    const ctrlRightClick = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+    });
+    act(() => {
+      row("Rivers").dispatchEvent(ctrlRightClick);
+    });
+    assert.equal(ctrlRightClick.defaultPrevented, true);
+    assert.equal(useAppStore.getState().selectedLayerId, layerId);
+
     // Right-clicking a group header suppresses the native menu and opens its actions menu.
     const groupHeader = screen.getByTestId("layer-group-header");
     const groupEvent = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
