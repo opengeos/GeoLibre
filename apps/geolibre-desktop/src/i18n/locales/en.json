@@ -5446,6 +5446,10 @@
       "savePromptTitle": "Save changes before closing?",
       "savePromptDescription": "The current project has unsaved changes. Save them before closing GeoLibre?"
     },
+    "openProject": {
+      "savePromptTitle": "Save current project?",
+      "savePromptDescription": "The current project has unsaved changes. Save them before opening another project?"
+    },
     "saveLayerEdits": {
       "title": "Save layer edits to source files",
       "description": "Select the layers to write back to their source files or services. You can also save external copies without modifying the originals.",
