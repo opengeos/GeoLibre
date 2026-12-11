@@ -83,6 +83,15 @@ export interface MapCrsPreset {
  */
 export const MAP_CRS_CHANGE_EVENT = "geolibre:map-crs-change";
 
+/**
+ * Window event fired when the display projection or engine-reported CRS may
+ * have changed (style load, globe/2D morph, engine mount) without entering or
+ * leaving a committed MapLibre custom CRS. Kept separate from
+ * {@link MAP_CRS_CHANGE_EVENT} so URL/plugin subscribers preserve pending CRS
+ * requests until a custom CRS actually resolves or is cleared.
+ */
+export const MAP_DISPLAY_CRS_EVENT = "geolibre:map-display-crs-change";
+
 /** Codes that are the default Web Mercator map rather than a custom CRS. */
 const WEB_MERCATOR_CODES: ReadonlySet<number> = new Set([3857, 900913, 102100, 102113]);
 

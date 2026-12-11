@@ -555,6 +555,11 @@
     "bearing": "Bearing",
     "pitch": "Pitch",
     "bbox": "BBox",
+    "mapCrs": "Map CRS",
+    "mapCrsAria": "Map CRS: {{crs}}. {{hint}}",
+    "mapCrsGlobe": "Globe",
+    "mapCrsWebMercator": "Web Mercator",
+    "mapCrsHint": "The map's display CRS. This is separate from the coordinate readout CRS.",
     "coordinateFormat": {
       "dd": "Decimal degrees",
       "dms": "Degrees, minutes, seconds",

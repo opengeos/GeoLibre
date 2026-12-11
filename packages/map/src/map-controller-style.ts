@@ -23,7 +23,12 @@ import {
   normalizeMapBounds,
 } from "./map-bounds";
 import { resolveMapStyle } from "./basemap-style";
-import { requestInitialMapCrsFrame, setActiveMapCrs, type ResolvedMapCrs } from "./active-map-crs";
+import {
+  notifyMapDisplayCrsChange,
+  requestInitialMapCrsFrame,
+  setActiveMapCrs,
+  type ResolvedMapCrs,
+} from "./active-map-crs";
 import { createMapCrsStyle, registerMapCrs, resolveMapCrs } from "./map-crs";
 import { cameraForMapCrsBox, placeExtentInMapCrs, type MapCrsConverter } from "./map-crs-fit";
 import { MapControllerControls } from "./map-controller-controls";
@@ -662,6 +667,7 @@ export class MapControllerStyle extends MapControllerControls {
     try {
       if (this.map.getProjection()?.type === desired) return;
       this.map.setProjection({ type: desired });
+      notifyMapDisplayCrsChange();
     } catch {
       this.map.once("idle", () => this.enforceProjection());
     }

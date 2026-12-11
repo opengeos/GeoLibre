@@ -12,6 +12,7 @@ import {
   type MapProjection,
 } from "@geolibre/core";
 import type { BuiltInMapControl, MapEngine } from "./map-engine";
+import { notifyMapDisplayCrsChange } from "./active-map-crs";
 import type { MapDiagnosticEvent } from "./map-diagnostic";
 import {
   attachFeatureSelection,
@@ -893,7 +894,10 @@ export function ArcgisCanvas({
             if (cancelled) return;
             settled = true;
             if (!viewId) useAppStore.getState().setCameraAltitude(current.readCameraAltitude());
-            if (engineRef) engineRef.current = current;
+            if (engineRef) {
+              engineRef.current = current;
+              notifyMapDisplayCrsChange();
+            }
             setReady(true);
             readyCallback.current?.();
             // A flat map is one click away from a globe; fetch the 3D modules

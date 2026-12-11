@@ -9,6 +9,7 @@
 import {
   adaptBboxTemplateToCrs,
   MAP_CRS_CHANGE_EVENT,
+  MAP_DISPLAY_CRS_EVENT,
   type MapCrsBasemap,
   type MapCrsTileMatrixSet,
 } from "@geolibre/core";
@@ -45,6 +46,15 @@ const activeCrsByMap = new WeakMap<maplibregl.Map, ResolvedMapCrs>();
 export function notifyMapCrsChange(): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new Event(MAP_CRS_CHANGE_EVENT));
+}
+
+/**
+ * Tell display-label listeners that the engine's live projection or spatial
+ * reference may have changed without entering/leaving a MapLibre custom CRS.
+ */
+export function notifyMapDisplayCrsChange(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new Event(MAP_DISPLAY_CRS_EVENT));
 }
 
 /**

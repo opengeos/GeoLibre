@@ -2002,6 +2002,42 @@ describe("ArcgisEngine 3D scenes", () => {
     assert.equal(makeEngine().engine.readProjection(), "mercator");
   });
 
+  it("reports non-Mercator 2D spatial references via readDisplayWkid", () => {
+    const webMercator = makeEngine();
+    (webMercator.rawView as { spatialReference: unknown }).spatialReference = {
+      wkid: 3857,
+      isWebMercator: true,
+    };
+    assert.equal(webMercator.engine.readDisplayWkid(), null);
+
+    (webMercator.rawView as { spatialReference: unknown }).spatialReference = {
+      wkid: 102100,
+    };
+    assert.equal(webMercator.engine.readDisplayWkid(), null);
+
+    const plateCarree = makeEngine();
+    (plateCarree.rawView as { spatialReference: unknown }).spatialReference = {
+      wkid: 4326,
+      isWebMercator: false,
+      isWGS84: true,
+    };
+    assert.equal(plateCarree.engine.readDisplayWkid(), 4326);
+
+    const robinson = makeEngine();
+    (robinson.rawView as { spatialReference: unknown }).spatialReference = {
+      wkid: 54030,
+      isWebMercator: false,
+    };
+    assert.equal(robinson.engine.readDisplayWkid(), 54030);
+
+    const globe = makeSceneEngine("global");
+    (globe.rawView as { spatialReference: unknown }).spatialReference = {
+      wkid: 4326,
+      isWebMercator: false,
+    };
+    assert.equal(globe.engine.readDisplayWkid(), null);
+  });
+
   it("writes heading and tilt through goTo, clamped to the project's pitch limit", () => {
     const { engine, goTo, rawView } = makeSceneEngine();
     engine.applyMapPreferences(PREFERENCES);

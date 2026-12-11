@@ -22,6 +22,7 @@ import {
 } from "@geolibre/core";
 import type { MapEventOf, StyleSpecification } from "mapbox-gl";
 import type { MapEngine } from "./map-engine";
+import { notifyMapDisplayCrsChange } from "./active-map-crs";
 import { applySelectionHighlight, resolveHighlightIds, selectionFitKey } from "./map-selection";
 import {
   createIdentifyPopupState,
@@ -1106,7 +1107,10 @@ export function MapboxCanvas({
         });
         const handleLoad = () => {
           if (cancelled) return;
-          if (engineRef) engineRef.current = current;
+          if (engineRef) {
+            engineRef.current = current;
+            notifyMapDisplayCrsChange();
+          }
           if (!viewId) useAppStore.getState().setCameraAltitude(current.readCameraAltitude());
           readyCallback.current?.();
         };

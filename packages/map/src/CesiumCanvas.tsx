@@ -14,6 +14,7 @@ import { applyBasemapAppearance, applyBasemapImagery } from "./cesium-basemap";
 import { isSameView } from "./cesium-camera";
 import { installCesiumInteractions } from "./cesium-interactions";
 import { CesiumEngine } from "./cesium-engine";
+import { notifyMapDisplayCrsChange } from "./active-map-crs";
 import { consumePendingIdentifyRestore } from "./map-identify-lifecycle";
 import type { MapDiagnosticEvent } from "./map-diagnostic";
 import type { BuiltInMapControl, MapEngine } from "./map-engine";
@@ -526,6 +527,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
         // Publish the engine only for the primary globe — see `engineRef`.
         if (isPrimaryRef.current && engineRefProp.current) {
           engineRefProp.current.current = engine;
+          notifyMapDisplayCrsChange();
           onEngineReadyRef.current?.();
         }
 

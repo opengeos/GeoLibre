@@ -1,4 +1,5 @@
 import { showGlSearchResult } from "./gl-search-result";
+import { notifyMapDisplayCrsChange } from "./active-map-crs";
 import type * as mapboxgl from "mapbox-gl";
 import type { MapDiagnosticEvent } from "./map-diagnostic";
 import type * as maplibregl from "maplibre-gl";
@@ -781,7 +782,9 @@ export class MapboxEngine implements MapEngine {
         : null!,
     );
     map.setRenderWorldCopies(p.renderWorldCopies);
+    const prevProjection = this.readProjection();
     map.setProjection(p.projection);
+    if (this.readProjection() !== prevProjection) notifyMapDisplayCrsChange();
     // mapbox-gl announces neither change through an event the controls could
     // watch, so tell them directly.
     this.globeControl?.update();

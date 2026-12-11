@@ -39,7 +39,11 @@ import {
   installMapTransformCompat,
   type ProjectedCameraLike,
 } from "./map-transform-compat";
-import { isInitialMapCrsFrameRequested, notifyMapCrsChange } from "./active-map-crs";
+import {
+  isInitialMapCrsFrameRequested,
+  notifyMapCrsChange,
+  notifyMapDisplayCrsChange,
+} from "./active-map-crs";
 import { transformTileRequest } from "./tile-request-headers";
 import {
   type BuiltInMapControl,
@@ -190,6 +194,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
       // are installed once), so the repeat costs a feature probe.
       if (this.map) installLayerBlendModes(this.map);
       this.enforceProjection();
+      notifyMapDisplayCrsChange();
       this.addTerrainSource();
       // If the Terrain control was switched on before the style finished
       // loading, the DEM source didn't exist yet and auto-enable was deferred;
@@ -206,6 +211,9 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     this.map.on("style.load", handleStyleReady);
     this.map.once("load", handleStyleReady);
     this.map.once("idle", () => this.enforceProjection());
+    // Keep the Map CRS indicator aligned when projection changes directly via
+    // map.setProjection (for example from scripting/plugins) outside store preferences.
+    this.map.on("projectiontransition", () => notifyMapDisplayCrsChange());
     // Plugins can add native style layers directly (outside the layer store);
     // refresh the layer control on style changes so internal-flagged layers are
     // excluded reactively (debounced by the host).
