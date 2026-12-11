@@ -161,11 +161,16 @@ function parseZip64EocdRecord(
   const resolvedDiskCount =
     classic.diskEntryCount === 0xffff ? diskEntryCount : classic.diskEntryCount;
   const resolvedTotalCount = classic.entryCount === 0xffff ? entryCount : classic.entryCount;
-  if (resolvedDiskCount !== resolvedTotalCount || resolvedTotalCount !== entryCount) {
+  if (resolvedDiskCount !== resolvedTotalCount) {
+    return undefined;
+  }
+  // When the classic EOCD counts are not saturated (0xffff), ZIP64 writers may
+  // leave the 64-bit count fields as 0; if populated, they must still agree.
+  if (classic.entryCount !== 0xffff && entryCount !== 0 && entryCount !== resolvedTotalCount) {
     return undefined;
   }
   return {
-    entryCount,
+    entryCount: resolvedTotalCount,
     offset,
     length,
     eocdOffset: classic.recordOffset,
