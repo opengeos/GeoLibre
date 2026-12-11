@@ -140,7 +140,9 @@ function parseAuthorizationRequest(authorizationUrl: string): { url: URL; state:
  * @returns The issuer, unchanged (callbacks are matched by exact string).
  */
 function parseExpectedIssuer(issuer: unknown): string {
-  if (typeof issuer !== "string") throw new PluginOAuthError("invalid-request");
+  if (typeof issuer !== "string" || issuer.trim() !== issuer) {
+    throw new PluginOAuthError("invalid-request");
+  }
   let parsed: URL;
   try {
     parsed = new URL(issuer);

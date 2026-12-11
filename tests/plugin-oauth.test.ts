@@ -208,6 +208,8 @@ describe("plugin OAuth popup sign-in", () => {
       "/realms/geo",
       "ftp://sso.example.org",
       "javascript:1",
+      ` ${ISSUER}`,
+      `${ISSUER} `,
       42,
     ]) {
       assert.equal(
@@ -216,14 +218,13 @@ describe("plugin OAuth popup sign-in", () => {
       );
     }
     assert.equal(popupOpened, false);
-    // a refused request leaves no sign-in pending
+    // a refused request leaves no sign-in pending: the next one reaches the popup
+    const next = authorizationUrl({ state: "s1", redirect_uri: REDIRECT_URI });
     assert.equal(
-      await authorizeInPopup(request, { issuer: "http://localhost:8080/realms/geo" }).then(
-        () => "resolved",
-        () => "rejected",
-      ),
-      "rejected",
+      await rejection(authorizeInPopup(next, { issuer: "http://localhost:8080/realms/geo" })),
+      "invalid-callback",
     );
+    assert.equal(popupOpened, true);
   });
 
   it("refuses a second sign-in without touching the first one's popup", async () => {
@@ -310,5 +311,21 @@ describe("plugin OAuth desktop sign-in", () => {
     );
     reply = (state) => callback({ code: "plain-code", state });
     assert.equal(await signIn(), "plain-code");
+  });
+
+  it("reports access-denied on a desktop denial without iss when an issuer was given", async () => {
+    reply = (state) => callback({ error: "access_denied", state });
+    await assert.rejects(
+      signIn({ issuer: ISSUER }),
+      (error: unknown) => error instanceof PluginOAuthError && error.reason === "access-denied",
+    );
+  });
+
+  it("refuses a desktop denial whose state does not match even without iss", async () => {
+    reply = () => callback({ error: "access_denied", state: "wrong-state" });
+    await assert.rejects(
+      signIn({ issuer: ISSUER }),
+      (error: unknown) => error instanceof PluginOAuthError && error.reason === "invalid-callback",
+    );
   });
 });

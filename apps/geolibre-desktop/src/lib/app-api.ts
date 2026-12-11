@@ -1121,8 +1121,7 @@ export function createAppAPI(
     authorizeInPopup: (
       authorizationUrl: string,
       options?: { timeoutMs?: number; issuer?: string },
-    ) =>
-      authorizeInPopup(authorizationUrl, options),
+    ) => authorizeInPopup(authorizationUrl, options),
     registerAssistantTool: host.registerAssistantTool,
     registerAssistantToolSpec: host.registerAssistantToolSpec,
     registerAssistantGuidance: host.registerAssistantGuidance,

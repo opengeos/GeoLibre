@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   DESKTOP_SHARE_CALLBACK,
+  NO_ISSUER,
   NativeShareAuthReceiver,
   NativeShareCallbackError,
   parseNativeShareCallback,
@@ -83,6 +84,25 @@ describe("desktop OAuth callback", () => {
     assert.equal(cold, 0);
     assert.equal(receiver.accept(callback.replace(state, retryState)), true);
     assert.equal(await retry.code, "one-time-code");
+  });
+
+  it("ignores retired callbacks across NO_ISSUER and issuer-configured flows", async () => {
+    let cold = 0;
+    const receiver = new NativeShareAuthReceiver(() => {
+      cold += 1;
+    });
+    const noIssuerCallback = `${DESKTOP_SHARE_CALLBACK}?code=plain-code&state=state-no-iss`;
+    const flowA = receiver.waitForCode("state-no-iss", NO_ISSUER, 300_000);
+    assert.equal(receiver.accept(noIssuerCallback), true);
+    assert.equal(await flowA.code, "plain-code");
+
+    // Start flow B with an issuer; a replay of A without `iss` must be ignored
+    // rather than rejecting flow B as malformed.
+    const flowB = receiver.waitForCode("state-with-iss", issuer, 300_000);
+    assert.equal(receiver.accept(noIssuerCallback), true);
+    assert.equal(cold, 0);
+    assert.equal(receiver.accept(callback.replace(state, "state-with-iss")), true);
+    assert.equal(await flowB.code, "one-time-code");
   });
 
   it("rejects ambiguous, authority-bearing, unknown, or fragment-bearing callbacks", () => {

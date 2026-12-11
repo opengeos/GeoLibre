@@ -5,7 +5,7 @@
  */
 
 import { NO_ISSUER } from "./native-share-auth";
-import { type CallbackPayload, validateCallbackPayload } from "./share-oauth";
+import { validateCallbackPayload } from "./share-oauth";
 
 const POPUP_POLL_MS = 500;
 
@@ -52,19 +52,18 @@ export function waitForPopupCode(
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin || event.source !== popup) return;
       // Without an expected issuer, providers that send no `iss` bind the
-      // callback to the flow by state alone. With one, the callback must carry
-      // exactly that `iss`: validateCallbackPayload refuses a different one,
-      // and a missing one is refused here.
-      const verdict = validateCallbackPayload(event.data, { state, issuer });
-      const issuerMissing =
-        verdict.ok && issuer !== NO_ISSUER && (event.data as CallbackPayload).iss !== issuer;
-      if (!verdict.ok || issuerMissing) {
+      // callback to the flow by state alone. With one, requireIssuer enforces
+      // an exact RFC 9207 `iss` match on code callbacks.
+      const verdict = validateCallbackPayload(event.data, {
+        state,
+        issuer,
+        requireIssuer: issuer !== NO_ISSUER,
+      });
+      if (!verdict.ok) {
         finish(() =>
           reject(
             new OAuthPopupError(
-              !verdict.ok && verdict.code === "access-denied"
-                ? "access-denied"
-                : "invalid-callback",
+              verdict.code === "access-denied" ? "access-denied" : "invalid-callback",
             ),
           ),
         );
