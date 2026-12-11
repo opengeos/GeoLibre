@@ -2,6 +2,7 @@ import {
   resolveProjectHeaderReferences,
   resolveLayerTileAddress,
   type GeoLibreLayer,
+  type WmtsLayerConfig,
 } from "@geolibre/core";
 import {
   mercatorBbox,
@@ -154,6 +155,85 @@ export function wmsImageryProvider(
     },
     credit: layerCredit(layer),
   });
+}
+
+/**
+ * Build a Cesium `WebMapTileServiceImageryProvider` directly from a parsed
+ * {@link WmtsLayerConfig} (supports standard EPSG:3857 and EPSG:4326
+ * TileMatrixSets, both RESTful templates and KVP GetTile URLs, with advertised
+ * `tileMatrixLabels`, dimensions, and `TileMatrixLimits` enforcement).
+ */
+export function wmtsConfigImageryProvider(
+  Cesium: CesiumNs,
+  layer: GeoLibreLayer,
+  config: WmtsLayerConfig,
+  makeResource: ImageryResourceFactory,
+): ImageryProvider {
+  // `config.tileUrlTemplate` always carries `{TileMatrix}`, `{TileRow}`, and
+  // `{TileCol}` placeholders (and sanitized query params + selected dimensions
+  // for KVP), so Cesium's template substitution works uniformly for both
+  // RESTful and KVP services.
+  const resource = makeResource(config.tileUrlTemplate);
+  const tilingScheme =
+    config.epsgCode === "EPSG:4326"
+      ? new Cesium.GeographicTilingScheme()
+      : new Cesium.WebMercatorTilingScheme();
+  const sorted = [...config.tileMatrices].sort((a, b) => b.resolution - a.resolution);
+  const tileMatrixLabels = sorted.map((m) => m.identifier);
+  const provider = new Cesium.WebMapTileServiceImageryProvider({
+    url: resource,
+    layer: config.layer,
+    style: config.style,
+    format: config.format,
+    tileMatrixSetID: config.tileMatrixSetId,
+    tileWidth: config.tileWidth,
+    tileHeight: config.tileHeight,
+    minimumLevel: 0,
+    maximumLevel: Math.max(0, tileMatrixLabels.length - 1),
+    tilingScheme,
+    tileMatrixLabels,
+    ...(config.dimensions && Object.keys(config.dimensions).length > 0
+      ? { dimensions: config.dimensions }
+      : {}),
+    credit: layerCredit(layer),
+  });
+
+  if (config.limits && config.limits.length > 0) {
+    const limitsByMatrix = new Map(config.limits.map((limit) => [limit.tileMatrix, limit]));
+    const originalRequestImage = provider.requestImage.bind(provider);
+    let emptyCanvas: HTMLCanvasElement | undefined;
+    const emptyTilePromise = () => {
+      if (typeof document === "undefined") return undefined;
+      if (!emptyCanvas) {
+        emptyCanvas = document.createElement("canvas");
+        emptyCanvas.width = 1;
+        emptyCanvas.height = 1;
+      }
+      // Return a resolved transparent canvas instead of `undefined` (which
+      // Cesium treats as deferred and retries on every frame).
+      return Promise.resolve(emptyCanvas);
+    };
+    provider.requestImage = (x: number, y: number, level: number, request?: unknown) => {
+      const matrix = sorted[level];
+      if (!matrix) return emptyTilePromise();
+      if (x < 0 || y < 0 || x >= matrix.matrixWidth || y >= matrix.matrixHeight) {
+        return emptyTilePromise();
+      }
+      const limit = limitsByMatrix.get(matrix.identifier);
+      if (
+        limit &&
+        (y < limit.minTileRow ||
+          y > limit.maxTileRow ||
+          x < limit.minTileCol ||
+          x > limit.maxTileCol)
+      ) {
+        return emptyTilePromise();
+      }
+      return originalRequestImage(x, y, level, request as never);
+    };
+  }
+
+  return provider;
 }
 
 /** A capabilities-driven WMTS layer (see {@link wmtsCapabilities}). */

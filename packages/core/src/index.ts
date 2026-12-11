@@ -11,6 +11,7 @@ export {
 export * from "./types";
 export * from "./tile-address";
 export * from "./wms-tile-response";
+export * from "./wmts-capabilities";
 export * from "./diagram";
 export * from "./marker-shape";
 export * from "./hyperlink";

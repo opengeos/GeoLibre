@@ -104,6 +104,31 @@ export function registerXyzTileProtocol(): void {
     const parsed = parseWmsTileRequest(request);
     return fetchNativeWmsTile(parsed.url, abortController.signal, parsed.nativeCrs);
   });
+  void import("@geolibre/map")
+    .then(({ setWmtsTileFetcher }) => {
+      setWmtsTileFetcher(async (url, signal) => {
+        signal.throwIfAborted();
+        try {
+          // Use the tile-specific native fetch path to avoid recording every
+          // routine missing tile (HTTP 404/204) in the diagnostics history.
+          const { data } = await fetchNativeTile(url, signal);
+          signal.throwIfAborted();
+          return data.byteLength === 0 ? null : data;
+        } catch (error) {
+          if (signal.aborted || isAbortError(error)) throw error;
+          const message = error instanceof Error ? error.message : String(error);
+          // Match explicit HTTP status codes reported by guarded_http rather
+          // than bare numbers that could appear inside a tile URL path.
+          if (/\bHTTP\s+(404|204)\b/i.test(message) || /\bstatus\s+(404|204)\b/i.test(message)) {
+            return null;
+          }
+          throw error;
+        }
+      });
+    })
+    .catch((error) => {
+      console.warn("[GeoLibre] Failed to register native WMTS tile fetcher", error);
+    });
   protocolRegistered = true;
 }
 

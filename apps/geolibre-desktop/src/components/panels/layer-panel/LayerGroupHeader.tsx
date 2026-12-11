@@ -1,4 +1,4 @@
-import { type MouseEvent as ReactMouseEvent } from "react";
+import { type MouseEvent as ReactMouseEvent, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@geolibre/core";
 import type { LayerGroup } from "@geolibre/core";
@@ -30,6 +30,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { openAddData } from "../../layout/add-data/open-add-data";
+import { shouldSuppressNativeContextMenu } from "../../../lib/webview-context-guard";
 import type { ADD_DATA_DIALOG_SOURCES } from "./layer-panel-utils";
 import { LayerOpacitySlider } from "./LayerOpacitySlider";
 import { useCompactLayerList } from "./useCompactLayerList";
@@ -86,6 +87,7 @@ export function LayerGroupHeader({
     cancelGroupRename,
   } = rename;
   const [compactLayerList] = useCompactLayerList();
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   return (
     <div
       data-group-header=""
@@ -96,6 +98,13 @@ export function LayerGroupHeader({
       // the collapse toggle, which is where a listitem may carry it.
       role="listitem"
       aria-level={depth + 1}
+      onContextMenu={(e) => {
+        if (e.defaultPrevented) return;
+        if (!shouldSuppressNativeContextMenu(e.target, window.getSelection())) return;
+        e.preventDefault();
+        if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
+        setActionsMenuOpen(true);
+      }}
       className={`w-full min-w-0 max-w-full rounded-md border transition-colors ${
         compactLayerList ? "px-2 py-0.5" : "p-2"
       } ${
@@ -181,7 +190,7 @@ export function LayerGroupHeader({
             {group.name}
           </span>
         )}
-        <DropdownMenu>
+        <DropdownMenu open={actionsMenuOpen} onOpenChange={setActionsMenuOpen}>
           <DropdownMenuTrigger asChild>
             <Button
               variant="ghost"

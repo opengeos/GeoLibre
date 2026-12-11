@@ -5,6 +5,7 @@ import { ArcgisControlHost } from "./arcgis-control-host";
 import { createArcgisZarrLayer } from "./arcgis-zarr";
 import { createArcgisArchiveLayer } from "./arcgis-tile-archives";
 import { createArcgisTemplateTileLayer } from "./arcgis-template-tiles";
+import { createArcgisWmtsMatrixLayer } from "./arcgis-wmts-tiles";
 import { attachArcgisSprite } from "./arcgis-sprite";
 import { createArcgisCogLayer, loadCogTiler } from "./arcgis-cog-imagery";
 import { cachingCogTiler, cogSourceUrl } from "./cog-imagery";
@@ -526,6 +527,13 @@ export abstract class ArcgisEngineLayers extends ArcgisEngineIdentify {
       case "template-tile":
         return [
           createArcgisTemplateTileLayer(this.sdk, plan, {
+            ...common,
+            ...(plan.copyright ? { copyright: plan.copyright } : {}),
+          }),
+        ];
+      case "wmts-matrix":
+        return [
+          createArcgisWmtsMatrixLayer(this.sdk, plan.wmts, {
             ...common,
             ...(plan.copyright ? { copyright: plan.copyright } : {}),
           }),
