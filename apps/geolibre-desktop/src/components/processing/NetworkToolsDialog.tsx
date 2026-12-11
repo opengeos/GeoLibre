@@ -55,10 +55,7 @@ interface NetworkToolsDialogProps {
  *
  * @param props.mapControllerRef - Map controller, used to zoom to result layers.
  */
-function networkLayerMatchesFilter(
-  layer: GeoLibreLayer,
-  filter?: GeometryFamily[],
-): boolean {
+function networkLayerMatchesFilter(layer: GeoLibreLayer, filter?: GeometryFamily[]): boolean {
   if (layer.type !== "geojson" || !layer.geojson) return false;
   if (!filter?.length) return true;
   const profile = detectGeometryProfile(layer.geojson);

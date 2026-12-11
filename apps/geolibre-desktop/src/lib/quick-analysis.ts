@@ -126,11 +126,7 @@ export function clickedPointLayer(lng: number, lat: number): GeoLibreLayer {
  * Add a clicked map coordinate to the project as a real 1-feature Point layer
  * so Processing dialogs can select it directly and run any tool against it.
  */
-export function addClickedPointLayer(
-  lng: number,
-  lat: number,
-  baseName = "Clicked point",
-): string {
+export function addClickedPointLayer(lng: number, lat: number, baseName = "Clicked point"): string {
   const store = useAppStore.getState();
   const layerName = uniqueLayerName(baseName, store.layers);
   const fc: FeatureCollection = {
