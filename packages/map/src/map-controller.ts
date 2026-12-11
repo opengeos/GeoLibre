@@ -211,6 +211,9 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     this.map.on("style.load", handleStyleReady);
     this.map.once("load", handleStyleReady);
     this.map.once("idle", () => this.enforceProjection());
+    // Keep the Map CRS indicator aligned when projection changes directly via
+    // map.setProjection (for example from scripting/plugins) outside store preferences.
+    this.map.on("projectiontransition", () => notifyMapDisplayCrsChange());
     // Plugins can add native style layers directly (outside the layer store);
     // refresh the layer control on style changes so internal-flagged layers are
     // excluded reactively (debounced by the host).
