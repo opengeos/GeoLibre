@@ -804,41 +804,67 @@ export function shouldPersistDesktopSettings(): boolean {
 }
 
 /**
- * Apply this window's additions, edits, and deletions (relative to `previous`)
- * onto `baseline` by item ID while preserving deferred items created by other
- * windows that this window never saw or touched.
+ * Three-way ID merge of this window's intentional edits (relative to `previous`)
+ * onto `baseline` (the latest persisted list from localStorage):
+ *
+ * - Items edited locally (`publicItemKey(next) !== publicItemKey(prev)`) replace
+ *   the baseline entry.
+ * - Items left untouched locally keep their baseline value (preserving edits or
+ *   deletions made by another window).
+ * - Items deleted locally (present in `previous`, absent from `next`) are dropped.
+ * - Deferred items added by another window (present in `baseline`, absent from
+ *   `previous`) are preserved untouched.
+ * - Items newly added locally (present in `next`, absent from `previous`) are
+ *   appended.
  */
 function mergeDeferredListById<T extends { id: string }>(
   baseline: readonly T[],
   previous: readonly T[],
   next: readonly T[],
+  publicSignature: (item: T) => string,
 ): T[] {
   const prevById = new Map(previous.map((item) => [item.id, item]));
   const nextById = new Map(next.map((item) => [item.id, item]));
   const result: T[] = [];
   const seen = new Set<string>();
 
-  for (const item of baseline) {
-    const edited = nextById.get(item.id);
-    if (edited) {
-      result.push(edited);
-      seen.add(item.id);
-    } else if (!prevById.has(item.id)) {
+  for (const baseItem of baseline) {
+    const prevItem = prevById.get(baseItem.id);
+    const nextItem = nextById.get(baseItem.id);
+    if (nextItem) {
+      const editedHere = !prevItem || publicSignature(nextItem) !== publicSignature(prevItem);
+      result.push(editedHere ? nextItem : baseItem);
+      seen.add(baseItem.id);
+    } else if (!prevItem) {
       // Deferred item from another window that was never in this window's list.
-      result.push(item);
-      seen.add(item.id);
+      result.push(baseItem);
+      seen.add(baseItem.id);
     }
     // Otherwise it existed in `previous` and was deleted in `next`: drop it.
   }
 
-  for (const item of next) {
-    if (!seen.has(item.id)) {
-      result.push(item);
-      seen.add(item.id);
+  for (const nextItem of next) {
+    if (seen.has(nextItem.id)) continue;
+    const prevItem = prevById.get(nextItem.id);
+    // Only keep items not in `baseline` if this window newly added or explicitly
+    // edited them; do not resurrect an unchanged item another window deleted.
+    if (!prevItem || publicSignature(nextItem) !== publicSignature(prevItem)) {
+      result.push(nextItem);
+      seen.add(nextItem.id);
     }
   }
 
   return result;
+}
+
+function publicAiProfileSignature(profile: DesktopSettings["aiProfiles"][number]): string {
+  const { apiKey: _apiKey, ...rest } = profile;
+  return JSON.stringify(rest);
+}
+
+function publicS3ConnectionSignature(conn: DesktopSettings["s3Connections"][number]): string {
+  const { secretAccessKey: _secret, sessionToken: _token, ...rest } = conn;
+  return JSON.stringify(rest);
 }
 
 export function useDesktopSettingsPersistence() {
@@ -851,9 +877,9 @@ export function useDesktopSettingsPersistence() {
 
     let applyingStorageSync = false;
     // When another window adds a keychain-backed AI profile or access-key S3
-    // connection this window cannot hydrate after boot, keep this window's
-    // in-memory list clean while preserving the deferred items across unrelated
-    // saves and merging intentional local edits by ID.
+    // connection this window cannot hydrate after boot, withhold only those
+    // specific unreadable items from this window's in-memory list while keeping
+    // the full persisted baseline so unrelated saves and local edits merge cleanly.
     let persistedAiProfilesBaseline: Pick<
       DesktopSettings,
       "aiProfiles" | "defaultAiProfileId"
@@ -878,6 +904,7 @@ export function useDesktopSettingsPersistence() {
                   persistedAiProfilesBaseline.aiProfiles,
                   previous.desktopSettings.aiProfiles,
                   state.desktopSettings.aiProfiles,
+                  publicAiProfileSignature,
                 )
               : persistedAiProfilesBaseline.aiProfiles;
             const mergedDefaultId = defaultChanged
@@ -903,6 +930,7 @@ export function useDesktopSettingsPersistence() {
               persistedS3ConnectionsBaseline,
               previous.desktopSettings.s3Connections,
               state.desktopSettings.s3Connections,
+              publicS3ConnectionSignature,
             );
           }
           toPersist = {
@@ -925,8 +953,8 @@ export function useDesktopSettingsPersistence() {
     // preserving this window's keychain-hydrated secrets and any group policy UI override.
     // On desktop keychain builds, secondary windows cannot re-read newly created
     // keychain secrets after startup (the keychain read gate seals on boot), so
-    // defer newly added non-Ollama AI profiles and access-key S3 connections
-    // whose secrets are not already hydrated in this window's memory.
+    // filter out only the newly added unreadable non-Ollama AI profiles and
+    // access-key S3 connections while still applying every other incoming update.
     const handleStorage = (event: StorageEvent) => {
       if (event.key !== DESKTOP_SETTINGS_STORAGE_KEY) return;
       applyingStorageSync = true;
@@ -939,32 +967,53 @@ export function useDesktopSettingsPersistence() {
             : incoming;
         if (credentialStorageLocation() === "keychain") {
           const currentProfileIds = new Set(current.aiProfiles.map((profile) => profile.id));
-          const hasUnreadableNewProfile = withSecrets.aiProfiles.some(
-            (profile) => !currentProfileIds.has(profile.id) && profile.provider !== "ollama",
+          const deferredProfileIds = new Set(
+            withSecrets.aiProfiles
+              .filter(
+                (profile) => !currentProfileIds.has(profile.id) && profile.provider !== "ollama",
+              )
+              .map((profile) => profile.id),
           );
-          if (hasUnreadableNewProfile) {
+          if (deferredProfileIds.size > 0) {
             persistedAiProfilesBaseline = {
               aiProfiles: incoming.aiProfiles,
               defaultAiProfileId: incoming.defaultAiProfileId,
             };
+            const visibleProfiles = withSecrets.aiProfiles.filter(
+              (profile) => !deferredProfileIds.has(profile.id),
+            );
+            const visibleDefaultId =
+              withSecrets.defaultAiProfileId &&
+              deferredProfileIds.has(withSecrets.defaultAiProfileId)
+                ? visibleProfiles.some((p) => p.id === current.defaultAiProfileId)
+                  ? current.defaultAiProfileId
+                  : (visibleProfiles[0]?.id ?? null)
+                : withSecrets.defaultAiProfileId;
             withSecrets = {
               ...withSecrets,
-              aiProfiles: current.aiProfiles,
-              defaultAiProfileId: current.defaultAiProfileId,
+              aiProfiles: visibleProfiles,
+              defaultAiProfileId: visibleDefaultId,
             };
           } else {
             persistedAiProfilesBaseline = null;
           }
 
           const currentS3Ids = new Set(current.s3Connections.map((conn) => conn.id));
-          const hasUnreadableNewS3 = withSecrets.s3Connections.some(
-            (conn) => !currentS3Ids.has(conn.id) && conn.source === "keys" && !conn.secretAccessKey,
+          const deferredS3Ids = new Set(
+            withSecrets.s3Connections
+              .filter(
+                (conn) =>
+                  !currentS3Ids.has(conn.id) && conn.source === "keys" && !conn.secretAccessKey,
+              )
+              .map((conn) => conn.id),
           );
-          if (hasUnreadableNewS3) {
+          if (deferredS3Ids.size > 0) {
             persistedS3ConnectionsBaseline = incoming.s3Connections;
             withSecrets = {
               ...withSecrets,
-              s3Connections: current.s3Connections,
+              s3Connections: withSecrets.s3Connections.filter(
+                (conn) => !deferredS3Ids.has(conn.id),
+              ),
             };
           } else {
             persistedS3ConnectionsBaseline = null;

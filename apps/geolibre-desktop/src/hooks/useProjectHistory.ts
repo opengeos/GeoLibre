@@ -44,17 +44,7 @@ import { notify } from "../lib/notify";
 const AUTOSAVE_DELAY_MS = 3_000;
 
 let cachedSecondaryWindowScope: string | null = null;
-let secondaryWindowScopeLoaded = false;
-
-function ensureSecondaryWindowScope(): void {
-  if (secondaryWindowScopeLoaded || !isTauri()) return;
-  secondaryWindowScopeLoaded = true;
-  void getCurrentWindowLabel().then((label) => {
-    if (label && label !== "main") {
-      cachedSecondaryWindowScope = label;
-    }
-  });
-}
+let secondaryWindowScopeLoading = false;
 
 function currentProjectKey(): string {
   const { projectPath, projectName } = useAppStore.getState();
@@ -66,7 +56,6 @@ function currentProjectKey(): string {
 }
 
 export function useProjectHistory(mapControllerRef: RefObject<MapEngine | null>) {
-  ensureSecondaryWindowScope();
   const { t } = useTranslation();
   const [snapshots, setSnapshots] = useState<ProjectHistorySnapshot[]>([]);
   const [recoverySnapshot, setRecoverySnapshot] = useState<ProjectHistorySnapshot | null>(null);
@@ -79,6 +68,19 @@ export function useProjectHistory(mapControllerRef: RefObject<MapEngine | null>)
   // data), so autosave can never keep a snapshot. Distinct from the size pause:
   // nothing the user does to the project will bring it back (GeoLibre#2860).
   const [autosaveUnavailable, setAutosaveUnavailable] = useState(false);
+  useEffect(() => {
+    if (!isTauri() || cachedSecondaryWindowScope !== null || secondaryWindowScopeLoading) return;
+    secondaryWindowScopeLoading = true;
+    void getCurrentWindowLabel()
+      .then((label) => {
+        if (label && label !== "main") {
+          cachedSecondaryWindowScope = label;
+        }
+      })
+      .catch(() => {
+        secondaryWindowScopeLoading = false;
+      });
+  }, []);
   useEffect(() => {
     let cancelled = false;
     void probeProjectHistoryStorage().then((ok) => {

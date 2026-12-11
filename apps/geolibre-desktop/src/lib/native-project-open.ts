@@ -42,7 +42,7 @@ async function takeWindowLaunchIntent(): Promise<WindowLaunchIntent | null> {
 
 async function detectPrimaryWindow(): Promise<boolean> {
   try {
-    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
     return getCurrentWindow().label === "main";
   } catch {
     return true;
@@ -124,7 +124,7 @@ export async function listenForNativeProjectOpen(
 ): Promise<() => void> {
   if (!isTauri()) return () => undefined;
 
-  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   let disposed = false;
   let draining = false;
   let drainRequested = false;
@@ -157,9 +157,9 @@ export async function listenForNativeProjectOpen(
     }
   };
 
-  // Listen on this window specifically so targeted fallback deliveries reach
-  // whichever surviving workspace window Rust selects if `main` was closed.
-  const unlisten = await getCurrentWindow().listen<void>(OPEN_PROJECT_FILES_EVENT, () => {
+  // Listen on this webview window specifically so Rust's `EventTarget::webview_window`
+  // deliveries reach whichever surviving workspace window Rust selects if `main` closed.
+  const unlisten = await getCurrentWebviewWindow().listen<void>(OPEN_PROJECT_FILES_EVENT, () => {
     void drain();
   });
   // Drain if this window is primary now (either `main` or the surviving

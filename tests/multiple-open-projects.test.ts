@@ -46,6 +46,14 @@ describe("multiple open projects helpers (#3983)", () => {
     assert.equal(bareWithQueryUrl.searchParams.get("locale"), "de");
     assert.equal(bareWithQuery.includes("example.com"), false);
 
+    const encodedBare = buildNewWindowUrl(
+      "https://geolibre.app/?https%3A%2F%2Fexample.com%2Fa.geolibre&locale=fr",
+    );
+    const encodedBareUrl = new URL(encodedBare);
+    assert.equal(encodedBareUrl.searchParams.get("windowMode"), "new");
+    assert.equal(encodedBareUrl.searchParams.get("locale"), "fr");
+    assert.equal(encodedBare.includes("example.com"), false);
+
     const targeted = buildNewWindowUrl(
       "https://geolibre.app/?windowMode=new&data=https://example.com/layer.geojson",
       "https://example.com/b.geolibre",

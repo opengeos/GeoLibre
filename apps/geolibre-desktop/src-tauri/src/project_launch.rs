@@ -177,6 +177,42 @@ impl OpenProjectWindows {
             .filter_map(|(label, open_key)| (open_key == &key).then(|| label.clone()))
             .collect()
     }
+
+    /// Atomically check whether any active window already owns `path` and, if
+    /// none does, reserve `label -> normalized(path)` under the same mutex so
+    /// concurrent open requests cannot spawn duplicate windows for the same file.
+    #[cfg(desktop)]
+    pub(crate) fn try_reserve_path(
+        &self,
+        label: &str,
+        path: &str,
+        mut is_active: impl FnMut(&str) -> bool,
+    ) -> Result<(), String> {
+        let key = normalize_project_key(path);
+        let mut guard = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stale = Vec::new();
+        let mut existing: Option<String> = None;
+        for (other_label, open_key) in guard.iter() {
+            if open_key == &key {
+                if is_active(other_label) {
+                    existing = Some(other_label.clone());
+                    break;
+                }
+                stale.push(other_label.clone());
+            }
+        }
+        for stale_label in stale {
+            guard.remove(&stale_label);
+        }
+        if let Some(owner) = existing {
+            return Err(owner);
+        }
+        guard.insert(label.to_string(), key);
+        Ok(())
+    }
 }
 
 pub(crate) fn current_working_directory() -> PathBuf {
@@ -341,7 +377,7 @@ fn find_and_focus_open_project(app: &tauri::AppHandle, path: &str) -> Option<Str
 fn spawn_workspace_window(
     app: &tauri::AppHandle,
     intent: WindowLaunchIntent,
-) -> Result<String, String> {
+) -> Result<OpenProjectWindowResult, String> {
     let mut window_config = app
         .config()
         .app
@@ -358,11 +394,21 @@ fn spawn_workspace_window(
     window_config.label = label.clone();
 
     let intents = app.state::<WindowLaunchIntents>();
-    intents.insert(label.clone(), intent.clone());
     if let Some(path) = intent.path.as_deref() {
-        app.state::<OpenProjectWindows>()
-            .set_path(&label, Some(path));
+        let open_windows = app.state::<OpenProjectWindows>();
+        if let Err(existing_label) = open_windows.try_reserve_path(&label, path, |owner| {
+            app.get_webview_window(owner).is_some() || intents.contains(owner)
+        }) {
+            if let Some(existing_window) = app.get_webview_window(&existing_label) {
+                focus_window(&existing_window);
+            }
+            return Ok(OpenProjectWindowResult {
+                label: existing_label,
+                focused_existing: true,
+            });
+        }
     }
+    intents.insert(label.clone(), intent.clone());
 
     let app_handle = app.clone();
     let build_result =
@@ -377,7 +423,10 @@ fn spawn_workspace_window(
     match build_result {
         Ok(window) => {
             focus_window(&window);
-            Ok(label)
+            Ok(OpenProjectWindowResult {
+                label,
+                focused_existing: false,
+            })
         }
         Err(error) => {
             intents.take(&label);
@@ -391,7 +440,7 @@ fn spawn_workspace_window(
 fn spawn_workspace_window(
     _app: &tauri::AppHandle,
     _intent: WindowLaunchIntent,
-) -> Result<String, String> {
+) -> Result<OpenProjectWindowResult, String> {
     Err("Multiple project windows are only available on desktop.".to_string())
 }
 
@@ -490,17 +539,13 @@ pub(crate) async fn open_project_window(
                 focused_existing: true,
             });
         }
-        let label = spawn_workspace_window(
+        return spawn_workspace_window(
             &app,
             WindowLaunchIntent {
                 mode: "file".to_string(),
                 path: Some(trimmed),
             },
-        )?;
-        return Ok(OpenProjectWindowResult {
-            label,
-            focused_existing: false,
-        });
+        );
     }
 
     let resolved_mode = match mode.as_deref() {
@@ -509,17 +554,13 @@ pub(crate) async fn open_project_window(
             return Err(format!("Unsupported window launch mode \"{other}\"."));
         }
     };
-    let label = spawn_workspace_window(
+    spawn_workspace_window(
         &app,
         WindowLaunchIntent {
             mode: resolved_mode,
             path: None,
         },
-    )?;
-    Ok(OpenProjectWindowResult {
-        label,
-        focused_existing: false,
-    })
+    )
 }
 
 /// Consume the launch intent for the calling window, if it was spawned via

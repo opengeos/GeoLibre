@@ -91,7 +91,15 @@ export function buildNewWindowUrl(baseHref: string, projectUrl?: string | null):
     const keptSegments = url.search
       .slice(1)
       .split("&")
-      .filter((segment) => !/^https?:\/\//i.test(segment));
+      .filter((segment) => {
+        if (/^https?:\/\//i.test(segment)) return false;
+        try {
+          if (/^https?:\/\//i.test(decodeURIComponent(segment))) return false;
+        } catch {
+          // Malformed percent-encoding; leave to standard URLSearchParams handling.
+        }
+        return true;
+      });
     url.search = keptSegments.length > 0 ? `?${keptSegments.join("&")}` : "";
   }
   for (const key of LAUNCH_PAYLOAD_QUERY_KEYS) {
