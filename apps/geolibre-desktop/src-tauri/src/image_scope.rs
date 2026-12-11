@@ -343,10 +343,6 @@ fn write_revoked_scopes_in_dir(app_data_dir: &Path, paths: &[String]) -> Result<
     .map_err(|error| format!("Could not persist revoked scopes: {error}"))
 }
 
-fn read_managed_exclusions_in_dir(app_data_dir: &Path) -> Vec<String> {
-    read_managed_exclusions_in_dir_strict(app_data_dir).unwrap_or_default()
-}
-
 fn read_managed_exclusions_in_dir_strict(app_data_dir: &Path) -> Result<Vec<String>, String> {
     let path = app_data_dir.join(MANAGED_EXCLUSIONS_FILE);
     let bytes = match fs::read(&path) {
@@ -686,17 +682,38 @@ fn prune_persisted_image_scopes_in_dir_locked(
             ScopePruneOutcome::AllowReplay
         }
     };
-    let mut managed_exclusions = read_managed_exclusions_in_dir(app_data_dir);
+    // Use the strict sidecar reader so an unreadable or corrupt
+    // `managed-scope-exclusions.json` is NEVER overwritten with a partial list
+    // when a new child exclusion is added. Treat a missing file as empty, but
+    // preserve an existing unreadable sidecar and fail closed.
+    let mut managed_exclusions = match read_managed_exclusions_in_dir_strict(app_data_dir) {
+        Ok(list) => list,
+        Err(error) => {
+            if matches!(outcome, RevocationReadOutcome::Loaded(_)) {
+                return (ScopePruneOutcome::SuppressReplay, Err(error));
+            }
+            Vec::new()
+        }
+    };
     let mut added_managed_exclusions = false;
     let mut pending_writes: Vec<(PathBuf, PersistedScopeState)> = Vec::new();
     let mut first_error: Option<String> = None;
+    let mut all_snapshots_checked = true;
     for file_name in PERSISTED_SCOPE_FILES {
         let path = app_data_dir.join(file_name);
-        let Ok(bytes) = fs::read(&path) else {
-            continue;
-        };
-        let Ok(mut state) = bincode::deserialize::<PersistedScopeState>(&bytes) else {
-            continue;
+        let mut state = match read_persisted_scope_state_strict(&path) {
+            Ok(Some(state)) => state,
+            Ok(None) => continue,
+            Err(error) => {
+                // Keep managed-exclusion ownership intact and surface the
+                // snapshot read error so a later launch can finish cleanup
+                // once the snapshot is readable again.
+                all_snapshots_checked = false;
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+                continue;
+            }
         };
         let mut modified = false;
         match &outcome {
@@ -751,7 +768,7 @@ fn prune_persisted_image_scopes_in_dir_locked(
             }
         }
     }
-    if gc_stale_managed && first_error.is_none() {
+    if gc_stale_managed && all_snapshots_checked && first_error.is_none() {
         if let RevocationReadOutcome::Loaded(revoked_list) = &outcome {
             let before_managed = managed_exclusions.len();
             managed_exclusions.retain(|entry| {
@@ -1497,10 +1514,10 @@ mod tests {
         // and the untracked exclusion was NOT written into `.persisted-scope`.
         let result = super::record_revoked_scope_in_dir(dir.path(), "/data/surveys").unwrap();
         assert!(
-            result
-                .snapshot_cleanup_error
-                .as_deref()
-                .is_some_and(|e| e.contains("managed scope exclusions")),
+            result.snapshot_cleanup_error.as_deref().is_some_and(|e| {
+                e.contains("managed-scope-exclusions.json")
+                    || e.contains("managed scope exclusions")
+            }),
             "{result:?}"
         );
         let unchanged: super::PersistedScopeState =
@@ -1664,5 +1681,82 @@ mod tests {
         assert!(after_restart
             .forbidden_patterns
             .contains(&"/system/protected".to_string()));
+    }
+
+    #[test]
+    fn unreadable_managed_exclusions_sidecar_is_preserved_and_fails_closed() {
+        let dir = crate::test_support::ScratchDir::new("persisted-scope-unreadable-managed");
+        let scope_path = dir.path().join(".persisted-scope");
+        let managed_path = dir.path().join(super::MANAGED_EXCLUSIONS_FILE);
+        let initial = super::PersistedScopeState {
+            allowed_paths: vec!["/data/**".to_string()],
+            forbidden_patterns: Vec::new(),
+        };
+        std::fs::write(&scope_path, bincode::serialize(&initial).unwrap()).unwrap();
+        // Corrupt existing sidecar JSON so strict read fails while the
+        // directory itself remains writable.
+        std::fs::write(&managed_path, b"{corrupt managed exclusions").unwrap();
+
+        let result = super::record_revoked_scope_in_dir(dir.path(), "/data/surveys").unwrap();
+        assert!(result.snapshot_cleanup_error.is_some(), "{result:?}");
+        // Existing sidecar MUST NOT be replaced with a partial list.
+        assert_eq!(
+            std::fs::read(&managed_path).unwrap(),
+            b"{corrupt managed exclusions"
+        );
+        let (outcome, startup_res) = super::prune_persisted_image_scopes_in_dir_outcome(dir.path());
+        assert_eq!(outcome, super::ScopePruneOutcome::SuppressReplay);
+        assert!(startup_res.is_err());
+        assert_eq!(
+            std::fs::read(&managed_path).unwrap(),
+            b"{corrupt managed exclusions"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_snapshot_preserves_managed_exclusion_ownership_until_readable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_support::ScratchDir::new("persisted-scope-unreadable-snap");
+        let fs_scope_path = dir.path().join(".persisted-scope");
+        let asset_scope_path = dir.path().join(".persisted-scope-asset");
+        let initial = super::PersistedScopeState {
+            allowed_paths: vec!["/data/**".to_string()],
+            forbidden_patterns: Vec::new(),
+        };
+        std::fs::write(&fs_scope_path, bincode::serialize(&initial).unwrap()).unwrap();
+        std::fs::write(&asset_scope_path, bincode::serialize(&initial).unwrap()).unwrap();
+
+        // Revoke child under `/data/**`, then re-authorize it via
+        // `revoked-scopes.json` alone while `.persisted-scope-asset` still
+        // holds the exclusion and is temporarily unreadable at startup.
+        super::record_revoked_scope_in_dir(dir.path(), "/data/sub").unwrap();
+        super::write_revoked_scopes_in_dir(dir.path(), &[]).unwrap();
+
+        std::fs::set_permissions(&asset_scope_path, std::fs::Permissions::from_mode(0o000))
+            .unwrap();
+        let (_, first_prune) = super::prune_persisted_image_scopes_in_dir_outcome(dir.path());
+        std::fs::set_permissions(&asset_scope_path, std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        assert!(first_prune.is_err());
+
+        // Ownership record must still exist in `managed-scope-exclusions.json`
+        // so the next launch strips `/data/sub` from `.persisted-scope-asset`.
+        let still_owned = super::read_managed_exclusions_in_dir_strict(dir.path()).unwrap();
+        assert!(
+            still_owned.contains(&"/data/sub".to_string()),
+            "{still_owned:?}"
+        );
+
+        let (_, second_prune) = super::prune_persisted_image_scopes_in_dir_outcome(dir.path());
+        assert!(second_prune.is_ok(), "{second_prune:?}");
+        let asset_after: super::PersistedScopeState =
+            bincode::deserialize(&std::fs::read(&asset_scope_path).unwrap()).unwrap();
+        assert!(!asset_after
+            .forbidden_patterns
+            .contains(&"/data/sub".to_string()));
+        assert!(!asset_after
+            .forbidden_patterns
+            .contains(&"/data/sub/**".to_string()));
     }
 }

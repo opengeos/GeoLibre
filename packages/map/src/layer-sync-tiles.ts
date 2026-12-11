@@ -16,6 +16,7 @@ import {
   ensureLayer,
   removeIfExists,
   consumeSourceReloadRevision,
+  resetSourceReloadRevision,
 } from "./layer-sync-common";
 
 export function syncRasterTileLayer(
@@ -41,6 +42,7 @@ export function syncRasterTileLayer(
     return;
   }
   if (!map.getSource(src)) {
+    resetSourceReloadRevision(map, layer);
     const bounds = boundsSource(layer.source.bounds);
     const minzoom = numberSource(layer.source.minzoom);
     const maxzoom = numberSource(layer.source.maxzoom);
@@ -267,6 +269,7 @@ export function syncVectorTileLayer(
   if (!url && !(tiles && tiles.length > 0)) return;
   const existingSource = map.getSource(src) as VectorSourceLike | undefined;
   if (!existingSource) {
+    resetSourceReloadRevision(map, layer);
     if (url) {
       map.addSource(src, { type: "vector", url });
     } else {
@@ -426,6 +429,7 @@ function syncMbtilesVectorLayer(
     | { setTiles?: (tiles: string[]) => void }
     | undefined;
   if (!existingMbtilesSource) {
+    resetSourceReloadRevision(map, layer);
     map.addSource(src, {
       type: "vector",
       tiles,

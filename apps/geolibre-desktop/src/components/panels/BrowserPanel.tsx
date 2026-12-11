@@ -12,7 +12,15 @@ import { fetchArcGISMapServiceSublayers } from "@geolibre/plugins/arcgis-layer";
 import { invoke } from "@tauri-apps/api/core";
 import { Input, ScrollArea } from "@geolibre/ui";
 import { Search } from "lucide-react";
-import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { fetchMssqlBrowserTables, forgetMssqlBrowserConnection } from "../../lib/mssql-browser";
 import {
@@ -27,7 +35,12 @@ import {
   pickLocalDirectory,
   saveTextFileWithFallback,
 } from "../../lib/tauri-io";
-import { tryPinFolder, tryUnpinFolder } from "../../lib/browser-folders";
+import {
+  PINNED_FOLDERS_CHANGED_EVENT,
+  tryPinFolder,
+  tryUnpinFolder,
+  type PinnedFoldersChangedDetail,
+} from "../../lib/browser-folders";
 import { isScopeReauthCancelledError } from "../../lib/local-archive-reauth";
 import { notify } from "../../lib/notify";
 import { addFavorite, isFavoritableKind, removeFavorite } from "../../lib/browser-favorites";
@@ -791,6 +804,51 @@ export function BrowserPanel({
     });
   };
 
+  // Clear cached directory listings, expansion state, and in-flight reads for
+  // any folder unpinned by this panel or an earlier unmounted panel instance
+  // whose queued removal finished after remount.
+  useEffect(() => {
+    const handlePinnedFoldersChanged = (event: Event) => {
+      const removedPath = (event as CustomEvent<PinnedFoldersChangedDetail | undefined>).detail
+        ?.removedPath;
+      if (!removedPath) return;
+      // `removedPath` may itself end in a separator (a normalized root: "/" or
+      // "C:\"), so build the descendant prefix from its own trailing separator.
+      const separator = removedPath.includes("\\") ? "\\" : "/";
+      const prefix = removedPath.endsWith(separator) ? removedPath : `${removedPath}${separator}`;
+      const isWithin = (candidate: string) =>
+        candidate === removedPath || candidate.startsWith(prefix);
+      for (const key of [...folderFetchedRef.current]) {
+        if (isWithin(key)) folderFetchedRef.current.delete(key);
+      }
+      for (const key of [...folderGenRef.current.keys()]) {
+        if (isWithin(key)) {
+          folderGenRef.current.set(key, (folderGenRef.current.get(key) ?? 0) + 1);
+        }
+      }
+      setFolderLoads((prev) => {
+        const next: Record<string, FolderLoad> = {};
+        for (const [key, value] of Object.entries(prev)) {
+          if (!isWithin(key)) next[key] = value;
+        }
+        return next;
+      });
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        for (const id of prev) {
+          if (id.startsWith(FOLDER_ID_PREFIX) && isWithin(id.slice(FOLDER_ID_PREFIX.length))) {
+            next.delete(id);
+          }
+        }
+        return next;
+      });
+    };
+    window.addEventListener(PINNED_FOLDERS_CHANGED_EVENT, handlePinnedFoldersChanged);
+    return () => {
+      window.removeEventListener(PINNED_FOLDERS_CHANGED_EVENT, handlePinnedFoldersChanged);
+    };
+  }, []);
+
   // A pinned root folder's (×) unpins it from the Files section, resets cached
   // listings and expanded descendants, and records the path as revoked in
   // Rust (`revoke_persisted_scope_path`) so persisted-scope grants for that
@@ -823,39 +881,6 @@ export function BrowserPanel({
         );
         return;
       }
-      // `path` may itself end in a separator (a normalized root: "/" or "C:\"),
-      // so build the descendant prefix from the path's own trailing separator
-      // rather than blindly appending one (which would yield "//" / "C:\\" and
-      // match no real descendant).
-      const separator = path.includes("\\") ? "\\" : "/";
-      const prefix = path.endsWith(separator) ? path : `${path}${separator}`;
-      const isWithin = (candidate: string) => candidate === path || candidate.startsWith(prefix);
-      for (const key of [...folderFetchedRef.current]) {
-        if (isWithin(key)) folderFetchedRef.current.delete(key);
-      }
-      // Invalidate any in-flight fetch for the folder/descendants so a late
-      // resolution can't repopulate cleared state.
-      for (const key of [...folderGenRef.current.keys()]) {
-        if (isWithin(key)) {
-          folderGenRef.current.set(key, (folderGenRef.current.get(key) ?? 0) + 1);
-        }
-      }
-      setFolderLoads((prev) => {
-        const next: Record<string, FolderLoad> = {};
-        for (const [key, value] of Object.entries(prev)) {
-          if (!isWithin(key)) next[key] = value;
-        }
-        return next;
-      });
-      setExpanded((prev) => {
-        const next = new Set(prev);
-        for (const id of prev) {
-          if (id.startsWith(FOLDER_ID_PREFIX) && isWithin(id.slice(FOLDER_ID_PREFIX.length))) {
-            next.delete(id);
-          }
-        }
-        return next;
-      });
       if (isTauri()) {
         if (snapshotCleanupError) {
           notify.warning(

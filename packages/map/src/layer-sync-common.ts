@@ -578,6 +578,30 @@ export function getExternalSourceIds(layer?: GeoLibreLayer): string[] {
 // through `MapController.syncLayers` instead of mutating MapLibre from UI hooks.
 const appliedSourceReloadRevision = new WeakMap<maplibregl.Map, Map<string, number>>();
 
+/**
+ * Initialize or reset the applied reload revision for a newly mounted source
+ * lifetime so a later project reusing the same `layer.id` accepts a fresh
+ * `sourceReloadRevision: 1` while an initial mount with a pre-existing revision
+ * does not trigger an immediate redundant reload.
+ */
+export function resetSourceReloadRevision(map: maplibregl.Map, layer: GeoLibreLayer): void {
+  const rev =
+    typeof layer.metadata.sourceReloadRevision === "number"
+      ? layer.metadata.sourceReloadRevision
+      : 0;
+  let perMap = appliedSourceReloadRevision.get(map);
+  if (!perMap) {
+    perMap = new Map();
+    appliedSourceReloadRevision.set(map, perMap);
+  }
+  perMap.set(layer.id, Math.max(0, rev));
+}
+
+/** Drop the tracked reload revision when a layer/source is removed from `map`. */
+export function forgetSourceReloadRevision(map: maplibregl.Map, layerId: string): void {
+  appliedSourceReloadRevision.get(map)?.delete(layerId);
+}
+
 export function consumeSourceReloadRevision(map: maplibregl.Map, layer: GeoLibreLayer): boolean {
   const rev =
     typeof layer.metadata.sourceReloadRevision === "number"

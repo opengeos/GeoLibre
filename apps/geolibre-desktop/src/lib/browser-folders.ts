@@ -60,12 +60,21 @@ export function readPinnedFolders(): string[] {
   }
 }
 
-function writePinnedFoldersResult(paths: string[]): { folders: string[]; persisted: boolean } {
+export interface PinnedFoldersChangedDetail {
+  removedPath?: string;
+}
+
+function writePinnedFoldersResult(
+  paths: string[],
+  detail?: PinnedFoldersChangedDetail,
+): { folders: string[]; persisted: boolean } {
   const next = uniquePaths(paths).slice(0, MAX_PINNED_FOLDERS);
   if (typeof window === "undefined") return { folders: next, persisted: true };
   try {
     window.localStorage.setItem(PINNED_FOLDERS_STORAGE_KEY, JSON.stringify(next));
-    window.dispatchEvent(new Event(PINNED_FOLDERS_CHANGED_EVENT));
+    window.dispatchEvent(
+      new CustomEvent<PinnedFoldersChangedDetail>(PINNED_FOLDERS_CHANGED_EVENT, { detail }),
+    );
     return { folders: next, persisted: true };
   } catch {
     // Best-effort persistence: a quota/private-mode failure must not throw
@@ -92,7 +101,10 @@ export function pinFolder(path: string): string[] {
 /** Remove a folder from the pinned list and report whether persistence succeeded. */
 export function tryUnpinFolder(path: string): { folders: string[]; persisted: boolean } {
   const normalized = normalizeFolderPath(path);
-  return writePinnedFoldersResult(readPinnedFolders().filter((value) => value !== normalized));
+  return writePinnedFoldersResult(
+    readPinnedFolders().filter((value) => value !== normalized),
+    { removedPath: normalized },
+  );
 }
 
 /** Remove a folder from the pinned list. */

@@ -38,9 +38,9 @@ import i18next from "i18next";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { notify } from "../../lib/notify";
 import {
-  checkAndPromptLocalArchiveReauth,
   dismissLocalArchiveReauthPrompt,
   extractProjectLocalPaths,
+  findUnauthorizedProjectLocalPaths,
   promptReauthorizeLocalPaths,
   promptRetryLocalArchiveScopeCheck,
 } from "../../lib/local-archive-reauth";
@@ -391,9 +391,17 @@ export function usePluginStateRestore({
         restoreLocalAndRasters(undefined, isTauri() ? handleRuntimeScopeDenied : undefined);
         return;
       }
-      void checkAndPromptLocalArchiveReauth(layers, handleAuthorizedPaths, reauthOptions)
+      void findUnauthorizedProjectLocalPaths(layers)
         .then((unauthorized) => {
+          if (!current) return;
           for (const path of unauthorized) pendingReauthPaths.add(path);
+          if (unauthorized.length > 0) {
+            promptReauthorizeLocalPaths(
+              getPendingReauthPaths(),
+              handleAuthorizedPaths,
+              reauthOptions,
+            );
+          }
           const skipPaths = unauthorized.length > 0 ? new Set(unauthorized) : undefined;
           restoreLocalAndRasters(skipPaths, handleRuntimeScopeDenied);
         })

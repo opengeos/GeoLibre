@@ -28,6 +28,7 @@ import {
   removeIfExists,
   getExternalSourceIds,
   consumeSourceReloadRevision,
+  resetSourceReloadRevision,
 } from "./layer-sync-common";
 
 export function isPMTilesExternalLayer(layer: GeoLibreLayer): boolean {
@@ -52,9 +53,10 @@ export function ensurePMTilesExternalLayer(
 
   const existingSource = map.getSource(sourceId);
   if (!existingSource) {
-    // Record any pre-existing reload revision on initial mount so the newly
-    // created source is not immediately reloaded on the next sync pass.
-    consumeSourceReloadRevision(map, layer);
+    // Reinitialize the tracked reload revision for this source lifetime so a
+    // recreated source / new project reusing `layer.id` accepts a fresh
+    // `sourceReloadRevision: 1` without triggering an immediate redundant reload.
+    resetSourceReloadRevision(map, layer);
     const tileUrl = normalizePMTilesUrl(rawUrl);
     if (getPMTilesTileType(layer) === "raster") {
       map.addSource(sourceId, {

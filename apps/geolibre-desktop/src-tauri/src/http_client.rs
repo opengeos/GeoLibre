@@ -85,7 +85,6 @@ pub(crate) fn client_cert_is_pkcs12(path: &Path, has_password: bool) -> bool {
 /// A passphrase without a certificate path is a misconfiguration: the passphrase
 /// alone configures nothing, so it is surfaced as an error rather than silently
 /// dropped (issue #1220).
-#[cfg(test)]
 pub(crate) fn client_cert_password_without_path(has_cert_path: bool, has_password: bool) -> bool {
     has_password && !has_cert_path
 }
@@ -122,13 +121,13 @@ pub(crate) fn load_client_identity_from(
     cert_path: Option<&Path>,
     password: Option<&str>,
 ) -> Result<Option<ClientIdentity>, String> {
+    if client_cert_password_without_path(cert_path.is_some(), password.is_some()) {
+        return Err(format!(
+            "{HTTP_CLIENT_CERT_PASSWORD_ENV} is set but {HTTP_CLIENT_CERT_ENV} is not; \
+             set the client certificate path or unset the passphrase"
+        ));
+    }
     let Some(path) = cert_path else {
-        if password.is_some() {
-            return Err(format!(
-                "{HTTP_CLIENT_CERT_PASSWORD_ENV} is set but {HTTP_CLIENT_CERT_ENV} is not; \
-                 set the client certificate path or unset the passphrase"
-            ));
-        }
         return Ok(None);
     };
     let bytes = fs::read(path).map_err(|error| {

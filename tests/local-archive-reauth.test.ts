@@ -431,6 +431,110 @@ describe("local-archive-reauth", () => {
         false,
         "should not emit Done notice while TIFF B is still pending",
       );
+
+      // Post-verification merge: add pathC AFTER `check_local_paths_authorized`
+      // has already captured its path list (`[pathB]`) and returned success for B.
+      const pathC = "/folderC/demC.tif";
+      const capturedCheckArgs: string[][] = [];
+      useNotificationStore.setState({ notifications: [] });
+      const ok2 = await reauthorizeLocalPaths(
+        [pathB],
+        (authorized) => {
+          authorizedCalls.push(authorized);
+          for (const p of authorized) pending.delete(p);
+        },
+        {
+          getPendingPaths: () => [...pending],
+          invokeFn: async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+            if (cmd === "pick_and_authorize_folder") {
+              return { path: "/folderB", cancelled: false } as T;
+            }
+            if (cmd === "allow_raster_asset") {
+              return undefined as T;
+            }
+            if (cmd === "check_local_paths_authorized") {
+              const requested = (args?.paths as string[]) ?? [];
+              capturedCheckArgs.push([...requested]);
+              // Runtime denial for C arrives while verification for B is in flight.
+              pending.add(pathC);
+              return [] as T;
+            }
+            throw new Error(`Unexpected command ${cmd}`);
+          },
+        },
+      );
+      assert.equal(ok2, true);
+      assert.deepEqual(capturedCheckArgs, [[pathB]]);
+      assert.deepEqual([...pending], [pathC]);
+      const postVerifyToast = useNotificationStore
+        .getState()
+        .notifications.find((n) => n.dedupeKey === "local-archive-reauth");
+      assert.ok(postVerifyToast?.action, "expected retry toast for pathC denied mid-verification");
+      assert.ok(postVerifyToast.description?.includes("demC.tif"));
+
+      // Removed layer must not be re-offered when picker is cancelled.
+      useNotificationStore.setState({ notifications: [] });
+      const okCancel = await reauthorizeLocalPaths([pathC], undefined, {
+        getPendingPaths: () => [...pending],
+        invokeFn: async <T>(cmd: string): Promise<T> => {
+          if (cmd === "pick_and_authorize_folder") {
+            pending.delete(pathC);
+            return { path: null, cancelled: true } as T;
+          }
+          throw new Error(`Unexpected command ${cmd}`);
+        },
+      });
+      assert.equal(okCancel, false);
+      assert.equal(
+        useNotificationStore
+          .getState()
+          .notifications.some((n) => n.dedupeKey === "local-archive-reauth"),
+        false,
+        "cancelling after removing the last pending layer must not repost a prompt",
+      );
+
+      // Restart-required directory must NOT retire a GeoTIFF that failed for a
+      // non-exclusion reason (e.g. deleted file or out-of-scope symlink).
+      const realBlocked = "/revoked/real.tif";
+      const missingTif = "/revoked/missing.tif";
+      pending.clear();
+      pending.add(realBlocked);
+      pending.add(missingTif);
+      const restartRetired: string[][] = [];
+      useNotificationStore.setState({ notifications: [] });
+      await reauthorizeLocalPaths([realBlocked, missingTif], undefined, {
+        getPendingPaths: () => [...pending],
+        onRestartPending: (paths) => {
+          restartRetired.push(paths);
+          for (const p of paths) pending.delete(p);
+        },
+        invokeFn: async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+          if (cmd === "pick_and_authorize_folder") {
+            return { path: "/revoked", cancelled: false, restartRequired: true } as T;
+          }
+          if (cmd === "allow_raster_asset") {
+            if (args?.path === realBlocked) {
+              throw new Error(
+                `Access to "${realBlocked}" was restored for future launches, but requires restarting GeoLibre to take effect.`,
+              );
+            }
+            throw new Error(
+              `Refusing to expose "${missingTif}": path is not authorized or could not be resolved`,
+            );
+          }
+          if (cmd === "check_local_paths_authorized") {
+            return args?.paths as string[] as T;
+          }
+          throw new Error(`Unexpected command ${cmd}`);
+        },
+      });
+      assert.deepEqual(restartRetired, [[realBlocked]]);
+      assert.deepEqual([...pending], [missingTif]);
+      const remainingMissingToast = useNotificationStore
+        .getState()
+        .notifications.find((n) => n.dedupeKey === "local-archive-reauth");
+      assert.ok(remainingMissingToast?.action);
+      assert.ok(remainingMissingToast.description?.includes("missing.tif"));
     } finally {
       dismissLocalArchiveReauthPrompt();
       useNotificationStore.setState({ notifications: prevNotifications });
@@ -473,10 +577,11 @@ describe("local-archive-reauth", () => {
       },
     } as unknown as maplibregl.Map;
 
+    const pmtilesUrl = "local-pmtiles://localhost/tile?path=%2Fdata%2Fa.pmtiles";
     const baseLayer = makeLayer("local-pmtiles-1", {
       type: "pmtiles",
       style: {} as GeoLibreLayer["style"],
-      source: { type: "vector", url: "local-pmtiles://localhost/tile?path=%2Fdata%2Fa.pmtiles" },
+      source: { type: "vector", url: pmtilesUrl },
       metadata: {
         sourceKind: "pmtiles-url",
         externalNativeLayer: true,
@@ -485,27 +590,53 @@ describe("local-archive-reauth", () => {
       },
     });
 
+    const getCachedArchive = () => {
+      const protocol = (
+        globalThis as unknown as {
+          __geolibrePMTilesProtocol?: { tiles: Map<string, unknown> };
+        }
+      ).__geolibrePMTilesProtocol;
+      return protocol?.tiles.get(pmtilesUrl);
+    };
+
     ensurePMTilesExternalLayer(fakeMap, baseLayer, ["pmtiles-layer-1"]);
     const source = sources.get("pmtiles-src-1");
     assert.ok(source, "initial sync should add PMTiles source");
+    const archiveBefore = getCachedArchive();
+    assert.ok(archiveBefore, "initial sync should register PMTiles archive on shared protocol");
     assert.equal(source.setUrlCalls.length, 0);
     assert.equal(repaints, 0);
 
-    // Bumping sourceReloadRevision reloads the existing source once.
+    // Bumping sourceReloadRevision reloads the existing source and replaces
+    // the cached PMTiles archive instance once.
     const rev1 = { ...baseLayer, metadata: { ...baseLayer.metadata, sourceReloadRevision: 1 } };
     ensurePMTilesExternalLayer(fakeMap, rev1, ["pmtiles-layer-1"]);
+    const archiveAfterRev1 = getCachedArchive();
+    assert.ok(archiveAfterRev1);
+    assert.notEqual(archiveAfterRev1, archiveBefore);
     assert.equal(source.setUrlCalls.length, 1);
     assert.equal(repaints, 1);
 
-    // Repeating sync with the same revision is a no-op.
+    // Repeating sync with the same revision is a no-op and retains the archive.
     ensurePMTilesExternalLayer(fakeMap, rev1, ["pmtiles-layer-1"]);
+    assert.equal(getCachedArchive(), archiveAfterRev1);
     assert.equal(source.setUrlCalls.length, 1);
     assert.equal(repaints, 1);
 
     // A subsequent revision bump reloads once more.
     const rev2 = { ...baseLayer, metadata: { ...baseLayer.metadata, sourceReloadRevision: 2 } };
     ensurePMTilesExternalLayer(fakeMap, rev2, ["pmtiles-layer-1"]);
+    assert.notEqual(getCachedArchive(), archiveAfterRev1);
     assert.equal(source.setUrlCalls.length, 2);
     assert.equal(repaints, 2);
+
+    // Removing and remounting a fresh source with the same layer ID (e.g.
+    // copied project B) resets the revision ledger so revision 1 reloads again.
+    sources.delete("pmtiles-src-1");
+    ensurePMTilesExternalLayer(fakeMap, baseLayer, ["pmtiles-layer-1"]);
+    const recreatedSource = sources.get("pmtiles-src-1");
+    assert.ok(recreatedSource);
+    ensurePMTilesExternalLayer(fakeMap, rev1, ["pmtiles-layer-1"]);
+    assert.equal(recreatedSource.setUrlCalls.length, 1);
   });
 });

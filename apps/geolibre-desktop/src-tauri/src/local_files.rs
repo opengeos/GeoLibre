@@ -616,7 +616,7 @@ fn extract_single_arcgis_data_connection(
 /// `dataConnection` objects in a standalone `.mapx` CIM JSON document.
 fn collect_arcgis_datasource_values(value: &serde_json::Value, out: &mut Vec<String>) {
     let empty_files = std::collections::HashMap::new();
-    let mut visited = std::collections::HashSet::new();
+    let mut visited = std::collections::HashMap::new();
     if let Some(map) = unwrap_arcgis_2d_map(value) {
         collect_reachable_aprx_layer_datasources(map, &empty_files, &mut visited, out, 0);
         return;
@@ -757,7 +757,7 @@ const MAX_ARCGIS_GROUP_DEPTH: usize = 64;
 fn collect_arcgis_layer_node(
     layer: &serde_json::Value,
     files: &std::collections::HashMap<String, serde_json::Value>,
-    visited_paths: &mut std::collections::HashSet<String>,
+    visited_depths: &mut std::collections::HashMap<String, usize>,
     out: &mut Vec<String>,
     group_depth: usize,
 ) {
@@ -772,7 +772,13 @@ fn collect_arcgis_layer_node(
         if group_depth >= MAX_ARCGIS_GROUP_DEPTH {
             return;
         }
-        collect_reachable_aprx_layer_datasources(layer, files, visited_paths, out, group_depth + 1);
+        collect_reachable_aprx_layer_datasources(
+            layer,
+            files,
+            visited_depths,
+            out,
+            group_depth + 1,
+        );
         return;
     }
     if layer_type.contains("CIMRasterLayer") {
@@ -785,7 +791,7 @@ fn collect_arcgis_layer_node(
 fn collect_reachable_aprx_layer_datasources(
     container: &serde_json::Value,
     files: &std::collections::HashMap<String, serde_json::Value>,
-    visited_paths: &mut std::collections::HashSet<String>,
+    visited_depths: &mut std::collections::HashMap<String, usize>,
     out: &mut Vec<String>,
     group_depth: usize,
 ) {
@@ -799,20 +805,27 @@ fn collect_reachable_aprx_layer_datasources(
         .unwrap_or_default();
     if !inline_defs.is_empty() {
         for layer in inline_defs {
-            collect_arcgis_layer_node(layer, files, visited_paths, out, group_depth);
+            collect_arcgis_layer_node(layer, files, visited_depths, out, group_depth);
         }
         return;
     }
     if let Some(refs) = obj.get("layers").and_then(serde_json::Value::as_array) {
         for reference in refs {
             if reference.is_object() {
-                collect_arcgis_layer_node(reference, files, visited_paths, out, group_depth);
+                collect_arcgis_layer_node(reference, files, visited_depths, out, group_depth);
             } else if let Some(path) = normalize_cim_path(reference) {
-                if !visited_paths.insert(path.clone()) {
+                // Record the shallowest depth processed for each referenced
+                // member: revisit if a shallower reference arrives later, and
+                // skip equal or deeper revisits so cycles terminate.
+                if visited_depths
+                    .get(&path)
+                    .is_some_and(|&prev_depth| prev_depth <= group_depth)
+                {
                     continue;
                 }
+                visited_depths.insert(path.clone(), group_depth);
                 if let Some(target) = files.get(&path).and_then(unwrap_arcgis_layer) {
-                    collect_arcgis_layer_node(target, files, visited_paths, out, group_depth);
+                    collect_arcgis_layer_node(target, files, visited_depths, out, group_depth);
                 }
             }
         }
@@ -874,8 +887,8 @@ fn collect_aprx_reachable_datasources(
     }
     let mut out = Vec::new();
     for map in maps {
-        let mut visited_paths = std::collections::HashSet::new();
-        collect_reachable_aprx_layer_datasources(map, files, &mut visited_paths, &mut out, 0);
+        let mut visited_depths = std::collections::HashMap::new();
+        collect_reachable_aprx_layer_datasources(map, files, &mut visited_depths, &mut out, 0);
     }
     out
 }
@@ -908,8 +921,12 @@ fn extract_project_file_candidates_uncached(
         use std::io::Read;
         let file = fs::File::open(canonical_project)
             .map_err(|error| format!("Could not open project archive: {error}"))?;
-        let Ok(mut archive) = zip::ZipArchive::new(file) else {
-            return Ok(Vec::new());
+        let mut archive = match zip::ZipArchive::new(file) {
+            Ok(archive) => archive,
+            Err(zip::result::ZipError::Io(error)) => {
+                return Err(format!("Could not read project archive: {error}"));
+            }
+            Err(_) => return Ok(Vec::new()),
         };
         if archive.len() > MAX_IMPORT_PROJECT_ZIP_ENTRIES {
             return Err(format!(
@@ -921,8 +938,12 @@ fn extract_project_file_candidates_uncached(
             // `.qgz` (QGIS): inspect ONLY the first `.qgs` member (ignoring
             // extra `.qgs` or auxiliary XML/JSON metadata).
             for index in 0..count {
-                let Ok(entry) = archive.by_index(index) else {
-                    continue;
+                let entry = match archive.by_index(index) {
+                    Ok(entry) => entry,
+                    Err(zip::result::ZipError::Io(error)) => {
+                        return Err(format!("Could not read project archive entry: {error}"));
+                    }
+                    Err(_) => continue,
                 };
                 if entry.is_dir() {
                     continue;
@@ -956,8 +977,12 @@ fn extract_project_file_candidates_uncached(
                     MAX_IMPORT_PROJECT_INSPECT_BYTES / (1024 * 1024)
                 ));
             }
-            let Ok(entry) = archive.by_index(index) else {
-                continue;
+            let entry = match archive.by_index(index) {
+                Ok(entry) => entry,
+                Err(zip::result::ZipError::Io(error)) => {
+                    return Err(format!("Could not read project archive entry: {error}"));
+                }
+                Err(_) => continue,
             };
             if entry.is_dir() {
                 continue;
@@ -977,9 +1002,9 @@ fn extract_project_file_candidates_uncached(
             let mut buf = Vec::new();
             let read_result = entry.take(remaining).read_to_end(&mut buf);
             remaining = remaining.saturating_sub(buf.len() as u64);
-            if read_result.is_err() {
-                continue;
-            }
+            read_result.map_err(|error| {
+                format!("Could not read member \"{name_lower}\" from project archive: {error}")
+            })?;
             let text = String::from_utf8_lossy(&buf);
             if let Some(parsed) = parse_cim_json_object(&text) {
                 cim_files.insert(name_lower, parsed);
@@ -1093,8 +1118,8 @@ fn raster_authorized_by_import_project(
 /// maplibre-gl-raster fetches through the latter for range reads. A GeoTIFF
 /// referenced by an imported project (QGIS `.qgs`/`.qgz` or ArcGIS Pro
 /// `.aprx`/`.mapx`) is also accepted when that project file itself is in the
-/// authorized filesystem scope and the GeoTIFF either lives under the project's
-/// directory or is explicitly referenced by the project.
+/// authorized filesystem scope and the GeoTIFF either is a direct sibling in
+/// the project's parent directory or is explicitly referenced by the project.
 #[tauri::command]
 pub(crate) fn allow_raster_asset(
     app: tauri::AppHandle,
@@ -1144,6 +1169,14 @@ pub(crate) fn allow_raster_asset(
         false
     };
     if !authorized_direct && !authorized_by_project {
+        // Distinguish a real GeoTIFF whose canonical target IS inside an
+        // authorized folder but still blocked only by a live session exclusion
+        // (until restart) from a missing file or out-of-scope symlink.
+        if scope.is_forbidden(&canonical) && scope_matches_allowed_pattern(&scope, &canonical) {
+            return Err(format!(
+                "Access to \"{path}\" was restored for future launches, but requires restarting GeoLibre to take effect."
+            ));
+        }
         if lexically_authorized {
             return Err(format!(
                 "Refusing to expose \"{path}\": target path is outside the authorized filesystem scope."
@@ -1304,6 +1337,17 @@ fn lexical_scope_pattern_matches(pattern_raw: &str, target_norm: &str) -> bool {
         return true;
     }
     unescape_tauri_scope_glob(&pattern_norm) == target_norm
+}
+
+fn scope_matches_allowed_pattern(scope: &tauri::fs::Scope, path: &Path) -> bool {
+    let target_norm = normalize_lexical_scope_path(&path.to_string_lossy());
+    if target_norm.is_empty() {
+        return false;
+    }
+    scope
+        .allowed_patterns()
+        .iter()
+        .any(|pat| lexical_scope_pattern_matches(pat.as_str(), &target_norm))
 }
 
 fn scope_allows_lexical(scope: &tauri::fs::Scope, path: &Path) -> bool {
@@ -2385,10 +2429,13 @@ mod tests {
         std::fs::create_dir_all(&sub).unwrap();
         let at_limit_tif = sub.join("at_64.tif");
         let over_limit_tif = sub.join("at_65.tif");
+        let shared_shallow_tif = sub.join("shared_shallow.tif");
         std::fs::write(&at_limit_tif, b"II*\0").unwrap();
         std::fs::write(&over_limit_tif, b"II*\0").unwrap();
+        std::fs::write(&shared_shallow_tif, b"II*\0").unwrap();
         let canonical_at_limit = std::fs::canonicalize(&at_limit_tif).unwrap();
         let canonical_over_limit = std::fs::canonicalize(&over_limit_tif).unwrap();
+        let canonical_shared_shallow = std::fs::canonicalize(&shared_shallow_tif).unwrap();
 
         let aprx_path = dir.path().join("nested_groups.aprx");
         {
@@ -2409,6 +2456,7 @@ mod tests {
                     "mapType": "Map",
                     "layers": [
                         "CIMPATH=Layers/group_0.json",
+                        "CIMPATH=Layers/shared_group.json",
                         "CIMPATH=Layers/cycle_a.json"
                     ]
                 }"#,
@@ -2419,7 +2467,9 @@ mod tests {
             // `layers` (not inline `layerDefinitions`) so every group enters
             // `collect_arcgis_layer_node` with `group_depth` incrementing once.
             // Group 63 (the 64th ancestor, depth 63 -> children at depth 64)
-            // contains `at_64.tif` (allowed) AND links to group 64 (the 65th
+            // contains `at_64.tif` (allowed), links to `shared_group.json`
+            // (first visited at depth 64 and skipped, then revisited at depth 0
+            // from the map root -> allowed!), and links to group 64 (the 65th
             // group, depth 64 >= MAX_ARCGIS_GROUP_DEPTH, skipped) which holds
             // `at_65.tif` (denied).
             for i in 0..65usize {
@@ -2429,6 +2479,7 @@ mod tests {
                 }
                 if i == 63 {
                     children.push("CIMPATH=Layers/leaf_64.json".to_string());
+                    children.push("CIMPATH=Layers/shared_group.json".to_string());
                 }
                 if i == 64 {
                     children.push("CIMPATH=Layers/leaf_65.json".to_string());
@@ -2445,6 +2496,26 @@ mod tests {
                 )
                 .unwrap();
             }
+
+            zip.start_file("Layers/shared_group.json", opts).unwrap();
+            zip.write_all(
+                br#"{"type":"CIMGroupLayer","layers":["CIMPATH=Layers/leaf_shared.json"]}"#,
+            )
+            .unwrap();
+
+            zip.start_file("Layers/leaf_shared.json", opts).unwrap();
+            zip.write_all(
+                serde_json::json!({
+                    "type": "CIMRasterLayer",
+                    "dataConnection": {
+                        "workspaceConnectionString": format!("DATABASE={}", sub.display()),
+                        "dataset": "shared_shallow.tif"
+                    }
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
 
             zip.start_file("Layers/leaf_64.json", opts).unwrap();
             zip.write_all(
@@ -2488,6 +2559,11 @@ mod tests {
         let canonical_aprx = std::fs::canonicalize(&aprx_path).unwrap();
         assert!(super::raster_authorized_by_import_project(
             &canonical_at_limit,
+            &aprx_path.to_string_lossy(),
+            |p| p == canonical_aprx
+        ));
+        assert!(super::raster_authorized_by_import_project(
+            &canonical_shared_shallow,
             &aprx_path.to_string_lossy(),
             |p| p == canonical_aprx
         ));
