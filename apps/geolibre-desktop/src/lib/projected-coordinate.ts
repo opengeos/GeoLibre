@@ -1,9 +1,4 @@
-import {
-  getMapCrsPreset,
-  parseMapCrsEpsgCode,
-  type PrimaryRenderer,
-  type ProjectPreferences,
-} from "@geolibre/core";
+import { getMapCrsPreset, parseMapCrsEpsgCode, type ProjectPreferences } from "@geolibre/core";
 import { resolveEpsgProjection } from "@geolibre/map/epsg-proj4";
 import { formatLatLon } from "./coordinates";
 
@@ -40,7 +35,7 @@ function parseNumberToken(token: string): number {
  */
 export function activeSearchEpsgCode(
   preferences: Pick<ProjectPreferences, "map"> | undefined,
-  primaryRenderer?: PrimaryRenderer,
+  primaryRenderer?: string,
 ): number | null {
   const map = preferences?.map;
   if (!map) return null;
