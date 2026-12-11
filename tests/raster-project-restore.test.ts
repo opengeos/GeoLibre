@@ -323,7 +323,7 @@ it("protects unmounted rasters from a concurrent targeted restore during initial
   setLocalRasterFileReader((path) => {
     if (path === pathA) return Promise.resolve("http://asset.localhost/a.tif");
     if (path === pathB) return fullBRead;
-    return Promise.resolve(null);
+    return Promise.reject(new Error(`unexpected path: ${path}`));
   });
 
   // Start the full restore (which begins async `ensureRasterControl` setup)
