@@ -330,6 +330,36 @@ describe("EPSG:2056 (LV95) and projected coordinate search (#3988)", () => {
     assert.ok(Math.abs(utm.lat - 46.95) < 0.1, `unexpected UTM lat ${utm.lat}`);
     assert.ok(Math.abs(utm.lon - 9.0) < 0.1, `unexpected UTM lon ${utm.lon}`);
 
+    // Polar stereographic (EPSG:3995) accepts bare coordinates at any longitude near the pole.
+    const arctic = await parseProjectedCoordinate("1085920.297, 0", { defaultEpsgCode: 3995 });
+    assert.ok(arctic, "expected bare EPSG:3995 polar coordinate to resolve");
+    assert.ok(Math.abs(arctic.lat - 80.03) < 0.1, `unexpected polar lat ${arctic.lat}`);
+
+    // Excluded EPSG readout (e.g. 3857) returns null rather than falling back to mapCrs.
+    assert.equal(
+      activeSearchEpsgCode({
+        map: {
+          coordinateFormat: "epsg",
+          coordinateEpsgCode: 3857,
+          mapCrs: "EPSG:2056",
+        } as never,
+      }),
+      null,
+    );
+    // Unlisted renderers (e.g. cesium/mapbox) return null instead of falling back to MapLibre mapCrs.
+    assert.equal(
+      activeSearchEpsgCode(
+        {
+          map: {
+            coordinateFormat: "dd",
+            mapCrs: "EPSG:2056",
+          } as never,
+        },
+        "cesium",
+      ),
+      null,
+    );
+
     const wrappedMercatorBbox =
       "geolibre-wms://tile?url=" +
       encodeURIComponent(

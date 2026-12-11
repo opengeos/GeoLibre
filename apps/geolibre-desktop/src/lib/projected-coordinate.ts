@@ -57,10 +57,11 @@ export function activeSearchEpsgCode(
     map.coordinateFormat === "epsg" &&
     typeof map.coordinateEpsgCode === "number" &&
     Number.isInteger(map.coordinateEpsgCode) &&
-    map.coordinateEpsgCode > 0 &&
-    !EXCLUDED_IMPLICIT_EPSG_CODES.has(map.coordinateEpsgCode)
+    map.coordinateEpsgCode > 0
   ) {
-    return map.coordinateEpsgCode;
+    // If the user explicitly chose an excluded readout CRS (e.g. 4326 or 3857),
+    // return null rather than silently falling back to a different map CRS.
+    return EXCLUDED_IMPLICIT_EPSG_CODES.has(map.coordinateEpsgCode) ? null : map.coordinateEpsgCode;
   }
   const mapCrsEpsg = (() => {
     if (!map.mapCrs) return null;
@@ -78,12 +79,14 @@ export function activeSearchEpsgCode(
       ? map.arcgisWkid
       : null;
 
-  const epsgByRenderer: Record<string, number | null> = {
-    arcgis: arcgisEpsg,
-    maplibre: mapCrsEpsg,
-  };
-  if (primaryRenderer && Object.prototype.hasOwnProperty.call(epsgByRenderer, primaryRenderer)) {
-    return epsgByRenderer[primaryRenderer] ?? null;
+  if (primaryRenderer !== undefined) {
+    const epsgByRenderer: Record<string, number | null> = {
+      arcgis: arcgisEpsg,
+      maplibre: mapCrsEpsg,
+    };
+    return Object.prototype.hasOwnProperty.call(epsgByRenderer, primaryRenderer)
+      ? (epsgByRenderer[primaryRenderer] ?? null)
+      : null;
   }
   return mapCrsEpsg ?? arcgisEpsg;
 }
@@ -246,12 +249,24 @@ export async function parseProjectedCoordinate(
           const lon0Match = /\+lon_0=([+-]?\d+(?:\.\d+)?)/.exec(projection.definition);
           const lat0Match = /\+lat_0=([+-]?\d+(?:\.\d+)?)/.exec(projection.definition);
           const zoneMatch = /\+zone=(\d+)/.exec(projection.definition);
+          const lat0 = lat0Match ? Number(lat0Match[1]) : null;
+          const isPolarProj =
+            lat0 !== null &&
+            Math.abs(lat0) >= 60 &&
+            (projName === "stere" ||
+              projName === "laea" ||
+              projName === "aeqd" ||
+              projName === "ortho" ||
+              projName === "gnom" ||
+              projName === "nsper");
           const centralLon = lon0Match
             ? Number(lon0Match[1])
             : zoneMatch
               ? Number(zoneMatch[1]) * 6 - 183
               : null;
-          if (centralLon !== null) {
+          // Skip the longitude window for polar projections where meridians
+          // converge around the pole (e.g. EPSG:3995 / Arctic stereographic).
+          if (centralLon !== null && !isPolarProj) {
             const dLon = Math.abs(((lon - centralLon + 540) % 360) - 180);
             if (dLon > 25) return null;
           }
@@ -259,9 +274,8 @@ export async function parseProjectedCoordinate(
           // has a non-equatorial latitude of origin (e.g. national grids like
           // LV95). UTM and equator-origin transverse Mercator zones have
           // `+lat_0=0` yet validly span up to +/-84 degrees latitude.
-          if (lat0Match) {
-            const lat0 = Number(lat0Match[1]);
-            if (Math.abs(lat0) > 1e-6 && Math.abs(lat - lat0) > 20) return null;
+          if (lat0 !== null && Math.abs(lat0) > 1e-6 && Math.abs(lat - lat0) > 20) {
+            return null;
           }
           const x0Match = /\+x_0=([+-]?\d+(?:\.\d+)?)/.exec(projection.definition);
           const y0Match = /\+y_0=([+-]?\d+(?:\.\d+)?)/.exec(projection.definition);

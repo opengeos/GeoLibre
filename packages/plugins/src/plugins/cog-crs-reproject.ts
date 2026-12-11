@@ -14,7 +14,11 @@ export interface ReprojectableCogSource {
 }
 
 export interface ReprojectableCogModule {
-  rgbaToPng?: (rgba: Uint8ClampedArray | Uint8Array) => Uint8Array;
+  rgbaToPng?: (
+    rgba: Uint8ClampedArray | Uint8Array,
+    width?: number,
+    height?: number,
+  ) => Promise<Uint8Array> | Uint8Array;
 }
 
 interface Proj4Converter {
@@ -23,7 +27,7 @@ interface Proj4Converter {
 
 let proj4Promise: Promise<typeof proj4Type> | null = null;
 const converterCache = new Map<string, Proj4Converter>();
-const MAX_CACHED_SOURCE_TILES = 64;
+const MAX_CACHED_SOURCE_TILES = MAX_SOURCE_TILES;
 const sourceTileCacheBySource = new WeakMap<
   ReprojectableCogSource,
   Map<string, Promise<Uint8Array | null>>
@@ -91,12 +95,12 @@ async function getCrsToWgs84Converter(definition: string): Promise<Proj4Converte
   }
 }
 
-/** Normalized Web Mercator coordinates `[0..1, 0..1]` for WGS84 `(lon, lat)`. */
+/** Normalized Web Mercator coordinates `[0..1, 0..1]` for WGS84 `(lon, lat)` within the Web Mercator latitude domain. */
 export function lonLatToNormalizedMercator(lon: number, lat: number): [number, number] | null {
   if (!Number.isFinite(lon) || !Number.isFinite(lat)) return null;
-  const clampedLat = Math.max(-MAX_WEB_MERCATOR_LAT, Math.min(MAX_WEB_MERCATOR_LAT, lat));
+  if (Math.abs(lat) > MAX_WEB_MERCATOR_LAT) return null;
   const x = (lon + 180) / 360;
-  const rad = (clampedLat * Math.PI) / 180;
+  const rad = (lat * Math.PI) / 180;
   const y = (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2;
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   return [x, y];
@@ -254,8 +258,10 @@ export async function reprojectCogTileForCrs(
       lookupMaxMx = shiftedMax;
     } else if (hasBounds) {
       const [bWest, bSouth, bEast, bNorth] = bounds!;
-      const nw = lonLatToNormalizedMercator(bWest, bNorth);
-      const se = lonLatToNormalizedMercator(bEast, bSouth);
+      const clampedNorth = Math.min(MAX_WEB_MERCATOR_LAT, Math.max(-MAX_WEB_MERCATOR_LAT, bNorth));
+      const clampedSouth = Math.min(MAX_WEB_MERCATOR_LAT, Math.max(-MAX_WEB_MERCATOR_LAT, bSouth));
+      const nw = lonLatToNormalizedMercator(bWest, clampedNorth);
+      const se = lonLatToNormalizedMercator(bEast, clampedSouth);
       if (!nw || !se) return null;
       lookupMinMx = Math.min(nw[0], se[0]);
       lookupMaxMx = Math.max(nw[0], se[0]);
@@ -330,13 +336,64 @@ export async function reprojectCogTileForCrs(
   let hasOpaquePixel = false;
   const stepPixels = TILE_SIZE / GRID_STEPS;
 
+  const paintSample = (py: number, px: number, mxRaw: number, my: number) => {
+    const mx = wrapsLongitude ? ((mxRaw % 1) + 1) % 1 : mxRaw;
+    const tileXFloat = mx * scale;
+    const tileYFloat = my * scale;
+    const tx = Math.floor(tileXFloat);
+    const ty = Math.floor(tileYFloat);
+    if (tx < 0 || tx >= scale || ty < ty0 || ty > ty1) return;
+    const tile = fetchedByKey.get(`${tx},${ty}`);
+    if (!tile || tile.length !== expectedTileBytes) return;
+
+    const sx = Math.min(srcTileSize - 1, Math.max(0, Math.floor((tileXFloat - tx) * srcTileSize)));
+    const sy = Math.min(srcTileSize - 1, Math.max(0, Math.floor((tileYFloat - ty) * srcTileSize)));
+    const sOff = (sy * srcTileSize + sx) * 4;
+    const alpha = tile[sOff + 3];
+    if (alpha === 0) return;
+
+    const dOff = (py * TILE_SIZE + px) * 4;
+    dst[dOff] = tile[sOff];
+    dst[dOff + 1] = tile[sOff + 1];
+    dst[dOff + 2] = tile[sOff + 2];
+    dst[dOff + 3] = alpha;
+    hasOpaquePixel = true;
+  };
+
   for (let gy = 0; gy < GRID_STEPS; gy++) {
     for (let gx = 0; gx < GRID_STEPS; gx++) {
       const i00 = gy * gridSize + gx;
       const i10 = i00 + 1;
       const i01 = i00 + gridSize;
       const i11 = i01 + 1;
-      if (!gridValid[i00] || !gridValid[i10] || !gridValid[i01] || !gridValid[i11]) continue;
+      const validCorners = gridValid[i00] + gridValid[i10] + gridValid[i01] + gridValid[i11];
+      if (validCorners === 0) continue;
+
+      const yStart = gy * stepPixels;
+      const xStart = gx * stepPixels;
+
+      if (validCorners < 4) {
+        // Boundary cell straddling the Web Mercator latitude limit or projection
+        // edge: project each pixel directly so pixels outside +/-85.051 deg are
+        // clipped rather than painted from a clamped corner.
+        for (let ly = 0; ly < stepPixels; ly++) {
+          const py = yStart + ly;
+          const cy = maxY - ((py + 0.5) / TILE_SIZE) * (maxY - minY);
+          for (let lx = 0; lx < stepPixels; lx++) {
+            const px = xStart + lx;
+            const cx = minX + ((px + 0.5) / TILE_SIZE) * (maxX - minX);
+            try {
+              const [lon, lat] = converter.forward([cx, cy]);
+              const merc = lonLatToNormalizedMercator(lon, lat);
+              if (!merc) continue;
+              paintSample(py, px, merc[0], merc[1]);
+            } catch {
+              // Pixel outside projection domain.
+            }
+          }
+        }
+        continue;
+      }
 
       const mx00 = gridMx[i00];
       let mx10 = gridMx[i10];
@@ -355,9 +412,6 @@ export async function reprojectCogTileForCrs(
       const my01 = gridMy[i01];
       const my11 = gridMy[i11];
 
-      const yStart = gy * stepPixels;
-      const xStart = gx * stepPixels;
-
       for (let ly = 0; ly < stepPixels; ly++) {
         const tyFrac = (ly + 0.5) / stepPixels;
         const invTy = 1 - tyFrac;
@@ -365,46 +419,18 @@ export async function reprojectCogTileForCrs(
         for (let lx = 0; lx < stepPixels; lx++) {
           const txFrac = (lx + 0.5) / stepPixels;
           const invTx = 1 - txFrac;
-          let mx = (mx00 * invTx + mx10 * txFrac) * invTy + (mx01 * invTx + mx11 * txFrac) * tyFrac;
-          if (wrapsLongitude) {
-            mx = ((mx % 1) + 1) % 1;
-          }
+          const mx =
+            (mx00 * invTx + mx10 * txFrac) * invTy + (mx01 * invTx + mx11 * txFrac) * tyFrac;
           const my =
             (my00 * invTx + my10 * txFrac) * invTy + (my01 * invTx + my11 * txFrac) * tyFrac;
-
-          const tileXFloat = mx * scale;
-          const tileYFloat = my * scale;
-          const tx = Math.floor(tileXFloat);
-          const ty = Math.floor(tileYFloat);
-          if (tx < 0 || tx >= scale || ty < ty0 || ty > ty1) continue;
-          const tile = fetchedByKey.get(`${tx},${ty}`);
-          if (!tile || tile.length !== expectedTileBytes) continue;
-
-          const sx = Math.min(
-            srcTileSize - 1,
-            Math.max(0, Math.floor((tileXFloat - tx) * srcTileSize)),
-          );
-          const sy = Math.min(
-            srcTileSize - 1,
-            Math.max(0, Math.floor((tileYFloat - ty) * srcTileSize)),
-          );
-          const sOff = (sy * srcTileSize + sx) * 4;
-          const alpha = tile[sOff + 3];
-          if (alpha === 0) continue;
-
-          const dOff = (py * TILE_SIZE + (xStart + lx)) * 4;
-          dst[dOff] = tile[sOff];
-          dst[dOff + 1] = tile[sOff + 1];
-          dst[dOff + 2] = tile[sOff + 2];
-          dst[dOff + 3] = alpha;
-          hasOpaquePixel = true;
+          paintSample(py, xStart + lx, mx, my);
         }
       }
     }
   }
 
   if (!hasOpaquePixel) return null;
-  return module.rgbaToPng(dst);
+  return await module.rgbaToPng(dst, TILE_SIZE, TILE_SIZE);
 }
 
 /**
@@ -422,9 +448,15 @@ export function patchCogSourceForCustomCrs<T extends ReprojectableCogSource>(
     return source;
   }
   const boundRenderTilePNG = originalRenderTilePNG.bind(source);
-  const emptyPng = module.rgbaToPng
-    ? module.rgbaToPng(new Uint8ClampedArray(TILE_SIZE * TILE_SIZE * 4))
-    : new Uint8Array(0);
+  let emptyPngPromise: Promise<Uint8Array> | null = null;
+  const getEmptyPng = (): Promise<Uint8Array> => {
+    emptyPngPromise ??= module.rgbaToPng
+      ? Promise.resolve(
+          module.rgbaToPng(new Uint8ClampedArray(TILE_SIZE * TILE_SIZE * 4), TILE_SIZE, TILE_SIZE),
+        )
+      : Promise.resolve(new Uint8Array(0));
+    return emptyPngPromise;
+  };
 
   source.renderTilePNG = async (z: number, x: number, y: number, options?: unknown) => {
     const activeCrs = getActiveCrs();
@@ -432,7 +464,7 @@ export function patchCogSourceForCustomCrs<T extends ReprojectableCogSource>(
       return boundRenderTilePNG(z, x, y, options);
     }
     const reprojected = await reprojectCogTileForCrs(source, module, activeCrs, z, x, y, options);
-    return reprojected ?? emptyPng;
+    return reprojected ?? (await getEmptyPng());
   };
   return source;
 }
