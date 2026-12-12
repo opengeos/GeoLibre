@@ -585,7 +585,9 @@ function HistogramChart({
           const inBrush =
             !brushedRange ||
             (bin.x1 > brushedRange.min &&
-              (brushedRange.inclusiveMax ? bin.x0 <= brushedRange.max : bin.x0 < brushedRange.max)) ||
+              (brushedRange.inclusiveMax
+                ? bin.x0 <= brushedRange.max
+                : bin.x0 < brushedRange.max)) ||
             (bin.x0 === bin.x1 && bin.x0 >= brushedRange.min && bin.x0 <= brushedRange.max);
           const binLabel = `[${formatAxisValue(bin.x0)}, ${formatAxisValue(bin.x1)}${
             index === bins.length - 1 ? "]" : ")"

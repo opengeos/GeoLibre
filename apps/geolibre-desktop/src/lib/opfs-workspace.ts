@@ -109,9 +109,7 @@ function withBucketLock<T>(lockKey: string, task: () => Promise<T>): Promise<T> 
 
 /** True when the current runtime exposes the Origin Private File System API. */
 export function isOpfsSupported(): boolean {
-  return (
-    typeof navigator !== "undefined" && typeof navigator.storage?.getDirectory === "function"
-  );
+  return typeof navigator !== "undefined" && typeof navigator.storage?.getDirectory === "function";
 }
 
 /** Stable 64-bit FNV-1a hex digest for collision-free long/special cache keys. */

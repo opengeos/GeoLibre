@@ -57,14 +57,16 @@ export function buildLayerChartData(layer: GeoLibreLayer | null): LayerChartData
       }))
     : coerced.map((row, index) => {
         const duckRow = duckRows?.[index] as
-          | { id?: string | number; bbox?: readonly [number, number, number, number] | null; geometry?: import("geojson").Geometry | null }
+          | {
+              id?: string | number;
+              bbox?: readonly [number, number, number, number] | null;
+              geometry?: import("geojson").Geometry | null;
+            }
           | undefined;
         return {
           properties: row.properties,
           featureId:
-            duckRow?.id !== undefined && duckRow?.id !== null
-              ? String(duckRow.id)
-              : String(index),
+            duckRow?.id !== undefined && duckRow?.id !== null ? String(duckRow.id) : String(index),
           bbox: duckRow?.bbox ?? computeGeometryBBox(duckRow?.geometry),
         };
       });

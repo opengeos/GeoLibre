@@ -128,8 +128,14 @@ describe("opfs-workspace", () => {
     // Distinct keys with spaces vs underscores do not collide!
     await putOpfsCacheEntry("tiles", "a b.pbf", new Uint8Array([11]), { now: 3100, root });
     await putOpfsCacheEntry("tiles", "a_b.pbf", new Uint8Array([22]), { now: 3200, root });
-    assert.deepEqual(await getOpfsCacheEntry("tiles", "a b.pbf", { now: 3300, root }), new Uint8Array([11]));
-    assert.deepEqual(await getOpfsCacheEntry("tiles", "a_b.pbf", { now: 3400, root }), new Uint8Array([22]));
+    assert.deepEqual(
+      await getOpfsCacheEntry("tiles", "a b.pbf", { now: 3300, root }),
+      new Uint8Array([11]),
+    );
+    assert.deepEqual(
+      await getOpfsCacheEntry("tiles", "a_b.pbf", { now: 3400, root }),
+      new Uint8Array([22]),
+    );
 
     // Remove the 2 tiny collision-test items so the LRU math below is exact
     await deleteOpfsCacheEntry("tiles", "a b.pbf", { root });
@@ -148,10 +154,7 @@ describe("opfs-workspace", () => {
     const evicted = await pruneOpfsCacheToBudget(26, { root });
     assert.equal(evicted, 1);
     const remaining = await listOpfsCacheEntries({ root });
-    assert.deepEqual(
-      remaining.map((e) => e.key).sort(),
-      ["cities.fgb", "session.db"],
-    );
+    assert.deepEqual(remaining.map((e) => e.key).sort(), ["cities.fgb", "session.db"]);
 
     assert.equal(await deleteOpfsCacheEntry("datasets", "cities.fgb", { root }), true);
     assert.equal(await deleteOpfsCacheEntry("datasets", "missing.fgb", { root }), false);

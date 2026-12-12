@@ -937,8 +937,7 @@ export function evaluateRasterShaderCpu(
       : spec.mode === "spectral-index"
         ? parseBandMathExpression(spectralIndexFormula(spec.preset, spec.bands))
         : null;
-  const sourceBands =
-    spec.mode === "singleband" ? [spec.band] : [...collectReferencedBands(ast!)];
+  const sourceBands = spec.mode === "singleband" ? [spec.band] : [...collectReferencedBands(ast!)];
   const lo = spec.min ?? (spec.mode === "spectral-index" ? -1 : 0);
   const hi = spec.max ?? (spec.mode === "spectral-index" ? 1 : 255);
   const gamma = spec.gamma ?? 1;
@@ -955,9 +954,7 @@ export function evaluateRasterShaderCpu(
     if (sourceMasked) continue;
 
     const raw =
-      spec.mode === "singleband"
-        ? (bands[spec.band - 1]?.[i] ?? 0)
-        : evalAstCpu(ast!, bands, i);
+      spec.mode === "singleband" ? (bands[spec.band - 1]?.[i] ?? 0) : evalAstCpu(ast!, bands, i);
     if (isCpuNoData(raw, hasNodata, nodata)) continue;
     const t = stretchScalar(raw, lo, hi, spec.stretch, gamma);
     const lutIdx = Math.min(255, Math.round(t * 255)) * 4;

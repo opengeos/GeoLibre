@@ -13,9 +13,10 @@ import {
 
 describe("dashboard-brush", () => {
   it("computes bounding boxes across GeoJSON geometry types", () => {
-    assert.deepEqual(computeGeometryBBox({ type: "Point", coordinates: [-122.4, 37.8] }), [
-      -122.4, 37.8, -122.4, 37.8,
-    ]);
+    assert.deepEqual(
+      computeGeometryBBox({ type: "Point", coordinates: [-122.4, 37.8] }),
+      [-122.4, 37.8, -122.4, 37.8],
+    );
     assert.deepEqual(
       computeGeometryBBox({
         type: "Polygon",
@@ -49,11 +50,31 @@ describe("dashboard-brush", () => {
 
   it("composes viewport extent, category selections, blank bars, strict numeric range brushes, and half-open bins", () => {
     const rows: SpatialChartRow[] = [
-      { featureId: "f1", bbox: [-122.4, 37.7, -122.4, 37.7], properties: { mag: 3.2, region: "CA" } },
-      { featureId: "f2", bbox: [-122.2, 37.8, -122.2, 37.8], properties: { mag: 4.0, region: "CA" } },
-      { featureId: "f3", bbox: [-122.2, 37.8, -122.2, 37.8], properties: { mag: 5.0, region: "CA" } },
-      { featureId: "f4", bbox: [-122.3, 37.7, -122.3, 37.7], properties: { mag: null, region: "" } },
-      { featureId: "f5", bbox: [-122.3, 37.7, -122.3, 37.7], properties: { mag: false, region: null } },
+      {
+        featureId: "f1",
+        bbox: [-122.4, 37.7, -122.4, 37.7],
+        properties: { mag: 3.2, region: "CA" },
+      },
+      {
+        featureId: "f2",
+        bbox: [-122.2, 37.8, -122.2, 37.8],
+        properties: { mag: 4.0, region: "CA" },
+      },
+      {
+        featureId: "f3",
+        bbox: [-122.2, 37.8, -122.2, 37.8],
+        properties: { mag: 5.0, region: "CA" },
+      },
+      {
+        featureId: "f4",
+        bbox: [-122.3, 37.7, -122.3, 37.7],
+        properties: { mag: null, region: "" },
+      },
+      {
+        featureId: "f5",
+        bbox: [-122.3, 37.7, -122.3, 37.7],
+        properties: { mag: false, region: null },
+      },
     ];
 
     // Half-open bin [3, 4) excludes mag === 4.0

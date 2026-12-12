@@ -587,8 +587,7 @@ export function buildGeoArrowBinaryData(
   }
 
   if (isPath) {
-    const rawOffsets =
-      batch.geometryType === "LineString" ? batch.geomOffsets : batch.ringOffsets;
+    const rawOffsets = batch.geometryType === "LineString" ? batch.geomOffsets : batch.ringOffsets;
     const partCount = rawOffsets ? Math.max(0, rawOffsets.length - 1) : 0;
     const startIndices = new Uint32Array(partCount + 1);
     if (rawOffsets) {

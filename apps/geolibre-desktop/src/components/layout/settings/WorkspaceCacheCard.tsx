@@ -56,9 +56,7 @@ export function WorkspaceCacheCard() {
         setSummary(await summarizeOpfsWorkspace());
         notify.success(t("settings.opfsCache.clearedToast", { count: removed }));
       } catch (err) {
-        notify.error(
-          err instanceof Error ? err.message : t("settings.opfsCache.unsupported"),
-        );
+        notify.error(err instanceof Error ? err.message : t("settings.opfsCache.unsupported"));
       } finally {
         setLoading(false);
       }

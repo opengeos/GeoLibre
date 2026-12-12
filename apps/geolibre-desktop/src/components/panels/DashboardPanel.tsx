@@ -245,7 +245,8 @@ export function DashboardPanel({
   }, [hasActiveBrushes, rangeBrushes, selections, widgets]);
 
   const primaryBrushedLayer = useMemo(
-    () => (primaryBrushedLayerId ? (layers.find((l) => l.id === primaryBrushedLayerId) ?? null) : null),
+    () =>
+      primaryBrushedLayerId ? (layers.find((l) => l.id === primaryBrushedLayerId) ?? null) : null,
     [layers, primaryBrushedLayerId],
   );
 
@@ -258,7 +259,12 @@ export function DashboardPanel({
   useEffect(() => {
     const engine = mapControllerRef?.current;
     if (!engine) return;
-    if (!syncToMap || !hasActiveBrushes || !primaryBrushedLayer || !primaryBrushedLayerData.hasData) {
+    if (
+      !syncToMap ||
+      !hasActiveBrushes ||
+      !primaryBrushedLayer ||
+      !primaryBrushedLayerData.hasData
+    ) {
       if (ownsMapHighlightRef.current) {
         ownsMapHighlightRef.current = false;
         engine.clearFeatureHighlight();

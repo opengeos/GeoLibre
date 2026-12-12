@@ -82,10 +82,26 @@ describe("geoarrow-deck-layer", () => {
       {
         type: "FeatureCollection",
         features: [
-          { type: "Feature", geometry: { type: "Point", coordinates: [0, 0] }, properties: { x: "0" } },
-          { type: "Feature", geometry: { type: "Point", coordinates: [1, 1] }, properties: { x: null } },
-          { type: "Feature", geometry: { type: "Point", coordinates: [2, 2] }, properties: { x: "" } },
-          { type: "Feature", geometry: { type: "Point", coordinates: [3, 3] }, properties: { x: false } },
+          {
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [0, 0] },
+            properties: { x: "0" },
+          },
+          {
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [1, 1] },
+            properties: { x: null },
+          },
+          {
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [2, 2] },
+            properties: { x: "" },
+          },
+          {
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [3, 3] },
+            properties: { x: false },
+          },
         ],
       },
       { columnar: true },
