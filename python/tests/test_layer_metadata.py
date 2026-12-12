@@ -79,6 +79,11 @@ def test_layer_metadata_is_none_when_everything_is_blank():
         ({"contact": {"email": "nope"}}, "email"),
         ({"temporal_extent": ("2019-02-30", None)}, "start"),
         ({"temporal_extent": (None, "01/02/2020")}, "end"),
+        ({"temporal_extent": ("2026-01-02T03:04:05+99:99", None)}, "start"),
+        (
+            {"temporal_extent": ("2026-01-01", "2026-01-02T03:04:05+99:99")},
+            "end",
+        ),
         ({"temporal_extent": ("2021-01-01", "2020-01-01")}, "before"),
         ({"links": ["javascript:alert(1)"]}, "href"),
         ({"links": ["/relative"]}, "href"),
@@ -104,9 +109,25 @@ def test_dates_compare_as_instants():
 
 
 def test_is_valid_metadata_date():
-    for value in ["2020-02-29", "2020-01-01T10:00", "2020-01-01T10:00:30.5+02:00"]:
+    for value in [
+        "2020-02-29",
+        "2020-01-01T10:00",
+        "2020-01-01T10:00:30.5+02:00",
+        "2020-01-01T10:00:30+23:59",
+        "2020-01-01T10:00:30-12:00",
+        "2020-01-01T10:00:30+0530",
+    ]:
         assert project.is_valid_metadata_date(value), value
-    for value in ["2021-02-29", "2020-13-01", "2020-1-1", "2020-01-01T25:00"]:
+    for value in [
+        "2021-02-29",
+        "2020-13-01",
+        "2020-1-1",
+        "2020-01-01T25:00",
+        "2020-01-01T10:00:30+24:00",
+        "2020-01-01T10:00:30+23:60",
+        "2020-01-01T10:00:30+99:99",
+        "2020-01-01T10:00:30+2400",
+    ]:
         assert not project.is_valid_metadata_date(value), value
 
 
