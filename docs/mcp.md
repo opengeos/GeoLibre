@@ -611,7 +611,8 @@ tool, and a layer that was never saved has nowhere else to come back from.
 To add a tool, pass `kind=` to the `tool()` wrapper in `build_server`, plus
 `open_world=True` if a call reaches the network. A tool without a kind fails to
 register, and `python/tests/test_mcp_server.py` checks that every registered
-tool sends all four hints and that the two lists above match the server.
+tool sends all four hints, that the two lists above match the server, and that
+a tool is open-world exactly when its code can reach the network.
 
 ## Notes and limits
 

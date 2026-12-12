@@ -10,10 +10,12 @@ from __future__ import annotations
 import ast
 import asyncio
 import builtins
+import functools
 import json
 import os
 import re
 import sys
+from collections import deque
 from pathlib import Path
 
 import pytest
@@ -329,6 +331,118 @@ def test_known_tools_send_the_hints_their_bodies_justify(
         "idempotentHint": idempotent,
         "openWorldHint": open_world,
     }
+
+
+# How this package reaches the network: the pinned, public-only opener every URL
+# fetch goes through (project/fetch.py), and the httpcore pool behind the
+# preview's resource fetches (mcp/network.py). The live relay (mcp/live.py) uses
+# neither: it only talks to the desktop, over loopback.
+NETWORK_PRIMITIVES = {"_GEOJSON_OPENER", "AsyncConnectionPool"}
+
+# Relay commands whose desktop handlers reach the network while the call runs.
+# A walk of this package stops at the relay, so the live_* tools are matched on
+# the commands they send. The handlers are in apps/geolibre-desktop/src/lib/:
+# scripting/scriptingApi.ts and live-plugin-tools.ts.
+NETWORK_RELAY_COMMANDS = {
+    # Load the URL the call passes.
+    "addTileLayer",
+    "addCogLayer",
+    "setBasemap",
+    # Load the Whitebox catalog, which can come from GitHub, and fetch remote inputs.
+    "listWhiteboxTools",
+    "runWhiteboxTool",
+    "runModelBuilder",
+    # Run plugin code, which can reach the network.
+    "setPluginActive",
+    "callPluginTool",
+}
+
+# Tools with a path to the network that no call can take.
+NO_CALL_REACHES_THE_NETWORK = {
+    # streaming_layer fetches only a `data` snapshot, which this tool never
+    # passes and _build_layer refuses as a style key.
+    "add_streaming_layer",
+}
+
+
+def network_paths() -> dict[str, list[str] | None]:
+    """Find a path from each ``@tool`` function's body to the network.
+
+    The walk follows each name a body mentions to every function in the
+    ``geolibre`` package defined or imported under that name, transitively,
+    until it meets a name in ``NETWORK_PRIMITIVES`` or a string in
+    ``NETWORK_RELAY_COMMANDS``. Names are matched across the package rather
+    than resolved, so a shared name can add a path no call takes.
+
+    Returns:
+        Each tool's name, mapped to the names along the shortest path found
+        (the tool first, the primitive or relay command last), or to None.
+    """
+    package = Path(mcp_package.__file__).parents[1]
+    functions: dict[str, list[ast.AST]] = {}
+    renames: list[ast.alias] = []
+    for source in sorted(package.rglob("*.py")):
+        if source.relative_to(package).parts[0] == "static":  # the bundled web app
+            continue
+        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                functions.setdefault(node.name, []).append(node)
+            elif isinstance(node, ast.ImportFrom):
+                renames += [alias for alias in node.names if alias.asname not in (None, alias.name)]
+    for alias in renames:  # after `from .x import f as g`, a call to g runs f
+        functions.setdefault(alias.asname, []).extend(functions.get(alias.name, []))
+
+    @functools.cache
+    def mentions(function: ast.AST) -> tuple[set[str], set[object]]:
+        body = [node for statement in function.body for node in ast.walk(statement)]
+        names = {node.id for node in body if isinstance(node, ast.Name)}
+        names |= {node.attr for node in body if isinstance(node, ast.Attribute)}
+        return names, {node.value for node in body if isinstance(node, ast.Constant)}
+
+    def path_from(tool: ast.AST) -> list[str] | None:
+        trails = {tool: [tool.name]}
+        queue = deque([tool])
+        while queue:
+            function = queue.popleft()
+            names, strings = mentions(function)
+            reached = sorted(names & NETWORK_PRIMITIVES) + sorted(strings & NETWORK_RELAY_COMMANDS)
+            if reached:
+                return trails[function] + reached[:1]
+            for name in sorted(names):
+                for callee in functions.get(name, []):
+                    if callee not in trails:
+                        trails[callee] = trails[function] + [name]
+                        queue.append(callee)
+        return None
+
+    return {
+        node.name: path_from(node)
+        for nodes in functions.values()
+        for node in nodes
+        if any(ast.unparse(decorator).startswith("tool(") for decorator in node.decorator_list)
+    }
+
+
+def test_open_world_matches_what_each_tool_can_reach(server):
+    """A tool is open-world exactly when its code can reach the network.
+
+    ``open_world`` is set by hand and defaults to False, so a new tool that
+    fetches a URL would otherwise tell clients it stays on the machine. The
+    check runs both ways: a path without the flag fails, and so does the flag
+    without a path, which also catches the tables above going stale.
+    """
+    tools = asyncio.run(server.list_tools())
+    open_world = {tool.name: tool.annotations.open_world_hint for tool in tools}
+    paths = network_paths()
+    assert paths.keys() == open_world.keys()
+    unmarked = [
+        "  " + " -> ".join(path)
+        for name, path in sorted(paths.items())
+        if path and not open_world[name] and name not in NO_CALL_REACHES_THE_NETWORK
+    ]
+    assert not unmarked, "reach the network but are not open_world=True:\n" + "\n".join(unmarked)
+    unreached = sorted(name for name, path in paths.items() if open_world[name] and not path)
+    assert not unreached, f"open_world=True but no path to the network: {unreached}"
 
 
 MCP_DOCS = Path(__file__).resolve().parents[2] / "docs" / "mcp.md"
