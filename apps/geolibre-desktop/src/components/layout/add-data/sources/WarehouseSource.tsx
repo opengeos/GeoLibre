@@ -113,7 +113,10 @@ export function WarehouseSource() {
     if (!connectionConfig.geometryColumn) {
       throw new Error(t("addData.warehouse.errorGeometryColumn"));
     }
-    if (!connectionConfig.endpointUrl || !isValidWarehouseEndpointUrl(connectionConfig.endpointUrl)) {
+    if (
+      !connectionConfig.endpointUrl ||
+      !isValidWarehouseEndpointUrl(connectionConfig.endpointUrl)
+    ) {
       throw new Error(t("addData.warehouse.errorEndpoint"));
     }
     if (bearerToken.trim() && !isSecureWarehouseTokenEndpoint(connectionConfig.endpointUrl)) {
@@ -130,7 +133,9 @@ export function WarehouseSource() {
         zoom: useAppStore.getState().mapView.zoom,
         mode,
         limit: rowLimit,
-        ...(mode !== "features" && metricColumn.trim() ? { metricColumn: metricColumn.trim() } : {}),
+        ...(mode !== "features" && metricColumn.trim()
+          ? { metricColumn: metricColumn.trim() }
+          : {}),
         ...(mode !== "features" ? { aggregation } : {}),
       },
       { bearerToken },

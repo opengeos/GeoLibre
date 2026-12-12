@@ -213,7 +213,10 @@ export class InteractiveViewportSamEngine {
     return this.encodedPatch !== null;
   }
 
-  async initialize(encoderBytes: ArrayBuffer, decoderBytes: ArrayBuffer): Promise<"webgpu" | "wasm"> {
+  async initialize(
+    encoderBytes: ArrayBuffer,
+    decoderBytes: ArrayBuffer,
+  ): Promise<"webgpu" | "wasm"> {
     if (this.encoder && this.decoder && this.ort) {
       return this.executionProvider;
     }
@@ -242,7 +245,8 @@ export class InteractiveViewportSamEngine {
       this.ort = ort;
       this.encoder = enc.session;
       this.decoder = dec.session;
-      this.executionProvider = enc.provider === "webgpu" && dec.provider === "webgpu" ? "webgpu" : "wasm";
+      this.executionProvider =
+        enc.provider === "webgpu" && dec.provider === "webgpu" ? "webgpu" : "wasm";
       return this.executionProvider;
     } catch (err) {
       await enc.session.release().catch(() => {});
@@ -333,8 +337,14 @@ export class InteractiveViewportSamEngine {
       }
     }
 
-    const maskMaxX = Math.max(1, Math.min(SLIMSAM_MASK_SIZE, Math.round((newW / SAM_IMAGE_SIZE) * SLIMSAM_MASK_SIZE)));
-    const maskMaxY = Math.max(1, Math.min(SLIMSAM_MASK_SIZE, Math.round((newH / SAM_IMAGE_SIZE) * SLIMSAM_MASK_SIZE)));
+    const maskMaxX = Math.max(
+      1,
+      Math.min(SLIMSAM_MASK_SIZE, Math.round((newW / SAM_IMAGE_SIZE) * SLIMSAM_MASK_SIZE)),
+    );
+    const maskMaxY = Math.max(
+      1,
+      Math.min(SLIMSAM_MASK_SIZE, Math.round((newH / SAM_IMAGE_SIZE) * SLIMSAM_MASK_SIZE)),
+    );
     const cropped = new Uint8Array(maskMaxX * maskMaxY);
     const base = bestK * maskStride;
     for (let my = 0; my < maskMaxY; my++) {

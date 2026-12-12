@@ -67,7 +67,11 @@ export function StreamingStatusOverlay() {
               {alerts.length}
             </span>
           )}
-          {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5" />
+          ) : (
+            <ChevronUp className="h-3.5 w-3.5" />
+          )}
         </div>
       </button>
 
@@ -93,7 +97,9 @@ export function StreamingStatusOverlay() {
                         variant="ghost"
                         size="icon"
                         className="h-5 w-5"
-                        title={paused ? t("streaming.overlay.resume") : t("streaming.overlay.pause")}
+                        title={
+                          paused ? t("streaming.overlay.resume") : t("streaming.overlay.pause")
+                        }
                         aria-label={
                           paused ? t("streaming.overlay.resume") : t("streaming.overlay.pause")
                         }

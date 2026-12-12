@@ -1,14 +1,7 @@
 import { shouldZoomToNewLayers, useAppStore } from "@geolibre/core";
 import type { MapEngine, MapExtent } from "@geolibre/map";
 import { Button } from "@geolibre/ui";
-import {
-  Camera,
-  Loader2,
-  MousePointerClick,
-  Plus,
-  SquareDashed,
-  Trash2,
-} from "lucide-react";
+import { Camera, Loader2, MousePointerClick, Plus, SquareDashed, Trash2 } from "lucide-react";
 import type { FeatureCollection, Polygon } from "geojson";
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";

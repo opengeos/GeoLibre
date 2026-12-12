@@ -10,10 +10,7 @@ import { Button, Input, Label, Select } from "@geolibre/ui";
 import { Crosshair, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  buildCircleGeofence,
-  buildStreamingLayerConfig,
-} from "../../../../lib/streaming-runtime";
+import { buildCircleGeofence, buildStreamingLayerConfig } from "../../../../lib/streaming-runtime";
 import { AddDataSourceForm, useAddDataSource } from "../shared";
 
 /**
@@ -42,7 +39,8 @@ export function StreamingSource() {
   const [fenceRadius, setFenceRadius] = useState("500");
 
   const handleUseMapCenter = () => {
-    const view = source.shell.mapControllerRef.current?.readView() ?? useAppStore.getState().mapView;
+    const view =
+      source.shell.mapControllerRef.current?.readView() ?? useAppStore.getState().mapView;
     setFenceLon(view.center[0].toFixed(5));
     setFenceLat(view.center[1].toFixed(5));
   };
@@ -317,7 +315,9 @@ export function StreamingSource() {
                   size="icon"
                   className="h-5 w-5 shrink-0"
                   aria-label={t("common.remove")}
-                  onClick={() => setGeofences((prev) => prev.filter((item) => item.id !== fence.id))}
+                  onClick={() =>
+                    setGeofences((prev) => prev.filter((item) => item.id !== fence.id))
+                  }
                 >
                   <Trash2 className="h-3 w-3" />
                 </Button>
