@@ -34,7 +34,7 @@ import { RuleBasedRulesEditor } from "./RuleBasedRulesEditor";
 import type { VectorRuleActions } from "./rule-tree";
 import type { ExpressionBuilderTarget } from "./StyleExpressionBuilder";
 import { StopValueInput } from "./style-inputs";
-import { setActiveStylePreviewLayerId, type StylePanelDrafts } from "./useStylePanelDrafts";
+import { setExpectedStylePreviewSignature, type StylePanelDrafts } from "./useStylePanelDrafts";
 
 interface VectorSymbologySectionProps {
   layer: GeoLibreLayer;
@@ -197,6 +197,7 @@ export function VectorSymbologySection({
     stops: VectorStyleStop[];
     colorRamp: string;
     lastPreviewRamp: string;
+    lastPreviewStopsJson: string;
     wasDirty: boolean;
   } | null>(null);
   const restorePreviewRamp = useCallback(() => {
@@ -205,8 +206,15 @@ export function VectorSymbologySection({
     rampPreviewRestoreRef.current = null;
     const liveLayer = useAppStore.getState().layers.find((item) => item.id === snapshot.layerId);
     const liveRamp = liveLayer ? styleValue(liveLayer.style, "vectorStyleColorRamp") : null;
-    if (liveRamp === snapshot.lastPreviewRamp) {
-      setActiveStylePreviewLayerId(snapshot.layerId);
+    const liveStopsJson = liveLayer
+      ? JSON.stringify(styleValue(liveLayer.style, "vectorStyleStops") ?? [])
+      : null;
+    if (liveRamp === snapshot.lastPreviewRamp && liveStopsJson === snapshot.lastPreviewStopsJson) {
+      setExpectedStylePreviewSignature({
+        layerId: snapshot.layerId,
+        colorRamp: snapshot.colorRamp,
+        stopsJson: JSON.stringify(snapshot.stops),
+      });
       withoutHistory(() => {
         setLayerStyle(snapshot.layerId, {
           vectorStyleColorRamp: snapshot.colorRamp,
@@ -216,9 +224,8 @@ export function VectorSymbologySection({
       if (!snapshot.wasDirty) {
         useAppStore.setState({ isDirty: false });
       }
-      queueMicrotask(() => setActiveStylePreviewLayerId(null));
     } else {
-      setActiveStylePreviewLayerId(null);
+      setExpectedStylePreviewSignature(null);
     }
   }, [setLayerStyle]);
   useEffect(() => restorePreviewRamp, [restorePreviewRamp, layer.id]);
@@ -239,29 +246,38 @@ export function VectorSymbologySection({
         restorePreviewRamp();
         return;
       }
-      if (
-        !VECTOR_COLOR_RAMPS.some((item) => item.value === rampId) ||
-        draftVectorStyleStops.length === 0
-      ) {
+      if (!VECTOR_COLOR_RAMPS.some((item) => item.value === rampId)) {
         return;
       }
       const appliedMode = styleValue(layer.style, "vectorStyleMode");
       if (appliedMode !== "graduated" && appliedMode !== "categorized") return;
+      const baseStops =
+        rampPreviewRestoreRef.current?.stops ?? styleValue(layer.style, "vectorStyleStops") ?? [];
+      if (baseStops.length === 0) return;
+      // Preview colors only on the currently applied stops so uncommitted draft
+      // breaks never leak onto the live map.
+      const previewStops = recolorStopsWithRamp(baseStops, rampId);
+      const previewStopsJson = JSON.stringify(previewStops);
       if (!rampPreviewRestoreRef.current) {
         rampPreviewRestoreRef.current = {
           layerId: layer.id,
-          stops: styleValue(layer.style, "vectorStyleStops") ?? [],
+          stops: baseStops,
           colorRamp:
             styleValue(layer.style, "vectorStyleColorRamp") ??
             DEFAULT_LAYER_STYLE.vectorStyleColorRamp,
           lastPreviewRamp: rampId,
+          lastPreviewStopsJson: previewStopsJson,
           wasDirty: useAppStore.getState().isDirty,
         };
       } else {
         rampPreviewRestoreRef.current.lastPreviewRamp = rampId;
+        rampPreviewRestoreRef.current.lastPreviewStopsJson = previewStopsJson;
       }
-      const previewStops = recolorStopsWithRamp(draftVectorStyleStops, rampId);
-      setActiveStylePreviewLayerId(layer.id);
+      setExpectedStylePreviewSignature({
+        layerId: layer.id,
+        colorRamp: rampId,
+        stopsJson: previewStopsJson,
+      });
       withoutHistory(() => {
         setLayerStyle(layer.id, {
           vectorStyleColorRamp: rampId,
@@ -272,7 +288,7 @@ export function VectorSymbologySection({
         useAppStore.setState({ isDirty: false });
       }
     },
-    [draftVectorStyleStops, layer.id, layer.style, restorePreviewRamp, setLayerStyle],
+    [layer.id, layer.style, restorePreviewRamp, setLayerStyle],
   );
   const updateDraftVectorStyleClassificationScheme = (scheme: string) => {
     const classificationScheme = normalizeClassificationScheme(draftVectorStyleMode, scheme);

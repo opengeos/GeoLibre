@@ -14147,6 +14147,7 @@
     "openDetected": "Open source",
     "orOpenAs": "Or open as:",
     "urlCopiedForPanel": "URL copied to clipboard for the Add Layer panel.",
+    "urlManualCopyForPanel": "Paste this URL into the opened Add Layer panel:",
     "noMatchingSources": "No matching data sources found.",
     "confidence": {
       "high": "Auto-detected",

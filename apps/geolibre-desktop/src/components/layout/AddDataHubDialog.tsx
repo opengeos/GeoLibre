@@ -76,14 +76,31 @@ export function AddDataHubDialog({
   const sniffed = useMemo(() => sniffDataUrl(query), [query]);
 
   const copyUrlForManualPanel = useCallback(
-    (url: string) => {
+    async (url: string) => {
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(url).catch(() => {});
+        try {
+          await navigator.clipboard.writeText(url);
+          notify.info(t("addDataHub.urlCopiedForPanel"), {
+            description: url,
+            dedupeKey: "add-data-hub-url-copied",
+          });
+          return;
+        } catch {
+          // Fall through to manual-copy notice below when clipboard write fails.
+        }
       }
-      notify.info(t("addDataHub.urlCopiedForPanel"), {
+      notify.warning(t("addDataHub.urlManualCopyForPanel"), {
         description: url,
         dedupeKey: "add-data-hub-url-copied",
       });
+    },
+    [t],
+  );
+
+  const labelForAlternative = useCallback(
+    (alt: SniffedTargetKind): string => {
+      const entry = DATA_SOURCE_CATALOG.find((item) => item.id === alt);
+      return entry ? t(entry.labelKey) : alt;
     },
     [t],
   );
@@ -93,18 +110,29 @@ export function AddDataHubDialog({
       if (effectivelyDisabled) return;
       setOpen(false);
       if (target === "vector" || target === "geoparquet") {
-        if (url) copyUrlForManualPanel(url);
+        if (url) void copyUrlForManualPanel(url);
         addLayer.vector();
         return;
       }
       if (target === "stac") {
-        if (url) copyUrlForManualPanel(url);
+        if (url) void copyUrlForManualPanel(url);
         addLayer.stac();
         return;
       }
       if (target === "flatgeobuf") {
-        if (url) copyUrlForManualPanel(url);
+        if (url) void copyUrlForManualPanel(url);
         addLayer.flatGeobuf();
+        return;
+      }
+      if (
+        url &&
+        (target === "gpx" ||
+          target === "georss" ||
+          target === "delimited-text" ||
+          target === "video")
+      ) {
+        void copyUrlForManualPanel(url);
+        onSelectAddDataKind(target as AddDataKind);
         return;
       }
       if (target === "lidar") {
@@ -263,7 +291,7 @@ export function AddDataHubDialog({
                       className="h-6 px-2 text-[11px]"
                       onClick={() => dispatchTarget(alt, sniffed.normalizedUrl)}
                     >
-                      {alt}
+                      {labelForAlternative(alt)}
                     </Button>
                   ))}
                 </div>

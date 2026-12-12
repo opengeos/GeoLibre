@@ -31,15 +31,21 @@ import {
 const VECTOR_TILE_SAMPLE_TIMEOUT_MS = 6000;
 
 /**
- * Layer ID currently receiving transient live hover-preview writes from
- * `VectorSymbologySection`. While set for a layer, `useStylePanelDrafts` skips
- * re-seeding unapplied draft inputs (attribute, class count, breaks) from the
- * temporary preview style.
+ * Expected signature of a transient live hover-preview (or its restore) write
+ * issued by `VectorSymbologySection`. `useStylePanelDrafts` skips re-seeding
+ * drafts ONLY when the incoming layer style matches this exact signature, so
+ * any intervening Undo or external edit still re-seeds drafts immediately.
  */
-let activeStylePreviewLayerId: string | null = null;
+interface StylePreviewSignature {
+  layerId: string;
+  colorRamp: string;
+  stopsJson: string;
+}
 
-export function setActiveStylePreviewLayerId(layerId: string | null): void {
-  activeStylePreviewLayerId = layerId;
+let expectedStylePreviewSignature: StylePreviewSignature | null = null;
+
+export function setExpectedStylePreviewSignature(sig: StylePreviewSignature | null): void {
+  expectedStylePreviewSignature = sig;
 }
 
 /**
@@ -167,8 +173,18 @@ export function useStylePanelDrafts(
       return;
     }
 
-    if (activeStylePreviewLayerId === layer.id && draftLayerId === layer.id) {
+    if (
+      expectedStylePreviewSignature &&
+      expectedStylePreviewSignature.layerId === layer.id &&
+      draftLayerId === layer.id &&
+      styleValue(layer.style, "vectorStyleColorRamp") === expectedStylePreviewSignature.colorRamp &&
+      JSON.stringify(styleValue(layer.style, "vectorStyleStops")) ===
+        expectedStylePreviewSignature.stopsJson
+    ) {
       return;
+    }
+    if (expectedStylePreviewSignature?.layerId === layer.id) {
+      expectedStylePreviewSignature = null;
     }
 
     setDraftLayerId(layer.id);

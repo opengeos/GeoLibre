@@ -866,6 +866,10 @@ export function DesktopShell({
                     <EmptyCanvasLauncher
                       mapControllerRef={mapControllerRef}
                       themeMode={themeMode}
+                      addDataReady={
+                        !rendererCapabilities(primaryRenderer).deferredEngineReady ||
+                        mapControllerRef.current?.kind === primaryRenderer
+                      }
                       onSetThemeMode={(mode) => {
                         if (onSetThemeMode) {
                           onSetThemeMode(mode);
@@ -886,6 +890,15 @@ export function DesktopShell({
                     <FloatingActionDock
                       mapControllerRef={mapControllerRef}
                       themeMode={themeMode}
+                      addDataReady={
+                        !rendererCapabilities(primaryRenderer).deferredEngineReady ||
+                        mapControllerRef.current?.kind === primaryRenderer
+                      }
+                      stylePanelFixedByUrl={
+                        layoutOptions.panelsHidden ||
+                        (typeof window !== "undefined" &&
+                          new URLSearchParams(window.location.search).has("stylePanel"))
+                      }
                       stylePanelEffectiveVisible={layoutOptions.stylePanelVisible}
                       onSetThemeMode={(mode) => {
                         if (onSetThemeMode) {

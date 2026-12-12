@@ -236,7 +236,7 @@ export function GraduatedHistogram({
               aria-valuemin={data.min}
               aria-valuemax={data.max}
               aria-valuenow={brk.value}
-              className="cursor-ew-resize text-foreground focus:outline-none"
+              className="cursor-ew-resize text-foreground focus:outline-none focus-visible:[&_circle]:stroke-primary focus-visible:[&_circle]:stroke-2 focus-visible:[&_line]:stroke-primary"
               onPointerDown={(event) => handleBreakPointerDown(brk.stopIndex, event)}
               onPointerMove={(event) => handleBreakPointerMove(brk.stopIndex, event)}
               onPointerUp={(event) => handleBreakPointerUp(brk.stopIndex, event)}

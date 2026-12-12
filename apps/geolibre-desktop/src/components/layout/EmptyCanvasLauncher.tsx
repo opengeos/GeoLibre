@@ -14,6 +14,8 @@ interface EmptyCanvasLauncherProps {
   mapControllerRef: RefObject<MapEngine | null>;
   themeMode: ThemeMode;
   onSetThemeMode: (mode: ThemeMode) => void;
+  /** False while a deferred renderer (Mapbox/ArcGIS) has not published its engine yet. */
+  addDataReady?: boolean;
   hidden?: boolean;
 }
 
@@ -26,6 +28,7 @@ export function EmptyCanvasLauncher({
   mapControllerRef,
   themeMode,
   onSetThemeMode,
+  addDataReady = true,
   hidden = false,
 }: EmptyCanvasLauncherProps) {
   const { t } = useTranslation();
@@ -54,7 +57,7 @@ export function EmptyCanvasLauncher({
   };
 
   const handleLaunchUrl = () => {
-    if (!canAddData) return;
+    if (!canAddData || !addDataReady) return;
     const trimmed = quickUrl.trim();
     openAddDataHub(trimmed || undefined);
     setQuickUrl("");
@@ -122,6 +125,7 @@ export function EmptyCanvasLauncher({
             <Button
               type="button"
               size="sm"
+              disabled={!addDataReady}
               className="h-8 shrink-0 gap-1 px-2.5 text-xs"
               onClick={handleLaunchUrl}
             >
@@ -144,6 +148,7 @@ export function EmptyCanvasLauncher({
             type="button"
             variant="outline"
             size="sm"
+            disabled={!addDataReady}
             className="h-7 gap-1.5 map-pill text-xs"
             onClick={() => openAddDataHub()}
           >

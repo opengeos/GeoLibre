@@ -14,7 +14,11 @@ interface FloatingActionDockProps {
   mapControllerRef: RefObject<MapEngine | null>;
   themeMode: ThemeMode;
   onSetThemeMode: (mode: ThemeMode) => void;
-  /** False when URL/layout overrides force the Style panel off (e.g. `?stylePanel=false`). */
+  /** False while a deferred renderer (Mapbox/ArcGIS) has not published its engine yet. */
+  addDataReady?: boolean;
+  /** True when a URL query parameter fixes Style panel visibility (`?stylePanel=` / `?panels=hidden`). */
+  stylePanelFixedByUrl?: boolean;
+  /** Effective visibility of the Style panel. */
   stylePanelEffectiveVisible?: boolean;
   hidden?: boolean;
 }
@@ -28,6 +32,8 @@ export function FloatingActionDock({
   mapControllerRef,
   themeMode,
   onSetThemeMode,
+  addDataReady = true,
+  stylePanelFixedByUrl = false,
   stylePanelEffectiveVisible,
   hidden = false,
 }: FloatingActionDockProps) {
@@ -48,7 +54,7 @@ export function FloatingActionDock({
   if (hidden || !visible) return null;
 
   const isStylePressed = stylePanelEffectiveVisible ?? stylePanelVisible;
-  const styleToggleAllowed = stylePanelEffectiveVisible !== false || !stylePanelVisible;
+  const styleToggleAllowed = !stylePanelFixedByUrl;
 
   const toggleStylePanel = () => {
     const current = useDesktopSettingsStore.getState().desktopSettings;
@@ -71,6 +77,7 @@ export function FloatingActionDock({
             type="button"
             variant="default"
             size="sm"
+            disabled={!addDataReady}
             className="h-8 gap-1 rounded-full px-3 text-xs font-medium shadow-xs"
             onClick={() => openAddDataHub()}
             title={t("floatingDock.addDataTitle")}
