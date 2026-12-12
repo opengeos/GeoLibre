@@ -1257,10 +1257,15 @@ export class CesiumEngine implements MapEngine {
       primitives.push(viewer.scene.primitives.add(points));
     } else {
       const positions = geometry.coordinates[0].map((p) => C.Cartesian3.fromDegrees(p[0], p[1]));
+      const holeRings = geometry.coordinates
+        .slice(1)
+        .filter((ring) => ring.length >= 3)
+        .map((ring) => ring.map((p) => C.Cartesian3.fromDegrees(p[0], p[1])));
+      const holes = holeRings.map((ring) => new C.PolygonHierarchy(ring));
       const fill = new C.Primitive({
         geometryInstances: new C.GeometryInstance({
           geometry: new C.PolygonGeometry({
-            polygonHierarchy: new C.PolygonHierarchy(positions),
+            polygonHierarchy: new C.PolygonHierarchy(positions, holes),
             perPositionHeight: true,
           }),
           attributes: {
@@ -1273,13 +1278,17 @@ export class CesiumEngine implements MapEngine {
           closed: true,
         }),
       });
+      const outlineInstances = [positions, ...holeRings].map(
+        (ringPositions) =>
+          new C.GeometryInstance({
+            geometry: new C.PolylineGeometry({ positions: ringPositions, width: 2 }),
+            attributes: {
+              color: C.ColorGeometryInstanceAttribute.fromColor(color),
+            },
+          }),
+      );
       const outline = new C.Primitive({
-        geometryInstances: new C.GeometryInstance({
-          geometry: new C.PolylineGeometry({ positions, width: 2 }),
-          attributes: {
-            color: C.ColorGeometryInstanceAttribute.fromColor(color),
-          },
-        }),
+        geometryInstances: outlineInstances,
         appearance: new C.PolylineColorAppearance({ translucent: true }),
       });
       primitives.push(viewer.scene.primitives.add(fill), viewer.scene.primitives.add(outline));

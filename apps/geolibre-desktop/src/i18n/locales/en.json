@@ -3735,6 +3735,26 @@
       "startup": "Startup",
       "geoEditor": "GeoEditor"
     },
+    "opfsCache": {
+      "title": "Browser workspace cache (OPFS)",
+      "description": "Persist large datasets, tiles, DuckDB databases, and intermediate outputs in the browser Origin Private File System to keep memory usage low.",
+      "refresh": "Refresh cache usage",
+      "clearAll": "Clear cache",
+      "clearBucket": "Clear",
+      "loading": "Checking browser storage…",
+      "unsupported": "Origin Private File System (OPFS) storage is not available in this environment.",
+      "browserStorage": "Origin storage: {{used}} of {{quota}}",
+      "itemsCount_one": "{{count}} item",
+      "itemsCount_other": "{{count}} items",
+      "clearedToast_one": "Cleared {{count}} cached item.",
+      "clearedToast_other": "Cleared {{count}} cached items.",
+      "bucket": {
+        "datasets": "Datasets",
+        "tiles": "Tiles",
+        "duckdb": "DuckDB",
+        "processing": "Processing"
+      }
+    },
     "cloudStorage": {
       "title": "S3 connections",
       "description": "Read private Amazon S3 and S3-compatible buckets (MinIO, Cloudflare R2, Wasabi). Each connection signs requests for the buckets it lists; add s3:// or bucket URLs in Add data, the SQL workspace, or the S3 browser. Credentials stay on this device and are never saved in projects.",
@@ -6930,6 +6950,11 @@
     "selectorMatches_one": "{{count}} of {{total}} feature",
     "selectorMatches_other": "{{count}} of {{total}} features",
     "selectorClear": "Clear",
+    "filterByExtent": "Map extent",
+    "filterByExtentTitle": "Filter all dashboard widgets by the current map viewport extent",
+    "syncToMap": "Sync map",
+    "syncToMapTitle": "Highlight brushed and selected dashboard features on the map",
+    "clearBrushes": "Clear filters",
     "moveBack": "Move back",
     "moveForward": "Move forward",
     "editWidget": "Edit widget",

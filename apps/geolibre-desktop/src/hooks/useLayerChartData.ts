@@ -2,10 +2,15 @@ import { isDuckDBQueryLayer, useAppStore, type GeoLibreLayer } from "@geolibre/c
 import { getDuckDBLayerRows } from "@geolibre/plugins/maplibre-duckdb";
 import { useMemo } from "react";
 import { coerceNumericStringRows, type ChartRow } from "../lib/attribute-charts";
+import {
+  computeGeometryBBox,
+  resolveFeatureHighlightId,
+  type SpatialChartRow,
+} from "../lib/dashboard-brush";
 
 export interface LayerChartData {
-  /** Attribute rows for charting (just the property bag each chart needs). */
-  rows: ChartRow[];
+  /** Attribute rows for charting, with optional featureId and 2D bbox for extent filtering. */
+  rows: SpatialChartRow[];
   /** Distinct property keys discovered across the rows, in first-seen order. */
   columns: string[];
   /** The layer's display name (empty when the layer is missing). */
@@ -35,12 +40,21 @@ function buildLayerChartData(layer: GeoLibreLayer | null): LayerChartData {
   // Mirror the attribute table's two row sources: DuckDB query layers fetch
   // their rows from the plugin's cache, every other vector layer reads its
   // features straight off `layer.geojson`.
-  const sourceRows: ChartRow[] = isDuckDBQueryLayer(layer)
+  const duckDb = isDuckDBQueryLayer(layer);
+  const rawFeatures = duckDb ? null : (layer.geojson?.features ?? []);
+  const sourceRows: ChartRow[] = duckDb
     ? getDuckDBLayerRows(layer.id).map((row) => ({ properties: row.properties }))
-    : (layer.geojson?.features ?? []).map((feature) => ({
+    : rawFeatures!.map((feature) => ({
         properties: (feature.properties ?? {}) as Record<string, unknown>,
       }));
-  const rows = coerceNumericStringRows(sourceRows);
+  const coerced = coerceNumericStringRows(sourceRows);
+  const rows: SpatialChartRow[] = rawFeatures
+    ? coerced.map((row, index) => ({
+        properties: row.properties,
+        featureId: resolveFeatureHighlightId(rawFeatures[index], index),
+        bbox: computeGeometryBBox(rawFeatures[index]?.geometry),
+      }))
+    : coerced;
 
   const keys = new Set<string>();
   for (const row of rows) {

@@ -70,21 +70,23 @@ export function RegionSelectOverlay({
       setCanvasBox(null);
       return;
     }
-    const map = mapControllerRef.current?.getMap();
-    const canvas = mapControllerRef.current?.getRenderSurface()?.getCanvas();
+    const surface = mapControllerRef.current?.getRenderSurface();
+    const canvas = surface?.getCanvas();
+    const container = surface?.getContainer();
     if (!canvas) return;
     const update = () => setCanvasBox(canvas.getBoundingClientRect());
     update();
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
     observer?.observe(canvas);
+    if (container && container !== canvas) {
+      observer?.observe(container);
+    }
     window.addEventListener("resize", update);
     window.addEventListener("scroll", update, true);
-    map?.on("resize", update);
     return () => {
       observer?.disconnect();
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
-      map?.off("resize", update);
     };
   }, [mode, mapControllerRef]);
 

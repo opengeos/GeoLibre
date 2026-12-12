@@ -75,7 +75,7 @@ export function BottomPanels({
       {dashboardOpen ? (
         <SectionErrorBoundary label="Dashboard" displayName={t("shell.section.dashboard")}>
           <Suspense fallback={null}>
-            <DashboardPanel />
+            <DashboardPanel mapControllerRef={mapControllerRef} />
           </Suspense>
         </SectionErrorBoundary>
       ) : null}

@@ -284,3 +284,33 @@ export {
   type StreamingSubscriptionHandle,
   type StreamingTransportAdapters,
 } from "./streaming-controller";
+export {
+  buildGeoArrowBinaryData,
+  buildGeoArrowDeckLayerDescriptor,
+  evaluateGeoArrowBrushMask,
+  parseCssColorRgba,
+  type DeckBinaryAttribute,
+  type GeoArrowBinaryData,
+  type GeoArrowBinaryPaths,
+  type GeoArrowBinaryPoints,
+  type GeoArrowBinaryPolygons,
+  type GeoArrowBrushPredicate,
+  type GeoArrowDeckLayerDescriptor,
+  type GeoArrowDeckOptions,
+  type RgbaTuple,
+} from "./geoarrow-deck-layer";
+export {
+  buildColorRampLut,
+  compileRasterGlslShader,
+  compileRasterWgslShader,
+  detectRasterGpuBackend,
+  evaluateRasterShaderCpu,
+  packRasterShaderUniforms,
+  parseBandMathExpression,
+  spectralIndexFormula,
+  type BandMathNode,
+  type ContrastStretchMode,
+  type RasterGpuBackend,
+  type RasterShaderSpec,
+  type SpectralIndexPreset,
+} from "./raster-shader-pipeline";

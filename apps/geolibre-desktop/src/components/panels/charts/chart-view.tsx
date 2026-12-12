@@ -14,6 +14,7 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useId,
   useLayoutEffect,
   useState,
@@ -59,24 +60,61 @@ export function ChartView({
   result,
   color,
   fill = false,
+  brushedRange,
+  onBrushRange,
+  selectedCategories,
+  onToggleCategory,
 }: {
   result: ChartResult;
   color?: string;
   fill?: boolean;
+  brushedRange?: readonly [number, number] | null;
+  onBrushRange?: (range: readonly [number, number] | null) => void;
+  selectedCategories?: readonly string[];
+  onToggleCategory?: (categoryValue: string) => void;
 }) {
   return (
     <ChartSizingContext.Provider value={fill ? "fill" : "fixed"}>
-      <ChartBody result={result} color={color} />
+      <ChartBody
+        result={result}
+        color={color}
+        brushedRange={brushedRange}
+        onBrushRange={onBrushRange}
+        selectedCategories={selectedCategories}
+        onToggleCategory={onToggleCategory}
+      />
     </ChartSizingContext.Provider>
   );
 }
 
-function ChartBody({ result, color }: { result: ChartResult; color?: string }) {
+function ChartBody({
+  result,
+  color,
+  brushedRange,
+  onBrushRange,
+  selectedCategories,
+  onToggleCategory,
+}: {
+  result: ChartResult;
+  color?: string;
+  brushedRange?: readonly [number, number] | null;
+  onBrushRange?: (range: readonly [number, number] | null) => void;
+  selectedCategories?: readonly string[];
+  onToggleCategory?: (categoryValue: string) => void;
+}) {
   // Effective single-series color: the chosen hex, else the theme primary.
   const series = isHexColor(color) ? color : SERIES;
   switch (result.type) {
     case "histogram":
-      return <HistogramChart result={result.result} field={result.field} color={series} />;
+      return (
+        <HistogramChart
+          result={result.result}
+          field={result.field}
+          color={series}
+          brushedRange={brushedRange}
+          onBrushRange={onBrushRange}
+        />
+      );
     case "scatter":
       return (
         <ScatterChart
@@ -93,6 +131,8 @@ function ChartBody({ result, color }: { result: ChartResult; color?: string }) {
           aggregation={result.aggregation}
           category={result.category}
           color={color}
+          selectedCategories={selectedCategories}
+          onToggleCategory={onToggleCategory}
         />
       );
     case "line":
@@ -430,14 +470,29 @@ function HistogramChart({
   result,
   field,
   color,
+  brushedRange,
+  onBrushRange,
 }: {
   result: HistogramResult | null;
   field: string;
   color: string;
+  brushedRange?: readonly [number, number] | null;
+  onBrushRange?: (range: readonly [number, number] | null) => void;
 }) {
   const { t, i18n } = useTranslation();
   const frame = useChartSize();
   const hatchId = `histogram-overflow-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const [dragAnchorBin, setDragAnchorBin] = useState<number | null>(null);
+  useEffect(() => {
+    if (dragAnchorBin === null) return;
+    const clear = () => setDragAnchorBin(null);
+    window.addEventListener("pointerup", clear);
+    window.addEventListener("pointercancel", clear);
+    return () => {
+      window.removeEventListener("pointerup", clear);
+      window.removeEventListener("pointercancel", clear);
+    };
+  }, [dragAnchorBin]);
   if (!result) return <EmptyChart message={t("dashboard.chart.emptyNumeric")} />;
 
   const { bins, maxCount, min, max, total, underflow, overflow } = result;
@@ -450,6 +505,25 @@ function HistogramChart({
   const barHeight = (count: number) => (maxCount === 0 ? 0 : (count / maxCount) * plot.innerH);
   const bound = (value: number) => formatRangeBound(value, i18n.language);
   const countFormat = new Intl.NumberFormat(i18n.language);
+
+  const commitBinRange = (startIdx: number, endIdx: number) => {
+    if (!onBrushRange || bins.length === 0) return;
+    const lo = Math.min(startIdx, endIdx);
+    const hi = Math.max(startIdx, endIdx);
+    const nextLo = bins[lo].x0;
+    const nextHi = bins[hi].x1;
+    // Clicking the already-selected single bin toggles the brush off.
+    if (
+      startIdx === endIdx &&
+      brushedRange &&
+      Math.abs(brushedRange[0] - nextLo) < 1e-9 &&
+      Math.abs(brushedRange[1] - nextHi) < 1e-9
+    ) {
+      onBrushRange(null);
+      return;
+    }
+    onBrushRange([nextLo, nextHi]);
+  };
   const overflowBar = (bin: HistogramBin, index: number, title: string) => {
     const height = barHeight(bin.count);
     return (
@@ -500,6 +574,8 @@ function HistogramChart({
           )}
         {bins.map((bin, index) => {
           const height = barHeight(bin.count);
+          const inBrush =
+            !brushedRange || (bin.x1 >= brushedRange[0] && bin.x0 <= brushedRange[1]);
           return (
             <rect
               key={index}
@@ -508,7 +584,23 @@ function HistogramChart({
               width={Math.max(1, slot - gap)}
               height={height}
               fill={color}
-              opacity={0.85}
+              opacity={inBrush ? 0.9 : 0.25}
+              className={onBrushRange ? "cursor-crosshair transition-opacity" : undefined}
+              onPointerDown={
+                onBrushRange
+                  ? () => {
+                      setDragAnchorBin(index);
+                      commitBinRange(index, index);
+                    }
+                  : undefined
+              }
+              onPointerEnter={
+                onBrushRange && dragAnchorBin !== null
+                  ? () => commitBinRange(dragAnchorBin, index)
+                  : undefined
+              }
+              onPointerUp={onBrushRange ? () => setDragAnchorBin(null) : undefined}
+              onDoubleClick={onBrushRange ? () => onBrushRange(null) : undefined}
             >
               <title>{`[${formatAxisValue(bin.x0)}, ${formatAxisValue(bin.x1)}${
                 index === bins.length - 1 ? "]" : ")"
@@ -671,11 +763,15 @@ function BarChart({
   aggregation,
   category,
   color,
+  selectedCategories,
+  onToggleCategory,
 }: {
   result: BarResult | null;
   aggregation: BarAggregation;
   category: string;
   color?: string;
+  selectedCategories?: readonly string[];
+  onToggleCategory?: (categoryValue: string) => void;
 }) {
   const { t } = useTranslation();
   const frame = useChartSize();
@@ -730,6 +826,8 @@ function BarChart({
           const height = Math.abs(scaleY(datum.value) - baselineY);
           const cx = plot.left + index * slot + slot / 2;
           const labelY = plot.top + plot.innerH + labels.offset;
+          const hasSelection = Boolean(selectedCategories && selectedCategories.length > 0);
+          const isSelected = !hasSelection || selectedCategories!.includes(datum.label);
           return (
             <g key={datum.label}>
               <rect
@@ -738,7 +836,9 @@ function BarChart({
                 width={Math.max(1, slot - gap)}
                 height={Math.max(0, height)}
                 fill={colors[index]}
-                opacity={0.9}
+                opacity={isSelected ? 0.92 : 0.25}
+                className={onToggleCategory ? "cursor-pointer transition-opacity" : undefined}
+                onClick={onToggleCategory ? () => onToggleCategory(datum.label) : undefined}
               >
                 <title>{`${datum.label}: ${formatAxisValue(datum.value)} (${datum.count} row${datum.count === 1 ? "" : "s"})`}</title>
               </rect>

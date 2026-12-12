@@ -6,11 +6,15 @@ import {
   useAppStore,
   useLayerSlices,
 } from "@geolibre/core";
+import type { MapEngine, MapExtent } from "@geolibre/map";
 import { Button, Select } from "@geolibre/ui";
 import {
   ChevronLeft,
   ChevronRight,
+  FilterX,
   LayoutDashboard,
+  Link2,
+  MapPin,
   PanelBottomClose,
   PanelBottomOpen,
   Pencil,
@@ -18,7 +22,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   computeIndicator,
@@ -29,6 +40,13 @@ import {
   type ChartRow,
   type ChartType,
 } from "../../lib/attribute-charts";
+import {
+  collectBrushedFeatureIds,
+  computeGeometryBBox,
+  filterSpatialRows,
+  resolveFeatureHighlightId,
+  type RangeBrush,
+} from "../../lib/dashboard-brush";
 import { isChartableLayer, useLayerChartData } from "../../hooks/useLayerChartData";
 import { ChartView, computeChart, type ChartSpec } from "./charts/chart-view";
 import { WidgetEditorDialog } from "./WidgetEditorDialog";
@@ -45,6 +63,7 @@ const MIN_DASHBOARD_ROW_HEIGHT = 200;
 // and does not re-run its filter memo on every render.
 const EMPTY_SELECTION: string[] = [];
 const EMPTY_SELECTIONS: CategorySelection[] = [];
+const EMPTY_RANGE_BRUSHES: RangeBrush[] = [];
 
 /** Format a number for display in the indicator tile. Large numbers get
  * locale-aware grouping; small numbers keep up to 2 decimal places. */
@@ -88,9 +107,14 @@ const selectChartableLayers = () =>
  * other widgets bound to the same layer (issue #1381); filtering the map itself
  * is still out of scope.
  */
-export function DashboardPanel() {
+export function DashboardPanel({
+  mapControllerRef,
+}: {
+  mapControllerRef?: RefObject<MapEngine | null>;
+} = {}) {
   const { t } = useTranslation();
   const widgets = useAppStore((s) => s.widgets);
+  const layers = useAppStore((s) => s.layers);
   const columns = useAppStore((s) => s.dashboardColumns);
   const setDashboardOpen = useAppStore((s) => s.setDashboardOpen);
   const setDashboardColumns = useAppStore((s) => s.setDashboardColumns);
@@ -117,15 +141,24 @@ export function DashboardPanel() {
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editing, setEditing] = useState<DashboardWidget | null>(null);
-  // Each selector widget's picked values, by widget id. Held here rather than
-  // inside the selector so the other widgets on the same layer can filter by it
-  // (issue #1381). Deliberately not part of the project: a selection is a way
-  // of looking at the data, not a property of it, so it starts empty each time
-  // the dashboard opens.
+  // Each selector/bar widget's picked category values, by widget id.
   const [selections, setSelections] = useState<Record<string, string[]>>({});
+  // Each histogram widget's active numeric range brush, by widget id.
+  const [rangeBrushes, setRangeBrushes] = useState<Record<string, readonly [number, number]>>({});
+  // Viewport-reactive extent filter and linked map highlighting (Pillar 3).
+  const [filterByExtent, setFilterByExtent] = useState(false);
+  const [syncToMap, setSyncToMap] = useState(true);
+  const [mapExtent, setMapExtent] = useState<MapExtent | null>(null);
 
   const setSelection = (widgetId: string, values: string[]) => {
-    setSelections((prev) => ({ ...prev, [widgetId]: values }));
+    setSelections((prev) => {
+      if (values.length === 0) {
+        if (!(widgetId in prev)) return prev;
+        const { [widgetId]: _dropped, ...rest } = prev;
+        return rest;
+      }
+      return { ...prev, [widgetId]: values };
+    });
   };
   const clearSelection = (widgetId: string) => {
     setSelections((prev) => {
@@ -134,19 +167,140 @@ export function DashboardPanel() {
       return rest;
     });
   };
+  const setRangeBrush = (widgetId: string, range: readonly [number, number] | null) => {
+    setRangeBrushes((prev) => {
+      if (!range) {
+        if (!(widgetId in prev)) return prev;
+        const { [widgetId]: _dropped, ...rest } = prev;
+        return rest;
+      }
+      return { ...prev, [widgetId]: range };
+    });
+  };
+  const clearAllBrushes = () => {
+    setSelections({});
+    setRangeBrushes({});
+    mapControllerRef?.current?.clearFeatureHighlight();
+  };
 
-  // The filters each widget should honor: every *other* selector bound to the
-  // same layer. A selector never filters itself — its own chips stay complete
-  // so a choice can always be changed or undone. Memoized so a widget's filter
-  // list keeps its identity until the widgets or the selections actually move.
+  const hasActiveBrushes =
+    Object.values(selections).some((vals) => vals.length > 0) ||
+    Object.keys(rangeBrushes).length > 0;
+
+  // Subscribe to camera movement when "Filter by map extent" is enabled.
+  useEffect(() => {
+    if (!filterByExtent) {
+      setMapExtent(null);
+      return;
+    }
+    const engine = mapControllerRef?.current;
+    if (!engine) return;
+    let raf: number | null = null;
+    const readBounds = () => {
+      const next = engine.getViewBounds();
+      setMapExtent(next);
+    };
+    const scheduleRead = () => {
+      if (raf !== null) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = null;
+        readBounds();
+      });
+    };
+    readBounds();
+    const offMove = engine.onCameraMove(scheduleRead);
+    const offIdle = engine.onCameraIdle(readBounds);
+    return () => {
+      offMove();
+      offIdle();
+      if (raf !== null) window.cancelAnimationFrame(raf);
+    };
+  }, [filterByExtent, mapControllerRef]);
+
+  // Cross-highlight brushed features on the active map engine (never mutating project layers).
+  useEffect(() => {
+    const engine = mapControllerRef?.current;
+    if (!engine) return;
+    if (!syncToMap || !hasActiveBrushes) {
+      engine.clearFeatureHighlight();
+      return;
+    }
+    const activeLayerIds = new Set<string>();
+    for (const widget of widgets) {
+      if (
+        (selections[widget.id]?.length ?? 0) > 0 ||
+        Boolean(rangeBrushes[widget.id])
+      ) {
+        activeLayerIds.add(widget.layerId);
+      }
+    }
+    const primaryLayerId = activeLayerIds.values().next().value;
+    if (!primaryLayerId) {
+      engine.clearFeatureHighlight();
+      return;
+    }
+    const layer = layers.find((l) => l.id === primaryLayerId);
+    if (!layer?.geojson) {
+      engine.clearFeatureHighlight();
+      return;
+    }
+    const layerSelections: CategorySelection[] = widgets
+      .filter(
+        (w) =>
+          w.layerId === primaryLayerId &&
+          (w.type === "selector" || w.type === "bar") &&
+          Boolean(w.category) &&
+          (selections[w.id]?.length ?? 0) > 0,
+      )
+      .map((w) => ({ field: w.category!, values: selections[w.id] }));
+    const layerRanges: RangeBrush[] = widgets
+      .filter((w) => w.layerId === primaryLayerId && w.type === "histogram" && Boolean(w.field) && Boolean(rangeBrushes[w.id]))
+      .map((w) => ({
+        field: w.field!,
+        min: rangeBrushes[w.id][0],
+        max: rangeBrushes[w.id][1],
+      }));
+    const spatialRows = layer.geojson.features.map((feature, index) => ({
+      properties: (feature.properties ?? {}) as Record<string, unknown>,
+      featureId: resolveFeatureHighlightId(feature, index),
+      bbox: computeGeometryBBox(feature.geometry),
+    }));
+    const ids = collectBrushedFeatureIds(spatialRows, {
+      extent: filterByExtent ? mapExtent : null,
+      selections: layerSelections,
+      rangeBrushes: layerRanges,
+    });
+    engine.highlightFeature(layer, ids.length > 0 ? ids : null);
+  }, [
+    filterByExtent,
+    hasActiveBrushes,
+    layers,
+    mapControllerRef,
+    mapExtent,
+    rangeBrushes,
+    selections,
+    syncToMap,
+    widgets,
+  ]);
+
+  // Clear transient map highlights when the dashboard closes/unmounts.
+  useEffect(
+    () => () => {
+      mapControllerRef?.current?.clearFeatureHighlight();
+    },
+    [mapControllerRef],
+  );
+
+  // The filters each widget should honor: every *other* selector, bar chart,
+  // or histogram brush bound to the same layer.
   const selectionsByWidget = useMemo(() => {
-    const selectors = widgets.filter(
+    const categorySources = widgets.filter(
       (widget): widget is DashboardWidget & { category: string } =>
-        widget.type === "selector" && Boolean(widget.category),
+        (widget.type === "selector" || widget.type === "bar") && Boolean(widget.category),
     );
     const byWidget: Record<string, CategorySelection[]> = {};
     for (const widget of widgets) {
-      byWidget[widget.id] = selectors
+      byWidget[widget.id] = categorySources
         .filter((other) => other.id !== widget.id && other.layerId === widget.layerId)
         .map((other) => ({
           field: other.category,
@@ -155,6 +309,24 @@ export function DashboardPanel() {
     }
     return byWidget;
   }, [widgets, selections]);
+
+  const rangeBrushesByWidget = useMemo(() => {
+    const rangeSources = widgets.filter(
+      (widget): widget is DashboardWidget & { field: string } =>
+        widget.type === "histogram" && Boolean(widget.field) && Boolean(rangeBrushes[widget.id]),
+    );
+    const byWidget: Record<string, RangeBrush[]> = {};
+    for (const widget of widgets) {
+      byWidget[widget.id] = rangeSources
+        .filter((other) => other.id !== widget.id && other.layerId === widget.layerId)
+        .map((other) => ({
+          field: other.field,
+          min: rangeBrushes[other.id][0],
+          max: rangeBrushes[other.id][1],
+        }));
+    }
+    return byWidget;
+  }, [widgets, rangeBrushes]);
 
   // Layers that expose chartable attributes, for the editor's layer picker.
   const chartableLayers = useLayerSlices(useMemo(selectChartableLayers, []));
@@ -231,6 +403,13 @@ export function DashboardPanel() {
       ) {
         clearSelection(widget.id);
       }
+      if (
+        previous.layerId !== widget.layerId ||
+        previous.field !== widget.field ||
+        previous.type !== widget.type
+      ) {
+        setRangeBrush(widget.id, null);
+      }
       // The editor hands back a complete record, so replace rather than merge:
       // it omits the optional fields that were left empty, and merging would
       // keep the previous title/color/prefix/suffix instead of clearing them.
@@ -290,7 +469,47 @@ export function DashboardPanel() {
         <span className="text-xs text-muted-foreground">
           {t("dashboard.widgetCount", { count: widgets.length })}
         </span>
-        <div className="ms-auto flex items-center gap-2">
+        <div className="ms-auto flex items-center gap-1.5">
+          {!isCollapsed && widgets.length > 0 && mapControllerRef ? (
+            <>
+              <Button
+                type="button"
+                variant={filterByExtent ? "default" : "outline"}
+                size="sm"
+                className="h-7 gap-1 px-2 text-xs"
+                aria-pressed={filterByExtent}
+                title={t("dashboard.filterByExtentTitle")}
+                onClick={() => setFilterByExtent((v) => !v)}
+              >
+                <MapPin className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">{t("dashboard.filterByExtent")}</span>
+              </Button>
+              <Button
+                type="button"
+                variant={syncToMap ? "secondary" : "ghost"}
+                size="sm"
+                className="h-7 gap-1 px-2 text-xs"
+                aria-pressed={syncToMap}
+                title={t("dashboard.syncToMapTitle")}
+                onClick={() => setSyncToMap((v) => !v)}
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">{t("dashboard.syncToMap")}</span>
+              </Button>
+            </>
+          ) : null}
+          {!isCollapsed && hasActiveBrushes ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 gap-1 px-2 text-xs text-primary"
+              onClick={clearAllBrushes}
+            >
+              <FilterX className="h-3.5 w-3.5" />
+              <span>{t("dashboard.clearBrushes")}</span>
+            </Button>
+          ) : null}
           {!isCollapsed && widgets.length > 0 ? (
             <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <span className="hidden sm:inline">{t("dashboard.columns")}</span>
@@ -379,9 +598,14 @@ export function DashboardPanel() {
                   selected={selections[widget.id] ?? EMPTY_SELECTION}
                   onSelect={(values) => setSelection(widget.id, values)}
                   selections={selectionsByWidget[widget.id] ?? EMPTY_SELECTIONS}
+                  brushedRange={rangeBrushes[widget.id] ?? null}
+                  onBrushRange={(range) => setRangeBrush(widget.id, range)}
+                  rangeBrushes={rangeBrushesByWidget[widget.id] ?? EMPTY_RANGE_BRUSHES}
+                  mapExtent={filterByExtent ? mapExtent : null}
                   onEdit={() => openEdit(widget)}
                   onRemove={() => {
                     clearSelection(widget.id);
+                    setRangeBrush(widget.id, null);
                     removeWidget(widget.id);
                   }}
                   onMove={(toIndex) => moveWidget(widget.id, toIndex)}
@@ -410,6 +634,10 @@ function WidgetCard({
   selected,
   onSelect,
   selections,
+  brushedRange,
+  onBrushRange,
+  rangeBrushes,
+  mapExtent,
   onEdit,
   onRemove,
   onMove,
@@ -420,17 +648,25 @@ function WidgetCard({
   selected: string[];
   onSelect: (values: string[]) => void;
   selections: CategorySelection[];
+  brushedRange: readonly [number, number] | null;
+  onBrushRange: (range: readonly [number, number] | null) => void;
+  rangeBrushes: RangeBrush[];
+  mapExtent: MapExtent | null;
   onEdit: () => void;
   onRemove: () => void;
   onMove: (toIndex: number) => void;
 }) {
   const { t } = useTranslation();
   const data = useLayerChartData(widget.layerId);
-  // Rows narrowed by the other selectors on this layer. A selector reads the
-  // unfiltered rows instead, so its own chip list always offers every value.
+  // Rows narrowed by the active map viewport extent, sibling category brushes,
+  // and sibling numeric range brushes. A selector keeps its own category domain
+  // complete (while still honoring the viewport extent and range brushes).
   const rows = useMemo(
-    () => (widget.type === "selector" ? data.rows : filterRowsBySelections(data.rows, selections)),
-    [data.rows, selections, widget.type],
+    () =>
+      widget.type === "selector"
+        ? filterSpatialRows(data.rows, { extent: mapExtent, rangeBrushes })
+        : filterSpatialRows(data.rows, { extent: mapExtent, selections, rangeBrushes }),
+    [data.rows, mapExtent, rangeBrushes, selections, widget.type],
   );
   // The list widget's rows in display order. Memoized so an unrelated re-render
   // does not re-sort the whole layer just to show the first few rows.
@@ -644,7 +880,24 @@ function WidgetCard({
           {/* `fill` draws the chart at this column's measured size (less the
               caption), so labels stay readable in a small card. */}
           {data.hasData && result ? (
-            <ChartView result={result} color={widget.color} fill />
+            <ChartView
+              result={result}
+              color={widget.color}
+              fill
+              brushedRange={widget.type === "histogram" ? brushedRange : undefined}
+              onBrushRange={widget.type === "histogram" ? onBrushRange : undefined}
+              selectedCategories={widget.type === "bar" ? selected : undefined}
+              onToggleCategory={
+                widget.type === "bar"
+                  ? (value) =>
+                      onSelect(
+                        selected.includes(value)
+                          ? selected.filter((entry) => entry !== value)
+                          : [...selected, value],
+                      )
+                  : undefined
+              }
+            />
           ) : (
             <p className="flex flex-1 items-center justify-center py-4 text-center text-xs text-muted-foreground">
               {t("dashboard.noData")}
