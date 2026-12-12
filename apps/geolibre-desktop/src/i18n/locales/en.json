@@ -11783,7 +11783,7 @@
     "newGroupFromSelectedLayers": "New group from selected layers",
     "moveToGroup": "Move to group",
     "moveSelectedToGroup": "Move selected layers to group",
-    "moveSelectedGroupsToGroup": "Move {{count}} groups to",
+    "moveSelectedGroupsToGroup": "Move {{count}} groups to…",
     "removeFromGroup": "Remove from group",
     "removeSelectedGroupsFromGroup": "Move {{count}} groups to top level",
     "selectedGroupsCount": "{{count}} groups selected",

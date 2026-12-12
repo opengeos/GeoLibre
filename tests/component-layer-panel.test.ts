@@ -738,6 +738,43 @@ describe("LayerPanel", () => {
     assert.ok(screen.getByRole("dialog", { name: "Remove layer?" }));
   });
 
+  it("restores the active layer highlight and Delete target after clearing group selection (#3981)", () => {
+    useAppStore.setState({
+      layers: [
+        geojsonLayer({ id: "l-a", name: "Alpha", groupId: "g-a" }),
+        geojsonLayer({ id: "l-b", name: "Beta", groupId: "g-b" }),
+      ],
+      layerGroups: [
+        { id: "g-a", name: "Group A", collapsed: false, visible: true, opacity: 1 },
+        { id: "g-b", name: "Group B", collapsed: false, visible: true, opacity: 1 },
+      ],
+      selectedLayerId: "l-a",
+    });
+    renderLayerPanel();
+
+    const headers = screen.getAllByTestId("layer-group-header");
+    fireEvent.click(headers[0]);
+    fireEvent.click(headers[1], { ctrlKey: true });
+    assert.equal(
+      within(row("Alpha")).getByRole("button", { name: "Alpha" }).getAttribute("aria-pressed"),
+      "false",
+    );
+
+    const bar = screen.getByTestId("multi-group-selection-bar");
+    fireEvent.click(within(bar).getByRole("button", { name: "Clear selection" }));
+
+    assert.equal(screen.queryByTestId("multi-group-selection-bar"), null);
+    assert.equal(
+      within(row("Alpha")).getByRole("button", { name: "Alpha" }).getAttribute("aria-pressed"),
+      "true",
+    );
+
+    fireEvent.keyDown(within(row("Alpha")).getByRole("button", { name: "Alpha" }), {
+      key: "Delete",
+    });
+    assert.ok(screen.getByRole("dialog", { name: "Remove layer?" }));
+  });
+
   // Issue #3985: right-clicking in the Layers panel must suppress the browser
   // context menu (which carries a page-level "Refresh" that wipes the project)
   // and open the layer/group actions menu instead.

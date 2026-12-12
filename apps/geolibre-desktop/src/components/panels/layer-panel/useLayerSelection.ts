@@ -85,9 +85,22 @@ export function useLayerSelection({
       ? layers.filter((layer) => selectedLayerIds.has(layer.id)).map((layer) => layer.id)
       : [layerId];
 
-  const clearGroupSelection = () => {
+  const resetGroupSelection = () => {
     setSelectedGroupIds((current) => (current.size === 0 ? current : new Set()));
     groupSelectionAnchorRef.current = null;
+  };
+
+  const restoreActiveLayerSelection = () => {
+    if (selectedLayerId && layers.some((layer) => layer.id === selectedLayerId)) {
+      setSelectedLayerIds(new Set([selectedLayerId]));
+      selectionAnchorRef.current = selectedLayerId;
+    }
+  };
+
+  const clearGroupSelection = () => {
+    resetGroupSelection();
+    // Hand the highlight and Delete target back to the active layer.
+    restoreActiveLayerSelection();
   };
 
   const clearLayerSelection = () => {
@@ -96,7 +109,7 @@ export function useLayerSelection({
   };
 
   const handleLayerSelection = (event: ReactMouseEvent<HTMLDivElement>, layerId: string) => {
-    clearGroupSelection();
+    resetGroupSelection();
     if (event.shiftKey && selectionAnchorRef.current) {
       const anchorIndex = visibleLayers.findIndex(
         (layer) => layer.id === selectionAnchorRef.current,
@@ -137,13 +150,16 @@ export function useLayerSelection({
       }
     }
     if (event.ctrlKey || event.metaKey) {
-      setSelectedGroupIds((current) => {
-        const next = new Set(current);
-        if (next.has(groupId)) next.delete(groupId);
-        else next.add(groupId);
-        return next;
-      });
-      groupSelectionAnchorRef.current = groupId;
+      const next = new Set(selectedGroupIds);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      setSelectedGroupIds(next);
+      if (next.size === 0) {
+        groupSelectionAnchorRef.current = null;
+        restoreActiveLayerSelection();
+      } else {
+        groupSelectionAnchorRef.current = groupId;
+      }
       return;
     }
     setSelectedGroupIds(new Set([groupId]));
@@ -152,7 +168,7 @@ export function useLayerSelection({
 
   // Make one layer the whole selection and the range anchor.
   const selectOnlyLayer = (layerId: string) => {
-    clearGroupSelection();
+    resetGroupSelection();
     setSelectedLayerIds(new Set([layerId]));
     selectionAnchorRef.current = layerId;
     activateLayer(layerId);
