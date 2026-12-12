@@ -280,6 +280,15 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
     );
     const sublayer = { url: "https://host/City/SceneServer/layers/0/sublayers/3?token=abc", id: 3 };
     assert.equal(i3sOptions(build({ sublayer }))?.token, "abc");
+    // ArcGIS reads parameter names in any case, so these count too, and the
+    // first token with a value is the one passed on.
+    for (const cased of [
+      "https://host/City/SceneServer/layers/0?TOKEN=abc",
+      "https://host/City/SceneServer/layers/0?t%6Fken=abc",
+      "https://host/City/SceneServer/layers/0?token=&Token=abc",
+    ]) {
+      assert.equal(i3sOptions(build({ url: cased }))?.token, "abc", cased);
+    }
     // Without a token, or with an empty one, the loader gets the shared options.
     for (const plain of [
       "https://host/City/SceneServer/layers/0",
