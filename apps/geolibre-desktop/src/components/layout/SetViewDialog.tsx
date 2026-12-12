@@ -20,7 +20,11 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@geolibre/core";
 import { parseLocationInput } from "../../lib/grid-reference";
-import { activeSearchEpsgCode, parseProjectedCoordinate } from "../../lib/projected-coordinate";
+import {
+  activeSearchEpsgCode,
+  looksLikeProjectedCoordinate,
+  parseProjectedCoordinate,
+} from "../../lib/projected-coordinate";
 import {
   type DdmAxis,
   type DmsAxis,
@@ -275,6 +279,10 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
       storeState.preferences,
       storeState.primaryRenderer,
     );
+    if (!looksLikeProjectedCoordinate(trimmed, defaultEpsgCode)) {
+      setPasteStatus("error");
+      return;
+    }
     const projected = await parseProjectedCoordinate(trimmed, { defaultEpsgCode });
     if (req !== processRequestRef.current) return;
     if (!projected) {

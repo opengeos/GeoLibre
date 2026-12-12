@@ -297,7 +297,7 @@ let customCrsDetachListenerAttached = false;
 
 function detachOverlayForCustomProjection(): void {
   if (!appRef) return;
-  // engine-audit-allow: arcgis-null-map (only MapLibre maps have custom CRSs)
+  // engine-audit-allow: getMap-mapbox (only MapLibre maps have custom CRSs)
   const currentMap = appRef.getMap?.();
   if (!currentMap) return;
   if (!getActiveMapCrsInfo(currentMap) && !isCustomMapLibreProjection(currentMap)) return;
@@ -448,7 +448,7 @@ function renderSharedDeckOverlay(): void {
   // EPSG:2056) is active throws `Error("Unsupported projection")`. Detach any
   // previously mounted overlay (refreshing retained layer instances) and defer
   // re-attaching until the map switches back to a standard projection.
-  // engine-audit-allow: arcgis-null-map (checked only on non-ArcGIS branch above)
+  // engine-audit-allow: getMap-mapbox (only MapLibre maps have custom CRSs)
   const currentMap = appRef.getMap?.();
   if (getActiveMapCrsInfo(currentMap) || isCustomMapLibreProjection(currentMap)) {
     detachOverlayForCustomProjection();
