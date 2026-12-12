@@ -513,4 +513,41 @@ describe("runGeocodeBatch", () => {
     assert.ok(Date.now() - startedAt < 5_000, "the 60 s wait was cut short");
     assert.deepEqual(sent, ["a"]);
   });
+
+  it("stops before the next request when cancelled with zero delay", async () => {
+    const controller = new AbortController();
+    const { send, sent } = scriptedSend();
+    const requested: string[] = [];
+    const errors: unknown[] = [];
+    await assert.rejects(
+      runGeocodeBatch(["a", "b"], send, {
+        signal: controller.signal,
+        intervalMs: 0,
+        onRequest: (request) => requested.push(request),
+        onResult: () => controller.abort(),
+        onError: (_request, error) => errors.push(error),
+      }),
+      isAbort,
+    );
+    assert.deepEqual(requested, ["a"]);
+    assert.deepEqual(sent, ["a"]);
+    assert.deepEqual(errors, []);
+  });
+
+  it("rejects with an AbortError when cancelled on the final request", async () => {
+    const controller = new AbortController();
+    const { send, sent } = scriptedSend();
+    const errors: unknown[] = [];
+    await assert.rejects(
+      runGeocodeBatch(["a"], send, {
+        signal: controller.signal,
+        intervalMs: 0,
+        onResult: () => controller.abort(),
+        onError: (_request, error) => errors.push(error),
+      }),
+      isAbort,
+    );
+    assert.deepEqual(sent, ["a"]);
+    assert.deepEqual(errors, []);
+  });
 });

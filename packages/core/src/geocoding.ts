@@ -1848,7 +1848,8 @@ export interface GeocodeBatchOptions<R, T> {
  * @param send - Makes one attempt at a request; it is called again for each
  *   retry. Give it the batch's signal so a cancel also ends a request in flight.
  * @param options - See {@link GeocodeBatchOptions}.
- * @returns Null when every request was sent, or where the batch stopped.
+ * @returns Null when the batch ran through every request, or the stop
+ *   (see {@link GeocodeBatchStop}) where it stopped early.
  */
 export async function runGeocodeBatch<R, T>(
   requests: readonly R[],
@@ -1860,13 +1861,16 @@ export async function runGeocodeBatch<R, T>(
   const now = options.now ?? (() => performance.now());
   let lastStartedAt: number | null = null;
   for (let i = 0; i < requests.length; i += 1) {
+    throwIfAborted(signal);
     const request = requests[i]!;
     const wait = nextDelayMs(lastStartedAt, now(), intervalMs);
     if (wait > 0) await sleep(wait, signal);
+    throwIfAborted(signal);
     options.onRequest?.(request, i);
     try {
       const result = await withGeocodeRetry(
         () => {
+          throwIfAborted(signal);
           lastStartedAt = now();
           return send(request);
         },
@@ -1881,7 +1885,13 @@ export async function runGeocodeBatch<R, T>(
       }
     }
   }
+  throwIfAborted(signal);
   return null;
+}
+
+/** Reject with an AbortError when `signal` is already aborted. */
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 }
 
 /** A delay that rejects with an AbortError when `signal` fires. */
