@@ -35,26 +35,16 @@ import type { AddDataKind } from "./add-data/types";
 import type { AddLayerHandlers } from "./toolbar/constants";
 
 /**
- * Targets whose panel or form opens empty, with no way to hand it a URL, so the
- * hub copies a detected URL to the clipboard for pasting there.
+ * Add Data dialog forms that open empty, with no way to hand them a URL. Like
+ * the panels and dialogs `dispatchTarget` opens itself, which never take one,
+ * they get a detected URL on the clipboard for pasting there.
  */
-const OPENS_EMPTY: ReadonlySet<string> = new Set([
-  "vector",
-  "geoparquet",
-  "stac",
-  "flatgeobuf",
+const FORMS_OPEN_EMPTY: ReadonlySet<string> = new Set([
   "gpx",
   "georss",
   "delimited-text",
   "video",
   "cityjson",
-  "lidar",
-  "splatting",
-  "3d-tiles",
-  "netcdf",
-  "gltf-model",
-  "osm-pbf",
-  "vtpk",
 ]);
 
 interface AddDataHubDialogProps {
@@ -139,54 +129,26 @@ export function AddDataHubDialog({
     (target: SniffedTargetKind | string, url?: string) => {
       if (effectivelyDisabled) return;
       setOpen(false);
-      const opensEmpty = OPENS_EMPTY.has(target);
+      // The panels and dialogs the hub opens itself. None takes a URL.
+      const openPanel = new Map<string, () => void>([
+        ["vector", addLayer.vector],
+        ["geoparquet", addLayer.vector],
+        ["stac", addLayer.stac],
+        ["flatgeobuf", addLayer.flatGeobuf],
+        ["lidar", addLayer.lidar],
+        ["splatting", addLayer.splatting],
+        ["3d-tiles", addLayer.threeDTiles],
+        ["netcdf", addLayer.netcdf],
+        ["spaceborne-lidar", addLayer.spaceborneLidar],
+        ["duckdb", addLayer.duckdb],
+        ["gltf-model", onAddGltfModel],
+        ["osm-pbf", onOpenOsmPbfDialog],
+        ["vtpk", onOpenTilePackageDialog],
+      ]).get(target);
+      const opensEmpty = openPanel !== undefined || FORMS_OPEN_EMPTY.has(target);
       if (url && opensEmpty) void copyUrlForManualPanel(url);
-      if (target === "vector" || target === "geoparquet") {
-        addLayer.vector();
-        return;
-      }
-      if (target === "stac") {
-        addLayer.stac();
-        return;
-      }
-      if (target === "flatgeobuf") {
-        addLayer.flatGeobuf();
-        return;
-      }
-      if (target === "lidar") {
-        addLayer.lidar();
-        return;
-      }
-      if (target === "splatting") {
-        addLayer.splatting();
-        return;
-      }
-      if (target === "3d-tiles") {
-        addLayer.threeDTiles();
-        return;
-      }
-      if (target === "netcdf") {
-        addLayer.netcdf();
-        return;
-      }
-      if (target === "spaceborne-lidar") {
-        addLayer.spaceborneLidar();
-        return;
-      }
-      if (target === "duckdb") {
-        addLayer.duckdb();
-        return;
-      }
-      if (target === "gltf-model") {
-        onAddGltfModel();
-        return;
-      }
-      if (target === "osm-pbf") {
-        onOpenOsmPbfDialog();
-        return;
-      }
-      if (target === "vtpk") {
-        onOpenTilePackageDialog();
+      if (openPanel) {
+        openPanel();
         return;
       }
       if (target === "cog" || target === "raster") {

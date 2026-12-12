@@ -97,7 +97,7 @@ describe("AddDataHubDialog", () => {
     assert.equal(screen.queryByText(en.addDataHub.notice.arcgisToken), null);
   });
 
-  it("copies the URL for a panel that opens empty, and hands it to a form that takes one", () => {
+  it("copies the URL for a panel or form that opens empty, and hands it to a form that takes one", () => {
     const copied: string[] = [];
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -126,6 +126,17 @@ describe("AddDataHubDialog", () => {
       fireEvent.click(openButton());
       assert.deepEqual(forms, [{ kind: "pmtiles", url: pmtiles }]);
       assert.deepEqual(copied, [copc]);
+
+      // An Add Data form that opens empty, and a dialog the hub opens itself.
+      const cityjson = "https://data.example.com/rotterdam.city.json";
+      openHub(cityjson);
+      fireEvent.click(openButton());
+      const model = "https://data.example.com/duck.glb";
+      openHub(model);
+      fireEvent.click(openButton());
+      assert.deepEqual(opened, ["addLayer.lidar", "kind:cityjson", "gltf-model"]);
+      assert.deepEqual(copied, [copc, cityjson, model]);
+      assert.deepEqual(forms, [{ kind: "pmtiles", url: pmtiles }]);
     } finally {
       window.removeEventListener(OPEN_ADD_DATA_EVENT, onOpenAddData);
     }
