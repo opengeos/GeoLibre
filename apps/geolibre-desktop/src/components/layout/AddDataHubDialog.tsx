@@ -13,10 +13,7 @@ import { ArrowRight, Database, Globe2, Link2, Search, Sparkles } from "lucide-re
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMapCapabilities } from "../../hooks/useMapCapabilities";
-import {
-  supportsAddDataRenderer,
-  unsupportedAddDataTitleKey,
-} from "../../lib/add-data-renderer";
+import { supportsAddDataRenderer, unsupportedAddDataTitleKey } from "../../lib/add-data-renderer";
 import { masHidesDataSource } from "../../lib/mas-build";
 import { notify } from "../../lib/notify";
 import {
