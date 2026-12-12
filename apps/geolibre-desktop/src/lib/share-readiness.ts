@@ -31,6 +31,7 @@ import {
   isAbsoluteFilesystemPath,
   isCredentialFieldName,
   isGooglePhotorealisticTilesetUrl,
+  isPrivateHostname,
   MAX_REDACT_DEPTH,
   redactUrlCredentials,
   type GeoLibreLayer,
@@ -214,62 +215,6 @@ function hasCredentialField(value: unknown, depth = 0): boolean {
     if (hasCredentialField(nested, depth + 1)) return true;
   }
   return false;
-}
-
-/**
- * Whether a hostname only resolves on the author's machine or network.
- *
- * Covers loopback, the RFC 1918 and link-local ranges, the RFC 6598
- * carrier-grade NAT range that some corporate networks use for internal
- * addressing, IPv6 unique-local and link-local literals, the reserved intranet
- * suffixes, and a bare single-label hostname (`gis-server`), which by
- * definition needs the author's search domain to resolve.
- */
-export function isPrivateHostname(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
-  if (host === "") return false;
-  if (host === "localhost" || host.endsWith(".localhost")) return true;
-  if (host === "::1" || host === "0.0.0.0") return true;
-  if (
-    host.endsWith(".local") ||
-    host.endsWith(".internal") ||
-    host.endsWith(".intranet") ||
-    host.endsWith(".home.arpa")
-  ) {
-    return true;
-  }
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (ipv4) {
-    const first = Number(ipv4[1]);
-    const second = Number(ipv4[2]);
-    if (first === 10 || first === 127) return true;
-    if (first === 172 && second >= 16 && second <= 31) return true;
-    if (first === 192 && second === 168) return true;
-    if (first === 169 && second === 254) return true;
-    // RFC 6598, 100.64.0.0/10.
-    if (first === 100 && second >= 64 && second <= 127) return true;
-    return false;
-  }
-  // Only an IPv6 literal can carry these prefixes; a registered domain may
-  // legitimately start with "fd" or "fe80".
-  if (host.includes(":")) {
-    if (host === "::") return true;
-    // An IPv4-mapped address (`::ffff:127.0.0.1`, which `URL` normalizes to
-    // `::ffff:7f00:1`) reaches the embedded IPv4 host.
-    const mapped = /^::ffff:(?:(\d{1,3}(?:\.\d{1,3}){3})|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/.exec(
-      host,
-    );
-    if (mapped) {
-      if (mapped[1]) return isPrivateHostname(mapped[1]);
-      const high = Number.parseInt(mapped[2], 16);
-      const low = Number.parseInt(mapped[3], 16);
-      return isPrivateHostname(`${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`);
-    }
-    // fc00::/7 unique-local and fe80::/10 link-local (fe80 through febf).
-    return /^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host);
-  }
-  // A single-label name has no public DNS answer.
-  return !host.includes(".");
 }
 
 /** Whether a URL still holds a tile/service placeholder such as `{z}`. */

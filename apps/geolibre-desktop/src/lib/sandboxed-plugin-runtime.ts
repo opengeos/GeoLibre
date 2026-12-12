@@ -9,6 +9,7 @@
  * - Scoped per-plugin key-value storage isolated from host localStorage/credentials
  */
 
+import { isPrivateHostname } from "@geolibre/core";
 import type {
   GeoLibreAppAPI,
   GeoLibreExternalPluginManifest,
@@ -123,61 +124,6 @@ export interface SandboxTransport {
   terminate(): void;
 }
 
-const PRIVATE_HOST_PATTERNS: readonly RegExp[] = [
-  /^localhost$/i,
-  /\.localhost$/i,
-  /\.local$/i,
-  /\.internal$/i,
-  /^127\./,
-  /^10\./,
-  /^0\./,
-  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
-  /^169\.254\./,
-  /^192\.168\./,
-  /^172\.(1[6-9]|2\d|3[01])\./,
-  /^\[?::\]?$/i,
-  /^\[?::1\]?$/i,
-  /^\[?0*:0*:0*:0*:0*:0*:0*:[01]\]?$/i,
-  /^\[?::ffff:/i,
-  /^\[?0*:0*:0*:0*:0*:ffff:/i,
-  /^\[?64:ff9b:/i,
-  /^\[?fe[89ab][0-9a-f]:/i,
-  /^\[?f[cd][0-9a-f]{2}:/i,
-];
-
-function isPrivateOrLocalHostname(hostname: string): boolean {
-  const normalized = hostname.trim().toLowerCase();
-  if (!normalized) return true;
-  // Reject raw integer / hex IPv4 literals (e.g. 2130706433, 0x7f000001).
-  if (/^(0x[0-9a-f]+|\d+)$/i.test(normalized)) return true;
-  // Strip IPv6 brackets and inspect compact/expanded forms.
-  const bare =
-    normalized.startsWith("[") && normalized.endsWith("]") ? normalized.slice(1, -1) : normalized;
-  if (bare.includes(":")) {
-    if (
-      bare === "::" ||
-      bare === "::1" ||
-      bare.startsWith("::ffff:") ||
-      /^0*:0*:0*:0*:0*:ffff:/i.test(bare) ||
-      /^64:ff9b:/i.test(bare) ||
-      /^fe[89ab][0-9a-f]:/i.test(bare) ||
-      /^f[cd][0-9a-f]{2}:/i.test(bare)
-    ) {
-      return true;
-    }
-    const groups = bare.split(":").filter((g) => g.length > 0);
-    if (groups.every((g) => /^0+$/.test(g))) return true;
-    if (
-      groups.length > 0 &&
-      groups.slice(0, -1).every((g) => /^0+$/.test(g)) &&
-      /^0*1$/.test(groups[groups.length - 1]!)
-    ) {
-      return true;
-    }
-  }
-  return PRIVATE_HOST_PATTERNS.some((pattern) => pattern.test(normalized));
-}
-
 /**
  * Enforces an external plugin's explicit {@link GeoLibrePluginPermissionManifest}
  * on every RPC crossing the sandbox boundary.
@@ -187,7 +133,7 @@ function normalizeAllowedHost(host: string): string {
   if (!trimmed) return "";
   try {
     const normalized = new URL(`https://${trimmed}`).hostname.toLowerCase();
-    if (isPrivateOrLocalHostname(normalized)) return "";
+    if (isPrivateHostname(normalized)) return "";
     return normalized;
   } catch {
     return "";
@@ -235,7 +181,7 @@ export class PluginPermissionEnforcer {
       );
     }
     const hostname = parsed.hostname.toLowerCase();
-    if (isPrivateOrLocalHostname(hostname)) {
+    if (isPrivateHostname(hostname)) {
       throw new Error(
         `Permission denied for plugin "${this.pluginId}": access to private/local host "${hostname}" is blocked.`,
       );
