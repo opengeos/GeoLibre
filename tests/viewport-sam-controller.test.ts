@@ -129,14 +129,25 @@ describe("viewport-sam-controller", () => {
     const arcgis = { flatProjection: true, nativeMapInstance: false, styleSpec: false };
     const cesium = { flatProjection: false, nativeMapInstance: false, styleSpec: false };
 
-    assert.equal(isWebMercatorFlatMapView({ capabilities: maplibre, projection: "mercator" }), true);
+    assert.equal(
+      isWebMercatorFlatMapView({ capabilities: maplibre, projection: "mercator" }),
+      true,
+    );
     // Dormant arcgisWkid does not reject MapLibre flat Web Mercator.
     assert.equal(
-      isWebMercatorFlatMapView({ capabilities: maplibre, projection: "mercator", arcgisWkid: 4326 }),
+      isWebMercatorFlatMapView({
+        capabilities: maplibre,
+        projection: "mercator",
+        arcgisWkid: 4326,
+      }),
       true,
     );
     assert.equal(
-      isWebMercatorFlatMapView({ capabilities: maplibre, projection: "mercator", mapCrs: "EPSG:4326" }),
+      isWebMercatorFlatMapView({
+        capabilities: maplibre,
+        projection: "mercator",
+        mapCrs: "EPSG:4326",
+      }),
       false,
     );
     assert.equal(isWebMercatorFlatMapView({ capabilities: maplibre, projection: "globe" }), false);
@@ -145,7 +156,11 @@ describe("viewport-sam-controller", () => {
       false,
     );
     assert.equal(
-      isWebMercatorFlatMapView({ capabilities: arcgis, projection: "mercator", mapCrs: "EPSG:4326" }),
+      isWebMercatorFlatMapView({
+        capabilities: arcgis,
+        projection: "mercator",
+        mapCrs: "EPSG:4326",
+      }),
       true,
     );
     assert.equal(isWebMercatorFlatMapView({ capabilities: cesium, projection: "mercator" }), false);
