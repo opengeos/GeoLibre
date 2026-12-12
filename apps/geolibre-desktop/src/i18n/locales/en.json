@@ -4009,6 +4009,7 @@
       "compactLayerList": "Compact Layers panel (show layer controls only on the selected layer)",
       "bottomPanelsUnderMap": "Keep bottom panels under the map",
       "showFloatingActionDock": "Show floating map action dock",
+      "showEmptyCanvasLauncher": "Show empty-canvas quick-start launcher",
       "showAttributePanel": "Show Attribute panel",
       "touchUi": "Touch interface",
       "touchUiDescription": "Use larger touch targets and the mobile bottom-sheet layout on phones and tablets.",
@@ -14145,6 +14146,7 @@
     "searchOrPastePlaceholder": "Paste a COG, PMTiles, WMS, ArcGIS, STAC, or WebSocket URL, or search sources…",
     "openDetected": "Open source",
     "orOpenAs": "Or open as:",
+    "urlCopiedForPanel": "URL copied to clipboard for the Add Layer panel.",
     "noMatchingSources": "No matching data sources found.",
     "confidence": {
       "high": "Auto-detected",
@@ -14222,6 +14224,7 @@
     "openHub": "Add",
     "browseSources": "Browse sources",
     "askAi": "Ask AI",
-    "exploreGallery": "Explore gallery"
+    "exploreGallery": "Explore gallery",
+    "dontShowAgain": "Don't show again"
   }
 }

@@ -34,7 +34,7 @@ import { RuleBasedRulesEditor } from "./RuleBasedRulesEditor";
 import type { VectorRuleActions } from "./rule-tree";
 import type { ExpressionBuilderTarget } from "./StyleExpressionBuilder";
 import { StopValueInput } from "./style-inputs";
-import type { StylePanelDrafts } from "./useStylePanelDrafts";
+import { setActiveStylePreviewLayerId, type StylePanelDrafts } from "./useStylePanelDrafts";
 
 interface VectorSymbologySectionProps {
   layer: GeoLibreLayer;
@@ -196,17 +196,30 @@ export function VectorSymbologySection({
     layerId: string;
     stops: VectorStyleStop[];
     colorRamp: string;
+    lastPreviewRamp: string;
+    wasDirty: boolean;
   } | null>(null);
   const restorePreviewRamp = useCallback(() => {
     const snapshot = rampPreviewRestoreRef.current;
     if (!snapshot) return;
     rampPreviewRestoreRef.current = null;
-    withoutHistory(() => {
-      setLayerStyle(snapshot.layerId, {
-        vectorStyleColorRamp: snapshot.colorRamp,
-        vectorStyleStops: snapshot.stops,
+    const liveLayer = useAppStore.getState().layers.find((item) => item.id === snapshot.layerId);
+    const liveRamp = liveLayer ? styleValue(liveLayer.style, "vectorStyleColorRamp") : null;
+    if (liveRamp === snapshot.lastPreviewRamp) {
+      setActiveStylePreviewLayerId(snapshot.layerId);
+      withoutHistory(() => {
+        setLayerStyle(snapshot.layerId, {
+          vectorStyleColorRamp: snapshot.colorRamp,
+          vectorStyleStops: snapshot.stops,
+        });
       });
-    });
+      if (!snapshot.wasDirty) {
+        useAppStore.setState({ isDirty: false });
+      }
+      queueMicrotask(() => setActiveStylePreviewLayerId(null));
+    } else {
+      setActiveStylePreviewLayerId(null);
+    }
   }, [setLayerStyle]);
   useEffect(() => restorePreviewRamp, [restorePreviewRamp, layer.id]);
   const updateDraftVectorStyleColorRamp = (colorRamp: string) => {
@@ -226,8 +239,12 @@ export function VectorSymbologySection({
         restorePreviewRamp();
         return;
       }
-      const ramp = VECTOR_COLOR_RAMPS.find((item) => item.value === rampId);
-      if (!ramp || draftVectorStyleStops.length === 0) return;
+      if (
+        !VECTOR_COLOR_RAMPS.some((item) => item.value === rampId) ||
+        draftVectorStyleStops.length === 0
+      ) {
+        return;
+      }
       const appliedMode = styleValue(layer.style, "vectorStyleMode");
       if (appliedMode !== "graduated" && appliedMode !== "categorized") return;
       if (!rampPreviewRestoreRef.current) {
@@ -237,15 +254,23 @@ export function VectorSymbologySection({
           colorRamp:
             styleValue(layer.style, "vectorStyleColorRamp") ??
             DEFAULT_LAYER_STYLE.vectorStyleColorRamp,
+          lastPreviewRamp: rampId,
+          wasDirty: useAppStore.getState().isDirty,
         };
+      } else {
+        rampPreviewRestoreRef.current.lastPreviewRamp = rampId;
       }
-      const previewStops = recolorStopsWithRamp(draftVectorStyleStops, ramp.colors);
+      const previewStops = recolorStopsWithRamp(draftVectorStyleStops, rampId);
+      setActiveStylePreviewLayerId(layer.id);
       withoutHistory(() => {
         setLayerStyle(layer.id, {
           vectorStyleColorRamp: rampId,
           vectorStyleStops: previewStops,
         });
       });
+      if (!rampPreviewRestoreRef.current.wasDirty) {
+        useAppStore.setState({ isDirty: false });
+      }
     },
     [draftVectorStyleStops, layer.id, layer.style, restorePreviewRamp, setLayerStyle],
   );

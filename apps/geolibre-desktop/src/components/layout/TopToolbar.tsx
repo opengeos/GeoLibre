@@ -350,7 +350,7 @@ export function TopToolbar({
         onProjectCreated={handleNewProjectCreated}
       />
       <AddDataHubDialog
-        disabled={viewer || !addDataReady}
+        disabled={viewer || !addDataReady || !deploymentCapabilities.has("data:add")}
         addLayer={addLayer}
         onSelectAddDataKind={openAddDataKind}
         onAddGltfModel={() => {

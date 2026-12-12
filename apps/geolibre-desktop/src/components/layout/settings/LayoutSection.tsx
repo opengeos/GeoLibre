@@ -192,6 +192,20 @@ export function LayoutSection() {
           <PanelBottom className="h-4 w-4 text-muted-foreground" />
           <span>{t("settings.layout.showFloatingActionDock")}</span>
         </label>
+        <label className="flex items-center gap-3 rounded-md border p-3 text-sm">
+          <input
+            className="h-4 w-4"
+            type="checkbox"
+            checked={draftDesktopSettings.layout.emptyCanvasLauncherVisible}
+            onChange={(event) =>
+              updateDraftLayoutSettings({
+                emptyCanvasLauncherVisible: event.target.checked,
+              })
+            }
+          />
+          <PanelBottom className="h-4 w-4 text-muted-foreground" />
+          <span>{t("settings.layout.showEmptyCanvasLauncher")}</span>
+        </label>
       </div>
       <div className="space-y-2">
         <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">

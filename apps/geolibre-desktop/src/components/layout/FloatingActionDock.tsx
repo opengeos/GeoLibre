@@ -1,4 +1,4 @@
-import { useAppStore } from "@geolibre/core";
+import { useAppCapability, useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { Button, cn } from "@geolibre/ui";
 import { Bot, Command, Palette, Plus, Ruler } from "lucide-react";
@@ -16,7 +16,10 @@ import { MapRecipePicker } from "./MapRecipePicker";
 
 interface FloatingActionDockProps {
   mapControllerRef: RefObject<MapEngine | null>;
+  themeMode: ThemeMode;
   onSetThemeMode: (mode: ThemeMode) => void;
+  /** False when URL/layout overrides force the Style panel off (e.g. `?stylePanel=false`). */
+  stylePanelEffectiveVisible?: boolean;
   hidden?: boolean;
 }
 
@@ -27,7 +30,9 @@ interface FloatingActionDockProps {
  */
 export function FloatingActionDock({
   mapControllerRef,
+  themeMode,
   onSetThemeMode,
+  stylePanelEffectiveVisible,
   hidden = false,
 }: FloatingActionDockProps) {
   const { t } = useTranslation();
@@ -38,11 +43,16 @@ export function FloatingActionDock({
     (s) => s.desktopSettings.layout.stylePanelVisible,
   );
   const setDesktopSettings = useDesktopSettingsStore((s) => s.setDesktopSettings);
+  const canAddData = useAppStore((s) => s.deploymentCapabilities.has("data:add"));
+  const assistantCap = useAppCapability("assistant:use");
   const assistantOpen = useAppStore((s) => s.ui.assistantOpen);
   const setAssistantOpen = useAppStore((s) => s.setAssistantOpen);
   const capabilities = useMapCapabilities();
 
   if (hidden || !visible) return null;
+
+  const isStylePressed = stylePanelEffectiveVisible ?? stylePanelVisible;
+  const styleToggleAllowed = stylePanelEffectiveVisible !== false || !stylePanelVisible;
 
   const toggleStylePanel = () => {
     const current = useDesktopSettingsStore.getState().desktopSettings;
@@ -57,40 +67,47 @@ export function FloatingActionDock({
       role="toolbar"
       aria-label={t("floatingDock.ariaLabel")}
       data-testid="floating-action-dock"
-      className="pointer-events-auto absolute bottom-3 start-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-input map-glass px-2 py-1 shadow-lg rtl:translate-x-1/2"
+      className="pointer-events-auto absolute bottom-3 start-1/2 z-20 flex -translate-x-1/2 items-center gap-1 map-glass map-dock px-2 py-1 rtl:translate-x-1/2"
     >
-      <Button
-        type="button"
-        variant="default"
-        size="sm"
-        className="h-8 gap-1 rounded-full px-3 text-xs font-medium shadow-xs"
-        onClick={() => openAddDataHub()}
-        title={t("floatingDock.addDataTitle")}
-      >
-        <Plus className="h-3.5 w-3.5" />
-        <span className="hidden sm:inline">{t("floatingDock.addData")}</span>
-      </Button>
-
-      <div className="mx-0.5 h-4 w-px bg-border/80" aria-hidden="true" />
+      {canAddData && (
+        <>
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            className="h-8 gap-1 rounded-full px-3 text-xs font-medium shadow-xs"
+            onClick={() => openAddDataHub()}
+            title={t("floatingDock.addDataTitle")}
+            aria-label={t("floatingDock.addDataTitle")}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{t("floatingDock.addData")}</span>
+          </Button>
+          <div className="mx-0.5 h-4 w-px bg-border/80" aria-hidden="true" />
+        </>
+      )}
 
       <MapRecipePicker
         mapControllerRef={mapControllerRef}
+        themeMode={themeMode}
         onSetThemeMode={onSetThemeMode}
         variant="dock"
       />
 
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        aria-pressed={stylePanelVisible}
-        className={cn("h-8 w-8 rounded-full", stylePanelVisible && "bg-accent text-primary")}
-        onClick={toggleStylePanel}
-        title={t("floatingDock.styleTitle")}
-        aria-label={t("floatingDock.styleTitle")}
-      >
-        <Palette className="h-4 w-4" />
-      </Button>
+      {styleToggleAllowed && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-pressed={isStylePressed}
+          className={cn("h-8 w-8 rounded-full", isStylePressed && "bg-accent text-primary")}
+          onClick={toggleStylePanel}
+          title={t("floatingDock.styleTitle")}
+          aria-label={t("floatingDock.styleTitle")}
+        >
+          <Palette className="h-4 w-4" />
+        </Button>
+      )}
 
       {capabilities.measureTool && (
         <Button
@@ -106,18 +123,20 @@ export function FloatingActionDock({
         </Button>
       )}
 
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        aria-pressed={assistantOpen}
-        className={cn("h-8 w-8 rounded-full", assistantOpen && "bg-accent text-primary")}
-        onClick={() => setAssistantOpen(!assistantOpen)}
-        title={t("floatingDock.assistantTitle")}
-        aria-label={t("floatingDock.assistantTitle")}
-      >
-        <Bot className="h-4 w-4" />
-      </Button>
+      {assistantCap.granted && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-pressed={assistantOpen}
+          className={cn("h-8 w-8 rounded-full", assistantOpen && "bg-accent text-primary")}
+          onClick={() => setAssistantOpen(!assistantOpen)}
+          title={t("floatingDock.assistantTitle")}
+          aria-label={t("floatingDock.assistantTitle")}
+        >
+          <Bot className="h-4 w-4" />
+        </Button>
+      )}
 
       <Button
         type="button"

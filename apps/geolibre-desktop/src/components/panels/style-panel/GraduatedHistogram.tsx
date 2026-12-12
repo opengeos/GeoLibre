@@ -31,6 +31,9 @@ export function formatAxisNumber(value: number): string {
  * Compact inline SVG distribution histogram for Graduated Symbology, colored
  * by the active stop ramp with interactive draggable class-break handles.
  */
+const HISTOGRAM_VIEWBOX_WIDTH = 240;
+const HISTOGRAM_VIEWBOX_HEIGHT = 56;
+
 export function GraduatedHistogram({
   values,
   stops,
@@ -47,11 +50,28 @@ export function GraduatedHistogram({
   const [draggingStopIdx, setDraggingStopIdx] = useState<number | null>(null);
 
   const updateBreakFromClientX = useCallback(
-    (stopIndex: number, clientX: number) => {
+    (stopIndex: number, clientX: number, clientY = 0) => {
       if (!data || !onBreakChange || !svgRef.current) return;
-      const rect = svgRef.current.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const svg = svgRef.current;
+      let svgX: number | null = null;
+      const ctm = typeof svg.getScreenCTM === "function" ? svg.getScreenCTM() : null;
+      if (ctm) {
+        const pt = svg.createSVGPoint();
+        pt.x = clientX;
+        pt.y = clientY;
+        svgX = pt.matrixTransform(ctm.inverse()).x;
+      } else {
+        const rect = svg.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const scale = Math.min(
+          rect.width / HISTOGRAM_VIEWBOX_WIDTH,
+          rect.height / HISTOGRAM_VIEWBOX_HEIGHT,
+        );
+        const contentW = HISTOGRAM_VIEWBOX_WIDTH * scale;
+        const offsetX = (rect.width - contentW) / 2;
+        svgX = ((clientX - rect.left - offsetX) / contentW) * HISTOGRAM_VIEWBOX_WIDTH;
+      }
+      const ratio = Math.max(0, Math.min(1, svgX / HISTOGRAM_VIEWBOX_WIDTH));
       const rawValue = data.min + ratio * (data.max - data.min);
       const next = clampDraggedBreakValue(stops, stopIndex, rawValue, data.min, data.max);
       onBreakChange(stopIndex, next);
@@ -66,7 +86,7 @@ export function GraduatedHistogram({
       event.stopPropagation();
       event.currentTarget.setPointerCapture?.(event.pointerId);
       setDraggingStopIdx(stopIndex);
-      updateBreakFromClientX(stopIndex, event.clientX);
+      updateBreakFromClientX(stopIndex, event.clientX, event.clientY);
     },
     [onBreakChange, updateBreakFromClientX],
   );
@@ -74,7 +94,7 @@ export function GraduatedHistogram({
   const handleBreakPointerMove = useCallback(
     (stopIndex: number, event: PointerEvent<SVGGElement>) => {
       if (draggingStopIdx !== stopIndex) return;
-      updateBreakFromClientX(stopIndex, event.clientX);
+      updateBreakFromClientX(stopIndex, event.clientX, event.clientY);
     },
     [draggingStopIdx, updateBreakFromClientX],
   );
@@ -113,8 +133,8 @@ export function GraduatedHistogram({
 
   if (!data || data.maxCount === 0) return null;
 
-  const width = 240;
-  const height = 56;
+  const width = HISTOGRAM_VIEWBOX_WIDTH;
+  const height = HISTOGRAM_VIEWBOX_HEIGHT;
   const barWidth = width / data.bins.length;
   const activeBin = activeIdx !== null ? data.bins[activeIdx] : null;
   const activeDraggedBreak =
@@ -142,7 +162,7 @@ export function GraduatedHistogram({
         ref={svgRef}
         viewBox={`0 0 ${width} ${height}`}
         className="h-14 w-full select-none overflow-visible"
-        role="img"
+        role={onBreakChange ? "group" : "img"}
         aria-label={t("style.graduatedHistogram.ariaLabel")}
         onMouseLeave={() => setActiveIdx(null)}
       >

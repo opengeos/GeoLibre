@@ -40,21 +40,41 @@ describe("graduated-histogram", () => {
     // Dragging within valid interval moves smoothly.
     const mid = clampDraggedBreakValue(stops, 2, 62.345, 0, 100);
     assert.ok(Math.abs(mid - 62.3) < 0.2);
+
+    // Clustered stops with tiny local interval can still move cleanly.
+    const clustered = [
+      { value: 0, color: "#111" },
+      { value: 0.01, color: "#222" },
+      { value: 0.02, color: "#333" },
+      { value: 100, color: "#444" },
+    ];
+    const movedCluster = clampDraggedBreakValue(clustered, 1, 0.015, 0, 100);
+    assert.ok(movedCluster > 0 && movedCluster < 0.02);
+
+    // Very small spans retain significant precision instead of rounding to 0.
+    const tinyStops = [
+      { value: 0, color: "#111" },
+      { value: 2.5e-7, color: "#222" },
+      { value: 5e-7, color: "#333" },
+    ];
+    const tinyMoved = clampDraggedBreakValue(tinyStops, 1, 3e-7, 0, 5e-7);
+    assert.ok(tinyMoved > 2.5e-7 && tinyMoved < 5e-7);
   });
 
   it("rounds histogram breaks cleanly relative to data span", () => {
     assert.equal(roundHistogramBreakValue(1234.567, 5000), 1235);
     assert.equal(roundHistogramBreakValue(12.345, 100), 12.3);
     assert.equal(roundHistogramBreakValue(0.12345, 1), 0.123);
+    assert.equal(roundHistogramBreakValue(2.5e-7, 5e-7), 2.5e-7);
   });
 
-  it("recolors stops evenly across a preview ramp while preserving values", () => {
-    const recolored = recolorStopsWithRamp(stops, ["#000000", "#888888", "#ffffff"]);
+  it("recolors stops evenly across a named ramp via core interpolation while preserving values", () => {
+    const recolored = recolorStopsWithRamp(stops, "reds");
     assert.deepEqual(
       recolored.map((s) => s.value),
       [0, 25, 50, 75],
     );
-    assert.equal(recolored[0].color, "#000000");
-    assert.equal(recolored[3].color, "#ffffff");
+    assert.equal(recolored.length, 4);
+    assert.notEqual(recolored[0].color, recolored[3].color);
   });
 });

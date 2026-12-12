@@ -31,6 +31,18 @@ import {
 const VECTOR_TILE_SAMPLE_TIMEOUT_MS = 6000;
 
 /**
+ * Layer ID currently receiving transient live hover-preview writes from
+ * `VectorSymbologySection`. While set for a layer, `useStylePanelDrafts` skips
+ * re-seeding unapplied draft inputs (attribute, class count, breaks) from the
+ * temporary preview style.
+ */
+let activeStylePreviewLayerId: string | null = null;
+
+export function setActiveStylePreviewLayerId(layerId: string | null): void {
+  activeStylePreviewLayerId = layerId;
+}
+
+/**
  * Per-layer draft state for the Style panel: the unapplied vector symbology
  * and extrusion edits, the insert-below selection, the attribute samples that
  * classification and proportional sizing read for tiled layers, and the
@@ -152,6 +164,10 @@ export function useStylePanelDrafts(
       setDraftAdvancedExtrusionEnabled(DEFAULT_LAYER_STYLE.extrusionAdvancedStyleEnabled);
       setVectorStyleError(null);
       setExtrusionError(null);
+      return;
+    }
+
+    if (activeStylePreviewLayerId === layer.id && draftLayerId === layer.id) {
       return;
     }
 

@@ -12,7 +12,13 @@ import {
 import { ArrowRight, Database, Globe2, Link2, Search, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useMapCapabilities } from "../../hooks/useMapCapabilities";
+import {
+  supportsAddDataRenderer,
+  unsupportedAddDataTitleKey,
+} from "../../lib/add-data-renderer";
 import { masHidesDataSource } from "../../lib/mas-build";
+import { notify } from "../../lib/notify";
 import {
   DATA_SOURCE_CATALOG,
   DATA_SOURCE_SECTION_LABEL_KEYS,
@@ -54,9 +60,13 @@ export function AddDataHubDialog({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const layerCount = useAppStore((s) => s.layers.length);
+  const renderer = useAppStore((s) => s.primaryRenderer);
+  const canAddData = useAppStore((s) => s.deploymentCapabilities.has("data:add"));
+  const capabilities = useMapCapabilities();
+  const effectivelyDisabled = disabled || !canAddData;
 
   useEffect(() => {
-    if (disabled) return;
+    if (effectivelyDisabled) return;
     const handleOpen = (event: Event) => {
       const detail = (event as CustomEvent<OpenAddDataHubDetail>).detail;
       setQuery(detail?.initialQuery ?? "");
@@ -64,22 +74,39 @@ export function AddDataHubDialog({
     };
     window.addEventListener(OPEN_ADD_DATA_HUB_EVENT, handleOpen);
     return () => window.removeEventListener(OPEN_ADD_DATA_HUB_EVENT, handleOpen);
-  }, [disabled]);
+  }, [effectivelyDisabled]);
 
   const sniffed = useMemo(() => sniffDataUrl(query), [query]);
 
+  const copyUrlForManualPanel = useCallback(
+    (url: string) => {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(url).catch(() => {});
+      }
+      notify.info(t("addDataHub.urlCopiedForPanel"), {
+        description: url,
+        dedupeKey: "add-data-hub-url-copied",
+      });
+    },
+    [t],
+  );
+
   const dispatchTarget = useCallback(
     (target: SniffedTargetKind | string, url?: string) => {
+      if (effectivelyDisabled) return;
       setOpen(false);
       if (target === "vector" || target === "geoparquet") {
+        if (url) copyUrlForManualPanel(url);
         addLayer.vector();
         return;
       }
       if (target === "stac") {
+        if (url) copyUrlForManualPanel(url);
         addLayer.stac();
         return;
       }
       if (target === "flatgeobuf") {
+        if (url) copyUrlForManualPanel(url);
         addLayer.flatGeobuf();
         return;
       }
@@ -87,7 +114,7 @@ export function AddDataHubDialog({
         addLayer.lidar();
         return;
       }
-      if (target === "gaussian-splats") {
+      if (target === "splatting" || target === "gaussian-splats") {
         addLayer.splatting();
         return;
       }
@@ -134,6 +161,8 @@ export function AddDataHubDialog({
       }
     },
     [
+      effectivelyDisabled,
+      copyUrlForManualPanel,
       addLayer,
       onAddGltfModel,
       onOpenOsmPbfDialog,
@@ -157,7 +186,7 @@ export function AddDataHubDialog({
     }).filter((section) => section.items.length > 0);
   }, [query, sniffed, t]);
 
-  if (disabled) return null;
+  if (effectivelyDisabled) return null;
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -182,7 +211,12 @@ export function AddDataHubDialog({
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && sniffed) {
+                if (
+                  event.key === "Enter" &&
+                  !event.nativeEvent.isComposing &&
+                  event.keyCode !== 229 &&
+                  sniffed
+                ) {
                   event.preventDefault();
                   dispatchTarget(sniffed.kind, sniffed.normalizedUrl);
                 }
@@ -256,17 +290,30 @@ export function AddDataHubDialog({
                       {t(DATA_SOURCE_SECTION_LABEL_KEYS[sectionId])}
                     </h4>
                     <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-                      {items.map((entry) => (
-                        <button
-                          key={entry.id}
-                          type="button"
-                          onClick={() => dispatchTarget(entry.id)}
-                          className="flex items-center gap-2 rounded-md border border-border/70 bg-card px-2.5 py-2 text-start text-xs font-medium text-card-foreground transition-colors hover:border-primary/50 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          <Link2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                          <span className="truncate">{t(entry.labelKey)}</span>
-                        </button>
-                      ))}
+                      {items.map((entry) => {
+                        const supported = supportsAddDataRenderer(
+                          entry.id,
+                          renderer,
+                          capabilities.deckOverlay,
+                        );
+                        return (
+                          <button
+                            key={entry.id}
+                            type="button"
+                            disabled={!supported}
+                            title={
+                              supported
+                                ? undefined
+                                : t(unsupportedAddDataTitleKey(renderer, entry.id))
+                            }
+                            onClick={() => dispatchTarget(entry.id)}
+                            className="flex items-center gap-2 rounded-md border border-border/70 bg-card px-2.5 py-2 text-start text-xs font-medium text-card-foreground transition-colors hover:border-primary/50 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <Link2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                            <span className="truncate">{t(entry.labelKey)}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 ))

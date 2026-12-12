@@ -38,34 +38,50 @@ export function BlendModeControl({ layer, isPluginPaintedLayer }: BlendModeContr
   const { style } = layer;
   const blendModeSelectId = `blend-mode-${layer.id}`;
   const committedMode = (styleValue(style, "blendMode") ?? DEFAULT_BLEND_MODE) as BlendMode;
-  const committedRef = useRef<BlendMode>(committedMode);
-  const previewingRef = useRef(false);
-
-  useEffect(() => {
-    if (!previewingRef.current) {
-      committedRef.current = committedMode;
-    }
-  }, [committedMode]);
+  const previewSessionRef = useRef<{
+    committed: BlendMode;
+    lastPreviewed: BlendMode;
+    wasDirty: boolean;
+  } | null>(null);
 
   const restoreCommitted = useCallback(() => {
-    if (!previewingRef.current) return;
-    previewingRef.current = false;
+    const session = previewSessionRef.current;
+    if (!session) return;
+    previewSessionRef.current = null;
+    // Only restore if the store still holds our preview value (never overwrite an
+    // intervening Undo or peer collaboration edit).
+    const liveLayer = useAppStore.getState().layers.find((item) => item.id === layer.id);
+    const liveMode = liveLayer
+      ? ((styleValue(liveLayer.style, "blendMode") ?? DEFAULT_BLEND_MODE) as BlendMode)
+      : null;
+    if (liveMode !== session.lastPreviewed) return;
     withoutHistory(() => {
-      setLayerStyle(layer.id, { blendMode: committedRef.current });
+      setLayerStyle(layer.id, { blendMode: session.committed });
     });
+    if (!session.wasDirty) {
+      useAppStore.setState({ isDirty: false });
+    }
   }, [layer.id, setLayerStyle]);
 
   useEffect(() => restoreCommitted, [restoreCommitted]);
 
   const handlePreview = useCallback(
     (mode: BlendMode) => {
-      if (!previewingRef.current) {
-        committedRef.current = committedMode;
-        previewingRef.current = true;
+      if (!previewSessionRef.current) {
+        previewSessionRef.current = {
+          committed: committedMode,
+          lastPreviewed: mode,
+          wasDirty: useAppStore.getState().isDirty,
+        };
+      } else {
+        previewSessionRef.current.lastPreviewed = mode;
       }
       withoutHistory(() => {
         setLayerStyle(layer.id, { blendMode: mode });
       });
+      if (!previewSessionRef.current.wasDirty) {
+        useAppStore.setState({ isDirty: false });
+      }
     },
     [committedMode, layer.id, setLayerStyle],
   );
@@ -73,14 +89,14 @@ export function BlendModeControl({ layer, isPluginPaintedLayer }: BlendModeContr
   const handleCommit = useCallback(
     (next: string) => {
       const mode = next as BlendMode;
+      const session = previewSessionRef.current;
+      previewSessionRef.current = null;
       // Restore committed before normal history write so Undo steps back cleanly.
-      if (previewingRef.current) {
-        previewingRef.current = false;
+      if (session) {
         withoutHistory(() => {
-          setLayerStyle(layer.id, { blendMode: committedRef.current });
+          setLayerStyle(layer.id, { blendMode: session.committed });
         });
       }
-      committedRef.current = mode;
       setLayerStyle(layer.id, { blendMode: mode });
     },
     [layer.id, setLayerStyle],

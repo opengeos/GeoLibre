@@ -42,6 +42,18 @@ describe("url-sniffer", () => {
       sniffDataUrl("https://maps.example.com/ows?service=WFS&request=GetCapabilities")?.kind,
       "wfs",
     );
+    // Uppercase OGC parameters and path-specific GetCapabilities must resolve accurately.
+    assert.equal(
+      sniffDataUrl("https://maps.example.com/ows?SERVICE=WFS&REQUEST=GetCapabilities")?.kind,
+      "wfs",
+    );
+    assert.equal(
+      sniffDataUrl("https://maps.example.com/wfs?request=GetCapabilities")?.kind,
+      "wfs",
+    );
+    // Malformed percent-escapes must never throw URIError during render-time sniffing.
+    assert.equal(sniffDataUrl("https://example.com/a%zz.geojson")?.kind, "vector");
+    assert.equal(sniffDataUrl("https://x.test/?filter=50%")?.kind, "wms");
     assert.equal(
       sniffDataUrl("https://maps.example.com/ows?service=WCS&request=GetCapabilities")?.kind,
       "wcs",

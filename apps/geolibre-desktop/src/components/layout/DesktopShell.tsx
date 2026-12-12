@@ -865,6 +865,7 @@ export function DesktopShell({
                   <SilentErrorBoundary label="Empty canvas launcher">
                     <EmptyCanvasLauncher
                       mapControllerRef={mapControllerRef}
+                      themeMode={themeMode}
                       onSetThemeMode={(mode) => {
                         if (onSetThemeMode) {
                           onSetThemeMode(mode);
@@ -884,6 +885,8 @@ export function DesktopShell({
                   <SilentErrorBoundary label="Floating action dock">
                     <FloatingActionDock
                       mapControllerRef={mapControllerRef}
+                      themeMode={themeMode}
+                      stylePanelEffectiveVisible={layoutOptions.stylePanelVisible}
                       onSetThemeMode={(mode) => {
                         if (onSetThemeMode) {
                           onSetThemeMode(mode);

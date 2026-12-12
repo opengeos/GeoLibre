@@ -20,6 +20,7 @@ import { notify } from "../../lib/notify";
 
 interface MapRecipePickerProps {
   mapControllerRef: RefObject<MapEngine | null>;
+  themeMode: ThemeMode;
   onSetThemeMode: (mode: ThemeMode) => void;
   /** Render a compact icon-only button for the floating dock vs a labelled pill. */
   variant?: "dock" | "pill";
@@ -31,11 +32,13 @@ interface MapRecipePickerProps {
  */
 export function MapRecipePicker({
   mapControllerRef,
+  themeMode,
   onSetThemeMode,
   variant = "dock",
 }: MapRecipePickerProps) {
   const { t } = useTranslation();
   const basemapStyleUrl = useAppStore((s) => s.basemapStyleUrl);
+  const terrainEnabled = useAppStore((s) => s.preferences.map.terrainEnabled);
   const setBasemapStyleUrl = useAppStore((s) => s.setBasemapStyleUrl);
   const setPreferences = useAppStore((s) => s.setPreferences);
   const themeScheme = useDesktopSettingsStore((s) => s.desktopSettings.theme.scheme);
@@ -58,7 +61,19 @@ export function MapRecipePicker({
         const engine = mapControllerRef.current;
         if (!engine) return;
         const current = engine.readView();
-        engine.flyTo({ center: current.center, zoom: current.zoom, bearing: current.bearing, pitch });
+        if (Math.abs(current.pitch - pitch) < 0.5) return;
+        // Defer one frame so any renderer/terrain transition settles first.
+        requestAnimationFrame(() => {
+          const liveEngine = mapControllerRef.current;
+          if (!liveEngine) return;
+          const liveView = liveEngine.readView();
+          liveEngine.flyTo({
+            center: liveView.center,
+            zoom: liveView.zoom,
+            bearing: liveView.bearing,
+            pitch,
+          });
+        });
       },
       supportsTerrain: capabilities.terrain,
     });
@@ -104,8 +119,12 @@ export function MapRecipePicker({
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         {MAP_RECIPES.map((recipe) => {
+          const terrainMatches = !capabilities.terrain || terrainEnabled === recipe.terrainEnabled;
           const isCurrent =
-            basemapStyleUrl === recipe.basemapStyleUrl && themeScheme === recipe.themeScheme;
+            basemapStyleUrl === recipe.basemapStyleUrl &&
+            themeScheme === recipe.themeScheme &&
+            themeMode === recipe.themeMode &&
+            terrainMatches;
           return (
             <DropdownMenuItem
               key={recipe.id}

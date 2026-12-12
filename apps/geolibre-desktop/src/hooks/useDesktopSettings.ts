@@ -252,6 +252,8 @@ export interface DesktopLayoutSettings {
   compactLayerList: boolean;
   /** Whether the bottom-center floating `map-glass` contextual action dock is shown. */
   floatingActionDockVisible: boolean;
+  /** Whether the translucent empty-canvas quick-start launcher is shown when no layers are loaded. */
+  emptyCanvasLauncherVisible: boolean;
   layerPanelVisible: boolean;
   showProjectInfo: boolean;
   stylePanelVisible: boolean;
@@ -351,6 +353,7 @@ export const DEFAULT_DESKTOP_LAYOUT_SETTINGS: DesktopLayoutSettings = {
   commentsPanelVisible: true,
   compactLayerList: false,
   floatingActionDockVisible: true,
+  emptyCanvasLauncherVisible: true,
   layerPanelVisible: true,
   showProjectInfo: true,
   stylePanelVisible: true,
@@ -708,6 +711,10 @@ function normalizeDesktopLayoutSettings(layout: unknown): DesktopLayoutSettings 
       typeof candidate.floatingActionDockVisible === "boolean"
         ? candidate.floatingActionDockVisible
         : DEFAULT_DESKTOP_LAYOUT_SETTINGS.floatingActionDockVisible,
+    emptyCanvasLauncherVisible:
+      typeof candidate.emptyCanvasLauncherVisible === "boolean"
+        ? candidate.emptyCanvasLauncherVisible
+        : DEFAULT_DESKTOP_LAYOUT_SETTINGS.emptyCanvasLauncherVisible,
     layerPanelVisible:
       typeof candidate.layerPanelVisible === "boolean"
         ? candidate.layerPanelVisible

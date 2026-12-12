@@ -72,6 +72,14 @@ export function isSniffableDataUrl(raw: string): boolean {
   }
 }
 
+function getParamCaseInsensitive(params: URLSearchParams, name: string): string {
+  const lower = name.toLowerCase();
+  for (const [key, value] of params.entries()) {
+    if (key.toLowerCase() === lower) return value.toLowerCase();
+  }
+  return "";
+}
+
 /**
  * Sniff a user-pasted geospatial URL and return the best matching Add Data
  * target, or `null` if the string is not a valid `http(s)/ws(s)` URL.
@@ -90,8 +98,8 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
   const protocol = parsed.protocol.toLowerCase();
   const pathname = parsed.pathname.toLowerCase();
   const fullLower = trimmed.toLowerCase();
-  const serviceParam = parsed.searchParams.get("service")?.toLowerCase() ?? "";
-  const requestParam = parsed.searchParams.get("request")?.toLowerCase() ?? "";
+  const serviceParam = getParamCaseInsensitive(parsed.searchParams, "service");
+  const requestParam = getParamCaseInsensitive(parsed.searchParams, "request");
 
   // 1. Live WebSocket / MQTT streams
   if (protocol === "ws:" || protocol === "wss:") {
@@ -113,7 +121,12 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
   }
 
   // 2. XYZ / Slippy tile templates containing {z}/{x}/{y}
-  const decodedUrl = decodeURIComponent(fullLower);
+  let decodedUrl = fullLower;
+  try {
+    decodedUrl = decodeURIComponent(fullLower);
+  } catch {
+    // Malformed percent-escape (e.g. lone "%" or "%zz"): fall back to raw URL.
+  }
   if (
     (decodedUrl.includes("{z}") && decodedUrl.includes("{x}") && decodedUrl.includes("{y}")) ||
     decodedUrl.includes("{quadkey}")
@@ -353,7 +366,7 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
     };
   }
 
-  // 9. Path-based OGC classic services
+  // 9. Path-based OGC classic services (specific service paths precede generic GetCapabilities)
   if (/\/wmts(\/|$)|wmtscapabilities\.xml$/i.test(pathname)) {
     return {
       kind: "wmts",
@@ -363,7 +376,7 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
       alternatives: ["wms", "xyz"],
     };
   }
-  if (/\/wms(\/|$)/i.test(pathname) || requestParam === "getcapabilities") {
+  if (/\/wms(\/|$)/i.test(pathname)) {
     return {
       kind: "wms",
       confidence: "medium",
@@ -397,6 +410,15 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
       normalizedUrl: trimmed,
       reasonKey: "csw",
       alternatives: ["stac"],
+    };
+  }
+  if (requestParam === "getcapabilities") {
+    return {
+      kind: "wms",
+      confidence: "medium",
+      normalizedUrl: trimmed,
+      reasonKey: "wms",
+      alternatives: ["wmts", "wfs", "wcs"],
     };
   }
 

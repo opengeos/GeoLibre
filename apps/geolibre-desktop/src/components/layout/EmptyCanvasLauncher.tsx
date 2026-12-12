@@ -1,9 +1,10 @@
-import { useAppStore } from "@geolibre/core";
+import { useAppCapability, useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { Button, Input } from "@geolibre/ui";
-import { ArrowRight, Bot, Compass, Database, Link2, X } from "lucide-react";
+import { ArrowRight, Bot, Compass, Database, Link2, Sparkles, X } from "lucide-react";
 import { useMemo, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
+import { useDesktopSettingsStore } from "../../hooks/useDesktopSettings";
 import type { ThemeMode } from "../../hooks/useThemeMode";
 import { sniffDataUrl } from "../../lib/url-sniffer";
 import { openAddDataHub, openProjectGallery } from "./add-data/open-add-data";
@@ -11,6 +12,7 @@ import { MapRecipePicker } from "./MapRecipePicker";
 
 interface EmptyCanvasLauncherProps {
   mapControllerRef: RefObject<MapEngine | null>;
+  themeMode: ThemeMode;
   onSetThemeMode: (mode: ThemeMode) => void;
   hidden?: boolean;
 }
@@ -22,20 +24,37 @@ interface EmptyCanvasLauncherProps {
  */
 export function EmptyCanvasLauncher({
   mapControllerRef,
+  themeMode,
   onSetThemeMode,
   hidden = false,
 }: EmptyCanvasLauncherProps) {
   const { t } = useTranslation();
   const layerCount = useAppStore((s) => s.layers.length);
+  const canAddData = useAppStore((s) => s.deploymentCapabilities.has("data:add"));
+  const canEditProject = useAppStore((s) => s.deploymentCapabilities.has("project:edit"));
+  const assistantCap = useAppCapability("assistant:use");
   const setAssistantOpen = useAppStore((s) => s.setAssistantOpen);
+  const launcherVisible = useDesktopSettingsStore(
+    (s) => s.desktopSettings.layout.emptyCanvasLauncherVisible,
+  );
+  const setDesktopSettings = useDesktopSettingsStore((s) => s.setDesktopSettings);
   const [dismissed, setDismissed] = useState(false);
   const [quickUrl, setQuickUrl] = useState("");
 
   const sniffed = useMemo(() => sniffDataUrl(quickUrl), [quickUrl]);
 
-  if (hidden || dismissed || layerCount > 0) return null;
+  if (hidden || !launcherVisible || dismissed || layerCount > 0) return null;
+
+  const handleHidePermanently = () => {
+    const current = useDesktopSettingsStore.getState().desktopSettings;
+    setDesktopSettings({
+      ...current,
+      layout: { ...current.layout, emptyCanvasLauncherVisible: false },
+    });
+  };
 
   const handleLaunchUrl = () => {
+    if (!canAddData) return;
     const trimmed = quickUrl.trim();
     openAddDataHub(trimmed || undefined);
     setQuickUrl("");
@@ -55,87 +74,115 @@ export function EmptyCanvasLauncher({
             {t("emptyCanvasLauncher.subtitle")}
           </p>
         </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="h-6 w-6 shrink-0 rounded-full text-muted-foreground"
-          onClick={() => setDismissed(true)}
-          aria-label={t("common.close")}
-          title={t("common.close")}
-        >
-          <X className="h-3.5 w-3.5" />
-        </Button>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+            onClick={handleHidePermanently}
+          >
+            {t("emptyCanvasLauncher.dontShowAgain")}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6 rounded-full text-muted-foreground"
+            onClick={() => setDismissed(true)}
+            aria-label={t("common.close")}
+            title={t("common.close")}
+          >
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        </div>
       </div>
 
-      <div className="mt-2.5 flex items-center gap-1.5">
-        <div className="relative flex-1">
-          <Link2 className="pointer-events-none absolute start-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={quickUrl}
-            onChange={(event) => setQuickUrl(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                handleLaunchUrl();
-              }
-            }}
-            placeholder={t("emptyCanvasLauncher.urlPlaceholder")}
-            className="h-8 bg-background/80 ps-8 pe-2 text-xs"
-            aria-label={t("emptyCanvasLauncher.urlPlaceholder")}
-          />
+      {canAddData && (
+        <div className="mt-2.5 space-y-1.5">
+          <div className="flex items-center gap-1.5">
+            <div className="relative flex-1">
+              <Link2 className="pointer-events-none absolute start-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={quickUrl}
+                onChange={(event) => setQuickUrl(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === "Enter" &&
+                    !event.nativeEvent.isComposing &&
+                    event.keyCode !== 229
+                  ) {
+                    event.preventDefault();
+                    handleLaunchUrl();
+                  }
+                }}
+                placeholder={t("emptyCanvasLauncher.urlPlaceholder")}
+                className="h-8 bg-background/80 ps-8 pe-2 text-xs"
+                aria-label={t("emptyCanvasLauncher.urlPlaceholder")}
+              />
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              className="h-8 shrink-0 gap-1 px-2.5 text-xs"
+              onClick={handleLaunchUrl}
+            >
+              <span>{t("emptyCanvasLauncher.openHub")}</span>
+              <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" />
+            </Button>
+          </div>
+          {sniffed && (
+            <div className="flex items-center gap-1.5 text-[11px] text-primary">
+              <Sparkles className="h-3 w-3 shrink-0" />
+              <span>{t(`addDataHub.reason.${sniffed.reasonKey}`)}</span>
+            </div>
+          )}
         </div>
-        <Button
-          type="button"
-          size="sm"
-          className="h-8 shrink-0 gap-1 px-2.5 text-xs"
-          onClick={handleLaunchUrl}
-        >
-          <span>
-            {sniffed
-              ? t(`addDataHub.reason.${sniffed.reasonKey}`)
-              : t("emptyCanvasLauncher.openHub")}
-          </span>
-          <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" />
-        </Button>
-      </div>
+      )}
 
       <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="h-7 gap-1.5 rounded-full text-xs"
-          onClick={() => openAddDataHub()}
-        >
-          <Database className="h-3.5 w-3.5" />
-          <span>{t("emptyCanvasLauncher.browseSources")}</span>
-        </Button>
+        {canAddData && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 gap-1.5 map-pill text-xs"
+            onClick={() => openAddDataHub()}
+          >
+            <Database className="h-3.5 w-3.5" />
+            <span>{t("emptyCanvasLauncher.browseSources")}</span>
+          </Button>
+        )}
         <MapRecipePicker
           mapControllerRef={mapControllerRef}
+          themeMode={themeMode}
           onSetThemeMode={onSetThemeMode}
           variant="pill"
         />
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="h-7 gap-1.5 rounded-full text-xs"
-          onClick={() => setAssistantOpen(true)}
-        >
-          <Bot className="h-3.5 w-3.5" />
-          <span>{t("emptyCanvasLauncher.askAi")}</span>
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="h-7 gap-1.5 rounded-full text-xs"
-          onClick={() => openProjectGallery()}
-        >
-          <Compass className="h-3.5 w-3.5" />
-          <span>{t("emptyCanvasLauncher.exploreGallery")}</span>
-        </Button>
+        {assistantCap.granted && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 gap-1.5 map-pill text-xs"
+            onClick={() => setAssistantOpen(true)}
+          >
+            <Bot className="h-3.5 w-3.5" />
+            <span>{t("emptyCanvasLauncher.askAi")}</span>
+          </Button>
+        )}
+        {canEditProject && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 gap-1.5 map-pill text-xs"
+            onClick={() => openProjectGallery()}
+          >
+            <Compass className="h-3.5 w-3.5" />
+            <span>{t("emptyCanvasLauncher.exploreGallery")}</span>
+          </Button>
+        )}
       </div>
     </div>
   );
