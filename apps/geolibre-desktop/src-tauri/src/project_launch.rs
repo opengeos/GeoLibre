@@ -458,9 +458,9 @@ fn spawn_workspace_window(
 ///
 /// Each file opens in its own workspace window (or focuses the window that
 /// already holds it) so opening a second project does not replace the user's
-/// active workspace (GeoLibre#3983). Window creation is dispatched onto Tauri's
-/// async runtime so synchronous single-instance callbacks on Windows never
-/// deadlock WebView2's event loop.
+/// active workspace (GeoLibre#3983). New-window creation (`spawn_workspace_window`)
+/// is dispatched onto Tauri's async runtime so synchronous single-instance
+/// callbacks on Windows do not deadlock WebView2's event loop during creation.
 pub(crate) fn handle_external_project_paths(app: &tauri::AppHandle, paths: Vec<String>) {
     if paths.is_empty() {
         focus_any_workspace_window(app);

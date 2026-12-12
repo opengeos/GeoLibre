@@ -116,25 +116,38 @@ export function mergeEditedAiProfile(
   }
 
   const mergedFieldValues = { ...baseProfile.fieldValues };
-  const secretKeys = new Set<string>(baseProfile.configuredSecretKeys ?? []);
+  const localCredentialsChanged = didLocalAiProfileCredentialsChange(prevProfile, nextProfile);
+  const secretKeys = new Set<string>(
+    localCredentialsChanged ? [] : (baseProfile.configuredSecretKeys ?? []),
+  );
+
+  if (localCredentialsChanged) {
+    // Selecting the complete local credential tuple (paired with the forced
+    // keychain rewrite): derive both secret values and configuredSecretKeys
+    // strictly from `nextProfile` so absent secrets (e.g. a cleared remote
+    // Bedrock session token) are not advertised after being deleted.
+    for (const key of aiProfileSecretKeysForProvider(nextProfile.provider)) {
+      const nextVal = nextProfile.fieldValues[key];
+      if (nextVal && nextVal.trim()) {
+        mergedFieldValues[key] = nextVal;
+        secretKeys.add(key);
+      } else {
+        delete mergedFieldValues[key];
+      }
+    }
+  }
+
   const allFieldKeys = new Set([
     ...Object.keys(prevProfile.fieldValues),
     ...Object.keys(nextProfile.fieldValues),
   ]);
 
   for (const key of allFieldKeys) {
+    if (isSecretAssistantField(nextProfile.provider, key)) continue;
     const prevVal = prevProfile.fieldValues[key];
     const nextVal = nextProfile.fieldValues[key];
     if (nextVal === prevVal) continue;
-    if (isSecretAssistantField(nextProfile.provider, key)) {
-      if (nextVal && nextVal.trim()) {
-        mergedFieldValues[key] = nextVal;
-        secretKeys.add(key);
-      } else {
-        delete mergedFieldValues[key];
-        secretKeys.delete(key);
-      }
-    } else if (nextVal !== undefined) {
+    if (nextVal !== undefined) {
       mergedFieldValues[key] = nextVal;
     } else {
       delete mergedFieldValues[key];
@@ -359,6 +372,29 @@ export function reconcileOutgoingDesktopSettingsPersist(
 }
 
 /**
+ * Exclude cached AI profile secrets that the incoming cross-window update
+ * explicitly cleared (absent from `incomingProfile.configuredSecretKeys`) so a
+ * replacement endpoint URL can never be paired with a removed credential.
+ * Startup and legacy hydration use `mergeDesktopSettingsSecrets` directly and
+ * are unaffected.
+ */
+function filterCachedSecretsForIncomingSync(
+  cachedSecrets: Readonly<Record<string, string>>,
+  incomingProfiles: readonly AssistantProfile[],
+): Record<string, string> {
+  const filtered: Record<string, string> = { ...cachedSecrets };
+  for (const profile of incomingProfiles) {
+    const allowedSecretKeys = new Set(profile.configuredSecretKeys ?? []);
+    for (const key of aiProfileSecretKeysForProvider(profile.provider)) {
+      if (!allowedSecretKeys.has(key)) {
+        delete filtered[aiProfileSecretAccount(profile.id, key)];
+      }
+    }
+  }
+  return filtered;
+}
+
+/**
  * Reconcile an incoming `storage` event payload from another window with this
  * window's hydrated keychain secrets and optional group-policy UI override.
  */
@@ -375,7 +411,13 @@ export function reconcileIncomingDesktopSettingsSync(options: {
   const { current, incoming, storageLocation, persistedUiProfileBaseline } = options;
   let withSecrets =
     storageLocation === "keychain"
-      ? mergeDesktopSettingsSecrets(incoming, splitDesktopSettingsSecrets(current).secrets)
+      ? mergeDesktopSettingsSecrets(
+          incoming,
+          filterCachedSecretsForIncomingSync(
+            splitDesktopSettingsSecrets(current).secrets,
+            incoming.aiProfiles,
+          ),
+        )
       : incoming;
   let aiBaseline: DeferredAiProfilesBaseline | null = null;
   let s3Baseline: DesktopSettings["s3Connections"] | null = null;
@@ -389,11 +431,20 @@ export function reconcileIncomingDesktopSettingsSync(options: {
     const visibleProfiles: DesktopSettings["aiProfiles"] = [];
     for (const profile of withSecrets.aiProfiles) {
       const configuredKeys = incomingConfiguredSecretsById.get(profile.id);
-      if (!hasHydratedAiProfileSecret(profile, configuredKeys)) {
-        const previousLocal = currentProfilesById.get(profile.id);
-        // Defer any new, provider-switched, or newly authenticated profile
-        // whose secret is not hydrated in this window; preserve this window's
-        // prior readable copy if one existed.
+      const previousLocal = currentProfilesById.get(profile.id);
+      // If another window changed a custom profile's endpoint URL while a key
+      // is still configured, defer the update so this window never sends its
+      // cached old key to a replacement endpoint whose key may have rotated.
+      const customEndpointChangedWithSecret =
+        profile.provider === "custom" &&
+        previousLocal?.provider === "custom" &&
+        (configuredKeys?.length ?? 0) > 0 &&
+        (previousLocal.fieldValues.OPENAI_COMPATIBLE_BASE_URL ?? "") !==
+          (profile.fieldValues.OPENAI_COMPATIBLE_BASE_URL ?? "");
+      if (customEndpointChangedWithSecret || !hasHydratedAiProfileSecret(profile, configuredKeys)) {
+        // Defer any new, provider-switched, endpoint-changed-with-secret, or
+        // newly authenticated profile whose secret is not hydrated in this
+        // window; preserve this window's prior readable copy if one existed.
         if (!previousLocal || hasHydratedAiProfileSecret(previousLocal)) {
           deferredProfileIds.add(profile.id);
           if (previousLocal) visibleProfiles.push(previousLocal);

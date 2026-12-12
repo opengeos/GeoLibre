@@ -386,6 +386,101 @@ describe("multiple open projects helpers (#3983)", () => {
     );
   });
 
+  it("drops stale cached keys when another window clears a custom profile key and updates configuredSecretKeys on full tuple overrides", () => {
+    // Window A clears a custom profile's API key and replaces its endpoint URL.
+    // Window B still caches the old key; storage sync must NOT pair the old key
+    // with the replacement URL.
+    const oldAuthCustom = {
+      id: "prof-custom-1",
+      name: "Endpoint",
+      provider: "custom" as const,
+      modelId: "m1",
+      fieldValues: {
+        OPENAI_COMPATIBLE_BASE_URL: "https://old.corp.example/v1",
+        OPENAI_COMPATIBLE_MODEL: "m1",
+        OPENAI_COMPATIBLE_API_KEY: "sk-old-secret",
+      },
+    };
+    const currentB = normalizeDesktopSettings({ aiProfiles: [oldAuthCustom] });
+    const replacementKeyless = {
+      ...oldAuthCustom,
+      fieldValues: {
+        OPENAI_COMPATIBLE_BASE_URL: "https://public.other.example/v1",
+        OPENAI_COMPATIBLE_MODEL: "m1",
+      },
+    };
+    const persistedByA = splitDesktopSettingsSecrets(
+      normalizeDesktopSettings({ aiProfiles: [replacementKeyless] }),
+    ).publicSettings;
+    const syncedClear = reconcileIncomingDesktopSettingsSync({
+      current: currentB,
+      incoming: normalizeDesktopSettings(JSON.parse(JSON.stringify(persistedByA))),
+      storageLocation: "keychain",
+      persistedUiProfileBaseline: null,
+    });
+    assert.equal(
+      syncedClear.merged.aiProfiles[0].fieldValues.OPENAI_COMPATIBLE_BASE_URL,
+      "https://public.other.example/v1",
+    );
+    assert.equal(syncedClear.merged.aiProfiles[0].fieldValues.OPENAI_COMPATIBLE_API_KEY, undefined);
+
+    // If Window A adds a Bedrock AWS_SESSION_TOKEN (deferred in B) and B then
+    // edits a required secret (forcing B's complete local tuple without token),
+    // the persisted profile drops AWS_SESSION_TOKEN from configuredSecretKeys.
+    const bedrockB = {
+      id: "prof-bedrock",
+      name: "Bedrock",
+      provider: "bedrock" as const,
+      modelId: "anthropic.claude-3-5-sonnet",
+      fieldValues: {
+        AWS_ACCESS_KEY_ID: "AKIA_1",
+        AWS_SECRET_ACCESS_KEY: "SECRET_1",
+      },
+    };
+    const bedrockAWithToken = {
+      ...bedrockB,
+      fieldValues: {
+        ...bedrockB.fieldValues,
+        AWS_SESSION_TOKEN: "TOK_REMOTE",
+      },
+    };
+    const persistedBedrockA = splitDesktopSettingsSecrets(
+      normalizeDesktopSettings({ aiProfiles: [bedrockAWithToken] }),
+    ).publicSettings;
+    const syncedBedrock = reconcileIncomingDesktopSettingsSync({
+      current: normalizeDesktopSettings({ aiProfiles: [bedrockB] }),
+      incoming: normalizeDesktopSettings(JSON.parse(JSON.stringify(persistedBedrockA))),
+      storageLocation: "keychain",
+      persistedUiProfileBaseline: null,
+    });
+    assert.ok(
+      syncedBedrock.baselines.aiProfiles?.aiProfiles[0].configuredSecretKeys?.includes(
+        "AWS_SESSION_TOKEN",
+      ),
+    );
+    const editedBedrockB = {
+      ...syncedBedrock.merged,
+      aiProfiles: [
+        {
+          ...syncedBedrock.merged.aiProfiles[0],
+          fieldValues: {
+            AWS_ACCESS_KEY_ID: "AKIA_1",
+            AWS_SECRET_ACCESS_KEY: "SECRET_2",
+          },
+        },
+      ],
+    };
+    const persistedAfterLocalEdit = reconcileOutgoingDesktopSettingsPersist(
+      syncedBedrock.merged,
+      editedBedrockB,
+      syncedBedrock.baselines,
+    );
+    assert.deepEqual(persistedAfterLocalEdit.toPersist.aiProfiles[0].configuredSecretKeys, [
+      "AWS_ACCESS_KEY_ID",
+      "AWS_SECRET_ACCESS_KEY",
+    ]);
+  });
+
   it("keeps group-policy UI profile overrides intact during storage sync", () => {
     const defaults = normalizeDesktopSettings({});
     const policyUi = { ...defaults.uiProfile, enabled: true, locked: true };
