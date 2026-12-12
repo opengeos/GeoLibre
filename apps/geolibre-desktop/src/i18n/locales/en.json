@@ -1873,6 +1873,7 @@
       "loadedTabular": "Loaded {{rows}} · {{columns}}.",
       "errorLoad": "Could not load the data.",
       "errorLoadFirst": "Load the example data, or a file/URL, first.",
+      "customCrsUnsupported": "Deck.gl layers require the default Web Mercator or Globe projection. Switch Map CRS back to default to add a Deck.gl layer.",
       "useExample": "Use example data",
       "loadYourOwn": "Or load your own",
       "dataUrl": "Data URL",

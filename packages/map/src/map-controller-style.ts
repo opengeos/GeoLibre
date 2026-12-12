@@ -538,6 +538,13 @@ export class MapControllerStyle extends MapControllerControls {
       this.showDefaultMap(frame);
       return;
     }
+    // If the user started switching to another CRS and returned to the
+    // already-active CRS before the other CRS resolved, incrementing
+    // `crsGeneration` above already cancelled the pending switch; avoid
+    // redundantly replacing the live style.
+    if (this.activeCrs?.id === desired) {
+      return;
+    }
     const current = () => this.map === map && this.crsGeneration === generation;
     // A CRS that cannot be drawn leaves the default map, with its projection,
     // rather than the blank style or the previous CRS.

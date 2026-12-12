@@ -1,7 +1,9 @@
 import {
   effectiveLayerRenderState,
   explainS3ReadError,
+  getActiveMapCrsInfo,
   isMapClickClaimed,
+  MAP_CRS_CHANGE_EVENT,
   resolveReadableUrl,
   shouldZoomToNewLayers,
   styleValue,
@@ -22,7 +24,12 @@ import type {
   RenderEngine,
 } from "maplibre-gl-raster";
 import type { GeoLibreAppAPI, GeoLibreCogRenderEngine, GeoLibreMapControlPosition } from "../types";
-import { ensureMercatorProjection } from "./map-projection-utils";
+import { ensureMercatorProjection, isCustomMapLibreProjection } from "./map-projection-utils";
+import {
+  patchCogSourceForCustomCrs,
+  type ReprojectableCogModule,
+  type ReprojectableCogSource,
+} from "./cog-crs-reproject";
 import {
   ensureSharedDeckOverlay,
   onSharedDeckDevice,
@@ -640,7 +647,14 @@ export async function setRasterRenderEngine(
 ): Promise<void> {
   const control = await ensureRasterControl(app);
   if (!control) throw new Error("The raster control could not be initialized.");
-  if (control.getEngine() !== engine) control.setEngine(engine);
+  if (control.getEngine() !== engine) {
+    control.setEngine(engine);
+    if (control.getEngine() !== engine) {
+      throw new Error(
+        `Raster render engine "${engine}" is not supported while a custom map CRS is active.`,
+      );
+    }
+  }
 }
 
 /**
@@ -1268,6 +1282,7 @@ async function ensureRasterControl(app: GeoLibreAppAPI): Promise<RasterControl |
     // button the user never asked for. openRasterLayerPanel shows it.
     await patchTauriRasterOverlayFactory(rasterControl);
     patchCogTilerJpegTables(rasterControl);
+    guardCustomProjectionEngineSwitch(rasterControl);
     defaultRasterZoomToPreference(rasterControl);
     await warmTauriWasmEngine(rasterControl);
     // On web the control renders interleaved, which shares deck.gl's per-map
@@ -1333,10 +1348,105 @@ function patchCogTilerJpegTables(control: RasterControl): void {
     await configureLercWasmUrl(module);
     return {
       ...module,
-      openCog: async (input: unknown) => patchJpegCogSource(await module.openCog(input)),
+      openCog: async (input: unknown) => {
+        const opened = patchJpegCogSource(await module.openCog(input));
+        return patchCogSourceForCustomCrs(
+          opened as ReprojectableCogSource,
+          module as ReprojectableCogModule,
+          () => getActiveMapCrsInfo(control.getMap()),
+        );
+      },
     };
   };
   deps.geolibreJpegTablesPatched = true;
+}
+
+let warnedMissingRasterEngineGuard = false;
+
+/**
+ * Prevent switching to the deck.gl GPU raster engine while a custom MapLibre
+ * projection (e.g. EPSG:2056) is active, since `@deck.gl/mapbox` throws
+ * `Unsupported projection` on non-Mercator/Globe projections.
+ */
+function guardCustomProjectionEngineSwitch(control: RasterControl): void {
+  const mutable = control as unknown as {
+    setEngine: (engine: RenderEngine) => void;
+    _geolibreCustomCrsEngineGuarded?: boolean;
+    _layerManager?: {
+      setEngine?: (engine: RenderEngine) => void;
+      _geolibreCustomCrsEngineGuarded?: boolean;
+    };
+  };
+
+  const guard = (
+    target: {
+      setEngine?: (engine: RenderEngine) => void;
+      _geolibreCustomCrsEngineGuarded?: boolean;
+    },
+    bindTarget: unknown,
+    label: string,
+  ) => {
+    if (target._geolibreCustomCrsEngineGuarded) return;
+    if (!target.setEngine) {
+      if (!warnedMissingRasterEngineGuard) {
+        warnedMissingRasterEngineGuard = true;
+        console.warn(
+          `[GeoLibre] RasterControl.${label}.setEngine is unavailable; custom-CRS engine guard could not attach.`,
+        );
+      }
+      return;
+    }
+    const originalSetEngine = target.setEngine.bind(bindTarget);
+    target.setEngine = (engine: RenderEngine) => {
+      if (engine === "maplibre-gl-raster" && isCustomMapLibreProjection(control.getMap())) {
+        console.warn(
+          "[GeoLibre] Deck.gl GPU raster rendering is not supported on a custom MapLibre CRS; keeping cog-tiler-wasm.",
+        );
+        if (control.getEngine() !== "cog-tiler-wasm") {
+          originalSetEngine("cog-tiler-wasm");
+        }
+        return;
+      }
+      originalSetEngine(engine);
+    };
+    target._geolibreCustomCrsEngineGuarded = true;
+  };
+
+  guard(mutable, control, "control");
+  // The RasterControl panel invokes `_layerManager.setEngine` directly.
+  if (mutable._layerManager) {
+    guard(mutable._layerManager, mutable._layerManager, "_layerManager");
+  } else if (!warnedMissingRasterEngineGuard) {
+    warnedMissingRasterEngineGuard = true;
+    console.warn(
+      "[GeoLibre] RasterControl._layerManager is unavailable; custom-CRS engine guard could not attach.",
+    );
+  }
+  // If the user switches from Web Mercator to a custom CRS while the GPU engine
+  // is active, drop back to `cog-tiler-wasm` so deck.gl does not throw. Store a
+  // disposer on the control so `patchRasterControlOnRemove` unregisters it on
+  // teardown without retaining removed controls.
+  if (typeof window !== "undefined") {
+    const crsGuardTarget = control as unknown as {
+      _geolibreCustomCrsListenerDispose?: () => void;
+    };
+    if (!crsGuardTarget._geolibreCustomCrsListenerDispose) {
+      const onMapCrsChange = () => {
+        const map = control.getMap();
+        if (
+          control.getEngine() === "maplibre-gl-raster" &&
+          (Boolean(getActiveMapCrsInfo(map)) || isCustomMapLibreProjection(map))
+        ) {
+          control.setEngine("cog-tiler-wasm");
+        }
+      };
+      window.addEventListener(MAP_CRS_CHANGE_EVENT, onMapCrsChange);
+      crsGuardTarget._geolibreCustomCrsListenerDispose = () => {
+        window.removeEventListener(MAP_CRS_CHANGE_EVENT, onMapCrsChange);
+        crsGuardTarget._geolibreCustomCrsListenerDispose = undefined;
+      };
+    }
+  }
 }
 
 /**
@@ -1470,10 +1580,22 @@ function createRasterControl(
   // would add header requests to every remote add, with no timeout, and the
   // Tauri build reads remote headers through its own commands.
   control.on("rasteradd", (event) => {
-    if (!event.layerId || !overviewlessRasterHandler) return;
+    if (!event.layerId) return;
+    const addedInfo = control.getRaster(event.layerId);
+    if (
+      addedInfo &&
+      getActiveMapCrsInfo(control.getMap()) &&
+      (Boolean(addedInfo.memberUrls) ||
+        (addedInfo.source.kind === "file" && /\.json$/i.test(addedInfo.source.fileName)))
+    ) {
+      console.warn(
+        `[GeoLibre] Multi-COG mosaic "${addedInfo.name}" requires the default Web Mercator projection and cannot be reprojected onto a custom map CRS.`,
+      );
+    }
+    if (!overviewlessRasterHandler) return;
     if (control.getEngine() !== "cog-tiler-wasm") return;
     const layerId = event.layerId;
-    const info = control.getRaster(layerId);
+    const info = addedInfo;
     if (!info || info.memberUrls || info.source.kind !== "file") return;
     // A mosaic's file is a tile list, not a GeoTIFF with overviews to check.
     if (/\.json$/i.test(info.source.fileName)) return;
@@ -1646,6 +1768,10 @@ async function patchTauriRasterOverlayFactory(control: RasterControl): Promise<v
  */
 async function warmTauriWasmEngine(control: RasterControl): Promise<void> {
   if (!isTauriRuntime() || control.getEngine() !== "cog-tiler-wasm") return;
+  // `@deck.gl/mapbox` throws `Unsupported projection` on custom MapLibre
+  // projections (e.g. EPSG:2056); skip the GPU engine warmup there so
+  // `ensureRasterControl` and `restoreRasterLayers` never fail.
+  if (isCustomMapLibreProjection(control.getMap())) return;
 
   const manager = (control as unknown as RasterControlInternals)._layerManager;
   if (!manager) return;
@@ -1656,6 +1782,8 @@ async function warmTauriWasmEngine(control: RasterControl): Promise<void> {
     while (!manager._device && performance.now() < deadline) {
       await new Promise<void>((resolve) => window.setTimeout(resolve, 16));
     }
+  } catch (error) {
+    console.warn("[GeoLibre] Skipping Tauri raster GPU warmup:", error);
   } finally {
     control.setEngine("cog-tiler-wasm");
   }
@@ -1780,6 +1908,10 @@ function patchRasterControlOnRemove(
   const originalOnRemove = control.onRemove.bind(control);
   control.onRemove = () => {
     originalOnRemove();
+    const crsGuardTarget = control as unknown as {
+      _geolibreCustomCrsListenerDispose?: () => void;
+    };
+    crsGuardTarget._geolibreCustomCrsListenerDispose?.();
     if (rasterControl !== control) return;
     // Symmetric with unwireRasterStoreSync below: a removed control must
     // not keep syncing panel state if a stale reference toggles it.

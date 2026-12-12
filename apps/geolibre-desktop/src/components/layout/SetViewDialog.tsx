@@ -16,9 +16,11 @@ import {
 import type { MapEngine } from "@geolibre/map";
 import type { ParseKeys } from "i18next";
 import { ChevronDown, ClipboardPaste, Info } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useAppStore } from "@geolibre/core";
 import { parseLocationInput } from "../../lib/grid-reference";
+import { activeSearchEpsgCode, parseProjectedCoordinate } from "../../lib/projected-coordinate";
 import {
   type DdmAxis,
   type DmsAxis,
@@ -114,6 +116,7 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
   // the shortcut an obvious affordance instead of hiding it behind a hover-only
   // icon (#1033). Collapsed each time the dialog opens; clicking toggles it.
   const [pasteOpen, setPasteOpen] = useState(false);
+  const processRequestRef = useRef(0);
 
   // Fill all three center representations from one decimal lon/lat, so the value
   // is in place whichever format the user switches to or submits in.
@@ -162,6 +165,7 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
     setPaste("");
     setPasteStatus("idle");
     setPasteOpen(false);
+    processRequestRef.current += 1;
   }, [open, mapControllerRef]);
 
   // Editing the longitude/latitude by hand dismisses a stale Process
@@ -169,11 +173,15 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
   // box. Zoom/pitch/bearing are independent of the pasted center, so editing
   // them must not clear the confirmation.
   const update = (key: keyof ViewFields) => (value: string) => {
-    if (key === "longitude" || key === "latitude") setPasteStatus("idle");
+    if (key === "longitude" || key === "latitude") {
+      processRequestRef.current += 1;
+      setPasteStatus("idle");
+    }
     setFields((current) => ({ ...current, [key]: value }));
   };
 
   const updateDms = (axis: keyof DmsFields, part: keyof DmsAxis) => (value: string) => {
+    processRequestRef.current += 1;
     setPasteStatus("idle");
     setDms((current) => ({
       ...current,
@@ -182,6 +190,7 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
   };
 
   const updateDdm = (axis: keyof DdmFields, part: keyof DdmAxis) => (value: string) => {
+    processRequestRef.current += 1;
     setPasteStatus("idle");
     setDdm((current) => ({
       ...current,
@@ -239,6 +248,7 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
   // Typing only updates the box and clears any prior outcome; the parse waits
   // for an explicit Process so the manual fields are never mutated mid-keystroke.
   const handlePaste = (value: string) => {
+    processRequestRef.current += 1;
     setPaste(value);
     setPasteStatus("idle");
   };
@@ -247,15 +257,31 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
   // fill the DD, DMS, and DDM fields so the result shows in whichever format is
   // active, confirming inline without closing the dialog so a novice can verify
   // it before going. Unrecognized text is left in place and flagged below.
-  const handleProcess = () => {
-    if (paste.trim() === "") return;
-    // Accepts lat/lon in DD/DMS/DDM and grid references (MGRS, USNG, UTM).
-    const parsed = parseLocationInput(paste);
-    if (!parsed) {
+  const handleProcess = async () => {
+    const trimmed = paste.trim();
+    if (trimmed === "") return;
+    const req = ++processRequestRef.current;
+    // Accepts lat/lon in DD/DMS/DDM, grid references (MGRS, USNG, UTM), and
+    // projected EPSG coordinates (e.g. EPSG:2056 LV95).
+    const parsed = parseLocationInput(trimmed);
+    if (parsed) {
+      fillFromDecimal(parsed.lon, parsed.lat);
+      setError(null);
+      setPasteStatus("ok");
+      return;
+    }
+    const storeState = useAppStore.getState();
+    const defaultEpsgCode = activeSearchEpsgCode(
+      storeState.preferences,
+      storeState.primaryRenderer,
+    );
+    const projected = await parseProjectedCoordinate(trimmed, { defaultEpsgCode });
+    if (req !== processRequestRef.current) return;
+    if (!projected) {
       setPasteStatus("error");
       return;
     }
-    fillFromDecimal(parsed.lon, parsed.lat);
+    fillFromDecimal(projected.lon, projected.lat);
     setError(null);
     setPasteStatus("ok");
   };
@@ -511,7 +537,7 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
                     // submitting the form, so the user can verify before going.
                     if (event.key === "Enter") {
                       event.preventDefault();
-                      handleProcess();
+                      void handleProcess();
                     }
                   }}
                 />
@@ -538,7 +564,7 @@ export function SetViewDialog({ open, onOpenChange, mapControllerRef }: SetViewD
                     size="sm"
                     className="shrink-0"
                     disabled={paste.trim() === ""}
-                    onClick={handleProcess}
+                    onClick={() => void handleProcess()}
                   >
                     {t("toolbar.setView.processInput")}
                   </Button>

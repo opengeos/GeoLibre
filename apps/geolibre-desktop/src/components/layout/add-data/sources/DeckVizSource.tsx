@@ -1,4 +1,4 @@
-import { shouldZoomToNewLayers } from "@geolibre/core";
+import { getActiveMapCrsInfo, MAP_CRS_CHANGE_EVENT, shouldZoomToNewLayers } from "@geolibre/core";
 import { createDeckVizStoreLayer } from "@geolibre/plugins/deckgl-viz/store-layer";
 import {
   DECK_VIZ_CATEGORY_LABELS,
@@ -7,7 +7,10 @@ import {
   getDeckVizLayerDef,
   listDeckVizLayerDefs,
 } from "@geolibre/plugins/deckgl-viz/registry";
-import { ensureMercatorProjection } from "@geolibre/plugins/map-projection-utils";
+import {
+  ensureMercatorProjection,
+  isCustomMapLibreProjection,
+} from "@geolibre/plugins/map-projection-utils";
 import {
   type DeckVizCategory,
   type DeckVizFieldMapping,
@@ -98,18 +101,73 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
   const [deckVizModelLng, setDeckVizModelLng] = useState(String(startLng));
   const [deckVizModelLat, setDeckVizModelLat] = useState(String(startLat));
 
+  const [customMapCrsActive, setCustomMapCrsActive] = useState(() => {
+    const mapLibreMap = source.shell.mapControllerRef.current?.getMap();
+    return Boolean(getActiveMapCrsInfo(mapLibreMap)) || isCustomMapLibreProjection(mapLibreMap);
+  });
+
   // The deck.gl overlay only aligns in a Mercator viewport, so switch away from
-  // globe as soon as the Deck.gl Layer dialog opens. `getMap` is MapLibre-only;
-  // the Mapbox engine exposes its map through `getMapboxMap` instead.
+  // globe when the Deck.gl Layer dialog opens. `getMap` is MapLibre-only; the
+  // Mapbox engine exposes its map through `getMapboxMap` instead. When a custom
+  // MapLibre CRS (e.g. EPSG:2056) is active, preserve it and disable Add until
+  // the user returns to default Mercator.
   useEffect(() => {
-    const engine = source.shell.mapControllerRef.current;
-    ensureMercatorProjection(
-      engine?.getMap() ??
-        // eslint-disable-next-line local/no-renderer-kind-checks -- reaches the Mapbox engine's own map handle
-        (engine?.kind === "mapbox" ? (engine as MapboxEngine).getMapboxMap() : null),
-    );
-    // Mount-only: switch the projection once when the dialog opens.
-    // `mapControllerRef` is a stable ref and must not be a dependency.
+    let styleLoadMap: ReturnType<
+      NonNullable<typeof source.shell.mapControllerRef.current>["getMap"]
+    > = null;
+
+    const applyCrsState = (isCustom: boolean) => {
+      const engine = source.shell.mapControllerRef.current;
+      const mapLibreMap = engine?.getMap();
+      setCustomMapCrsActive(isCustom);
+      if (isCustom) return;
+      ensureMercatorProjection(
+        mapLibreMap ??
+          // eslint-disable-next-line local/no-renderer-kind-checks -- reaches the Mapbox engine's own map handle
+          (engine?.kind === "mapbox" ? (engine as MapboxEngine).getMapboxMap() : null),
+      );
+    };
+
+    const syncFromLiveProjection = () => {
+      const mapLibreMap = source.shell.mapControllerRef.current?.getMap();
+      applyCrsState(
+        Boolean(getActiveMapCrsInfo(mapLibreMap)) || isCustomMapLibreProjection(mapLibreMap),
+      );
+    };
+
+    const bindStyleLoadListener = () => {
+      const mapLibreMap = source.shell.mapControllerRef.current?.getMap() ?? null;
+      if (styleLoadMap === mapLibreMap) return;
+      styleLoadMap?.off("style.load", syncFromLiveProjection);
+      styleLoadMap = mapLibreMap;
+      styleLoadMap?.on("style.load", syncFromLiveProjection);
+    };
+
+    const handleMapCrsChange = () => {
+      bindStyleLoadListener();
+      const mapLibreMap = source.shell.mapControllerRef.current?.getMap();
+      // `MAP_CRS_CHANGE_EVENT` fires before the replacement style finishes
+      // loading, so read the committed CRS immediately; the `style.load`
+      // listener re-syncs once the replacement style is ready.
+      applyCrsState(Boolean(getActiveMapCrsInfo(mapLibreMap)));
+    };
+
+    // Subscribe to `style.load` on mount as well so opening the dialog while a
+    // previous CRS-to-default style swap is still loading re-enables Add once
+    // Mercator finishes loading.
+    bindStyleLoadListener();
+    syncFromLiveProjection();
+    if (typeof window !== "undefined") {
+      window.addEventListener(MAP_CRS_CHANGE_EVENT, handleMapCrsChange);
+    }
+    return () => {
+      if (typeof window !== "undefined") {
+        window.removeEventListener(MAP_CRS_CHANGE_EVENT, handleMapCrsChange);
+      }
+      styleLoadMap?.off("style.load", syncFromLiveProjection);
+      styleLoadMap = null;
+    };
+    // `mapControllerRef` is a stable ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -448,6 +506,10 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
   };
 
   const handleSubmit = source.runSubmit(() => {
+    const mapLibreMap = source.shell.mapControllerRef.current?.getMap();
+    if (Boolean(getActiveMapCrsInfo(mapLibreMap)) || isCustomMapLibreProjection(mapLibreMap)) {
+      throw new Error(t("addData.deckViz.customCrsUnsupported"));
+    }
     const isScenegraph = deckVizKind === "scenegraph";
     const scenegraph = isScenegraph ? buildScenegraphConfig() : undefined;
     if (isScenegraph && !scenegraph?.modelUrl) {
@@ -499,6 +561,7 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
   });
 
   const submitDisabled =
+    customMapCrsActive ||
     source.isSubmitting ||
     isLoadingDeckViz ||
     isLoadingModel ||
@@ -512,7 +575,7 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
       beforeLayerId={source.beforeLayerId}
       onBeforeLayerIdChange={source.setBeforeLayerId}
       onSubmit={handleSubmit}
-      error={source.error}
+      error={customMapCrsActive ? t("addData.deckViz.customCrsUnsupported") : source.error}
       submitDisabled={submitDisabled}
     >
       <div className="space-y-3">

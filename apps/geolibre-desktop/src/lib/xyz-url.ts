@@ -9,7 +9,12 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { addProtocol, type RequestParameters } from "maplibre-gl";
 import { fetchUrlBytes, resolveUrlRedirect } from "./native-http";
-import { isHttpWmsUrl, nativeWmsTileUrl, WMS_TILE_PROTOCOL } from "./native-wms-url";
+import {
+  isHttpWmsUrl,
+  nativeWmsTileUrl,
+  parseNativeWmsTileUrl,
+  WMS_TILE_PROTOCOL,
+} from "./native-wms-url";
 import { geographicTileToMercator, geographicWmsRequest } from "./wms-geographic";
 import { projectedTileToMercator, projectedWmsRequest } from "./wms-projected";
 import { sanitizeAttributionHtml } from "./sanitize-html";
@@ -95,9 +100,10 @@ export function registerXyzTileProtocol(): void {
   addProtocol(XYZ_TILE_PROTOCOL, async (request, abortController) =>
     fetchNativeTile(parseXyzTileRequest(request), abortController.signal),
   );
-  addProtocol(WMS_TILE_PROTOCOL, async (request, abortController) =>
-    fetchNativeWmsTile(parseWmsTileRequest(request), abortController.signal),
-  );
+  addProtocol(WMS_TILE_PROTOCOL, async (request, abortController) => {
+    const parsed = parseWmsTileRequest(request);
+    return fetchNativeWmsTile(parsed.url, abortController.signal, parsed.nativeCrs);
+  });
   void import("@geolibre/map")
     .then(({ setWmtsTileFetcher }) => {
       setWmtsTileFetcher(async (url, signal) => {
@@ -129,7 +135,14 @@ export function registerXyzTileProtocol(): void {
 async function fetchNativeWmsTile(
   url: string,
   signal: AbortSignal,
+  nativeCrs = false,
 ): Promise<{ data: ArrayBuffer }> {
+  // When the map is drawn in a custom CRS (`adaptBboxTemplateToCrs`), MapLibre
+  // already expanded `{bbox}` in that target CRS (e.g. EPSG:2056 metres).
+  // Fetch the tile directly rather than re-projecting it as Web Mercator.
+  if (nativeCrs) {
+    return fetchNativeWmsBytes(url, signal);
+  }
   // A WMS without EPSG:3857 is stored with a geographic SRS/CRS: fetch the
   // tile's lon/lat extent in that CRS and redraw it into Web Mercator.
   const geographic = geographicWmsRequest(url);
@@ -324,12 +337,8 @@ function parseXyzTileRequest(request: RequestParameters): string {
     .replace(/\{y\}/g, parts[2]);
 }
 
-function parseWmsTileRequest(request: RequestParameters): string {
-  const url = new URL(request.url).searchParams.get("url");
-  if (!url || !isHttpWmsUrl(url)) {
-    throw new Error("Invalid WMS tile URL.");
-  }
-  return url;
+function parseWmsTileRequest(request: RequestParameters): { url: string; nativeCrs: boolean } {
+  return parseNativeWmsTileUrl(request.url);
 }
 
 function isHttpUrl(url: string): boolean {

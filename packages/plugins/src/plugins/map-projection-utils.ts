@@ -4,13 +4,31 @@ type ProjectionMap = MapLibreMap | MapboxMap;
 
 const pendingMercatorIdleGuards = new WeakSet<ProjectionMap>();
 
+/**
+ * Whether `map` is currently using a MapLibre custom projection (one whose
+ * `projection.type` is neither `"mercator"` nor `"globe"`, such as `EPSG:2056`).
+ * Mapbox GL maps (`"name" in projection`) return `false`.
+ */
+export function isCustomMapLibreProjection(map: ProjectionMap | null | undefined): boolean {
+  if (!map) return false;
+  try {
+    const projection = map.getProjection();
+    if (!projection || "name" in projection) return false;
+    const type = typeof projection.type === "string" ? projection.type.trim() : "";
+    return type.length > 0 && type !== "mercator" && type !== "globe";
+  } catch {
+    return false;
+  }
+}
+
 export function ensureMercatorProjection(map: ProjectionMap | null | undefined): void {
-  if (!map) return;
+  if (!map || isCustomMapLibreProjection(map)) return;
   setMercatorProjection(map);
   scheduleMercatorIdleGuard(map);
 }
 
 function setMercatorProjection(map: ProjectionMap): void {
+  if (isCustomMapLibreProjection(map)) return;
   try {
     const projection = map.getProjection();
     if (projection && "name" in projection) {

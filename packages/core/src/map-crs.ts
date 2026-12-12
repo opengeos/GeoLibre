@@ -440,6 +440,60 @@ export function mapCrsPreferencePatch(mapCrs: string | null): {
 }
 
 /**
+ * Minimal runtime CRS descriptor attached to a MapLibre map instance so
+ * plugins (such as the WASM COG tiler) can reproject tiles into the active
+ * custom CRS without creating a circular dependency on `@geolibre/map`.
+ */
+export interface ActiveMapCrsInfo {
+  /** Authority code, e.g. `"EPSG:2056"`. */
+  code: string;
+  /** PROJ definition string for `proj4`. */
+  definition: string;
+  /** The map's tile matrix set in `code`'s units. */
+  tileMatrixSet: MapCrsTileMatrixSet;
+}
+
+const activeMapCrsInfoByMap = new WeakMap<object, ActiveMapCrsInfo>();
+
+/** Record (or clear) the active custom CRS info for a map instance. */
+export function setActiveMapCrsInfo(map: object, info: ActiveMapCrsInfo | null): void {
+  if (info) activeMapCrsInfoByMap.set(map, info);
+  else activeMapCrsInfoByMap.delete(map);
+}
+
+/** Read the active custom CRS info for a map instance, or `undefined` for default Mercator/Globe. */
+export function getActiveMapCrsInfo(map: object | null | undefined): ActiveMapCrsInfo | undefined {
+  return map ? activeMapCrsInfoByMap.get(map) : undefined;
+}
+
+const WRAPPED_WMS_PREFIXES = ["geolibre-wms://tile?", "/__geolibre_wms_proxy?"] as const;
+
+function adaptWrappedWmsTemplateToCrs(template: string, code: string): string | null | undefined {
+  const prefix = WRAPPED_WMS_PREFIXES.find((candidate) => template.startsWith(candidate));
+  if (!prefix) return undefined;
+  const query = template.slice(prefix.length);
+  const urlMatch = /(?:^|&)url=([^&]*)/i.exec(query);
+  if (!urlMatch) return null;
+  let inner: string;
+  try {
+    inner = decodeURIComponent(urlMatch[1]);
+  } catch {
+    return null;
+  }
+  const adaptedInner = adaptBboxTemplateToCrs(inner, code);
+  if (!adaptedInner) return null;
+  const encodedInner = encodeURIComponent(adaptedInner)
+    .replaceAll("%7Bbbox-epsg-3857%7D", "{bbox-epsg-3857}")
+    .replaceAll("%7Bbbox%7D", "{bbox}");
+  if (prefix === "geolibre-wms://tile?") {
+    // Mark nativeCrs=1 so the desktop protocol fetches the native-CRS BBOX
+    // directly instead of re-projecting it as Web Mercator.
+    return `${prefix}nativeCrs=1&url=${encodedInner}`;
+  }
+  return `${prefix}url=${encodedInner}`;
+}
+
+/**
  * Point a Web Mercator WMS or ArcGIS export template at a map CRS.
  *
  * GeoLibre's WMS layers request `BBOX={bbox-epsg-3857}` in `EPSG:3857`. On a
@@ -459,8 +513,19 @@ export function mapCrsPreferencePatch(mapCrs: string | null): {
  *   template), which cannot be drawn in another CRS.
  */
 export function adaptBboxTemplateToCrs(template: string, code: string): string | null {
-  if (template.includes("{bbox}")) return template;
-  if (!template.includes("{bbox-epsg-3857}")) return null;
+  const wrapped = adaptWrappedWmsTemplateToCrs(template, code);
+  if (wrapped !== undefined) return wrapped;
+  const hasNativeBbox = template.includes("{bbox}");
+  if (!hasNativeBbox && !template.includes("{bbox-epsg-3857}")) return null;
+  if (hasNativeBbox) {
+    // Preserve already-targeted `{bbox}` templates unless they still ask for a
+    // mismatched Web Mercator SRS/CRS/bboxSR (e.g. wrapped desktop templates).
+    const hasWebMercatorSrs = /[?&](?:SRS|CRS)=EPSG:(?:3857|900913|102100|102113)(?:&|$)/i.test(
+      template,
+    );
+    const hasWebMercatorSr = /[?&]bboxSR=(?:3857|102100|102113)(?:&|$)/i.test(template);
+    if (!hasWebMercatorSrs && !hasWebMercatorSr) return template;
+  }
   let url = template.replace(/\{bbox-epsg-3857\}/g, "{bbox}");
   const epsg = /^EPSG:(\d+)$/i.exec(code)?.[1];
   // Replace (or append) one query parameter, matching its name in any case.
