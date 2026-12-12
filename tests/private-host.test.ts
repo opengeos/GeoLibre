@@ -142,6 +142,18 @@ describe("isPrivateHostname", () => {
     );
   });
 
+  it("judges a 6to4 address by the IPv4 address it carries", () => {
+    // 127.0.0.1, 10.0.0.1, 192.168.1.1 and 0.0.0.0.
+    assertAll(["2002:7f00:1::", "[2002:a00:1::1]", "2002:c0a8:101::1", "2002::1"], true);
+    // 8.8.8.8.
+    assertAll(["2002:808:808::1"], false);
+  });
+
+  it("ignores a port, as URL.host gives one", () => {
+    assertAll(["localhost:8080", "127.0.0.1:80", "[::1]:8080", "nas.local.:443"], true);
+    assertAll(["example.com:443", "[2606:4700:4700::1111]:443"], false);
+  });
+
   it("fails closed on anything that isn't a hostname", () => {
     assertAll(
       [

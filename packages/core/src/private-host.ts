@@ -31,17 +31,24 @@ const LOCAL_NAME_SUFFIXES: readonly string[] = [
  * Whether `hostname` points at the user's own machine or local network rather
  * than a host on the public internet.
  *
- * Private means loopback, private, link-local and carrier-grade NAT IPv4, and
- * 0.0.0.0/8, matched against the leading labels so `127.0.0.1.nip.io` counts
- * too; any IPv6 address outside global unicast (2000::/3), which takes in every
- * IPv4-mapped address, whatever it embeds; the local name suffixes; and a
- * single-label name such as `gis-server`, which only resolves through the local
- * search domain. A trailing dot doesn't change the answer: `localhost.` reaches
- * the same machine as `localhost`. Anything that isn't a valid hostname counts
- * as private, so callers fail closed.
+ * Private means:
+ * - Loopback, private, link-local and carrier-grade NAT IPv4, and 0.0.0.0/8.
+ *   These ranges also match the leading labels of a name, as the plugin sandbox
+ *   and the assistant always matched them. So `127.0.0.1.nip.io` counts, and so
+ *   does a public name such as `10.example.com`, which the share check and KML
+ *   icons therefore treat as local too.
+ * - Any IPv6 address outside global unicast (2000::/3), which takes in every
+ *   IPv4-mapped address, whatever it embeds, and a 6to4 address that carries a
+ *   private IPv4 address.
+ * - The local name suffixes, and a single-label name such as `gis-server`,
+ *   which only resolves through the local search domain.
+ *
+ * A trailing dot doesn't change the answer: `localhost.` reaches the same
+ * machine as `localhost`. Anything that isn't a valid host counts as private,
+ * so callers fail closed.
  *
  * @param hostname - A hostname as `URL` gives it, with or without IPv6
- *   brackets, and without a port.
+ *   brackets. A port, as in `URL.host`, is ignored.
  * @returns True when the host is private or local, or can't be read.
  */
 export function isPrivateHostname(hostname: string): boolean {
@@ -60,19 +67,21 @@ export function isPrivateHostname(hostname: string): boolean {
 }
 
 /**
- * The hostname as `URL` writes it, without brackets or trailing dots: in
+ * The hostname as `URL` writes it, without brackets, port or trailing dots: in
  * lowercase and Punycode, with IPv4 in dotted decimal (so `2130706433` and
  * `0x7f.1` read as `127.0.0.1`) and IPv6 in its shortest form. Null when it
- * isn't a valid hostname.
+ * isn't a valid host.
  */
 function canonicalHostname(hostname: string): string | null {
   const trimmed = hostname.trim();
-  // A hostname carries no path, query, fragment or credentials.
+  // A host carries no path, query, fragment or credentials.
   if (trimmed === "" || /[\s/?#@\\]/.test(trimmed)) return null;
-  const bare = trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+  // Outside brackets, a second colon means a bare IPv6 address, which `URL`
+  // only reads in brackets. A single colon starts a port.
+  const bareIpv6 = !trimmed.startsWith("[") && trimmed.indexOf(":") !== trimmed.lastIndexOf(":");
   let host: string;
   try {
-    host = new URL(`http://${bare.includes(":") ? `[${bare}]` : bare}/`).hostname;
+    host = new URL(`http://${bareIpv6 ? `[${trimmed}]` : trimmed}/`).hostname;
   } catch {
     return null;
   }
@@ -98,13 +107,19 @@ function isPrivateIpv4(first: number, second: number): boolean {
 }
 
 /**
- * `host` is an IPv6 address as `URL` writes it, so it starts with its first
- * group unless that group is zero. Only global unicast, 2000::/3, is on the
- * public internet. The rest is loopback, unspecified, IPv4-mapped, NAT64
- * (64:ff9b::/96 and 64:ff9b:1::/48), unique-local (fc00::/7), link-local
- * (fe80::/10), the old site-local block (fec0::/10), multicast or reserved.
+ * `host` is an IPv6 address as `URL` writes it. Only global unicast, 2000::/3,
+ * is on the public internet, and in it a 6to4 address (2002::/16) is judged by
+ * the IPv4 address it carries in its second and third groups. The rest is
+ * loopback, unspecified, IPv4-mapped, NAT64 (64:ff9b::/96 and 64:ff9b:1::/48),
+ * unique-local (fc00::/7), link-local (fe80::/10), the old site-local block
+ * (fec0::/10), multicast or reserved.
  */
 function isPrivateIpv6(host: string): boolean {
-  const first = host.startsWith(":") ? 0 : Number.parseInt(host.slice(0, host.indexOf(":")), 16);
+  // The groups before any `::`. The groups it stands for are all zero, so a
+  // missing first or second group is zero too.
+  const [head = ""] = host.split("::");
+  const [first = 0, second = 0] =
+    head === "" ? [] : head.split(":").map((group) => Number.parseInt(group, 16));
+  if (first === 0x2002) return isPrivateIpv4(second >> 8, second & 0xff);
   return (first & 0xe000) !== 0x2000;
 }
