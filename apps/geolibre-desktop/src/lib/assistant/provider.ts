@@ -73,6 +73,13 @@ export interface AssistantProfile {
    *      for ollama: `{ OLLAMA_BASE_URL: "http://localhost:11434" }`
    */
   fieldValues: Record<string, string>;
+  /**
+   * Non-secret list of secret field envKeys stored in the OS keychain for this
+   * profile when serialized to localStorage. Lets other open desktop windows
+   * tell an intentionally keyless custom profile apart from one whose optional
+   * secret key is unavailable until restart.
+   */
+  configuredSecretKeys?: string[];
 }
 
 /** A fully resolved provider selection ready to build a model from. */

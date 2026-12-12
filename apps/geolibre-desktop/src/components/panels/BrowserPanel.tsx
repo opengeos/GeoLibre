@@ -27,6 +27,7 @@ import {
   fetchPostgresBrowserTables,
   confirmForgetPostgresBrowserConnection,
 } from "../../lib/postgres-browser";
+import { canOpenLocalProjectInNewWindow, openProjectInNewWindow } from "../../lib/project-window";
 import {
   isLoadableFilePath,
   isTauri,
@@ -1104,6 +1105,11 @@ export function BrowserPanel({
                 onImportLibrary={() => void importLibrary()}
                 onForgetPostgresConnection={forgetPostgresConnectionNode}
                 onExportLibrary={() => void exportLibrary()}
+                onOpenProjectInNewWindow={
+                  canOpenLocalProjectInNewWindow()
+                    ? (projectPath) => void openProjectInNewWindow(projectPath)
+                    : undefined
+                }
               />
             ))}
           </ul>

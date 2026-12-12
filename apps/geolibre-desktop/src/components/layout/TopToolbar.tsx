@@ -53,6 +53,12 @@ import { PluginsMenu } from "./toolbar/PluginsMenu";
 import { PluginToolbarMenus } from "./toolbar/PluginToolbarMenus";
 import { WorkspaceModeSwitcher } from "./toolbar/WorkspaceModeSwitcher";
 import { ProcessingMenu } from "./toolbar/ProcessingMenu";
+import {
+  canOpenLocalProjectInNewWindow,
+  canOpenNewProjectWindow,
+  openNewProjectWindow,
+  openProjectInNewWindow,
+} from "../../lib/project-window";
 import { ProjectMenu } from "./toolbar/ProjectMenu";
 import { ProjectNameField } from "./toolbar/ProjectNameField";
 import { ToolbarDialogsHost } from "./toolbar/ToolbarDialogsHost";
@@ -392,7 +398,11 @@ export function TopToolbar({
             collaborationEnabled={collaboration.enabled}
             shareHostStatus={shareHost.status}
             onNewProject={() => dialogs.setNewProjectDialogOpen(true)}
+            onNewWindow={canOpenNewProjectWindow() ? () => void openNewProjectWindow() : undefined}
             onOpenFromFile={() => void projectFiles.handleOpenFromFile()}
+            onOpenFromFileInNewWindow={
+              canOpenLocalProjectInNewWindow() ? () => void openProjectInNewWindow() : undefined
+            }
             onOpenFromUrl={() => projectFiles.setProjectUrlDialogOpen(true)}
             onOpenGallery={() => dialogs.setGalleryDialogOpen(true)}
             onImportQgisProject={() => void projectFiles.handleImportQgisProject()}
@@ -403,6 +413,11 @@ export function TopToolbar({
                 if (error) projectFiles.setActionError(error);
               });
             }}
+            onOpenRecentInNewWindow={
+              canOpenLocalProjectInNewWindow()
+                ? (path) => void openProjectInNewWindow(path)
+                : undefined
+            }
             onOpenHistory={onOpenProjectHistory}
             onSave={() => void projectFiles.handleSave()}
             onSaveAs={() => void projectFiles.handleSaveAs()}

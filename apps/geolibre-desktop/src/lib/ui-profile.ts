@@ -332,6 +332,12 @@ export interface MenuItemCatalogEntry {
 export const MENU_ITEM_CATALOG: readonly MenuItemCatalogEntry[] = [
   // Project
   { id: "project.new", menuId: "project", labelKey: "toolbar.item.newEllipsis", tier: "basic" },
+  {
+    id: "project.newWindow",
+    menuId: "project",
+    labelKey: "toolbar.item.newWindow",
+    tier: "basic",
+  },
   { id: "project.openFrom", menuId: "project", labelKey: "toolbar.item.openFrom", tier: "basic" },
   {
     id: "project.openRecent",

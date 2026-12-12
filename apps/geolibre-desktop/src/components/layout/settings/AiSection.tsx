@@ -171,7 +171,11 @@ export function AiSection({
         const nextFieldValues = { ...p.fieldValues };
         for (const key of keys) delete nextFieldValues[key];
         if (value !== "") nextFieldValues[field.envKey] = value;
-        return { ...p, fieldValues: nextFieldValues };
+        const remainingSecretKeys = p.configuredSecretKeys?.filter((key) => !keys.includes(key));
+        const { configuredSecretKeys: _previous, ...rest } = p;
+        return remainingSecretKeys?.length
+          ? { ...rest, fieldValues: nextFieldValues, configuredSecretKeys: remainingSecretKeys }
+          : { ...rest, fieldValues: nextFieldValues };
       });
       return { ...current, aiProfiles: next };
     });

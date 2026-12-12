@@ -294,12 +294,18 @@ export async function openRecentProjectFile(
 
   let text: string;
   try {
-    // A content URI is not a filesystem path, so `read_project_file` refuses it
-    // outright; the `fs` plugin resolves it through Android's ContentResolver
-    // instead. That succeeds while the picker's read grant is still alive —
-    // reopening from Open Recent in the same session — and fails once the
-    // process has restarted, which the stored copy below covers.
-    text = isAndroidContentUri(path)
+    // Intentionally route Android content URIs and bare `.json` paths through
+    // the fs plugin rather than `read_project_file`: the backend guard rejects
+    // bare `.json` so arbitrary JSON secrets cannot be read off disk, while
+    // `readTextFile` is strictly bounded by Tauri's runtime fs scope (paths the
+    // user already granted via a native file dialog). `.geolibre` and
+    // `.geolibre.json` files use `read_project_file` so recent projects remain
+    // readable across restarts without persisting broad fs scopes.
+    const lowerPath = path.toLowerCase();
+    const useScopedFsRead =
+      isAndroidContentUri(path) ||
+      (lowerPath.endsWith(".json") && !lowerPath.endsWith(".geolibre.json"));
+    text = useScopedFsRead
       ? await readTextFile(path)
       : await invoke<string>("read_project_file", { path });
   } catch (error) {

@@ -2,6 +2,7 @@ import i18next from "i18next";
 import { afterI18nInit } from "./after-i18n-init";
 import { isTauri } from "./is-tauri";
 import { notify } from "./notify";
+import { getCurrentWindowLabel, isPrimaryWorkspaceWindow } from "./project-window";
 
 /**
  * Tells the user that a project file the operating system handed over (a
@@ -19,17 +20,62 @@ function notifyProjectPathsUnreadable(error: unknown): void {
 
 const OPEN_PROJECT_FILES_EVENT = "open-project-files";
 
+export interface WindowLaunchIntent {
+  mode: "new" | "file";
+  path?: string | null;
+}
+
 let startupPaths: string[] = [];
 let deferredPaths: string[] = [];
+let blankNewWindowLaunch = false;
+let currentWindowIsPrimary = true;
 
 async function takePendingProjectPaths(): Promise<string[]> {
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<string[]>("take_pending_project_paths");
 }
 
-/** Capture launch-time file paths before React chooses the startup workspace. */
+async function takeWindowLaunchIntent(): Promise<WindowLaunchIntent | null> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<WindowLaunchIntent | null>("take_window_launch_intent");
+}
+
+async function detectPrimaryWindow(): Promise<boolean> {
+  if (!isTauri()) return true;
+  return (await getCurrentWindowLabel()) === "main";
+}
+
+/** Capture launch-time file paths and per-window launch intent before React chooses the startup workspace. */
 export async function initializeNativeProjectOpen(): Promise<void> {
   if (!isTauri()) return;
+  blankNewWindowLaunch = false;
+  startupPaths = [];
+  deferredPaths = [];
+  currentWindowIsPrimary = await detectPrimaryWindow();
+
+  try {
+    const intent = await takeWindowLaunchIntent();
+    if (intent) {
+      if (intent.mode === "new") {
+        blankNewWindowLaunch = true;
+        return;
+      }
+      if (intent.mode === "file" && typeof intent.path === "string" && intent.path.trim()) {
+        startupPaths = [intent.path.trim()];
+        return;
+      }
+    }
+  } catch (error) {
+    console.warn("[GeoLibre] Could not read window launch intent", error);
+  }
+
+  // Only the primary window drains the process-wide argv/fallback queue so
+  // secondary workspace windows never race it for OS-delivered files.
+  if (!currentWindowIsPrimary) {
+    blankNewWindowLaunch = true;
+    return;
+  }
+
   try {
     const paths = await takePendingProjectPaths();
     startupPaths = paths.slice(0, 1);
@@ -45,6 +91,23 @@ export function initialNativeProjectPath(): string | null {
   return startupPaths[0] ?? null;
 }
 
+/** True when this desktop window was explicitly opened as a blank new window. */
+export function isBlankNewWindowLaunch(): boolean {
+  return blankNewWindowLaunch;
+}
+
+/** Reset module state for unit tests. */
+export function resetNativeProjectOpenStateForTests(options?: {
+  startupPath?: string | null;
+  blankNewWindow?: boolean;
+  isPrimary?: boolean;
+}): void {
+  startupPaths = options?.startupPath ? [options.startupPath] : [];
+  deferredPaths = [];
+  blankNewWindowLaunch = options?.blankNewWindow ?? false;
+  currentWindowIsPrimary = options?.isPrimary ?? true;
+}
+
 /**
  * Listen for project files opened after the desktop shell has mounted.
  *
@@ -57,7 +120,7 @@ export async function listenForNativeProjectOpen(
 ): Promise<() => void> {
   if (!isTauri()) return () => undefined;
 
-  const { listen } = await import("@tauri-apps/api/event");
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   let disposed = false;
   let draining = false;
   let drainRequested = false;
@@ -90,10 +153,16 @@ export async function listenForNativeProjectOpen(
     }
   };
 
-  const unlisten = await listen<void>(OPEN_PROJECT_FILES_EVENT, () => {
+  // Listen on this webview window specifically so Rust's `EventTarget::webview_window`
+  // deliveries reach whichever surviving workspace window Rust selects if `main` closed.
+  const unlisten = await getCurrentWebviewWindow().listen<void>(OPEN_PROJECT_FILES_EVENT, () => {
     void drain();
   });
-  await drain();
+  // Drain if this window is primary now (either `main` or the surviving
+  // fallback workspace window promoted after `main` closed).
+  if (currentWindowIsPrimary || (await isPrimaryWorkspaceWindow())) {
+    await drain();
+  }
 
   return () => {
     disposed = true;

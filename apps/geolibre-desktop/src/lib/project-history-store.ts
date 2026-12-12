@@ -201,7 +201,11 @@ export async function addProjectSnapshot(
   const project = parseProject(content);
   const contentHash = hashContent(content);
   const existing = await listProjectSnapshotMetadata();
-  if (existing[0]?.contentHash === contentHash) return "duplicate";
+  const latestForKey =
+    projectKey === undefined
+      ? existing[0]
+      : existing.find((entry) => entry.projectKey === projectKey);
+  if (latestForKey?.contentHash === contentHash) return "duplicate";
   const snapshot: ProjectHistorySnapshot = {
     id: createSnapshotId(),
     createdAt,

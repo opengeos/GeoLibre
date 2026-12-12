@@ -19,6 +19,7 @@ import {
 import { buildProjectSnapshot } from "../lib/build-project-snapshot";
 import { isEmbedded } from "./embedHost";
 import { isTauri } from "../lib/is-tauri";
+import { getCurrentWindowLabel } from "../lib/project-window";
 import { projectChanged } from "../lib/project-broadcast-changed";
 import {
   addProjectSnapshot,
@@ -42,9 +43,39 @@ import { createAppAPI } from "./usePlugins";
 import { notify } from "../lib/notify";
 const AUTOSAVE_DELAY_MS = 3_000;
 
-function currentProjectKey(): string {
+let cachedSecondaryWindowScope: string | null | undefined;
+let secondaryWindowScopePromise: Promise<string | null> | null = null;
+
+async function resolveSecondaryWindowScope(): Promise<string | null> {
+  if (!isTauri()) return null;
+  if (cachedSecondaryWindowScope !== undefined) return cachedSecondaryWindowScope;
+  if (!secondaryWindowScopePromise) {
+    secondaryWindowScopePromise = getCurrentWindowLabel()
+      .then((label) => {
+        if (label === null) {
+          secondaryWindowScopePromise = null;
+          return null;
+        }
+        cachedSecondaryWindowScope = label !== "main" ? label : null;
+        return cachedSecondaryWindowScope;
+      })
+      .catch(() => {
+        secondaryWindowScopePromise = null;
+        return null;
+      });
+  }
+  return secondaryWindowScopePromise;
+}
+
+async function resolveProjectKey(projectPath: string | null, projectName: string): Promise<string> {
+  if (projectPath) return `path:${projectPath}`;
+  const scope = await resolveSecondaryWindowScope();
+  return scope ? `unsaved:${scope}:${projectName}` : `unsaved:${projectName}`;
+}
+
+function currentProjectKeyPromise(): Promise<string> {
   const { projectPath, projectName } = useAppStore.getState();
-  return projectPath ? `path:${projectPath}` : `unsaved:${projectName}`;
+  return resolveProjectKey(projectPath, projectName);
 }
 
 export function useProjectHistory(mapControllerRef: RefObject<MapEngine | null>) {
@@ -61,6 +92,9 @@ export function useProjectHistory(mapControllerRef: RefObject<MapEngine | null>)
   // nothing the user does to the project will bring it back (GeoLibre#2860).
   const [autosaveUnavailable, setAutosaveUnavailable] = useState(false);
   useEffect(() => {
+    void resolveSecondaryWindowScope();
+  }, []);
+  useEffect(() => {
     let cancelled = false;
     void probeProjectHistoryStorage().then((ok) => {
       if (!cancelled) setAutosaveUnavailable(!ok);
@@ -76,7 +110,7 @@ export function useProjectHistory(mapControllerRef: RefObject<MapEngine | null>)
   const layerCacheRef = useRef(createProjectLayerSerializationCache());
   const refresh = useCallback(async () => {
     try {
-      setSnapshots(await listProjectSnapshots(currentProjectKey()));
+      setSnapshots(await listProjectSnapshots(await currentProjectKeyPromise()));
     } catch (error) {
       console.error("Could not load project history.", error);
       notify.warning(i18next.t("notifications.projectHistoryLoadFailed"), {
@@ -99,8 +133,11 @@ export function useProjectHistory(mapControllerRef: RefObject<MapEngine | null>)
         const liveTabs = crashRecoveryEnabled
           ? liveProjectSessionTabs().catch(() => new Set<string>())
           : Promise.resolve(new Set<string>());
-        const entries = await listProjectSnapshots();
-        setSnapshots(entries.filter((entry) => entry.projectKey === currentProjectKey()));
+        const [entries, projectKey] = await Promise.all([
+          listProjectSnapshots(),
+          currentProjectKeyPromise(),
+        ]);
+        setSnapshots(entries.filter((entry) => entry.projectKey === projectKey));
         if (crashRecoveryEnabled) {
           const latest = entries[0];
           if (
@@ -188,14 +225,13 @@ export function useProjectHistory(mapControllerRef: RefObject<MapEngine | null>)
         // project may be switched while the slices run.
         // The timestamp is taken now too, so a slow serialization cannot file
         // an older edit as newer than a later autosave.
-        const projectKey = currentProjectKey();
+        const projectKeyPromise = currentProjectKeyPromise();
         const createdAt = new Date().toISOString();
-        void serializeProjectWithLayerCacheAsync(
-          snapshot,
-          layerSources,
-          layerCacheRef.current,
-        ).then(
-          (content) =>
+        void Promise.all([
+          serializeProjectWithLayerCacheAsync(snapshot, layerSources, layerCacheRef.current),
+          projectKeyPromise,
+        ]).then(
+          ([content, projectKey]) =>
             addProjectSnapshot(content, projectKey, createdAt).then(settle, (error) => {
               console.error("Could not autosave the project.", error);
               settle("failed");

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { isTauri } from "../lib/is-tauri";
+import { isPrimaryWorkspaceWindow } from "../lib/project-window";
 import {
   UPDATE_DISMISSED_VERSION_STORAGE_KEY,
   UPDATE_LAST_CHECK_STORAGE_KEY,
@@ -105,6 +106,8 @@ export function useStartupUpdateCheck() {
 
     void (async () => {
       try {
+        // Avoid showing duplicate update prompts in secondary project windows.
+        if (!(await isPrimaryWorkspaceWindow())) return;
         const release = await fetchLatestRelease(controller.signal);
         if (cancelled) return;
         // GitHub was reached and parsed, so throttle the next launches

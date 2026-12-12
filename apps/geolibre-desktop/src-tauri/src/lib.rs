@@ -285,20 +285,22 @@ pub fn run() {
     let builder = tauri::Builder::default();
 
     // Windows and Linux deliver a file-association launch by starting another
-    // process with the document path in argv. Keep one workspace and forward
-    // that path to it. Register this first, as required by the plugin.
+    // process with the document path in argv. Open each delivered project in a
+    // workspace window (or focus the window that already holds it). Register
+    // this first, as required by the plugin.
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
         let paths = project_launch::project_paths_from_args(
             args.into_iter().skip(1).map(std::ffi::OsString::from),
             Path::new(&cwd),
         );
-        project_launch::enqueue_project_paths(app, paths);
-        project_launch::focus_main_window(app);
+        project_launch::handle_external_project_paths(app, paths);
     }));
 
     let builder = builder
         .manage(pending_project_paths)
+        .manage(project_launch::WindowLaunchIntents::default())
+        .manage(project_launch::OpenProjectWindows::default())
         .manage(image_scope::SelectedImagePaths::default())
         .manage(arcgis_http::ArcGISRequests::default())
         .manage(plugin_http::PluginHttpRequests::default())
@@ -489,6 +491,9 @@ pub fn run() {
             deployment::read_allowed_file,
             read_env_vars,
             project_launch::take_pending_project_paths,
+            project_launch::open_project_window,
+            project_launch::take_window_launch_intent,
+            project_launch::register_window_project_path,
             native_document_copies::initialize_native_document_copies,
             local_files::allow_raster_asset,
             local_files::check_local_paths_authorized,
@@ -547,14 +552,14 @@ pub fn run() {
             }
         })
         .on_window_event(|window, event| {
-            #[cfg(desktop)]
             if let tauri::WindowEvent::Destroyed = event {
+                secure_store::reset_read_gate(window.label());
+                project_launch::cleanup_window_state(window.app_handle(), window.label());
+                #[cfg(desktop)]
                 if let Some(relay) = window.try_state::<live_relay::commands::LiveRelayState>() {
                     relay.0.unsubscribe(window.label());
                 }
             }
-            #[cfg(mobile)]
-            let _ = (window, event);
         })
         .setup(|app| {
             // Persisted dialog/folder grants: `tauri_plugin_persisted_scope`
@@ -656,7 +661,8 @@ pub fn run() {
             take_and_drop(&jupyter.process);
         }
         // macOS delivers associated files as native open events instead
-        // of argv. Queue them through the same path as a second desktop launch.
+        // of argv. Open each delivered project in a workspace window (or focus
+        // the window that already holds it).
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Opened { urls } = event {
             let paths = project_launch::project_paths_from_args(
@@ -665,8 +671,7 @@ pub fn run() {
                     .map(std::ffi::OsString::from),
                 Path::new("/"),
             );
-            project_launch::enqueue_project_paths(app, paths);
-            project_launch::focus_main_window(app);
+            project_launch::handle_external_project_paths(app, paths);
         }
     });
 }
@@ -781,7 +786,7 @@ fn create_main_window(app: &mut tauri::App) -> tauri::Result<()> {
 }
 
 #[cfg(desktop)]
-fn create_oauth_popup_window(
+pub(crate) fn create_oauth_popup_window(
     app_handle: tauri::AppHandle,
     url: tauri::Url,
     features: tauri::webview::NewWindowFeatures,
