@@ -136,10 +136,7 @@ const approvedRefreshFingerprints = new Map<string, string>();
  * that a user explicitly approved for automatic viewport refresh.
  */
 export function warehouseAutoRefreshFingerprint(
-  meta: Pick<
-    WarehouseLayerMetadata,
-    "config" | "mode" | "metricColumn" | "aggregation" | "limit"
-  >,
+  meta: Pick<WarehouseLayerMetadata, "config" | "mode" | "metricColumn" | "aggregation" | "limit">,
 ): string {
   return JSON.stringify({
     dialect: meta.config.dialect,
@@ -168,10 +165,7 @@ export function warehouseAutoRefreshFingerprint(
  */
 export function approveWarehouseAutoRefresh(
   layerId: string,
-  meta: Pick<
-    WarehouseLayerMetadata,
-    "config" | "mode" | "metricColumn" | "aggregation" | "limit"
-  >,
+  meta: Pick<WarehouseLayerMetadata, "config" | "mode" | "metricColumn" | "aggregation" | "limit">,
 ): void {
   approvedRefreshFingerprints.set(layerId, warehouseAutoRefreshFingerprint(meta));
 }
@@ -179,10 +173,7 @@ export function approveWarehouseAutoRefresh(
 /** True if `layerId` was explicitly approved in this session for the exact `meta` query settings. */
 export function isWarehouseAutoRefreshApproved(
   layerId: string,
-  meta: Pick<
-    WarehouseLayerMetadata,
-    "config" | "mode" | "metricColumn" | "aggregation" | "limit"
-  >,
+  meta: Pick<WarehouseLayerMetadata, "config" | "mode" | "metricColumn" | "aggregation" | "limit">,
 ): boolean {
   const approved = approvedRefreshFingerprints.get(layerId);
   if (approved === undefined) return false;
