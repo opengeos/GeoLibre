@@ -14150,7 +14150,8 @@
     "urlManualCopyForPanel": "Paste this URL into the opened Add Layer panel:",
     "noMatchingSources": "No matching data sources found.",
     "notice": {
-      "arcgisToken": "The token in this URL isn't carried over. Enter it under Authentication in the Add ArcGIS layer dialog."
+      "arcgisToken": "The token in this URL isn't carried over. Enter it under Authentication in the Add ArcGIS layer dialog.",
+      "netcdfClassic": "The Add NetCDF / HDF dialog reads NetCDF-4 files from a URL, but not classic NetCDF-3 ones. For a classic file, download it and choose Local file (NetCDF / HDF5)."
     },
     "confidence": {
       "high": "Auto-detected",

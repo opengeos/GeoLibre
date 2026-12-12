@@ -144,6 +144,33 @@ describe("url-sniffer", () => {
     }
   });
 
+  it("leaves another API's /rest/services path to the more specific rules", () => {
+    // As on main: the JSON rule and the OGC API Features rule take these.
+    const json = sniffDataUrl("https://api.example.com/rest/services/orders.json");
+    assert.equal(json?.kind, "vector");
+    assert.deepEqual(json?.alternatives, ["ogc-features", "stac"]);
+    assert.equal(
+      sniffDataUrl("https://api.example.com/rest/services/v1/collections/orders/items")?.kind,
+      "ogc-features",
+    );
+    // The default instance is ArcGIS whatever its path holds, as on main too.
+    assert.equal(
+      sniffDataUrl("https://gis.example.gov/arcgis/rest/services/orders.json")?.kind,
+      "arcgis",
+    );
+    // A path no other rule takes gets the ArcGIS suggestion in place of the
+    // final fallback, and keeps that fallback's OGC API Features choice.
+    assert.deepEqual(sniffDataUrl("https://api.example.com/rest/services/orders")?.alternatives, [
+      "wms",
+      "wfs",
+      "ogc-features",
+    ]);
+    assert.deepEqual(sniffDataUrl("https://gis.example.gov/arcgis/rest/services")?.alternatives, [
+      "wms",
+      "wfs",
+    ]);
+  });
+
   it("hands the ArcGIS form a bare service or layer root", () => {
     const base = "https://gis.example.gov/server/rest/services";
     for (const [url, root] of [
@@ -269,6 +296,7 @@ describe("url-sniffer", () => {
       ["https://data.example.com/scan.ply", "splatting", "gaussianSplats"],
       ["https://data.example.com/duck.glb", "gltf-model", "gltfModel"],
       ["https://data.example.com/sst.nc", "netcdf", "netcdf"],
+      ["https://data.example.com/merra2.nc4", "netcdf", "netcdf"],
       ["https://download.example.com/monaco-latest.osm.pbf", "osm-pbf", "osmPbf"],
       ["https://data.example.com/basemap.vtpk", "vtpk", "tilePackage"],
       ["https://data.example.com/basemap.tpkx", "vtpk", "tilePackage"],
@@ -289,13 +317,22 @@ describe("url-sniffer", () => {
     assert.notEqual(sniffDataUrl("https://tiles.example.com/14/8185/5449.pbf")?.kind, "osm-pbf");
   });
 
-  it("labels .ply, .zip and .gpkg as suggested, since each can hold other data", () => {
+  it("labels .ply, .zip, .gpkg and .nc as suggested, since each can hold data its panel can't read", () => {
     assert.equal(sniffDataUrl("https://data.example.com/scan.ply")?.confidence, "medium");
     assert.equal(sniffDataUrl("https://data.example.com/roads.zip")?.confidence, "medium");
     // A GeoPackage of raster tiles only has nothing for the vector panel.
     assert.equal(sniffDataUrl("https://data.example.com/roads.gpkg")?.confidence, "medium");
     assert.equal(sniffDataUrl("https://data.example.com/garden.splat")?.confidence, "high");
     assert.equal(sniffDataUrl("https://data.example.com/roads.geojson")?.confidence, "high");
+    // A `.nc` file can be classic NetCDF-3, which the NetCDF panel reads only
+    // from a local file, and the note says so. A `.nc4` file is NetCDF-4.
+    const nc = sniffDataUrl("https://data.example.com/sst.nc");
+    assert.equal(nc?.confidence, "medium");
+    assert.equal(nc?.noticeKey, "netcdfClassic");
+    const nc4 = sniffDataUrl("https://data.example.com/merra2.nc4");
+    assert.equal(nc4?.confidence, "high");
+    assert.equal(nc4?.noticeKey, undefined);
+    assert.ok(en.addDataHub.notice.netcdfClassic);
   });
 
   it("greys out Google and I3S tiles in the ArcGIS view, whose 3D Tiles panel refuses them", () => {

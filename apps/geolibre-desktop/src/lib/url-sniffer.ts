@@ -74,10 +74,11 @@ export interface SniffedUrlMatch {
   /** Alternative candidate kinds when a URL could reasonably match multiple sources. */
   readonly alternatives: readonly SniffedTargetKind[];
   /**
-   * Something the hub left out of the pasted URL that the user still needs, as
-   * a note shown under the URL (`addDataHub.notice.<key>`).
+   * Something the user still needs to know, as a note shown under the URL
+   * (`addDataHub.notice.<key>`): a part of the pasted URL the hub left out, or
+   * a kind of file the target can't read from a URL.
    */
-  readonly noticeKey?: "arcgisToken";
+  readonly noticeKey?: "arcgisToken" | "netcdfClassic";
 }
 
 const ALLOWED_PROTOCOLS = new Set(["http:", "https:", "ws:", "wss:"]);
@@ -171,6 +172,35 @@ function getParamCaseInsensitive(params: URLSearchParams, name: string): string 
     if (key.toLowerCase() === lower) return value.toLowerCase();
   }
   return "";
+}
+
+/**
+ * An ArcGIS REST match. The form reads a token only from its Authentication
+ * field, so the hub drops one from the URL, whether or not it cuts the URL back
+ * to a root, and says where the token goes.
+ *
+ * @param parsed - The pasted URL.
+ * @param trimmed - The pasted URL, trimmed.
+ * @param confidence - `"medium"` for a `/rest/services` path that names
+ *   neither a service type nor the default `arcgis` instance.
+ * @returns The match.
+ */
+function arcgisMatch(
+  parsed: URL,
+  trimmed: string,
+  confidence: SniffedUrlMatch["confidence"],
+): SniffedUrlMatch {
+  const token = Boolean(getParamCaseInsensitive(parsed.searchParams, "token"));
+  return {
+    kind: "arcgis",
+    confidence,
+    normalizedUrl: arcgisServiceRootUrl(parsed) ?? (token ? withoutTokenParam(parsed) : trimmed),
+    reasonKey: "arcgis",
+    // A medium match takes the place of the final fallback, so it keeps that
+    // fallback's OGC API Features choice.
+    alternatives: confidence === "high" ? ["wms", "wfs"] : ["wms", "wfs", "ogc-features"],
+    ...(token ? { noticeKey: "arcgisToken" as const } : {}),
+  };
 }
 
 /**
@@ -445,13 +475,27 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
       alternatives: ["splatting"],
     };
   }
-  if (hasExtension(pathname, [".nc", ".nc4"])) {
+  // The NetCDF panel reads a URL only if the file is NetCDF-4, which is HDF5
+  // inside. `.nc4` names one by convention, but a `.nc` file can also be classic
+  // NetCDF-3, which the panel reads only from a local file, so that match is
+  // medium confidence and says so.
+  if (hasExtension(pathname, [".nc4"])) {
     return {
       kind: "netcdf",
       confidence: "high",
       normalizedUrl: trimmed,
       reasonKey: "netcdf",
       alternatives: [],
+    };
+  }
+  if (hasExtension(pathname, [".nc"])) {
+    return {
+      kind: "netcdf",
+      confidence: "medium",
+      normalizedUrl: trimmed,
+      reasonKey: "netcdf",
+      alternatives: [],
+      noticeKey: "netcdfClassic",
     };
   }
   if (hasExtension(pathname, [".osm.pbf"])) {
@@ -481,19 +525,10 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
       alternatives: [],
     };
   }
-  // Some GeoPackages hold only raster tiles, which the vector panel can't read,
-  // so this match is medium confidence.
-  if (hasExtension(pathname, [".gpkg"])) {
-    return {
-      kind: "vector",
-      confidence: "medium",
-      normalizedUrl: trimmed,
-      reasonKey: "vectorFile",
-      alternatives: [],
-    };
-  }
-  // The vector panel reads a zipped Shapefile, the usual content of a zip.
-  if (hasExtension(pathname, [".zip"])) {
+  // The vector panel reads both, but they are medium confidence: some
+  // GeoPackages hold only raster tiles, which it can't read, and a zip can hold
+  // anything, though a zipped Shapefile, which it reads, is the usual content.
+  if (hasExtension(pathname, [".gpkg", ".zip"])) {
     return {
       kind: "vector",
       confidence: "medium",
@@ -503,31 +538,18 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
     };
   }
 
-  // 5. ArcGIS REST services. The REST root is `/<instance>/rest/services`, and
-  // the instance is only `arcgis` by default (`/server/rest/services` and
-  // `/gis/rest/services` are common too).
+  // 5. ArcGIS REST services: a path that names a service type, or the REST root
+  // of the default `arcgis` instance. Other instance names
+  // (`/server/rest/services`, `/gis/rest/services`) are common too, but any API
+  // can have a `/rest/services` path, so one that names no service type is only
+  // a suggestion, made after the more specific rules below (11).
   if (
     /\/(mapserver|featureserver|imageserver|vectortileserver)(\/\d+)?\/?$/i.test(pathname) ||
-    /\/rest\/services(\/|$)/.test(pathname)
+    (/\/rest\/services(\/|$)/.test(pathname) &&
+      (arcgisServiceTypeIndex(pathname.split("/")) !== -1 ||
+        /\/arcgis\/rest\/services(\/|$)/.test(pathname)))
   ) {
-    // Any API can have a `/rest/services` path, so without a service type or
-    // the default instance name the match is only a suggestion.
-    const sure =
-      arcgisServiceTypeIndex(pathname.split("/")) !== -1 ||
-      /\/arcgis\/rest\/services(\/|$)/.test(pathname);
-    // The form reads a token only from its Authentication field, so the hub
-    // drops one from the URL, whether or not it cuts the URL back to a root,
-    // and says where the token goes.
-    const token = Boolean(getParamCaseInsensitive(parsed.searchParams, "token"));
-    const root = arcgisServiceRootUrl(parsed);
-    return {
-      kind: "arcgis",
-      confidence: sure ? "high" : "medium",
-      normalizedUrl: root ?? (token ? withoutTokenParam(parsed) : trimmed),
-      reasonKey: "arcgis",
-      alternatives: ["wms", "wfs"],
-      ...(token ? { noticeKey: "arcgisToken" as const } : {}),
-    };
+    return arcgisMatch(parsed, trimmed, "high");
   }
 
   // 6. OGC SensorThings API
@@ -667,6 +689,12 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
       reasonKey: "vectorFile",
       alternatives: ["ogc-features", "stac"],
     };
+  }
+
+  // 11. A `/rest/services` path under another instance name, which names no
+  // service type, such as an ArcGIS services directory or folder (see 5).
+  if (/\/rest\/services(\/|$)/.test(pathname)) {
+    return arcgisMatch(parsed, trimmed, "medium");
   }
 
   // Fallback: OGC API / WMS / XYZ discovery

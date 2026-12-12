@@ -97,6 +97,14 @@ describe("AddDataHubDialog", () => {
     assert.equal(screen.queryByText(en.addDataHub.notice.arcgisToken), null);
   });
 
+  it("says a classic NetCDF-3 file has to be opened from a local copy", () => {
+    renderHub();
+    openHub("https://data.example.com/sst.nc");
+    assert.ok(screen.getByText(en.addDataHub.notice.netcdfClassic));
+    openHub("https://data.example.com/merra2.nc4");
+    assert.equal(screen.queryByText(en.addDataHub.notice.netcdfClassic), null);
+  });
+
   it("copies the URL for a panel or form that opens empty, and hands it to a form that takes one", () => {
     const copied: string[] = [];
     Object.defineProperty(navigator, "clipboard", {

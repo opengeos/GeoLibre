@@ -34,18 +34,14 @@ import {
 import type { AddDataKind } from "./add-data/types";
 import type { AddLayerHandlers } from "./toolbar/constants";
 
-/**
- * Add Data dialog forms that open empty, with no way to hand them a URL. Like
- * the panels and dialogs `dispatchTarget` opens itself, which never take one,
- * they get a detected URL on the clipboard for pasting there.
- */
-const FORMS_OPEN_EMPTY: ReadonlySet<string> = new Set([
+/** Add Data dialog forms that open empty, with no way to hand them a URL. */
+const FORMS_OPEN_EMPTY: readonly AddDataKind[] = [
   "gpx",
   "georss",
   "delimited-text",
   "video",
   "cityjson",
-]);
+];
 
 interface AddDataHubDialogProps {
   addLayer: AddLayerHandlers;
@@ -129,8 +125,10 @@ export function AddDataHubDialog({
     (target: SniffedTargetKind | string, url?: string) => {
       if (effectivelyDisabled) return;
       setOpen(false);
-      // The panels and dialogs the hub opens itself. None takes a URL.
-      const openPanel = new Map<string, () => void>([
+      // Everything that opens empty: the panels and dialogs the hub opens
+      // itself, and the Add Data dialog forms that take no URL. A detected URL
+      // goes on the clipboard instead, for pasting there.
+      const openEmpty = new Map<string, () => void>([
         ["vector", addLayer.vector],
         ["geoparquet", addLayer.vector],
         ["stac", addLayer.stac],
@@ -144,11 +142,14 @@ export function AddDataHubDialog({
         ["gltf-model", onAddGltfModel],
         ["osm-pbf", onOpenOsmPbfDialog],
         ["vtpk", onOpenTilePackageDialog],
+        ...FORMS_OPEN_EMPTY.map((kind): [string, () => void] => [
+          kind,
+          () => onSelectAddDataKind(kind),
+        ]),
       ]).get(target);
-      const opensEmpty = openPanel !== undefined || FORMS_OPEN_EMPTY.has(target);
-      if (url && opensEmpty) void copyUrlForManualPanel(url);
-      if (openPanel) {
-        openPanel();
+      if (openEmpty) {
+        if (url) void copyUrlForManualPanel(url);
+        openEmpty();
         return;
       }
       if (target === "cog" || target === "raster") {
@@ -159,7 +160,7 @@ export function AddDataHubDialog({
         }
         return;
       }
-      if (url && !opensEmpty) {
+      if (url) {
         openAddData(target as AddDataKind, { url });
       } else {
         onSelectAddDataKind(target as AddDataKind);
