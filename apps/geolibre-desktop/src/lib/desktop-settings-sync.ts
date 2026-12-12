@@ -121,16 +121,18 @@ export function mergeEditedAiProfile(
   );
 
   if (localCredentialsChanged) {
-    // Selecting the complete local credential tuple (paired with the forced
-    // keychain rewrite): derive both secret values and configuredSecretKeys
-    // strictly from `nextProfile` so absent secrets (e.g. a cleared remote
-    // Bedrock session token) are not advertised after being deleted. For custom
-    // endpoints, also retain the displayed endpoint URL so a local credential
-    // is never paired with a deferred remote endpoint.
+    // Selecting the local credential tuple (paired with the forced keychain
+    // rewrite): derive secret values and configuredSecretKeys from `nextProfile`,
+    // while preserving any untouched unresolved markers (missed startup
+    // hydration) so clearing one field never deletes another unhydrated secret.
+    const untouchedUnresolvedKeys = unresolvedSecretKeysOf(nextProfile);
     for (const key of aiProfileSecretKeysForProvider(nextProfile.provider)) {
       const nextVal = nextProfile.fieldValues[key];
       if (nextVal && nextVal.trim()) {
         mergedFieldValues[key] = nextVal;
+        secretKeys.add(key);
+      } else if (untouchedUnresolvedKeys.has(key)) {
+        delete mergedFieldValues[key];
         secretKeys.add(key);
       } else {
         delete mergedFieldValues[key];
@@ -251,6 +253,14 @@ function aiProfileSecretKeysForProvider(provider: AssistantProfile["provider"]):
     .flatMap((field) => [field.envKey, ...(field.aliases ?? [])]);
 }
 
+function unresolvedSecretKeysOf(profile: AssistantProfile): Set<string> {
+  return new Set(
+    (profile.configuredSecretKeys ?? []).filter(
+      (key) => isSecretAssistantField(profile.provider, key) && !profile.fieldValues[key]?.trim(),
+    ),
+  );
+}
+
 function didLocalAiProfileCredentialsChange(
   prevProfile: AssistantProfile,
   nextProfile: AssistantProfile,
@@ -341,7 +351,11 @@ export function reconcileOutgoingDesktopSettingsPersist(
                 merged.provider === nextProfile.provider &&
                 didLocalAiProfileCredentialsChange(prevProfile, nextProfile)
               ) {
+                const untouchedUnresolvedKeys = unresolvedSecretKeysOf(nextProfile);
                 for (const key of aiProfileSecretKeysForProvider(merged.provider)) {
+                  // Never force-delete an untouched unresolved secret account
+                  // whose marker was retained from missed startup hydration.
+                  if (untouchedUnresolvedKeys.has(key)) continue;
                   forceAccounts.add(aiProfileSecretAccount(nextProfile.id, key));
                 }
               }
@@ -374,11 +388,20 @@ export function reconcileOutgoingDesktopSettingsPersist(
         s3ConnectionSignature,
         (baseConn, prevConn, nextConn) => {
           if (didLocalS3CredentialsChange(prevConn, nextConn)) {
-            // Re-persist the complete local secret/token tuple so unchanged
-            // local fields (e.g. S1 when only sessionToken was edited) overwrite
-            // the remote rotated secret (S2) matching the restored accessKeyId.
+            const remoteIdentityDeferred =
+              baseConn.source !== prevConn.source || baseConn.accessKeyId !== prevConn.accessKeyId;
+            // Re-persist the complete local secret/token tuple when overriding
+            // a deferred remote identity or changing hydrated credentials,
+            // without force-deleting an untouched unhydrated secret field.
             for (const field of S3_CONNECTION_SECRET_FIELDS) {
-              forceAccounts.add(s3ConnectionSecretAccount(nextConn.id, field));
+              if (
+                remoteIdentityDeferred ||
+                Boolean(nextConn[field]) ||
+                Boolean(prevConn[field]) ||
+                nextConn.accessKeyId !== prevConn.accessKeyId
+              ) {
+                forceAccounts.add(s3ConnectionSecretAccount(nextConn.id, field));
+              }
             }
           }
           return mergeEditedS3Connection(baseConn, prevConn, nextConn);

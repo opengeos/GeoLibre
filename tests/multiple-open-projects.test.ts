@@ -603,6 +603,41 @@ describe("multiple open projects helpers (#3983)", () => {
       "OPENAI_COMPATIBLE_API_KEY",
     ]);
     assert.deepEqual(afterUnhydratedUrlEdit.forceRewriteSecretAccounts, []);
+
+    // If startup hydration missed all three Bedrock secrets and the user clears
+    // ONLY AWS_SESSION_TOKEN (removing its marker while leaving the required-key
+    // markers intact), untouched unresolved required keys must stay in
+    // configuredSecretKeys and must NOT be force-deleted from the keychain.
+    const unhydratedBedrock = {
+      id: "prof-unhydrated-bedrock",
+      name: "Missed Bedrock",
+      provider: "bedrock" as const,
+      modelId: "anthropic.claude-3-5-sonnet",
+      fieldValues: {},
+      configuredSecretKeys: ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"],
+    };
+    const clearedTokenOnly = {
+      ...unhydratedBedrock,
+      configuredSecretKeys: ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
+    };
+    const afterClearTokenOnly = reconcileOutgoingDesktopSettingsPersist(
+      normalizeDesktopSettings({ aiProfiles: [unhydratedBedrock] }),
+      normalizeDesktopSettings({ aiProfiles: [clearedTokenOnly] }),
+      {
+        aiProfiles: {
+          aiProfiles: [unhydratedBedrock, deferredOther],
+          defaultAiProfileId: unhydratedBedrock.id,
+        },
+        s3Connections: null,
+      },
+    );
+    assert.deepEqual(afterClearTokenOnly.toPersist.aiProfiles[0].configuredSecretKeys, [
+      "AWS_ACCESS_KEY_ID",
+      "AWS_SECRET_ACCESS_KEY",
+    ]);
+    assert.deepEqual(afterClearTokenOnly.forceRewriteSecretAccounts, [
+      aiProfileSecretAccount("prof-unhydrated-bedrock", "AWS_SESSION_TOKEN"),
+    ]);
   });
 
   it("keeps group-policy UI profile overrides intact during storage sync", () => {
