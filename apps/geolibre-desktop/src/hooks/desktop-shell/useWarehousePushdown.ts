@@ -10,6 +10,8 @@ import {
   isValidWarehouseEndpointUrl,
   isWarehouseAutoRefreshApproved,
   parseWarehouseMetadata,
+  pruneWarehouseAutoRefreshApprovals,
+  pruneWarehouseSessionTokens,
   runHttpWarehousePushdown,
   viewportBoundsToWarehouseBBox,
 } from "../../lib/warehouse-client";
@@ -78,6 +80,9 @@ export function useWarehousePushdown(
       if (retainedIds.size === 0) {
         clearAllWarehouseSessionTokens();
         clearWarehouseAutoRefreshApprovals();
+      } else {
+        pruneWarehouseSessionTokens(retainedIds);
+        pruneWarehouseAutoRefreshApprovals(retainedIds);
       }
     }
   }, [projectGeneration]);
@@ -97,10 +102,10 @@ export function useWarehousePushdown(
         if (onlyLayerIds && !onlyLayerIds.has(layer.id)) continue;
         const meta = parseWarehouseMetadata(layer.metadata);
         if (!meta || !meta.autoViewportRefresh) continue;
-        if (!isWarehouseAutoRefreshApproved(layer.id)) continue;
         if (!meta.config.endpointUrl || !isValidWarehouseEndpointUrl(meta.config.endpointUrl)) {
           continue;
         }
+        if (!isWarehouseAutoRefreshApproved(layer.id, meta.config.endpointUrl)) continue;
 
         inflightRef.current.get(layer.id)?.abort();
         const controller = new AbortController();
@@ -128,6 +133,7 @@ export function useWarehousePushdown(
               .getState()
               .layers.find((candidate) => candidate.id === layerId);
             if (!currentLayer) return;
+            const currentMeta = parseWarehouseMetadata(currentLayer.metadata) ?? meta;
             withoutHistory(() => {
               useAppStore.getState().updateLayer(layerId, {
                 geojson: result.geojson,
@@ -136,7 +142,7 @@ export function useWarehousePushdown(
                 metadata: {
                   ...currentLayer.metadata,
                   warehousePushdown: {
-                    ...meta,
+                    ...currentMeta,
                     lastSql: result.sql,
                     lastElapsedMs: result.elapsedMs,
                     lastRowCount: result.rowCount,
@@ -153,12 +159,13 @@ export function useWarehousePushdown(
               .getState()
               .layers.find((candidate) => candidate.id === layerId);
             if (currentLayer) {
+              const currentMeta = parseWarehouseMetadata(currentLayer.metadata) ?? meta;
               withoutHistory(() => {
                 useAppStore.getState().updateLayer(layerId, {
                   metadata: {
                     ...currentLayer.metadata,
                     warehousePushdown: {
-                      ...meta,
+                      ...currentMeta,
                       lastError: message,
                     },
                   },

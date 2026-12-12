@@ -1730,7 +1730,7 @@
       "submitting": "Running warehouse query…",
       "errorTable": "Enter a warehouse table or view name.",
       "errorGeometryColumn": "Enter the geometry or longitude column name.",
-      "errorEndpoint": "Enter a valid http:// or https:// SQL gateway endpoint URL.",
+      "errorEndpoint": "Enter a valid https:// SQL gateway endpoint URL (or http://localhost / http://127.0.0.1 for local development).",
       "errorInsecureTokenEndpoint": "Bearer tokens require an https:// endpoint URL (or localhost/127.0.0.1 for local development).",
       "errorTimeout": "Warehouse query timed out or was cancelled.",
       "refreshFailed": "Warehouse refresh failed for {{name}}"

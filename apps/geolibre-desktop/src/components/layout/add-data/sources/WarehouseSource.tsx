@@ -168,7 +168,7 @@ export function WarehouseSource() {
       setWarehouseSessionToken(layerId, bearerToken, connectionConfig.endpointUrl);
     }
     if (autoViewportRefresh) {
-      approveWarehouseAutoRefresh(layerId);
+      approveWarehouseAutoRefresh(layerId, connectionConfig.endpointUrl);
     }
 
     const pushdownMeta: WarehouseLayerMetadata = {

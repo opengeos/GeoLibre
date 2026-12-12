@@ -166,6 +166,11 @@ export function InteractiveViewportSamSection({
       onError(t("segmentEverything.interactive.noMap"));
       return;
     }
+    const initialView = mapEngine.readView();
+    if (Math.abs(initialView.bearing) > 0.5 || Math.abs(initialView.pitch) > 0.5) {
+      onError(t("segmentEverything.interactive.requiresTopDown"));
+      return;
+    }
     const captureId = ++captureSeqRef.current;
     capturingRef.current = true;
     decodeSeqRef.current += 1;

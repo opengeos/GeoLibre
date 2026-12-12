@@ -168,6 +168,11 @@ describe("streaming-runtime", () => {
     const complete = parseMqttFrames(merged);
     assert.equal(complete.packets.length, 1);
     assert.equal(complete.remainder.length, 0);
+
+    // 4 remaining-length bytes all with continuation bit set are rejected as malformed.
+    const malformed = parseMqttFrames(new Uint8Array([0x30, 0x80, 0x80, 0x80, 0x80, 0x00]));
+    assert.equal(malformed.malformed, true);
+    assert.equal(malformed.remainder.length, 0);
   });
 
   it("reports exact ingested observation counts via StreamingLayerController.onIngest", () => {

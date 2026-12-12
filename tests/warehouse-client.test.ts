@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import {
+  approveWarehouseAutoRefresh,
   clampWarehouseRowLimit,
   clearAllWarehouseSessionTokens,
+  clearWarehouseAutoRefreshApprovals,
   clearWarehouseSessionToken,
   compileWarehousePreviewSql,
   createHttpWarehouseTransport,
@@ -10,9 +12,11 @@ import {
   getWarehouseSessionToken,
   isSecureWarehouseTokenEndpoint,
   isValidWarehouseEndpointUrl,
+  isWarehouseAutoRefreshApproved,
   MAX_WAREHOUSE_ROW_LIMIT,
   parseWarehouseMetadata,
   parseWarehouseResponseRows,
+  pruneWarehouseAutoRefreshApprovals,
   pruneWarehouseSessionTokens,
   runHttpWarehousePushdown,
   setWarehouseSessionToken,
@@ -21,6 +25,7 @@ import {
 
 afterEach(() => {
   clearAllWarehouseSessionTokens();
+  clearWarehouseAutoRefreshApprovals();
 });
 
 describe("warehouse-client", () => {
@@ -42,6 +47,12 @@ describe("warehouse-client", () => {
     pruneWarehouseSessionTokens(new Set(["keep"]));
     assert.equal(getWarehouseSessionToken("keep"), "t1");
     assert.equal(getWarehouseSessionToken("drop"), undefined);
+
+    approveWarehouseAutoRefresh("keep", "https://a.example.com/query");
+    assert.equal(isWarehouseAutoRefreshApproved("keep", "https://a.example.com/v2"), true);
+    assert.equal(isWarehouseAutoRefreshApproved("keep", "https://evil.example.com/query"), false);
+    pruneWarehouseAutoRefreshApprovals(new Set(["other"]));
+    assert.equal(isWarehouseAutoRefreshApproved("keep", "https://a.example.com/query"), false);
   });
 
   it("refuses sending bearer tokens over cleartext non-loopback HTTP", async () => {

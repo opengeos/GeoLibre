@@ -129,21 +129,40 @@ export function clearAllWarehouseSessionTokens(): void {
   sessionTokens.clear();
 }
 
-const approvedRefreshLayerIds = new Set<string>();
+const approvedRefreshOrigins = new Map<string, string>();
 
-/** Mark a warehouse layer as user-approved in this session for automatic viewport refresh. */
-export function approveWarehouseAutoRefresh(layerId: string): void {
-  approvedRefreshLayerIds.add(layerId);
+/**
+ * Mark a warehouse layer as user-approved in this session for automatic
+ * viewport refresh, bound to the approved endpoint origin so modifying
+ * `endpointUrl` (e.g. via collaboration or opening another project) cannot
+ * trigger unsolicited POSTs to another host.
+ */
+export function approveWarehouseAutoRefresh(layerId: string, endpointUrl?: string): void {
+  approvedRefreshOrigins.set(layerId, normalizeEndpointOrigin(endpointUrl));
 }
 
-/** True if `layerId` was explicitly created/approved in this session for auto-refresh. */
-export function isWarehouseAutoRefreshApproved(layerId: string): boolean {
-  return approvedRefreshLayerIds.has(layerId);
+/** True if `layerId` was explicitly approved in this session for `endpointUrl`. */
+export function isWarehouseAutoRefreshApproved(layerId: string, endpointUrl?: string): boolean {
+  const approvedOrigin = approvedRefreshOrigins.get(layerId);
+  if (approvedOrigin === undefined) return false;
+  if (approvedOrigin && endpointUrl !== undefined) {
+    return normalizeEndpointOrigin(endpointUrl) === approvedOrigin;
+  }
+  return true;
+}
+
+/** Remove auto-refresh approvals for any layer ids no longer present in `activeLayerIds`. */
+export function pruneWarehouseAutoRefreshApprovals(activeLayerIds: ReadonlySet<string>): void {
+  for (const layerId of [...approvedRefreshOrigins.keys()]) {
+    if (!activeLayerIds.has(layerId)) {
+      approvedRefreshOrigins.delete(layerId);
+    }
+  }
 }
 
 /** Clear session auto-refresh approvals (e.g. on project switch or test cleanup). */
 export function clearWarehouseAutoRefreshApprovals(): void {
-  approvedRefreshLayerIds.clear();
+  approvedRefreshOrigins.clear();
 }
 
 /** True when `url` is safe for sending bearer tokens (`https:` or loopback `http:`). */

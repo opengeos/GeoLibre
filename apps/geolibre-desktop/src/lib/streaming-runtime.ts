@@ -415,10 +415,13 @@ export function buildMqttSubscribePacket(packetId: number, topic: string): Uint8
   return packet;
 }
 
+const MAX_MQTT_PENDING_BYTES = 2 * 1024 * 1024;
+
 /** Decode complete MQTT 3.1.1 packets from `bytes`, returning any trailing incomplete bytes. */
 export function parseMqttFrames(bytes: Uint8Array): {
   packets: Array<{ type: number; qos: number; payload: Uint8Array }>;
   remainder: Uint8Array;
+  malformed?: boolean;
 } {
   const packets: Array<{ type: number; qos: number; payload: Uint8Array }> = [];
   let offset = 0;
@@ -431,8 +434,10 @@ export function parseMqttFrames(bytes: Uint8Array): {
     let multiplier = 1;
     let remainingLength = 0;
     let validLength = false;
+    let lengthBytesRead = 0;
     for (let i = 0; i < 4 && offset < bytes.length; i++) {
       const encoded = bytes[offset++];
+      lengthBytesRead += 1;
       remainingLength += (encoded & 127) * multiplier;
       multiplier *= 128;
       if ((encoded & 128) === 0) {
@@ -441,6 +446,10 @@ export function parseMqttFrames(bytes: Uint8Array): {
       }
     }
     if (!validLength) {
+      if (lengthBytesRead === 4) {
+        // 4th byte still has the continuation bit set: malformed MQTT remaining length.
+        return { packets, remainder: new Uint8Array(0), malformed: true };
+      }
       offset = start;
       break;
     }
@@ -517,6 +526,14 @@ export function subscribeMqttOverWebSocket(
     if (closed) return;
     if (!(event.data instanceof ArrayBuffer)) return;
     const chunk = new Uint8Array(event.data);
+    if (pending.length + chunk.length > MAX_MQTT_PENDING_BYTES) {
+      closed = true;
+      stopPing();
+      pending = new Uint8Array(0);
+      onError(new Error("MQTT frame buffer exceeded maximum size."));
+      ws.close();
+      return;
+    }
     let combined: Uint8Array;
     if (pending.length > 0) {
       combined = new Uint8Array(pending.length + chunk.length);
@@ -525,13 +542,23 @@ export function subscribeMqttOverWebSocket(
     } else {
       combined = chunk;
     }
-    const { packets, remainder } = parseMqttFrames(combined);
+    const { packets, remainder, malformed } = parseMqttFrames(combined);
+    if (malformed) {
+      closed = true;
+      stopPing();
+      pending = new Uint8Array(0);
+      onError(new Error("Received malformed MQTT packet header."));
+      ws.close();
+      return;
+    }
     pending = remainder;
 
     for (const pkt of packets) {
       if (pkt.type === 2) {
         // CONNACK: payload[1] is return code (0 = accepted).
         if (pkt.payload.length >= 2 && pkt.payload[1] !== 0) {
+          closed = true;
+          stopPing();
           onError(new Error(`MQTT broker rejected connection (code ${pkt.payload[1]}).`));
           ws.close();
           return;
@@ -546,6 +573,8 @@ export function subscribeMqttOverWebSocket(
       } else if (pkt.type === 9) {
         // SUBACK: payload[2] is granted QoS (0x80 = subscription failure).
         if (pkt.payload.length >= 3 && pkt.payload[2] === 0x80) {
+          closed = true;
+          stopPing();
           onError(new Error(`MQTT broker rejected subscription to "${topic}".`));
           ws.close();
           return;
@@ -567,6 +596,7 @@ export function subscribeMqttOverWebSocket(
 
   ws.onerror = () => {
     if (!closed) {
+      closed = true;
       stopPing();
       onError(new Error("MQTT WebSocket connection error."));
     }
