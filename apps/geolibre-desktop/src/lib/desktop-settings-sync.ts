@@ -2,11 +2,13 @@ import type { DesktopSettings, UiProfileSettings } from "../hooks/useDesktopSett
 import type { AssistantProfile } from "./assistant/provider";
 import { PROVIDER_FIELDS, type ProviderField } from "./assistant/provider-fields";
 import {
+  aiProfileSecretAccount,
   isSecretAssistantField,
   mergeDesktopSettingsSecrets,
+  s3ConnectionSecretAccount,
   splitDesktopSettingsSecrets,
 } from "./desktop-settings-secrets";
-import type { S3Connection } from "./s3-connections";
+import { S3_CONNECTION_SECRET_FIELDS, type S3Connection } from "./s3-connections";
 
 export interface DeferredAiProfilesBaseline {
   aiProfiles: DesktopSettings["aiProfiles"];
@@ -218,19 +220,83 @@ export function hasHydratedAiProfileSecret(
   return expectedSecretKeys.every((key) => Boolean(profile.fieldValues[key]?.trim()));
 }
 
+function aiProfileSecretKeysForProvider(provider: AssistantProfile["provider"]): string[] {
+  const fields: readonly ProviderField[] = PROVIDER_FIELDS[provider] ?? [];
+  return fields
+    .filter((field) => field.secret)
+    .flatMap((field) => [field.envKey, ...(field.aliases ?? [])]);
+}
+
+function didLocalAiProfileCredentialsChange(
+  prevProfile: AssistantProfile,
+  nextProfile: AssistantProfile,
+): boolean {
+  if (nextProfile.provider !== prevProfile.provider) return true;
+  const allKeys = new Set([
+    ...Object.keys(prevProfile.fieldValues),
+    ...Object.keys(nextProfile.fieldValues),
+  ]);
+  for (const key of allKeys) {
+    if (!isSecretAssistantField(nextProfile.provider, key)) continue;
+    if ((prevProfile.fieldValues[key] ?? "") !== (nextProfile.fieldValues[key] ?? "")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function didLocalS3CredentialsChange(prevConn: S3Connection, nextConn: S3Connection): boolean {
+  return (
+    nextConn.accessKeyId !== prevConn.accessKeyId ||
+    nextConn.secretAccessKey !== prevConn.secretAccessKey ||
+    nextConn.sessionToken !== prevConn.sessionToken ||
+    (nextConn.source === "keys" && prevConn.source !== "keys")
+  );
+}
+
+/**
+ * Adjust `previousSecrets` so every account in `forceAccounts` differs from
+ * `nextSecrets`, causing `queueCredentialChanges` to rewrite the complete
+ * credential tuple (writing unchanged non-empty secrets and deleting cleared
+ * ones) whenever a local edit overrides a deferred remote credential identity.
+ */
+export function applyForcedCredentialRewrites(
+  previousSecrets: Readonly<Record<string, string>>,
+  nextSecrets: Readonly<Record<string, string>>,
+  forceAccounts: readonly string[],
+): Record<string, string> {
+  if (forceAccounts.length === 0) return { ...previousSecrets };
+  const effectivePrevious: Record<string, string> = { ...previousSecrets };
+  for (const account of forceAccounts) {
+    const nextValue = nextSecrets[account] ?? "";
+    effectivePrevious[account] = nextValue ? "" : "\0force-delete";
+  }
+  return effectivePrevious;
+}
+
 /**
  * Reconcile a local `DesktopSettings` save against any deferred cross-window
  * baselines so local edits merge onto the persisted lists without clobbering
  * deferred items or rotated credential identities from other windows.
+ *
+ * Returns `forceRewriteSecretAccounts` for any deferred item whose local
+ * credential identity was explicitly selected over the remote baseline, so the
+ * caller persists the complete secret/token tuple instead of only the locally
+ * diffed secret field.
  */
 export function reconcileOutgoingDesktopSettingsPersist(
   previous: DesktopSettings,
   next: DesktopSettings,
   baselines: DesktopSettingsSyncBaselines,
-): { toPersist: DesktopSettings; baselines: DesktopSettingsSyncBaselines } {
+): {
+  toPersist: DesktopSettings;
+  baselines: DesktopSettingsSyncBaselines;
+  forceRewriteSecretAccounts: string[];
+} {
   let toPersist = next;
   let aiBaseline = baselines.aiProfiles;
   let s3Baseline = baselines.s3Connections;
+  const forceAccounts = new Set<string>();
 
   if (aiBaseline !== null) {
     const aiProfilesChanged =
@@ -243,7 +309,18 @@ export function reconcileOutgoingDesktopSettingsPersist(
             previous.aiProfiles,
             next.aiProfiles,
             aiProfileSignature,
-            mergeEditedAiProfile,
+            (baseProfile, prevProfile, nextProfile) => {
+              if (didLocalAiProfileCredentialsChange(prevProfile, nextProfile)) {
+                const keysToRewrite = new Set([
+                  ...aiProfileSecretKeysForProvider(baseProfile.provider),
+                  ...aiProfileSecretKeysForProvider(nextProfile.provider),
+                ]);
+                for (const key of keysToRewrite) {
+                  forceAccounts.add(aiProfileSecretAccount(nextProfile.id, key));
+                }
+              }
+              return mergeEditedAiProfile(baseProfile, prevProfile, nextProfile);
+            },
           )
         : aiBaseline.aiProfiles;
       const mergedDefaultId = defaultChanged
@@ -269,7 +346,17 @@ export function reconcileOutgoingDesktopSettingsPersist(
         previous.s3Connections,
         next.s3Connections,
         s3ConnectionSignature,
-        mergeEditedS3Connection,
+        (baseConn, prevConn, nextConn) => {
+          if (didLocalS3CredentialsChange(prevConn, nextConn)) {
+            // Re-persist the complete local secret/token tuple so unchanged
+            // local fields (e.g. S1 when only sessionToken was edited) overwrite
+            // the remote rotated secret (S2) matching the restored accessKeyId.
+            for (const field of S3_CONNECTION_SECRET_FIELDS) {
+              forceAccounts.add(s3ConnectionSecretAccount(nextConn.id, field));
+            }
+          }
+          return mergeEditedS3Connection(baseConn, prevConn, nextConn);
+        },
       );
     }
     toPersist = {
@@ -284,6 +371,7 @@ export function reconcileOutgoingDesktopSettingsPersist(
       aiProfiles: aiBaseline,
       s3Connections: s3Baseline,
     },
+    forceRewriteSecretAccounts: [...forceAccounts],
   };
 }
 

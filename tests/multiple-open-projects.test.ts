@@ -13,12 +13,15 @@ import {
   isBlankNewWindowLaunch,
   resetNativeProjectOpenStateForTests,
 } from "../apps/geolibre-desktop/src/lib/native-project-open";
+import { normalizeDesktopSettings } from "../apps/geolibre-desktop/src/hooks/useDesktopSettings";
 import {
+  mergeDesktopSettingsSecrets,
+  s3ConnectionSecretAccount,
+  splitDesktopSettingsSecrets,
+} from "../apps/geolibre-desktop/src/lib/desktop-settings-secrets";
+import {
+  applyForcedCredentialRewrites,
   mergeDeferredListById,
-  normalizeDesktopSettings,
-} from "../apps/geolibre-desktop/src/hooks/useDesktopSettings";
-import { splitDesktopSettingsSecrets } from "../apps/geolibre-desktop/src/lib/desktop-settings-secrets";
-import {
   reconcileIncomingDesktopSettingsSync,
   reconcileOutgoingDesktopSettingsPersist,
 } from "../apps/geolibre-desktop/src/lib/desktop-settings-sync";
@@ -250,14 +253,27 @@ describe("multiple open projects helpers (#3983)", () => {
     assert.equal(synced.merged.defaultAiProfileId, workingDefault.id);
     assert.ok(synced.baselines.aiProfiles);
     assert.equal(synced.baselines.aiProfiles?.defaultAiProfileId, authCustom.id);
+
+    // If a new window hydrates before the keychain write finishes (missing
+    // account), mergeDesktopSettingsSecrets preserves configuredSecretKeys so
+    // mount-time saves do not advertise the profile as intentionally keyless.
+    const missedHydration = mergeDesktopSettingsSecrets(incoming, {});
+    const unhydratedCustom = missedHydration.aiProfiles.find((p) => p.id === authCustom.id);
+    assert.deepEqual(unhydratedCustom?.configuredSecretKeys, ["OPENAI_COMPATIBLE_API_KEY"]);
+    const reserialized = splitDesktopSettingsSecrets(missedHydration).publicSettings;
+    assert.deepEqual(
+      reserialized.aiProfiles.find((p) => p.id === authCustom.id)?.configuredSecretKeys,
+      ["OPENAI_COMPATIBLE_API_KEY"],
+    );
   });
 
-  it("preserves rotated S3 accessKeyId in baseline when another window renames the deferred connection", () => {
+  it("preserves rotated S3 accessKeyId in baseline on public edits and rewrites full local credential tuple on token edits", () => {
     const connB = {
       ...createS3Connection("s3-1", "Data"),
       source: "keys" as const,
       accessKeyId: "AKIA_K1",
       secretAccessKey: "SECRET_S1",
+      sessionToken: "",
       buckets: ["bucket-a"],
     };
     const currentB = normalizeDesktopSettings({
@@ -288,7 +304,8 @@ describe("multiple open projects helpers (#3983)", () => {
     assert.equal(synced.merged.s3Connections[0].secretAccessKey, "SECRET_S1");
     assert.equal(synced.baselines.s3Connections?.[0].accessKeyId, "AKIA_K2");
 
-    // Window B renames s3-1 without touching credentials: baseline keeps K2.
+    // Window B renames s3-1 without touching credentials: baseline keeps K2
+    // and no keychain rewrite is forced.
     const renamedInB = {
       ...synced.merged,
       s3Connections: [{ ...synced.merged.s3Connections[0], name: "Analytics" }],
@@ -300,18 +317,35 @@ describe("multiple open projects helpers (#3983)", () => {
     );
     assert.equal(afterRename.toPersist.s3Connections[0].name, "Analytics");
     assert.equal(afterRename.toPersist.s3Connections[0].accessKeyId, "AKIA_K2");
+    assert.deepEqual(afterRename.forceRewriteSecretAccounts, []);
 
-    // If Window B explicitly rotates its own secret later, K1 accompanies S3.
-    const rotatedInB = {
+    // If Window B edits ONLY sessionToken (keeping K1 and S1 unchanged),
+    // restoring K1 also forces rewriting S1 so keychain cannot keep S2 with K1.
+    const tokenEditedInB = {
       ...renamedInB,
-      s3Connections: [{ ...renamedInB.s3Connections[0], secretAccessKey: "SECRET_S3" }],
+      s3Connections: [{ ...renamedInB.s3Connections[0], sessionToken: "TOKEN_T1" }],
     };
-    const afterLocalRotation = reconcileOutgoingDesktopSettingsPersist(
+    const afterTokenEdit = reconcileOutgoingDesktopSettingsPersist(
       renamedInB,
-      rotatedInB,
+      tokenEditedInB,
       afterRename.baselines,
     );
-    assert.equal(afterLocalRotation.toPersist.s3Connections[0].accessKeyId, "AKIA_K1");
+    assert.equal(afterTokenEdit.toPersist.s3Connections[0].accessKeyId, "AKIA_K1");
+    const secretAcct = s3ConnectionSecretAccount("s3-1", "secretAccessKey");
+    const tokenAcct = s3ConnectionSecretAccount("s3-1", "sessionToken");
+    assert.ok(afterTokenEdit.forceRewriteSecretAccounts.includes(secretAcct));
+    assert.ok(afterTokenEdit.forceRewriteSecretAccounts.includes(tokenAcct));
+
+    const prevSecrets = splitDesktopSettingsSecrets(renamedInB).secrets;
+    const nextSecrets = splitDesktopSettingsSecrets(tokenEditedInB).secrets;
+    const effectivePrev = applyForcedCredentialRewrites(
+      prevSecrets,
+      nextSecrets,
+      afterTokenEdit.forceRewriteSecretAccounts,
+    );
+    // Both secretAccessKey (S1) and sessionToken (T1) now differ from effectivePrev.
+    assert.notEqual(effectivePrev[secretAcct] ?? "", nextSecrets[secretAcct] ?? "");
+    assert.notEqual(effectivePrev[tokenAcct] ?? "", nextSecrets[tokenAcct] ?? "");
   });
 
   it("keeps group-policy UI profile overrides intact during storage sync", () => {

@@ -23,7 +23,7 @@ import {
   splitDesktopSettingsSecrets,
 } from "../lib/desktop-settings-secrets";
 import {
-  mergeDeferredListById,
+  applyForcedCredentialRewrites,
   reconcileIncomingDesktopSettingsSync,
   reconcileOutgoingDesktopSettingsPersist,
   type DesktopSettingsSyncBaselines,
@@ -830,8 +830,6 @@ export function shouldPersistDesktopSettings(): boolean {
   return !desktopSettingsAreTemporary;
 }
 
-export { mergeDeferredListById };
-
 export function useDesktopSettingsPersistence() {
   useEffect(() => {
     // Keep the entire shared-settings session ephemeral. Persisting a later
@@ -861,9 +859,15 @@ export function useDesktopSettingsPersistence() {
 
         saveDesktopSettings(reconciled.toPersist);
         if (credentialStorageLocation() === "keychain" && settingsKeychainWritable) {
+          const prevSecrets = splitDesktopSettingsSecrets(previous.desktopSettings).secrets;
+          const nextSecrets = splitDesktopSettingsSecrets(state.desktopSettings).secrets;
           void queueCredentialChanges(
-            splitDesktopSettingsSecrets(previous.desktopSettings).secrets,
-            splitDesktopSettingsSecrets(state.desktopSettings).secrets,
+            applyForcedCredentialRewrites(
+              prevSecrets,
+              nextSecrets,
+              reconciled.forceRewriteSecretAccounts,
+            ),
+            nextSecrets,
           );
         }
       }
