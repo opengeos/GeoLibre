@@ -75,6 +75,9 @@ describe("bivariate-cartography", () => {
     );
     assert.equal(arcs.features.length, 2);
     assert.equal(arcs.features[0].geometry.coordinates.length, 13);
-    assert.ok(Number(arcs.features[1].properties?.strokeWidth) > Number(arcs.features[0].properties?.strokeWidth));
+    assert.ok(
+      Number(arcs.features[1].properties?.strokeWidth) >
+        Number(arcs.features[0].properties?.strokeWidth),
+    );
   });
 });

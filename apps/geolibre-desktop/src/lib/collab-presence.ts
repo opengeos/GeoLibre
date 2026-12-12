@@ -149,9 +149,7 @@ export function computeProjectPeerDiff(
         changedFields.push(key);
       }
     }
-    if (
-      (prevLayer.geojson?.features.length ?? 0) !== (nextLayer.geojson?.features.length ?? 0)
-    ) {
+    if ((prevLayer.geojson?.features.length ?? 0) !== (nextLayer.geojson?.features.length ?? 0)) {
       changedFields.push("features");
     }
     if (changedFields.length > 0) {

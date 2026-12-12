@@ -300,9 +300,26 @@ export function computeValueByAlpha(
 
 /** One layer in a multi-layer cartographic symbol stack. */
 export type SymbolStackPass =
-  | { readonly kind: "casing"; readonly color: string; readonly width: number; readonly opacity?: number }
-  | { readonly kind: "glow"; readonly color: string; readonly width: number; readonly blur: number; readonly opacity?: number }
-  | { readonly kind: "stroke"; readonly color: string; readonly width: number; readonly dasharray?: readonly number[]; readonly opacity?: number }
+  | {
+      readonly kind: "casing";
+      readonly color: string;
+      readonly width: number;
+      readonly opacity?: number;
+    }
+  | {
+      readonly kind: "glow";
+      readonly color: string;
+      readonly width: number;
+      readonly blur: number;
+      readonly opacity?: number;
+    }
+  | {
+      readonly kind: "stroke";
+      readonly color: string;
+      readonly width: number;
+      readonly dasharray?: readonly number[];
+      readonly opacity?: number;
+    }
   | { readonly kind: "fill"; readonly color: string; readonly opacity?: number }
   | { readonly kind: "hatch"; readonly patternId: string; readonly opacity?: number };
 

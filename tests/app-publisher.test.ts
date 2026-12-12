@@ -26,7 +26,15 @@ describe("app-publisher", () => {
     const sidebar = buildPublishedAppSpec(
       stubProject({
         appParameters: [
-          { id: "buffer_m", label: "Buffer (m)", type: "number", value: 500, defaultValue: 500, min: 0, max: 2000 },
+          {
+            id: "buffer_m",
+            label: "Buffer (m)",
+            type: "number",
+            value: 500,
+            defaultValue: 500,
+            min: 0,
+            max: 2000,
+          },
         ],
       }),
     );
@@ -44,11 +52,17 @@ describe("app-publisher", () => {
     const spec = buildPublishedAppSpec(
       stubProject({
         appParameters: [
-          { id: "p1", label: "<script>alert(1)</script>", type: "boolean", value: true, defaultValue: true },
+          {
+            id: "p1",
+            label: "<script>alert(1)</script>",
+            type: "boolean",
+            value: true,
+            defaultValue: true,
+          },
         ],
       }),
       {
-        title: 'Demo </script><img src=x onerror=alert(1)>',
+        title: "Demo </script><img src=x onerror=alert(1)>",
         shareUrl: "javascript:alert(1)",
         theme: "dark",
       },

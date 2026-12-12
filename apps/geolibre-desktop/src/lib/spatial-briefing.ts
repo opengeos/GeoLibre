@@ -169,7 +169,13 @@ export function buildAreaBriefing(
       title: "Area Overview",
       items: [
         { label: "Location", value: `${center[1].toFixed(4)}, ${center[0].toFixed(4)}` },
-        { label: "Search Radius", value: radiusMeters >= 1000 ? `${(radiusMeters / 1000).toFixed(1)} km` : `${Math.round(radiusMeters)} m` },
+        {
+          label: "Search Radius",
+          value:
+            radiusMeters >= 1000
+              ? `${(radiusMeters / 1000).toFixed(1)} km`
+              : `${Math.round(radiusMeters)} m`,
+        },
         { label: "Visible Layers", value: String(summaries.length) },
         { label: "Matched Features", value: String(totalIntersectingFeatures) },
       ],

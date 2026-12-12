@@ -7,12 +7,7 @@
  * exported as a self-contained responsive HTML micro-app.
  */
 
-import type {
-  AppParameter,
-  DashboardWidget,
-  GeoLibreProject,
-  StoryChapter,
-} from "@geolibre/core";
+import type { AppParameter, DashboardWidget, GeoLibreProject, StoryChapter } from "@geolibre/core";
 
 /** Responsive layout templates offered by the App Builder. */
 export type PublishedAppLayout = "sidebar" | "split" | "story-dashboard" | "kiosk";
@@ -147,7 +142,12 @@ export function buildStandaloneAppHtml(spec: PublishedAppSpec): string {
     ? `<iframe class="gl-map-frame" src="${escapeHtml(safeShareUrl)}" title="${safeTitle}" loading="lazy" allowfullscreen></iframe>`
     : `<div class="gl-map-placeholder">GeoLibre Interactive Map (${spec.projectSnapshot.layers.length} layer${spec.projectSnapshot.layers.length === 1 ? "" : "s"})</div>`;
 
-  const themeAttr = spec.theme === "dark" ? ' data-theme="dark"' : spec.theme === "light" ? ' data-theme="light"' : "";
+  const themeAttr =
+    spec.theme === "dark"
+      ? ' data-theme="dark"'
+      : spec.theme === "light"
+        ? ' data-theme="light"'
+        : "";
 
   return `<!doctype html>
 <html lang="en"${themeAttr}>
