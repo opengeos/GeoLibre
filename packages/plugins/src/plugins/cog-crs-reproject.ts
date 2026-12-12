@@ -306,17 +306,21 @@ export async function reprojectCogTileForCrs(
   const ty0 = Math.max(0, Math.floor(lookupMinMy * scale));
   const ty1 = Math.min(scale - 1, Math.floor(lookupMaxMy * scale));
 
-  const uniqueCoords: Array<{ tx: number; ty: number; key: string }> = [];
-  const seenKeys = new Set<string>();
+  const uniqueCoords: Array<{ tx: number; ty: number; idx: number }> = [];
+  const seenIndices = new Set<number>();
   const startTx = wrapsLongitude ? rawTx0 : Math.max(0, rawTx0);
   const endTx = wrapsLongitude ? rawTx1 : Math.min(scale - 1, rawTx1);
+  let minTx = Infinity;
+  let maxTx = -Infinity;
   for (let ty = ty0; ty <= ty1; ty++) {
     for (let rawTx = startTx; rawTx <= endTx; rawTx++) {
       const tx = ((rawTx % scale) + scale) % scale;
-      const key = `${tx},${ty}`;
-      if (seenKeys.has(key)) continue;
-      seenKeys.add(key);
-      uniqueCoords.push({ tx, ty, key });
+      const idx = ty * scale + tx;
+      if (seenIndices.has(idx)) continue;
+      seenIndices.add(idx);
+      if (tx < minTx) minTx = tx;
+      if (tx > maxTx) maxTx = tx;
+      uniqueCoords.push({ tx, ty, idx });
     }
   }
   if (uniqueCoords.length === 0 || uniqueCoords.length > MAX_SOURCE_TILES) return null;
@@ -324,7 +328,7 @@ export async function reprojectCogTileForCrs(
   // Fetch source tiles in small bounded batches to cap concurrent COG decodes,
   // and let genuine read/decode rejections propagate instead of turning them
   // into silent transparent gaps.
-  const fetchedByKey = new Map<string, Uint8Array | null>();
+  const fetchedByIndex = new Map<number, Uint8Array | null>();
   const CONCURRENCY = 4;
   for (let start = 0; start < uniqueCoords.length; start += CONCURRENCY) {
     const end = Math.min(uniqueCoords.length, start + CONCURRENCY);
@@ -333,12 +337,12 @@ export async function reprojectCogTileForCrs(
       slice.map(({ tx, ty }) => fetchCachedSourceTile(source, srcZ, tx, ty, renderOptions)),
     );
     for (let offset = 0; offset < batch.length; offset++) {
-      fetchedByKey.set(slice[offset].key, batch[offset] ?? null);
+      fetchedByIndex.set(slice[offset].idx, batch[offset] ?? null);
     }
   }
 
   let srcTileSize = 0;
-  for (const tile of fetchedByKey.values()) {
+  for (const tile of fetchedByIndex.values()) {
     if (!tile || tile.length === 0 || tile.length % 4 !== 0) continue;
     const side = Math.round(Math.sqrt(tile.length / 4));
     if (side > 0 && side * side * 4 === tile.length) {
@@ -348,6 +352,21 @@ export async function reprojectCogTileForCrs(
   }
   if (srcTileSize === 0) return null;
   const expectedTileBytes = srcTileSize * srcTileSize * 4;
+
+  // Resolve tiles into a flat array for contiguous spans so per-pixel lookups
+  // avoid both string allocations and hash lookups; fall back to the numeric
+  // index map only when longitude wrapping produces a sparse `tx` span.
+  const tileCols = maxTx - minTx + 1;
+  const tileRows = ty1 - ty0 + 1;
+  const denseTileGrid: Array<Uint8Array | null> | null =
+    tileCols > 0 && tileCols <= MAX_SOURCE_TILES
+      ? new Array<Uint8Array | null>(tileCols * tileRows).fill(null)
+      : null;
+  if (denseTileGrid) {
+    for (const { tx, ty, idx } of uniqueCoords) {
+      denseTileGrid[(ty - ty0) * tileCols + (tx - minTx)] = fetchedByIndex.get(idx) ?? null;
+    }
+  }
 
   const dst = new Uint8ClampedArray(TILE_SIZE * TILE_SIZE * 4);
   let hasOpaquePixel = false;
@@ -360,7 +379,12 @@ export async function reprojectCogTileForCrs(
     const tx = Math.floor(tileXFloat);
     const ty = Math.floor(tileYFloat);
     if (tx < 0 || tx >= scale || ty < ty0 || ty > ty1) return;
-    const tile = fetchedByKey.get(`${tx},${ty}`);
+    const tile =
+      denseTileGrid !== null
+        ? tx >= minTx && tx <= maxTx
+          ? denseTileGrid[(ty - ty0) * tileCols + (tx - minTx)]
+          : null
+        : (fetchedByIndex.get(ty * scale + tx) ?? null);
     if (!tile || tile.length !== expectedTileBytes) return;
 
     const sx = Math.min(srcTileSize - 1, Math.max(0, Math.floor((tileXFloat - tx) * srcTileSize)));

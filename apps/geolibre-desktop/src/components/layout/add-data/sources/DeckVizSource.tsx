@@ -1,4 +1,4 @@
-import { shouldZoomToNewLayers } from "@geolibre/core";
+import { MAP_CRS_CHANGE_EVENT, shouldZoomToNewLayers } from "@geolibre/core";
 import { createDeckVizStoreLayer } from "@geolibre/plugins/deckgl-viz/store-layer";
 import {
   DECK_VIZ_CATEGORY_LABELS,
@@ -101,31 +101,43 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
   const [deckVizModelLng, setDeckVizModelLng] = useState(String(startLng));
   const [deckVizModelLat, setDeckVizModelLat] = useState(String(startLat));
 
-  const customMapCrsActive = isCustomMapLibreProjection(
-    source.shell.mapControllerRef.current?.getMap(),
+  const [customMapCrsActive, setCustomMapCrsActive] = useState(() =>
+    isCustomMapLibreProjection(source.shell.mapControllerRef.current?.getMap()),
   );
 
   // The deck.gl overlay only aligns in a Mercator viewport, so switch away from
-  // globe as soon as the Deck.gl Layer dialog opens. `getMap` is MapLibre-only;
-  // the Mapbox engine exposes its map through `getMapboxMap` instead. When a
-  // custom MapLibre CRS (e.g. EPSG:2056) is active, preserve it and explain why
-  // Deck.gl layers require switching back to default Mercator.
+  // globe when the Deck.gl Layer dialog opens. `getMap` is MapLibre-only; the
+  // Mapbox engine exposes its map through `getMapboxMap` instead. When a custom
+  // MapLibre CRS (e.g. EPSG:2056) is active, preserve it and explain why Deck.gl
+  // layers require switching back to default Mercator; reactively clear the error
+  // and re-enable submit if the user switches back while the dialog stays open.
   useEffect(() => {
-    const engine = source.shell.mapControllerRef.current;
-    const mapLibreMap = engine?.getMap();
-    if (isCustomMapLibreProjection(mapLibreMap)) {
-      source.setError(t("addData.deckViz.customCrsUnsupported"));
-      return;
-    }
-    ensureMercatorProjection(
-      mapLibreMap ??
-        // eslint-disable-next-line local/no-renderer-kind-checks -- reaches the Mapbox engine's own map handle
-        (engine?.kind === "mapbox" ? (engine as MapboxEngine).getMapboxMap() : null),
-    );
-    // Mount-only: switch the projection once when the dialog opens.
-    // `mapControllerRef` is a stable ref and must not be a dependency.
+    const customCrsMessage = t("addData.deckViz.customCrsUnsupported");
+    const syncProjection = () => {
+      const engine = source.shell.mapControllerRef.current;
+      const mapLibreMap = engine?.getMap();
+      const isCustom = isCustomMapLibreProjection(mapLibreMap);
+      setCustomMapCrsActive(isCustom);
+      if (isCustom) {
+        source.setError(customCrsMessage);
+        return;
+      }
+      source.setError(null);
+      ensureMercatorProjection(
+        mapLibreMap ??
+          // eslint-disable-next-line local/no-renderer-kind-checks -- reaches the Mapbox engine's own map handle
+          (engine?.kind === "mapbox" ? (engine as MapboxEngine).getMapboxMap() : null),
+      );
+    };
+    syncProjection();
+    if (typeof window === "undefined") return;
+    window.addEventListener(MAP_CRS_CHANGE_EVENT, syncProjection);
+    return () => {
+      window.removeEventListener(MAP_CRS_CHANGE_EVENT, syncProjection);
+    };
+    // `mapControllerRef` and `source.setError` are stable; only re-bind if locale changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [t]);
 
   const deckVizDef = getDeckVizLayerDef(deckVizKind);
   const isScenegraphKind = deckVizKind === "scenegraph";

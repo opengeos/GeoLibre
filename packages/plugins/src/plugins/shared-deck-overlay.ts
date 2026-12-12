@@ -301,7 +301,7 @@ function detachOverlayForCustomProjection(): void {
   const currentMap = appRef.getMap?.();
   if (!currentMap) return;
   if (!getActiveMapCrsInfo(currentMap) && !isCustomMapLibreProjection(currentMap)) return;
-  if (overlayMounted && overlay) {
+  if (overlayMounted && overlay && "onAdd" in overlay) {
     try {
       appRef.removeMapControl(overlay);
     } catch {

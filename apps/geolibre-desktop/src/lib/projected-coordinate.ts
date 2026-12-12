@@ -158,6 +158,32 @@ export function looksLikeProjectedCoordinate(
   return trimmed.length > 0 && extractCodeAndPair(trimmed, defaultEpsgCode) !== null;
 }
 
+const proj4ToWgs84Cache = new Map<
+  string,
+  {
+    forward: (coords: [number, number]) => [number, number];
+    inverse: (coords: [number, number]) => [number, number];
+  }
+>();
+
+function getProj4ToWgs84Converter(
+  proj4Fn: (
+    from: string,
+    to: string,
+  ) => {
+    forward: (coords: [number, number]) => [number, number];
+    inverse: (coords: [number, number]) => [number, number];
+  },
+  definition: string,
+) {
+  let converter = proj4ToWgs84Cache.get(definition);
+  if (!converter) {
+    converter = proj4Fn(definition, "EPSG:4326");
+    proj4ToWgs84Cache.set(definition, converter);
+  }
+  return converter;
+}
+
 /**
  * Parse a projected or explicitly EPSG-tagged coordinate string into WGS84 `(lat, lon)`.
  *
@@ -202,7 +228,7 @@ export async function parseProjectedCoordinate(
     // Match `createProjectedReadout` in `coordinate-format.ts`, which passes
     // coordinates directly to/from proj4 so pasted status-bar readouts always
     // round-trip in identical units.
-    const converter = projection.proj4(projection.definition, "EPSG:4326");
+    const converter = getProj4ToWgs84Converter(projection.proj4, projection.definition);
     const result = converter.forward([x, y]);
     lon = result[0];
     lat = result[1];
