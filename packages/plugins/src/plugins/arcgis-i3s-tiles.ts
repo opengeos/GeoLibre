@@ -114,6 +114,27 @@ export const THREE_D_TILES_DECK_LOAD_OPTIONS = {
 export const I3S_LOADER_OPTIONS = { coordinateSystem: "lnglat-offsets" } as const;
 
 /**
+ * The I3S loader options for one scene layer URL.
+ *
+ * The loader asks for the layer document at the URL as given, query included,
+ * but builds every later request (node pages, nodes, geometry, textures,
+ * attributes) from the URL without its query, and adds a token to those only
+ * from `i3s.token`. So a token in the URL is passed on there as well.
+ *
+ * @param url - The scene layer URL the loader is given.
+ * @returns The shared options, plus the URL's `token` when it has one.
+ */
+function i3sLoaderOptions(url: string): typeof I3S_LOADER_OPTIONS & { readonly token?: string } {
+  let token: string | null = null;
+  try {
+    token = new URL(url).searchParams.get("token");
+  } catch {
+    // Not an absolute URL, so there is no token to pass on.
+  }
+  return token ? { ...I3S_LOADER_OPTIONS, token } : I3S_LOADER_OPTIONS;
+}
+
+/**
  * Ask an ArcGIS Server for a Scene Layer document as JSON.
  *
  * A server answers `.../SceneServer/layers/<n>` with its HTML REST page unless
@@ -598,7 +619,11 @@ export function buildArcgisI3sTilesDeckLayer(
 ): Layer | null {
   const { deckGL, loader, meshLayer } = deps;
   if (!deckGL || !loader) return null;
-  const url = sublayer?.url ?? (typeof layer.source.url === "string" ? layer.source.url : "");
+  const sourceUrl = i3sLayerUrl(layer);
+  // The loader reads a scene layer only from its `.../layers/<n>` document,
+  // with no trailing slash, so a service root is drawn from its first layer:
+  // the one the kind probe reads.
+  const url = sublayer?.url ?? (sourceUrl && (i3sLayerDocumentUrl(sourceUrl) ?? sourceUrl));
   if (!url) return null;
   const offset = i3sVerticalOffset(layer, deps.terrain ?? i3sMapHasTerrain());
   const baseId = sublayer ? `${layer.id}-deck-${sublayer.id}` : `${layer.id}-deck`;
@@ -620,7 +645,7 @@ export function buildArcgisI3sTilesDeckLayer(
     loadOptions: {
       ...THREE_D_TILES_DECK_LOAD_OPTIONS,
       core: { ...THREE_D_TILES_DECK_LOAD_OPTIONS.core, fetch: fetchI3sResource },
-      i3s: I3S_LOADER_OPTIONS,
+      i3s: i3sLoaderOptions(url),
     },
     opacity: layer.opacity,
     pickable: false,

@@ -200,7 +200,12 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
     metadata: { sourceKind: ARCGIS_I3S_SOURCE_KIND },
   } as unknown as GeoLibreLayer;
 
-  function build(meshLayer?: unknown) {
+  /** The Tile3DLayer props for the layer, at another URL or for a sublayer if given. */
+  function build({
+    meshLayer,
+    url,
+    sublayer,
+  }: { meshLayer?: unknown; url?: string; sublayer?: { url: string; id: number } } = {}) {
     const props: Record<string, unknown>[] = [];
     class FakeTile3DLayer {
       constructor(p: Record<string, unknown>) {
@@ -210,9 +215,13 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
     const deckGL = {
       geoLayers: { Tile3DLayer: FakeTile3DLayer },
     } as unknown as GeoLibreDeckGL;
-    buildArcgisI3sTilesDeckLayer(layer, { deckGL, loader: {}, meshLayer });
+    const at = url === undefined ? layer : { ...layer, source: { ...layer.source, url } };
+    buildArcgisI3sTilesDeckLayer(at, { deckGL, loader: {}, meshLayer }, sublayer);
     return props[0];
   }
+
+  const i3sOptions = (props: Record<string, unknown> | undefined) =>
+    (props?.loadOptions as { i3s?: Record<string, unknown> } | undefined)?.i3s;
 
   it("passes the shared main-thread load options to the Tile3DLayer", () => {
     // The whole point of the CSP fix: the constructed layer must carry
@@ -233,6 +242,51 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
     // floats, which shattered small geometry such as window mullions.
     const options = build()?.loadOptions as { i3s?: { coordinateSystem?: string } };
     assert.equal(options.i3s?.coordinateSystem, "lnglat-offsets");
+  });
+
+  it("draws a service root from its first layer, the one the kind probe reads", () => {
+    // The loader reads a scene layer only from a `.../layers/<n>` document with
+    // no trailing slash. Given anything else, it parses the reply as tile
+    // content and draws nothing.
+    const root = "https://host/City/SceneServer";
+    for (const [url, data] of [
+      [root, `${root}/layers/0`],
+      [`${root}/`, `${root}/layers/0`],
+      [`${root}?f=pjson`, `${root}/layers/0?f=pjson`],
+      [`${root}/layers/2`, `${root}/layers/2`],
+      [`${root}/layers/2/`, `${root}/layers/2`],
+    ]) {
+      assert.equal(build({ url })?.data, data, url);
+    }
+    // A Building Scene Layer's sublayer is drawn from its own URL.
+    const sublayer = { url: `${root}/layers/0/sublayers/3`, id: 3 };
+    assert.equal(build({ sublayer })?.data, sublayer.url);
+  });
+
+  it("passes a token in the layer URL on to the loader's later requests", () => {
+    // The loader builds the node page, node, geometry, texture and attribute
+    // URLs without the layer URL's query, and adds a token only from i3s.token.
+    const url = "https://host/City/SceneServer/layers/0?token=abc";
+    assert.equal(build({ url })?.data, url);
+    assert.deepEqual(i3sOptions(build({ url })), {
+      coordinateSystem: "lnglat-offsets",
+      token: "abc",
+    });
+    // A service root's token goes with the first layer, and a Building Scene
+    // Layer's sublayer URLs keep the token of the layer URL they come from.
+    assert.equal(
+      i3sOptions(build({ url: "https://host/City/SceneServer?token=abc" }))?.token,
+      "abc",
+    );
+    const sublayer = { url: "https://host/City/SceneServer/layers/0/sublayers/3?token=abc", id: 3 };
+    assert.equal(i3sOptions(build({ sublayer }))?.token, "abc");
+    // Without a token, or with an empty one, the loader gets the shared options.
+    for (const plain of [
+      "https://host/City/SceneServer/layers/0",
+      "https://host/City/SceneServer/layers/0?token=",
+    ]) {
+      assert.deepEqual(i3sOptions(build({ url: plain })), { coordinateSystem: "lnglat-offsets" });
+    }
   });
 
   it("fetches layer documents as JSON and leaves other requests alone", async () => {
@@ -299,7 +353,9 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
 
   it("draws I3S meshes with GeoLibre's mesh layer when it is loaded", () => {
     class MeshLayer {}
-    assert.deepEqual(build(MeshLayer)?._subLayerProps, { mesh: { type: MeshLayer } });
+    assert.deepEqual(build({ meshLayer: MeshLayer })?._subLayerProps, {
+      mesh: { type: MeshLayer },
+    });
     assert.equal(build()?._subLayerProps, undefined);
   });
 
