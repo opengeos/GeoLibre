@@ -5,12 +5,28 @@
  * and optional streaming protocol.
  */
 
+import { isGooglePhotorealisticTilesetUrl } from "@geolibre/core";
 import type { AddDataKind } from "../components/layout/add-data/types";
 
-export type SniffedTargetKind = AddDataKind | "vector" | "stac";
+/**
+ * An Add Data source kind, or the id of an Add Data menu entry that opens its
+ * own panel (the vector, STAC, LiDAR, 3D Tiles, Gaussian splat, glTF model,
+ * NetCDF, OSM PBF and tile package panels).
+ */
+export type SniffedTargetKind =
+  | AddDataKind
+  | "vector"
+  | "stac"
+  | "lidar"
+  | "3d-tiles"
+  | "splatting"
+  | "gltf-model"
+  | "netcdf"
+  | "osm-pbf"
+  | "vtpk";
 
 export interface SniffedUrlMatch {
-  /** Target GeoLibre Add Data source kind (or `"vector"` / `"stac"`). */
+  /** Target GeoLibre Add Data source kind, or the menu entry that opens its panel. */
   readonly kind: SniffedTargetKind;
   /** How specific the URL pattern match is. */
   readonly confidence: "high" | "medium";
@@ -42,7 +58,16 @@ export interface SniffedUrlMatch {
     | "vectorFile"
     | "delimitedText"
     | "gpx"
-    | "video";
+    | "video"
+    | "pointCloud"
+    | "threeDTiles"
+    | "i3s"
+    | "gaussianSplats"
+    | "gltfModel"
+    | "netcdf"
+    | "osmPbf"
+    | "tilePackage"
+    | "cityjson";
   /** Suggested streaming protocol when `kind === "streaming"`. */
   readonly streamingProtocol?: "websocket" | "sse" | "mqtt" | "sensorthings";
   /** Alternative candidate kinds when a URL could reasonably match multiple sources. */
@@ -120,7 +145,9 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
     };
   }
 
-  // 2. XYZ / Slippy tile templates containing {z}/{x}/{y}
+  // 2. XYZ / Slippy tile templates containing {z}/{x}/{y}, or {-y} for a TMS
+  // row flip (the same placeholders `hasXyzTilePlaceholders` in xyz-url.ts
+  // accepts)
   let decodedUrl = fullLower;
   try {
     decodedUrl = decodeURIComponent(fullLower);
@@ -128,7 +155,9 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
     // Malformed percent-escape (e.g. lone "%" or "%zz"): fall back to raw URL.
   }
   if (
-    (decodedUrl.includes("{z}") && decodedUrl.includes("{x}") && decodedUrl.includes("{y}")) ||
+    (decodedUrl.includes("{z}") &&
+      decodedUrl.includes("{x}") &&
+      (decodedUrl.includes("{y}") || decodedUrl.includes("{-y}"))) ||
     decodedUrl.includes("{quadkey}")
   ) {
     return {
@@ -283,12 +312,119 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
     };
   }
 
-  // 5. ArcGIS REST services
+  // 4b. Formats that open in a panel of their own, each of which takes a URL.
+  // LAS and LAZ download whole; COPC (`.copc.laz`) and EPT stream.
+  if (hasExtension(pathname, [".las", ".laz"]) || pathname.endsWith("/ept.json")) {
+    return {
+      kind: "lidar",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "pointCloud",
+      alternatives: [],
+    };
+  }
+  if (pathname.endsWith("/tileset.json") || isGooglePhotorealisticTilesetUrl(trimmed)) {
+    return {
+      kind: "3d-tiles",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "threeDTiles",
+      alternatives: [],
+    };
+  }
+  // ArcGIS I3S scene layers load in the 3D Tiles panel. The ArcGIS form has no
+  // scene layer type, so this precedes the ArcGIS REST check below.
+  if (/\/sceneserver(\/|$)/.test(pathname)) {
+    return {
+      kind: "3d-tiles",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "i3s",
+      alternatives: [],
+    };
+  }
+  if (hasExtension(pathname, [".splat", ".spz", ".ply"])) {
+    return {
+      kind: "splatting",
+      // A PLY file can also hold a mesh or a plain point cloud.
+      confidence: pathname.endsWith(".ply") ? "medium" : "high",
+      normalizedUrl: trimmed,
+      reasonKey: "gaussianSplats",
+      alternatives: [],
+    };
+  }
+  if (hasExtension(pathname, [".glb", ".gltf"])) {
+    return {
+      kind: "gltf-model",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "gltfModel",
+      // The splat panel draws glTF assets too.
+      alternatives: ["splatting"],
+    };
+  }
+  if (hasExtension(pathname, [".nc", ".nc4"])) {
+    return {
+      kind: "netcdf",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "netcdf",
+      alternatives: [],
+    };
+  }
+  if (hasExtension(pathname, [".osm.pbf"])) {
+    return {
+      kind: "osm-pbf",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "osmPbf",
+      alternatives: [],
+    };
+  }
+  if (hasExtension(pathname, [".vtpk", ".tpkx"])) {
+    return {
+      kind: "vtpk",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "tilePackage",
+      alternatives: [],
+    };
+  }
+  if (hasExtension(pathname, [".city.json", ".cityjson"])) {
+    return {
+      kind: "cityjson",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "cityjson",
+      alternatives: [],
+    };
+  }
+  if (hasExtension(pathname, [".gpkg"])) {
+    return {
+      kind: "vector",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "vectorFile",
+      alternatives: [],
+    };
+  }
+  // The vector panel reads a zipped Shapefile, the usual content of a zip.
+  if (hasExtension(pathname, [".zip"])) {
+    return {
+      kind: "vector",
+      confidence: "medium",
+      normalizedUrl: trimmed,
+      reasonKey: "vectorFile",
+      alternatives: [],
+    };
+  }
+
+  // 5. ArcGIS REST services. The REST root is `/<instance>/rest/services`, and
+  // the instance is only `arcgis` by default (`/server/rest/services` and
+  // `/gis/rest/services` are common too).
   if (
-    /\/(mapserver|featureserver|imageserver|vectortileserver|sceneserver)(\/\d+)?\/?$/i.test(
-      pathname,
-    ) ||
-    pathname.includes("/arcgis/rest/services")
+    /\/(mapserver|featureserver|imageserver|vectortileserver)(\/\d+)?\/?$/i.test(pathname) ||
+    /\/rest\/services(\/|$)/.test(pathname)
   ) {
     return {
       kind: "arcgis",

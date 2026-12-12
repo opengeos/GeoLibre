@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import en from "../apps/geolibre-desktop/src/i18n/locales/en.json";
 import { isSniffableDataUrl, sniffDataUrl } from "../apps/geolibre-desktop/src/lib/url-sniffer";
 
 describe("url-sniffer", () => {
@@ -79,6 +80,73 @@ describe("url-sniffer", () => {
       sniffDataUrl("https://api.example.com/collections/roads/tiles/WebMercatorQuad")?.kind,
       "ogc-vector-tiles",
     );
+  });
+
+  it("detects TMS {-y} tile templates, which the XYZ form accepts", () => {
+    assert.equal(sniffDataUrl("https://tiles.example.com/{z}/{x}/{-y}.png")?.kind, "xyz");
+    assert.equal(
+      sniffDataUrl("https://tiles.example.com/%7Bz%7D/%7Bx%7D/%7B-y%7D.png")?.kind,
+      "xyz",
+    );
+    // A /tiles/ segment no longer turns it into an OGC API Tiles guess.
+    assert.equal(sniffDataUrl("https://example.com/tiles/{z}/{x}/{-y}.png")?.kind, "xyz");
+  });
+
+  it("detects ArcGIS REST services whatever the server instance is called", () => {
+    for (const url of [
+      "https://gis.example.gov/server/rest/services",
+      "https://gis.example.gov/server/rest/services/Parcels/MapServer/export?bbox=0,0,1,1",
+      "https://gis.example.gov/gis/rest/services/Roads/FeatureServer/0/query?where=1%3D1",
+    ]) {
+      assert.equal(sniffDataUrl(url)?.kind, "arcgis", url);
+    }
+    // Only a whole `services` segment marks the REST root.
+    assert.notEqual(sniffDataUrl("https://example.com/rest/servicesdesk")?.kind, "arcgis");
+  });
+
+  it("sends formats that have a panel of their own to that panel", () => {
+    const cases: readonly (readonly [url: string, kind: string, reasonKey: string])[] = [
+      ["https://data.example.com/autzen.copc.laz", "lidar", "pointCloud"],
+      ["https://data.example.com/points.las", "lidar", "pointCloud"],
+      ["https://data.example.com/ept/ept.json", "lidar", "pointCloud"],
+      ["https://data.example.com/city/tileset.json", "3d-tiles", "threeDTiles"],
+      ["https://tile.googleapis.com/v1/3dtiles/root.json?key=abc", "3d-tiles", "threeDTiles"],
+      [
+        "https://tiles.example.com/arcgis/rest/services/SF_Bldgs/SceneServer/layers/0",
+        "3d-tiles",
+        "i3s",
+      ],
+      ["https://gis.example.gov/server/rest/services/Campus/SceneServer", "3d-tiles", "i3s"],
+      ["https://data.example.com/garden.splat", "splatting", "gaussianSplats"],
+      ["https://data.example.com/garden.spz", "splatting", "gaussianSplats"],
+      ["https://data.example.com/scan.ply", "splatting", "gaussianSplats"],
+      ["https://data.example.com/duck.glb", "gltf-model", "gltfModel"],
+      ["https://data.example.com/sst.nc", "netcdf", "netcdf"],
+      ["https://download.example.com/monaco-latest.osm.pbf", "osm-pbf", "osmPbf"],
+      ["https://data.example.com/basemap.vtpk", "vtpk", "tilePackage"],
+      ["https://data.example.com/basemap.tpkx", "vtpk", "tilePackage"],
+      ["https://data.example.com/den_haag.city.json", "cityjson", "cityjson"],
+      ["https://data.example.com/roads.gpkg", "vector", "vectorFile"],
+      ["https://data.example.com/roads.zip", "vector", "vectorFile"],
+      // A file on a STAC-named host is still the file.
+      ["https://stac-assets.example.com/autzen.copc.laz", "lidar", "pointCloud"],
+    ];
+    const reasons: Record<string, string> = en.addDataHub.reason;
+    for (const [url, kind, reasonKey] of cases) {
+      const match = sniffDataUrl(url);
+      assert.equal(match?.kind, kind, url);
+      assert.equal(match?.reasonKey, reasonKey, url);
+      assert.ok(reasons[reasonKey], `addDataHub.reason.${reasonKey} has English text`);
+    }
+    // A vector tile is not an OSM extract.
+    assert.notEqual(sniffDataUrl("https://tiles.example.com/14/8185/5449.pbf")?.kind, "osm-pbf");
+  });
+
+  it("labels .ply and .zip as suggested, since either can hold other data", () => {
+    assert.equal(sniffDataUrl("https://data.example.com/scan.ply")?.confidence, "medium");
+    assert.equal(sniffDataUrl("https://data.example.com/roads.zip")?.confidence, "medium");
+    assert.equal(sniffDataUrl("https://data.example.com/garden.splat")?.confidence, "high");
+    assert.equal(sniffDataUrl("https://data.example.com/roads.gpkg")?.confidence, "high");
   });
 
   it("detects live streaming protocols (WebSocket, MQTT, SSE, SensorThings)", () => {

@@ -14178,7 +14178,16 @@
       "vectorFile": "Vector dataset",
       "delimitedText": "CSV / TSV table",
       "gpx": "GPX track",
-      "video": "Georeferenced video"
+      "video": "Georeferenced video",
+      "pointCloud": "Point cloud (LAS / LAZ / COPC / EPT)",
+      "threeDTiles": "3D Tiles tileset",
+      "i3s": "ArcGIS I3S scene layer",
+      "gaussianSplats": "Gaussian splat scene",
+      "gltfModel": "glTF 3D model",
+      "netcdf": "NetCDF dataset",
+      "osmPbf": "OpenStreetMap PBF extract",
+      "tilePackage": "ArcGIS tile package (VTPK / TPKX)",
+      "cityjson": "CityJSON city model"
     }
   },
   "mapRecipes": {

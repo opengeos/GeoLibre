@@ -129,25 +129,31 @@ export function AddDataHubDialog({
         (target === "gpx" ||
           target === "georss" ||
           target === "delimited-text" ||
-          target === "video")
+          target === "video" ||
+          target === "cityjson")
       ) {
         void copyUrlForManualPanel(url);
         onSelectAddDataKind(target as AddDataKind);
         return;
       }
+      // The panels below open empty, so a sniffed URL goes to the clipboard.
       if (target === "lidar") {
+        if (url) void copyUrlForManualPanel(url);
         addLayer.lidar();
         return;
       }
       if (target === "splatting" || target === "gaussian-splats") {
+        if (url) void copyUrlForManualPanel(url);
         addLayer.splatting();
         return;
       }
       if (target === "3d-tiles") {
+        if (url) void copyUrlForManualPanel(url);
         addLayer.threeDTiles();
         return;
       }
       if (target === "netcdf") {
+        if (url) void copyUrlForManualPanel(url);
         addLayer.netcdf();
         return;
       }
@@ -160,14 +166,17 @@ export function AddDataHubDialog({
         return;
       }
       if (target === "gltf-model") {
+        if (url) void copyUrlForManualPanel(url);
         onAddGltfModel();
         return;
       }
       if (target === "osm-pbf") {
+        if (url) void copyUrlForManualPanel(url);
         onOpenOsmPbfDialog();
         return;
       }
       if (target === "vtpk") {
+        if (url) void copyUrlForManualPanel(url);
         onOpenTilePackageDialog();
         return;
       }
@@ -291,18 +300,28 @@ export function AddDataHubDialog({
                   <span className="text-[11px] text-muted-foreground">
                     {t("addDataHub.orOpenAs")}
                   </span>
-                  {sniffed.alternatives.map((alt) => (
-                    <Button
-                      key={alt}
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-6 px-2 text-[11px]"
-                      onClick={() => dispatchTarget(alt, sniffed.normalizedUrl)}
-                    >
-                      {labelForAlternative(alt)}
-                    </Button>
-                  ))}
+                  {sniffed.alternatives.map((alt) => {
+                    // The same renderer check as the main button.
+                    const supported = supportsAddDataRenderer(
+                      alt,
+                      renderer,
+                      capabilities.deckOverlay,
+                    );
+                    return (
+                      <Button
+                        key={alt}
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-6 px-2 text-[11px]"
+                        disabled={!supported}
+                        title={supported ? undefined : t(unsupportedAddDataTitleKey(renderer, alt))}
+                        onClick={() => dispatchTarget(alt, sniffed.normalizedUrl)}
+                      >
+                        {labelForAlternative(alt)}
+                      </Button>
+                    );
+                  })}
                 </div>
               )}
             </div>
