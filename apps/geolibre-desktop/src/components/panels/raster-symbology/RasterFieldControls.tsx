@@ -14,7 +14,8 @@ export function RescaleControls({
   const { t } = useTranslation();
   const range = rescale?.[0];
   // The rescale data model is all-or-nothing ([min, max] or null = auto), so
-  // clearing either bound drops back to auto-stretch on both.
+  // clearing either bound drops back to auto-stretch on both; a single bound
+  // can't be pinned independently.
   return (
     <div className="grid grid-cols-2 gap-3">
       <NumberField
@@ -85,7 +86,8 @@ export function NodataControl({
 /**
  * Free-text editor for a user-defined color ramp: a list of hex codes parsed
  * into the ramp's anchor colors. Edits are committed on blur, and only when
- * they yield a usable ramp (>= 2 valid colors).
+ * they yield a usable ramp (>= 2 valid colors) so the layer never lands in an
+ * invalid state; an unusable draft is reverted to the last good list.
  */
 export function CustomColorsField({
   colors,
@@ -117,6 +119,7 @@ export function CustomColorsField({
         placeholder="#440154, #21908c, #fde725"
         onChange={(event) => setDraft(event.target.value)}
         onBlur={() => {
+          // Only commit a usable, actually-changed ramp; otherwise restore.
           if (valid && parsed.join(",") !== colors.join(",")) onCommit(parsed);
           else setDraft(committed);
         }}
@@ -147,6 +150,8 @@ export function NumberField({
   placeholder?: string;
   onCommit: (value: number, empty: boolean) => void;
 }) {
+  // Local draft so the user can clear / retype freely; committed on blur (one
+  // store write / setRasterState per edit, instead of one per keystroke).
   const [draft, setDraft] = useState<string>(value === "" ? "" : String(value));
   useEffect(() => {
     setDraft(value === "" ? "" : String(value));

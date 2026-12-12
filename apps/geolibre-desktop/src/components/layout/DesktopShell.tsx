@@ -1181,6 +1181,10 @@ export function DesktopShell({
           />
         </SectionErrorBoundary>
       ) : null}
+      <div
+        ref={verticalResizeGuideRef}
+        className="pointer-events-none fixed bottom-7 top-11 z-50 hidden w-px bg-primary shadow-[0_0_0_1px_hsl(var(--primary)/0.25)]"
+      />
       <DesktopShellDialogs
         mapControllerRef={mapControllerRef}
         mapReadyGeneration={mapReadyGeneration}
@@ -1192,7 +1196,6 @@ export function DesktopShell({
         setProjectHistoryOpen={setProjectHistoryOpen}
         projectPluginTrust={projectPluginTrust}
         registryPluginLink={registryPluginLink}
-        verticalResizeGuideRef={verticalResizeGuideRef}
         isDraggingFiles={isDraggingFiles}
         commentTool={commentTool}
         collaborationSessionName={collaborationSessionName}

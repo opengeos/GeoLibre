@@ -136,9 +136,57 @@ describe("Pillar 5 decomposition: assistant-helpers", () => {
     assert.equal(voiceStatusKey("listening", "open-mic"), "assistant.voice.listening");
   });
 
-  it("handles localStorage helpers safely when window is unavailable", () => {
+  it("handles localStorage helpers safely when window is unavailable or storage throws", () => {
     assert.equal(loadStored("missing-key"), null);
     assert.doesNotThrow(() => saveStored("missing-key", "value"));
+
+    const backing = new Map<string, string>();
+    const prevWindow = globalThis.window;
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        localStorage: {
+          getItem: (key: string) => backing.get(key) ?? null,
+          setItem: (key: string, value: string) => {
+            backing.set(key, value);
+          },
+        },
+      },
+    });
+    try {
+      saveStored("geolibre.assistant.profileId", "anthropic-1");
+      assert.equal(loadStored("geolibre.assistant.profileId"), "anthropic-1");
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        Object.defineProperty(globalThis, "window", { configurable: true, value: prevWindow });
+      }
+    }
+
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        localStorage: {
+          getItem: () => {
+            throw new Error("SecurityError");
+          },
+          setItem: () => {
+            throw new Error("QuotaExceededError");
+          },
+        },
+      },
+    });
+    try {
+      assert.equal(loadStored("geolibre.assistant.profileId"), null);
+      assert.doesNotThrow(() => saveStored("geolibre.assistant.profileId", "x"));
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        Object.defineProperty(globalThis, "window", { configurable: true, value: prevWindow });
+      }
+    }
   });
 });
 

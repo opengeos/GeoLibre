@@ -35,7 +35,6 @@ export interface DesktopShellDialogsProps {
   setProjectHistoryOpen: (open: boolean) => void;
   projectPluginTrust: ReturnType<typeof useProjectPluginTrust>;
   registryPluginLink: ReturnType<typeof usePluginDeepLink>;
-  verticalResizeGuideRef: RefObject<HTMLDivElement | null>;
   isDraggingFiles: boolean;
   commentTool: ReturnType<typeof useCommentTool>;
   collaborationSessionName?: string | null;
@@ -52,7 +51,6 @@ export function DesktopShellDialogs({
   setProjectHistoryOpen,
   projectPluginTrust,
   registryPluginLink,
-  verticalResizeGuideRef,
   isDraggingFiles,
   commentTool,
   collaborationSessionName,
@@ -105,10 +103,6 @@ export function DesktopShellDialogs({
       <StoryMapPresenter
         mapControllerRef={mapControllerRef}
         mapReadyGeneration={mapReadyGeneration}
-      />
-      <div
-        ref={verticalResizeGuideRef}
-        className="pointer-events-none fixed bottom-7 top-11 z-50 hidden w-px bg-primary shadow-[0_0_0_1px_hsl(var(--primary)/0.25)]"
       />
       {isDraggingFiles ? <FileDropOverlay /> : null}
       <CredentialStorageWarning />
