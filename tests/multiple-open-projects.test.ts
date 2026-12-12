@@ -15,12 +15,12 @@ import {
 } from "../apps/geolibre-desktop/src/lib/native-project-open";
 import { normalizeDesktopSettings } from "../apps/geolibre-desktop/src/hooks/useDesktopSettings";
 import {
+  aiProfileSecretAccount,
   mergeDesktopSettingsSecrets,
   s3ConnectionSecretAccount,
   splitDesktopSettingsSecrets,
 } from "../apps/geolibre-desktop/src/lib/desktop-settings-secrets";
 import {
-  applyForcedCredentialRewrites,
   mergeDeferredListById,
   reconcileIncomingDesktopSettingsSync,
   reconcileOutgoingDesktopSettingsPersist,
@@ -336,16 +336,54 @@ describe("multiple open projects helpers (#3983)", () => {
     assert.ok(afterTokenEdit.forceRewriteSecretAccounts.includes(secretAcct));
     assert.ok(afterTokenEdit.forceRewriteSecretAccounts.includes(tokenAcct));
 
-    const prevSecrets = splitDesktopSettingsSecrets(renamedInB).secrets;
-    const nextSecrets = splitDesktopSettingsSecrets(tokenEditedInB).secrets;
-    const effectivePrev = applyForcedCredentialRewrites(
-      prevSecrets,
-      nextSecrets,
-      afterTokenEdit.forceRewriteSecretAccounts,
+    // When Window A switches a profile from OpenAI to Anthropic and Window B
+    // defers it, editing B's deferred OpenAI key keeps the Anthropic baseline
+    // and must NOT force-delete the saved Anthropic secret account.
+    const openaiLocal = {
+      id: "prof-shared",
+      name: "Shared",
+      provider: "openai" as const,
+      modelId: "gpt-4o",
+      fieldValues: { OPENAI_API_KEY: "sk-openai-1" },
+    };
+    const anthropicRemote = {
+      id: "prof-shared",
+      name: "Shared",
+      provider: "anthropic" as const,
+      modelId: "claude-sonnet-4-6",
+      fieldValues: { ANTHROPIC_API_KEY: "sk-ant-1" },
+    };
+    const currentAi = normalizeDesktopSettings({ aiProfiles: [openaiLocal] });
+    const persistedRemote = splitDesktopSettingsSecrets(
+      normalizeDesktopSettings({ aiProfiles: [anthropicRemote] }),
+    ).publicSettings;
+    const syncedAi = reconcileIncomingDesktopSettingsSync({
+      current: currentAi,
+      incoming: normalizeDesktopSettings(JSON.parse(JSON.stringify(persistedRemote))),
+      storageLocation: "keychain",
+      persistedUiProfileBaseline: null,
+    });
+    const editedOpenAi = {
+      ...syncedAi.merged,
+      aiProfiles: [
+        {
+          ...syncedAi.merged.aiProfiles[0],
+          fieldValues: { OPENAI_API_KEY: "sk-openai-2" },
+        },
+      ],
+    };
+    const afterOpenAiEdit = reconcileOutgoingDesktopSettingsPersist(
+      syncedAi.merged,
+      editedOpenAi,
+      syncedAi.baselines,
     );
-    // Both secretAccessKey (S1) and sessionToken (T1) now differ from effectivePrev.
-    assert.notEqual(effectivePrev[secretAcct] ?? "", nextSecrets[secretAcct] ?? "");
-    assert.notEqual(effectivePrev[tokenAcct] ?? "", nextSecrets[tokenAcct] ?? "");
+    assert.equal(afterOpenAiEdit.toPersist.aiProfiles[0].provider, "anthropic");
+    assert.equal(
+      afterOpenAiEdit.forceRewriteSecretAccounts.includes(
+        aiProfileSecretAccount("prof-shared", "ANTHROPIC_API_KEY"),
+      ),
+      false,
+    );
   });
 
   it("keeps group-policy UI profile overrides intact during storage sync", () => {

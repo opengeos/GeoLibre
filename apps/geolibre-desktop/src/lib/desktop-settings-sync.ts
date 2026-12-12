@@ -255,26 +255,6 @@ function didLocalS3CredentialsChange(prevConn: S3Connection, nextConn: S3Connect
 }
 
 /**
- * Adjust `previousSecrets` so every account in `forceAccounts` differs from
- * `nextSecrets`, causing `queueCredentialChanges` to rewrite the complete
- * credential tuple (writing unchanged non-empty secrets and deleting cleared
- * ones) whenever a local edit overrides a deferred remote credential identity.
- */
-export function applyForcedCredentialRewrites(
-  previousSecrets: Readonly<Record<string, string>>,
-  nextSecrets: Readonly<Record<string, string>>,
-  forceAccounts: readonly string[],
-): Record<string, string> {
-  if (forceAccounts.length === 0) return { ...previousSecrets };
-  const effectivePrevious: Record<string, string> = { ...previousSecrets };
-  for (const account of forceAccounts) {
-    const nextValue = nextSecrets[account] ?? "";
-    effectivePrevious[account] = nextValue ? "" : "\0force-delete";
-  }
-  return effectivePrevious;
-}
-
-/**
  * Reconcile a local `DesktopSettings` save against any deferred cross-window
  * baselines so local edits merge onto the persisted lists without clobbering
  * deferred items or rotated credential identities from other windows.
@@ -310,16 +290,19 @@ export function reconcileOutgoingDesktopSettingsPersist(
             next.aiProfiles,
             aiProfileSignature,
             (baseProfile, prevProfile, nextProfile) => {
-              if (didLocalAiProfileCredentialsChange(prevProfile, nextProfile)) {
-                const keysToRewrite = new Set([
-                  ...aiProfileSecretKeysForProvider(baseProfile.provider),
-                  ...aiProfileSecretKeysForProvider(nextProfile.provider),
-                ]);
-                for (const key of keysToRewrite) {
+              const merged = mergeEditedAiProfile(baseProfile, prevProfile, nextProfile);
+              // Only force-rewrite credentials when the merge actually selected
+              // this window's provider identity; never delete secrets belonging
+              // to a remote provider retained by `mergeEditedAiProfile`.
+              if (
+                merged.provider === nextProfile.provider &&
+                didLocalAiProfileCredentialsChange(prevProfile, nextProfile)
+              ) {
+                for (const key of aiProfileSecretKeysForProvider(merged.provider)) {
                   forceAccounts.add(aiProfileSecretAccount(nextProfile.id, key));
                 }
               }
-              return mergeEditedAiProfile(baseProfile, prevProfile, nextProfile);
+              return merged;
             },
           )
         : aiBaseline.aiProfiles;

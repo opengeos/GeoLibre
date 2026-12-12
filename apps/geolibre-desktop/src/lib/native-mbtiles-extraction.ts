@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { UnlistenFn } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { abortReason } from "./abortable";
 import type { MbtilesMetadata } from "./mbtiles-sqljs";
@@ -47,13 +47,29 @@ async function withExtractionJob<T>(
   try {
     jobId = await invoke<string>("prepare_native_offline_extraction");
     if (signal.aborted) throw abortReason(signal);
-    if (onProgress)
-      unlisten = await getCurrentWebviewWindow().listen<NativeExtractionProgress>(
-        "native-offline-extraction-progress",
-        ({ payload }) => {
-          if (payload.jobId === jobId && !signal.aborted) onProgress(payload);
-        },
-      );
+    if (onProgress) {
+      const handleProgress = ({ payload }: { payload: NativeExtractionProgress }) => {
+        if (payload.jobId === jobId && !signal.aborted) onProgress(payload);
+      };
+      // Prefer the current webview window's scoped listener in Tauri so
+      // targeted events never leak across workspace windows, while falling back
+      // to `listen` in unit-test shims that omit window metadata.
+      let webviewWindow: ReturnType<typeof getCurrentWebviewWindow> | null = null;
+      try {
+        webviewWindow = getCurrentWebviewWindow();
+      } catch {
+        webviewWindow = null;
+      }
+      unlisten = webviewWindow
+        ? await webviewWindow.listen<NativeExtractionProgress>(
+            "native-offline-extraction-progress",
+            handleProgress,
+          )
+        : await listen<NativeExtractionProgress>(
+            "native-offline-extraction-progress",
+            handleProgress,
+          );
+    }
     if (signal.aborted) throw abortReason(signal);
     // A committed package remains a successful result even if cancellation
     // arrives after native publication. The caller fences stale application.

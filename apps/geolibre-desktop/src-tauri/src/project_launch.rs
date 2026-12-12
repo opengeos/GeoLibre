@@ -51,10 +51,10 @@ pub(crate) struct OpenProjectWindowResult {
 pub(crate) struct WindowLaunchIntents(pub(crate) Mutex<HashMap<String, WindowLaunchIntent>>);
 
 /// Tracks which project file path each open workspace window currently holds,
-/// so reopening an already-open project focuses its existing window instead of
-/// opening a duplicate copy.
+/// storing `(normalized_lookup_key, display_path)` so duplicate checks match
+/// canonical paths while reloads preserve the caller's original path string.
 #[derive(Default)]
-pub(crate) struct OpenProjectWindows(pub(crate) Mutex<HashMap<String, String>>);
+pub(crate) struct OpenProjectWindows(pub(crate) Mutex<HashMap<String, (String, String)>>);
 
 pub(crate) fn is_workspace_window_label(label: &str) -> bool {
     label == "main" || label.starts_with(WORKSPACE_WINDOW_PREFIX)
@@ -135,17 +135,17 @@ impl OpenProjectWindows {
     pub(crate) fn set_path(&self, label: &str, path: Option<&str>) {
         // Normalize before taking the lock so `fs::canonicalize` does not stall
         // lookups from other windows while holding the mutex.
-        let normalized = path
+        let entry = path
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .map(normalize_project_key);
+            .map(|trimmed| (normalize_project_key(trimmed), trimmed.to_string()));
         let mut guard = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match normalized {
-            Some(key) => {
-                guard.insert(label.to_string(), key);
+        match entry {
+            Some(pair) => {
+                guard.insert(label.to_string(), pair);
             }
             None => {
                 guard.remove(label);
@@ -165,7 +165,7 @@ impl OpenProjectWindows {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(label)
-            .cloned()
+            .map(|(_, display_path)| display_path.clone())
     }
 
     pub(crate) fn find_labels_for_path(&self, path: &str) -> Vec<String> {
@@ -174,13 +174,14 @@ impl OpenProjectWindows {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .filter_map(|(label, open_key)| (open_key == &key).then(|| label.clone()))
+            .filter_map(|(label, (open_key, _))| (open_key == &key).then(|| label.clone()))
             .collect()
     }
 
     /// Atomically check whether any active window already owns `path` and, if
-    /// none does, reserve `label -> normalized(path)` under the same mutex so
-    /// concurrent open requests cannot spawn duplicate windows for the same file.
+    /// none does, reserve `label -> (normalized(path), trimmed(path))` under the
+    /// same mutex so concurrent open requests cannot spawn duplicate windows for
+    /// the same file.
     #[cfg(desktop)]
     pub(crate) fn try_reserve_path(
         &self,
@@ -188,14 +189,15 @@ impl OpenProjectWindows {
         path: &str,
         mut is_active: impl FnMut(&str) -> bool,
     ) -> Result<(), String> {
-        let key = normalize_project_key(path);
+        let trimmed = path.trim().to_string();
+        let key = normalize_project_key(&trimmed);
         let mut guard = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stale = Vec::new();
         let mut existing: Option<String> = None;
-        for (other_label, open_key) in guard.iter() {
+        for (other_label, (open_key, _)) in guard.iter() {
             if open_key == &key {
                 if is_active(other_label) {
                     existing = Some(other_label.clone());
@@ -210,7 +212,7 @@ impl OpenProjectWindows {
         if let Some(owner) = existing {
             return Err(owner);
         }
-        guard.insert(label.to_string(), key);
+        guard.insert(label.to_string(), (key, trimmed));
         Ok(())
     }
 }

@@ -23,7 +23,6 @@ import {
   splitDesktopSettingsSecrets,
 } from "../lib/desktop-settings-secrets";
 import {
-  applyForcedCredentialRewrites,
   reconcileIncomingDesktopSettingsSync,
   reconcileOutgoingDesktopSettingsPersist,
   type DesktopSettingsSyncBaselines,
@@ -862,12 +861,11 @@ export function useDesktopSettingsPersistence() {
           const prevSecrets = splitDesktopSettingsSecrets(previous.desktopSettings).secrets;
           const nextSecrets = splitDesktopSettingsSecrets(state.desktopSettings).secrets;
           void queueCredentialChanges(
-            applyForcedCredentialRewrites(
-              prevSecrets,
-              nextSecrets,
-              reconciled.forceRewriteSecretAccounts,
-            ),
+            prevSecrets,
             nextSecrets,
+            reconciled.forceRewriteSecretAccounts.length > 0
+              ? new Set(reconciled.forceRewriteSecretAccounts)
+              : undefined,
           );
         }
       }

@@ -179,10 +179,18 @@ export function hasPendingCredential(account: string): boolean {
 export function queueCredentialChanges(
   previous: Readonly<Record<string, string>>,
   next: Readonly<Record<string, string>>,
+  forceAccounts?: ReadonlySet<string>,
 ): Promise<void> {
-  for (const account of new Set([...Object.keys(previous), ...Object.keys(next)])) {
+  const accounts = new Set([
+    ...Object.keys(previous),
+    ...Object.keys(next),
+    ...(forceAccounts ?? []),
+  ]);
+  for (const account of accounts) {
     const value = next[account] ?? "";
-    if ((previous[account] ?? "") !== value) pending.set(account, value);
+    if (forceAccounts?.has(account) || (previous[account] ?? "") !== value) {
+      pending.set(account, value);
+    }
   }
   drain = drain.then(drainPending);
   return drain;
