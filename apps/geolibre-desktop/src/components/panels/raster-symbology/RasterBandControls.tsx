@@ -34,10 +34,14 @@ export function RgbControls({
   const statsFor = (index: number) => histogramStats.get(bands[index] ?? index + 1) ?? null;
   const effective = (index: number): ValueRange | null =>
     effectiveChannelRange(state.rescale, index, statsFor(index));
+  // Each channel's window today, so editing one channel pins the other two where
+  // they already render instead of letting them jump.
   const commitChannel = (index: number, range: ValueRange) => {
     const fallbacks = [0, 1, 2].map((channel): ValueRange => {
       const current = effective(channel) ?? range;
       const stats = statsFor(channel);
+      // An auto window is an interpolated percentile: round it as it gets pinned
+      // so the other channels' Min/Max inputs don't show float noise.
       if (state.rescale !== null || !stats) return current;
       const domain: ValueRange = [stats.min, stats.max];
       return [roundForDomain(current[0], domain), roundForDomain(current[1], domain)];

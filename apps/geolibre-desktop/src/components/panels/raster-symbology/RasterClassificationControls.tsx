@@ -75,6 +75,9 @@ export function ClassificationControls({
               </option>
             ))}
             {symbology.classCount > RASTER_MAX_CLASSES ? (
+              // A categorical symbology applied from the Raster Attribute Table can
+              // carry more classes than the authoring cap; show the real count instead
+              // of letting the native select fall back to the first option.
               <option value={symbology.classCount}>{symbology.classCount}</option>
             ) : null}
           </Select>
@@ -317,6 +320,9 @@ export function ViewportStretchControls({
     [band, layerId, mapControllerRef, method, t],
   );
 
+  // A read is only meaningful for the layer, band, and method it started under,
+  // so drop it when any of those change. Without this, a manual read could land
+  // after a band switch and apply the previous band's range.
   useEffect(
     () => () => {
       abortRef.current?.abort();

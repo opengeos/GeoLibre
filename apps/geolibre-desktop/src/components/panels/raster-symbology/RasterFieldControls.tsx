@@ -95,6 +95,9 @@ export function CustomColorsField({
   onCommit: (colors: string[]) => void;
 }) {
   const { t } = useTranslation();
+  // `colors` is a fresh array each parent render, so sync the draft off its content
+  // (the joined string), not its reference. Otherwise an unrelated re-render would
+  // wipe what the user is typing.
   const committed = colors.join(", ");
   const [draft, setDraft] = useState(committed);
   useEffect(() => {

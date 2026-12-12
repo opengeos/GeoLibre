@@ -90,6 +90,8 @@ export function DesktopShellDialogs({
           projectHistory.dismissRecovery();
         }}
       />
+      {/* Mounted in the always-rendered shell (not the toolbar) so the bookmark
+          export name prompt works even when the toolbar is hidden (`?maponly`). */}
       <FileNamePromptDialog />
       <CreationTemplateDialog />
       <ProjectPluginTrustDialog trust={projectPluginTrust} />
