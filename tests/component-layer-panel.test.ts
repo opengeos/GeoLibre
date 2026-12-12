@@ -705,6 +705,39 @@ describe("LayerPanel", () => {
     assert.equal(header("Child").getAttribute("data-selected"), null);
   });
 
+  it("clears group selection when an external surface explicitly reselects the already-active layer (#3981)", () => {
+    useAppStore.setState({
+      layers: [geojsonLayer({ id: "l-a", name: "Alpha", groupId: "g-a" })],
+      layerGroups: [{ id: "g-a", name: "Group A", collapsed: false, visible: true, opacity: 1 }],
+      selectedLayerId: "l-a",
+    });
+    renderLayerPanel();
+
+    const header = screen.getByTestId("layer-group-header");
+    fireEvent.click(header);
+    assert.equal(header.getAttribute("data-selected"), "true");
+    assert.equal(
+      within(row("Alpha")).getByRole("button", { name: "Alpha" }).getAttribute("aria-pressed"),
+      "false",
+    );
+
+    // Command palette or search calls selectLayer("l-a") while "l-a" is already active.
+    act(() => {
+      useAppStore.getState().selectLayer("l-a");
+    });
+
+    assert.equal(header.getAttribute("data-selected"), null);
+    assert.equal(
+      within(row("Alpha")).getByRole("button", { name: "Alpha" }).getAttribute("aria-pressed"),
+      "true",
+    );
+
+    fireEvent.keyDown(within(row("Alpha")).getByRole("button", { name: "Alpha" }), {
+      key: "Delete",
+    });
+    assert.ok(screen.getByRole("dialog", { name: "Remove layer?" }));
+  });
+
   // Issue #3985: right-clicking in the Layers panel must suppress the browser
   // context menu (which carries a page-level "Refresh" that wipes the project)
   // and open the layer/group actions menu instead.

@@ -239,6 +239,7 @@ export function LayerPanel({
   const capabilities = useMapCapabilities(mapControllerRef);
   const setLayerGroupVisibility = useAppStore((s) => s.setLayerGroupVisibility);
   const selectedLayerId = useAppStore((s) => s.selectedLayerId);
+  const layerSelectionVersion = useAppStore((s) => s.layerSelectionVersion);
   const selectLayer = useAppStore((s) => s.selectLayer);
   const selectedFeatureCount = useAppStore((s) => s.selectedFeatureIds.length);
   // Select by Location needs a second layer to compare against (see EditMenu).
@@ -377,6 +378,7 @@ export function LayerPanel({
     visibleLayers,
     visibleGroups,
     selectedLayerId,
+    layerSelectionVersion,
     selectLayer,
   });
   // Delete opens the removal prompt for the selected layer. Bound to the

@@ -12,6 +12,8 @@ interface UseLayerSelectionOptions {
   visibleGroups?: LayerGroup[];
   /** The store's active layer. */
   selectedLayerId: string | null;
+  /** Monotonic counter bumped on explicit `selectLayer` calls (including reselecting the active layer). */
+  layerSelectionVersion?: number;
   selectLayer: (layerId: string | null) => void;
 }
 
@@ -27,6 +29,7 @@ export function useLayerSelection({
   visibleLayers,
   visibleGroups = [],
   selectedLayerId,
+  layerSelectionVersion = 0,
   selectLayer,
 }: UseLayerSelectionOptions) {
   const [selectedLayerIds, setSelectedLayerIds] = useState<Set<string>>(
@@ -67,14 +70,15 @@ export function useLayerSelection({
   useEffect(() => {
     if (!selectedLayerId) return;
     // Clear any stale group selection when another surface (e.g. command palette
-    // or place search) changes the active layer so Delete targets the new layer.
+    // or place search) explicitly selects or changes the active layer so Delete
+    // targets that layer even when the active ID itself did not change.
     setSelectedGroupIds((current) => (current.size === 0 ? current : new Set()));
     groupSelectionAnchorRef.current = null;
     setSelectedLayerIds((current) =>
       current.has(selectedLayerId) ? current : new Set([selectedLayerId]),
     );
     selectionAnchorRef.current = selectedLayerId;
-  }, [selectedLayerId]);
+  }, [selectedLayerId, layerSelectionVersion]);
 
   const selectedMoveIds = (layerId: string) =>
     selectedLayerIds.has(layerId) && selectedLayerIds.size > 1
