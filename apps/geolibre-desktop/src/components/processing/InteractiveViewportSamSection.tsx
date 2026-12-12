@@ -34,7 +34,12 @@ interface InteractiveViewportSamSectionProps {
   onResultMessage: (message: string | null) => void;
 }
 
-function validateCaptureEngine(mapEngine: MapEngine | null): string | null {
+type CaptureValidationErrorKey =
+  | "segmentEverything.interactive.noMap"
+  | "segmentEverything.interactive.requiresWebMercator"
+  | "segmentEverything.interactive.requiresTopDown";
+
+function validateCaptureEngine(mapEngine: MapEngine | null): CaptureValidationErrorKey | null {
   if (!mapEngine) return "segmentEverything.interactive.noMap";
   const { primaryRenderer, preferences } = useAppStore.getState();
   if (
