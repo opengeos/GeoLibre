@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   buildNewWindowUrl,
+  createOrderedProjectPathRegistrar,
   formatWorkspaceWindowTitle,
   isNewWindowQuery,
   NEW_WINDOW_QUERY_PARAM,
@@ -12,7 +13,16 @@ import {
   isBlankNewWindowLaunch,
   resetNativeProjectOpenStateForTests,
 } from "../apps/geolibre-desktop/src/lib/native-project-open";
-import { mergeDeferredListById } from "../apps/geolibre-desktop/src/hooks/useDesktopSettings";
+import {
+  mergeDeferredListById,
+  normalizeDesktopSettings,
+} from "../apps/geolibre-desktop/src/hooks/useDesktopSettings";
+import { splitDesktopSettingsSecrets } from "../apps/geolibre-desktop/src/lib/desktop-settings-secrets";
+import {
+  reconcileIncomingDesktopSettingsSync,
+  reconcileOutgoingDesktopSettingsPersist,
+} from "../apps/geolibre-desktop/src/lib/desktop-settings-sync";
+import { createS3Connection } from "../apps/geolibre-desktop/src/lib/s3-connections";
 
 describe("multiple open projects helpers (#3983)", () => {
   it("recognizes windowMode=new query strings", () => {
@@ -148,5 +158,181 @@ describe("multiple open projects helpers (#3983)", () => {
       { id: "p", name: "P-renamed" },
       { id: "x", name: "X-deferred" },
     ]);
+  });
+
+  it("serializes per-window project-path registrations in FIFO order", async () => {
+    const completed: Array<string | null> = [];
+    let releaseFirst!: () => void;
+    const firstBlocked = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const register = createOrderedProjectPathRegistrar(async (path) => {
+      if (path === "/tmp/a.geolibre") {
+        await firstBlocked;
+      }
+      completed.push(path);
+    });
+
+    const first = register("/tmp/a.geolibre");
+    const second = register("/tmp/b.geolibre");
+    await Promise.resolve();
+    assert.deepEqual(completed, []);
+
+    releaseFirst();
+    await Promise.all([first, second]);
+    assert.deepEqual(completed, ["/tmp/a.geolibre", "/tmp/b.geolibre"]);
+  });
+
+  it("defers authenticated custom AI profiles with optional keys while accepting keyless ones", () => {
+    const workingDefault = {
+      id: "prof-openai",
+      name: "OpenAI",
+      provider: "openai" as const,
+      modelId: "gpt-4o",
+      fieldValues: { OPENAI_API_KEY: "sk-local" },
+    };
+    const current = normalizeDesktopSettings({
+      aiProfiles: [workingDefault],
+      defaultAiProfileId: workingDefault.id,
+    });
+
+    // Window A creates an authenticated custom profile with an optional key and
+    // sets it as default. Splitting secrets strips the key value and records the
+    // non-secret `configuredSecretKeys` marker.
+    const authCustom = {
+      id: "prof-custom-auth",
+      name: "Corp Proxy",
+      provider: "custom" as const,
+      modelId: "corp-1",
+      fieldValues: {
+        OPENAI_COMPATIBLE_BASE_URL: "https://llm.corp.example/v1",
+        OPENAI_COMPATIBLE_MODEL: "corp-1",
+        OPENAI_COMPATIBLE_API_KEY: "sk-corp-secret",
+      },
+    };
+    const keylessCustom = {
+      id: "prof-custom-local",
+      name: "Local vLLM",
+      provider: "custom" as const,
+      modelId: "qwen",
+      fieldValues: {
+        OPENAI_COMPATIBLE_BASE_URL: "http://localhost:8000/v1",
+        OPENAI_COMPATIBLE_MODEL: "qwen",
+      },
+    };
+    const { publicSettings: persistedByA } = splitDesktopSettingsSecrets({
+      ...current,
+      aiProfiles: [workingDefault, authCustom, keylessCustom],
+      defaultAiProfileId: authCustom.id,
+    });
+    assert.equal(persistedByA.aiProfiles[1].fieldValues.OPENAI_COMPATIBLE_API_KEY, undefined);
+    assert.deepEqual(persistedByA.aiProfiles[1].configuredSecretKeys, [
+      "OPENAI_COMPATIBLE_API_KEY",
+    ]);
+    assert.equal(persistedByA.aiProfiles[2].configuredSecretKeys, undefined);
+
+    // Round-trip through JSON + normalizeDesktopSettings as localStorage does.
+    const incoming = normalizeDesktopSettings(JSON.parse(JSON.stringify(persistedByA)));
+    const synced = reconcileIncomingDesktopSettingsSync({
+      current,
+      incoming,
+      storageLocation: "keychain",
+      persistedUiProfileBaseline: null,
+    });
+
+    // Authenticated custom profile is deferred; working default is retained;
+    // intentionally keyless custom profile is accepted immediately.
+    assert.deepEqual(
+      synced.merged.aiProfiles.map((p) => p.id),
+      [workingDefault.id, keylessCustom.id],
+    );
+    assert.equal(synced.merged.defaultAiProfileId, workingDefault.id);
+    assert.ok(synced.baselines.aiProfiles);
+    assert.equal(synced.baselines.aiProfiles?.defaultAiProfileId, authCustom.id);
+  });
+
+  it("preserves rotated S3 accessKeyId in baseline when another window renames the deferred connection", () => {
+    const connB = {
+      ...createS3Connection("s3-1", "Data"),
+      source: "keys" as const,
+      accessKeyId: "AKIA_K1",
+      secretAccessKey: "SECRET_S1",
+      buckets: ["bucket-a"],
+    };
+    const currentB = normalizeDesktopSettings({
+      s3Connections: [connB],
+    });
+
+    // Window A rotates s3-1 from K1/S1 to K2/S2 and persists public settings.
+    const connARotated = {
+      ...connB,
+      accessKeyId: "AKIA_K2",
+      secretAccessKey: "SECRET_S2",
+    };
+    const { publicSettings: persistedByA } = splitDesktopSettingsSecrets({
+      ...currentB,
+      s3Connections: [connARotated],
+    });
+    const incoming = normalizeDesktopSettings(JSON.parse(JSON.stringify(persistedByA)));
+
+    const synced = reconcileIncomingDesktopSettingsSync({
+      current: currentB,
+      incoming,
+      storageLocation: "keychain",
+      persistedUiProfileBaseline: null,
+    });
+
+    // Window B defers the rotation and retains matching K1/S1 in memory.
+    assert.equal(synced.merged.s3Connections[0].accessKeyId, "AKIA_K1");
+    assert.equal(synced.merged.s3Connections[0].secretAccessKey, "SECRET_S1");
+    assert.equal(synced.baselines.s3Connections?.[0].accessKeyId, "AKIA_K2");
+
+    // Window B renames s3-1 without touching credentials: baseline keeps K2.
+    const renamedInB = {
+      ...synced.merged,
+      s3Connections: [{ ...synced.merged.s3Connections[0], name: "Analytics" }],
+    };
+    const afterRename = reconcileOutgoingDesktopSettingsPersist(
+      synced.merged,
+      renamedInB,
+      synced.baselines,
+    );
+    assert.equal(afterRename.toPersist.s3Connections[0].name, "Analytics");
+    assert.equal(afterRename.toPersist.s3Connections[0].accessKeyId, "AKIA_K2");
+
+    // If Window B explicitly rotates its own secret later, K1 accompanies S3.
+    const rotatedInB = {
+      ...renamedInB,
+      s3Connections: [{ ...renamedInB.s3Connections[0], secretAccessKey: "SECRET_S3" }],
+    };
+    const afterLocalRotation = reconcileOutgoingDesktopSettingsPersist(
+      renamedInB,
+      rotatedInB,
+      afterRename.baselines,
+    );
+    assert.equal(afterLocalRotation.toPersist.s3Connections[0].accessKeyId, "AKIA_K1");
+  });
+
+  it("keeps group-policy UI profile overrides intact during storage sync", () => {
+    const defaults = normalizeDesktopSettings({});
+    const policyUi = { ...defaults.uiProfile, enabled: true, locked: true };
+    const current = { ...defaults, uiProfile: policyUi };
+    const incoming = {
+      ...defaults,
+      language: "de",
+      uiProfile: { ...defaults.uiProfile, onboarded: true },
+    };
+
+    const synced = reconcileIncomingDesktopSettingsSync({
+      current,
+      incoming,
+      storageLocation: "keychain",
+      persistedUiProfileBaseline: defaults.uiProfile,
+    });
+
+    assert.equal(synced.merged.language, "de");
+    assert.deepEqual(synced.merged.uiProfile, policyUi);
+    assert.equal(synced.nextPersistedUiProfileBaseline?.onboarded, true);
   });
 });

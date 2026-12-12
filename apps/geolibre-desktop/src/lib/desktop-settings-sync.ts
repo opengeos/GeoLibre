@@ -1,0 +1,396 @@
+import type { DesktopSettings, UiProfileSettings } from "../hooks/useDesktopSettings";
+import type { AssistantProfile } from "./assistant/provider";
+import { PROVIDER_FIELDS, type ProviderField } from "./assistant/provider-fields";
+import {
+  isSecretAssistantField,
+  mergeDesktopSettingsSecrets,
+  splitDesktopSettingsSecrets,
+} from "./desktop-settings-secrets";
+import type { S3Connection } from "./s3-connections";
+
+export interface DeferredAiProfilesBaseline {
+  aiProfiles: DesktopSettings["aiProfiles"];
+  defaultAiProfileId: DesktopSettings["defaultAiProfileId"];
+}
+
+export interface DesktopSettingsSyncBaselines {
+  aiProfiles: DeferredAiProfilesBaseline | null;
+  s3Connections: DesktopSettings["s3Connections"] | null;
+}
+
+/**
+ * Three-way ID merge of this window's intentional edits (relative to `previous`)
+ * onto `baseline` (the latest persisted list from localStorage):
+ *
+ * - Items edited locally (`itemSignature(next) !== itemSignature(prev)`) are
+ *   merged into the baseline entry via `mergeEditedItem` (or replace it when no
+ *   field-level merger is provided).
+ * - Items left untouched locally keep their baseline value (preserving edits or
+ *   deletions made by another window).
+ * - Items deleted locally (present in `previous`, absent from `next`) are dropped.
+ * - Deferred items added by another window (present in `baseline`, absent from
+ *   `previous`) are preserved untouched.
+ * - Items newly added locally (present in `next`, absent from `previous`) are
+ *   appended.
+ */
+export function mergeDeferredListById<T extends { id: string }>(
+  baseline: readonly T[],
+  previous: readonly T[],
+  next: readonly T[],
+  itemSignature: (item: T) => string,
+  mergeEditedItem?: (baseItem: T, prevItem: T, nextItem: T) => T,
+): T[] {
+  const prevById = new Map(previous.map((item) => [item.id, item]));
+  const nextById = new Map(next.map((item) => [item.id, item]));
+  const result: T[] = [];
+  const seen = new Set<string>();
+
+  for (const baseItem of baseline) {
+    const prevItem = prevById.get(baseItem.id);
+    const nextItem = nextById.get(baseItem.id);
+    if (nextItem) {
+      const editedHere = !prevItem || itemSignature(nextItem) !== itemSignature(prevItem);
+      if (!editedHere) {
+        result.push(baseItem);
+      } else if (prevItem && mergeEditedItem) {
+        result.push(mergeEditedItem(baseItem, prevItem, nextItem));
+      } else {
+        result.push(nextItem);
+      }
+      seen.add(baseItem.id);
+    } else if (!prevItem) {
+      // Deferred item from another window that was never in this window's list.
+      result.push(baseItem);
+      seen.add(baseItem.id);
+    }
+    // Otherwise it existed in `previous` and was deleted in `next`: drop it.
+  }
+
+  for (const nextItem of next) {
+    if (seen.has(nextItem.id)) continue;
+    const prevItem = prevById.get(nextItem.id);
+    // Only keep items not in `baseline` if this window newly added or explicitly
+    // edited them; do not resurrect an unchanged item another window deleted.
+    if (!prevItem || itemSignature(nextItem) !== itemSignature(prevItem)) {
+      result.push(nextItem);
+      seen.add(nextItem.id);
+    }
+  }
+
+  return result;
+}
+
+function aiProfileSignature(profile: AssistantProfile): string {
+  const { configuredSecretKeys: _ignored, ...rest } = profile;
+  return JSON.stringify(rest);
+}
+
+function s3ConnectionSignature(conn: S3Connection): string {
+  return JSON.stringify(conn);
+}
+
+/**
+ * Apply only the fields this window changed (`prevProfile` -> `nextProfile`)
+ * onto the persisted `baseProfile` so editing a public field like `name` does
+ * not clobber a deferred provider switch or rotated credential marker from
+ * another window.
+ */
+export function mergeEditedAiProfile(
+  baseProfile: AssistantProfile,
+  prevProfile: AssistantProfile,
+  nextProfile: AssistantProfile,
+): AssistantProfile {
+  if (nextProfile.provider !== prevProfile.provider) {
+    return nextProfile;
+  }
+
+  if (baseProfile.provider !== prevProfile.provider) {
+    // Another window switched this profile's provider (e.g. Ollama -> Anthropic)
+    // and we deferred it. Only carry over an explicit rename so we do not erase
+    // the remote provider, model, or credential-presence metadata.
+    return nextProfile.name !== prevProfile.name
+      ? { ...baseProfile, name: nextProfile.name }
+      : baseProfile;
+  }
+
+  const mergedFieldValues = { ...baseProfile.fieldValues };
+  const secretKeys = new Set<string>(baseProfile.configuredSecretKeys ?? []);
+  const allFieldKeys = new Set([
+    ...Object.keys(prevProfile.fieldValues),
+    ...Object.keys(nextProfile.fieldValues),
+  ]);
+
+  for (const key of allFieldKeys) {
+    const prevVal = prevProfile.fieldValues[key];
+    const nextVal = nextProfile.fieldValues[key];
+    if (nextVal === prevVal) continue;
+    if (isSecretAssistantField(nextProfile.provider, key)) {
+      if (nextVal && nextVal.trim()) {
+        mergedFieldValues[key] = nextVal;
+        secretKeys.add(key);
+      } else {
+        delete mergedFieldValues[key];
+        secretKeys.delete(key);
+      }
+    } else if (nextVal !== undefined) {
+      mergedFieldValues[key] = nextVal;
+    } else {
+      delete mergedFieldValues[key];
+    }
+  }
+
+  const { configuredSecretKeys: _ignored, ...baseRest } = baseProfile;
+  const sortedSecretKeys = [...secretKeys].sort();
+  return {
+    ...baseRest,
+    ...(nextProfile.name !== prevProfile.name ? { name: nextProfile.name } : {}),
+    ...(nextProfile.modelId !== prevProfile.modelId ? { modelId: nextProfile.modelId } : {}),
+    fieldValues: mergedFieldValues,
+    ...(sortedSecretKeys.length > 0 ? { configuredSecretKeys: sortedSecretKeys } : {}),
+  };
+}
+
+/**
+ * Apply only the public fields this window changed (`prevConn` -> `nextConn`)
+ * onto the persisted `baseConn` so a non-credential edit (e.g. renaming a
+ * connection) preserves a rotated `accessKeyId` and its matching keychain
+ * secret written by another window.
+ */
+export function mergeEditedS3Connection(
+  baseConn: S3Connection,
+  prevConn: S3Connection,
+  nextConn: S3Connection,
+): S3Connection {
+  const merged: S3Connection = { ...baseConn };
+
+  if (nextConn.name !== prevConn.name) merged.name = nextConn.name;
+  if (nextConn.source !== prevConn.source) merged.source = nextConn.source;
+  if (JSON.stringify(nextConn.buckets) !== JSON.stringify(prevConn.buckets)) {
+    merged.buckets = nextConn.buckets;
+  }
+  if (nextConn.region !== prevConn.region) merged.region = nextConn.region;
+  if (nextConn.endpoint !== prevConn.endpoint) merged.endpoint = nextConn.endpoint;
+  if (nextConn.pathStyle !== prevConn.pathStyle) merged.pathStyle = nextConn.pathStyle;
+  if (nextConn.profile !== prevConn.profile) merged.profile = nextConn.profile;
+  if (nextConn.roleArn !== prevConn.roleArn) merged.roleArn = nextConn.roleArn;
+  if (nextConn.externalId !== prevConn.externalId) merged.externalId = nextConn.externalId;
+  if (nextConn.allowAmbientCustomEndpoint !== prevConn.allowAmbientCustomEndpoint) {
+    if (nextConn.allowAmbientCustomEndpoint === undefined) {
+      delete merged.allowAmbientCustomEndpoint;
+    } else {
+      merged.allowAmbientCustomEndpoint = nextConn.allowAmbientCustomEndpoint;
+    }
+  }
+
+  // Only overwrite the baseline `accessKeyId` when this window actually changed
+  // credential identity/secrets or switched the connection onto `"keys"`.
+  const localCredentialsChanged =
+    nextConn.accessKeyId !== prevConn.accessKeyId ||
+    nextConn.secretAccessKey !== prevConn.secretAccessKey ||
+    nextConn.sessionToken !== prevConn.sessionToken ||
+    (nextConn.source === "keys" && prevConn.source !== "keys");
+  if (localCredentialsChanged) {
+    merged.accessKeyId = nextConn.accessKeyId;
+  }
+
+  return merged;
+}
+
+/**
+ * True when `profile` has every required secret field hydrated in `fieldValues`,
+ * AND every optional secret field reported as configured on disk
+ * (`configuredSecretKeys`) is also hydrated in `fieldValues`.
+ */
+export function hasHydratedAiProfileSecret(
+  profile: AssistantProfile,
+  configuredSecretKeys?: readonly string[],
+): boolean {
+  const fields: readonly ProviderField[] = PROVIDER_FIELDS[profile.provider] ?? [];
+  const requiredSecretFields = fields.filter((field) => field.secret && field.required);
+  const hasAllRequired = requiredSecretFields.every((field) => {
+    const keys = [field.envKey, ...(field.aliases ?? [])];
+    return keys.some((key) => Boolean(profile.fieldValues[key]?.trim()));
+  });
+  if (!hasAllRequired) return false;
+
+  const expectedSecretKeys = configuredSecretKeys ?? profile.configuredSecretKeys ?? [];
+  if (expectedSecretKeys.length === 0) return true;
+  return expectedSecretKeys.every((key) => Boolean(profile.fieldValues[key]?.trim()));
+}
+
+/**
+ * Reconcile a local `DesktopSettings` save against any deferred cross-window
+ * baselines so local edits merge onto the persisted lists without clobbering
+ * deferred items or rotated credential identities from other windows.
+ */
+export function reconcileOutgoingDesktopSettingsPersist(
+  previous: DesktopSettings,
+  next: DesktopSettings,
+  baselines: DesktopSettingsSyncBaselines,
+): { toPersist: DesktopSettings; baselines: DesktopSettingsSyncBaselines } {
+  let toPersist = next;
+  let aiBaseline = baselines.aiProfiles;
+  let s3Baseline = baselines.s3Connections;
+
+  if (aiBaseline !== null) {
+    const aiProfilesChanged =
+      JSON.stringify(next.aiProfiles) !== JSON.stringify(previous.aiProfiles);
+    const defaultChanged = next.defaultAiProfileId !== previous.defaultAiProfileId;
+    if (aiProfilesChanged || defaultChanged) {
+      const mergedProfiles = aiProfilesChanged
+        ? mergeDeferredListById(
+            aiBaseline.aiProfiles,
+            previous.aiProfiles,
+            next.aiProfiles,
+            aiProfileSignature,
+            mergeEditedAiProfile,
+          )
+        : aiBaseline.aiProfiles;
+      const mergedDefaultId = defaultChanged
+        ? next.defaultAiProfileId
+        : aiBaseline.defaultAiProfileId;
+      aiBaseline = {
+        aiProfiles: mergedProfiles,
+        defaultAiProfileId: mergedDefaultId,
+      };
+    }
+    toPersist = {
+      ...toPersist,
+      aiProfiles: aiBaseline.aiProfiles,
+      defaultAiProfileId: aiBaseline.defaultAiProfileId,
+    };
+  }
+
+  if (s3Baseline !== null) {
+    const s3Changed = JSON.stringify(next.s3Connections) !== JSON.stringify(previous.s3Connections);
+    if (s3Changed) {
+      s3Baseline = mergeDeferredListById(
+        s3Baseline,
+        previous.s3Connections,
+        next.s3Connections,
+        s3ConnectionSignature,
+        mergeEditedS3Connection,
+      );
+    }
+    toPersist = {
+      ...toPersist,
+      s3Connections: s3Baseline,
+    };
+  }
+
+  return {
+    toPersist,
+    baselines: {
+      aiProfiles: aiBaseline,
+      s3Connections: s3Baseline,
+    },
+  };
+}
+
+/**
+ * Reconcile an incoming `storage` event payload from another window with this
+ * window's hydrated keychain secrets and optional group-policy UI override.
+ */
+export function reconcileIncomingDesktopSettingsSync(options: {
+  current: DesktopSettings;
+  incoming: DesktopSettings;
+  storageLocation: "browser" | "keychain";
+  persistedUiProfileBaseline: UiProfileSettings | null;
+}): {
+  merged: DesktopSettings;
+  baselines: DesktopSettingsSyncBaselines;
+  nextPersistedUiProfileBaseline: UiProfileSettings | null;
+} {
+  const { current, incoming, storageLocation, persistedUiProfileBaseline } = options;
+  let withSecrets =
+    storageLocation === "keychain"
+      ? mergeDesktopSettingsSecrets(incoming, splitDesktopSettingsSecrets(current).secrets)
+      : incoming;
+  let aiBaseline: DeferredAiProfilesBaseline | null = null;
+  let s3Baseline: DesktopSettings["s3Connections"] | null = null;
+
+  if (storageLocation === "keychain") {
+    const currentProfilesById = new Map(current.aiProfiles.map((profile) => [profile.id, profile]));
+    const incomingConfiguredSecretsById = new Map(
+      incoming.aiProfiles.map((profile) => [profile.id, profile.configuredSecretKeys]),
+    );
+    const deferredProfileIds = new Set<string>();
+    const visibleProfiles: DesktopSettings["aiProfiles"] = [];
+    for (const profile of withSecrets.aiProfiles) {
+      const configuredKeys = incomingConfiguredSecretsById.get(profile.id);
+      if (!hasHydratedAiProfileSecret(profile, configuredKeys)) {
+        const previousLocal = currentProfilesById.get(profile.id);
+        // Defer any new, provider-switched, or newly authenticated profile
+        // whose secret is not hydrated in this window; preserve this window's
+        // prior readable copy if one existed.
+        if (!previousLocal || hasHydratedAiProfileSecret(previousLocal)) {
+          deferredProfileIds.add(profile.id);
+          if (previousLocal) visibleProfiles.push(previousLocal);
+          continue;
+        }
+      }
+      visibleProfiles.push(profile);
+    }
+    if (deferredProfileIds.size > 0) {
+      aiBaseline = {
+        aiProfiles: incoming.aiProfiles,
+        defaultAiProfileId: incoming.defaultAiProfileId,
+      };
+      const visibleDefaultId =
+        withSecrets.defaultAiProfileId &&
+        deferredProfileIds.has(withSecrets.defaultAiProfileId) &&
+        !visibleProfiles.some((p) => p.id === withSecrets.defaultAiProfileId)
+          ? visibleProfiles.some((p) => p.id === current.defaultAiProfileId)
+            ? current.defaultAiProfileId
+            : (visibleProfiles[0]?.id ?? null)
+          : withSecrets.defaultAiProfileId;
+      withSecrets = {
+        ...withSecrets,
+        aiProfiles: visibleProfiles,
+        defaultAiProfileId: visibleDefaultId,
+      };
+    }
+
+    const currentS3ById = new Map(current.s3Connections.map((conn) => [conn.id, conn]));
+    const deferredS3Ids = new Set<string>();
+    const visibleS3Connections: DesktopSettings["s3Connections"] = [];
+    for (const conn of withSecrets.s3Connections) {
+      const previousLocal = currentS3ById.get(conn.id);
+      const accessKeyChanged =
+        conn.source === "keys" &&
+        previousLocal?.source === "keys" &&
+        previousLocal.accessKeyId !== conn.accessKeyId;
+      if (conn.source === "keys" && (!conn.secretAccessKey || accessKeyChanged)) {
+        if (!previousLocal || previousLocal.source !== "keys" || previousLocal.secretAccessKey) {
+          deferredS3Ids.add(conn.id);
+          if (previousLocal) visibleS3Connections.push(previousLocal);
+          continue;
+        }
+      }
+      visibleS3Connections.push(conn);
+    }
+    if (deferredS3Ids.size > 0) {
+      s3Baseline = incoming.s3Connections;
+      withSecrets = {
+        ...withSecrets,
+        s3Connections: visibleS3Connections,
+      };
+    }
+  }
+
+  const merged =
+    persistedUiProfileBaseline !== null
+      ? { ...withSecrets, uiProfile: current.uiProfile }
+      : withSecrets;
+  const nextPersistedUiProfileBaseline =
+    persistedUiProfileBaseline !== null ? incoming.uiProfile : null;
+
+  return {
+    merged,
+    baselines: {
+      aiProfiles: aiBaseline,
+      s3Connections: s3Baseline,
+    },
+    nextPersistedUiProfileBaseline,
+  };
+}

@@ -53,15 +53,25 @@ export function splitDesktopSettingsSecrets(settings: DesktopSettings): {
     publicSettings[field] = "";
   }
   publicSettings.aiProfiles = settings.aiProfiles.map((profile) => {
+    const secretKeys = new Set<string>(
+      (profile.configuredSecretKeys ?? []).filter((key) =>
+        isSecretAssistantField(profile.provider, key),
+      ),
+    );
     const fieldValues: Record<string, string> = {};
     for (const [key, value] of Object.entries(profile.fieldValues)) {
       if (!isSecretAssistantField(profile.provider, key)) {
         fieldValues[key] = value;
       } else if (value) {
         secrets[aiProfileSecretAccount(profile.id, key)] = value;
+        secretKeys.add(key);
       }
     }
-    return { ...profile, fieldValues };
+    const sortedSecretKeys = [...secretKeys].sort();
+    const { configuredSecretKeys: _ignored, ...rest } = profile;
+    return sortedSecretKeys.length > 0
+      ? { ...rest, fieldValues, configuredSecretKeys: sortedSecretKeys }
+      : { ...rest, fieldValues };
   });
   publicSettings.s3Connections = settings.s3Connections.map((connection) => {
     const stripped = { ...connection };
@@ -86,12 +96,13 @@ export function mergeDesktopSettingsSecrets(
     if (value !== undefined) merged[field] = value;
   }
   merged.aiProfiles = settings.aiProfiles.map((profile) => {
+    const { configuredSecretKeys: _ignored, ...rest } = profile;
     const fieldValues = { ...profile.fieldValues };
     for (const key of secretFieldKeys(profile.provider)) {
       const value = secrets[aiProfileSecretAccount(profile.id, key)];
       if (value !== undefined) fieldValues[key] = value;
     }
-    return { ...profile, fieldValues };
+    return { ...rest, fieldValues };
   });
   merged.s3Connections = settings.s3Connections.map((connection) => {
     const restored = { ...connection };

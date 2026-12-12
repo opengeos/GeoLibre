@@ -294,8 +294,11 @@ export async function openRecentProjectFile(
 
   let text: string;
   try {
-    // A content URI or a dialog-authorized bare `.json` file is read via the
-    // fs plugin (which enforces Tauri's runtime fs scope), while `.geolibre` /
+    // Intentionally route Android content URIs and bare `.json` paths through
+    // the fs plugin rather than `read_project_file`: the backend guard rejects
+    // bare `.json` so arbitrary JSON secrets cannot be read off disk, while
+    // `readTextFile` is strictly bounded by Tauri's runtime fs scope (paths the
+    // user already granted via a native file dialog). `.geolibre` and
     // `.geolibre.json` files use `read_project_file` so recent projects remain
     // readable across restarts without persisting broad fs scopes.
     const lowerPath = path.toLowerCase();

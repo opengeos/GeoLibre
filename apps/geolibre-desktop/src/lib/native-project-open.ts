@@ -2,7 +2,7 @@ import i18next from "i18next";
 import { afterI18nInit } from "./after-i18n-init";
 import { isTauri } from "./is-tauri";
 import { notify } from "./notify";
-import { isPrimaryWorkspaceWindow } from "./project-window";
+import { getCurrentWindowLabel, isPrimaryWorkspaceWindow } from "./project-window";
 
 /**
  * Tells the user that a project file the operating system handed over (a
@@ -41,12 +41,8 @@ async function takeWindowLaunchIntent(): Promise<WindowLaunchIntent | null> {
 }
 
 async function detectPrimaryWindow(): Promise<boolean> {
-  try {
-    const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-    return getCurrentWebviewWindow().label === "main";
-  } catch {
-    return true;
-  }
+  if (!isTauri()) return true;
+  return (await getCurrentWindowLabel()) === "main";
 }
 
 /** Capture launch-time file paths and per-window launch intent before React chooses the startup workspace. */

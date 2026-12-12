@@ -320,18 +320,23 @@ export function BrowserTreeNode({
             ) : null}
           </button>
         )}
-        {node.kind === "recent-project" && node.projectPath && onOpenProjectInNewWindow ? (
-          <button
-            type="button"
-            className="me-1 shrink-0 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-accent-foreground focus:opacity-100 group-hover:opacity-100"
-            title={t("toolbar.item.openInNewWindow", { name: node.label })}
-            aria-label={t("toolbar.item.openInNewWindow", { name: node.label })}
-            tabIndex={node.id === activeRowId ? 0 : -1}
-            onClick={() => onOpenProjectInNewWindow(node.projectPath!)}
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-          </button>
-        ) : null}
+        {node.kind === "recent-project" && node.projectPath && onOpenProjectInNewWindow
+          ? (() => {
+              const projectPath = node.projectPath;
+              return (
+                <button
+                  type="button"
+                  className="me-1 shrink-0 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-accent-foreground focus:opacity-100 group-hover:opacity-100"
+                  title={t("toolbar.item.openInNewWindow", { name: node.label })}
+                  aria-label={t("toolbar.item.openInNewWindow", { name: node.label })}
+                  tabIndex={node.id === activeRowId ? 0 : -1}
+                  onClick={() => onOpenProjectInNewWindow(projectPath)}
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </button>
+              );
+            })()
+          : null}
         {node.renamable && !isRenaming ? (
           <button
             type="button"

@@ -150,8 +150,10 @@ export async function getCurrentWindowLabel(): Promise<string | null> {
  * remaining `workspace-*` window when `"main"` has been closed.
  */
 export async function isPrimaryWorkspaceWindow(): Promise<boolean> {
+  if (!isTauri()) return true;
   const label = await getCurrentWindowLabel();
-  if (label === null || label === "main") return true;
+  if (label === null) return false;
+  if (label === "main") return true;
   try {
     const { getAllWindows } = await import("@tauri-apps/api/window");
     const workspaceLabels = (await getAllWindows())
@@ -168,17 +170,41 @@ export async function isPrimaryWorkspaceWindow(): Promise<boolean> {
 }
 
 /**
+ * Create a per-window FIFO async queue so overlapping `register_window_project_path`
+ * calls (e.g. an earlier open canonicalizing while a Save As finishes) cannot
+ * commit out of order in Rust's `OpenProjectWindows` registry.
+ */
+export function createOrderedProjectPathRegistrar(
+  send: (path: string | null) => Promise<void>,
+): (path: string | null) => Promise<void> {
+  let queue: Promise<void> = Promise.resolve();
+  return (path: string | null) => {
+    const normalizedPath = path?.trim() || null;
+    const run = async () => {
+      try {
+        await send(normalizedPath);
+      } catch {
+        // Best-effort tracking; never interrupt project load/save.
+      }
+    };
+    queue = queue.then(run, run);
+    return queue;
+  };
+}
+
+const registerProjectPathInOrder = createOrderedProjectPathRegistrar(async (normalizedPath) => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("register_window_project_path", { path: normalizedPath });
+});
+
+/**
  * Tell the desktop shell which local project file this window holds so
  * reopening the same file from another window or the OS focuses this window.
+ * Calls are serialized per window in FIFO order while keeping native I/O async.
  */
-export async function registerCurrentWindowProjectPath(path: string | null): Promise<void> {
-  if (!isTauri()) return;
-  try {
-    const { invoke } = await import("@tauri-apps/api/core");
-    await invoke("register_window_project_path", { path: path?.trim() || null });
-  } catch {
-    // Best-effort tracking; never interrupt project load/save.
-  }
+export function registerCurrentWindowProjectPath(path: string | null): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return registerProjectPathInOrder(path);
 }
 
 /**
