@@ -48,11 +48,35 @@ describe("warehouse-client", () => {
     assert.equal(getWarehouseSessionToken("keep"), "t1");
     assert.equal(getWarehouseSessionToken("drop"), undefined);
 
-    approveWarehouseAutoRefresh("keep", "https://a.example.com/query");
-    assert.equal(isWarehouseAutoRefreshApproved("keep", "https://a.example.com/v2"), true);
-    assert.equal(isWarehouseAutoRefreshApproved("keep", "https://evil.example.com/query"), false);
+    const approvedMeta = {
+      config: {
+        dialect: "bigquery" as const,
+        table: "p.d.t",
+        geometryColumn: "geom",
+        endpointUrl: "https://a.example.com/query",
+      },
+      mode: "features" as const,
+      limit: 5000,
+    };
+    approveWarehouseAutoRefresh("keep", approvedMeta);
+    assert.equal(isWarehouseAutoRefreshApproved("keep", approvedMeta), true);
+    assert.equal(
+      isWarehouseAutoRefreshApproved("keep", {
+        ...approvedMeta,
+        config: { ...approvedMeta.config, endpointUrl: "https://evil.example.com/query" },
+      }),
+      false,
+    );
+    // Changing table/query settings under the same origin must also invalidate approval.
+    assert.equal(
+      isWarehouseAutoRefreshApproved("keep", {
+        ...approvedMeta,
+        config: { ...approvedMeta.config, table: "p.d.secrets" },
+      }),
+      false,
+    );
     pruneWarehouseAutoRefreshApprovals(new Set(["other"]));
-    assert.equal(isWarehouseAutoRefreshApproved("keep", "https://a.example.com/query"), false);
+    assert.equal(isWarehouseAutoRefreshApproved("keep", approvedMeta), false);
   });
 
   it("refuses sending bearer tokens over cleartext non-loopback HTTP", async () => {

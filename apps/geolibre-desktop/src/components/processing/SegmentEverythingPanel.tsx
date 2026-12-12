@@ -37,6 +37,7 @@ import { InteractiveViewportSamSection } from "./InteractiveViewportSamSection";
 
 interface SegmentEverythingPanelProps {
   mapControllerRef: React.RefObject<MapEngine | null>;
+  mapReadyGeneration?: number;
 }
 
 const IMAGE_FILTERS = [{ name: "Imagery", extensions: ["tif", "tiff"] }];
@@ -56,6 +57,7 @@ interface PanelPos {
  */
 export function SegmentEverythingPanel({
   mapControllerRef,
+  mapReadyGeneration,
 }: SegmentEverythingPanelProps): ReactElement | null {
   const { t } = useTranslation();
   const open = useAppStore((s) => s.ui.segmentEverythingOpen);
@@ -299,6 +301,7 @@ export function SegmentEverythingPanel({
             active={open && mode === "interactive"}
             ortAvailable={ortAvailable}
             mapControllerRef={mapControllerRef}
+            mapReadyGeneration={mapReadyGeneration}
             onError={setError}
             onResultMessage={setResultMessage}
           />

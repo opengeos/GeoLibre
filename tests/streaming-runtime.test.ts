@@ -66,7 +66,35 @@ describe("streaming-runtime", () => {
       assert.equal(valid.config.trailMaxPoints, 100);
       assert.equal(valid.config.temporalWindowMs, 60_000);
       assert.equal(valid.config.geofences?.length, 1);
-      assert.equal(streamingConfigSignature(valid.config), streamingConfigSignature(valid.config));
+      const identical = buildStreamingLayerConfig({
+        protocol: "websocket",
+        url: "wss://stream.example.com/live",
+        entityIdField: "vessel_id",
+        trailMaxPoints: "100",
+        maxEntities: "500",
+        temporalWindowSeconds: "60",
+        geofences: [fence],
+      });
+      const changed = buildStreamingLayerConfig({
+        protocol: "websocket",
+        url: "wss://stream.example.com/live",
+        entityIdField: "vessel_id",
+        trailMaxPoints: "101",
+        maxEntities: "500",
+        temporalWindowSeconds: "60",
+        geofences: [fence],
+      });
+      assert.ok(identical.ok && changed.ok);
+      if (identical.ok && changed.ok) {
+        assert.equal(
+          streamingConfigSignature(valid.config),
+          streamingConfigSignature(identical.config),
+        );
+        assert.notEqual(
+          streamingConfigSignature(valid.config),
+          streamingConfigSignature(changed.config),
+        );
+      }
     }
   });
 

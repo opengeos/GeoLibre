@@ -526,14 +526,6 @@ export function subscribeMqttOverWebSocket(
     if (closed) return;
     if (!(event.data instanceof ArrayBuffer)) return;
     const chunk = new Uint8Array(event.data);
-    if (pending.length + chunk.length > MAX_MQTT_PENDING_BYTES) {
-      closed = true;
-      stopPing();
-      pending = new Uint8Array(0);
-      onError(new Error("MQTT frame buffer exceeded maximum size."));
-      ws.close();
-      return;
-    }
     let combined: Uint8Array;
     if (pending.length > 0) {
       combined = new Uint8Array(pending.length + chunk.length);
@@ -548,6 +540,14 @@ export function subscribeMqttOverWebSocket(
       stopPing();
       pending = new Uint8Array(0);
       onError(new Error("Received malformed MQTT packet header."));
+      ws.close();
+      return;
+    }
+    if (remainder.length > MAX_MQTT_PENDING_BYTES) {
+      closed = true;
+      stopPing();
+      pending = new Uint8Array(0);
+      onError(new Error("MQTT incomplete frame buffer exceeded maximum size."));
       ws.close();
       return;
     }

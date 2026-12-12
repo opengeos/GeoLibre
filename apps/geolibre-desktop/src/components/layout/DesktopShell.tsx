@@ -759,7 +759,10 @@ export function DesktopShell({
                       </MountWhenOpened>
                       <MountWhenOpened isOpen={(ui) => ui.segmentEverythingOpen}>
                         <Suspense fallback={null}>
-                          <SegmentEverythingPanel mapControllerRef={mapControllerRef} />
+                          <SegmentEverythingPanel
+                            mapControllerRef={mapControllerRef}
+                            mapReadyGeneration={mapReadyGeneration}
+                          />
                         </Suspense>
                       </MountWhenOpened>
                     </>

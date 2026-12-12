@@ -126,9 +126,11 @@ export function WarehouseSource() {
       throw new Error(t("addData.warehouse.errorInsecureTokenEndpoint"));
     }
     const rowLimit = clampWarehouseRowLimit(limit);
-    const liveBBox = viewportBoundsToWarehouseBBox(
-      source.shell.mapControllerRef.current?.getViewBounds(),
-    );
+    const viewBounds = source.shell.mapControllerRef.current?.getViewBounds() ?? null;
+    if (!viewBounds) {
+      throw new Error(t("addData.warehouse.errorNoMapBounds"));
+    }
+    const liveBBox = viewportBoundsToWarehouseBBox(viewBounds);
     submitAbortRef.current?.abort();
     const controller = new AbortController();
     submitAbortRef.current = controller;
@@ -167,10 +169,6 @@ export function WarehouseSource() {
     if (bearerToken.trim()) {
       setWarehouseSessionToken(layerId, bearerToken, connectionConfig.endpointUrl);
     }
-    if (autoViewportRefresh) {
-      approveWarehouseAutoRefresh(layerId, connectionConfig.endpointUrl);
-    }
-
     const pushdownMeta: WarehouseLayerMetadata = {
       config: connectionConfig,
       mode,
@@ -183,6 +181,9 @@ export function WarehouseSource() {
       lastRowCount: result.rowCount,
       truncated: result.truncated,
     };
+    if (autoViewportRefresh) {
+      approveWarehouseAutoRefresh(layerId, pushdownMeta);
+    }
 
     const layer: GeoLibreLayer = {
       id: layerId,

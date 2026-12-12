@@ -129,40 +129,75 @@ export function clearAllWarehouseSessionTokens(): void {
   sessionTokens.clear();
 }
 
-const approvedRefreshOrigins = new Map<string, string>();
+const approvedRefreshFingerprints = new Map<string, string>();
+
+/**
+ * Compute a stable fingerprint of the warehouse connection and query settings
+ * that a user explicitly approved for automatic viewport refresh.
+ */
+export function warehouseAutoRefreshFingerprint(
+  meta: Pick<
+    WarehouseLayerMetadata,
+    "config" | "mode" | "metricColumn" | "aggregation" | "limit"
+  >,
+): string {
+  return JSON.stringify({
+    dialect: meta.config.dialect,
+    endpointOrigin: normalizeEndpointOrigin(meta.config.endpointUrl),
+    endpointUrl: meta.config.endpointUrl?.trim() ?? "",
+    database: meta.config.database ?? "",
+    schema: meta.config.schema ?? "",
+    table: meta.config.table,
+    geometryColumn: meta.config.geometryColumn,
+    warehouse: meta.config.warehouse ?? "",
+    mode: meta.mode,
+    metricColumn: meta.metricColumn ?? "",
+    aggregation: meta.aggregation ?? "",
+    limit: meta.limit,
+  });
+}
 
 /**
  * Mark a warehouse layer as user-approved in this session for automatic
- * viewport refresh, bound to the approved endpoint origin so modifying
- * `endpointUrl` (e.g. via collaboration or opening another project) cannot
- * trigger unsolicited POSTs to another host.
+ * viewport refresh, bound to the exact approved query/endpoint fingerprint so
+ * modifying `endpointUrl`, `table`, `geometryColumn`, or `mode` (e.g. via an
+ * untrusted project file) cannot trigger unsolicited SQL POSTs.
  */
-export function approveWarehouseAutoRefresh(layerId: string, endpointUrl?: string): void {
-  approvedRefreshOrigins.set(layerId, normalizeEndpointOrigin(endpointUrl));
+export function approveWarehouseAutoRefresh(
+  layerId: string,
+  meta: Pick<
+    WarehouseLayerMetadata,
+    "config" | "mode" | "metricColumn" | "aggregation" | "limit"
+  >,
+): void {
+  approvedRefreshFingerprints.set(layerId, warehouseAutoRefreshFingerprint(meta));
 }
 
-/** True if `layerId` was explicitly approved in this session for `endpointUrl`. */
-export function isWarehouseAutoRefreshApproved(layerId: string, endpointUrl?: string): boolean {
-  const approvedOrigin = approvedRefreshOrigins.get(layerId);
-  if (approvedOrigin === undefined) return false;
-  if (approvedOrigin && endpointUrl !== undefined) {
-    return normalizeEndpointOrigin(endpointUrl) === approvedOrigin;
-  }
-  return true;
+/** True if `layerId` was explicitly approved in this session for the exact `meta` query settings. */
+export function isWarehouseAutoRefreshApproved(
+  layerId: string,
+  meta: Pick<
+    WarehouseLayerMetadata,
+    "config" | "mode" | "metricColumn" | "aggregation" | "limit"
+  >,
+): boolean {
+  const approved = approvedRefreshFingerprints.get(layerId);
+  if (approved === undefined) return false;
+  return approved === warehouseAutoRefreshFingerprint(meta);
 }
 
 /** Remove auto-refresh approvals for any layer ids no longer present in `activeLayerIds`. */
 export function pruneWarehouseAutoRefreshApprovals(activeLayerIds: ReadonlySet<string>): void {
-  for (const layerId of [...approvedRefreshOrigins.keys()]) {
+  for (const layerId of [...approvedRefreshFingerprints.keys()]) {
     if (!activeLayerIds.has(layerId)) {
-      approvedRefreshOrigins.delete(layerId);
+      approvedRefreshFingerprints.delete(layerId);
     }
   }
 }
 
 /** Clear session auto-refresh approvals (e.g. on project switch or test cleanup). */
 export function clearWarehouseAutoRefreshApprovals(): void {
-  approvedRefreshOrigins.clear();
+  approvedRefreshFingerprints.clear();
 }
 
 /** True when `url` is safe for sending bearer tokens (`https:` or loopback `http:`). */

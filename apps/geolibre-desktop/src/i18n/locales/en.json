@@ -1726,12 +1726,11 @@
       "autoViewportRefresh": "Re-query automatically when the map viewport changes",
       "sqlPreview": "Compiled {{dialect}} SQL preview",
       "sqlPreviewPlaceholder": "Enter a table and geometry column to preview the compiled spatial pushdown SQL.",
-      "submit": "Query and add layer",
-      "submitting": "Running warehouse query…",
       "errorTable": "Enter a warehouse table or view name.",
       "errorGeometryColumn": "Enter the geometry or longitude column name.",
       "errorEndpoint": "Enter a valid https:// SQL gateway endpoint URL (or http://localhost / http://127.0.0.1 for local development).",
       "errorInsecureTokenEndpoint": "Bearer tokens require an https:// endpoint URL (or localhost/127.0.0.1 for local development).",
+      "errorNoMapBounds": "Wait for the map viewport to finish loading before running a spatial pushdown query.",
       "errorTimeout": "Warehouse query timed out or was cancelled.",
       "refreshFailed": "Warehouse refresh failed for {{name}}"
     },
@@ -1764,8 +1763,6 @@
       "addFence": "Add geofence",
       "defaultFenceName": "Zone {{index}}",
       "invalidGeofence": "Enter a valid longitude, latitude, and positive radius in meters for the geofence.",
-      "submit": "Connect stream",
-      "submitting": "Connecting…",
       "error": {
         "emptyUrl": "Enter a streaming endpoint URL.",
         "invalidUrl": "Enter a valid endpoint URL.",
@@ -10313,6 +10310,7 @@
       "layerName": "SAM mask",
       "noMap": "No active map view is ready to capture.",
       "noBounds": "Could not read the current map bounds.",
+      "requiresWebMercator": "Interactive viewport segmentation requires a flat Web Mercator (EPSG:3857) map view.",
       "requiresTopDown": "Reset map rotation and tilt (north-up, top-down) before capturing the viewport for SAM.",
       "outsideViewport": "Click inside the captured map area or re-capture the current view."
     }

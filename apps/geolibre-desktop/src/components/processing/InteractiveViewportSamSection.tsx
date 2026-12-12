@@ -1,5 +1,5 @@
-import { shouldZoomToNewLayers, useAppStore } from "@geolibre/core";
-import type { MapEngine, MapExtent } from "@geolibre/map";
+import { normalizeMapCrs, shouldZoomToNewLayers, useAppStore } from "@geolibre/core";
+import { rendererCapabilities, type MapEngine, type MapExtent } from "@geolibre/map";
 import { Button } from "@geolibre/ui";
 import { Camera, Loader2, MousePointerClick, Plus, SquareDashed, Trash2 } from "lucide-react";
 import type { FeatureCollection, Polygon } from "geojson";
@@ -28,8 +28,18 @@ interface InteractiveViewportSamSectionProps {
   active: boolean;
   ortAvailable: boolean;
   mapControllerRef: React.RefObject<MapEngine | null>;
+  mapReadyGeneration?: number;
   onError: (message: string | null) => void;
   onResultMessage: (message: string | null) => void;
+}
+
+function isWebMercatorFlatMap(): boolean {
+  const state = useAppStore.getState();
+  if (!rendererCapabilities(state.primaryRenderer).flatProjection) return false;
+  if (state.preferences.map.projection === "globe") return false;
+  if (normalizeMapCrs(state.preferences.map.mapCrs)) return false;
+  if (state.preferences.map.arcgisWkid) return false;
+  return true;
 }
 
 /**
@@ -42,6 +52,7 @@ export function InteractiveViewportSamSection({
   active,
   ortAvailable,
   mapControllerRef,
+  mapReadyGeneration,
   onError,
   onResultMessage,
 }: InteractiveViewportSamSectionProps): ReactElement {
@@ -115,7 +126,7 @@ export function InteractiveViewportSamSection({
       for (const dispose of disposers) dispose();
     };
     return clearPreviewOverlay;
-  }, [active, preview, basemapStyleUrl, mapControllerRef, clearPreviewOverlay]);
+  }, [active, preview, basemapStyleUrl, mapReadyGeneration, mapControllerRef, clearPreviewOverlay]);
 
   const decodePrompts = useCallback(
     async (
@@ -123,6 +134,7 @@ export function InteractiveViewportSamSection({
       points: readonly InteractiveSamPromptPoint[],
       box: SamBoxPrompt | null,
     ) => {
+      if (capturingRef.current) return;
       const engine = engineRef.current;
       if (!engine || !engine.hasEncodedViewport()) return;
       const pixelPoints = points
@@ -166,6 +178,10 @@ export function InteractiveViewportSamSection({
       onError(t("segmentEverything.interactive.noMap"));
       return;
     }
+    if (!isWebMercatorFlatMap()) {
+      onError(t("segmentEverything.interactive.requiresWebMercator"));
+      return;
+    }
     const initialView = mapEngine.readView();
     if (Math.abs(initialView.bearing) > 0.5 || Math.abs(initialView.pitch) > 0.5) {
       onError(t("segmentEverything.interactive.requiresTopDown"));
@@ -179,6 +195,7 @@ export function InteractiveViewportSamSection({
     onError(null);
     onResultMessage(null);
     setBusy(true);
+    setCapturedPatch(null);
     promptPointsRef.current = [];
     setPromptPoints([]);
     setPromptBox(null);
@@ -214,6 +231,10 @@ export function InteractiveViewportSamSection({
       const liveEngine = mapControllerRef.current;
       if (!liveEngine) {
         onError(t("segmentEverything.interactive.noMap"));
+        return;
+      }
+      if (!isWebMercatorFlatMap()) {
+        onError(t("segmentEverything.interactive.requiresWebMercator"));
         return;
       }
       const view = liveEngine.readView();
@@ -261,6 +282,7 @@ export function InteractiveViewportSamSection({
     if (!mapEngine) return;
 
     return mapEngine.onMapClick((lngLat) => {
+      if (capturingRef.current) return;
       const px = lngLatToPatchPixel(
         lngLat,
         capturedPatch.bounds,
@@ -281,7 +303,17 @@ export function InteractiveViewportSamSection({
       setPromptPoints(next);
       void decodePrompts(capturedPatch, next, promptBox);
     });
-  }, [active, capturedPatch, promptTool, promptBox, mapControllerRef, decodePrompts, onError, t]);
+  }, [
+    active,
+    capturedPatch,
+    promptTool,
+    promptBox,
+    mapReadyGeneration,
+    mapControllerRef,
+    decodePrompts,
+    onError,
+    t,
+  ]);
 
   const handleSelectPointTool = useCallback(
     (nextTool: "fg" | "bg") => {
@@ -293,13 +325,14 @@ export function InteractiveViewportSamSection({
 
   const handleDrawBoxPrompt = useCallback(() => {
     const mapEngine = mapControllerRef.current;
-    if (!mapEngine || !capturedPatch) return;
+    if (!mapEngine || !capturedPatch || capturingRef.current) return;
     cancelDrawExtent();
     setPromptTool("box");
     drawExtentDisposeRef.current = mapEngine.drawExtent({
       onChange: () => {},
       onDone: (extent: MapExtent) => {
         drawExtentDisposeRef.current = null;
+        if (capturingRef.current) return;
         const box = extentToPatchBox(
           extent,
           capturedPatch.bounds,

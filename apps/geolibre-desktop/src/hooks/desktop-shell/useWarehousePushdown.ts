@@ -105,7 +105,7 @@ export function useWarehousePushdown(
         if (!meta.config.endpointUrl || !isValidWarehouseEndpointUrl(meta.config.endpointUrl)) {
           continue;
         }
-        if (!isWarehouseAutoRefreshApproved(layer.id, meta.config.endpointUrl)) continue;
+        if (!isWarehouseAutoRefreshApproved(layer.id, meta)) continue;
 
         inflightRef.current.get(layer.id)?.abort();
         const controller = new AbortController();
