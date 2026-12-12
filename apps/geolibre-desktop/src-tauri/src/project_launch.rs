@@ -358,13 +358,14 @@ fn find_and_focus_open_project(app: &tauri::AppHandle, path: &str) -> Option<Str
     let open_windows = app.state::<OpenProjectWindows>();
     let intents = app.state::<WindowLaunchIntents>();
     for label in open_windows.find_labels_for_path(path) {
+        // Check `intents` before `get_webview_window` so a window handing off
+        // from startup intent to live webview is never pruned as stale.
+        let has_intent = intents.contains(&label);
         if let Some(window) = app.get_webview_window(&label) {
             focus_window(&window);
             return Some(label);
         }
-        // Keep in-flight launches whose webview window is still building so a
-        // concurrent open request does not prune the entry and spawn a duplicate.
-        if intents.contains(&label) {
+        if has_intent {
             return Some(label);
         }
         // Prune stale entry if a window was destroyed before cleanup ran.
@@ -401,7 +402,9 @@ fn spawn_workspace_window(
     if let Some(path) = intent.path.as_deref() {
         let open_windows = app.state::<OpenProjectWindows>();
         if let Err(existing_label) = open_windows.try_reserve_path(&label, path, |owner| {
-            app.get_webview_window(owner).is_some() || intents.contains(owner)
+            // Check `intents` before `get_webview_window` to preserve liveness
+            // across the intent-to-webview handoff.
+            intents.contains(owner) || app.get_webview_window(owner).is_some()
         }) {
             intents.take(&label);
             if let Some(existing_window) = app.get_webview_window(&existing_label) {
@@ -527,9 +530,13 @@ pub(crate) fn cleanup_window_state(app: &tauri::AppHandle, label: &str) {
 #[tauri::command]
 pub(crate) async fn open_project_window(
     app: tauri::AppHandle,
+    webview: tauri::WebviewWindow,
     path: Option<String>,
     mode: Option<String>,
 ) -> Result<OpenProjectWindowResult, String> {
+    if !is_workspace_window_label(webview.label()) {
+        return Err("Only GeoLibre workspace windows can open project windows.".to_string());
+    }
     if let Some(raw_path) = path {
         let trimmed = raw_path.trim().to_string();
         if !is_allowed_window_project_target(&app, &trimmed) {
@@ -577,6 +584,9 @@ pub(crate) fn take_window_launch_intent(
     intents: tauri::State<'_, WindowLaunchIntents>,
     open_windows: tauri::State<'_, OpenProjectWindows>,
 ) -> Option<WindowLaunchIntent> {
+    if !is_workspace_window_label(webview.label()) {
+        return None;
+    }
     if let Some(intent) = intents.take(webview.label()) {
         return Some(intent);
     }
@@ -593,14 +603,18 @@ pub(crate) fn take_window_launch_intent(
 
 /// Record (or clear) the project path or URL currently open in the calling window.
 #[tauri::command]
-pub(crate) fn register_window_project_path(
+pub(crate) async fn register_window_project_path(
     app: tauri::AppHandle,
     webview: tauri::WebviewWindow,
     path: Option<String>,
     state: tauri::State<'_, OpenProjectWindows>,
-) {
+) -> Result<(), String> {
+    if !is_workspace_window_label(webview.label()) {
+        return Ok(());
+    }
     let valid_path = path.filter(|value| is_allowed_window_project_target(&app, value));
     state.set_path(webview.label(), valid_path.as_deref());
+    Ok(())
 }
 
 /// Drain project paths that arrived through argv or an OS file-open event.

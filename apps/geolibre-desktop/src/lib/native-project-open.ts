@@ -21,7 +21,7 @@ function notifyProjectPathsUnreadable(error: unknown): void {
 const OPEN_PROJECT_FILES_EVENT = "open-project-files";
 
 export interface WindowLaunchIntent {
-  mode: "new" | "file" | string;
+  mode: "new" | "file";
   path?: string | null;
 }
 

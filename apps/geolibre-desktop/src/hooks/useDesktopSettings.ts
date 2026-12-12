@@ -31,6 +31,7 @@ import {
 } from "../lib/theme-schemes";
 import type { UpdateNotificationLevel } from "../lib/updates";
 import { foldLegacyProfileModelField, migrateLegacyAiEnv } from "../lib/assistant/profiles";
+import { PROVIDER_FIELDS, type ProviderField } from "../lib/assistant/provider-fields";
 import {
   normalizeS3Connections,
   normalizeS3DefaultLocation,
@@ -869,10 +870,13 @@ function publicAiProfileSignature(profile: DesktopSettings["aiProfiles"][number]
 }
 
 function hasHydratedAiProfileSecret(profile: DesktopSettings["aiProfiles"][number]): boolean {
-  if (profile.provider === "ollama") return true;
-  return Object.entries(profile.fieldValues).some(
-    ([key, value]) => isSecretAssistantField(profile.provider, key) && value.trim().length > 0,
-  );
+  const fields: readonly ProviderField[] = PROVIDER_FIELDS[profile.provider] ?? [];
+  const requiredSecretFields = fields.filter((field) => field.secret && field.required);
+  if (requiredSecretFields.length === 0) return true;
+  return requiredSecretFields.every((field) => {
+    const keys = [field.envKey, ...(field.aliases ?? [])];
+    return keys.some((key) => Boolean(profile.fieldValues[key]?.trim()));
+  });
 }
 
 function publicS3ConnectionSignature(conn: DesktopSettings["s3Connections"][number]): string {
@@ -1024,8 +1028,12 @@ export function useDesktopSettingsPersistence() {
           const deferredS3Ids = new Set<string>();
           const visibleS3Connections: DesktopSettings["s3Connections"] = [];
           for (const conn of withSecrets.s3Connections) {
-            if (conn.source === "keys" && !conn.secretAccessKey) {
-              const previousLocal = currentS3ById.get(conn.id);
+            const previousLocal = currentS3ById.get(conn.id);
+            const accessKeyChanged =
+              conn.source === "keys" &&
+              previousLocal?.source === "keys" &&
+              previousLocal.accessKeyId !== conn.accessKeyId;
+            if (conn.source === "keys" && (!conn.secretAccessKey || accessKeyChanged)) {
               if (
                 !previousLocal ||
                 previousLocal.source !== "keys" ||
