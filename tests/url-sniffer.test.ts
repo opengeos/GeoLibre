@@ -141,6 +141,12 @@ describe("url-sniffer", () => {
       [`${base}/Roads/FeatureServer/0?token=abc`, `${base}/Roads/FeatureServer/0`],
       [`${base}/Parcels/MapServer/export?bbox=0,0,1,1&token=abc`, `${base}/Parcels/MapServer`],
       [`${base}/Parcels/MapServer#legend`, `${base}/Parcels/MapServer`],
+      // A folder or service named like a service type is kept.
+      [`${base}/MapServer/MapServer/export?bbox=0,0,1,1`, `${base}/MapServer/MapServer`],
+      [
+        `${base}/FeatureServer/Roads/FeatureServer/0/query?where=1%3D1`,
+        `${base}/FeatureServer/Roads/FeatureServer/0`,
+      ],
     ]) {
       assert.equal(sniffDataUrl(url)?.normalizedUrl, root, url);
     }
@@ -151,6 +157,8 @@ describe("url-sniffer", () => {
       `${base}/Roads/FeatureServer/0`,
       `${base}/Roads/FeatureServer/0/`,
       `${base}/Parcels/MapServer`,
+      `${base}/MapServer/MapServer`,
+      `${base}/Utilities/FeatureServer/FeatureServer/0`,
     ]) {
       assert.equal(sniffDataUrl(url)?.normalizedUrl, url, url);
     }

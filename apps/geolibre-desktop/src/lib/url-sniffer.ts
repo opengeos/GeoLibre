@@ -115,7 +115,10 @@ const ARCGIS_SERVICE_TYPE = /^(MapServer|FeatureServer|ImageServer|VectorTileSer
  */
 function arcgisServiceRootUrl(parsed: URL): string | null {
   const segments = parsed.pathname.split("/");
-  const service = segments.findIndex((segment) => ARCGIS_SERVICE_TYPE.test(segment));
+  // The last service-type segment: a folder or service can be named like a
+  // type (`…/services/MapServer/MapServer`), but the operations under a
+  // service never are.
+  const service = segments.map((segment) => ARCGIS_SERVICE_TYPE.test(segment)).lastIndexOf(true);
   if (service === -1) return null;
   const root = /^\d+$/.test(segments[service + 1] ?? "") ? service + 1 : service;
   const pastRoot = segments.slice(root + 1).some(Boolean);
