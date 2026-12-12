@@ -3,6 +3,7 @@ import {
   explainS3ReadError,
   getActiveMapCrsInfo,
   isMapClickClaimed,
+  MAP_CRS_CHANGE_EVENT,
   resolveReadableUrl,
   shouldZoomToNewLayers,
   styleValue,
@@ -646,7 +647,14 @@ export async function setRasterRenderEngine(
 ): Promise<void> {
   const control = await ensureRasterControl(app);
   if (!control) throw new Error("The raster control could not be initialized.");
-  if (control.getEngine() !== engine) control.setEngine(engine);
+  if (control.getEngine() !== engine) {
+    control.setEngine(engine);
+    if (control.getEngine() !== engine) {
+      throw new Error(
+        `Raster render engine "${engine}" is not supported while a custom map CRS is active.`,
+      );
+    }
+  }
 }
 
 /**
@@ -1414,6 +1422,22 @@ function guardCustomProjectionEngineSwitch(control: RasterControl): void {
       "[GeoLibre] RasterControl._layerManager is unavailable; custom-CRS engine guard could not attach.",
     );
   }
+  // If the user switches from Web Mercator to a custom CRS while the GPU engine
+  // is active, drop back to `cog-tiler-wasm` so deck.gl does not throw.
+  if (typeof window !== "undefined") {
+    const crsGuardTarget = control as unknown as { _geolibreCustomCrsListenerAttached?: boolean };
+    if (!crsGuardTarget._geolibreCustomCrsListenerAttached) {
+      crsGuardTarget._geolibreCustomCrsListenerAttached = true;
+      window.addEventListener(MAP_CRS_CHANGE_EVENT, () => {
+        if (
+          control.getEngine() === "maplibre-gl-raster" &&
+          isCustomMapLibreProjection(control.getMap())
+        ) {
+          control.setEngine("cog-tiler-wasm");
+        }
+      });
+    }
+  }
 }
 
 /**
@@ -1547,10 +1571,22 @@ function createRasterControl(
   // would add header requests to every remote add, with no timeout, and the
   // Tauri build reads remote headers through its own commands.
   control.on("rasteradd", (event) => {
-    if (!event.layerId || !overviewlessRasterHandler) return;
+    if (!event.layerId) return;
+    const addedInfo = control.getRaster(event.layerId);
+    if (
+      addedInfo &&
+      getActiveMapCrsInfo(control.getMap()) &&
+      (Boolean(addedInfo.memberUrls) ||
+        (addedInfo.source.kind === "file" && /\.json$/i.test(addedInfo.source.fileName)))
+    ) {
+      console.warn(
+        `[GeoLibre] Multi-COG mosaic "${addedInfo.name}" requires the default Web Mercator projection and cannot be reprojected onto a custom map CRS.`,
+      );
+    }
+    if (!overviewlessRasterHandler) return;
     if (control.getEngine() !== "cog-tiler-wasm") return;
     const layerId = event.layerId;
-    const info = control.getRaster(layerId);
+    const info = addedInfo;
     if (!info || info.memberUrls || info.source.kind !== "file") return;
     // A mosaic's file is a tile list, not a GeoTIFF with overviews to check.
     if (/\.json$/i.test(info.source.fileName)) return;

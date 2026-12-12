@@ -27,7 +27,7 @@ import {
   pointRadiusMaxPixels,
   type StyledDeckLayerLike,
 } from "./deck-style-utils";
-import { ensureMercatorProjection } from "./map-projection-utils";
+import { ensureMercatorProjection, isCustomMapLibreProjection } from "./map-projection-utils";
 
 type DuckDBControlConstructor = (typeof import("maplibre-gl-duckdb"))["DuckDBControl"];
 
@@ -480,8 +480,15 @@ async function openStandaloneDuckDBControl(app: GeoLibreAppAPI): Promise<boolean
     !(await import("./arcgis-deck/control-adapter")).installArcgisDeckControls(app)
   )
     return false;
+  const liveMap = app.getMap?.() ?? app.getMapboxMap?.();
+  if (isCustomMapLibreProjection(liveMap)) {
+    console.warn(
+      "[GeoLibre] DuckDB overlay requires the default Web Mercator or Globe projection; switch Map CRS back to default to open it.",
+    );
+    return false;
+  }
   // The control's deck overlay only aligns under Mercator on both 2D engines.
-  ensureMercatorProjection(app.getMap?.() ?? app.getMapboxMap?.());
+  ensureMercatorProjection(liveMap);
 
   const { DuckDBControl: DuckDBControlClass } = await getDuckDBConstructors();
 

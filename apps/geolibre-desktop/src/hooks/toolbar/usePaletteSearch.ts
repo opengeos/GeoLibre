@@ -102,7 +102,6 @@ export function usePaletteSearch(mapControllerRef: RefObject<MapEngine | null>):
               displayName: projected.displayName,
               score: null,
             });
-            notify.info(t("commandPalette.placeClosestMatch", { name: projected.displayName }));
             return;
           }
           const config = resolveGeocoderConfig(useAppStore.getState().preferences.geocoding);

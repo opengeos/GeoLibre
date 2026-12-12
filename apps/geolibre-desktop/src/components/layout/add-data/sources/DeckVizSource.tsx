@@ -7,7 +7,10 @@ import {
   getDeckVizLayerDef,
   listDeckVizLayerDefs,
 } from "@geolibre/plugins/deckgl-viz/registry";
-import { ensureMercatorProjection } from "@geolibre/plugins/map-projection-utils";
+import {
+  ensureMercatorProjection,
+  isCustomMapLibreProjection,
+} from "@geolibre/plugins/map-projection-utils";
 import {
   type DeckVizCategory,
   type DeckVizFieldMapping,
@@ -98,13 +101,26 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
   const [deckVizModelLng, setDeckVizModelLng] = useState(String(startLng));
   const [deckVizModelLat, setDeckVizModelLat] = useState(String(startLat));
 
+  const customMapCrsActive = isCustomMapLibreProjection(
+    source.shell.mapControllerRef.current?.getMap(),
+  );
+
   // The deck.gl overlay only aligns in a Mercator viewport, so switch away from
   // globe as soon as the Deck.gl Layer dialog opens. `getMap` is MapLibre-only;
-  // the Mapbox engine exposes its map through `getMapboxMap` instead.
+  // the Mapbox engine exposes its map through `getMapboxMap` instead. When a
+  // custom MapLibre CRS (e.g. EPSG:2056) is active, preserve it and explain why
+  // Deck.gl layers require switching back to default Mercator.
   useEffect(() => {
     const engine = source.shell.mapControllerRef.current;
+    const mapLibreMap = engine?.getMap();
+    if (isCustomMapLibreProjection(mapLibreMap)) {
+      source.setError(
+        "Deck.gl layers require the default Web Mercator or Globe projection. Switch Map CRS back to default to add a Deck.gl layer.",
+      );
+      return;
+    }
     ensureMercatorProjection(
-      engine?.getMap() ??
+      mapLibreMap ??
         // eslint-disable-next-line local/no-renderer-kind-checks -- reaches the Mapbox engine's own map handle
         (engine?.kind === "mapbox" ? (engine as MapboxEngine).getMapboxMap() : null),
     );
@@ -448,6 +464,11 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
   };
 
   const handleSubmit = source.runSubmit(() => {
+    if (isCustomMapLibreProjection(source.shell.mapControllerRef.current?.getMap())) {
+      throw new Error(
+        "Deck.gl layers require the default Web Mercator or Globe projection. Switch Map CRS back to default to add a Deck.gl layer.",
+      );
+    }
     const isScenegraph = deckVizKind === "scenegraph";
     const scenegraph = isScenegraph ? buildScenegraphConfig() : undefined;
     if (isScenegraph && !scenegraph?.modelUrl) {
@@ -499,6 +520,7 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
   });
 
   const submitDisabled =
+    customMapCrsActive ||
     source.isSubmitting ||
     isLoadingDeckViz ||
     isLoadingModel ||

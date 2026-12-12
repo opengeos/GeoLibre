@@ -140,14 +140,22 @@ describe("COG tile reprojection for custom MapLibre CRS (#3988)", () => {
       },
     };
     const module = {
-      rgbaToPng: (rgba: Uint8ClampedArray | Uint8Array) => {
+      rgbaToPng: async (rgba: Uint8ClampedArray | Uint8Array) => {
         encodedBytes = rgba;
-        return new Uint8Array([137, 80, 78, 71]);
+        let hasOpaque = false;
+        for (let i = 3; i < rgba.length; i += 4) {
+          if (rgba[i] > 0) {
+            hasOpaque = true;
+            break;
+          }
+        }
+        return new Uint8Array([137, 80, 78, 71, hasOpaque ? 1 : 0]);
       },
     };
 
     const reprojected = await reprojectCogTileForCrs(source, module, crs, 0, 0, 0, {});
     assert.ok(reprojected);
+    assert.deepEqual([...reprojected], [137, 80, 78, 71, 1]);
     assert.ok(rgbaCalls > 0);
     assert.ok(encodedBytes !== null);
     assert.equal((encodedBytes as Uint8ClampedArray).length, 256 * 256 * 4);
@@ -163,10 +171,11 @@ describe("COG tile reprojection for custom MapLibre CRS (#3988)", () => {
     assert.deepEqual([...passthrough], [1, 2, 3]);
     assert.equal(pngCalls, 1);
 
-    // Once active CRS is set, patched renderTilePNG reprojects instead of passthrough.
+    // Once active CRS is set, patched renderTilePNG reprojects instead of passthrough
+    // and produces a non-transparent tile (distinct from the transparent fallback `[..., 0]`).
     active = crs;
     const customPng = await patched.renderTilePNG(0, 0, 0, {});
-    assert.deepEqual([...customPng], [137, 80, 78, 71]);
+    assert.deepEqual([...customPng], [137, 80, 78, 71, 1]);
     assert.equal(pngCalls, 1);
   });
 
