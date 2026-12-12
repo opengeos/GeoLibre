@@ -35,10 +35,14 @@ interface InteractiveViewportSamSectionProps {
 
 function isWebMercatorFlatMap(): boolean {
   const state = useAppStore.getState();
-  if (!rendererCapabilities(state.primaryRenderer).flatProjection) return false;
+  const caps = rendererCapabilities(state.primaryRenderer);
+  if (!caps.flatProjection) return false;
   if (state.preferences.map.projection === "globe") return false;
-  if (normalizeMapCrs(state.preferences.map.mapCrs)) return false;
-  if (state.preferences.map.arcgisWkid) return false;
+  // `mapCrs` applies to the native MapLibre flat renderer; `arcgisWkid` applies
+  // to the flat non-style-spec (ArcGIS) renderer. Ignore dormant CRS preferences
+  // left over after switching renderers.
+  if (caps.nativeMapInstance && normalizeMapCrs(state.preferences.map.mapCrs)) return false;
+  if (!caps.styleSpec && state.preferences.map.arcgisWkid) return false;
   return true;
 }
 

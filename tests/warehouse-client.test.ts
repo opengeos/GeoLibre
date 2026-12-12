@@ -67,11 +67,32 @@ describe("warehouse-client", () => {
       }),
       false,
     );
-    // Changing table/query settings under the same origin must also invalidate approval.
+    // Changing table/query settings or SQL-affecting options under the same origin must invalidate approval.
     assert.equal(
       isWarehouseAutoRefreshApproved("keep", {
         ...approvedMeta,
         config: { ...approvedMeta.config, table: "p.d.secrets" },
+      }),
+      false,
+    );
+    assert.equal(
+      isWarehouseAutoRefreshApproved("keep", {
+        ...approvedMeta,
+        config: { ...approvedMeta.config, h3RoutinePrefix: "other_project.routines" },
+      }),
+      false,
+    );
+    assert.equal(
+      isWarehouseAutoRefreshApproved("keep", {
+        ...approvedMeta,
+        config: { ...approvedMeta.config, latitudeColumn: "lat" },
+      }),
+      false,
+    );
+    assert.equal(
+      isWarehouseAutoRefreshApproved("keep", {
+        ...approvedMeta,
+        config: { ...approvedMeta.config, srid: 3857 },
       }),
       false,
     );
