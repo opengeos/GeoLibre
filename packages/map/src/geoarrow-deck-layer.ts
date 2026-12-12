@@ -105,6 +105,7 @@ export interface GeoArrowBinaryPolygons {
     };
     readonly getFillColor: DeckBinaryAttribute<Uint8Array>;
     readonly getLineColor: DeckBinaryAttribute<Uint8Array>;
+    readonly getLineWidth: DeckBinaryAttribute<Float32Array>;
     readonly getFilterValue?: DeckBinaryAttribute<Uint8Array>;
   };
 }
@@ -306,11 +307,17 @@ function bboxOverlapsExtent(
 
   const w = normalizeLon(west);
   const e = normalizeLon(east);
-  if (w > e) {
-    // Viewport wraps across the antimeridian: [w, 180] U [-180, e]
-    return maxX >= w || minX <= e;
-  }
-  return maxX >= w && minX <= e;
+  const overlapsLon = (lo: number, hi: number): boolean => {
+    if (w > e) {
+      // Viewport wraps across the antimeridian: [w, 180] U [-180, e]
+      return hi >= w || lo <= e;
+    }
+    return hi >= w && lo <= e;
+  };
+  if (overlapsLon(minX, maxX)) return true;
+  if (minX === 180 && maxX === 180 && overlapsLon(-180, -180)) return true;
+  if (minX === -180 && maxX === -180 && overlapsLon(180, 180)) return true;
+  return false;
 }
 
 /**
@@ -632,6 +639,10 @@ export function buildGeoArrowBinaryData(
   const lastRing = geomOffsets[polygonCount] ?? 0;
   startIndices[polygonCount] = lastRing < ringIndices.length ? ringIndices[lastRing] : vertexCount;
 
+  const polygonLineWidth = typeof style.strokeWidth === "number" ? style.strokeWidth : 1;
+  const polygonLineWidths = new Float32Array(vertexCount);
+  polygonLineWidths.fill(polygonLineWidth);
+
   return {
     kind: "polygons",
     length: polygonCount,
@@ -646,6 +657,7 @@ export function buildGeoArrowBinaryData(
       },
       getFillColor: { value: vertexFillColors, size: 4, normalized: true },
       getLineColor: { value: vertexStrokeColors, size: 4, normalized: true },
+      getLineWidth: { value: polygonLineWidths, size: 1 },
       ...(vertexFilter ? { getFilterValue: { value: vertexFilter, size: 1 } } : {}),
     },
   };

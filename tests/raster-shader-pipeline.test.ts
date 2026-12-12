@@ -21,6 +21,14 @@ describe("raster-shader-pipeline", () => {
     assert.throws(() => parseBandMathExpression(""), /cannot be empty/i);
     assert.throws(() => parseBandMathExpression("eval(b1)"), /Unsupported function/i);
     assert.throws(() => parseBandMathExpression("b99 + 1"), /out of range/i);
+    assert.throws(
+      () => compileRasterWgslShader({ mode: "singleband", band: 0, min: 0, max: 1 }),
+      /out of range/i,
+    );
+    assert.throws(
+      () => compileRasterGlslShader({ mode: "rgb", bands: [1, 2, 20], min: [0, 0, 0], max: [1, 1, 1] }),
+      /out of range/i,
+    );
     assert.throws(() => parseBandMathExpression("b1 + ; drop"), /Unexpected character/i);
     assert.throws(() => parseBandMathExpression("clamp(b1, 0)"), /expects 3 argument/i);
   });

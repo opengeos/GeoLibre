@@ -201,8 +201,9 @@ export function DashboardPanel({
     Object.values(selections).some((vals) => vals.length > 0) ||
     Object.keys(rangeBrushes).length > 0;
 
-  // Subscribe to camera movement when "Filter by map extent" is enabled.
-  // Re-subscribes when `primaryRenderer` swaps the underlying MapEngine.
+  // Subscribe to settled camera bounds when "Filter by map extent" is enabled.
+  // Re-subscribes when `primaryRenderer` swaps the underlying MapEngine, and
+  // skips redundant state updates when the viewport bounds have not moved.
   useEffect(() => {
     if (!filterByExtent) {
       setMapExtent(null);
@@ -210,25 +211,27 @@ export function DashboardPanel({
     }
     const engine = mapControllerRef?.current;
     if (!engine) return;
-    let raf: number | null = null;
     const readBounds = () => {
       const next = engine.getViewBounds();
-      setMapExtent(next);
-    };
-    const scheduleRead = () => {
-      if (raf !== null) return;
-      raf = window.requestAnimationFrame(() => {
-        raf = null;
-        readBounds();
+      setMapExtent((prev) => {
+        if (!next && !prev) return prev;
+        if (
+          prev &&
+          next &&
+          Math.abs(prev[0] - next[0]) < 1e-6 &&
+          Math.abs(prev[1] - next[1]) < 1e-6 &&
+          Math.abs(prev[2] - next[2]) < 1e-6 &&
+          Math.abs(prev[3] - next[3]) < 1e-6
+        ) {
+          return prev;
+        }
+        return next;
       });
     };
     readBounds();
-    const offMove = engine.onCameraMove(scheduleRead);
     const offIdle = engine.onCameraIdle(readBounds);
     return () => {
-      offMove();
       offIdle();
-      if (raf !== null) window.cancelAnimationFrame(raf);
     };
   }, [filterByExtent, mapControllerRef, primaryRenderer]);
 

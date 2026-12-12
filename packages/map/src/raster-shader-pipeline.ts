@@ -360,8 +360,17 @@ function formatFloatLiteral(value: number, target: "wgsl" | "glsl"): string {
   return target === "wgsl" ? `f32(${literal})` : literal;
 }
 
+function assertValidBandIndex(bandOneBased: number): number {
+  if (!Number.isInteger(bandOneBased) || bandOneBased < 1 || bandOneBased > MAX_BAND_INDEX) {
+    throw new Error(
+      `Band index ${String(bandOneBased)} out of range (allowed integers 1..${MAX_BAND_INDEX})`,
+    );
+  }
+  return bandOneBased;
+}
+
 function emitBandRead(bandOneBased: number, target: "wgsl" | "glsl"): string {
-  const zeroIdx = Math.max(0, Math.min(MAX_BAND_INDEX - 1, bandOneBased - 1));
+  const zeroIdx = assertValidBandIndex(bandOneBased) - 1;
   const slice = Math.floor(zeroIdx / 4);
   const ch = ["r", "g", "b", "a"][zeroIdx % 4];
   return target === "wgsl"
@@ -523,7 +532,8 @@ fn safeDiv(a: f32, b: f32) -> f32 {
 }
 
 fn isNoData(v: f32) -> bool {
-  return u.hasNodata > 0.5 && abs(v - u.nodata) < ${NODATA_EPSILON};
+  let nonFinite = !(v == v) || abs(v) > 3.4e38;
+  return nonFinite || (u.hasNodata > 0.5 && abs(v - u.nodata) < ${NODATA_EPSILON});
 }
 
 fn sampleBandSlice(sliceIdx: i32, uv: vec2<f32>) -> vec4<f32> {
@@ -654,7 +664,7 @@ float safeDiv(float a, float b) {
 }
 
 bool isNoData(float v) {
-  return u_nodata.y > 0.5 && abs(v - u_nodata.x) < ${NODATA_EPSILON};
+  return isnan(v) || isinf(v) || (u_nodata.y > 0.5 && abs(v - u_nodata.x) < ${NODATA_EPSILON});
 }
 
 vec4 sampleBandSlice(int sliceIdx, vec2 uv) {
@@ -831,9 +841,12 @@ export function evaluateRasterShaderCpu(
   const nodata = hasNodata ? (spec.nodata as number) : NaN;
 
   if (spec.mode === "rgb") {
-    const bR = bands[spec.bands[0] - 1];
-    const bG = bands[spec.bands[1] - 1];
-    const bB = bands[spec.bands[2] - 1];
+    const rIdx = assertValidBandIndex(spec.bands[0]) - 1;
+    const gIdx = assertValidBandIndex(spec.bands[1]) - 1;
+    const bIdx = assertValidBandIndex(spec.bands[2]) - 1;
+    const bR = bands[rIdx];
+    const bG = bands[gIdx];
+    const bB = bands[bIdx];
     const invG = 1 / Math.max(0.05, spec.gamma ?? 1);
     for (let i = 0; i < pixelCount; i++) {
       const rVal = bR ? bR[i] : 0;
@@ -937,7 +950,10 @@ export function evaluateRasterShaderCpu(
       : spec.mode === "spectral-index"
         ? parseBandMathExpression(spectralIndexFormula(spec.preset, spec.bands))
         : null;
-  const sourceBands = spec.mode === "singleband" ? [spec.band] : [...collectReferencedBands(ast!)];
+  const sourceBands =
+    spec.mode === "singleband"
+      ? [assertValidBandIndex(spec.band)]
+      : [...collectReferencedBands(ast!)];
   const lo = spec.min ?? (spec.mode === "spectral-index" ? -1 : 0);
   const hi = spec.max ?? (spec.mode === "spectral-index" ? 1 : 255);
   const gamma = spec.gamma ?? 1;

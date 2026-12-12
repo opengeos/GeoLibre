@@ -221,9 +221,14 @@ describe("geoarrow-deck-layer", () => {
     const mask = evaluateGeoArrowBrushMask(batch, [{ kind: "bbox", bounds: [175, -5, 185, 5] }]);
     assert.deepEqual([...mask], [1, 0]);
 
-    const descriptor = buildGeoArrowDeckLayerDescriptor("polys", batch, { filterMask: mask });
+    const descriptor = buildGeoArrowDeckLayerDescriptor("polys", batch, {
+      filterMask: mask,
+      style: { strokeWidth: 25, strokeWidthUnit: "meters" },
+    });
     assert.equal(descriptor.layerType, "PolygonLayer");
+    assert.equal(descriptor.lineWidthUnits, "meters");
     assert.equal(descriptor.data.kind, "polygons");
+    assert.equal(descriptor.data.attributes.getLineWidth.value[0], 25);
     assert.equal(descriptor.data.length, 2);
     // First polygon has 2 rings (5 + 5 = 10 vertices) with hole starting at vertex 5; second has 1 ring
     assert.deepEqual([...descriptor.data.startIndices], [0, 10, 15]);

@@ -126,11 +126,18 @@ export function bboxIntersectsExtent(
 
   const w = normalizeLon(west);
   const e = normalizeLon(east);
-  if (w > e) {
-    // Antimeridian wrap covers [w, 180] U [-180, e]
-    return maxX >= w || minX <= e;
-  }
-  return maxX >= w && minX <= e;
+  const overlapsLon = (lo: number, hi: number): boolean => {
+    if (w > e) {
+      // Antimeridian wrap covers [w, 180] U [-180, e]
+      return hi >= w || lo <= e;
+    }
+    return hi >= w && lo <= e;
+  };
+  if (overlapsLon(minX, maxX)) return true;
+  // Treat +180 and -180 seam coordinates equivalently.
+  if (minX === 180 && maxX === 180 && overlapsLon(-180, -180)) return true;
+  if (minX === -180 && maxX === -180 && overlapsLon(180, 180)) return true;
+  return false;
 }
 
 /**
@@ -181,7 +188,8 @@ export function filterSpatialRows<T extends SpatialChartRow>(
     for (const cat of activeCategories) {
       const raw = row.properties[cat.field];
       const text = raw === null || raw === undefined ? "" : String(raw);
-      const isBlank = text.trim() === "";
+      // Match computeBar's exact blank-bucketing rule: only null, undefined, or "" (not whitespace).
+      const isBlank = text === "";
       if (!cat.set.has(text) && !(isBlank && cat.set.has(BLANK_CATEGORY_LABEL))) {
         return false;
       }

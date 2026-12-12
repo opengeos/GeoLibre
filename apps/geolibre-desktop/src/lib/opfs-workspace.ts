@@ -98,12 +98,13 @@ const bucketLocks = new Map<string, Promise<unknown>>();
 function withBucketLock<T>(lockKey: string, task: () => Promise<T>): Promise<T> {
   const prev = bucketLocks.get(lockKey) ?? Promise.resolve();
   const next = prev.catch(() => undefined).then(task);
-  const tracked = next.finally(() => {
-    if (bucketLocks.get(lockKey) === tracked) {
+  const cleanup = () => {
+    if (bucketLocks.get(lockKey) === chain) {
       bucketLocks.delete(lockKey);
     }
-  });
-  bucketLocks.set(lockKey, tracked);
+  };
+  const chain = next.then(cleanup, cleanup);
+  bucketLocks.set(lockKey, chain);
   return next;
 }
 
@@ -427,18 +428,49 @@ export async function pruneOpfsCacheToBudget(
   if (total <= limit) return 0;
 
   entries.sort((a, b) => a.lastAccessedAt - b.lastAccessedAt);
-  const byBucket = new Map<OpfsCacheBucket, string[]>();
+  const bucketDirs = new Map<OpfsCacheBucket, OpfsDirectoryLike>();
+  const removedByBucket = new Map<OpfsCacheBucket, string[]>();
+  let evicted = 0;
+
   for (const entry of entries) {
     if (total <= limit) break;
-    const list = byBucket.get(entry.bucket) ?? [];
-    list.push(entry.key);
-    byBucket.set(entry.bucket, list);
-    total -= entry.sizeBytes;
+    let bucketDir = bucketDirs.get(entry.bucket);
+    if (!bucketDir) {
+      try {
+        bucketDir = await root.getDirectoryHandle(entry.bucket, { create: false });
+        bucketDirs.set(entry.bucket, bucketDir);
+      } catch {
+        continue;
+      }
+    }
+    try {
+      await bucketDir.removeEntry(entry.key);
+      // Subtract bytes only after removal succeeds so a failed eviction continues
+      // pruning the next entry until total <= limit.
+      total -= entry.sizeBytes;
+      evicted += 1;
+      const list = removedByBucket.get(entry.bucket) ?? [];
+      list.push(entry.key);
+      removedByBucket.set(entry.bucket, list);
+    } catch {
+      // Entry could not be removed; leave total unchanged and continue pruning.
+    }
   }
 
-  let evicted = 0;
-  for (const [bucket, keys] of byBucket.entries()) {
-    evicted += await removeBucketKeysBatch(root, bucket, keys);
+  for (const [bucket, keys] of removedByBucket.entries()) {
+    const bucketDir = bucketDirs.get(bucket);
+    if (!bucketDir || keys.length === 0) continue;
+    try {
+      await withBucketLock(`${bucketDir.name}:${bucket}`, async () => {
+        const manifest = await readManifest(bucketDir);
+        for (const key of keys) {
+          delete manifest.entries[key];
+        }
+        await writeManifest(bucketDir, manifest);
+      });
+    } catch {
+      // Non-fatal: evicted files are already deleted.
+    }
   }
   return evicted;
 }

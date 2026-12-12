@@ -46,6 +46,8 @@ describe("dashboard-brush", () => {
     assert.equal(bboxIntersectsExtent([175, 0, 176, 1], [-190, -20, -170, 20]), true);
     assert.equal(bboxIntersectsExtent([-175, 0, -174, 1], [-190, -20, -170, 20]), true);
     assert.equal(bboxIntersectsExtent([10, 0, 11, 1], [-190, -20, -170, 20]), false);
+    // +180 and -180 seam coordinates are treated equivalently
+    assert.equal(bboxIntersectsExtent([180, 0, 180, 0], [-180, -5, -170, 5]), true);
   });
 
   it("composes viewport extent, category selections, blank bars, strict numeric range brushes, and half-open bins", () => {
