@@ -7,11 +7,7 @@ import { useTranslation } from "react-i18next";
 import { useDesktopSettingsStore } from "../../hooks/useDesktopSettings";
 import { useMapCapabilities } from "../../hooks/useMapCapabilities";
 import type { ThemeMode } from "../../hooks/useThemeMode";
-import {
-  openAddDataHub,
-  openCommandPalette,
-  toggleMeasureTool,
-} from "./add-data/open-add-data";
+import { openAddDataHub, openCommandPalette, toggleMeasureTool } from "./add-data/open-add-data";
 import { MapRecipePicker } from "./MapRecipePicker";
 
 interface FloatingActionDockProps {

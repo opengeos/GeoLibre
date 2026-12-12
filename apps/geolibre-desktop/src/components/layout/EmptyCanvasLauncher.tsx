@@ -70,9 +70,7 @@ export function EmptyCanvasLauncher({
           <h3 className="text-xs font-semibold text-foreground">
             {t("emptyCanvasLauncher.title")}
           </h3>
-          <p className="text-[11px] text-muted-foreground">
-            {t("emptyCanvasLauncher.subtitle")}
-          </p>
+          <p className="text-[11px] text-muted-foreground">{t("emptyCanvasLauncher.subtitle")}</p>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <Button

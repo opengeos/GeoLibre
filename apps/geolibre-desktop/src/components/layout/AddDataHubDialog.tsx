@@ -197,9 +197,7 @@ export function AddDataHubDialog({
             {t("addDataHub.title")}
           </DialogTitle>
           <DialogDescription>
-            {layerCount === 0
-              ? t("addDataHub.descriptionEmpty")
-              : t("addDataHub.description")}
+            {layerCount === 0 ? t("addDataHub.descriptionEmpty") : t("addDataHub.description")}
           </DialogDescription>
         </DialogHeader>
 

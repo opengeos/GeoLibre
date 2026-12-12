@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-  isSniffableDataUrl,
-  sniffDataUrl,
-} from "../apps/geolibre-desktop/src/lib/url-sniffer";
+import { isSniffableDataUrl, sniffDataUrl } from "../apps/geolibre-desktop/src/lib/url-sniffer";
 
 describe("url-sniffer", () => {
   it("rejects non-URLs and disallowed schemes", () => {
@@ -67,14 +64,8 @@ describe("url-sniffer", () => {
         ?.kind,
       "arcgis",
     );
-    assert.equal(
-      sniffDataUrl("https://tiles.example.com/{z}/{x}/{y}.png")?.kind,
-      "xyz",
-    );
-    assert.equal(
-      sniffDataUrl("https://earth-search.aws.element84.com/v1/stac")?.kind,
-      "stac",
-    );
+    assert.equal(sniffDataUrl("https://tiles.example.com/{z}/{x}/{y}.png")?.kind, "xyz");
+    assert.equal(sniffDataUrl("https://earth-search.aws.element84.com/v1/stac")?.kind, "stac");
     assert.equal(
       sniffDataUrl("https://api.example.com/collections/buildings/items")?.kind,
       "ogc-features",
