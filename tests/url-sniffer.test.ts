@@ -202,7 +202,10 @@ describe("url-sniffer", () => {
         "https://gis.example.gov:6443/arcgis/rest/services/Parcels/MapServer",
       ],
     ]) {
-      assert.equal(sniffDataUrl(url)?.normalizedUrl, root, url);
+      const match = sniffDataUrl(url);
+      assert.equal(match?.normalizedUrl, root, url);
+      // The other choices get the URL as pasted.
+      assert.equal(match?.pastedUrl, url, url);
     }
     // A bare root stays as pasted, trailing slash included.
     for (const url of [
@@ -214,7 +217,9 @@ describe("url-sniffer", () => {
       `${base}/MapServer/MapServer`,
       `${base}/Utilities/FeatureServer/FeatureServer/0`,
     ]) {
-      assert.equal(sniffDataUrl(url)?.normalizedUrl, url, url);
+      const match = sniffDataUrl(url);
+      assert.equal(match?.normalizedUrl, url, url);
+      assert.equal(match?.pastedUrl, undefined, url);
     }
   });
 
@@ -246,6 +251,16 @@ describe("url-sniffer", () => {
       assert.equal(sniffDataUrl(url)?.noticeKey, undefined, url);
     }
     assert.ok(en.addDataHub.notice.arcgisToken);
+  });
+
+  it("keeps the token for the other choices, which get the URL as pasted", () => {
+    const pasted = "https://api.example.com/rest/services/orders?token=abc";
+    const match = sniffDataUrl(`  ${pasted}\n`);
+    assert.equal(match?.normalizedUrl, "https://api.example.com/rest/services/orders");
+    assert.deepEqual(match?.alternatives, ["wms", "wfs", "ogc-features"]);
+    assert.equal(match?.pastedUrl, pasted);
+    // A URL no rule cut has only the one.
+    assert.equal(sniffDataUrl("https://data.example.com/world.pmtiles")?.pastedUrl, undefined);
   });
 
   it("tells an I3S scene service from a folder or service named SceneServer", () => {

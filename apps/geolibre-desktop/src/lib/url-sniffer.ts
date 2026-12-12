@@ -30,8 +30,17 @@ export interface SniffedUrlMatch {
   readonly kind: SniffedTargetKind;
   /** How specific the URL pattern match is. */
   readonly confidence: "high" | "medium";
-  /** Normalized trimmed URL safe to pass to the target source form. */
+  /**
+   * The URL for the main target's form: the pasted URL, trimmed, unless the
+   * rule cut it to fit that form, as the ArcGIS rule does.
+   */
   readonly normalizedUrl: string;
+  /**
+   * The pasted URL, trimmed, when `normalizedUrl` was cut from it. The other
+   * targets (`alternatives`) get this one, since their forms may need what
+   * was cut, such as a token.
+   */
+  readonly pastedUrl?: string;
   /** Short machine-readable reason key for i18n display (`addDataHub.reason.<key>`). */
   readonly reasonKey:
     | "pmtiles"
@@ -177,7 +186,8 @@ function getParamCaseInsensitive(params: URLSearchParams, name: string): string 
 /**
  * An ArcGIS REST match. The form reads a token only from its Authentication
  * field, so the hub drops one from the URL, whether or not it cuts the URL back
- * to a root, and says where the token goes.
+ * to a root, and says where the token goes. The other targets still get the
+ * URL as pasted.
  *
  * @param parsed - The pasted URL.
  * @param trimmed - The pasted URL, trimmed.
@@ -191,10 +201,13 @@ function arcgisMatch(
   confidence: SniffedUrlMatch["confidence"],
 ): SniffedUrlMatch {
   const token = Boolean(getParamCaseInsensitive(parsed.searchParams, "token"));
+  const normalizedUrl =
+    arcgisServiceRootUrl(parsed) ?? (token ? withoutTokenParam(parsed) : trimmed);
   return {
     kind: "arcgis",
     confidence,
-    normalizedUrl: arcgisServiceRootUrl(parsed) ?? (token ? withoutTokenParam(parsed) : trimmed),
+    normalizedUrl,
+    ...(normalizedUrl !== trimmed ? { pastedUrl: trimmed } : {}),
     reasonKey: "arcgis",
     // A medium match takes the place of the final fallback, so it keeps that
     // fallback's OGC API Features choice.

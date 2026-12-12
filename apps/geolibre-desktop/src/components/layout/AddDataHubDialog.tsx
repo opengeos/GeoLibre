@@ -127,7 +127,8 @@ export function AddDataHubDialog({
       setOpen(false);
       // Everything that opens empty: the panels and dialogs the hub opens
       // itself, and the Add Data dialog forms that take no URL. A detected URL
-      // goes on the clipboard instead, for pasting there.
+      // goes on the clipboard instead, for pasting there. The table is built
+      // per click, not memoized: the toolbar passes new openers on every render.
       const openEmpty = new Map<string, () => void>([
         ["vector", addLayer.vector],
         ["geoparquet", addLayer.vector],
@@ -288,7 +289,11 @@ export function AddDataHubDialog({
                         className="h-6 px-2 text-[11px]"
                         disabled={!supported}
                         title={supported ? undefined : t(unsupportedAddDataTitleKey(renderer, alt))}
-                        onClick={() => dispatchTarget(alt, sniffed.normalizedUrl)}
+                        // `normalizedUrl` may be cut to fit the main target's
+                        // form, so the other forms get the URL as pasted.
+                        onClick={() =>
+                          dispatchTarget(alt, sniffed.pastedUrl ?? sniffed.normalizedUrl)
+                        }
                       >
                         {labelForAlternative(alt)}
                       </Button>

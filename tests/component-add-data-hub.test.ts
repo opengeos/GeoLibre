@@ -97,6 +97,32 @@ describe("AddDataHubDialog", () => {
     assert.equal(screen.queryByText(en.addDataHub.notice.arcgisToken), null);
   });
 
+  it("hands the other choices the URL as pasted, token included", () => {
+    const forms: unknown[] = [];
+    const onOpenAddData = (event: Event) => {
+      const { kind, url } = (event as CustomEvent<{ kind: string; url?: string }>).detail;
+      forms.push({ kind, url });
+    };
+    window.addEventListener(OPEN_ADD_DATA_EVENT, onOpenAddData);
+    try {
+      renderHub();
+      const pasted = "https://api.example.com/rest/services/orders?token=abc";
+      openHub(pasted);
+      fireEvent.click(openButton());
+      openHub(pasted);
+      // The source list below the card has an entry of the same name.
+      const alternatives = screen.getByText(en.addDataHub.orOpenAs).parentElement;
+      assert.ok(alternatives);
+      fireEvent.click(within(alternatives).getByRole("button", { name: en.toolbar.layerType.wms }));
+      assert.deepEqual(forms, [
+        { kind: "arcgis", url: "https://api.example.com/rest/services/orders" },
+        { kind: "wms", url: pasted },
+      ]);
+    } finally {
+      window.removeEventListener(OPEN_ADD_DATA_EVENT, onOpenAddData);
+    }
+  });
+
   it("says a classic NetCDF-3 file has to be opened from a local copy", () => {
     renderHub();
     openHub("https://data.example.com/sst.nc");
