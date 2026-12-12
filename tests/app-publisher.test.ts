@@ -81,7 +81,15 @@ describe("app-publisher", () => {
     const spec = buildPublishedAppSpec(
       stubProject({
         appParameters: [
-          { id: "p1", label: "Buffer", type: "number", value: 100, defaultValue: 100, min: 0, max: 500 },
+          {
+            id: "p1",
+            label: "Buffer",
+            type: "number",
+            value: 100,
+            defaultValue: 100,
+            min: 0,
+            max: 500,
+          },
         ],
         widgets: [{ id: "w1", type: "indicator", layerId: "l1", title: "KPI" }],
         storymap: {

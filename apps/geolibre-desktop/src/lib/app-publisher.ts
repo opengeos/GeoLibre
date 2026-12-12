@@ -60,9 +60,7 @@ export function buildPublishedAppSpec(
   project: GeoLibreProject,
   options: BuildPublishedAppOptions = {},
 ): PublishedAppSpec {
-  const sanitizedProject = project.preferences
-    ? splitProjectCredentials(project).project
-    : project;
+  const sanitizedProject = project.preferences ? splitProjectCredentials(project).project : project;
   const parameters = sanitizedProject.appParameters ?? [];
   const widgets = sanitizedProject.widgets ?? [];
   const storyChapters = sanitizedProject.storymap?.chapters ?? [];

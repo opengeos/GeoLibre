@@ -23,10 +23,16 @@ describe("print-layout-tokens", () => {
     );
 
     // Prototype properties must never resolve via @attr.*
-    assert.equal(resolvePrintLayoutTokens("{{@attr.toString}}", { atlasFeatureAttributes: {} }), "");
+    assert.equal(
+      resolvePrintLayoutTokens("{{@attr.toString}}", { atlasFeatureAttributes: {} }),
+      "",
+    );
     // Missing scale produces empty string rather than inventing 1:1; sub-1 denominators stay positive
     assert.equal(resolvePrintLayoutTokens("{{@map_scale}}", {}), "");
-    assert.equal(resolvePrintLayoutTokens("{{@map_scale}}", { mapScaleDenominator: 0.25 }), "1:0.25");
+    assert.equal(
+      resolvePrintLayoutTokens("{{@map_scale}}", { mapScaleDenominator: 0.25 }),
+      "1:0.25",
+    );
   });
 
   it("computes page-center, sibling-edge, and grid snap guides in millimetres", () => {

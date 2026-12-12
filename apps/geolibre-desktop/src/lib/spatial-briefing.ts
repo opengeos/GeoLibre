@@ -85,12 +85,7 @@ export function radiusToBounds(
   const dLat = r / METERS_PER_DEGREE_LAT;
   const cosLat = Math.max(0.05, Math.cos((lat * Math.PI) / 180));
   const dLng = Math.min(180, r / (METERS_PER_DEGREE_LAT * cosLat));
-  return [
-    lng - dLng,
-    Math.max(-89.9, lat - dLat),
-    lng + dLng,
-    Math.min(89.9, lat + dLat),
-  ];
+  return [lng - dLng, Math.max(-89.9, lat - dLat), lng + dLng, Math.min(89.9, lat + dLat)];
 }
 
 function summarizeNumericFields(
@@ -122,7 +117,9 @@ function summarizeNumericFields(
   return summaries.slice(0, 4);
 }
 
-function resolveVectorFeatures(layer: GeoLibreLayer): ReadonlyArray<Feature<Geometry | null>> | null {
+function resolveVectorFeatures(
+  layer: GeoLibreLayer,
+): ReadonlyArray<Feature<Geometry | null>> | null {
   if (layer.geojson) return layer.geojson.features;
   if (layer.geoarrow) {
     return geoArrowToFeatureCollection(layer.geoarrow).features;
@@ -239,7 +236,8 @@ export function buildAreaBriefing(
     `Explain the area around (${center[1].toFixed(4)}, ${center[0].toFixed(4)}) within ${Math.round(radiusMeters)} m.`,
     `Matched vector layers (${matchedVectorLayers.length} of ${visibleLayerCount} visible):`,
     ...matchedVectorLayers.map(
-      (s) => `- ${s.layerName} (${s.layerType}): ${s.intersectingCount} of ${s.totalCount} features nearby`,
+      (s) =>
+        `- ${s.layerName} (${s.layerType}): ${s.intersectingCount} of ${s.totalCount} features nearby`,
     ),
     ...(contextOnlyLayers.length > 0
       ? [
