@@ -91,9 +91,7 @@ export function useStreamingLayers(): void {
             const liveEntry = controllersRef.current.get(layerId);
             if (liveEntry) {
               const cutoff = nowMs - 5000;
-              liveEntry.eventCounts = liveEntry.eventCounts.filter(
-                (sample) => sample.ts >= cutoff,
-              );
+              liveEntry.eventCounts = liveEntry.eventCounts.filter((sample) => sample.ts >= cutoff);
               const windowTotal = liveEntry.eventCounts.reduce(
                 (sum, sample) => sum + sample.count,
                 0,
