@@ -159,8 +159,22 @@ function arcgisServiceRootUrl(parsed: URL): string | null {
 }
 
 /**
- * The pasted URL without its `token` parameter, in any case, and with every
- * other part as pasted.
+ * Whether the URL has a `token` parameter with a value, in any case or
+ * percent-encoding. Any one counts, not just the first.
+ *
+ * @param parsed - The pasted URL.
+ * @returns Whether there is a token.
+ */
+function hasTokenParam(parsed: URL): boolean {
+  for (const [key, value] of parsed.searchParams) {
+    if (key.toLowerCase() === "token" && value) return true;
+  }
+  return false;
+}
+
+/**
+ * The pasted URL without its `token` parameters, in any case or
+ * percent-encoding, and with every other part as pasted.
  *
  * @param parsed - The pasted URL.
  * @returns The URL without the token.
@@ -170,9 +184,26 @@ function withoutTokenParam(parsed: URL): string {
   const kept = url.search
     .slice(1)
     .split("&")
-    .filter((pair) => pair && pair.split("=")[0].toLowerCase() !== "token");
+    .filter((pair) => pair && queryKey(pair).toLowerCase() !== "token");
   url.search = kept.length ? `?${kept.join("&")}` : "";
   return url.href;
+}
+
+/**
+ * A query pair's key, decoded as `searchParams` decodes it, so `t%6Fken`
+ * reads as `token`. A key with a malformed escape stays as written: decoded
+ * either way, it keeps a `%`, so it can't read as `token`.
+ *
+ * @param pair - One `key=value` pair of a query, as written.
+ * @returns The key.
+ */
+function queryKey(pair: string): string {
+  const key = pair.split("=", 1)[0].replace(/\+/g, " ");
+  try {
+    return decodeURIComponent(key);
+  } catch {
+    return key;
+  }
 }
 
 function getParamCaseInsensitive(params: URLSearchParams, name: string): string {
@@ -200,7 +231,7 @@ function arcgisMatch(
   trimmed: string,
   confidence: SniffedUrlMatch["confidence"],
 ): SniffedUrlMatch {
-  const token = Boolean(getParamCaseInsensitive(parsed.searchParams, "token"));
+  const token = hasTokenParam(parsed);
   const normalizedUrl =
     arcgisServiceRootUrl(parsed) ?? (token ? withoutTokenParam(parsed) : trimmed);
   return {
@@ -457,9 +488,11 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
     };
   }
   // The ArcGIS form has no scene layer type, so this precedes the ArcGIS REST
-  // check below. A folder or service named SceneServer doesn't count.
+  // check below, which reuses the service type found here. A folder or service
+  // named SceneServer doesn't count.
   const pathSegments = pathname.split("/");
-  if (pathSegments[arcgisServiceTypeIndex(pathSegments)] === "sceneserver") {
+  const serviceTypeIndex = arcgisServiceTypeIndex(pathSegments);
+  if (pathSegments[serviceTypeIndex] === "sceneserver") {
     return {
       kind: "3d-tiles",
       confidence: "high",
@@ -559,8 +592,7 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
   if (
     /\/(mapserver|featureserver|imageserver|vectortileserver)(\/\d+)?\/?$/i.test(pathname) ||
     (/\/rest\/services(\/|$)/.test(pathname) &&
-      (arcgisServiceTypeIndex(pathname.split("/")) !== -1 ||
-        /\/arcgis\/rest\/services(\/|$)/.test(pathname)))
+      (serviceTypeIndex !== -1 || /\/arcgis\/rest\/services(\/|$)/.test(pathname)))
   ) {
     return arcgisMatch(parsed, trimmed, "high");
   }

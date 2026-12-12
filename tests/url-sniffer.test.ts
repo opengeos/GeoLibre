@@ -237,6 +237,11 @@ describe("url-sniffer", () => {
       [`${base}?token=abc`, base],
       [`${base}/Hydro?f=pjson&Token=abc#top`, `${base}/Hydro?f=pjson#top`],
       [`${base}/Geocode/GeocodeServer?token=abc&f=json`, `${base}/Geocode/GeocodeServer?f=json`],
+      // A percent-encoded key, a token after an empty one, and a malformed
+      // escape in another key, which stays as written.
+      [`${base}/Hydro?t%6Fken=abc&f=pjson`, `${base}/Hydro?f=pjson`],
+      [`${base}/Hydro?token=&Token=abc`, `${base}/Hydro`],
+      [`${base}/Hydro?%zz=1&token=abc`, `${base}/Hydro?%zz=1`],
     ]) {
       const match = sniffDataUrl(url);
       assert.equal(match?.normalizedUrl, normalizedUrl, url);
