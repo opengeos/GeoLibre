@@ -116,7 +116,10 @@ describe("Pillar 5 decomposition: raster-state helpers", () => {
 
 describe("Pillar 5 decomposition: assistant-helpers", () => {
   it("describes SQL and generic tool payloads safely", () => {
-    assert.equal(describeTool("run_sql", { sql: "SELECT count(*) FROM parks" }), "SELECT count(*) FROM parks");
+    assert.equal(
+      describeTool("run_sql", { sql: "SELECT count(*) FROM parks" }),
+      "SELECT count(*) FROM parks",
+    );
     assert.equal(describeTool("zoom_to", { layerId: "l1" }), '{"layerId":"l1"}');
     assert.equal(describeTool("noop", {}), "");
     assert.equal(describeTool("noop", null), "");
