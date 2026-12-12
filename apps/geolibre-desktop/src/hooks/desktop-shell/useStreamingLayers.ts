@@ -3,10 +3,7 @@ import { StreamingLayerController } from "@geolibre/map";
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { notify } from "../../lib/notify";
-import {
-  streamingConfigSignature,
-  useStreamingRuntimeStore,
-} from "../../lib/streaming-runtime";
+import { streamingConfigSignature, useStreamingRuntimeStore } from "../../lib/streaming-runtime";
 
 interface ManagedStreamEntry {
   readonly controller: StreamingLayerController;
@@ -88,7 +85,9 @@ export function useStreamingLayers(): void {
               liveEntry.totalEvents += 1;
               liveEntry.eventTimestampsMs.push(nowMs);
               const cutoff = nowMs - 5000;
-              liveEntry.eventTimestampsMs = liveEntry.eventTimestampsMs.filter((ts) => ts >= cutoff);
+              liveEntry.eventTimestampsMs = liveEntry.eventTimestampsMs.filter(
+                (ts) => ts >= cutoff,
+              );
               const eps = Number((liveEntry.eventTimestampsMs.length / 5).toFixed(1));
               const entityCount = fc.features.filter((f) => f.geometry.type === "Point").length;
               useStreamingRuntimeStore.getState().recordLayerSnapshot(layerId, {

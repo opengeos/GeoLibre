@@ -41,11 +41,7 @@ interface StreamingRuntimeStoreState {
   alerts: StreamingAlertRecord[];
   /** Monotonic counter bumped per layer when the user requests Clear Trails. */
   clearTrailSeq: Record<string, number>;
-  setLayerStatus: (
-    layerId: string,
-    status: StreamingConnectionStatus,
-    error?: string,
-  ) => void;
+  setLayerStatus: (layerId: string, status: StreamingConnectionStatus, error?: string) => void;
   setLayerPaused: (layerId: string, paused: boolean) => void;
   recordLayerSnapshot: (
     layerId: string,

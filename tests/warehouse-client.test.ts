@@ -140,7 +140,8 @@ describe("warehouse-client", () => {
 
   it("rejects HTTP errors from the SQL gateway", async () => {
     const transport = createHttpWarehouseTransport({
-      fetchImpl: (async () => new Response("Unauthorized", { status: 401 })) as unknown as typeof fetch,
+      fetchImpl: (async () =>
+        new Response("Unauthorized", { status: 401 })) as unknown as typeof fetch,
     });
     await assert.rejects(
       () =>
@@ -165,7 +166,10 @@ describe("warehouse-client", () => {
 
   it("safely parses persisted warehouse layer metadata", () => {
     assert.equal(parseWarehouseMetadata(undefined), null);
-    assert.equal(parseWarehouseMetadata({ warehousePushdown: { config: { dialect: "unknown" } } }), null);
+    assert.equal(
+      parseWarehouseMetadata({ warehousePushdown: { config: { dialect: "unknown" } } }),
+      null,
+    );
 
     const parsed = parseWarehouseMetadata({
       warehousePushdown: {

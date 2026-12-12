@@ -60,7 +60,18 @@ describe("viewport-sam-controller", () => {
     assert.equal(epsgFromGeoKeys({ ProjectedCSTypeGeoKey: 32767 }), null);
 
     const fc = masksToFeatureCollection(
-      [{ polygon: [[0, 0], [10, 0], [10, 10], [0, 0]], score: 0.92, area: 50 }],
+      [
+        {
+          polygon: [
+            [0, 0],
+            [10, 0],
+            [10, 10],
+            [0, 0],
+          ],
+          score: 0.92,
+          area: 50,
+        },
+      ],
       {
         width: 20,
         height: 20,
