@@ -8,8 +8,9 @@
  * in milliseconds with zero server and zero API key.
  */
 
+import { normalizeMapCrs } from "@geolibre/core";
 import { loadOrt, type RasterData, type SegmentMask } from "@geolibre/processing";
-import type { MapExtent } from "@geolibre/map";
+import type { MapEngineCapabilities, MapExtent } from "@geolibre/map";
 import type { Feature, FeatureCollection, Polygon, Position } from "geojson";
 import {
   maskToGeoJsonPolygons,
@@ -54,6 +55,24 @@ export function latToMercatorY(latDeg: number): number {
 /** Convert Mercator Y back to latitude in degrees. */
 export function mercatorYToLat(y: number): number {
   return ((2 * Math.atan(Math.exp(y)) - Math.PI / 2) * 180) / Math.PI;
+}
+
+/**
+ * True when the active map view renders in a flat Web Mercator (EPSG:3857)
+ * projection where interactive viewport SAM pixel-to-coordinate mapping holds.
+ * Scopes `mapCrs` and `arcgisWkid` to the renderers that actually consume them.
+ */
+export function isWebMercatorFlatMapView(input: {
+  capabilities: Pick<MapEngineCapabilities, "flatProjection" | "nativeMapInstance" | "styleSpec">;
+  projection?: string;
+  mapCrs?: string;
+  arcgisWkid?: number;
+}): boolean {
+  if (!input.capabilities.flatProjection) return false;
+  if (input.projection === "globe") return false;
+  if (input.capabilities.nativeMapInstance && normalizeMapCrs(input.mapCrs)) return false;
+  if (!input.capabilities.styleSpec && input.arcgisWkid) return false;
+  return true;
 }
 
 /** Read the source EPSG code from a raster's GeoTIFF GeoKeys; null if absent or user-defined. */

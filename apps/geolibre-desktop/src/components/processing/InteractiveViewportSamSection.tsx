@@ -1,4 +1,4 @@
-import { normalizeMapCrs, shouldZoomToNewLayers, useAppStore } from "@geolibre/core";
+import { shouldZoomToNewLayers, useAppStore } from "@geolibre/core";
 import { rendererCapabilities, type MapEngine, type MapExtent } from "@geolibre/map";
 import { Button } from "@geolibre/ui";
 import { Camera, Loader2, MousePointerClick, Plus, SquareDashed, Trash2 } from "lucide-react";
@@ -16,6 +16,7 @@ import {
   decodeBlobToRgba,
   extentToPatchBox,
   InteractiveViewportSamEngine,
+  isWebMercatorFlatMapView,
   lngLatToPatchPixel,
   type CapturedViewportPatch,
   type InteractiveSamPromptPoint,
@@ -33,17 +34,24 @@ interface InteractiveViewportSamSectionProps {
   onResultMessage: (message: string | null) => void;
 }
 
-function isWebMercatorFlatMap(): boolean {
-  const state = useAppStore.getState();
-  const caps = rendererCapabilities(state.primaryRenderer);
-  if (!caps.flatProjection) return false;
-  if (state.preferences.map.projection === "globe") return false;
-  // `mapCrs` applies to the native MapLibre flat renderer; `arcgisWkid` applies
-  // to the flat non-style-spec (ArcGIS) renderer. Ignore dormant CRS preferences
-  // left over after switching renderers.
-  if (caps.nativeMapInstance && normalizeMapCrs(state.preferences.map.mapCrs)) return false;
-  if (!caps.styleSpec && state.preferences.map.arcgisWkid) return false;
-  return true;
+function validateCaptureEngine(mapEngine: MapEngine | null): string | null {
+  if (!mapEngine) return "segmentEverything.interactive.noMap";
+  const { primaryRenderer, preferences } = useAppStore.getState();
+  if (
+    !isWebMercatorFlatMapView({
+      capabilities: rendererCapabilities(primaryRenderer),
+      projection: preferences.map.projection,
+      mapCrs: preferences.map.mapCrs,
+      arcgisWkid: preferences.map.arcgisWkid,
+    })
+  ) {
+    return "segmentEverything.interactive.requiresWebMercator";
+  }
+  const view = mapEngine.readView();
+  if (Math.abs(view.bearing) > 0.5 || Math.abs(view.pitch) > 0.5) {
+    return "segmentEverything.interactive.requiresTopDown";
+  }
+  return null;
 }
 
 /**
@@ -177,18 +185,9 @@ export function InteractiveViewportSamSection({
   );
 
   const handleCaptureViewport = useCallback(async () => {
-    const mapEngine = mapControllerRef.current;
-    if (!mapEngine) {
-      onError(t("segmentEverything.interactive.noMap"));
-      return;
-    }
-    if (!isWebMercatorFlatMap()) {
-      onError(t("segmentEverything.interactive.requiresWebMercator"));
-      return;
-    }
-    const initialView = mapEngine.readView();
-    if (Math.abs(initialView.bearing) > 0.5 || Math.abs(initialView.pitch) > 0.5) {
-      onError(t("segmentEverything.interactive.requiresTopDown"));
+    const initialErr = validateCaptureEngine(mapControllerRef.current);
+    if (initialErr) {
+      onError(t(initialErr));
       return;
     }
     const captureId = ++captureSeqRef.current;
@@ -233,17 +232,9 @@ export function InteractiveViewportSamSection({
       engineRef.current = engine;
 
       const liveEngine = mapControllerRef.current;
-      if (!liveEngine) {
-        onError(t("segmentEverything.interactive.noMap"));
-        return;
-      }
-      if (!isWebMercatorFlatMap()) {
-        onError(t("segmentEverything.interactive.requiresWebMercator"));
-        return;
-      }
-      const view = liveEngine.readView();
-      if (Math.abs(view.bearing) > 0.5 || Math.abs(view.pitch) > 0.5) {
-        onError(t("segmentEverything.interactive.requiresTopDown"));
+      const liveErr = validateCaptureEngine(liveEngine);
+      if (liveErr || !liveEngine) {
+        onError(t(liveErr ?? "segmentEverything.interactive.noMap"));
         return;
       }
       // Read view bounds synchronously in the same turn as captureImage() so

@@ -4,6 +4,7 @@ import {
   epsgFromGeoKeys,
   extentToPatchBox,
   InteractiveViewportSamEngine,
+  isWebMercatorFlatMapView,
   latToMercatorY,
   lngLatToPatchPixel,
   masksToFeatureCollection,
@@ -121,6 +122,33 @@ describe("viewport-sam-controller", () => {
     ) as unknown as { features: unknown[]; crs?: { properties?: { name?: string } } };
     assert.equal(fc.features.length, 1);
     assert.equal(fc.crs?.properties?.name, "EPSG:32610");
+  });
+
+  it("validates Web Mercator flat projection scoped to active renderer capabilities", () => {
+    const maplibre = { flatProjection: true, nativeMapInstance: true, styleSpec: true };
+    const arcgis = { flatProjection: true, nativeMapInstance: false, styleSpec: false };
+    const cesium = { flatProjection: false, nativeMapInstance: false, styleSpec: false };
+
+    assert.equal(isWebMercatorFlatMapView({ capabilities: maplibre, projection: "mercator" }), true);
+    // Dormant arcgisWkid does not reject MapLibre flat Web Mercator.
+    assert.equal(
+      isWebMercatorFlatMapView({ capabilities: maplibre, projection: "mercator", arcgisWkid: 4326 }),
+      true,
+    );
+    assert.equal(
+      isWebMercatorFlatMapView({ capabilities: maplibre, projection: "mercator", mapCrs: "EPSG:4326" }),
+      false,
+    );
+    assert.equal(isWebMercatorFlatMapView({ capabilities: maplibre, projection: "globe" }), false);
+    assert.equal(
+      isWebMercatorFlatMapView({ capabilities: arcgis, projection: "mercator", arcgisWkid: 4326 }),
+      false,
+    );
+    assert.equal(
+      isWebMercatorFlatMapView({ capabilities: arcgis, projection: "mercator", mapCrs: "EPSG:4326" }),
+      true,
+    );
+    assert.equal(isWebMercatorFlatMapView({ capabilities: cesium, projection: "mercator" }), false);
   });
 
   it("guards uninitialized interactive SAM calls cleanly", async () => {
