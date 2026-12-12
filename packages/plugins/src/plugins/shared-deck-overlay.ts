@@ -1,4 +1,5 @@
 import type { ArcgisDeckOverlay } from "./arcgis-deck/overlay";
+import { getActiveMapCrsInfo, MAP_CRS_CHANGE_EVENT } from "@geolibre/core";
 import type { Layer } from "@deck.gl/core";
 import type { MapboxOverlay } from "@deck.gl/mapbox";
 import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../types";
@@ -292,6 +293,38 @@ function refreshRetainedLayers(): void {
 
 const warnedCollisions = new Set<string>();
 const customProjectionResumeMaps = new WeakSet<object>();
+let customCrsDetachListenerAttached = false;
+
+function detachOverlayForCustomProjection(): void {
+  if (!appRef) return;
+  // engine-audit-allow: arcgis-null-map (only MapLibre maps have custom CRSs)
+  const currentMap = appRef.getMap?.();
+  if (!currentMap) return;
+  if (!getActiveMapCrsInfo(currentMap) && !isCustomMapLibreProjection(currentMap)) return;
+  if (overlayMounted && overlay) {
+    try {
+      appRef.removeMapControl(overlay);
+    } catch {
+      // Best-effort detach if the style is already mid-swap.
+    }
+    overlayMounted = false;
+    // Removing the control can finalize deck.gl layer state; refresh retained
+    // layer instances so remounting after returning to Mercator starts clean.
+    refreshRetainedLayers();
+  }
+  if (!customProjectionResumeMaps.has(currentMap)) {
+    customProjectionResumeMaps.add(currentMap);
+    currentMap.once("style.load", () => {
+      customProjectionResumeMaps.delete(currentMap);
+      renderSharedDeckOverlay();
+    });
+  }
+}
+
+if (typeof window !== "undefined" && !customCrsDetachListenerAttached) {
+  customCrsDetachListenerAttached = true;
+  window.addEventListener(MAP_CRS_CHANGE_EVENT, detachOverlayForCustomProjection);
+}
 
 /**
  * Drops layers whose id another owner already draws. deck.gl matches layers by
@@ -413,26 +446,12 @@ function renderSharedDeckOverlay(): void {
   // `@deck.gl/mapbox` only supports MapLibre's built-in `"mercator"` and
   // `"globe"` projections; attaching or updating it while a custom CRS (e.g.
   // EPSG:2056) is active throws `Error("Unsupported projection")`. Detach any
-  // previously mounted overlay and defer re-attaching until the map switches
-  // back to a standard projection and triggers `style.load`.
+  // previously mounted overlay (refreshing retained layer instances) and defer
+  // re-attaching until the map switches back to a standard projection.
   // engine-audit-allow: arcgis-null-map (checked only on non-ArcGIS branch above)
   const currentMap = appRef.getMap?.();
-  if (isCustomMapLibreProjection(currentMap)) {
-    if (overlayMounted && overlay) {
-      try {
-        appRef.removeMapControl(overlay);
-      } catch {
-        // Best-effort detach if the style is already mid-swap.
-      }
-      overlayMounted = false;
-    }
-    if (currentMap && !customProjectionResumeMaps.has(currentMap)) {
-      customProjectionResumeMaps.add(currentMap);
-      currentMap.once("style.load", () => {
-        customProjectionResumeMaps.delete(currentMap);
-        renderSharedDeckOverlay();
-      });
-    }
+  if (getActiveMapCrsInfo(currentMap) || isCustomMapLibreProjection(currentMap)) {
+    detachOverlayForCustomProjection();
     return;
   }
 

@@ -114,9 +114,7 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
     const engine = source.shell.mapControllerRef.current;
     const mapLibreMap = engine?.getMap();
     if (isCustomMapLibreProjection(mapLibreMap)) {
-      source.setError(
-        "Deck.gl layers require the default Web Mercator or Globe projection. Switch Map CRS back to default to add a Deck.gl layer.",
-      );
+      source.setError(t("addData.deckViz.customCrsUnsupported"));
       return;
     }
     ensureMercatorProjection(
@@ -465,9 +463,7 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
 
   const handleSubmit = source.runSubmit(() => {
     if (isCustomMapLibreProjection(source.shell.mapControllerRef.current?.getMap())) {
-      throw new Error(
-        "Deck.gl layers require the default Web Mercator or Globe projection. Switch Map CRS back to default to add a Deck.gl layer.",
-      );
+      throw new Error(t("addData.deckViz.customCrsUnsupported"));
     }
     const isScenegraph = deckVizKind === "scenegraph";
     const scenegraph = isScenegraph ? buildScenegraphConfig() : undefined;

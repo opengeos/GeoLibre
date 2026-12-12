@@ -183,6 +183,8 @@ export async function reprojectCogTileForCrs(
   let minMy = Infinity;
   let maxMy = -Infinity;
   let validCount = 0;
+  let clippedNorth = false;
+  let clippedSouth = false;
 
   for (let gy = 0; gy < gridSize; gy++) {
     const cy = maxY - (gy / GRID_STEPS) * (maxY - minY);
@@ -201,16 +203,26 @@ export async function reprojectCogTileForCrs(
         ) {
           continue;
         }
+        // Track geographic footprint independently of Mercator latitude clipping
+        // so high-latitude tiles still pass the COG overlap test.
+        if (lon < minLon) minLon = lon;
+        if (lon > maxLon) maxLon = lon;
+        if (lat < minLat) minLat = lat;
+        if (lat > maxLat) maxLat = lat;
+        if (lat > MAX_WEB_MERCATOR_LAT) {
+          clippedNorth = true;
+          continue;
+        }
+        if (lat < -MAX_WEB_MERCATOR_LAT) {
+          clippedSouth = true;
+          continue;
+        }
         const merc = lonLatToNormalizedMercator(lon, lat);
         if (!merc) continue;
         gridMx[idx] = merc[0];
         gridMy[idx] = merc[1];
         gridValid[idx] = 1;
         validCount++;
-        if (lon < minLon) minLon = lon;
-        if (lon > maxLon) maxLon = lon;
-        if (lat < minLat) minLat = lat;
-        if (lat > maxLat) maxLat = lat;
         if (merc[0] < minMx) minMx = merc[0];
         if (merc[0] > maxMx) maxMx = merc[0];
         if (merc[1] < minMy) minMy = merc[1];
@@ -222,6 +234,11 @@ export async function reprojectCogTileForCrs(
   }
 
   if (validCount === 0) return null;
+  // When boundary cells straddle the +/-85.051 deg Mercator limit, include the
+  // polar-edge Mercator tile rows so direct-projection boundary pixels have
+  // source tiles fetched for them.
+  if (clippedNorth) minMy = 0;
+  if (clippedSouth) maxMy = 1;
 
   // Quick reject when the target tile's geographic footprint misses the COG.
   const bounds = source.boundsLonLat;

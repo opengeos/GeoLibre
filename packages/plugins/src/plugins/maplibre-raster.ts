@@ -1429,9 +1429,10 @@ function guardCustomProjectionEngineSwitch(control: RasterControl): void {
     if (!crsGuardTarget._geolibreCustomCrsListenerAttached) {
       crsGuardTarget._geolibreCustomCrsListenerAttached = true;
       window.addEventListener(MAP_CRS_CHANGE_EVENT, () => {
+        const map = control.getMap();
         if (
           control.getEngine() === "maplibre-gl-raster" &&
-          isCustomMapLibreProjection(control.getMap())
+          (Boolean(getActiveMapCrsInfo(map)) || isCustomMapLibreProjection(map))
         ) {
           control.setEngine("cog-tiler-wasm");
         }
