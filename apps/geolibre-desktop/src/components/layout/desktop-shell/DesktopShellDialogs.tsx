@@ -1,0 +1,119 @@
+/**
+ * Global shell dialogs, recovery prompts, plugin trust gates, and story-map
+ * overlays extracted from `DesktopShell.tsx`.
+ */
+
+import type { MapEngine } from "@geolibre/map";
+import type { RefObject } from "react";
+import type { useCommentTool } from "../../comments/useCommentTool";
+import type { useDiagnosticsSnapshot } from "../../../lib/diagnostics";
+import type { useProjectHistory } from "../../../hooks/useProjectHistory";
+import type { useProjectPluginTrust } from "../../../hooks/usePlugins";
+import type { usePluginDeepLink } from "../../../hooks/desktop-shell/usePluginDeepLink";
+import { AddCommentDialog } from "../../comments/AddCommentDialog";
+import { StoryMapPanel } from "../../storymap/StoryMapPanel";
+import { StoryMapPresenter } from "../../storymap/StoryMapPresenter";
+import { CreationTemplateDialog } from "../CreationTemplateDialog";
+import { CredentialStorageWarning } from "../CredentialStorageWarning";
+import { DesktopShellProcessingDialogs } from "../DesktopShellProcessingDialogs";
+import { DiagnosticsDialog } from "../DiagnosticsDialog";
+import { FileDropOverlay } from "../FileDropOverlay";
+import { FileNamePromptDialog } from "../FileNamePromptDialog";
+import { ProjectHistoryDialog } from "../ProjectHistoryDialog";
+import { ProjectPluginTrustDialog } from "../ProjectPluginTrustDialog";
+import { ProjectRecoveryDialog } from "../ProjectRecoveryDialog";
+import { RegistryPluginTrustDialog } from "../RegistryPluginTrustDialog";
+
+export interface DesktopShellDialogsProps {
+  mapControllerRef: RefObject<MapEngine | null>;
+  mapReadyGeneration: number;
+  diagnostics: ReturnType<typeof useDiagnosticsSnapshot>;
+  diagnosticsOpen: boolean;
+  setDiagnosticsOpen: (open: boolean) => void;
+  projectHistory: ReturnType<typeof useProjectHistory>;
+  projectHistoryOpen: boolean;
+  setProjectHistoryOpen: (open: boolean) => void;
+  projectPluginTrust: ReturnType<typeof useProjectPluginTrust>;
+  registryPluginLink: ReturnType<typeof usePluginDeepLink>;
+  verticalResizeGuideRef: RefObject<HTMLDivElement | null>;
+  isDraggingFiles: boolean;
+  commentTool: ReturnType<typeof useCommentTool>;
+  collaborationSessionName?: string | null;
+}
+
+export function DesktopShellDialogs({
+  mapControllerRef,
+  mapReadyGeneration,
+  diagnostics,
+  diagnosticsOpen,
+  setDiagnosticsOpen,
+  projectHistory,
+  projectHistoryOpen,
+  setProjectHistoryOpen,
+  projectPluginTrust,
+  registryPluginLink,
+  verticalResizeGuideRef,
+  isDraggingFiles,
+  commentTool,
+  collaborationSessionName,
+}: DesktopShellDialogsProps) {
+  return (
+    <>
+      <DiagnosticsDialog
+        diagnostics={diagnostics}
+        open={diagnosticsOpen}
+        onOpenChange={setDiagnosticsOpen}
+      />
+      <ProjectHistoryDialog
+        open={projectHistoryOpen}
+        onOpenChange={(open) => {
+          setProjectHistoryOpen(open);
+          if (!open) projectHistory.clearRestoreError();
+        }}
+        autosavePaused={projectHistory.autosavePaused}
+        snapshots={projectHistory.snapshots}
+        restoreError={projectHistory.restoreError}
+        onRestore={projectHistory.restore}
+        onRestoreLayer={projectHistory.restoreLayer}
+        getCurrentProjectContent={projectHistory.currentProjectContent}
+      />
+      <ProjectRecoveryDialog
+        snapshot={projectHistory.recoverySnapshot}
+        restoreError={projectHistory.restoreError}
+        onRestore={projectHistory.restore}
+        onDiscard={() => {
+          projectHistory.clearRestoreError();
+          projectHistory.discardRecovery();
+        }}
+        onDismiss={() => {
+          projectHistory.clearRestoreError();
+          projectHistory.dismissRecovery();
+        }}
+      />
+      <FileNamePromptDialog />
+      <CreationTemplateDialog />
+      <ProjectPluginTrustDialog trust={projectPluginTrust} />
+      <RegistryPluginTrustDialog link={registryPluginLink} />
+      <DesktopShellProcessingDialogs mapControllerRef={mapControllerRef} />
+      <StoryMapPanel mapControllerRef={mapControllerRef} />
+      <StoryMapPresenter
+        mapControllerRef={mapControllerRef}
+        mapReadyGeneration={mapReadyGeneration}
+      />
+      <div
+        ref={verticalResizeGuideRef}
+        className="pointer-events-none fixed bottom-7 top-11 z-50 hidden w-px bg-primary shadow-[0_0_0_1px_hsl(var(--primary)/0.25)]"
+      />
+      {isDraggingFiles ? <FileDropOverlay /> : null}
+      <CredentialStorageWarning />
+      {commentTool.pendingComment && (
+        <AddCommentDialog
+          pendingComment={commentTool.pendingComment}
+          onSubmit={commentTool.submitComment}
+          onCancel={commentTool.cancelPendingComment}
+          sessionName={collaborationSessionName}
+        />
+      )}
+    </>
+  );
+}

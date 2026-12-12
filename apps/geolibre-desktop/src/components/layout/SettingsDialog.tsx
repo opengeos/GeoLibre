@@ -36,9 +36,9 @@ import {
   DownloadCloud,
   FolderOpen,
   Languages,
+  LayoutPanelTop,
   Locate,
   MapPinned,
-  LayoutPanelTop,
   PackageCheck,
   Palette,
   Puzzle,
@@ -136,47 +136,18 @@ import {
   discardStagedLocatorApprovals,
 } from "../../lib/geocoding-auth";
 
-export type SettingsSection =
-  | "language"
-  | "map"
-  | "geoEditor"
-  | "layout"
-  | "appearance"
-  | "interface"
-  | "geocoding"
-  | "ai"
-  | "environment"
-  | "cloudStorage"
-  | "updates"
-  | "startup";
+import {
+  enqueueAmbientEndpointReconcile,
+  OPEN_SETTINGS_EVENT,
+  openSettingsSection,
+  SECTION_GATE,
+  SECTION_ITEMS,
+  type SettingsFocusTarget,
+  type SettingsSection,
+} from "./settings/settings-sections";
 
-/** A field a deep-link can ask Settings to focus once the section renders. */
-export type SettingsFocusTarget =
-  | "shareToken"
-  | "cesiumToken"
-  | "mapboxToken"
-  | "arcgisKey"
-  | "accentColor";
-
-/** Window event letting any panel open Settings at a given section (no prop-drilling). */
-export const OPEN_SETTINGS_EVENT = "geolibre:open-settings";
-
-/**
- * Open the Settings dialog at `section` from anywhere in the app, optionally
- * focusing a specific field once that section renders (e.g. the Share dialog
- * deep-links into Environment Variables and focuses the share token input).
- */
-export function openSettingsSection(
-  section: SettingsSection,
-  options?: { focus?: SettingsFocusTarget },
-): void {
-  if (typeof window === "undefined") return;
-  window.dispatchEvent(
-    new CustomEvent(OPEN_SETTINGS_EVENT, {
-      detail: { section, focus: options?.focus },
-    }),
-  );
-}
+export { OPEN_SETTINGS_EVENT, openSettingsSection };
+export type { SettingsFocusTarget, SettingsSection };
 
 /** A plugin offered as a visibility toggle in the Interface section. */
 export type { ProfilePlugin };
@@ -196,67 +167,6 @@ interface SettingsDialogProps {
   onToggleThemeMode: () => void;
   /** Whether to render the toolbar dropdown trigger. Set false in mobile shell mode. */
   renderTrigger?: boolean;
-}
-
-const SECTION_ITEMS: Array<{
-  id: SettingsSection;
-  labelKey: `settings.section.${SettingsSection}`;
-  icon: typeof MapPinned;
-}> = [
-  { id: "language", labelKey: "settings.section.language", icon: Languages },
-  { id: "map", labelKey: "settings.section.map", icon: MapPinned },
-  { id: "geoEditor", labelKey: "settings.section.geoEditor", icon: SlidersHorizontal },
-  { id: "layout", labelKey: "settings.section.layout", icon: LayoutPanelTop },
-  {
-    id: "appearance",
-    labelKey: "settings.section.appearance",
-    icon: Palette,
-  },
-  {
-    id: "interface",
-    labelKey: "settings.section.interface",
-    icon: SlidersHorizontal,
-  },
-  { id: "geocoding", labelKey: "settings.section.geocoding", icon: Locate },
-  { id: "ai", labelKey: "settings.section.ai", icon: Bot },
-  {
-    id: "environment",
-    labelKey: "settings.section.environment",
-    icon: Braces,
-  },
-  { id: "cloudStorage", labelKey: "settings.section.cloudStorage", icon: Cloud },
-  {
-    id: "updates",
-    labelKey: "settings.section.updates",
-    icon: DownloadCloud,
-  },
-  { id: "startup", labelKey: "settings.section.startup", icon: FolderOpen },
-];
-
-// The menu-item id that gates each Settings section, mirroring the dropdown.
-// Sections without an entry (Layout, Interface) always show so the profile UI
-// stays reachable.
-const SECTION_GATE: Partial<Record<SettingsSection, string>> = {
-  map: "settings.mapPreferences",
-  geoEditor: "settings.mapPreferences",
-  geocoding: "settings.geocoding",
-  environment: "settings.environment",
-  cloudStorage: "settings.cloudStorage",
-};
-
-// Serialize ambient S3 custom-endpoint allowlist reconciliation across save
-// sessions so closing and reopening Settings while an allowlist IPC is in
-// flight never lets a stale session interleave mutations or roll back a newer
-// session's grants.
-let ambientEndpointReconcileTail: Promise<void> = Promise.resolve();
-
-function enqueueAmbientEndpointReconcile<T>(op: () => Promise<T>): Promise<T> {
-  const run = ambientEndpointReconcileTail.then(op, op);
-  ambientEndpointReconcileTail = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  return run;
 }
 
 export function SettingsDialog({

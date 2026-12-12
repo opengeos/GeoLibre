@@ -17,7 +17,6 @@ import { MountWhenOpened } from "./MountWhenOpened";
 import { RightDockPortals } from "./RightDockPortals";
 import { CommentMapOverlay } from "../comments/CommentMapOverlay";
 import { useCommentTool } from "../comments/useCommentTool";
-import { AddCommentDialog } from "../comments/AddCommentDialog";
 import { getIsMobileViewport } from "../../hooks/useIsMobileViewport";
 import { useApplyTouchUiAttribute, useTouchUi } from "../../hooks/useTouchUi";
 import { useDesktopSettingsStore } from "../../hooks/useDesktopSettings";
@@ -103,22 +102,12 @@ import { StylePanel } from "../panels/StylePanel";
 import { SharedSidebar } from "../panels/SharedSidebar";
 import { Layers, SlidersHorizontal } from "lucide-react";
 import { StoryMapComposeBar } from "../storymap/StoryMapComposeBar";
-import { StoryMapPanel } from "../storymap/StoryMapPanel";
-import { StoryMapPresenter } from "../storymap/StoryMapPresenter";
-import { CredentialStorageWarning } from "./CredentialStorageWarning";
-import { DiagnosticsDialog } from "./DiagnosticsDialog";
 import { EmptyCanvasLauncher } from "./EmptyCanvasLauncher";
 import { FloatingActionDock } from "./FloatingActionDock";
-import { FileDropOverlay } from "./FileDropOverlay";
+import { DesktopShellDialogs } from "./desktop-shell/DesktopShellDialogs";
 import { serviceUrlParameter } from "../../lib/data-url";
 import { chromeToggle } from "../../lib/layout-params";
 import { projectUrlFromLocation } from "../../lib/project-url";
-import { CreationTemplateDialog } from "./CreationTemplateDialog";
-import { FileNamePromptDialog } from "./FileNamePromptDialog";
-import { ProjectPluginTrustDialog } from "./ProjectPluginTrustDialog";
-import { RegistryPluginTrustDialog } from "./RegistryPluginTrustDialog";
-import { ProjectHistoryDialog } from "./ProjectHistoryDialog";
-import { ProjectRecoveryDialog } from "./ProjectRecoveryDialog";
 import { BottomPanels } from "./BottomPanels";
 import { MobileBottomNav } from "./mobile/MobileBottomNav";
 import { MobileMapOverlays } from "./mobile/MobileMapOverlays";
@@ -130,7 +119,6 @@ import type { LayoutOptions } from "../../hooks/useLayoutOptions";
 import type { ThemeMode } from "../../hooks/useThemeMode";
 import type { ProjectUrlLoadState } from "../../hooks/useProjectUrlLoader";
 import { markLayerAsProcessingOutput } from "../../lib/processing-output";
-import { DesktopShellProcessingDialogs } from "./DesktopShellProcessingDialogs";
 import {
   ModelBuilderPanel,
   NotebookPanel,
@@ -1193,67 +1181,22 @@ export function DesktopShell({
           />
         </SectionErrorBoundary>
       ) : null}
-      <DiagnosticsDialog
-        diagnostics={diagnostics}
-        open={diagnosticsOpen}
-        onOpenChange={setDiagnosticsOpen}
-      />
-      <ProjectHistoryDialog
-        open={projectHistoryOpen}
-        onOpenChange={(open) => {
-          setProjectHistoryOpen(open);
-          if (!open) projectHistory.clearRestoreError();
-        }}
-        autosavePaused={projectHistory.autosavePaused}
-        snapshots={projectHistory.snapshots}
-        restoreError={projectHistory.restoreError}
-        onRestore={projectHistory.restore}
-        onRestoreLayer={projectHistory.restoreLayer}
-        getCurrentProjectContent={projectHistory.currentProjectContent}
-      />
-      <ProjectRecoveryDialog
-        snapshot={projectHistory.recoverySnapshot}
-        restoreError={projectHistory.restoreError}
-        onRestore={projectHistory.restore}
-        onDiscard={() => {
-          projectHistory.clearRestoreError();
-          projectHistory.discardRecovery();
-        }}
-        onDismiss={() => {
-          projectHistory.clearRestoreError();
-          projectHistory.dismissRecovery();
-        }}
-      />
-      {/* Mounted in the always-rendered shell (not the toolbar) so the bookmark
-          export name prompt works even when the toolbar is hidden (`?maponly`). */}
-      <FileNamePromptDialog />
-      <CreationTemplateDialog />
-      {/* Trust prompt for plugin URLs carried by an opened project (#1062);
-          inert unless the project references an untrusted plugin URL. */}
-      <ProjectPluginTrustDialog trust={projectPluginTrust} />
-      {/* Trust prompt for a `?plugin=<registry id>` link to a plugin that is
-          not installed yet; inert otherwise. */}
-      <RegistryPluginTrustDialog link={registryPluginLink} />
-      <DesktopShellProcessingDialogs mapControllerRef={mapControllerRef} />
-      <StoryMapPanel mapControllerRef={mapControllerRef} />
-      <StoryMapPresenter
+      <DesktopShellDialogs
         mapControllerRef={mapControllerRef}
         mapReadyGeneration={mapReadyGeneration}
+        diagnostics={diagnostics}
+        diagnosticsOpen={diagnosticsOpen}
+        setDiagnosticsOpen={setDiagnosticsOpen}
+        projectHistory={projectHistory}
+        projectHistoryOpen={projectHistoryOpen}
+        setProjectHistoryOpen={setProjectHistoryOpen}
+        projectPluginTrust={projectPluginTrust}
+        registryPluginLink={registryPluginLink}
+        verticalResizeGuideRef={verticalResizeGuideRef}
+        isDraggingFiles={isDraggingFiles}
+        commentTool={commentTool}
+        collaborationSessionName={collaborationSessionName}
       />
-      <div
-        ref={verticalResizeGuideRef}
-        className="pointer-events-none fixed bottom-7 top-11 z-50 hidden w-px bg-primary shadow-[0_0_0_1px_hsl(var(--primary)/0.25)]"
-      />
-      {isDraggingFiles ? <FileDropOverlay /> : null}
-      <CredentialStorageWarning />
-      {commentTool.pendingComment && (
-        <AddCommentDialog
-          pendingComment={commentTool.pendingComment}
-          onSubmit={commentTool.submitComment}
-          onCancel={commentTool.cancelPendingComment}
-          sessionName={collaborationSessionName}
-        />
-      )}
     </div>
   );
 }
