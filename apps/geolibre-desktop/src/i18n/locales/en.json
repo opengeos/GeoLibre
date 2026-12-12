@@ -1732,7 +1732,8 @@
       "errorGeometryColumn": "Enter the geometry or longitude column name.",
       "errorEndpoint": "Enter a valid http:// or https:// SQL gateway endpoint URL.",
       "errorInsecureTokenEndpoint": "Bearer tokens require an https:// endpoint URL (or localhost/127.0.0.1 for local development).",
-      "errorTimeout": "Warehouse query timed out or was cancelled."
+      "errorTimeout": "Warehouse query timed out or was cancelled.",
+      "refreshFailed": "Warehouse refresh failed for {{name}}"
     },
     "streaming": {
       "defaultName": "Live stream",
@@ -10297,7 +10298,7 @@
       "geotiff": "Auto-segment GeoTIFF"
     },
     "interactive": {
-      "providerHint": "Preferred browser inference backend (WebGPU when available, else WASM)",
+      "providerHint": "Browser ONNX inference backend used for interactive viewport segmentation",
       "description": "Capture the current map view once, then click foreground or background points (or drag a box) to extract vector polygons in real time with no server.",
       "captureViewport": "Capture map view for SAM",
       "recaptureViewport": "Re-capture current map view",

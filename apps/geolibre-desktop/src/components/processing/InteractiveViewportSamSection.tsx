@@ -56,6 +56,7 @@ export function InteractiveViewportSamSection({
   const previewOverlayDisposeRef = useRef<(() => void) | null>(null);
   const decodeSeqRef = useRef(0);
   const captureSeqRef = useRef(0);
+  const capturingRef = useRef(false);
   const promptPointsRef = useRef<InteractiveSamPromptPoint[]>([]);
   const [capturedPatch, setCapturedPatch] = useState<CapturedViewportPatch | null>(null);
   const [promptTool, setPromptTool] = useState<PromptToolMode>("fg");
@@ -167,6 +168,7 @@ export function InteractiveViewportSamSection({
       return;
     }
     const captureId = ++captureSeqRef.current;
+    capturingRef.current = true;
     decodeSeqRef.current += 1;
     cancelDrawExtent();
     clearPreviewOverlay();
@@ -238,8 +240,9 @@ export function InteractiveViewportSamSection({
         onError(err instanceof Error ? err.message : t("segmentEverything.error.failed"));
       }
     } finally {
-      if (mountedRef.current && captureId === captureSeqRef.current) {
-        setBusy(false);
+      if (captureId === captureSeqRef.current) {
+        capturingRef.current = false;
+        if (mountedRef.current) setBusy(false);
       }
     }
   }, [
@@ -324,7 +327,7 @@ export function InteractiveViewportSamSection({
     setPromptPoints([]);
     setPromptBox(null);
     setPreview(null);
-    setBusy(false);
+    if (!capturingRef.current) setBusy(false);
     onError(null);
   }, [cancelDrawExtent, clearPreviewOverlay, onError]);
 

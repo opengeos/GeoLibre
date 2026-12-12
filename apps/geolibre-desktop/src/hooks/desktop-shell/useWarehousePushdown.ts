@@ -1,6 +1,8 @@
 import { useAppStore, withoutHistory } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { useCallback, useEffect, useRef, type RefObject } from "react";
+import { useTranslation } from "react-i18next";
+import { notify } from "../../lib/notify";
 import {
   clearAllWarehouseSessionTokens,
   clearWarehouseAutoRefreshApprovals,
@@ -32,6 +34,7 @@ export function useWarehousePushdown(
   mapControllerRef: RefObject<MapEngine | null>,
   mapReadyGeneration: number,
 ): void {
+  const { t } = useTranslation();
   const inflightRef = useRef<Map<string, AbortController>>(new Map());
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const projectGeneration = useAppStore((s) => s.projectGeneration);
@@ -123,8 +126,29 @@ export function useWarehousePushdown(
               });
             });
           })
-          .catch(() => {
-            // Abort or transient network error: keep last rendered snapshot intact.
+          .catch((err) => {
+            if (controller.signal.aborted) return;
+            const message = err instanceof Error ? err.message : String(err);
+            const currentLayer = useAppStore
+              .getState()
+              .layers.find((candidate) => candidate.id === layerId);
+            if (currentLayer) {
+              withoutHistory(() => {
+                useAppStore.getState().updateLayer(layerId, {
+                  metadata: {
+                    ...currentLayer.metadata,
+                    warehousePushdown: {
+                      ...meta,
+                      lastError: message,
+                    },
+                  },
+                });
+              });
+              notify.warning(t("addData.warehouse.refreshFailed", { name: currentLayer.name }), {
+                description: message,
+                dedupeKey: `warehouse-refresh:${layerId}`,
+              });
+            }
           })
           .finally(() => {
             if (inflightRef.current.get(layerId) === controller) {
@@ -133,7 +157,7 @@ export function useWarehousePushdown(
           });
       }
     },
-    [mapControllerRef],
+    [mapControllerRef, t],
   );
 
   // Refresh any warehouse layer that just transitioned from hidden -> visible.

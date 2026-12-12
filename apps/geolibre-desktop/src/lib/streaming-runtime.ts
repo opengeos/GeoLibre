@@ -375,12 +375,14 @@ function encodeMqttUtf8(text: string): Uint8Array {
 }
 
 /** Build a minimal MQTT 3.1.1 CONNECT packet (clean session, keepalive 60s). */
-export function buildMqttConnectPacket(clientId: string): Uint8Array {
+export function buildMqttConnectPacket(clientId: string): Uint8Array<ArrayBuffer> {
   const proto = encodeMqttUtf8("MQTT");
   const cid = encodeMqttUtf8(clientId);
   const variableHeaderLen = proto.length + 4; // level + flags + keepalive(2)
   const remaining = encodeMqttRemainingLength(variableHeaderLen + cid.length);
-  const packet = new Uint8Array(1 + remaining.length + variableHeaderLen + cid.length);
+  const packet = new Uint8Array(
+    new ArrayBuffer(1 + remaining.length + variableHeaderLen + cid.length),
+  );
   let offset = 0;
   packet[offset++] = 0x10; // CONNECT
   packet.set(remaining, offset);
@@ -396,11 +398,14 @@ export function buildMqttConnectPacket(clientId: string): Uint8Array {
 }
 
 /** Build a minimal MQTT 3.1.1 SUBSCRIBE packet for `topic` at QoS 0. */
-export function buildMqttSubscribePacket(packetId: number, topic: string): Uint8Array {
+export function buildMqttSubscribePacket(
+  packetId: number,
+  topic: string,
+): Uint8Array<ArrayBuffer> {
   const topicBytes = encodeMqttUtf8(topic);
   const bodyLen = 2 + topicBytes.length + 1;
   const remaining = encodeMqttRemainingLength(bodyLen);
-  const packet = new Uint8Array(1 + remaining.length + bodyLen);
+  const packet = new Uint8Array(new ArrayBuffer(1 + remaining.length + bodyLen));
   let offset = 0;
   packet[offset++] = 0x82; // SUBSCRIBE (QoS 1 required by spec)
   packet.set(remaining, offset);

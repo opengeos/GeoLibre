@@ -113,12 +113,13 @@ export function useStreamingLayers(): void {
       }
 
       let entry = managed.get(layer.id);
+      const liveRuntimeLayers = useStreamingRuntimeStore.getState().layers;
       if (!entry) {
         const layerId = layer.id;
         const autoApproved = isStreamAutoConnectApproved(layerId);
         // Project-loaded streams start paused so opening an untrusted project
         // never silently initiates outbound WebSocket/SSE/MQTT connections.
-        if (!autoApproved && runtimeLayers[layerId] === undefined) {
+        if (!autoApproved && liveRuntimeLayers[layerId] === undefined) {
           useStreamingRuntimeStore.getState().setLayerPaused(layerId, true);
         }
         const rateTracker = new StreamingRateTracker(5);
@@ -138,12 +139,22 @@ export function useStreamingLayers(): void {
               if (liveEntry) {
                 liveEntry.lastEntityCount = entityCount;
               }
-              useStreamingRuntimeStore.getState().recordLayerSnapshot(layerId, {
-                entityCount,
-                eventsPerSecond: rateTracker.getEventsPerSecond(nowMs),
-                totalEvents: rateTracker.getTotal(),
-                nowMs,
-              });
+              const nextEps = rateTracker.getEventsPerSecond(nowMs);
+              const nextTotal = rateTracker.getTotal();
+              const prevRt = useStreamingRuntimeStore.getState().layers[layerId];
+              if (
+                !prevRt ||
+                prevRt.entityCount !== entityCount ||
+                prevRt.eventsPerSecond !== nextEps ||
+                prevRt.totalEvents !== nextTotal
+              ) {
+                useStreamingRuntimeStore.getState().recordLayerSnapshot(layerId, {
+                  entityCount,
+                  eventsPerSecond: nextEps,
+                  totalEvents: nextTotal,
+                  nowMs,
+                });
+              }
               withoutHistory(() => {
                 useAppStore.getState().updateLayer(layerId, {
                   geojson: fc,
@@ -175,14 +186,14 @@ export function useStreamingLayers(): void {
             },
           },
           {
+            flushIntervalMs: 250,
             adapters: {
               subscribeMqtt: subscribeMqttOverWebSocket,
             },
           },
         );
-        const initiallyPaused =
-          !layer.visible ||
-          (runtimeLayers[layerId]?.paused ?? !autoApproved);
+        const freshRt = useStreamingRuntimeStore.getState().layers[layerId];
+        const initiallyPaused = !layer.visible || (freshRt?.paused ?? !autoApproved);
         entry = {
           controller,
           signature: sig,
@@ -197,7 +208,7 @@ export function useStreamingLayers(): void {
           controller.start();
         }
       } else {
-        const isPaused = runtimeLayers[layer.id]?.paused === true || !layer.visible;
+        const isPaused = liveRuntimeLayers[layer.id]?.paused === true || !layer.visible;
         const desiredActive = !isPaused;
         const status = entry.controller.getStatus();
 

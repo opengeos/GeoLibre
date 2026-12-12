@@ -249,6 +249,7 @@ export class InteractiveViewportSamEngine {
   private decoder: import("onnxruntime-web/wasm").InferenceSession | null = null;
   private ort: typeof import("onnxruntime-web/wasm") | null = null;
   private readonly executionProvider: "webgpu" | "wasm" = "wasm";
+  private encodeToken = 0;
   private encodedPatch: {
     bounds: SamGeoBounds;
     width: number;
@@ -297,6 +298,7 @@ export class InteractiveViewportSamEngine {
     if (!this.encoder || !this.ort) {
       throw new Error("SAM session is not initialized.");
     }
+    const token = ++this.encodeToken;
     const { pixelValues, scale, newW, newH } = preprocessViewportRgbaForSlimSam(
       patch.rgba,
       patch.width,
@@ -309,6 +311,7 @@ export class InteractiveViewportSamEngine {
       SAM_IMAGE_SIZE,
     ]);
     const embeds = await this.encoder.run({ pixel_values: inputTensor });
+    if (token !== this.encodeToken) return;
     this.encodedPatch = {
       bounds: patch.bounds,
       width: patch.width,

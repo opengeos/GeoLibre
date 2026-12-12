@@ -159,16 +159,9 @@ export function isSecureWarehouseTokenEndpoint(raw: string): boolean {
   }
 }
 
-/** Validate an HTTP(S) warehouse SQL proxy endpoint URL. */
+/** Validate a warehouse SQL proxy endpoint URL (requires https:// or loopback http://). */
 export function isValidWarehouseEndpointUrl(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (!trimmed) return false;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
-  } catch {
-    return false;
-  }
+  return isSecureWarehouseTokenEndpoint(raw);
 }
 
 /** Clamp a user-supplied warehouse row limit to `[1, MAX_WAREHOUSE_ROW_LIMIT]`. */

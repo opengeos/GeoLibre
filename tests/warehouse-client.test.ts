@@ -71,7 +71,7 @@ describe("warehouse-client", () => {
             endpointUrl: "http://sql.example.com/query",
           },
         ),
-      /cleartext HTTP/i,
+      /endpoint URL|cleartext HTTP/i,
     );
   });
 

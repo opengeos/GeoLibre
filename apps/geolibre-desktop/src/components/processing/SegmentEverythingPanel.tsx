@@ -33,7 +33,6 @@ import {
   SLIMSAM_ENCODER_URL,
 } from "../../lib/segment-models";
 import { masksToFeatureCollection } from "../../lib/viewport-sam-controller";
-import { WebGpuSamSession } from "../../lib/webgpu-sam";
 import { InteractiveViewportSamSection } from "./InteractiveViewportSamSection";
 
 interface SegmentEverythingPanelProps {
@@ -82,17 +81,6 @@ export function SegmentEverythingPanel({
   const inferringRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   useEffect(() => () => abortRef.current?.abort(), []);
-
-  useEffect(() => {
-    if (!open) return;
-    let active = true;
-    void WebGpuSamSession.preferredExecutionProvider().then((provider) => {
-      if (active) setDetectedProvider(provider);
-    });
-    return () => {
-      active = false;
-    };
-  }, [open]);
 
   const panelRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<PanelPos | null>(null);
