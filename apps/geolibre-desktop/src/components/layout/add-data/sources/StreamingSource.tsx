@@ -15,19 +15,25 @@ import {
   buildCircleGeofence,
   buildStreamingLayerConfig,
 } from "../../../../lib/streaming-runtime";
+import { sniffDataUrl } from "../../../../lib/url-sniffer";
 import { AddDataSourceForm, useAddDataSource } from "../shared";
+
+interface StreamingSourceProps {
+  initialUrl?: string;
+}
 
 /**
  * Add Data source for live `"streaming"` layers (WebSocket, Server-Sent Events,
  * MQTT over WebSocket, and OGC SensorThings API) with ring-buffered trails,
  * sliding temporal windows, and circular geofence enter/exit alert definitions.
  */
-export function StreamingSource() {
+export function StreamingSource({ initialUrl }: StreamingSourceProps) {
   const { t } = useTranslation();
   const source = useAddDataSource(t("addData.streaming.defaultName"));
+  const sniffedProtocol = initialUrl ? sniffDataUrl(initialUrl)?.streamingProtocol : undefined;
 
-  const [protocol, setProtocol] = useState<StreamingProtocol>("websocket");
-  const [url, setUrl] = useState("");
+  const [protocol, setProtocol] = useState<StreamingProtocol>(sniffedProtocol ?? "websocket");
+  const [url, setUrl] = useState(initialUrl ?? "");
   const [topic, setTopic] = useState("");
   const [entityIdField, setEntityIdField] = useState("id");
   const [timestampField, setTimestampField] = useState("timestamp");

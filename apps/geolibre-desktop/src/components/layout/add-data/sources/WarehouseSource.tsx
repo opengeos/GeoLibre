@@ -28,13 +28,17 @@ import {
 } from "../../../../lib/warehouse-client";
 import { AddDataSourceForm, useAddDataSource } from "../shared";
 
+interface WarehouseSourceProps {
+  initialUrl?: string;
+}
+
 /**
  * Add Data source for Cloud Data Warehouse Spatial Pushdown (BigQuery,
  * Snowflake, Databricks, MotherDuck, ClickHouse). Compiles dialect-aware
  * viewport SQL (raw features, H3 hex bins, or A5 cells), previews it live, and
  * executes it against a configured HTTP SQL gateway endpoint.
  */
-export function WarehouseSource() {
+export function WarehouseSource({ initialUrl }: WarehouseSourceProps) {
   const { t } = useTranslation();
   const source = useAddDataSource(t("addData.warehouse.defaultName"));
   const connectors = useMemo(() => listWarehouseConnectors(), []);
@@ -43,7 +47,7 @@ export function WarehouseSource() {
   const [table, setTable] = useState("");
   const [geometryColumn, setGeometryColumn] = useState("geom");
   const [latitudeColumn, setLatitudeColumn] = useState("");
-  const [endpointUrl, setEndpointUrl] = useState("");
+  const [endpointUrl, setEndpointUrl] = useState(initialUrl ?? "");
   const [bearerToken, setBearerToken] = useState("");
   const [database, setDatabase] = useState("");
   const [schema, setSchema] = useState("");

@@ -7,11 +7,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@geolibre/ui";
-import { Database } from "lucide-react";
+import { Database, Sparkles } from "lucide-react";
 import { useAppStore, type MapRendererKind } from "@geolibre/core";
 import { Fragment, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { AddDataKind } from "../AddDataDialog";
+import { openAddDataHub } from "../add-data/open-add-data";
 import { isMobile } from "../../../lib/is-mobile";
 import { isTauri } from "../../../lib/is-tauri";
 import { masHidesDataSource } from "../../../lib/mas-build";
@@ -189,6 +190,13 @@ export function AddDataMenu({
           a locale whose labels run past 256px instead of growing. */}
       <DropdownMenuContent align="start">
         <DropdownMenuLabel>{t("toolbar.menu.addData")}</DropdownMenuLabel>
+        <DropdownMenuItem
+          className="gap-2 font-medium text-primary"
+          onSelect={() => openAddDataHub()}
+        >
+          <Sparkles className="h-3.5 w-3.5 shrink-0" />
+          <span>{t("addDataHub.menuEntry")}</span>
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         {sections.map((group, index) => (
           <Fragment key={group.section}>

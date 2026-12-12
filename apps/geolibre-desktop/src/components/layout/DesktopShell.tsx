@@ -107,6 +107,8 @@ import { StoryMapPanel } from "../storymap/StoryMapPanel";
 import { StoryMapPresenter } from "../storymap/StoryMapPresenter";
 import { CredentialStorageWarning } from "./CredentialStorageWarning";
 import { DiagnosticsDialog } from "./DiagnosticsDialog";
+import { EmptyCanvasLauncher } from "./EmptyCanvasLauncher";
+import { FloatingActionDock } from "./FloatingActionDock";
 import { FileDropOverlay } from "./FileDropOverlay";
 import { CreationTemplateDialog } from "./CreationTemplateDialog";
 import { FileNamePromptDialog } from "./FileNamePromptDialog";
@@ -177,6 +179,7 @@ interface DesktopShellProps {
   startupProjectSettled?: boolean;
   mapAppAPI: ReturnType<typeof createAppAPI> | null;
   themeMode: ThemeMode;
+  onSetThemeMode?: (mode: ThemeMode) => void;
   onToggleThemeMode: () => void;
   onMapReady?: (app: ReturnType<typeof createAppAPI>) => void;
 }
@@ -188,6 +191,7 @@ export function DesktopShell({
   startupProjectSettled,
   mapAppAPI,
   themeMode,
+  onSetThemeMode,
   onToggleThemeMode,
   onMapReady,
 }: DesktopShellProps) {
@@ -858,6 +862,44 @@ export function DesktopShell({
                     mapControllerRef={mapControllerRef}
                     mapReadyGeneration={mapReadyGeneration}
                   />
+                  <SilentErrorBoundary label="Empty canvas launcher">
+                    <EmptyCanvasLauncher
+                      mapControllerRef={mapControllerRef}
+                      onSetThemeMode={(mode) => {
+                        if (onSetThemeMode) {
+                          onSetThemeMode(mode);
+                        } else if (mode !== themeMode) {
+                          onToggleThemeMode();
+                        }
+                      }}
+                      hidden={
+                        mobileShell ||
+                        layoutOptions.viewer ||
+                        layoutOptions.panelsHidden ||
+                        !layoutOptions.toolbarVisible ||
+                        storymapPresenting
+                      }
+                    />
+                  </SilentErrorBoundary>
+                  <SilentErrorBoundary label="Floating action dock">
+                    <FloatingActionDock
+                      mapControllerRef={mapControllerRef}
+                      onSetThemeMode={(mode) => {
+                        if (onSetThemeMode) {
+                          onSetThemeMode(mode);
+                        } else if (mode !== themeMode) {
+                          onToggleThemeMode();
+                        }
+                      }}
+                      hidden={
+                        mobileShell ||
+                        layoutOptions.viewer ||
+                        layoutOptions.panelsHidden ||
+                        !layoutOptions.toolbarVisible ||
+                        storymapPresenting
+                      }
+                    />
+                  </SilentErrorBoundary>
                   <BoundsRestrictionIndicator />
                   <OffscreenFeatureArrows
                     mapControllerRef={mapControllerRef}

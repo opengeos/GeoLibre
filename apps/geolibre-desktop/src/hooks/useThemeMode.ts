@@ -30,5 +30,5 @@ export function useThemeMode() {
     setThemeMode((currentThemeMode) => (currentThemeMode === "dark" ? "light" : "dark"));
   }, []);
 
-  return { themeMode, toggleThemeMode };
+  return { themeMode, setThemeMode, toggleThemeMode };
 }

@@ -1,0 +1,422 @@
+/**
+ * Universal geospatial URL sniffer for the Quick Add Data Hub and Empty-Canvas
+ * Launcher. Inspects pasted URLs purely client-side (zero outbound network
+ * probes) and identifies the matching GeoLibre Add Data source kind, confidence,
+ * and optional streaming protocol.
+ */
+
+import type { AddDataKind } from "../components/layout/add-data/types";
+
+export type SniffedTargetKind = AddDataKind | "vector" | "stac";
+
+export interface SniffedUrlMatch {
+  /** Target GeoLibre Add Data source kind (or `"vector"` / `"stac"`). */
+  readonly kind: SniffedTargetKind;
+  /** How specific the URL pattern match is. */
+  readonly confidence: "high" | "medium";
+  /** Normalized trimmed URL safe to pass to the target source form. */
+  readonly normalizedUrl: string;
+  /** Short machine-readable reason key for i18n display (`addDataHub.reason.<key>`). */
+  readonly reasonKey:
+    | "pmtiles"
+    | "zarr"
+    | "cog"
+    | "wms"
+    | "wmts"
+    | "wfs"
+    | "wcs"
+    | "csw"
+    | "arcgis"
+    | "ogcFeatures"
+    | "ogcCoverages"
+    | "ogcVectorTiles"
+    | "xyz"
+    | "kml"
+    | "czml"
+    | "georss"
+    | "stac"
+    | "streamingWs"
+    | "streamingSse"
+    | "streamingMqtt"
+    | "streamingSensorThings"
+    | "vectorFile"
+    | "delimitedText"
+    | "gpx"
+    | "video";
+  /** Suggested streaming protocol when `kind === "streaming"`. */
+  readonly streamingProtocol?: "websocket" | "sse" | "mqtt" | "sensorthings";
+  /** Alternative candidate kinds when a URL could reasonably match multiple sources. */
+  readonly alternatives: readonly SniffedTargetKind[];
+}
+
+const ALLOWED_PROTOCOLS = new Set(["http:", "https:", "ws:", "wss:"]);
+
+function hasExtension(pathname: string, extensions: readonly string[]): boolean {
+  const lower = pathname.toLowerCase();
+  return extensions.some((ext) => lower.endsWith(ext));
+}
+
+/**
+ * True when `raw` looks like a supported geospatial URL (`http:`, `https:`,
+ * `ws:`, or `wss:`). Rejects `javascript:`, `data:`, `file:`, and malformed
+ * inputs.
+ */
+export function isSniffableDataUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return ALLOWED_PROTOCOLS.has(parsed.protocol) && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sniff a user-pasted geospatial URL and return the best matching Add Data
+ * target, or `null` if the string is not a valid `http(s)/ws(s)` URL.
+ */
+export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
+  const trimmed = raw.trim();
+  if (!isSniffableDataUrl(trimmed)) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  const protocol = parsed.protocol.toLowerCase();
+  const pathname = parsed.pathname.toLowerCase();
+  const fullLower = trimmed.toLowerCase();
+  const serviceParam = parsed.searchParams.get("service")?.toLowerCase() ?? "";
+  const requestParam = parsed.searchParams.get("request")?.toLowerCase() ?? "";
+
+  // 1. Live WebSocket / MQTT streams
+  if (protocol === "ws:" || protocol === "wss:") {
+    const isMqtt =
+      pathname.includes("/mqtt") ||
+      parsed.hostname.toLowerCase().includes("mqtt") ||
+      parsed.port === "8083" ||
+      parsed.port === "8084" ||
+      parsed.port === "8883" ||
+      parsed.port === "9001";
+    return {
+      kind: "streaming",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: isMqtt ? "streamingMqtt" : "streamingWs",
+      streamingProtocol: isMqtt ? "mqtt" : "websocket",
+      alternatives: isMqtt ? ["streaming"] : [],
+    };
+  }
+
+  // 2. XYZ / Slippy tile templates containing {z}/{x}/{y}
+  const decodedUrl = decodeURIComponent(fullLower);
+  if (
+    (decodedUrl.includes("{z}") && decodedUrl.includes("{x}") && decodedUrl.includes("{y}")) ||
+    decodedUrl.includes("{quadkey}")
+  ) {
+    return {
+      kind: "xyz",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "xyz",
+      alternatives: ["ogc-vector-tiles"],
+    };
+  }
+
+  // 3. OGC query-parameter services (WMS, WMTS, WFS, WCS, CSW)
+  if (serviceParam === "wms") {
+    return {
+      kind: "wms",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "wms",
+      alternatives: ["wmts"],
+    };
+  }
+  if (serviceParam === "wmts") {
+    return {
+      kind: "wmts",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "wmts",
+      alternatives: ["wms", "xyz"],
+    };
+  }
+  if (serviceParam === "wfs") {
+    return {
+      kind: "wfs",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "wfs",
+      alternatives: ["ogc-features"],
+    };
+  }
+  if (serviceParam === "wcs") {
+    return {
+      kind: "wcs",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "wcs",
+      alternatives: ["ogc-coverages"],
+    };
+  }
+  if (serviceParam === "csw") {
+    return {
+      kind: "csw",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "csw",
+      alternatives: ["stac"],
+    };
+  }
+
+  // 4. Explicit file extensions (high confidence)
+  if (hasExtension(pathname, [".pmtiles"])) {
+    return {
+      kind: "pmtiles",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "pmtiles",
+      alternatives: ["xyz"],
+    };
+  }
+  if (
+    hasExtension(pathname, [".zarr", ".zmetadata"]) ||
+    pathname.endsWith("/zarr.json") ||
+    pathname.includes(".zarr/")
+  ) {
+    return {
+      kind: "zarr",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "zarr",
+      alternatives: ["raster"],
+    };
+  }
+  if (hasExtension(pathname, [".tif", ".tiff", ".geotiff", ".cog"])) {
+    return {
+      kind: "raster",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "cog",
+      alternatives: ["wcs"],
+    };
+  }
+  if (hasExtension(pathname, [".kml", ".kmz"])) {
+    return {
+      kind: "kml",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "kml",
+      alternatives: [],
+    };
+  }
+  if (hasExtension(pathname, [".czml"])) {
+    return {
+      kind: "czml",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "czml",
+      alternatives: [],
+    };
+  }
+  if (hasExtension(pathname, [".gpx"])) {
+    return {
+      kind: "gpx",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "gpx",
+      alternatives: ["vector"],
+    };
+  }
+  if (hasExtension(pathname, [".csv", ".tsv"])) {
+    return {
+      kind: "delimited-text",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "delimitedText",
+      alternatives: ["vector"],
+    };
+  }
+  if (hasExtension(pathname, [".geojson", ".fgb", ".parquet", ".geoparquet", ".topojson"])) {
+    return {
+      kind: "vector",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "vectorFile",
+      alternatives: ["ogc-features"],
+    };
+  }
+  if (hasExtension(pathname, [".rss", ".atom"]) || pathname.includes("georss")) {
+    return {
+      kind: "georss",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "georss",
+      alternatives: [],
+    };
+  }
+  if (hasExtension(pathname, [".mp4", ".webm", ".m3u8"])) {
+    return {
+      kind: "video",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "video",
+      alternatives: [],
+    };
+  }
+
+  // 5. ArcGIS REST services
+  if (
+    /\/(mapserver|featureserver|imageserver|vectortileserver|sceneserver)(\/\d+)?\/?$/i.test(
+      pathname,
+    ) ||
+    pathname.includes("/arcgis/rest/services")
+  ) {
+    return {
+      kind: "arcgis",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "arcgis",
+      alternatives: ["wms", "wfs"],
+    };
+  }
+
+  // 6. OGC SensorThings API & SSE feeds
+  if (/\/v1\.[01]\/(observations|things|datastreams|locations|featuresofinterest)/i.test(pathname)) {
+    return {
+      kind: "streaming",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "streamingSensorThings",
+      streamingProtocol: "sensorthings",
+      alternatives: ["ogc-features"],
+    };
+  }
+  if (/\/(sse|events|eventstream|stream)(\/|$)/i.test(pathname)) {
+    return {
+      kind: "streaming",
+      confidence: "medium",
+      normalizedUrl: trimmed,
+      reasonKey: "streamingSse",
+      streamingProtocol: "sse",
+      alternatives: ["ogc-features"],
+    };
+  }
+
+  // 7. STAC catalogs & collections
+  if (
+    pathname.includes("/stac") ||
+    parsed.hostname.toLowerCase().includes("stac") ||
+    pathname.endsWith("/catalog.json") ||
+    pathname.endsWith("/collection.json")
+  ) {
+    return {
+      kind: "stac",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "stac",
+      alternatives: ["ogc-features"],
+    };
+  }
+
+  // 8. OGC API endpoints (Tiles, Coverages, Features)
+  if (/\/tiles(\/|$)/i.test(pathname) || pathname.endsWith("/tilejson.json")) {
+    return {
+      kind: "ogc-vector-tiles",
+      confidence: "medium",
+      normalizedUrl: trimmed,
+      reasonKey: "ogcVectorTiles",
+      alternatives: ["xyz", "pmtiles"],
+    };
+  }
+  if (/\/coverage(\/|$)/i.test(pathname)) {
+    return {
+      kind: "ogc-coverages",
+      confidence: "medium",
+      normalizedUrl: trimmed,
+      reasonKey: "ogcCoverages",
+      alternatives: ["wcs", "raster"],
+    };
+  }
+  if (/\/collections(\/|$)/i.test(pathname) || /\/items(\/|$)/i.test(pathname)) {
+    return {
+      kind: "ogc-features",
+      confidence: "medium",
+      normalizedUrl: trimmed,
+      reasonKey: "ogcFeatures",
+      alternatives: ["wfs", "stac"],
+    };
+  }
+
+  // 9. Path-based OGC classic services
+  if (/\/wmts(\/|$)|wmtscapabilities\.xml$/i.test(pathname)) {
+    return {
+      kind: "wmts",
+      confidence: "medium",
+      normalizedUrl: trimmed,
+      reasonKey: "wmts",
+      alternatives: ["wms", "xyz"],
+    };
+  }
+  if (/\/wms(\/|$)/i.test(pathname) || requestParam === "getcapabilities") {
+    return {
+      kind: "wms",
+      confidence: "medium",
+      normalizedUrl: trimmed,
+      reasonKey: "wms",
+      alternatives: ["wmts", "wfs"],
+    };
+  }
+  if (/\/wfs(\/|$)/i.test(pathname)) {
+    return {
+      kind: "wfs",
+      confidence: "medium",
+      normalizedUrl: trimmed,
+      reasonKey: "wfs",
+      alternatives: ["ogc-features"],
+    };
+  }
+  if (/\/wcs(\/|$)/i.test(pathname)) {
+    return {
+      kind: "wcs",
+      confidence: "medium",
+      normalizedUrl: trimmed,
+      reasonKey: "wcs",
+      alternatives: ["ogc-coverages"],
+    };
+  }
+  if (/\/csw(\/|$)/i.test(pathname)) {
+    return {
+      kind: "csw",
+      confidence: "medium",
+      normalizedUrl: trimmed,
+      reasonKey: "csw",
+      alternatives: ["stac"],
+    };
+  }
+
+  // 10. Generic JSON endpoint fallback -> OGC API Features / Vector
+  if (hasExtension(pathname, [".json"])) {
+    return {
+      kind: "vector",
+      confidence: "medium",
+      normalizedUrl: trimmed,
+      reasonKey: "vectorFile",
+      alternatives: ["ogc-features", "stac"],
+    };
+  }
+
+  // Fallback: OGC API / WMS / XYZ discovery
+  return {
+    kind: "wms",
+    confidence: "medium",
+    normalizedUrl: trimmed,
+    reasonKey: "wms",
+    alternatives: ["xyz", "ogc-features", "arcgis"],
+  };
+}

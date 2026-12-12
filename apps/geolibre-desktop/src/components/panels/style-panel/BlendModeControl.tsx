@@ -4,13 +4,22 @@ import {
   controlRendersLayer,
   styleValue,
   useAppStore,
+  withoutHistory,
   type BlendMode,
   type GeoLibreLayer,
 } from "@geolibre/core";
-import { Label, Select } from "@geolibre/ui";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+  Label,
+} from "@geolibre/ui";
 import { layerBlendModesSupported, subscribeLayerBlendModeSupport } from "@geolibre/map";
 import type { ParseKeys } from "i18next";
-import { useSyncExternalStore } from "react";
+import { ChevronDown } from "lucide-react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 
 interface BlendModeControlProps {
@@ -19,16 +28,64 @@ interface BlendModeControlProps {
 }
 
 /**
- * The layer blend-mode select, or nothing where no blend mode can apply.
- *
- * @param props - The layer and whether a plugin paints it.
- * @returns The labelled select, or null.
+ * The layer blend-mode selector with live hover-to-preview on the map canvas
+ * (preview changes bypass undo history and restore cleanly if the menu closes
+ * without committing).
  */
 export function BlendModeControl({ layer, isPluginPaintedLayer }: BlendModeControlProps) {
   const { t } = useTranslation();
   const setLayerStyle = useAppStore((s) => s.setLayerStyle);
   const { style } = layer;
   const blendModeSelectId = `blend-mode-${layer.id}`;
+  const committedMode = (styleValue(style, "blendMode") ?? DEFAULT_BLEND_MODE) as BlendMode;
+  const committedRef = useRef<BlendMode>(committedMode);
+  const previewingRef = useRef(false);
+
+  useEffect(() => {
+    if (!previewingRef.current) {
+      committedRef.current = committedMode;
+    }
+  }, [committedMode]);
+
+  const restoreCommitted = useCallback(() => {
+    if (!previewingRef.current) return;
+    previewingRef.current = false;
+    withoutHistory(() => {
+      setLayerStyle(layer.id, { blendMode: committedRef.current });
+    });
+  }, [layer.id, setLayerStyle]);
+
+  useEffect(() => restoreCommitted, [restoreCommitted]);
+
+  const handlePreview = useCallback(
+    (mode: BlendMode) => {
+      if (!previewingRef.current) {
+        committedRef.current = committedMode;
+        previewingRef.current = true;
+      }
+      withoutHistory(() => {
+        setLayerStyle(layer.id, { blendMode: mode });
+      });
+    },
+    [committedMode, layer.id, setLayerStyle],
+  );
+
+  const handleCommit = useCallback(
+    (next: string) => {
+      const mode = next as BlendMode;
+      // Restore committed before normal history write so Undo steps back cleanly.
+      if (previewingRef.current) {
+        previewingRef.current = false;
+        withoutHistory(() => {
+          setLayerStyle(layer.id, { blendMode: committedRef.current });
+        });
+      }
+      committedRef.current = mode;
+      setLayerStyle(layer.id, { blendMode: mode });
+    },
+    [layer.id, setLayerStyle],
+  );
+
   // Blend-mode support is decided when the map installs its render wrappers,
   // which can happen after this panel first renders, so subscribe rather than
   // read the module state once. Kept above the early returns below so the hook
@@ -48,20 +105,43 @@ export function BlendModeControl({ layer, isPluginPaintedLayer }: BlendModeContr
   return !isPluginPaintedLayer && !controlRendersLayer(layer) && blendModesSupported ? (
     <div className="space-y-2">
       <Label htmlFor={blendModeSelectId}>{t("style.blendMode")}</Label>
-      <Select
-        id={blendModeSelectId}
-        aria-label={t("style.blendModeFor", { name: layer.name })}
-        value={styleValue(style, "blendMode") ?? DEFAULT_BLEND_MODE}
-        onChange={(event) =>
-          setLayerStyle(layer.id, { blendMode: event.target.value as BlendMode })
-        }
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (!open) restoreCommitted();
+        }}
       >
-        {BLEND_MODES.map((mode) => (
-          <option key={mode} value={mode}>
-            {t(`style.blendModes.${mode}` as ParseKeys)}
-          </option>
-        ))}
-      </Select>
+        <DropdownMenuTrigger
+          id={blendModeSelectId}
+          aria-label={t("style.blendModeFor", { name: layer.name })}
+          className="flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors focus-visible:border-2 focus-visible:border-ring focus-visible:outline-none"
+        >
+          <span className="truncate">
+            {t(`style.blendModes.${committedMode}` as ParseKeys)}
+          </span>
+          <ChevronDown
+            className="h-4 w-4 shrink-0 text-muted-foreground opacity-50"
+            aria-hidden="true"
+          />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="start"
+          className="max-h-64 w-[var(--radix-dropdown-menu-trigger-width)] min-w-44"
+          onPointerLeave={restoreCommitted}
+        >
+          <DropdownMenuRadioGroup value={committedMode} onValueChange={handleCommit}>
+            {BLEND_MODES.map((mode) => (
+              <DropdownMenuRadioItem
+                key={mode}
+                value={mode}
+                onPointerEnter={() => handlePreview(mode)}
+                onFocus={() => handlePreview(mode)}
+              >
+                {t(`style.blendModes.${mode}` as ParseKeys)}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   ) : null;
 }

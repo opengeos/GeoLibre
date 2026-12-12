@@ -1,12 +1,18 @@
 import type { VectorStyleStop } from "@geolibre/core";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { computeGraduatedHistogram } from "./graduated-histogram";
+import { clampDraggedBreakValue, computeGraduatedHistogram } from "./graduated-histogram";
 
 interface GraduatedHistogramProps {
   values: readonly unknown[] | undefined;
   stops: readonly VectorStyleStop[];
   binCount?: number;
+  /**
+   * Optional callback invoked when the user drags a vertical break handle (or
+   * adjusts it via Left/Right arrow keys). Enables interactive direct editing
+   * of graduated class breaks directly on the distribution histogram.
+   */
+  onBreakChange?: (stopIndex: number, nextValue: number) => void;
 }
 
 export function formatAxisNumber(value: number): string {
@@ -23,15 +29,87 @@ export function formatAxisNumber(value: number): string {
 
 /**
  * Compact inline SVG distribution histogram for Graduated Symbology, colored
- * by the active stop ramp with vertical class-break markers.
+ * by the active stop ramp with interactive draggable class-break handles.
  */
-export function GraduatedHistogram({ values, stops, binCount = 20 }: GraduatedHistogramProps) {
+export function GraduatedHistogram({
+  values,
+  stops,
+  binCount = 20,
+  onBreakChange,
+}: GraduatedHistogramProps) {
   const { t } = useTranslation();
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const data = useMemo(
     () => computeGraduatedHistogram(values, stops, binCount),
     [values, stops, binCount],
   );
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
+  const [draggingStopIdx, setDraggingStopIdx] = useState<number | null>(null);
+
+  const updateBreakFromClientX = useCallback(
+    (stopIndex: number, clientX: number) => {
+      if (!data || !onBreakChange || !svgRef.current) return;
+      const rect = svgRef.current.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const rawValue = data.min + ratio * (data.max - data.min);
+      const next = clampDraggedBreakValue(stops, stopIndex, rawValue, data.min, data.max);
+      onBreakChange(stopIndex, next);
+    },
+    [data, onBreakChange, stops],
+  );
+
+  const handleBreakPointerDown = useCallback(
+    (stopIndex: number, event: PointerEvent<SVGGElement>) => {
+      if (!onBreakChange) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+      setDraggingStopIdx(stopIndex);
+      updateBreakFromClientX(stopIndex, event.clientX);
+    },
+    [onBreakChange, updateBreakFromClientX],
+  );
+
+  const handleBreakPointerMove = useCallback(
+    (stopIndex: number, event: PointerEvent<SVGGElement>) => {
+      if (draggingStopIdx !== stopIndex) return;
+      updateBreakFromClientX(stopIndex, event.clientX);
+    },
+    [draggingStopIdx, updateBreakFromClientX],
+  );
+
+  const handleBreakPointerUp = useCallback(
+    (stopIndex: number, event: PointerEvent<SVGGElement>) => {
+      if (draggingStopIdx !== stopIndex) return;
+      event.currentTarget.releasePointerCapture?.(event.pointerId);
+      setDraggingStopIdx(null);
+    },
+    [draggingStopIdx],
+  );
+
+  const handleBreakKeyDown = useCallback(
+    (stopIndex: number, currentValue: number, event: KeyboardEvent<SVGGElement>) => {
+      if (!data || !onBreakChange) return;
+      const span = data.max - data.min;
+      if (span <= 0) return;
+      const step = event.shiftKey ? span * 0.05 : span * 0.01;
+      if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
+        event.preventDefault();
+        onBreakChange(
+          stopIndex,
+          clampDraggedBreakValue(stops, stopIndex, currentValue - step, data.min, data.max),
+        );
+      } else if (event.key === "ArrowRight" || event.key === "ArrowUp") {
+        event.preventDefault();
+        onBreakChange(
+          stopIndex,
+          clampDraggedBreakValue(stops, stopIndex, currentValue + step, data.min, data.max),
+        );
+      }
+    },
+    [data, onBreakChange, stops],
+  );
 
   if (!data || data.maxCount === 0) return null;
 
@@ -39,22 +117,31 @@ export function GraduatedHistogram({ values, stops, binCount = 20 }: GraduatedHi
   const height = 56;
   const barWidth = width / data.bins.length;
   const activeBin = activeIdx !== null ? data.bins[activeIdx] : null;
+  const activeDraggedBreak =
+    draggingStopIdx !== null
+      ? data.breakPositions.find((brk) => brk.stopIndex === draggingStopIdx) ?? null
+      : null;
 
   return (
     <div className="space-y-1 rounded-md border bg-muted/20 p-2" data-testid="graduated-histogram">
       <div className="flex items-center justify-between text-[10px] text-muted-foreground">
         <span>
-          {activeBin
-            ? `${formatAxisNumber(activeBin.min)} .. ${formatAxisNumber(activeBin.max)} (${activeBin.count})`
-            : t("style.graduatedHistogram.sampleCount", { count: data.totalCount })}
+          {activeDraggedBreak
+            ? t("style.graduatedHistogram.draggingBreak", {
+                value: formatAxisNumber(activeDraggedBreak.value),
+              })
+            : activeBin
+              ? `${formatAxisNumber(activeBin.min)} .. ${formatAxisNumber(activeBin.max)} (${activeBin.count})`
+              : t("style.graduatedHistogram.sampleCount", { count: data.totalCount })}
         </span>
         <span>
           {formatAxisNumber(data.min)} .. {formatAxisNumber(data.max)}
         </span>
       </div>
       <svg
+        ref={svgRef}
         viewBox={`0 0 ${width} ${height}`}
-        className="h-14 w-full overflow-visible"
+        className="h-14 w-full select-none overflow-visible"
         role="img"
         aria-label={t("style.graduatedHistogram.ariaLabel")}
         onMouseLeave={() => setActiveIdx(null)}
@@ -91,21 +178,69 @@ export function GraduatedHistogram({ values, stops, binCount = 20 }: GraduatedHi
             </rect>
           );
         })}
-        {data.breakPositions.map((brk, idx) => {
-          const x = Math.max(1, Math.min(width - 1, brk.position * width));
+        {data.breakPositions.map((brk) => {
+          const x = Math.max(2, Math.min(width - 2, brk.position * width));
+          const isDragging = draggingStopIdx === brk.stopIndex;
+          if (!onBreakChange) {
+            return (
+              <line
+                key={`brk-${brk.stopIndex}`}
+                x1={x}
+                x2={x}
+                y1={0}
+                y2={height}
+                stroke="currentColor"
+                strokeOpacity={0.55}
+                strokeWidth={1}
+                strokeDasharray="2 2"
+                className="pointer-events-none text-foreground"
+              />
+            );
+          }
           return (
-            <line
-              key={`brk-${idx}`}
-              x1={x}
-              x2={x}
-              y1={0}
-              y2={height}
-              stroke="currentColor"
-              strokeOpacity={0.55}
-              strokeWidth={1}
-              strokeDasharray="2 2"
-              className="pointer-events-none text-foreground"
-            />
+            <g
+              key={`brk-${brk.stopIndex}`}
+              role="slider"
+              tabIndex={0}
+              aria-label={t("style.graduatedHistogram.breakHandleAria", {
+                index: brk.stopIndex + 1,
+                value: formatAxisNumber(brk.value),
+              })}
+              aria-valuemin={data.min}
+              aria-valuemax={data.max}
+              aria-valuenow={brk.value}
+              className="cursor-ew-resize text-foreground focus:outline-none"
+              onPointerDown={(event) => handleBreakPointerDown(brk.stopIndex, event)}
+              onPointerMove={(event) => handleBreakPointerMove(brk.stopIndex, event)}
+              onPointerUp={(event) => handleBreakPointerUp(brk.stopIndex, event)}
+              onPointerCancel={() => setDraggingStopIdx(null)}
+              onKeyDown={(event) => handleBreakKeyDown(brk.stopIndex, brk.value, event)}
+            >
+              <rect x={x - 5} y={0} width={10} height={height} fill="transparent" />
+              <line
+                x1={x}
+                x2={x}
+                y1={4}
+                y2={height}
+                stroke="currentColor"
+                strokeOpacity={isDragging ? 0.95 : 0.65}
+                strokeWidth={isDragging ? 1.75 : 1.25}
+                strokeDasharray={isDragging ? undefined : "2 2"}
+              />
+              <circle
+                cx={x}
+                cy={4}
+                r={isDragging ? 4 : 3}
+                fill={brk.color}
+                stroke="currentColor"
+                strokeWidth={1.25}
+              />
+              <title>
+                {t("style.graduatedHistogram.breakHandleTooltip", {
+                  value: formatAxisNumber(brk.value),
+                })}
+              </title>
+            </g>
           );
         })}
       </svg>

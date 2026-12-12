@@ -7,11 +7,15 @@ import { isTauri, openLocalDataFileWithFallback } from "../../../../lib/tauri-io
 import { fileNameFromPath, layerNameFromPath } from "../helpers";
 import { AddDataSourceForm, useAddDataSource } from "../shared";
 
-export function RasterSource() {
+interface RasterSourceProps {
+  initialUrl?: string;
+}
+
+export function RasterSource({ initialUrl }: RasterSourceProps) {
   const { t } = useTranslation();
   const [defaultName] = useState(() => t("toolbar.item.rasterLayer"));
   const source = useAddDataSource(defaultName);
-  const [url, setUrl] = useState("");
+  const [url, setUrl] = useState(initialUrl ?? "");
   const [file, setFile] = useState<{ file: File; localPath?: string } | null>(null);
   const choose = async () => {
     source.setError(null);

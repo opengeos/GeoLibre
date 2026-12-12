@@ -21,6 +21,8 @@ export interface ColorRampSelectProps {
   value: string;
   /** Called with the newly selected ramp `value`. */
   onValueChange: (value: string) => void;
+  /** Optional hover/focus live preview callback; called with `null` when preview ends. */
+  onPreviewChange?: (value: string | null) => void;
   /** The ramps to offer. */
   ramps: readonly ColorRampOption[];
   /** When true, the colors of each ramp render reversed (matching a reverse toggle). */
@@ -52,6 +54,7 @@ function rampGradient(colors: readonly string[], reversed: boolean): string {
 export function ColorRampSelect({
   value,
   onValueChange,
+  onPreviewChange,
   ramps,
   reversed = false,
   id,
@@ -64,7 +67,11 @@ export function ColorRampSelect({
   // value with no swatch, rather than masquerading as a different ramp.
   const selected = ramps.find((ramp) => ramp.value === value);
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (!open) onPreviewChange?.(null);
+      }}
+    >
       <DropdownMenuTrigger
         id={id}
         disabled={disabled}
@@ -92,12 +99,25 @@ export function ColorRampSelect({
       <DropdownMenuContent
         align="start"
         className="max-h-72 w-[var(--radix-dropdown-menu-trigger-width)] min-w-56"
+        onPointerLeave={() => onPreviewChange?.(null)}
       >
-        <DropdownMenuRadioGroup value={value} onValueChange={onValueChange}>
+        <DropdownMenuRadioGroup
+          value={value}
+          onValueChange={(next) => {
+            onPreviewChange?.(null);
+            onValueChange(next);
+          }}
+        >
           {ramps.map((ramp) => (
             // The built-in radio indicator (a dot in the reserved left gutter)
             // marks the selected ramp; the swatch + label follow it.
-            <DropdownMenuRadioItem key={ramp.value} value={ramp.value} className="gap-2">
+            <DropdownMenuRadioItem
+              key={ramp.value}
+              value={ramp.value}
+              className="gap-2"
+              onPointerEnter={() => onPreviewChange?.(ramp.value)}
+              onFocus={() => onPreviewChange?.(ramp.value)}
+            >
               <span
                 aria-hidden="true"
                 className="h-3.5 w-12 shrink-0 rounded-sm border"

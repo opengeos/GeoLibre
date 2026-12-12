@@ -3,13 +3,14 @@ import {
   VECTOR_COLOR_RAMPS,
   styleValue,
   useAppStore,
+  withoutHistory,
   type GeoLibreLayer,
   type VectorStyleMode,
   type VectorStyleStop,
 } from "@geolibre/core";
 import { Button, ColorField, ColorRampSelect, Label, Select } from "@geolibre/ui";
 import { Plus, Sparkles, SquareFunction, Trash2, X } from "lucide-react";
-import type { Dispatch, SetStateAction } from "react";
+import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 import type { StyleSuggestion } from "../../../lib/style-suggestions";
 import {
@@ -28,6 +29,7 @@ import {
   validateExpressionJson,
 } from "./classification-helpers";
 import { GraduatedHistogram } from "./GraduatedHistogram";
+import { recolorStopsWithRamp } from "./graduated-histogram";
 import { RuleBasedRulesEditor } from "./RuleBasedRulesEditor";
 import type { VectorRuleActions } from "./rule-tree";
 import type { ExpressionBuilderTarget } from "./StyleExpressionBuilder";
@@ -190,7 +192,25 @@ export function VectorSymbologySection({
       draftVectorStyleClassificationScheme,
     );
   };
+  const rampPreviewRestoreRef = useRef<{
+    layerId: string;
+    stops: VectorStyleStop[];
+    colorRamp: string;
+  } | null>(null);
+  const restorePreviewRamp = useCallback(() => {
+    const snapshot = rampPreviewRestoreRef.current;
+    if (!snapshot) return;
+    rampPreviewRestoreRef.current = null;
+    withoutHistory(() => {
+      setLayerStyle(snapshot.layerId, {
+        vectorStyleColorRamp: snapshot.colorRamp,
+        vectorStyleStops: snapshot.stops,
+      });
+    });
+  }, [setLayerStyle]);
+  useEffect(() => restorePreviewRamp, [restorePreviewRamp, layer.id]);
   const updateDraftVectorStyleColorRamp = (colorRamp: string) => {
+    restorePreviewRamp();
     setDraftVectorStyleColorRamp(colorRamp);
     regenerateDraftVectorStyleStops(
       draftVectorStyleMode,
@@ -200,6 +220,35 @@ export function VectorSymbologySection({
       draftVectorStyleClassificationScheme,
     );
   };
+  const handlePreviewVectorColorRamp = useCallback(
+    (rampId: string | null) => {
+      if (!rampId) {
+        restorePreviewRamp();
+        return;
+      }
+      const ramp = VECTOR_COLOR_RAMPS.find((item) => item.value === rampId);
+      if (!ramp || draftVectorStyleStops.length === 0) return;
+      const appliedMode = styleValue(layer.style, "vectorStyleMode");
+      if (appliedMode !== "graduated" && appliedMode !== "categorized") return;
+      if (!rampPreviewRestoreRef.current) {
+        rampPreviewRestoreRef.current = {
+          layerId: layer.id,
+          stops: styleValue(layer.style, "vectorStyleStops") ?? [],
+          colorRamp:
+            styleValue(layer.style, "vectorStyleColorRamp") ??
+            DEFAULT_LAYER_STYLE.vectorStyleColorRamp,
+        };
+      }
+      const previewStops = recolorStopsWithRamp(draftVectorStyleStops, ramp.colors);
+      withoutHistory(() => {
+        setLayerStyle(layer.id, {
+          vectorStyleColorRamp: rampId,
+          vectorStyleStops: previewStops,
+        });
+      });
+    },
+    [draftVectorStyleStops, layer.id, layer.style, restorePreviewRamp, setLayerStyle],
+  );
   const updateDraftVectorStyleClassificationScheme = (scheme: string) => {
     const classificationScheme = normalizeClassificationScheme(draftVectorStyleMode, scheme);
     setDraftVectorStyleClassificationScheme(classificationScheme);
@@ -478,6 +527,7 @@ export function VectorSymbologySection({
             aria-label={t("style.symbology.colormap")}
             value={draftVectorStyleColorRamp}
             onValueChange={updateDraftVectorStyleColorRamp}
+            onPreviewChange={handlePreviewVectorColorRamp}
             ramps={VECTOR_COLOR_RAMPS}
           />
         </div>
@@ -503,7 +553,13 @@ export function VectorSymbologySection({
             </Button>
           </div>
           {draftVectorStyleMode === "graduated" && (
-            <GraduatedHistogram values={draftVectorPropertyValues} stops={draftVectorStyleStops} />
+            <GraduatedHistogram
+              values={draftVectorPropertyValues}
+              stops={draftVectorStyleStops}
+              onBreakChange={(stopIndex, nextValue) =>
+                updateDraftVectorStyleStop(stopIndex, { value: nextValue })
+              }
+            />
           )}
           <div className="space-y-2">
             {draftVectorStyleStops.map((stop, index) => (

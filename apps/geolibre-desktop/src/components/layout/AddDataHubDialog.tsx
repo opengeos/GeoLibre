@@ -1,0 +1,280 @@
+import { useAppStore } from "@geolibre/core";
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  ScrollArea,
+} from "@geolibre/ui";
+import { ArrowRight, Database, Globe2, Link2, Search, Sparkles } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { masHidesDataSource } from "../../lib/mas-build";
+import {
+  DATA_SOURCE_CATALOG,
+  DATA_SOURCE_SECTION_LABEL_KEYS,
+  DATA_SOURCE_SECTION_ORDER,
+} from "../../lib/ui-profile";
+import { sniffDataUrl, type SniffedTargetKind } from "../../lib/url-sniffer";
+import {
+  OPEN_ADD_DATA_HUB_EVENT,
+  openAddData,
+  type OpenAddDataHubDetail,
+} from "./add-data/open-add-data";
+import type { AddDataKind } from "./add-data/types";
+import type { AddLayerHandlers } from "./toolbar/constants";
+
+interface AddDataHubDialogProps {
+  addLayer: AddLayerHandlers;
+  disabled?: boolean;
+  onSelectAddDataKind: (kind: AddDataKind) => void;
+  onAddGltfModel: () => void;
+  onOpenOsmPbfDialog: () => void;
+  onOpenTilePackageDialog: () => void;
+}
+
+/**
+ * Universal URL-Sniffing and searchable Add Data Hub modal.
+ * Lets users paste any geospatial URL (COG, PMTiles, Zarr, STAC, WMS/WMTS/WFS,
+ * ArcGIS REST, XYZ, WebSocket/MQTT/SSE/SensorThings, GeoJSON/Parquet) for
+ * instant client-side auto-detection, or search across all supported sources.
+ */
+export function AddDataHubDialog({
+  addLayer,
+  disabled = false,
+  onSelectAddDataKind,
+  onAddGltfModel,
+  onOpenOsmPbfDialog,
+  onOpenTilePackageDialog,
+}: AddDataHubDialogProps) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const layerCount = useAppStore((s) => s.layers.length);
+
+  useEffect(() => {
+    if (disabled) return;
+    const handleOpen = (event: Event) => {
+      const detail = (event as CustomEvent<OpenAddDataHubDetail>).detail;
+      setQuery(detail?.initialQuery ?? "");
+      setOpen(true);
+    };
+    window.addEventListener(OPEN_ADD_DATA_HUB_EVENT, handleOpen);
+    return () => window.removeEventListener(OPEN_ADD_DATA_HUB_EVENT, handleOpen);
+  }, [disabled]);
+
+  const sniffed = useMemo(() => sniffDataUrl(query), [query]);
+
+  const dispatchTarget = useCallback(
+    (target: SniffedTargetKind | string, url?: string) => {
+      setOpen(false);
+      if (target === "vector" || target === "geoparquet") {
+        addLayer.vector();
+        return;
+      }
+      if (target === "stac") {
+        addLayer.stac();
+        return;
+      }
+      if (target === "flatgeobuf") {
+        addLayer.flatGeobuf();
+        return;
+      }
+      if (target === "lidar") {
+        addLayer.lidar();
+        return;
+      }
+      if (target === "gaussian-splats") {
+        addLayer.splatting();
+        return;
+      }
+      if (target === "3d-tiles") {
+        addLayer.threeDTiles();
+        return;
+      }
+      if (target === "netcdf") {
+        addLayer.netcdf();
+        return;
+      }
+      if (target === "spaceborne-lidar") {
+        addLayer.spaceborneLidar();
+        return;
+      }
+      if (target === "duckdb") {
+        addLayer.duckdb();
+        return;
+      }
+      if (target === "gltf-model") {
+        onAddGltfModel();
+        return;
+      }
+      if (target === "osm-pbf") {
+        onOpenOsmPbfDialog();
+        return;
+      }
+      if (target === "vtpk") {
+        onOpenTilePackageDialog();
+        return;
+      }
+      if (target === "cog" || target === "raster") {
+        if (url) {
+          openAddData("raster", { url });
+        } else {
+          addLayer.raster();
+        }
+        return;
+      }
+      if (url) {
+        openAddData(target as AddDataKind, { url });
+      } else {
+        onSelectAddDataKind(target as AddDataKind);
+      }
+    },
+    [
+      addLayer,
+      onAddGltfModel,
+      onOpenOsmPbfDialog,
+      onOpenTilePackageDialog,
+      onSelectAddDataKind,
+    ],
+  );
+
+  const visibleSections = useMemo(() => {
+    const normalized = query.trim().toLowerCase();
+    const isUrlInput = sniffed !== null;
+    return DATA_SOURCE_SECTION_ORDER.map((sectionId) => {
+      const items = DATA_SOURCE_CATALOG.filter((entry) => {
+        if (entry.section !== sectionId) return false;
+        if (masHidesDataSource(entry.id)) return false;
+        if (!normalized || isUrlInput) return true;
+        const label = t(entry.labelKey).toLowerCase();
+        return label.includes(normalized) || entry.id.toLowerCase().includes(normalized);
+      });
+      return { sectionId, items };
+    }).filter((section) => section.items.length > 0);
+  }, [query, sniffed, t]);
+
+  if (disabled) return null;
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent className="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Database className="h-4 w-4 text-primary" />
+            {t("addDataHub.title")}
+          </DialogTitle>
+          <DialogDescription>
+            {layerCount === 0
+              ? t("addDataHub.descriptionEmpty")
+              : t("addDataHub.description")}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <div className="relative">
+            <Search className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              autoFocus
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && sniffed) {
+                  event.preventDefault();
+                  dispatchTarget(sniffed.kind, sniffed.normalizedUrl);
+                }
+              }}
+              placeholder={t("addDataHub.searchOrPastePlaceholder")}
+              className="h-10 ps-9 pe-3 text-sm"
+              aria-label={t("addDataHub.searchOrPastePlaceholder")}
+            />
+          </div>
+
+          {sniffed && (
+            <div className="rounded-lg border border-primary/40 bg-primary/5 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Sparkles className="h-4 w-4 shrink-0 text-primary" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-sm font-medium">
+                      <span>{t(`addDataHub.reason.${sniffed.reasonKey}`)}</span>
+                      <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-medium text-primary">
+                        {t(`addDataHub.confidence.${sniffed.confidence}`)}
+                      </span>
+                    </div>
+                    <div className="truncate font-mono text-[11px] text-muted-foreground">
+                      {sniffed.normalizedUrl}
+                    </div>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="gap-1.5"
+                  onClick={() => dispatchTarget(sniffed.kind, sniffed.normalizedUrl)}
+                >
+                  <span>{t("addDataHub.openDetected")}</span>
+                  <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" />
+                </Button>
+              </div>
+              {sniffed.alternatives.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
+                  <span className="text-[11px] text-muted-foreground">
+                    {t("addDataHub.orOpenAs")}
+                  </span>
+                  {sniffed.alternatives.map((alt) => (
+                    <Button
+                      key={alt}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => dispatchTarget(alt, sniffed.normalizedUrl)}
+                    >
+                      {alt}
+                    </Button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <ScrollArea className="h-80 pe-2">
+            <div className="space-y-4">
+              {visibleSections.length === 0 ? (
+                <div className="flex flex-col items-center justify-center gap-2 py-10 text-center text-sm text-muted-foreground">
+                  <Globe2 className="h-6 w-6 opacity-50" />
+                  <p>{t("addDataHub.noMatchingSources")}</p>
+                </div>
+              ) : (
+                visibleSections.map(({ sectionId, items }) => (
+                  <div key={sectionId} className="space-y-2">
+                    <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      {t(DATA_SOURCE_SECTION_LABEL_KEYS[sectionId])}
+                    </h4>
+                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                      {items.map((entry) => (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          onClick={() => dispatchTarget(entry.id)}
+                          className="flex items-center gap-2 rounded-md border border-border/70 bg-card px-2.5 py-2 text-start text-xs font-medium text-card-foreground transition-colors hover:border-primary/50 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <Link2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                          <span className="truncate">{t(entry.labelKey)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </ScrollArea>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

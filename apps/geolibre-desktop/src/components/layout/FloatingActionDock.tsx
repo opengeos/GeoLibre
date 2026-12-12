@@ -1,0 +1,135 @@
+import { useAppStore } from "@geolibre/core";
+import type { MapEngine } from "@geolibre/map";
+import { Button, cn } from "@geolibre/ui";
+import { Bot, Command, Palette, Plus, Ruler } from "lucide-react";
+import type { RefObject } from "react";
+import { useTranslation } from "react-i18next";
+import { useDesktopSettingsStore } from "../../hooks/useDesktopSettings";
+import { useMapCapabilities } from "../../hooks/useMapCapabilities";
+import type { ThemeMode } from "../../hooks/useThemeMode";
+import {
+  openAddDataHub,
+  openCommandPalette,
+  toggleMeasureTool,
+} from "./add-data/open-add-data";
+import { MapRecipePicker } from "./MapRecipePicker";
+
+interface FloatingActionDockProps {
+  mapControllerRef: RefObject<MapEngine | null>;
+  onSetThemeMode: (mode: ThemeMode) => void;
+  hidden?: boolean;
+}
+
+/**
+ * Floating bottom-center translucent `map-glass` contextual action dock for
+ * rapid access to Add Data Hub, Cartographic Map Recipes, Style panel, Measure
+ * tool, AI Assistant, and the Command Palette.
+ */
+export function FloatingActionDock({
+  mapControllerRef,
+  onSetThemeMode,
+  hidden = false,
+}: FloatingActionDockProps) {
+  const { t } = useTranslation();
+  const visible = useDesktopSettingsStore(
+    (s) => s.desktopSettings.layout.floatingActionDockVisible,
+  );
+  const stylePanelVisible = useDesktopSettingsStore(
+    (s) => s.desktopSettings.layout.stylePanelVisible,
+  );
+  const setDesktopSettings = useDesktopSettingsStore((s) => s.setDesktopSettings);
+  const assistantOpen = useAppStore((s) => s.ui.assistantOpen);
+  const setAssistantOpen = useAppStore((s) => s.setAssistantOpen);
+  const capabilities = useMapCapabilities();
+
+  if (hidden || !visible) return null;
+
+  const toggleStylePanel = () => {
+    const current = useDesktopSettingsStore.getState().desktopSettings;
+    setDesktopSettings({
+      ...current,
+      layout: { ...current.layout, stylePanelVisible: !current.layout.stylePanelVisible },
+    });
+  };
+
+  return (
+    <div
+      role="toolbar"
+      aria-label={t("floatingDock.ariaLabel")}
+      data-testid="floating-action-dock"
+      className="pointer-events-auto absolute bottom-3 start-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-input map-glass px-2 py-1 shadow-lg rtl:translate-x-1/2"
+    >
+      <Button
+        type="button"
+        variant="default"
+        size="sm"
+        className="h-8 gap-1 rounded-full px-3 text-xs font-medium shadow-xs"
+        onClick={() => openAddDataHub()}
+        title={t("floatingDock.addDataTitle")}
+      >
+        <Plus className="h-3.5 w-3.5" />
+        <span className="hidden sm:inline">{t("floatingDock.addData")}</span>
+      </Button>
+
+      <div className="mx-0.5 h-4 w-px bg-border/80" aria-hidden="true" />
+
+      <MapRecipePicker
+        mapControllerRef={mapControllerRef}
+        onSetThemeMode={onSetThemeMode}
+        variant="dock"
+      />
+
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-pressed={stylePanelVisible}
+        className={cn("h-8 w-8 rounded-full", stylePanelVisible && "bg-accent text-primary")}
+        onClick={toggleStylePanel}
+        title={t("floatingDock.styleTitle")}
+        aria-label={t("floatingDock.styleTitle")}
+      >
+        <Palette className="h-4 w-4" />
+      </Button>
+
+      {capabilities.measureTool && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8 rounded-full"
+          onClick={() => toggleMeasureTool()}
+          title={t("floatingDock.measureTitle")}
+          aria-label={t("floatingDock.measureTitle")}
+        >
+          <Ruler className="h-4 w-4" />
+        </Button>
+      )}
+
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-pressed={assistantOpen}
+        className={cn("h-8 w-8 rounded-full", assistantOpen && "bg-accent text-primary")}
+        onClick={() => setAssistantOpen(!assistantOpen)}
+        title={t("floatingDock.assistantTitle")}
+        aria-label={t("floatingDock.assistantTitle")}
+      >
+        <Bot className="h-4 w-4" />
+      </Button>
+
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        className="h-8 w-8 rounded-full"
+        onClick={() => openCommandPalette()}
+        title={t("floatingDock.commandPaletteTitle")}
+        aria-label={t("floatingDock.commandPaletteTitle")}
+      >
+        <Command className="h-4 w-4" />
+      </Button>
+    </div>
+  );
+}

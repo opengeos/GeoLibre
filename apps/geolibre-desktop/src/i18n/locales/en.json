@@ -4008,6 +4008,7 @@
       "showCommentsPanel": "Show Comments panel",
       "compactLayerList": "Compact Layers panel (show layer controls only on the selected layer)",
       "bottomPanelsUnderMap": "Keep bottom panels under the map",
+      "showFloatingActionDock": "Show floating map action dock",
       "showAttributePanel": "Show Attribute panel",
       "touchUi": "Touch interface",
       "touchUiDescription": "Use larger touch targets and the mobile bottom-sheet layout on phones and tablets.",
@@ -10999,7 +11000,10 @@
     "graduatedHistogram": {
       "ariaLabel": "Attribute value distribution histogram",
       "sampleCount": "n = {{count}}",
-      "binSummary": "{{min}} to {{max}}: {{count}}"
+      "binSummary": "{{min}} to {{max}}: {{count}}",
+      "draggingBreak": "Break: {{value}}",
+      "breakHandleAria": "Class break {{index}} at {{value}}",
+      "breakHandleTooltip": "Drag or press arrow keys to adjust break ({{value}})"
     },
     "i3sBuilding": {
       "heading": "Building",
@@ -14132,5 +14136,92 @@
       "arcgisProjection": "Projection of the ArcGIS map",
       "layoutCrs": "Coordinate system shown on the layout"
     }
+  },
+  "addDataHub": {
+    "menuEntry": "Quick add or paste URL…",
+    "title": "Add data or paste any URL",
+    "description": "Paste a geospatial URL to detect its format automatically, or search across all supported data sources.",
+    "descriptionEmpty": "Drop a local file on the map, paste any geospatial URL, or pick a data source below.",
+    "searchOrPastePlaceholder": "Paste a COG, PMTiles, WMS, ArcGIS, STAC, or WebSocket URL, or search sources…",
+    "openDetected": "Open source",
+    "orOpenAs": "Or open as:",
+    "noMatchingSources": "No matching data sources found.",
+    "confidence": {
+      "high": "Auto-detected",
+      "medium": "Suggested"
+    },
+    "reason": {
+      "pmtiles": "PMTiles archive",
+      "zarr": "Zarr cloud array",
+      "cog": "Cloud Optimized GeoTIFF / Raster",
+      "wms": "OGC WMS service",
+      "wmts": "OGC WMTS tile service",
+      "wfs": "OGC WFS vector service",
+      "wcs": "OGC WCS coverage service",
+      "csw": "OGC CSW catalog",
+      "arcgis": "ArcGIS REST service",
+      "ogcFeatures": "OGC API Features",
+      "ogcCoverages": "OGC API Coverages",
+      "ogcVectorTiles": "OGC API Vector Tiles",
+      "xyz": "XYZ / Slippy tile template",
+      "kml": "KML / KMZ overlay",
+      "czml": "CZML scene",
+      "georss": "GeoRSS / Atom feed",
+      "stac": "STAC catalog / collection",
+      "streamingWs": "Live WebSocket stream",
+      "streamingSse": "Live Server-Sent Events stream",
+      "streamingMqtt": "Live MQTT over WebSocket stream",
+      "streamingSensorThings": "OGC SensorThings live feed",
+      "vectorFile": "Vector dataset",
+      "delimitedText": "CSV / TSV table",
+      "gpx": "GPX track",
+      "video": "Georeferenced video"
+    }
+  },
+  "mapRecipes": {
+    "title": "Map recipes",
+    "subtitle": "Coordinated basemap, theme, accent, and terrain presets",
+    "buttonLabel": "Map recipes",
+    "applied": "Applied {{name}} map recipe",
+    "items": {
+      "editorial-print": {
+        "label": "Editorial print",
+        "description": "Crisp light Positron canvas with cobalt accents for publication maps."
+      },
+      "dark-neon-analytics": {
+        "label": "Dark neon analytics",
+        "description": "Deep dark basemap with violet accents for high-contrast overlays."
+      },
+      "alpine-relief": {
+        "label": "Alpine relief",
+        "description": "3D terrain exaggeration, emerald accents, and tilted mountain view."
+      },
+      "minimalist-swiss": {
+        "label": "Minimalist Swiss",
+        "description": "Bright neutral cartography paired with crisp rose highlights."
+      },
+      "oceanic-slate": {
+        "label": "Oceanic slate",
+        "description": "Muted fiord tones and amber accents for maritime and night telemetry."
+      }
+    }
+  },
+  "floatingDock": {
+    "ariaLabel": "Quick map actions",
+    "addData": "Add data",
+    "addDataTitle": "Add data or paste URL",
+    "styleTitle": "Toggle Style panel",
+    "measureTitle": "Toggle Measure tool",
+    "assistantTitle": "Toggle AI Assistant",
+    "commandPaletteTitle": "Open Command Palette"
+  },
+  "emptyCanvasLauncher": {
+    "title": "Start mapping in seconds",
+    "subtitle": "Drop a file onto the map, paste any geospatial URL, or launch a workflow below.",
+    "urlPlaceholder": "Paste a PMTiles, COG, WMS, ArcGIS, STAC, or live stream URL…",
+    "openHub": "Add",
+    "browseSources": "Browse sources",
+    "askAi": "Ask AI",
+    "exploreGallery": "Explore gallery"
   }
 }

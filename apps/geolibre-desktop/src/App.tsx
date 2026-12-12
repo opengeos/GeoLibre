@@ -44,7 +44,7 @@ export default function App() {
   // pick up the right-to-left direction together with the document `dir`.
   const { i18n, t } = useTranslation();
   const layoutOptions = useLayoutOptions();
-  const { themeMode, toggleThemeMode } = useThemeMode();
+  const { themeMode, setThemeMode, toggleThemeMode } = useThemeMode();
   // `onMapReady` fires again on every basemap swap (MapCanvas re-emits
   // controller-ready from its `style.load` handler) and hands back a freshly
   // built API object each time. Keep the first one: the identity feeds the
@@ -100,6 +100,7 @@ export default function App() {
             startupProjectSettled={startupProjectSettled}
             mapAppAPI={mapAppAPI}
             themeMode={themeMode}
+            onSetThemeMode={setThemeMode}
             onToggleThemeMode={toggleThemeMode}
             onMapReady={handleMapReady}
           />

@@ -152,7 +152,7 @@ function renderSource(
     case "photos":
       return <PhotosSource />;
     case "raster":
-      return <RasterSource />;
+      return <RasterSource initialUrl={initialUrl} />;
     case "zarr":
       return <ZarrSource initialUrl={initialUrl} />;
     case "pmtiles":
@@ -170,9 +170,9 @@ function renderSource(
     case "iceberg":
       return <IcebergSource />;
     case "warehouse":
-      return <WarehouseSource />;
+      return <WarehouseSource initialUrl={initialUrl} />;
     case "streaming":
-      return <StreamingSource />;
+      return <StreamingSource initialUrl={initialUrl} />;
     case "video":
       return <VideoSource />;
     case "deckgl-viz":

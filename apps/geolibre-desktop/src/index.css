@@ -109,6 +109,22 @@ html:lang(fa) {
   }
 }
 
+/* Native @geolibre/ui floating control pill & dock tokens layered alongside
+   map-glass so on-map controls share uniform border contrast and radius. */
+@utility map-pill {
+  border-radius: 9999px;
+  border-width: 1px;
+  border-color: hsl(var(--input));
+  box-shadow: var(--shadow-md);
+}
+
+@utility map-dock {
+  border-radius: 9999px;
+  border-width: 1px;
+  border-color: hsl(var(--input));
+  box-shadow: var(--shadow-lg);
+}
+
 /* Elevation-tied shadow scale, replacing Tailwind's stock one. Each step maps to
    a surface in the ladder rather than being picked by eye:
 

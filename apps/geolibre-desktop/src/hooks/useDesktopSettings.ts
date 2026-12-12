@@ -250,6 +250,8 @@ export interface DesktopLayoutSettings {
    * placemarks) scannable, like the Places tree in Google Earth (#3045).
    */
   compactLayerList: boolean;
+  /** Whether the bottom-center floating `map-glass` contextual action dock is shown. */
+  floatingActionDockVisible: boolean;
   layerPanelVisible: boolean;
   showProjectInfo: boolean;
   stylePanelVisible: boolean;
@@ -348,6 +350,7 @@ export const DEFAULT_DESKTOP_LAYOUT_SETTINGS: DesktopLayoutSettings = {
   bottomPanelsUnderMap: true,
   commentsPanelVisible: true,
   compactLayerList: false,
+  floatingActionDockVisible: true,
   layerPanelVisible: true,
   showProjectInfo: true,
   stylePanelVisible: true,
@@ -701,6 +704,10 @@ function normalizeDesktopLayoutSettings(layout: unknown): DesktopLayoutSettings 
       typeof candidate.compactLayerList === "boolean"
         ? candidate.compactLayerList
         : DEFAULT_DESKTOP_LAYOUT_SETTINGS.compactLayerList,
+    floatingActionDockVisible:
+      typeof candidate.floatingActionDockVisible === "boolean"
+        ? candidate.floatingActionDockVisible
+        : DEFAULT_DESKTOP_LAYOUT_SETTINGS.floatingActionDockVisible,
     layerPanelVisible:
       typeof candidate.layerPanelVisible === "boolean"
         ? candidate.layerPanelVisible
