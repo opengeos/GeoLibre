@@ -10,7 +10,8 @@ import { compileArcgisLayer } from "../packages/map/src/arcgis-layers";
 import { compileMapboxLayer } from "../packages/map/src/gl-style-compiler";
 import { syncLayer } from "../packages/map/src/layer-sync";
 // MapLibre doesn't export `CanonicalTileID`, so this reads the installed
-// package's source. See `maplibre-gl` in docs/maintenance.md.
+// package's source, checked against maplibre-gl 6.21.0. On a bump, check this
+// import first: see `maplibre-gl` in docs/maintenance.md.
 import { CanonicalTileID } from "../node_modules/maplibre-gl/src/tile/tile_id.ts";
 import { geojsonLayer } from "./helpers/layer-fixtures";
 
