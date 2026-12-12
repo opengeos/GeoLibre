@@ -248,14 +248,7 @@ export function InteractiveViewportSamSection({
         if (mountedRef.current) setBusy(false);
       }
     }
-  }, [
-    mapControllerRef,
-    cancelDrawExtent,
-    clearPreviewOverlay,
-    onError,
-    onResultMessage,
-    t,
-  ]);
+  }, [mapControllerRef, cancelDrawExtent, clearPreviewOverlay, onError, onResultMessage, t]);
 
   useEffect(() => {
     if (!active || !capturedPatch || promptTool === "box") return;

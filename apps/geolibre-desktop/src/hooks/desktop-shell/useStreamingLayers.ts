@@ -43,7 +43,10 @@ export function useStreamingLayers(): void {
   const streamingLayersKey = useAppStore((s) =>
     s.layers
       .filter((layer) => layer.type === "streaming" && layer.streaming !== undefined)
-      .map((layer) => `${layer.id}:${layer.visible ? "1" : "0"}:${streamingConfigSignature(layer.streaming!)}`)
+      .map(
+        (layer) =>
+          `${layer.id}:${layer.visible ? "1" : "0"}:${streamingConfigSignature(layer.streaming!)}`,
+      )
       .join("|"),
   );
   const projectGeneration = useAppStore((s) => s.projectGeneration);
