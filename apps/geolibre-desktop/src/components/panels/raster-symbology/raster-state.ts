@@ -121,7 +121,11 @@ export function opacityRangeFromBreaks(breaks: number[]): [number, number] | und
   return Number.isFinite(min) && Number.isFinite(max) && max > min ? [min, max] : undefined;
 }
 
-/** Exact equality check on camera view bounds for viewport-stretch staleness guards. */
+/**
+ * Exact equality check on camera view bounds for viewport-stretch staleness guards.
+ * `getViewBounds` derives from the camera, so an unmoved map yields identical
+ * numbers and an exact comparison is enough.
+ */
 export function sameExtent(current: MapExtent | null | undefined, started: MapExtent): boolean {
   return current != null && current.every((value, index) => value === started[index]);
 }

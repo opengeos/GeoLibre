@@ -77,7 +77,11 @@ export const SECTION_ITEMS: Array<{
   { id: "startup", labelKey: "settings.section.startup", icon: FolderOpen },
 ];
 
-/** Menu-item id gating each Settings section, mirroring the toolbar dropdown. */
+/**
+ * Menu-item id gating each Settings section, mirroring the toolbar dropdown.
+ * Sections without an entry (Layout, Interface) always show so the profile UI
+ * stays reachable.
+ */
 export const SECTION_GATE: Partial<Record<SettingsSection, string>> = {
   map: "settings.mapPreferences",
   geoEditor: "settings.mapPreferences",
@@ -86,7 +90,9 @@ export const SECTION_GATE: Partial<Record<SettingsSection, string>> = {
   cloudStorage: "settings.cloudStorage",
 };
 
-// Serialize ambient S3 custom-endpoint allowlist reconciliation across save sessions.
+// Serialize ambient S3 custom-endpoint allowlist reconciliation across save sessions
+// so closing and reopening Settings while an allowlist IPC is in flight never lets a
+// stale session interleave mutations or roll back a newer session's grants.
 let ambientEndpointReconcileTail: Promise<void> = Promise.resolve();
 
 export function enqueueAmbientEndpointReconcile<T>(op: () => Promise<T>): Promise<T> {

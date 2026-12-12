@@ -94,7 +94,11 @@ export function DesktopShellDialogs({
           export name prompt works even when the toolbar is hidden (`?maponly`). */}
       <FileNamePromptDialog />
       <CreationTemplateDialog />
+      {/* Trust prompt for plugin URLs carried by an opened project (#1062);
+          inert unless the project references an untrusted plugin URL. */}
       <ProjectPluginTrustDialog trust={projectPluginTrust} />
+      {/* Trust prompt for a `?plugin=<registry id>` link to a plugin that is
+          not installed yet; inert otherwise. */}
       <RegistryPluginTrustDialog link={registryPluginLink} />
       <DesktopShellProcessingDialogs mapControllerRef={mapControllerRef} />
       <StoryMapPanel mapControllerRef={mapControllerRef} />

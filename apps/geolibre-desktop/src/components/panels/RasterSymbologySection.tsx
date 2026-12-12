@@ -55,10 +55,8 @@ import {
   RescaleControls,
 } from "./raster-symbology/RasterFieldControls";
 import { IndexControls, RgbControls } from "./raster-symbology/RasterBandControls";
-import {
-  ClassificationControls,
-  ViewportStretchControls,
-} from "./raster-symbology/RasterClassificationControls";
+import { ClassificationControls } from "./raster-symbology/RasterClassificationControls";
+import { ViewportStretchControls } from "./raster-symbology/RasterViewportStretchControls";
 
 /**
  * Single-band pseudocolor (with optional discrete classification) and RGB
