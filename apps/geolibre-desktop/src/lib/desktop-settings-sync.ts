@@ -83,8 +83,7 @@ export function mergeDeferredListById<T extends { id: string }>(
 }
 
 function aiProfileSignature(profile: AssistantProfile): string {
-  const { configuredSecretKeys: _ignored, ...rest } = profile;
-  return JSON.stringify(rest);
+  return JSON.stringify(profile);
 }
 
 function s3ConnectionSignature(conn: S3Connection): string {
@@ -258,9 +257,17 @@ function didLocalAiProfileCredentialsChange(
 ): boolean {
   if (nextProfile.provider !== prevProfile.provider) return true;
   if (
+    JSON.stringify(prevProfile.configuredSecretKeys ?? []) !==
+    JSON.stringify(nextProfile.configuredSecretKeys ?? [])
+  ) {
+    return true;
+  }
+  if (
     nextProfile.provider === "custom" &&
     (prevProfile.fieldValues.OPENAI_COMPATIBLE_BASE_URL ?? "") !==
-      (nextProfile.fieldValues.OPENAI_COMPATIBLE_BASE_URL ?? "")
+      (nextProfile.fieldValues.OPENAI_COMPATIBLE_BASE_URL ?? "") &&
+    hasHydratedAiProfileSecret(prevProfile) &&
+    hasHydratedAiProfileSecret(nextProfile)
   ) {
     return true;
   }
@@ -283,7 +290,10 @@ function didLocalS3CredentialsChange(prevConn: S3Connection, nextConn: S3Connect
     nextConn.secretAccessKey !== prevConn.secretAccessKey ||
     nextConn.sessionToken !== prevConn.sessionToken ||
     (nextConn.source === "keys" && prevConn.source !== "keys") ||
-    (nextConn.source === "keys" && prevConn.endpoint !== nextConn.endpoint)
+    (nextConn.source === "keys" &&
+      prevConn.endpoint !== nextConn.endpoint &&
+      Boolean(prevConn.secretAccessKey) &&
+      Boolean(nextConn.secretAccessKey))
   );
 }
 

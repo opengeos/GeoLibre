@@ -553,6 +553,56 @@ describe("multiple open projects helpers (#3983)", () => {
     assert.deepEqual(afterKeyEdit.toPersist.aiProfiles[0].configuredSecretKeys, [
       "OPENAI_COMPATIBLE_API_KEY",
     ]);
+
+    // An endpoint-only edit on an unhydrated custom profile (missed startup
+    // hydration retaining configuredSecretKeys without a value) must NOT remove
+    // the unresolved marker or force-delete the keychain secret.
+    const unhydratedCustom = {
+      id: "prof-unhydrated-custom",
+      name: "Missed Hydration",
+      provider: "custom" as const,
+      modelId: "m1",
+      fieldValues: {
+        OPENAI_COMPATIBLE_BASE_URL: "https://u1.example/v1",
+        OPENAI_COMPATIBLE_MODEL: "m1",
+      },
+      configuredSecretKeys: ["OPENAI_COMPATIBLE_API_KEY"],
+    };
+    const deferredOther = {
+      id: "prof-deferred-other",
+      name: "Deferred OpenAI",
+      provider: "openai" as const,
+      modelId: "gpt-4o",
+      fieldValues: {},
+      configuredSecretKeys: ["OPENAI_API_KEY"],
+    };
+    const prevUnhydrated = normalizeDesktopSettings({ aiProfiles: [unhydratedCustom] });
+    const nextEndpointOnly = normalizeDesktopSettings({
+      aiProfiles: [
+        {
+          ...unhydratedCustom,
+          fieldValues: {
+            ...unhydratedCustom.fieldValues,
+            OPENAI_COMPATIBLE_BASE_URL: "https://u1-updated.example/v1",
+          },
+        },
+      ],
+    });
+    const afterUnhydratedUrlEdit = reconcileOutgoingDesktopSettingsPersist(
+      prevUnhydrated,
+      nextEndpointOnly,
+      {
+        aiProfiles: {
+          aiProfiles: [unhydratedCustom, deferredOther],
+          defaultAiProfileId: unhydratedCustom.id,
+        },
+        s3Connections: null,
+      },
+    );
+    assert.deepEqual(afterUnhydratedUrlEdit.toPersist.aiProfiles[0].configuredSecretKeys, [
+      "OPENAI_COMPATIBLE_API_KEY",
+    ]);
+    assert.deepEqual(afterUnhydratedUrlEdit.forceRewriteSecretAccounts, []);
   });
 
   it("keeps group-policy UI profile overrides intact during storage sync", () => {
