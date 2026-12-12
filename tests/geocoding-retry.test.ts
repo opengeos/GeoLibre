@@ -4,6 +4,7 @@ import {
   GeocoderServiceError,
   geocodeForward,
   parseRetryAfterMs,
+  runGeocodeBatch,
   setGeocodingFetch,
   withGeocodeRetry,
   type GeocodeRetry,
@@ -314,5 +315,202 @@ describe("withGeocodeRetry", () => {
     } finally {
       setGeocodingFetch(null);
     }
+  });
+});
+
+/** A clock that only the recorded sleeps and `pass` move forward. */
+function fakeClock(): {
+  now: () => number;
+  pass: (ms: number) => void;
+  waits: number[];
+  sleep: (ms: number) => Promise<void>;
+} {
+  let time = 0;
+  const waits: number[] = [];
+  return {
+    now: () => time,
+    pass: (ms) => {
+      time += ms;
+    },
+    waits,
+    sleep: (ms) => {
+      waits.push(ms);
+      time += ms;
+      return Promise.resolve();
+    },
+  };
+}
+
+/**
+ * A send that answers each request with the next of its scripted outcomes. An
+ * error is thrown, anything else returned, and a request with no outcome left
+ * returns its own name in capitals.
+ */
+function scriptedSend(script: Record<string, unknown[]> = {}): {
+  send: (request: string) => Promise<string>;
+  sent: string[];
+} {
+  const sent: string[] = [];
+  return {
+    sent,
+    send: (request) => {
+      sent.push(request);
+      const outcome = script[request]?.shift();
+      if (outcome instanceof Error || outcome instanceof DOMException) {
+        return Promise.reject(outcome);
+      }
+      return Promise.resolve(outcome === undefined ? request.toUpperCase() : String(outcome));
+    },
+  };
+}
+
+describe("runGeocodeBatch", () => {
+  it("sends each request in order and reports what it returned", async () => {
+    const { send, sent } = scriptedSend();
+    const events: string[] = [];
+    const stop = await runGeocodeBatch(["a", "b", "c"], send, {
+      intervalMs: 0,
+      onRequest: (request, index) => events.push(`${index}: ${request}`),
+      onResult: (request, result) => events.push(`${request} -> ${result}`),
+      onError: (request) => events.push(`${request} failed`),
+    });
+    assert.equal(stop, null);
+    assert.deepEqual(sent, ["a", "b", "c"]);
+    assert.deepEqual(events, ["0: a", "a -> A", "1: b", "b -> B", "2: c", "c -> C"]);
+  });
+
+  it("starts each request at least intervalMs after the last one started", async () => {
+    const clock = fakeClock();
+    const { send } = scriptedSend();
+    await runGeocodeBatch(
+      ["a", "b", "c"],
+      (request) => {
+        clock.pass(300);
+        return send(request);
+      },
+      { intervalMs: 1_000, now: clock.now, sleep: clock.sleep, onResult() {}, onError() {} },
+    );
+    // Each request took 300 ms, so the next one waits the other 700.
+    assert.deepEqual(clock.waits, [700, 700]);
+  });
+
+  it("paces from a retry, so the next request waits a full interval after it", async () => {
+    const clock = fakeClock();
+    const { send, sent } = scriptedSend({ a: [refusal(429, 0)] });
+    const retries: GeocodeRetry[] = [];
+    await runGeocodeBatch(["a", "b"], send, {
+      intervalMs: 1_000,
+      now: clock.now,
+      sleep: clock.sleep,
+      onRetry: (retry) => retries.push(retry),
+      onResult() {},
+      onError() {},
+    });
+    assert.deepEqual(sent, ["a", "a", "b"]);
+    // The retry waits the interval although Retry-After asked for no wait, and
+    // "b" then waits a full interval after the retry, not after the first try.
+    assert.deepEqual(
+      retries.map(({ delayMs }) => delayMs),
+      [1_000],
+    );
+    assert.deepEqual(clock.waits, [1_000, 1_000]);
+  });
+
+  it("stops when the service keeps refusing a request, and returns the rest unsent", async () => {
+    const last = refusal(503);
+    const { send, sent } = scriptedSend({ b: [refusal(), refusal(), refusal(), refusal(), last] });
+    const { sleep } = recordedSleeps();
+    const results: string[] = [];
+    const errors: Array<[string, unknown]> = [];
+    const stop = await runGeocodeBatch(["a", "b", "c", "d"], send, {
+      intervalMs: 0,
+      sleep,
+      onResult: (request) => results.push(request),
+      onError: (request, error) => errors.push([request, error]),
+    });
+    // "b" was tried five times, and "c" and "d" were never sent.
+    assert.deepEqual(sent, ["a", "b", "b", "b", "b", "b"]);
+    assert.deepEqual(results, ["a"]);
+    assert.deepEqual(errors, [["b", last]]);
+    assert.deepEqual(stop, { error: last, notSent: ["c", "d"] });
+  });
+
+  it("goes on after any other failure", async () => {
+    const badRequest = refusal(400);
+    const offline = new TypeError("Failed to fetch");
+    const { send, sent } = scriptedSend({ b: [badRequest], c: [offline] });
+    const errors: Array<[string, unknown]> = [];
+    const stop = await runGeocodeBatch(["a", "b", "c", "d"], send, {
+      intervalMs: 0,
+      onResult() {},
+      onError: (request, error) => errors.push([request, error]),
+    });
+    assert.equal(stop, null);
+    assert.deepEqual(sent, ["a", "b", "c", "d"]);
+    assert.deepEqual(errors, [
+      ["b", badRequest],
+      ["c", offline],
+    ]);
+  });
+
+  it("does not stop at a refusal of the last request, with nothing left unsent", async () => {
+    const refused = refusal(429, 120_000);
+    const { send } = scriptedSend({ b: [refused] });
+    const errors: unknown[] = [];
+    const stop = await runGeocodeBatch(["a", "b"], send, {
+      intervalMs: 0,
+      onResult() {},
+      onError: (_request, error) => errors.push(error),
+    });
+    assert.equal(stop, null);
+    assert.deepEqual(errors, [refused]);
+  });
+
+  it("counts an error onResult throws as that request's failure", async () => {
+    const { send } = scriptedSend();
+    const thrown = new Error("Not a point");
+    const errors: Array<[string, unknown]> = [];
+    const stop = await runGeocodeBatch(["a", "b"], send, {
+      intervalMs: 0,
+      onResult: (request) => {
+        if (request === "a") throw thrown;
+      },
+      onError: (request, error) => errors.push([request, error]),
+    });
+    assert.equal(stop, null);
+    assert.deepEqual(errors, [["a", thrown]]);
+  });
+
+  it("rejects with an AbortError, not reported as a failure, when a request is cancelled", async () => {
+    const { send, sent } = scriptedSend({ b: [new DOMException("Aborted", "AbortError")] });
+    const errors: unknown[] = [];
+    await assert.rejects(
+      runGeocodeBatch(["a", "b", "c"], send, {
+        intervalMs: 0,
+        onResult() {},
+        onError: (_request, error) => errors.push(error),
+      }),
+      isAbort,
+    );
+    assert.deepEqual(sent, ["a", "b"]);
+    assert.deepEqual(errors, []);
+  });
+
+  it("cuts the wait before the next request short when cancelled", async () => {
+    const controller = new AbortController();
+    const { send, sent } = scriptedSend();
+    const startedAt = Date.now();
+    await assert.rejects(
+      runGeocodeBatch(["a", "b"], send, {
+        signal: controller.signal,
+        intervalMs: 60_000,
+        now: () => 0,
+        onResult: () => controller.abort(),
+        onError() {},
+      }),
+      isAbort,
+    );
+    assert.ok(Date.now() - startedAt < 5_000, "the 60 s wait was cut short");
+    assert.deepEqual(sent, ["a"]);
   });
 });

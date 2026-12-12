@@ -4,14 +4,12 @@ import {
   geocodeMatchToFeature,
   geocoderMinIntervalMs,
   geocoderNeedsApiKey,
-  GeocoderServiceError,
   getGeocodingProvider,
-  nextDelayMs,
   resolveGeocoderConfig,
   rowCap,
+  runGeocodeBatch,
   unmatchedGeocodeFeature,
   useAppStore,
-  withGeocodeRetry,
 } from "@geolibre/core";
 import { Button, Input, Label, ScrollArea, Select } from "@geolibre/ui";
 import type { Feature, FeatureCollection, Point } from "geojson";
@@ -51,30 +49,6 @@ import {
 } from "../helpers";
 import { AddDataSourceForm, SampleDataSelect, useAddDataSource } from "../shared";
 import type { DelimitedTextDelimiter, DelimitedTextImportMode, DelimitedTextMode } from "../types";
-
-/** A cancellable delay that rejects with an AbortError when the signal fires. */
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (ms <= 0) {
-      resolve();
-      return;
-    }
-    const cleanup = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
-    };
-    const onAbort = () => {
-      cleanup();
-      reject(new DOMException("Aborted", "AbortError"));
-    };
-    const timer = setTimeout(() => {
-      cleanup();
-      resolve();
-    }, ms);
-    if (signal.aborted) onAbort();
-    else signal.addEventListener("abort", onAbort);
-  });
-}
 
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
@@ -384,86 +358,68 @@ export function DelimitedTextSource() {
     const features: Feature<Point | null>[] = [];
     const matchedFeatures: Feature<Point>[] = [];
     const unmatchedFeatures: Feature<null>[] = [];
-    let lastStartedAt: number | null = null;
+    const keepUnmatched = (row: Record<string, string>) => {
+      const unmatched = unmatchedGeocodeFeature(row, config.providerId);
+      unmatchedFeatures.push(unmatched);
+      features.push(unmatched);
+    };
     let cancelled = false;
     // Set when the geocoder kept refusing requests and the rows after that
     // went in without being sent.
     let stopped: { status: number | undefined; notSent: number } | null = null;
 
     try {
-      for (let i = 0; i < toProcess.length; i += 1) {
-        const request = toProcess[i];
-        const wait = nextDelayMs(lastStartedAt, performance.now(), interval);
-        if (wait > 0) await sleep(wait, signal);
-        appendGeocodeLog(
-          t("geocode.progress", {
-            current: i + 1,
-            total: toProcess.length,
-            address: request.address,
-          }),
-        );
-        try {
-          const results = await withGeocodeRetry(
-            () => {
-              // Pace from every attempt, retries included, so the next row
-              // still waits a full interval after the last request.
-              lastStartedAt = performance.now();
-              return geocodeForward(request.address, { signal, config, limit: 1 });
-            },
-            {
-              signal,
-              minDelayMs: interval,
-              onRetry: ({ delayMs, error }) =>
-                appendGeocodeLog(
-                  t("geocode.retrying", {
-                    status: error.code,
-                    count: Math.max(1, Math.ceil(delayMs / 1000)),
-                  }),
-                ),
-            },
-          );
-          const match = results[0];
-          const feature = match
-            ? geocodeMatchToFeature(match, request.row, { providerId: config.providerId })
-            : null;
-          if (feature) {
-            matchedFeatures.push(feature);
-            features.push(feature);
-          } else {
-            const unmatched = unmatchedGeocodeFeature(request.row, config.providerId);
-            unmatchedFeatures.push(unmatched);
-            features.push(unmatched);
-          }
-        } catch (requestError) {
-          // A cancel propagates to stop the whole batch; any other per-request
-          // failure is logged and the row is kept unmatched so the remaining
-          // rows still run. A service still refusing requests after every
-          // retry would refuse the remaining rows too, so stop there.
-          if (isAbortError(requestError)) throw requestError;
-          appendGeocodeLog(t("geocode.error", { message: (requestError as Error).message }));
-          const unmatched = unmatchedGeocodeFeature(request.row, config.providerId);
-          unmatchedFeatures.push(unmatched);
-          features.push(unmatched);
-          const notSent = toProcess.length - (i + 1);
-          if (
-            requestError instanceof GeocoderServiceError &&
-            requestError.isRetryable &&
-            notSent > 0
-          ) {
+      // Paced, retried while the geocoder refuses requests for now, and stopped
+      // once it keeps refusing them; a cancel rejects with an AbortError.
+      const stop = await runGeocodeBatch(
+        toProcess,
+        (request) => geocodeForward(request.address, { signal, config, limit: 1 }),
+        {
+          signal,
+          intervalMs: interval,
+          onRequest: (request, index) =>
             appendGeocodeLog(
-              t("geocode.stoppedRefused", { status: requestError.code, count: notSent }),
-            );
-            // Keep the rows not sent as unmatched, as a refused row is, so the
-            // layer still holds every row that was queued for geocoding.
-            for (const rest of toProcess.slice(i + 1)) {
-              const unmatchedRest = unmatchedGeocodeFeature(rest.row, config.providerId);
-              unmatchedFeatures.push(unmatchedRest);
-              features.push(unmatchedRest);
+              t("geocode.progress", {
+                current: index + 1,
+                total: toProcess.length,
+                address: request.address,
+              }),
+            ),
+          onRetry: ({ delayMs, error }) =>
+            appendGeocodeLog(
+              t("geocode.retrying", {
+                status: error.code,
+                count: Math.max(1, Math.ceil(delayMs / 1000)),
+              }),
+            ),
+          onResult: (request, results) => {
+            const match = results[0];
+            const feature = match
+              ? geocodeMatchToFeature(match, request.row, { providerId: config.providerId })
+              : null;
+            if (feature) {
+              matchedFeatures.push(feature);
+              features.push(feature);
+            } else {
+              keepUnmatched(request.row);
             }
-            stopped = { status: requestError.code, notSent };
-            break;
-          }
-        }
+          },
+          // A failed row is logged and kept unmatched, and the remaining rows
+          // still run.
+          onError: (request, requestError) => {
+            appendGeocodeLog(t("geocode.error", { message: (requestError as Error).message }));
+            keepUnmatched(request.row);
+          },
+        },
+      );
+      if (stop) {
+        appendGeocodeLog(
+          t("geocode.stoppedRefused", { status: stop.error.code, count: stop.notSent.length }),
+        );
+        // Keep the rows not sent as unmatched, as a refused row is, so the
+        // layer still holds every row that was queued for geocoding.
+        for (const rest of stop.notSent) keepUnmatched(rest.row);
+        stopped = { status: stop.error.code, notSent: stop.notSent.length };
       }
     } catch (error) {
       if (isAbortError(error)) cancelled = true;

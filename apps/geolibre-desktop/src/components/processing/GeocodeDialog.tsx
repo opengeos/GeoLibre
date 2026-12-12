@@ -9,15 +9,13 @@ import {
   geocodeMatchToFeature,
   geocoderMinIntervalMs,
   geocoderNeedsApiKey,
-  GeocoderServiceError,
   GEOCODING_PROVIDERS,
   getGeocodingProvider,
   matchCsvColumnsToLocatorFields,
-  nextDelayMs,
   normalizeGeocodingProviderId,
   rowCap,
+  runGeocodeBatch,
   useAppStore,
-  withGeocodeRetry,
 } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import {
@@ -39,7 +37,7 @@ import { useResolvedGeocoderConfig } from "../../hooks/useResolvedGeocoderConfig
 import { parseDelimitedTextRows } from "../../lib/delimited-text";
 import { sniffDelimiter } from "../../lib/deck-viz-input";
 import { openLocalDataFileWithFallback } from "../../lib/tauri-io";
-import { isAbortError, layerNameFromFile, sleep, type ParsedCsv } from "./geocode-dialog-helpers";
+import { isAbortError, layerNameFromFile, type ParsedCsv } from "./geocode-dialog-helpers";
 import { GeocodeStructuredFieldsEditor } from "./GeocodeStructuredFieldsEditor";
 
 interface GeocodeDialogProps {
@@ -215,75 +213,63 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
 
     const features: Feature<Point>[] = [];
     const failed: number[] = [];
-    let lastStartedAt: number | null = null;
     let cancelled = false;
 
     try {
-      for (let i = 0; i < toProcess.length; i += 1) {
-        const request = toProcess[i];
-        const wait = nextDelayMs(lastStartedAt, performance.now(), interval);
-        if (wait > 0) await sleep(wait, signal);
-        appendLog(
-          t("geocode.progress", {
-            current: i + 1,
-            total: toProcess.length,
-            address: request.address,
+      // Paced, retried while the geocoder refuses requests for now, and stopped
+      // once it keeps refusing them; a cancel rejects with an AbortError.
+      const stop = await runGeocodeBatch(
+        toProcess,
+        (request) =>
+          geocodeForward(request.address, {
+            signal,
+            config,
+            limit: 1,
+            attributes: providerId === "arcgis-locator" && keepAttributes,
+            ...(request.structuredFields ? { structuredFields: request.structuredFields } : {}),
           }),
+        {
+          signal,
+          intervalMs: interval,
+          onRequest: (request, index) =>
+            appendLog(
+              t("geocode.progress", {
+                current: index + 1,
+                total: toProcess.length,
+                address: request.address,
+              }),
+            ),
+          onRetry: ({ delayMs, error }) =>
+            appendLog(
+              t("geocode.retrying", {
+                status: error.code,
+                count: Math.max(1, Math.ceil(delayMs / 1000)),
+              }),
+            ),
+          onResult: (request, results) => {
+            const feature = results[0]
+              ? geocodeMatchToFeature(results[0], request.row, {
+                  attributes: providerId === "arcgis-locator" && keepAttributes,
+                })
+              : null;
+            if (feature) features.push(feature);
+            else failed.push(request.index + 1);
+          },
+          // A failed row is logged and recorded as a miss, and the remaining
+          // rows still run.
+          onError: (request, requestError) => {
+            appendLog(t("geocode.error", { message: (requestError as Error).message }));
+            failed.push(request.index + 1);
+          },
+        },
+      );
+      if (stop) {
+        appendLog(
+          t("geocode.stoppedRefused", { status: stop.error.code, count: stop.notSent.length }),
         );
-        try {
-          const results = await withGeocodeRetry(
-            () => {
-              // Pace from every attempt, retries included, so the next row
-              // still waits a full interval after the last request.
-              lastStartedAt = performance.now();
-              return geocodeForward(request.address, {
-                signal,
-                config,
-                limit: 1,
-                attributes: providerId === "arcgis-locator" && keepAttributes,
-                ...(request.structuredFields ? { structuredFields: request.structuredFields } : {}),
-              });
-            },
-            {
-              signal,
-              minDelayMs: interval,
-              onRetry: ({ delayMs, error }) =>
-                appendLog(
-                  t("geocode.retrying", {
-                    status: error.code,
-                    count: Math.max(1, Math.ceil(delayMs / 1000)),
-                  }),
-                ),
-            },
-          );
-          const feature = results[0]
-            ? geocodeMatchToFeature(results[0], request.row, {
-                attributes: providerId === "arcgis-locator" && keepAttributes,
-              })
-            : null;
-          if (feature) features.push(feature);
-          else failed.push(request.index + 1);
-        } catch (requestError) {
-          // A cancel propagates to stop the whole batch; any other per-request
-          // failure is logged and the row is recorded as a miss so the
-          // remaining rows still run. A service still refusing requests after
-          // every retry would refuse the remaining rows too, so stop there.
-          if (isAbortError(requestError)) throw requestError;
-          appendLog(t("geocode.error", { message: (requestError as Error).message }));
-          failed.push(request.index + 1);
-          const notSent = toProcess.length - (i + 1);
-          if (
-            requestError instanceof GeocoderServiceError &&
-            requestError.isRetryable &&
-            notSent > 0
-          ) {
-            appendLog(t("geocode.stoppedRefused", { status: requestError.code, count: notSent }));
-            // The rows never sent are misses too, so the summary adds up and the
-            // list of rows with no match names every row to try again.
-            for (const rest of toProcess.slice(i + 1)) failed.push(rest.index + 1);
-            break;
-          }
-        }
+        // The rows never sent are misses too, so the summary adds up and the
+        // list of rows with no match names every row to try again.
+        for (const rest of stop.notSent) failed.push(rest.index + 1);
       }
     } catch (error) {
       if (isAbortError(error)) cancelled = true;

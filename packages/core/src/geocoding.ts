@@ -1796,6 +1796,94 @@ export async function withGeocodeRetry<T>(
   }
 }
 
+/** Where {@link runGeocodeBatch} stopped because the service kept refusing requests. */
+export interface GeocodeBatchStop<R> {
+  /** The refusal still coming after every retry. */
+  error: GeocoderServiceError;
+  /** The requests after the refused one, which were never sent. */
+  notSent: R[];
+}
+
+/** Options for {@link runGeocodeBatch}. */
+export interface GeocodeBatchOptions<R, T> {
+  /** Cancels the batch: a pending wait rejects with an AbortError. */
+  signal?: AbortSignal;
+  /**
+   * The shortest time between the starts of two requests, retries included.
+   * See {@link geocoderMinIntervalMs}.
+   */
+  intervalMs: number;
+  /** Called as each request is first sent, after its wait. `index` is its place in the batch. */
+  onRequest?: (request: R, index: number) => void;
+  /** Called before each retry waits, as in {@link GeocodeRetryOptions.onRetry}. */
+  onRetry?: (retry: GeocodeRetry) => void;
+  /** Called with what a request returned. */
+  onResult: (request: R, result: T) => void;
+  /**
+   * Called when a request fails for good, for any reason but a cancel. That
+   * includes an error `onResult` throws. The batch then goes on to the next
+   * request, unless it stops (see {@link runGeocodeBatch}).
+   */
+  onError: (request: R, error: unknown) => void;
+  /** The delay to use; tests pass a fake. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** The clock the pacing reads, in milliseconds; tests pass a fake. */
+  now?: () => number;
+  /** A number in [0, 1) for the retry jitter; tests pass a fixed one. */
+  random?: () => number;
+}
+
+/**
+ * Geocode `requests` one at a time, the way the batch dialogs do.
+ *
+ * Each request starts at least `intervalMs` after the last attempt started,
+ * retries included, so a retry never lets the next request go early. A refused
+ * request is retried with {@link withGeocodeRetry}, never sooner than
+ * `intervalMs`. A request that fails for good goes to `onError`, and the batch
+ * moves on. The exception is a request the service is still refusing after
+ * every retry: the service would refuse the rest too, so the batch stops there
+ * and returns them unsent. A cancel rejects with an AbortError.
+ *
+ * @param requests - Sent in order.
+ * @param send - Makes one attempt at a request; it is called again for each
+ *   retry. Give it the batch's signal so a cancel also ends a request in flight.
+ * @param options - See {@link GeocodeBatchOptions}.
+ * @returns Null when every request was sent, or where the batch stopped.
+ */
+export async function runGeocodeBatch<R, T>(
+  requests: readonly R[],
+  send: (request: R) => Promise<T>,
+  options: GeocodeBatchOptions<R, T>,
+): Promise<GeocodeBatchStop<R> | null> {
+  const { signal, intervalMs } = options;
+  const sleep = options.sleep ?? abortableDelay;
+  const now = options.now ?? (() => performance.now());
+  let lastStartedAt: number | null = null;
+  for (let i = 0; i < requests.length; i += 1) {
+    const request = requests[i]!;
+    const wait = nextDelayMs(lastStartedAt, now(), intervalMs);
+    if (wait > 0) await sleep(wait, signal);
+    options.onRequest?.(request, i);
+    try {
+      const result = await withGeocodeRetry(
+        () => {
+          lastStartedAt = now();
+          return send(request);
+        },
+        { signal, minDelayMs: intervalMs, onRetry: options.onRetry, sleep, random: options.random },
+      );
+      options.onResult(request, result);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") throw error;
+      options.onError(request, error);
+      if (error instanceof GeocoderServiceError && error.isRetryable && i + 1 < requests.length) {
+        return { error, notSent: requests.slice(i + 1) };
+      }
+    }
+  }
+  return null;
+}
+
 /** A delay that rejects with an AbortError when `signal` fires. */
 function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
