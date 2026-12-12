@@ -81,6 +81,7 @@ describe("spatial-briefing", () => {
     assert.equal(draft.parameters[1].id, "buffer_distance_2");
     assert.equal(draft.parameters[1].type === "number" && draft.parameters[1].step, 0.01);
     assert.equal(draft.parameterBindings.length, 2);
-    assert.equal(draft.model.steps[0].parameters.distance, "{{buffer_distance}}");
+    assert.equal(draft.model.steps[0].parameters.distance, 250);
+    assert.equal(draft.parameterBindings[0].parameterId, "buffer_distance");
   });
 });

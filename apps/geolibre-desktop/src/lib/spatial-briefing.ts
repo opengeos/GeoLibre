@@ -340,7 +340,8 @@ export function extractWorkflowDraftFromAssistantTools(
           step,
         });
         parameterBindings.push({ stepId, inputKey: key, parameterId: paramId });
-        stepParams[key] = `{{${paramId}}}`;
+        // Keep executable numeric default on the model step while binding it via parameterBindings
+        stepParams[key] = val;
       } else {
         stepParams[key] = val;
       }

@@ -77,9 +77,19 @@ describe("app-publisher", () => {
     assert.match(html, /\\u003c\/script\\u003e/);
   });
 
-  it("renders story chapters and preserves parameters in split/story-dashboard layouts", () => {
+  it("renders story chapters in visible markup, preserves parameters, and redacts custom-endpoint API keys", () => {
     const spec = buildPublishedAppSpec(
       stubProject({
+        preferences: {
+          geocoding: {
+            providerId: "pelias",
+            customEndpoints: { pelias: "https://pelias.internal.example/v1" },
+            apiKeys: { pelias: "super-secret-custom-pelias-key" },
+          },
+          environmentVariables: [
+            { id: "env1", key: "API_SECRET", value: "top-secret-token", secret: true, enabled: true },
+          ],
+        } as unknown as GeoLibreProject["preferences"],
         appParameters: [
           {
             id: "p1",
@@ -100,8 +110,11 @@ describe("app-publisher", () => {
     );
     assert.equal(spec.layout, "story-dashboard");
     const html = buildStandaloneAppHtml(spec);
-    assert.match(html, /Chapter One/);
-    assert.match(html, /Intro narrative/);
-    assert.match(html, /Buffer/);
+    const visibleBody = html.split('<script id="geolibre-app-spec"')[0];
+    assert.match(visibleBody, /Chapter One/);
+    assert.match(visibleBody, /Intro narrative/);
+    assert.match(visibleBody, /Buffer/);
+    assert.doesNotMatch(html, /super-secret-custom-pelias-key/);
+    assert.doesNotMatch(html, /top-secret-token/);
   });
 });

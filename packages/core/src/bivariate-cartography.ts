@@ -176,21 +176,31 @@ export function classifyBivariateFeatures(
     return { index, row, col, color: matrix[row][col], valid: true };
   });
 
-  // Build MapLibre GL `case` expression requiring genuine numeric values
-  // (matching JS classifier: null, "", and booleans fall through to missingColor).
+  // Build MapLibre GL `case` expression matching toStrictFinite (accepting numbers
+  // and non-empty numeric strings while sending null, "", and booleans to missingColor).
   const rawX = ["get", spec.xField];
   const rawY = ["get", spec.yField];
-  const xIsNum = ["==", ["typeof", rawX], "number"];
-  const yIsNum = ["==", ["typeof", rawY], "number"];
-  const hasBothExpr = ["all", ["has", spec.xField], ["has", spec.yField], xIsNum, yIsNum];
+  const xValid = [
+    "any",
+    ["==", ["typeof", rawX], "number"],
+    ["all", ["==", ["typeof", rawX], "string"], ["!=", rawX, ""]],
+  ];
+  const yValid = [
+    "any",
+    ["==", ["typeof", rawY], "number"],
+    ["all", ["==", ["typeof", rawY], "string"], ["!=", rawY, ""]],
+  ];
+  const xExpr = ["to-number", rawX];
+  const yExpr = ["to-number", rawY];
+  const hasBothExpr = ["all", ["has", spec.xField], ["has", spec.yField], xValid, yValid];
   const cases: unknown[] = ["case"];
   for (let r = 0; r < gridSize; r++) {
     for (let c = 0; c < gridSize; c++) {
       const conds: unknown[] = [hasBothExpr];
-      if (c > 0) conds.push([">", rawX, xBreaks[c - 1]]);
-      if (c < gridSize - 1) conds.push(["<=", rawX, xBreaks[c]]);
-      if (r > 0) conds.push([">", rawY, yBreaks[r - 1]]);
-      if (r < gridSize - 1) conds.push(["<=", rawY, yBreaks[r]]);
+      if (c > 0) conds.push([">", xExpr, xBreaks[c - 1]]);
+      if (c < gridSize - 1) conds.push(["<=", xExpr, xBreaks[c]]);
+      if (r > 0) conds.push([">", yExpr, yBreaks[r - 1]]);
+      if (r < gridSize - 1) conds.push(["<=", yExpr, yBreaks[r]]);
       cases.push(["all", ...conds], matrix[r][c]);
     }
   }

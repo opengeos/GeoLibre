@@ -8,7 +8,7 @@
  */
 
 import {
-  splitProjectCredentials,
+  redactProjectCredentials,
   type AppParameter,
   type DashboardWidget,
   type GeoLibreProject,
@@ -35,7 +35,7 @@ export interface PublishedAppSpec {
   readonly widgets: readonly DashboardWidget[];
   readonly storyChapters: readonly StoryChapter[];
   readonly shareUrl?: string;
-  /** Sanitized project snapshot with all credentials/API keys stripped via `splitProjectCredentials`. */
+  /** Sanitized project snapshot with all credentials/API keys removed via `redactProjectCredentials`. */
   readonly projectSnapshot: GeoLibreProject;
 }
 
@@ -53,14 +53,14 @@ export interface BuildPublishedAppOptions {
 
 /**
  * Assemble a {@link PublishedAppSpec} from a {@link GeoLibreProject}, stripping
- * embedded credentials/secrets via {@link splitProjectCredentials} and choosing
- * a responsive default layout from the project's chapters, widgets, and parameters.
+ * all embedded credentials/secrets for external egress via
+ * {@link redactProjectCredentials} and choosing a responsive default layout.
  */
 export function buildPublishedAppSpec(
   project: GeoLibreProject,
   options: BuildPublishedAppOptions = {},
 ): PublishedAppSpec {
-  const sanitizedProject = project.preferences ? splitProjectCredentials(project).project : project;
+  const sanitizedProject = redactProjectCredentials(project).project;
   const parameters = sanitizedProject.appParameters ?? [];
   const widgets = sanitizedProject.widgets ?? [];
   const storyChapters = sanitizedProject.storymap?.chapters ?? [];
