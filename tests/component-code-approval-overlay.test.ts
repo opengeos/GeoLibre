@@ -24,16 +24,16 @@ describe("CodeApprovalOverlay", () => {
     assert.equal(buttons.length, 2, "Decline and Run buttons");
     const [declineButton, runButton] = buttons;
 
-    assert.equal(document.activeElement, declineButton, "focus lands on Decline by default");
+    assert.ok(document.activeElement === declineButton, "focus lands on Decline by default");
 
     // Tab wraps from last focusable (Run) back to first (checkbox).
     runButton.focus();
     fireEvent.keyDown(dialog, { key: "Tab" });
-    assert.equal(document.activeElement, checkbox);
+    assert.ok(document.activeElement === checkbox, "Tab wraps focus from Run to checkbox");
 
     // Shift+Tab wraps from first focusable (checkbox) back to last (Run).
     fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
-    assert.equal(document.activeElement, runButton);
+    assert.ok(document.activeElement === runButton, "Shift+Tab wraps focus from checkbox to Run");
 
     // Escape declines without setting alwaysAllow.
     fireEvent.keyDown(dialog, { key: "Escape" });
