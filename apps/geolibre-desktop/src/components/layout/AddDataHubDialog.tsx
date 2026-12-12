@@ -272,7 +272,9 @@ export function AddDataHubDialog({
                   type="button"
                   size="sm"
                   className="gap-1.5"
-                  disabled={!supportsAddDataRenderer(sniffed.kind, renderer, capabilities.deckOverlay)}
+                  disabled={
+                    !supportsAddDataRenderer(sniffed.kind, renderer, capabilities.deckOverlay)
+                  }
                   title={
                     supportsAddDataRenderer(sniffed.kind, renderer, capabilities.deckOverlay)
                       ? undefined

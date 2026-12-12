@@ -907,8 +907,10 @@ export function DesktopShell({
                       stylePanelFixedByUrl={
                         layoutOptions.panelsHidden ||
                         (typeof window !== "undefined" &&
-                          chromeToggle(new URLSearchParams(window.location.search), "stylePanel") !==
-                            undefined)
+                          chromeToggle(
+                            new URLSearchParams(window.location.search),
+                            "stylePanel",
+                          ) !== undefined)
                       }
                       stylePanelEffectiveVisible={layoutOptions.stylePanelVisible}
                       onSetThemeMode={(mode) => {
