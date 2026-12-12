@@ -20,8 +20,19 @@ export interface RangeBrush {
 
 /** Per-widget active brush state inside the dashboard. */
 export type DashboardWidgetBrush =
-  | { readonly kind: "range"; readonly layerId: string; readonly field: string; readonly min: number; readonly max: number }
-  | { readonly kind: "category"; readonly layerId: string; readonly field: string; readonly values: readonly string[] };
+  | {
+      readonly kind: "range";
+      readonly layerId: string;
+      readonly field: string;
+      readonly min: number;
+      readonly max: number;
+    }
+  | {
+      readonly kind: "category";
+      readonly layerId: string;
+      readonly field: string;
+      readonly values: readonly string[];
+    };
 
 /** Chart row extended with optional stable feature id and precomputed 2D bbox. */
 export interface SpatialChartRow extends ChartRow {

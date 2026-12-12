@@ -64,7 +64,10 @@ class MemoryDirectory implements OpfsDirectoryLike {
   private readonly files = new Map<string, MemoryFileHandle>();
   constructor(readonly name: string) {}
 
-  async getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<OpfsDirectoryLike> {
+  async getDirectoryHandle(
+    name: string,
+    options?: { create?: boolean },
+  ): Promise<OpfsDirectoryLike> {
     let dir = this.dirs.get(name);
     if (!dir) {
       if (!options?.create) throw new Error(`Directory not found: ${name}`);
@@ -128,10 +131,7 @@ describe("opfs-workspace", () => {
     const evicted = await pruneOpfsCacheToBudget(26, { root });
     assert.equal(evicted, 1);
     const remaining = await listOpfsCacheEntries({ root });
-    assert.deepEqual(
-      remaining.map((e) => e.key).sort(),
-      ["cities.fgb", "session.db"],
-    );
+    assert.deepEqual(remaining.map((e) => e.key).sort(), ["cities.fgb", "session.db"]);
 
     assert.equal(await deleteOpfsCacheEntry("datasets", "cities.fgb", { root }), true);
     assert.equal(await deleteOpfsCacheEntry("datasets", "missing.fgb", { root }), false);

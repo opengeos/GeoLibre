@@ -38,7 +38,9 @@ export type GeoArrowBrushPredicate =
     };
 
 /** Typed deck.gl binary attribute descriptor (`{ value, size }`). */
-export interface DeckBinaryAttribute<T extends Float64Array | Float32Array | Uint8Array | Uint32Array> {
+export interface DeckBinaryAttribute<
+  T extends Float64Array | Float32Array | Uint8Array | Uint32Array,
+> {
   readonly value: T;
   readonly size: number;
   readonly normalized?: boolean;
@@ -202,7 +204,11 @@ function findColumn(batch: GeoArrowBatch, field: string): GeoArrowColumn | null 
   return idx >= 0 ? batch.columns.columns[idx] : null;
 }
 
-function readNumericFeatureValue(batch: GeoArrowBatch, field: string, featureIdx: number): number | null {
+function readNumericFeatureValue(
+  batch: GeoArrowBatch,
+  field: string,
+  featureIdx: number,
+): number | null {
   const col = findColumn(batch, field);
   if (col) {
     if (col.kind === "int32" || col.kind === "float64") {
@@ -220,7 +226,11 @@ function readNumericFeatureValue(batch: GeoArrowBatch, field: string, featureIdx
   return Number.isFinite(num) ? num : null;
 }
 
-function readStringFeatureValue(batch: GeoArrowBatch, field: string, featureIdx: number): string | null {
+function readStringFeatureValue(
+  batch: GeoArrowBatch,
+  field: string,
+  featureIdx: number,
+): string | null {
   const col = findColumn(batch, field);
   if (col) {
     const raw = getGeoArrowColumnValue(col, featureIdx);
@@ -346,7 +356,13 @@ export function evaluateGeoArrowBrushMask(
         for (let v = vStart; v < vEnd; v++) {
           const x = coords[v * dim];
           const y = coords[v * dim + 1];
-          if (Number.isFinite(x) && Number.isFinite(y) && y >= south && y <= north && lonInBounds(x, west, east)) {
+          if (
+            Number.isFinite(x) &&
+            Number.isFinite(y) &&
+            y >= south &&
+            y <= north &&
+            lonInBounds(x, west, east)
+          ) {
             intersects = true;
             break;
           }
@@ -529,8 +545,7 @@ export function buildGeoArrowBinaryData(
   }
 
   if (batch.geometryType === "LineString" || batch.geometryType === "MultiLineString") {
-    const rawOffsets =
-      batch.geometryType === "LineString" ? batch.geomOffsets : batch.ringOffsets;
+    const rawOffsets = batch.geometryType === "LineString" ? batch.geomOffsets : batch.ringOffsets;
     const partCount = rawOffsets ? Math.max(0, rawOffsets.length - 1) : 0;
     const startIndices = new Uint32Array(partCount + 1);
     if (rawOffsets) {

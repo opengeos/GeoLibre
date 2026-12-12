@@ -178,9 +178,7 @@ describe("geoarrow-deck-layer", () => {
     );
     assert.ok(batch);
 
-    const mask = evaluateGeoArrowBrushMask(batch, [
-      { kind: "bbox", bounds: [175, -5, 185, 5] },
-    ]);
+    const mask = evaluateGeoArrowBrushMask(batch, [{ kind: "bbox", bounds: [175, -5, 185, 5] }]);
     assert.deepEqual([...mask], [1, 0]);
 
     const descriptor = buildGeoArrowDeckLayerDescriptor("polys", batch, { filterMask: mask });

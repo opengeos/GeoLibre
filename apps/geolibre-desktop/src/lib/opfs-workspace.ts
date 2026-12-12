@@ -43,10 +43,7 @@ export interface OpfsFileHandleLike {
 export interface OpfsDirectoryLike {
   readonly kind: "directory";
   readonly name: string;
-  getDirectoryHandle(
-    name: string,
-    options?: { create?: boolean },
-  ): Promise<OpfsDirectoryLike>;
+  getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<OpfsDirectoryLike>;
   getFileHandle(name: string, options?: { create?: boolean }): Promise<OpfsFileHandleLike>;
   removeEntry(name: string, options?: { recursive?: boolean }): Promise<void>;
   entries(): AsyncIterableIterator<[string, OpfsFileHandleLike | OpfsDirectoryLike]>;
@@ -96,10 +93,7 @@ interface BucketManifest {
 
 /** True when the current runtime exposes the Origin Private File System API. */
 export function isOpfsSupported(): boolean {
-  return (
-    typeof navigator !== "undefined" &&
-    typeof navigator.storage?.getDirectory === "function"
-  );
+  return typeof navigator !== "undefined" && typeof navigator.storage?.getDirectory === "function";
 }
 
 /**
@@ -372,7 +366,11 @@ export async function summarizeOpfsWorkspace(options?: {
 
   let quotaBytes: number | null = null;
   let usageBytes: number | null = null;
-  if (!options?.root && typeof navigator !== "undefined" && typeof navigator.storage?.estimate === "function") {
+  if (
+    !options?.root &&
+    typeof navigator !== "undefined" &&
+    typeof navigator.storage?.estimate === "function"
+  ) {
     try {
       const estimate = await navigator.storage.estimate();
       if (typeof estimate.quota === "number") quotaBytes = estimate.quota;

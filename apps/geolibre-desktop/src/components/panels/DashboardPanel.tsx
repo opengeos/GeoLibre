@@ -227,10 +227,7 @@ export function DashboardPanel({
     }
     const activeLayerIds = new Set<string>();
     for (const widget of widgets) {
-      if (
-        (selections[widget.id]?.length ?? 0) > 0 ||
-        Boolean(rangeBrushes[widget.id])
-      ) {
+      if ((selections[widget.id]?.length ?? 0) > 0 || Boolean(rangeBrushes[widget.id])) {
         activeLayerIds.add(widget.layerId);
       }
     }
@@ -254,7 +251,13 @@ export function DashboardPanel({
       )
       .map((w) => ({ field: w.category!, values: selections[w.id] }));
     const layerRanges: RangeBrush[] = widgets
-      .filter((w) => w.layerId === primaryLayerId && w.type === "histogram" && Boolean(w.field) && Boolean(rangeBrushes[w.id]))
+      .filter(
+        (w) =>
+          w.layerId === primaryLayerId &&
+          w.type === "histogram" &&
+          Boolean(w.field) &&
+          Boolean(rangeBrushes[w.id]),
+      )
       .map((w) => ({
         field: w.field!,
         min: rangeBrushes[w.id][0],

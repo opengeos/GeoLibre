@@ -574,8 +574,7 @@ function HistogramChart({
           )}
         {bins.map((bin, index) => {
           const height = barHeight(bin.count);
-          const inBrush =
-            !brushedRange || (bin.x1 >= brushedRange[0] && bin.x0 <= brushedRange[1]);
+          const inBrush = !brushedRange || (bin.x1 >= brushedRange[0] && bin.x0 <= brushedRange[1]);
           return (
             <rect
               key={index}

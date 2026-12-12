@@ -52,7 +52,11 @@ describe("raster-shader-pipeline", () => {
     assert.ok(Math.abs(uniforms[3] - 0.9) < 1e-5);
     assert.equal(uniforms[5], 1); // hasNodata
 
-    const hillshadeWgsl = compileRasterWgslShader({ mode: "hillshade", azimuthDeg: 315, altitudeDeg: 45 });
+    const hillshadeWgsl = compileRasterWgslShader({
+      mode: "hillshade",
+      azimuthDeg: 315,
+      altitudeDeg: 45,
+    });
     assert.match(hillshadeWgsl, /atan2\(dzdy, -dzdx\)/);
     const rgbGlsl = compileRasterGlslShader({
       mode: "rgb",

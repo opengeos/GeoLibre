@@ -280,7 +280,9 @@ export function parseBandMathExpression(expression: string): BandMathNode {
       consume();
       const expectedArity = fn === "abs" || fn === "sqrt" ? 1 : fn === "clamp" ? 3 : 2;
       if (args.length !== expectedArity) {
-        throw new Error(`Function "${fn}" expects ${expectedArity} argument(s), got ${args.length}`);
+        throw new Error(
+          `Function "${fn}" expects ${expectedArity} argument(s), got ${args.length}`,
+        );
       }
       return { type: "call", fn, args };
     }
@@ -422,8 +424,7 @@ export function packRasterShaderUniforms(spec: RasterShaderSpec): Float32Array {
     return out;
   }
 
-  const stretchCode =
-    spec.stretch === "gamma" ? 1 : spec.stretch === "sigmoidal" ? 2 : 0;
+  const stretchCode = spec.stretch === "gamma" ? 1 : spec.stretch === "sigmoidal" ? 2 : 0;
   out[0] = spec.min ?? (spec.mode === "spectral-index" ? -1 : 0);
   out[1] = spec.max ?? (spec.mode === "spectral-index" ? 1 : 255);
   out[2] = spec.gamma ?? 1;
@@ -713,9 +714,18 @@ export function evaluateRasterShaderCpu(
       const gVal = bG ? bG[i] : 0;
       const bVal = bB ? bB[i] : 0;
       if (hasNodata && (rVal === nodata || gVal === nodata || bVal === nodata)) continue;
-      const r = Math.pow(Math.max(0, Math.min(1, (rVal - spec.min[0]) / Math.max(1e-6, spec.max[0] - spec.min[0]))), invG);
-      const g = Math.pow(Math.max(0, Math.min(1, (gVal - spec.min[1]) / Math.max(1e-6, spec.max[1] - spec.min[1]))), invG);
-      const b = Math.pow(Math.max(0, Math.min(1, (bVal - spec.min[2]) / Math.max(1e-6, spec.max[2] - spec.min[2]))), invG);
+      const r = Math.pow(
+        Math.max(0, Math.min(1, (rVal - spec.min[0]) / Math.max(1e-6, spec.max[0] - spec.min[0]))),
+        invG,
+      );
+      const g = Math.pow(
+        Math.max(0, Math.min(1, (gVal - spec.min[1]) / Math.max(1e-6, spec.max[1] - spec.min[1]))),
+        invG,
+      );
+      const b = Math.pow(
+        Math.max(0, Math.min(1, (bVal - spec.min[2]) / Math.max(1e-6, spec.max[2] - spec.min[2]))),
+        invG,
+      );
       const o = i * 4;
       rgba[o] = Math.round(r * 255);
       rgba[o + 1] = Math.round(g * 255);
@@ -768,7 +778,7 @@ export function evaluateRasterShaderCpu(
           const deg =
             spec.mode === "slope"
               ? (slopeRad * 180) / Math.PI
-              : (((aspectRad * 180) / Math.PI) % 360 + 360) % 360;
+              : ((((aspectRad * 180) / Math.PI) % 360) + 360) % 360;
           const t = stretchScalar(deg, lo, hi, "linear", 1);
           const lutIdx = Math.min(255, Math.round(t * 255)) * 4;
           rgba[o] = lut[lutIdx];
@@ -794,9 +804,7 @@ export function evaluateRasterShaderCpu(
 
   for (let i = 0; i < pixelCount; i++) {
     const raw =
-      spec.mode === "singleband"
-        ? (bands[spec.band - 1]?.[i] ?? 0)
-        : evalAstCpu(ast!, bands, i);
+      spec.mode === "singleband" ? (bands[spec.band - 1]?.[i] ?? 0) : evalAstCpu(ast!, bands, i);
     if (!Number.isFinite(raw) || (hasNodata && Math.abs(raw - nodata) < 1e-4)) continue;
     const t = stretchScalar(raw, lo, hi, spec.stretch, gamma);
     const lutIdx = Math.min(255, Math.round(t * 255)) * 4;
@@ -811,7 +819,11 @@ export function evaluateRasterShaderCpu(
 
 /** Detect the best available raster shader execution backend in the current runtime. */
 export function detectRasterGpuBackend(): RasterGpuBackend {
-  if (typeof navigator !== "undefined" && "gpu" in navigator && Boolean((navigator as { gpu?: unknown }).gpu)) {
+  if (
+    typeof navigator !== "undefined" &&
+    "gpu" in navigator &&
+    Boolean((navigator as { gpu?: unknown }).gpu)
+  ) {
     return "webgpu";
   }
   if (typeof document !== "undefined") {

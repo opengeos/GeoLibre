@@ -45,10 +45,26 @@ describe("dashboard-brush", () => {
 
   it("composes viewport extent, category selections, and histogram range brushes", () => {
     const rows: SpatialChartRow[] = [
-      { featureId: "f1", bbox: [-122.4, 37.7, -122.4, 37.7], properties: { mag: 3.2, region: "CA" } },
-      { featureId: "f2", bbox: [-122.2, 37.8, -122.2, 37.8], properties: { mag: 5.1, region: "CA" } },
-      { featureId: "f3", bbox: [-118.2, 34.0, -118.2, 34.0], properties: { mag: 5.5, region: "CA" } },
-      { featureId: "f4", bbox: [-122.3, 37.7, -122.3, 37.7], properties: { mag: 5.8, region: "NV" } },
+      {
+        featureId: "f1",
+        bbox: [-122.4, 37.7, -122.4, 37.7],
+        properties: { mag: 3.2, region: "CA" },
+      },
+      {
+        featureId: "f2",
+        bbox: [-122.2, 37.8, -122.2, 37.8],
+        properties: { mag: 5.1, region: "CA" },
+      },
+      {
+        featureId: "f3",
+        bbox: [-118.2, 34.0, -118.2, 34.0],
+        properties: { mag: 5.5, region: "CA" },
+      },
+      {
+        featureId: "f4",
+        bbox: [-122.3, 37.7, -122.3, 37.7],
+        properties: { mag: 5.8, region: "NV" },
+      },
     ];
 
     const filtered = filterSpatialRows(rows, {
@@ -77,10 +93,7 @@ describe("dashboard-brush", () => {
       "quake-42",
     );
     assert.equal(
-      resolveFeatureHighlightId(
-        { type: "Feature", geometry: null as never, properties: {} },
-        7,
-      ),
+      resolveFeatureHighlightId({ type: "Feature", geometry: null as never, properties: {} }, 7),
       "7",
     );
 
