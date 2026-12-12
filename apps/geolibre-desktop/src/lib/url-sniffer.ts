@@ -61,6 +61,7 @@ export interface SniffedUrlMatch {
     | "video"
     | "pointCloud"
     | "threeDTiles"
+    | "googlePhotorealistic"
     | "i3s"
     | "gaussianSplats"
     | "gltfModel"
@@ -95,6 +96,27 @@ export function isSniffableDataUrl(raw: string): boolean {
   } catch {
     return false;
   }
+}
+
+const ARCGIS_SERVICE_TYPE = /^(MapServer|FeatureServer|ImageServer|VectorTileServer)$/i;
+
+/**
+ * The service or layer root of an ArcGIS REST URL that points past it at an
+ * operation (`…/FeatureServer/0/query?where=…`, `…/MapServer/export?bbox=…`,
+ * `…/ImageServer/exportImage`). The ArcGIS form loads only the root, so the
+ * operation and its parameters are dropped.
+ *
+ * @param parsed - The pasted URL.
+ * @returns The root URL, or null when nothing follows the root, so a root URL
+ *   stays as pasted.
+ */
+function arcgisServiceRootUrl(parsed: URL): string | null {
+  const segments = parsed.pathname.split("/");
+  const service = segments.findIndex((segment) => ARCGIS_SERVICE_TYPE.test(segment));
+  if (service === -1) return null;
+  const root = /^\d+$/.test(segments[service + 1] ?? "") ? service + 1 : service;
+  if (!segments.slice(root + 1).some(Boolean)) return null;
+  return `${parsed.origin}${segments.slice(0, root + 1).join("/")}`;
 }
 
 function getParamCaseInsensitive(params: URLSearchParams, name: string): string {
@@ -312,7 +334,8 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
     };
   }
 
-  // 4b. Formats that open in a panel of their own, each of which takes a URL.
+  // 4b. Formats that open in a panel of their own. Each panel loads a URL but
+  // opens empty, so the hub copies the URL to the clipboard for pasting there.
   // LAS and LAZ download whole; COPC (`.copc.laz`) and EPT stream.
   if (hasExtension(pathname, [".las", ".laz"]) || pathname.endsWith("/ept.json")) {
     return {
@@ -323,7 +346,7 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
       alternatives: [],
     };
   }
-  if (pathname.endsWith("/tileset.json") || isGooglePhotorealisticTilesetUrl(trimmed)) {
+  if (pathname.endsWith("/tileset.json")) {
     return {
       kind: "3d-tiles",
       confidence: "high",
@@ -332,8 +355,20 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
       alternatives: [],
     };
   }
-  // ArcGIS I3S scene layers load in the 3D Tiles panel. The ArcGIS form has no
-  // scene layer type, so this precedes the ArcGIS REST check below.
+  // Google tiles and I3S scene layers load in the 3D Tiles panel too, though not
+  // in every view (see `unsupportedDetectedUrlTitleKey`), so each has a reason
+  // key of its own.
+  if (isGooglePhotorealisticTilesetUrl(trimmed)) {
+    return {
+      kind: "3d-tiles",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "googlePhotorealistic",
+      alternatives: [],
+    };
+  }
+  // The ArcGIS form has no scene layer type, so this precedes the ArcGIS REST
+  // check below.
   if (/\/sceneserver(\/|$)/.test(pathname)) {
     return {
       kind: "3d-tiles",
@@ -399,10 +434,11 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
       alternatives: [],
     };
   }
+  // A GeoPackage can hold only raster tiles, which the vector panel can't read.
   if (hasExtension(pathname, [".gpkg"])) {
     return {
       kind: "vector",
-      confidence: "high",
+      confidence: "medium",
       normalizedUrl: trimmed,
       reasonKey: "vectorFile",
       alternatives: [],
@@ -429,7 +465,7 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
     return {
       kind: "arcgis",
       confidence: "high",
-      normalizedUrl: trimmed,
+      normalizedUrl: arcgisServiceRootUrl(parsed) ?? trimmed,
       reasonKey: "arcgis",
       alternatives: ["wms", "wfs"],
     };

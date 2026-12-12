@@ -14181,6 +14181,7 @@
       "video": "Georeferenced video",
       "pointCloud": "Point cloud (LAS / LAZ / COPC / EPT)",
       "threeDTiles": "3D Tiles tileset",
+      "googlePhotorealistic": "Google Photorealistic 3D Tiles",
       "i3s": "ArcGIS I3S scene layer",
       "gaussianSplats": "Gaussian splat scene",
       "gltfModel": "glTF 3D model",

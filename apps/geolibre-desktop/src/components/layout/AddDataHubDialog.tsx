@@ -13,7 +13,11 @@ import { ArrowRight, Database, Globe2, Link2, Search, Sparkles } from "lucide-re
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMapCapabilities } from "../../hooks/useMapCapabilities";
-import { supportsAddDataRenderer, unsupportedAddDataTitleKey } from "../../lib/add-data-renderer";
+import {
+  supportsAddDataRenderer,
+  unsupportedAddDataTitleKey,
+  unsupportedDetectedUrlTitleKey,
+} from "../../lib/add-data-renderer";
 import { masHidesDataSource } from "../../lib/mas-build";
 import { notify } from "../../lib/notify";
 import {
@@ -29,6 +33,30 @@ import {
 } from "./add-data/open-add-data";
 import type { AddDataKind } from "./add-data/types";
 import type { AddLayerHandlers } from "./toolbar/constants";
+
+/**
+ * Targets whose panel or form opens empty, with no way to hand it a URL, so the
+ * hub copies a detected URL to the clipboard for pasting there.
+ */
+const OPENS_EMPTY: ReadonlySet<string> = new Set([
+  "vector",
+  "geoparquet",
+  "stac",
+  "flatgeobuf",
+  "gpx",
+  "georss",
+  "delimited-text",
+  "video",
+  "cityjson",
+  "lidar",
+  "splatting",
+  "gaussian-splats",
+  "3d-tiles",
+  "netcdf",
+  "gltf-model",
+  "osm-pbf",
+  "vtpk",
+]);
 
 interface AddDataHubDialogProps {
   addLayer: AddLayerHandlers;
@@ -74,6 +102,9 @@ export function AddDataHubDialog({
   }, [effectivelyDisabled]);
 
   const sniffed = useMemo(() => sniffDataUrl(query), [query]);
+  // Why the active engine can't open the detected source, or null when it can.
+  const sniffedUnsupportedKey =
+    sniffed && unsupportedDetectedUrlTitleKey(sniffed, renderer, capabilities.deckOverlay);
 
   const copyUrlForManualPanel = useCallback(
     async (url: string) => {
@@ -109,51 +140,33 @@ export function AddDataHubDialog({
     (target: SniffedTargetKind | string, url?: string) => {
       if (effectivelyDisabled) return;
       setOpen(false);
+      const opensEmpty = OPENS_EMPTY.has(target);
+      if (url && opensEmpty) void copyUrlForManualPanel(url);
       if (target === "vector" || target === "geoparquet") {
-        if (url) void copyUrlForManualPanel(url);
         addLayer.vector();
         return;
       }
       if (target === "stac") {
-        if (url) void copyUrlForManualPanel(url);
         addLayer.stac();
         return;
       }
       if (target === "flatgeobuf") {
-        if (url) void copyUrlForManualPanel(url);
         addLayer.flatGeobuf();
         return;
       }
-      if (
-        url &&
-        (target === "gpx" ||
-          target === "georss" ||
-          target === "delimited-text" ||
-          target === "video" ||
-          target === "cityjson")
-      ) {
-        void copyUrlForManualPanel(url);
-        onSelectAddDataKind(target as AddDataKind);
-        return;
-      }
-      // The panels below open empty, so a sniffed URL goes to the clipboard.
       if (target === "lidar") {
-        if (url) void copyUrlForManualPanel(url);
         addLayer.lidar();
         return;
       }
       if (target === "splatting" || target === "gaussian-splats") {
-        if (url) void copyUrlForManualPanel(url);
         addLayer.splatting();
         return;
       }
       if (target === "3d-tiles") {
-        if (url) void copyUrlForManualPanel(url);
         addLayer.threeDTiles();
         return;
       }
       if (target === "netcdf") {
-        if (url) void copyUrlForManualPanel(url);
         addLayer.netcdf();
         return;
       }
@@ -166,17 +179,14 @@ export function AddDataHubDialog({
         return;
       }
       if (target === "gltf-model") {
-        if (url) void copyUrlForManualPanel(url);
         onAddGltfModel();
         return;
       }
       if (target === "osm-pbf") {
-        if (url) void copyUrlForManualPanel(url);
         onOpenOsmPbfDialog();
         return;
       }
       if (target === "vtpk") {
-        if (url) void copyUrlForManualPanel(url);
         onOpenTilePackageDialog();
         return;
       }
@@ -188,7 +198,7 @@ export function AddDataHubDialog({
         }
         return;
       }
-      if (url) {
+      if (url && !opensEmpty) {
         openAddData(target as AddDataKind, { url });
       } else {
         onSelectAddDataKind(target as AddDataKind);
@@ -248,7 +258,7 @@ export function AddDataHubDialog({
                   !event.nativeEvent.isComposing &&
                   event.keyCode !== 229 &&
                   sniffed &&
-                  supportsAddDataRenderer(sniffed.kind, renderer, capabilities.deckOverlay)
+                  !sniffedUnsupportedKey
                 ) {
                   event.preventDefault();
                   dispatchTarget(sniffed.kind, sniffed.normalizedUrl);
@@ -281,14 +291,8 @@ export function AddDataHubDialog({
                   type="button"
                   size="sm"
                   className="gap-1.5"
-                  disabled={
-                    !supportsAddDataRenderer(sniffed.kind, renderer, capabilities.deckOverlay)
-                  }
-                  title={
-                    supportsAddDataRenderer(sniffed.kind, renderer, capabilities.deckOverlay)
-                      ? undefined
-                      : t(unsupportedAddDataTitleKey(renderer, sniffed.kind))
-                  }
+                  disabled={Boolean(sniffedUnsupportedKey)}
+                  title={sniffedUnsupportedKey ? t(sniffedUnsupportedKey) : undefined}
                   onClick={() => dispatchTarget(sniffed.kind, sniffed.normalizedUrl)}
                 >
                   <span>{t("addDataHub.openDetected")}</span>

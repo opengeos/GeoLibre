@@ -1,4 +1,5 @@
 import type { MapRendererKind } from "@geolibre/core";
+import type { SniffedUrlMatch } from "./url-sniffer";
 
 // These loaders still depend on MapLibre protocols or custom render passes.
 // Keep the menu and command palette in agreement until they have adapters.
@@ -29,6 +30,14 @@ const ARCGIS_DECK_SOURCES = new Set(["deckgl-viz", "gltf-model", "lidar", "duckd
 // ion assets; Deck.gl visualizations (all 14 kinds, including glTF models)
 // draw natively via `cesium-deck-viz`.
 const CESIUM_UNSUPPORTED_SOURCES = new Set(["lidar", "splatting", "duckdb"]);
+
+// The ArcGIS view's deck bridge draws a 3D Tiles tileset.json but has no Google
+// Photorealistic or I3S tiles, so the 3D Tiles panel refuses both there. Keyed
+// by the Add Data hub's reason for a detected URL.
+const ARCGIS_UNSUPPORTED_DETECTED_URLS = new Set<SniffedUrlMatch["reasonKey"]>([
+  "googlePhotorealistic",
+  "i3s",
+]);
 
 export function requiresArcgisDeckOverlay(id: string): boolean {
   return ARCGIS_DECK_SOURCES.has(id);
@@ -62,4 +71,32 @@ export function unsupportedAddDataTitleKey(renderer: MapRendererKind, id: string
       ? "renderer.layerArcgisViewUnsupported"
       : "renderer.layerArcgisUnsupported";
   return "renderer.layerMapboxUnsupported";
+}
+
+/**
+ * Why the active engine can't load a URL the Add Data hub detected, as the i18n
+ * key for its tooltip. Beyond {@link supportsAddDataRenderer} for the source it
+ * opens, the ArcGIS view's 3D Tiles panel refuses Google and I3S tiles.
+ *
+ * @param match - What the hub detected: the source it opens and why.
+ * @param renderer - The active map engine.
+ * @param deckOverlay - Whether the engine has the shared deck.gl overlay.
+ * @returns The tooltip key, or null when the engine can load the URL.
+ */
+export function unsupportedDetectedUrlTitleKey(
+  match: Pick<SniffedUrlMatch, "kind" | "reasonKey">,
+  renderer: MapRendererKind,
+  deckOverlay = true,
+) {
+  if (!supportsAddDataRenderer(match.kind, renderer, deckOverlay)) {
+    return unsupportedAddDataTitleKey(renderer, match.kind);
+  }
+  if (
+    // eslint-disable-next-line local/no-renderer-kind-checks -- the ArcGIS deck bridge has no Google or I3S tiles
+    renderer === "arcgis" &&
+    ARCGIS_UNSUPPORTED_DETECTED_URLS.has(match.reasonKey)
+  ) {
+    return "plugin.3d-tiles.arcgisSourceUnsupported" as const;
+  }
+  return null;
 }

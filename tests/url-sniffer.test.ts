@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import en from "../apps/geolibre-desktop/src/i18n/locales/en.json";
+import { unsupportedDetectedUrlTitleKey } from "../apps/geolibre-desktop/src/lib/add-data-renderer";
 import { isSniffableDataUrl, sniffDataUrl } from "../apps/geolibre-desktop/src/lib/url-sniffer";
 
 describe("url-sniffer", () => {
@@ -104,13 +105,41 @@ describe("url-sniffer", () => {
     assert.notEqual(sniffDataUrl("https://example.com/rest/servicesdesk")?.kind, "arcgis");
   });
 
+  it("hands the ArcGIS form a service or layer root, not an operation on it", () => {
+    const base = "https://gis.example.gov/server/rest/services";
+    for (const [url, root] of [
+      [`${base}/Roads/FeatureServer/0/query?where=1%3D1`, `${base}/Roads/FeatureServer/0`],
+      [`${base}/Roads/FeatureServer/query?layerDefs=0`, `${base}/Roads/FeatureServer`],
+      [`${base}/Parcels/MapServer/export?bbox=0,0,1,1`, `${base}/Parcels/MapServer`],
+      [`${base}/Parcels/MapServer/2/query?f=json`, `${base}/Parcels/MapServer/2`],
+      [`${base}/Parcels/MapServer/tile/3/2/1`, `${base}/Parcels/MapServer`],
+      [`${base}/Elevation/ImageServer/exportImage?f=image`, `${base}/Elevation/ImageServer`],
+    ]) {
+      assert.equal(sniffDataUrl(url)?.normalizedUrl, root, url);
+    }
+    // A root URL stays as pasted, query string and trailing slash included.
+    for (const url of [
+      base,
+      `${base}/Hydro`,
+      `${base}/Roads/FeatureServer/0`,
+      `${base}/Roads/FeatureServer/0/?f=pjson`,
+      `${base}/Parcels/MapServer`,
+    ]) {
+      assert.equal(sniffDataUrl(url)?.normalizedUrl, url, url);
+    }
+  });
+
   it("sends formats that have a panel of their own to that panel", () => {
     const cases: readonly (readonly [url: string, kind: string, reasonKey: string])[] = [
       ["https://data.example.com/autzen.copc.laz", "lidar", "pointCloud"],
       ["https://data.example.com/points.las", "lidar", "pointCloud"],
       ["https://data.example.com/ept/ept.json", "lidar", "pointCloud"],
       ["https://data.example.com/city/tileset.json", "3d-tiles", "threeDTiles"],
-      ["https://tile.googleapis.com/v1/3dtiles/root.json?key=abc", "3d-tiles", "threeDTiles"],
+      [
+        "https://tile.googleapis.com/v1/3dtiles/root.json?key=abc",
+        "3d-tiles",
+        "googlePhotorealistic",
+      ],
       [
         "https://tiles.example.com/arcgis/rest/services/SF_Bldgs/SceneServer/layers/0",
         "3d-tiles",
@@ -142,11 +171,43 @@ describe("url-sniffer", () => {
     assert.notEqual(sniffDataUrl("https://tiles.example.com/14/8185/5449.pbf")?.kind, "osm-pbf");
   });
 
-  it("labels .ply and .zip as suggested, since either can hold other data", () => {
+  it("labels .ply, .zip and .gpkg as suggested, since each can hold other data", () => {
     assert.equal(sniffDataUrl("https://data.example.com/scan.ply")?.confidence, "medium");
     assert.equal(sniffDataUrl("https://data.example.com/roads.zip")?.confidence, "medium");
+    // A GeoPackage of raster tiles only has nothing for the vector panel.
+    assert.equal(sniffDataUrl("https://data.example.com/roads.gpkg")?.confidence, "medium");
     assert.equal(sniffDataUrl("https://data.example.com/garden.splat")?.confidence, "high");
-    assert.equal(sniffDataUrl("https://data.example.com/roads.gpkg")?.confidence, "high");
+    assert.equal(sniffDataUrl("https://data.example.com/roads.geojson")?.confidence, "high");
+  });
+
+  it("greys out Google and I3S tiles in the ArcGIS view, whose 3D Tiles panel refuses them", () => {
+    const detect = (url: string) => {
+      const match = sniffDataUrl(url);
+      assert.ok(match, url);
+      return match;
+    };
+    const google = detect("https://tile.googleapis.com/v1/3dtiles/root.json?key=abc");
+    const i3s = detect("https://tiles.example.com/arcgis/rest/services/SF/SceneServer/layers/0");
+    const tileset = detect("https://data.example.com/city/tileset.json");
+    for (const match of [google, i3s]) {
+      assert.equal(
+        unsupportedDetectedUrlTitleKey(match, "arcgis", true),
+        "plugin.3d-tiles.arcgisSourceUnsupported",
+      );
+      assert.equal(unsupportedDetectedUrlTitleKey(match, "maplibre"), null);
+      // Without the deck overlay the view takes no 3D Tiles at all, and says so.
+      assert.equal(
+        unsupportedDetectedUrlTitleKey(match, "arcgis", false),
+        "renderer.layerArcgisViewUnsupported",
+      );
+    }
+    assert.equal(unsupportedDetectedUrlTitleKey(tileset, "arcgis", true), null);
+    // Other sources keep the Add Data menu's own check.
+    assert.equal(
+      unsupportedDetectedUrlTitleKey(detect("https://data.example.com/garden.splat"), "arcgis"),
+      "renderer.layerArcgisUnsupported",
+    );
+    assert.ok(en.plugin["3d-tiles"].arcgisSourceUnsupported);
   });
 
   it("detects live streaming protocols (WebSocket, MQTT, SSE, SensorThings)", () => {
