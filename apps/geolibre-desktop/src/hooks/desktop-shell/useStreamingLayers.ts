@@ -214,7 +214,10 @@ export function useStreamingLayers(): void {
 
         // Only act on explicit desiredActive transitions so an unexpected server
         // close does not trigger an unbounded tight reconnect loop.
-        if (!desiredActive && (status === "connected" || status === "connecting" || status === "error")) {
+        if (
+          !desiredActive &&
+          (status === "connected" || status === "connecting" || status === "error")
+        ) {
           entry.controller.stop();
           entry.rateTracker.resetWindow();
           useStreamingRuntimeStore.getState().recordLayerSnapshot(layer.id, {

@@ -398,10 +398,7 @@ export function buildMqttConnectPacket(clientId: string): Uint8Array<ArrayBuffer
 }
 
 /** Build a minimal MQTT 3.1.1 SUBSCRIBE packet for `topic` at QoS 0. */
-export function buildMqttSubscribePacket(
-  packetId: number,
-  topic: string,
-): Uint8Array<ArrayBuffer> {
+export function buildMqttSubscribePacket(packetId: number, topic: string): Uint8Array<ArrayBuffer> {
   const topicBytes = encodeMqttUtf8(topic);
   const bodyLen = 2 + topicBytes.length + 1;
   const remaining = encodeMqttRemainingLength(bodyLen);
