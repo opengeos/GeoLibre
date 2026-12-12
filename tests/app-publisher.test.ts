@@ -87,7 +87,13 @@ describe("app-publisher", () => {
             apiKeys: { pelias: "super-secret-custom-pelias-key" },
           },
           environmentVariables: [
-            { id: "env1", key: "API_SECRET", value: "top-secret-token", secret: true, enabled: true },
+            {
+              id: "env1",
+              key: "API_SECRET",
+              value: "top-secret-token",
+              secret: true,
+              enabled: true,
+            },
           ],
         } as unknown as GeoLibreProject["preferences"],
         appParameters: [
