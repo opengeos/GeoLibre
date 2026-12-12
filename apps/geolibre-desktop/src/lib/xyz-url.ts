@@ -74,6 +74,19 @@ export function hasXyzTilePlaceholders(url: string): boolean {
   );
 }
 
+/**
+ * Throws for a template that names `{quadkey}` more than once. MapLibre, the
+ * Cesium globe and the ArcGIS view fill in every one, but Mapbox fills in only
+ * the first, and a layer can move to Mapbox at any time.
+ *
+ * @param tiles - Templates already passed through {@link normalizeTileUrlTemplate}.
+ */
+function assertQuadkeyOnce(tiles: readonly string[]): void {
+  if (tiles.some((tile) => tile.split("{quadkey}").length > 2)) {
+    throw new Error("A tile template can use {quadkey} only once.");
+  }
+}
+
 export function createXyzTileUrlTemplate(url: string): ResolvedXyzTileUrl {
   const originalUrl = normalizeTileUrlTemplate(url.trim());
   if (!hasXyzTilePlaceholders(originalUrl)) {
@@ -83,6 +96,7 @@ export function createXyzTileUrlTemplate(url: string): ResolvedXyzTileUrl {
   }
   // {-y} is a row flip, validated here and applied when the layer is drawn.
   resolveTileAddress([originalUrl]);
+  assertQuadkeyOnce([originalUrl]);
 
   return {
     originalUrl,
@@ -477,6 +491,7 @@ export function parseXyzTileJson(value: unknown): XyzTileJsonSource {
   // The stored tiles and scheme stay as written. "tms" and {-y} are two flips
   // and cancel to an XYZ row when the layer is drawn.
   resolveTileAddress(tiles, record.scheme === "tms" ? "tms" : "xyz");
+  assertQuadkeyOnce(tiles);
   const source: XyzTileJsonSource = { tiles };
   const bounds = record.bounds;
   if (

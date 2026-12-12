@@ -194,6 +194,32 @@ describe("url-sniffer", () => {
     assert.ok(en.addDataHub.notice.arcgisToken);
   });
 
+  it("tells an I3S scene service from a folder or service named SceneServer", () => {
+    const base = "https://gis.example.gov/server/rest/services";
+    for (const [url, kind, normalizedUrl] of [
+      [`${base}/Campus/SceneServer`, "3d-tiles", `${base}/Campus/SceneServer`],
+      [
+        `${base}/FeatureServer/SceneServer/layers/0`,
+        "3d-tiles",
+        `${base}/FeatureServer/SceneServer/layers/0`,
+      ],
+      [
+        `${base}/SceneServer/Roads/FeatureServer/0`,
+        "arcgis",
+        `${base}/SceneServer/Roads/FeatureServer/0`,
+      ],
+      [
+        `${base}/SceneServer/MapServer/export?bbox=0,0,1,1`,
+        "arcgis",
+        `${base}/SceneServer/MapServer`,
+      ],
+    ]) {
+      const match = sniffDataUrl(url);
+      assert.equal(match?.kind, kind, url);
+      assert.equal(match?.normalizedUrl, normalizedUrl, url);
+    }
+  });
+
   it("sends formats that have a panel of their own to that panel", () => {
     const cases: readonly (readonly [url: string, kind: string, reasonKey: string])[] = [
       ["https://data.example.com/autzen.copc.laz", "lidar", "pointCloud"],

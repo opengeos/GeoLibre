@@ -41,6 +41,20 @@ describe("{quadkey} tile templates", () => {
     assert.deepEqual(parseXyzTileJson({ tilejson: "3.0.0", tiles: [BING] }).tiles, [BING]);
   });
 
+  it("are refused when they name {quadkey} twice, since Mapbox fills in only the first", async () => {
+    globalThis.fetch = (async () => {
+      throw new Error("A tile template must not be fetched.");
+    }) as typeof fetch;
+    const twice = "https://tiles.example.com/{quadkey}/a{quadkey}.png";
+    for (const url of [twice, "https://tiles.example.com/%7Bquadkey%7D/a{QuadKey}.png"]) {
+      await assert.rejects(resolveXyzTileUrlTemplate(url), /\{quadkey\} only once/, url);
+    }
+    assert.throws(
+      () => parseXyzTileJson({ tilejson: "3.0.0", tiles: [BING, twice] }),
+      /\{quadkey\} only once/,
+    );
+  });
+
   it("reach MapLibre, Mapbox and the ArcGIS view as written, for each to fill in", () => {
     const layer = xyzLayer({ tiles: [BING] });
     const sources = new Map<string, maplibregl.RasterSourceSpecification>();

@@ -103,7 +103,20 @@ export function isSniffableDataUrl(raw: string): boolean {
   }
 }
 
-const ARCGIS_SERVICE_TYPE = /^(MapServer|FeatureServer|ImageServer|VectorTileServer)$/i;
+const ARCGIS_SERVICE_TYPE = /^(MapServer|FeatureServer|ImageServer|VectorTileServer|SceneServer)$/i;
+
+/**
+ * Where an ArcGIS REST path names its service type: the last service-type
+ * segment. A folder or service can be named like a type
+ * (`…/services/MapServer/MapServer`), but the layers and operations under a
+ * service never are.
+ *
+ * @param segments - The URL's path, split on `/`.
+ * @returns The segment's index, or -1 when no segment is a service type.
+ */
+function arcgisServiceTypeIndex(segments: readonly string[]): number {
+  return segments.map((segment) => ARCGIS_SERVICE_TYPE.test(segment)).lastIndexOf(true);
+}
 
 /**
  * The bare service or layer root of an ArcGIS REST URL, the only form of URL
@@ -122,10 +135,7 @@ const ARCGIS_SERVICE_TYPE = /^(MapServer|FeatureServer|ImageServer|VectorTileSer
  */
 function arcgisServiceRootUrl(parsed: URL): string | null {
   const segments = parsed.pathname.split("/");
-  // The last service-type segment: a folder or service can be named like a
-  // type (`…/services/MapServer/MapServer`), but the operations under a
-  // service never are.
-  const service = segments.map((segment) => ARCGIS_SERVICE_TYPE.test(segment)).lastIndexOf(true);
+  const service = arcgisServiceTypeIndex(segments);
   if (service === -1) return null;
   const root = /^\d+$/.test(segments[service + 1] ?? "") ? service + 1 : service;
   const pastRoot = segments.slice(root + 1).some(Boolean);
@@ -387,8 +397,9 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
     };
   }
   // The ArcGIS form has no scene layer type, so this precedes the ArcGIS REST
-  // check below.
-  if (/\/sceneserver(\/|$)/.test(pathname)) {
+  // check below. A folder or service named SceneServer doesn't count.
+  const pathSegments = pathname.split("/");
+  if (pathSegments[arcgisServiceTypeIndex(pathSegments)] === "sceneserver") {
     return {
       kind: "3d-tiles",
       confidence: "high",
