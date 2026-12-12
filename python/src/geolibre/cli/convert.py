@@ -320,7 +320,7 @@ def _read_feature_collection(
             for line in input_path.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
-        if not all(isinstance(feat, dict) for feat in feats):
+        if not all(isinstance(feat, dict) and feat.get("type") == "Feature" for feat in feats):
             raise ValueError("NDJSON lines must each decode to a GeoJSON Feature object.")
         return {"type": "FeatureCollection", "features": feats}
     if fmt in ("csv", "tsv"):
