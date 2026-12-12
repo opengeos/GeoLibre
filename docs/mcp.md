@@ -589,7 +589,9 @@ A tool is open-world when any call to it can reach the network while it runs
   `fetch_map_resource`.
 - **The desktop loads a URL the call passes:** `live_add_tile_layer`,
   `live_add_cog`, `live_add_raster`, and `live_set_basemap`.
-- **Whitebox and Model Builder runs can fetch the catalog or remote inputs:**
+- **Processing, Whitebox, and Model Builder runs can fetch extensions, the
+  catalog, or remote inputs:** `live_run_algorithm` (DuckDB-backed algorithms
+  can download spatial or community extensions on first use),
   `live_list_whitebox_tools`, `live_run_whitebox_tool`, and
   `live_run_model_builder` (catalog loading falls back to an upstream URL on a
   cold cache, and Whitebox runs fetch bytes for remote raster or LiDAR layers).
@@ -612,7 +614,9 @@ To add a tool, pass `kind=` to the `tool()` wrapper in `build_server`, plus
 `open_world=True` if a call reaches the network. A tool without a kind fails to
 register, and `python/tests/test_mcp_server.py` checks that every registered
 tool sends all four hints, that the two lists above match the server, and that
-a tool is open-world exactly when its code can reach the network.
+`open_world` hints match statically discovered paths to the declared network
+primitives and relay commands (those declarations and exemptions are maintained
+by hand, and a separate check guards against new direct network imports).
 
 ## Notes and limits
 

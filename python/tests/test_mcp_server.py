@@ -348,6 +348,8 @@ NETWORK_RELAY_COMMANDS = {
     "addTileLayer",
     "addCogLayer",
     "setBasemap",
+    # DuckDB-backed algorithms can download spatial or community extensions.
+    "runAlgorithm",
     # Load the Whitebox catalog, which can come from GitHub, and fetch remote inputs.
     "listWhiteboxTools",
     "runWhiteboxTool",
@@ -355,6 +357,24 @@ NETWORK_RELAY_COMMANDS = {
     # Run plugin code, which can reach the network.
     "setPluginActive",
     "callPluginTool",
+}
+
+# Modules allowed to import low-level network transport libraries directly.
+# Any new module importing a network transport library must either go through
+# these transports or be added here and to NETWORK_PRIMITIVES.
+NETWORK_TRANSPORT_FILES = {
+    "_network.py",
+    "project/fetch.py",
+    "mcp/network.py",
+    "mcp/live.py",
+}
+NETWORK_TRANSPORT_TOP_LEVELS = {
+    "aiohttp",
+    "httpcore",
+    "httpx",
+    "requests",
+    "socket",
+    "urllib3",
 }
 
 # Tools with a path to the network that no call can take.
@@ -366,13 +386,14 @@ NO_CALL_REACHES_THE_NETWORK = {
 
 
 def network_paths() -> dict[str, list[str] | None]:
-    """Find a path from each ``@tool`` function's body to the network.
+    """Find a path from each ``@tool`` function's body to declared network targets.
 
     The walk follows each name a body mentions to every function in the
     ``geolibre`` package defined or imported under that name, transitively,
     until it meets a name in ``NETWORK_PRIMITIVES`` or a string in
     ``NETWORK_RELAY_COMMANDS``. Names are matched across the package rather
-    than resolved, so a shared name can add a path no call takes.
+    than resolved, so a shared name can add a path no call takes, and the
+    declared primitive and relay tables require manual maintenance.
 
     Returns:
         Each tool's name, mapped to the names along the shortest path found
@@ -380,7 +401,7 @@ def network_paths() -> dict[str, list[str] | None]:
     """
     package = Path(mcp_package.__file__).parents[1]
     functions: dict[str, list[ast.AST]] = {}
-    renames: list[ast.alias] = []
+    aliases: list[ast.alias] = []
     for source in sorted(package.rglob("*.py")):
         if source.relative_to(package).parts[0] == "static":  # the bundled web app
             continue
@@ -388,16 +409,21 @@ def network_paths() -> dict[str, list[str] | None]:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 functions.setdefault(node.name, []).append(node)
             elif isinstance(node, ast.ImportFrom):
-                renames += [alias for alias in node.names if alias.asname not in (None, alias.name)]
-    for alias in renames:  # after `from .x import f as g`, a call to g runs f
+                aliases += [alias for alias in node.names if alias.asname not in (None, alias.name)]
+    for alias in aliases:  # after `from .x import f as g`, a call to g runs f
         functions.setdefault(alias.asname, []).extend(functions.get(alias.name, []))
 
     @functools.cache
-    def mentions(function: ast.AST) -> tuple[set[str], set[object]]:
+    def mentions(function: ast.AST) -> tuple[set[str], set[str]]:
         body = [node for statement in function.body for node in ast.walk(statement)]
         names = {node.id for node in body if isinstance(node, ast.Name)}
         names |= {node.attr for node in body if isinstance(node, ast.Attribute)}
-        return names, {node.value for node in body if isinstance(node, ast.Constant)}
+        strings = {
+            node.value
+            for node in body
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        }
+        return names, strings
 
     def path_from(tool: ast.AST) -> list[str] | None:
         trails = {tool: [tool.name]}
@@ -424,12 +450,15 @@ def network_paths() -> dict[str, list[str] | None]:
 
 
 def test_open_world_matches_what_each_tool_can_reach(server):
-    """A tool is open-world exactly when its code can reach the network.
+    """Compare ``open_world`` hints with paths to declared network primitives and relays.
 
     ``open_world`` is set by hand and defaults to False, so a new tool that
     fetches a URL would otherwise tell clients it stays on the machine. The
-    check runs both ways: a path without the flag fails, and so does the flag
-    without a path, which also catches the tables above going stale.
+    check runs both ways (modulo ``NO_CALL_REACHES_THE_NETWORK``): a discovered
+    path without the flag fails, and so does the flag without a path, which
+    also catches stale declarations. Because ``NETWORK_PRIMITIVES`` and
+    ``NETWORK_RELAY_COMMANDS`` are maintained manually, unlisted transports or
+    relay commands must be added there.
     """
     tools = asyncio.run(server.list_tools())
     open_world = {tool.name: tool.annotations.open_world_hint for tool in tools}
@@ -443,6 +472,50 @@ def test_open_world_matches_what_each_tool_can_reach(server):
     assert not unmarked, "reach the network but are not open_world=True:\n" + "\n".join(unmarked)
     unreached = sorted(name for name, path in paths.items() if open_world[name] and not path)
     assert not unreached, f"open_world=True but no path to the network: {unreached}"
+    stale = sorted(
+        name for name in NO_CALL_REACHES_THE_NETWORK if not paths.get(name) or open_world.get(name)
+    )
+    assert not stale, f"exempt from the path check but no longer needed: {stale}"
+
+
+def test_network_imports_stay_in_declared_transport_modules():
+    """Keep direct network-client imports inside the declared transport modules.
+
+    ``network_paths`` only recognises ``NETWORK_PRIMITIVES``; a helper that
+    imported ``urllib.request``, ``httpx``, ``requests``, ``aiohttp``,
+    ``httpcore``, ``urllib3``, ``socket``, or ``http.client`` directly would
+    bypass it.
+    """
+    package = Path(mcp_package.__file__).parents[1]
+    unexpected: list[str] = []
+    for source in sorted(package.rglob("*.py")):
+        rel = source.relative_to(package).as_posix()
+        if rel.startswith("static/") or rel in NETWORK_TRANSPORT_FILES:
+            continue
+        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top = alias.name.split(".")[0]
+                    if top in NETWORK_TRANSPORT_TOP_LEVELS or alias.name in {
+                        "urllib.request",
+                        "http.client",
+                    }:
+                        unexpected.append(f"{rel}: import {alias.name}")
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                top = node.module.split(".")[0]
+                names = {alias.name for alias in node.names}
+                if (
+                    top in NETWORK_TRANSPORT_TOP_LEVELS
+                    or node.module == "urllib.request"
+                    or (node.module == "urllib" and "request" in names)
+                    or (node.module == "http.client" and names - {"HTTPException"})
+                ):
+                    unexpected.append(
+                        f"{rel}: from {node.module} import {', '.join(sorted(names))}"
+                    )
+    assert not unexpected, (
+        "direct network import outside NETWORK_TRANSPORT_FILES:\n  " + "\n  ".join(unexpected)
+    )
 
 
 MCP_DOCS = Path(__file__).resolve().parents[2] / "docs" / "mcp.md"
