@@ -49,16 +49,36 @@ export function useWarehousePushdown(
   );
   const prevVisibleKeyRef = useRef(visibleWarehouseKey);
 
-  // Clear all session tokens & approvals when switching/resetting projects.
+  const layerIdsKey = useAppStore((s) => s.layers.map((layer) => layer.id).join("\0"));
+
+  // Cancel any in-flight request when its layer is deleted (without clearing
+  // its session token so Undo can still restore authenticated layers).
+  useEffect(() => {
+    const knownLayerIds = new Set(useAppStore.getState().layers.map((layer) => layer.id));
+    for (const [layerId, controller] of inflightRef.current.entries()) {
+      if (!knownLayerIds.has(layerId)) {
+        controller.abort();
+        inflightRef.current.delete(layerId);
+      }
+    }
+  }, [layerIdsKey]);
+
+  // Prune session tokens & approvals on project switch, preserving entries for
+  // layers that remain in the same project (e.g. collaboration snapshots).
   useEffect(() => {
     if (prevProjectGenRef.current !== projectGeneration) {
       prevProjectGenRef.current = projectGeneration;
-      for (const controller of inflightRef.current.values()) {
-        controller.abort();
+      const retainedIds = new Set(useAppStore.getState().layers.map((layer) => layer.id));
+      for (const [layerId, controller] of inflightRef.current.entries()) {
+        if (!retainedIds.has(layerId)) {
+          controller.abort();
+          inflightRef.current.delete(layerId);
+        }
       }
-      inflightRef.current.clear();
-      clearAllWarehouseSessionTokens();
-      clearWarehouseAutoRefreshApprovals();
+      if (retainedIds.size === 0) {
+        clearAllWarehouseSessionTokens();
+        clearWarehouseAutoRefreshApprovals();
+      }
     }
   }, [projectGeneration]);
 

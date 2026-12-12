@@ -8,6 +8,7 @@ import {
   buildStreamingLayerConfig,
   decodeMqttPublishPackets,
   MAX_RECENT_GEOFENCE_ALERTS,
+  parseMqttFrames,
   streamingConfigSignature,
   StreamingRateTracker,
   useStreamingRuntimeStore,
@@ -154,6 +155,19 @@ describe("streaming-runtime", () => {
     assert.equal(decoded.length, 1);
     assert.equal(decoded[0].topic, "fleet/1/pos");
     assert.equal(decoded[0].payload, '{"id":"1","lon":-122.4,"lat":37.8}');
+
+    // Fragmented frame preserves trailing incomplete bytes until the next chunk arrives.
+    const half1 = frame.slice(0, 6);
+    const half2 = frame.slice(6);
+    const partial = parseMqttFrames(half1);
+    assert.equal(partial.packets.length, 0);
+    assert.equal(partial.remainder.length, 6);
+    const merged = new Uint8Array(partial.remainder.length + half2.length);
+    merged.set(partial.remainder, 0);
+    merged.set(half2, partial.remainder.length);
+    const complete = parseMqttFrames(merged);
+    assert.equal(complete.packets.length, 1);
+    assert.equal(complete.remainder.length, 0);
   });
 
   it("reports exact ingested observation counts via StreamingLayerController.onIngest", () => {

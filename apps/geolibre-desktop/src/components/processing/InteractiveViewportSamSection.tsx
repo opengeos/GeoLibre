@@ -28,7 +28,6 @@ interface InteractiveViewportSamSectionProps {
   active: boolean;
   ortAvailable: boolean;
   mapControllerRef: React.RefObject<MapEngine | null>;
-  onProviderChange: (provider: "webgpu" | "wasm") => void;
   onError: (message: string | null) => void;
   onResultMessage: (message: string | null) => void;
 }
@@ -43,12 +42,12 @@ export function InteractiveViewportSamSection({
   active,
   ortAvailable,
   mapControllerRef,
-  onProviderChange,
   onError,
   onResultMessage,
 }: InteractiveViewportSamSectionProps): ReactElement {
   const { t } = useTranslation();
   const addGeoJsonLayer = useAppStore((s) => s.addGeoJsonLayer);
+  const basemapStyleUrl = useAppStore((s) => s.basemapStyleUrl);
 
   const mountedRef = useRef(true);
   const engineRef = useRef<InteractiveViewportSamEngine | null>(null);
@@ -116,7 +115,7 @@ export function InteractiveViewportSamSection({
       for (const dispose of disposers) dispose();
     };
     return clearPreviewOverlay;
-  }, [active, preview, mapControllerRef, clearPreviewOverlay]);
+  }, [active, preview, basemapStyleUrl, mapControllerRef, clearPreviewOverlay]);
 
   const decodePrompts = useCallback(
     async (
@@ -198,7 +197,7 @@ export function InteractiveViewportSamSection({
       if (!mountedRef.current || captureId !== captureSeqRef.current) return;
 
       const engine = engineRef.current ?? new InteractiveViewportSamEngine();
-      const activeProvider = await engine.initialize(encoderBytes, decoderBytes);
+      await engine.initialize(encoderBytes, decoderBytes);
       if (!mountedRef.current || captureId !== captureSeqRef.current) {
         if (engineRef.current !== engine) {
           await engine.dispose();
@@ -206,11 +205,15 @@ export function InteractiveViewportSamSection({
         return;
       }
       engineRef.current = engine;
-      onProviderChange(activeProvider);
 
       const liveEngine = mapControllerRef.current;
       if (!liveEngine) {
         onError(t("segmentEverything.interactive.noMap"));
+        return;
+      }
+      const view = liveEngine.readView();
+      if (Math.abs(view.bearing) > 0.5 || Math.abs(view.pitch) > 0.5) {
+        onError(t("segmentEverything.interactive.requiresTopDown"));
         return;
       }
       // Read view bounds synchronously in the same turn as captureImage() so
@@ -250,7 +253,6 @@ export function InteractiveViewportSamSection({
     cancelDrawExtent,
     clearPreviewOverlay,
     onError,
-    onProviderChange,
     onResultMessage,
     t,
   ]);

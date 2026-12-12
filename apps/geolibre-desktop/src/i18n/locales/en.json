@@ -10313,6 +10313,7 @@
       "layerName": "SAM mask",
       "noMap": "No active map view is ready to capture.",
       "noBounds": "Could not read the current map bounds.",
+      "requiresTopDown": "Reset map rotation and tilt (north-up, top-down) before capturing the viewport for SAM.",
       "outsideViewport": "Click inside the captured map area or re-capture the current view."
     }
   },

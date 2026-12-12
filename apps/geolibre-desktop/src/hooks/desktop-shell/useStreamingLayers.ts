@@ -38,9 +38,20 @@ interface ManagedStreamEntry {
  */
 export function useStreamingLayers(): void {
   const { t } = useTranslation();
-  const layers = useAppStore((s) => s.layers);
+  // Narrow selector keyed only on streaming layer membership, visibility, and config
+  // so 4 Hz GeoJSON snapshot writes never re-trigger the reconcile effect.
+  const streamingLayersKey = useAppStore((s) =>
+    s.layers
+      .filter((layer) => layer.type === "streaming" && layer.streaming !== undefined)
+      .map((layer) => `${layer.id}:${layer.visible ? "1" : "0"}:${streamingConfigSignature(layer.streaming!)}`)
+      .join("|"),
+  );
   const projectGeneration = useAppStore((s) => s.projectGeneration);
-  const runtimeLayers = useStreamingRuntimeStore((s) => s.layers);
+  const pausedSignature = useStreamingRuntimeStore((s) =>
+    Object.entries(s.layers)
+      .map(([id, rt]) => `${id}:${rt.paused ? "1" : "0"}`)
+      .join("|"),
+  );
   const clearTrailSeq = useStreamingRuntimeStore((s) => s.clearTrailSeq);
   const controllersRef = useRef<Map<string, ManagedStreamEntry>>(new Map());
   const prevProjectGenRef = useRef(projectGeneration);
@@ -86,9 +97,9 @@ export function useStreamingLayers(): void {
 
   useEffect(() => {
     const managed = controllersRef.current;
-    const streamingLayers = layers.filter(
-      (layer) => layer.type === "streaming" && layer.streaming !== undefined,
-    );
+    const streamingLayers = useAppStore
+      .getState()
+      .layers.filter((layer) => layer.type === "streaming" && layer.streaming !== undefined);
     const activeIds = new Set(streamingLayers.map((layer) => layer.id));
 
     // Tear down controllers for removed layers.
@@ -236,7 +247,7 @@ export function useStreamingLayers(): void {
         }
       }
     }
-  }, [layers, runtimeLayers, clearTrailSeq, t]);
+  }, [streamingLayersKey, pausedSignature, clearTrailSeq, t]);
 
   // Clean up every stream on unmount.
   useEffect(() => {

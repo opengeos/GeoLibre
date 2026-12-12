@@ -65,7 +65,6 @@ export function SegmentEverythingPanel({
   const ortAvailable = isOrtAvailable();
 
   const [mode, setMode] = useState<SegmentPanelMode>("interactive");
-  const [detectedProvider, setDetectedProvider] = useState<"webgpu" | "wasm">("wasm");
 
   const [imageBytes, setImageBytes] = useState<ArrayBuffer | null>(null);
   const [imageName, setImageName] = useState("");
@@ -249,7 +248,7 @@ export function SegmentEverythingPanel({
             title={t("segmentEverything.interactive.providerHint")}
           >
             <Cpu className="h-3 w-3" />
-            {detectedProvider === "webgpu" ? "WebGPU" : "WASM"}
+            WASM
           </span>
           <button
             type="button"
@@ -300,7 +299,6 @@ export function SegmentEverythingPanel({
             active={open && mode === "interactive"}
             ortAvailable={ortAvailable}
             mapControllerRef={mapControllerRef}
-            onProviderChange={setDetectedProvider}
             onError={setError}
             onResultMessage={setResultMessage}
           />

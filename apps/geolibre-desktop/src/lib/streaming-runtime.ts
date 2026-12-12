@@ -418,16 +418,17 @@ export function buildMqttSubscribePacket(
   return packet;
 }
 
-/** Decode one or more MQTT 3.1.1 PUBLISH frames from a binary WebSocket message. */
-export function decodeMqttPublishPackets(
-  bytes: Uint8Array,
-): Array<{ topic: string; payload: string }> {
-  const messages: Array<{ topic: string; payload: string }> = [];
-  const decoder = new TextDecoder();
+/** Decode complete MQTT 3.1.1 packets from `bytes`, returning any trailing incomplete bytes. */
+export function parseMqttFrames(bytes: Uint8Array): {
+  packets: Array<{ type: number; qos: number; payload: Uint8Array }>;
+  remainder: Uint8Array;
+} {
+  const packets: Array<{ type: number; qos: number; payload: Uint8Array }> = [];
   let offset = 0;
   while (offset + 2 <= bytes.length) {
+    const start = offset;
     const header = bytes[offset++];
-    const packetType = (header >> 4) & 0x0f;
+    const type = (header >> 4) & 0x0f;
     const qos = (header >> 1) & 0x03;
 
     let multiplier = 1;
@@ -442,20 +443,38 @@ export function decodeMqttPublishPackets(
         break;
       }
     }
-    if (!validLength || offset + remainingLength > bytes.length) break;
-    const end = offset + remainingLength;
-    if (packetType === 3 && remainingLength >= 2) {
-      const topicLen = (bytes[offset] << 8) | bytes[offset + 1];
-      offset += 2;
-      if (offset + topicLen <= end) {
-        const topic = decoder.decode(bytes.subarray(offset, offset + topicLen));
-        offset += topicLen;
-        if (qos > 0 && offset + 2 <= end) offset += 2; // Skip packet identifier
-        const payload = decoder.decode(bytes.subarray(offset, end));
-        messages.push({ topic, payload });
-      }
+    if (!validLength) {
+      offset = start;
+      break;
     }
+    if (offset + remainingLength > bytes.length) {
+      offset = start;
+      break;
+    }
+    const end = offset + remainingLength;
+    packets.push({ type, qos, payload: bytes.subarray(offset, end) });
     offset = end;
+  }
+  return { packets, remainder: offset < bytes.length ? bytes.slice(offset) : new Uint8Array(0) };
+}
+
+/** Decode one or more MQTT 3.1.1 PUBLISH frames from a binary WebSocket message. */
+export function decodeMqttPublishPackets(
+  bytes: Uint8Array,
+): Array<{ topic: string; payload: string }> {
+  const messages: Array<{ topic: string; payload: string }> = [];
+  const decoder = new TextDecoder();
+  const { packets } = parseMqttFrames(bytes);
+  for (const pkt of packets) {
+    if (pkt.type !== 3 || pkt.payload.length < 2) continue;
+    const topicLen = (pkt.payload[0] << 8) | pkt.payload[1];
+    let pos = 2;
+    if (pos + topicLen > pkt.payload.length) continue;
+    const topic = decoder.decode(pkt.payload.subarray(pos, pos + topicLen));
+    pos += topicLen;
+    if (pkt.qos > 0 && pos + 2 <= pkt.payload.length) pos += 2;
+    const payload = decoder.decode(pkt.payload.subarray(pos));
+    messages.push({ topic, payload });
   }
   return messages;
 }
@@ -463,7 +482,8 @@ export function decodeMqttPublishPackets(
 /**
  * Browser-native MQTT 3.1.1 over WebSocket subscriber adapter for
  * `StreamingLayerController`. Uses the standard `"mqtt"` WebSocket subprotocol
- * with QoS 0 subscriptions and zero external dependencies.
+ * with QoS 0 subscriptions, handles fragmented frames, verifies CONNACK and
+ * SUBACK before reporting readiness, and reports remote closure cleanly.
  */
 export function subscribeMqttOverWebSocket(
   url: string,
@@ -480,7 +500,16 @@ export function subscribeMqttOverWebSocket(
   ws.binaryType = "arraybuffer";
   let closed = false;
   let pingTimer: ReturnType<typeof setInterval> | null = null;
+  let pending: Uint8Array = new Uint8Array(0);
+  const decoder = new TextDecoder();
   const clientId = `geolibre-${Math.random().toString(36).slice(2, 10)}`;
+
+  const stopPing = () => {
+    if (pingTimer !== null) {
+      clearInterval(pingTimer);
+      pingTimer = null;
+    }
+  };
 
   ws.onopen = () => {
     if (closed) return;
@@ -490,39 +519,74 @@ export function subscribeMqttOverWebSocket(
   ws.onmessage = (event) => {
     if (closed) return;
     if (!(event.data instanceof ArrayBuffer)) return;
-    const bytes = new Uint8Array(event.data);
-    if (bytes.length >= 4 && ((bytes[0] >> 4) & 0x0f) === 2) {
-      // CONNACK
-      if (bytes[3] !== 0) {
-        onError(new Error(`MQTT broker rejected connection (code ${bytes[3]}).`));
-        ws.close();
-        return;
-      }
-      ws.send(buildMqttSubscribePacket(1, topic));
-      onReady?.();
-      pingTimer = setInterval(() => {
-        if (!closed && ws.readyState === WebSocket.OPEN) {
-          ws.send(new Uint8Array([0xc0, 0x00])); // PINGREQ
-        }
-      }, 30_000);
-      return;
+    const chunk = new Uint8Array(event.data);
+    let combined: Uint8Array;
+    if (pending.length > 0) {
+      combined = new Uint8Array(pending.length + chunk.length);
+      combined.set(pending, 0);
+      combined.set(chunk, pending.length);
+    } else {
+      combined = chunk;
     }
-    for (const msg of decodeMqttPublishPackets(bytes)) {
-      onMessage(msg.payload, msg.topic);
+    const { packets, remainder } = parseMqttFrames(combined);
+    pending = remainder;
+
+    for (const pkt of packets) {
+      if (pkt.type === 2) {
+        // CONNACK: payload[1] is return code (0 = accepted).
+        if (pkt.payload.length >= 2 && pkt.payload[1] !== 0) {
+          onError(new Error(`MQTT broker rejected connection (code ${pkt.payload[1]}).`));
+          ws.close();
+          return;
+        }
+        ws.send(buildMqttSubscribePacket(1, topic));
+        stopPing();
+        pingTimer = setInterval(() => {
+          if (!closed && ws.readyState === WebSocket.OPEN) {
+            ws.send(new Uint8Array([0xc0, 0x00])); // PINGREQ
+          }
+        }, 30_000);
+      } else if (pkt.type === 9) {
+        // SUBACK: payload[2] is granted QoS (0x80 = subscription failure).
+        if (pkt.payload.length >= 3 && pkt.payload[2] === 0x80) {
+          onError(new Error(`MQTT broker rejected subscription to "${topic}".`));
+          ws.close();
+          return;
+        }
+        onReady?.();
+      } else if (pkt.type === 3 && pkt.payload.length >= 2) {
+        const topicLen = (pkt.payload[0] << 8) | pkt.payload[1];
+        let pos = 2;
+        if (pos + topicLen <= pkt.payload.length) {
+          const msgTopic = decoder.decode(pkt.payload.subarray(pos, pos + topicLen));
+          pos += topicLen;
+          if (pkt.qos > 0 && pos + 2 <= pkt.payload.length) pos += 2;
+          const payload = decoder.decode(pkt.payload.subarray(pos));
+          onMessage(payload, msgTopic);
+        }
+      }
     }
   };
 
-  ws.onerror = (err) => {
-    if (!closed) onError(err);
+  ws.onerror = () => {
+    if (!closed) {
+      stopPing();
+      onError(new Error("MQTT WebSocket connection error."));
+    }
+  };
+
+  ws.onclose = () => {
+    stopPing();
+    if (!closed) {
+      closed = true;
+      onError(new Error("MQTT connection closed."));
+    }
   };
 
   return {
     close: () => {
       closed = true;
-      if (pingTimer !== null) {
-        clearInterval(pingTimer);
-        pingTimer = null;
-      }
+      stopPing();
       ws.onopen = null;
       ws.onmessage = null;
       ws.onerror = null;

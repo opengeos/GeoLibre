@@ -41,7 +41,7 @@ export interface InteractiveSamPromptPoint {
 export interface InteractiveSamDecodeResult {
   readonly geojson: FeatureCollection<Polygon>;
   readonly score: number;
-  readonly executionProvider: "webgpu" | "wasm";
+  readonly executionProvider: "wasm";
 }
 
 /** Convert latitude in degrees (clamped to Web Mercator limits) to Mercator Y. */
@@ -248,7 +248,7 @@ export class InteractiveViewportSamEngine {
   private encoder: import("onnxruntime-web/wasm").InferenceSession | null = null;
   private decoder: import("onnxruntime-web/wasm").InferenceSession | null = null;
   private ort: typeof import("onnxruntime-web/wasm") | null = null;
-  private readonly executionProvider: "webgpu" | "wasm" = "wasm";
+  private readonly executionProvider: "wasm" = "wasm";
   private encodeToken = 0;
   private encodedPatch: {
     bounds: SamGeoBounds;
@@ -261,7 +261,7 @@ export class InteractiveViewportSamEngine {
     imagePositional: import("onnxruntime-web/wasm").Tensor;
   } | null = null;
 
-  getExecutionProvider(): "webgpu" | "wasm" {
+  getExecutionProvider(): "wasm" {
     return this.executionProvider;
   }
 
@@ -269,10 +269,7 @@ export class InteractiveViewportSamEngine {
     return this.encodedPatch !== null;
   }
 
-  async initialize(
-    encoderBytes: ArrayBuffer,
-    decoderBytes: ArrayBuffer,
-  ): Promise<"webgpu" | "wasm"> {
+  async initialize(encoderBytes: ArrayBuffer, decoderBytes: ArrayBuffer): Promise<"wasm"> {
     if (this.encoder && this.decoder && this.ort) {
       return this.executionProvider;
     }
