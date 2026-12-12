@@ -3,9 +3,13 @@ import { afterEach, describe, it } from "node:test";
 import { StreamingLayerController } from "../packages/map/src/streaming-controller";
 import {
   buildCircleGeofence,
+  buildMqttConnectPacket,
+  buildMqttSubscribePacket,
   buildStreamingLayerConfig,
+  decodeMqttPublishPackets,
   MAX_RECENT_GEOFENCE_ALERTS,
   streamingConfigSignature,
+  StreamingRateTracker,
   useStreamingRuntimeStore,
   validateStreamingUrl,
 } from "../apps/geolibre-desktop/src/lib/streaming-runtime";
@@ -114,6 +118,42 @@ describe("streaming-runtime", () => {
       buildCircleGeofence({ id: "bad", name: "X", lon: 0, lat: 0, radiusMeters: -5 }),
       null,
     );
+    assert.equal(
+      buildCircleGeofence({ id: "too-small", name: "X", lon: 0, lat: 0, radiusMeters: 0.1 }),
+      null,
+    );
+  });
+
+  it("tracks rolling throughput in O(1) buckets and decays to zero when idle", () => {
+    const tracker = new StreamingRateTracker(5);
+    tracker.record(10, 10_000);
+    tracker.record(5, 11_000);
+    assert.equal(tracker.getTotal(), 15);
+    assert.equal(tracker.getEventsPerSecond(11_500), 3);
+    assert.equal(tracker.getEventsPerSecond(20_000), 0);
+  });
+
+  it("encodes MQTT 3.1.1 CONNECT/SUBSCRIBE and decodes PUBLISH packets", () => {
+    const connect = buildMqttConnectPacket("geolibre-test");
+    assert.equal(connect[0], 0x10);
+    const sub = buildMqttSubscribePacket(1, "fleet/+/pos");
+    assert.equal(sub[0], 0x82);
+
+    const topic = new TextEncoder().encode("fleet/1/pos");
+    const payload = new TextEncoder().encode('{"id":"1","lon":-122.4,"lat":37.8}');
+    const remLen = 2 + topic.length + payload.length;
+    const frame = new Uint8Array(2 + remLen);
+    frame[0] = 0x30; // PUBLISH QoS 0
+    frame[1] = remLen;
+    frame[2] = (topic.length >> 8) & 0xff;
+    frame[3] = topic.length & 0xff;
+    frame.set(topic, 4);
+    frame.set(payload, 4 + topic.length);
+
+    const decoded = decodeMqttPublishPackets(frame);
+    assert.equal(decoded.length, 1);
+    assert.equal(decoded[0].topic, "fleet/1/pos");
+    assert.equal(decoded[0].payload, '{"id":"1","lon":-122.4,"lat":37.8}');
   });
 
   it("reports exact ingested observation counts via StreamingLayerController.onIngest", () => {

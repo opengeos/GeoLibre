@@ -34,9 +34,10 @@ interface InteractiveViewportSamSectionProps {
 }
 
 /**
- * Interactive viewport click-to-segment UI backed by WebGPU / WASM SAM.
+ * Interactive viewport click-to-segment UI backed by SlimSAM ONNX.
  * Captures the visible map viewport once, caches SlimSAM's image embeddings,
- * and decodes foreground/background clicks or drawn boxes into vector polygons.
+ * renders transient polygon previews directly on the map via `showSearchResult`,
+ * and decodes foreground/background clicks or drawn boxes into vector layers.
  */
 export function InteractiveViewportSamSection({
   active,
@@ -49,9 +50,12 @@ export function InteractiveViewportSamSection({
   const { t } = useTranslation();
   const addGeoJsonLayer = useAppStore((s) => s.addGeoJsonLayer);
 
+  const mountedRef = useRef(true);
   const engineRef = useRef<InteractiveViewportSamEngine | null>(null);
   const drawExtentDisposeRef = useRef<(() => void) | null>(null);
+  const previewOverlayDisposeRef = useRef<(() => void) | null>(null);
   const decodeSeqRef = useRef(0);
+  const captureSeqRef = useRef(0);
   const promptPointsRef = useRef<InteractiveSamPromptPoint[]>([]);
   const [capturedPatch, setCapturedPatch] = useState<CapturedViewportPatch | null>(null);
   const [promptTool, setPromptTool] = useState<PromptToolMode>("fg");
@@ -65,21 +69,53 @@ export function InteractiveViewportSamSection({
     provider: "webgpu" | "wasm";
   } | null>(null);
 
-  useEffect(
-    () => () => {
+  const cancelDrawExtent = useCallback(() => {
+    drawExtentDisposeRef.current?.();
+    drawExtentDisposeRef.current = null;
+  }, []);
+
+  const clearPreviewOverlay = useCallback(() => {
+    previewOverlayDisposeRef.current?.();
+    previewOverlayDisposeRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      captureSeqRef.current += 1;
       decodeSeqRef.current += 1;
       drawExtentDisposeRef.current?.();
+      drawExtentDisposeRef.current = null;
+      previewOverlayDisposeRef.current?.();
+      previewOverlayDisposeRef.current = null;
       void engineRef.current?.dispose();
-    },
-    [],
-  );
+      engineRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!active) {
-      drawExtentDisposeRef.current?.();
-      drawExtentDisposeRef.current = null;
+      cancelDrawExtent();
+      clearPreviewOverlay();
     }
-  }, [active]);
+  }, [active, cancelDrawExtent, clearPreviewOverlay]);
+
+  // Render the active mask polygon as a transient map highlight so users can
+  // visually inspect and refine prompts before committing to a project layer.
+  useEffect(() => {
+    clearPreviewOverlay();
+    if (!active || !preview || preview.geojson.features.length === 0) return;
+    const mapEngine = mapControllerRef.current;
+    if (!mapEngine) return;
+    const disposers = preview.geojson.features.map((feature) =>
+      mapEngine.showSearchResult(feature.geometry),
+    );
+    previewOverlayDisposeRef.current = () => {
+      for (const dispose of disposers) dispose();
+    };
+    return clearPreviewOverlay;
+  }, [active, preview, mapControllerRef, clearPreviewOverlay]);
 
   const decodePrompts = useCallback(
     async (
@@ -98,6 +134,7 @@ export function InteractiveViewportSamSection({
       if (pixelPoints.length === 0 && !box) {
         decodeSeqRef.current += 1;
         setPreview(null);
+        setBusy(false);
         return;
       }
       const requestId = ++decodeSeqRef.current;
@@ -105,17 +142,17 @@ export function InteractiveViewportSamSection({
       onError(null);
       try {
         const res = await engine.decodePrompts({ points: pixelPoints, box });
-        if (requestId !== decodeSeqRef.current) return;
+        if (!mountedRef.current || requestId !== decodeSeqRef.current) return;
         setPreview({
           geojson: res.geojson,
           score: res.score,
           provider: res.executionProvider,
         });
       } catch (err) {
-        if (requestId !== decodeSeqRef.current) return;
+        if (!mountedRef.current || requestId !== decodeSeqRef.current) return;
         onError(err instanceof Error ? err.message : t("segmentEverything.error.failed"));
       } finally {
-        if (requestId === decodeSeqRef.current) {
+        if (mountedRef.current && requestId === decodeSeqRef.current) {
           setBusy(false);
         }
       }
@@ -129,7 +166,10 @@ export function InteractiveViewportSamSection({
       onError(t("segmentEverything.interactive.noMap"));
       return;
     }
+    const captureId = ++captureSeqRef.current;
     decodeSeqRef.current += 1;
+    cancelDrawExtent();
+    clearPreviewOverlay();
     onError(null);
     onResultMessage(null);
     setBusy(true);
@@ -147,16 +187,23 @@ export function InteractiveViewportSamSection({
           fetchSegmentModel(SLIMSAM_DECODER_URL),
         ]);
       } catch {
-        onError(t("segmentEverything.error.downloadModel"));
+        if (mountedRef.current) onError(t("segmentEverything.error.downloadModel"));
         return;
       } finally {
-        setDownloading(false);
+        if (mountedRef.current) setDownloading(false);
       }
 
-      if (!engineRef.current) {
-        engineRef.current = new InteractiveViewportSamEngine();
+      if (!mountedRef.current || captureId !== captureSeqRef.current) return;
+
+      const engine = engineRef.current ?? new InteractiveViewportSamEngine();
+      const activeProvider = await engine.initialize(encoderBytes, decoderBytes);
+      if (!mountedRef.current || captureId !== captureSeqRef.current) {
+        if (engineRef.current !== engine) {
+          await engine.dispose();
+        }
+        return;
       }
-      const activeProvider = await engineRef.current.initialize(encoderBytes, decoderBytes);
+      engineRef.current = engine;
       onProviderChange(activeProvider);
 
       const liveEngine = mapControllerRef.current;
@@ -172,7 +219,9 @@ export function InteractiveViewportSamSection({
         return;
       }
       const blob = await liveEngine.captureImage();
+      if (!mountedRef.current || captureId !== captureSeqRef.current) return;
       const { rgba, width, height } = await decodeBlobToRgba(blob);
+      if (!mountedRef.current || captureId !== captureSeqRef.current) return;
       const [west, south, east, north] = bounds;
       const patch: CapturedViewportPatch = {
         rgba,
@@ -180,15 +229,28 @@ export function InteractiveViewportSamSection({
         height,
         bounds: { west, south, east, north },
       };
-      await engineRef.current.encodeViewport(patch);
+      await engine.encodeViewport(patch);
+      if (!mountedRef.current || captureId !== captureSeqRef.current) return;
       setCapturedPatch(patch);
       onResultMessage(t("segmentEverything.interactive.encodedReady"));
     } catch (err) {
-      onError(err instanceof Error ? err.message : t("segmentEverything.error.failed"));
+      if (mountedRef.current && captureId === captureSeqRef.current) {
+        onError(err instanceof Error ? err.message : t("segmentEverything.error.failed"));
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current && captureId === captureSeqRef.current) {
+        setBusy(false);
+      }
     }
-  }, [mapControllerRef, onError, onProviderChange, onResultMessage, t]);
+  }, [
+    mapControllerRef,
+    cancelDrawExtent,
+    clearPreviewOverlay,
+    onError,
+    onProviderChange,
+    onResultMessage,
+    t,
+  ]);
 
   useEffect(() => {
     if (!active || !capturedPatch || promptTool === "box") return;
@@ -218,10 +280,18 @@ export function InteractiveViewportSamSection({
     });
   }, [active, capturedPatch, promptTool, promptBox, mapControllerRef, decodePrompts, onError, t]);
 
+  const handleSelectPointTool = useCallback(
+    (nextTool: "fg" | "bg") => {
+      cancelDrawExtent();
+      setPromptTool(nextTool);
+    },
+    [cancelDrawExtent],
+  );
+
   const handleDrawBoxPrompt = useCallback(() => {
     const mapEngine = mapControllerRef.current;
     if (!mapEngine || !capturedPatch) return;
-    drawExtentDisposeRef.current?.();
+    cancelDrawExtent();
     setPromptTool("box");
     drawExtentDisposeRef.current = mapEngine.drawExtent({
       onChange: () => {},
@@ -238,27 +308,28 @@ export function InteractiveViewportSamSection({
           return;
         }
         setPromptBox(box);
-        void decodePrompts(capturedPatch, promptPoints, box);
+        void decodePrompts(capturedPatch, promptPointsRef.current, box);
       },
       onCancel: () => {
         drawExtentDisposeRef.current = null;
       },
     });
-  }, [mapControllerRef, capturedPatch, promptPoints, decodePrompts, onError, t]);
+  }, [mapControllerRef, capturedPatch, cancelDrawExtent, decodePrompts, onError, t]);
 
   const handleClearPrompts = useCallback(() => {
     decodeSeqRef.current += 1;
-    drawExtentDisposeRef.current?.();
-    drawExtentDisposeRef.current = null;
+    cancelDrawExtent();
+    clearPreviewOverlay();
     promptPointsRef.current = [];
     setPromptPoints([]);
     setPromptBox(null);
     setPreview(null);
+    setBusy(false);
     onError(null);
-  }, [onError]);
+  }, [cancelDrawExtent, clearPreviewOverlay, onError]);
 
   const handleCommitMask = useCallback(() => {
-    if (!preview || preview.geojson.features.length === 0) return;
+    if (busy || !preview || preview.geojson.features.length === 0) return;
     const layerId = addGeoJsonLayer(
       uniqueLayerName(t("segmentEverything.interactive.layerName"), useAppStore.getState().layers),
       preview.geojson,
@@ -268,7 +339,7 @@ export function InteractiveViewportSamSection({
     if (layer && shouldZoomToNewLayers()) mapControllerRef.current?.fitLayer(layer);
     onResultMessage(t("segmentEverything.added", { count: preview.geojson.features.length }));
     handleClearPrompts();
-  }, [preview, addGeoJsonLayer, mapControllerRef, onResultMessage, t, handleClearPrompts]);
+  }, [busy, preview, addGeoJsonLayer, mapControllerRef, onResultMessage, t, handleClearPrompts]);
 
   return (
     <div className="flex flex-col gap-3">
@@ -307,7 +378,7 @@ export function InteractiveViewportSamSection({
               size="sm"
               variant={promptTool === "fg" ? "default" : "outline"}
               className="h-7 gap-1 px-2 text-xs"
-              onClick={() => setPromptTool("fg")}
+              onClick={() => handleSelectPointTool("fg")}
             >
               <MousePointerClick className="h-3.5 w-3.5" />
               {t("segmentEverything.interactive.foreground")}
@@ -317,7 +388,7 @@ export function InteractiveViewportSamSection({
               size="sm"
               variant={promptTool === "bg" ? "default" : "outline"}
               className="h-7 gap-1 px-2 text-xs"
-              onClick={() => setPromptTool("bg")}
+              onClick={() => handleSelectPointTool("bg")}
             >
               <MousePointerClick className="h-3.5 w-3.5" />
               {t("segmentEverything.interactive.background")}
@@ -369,7 +440,7 @@ export function InteractiveViewportSamSection({
                 type="button"
                 size="sm"
                 className="w-full gap-1.5"
-                disabled={preview.geojson.features.length === 0}
+                disabled={busy || preview.geojson.features.length === 0}
                 onClick={handleCommitMask}
               >
                 <Plus className="h-3.5 w-3.5" />

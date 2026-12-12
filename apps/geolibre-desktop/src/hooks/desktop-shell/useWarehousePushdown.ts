@@ -1,11 +1,13 @@
 import { useAppStore, withoutHistory } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
-import { useEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useRef, type RefObject } from "react";
 import {
+  clearAllWarehouseSessionTokens,
+  clearWarehouseAutoRefreshApprovals,
   getWarehouseSessionToken,
   isValidWarehouseEndpointUrl,
+  isWarehouseAutoRefreshApproved,
   parseWarehouseMetadata,
-  pruneWarehouseSessionTokens,
   runHttpWarehousePushdown,
   viewportBoundsToWarehouseBBox,
 } from "../../lib/warehouse-client";
@@ -14,9 +16,17 @@ const VIEWPORT_DEBOUNCE_MS = 350;
 
 /**
  * Keeps warehouse pushdown layers with `autoViewportRefresh` synchronized with
- * the active map viewport. Re-queries only when the camera settles, cancels any
- * superseded in-flight request, and updates features inside `withoutHistory` so
- * panning never pollutes undo history.
+ * the active map viewport.
+ *
+ * - Only refreshes layers whose auto-refresh was explicitly approved in this
+ *   session (preventing unsolicited outbound SQL POSTs from untrusted opened
+ *   project files).
+ * - Clears in-memory session tokens only on project switch (not on single-layer
+ *   delete) so Undo restores authenticated layers seamlessly, while origin-bound
+ *   token lookup ensures a modified endpoint URL can never receive another host's
+ *   bearer token.
+ * - Re-queries both on camera idle and when a hidden warehouse layer becomes
+ *   visible again.
  */
 export function useWarehousePushdown(
   mapControllerRef: RefObject<MapEngine | null>,
@@ -25,25 +35,34 @@ export function useWarehousePushdown(
   const inflightRef = useRef<Map<string, AbortController>>(new Map());
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const projectGeneration = useAppStore((s) => s.projectGeneration);
-  const layerIdsKey = useAppStore((s) => s.layers.map((layer) => layer.id).join("\0"));
+  const prevProjectGenRef = useRef(projectGeneration);
 
-  // Release stale session tokens whenever a layer is removed (even while idle) or project changes.
+  // Track visibility transitions of warehouse layers so unhiding triggers a refresh.
+  const visibleWarehouseKey = useAppStore((s) =>
+    s.layers
+      .filter((layer) => layer.visible && Boolean(layer.metadata?.warehousePushdown))
+      .map((layer) => layer.id)
+      .join("\0"),
+  );
+  const prevVisibleKeyRef = useRef(visibleWarehouseKey);
+
+  // Clear all session tokens & approvals when switching/resetting projects.
   useEffect(() => {
-    const knownLayerIds = new Set(useAppStore.getState().layers.map((layer) => layer.id));
-    for (const [layerId, controller] of inflightRef.current.entries()) {
-      if (!knownLayerIds.has(layerId)) {
+    if (prevProjectGenRef.current !== projectGeneration) {
+      prevProjectGenRef.current = projectGeneration;
+      for (const controller of inflightRef.current.values()) {
         controller.abort();
-        inflightRef.current.delete(layerId);
       }
+      inflightRef.current.clear();
+      clearAllWarehouseSessionTokens();
+      clearWarehouseAutoRefreshApprovals();
     }
-    pruneWarehouseSessionTokens(knownLayerIds);
-  }, [projectGeneration, layerIdsKey]);
+  }, [projectGeneration]);
 
-  useEffect(() => {
-    const engine = mapControllerRef.current;
-    if (!engine) return;
-
-    const refreshAll = () => {
+  const refreshLayers = useCallback(
+    (onlyLayerIds?: ReadonlySet<string>) => {
+      const engine = mapControllerRef.current;
+      if (!engine) return;
       const bounds = engine.getViewBounds();
       if (!bounds) return;
       const bbox = viewportBoundsToWarehouseBBox(bounds);
@@ -52,8 +71,10 @@ export function useWarehousePushdown(
 
       for (const layer of layers) {
         if (!layer.visible) continue;
+        if (onlyLayerIds && !onlyLayerIds.has(layer.id)) continue;
         const meta = parseWarehouseMetadata(layer.metadata);
         if (!meta || !meta.autoViewportRefresh) continue;
+        if (!isWarehouseAutoRefreshApproved(layer.id)) continue;
         if (!meta.config.endpointUrl || !isValidWarehouseEndpointUrl(meta.config.endpointUrl)) {
           continue;
         }
@@ -74,7 +95,7 @@ export function useWarehousePushdown(
             ...(meta.aggregation ? { aggregation: meta.aggregation } : {}),
           },
           {
-            bearerToken: getWarehouseSessionToken(layerId),
+            bearerToken: getWarehouseSessionToken(layerId, meta.config.endpointUrl),
             signal: controller.signal,
           },
         )
@@ -111,13 +132,32 @@ export function useWarehousePushdown(
             }
           });
       }
-    };
+    },
+    [mapControllerRef],
+  );
+
+  // Refresh any warehouse layer that just transitioned from hidden -> visible.
+  useEffect(() => {
+    const prevIds = new Set(prevVisibleKeyRef.current ? prevVisibleKeyRef.current.split("\0") : []);
+    prevVisibleKeyRef.current = visibleWarehouseKey;
+    if (!visibleWarehouseKey) return;
+    const newlyVisible = new Set(
+      visibleWarehouseKey.split("\0").filter((id) => id && !prevIds.has(id)),
+    );
+    if (newlyVisible.size > 0) {
+      refreshLayers(newlyVisible);
+    }
+  }, [visibleWarehouseKey, refreshLayers]);
+
+  useEffect(() => {
+    const engine = mapControllerRef.current;
+    if (!engine) return;
 
     const scheduleRefresh = () => {
       if (timerRef.current !== null) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
-        refreshAll();
+        refreshLayers();
       }, VIEWPORT_DEBOUNCE_MS);
     };
 
@@ -133,5 +173,5 @@ export function useWarehousePushdown(
       }
       inflightRef.current.clear();
     };
-  }, [mapControllerRef, mapReadyGeneration, projectGeneration]);
+  }, [mapControllerRef, mapReadyGeneration, projectGeneration, refreshLayers]);
 }

@@ -1731,7 +1731,8 @@
       "errorTable": "Enter a warehouse table or view name.",
       "errorGeometryColumn": "Enter the geometry or longitude column name.",
       "errorEndpoint": "Enter a valid http:// or https:// SQL gateway endpoint URL.",
-      "errorInsecureTokenEndpoint": "Bearer tokens require an https:// endpoint URL (or localhost/127.0.0.1 for local development)."
+      "errorInsecureTokenEndpoint": "Bearer tokens require an https:// endpoint URL (or localhost/127.0.0.1 for local development).",
+      "errorTimeout": "Warehouse query timed out or was cancelled."
     },
     "streaming": {
       "defaultName": "Live stream",
@@ -1757,6 +1758,8 @@
       "fenceLon": "Longitude",
       "fenceLat": "Latitude",
       "fenceRadius": "Radius (m)",
+      "fenceRadiusPlaceholder": "m",
+      "fenceCircleSummary": "{{name}} ({{lon}}, {{lat}} · {{radius}} m)",
       "addFence": "Add geofence",
       "defaultFenceName": "Zone {{index}}",
       "invalidGeofence": "Enter a valid longitude, latitude, and positive radius in meters for the geofence.",

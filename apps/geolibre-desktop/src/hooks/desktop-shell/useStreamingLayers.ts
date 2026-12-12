@@ -3,26 +3,38 @@ import { StreamingLayerController } from "@geolibre/map";
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { notify } from "../../lib/notify";
-import { streamingConfigSignature, useStreamingRuntimeStore } from "../../lib/streaming-runtime";
+import {
+  clearStreamAutoConnectApprovals,
+  isStreamAutoConnectApproved,
+  streamingConfigSignature,
+  StreamingRateTracker,
+  subscribeMqttOverWebSocket,
+  useStreamingRuntimeStore,
+} from "../../lib/streaming-runtime";
 
 interface ManagedStreamEntry {
   readonly controller: StreamingLayerController;
   readonly signature: string;
-  eventCounts: Array<{ ts: number; count: number }>;
-  totalEvents: number;
+  readonly rateTracker: StreamingRateTracker;
+  readonly hasTemporalWindow: boolean;
   lastClearSeq: number;
+  lastDesiredActive: boolean;
+  lastEntityCount: number;
 }
 
 /**
  * Mounts and manages live {@link StreamingLayerController} instances for every
  * `type === "streaming"` layer in the active project.
  *
+ * - Project-loaded streaming layers start paused until the user explicitly
+ *   resumes them (preventing unsolicited outbound connections from untrusted
+ *   `.geolibre` project files); layers newly added in the session connect
+ *   immediately.
+ * - Uses a fixed-memory O(1) 5-second circular rate tracker plus a 1-second
+ *   maintenance tick to decay idle throughput to 0 and expire temporal-window
+ *   features even when a feed goes silent.
  * - Updates layer GeoJSON snapshots inside `withoutHistory` so live ticks never
  *   pollute undo/redo history.
- * - Honors per-layer pause toggles and Clear Trails requests from
- *   `useStreamingRuntimeStore`.
- * - Dispatches geofence enter/exit alerts to both the runtime log and the toast
- *   notification queue.
  */
 export function useStreamingLayers(): void {
   const { t } = useTranslation();
@@ -31,16 +43,46 @@ export function useStreamingLayers(): void {
   const runtimeLayers = useStreamingRuntimeStore((s) => s.layers);
   const clearTrailSeq = useStreamingRuntimeStore((s) => s.clearTrailSeq);
   const controllersRef = useRef<Map<string, ManagedStreamEntry>>(new Map());
+  const prevProjectGenRef = useRef(projectGeneration);
 
-  // Stop all active streams when switching projects.
+  // Stop all active streams and reset session approvals when switching projects.
   useEffect(() => {
+    if (prevProjectGenRef.current === projectGeneration) return;
+    prevProjectGenRef.current = projectGeneration;
     const map = controllersRef.current;
     for (const entry of map.values()) {
       entry.controller.stop();
     }
     map.clear();
+    clearStreamAutoConnectApprovals();
     useStreamingRuntimeStore.getState().reset();
   }, [projectGeneration]);
+
+  // 1-second maintenance tick: decays idle throughput rates to 0 and refreshes
+  // temporal-window filtering while a feed is silent.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const nowMs = Date.now();
+      const rtStore = useStreamingRuntimeStore.getState();
+      for (const [layerId, entry] of controllersRef.current.entries()) {
+        const rt = rtStore.layers[layerId];
+        if (!rt) continue;
+        const nextEps = rt.paused ? 0 : entry.rateTracker.getEventsPerSecond(nowMs);
+        if (nextEps !== rt.eventsPerSecond) {
+          rtStore.recordLayerSnapshot(layerId, {
+            entityCount: entry.lastEntityCount,
+            eventsPerSecond: nextEps,
+            totalEvents: entry.rateTracker.getTotal(),
+            nowMs,
+          });
+        }
+        if (entry.hasTemporalWindow && !rt.paused && entry.lastEntityCount > 0) {
+          entry.controller.flushNow(nowMs);
+        }
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const managed = controllersRef.current;
@@ -64,7 +106,6 @@ export function useStreamingLayers(): void {
       if (!config) continue;
       const sig = streamingConfigSignature(config);
       const existing = managed.get(layer.id);
-      const isPaused = runtimeLayers[layer.id]?.paused === true || !layer.visible;
 
       if (existing && existing.signature !== sig) {
         existing.controller.stop();
@@ -74,87 +115,107 @@ export function useStreamingLayers(): void {
       let entry = managed.get(layer.id);
       if (!entry) {
         const layerId = layer.id;
-        const controller = new StreamingLayerController(config, {
-          onIngest: (ingestedCount, nowMs) => {
-            const liveEntry = controllersRef.current.get(layerId);
-            if (!liveEntry) return;
-            liveEntry.totalEvents += ingestedCount;
-            liveEntry.eventCounts.push({ ts: nowMs, count: ingestedCount });
-            const cutoff = nowMs - 5000;
-            liveEntry.eventCounts = liveEntry.eventCounts.filter((sample) => sample.ts >= cutoff);
-          },
-          onSnapshot: (fc) => {
-            const state = useAppStore.getState();
-            const current = state.layers.find((item) => item.id === layerId);
-            if (!current) return;
-            const nowMs = Date.now();
-            const liveEntry = controllersRef.current.get(layerId);
-            if (liveEntry) {
-              const cutoff = nowMs - 5000;
-              liveEntry.eventCounts = liveEntry.eventCounts.filter(
-                (sample) => sample.ts >= cutoff,
-              );
-              const windowTotal = liveEntry.eventCounts.reduce(
-                (sum, sample) => sum + sample.count,
-                0,
-              );
-              const eps = Number((windowTotal / 5).toFixed(1));
+        const autoApproved = isStreamAutoConnectApproved(layerId);
+        // Project-loaded streams start paused so opening an untrusted project
+        // never silently initiates outbound WebSocket/SSE/MQTT connections.
+        if (!autoApproved && runtimeLayers[layerId] === undefined) {
+          useStreamingRuntimeStore.getState().setLayerPaused(layerId, true);
+        }
+        const rateTracker = new StreamingRateTracker(5);
+        const controller = new StreamingLayerController(
+          config,
+          {
+            onIngest: (ingestedCount, nowMs) => {
+              rateTracker.record(ingestedCount, nowMs);
+            },
+            onSnapshot: (fc) => {
+              const state = useAppStore.getState();
+              const current = state.layers.find((item) => item.id === layerId);
+              if (!current) return;
+              const nowMs = Date.now();
               const entityCount = fc.features.filter((f) => f.geometry.type === "Point").length;
+              const liveEntry = controllersRef.current.get(layerId);
+              if (liveEntry) {
+                liveEntry.lastEntityCount = entityCount;
+              }
               useStreamingRuntimeStore.getState().recordLayerSnapshot(layerId, {
                 entityCount,
-                eventsPerSecond: eps,
-                totalEvents: liveEntry.totalEvents,
+                eventsPerSecond: rateTracker.getEventsPerSecond(nowMs),
+                totalEvents: rateTracker.getTotal(),
                 nowMs,
               });
-            }
-            withoutHistory(() => {
-              useAppStore.getState().updateLayer(layerId, {
-                geojson: fc,
-                source: { ...current.source, type: "geojson", data: fc },
+              withoutHistory(() => {
+                useAppStore.getState().updateLayer(layerId, {
+                  geojson: fc,
+                  source: { ...current.source, type: "geojson", data: fc },
+                });
               });
-            });
+            },
+            onStatusChange: (status, error) => {
+              useStreamingRuntimeStore.getState().setLayerStatus(layerId, status, error);
+            },
+            onGeofenceAlert: (alert) => {
+              const current = useAppStore.getState().layers.find((item) => item.id === layerId);
+              const layerName = current?.name ?? layerId;
+              useStreamingRuntimeStore.getState().pushAlert(layerId, layerName, alert);
+              const message =
+                alert.transition === "enter"
+                  ? t("streaming.alert.entered", {
+                      entity: alert.entityId,
+                      fence: alert.geofenceName,
+                    })
+                  : t("streaming.alert.exited", {
+                      entity: alert.entityId,
+                      fence: alert.geofenceName,
+                    });
+              notify.warning(message, {
+                description: layerName,
+                dedupeKey: `geofence:${layerId}:${alert.geofenceId}:${alert.entityId}:${alert.transition}`,
+              });
+            },
           },
-          onStatusChange: (status, error) => {
-            useStreamingRuntimeStore.getState().setLayerStatus(layerId, status, error);
+          {
+            adapters: {
+              subscribeMqtt: subscribeMqttOverWebSocket,
+            },
           },
-          onGeofenceAlert: (alert) => {
-            const current = useAppStore.getState().layers.find((item) => item.id === layerId);
-            const layerName = current?.name ?? layerId;
-            useStreamingRuntimeStore.getState().pushAlert(layerId, layerName, alert);
-            const message =
-              alert.transition === "enter"
-                ? t("streaming.alert.entered", {
-                    entity: alert.entityId,
-                    fence: alert.geofenceName,
-                  })
-                : t("streaming.alert.exited", {
-                    entity: alert.entityId,
-                    fence: alert.geofenceName,
-                  });
-            notify.warning(message, {
-              description: layerName,
-              dedupeKey: `geofence:${layerId}:${alert.geofenceId}:${alert.entityId}:${alert.transition}`,
-            });
-          },
-        });
+        );
+        const initiallyPaused =
+          !layer.visible ||
+          (runtimeLayers[layerId]?.paused ?? !autoApproved);
         entry = {
           controller,
           signature: sig,
-          eventCounts: [],
-          totalEvents: 0,
+          rateTracker,
+          hasTemporalWindow: Boolean(config.temporalWindowMs && config.temporalWindowMs > 0),
           lastClearSeq: clearTrailSeq[layerId] ?? 0,
+          lastDesiredActive: !initiallyPaused,
+          lastEntityCount: 0,
         };
-        managed.set(layerId, entry);
-        if (!isPaused) {
+        managed.set(layer.id, entry);
+        if (!initiallyPaused) {
           controller.start();
         }
       } else {
+        const isPaused = runtimeLayers[layer.id]?.paused === true || !layer.visible;
+        const desiredActive = !isPaused;
         const status = entry.controller.getStatus();
-        if (isPaused && (status === "connected" || status === "connecting")) {
+
+        // Only act on explicit desiredActive transitions so an unexpected server
+        // close does not trigger an unbounded tight reconnect loop.
+        if (!desiredActive && (status === "connected" || status === "connecting" || status === "error")) {
           entry.controller.stop();
-        } else if (!isPaused && (status === "idle" || status === "closed")) {
+          entry.rateTracker.resetWindow();
+          useStreamingRuntimeStore.getState().recordLayerSnapshot(layer.id, {
+            entityCount: entry.lastEntityCount,
+            eventsPerSecond: 0,
+            totalEvents: entry.rateTracker.getTotal(),
+            nowMs: Date.now(),
+          });
+        } else if (desiredActive && !entry.lastDesiredActive) {
           entry.controller.start();
         }
+        entry.lastDesiredActive = desiredActive;
 
         const seq = clearTrailSeq[layer.id] ?? 0;
         if (seq !== entry.lastClearSeq) {

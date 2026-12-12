@@ -10,7 +10,11 @@ import { Button, Input, Label, Select } from "@geolibre/ui";
 import { Crosshair, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { buildCircleGeofence, buildStreamingLayerConfig } from "../../../../lib/streaming-runtime";
+import {
+  approveStreamAutoConnect,
+  buildCircleGeofence,
+  buildStreamingLayerConfig,
+} from "../../../../lib/streaming-runtime";
 import { AddDataSourceForm, useAddDataSource } from "../shared";
 
 /**
@@ -46,12 +50,19 @@ export function StreamingSource() {
   };
 
   const handleAddGeofence = () => {
+    const lonStr = fenceLon.trim();
+    const latStr = fenceLat.trim();
+    const radiusStr = fenceRadius.trim();
+    if (!lonStr || !latStr || !radiusStr) {
+      source.setError(t("addData.streaming.invalidGeofence"));
+      return;
+    }
     const fence = buildCircleGeofence({
       id: `fence-${Date.now()}-${geofences.length + 1}`,
       name: fenceName || t("addData.streaming.defaultFenceName", { index: geofences.length + 1 }),
-      lon: Number(fenceLon),
-      lat: Number(fenceLat),
-      radiusMeters: Number(fenceRadius),
+      lon: Number(lonStr),
+      lat: Number(latStr),
+      radiusMeters: Number(radiusStr),
     });
     if (!fence) {
       source.setError(t("addData.streaming.invalidGeofence"));
@@ -100,6 +111,7 @@ export function StreamingSource() {
         protocol: built.config.protocol,
       },
     };
+    approveStreamAutoConnect(layerId);
     source.addAndClose(layer);
   });
 
@@ -263,14 +275,14 @@ export function StreamingSource() {
             aria-label={t("addData.streaming.fenceLon")}
             value={fenceLon}
             onChange={(event) => setFenceLon(event.target.value)}
-            placeholder="Lon"
+            placeholder={t("addData.streaming.fenceLon")}
             className="h-7 text-xs"
           />
           <Input
             aria-label={t("addData.streaming.fenceLat")}
             value={fenceLat}
             onChange={(event) => setFenceLat(event.target.value)}
-            placeholder="Lat"
+            placeholder={t("addData.streaming.fenceLat")}
             className="h-7 text-xs"
           />
           <div className="flex gap-1">
@@ -280,7 +292,7 @@ export function StreamingSource() {
               min={1}
               value={fenceRadius}
               onChange={(event) => setFenceRadius(event.target.value)}
-              placeholder="m"
+              placeholder={t("addData.streaming.fenceRadiusPlaceholder")}
               className="h-7 text-xs"
             />
             <Button
@@ -304,10 +316,14 @@ export function StreamingSource() {
                 className="flex items-center justify-between gap-2 rounded border border-border/60 bg-background px-2 py-1"
               >
                 <span className="truncate">
-                  {fence.name}{" "}
                   {fence.kind === "circle"
-                    ? `(${fence.center[0].toFixed(3)}, ${fence.center[1].toFixed(3)} · ${fence.radiusMeters} m)`
-                    : ""}
+                    ? t("addData.streaming.fenceCircleSummary", {
+                        name: fence.name,
+                        lon: fence.center[0].toFixed(3),
+                        lat: fence.center[1].toFixed(3),
+                        radius: fence.radiusMeters,
+                      })
+                    : fence.name}
                 </span>
                 <Button
                   type="button"

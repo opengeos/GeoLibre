@@ -9,9 +9,10 @@ import {
 } from "@geolibre/core";
 import { Button, Input, Label, Select, Textarea } from "@geolibre/ui";
 import { Check, Copy } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  approveWarehouseAutoRefresh,
   clampWarehouseRowLimit,
   compileWarehousePreviewSql,
   DEFAULT_WAREHOUSE_ROW_LIMIT,
@@ -53,6 +54,8 @@ export function WarehouseSource() {
   const [limit, setLimit] = useState(String(DEFAULT_WAREHOUSE_ROW_LIMIT));
   const [autoViewportRefresh, setAutoViewportRefresh] = useState(true);
   const [copiedSql, setCopiedSql] = useState(false);
+  const submitAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => submitAbortRef.current?.abort(), []);
 
   const selectedConnector = useMemo(
     () => connectors.find((item) => item.dialect === dialect) ?? connectors[0],
@@ -126,27 +129,46 @@ export function WarehouseSource() {
     const liveBBox = viewportBoundsToWarehouseBBox(
       source.shell.mapControllerRef.current?.getViewBounds(),
     );
-    const result = await runHttpWarehousePushdown(
-      connectionConfig,
-      {
-        bbox: liveBBox,
-        zoom: useAppStore.getState().mapView.zoom,
-        mode,
-        limit: rowLimit,
-        ...(mode !== "features" && metricColumn.trim()
-          ? { metricColumn: metricColumn.trim() }
-          : {}),
-        ...(mode !== "features" ? { aggregation } : {}),
-      },
-      { bearerToken },
-    );
+    submitAbortRef.current?.abort();
+    const controller = new AbortController();
+    submitAbortRef.current = controller;
+    const timeoutHandle = setTimeout(() => controller.abort(), 30_000);
+    let result;
+    try {
+      result = await runHttpWarehousePushdown(
+        connectionConfig,
+        {
+          bbox: liveBBox,
+          zoom: useAppStore.getState().mapView.zoom,
+          mode,
+          limit: rowLimit,
+          ...(mode !== "features" && metricColumn.trim()
+            ? { metricColumn: metricColumn.trim() }
+            : {}),
+          ...(mode !== "features" ? { aggregation } : {}),
+        },
+        { bearerToken, signal: controller.signal },
+      );
+    } catch (err) {
+      if (controller.signal.aborted) {
+        throw new Error(t("addData.warehouse.errorTimeout"));
+      }
+      throw err;
+    } finally {
+      clearTimeout(timeoutHandle);
+      if (submitAbortRef.current === controller) submitAbortRef.current = null;
+    }
+    if (controller.signal.aborted) return;
 
     const layerId =
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? `warehouse-${crypto.randomUUID()}`
         : `warehouse-${Date.now()}`;
     if (bearerToken.trim()) {
-      setWarehouseSessionToken(layerId, bearerToken);
+      setWarehouseSessionToken(layerId, bearerToken, connectionConfig.endpointUrl);
+    }
+    if (autoViewportRefresh) {
+      approveWarehouseAutoRefresh(layerId);
     }
 
     const pushdownMeta: WarehouseLayerMetadata = {
@@ -190,6 +212,7 @@ export function WarehouseSource() {
       error={source.error}
       useServiceIcon
       submitDisabled={
+        source.isSubmitting ||
         !table.trim() ||
         !geometryColumn.trim() ||
         !endpointUrl.trim() ||

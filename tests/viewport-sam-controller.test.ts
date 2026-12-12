@@ -4,20 +4,53 @@ import {
   epsgFromGeoKeys,
   extentToPatchBox,
   InteractiveViewportSamEngine,
+  latToMercatorY,
   lngLatToPatchPixel,
   masksToFeatureCollection,
+  mercatorYToLat,
   preprocessViewportRgbaForSlimSam,
+  remapLinearBoundsPolygonsToMercator,
 } from "../apps/geolibre-desktop/src/lib/viewport-sam-controller";
 import { SAM_IMAGE_SIZE } from "../apps/geolibre-desktop/src/lib/webgpu-sam";
 
 describe("viewport-sam-controller", () => {
   const bounds = { west: -122.5, south: 37.7, east: -122.4, north: 37.8 };
 
-  it("maps geographic clicks inside captured bounds to patch pixels and rejects outside clicks", () => {
-    const center = lngLatToPatchPixel([-122.45, 37.75], bounds, 200, 100);
-    assert.ok(center);
-    assert.ok(Math.abs(center.x - 100) < 1e-6);
-    assert.ok(Math.abs(center.y - 50) < 1e-6);
+  it("maps geographic clicks using Web Mercator Y projection and rejects outside clicks", () => {
+    // Wide north-up Mercator span (0 to 60 deg): midpoint in Mercator Y is ~35.264 deg.
+    const wideBounds = { west: 0, south: 0, east: 60, north: 60 };
+    const midLat = mercatorYToLat((latToMercatorY(0) + latToMercatorY(60)) / 2);
+    assert.ok(Math.abs(midLat - 35.264389) < 0.001);
+    const midPx = lngLatToPatchPixel([30, midLat], wideBounds, 200, 100);
+    assert.ok(midPx);
+    assert.ok(Math.abs(midPx.x - 100) < 1e-4);
+    assert.ok(Math.abs(midPx.y - 50) < 1e-4);
+
+    // Remapping linear midpoint latitude (30 deg) produces Mercator midpoint (~35.264 deg).
+    const remapped = remapLinearBoundsPolygonsToMercator(
+      {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            geometry: {
+              type: "Polygon",
+              coordinates: [
+                [
+                  [10, 30],
+                  [20, 30],
+                  [20, 60],
+                  [10, 30],
+                ],
+              ],
+            },
+            properties: {},
+          },
+        ],
+      },
+      wideBounds,
+    );
+    assert.ok(Math.abs(remapped.features[0].geometry.coordinates[0][0][1] - midLat) < 0.001);
 
     assert.equal(lngLatToPatchPixel([-123.0, 37.75], bounds, 200, 100), null);
     assert.equal(lngLatToPatchPixel([NaN, 37.75], bounds, 200, 100), null);
@@ -26,10 +59,10 @@ describe("viewport-sam-controller", () => {
   it("converts drawn map extents into SAM pixel boxes", () => {
     const box = extentToPatchBox([-122.48, 37.72, -122.42, 37.78], bounds, 100, 100);
     assert.ok(box);
-    assert.ok(Math.abs(box.minX - 20) < 1e-6);
-    assert.ok(Math.abs(box.maxX - 80) < 1e-6);
-    assert.ok(Math.abs(box.minY - 20) < 1e-6);
-    assert.ok(Math.abs(box.maxY - 80) < 1e-6);
+    assert.ok(Math.abs(box.minX - 20) < 1e-4);
+    assert.ok(Math.abs(box.maxX - 80) < 1e-4);
+    assert.ok(Math.abs(box.minY - 20) < 0.2);
+    assert.ok(Math.abs(box.maxY - 80) < 0.2);
 
     // Degenerate tiny box is rejected
     assert.equal(extentToPatchBox([-122.45, 37.75, -122.45, 37.75], bounds, 100, 100), null);

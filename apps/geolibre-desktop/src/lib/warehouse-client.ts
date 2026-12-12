@@ -55,24 +55,62 @@ export interface WarehouseLayerMetadata {
   readonly truncated?: boolean;
 }
 
-const sessionTokens = new Map<string, string>();
+interface SessionTokenRecord {
+  readonly token: string;
+  readonly endpointOrigin: string;
+}
 
-/** Store an in-memory bearer token for a warehouse layer (never persisted). */
-export function setWarehouseSessionToken(layerId: string, token: string | null | undefined): void {
+const sessionTokens = new Map<string, SessionTokenRecord>();
+
+function normalizeEndpointOrigin(endpointUrl: string | undefined): string {
+  if (!endpointUrl) return "";
+  try {
+    return new URL(endpointUrl.trim()).origin;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Store an in-memory bearer token bound to a specific layer and gateway origin
+ * (never persisted). Binding to origin ensures that modifying a layer's
+ * `endpointUrl` cannot forward the token to an unauthorized host.
+ */
+export function setWarehouseSessionToken(
+  layerId: string,
+  token: string | null | undefined,
+  endpointUrl?: string,
+): void {
   const trimmed = token?.trim();
   if (!trimmed) {
     sessionTokens.delete(layerId);
     return;
   }
-  sessionTokens.set(layerId, trimmed);
+  sessionTokens.set(layerId, {
+    token: trimmed,
+    endpointOrigin: normalizeEndpointOrigin(endpointUrl),
+  });
 }
 
-/** Retrieve the in-memory bearer token for a warehouse layer, if set. */
-export function getWarehouseSessionToken(layerId: string): string | undefined {
-  return sessionTokens.get(layerId);
+/**
+ * Retrieve the in-memory bearer token for a warehouse layer when the target
+ * `endpointUrl` matches the origin the token was entered for.
+ */
+export function getWarehouseSessionToken(
+  layerId: string,
+  endpointUrl?: string,
+): string | undefined {
+  const entry = sessionTokens.get(layerId);
+  if (!entry) return undefined;
+  if (entry.endpointOrigin && endpointUrl !== undefined) {
+    if (normalizeEndpointOrigin(endpointUrl) !== entry.endpointOrigin) {
+      return undefined;
+    }
+  }
+  return entry.token;
 }
 
-/** Remove any in-memory bearer token for a layer (e.g. on removal or reset). */
+/** Remove any in-memory bearer token for a layer (e.g. on project reset). */
 export function clearWarehouseSessionToken(layerId: string): void {
   sessionTokens.delete(layerId);
 }
@@ -89,6 +127,23 @@ export function pruneWarehouseSessionTokens(activeLayerIds: ReadonlySet<string>)
 /** Clear all in-memory warehouse tokens (e.g. on project reset or test cleanup). */
 export function clearAllWarehouseSessionTokens(): void {
   sessionTokens.clear();
+}
+
+const approvedRefreshLayerIds = new Set<string>();
+
+/** Mark a warehouse layer as user-approved in this session for automatic viewport refresh. */
+export function approveWarehouseAutoRefresh(layerId: string): void {
+  approvedRefreshLayerIds.add(layerId);
+}
+
+/** True if `layerId` was explicitly created/approved in this session for auto-refresh. */
+export function isWarehouseAutoRefreshApproved(layerId: string): boolean {
+  return approvedRefreshLayerIds.has(layerId);
+}
+
+/** Clear session auto-refresh approvals (e.g. on project switch or test cleanup). */
+export function clearWarehouseAutoRefreshApprovals(): void {
+  approvedRefreshLayerIds.clear();
 }
 
 /** True when `url` is safe for sending bearer tokens (`https:` or loopback `http:`). */
@@ -131,17 +186,14 @@ export function viewportBoundsToWarehouseBBox(bounds: MapExtent | null | undefin
   const [rawWest, rawSouth, rawEast, rawNorth] = bounds;
   const clampLon = (v: number) => Math.max(-180, Math.min(180, v));
   const clampLat = (v: number) => Math.max(-85.0511, Math.min(85.0511, v));
-  let west = clampLon(rawWest);
-  let east = clampLon(rawEast);
   const south = clampLat(Math.min(rawSouth, rawNorth));
   const north = clampLat(Math.max(rawSouth, rawNorth));
-  // Full-world or antimeridian-crossing viewport falls back to full longitude span
-  // so warehouse spatial predicates stay valid without split queries.
-  if (west >= east) {
-    west = -180;
-    east = 180;
+  // Detect antimeridian crossings or unwrapped extents (> 360 deg or beyond ±180)
+  // before clamping so neither side of the dateline is silently truncated.
+  if (rawWest < -180 || rawEast > 180 || rawWest >= rawEast) {
+    return { west: -180, south, east: 180, north };
   }
-  return { west, south, east, north };
+  return { west: clampLon(rawWest), south, east: clampLon(rawEast), north };
 }
 
 function isRowRecord(value: unknown): value is Record<string, unknown> {
@@ -157,7 +209,9 @@ function featureCollectionToRows(fc: FeatureCollection): WarehousePushdownRow[] 
     rows.push({
       ...props,
       geometry: f.geometry,
-      ...(f.id !== undefined && props.cell_id === undefined ? { id: f.id } : {}),
+      ...(f.id !== undefined && props.cell_id === undefined && props.id === undefined
+        ? { id: f.id }
+        : {}),
     });
   }
   return rows;

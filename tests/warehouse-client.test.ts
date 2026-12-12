@@ -34,8 +34,11 @@ describe("warehouse-client", () => {
     clearWarehouseSessionToken("layer-2");
     assert.equal(getWarehouseSessionToken("layer-2"), undefined);
 
-    setWarehouseSessionToken("keep", "t1");
-    setWarehouseSessionToken("drop", "t2");
+    setWarehouseSessionToken("keep", "t1", "https://a.example.com/query");
+    setWarehouseSessionToken("drop", "t2", "https://b.example.com/query");
+    // Origin binding refuses forwarding a token to a different gateway host.
+    assert.equal(getWarehouseSessionToken("keep", "https://a.example.com/v2/sql"), "t1");
+    assert.equal(getWarehouseSessionToken("keep", "https://evil.example.com/query"), undefined);
     pruneWarehouseSessionTokens(new Set(["keep"]));
     assert.equal(getWarehouseSessionToken("keep"), "t1");
     assert.equal(getWarehouseSessionToken("drop"), undefined);
@@ -97,10 +100,13 @@ describe("warehouse-client", () => {
       east: -122.3,
       north: 37.85,
     });
-    // Crossing antimeridian (west > east) safely widens to full longitude span
+    // Crossing antimeridian (west > east) or unwrapped east > 180 safely widens to full span
     const wrapped = viewportBoundsToWarehouseBBox([170, -20, -170, 20]);
     assert.equal(wrapped.west, -180);
     assert.equal(wrapped.east, 180);
+    const unwrapped = viewportBoundsToWarehouseBBox([170, -20, 190, 20]);
+    assert.equal(unwrapped.west, -180);
+    assert.equal(unwrapped.east, 180);
   });
 
   it("normalizes array, envelope, and GeoJSON FeatureCollection payloads", () => {

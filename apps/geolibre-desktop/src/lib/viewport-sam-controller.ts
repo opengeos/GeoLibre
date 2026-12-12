@@ -1,5 +1,5 @@
 /**
- * Interactive Viewport Click-to-Segment Controller backed by WebGPU / WASM SAM.
+ * Interactive Viewport Click-to-Segment Controller backed by SlimSAM ONNX.
  *
  * Bridges the SlimSAM ONNX models (`fetchSegmentModel` + `loadOrt`) and
  * `webgpu-sam.ts`'s prompt/polygon pipeline so users can capture the live map
@@ -10,11 +10,10 @@
 
 import { loadOrt, type RasterData, type SegmentMask } from "@geolibre/processing";
 import type { MapExtent } from "@geolibre/map";
-import type { Feature, FeatureCollection, Polygon } from "geojson";
+import type { Feature, FeatureCollection, Polygon, Position } from "geojson";
 import {
   maskToGeoJsonPolygons,
   SAM_IMAGE_SIZE,
-  WebGpuSamSession,
   type SamBoxPrompt,
   type SamGeoBounds,
   type SamPointPrompt,
@@ -23,6 +22,7 @@ import {
 const SLIMSAM_MASK_SIZE = 256;
 const SLIMSAM_MEAN = [0.485, 0.456, 0.406] as const;
 const SLIMSAM_STD = [0.229, 0.224, 0.225] as const;
+const MAX_MERCATOR_LAT = 85.05112878;
 
 export interface CapturedViewportPatch {
   readonly rgba: Uint8ClampedArray;
@@ -42,6 +42,18 @@ export interface InteractiveSamDecodeResult {
   readonly geojson: FeatureCollection<Polygon>;
   readonly score: number;
   readonly executionProvider: "webgpu" | "wasm";
+}
+
+/** Convert latitude in degrees (clamped to Web Mercator limits) to Mercator Y. */
+export function latToMercatorY(latDeg: number): number {
+  const clamped = Math.max(-MAX_MERCATOR_LAT, Math.min(MAX_MERCATOR_LAT, latDeg));
+  const rad = (clamped * Math.PI) / 180;
+  return Math.log(Math.tan(Math.PI / 4 + rad / 2));
+}
+
+/** Convert Mercator Y back to latitude in degrees. */
+export function mercatorYToLat(y: number): number {
+  return ((2 * Math.atan(Math.exp(y)) - Math.PI / 2) * 180) / Math.PI;
 }
 
 /** Read the source EPSG code from a raster's GeoTIFF GeoKeys; null if absent or user-defined. */
@@ -90,7 +102,11 @@ export function masksToFeatureCollection(
   return fc;
 }
 
-/** Convert a map geographic click `[lon, lat]` into pixel coordinates within `patch`. */
+/**
+ * Convert a map geographic click `[lon, lat]` into pixel coordinates within a
+ * Web Mercator viewport screenshot `patch`. Uses Mercator Y projection for
+ * latitude so clicks stay accurate across both street and continental extents.
+ */
 export function lngLatToPatchPixel(
   lngLat: [number, number],
   bounds: SamGeoBounds,
@@ -100,14 +116,49 @@ export function lngLatToPatchPixel(
   const [lon, lat] = lngLat;
   if (!Number.isFinite(lon) || !Number.isFinite(lat)) return null;
   const lonSpan = bounds.east - bounds.west;
-  const latSpan = bounds.north - bounds.south;
-  if (lonSpan <= 0 || latSpan <= 0 || width <= 0 || height <= 0) return null;
+  const mercNorth = latToMercatorY(bounds.north);
+  const mercSouth = latToMercatorY(bounds.south);
+  const mercSpan = mercNorth - mercSouth;
+  if (lonSpan <= 0 || mercSpan <= 0 || width <= 0 || height <= 0) return null;
   if (lon < bounds.west || lon > bounds.east || lat < bounds.south || lat > bounds.north) {
     return null;
   }
+  const mercLat = latToMercatorY(lat);
   const x = Math.min(width - 1, Math.max(0, ((lon - bounds.west) / lonSpan) * width));
-  const y = Math.min(height - 1, Math.max(0, ((bounds.north - lat) / latSpan) * height));
+  const y = Math.min(height - 1, Math.max(0, ((mercNorth - mercLat) / mercSpan) * height));
   return { x, y };
+}
+
+/**
+ * Remap polygon vertices produced by linear-latitude `maskToGeoJsonPolygons`
+ * onto exact Web Mercator latitude coordinates matching the rendered map canvas.
+ */
+export function remapLinearBoundsPolygonsToMercator(
+  fc: FeatureCollection<Polygon>,
+  bounds: SamGeoBounds,
+): FeatureCollection<Polygon> {
+  const latSpan = bounds.north - bounds.south;
+  const mercNorth = latToMercatorY(bounds.north);
+  const mercSouth = latToMercatorY(bounds.south);
+  const mercSpan = mercNorth - mercSouth;
+  if (latSpan <= 0 || mercSpan <= 0) return fc;
+
+  const remapPos = (pos: Position): Position => {
+    const t = (bounds.north - pos[1]) / latSpan;
+    const mercY = mercNorth - t * mercSpan;
+    return [pos[0], mercatorYToLat(mercY)];
+  };
+
+  return {
+    type: "FeatureCollection",
+    features: fc.features.map((feature) => ({
+      ...feature,
+      geometry: {
+        type: "Polygon",
+        coordinates: feature.geometry.coordinates.map((ring) => ring.map(remapPos)),
+      },
+    })),
+  };
 }
 
 /** Convert a geographic extent drawn on the map into a {@link SamBoxPrompt} in patch pixels. */
@@ -188,12 +239,16 @@ export async function decodeBlobToRgba(
  * Interactive SlimSAM viewport session. Encodes the captured map patch once and
  * caches the image embeddings so every foreground/background click or box edit
  * decodes a fresh georeferenced polygon mask rapidly.
+ *
+ * Uses `@geolibre/processing`'s `loadOrt()` (`onnxruntime-web/wasm` subpath) so
+ * the build stays below Cloudflare Pages' 25 MiB per-file limit, and accurately
+ * reports `"wasm"` as the active execution provider.
  */
 export class InteractiveViewportSamEngine {
   private encoder: import("onnxruntime-web/wasm").InferenceSession | null = null;
   private decoder: import("onnxruntime-web/wasm").InferenceSession | null = null;
   private ort: typeof import("onnxruntime-web/wasm") | null = null;
-  private executionProvider: "webgpu" | "wasm" = "wasm";
+  private readonly executionProvider: "webgpu" | "wasm" = "wasm";
   private encodedPatch: {
     bounds: SamGeoBounds;
     width: number;
@@ -221,35 +276,19 @@ export class InteractiveViewportSamEngine {
       return this.executionProvider;
     }
     const ort = await loadOrt();
-    const preferred = await WebGpuSamSession.preferredExecutionProvider();
-    const createSession = async (bytes: ArrayBuffer) => {
-      if (preferred === "webgpu") {
-        try {
-          const s = await ort.InferenceSession.create(new Uint8Array(bytes), {
-            executionProviders: ["webgpu", "wasm"] as unknown as string[],
-          });
-          return { session: s, provider: "webgpu" as const };
-        } catch {
-          // `/wasm` subpath falls back cleanly to single-threaded WASM.
-        }
-      }
-      const s = await ort.InferenceSession.create(new Uint8Array(bytes), {
+    const enc = await ort.InferenceSession.create(new Uint8Array(encoderBytes), {
+      executionProviders: ["wasm"],
+    });
+    try {
+      const dec = await ort.InferenceSession.create(new Uint8Array(decoderBytes), {
         executionProviders: ["wasm"],
       });
-      return { session: s, provider: "wasm" as const };
-    };
-
-    const enc = await createSession(encoderBytes);
-    try {
-      const dec = await createSession(decoderBytes);
       this.ort = ort;
-      this.encoder = enc.session;
-      this.decoder = dec.session;
-      this.executionProvider =
-        enc.provider === "webgpu" && dec.provider === "webgpu" ? "webgpu" : "wasm";
+      this.encoder = enc;
+      this.decoder = dec;
       return this.executionProvider;
     } catch (err) {
-      await enc.session.release().catch(() => {});
+      await enc.release().catch(() => {});
       throw err;
     }
   }
@@ -355,10 +394,11 @@ export class InteractiveViewportSamEngine {
       }
     }
 
-    const geojson = maskToGeoJsonPolygons(cropped, maskMaxX, maskMaxY, bounds, {
+    const linearGeoJson = maskToGeoJsonPolygons(cropped, maskMaxX, maskMaxY, bounds, {
       minPixels: options.minPixels ?? 4,
       score: Number.isFinite(bestScore) ? bestScore : undefined,
     });
+    const geojson = remapLinearBoundsPolygonsToMercator(linearGeoJson, bounds);
 
     return {
       geojson,
