@@ -299,7 +299,7 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
     };
   }
 
-  // 6. OGC SensorThings API & SSE feeds
+  // 6. OGC SensorThings API
   if (
     /\/v1\.[01]\/(observations|things|datastreams|locations|featuresofinterest)/i.test(pathname)
   ) {
@@ -309,16 +309,6 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
       normalizedUrl: trimmed,
       reasonKey: "streamingSensorThings",
       streamingProtocol: "sensorthings",
-      alternatives: ["ogc-features"],
-    };
-  }
-  if (/\/(sse|events|eventstream|stream)(\/|$)/i.test(pathname)) {
-    return {
-      kind: "streaming",
-      confidence: "medium",
-      normalizedUrl: trimmed,
-      reasonKey: "streamingSse",
-      streamingProtocol: "sse",
       alternatives: ["ogc-features"],
     };
   }
@@ -366,6 +356,18 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
       normalizedUrl: trimmed,
       reasonKey: "ogcFeatures",
       alternatives: ["wfs", "stac"],
+    };
+  }
+
+  // 8b. Generic SSE / event stream paths (evaluated after more specific STAC / OGC API paths)
+  if (/\/(sse|events|eventstream|stream)(\/|$)/i.test(pathname)) {
+    return {
+      kind: "streaming",
+      confidence: "medium",
+      normalizedUrl: trimmed,
+      reasonKey: "streamingSse",
+      streamingProtocol: "sse",
+      alternatives: ["ogc-features"],
     };
   }
 

@@ -72,6 +72,10 @@ describe("url-sniffer", () => {
       "ogc-features",
     );
     assert.equal(
+      sniffDataUrl("https://api.example.com/collections/events/items")?.kind,
+      "ogc-features",
+    );
+    assert.equal(
       sniffDataUrl("https://api.example.com/collections/roads/tiles/WebMercatorQuad")?.kind,
       "ogc-vector-tiles",
     );
