@@ -82,16 +82,18 @@ describe("graduated-histogram", () => {
     assert.notEqual(recolored[0].color, recolored[3].color);
   });
 
-  it("flushes active style previews before save snapshots", () => {
+  it("flushes active style previews across repeated save snapshots until unregistered", () => {
     let restored = 0;
     const unregister = registerActiveStylePreviewCleanup(() => {
       restored += 1;
     });
     flushActiveStylePreviews();
     assert.equal(restored, 1);
-    // Second flush is a no-op and unregister is safe after flush.
+    // Registration stays active for a second save with a new preview until unmount unregisters it.
     flushActiveStylePreviews();
+    assert.equal(restored, 2);
     unregister();
-    assert.equal(restored, 1);
+    flushActiveStylePreviews();
+    assert.equal(restored, 2);
   });
 });

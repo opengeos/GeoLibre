@@ -17,11 +17,13 @@ export function registerActiveStylePreviewCleanup(cleanup: () => void): () => vo
   };
 }
 
-/** Synchronously restore and clear all currently active transient style previews. */
+/**
+ * Synchronously restore all currently active transient style previews.
+ * Keeps mounted cleanup callbacks registered until their component unmounts
+ * so subsequent saves also flush newly started previews.
+ */
 export function flushActiveStylePreviews(): void {
-  const pending = [...activePreviewCleanups];
-  activePreviewCleanups.clear();
-  for (const cleanup of pending) {
+  for (const cleanup of [...activePreviewCleanups]) {
     cleanup();
   }
 }
