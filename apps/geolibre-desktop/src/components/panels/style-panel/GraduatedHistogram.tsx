@@ -1,5 +1,12 @@
 import type { VectorStyleStop } from "@geolibre/core";
-import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import {
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { clampDraggedBreakValue, computeGraduatedHistogram } from "./graduated-histogram";
 
@@ -119,7 +126,7 @@ export function GraduatedHistogram({
   const activeBin = activeIdx !== null ? data.bins[activeIdx] : null;
   const activeDraggedBreak =
     draggingStopIdx !== null
-      ? data.breakPositions.find((brk) => brk.stopIndex === draggingStopIdx) ?? null
+      ? (data.breakPositions.find((brk) => brk.stopIndex === draggingStopIdx) ?? null)
       : null;
 
   return (

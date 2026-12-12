@@ -58,7 +58,12 @@ export function MapRecipePicker({
         const engine = mapControllerRef.current;
         if (!engine) return;
         const current = engine.readView();
-        engine.flyTo({ center: current.center, zoom: current.zoom, bearing: current.bearing, pitch });
+        engine.flyTo({
+          center: current.center,
+          zoom: current.zoom,
+          bearing: current.bearing,
+          pitch,
+        });
       },
       supportsTerrain: capabilities.terrain,
     });

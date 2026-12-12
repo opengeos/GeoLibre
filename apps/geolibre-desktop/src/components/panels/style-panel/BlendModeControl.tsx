@@ -115,9 +115,7 @@ export function BlendModeControl({ layer, isPluginPaintedLayer }: BlendModeContr
           aria-label={t("style.blendModeFor", { name: layer.name })}
           className="flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors focus-visible:border-2 focus-visible:border-ring focus-visible:outline-none"
         >
-          <span className="truncate">
-            {t(`style.blendModes.${committedMode}` as ParseKeys)}
-          </span>
+          <span className="truncate">{t(`style.blendModes.${committedMode}` as ParseKeys)}</span>
           <ChevronDown
             className="h-4 w-4 shrink-0 text-muted-foreground opacity-50"
             aria-hidden="true"

@@ -287,7 +287,9 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
   }
 
   // 6. OGC SensorThings API & SSE feeds
-  if (/\/v1\.[01]\/(observations|things|datastreams|locations|featuresofinterest)/i.test(pathname)) {
+  if (
+    /\/v1\.[01]\/(observations|things|datastreams|locations|featuresofinterest)/i.test(pathname)
+  ) {
     return {
       kind: "streaming",
       confidence: "high",
