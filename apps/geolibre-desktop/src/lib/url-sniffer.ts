@@ -323,10 +323,10 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
     };
   }
 
-  // 7. STAC catalogs & collections
+  // 7. STAC catalogs & collections (match stac as a hostname label or path segment, not substrings like stackoverflow)
   if (
-    pathname.includes("/stac") ||
-    parsed.hostname.toLowerCase().includes("stac") ||
+    /\/stac(\/|$)/i.test(pathname) ||
+    /(^|[.-])stac([.-]|$)/i.test(parsed.hostname) ||
     pathname.endsWith("/catalog.json") ||
     pathname.endsWith("/collection.json")
   ) {

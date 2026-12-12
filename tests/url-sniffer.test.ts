@@ -63,6 +63,7 @@ describe("url-sniffer", () => {
     );
     assert.equal(sniffDataUrl("https://tiles.example.com/{z}/{x}/{y}.png")?.kind, "xyz");
     assert.equal(sniffDataUrl("https://earth-search.aws.element84.com/v1/stac")?.kind, "stac");
+    assert.notEqual(sniffDataUrl("https://stackoverflow.com/questions/123")?.kind, "stac");
     assert.equal(
       sniffDataUrl("https://api.example.com/collections/buildings/items")?.kind,
       "ogc-features",

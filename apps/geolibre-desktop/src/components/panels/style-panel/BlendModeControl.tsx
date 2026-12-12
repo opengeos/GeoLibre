@@ -13,6 +13,7 @@ import { layerBlendModesSupported, subscribeLayerBlendModeSupport } from "@geoli
 import type { ParseKeys } from "i18next";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
+import { registerActiveStylePreviewCleanup } from "../../../lib/style-preview-registry";
 
 interface BlendModeControlProps {
   layer: GeoLibreLayer;
@@ -56,7 +57,13 @@ export function BlendModeControl({ layer, isPluginPaintedLayer }: BlendModeContr
     }
   }, [layer.id, setLayerStyle]);
 
-  useEffect(() => restoreCommitted, [restoreCommitted]);
+  useEffect(() => {
+    const unregister = registerActiveStylePreviewCleanup(restoreCommitted);
+    return () => {
+      unregister();
+      restoreCommitted();
+    };
+  }, [restoreCommitted]);
 
   const handlePreview = useCallback(
     (mode: BlendMode) => {

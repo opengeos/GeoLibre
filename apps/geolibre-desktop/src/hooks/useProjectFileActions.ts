@@ -20,6 +20,7 @@ import type { FeatureCollection } from "geojson";
 import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { confirmDiscardAttributeDrafts } from "../lib/attribute-draft-guard";
+import { flushActiveStylePreviews } from "../lib/style-preview-registry";
 import {
   registerUnsavedProjectConfirmHandler,
   resolveUnsavedProjectChoice,
@@ -922,6 +923,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
   // Shared by Save/Save As and the Share action so they all capture identical
   // project content (including the current map view and plugin state).
   const buildCurrentProject = (nameOverride?: string, layersOverride?: GeoLibreLayer[]) => {
+    flushActiveStylePreviews();
     const state = useAppStore.getState();
     const defaultProjectName =
       nameOverride?.trim() || state.projectName.trim() || DEFAULT_PROJECT_NAME;

@@ -13,6 +13,7 @@ import { Plus, Sparkles, SquareFunction, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 import type { StyleSuggestion } from "../../../lib/style-suggestions";
+import { registerActiveStylePreviewCleanup } from "../../../lib/style-preview-registry";
 import {
   CATEGORIZED_CLASSIFICATION_SCHEMES,
   GRADUATED_CLASSIFICATION_SCHEMES,
@@ -228,7 +229,13 @@ export function VectorSymbologySection({
       setExpectedStylePreviewSignature(null);
     }
   }, [setLayerStyle]);
-  useEffect(() => restorePreviewRamp, [restorePreviewRamp, layer.id]);
+  useEffect(() => {
+    const unregister = registerActiveStylePreviewCleanup(restorePreviewRamp);
+    return () => {
+      unregister();
+      restorePreviewRamp();
+    };
+  }, [restorePreviewRamp, layer.id]);
   const updateDraftVectorStyleColorRamp = (colorRamp: string) => {
     restorePreviewRamp();
     setDraftVectorStyleColorRamp(colorRamp);
