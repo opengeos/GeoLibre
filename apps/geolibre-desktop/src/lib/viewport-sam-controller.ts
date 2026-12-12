@@ -82,6 +82,10 @@ export function masksToFeatureCollection(
   };
   if (epsg && epsg !== 4326) {
     fc.crs = { type: "name", properties: { name: `EPSG:${epsg}` } };
+  } else if (!epsg && (raster.originX !== 0 || raster.originY !== 0)) {
+    console.warn(
+      "segmentEverything: no recognised EPSG code in the raster GeoKeys — polygons will not be reprojected and may appear at the wrong location.",
+    );
   }
   return fc;
 }

@@ -2,10 +2,10 @@ import { useAppStore, withoutHistory } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { useEffect, useRef, type RefObject } from "react";
 import {
-  clearWarehouseSessionToken,
   getWarehouseSessionToken,
   isValidWarehouseEndpointUrl,
   parseWarehouseMetadata,
+  pruneWarehouseSessionTokens,
   runHttpWarehousePushdown,
   viewportBoundsToWarehouseBBox,
 } from "../../lib/warehouse-client";
@@ -25,18 +25,19 @@ export function useWarehousePushdown(
   const inflightRef = useRef<Map<string, AbortController>>(new Map());
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const projectGeneration = useAppStore((s) => s.projectGeneration);
+  const layerIdsKey = useAppStore((s) => s.layers.map((layer) => layer.id).join("\0"));
 
-  // Release stale session tokens whenever a layer is removed or project changes.
+  // Release stale session tokens whenever a layer is removed (even while idle) or project changes.
   useEffect(() => {
     const knownLayerIds = new Set(useAppStore.getState().layers.map((layer) => layer.id));
     for (const [layerId, controller] of inflightRef.current.entries()) {
       if (!knownLayerIds.has(layerId)) {
         controller.abort();
         inflightRef.current.delete(layerId);
-        clearWarehouseSessionToken(layerId);
       }
     }
-  }, [projectGeneration]);
+    pruneWarehouseSessionTokens(knownLayerIds);
+  }, [projectGeneration, layerIdsKey]);
 
   useEffect(() => {
     const engine = mapControllerRef.current;

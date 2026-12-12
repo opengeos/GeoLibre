@@ -77,9 +77,31 @@ export function clearWarehouseSessionToken(layerId: string): void {
   sessionTokens.delete(layerId);
 }
 
+/** Remove session tokens for any layer ids no longer present in `activeLayerIds`. */
+export function pruneWarehouseSessionTokens(activeLayerIds: ReadonlySet<string>): void {
+  for (const layerId of [...sessionTokens.keys()]) {
+    if (!activeLayerIds.has(layerId)) {
+      sessionTokens.delete(layerId);
+    }
+  }
+}
+
 /** Clear all in-memory warehouse tokens (e.g. on project reset or test cleanup). */
 export function clearAllWarehouseSessionTokens(): void {
   sessionTokens.clear();
+}
+
+/** True when `url` is safe for sending bearer tokens (`https:` or loopback `http:`). */
+export function isSecureWarehouseTokenEndpoint(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol === "https:") return true;
+    if (parsed.protocol !== "http:") return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
 }
 
 /** Validate an HTTP(S) warehouse SQL proxy endpoint URL. */
@@ -193,6 +215,11 @@ export function createHttpWarehouseTransport(
     };
     const token = options.bearerToken?.trim();
     if (token) {
+      if (!isSecureWarehouseTokenEndpoint(endpointUrl)) {
+        throw new Error(
+          "Refusing to send a bearer token over cleartext HTTP. Use https:// (or localhost/127.0.0.1 for local development).",
+        );
+      }
       headers.Authorization = token.includes(" ") ? token : `Bearer ${token}`;
     }
     const response = await fetchFn(endpointUrl, {

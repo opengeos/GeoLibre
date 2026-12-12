@@ -78,7 +78,7 @@ export function StreamingSource() {
       geofences,
     });
     if (!built.ok) {
-      throw new Error(built.error);
+      throw new Error(t(`addData.streaming.error.${built.code}`));
     }
 
     const layerId =

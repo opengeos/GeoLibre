@@ -1730,7 +1730,8 @@
       "submitting": "Running warehouse query…",
       "errorTable": "Enter a warehouse table or view name.",
       "errorGeometryColumn": "Enter the geometry or longitude column name.",
-      "errorEndpoint": "Enter a valid http:// or https:// SQL gateway endpoint URL."
+      "errorEndpoint": "Enter a valid http:// or https:// SQL gateway endpoint URL.",
+      "errorInsecureTokenEndpoint": "Bearer tokens require an https:// endpoint URL (or localhost/127.0.0.1 for local development)."
     },
     "streaming": {
       "defaultName": "Live stream",
@@ -1760,7 +1761,16 @@
       "defaultFenceName": "Zone {{index}}",
       "invalidGeofence": "Enter a valid longitude, latitude, and positive radius in meters for the geofence.",
       "submit": "Connect stream",
-      "submitting": "Connecting…"
+      "submitting": "Connecting…",
+      "error": {
+        "emptyUrl": "Enter a streaming endpoint URL.",
+        "invalidUrl": "Enter a valid endpoint URL.",
+        "wsSchemeRequired": "WebSocket and MQTT streams require a ws:// or wss:// URL.",
+        "httpSchemeRequired": "SSE and SensorThings streams require an http:// or https:// URL.",
+        "unsupportedProtocol": "Unsupported streaming protocol.",
+        "mqttTopicRequired": "MQTT streams require a topic filter (for example, fleet/#).",
+        "sensorThingsRelativeTopic": "SensorThings path or query filter must be relative, not an absolute URL."
+      }
     },
     "video": {
       "defaultName": "Video layer",

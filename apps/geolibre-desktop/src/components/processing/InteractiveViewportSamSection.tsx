@@ -58,6 +58,8 @@ export function InteractiveViewportSamSection({
 
   const engineRef = useRef<InteractiveViewportSamEngine | null>(null);
   const drawExtentDisposeRef = useRef<(() => void) | null>(null);
+  const decodeSeqRef = useRef(0);
+  const promptPointsRef = useRef<InteractiveSamPromptPoint[]>([]);
   const [capturedPatch, setCapturedPatch] = useState<CapturedViewportPatch | null>(null);
   const [promptTool, setPromptTool] = useState<PromptToolMode>("fg");
   const [promptPoints, setPromptPoints] = useState<InteractiveSamPromptPoint[]>([]);
@@ -72,6 +74,7 @@ export function InteractiveViewportSamSection({
 
   useEffect(
     () => () => {
+      decodeSeqRef.current += 1;
       drawExtentDisposeRef.current?.();
       void engineRef.current?.dispose();
     },
@@ -100,22 +103,28 @@ export function InteractiveViewportSamSection({
         })
         .filter((item): item is { x: number; y: number; label: 0 | 1 } => item !== null);
       if (pixelPoints.length === 0 && !box) {
+        decodeSeqRef.current += 1;
         setPreview(null);
         return;
       }
+      const requestId = ++decodeSeqRef.current;
       setBusy(true);
       onError(null);
       try {
         const res = await engine.decodePrompts({ points: pixelPoints, box });
+        if (requestId !== decodeSeqRef.current) return;
         setPreview({
           geojson: res.geojson,
           score: res.score,
           provider: res.executionProvider,
         });
       } catch (err) {
+        if (requestId !== decodeSeqRef.current) return;
         onError(err instanceof Error ? err.message : t("segmentEverything.error.failed"));
       } finally {
-        setBusy(false);
+        if (requestId === decodeSeqRef.current) {
+          setBusy(false);
+        }
       }
     },
     [onError, t],
@@ -127,14 +136,11 @@ export function InteractiveViewportSamSection({
       onError(t("segmentEverything.interactive.noMap"));
       return;
     }
-    const bounds = mapEngine.getViewBounds();
-    if (!bounds) {
-      onError(t("segmentEverything.interactive.noBounds"));
-      return;
-    }
+    decodeSeqRef.current += 1;
     onError(null);
     onResultMessage(null);
     setBusy(true);
+    promptPointsRef.current = [];
     setPromptPoints([]);
     setPromptBox(null);
     setPreview(null);
@@ -160,7 +166,19 @@ export function InteractiveViewportSamSection({
       const activeProvider = await engineRef.current.initialize(encoderBytes, decoderBytes);
       onProviderChange(activeProvider);
 
-      const blob = await mapEngine.captureImage();
+      const liveEngine = mapControllerRef.current;
+      if (!liveEngine) {
+        onError(t("segmentEverything.interactive.noMap"));
+        return;
+      }
+      // Read view bounds synchronously in the same turn as captureImage() so
+      // panning or zooming while models download never produces stale bounds.
+      const bounds = liveEngine.getViewBounds();
+      if (!bounds) {
+        onError(t("segmentEverything.interactive.noBounds"));
+        return;
+      }
+      const blob = await liveEngine.captureImage();
       const { rgba, width, height } = await decodeBlobToRgba(blob);
       const [west, south, east, north] = bounds;
       const patch: CapturedViewportPatch = {
@@ -200,11 +218,10 @@ export function InteractiveViewportSamSection({
         lngLat,
         label: promptTool === "fg" ? 1 : 0,
       };
-      setPromptPoints((prev) => {
-        const next = [...prev, nextPoint];
-        void decodePrompts(capturedPatch, next, promptBox);
-        return next;
-      });
+      const next = [...promptPointsRef.current, nextPoint];
+      promptPointsRef.current = next;
+      setPromptPoints(next);
+      void decodePrompts(capturedPatch, next, promptBox);
     });
   }, [active, capturedPatch, promptTool, promptBox, mapControllerRef, decodePrompts, onError, t]);
 
@@ -237,8 +254,10 @@ export function InteractiveViewportSamSection({
   }, [mapControllerRef, capturedPatch, promptPoints, decodePrompts, onError, t]);
 
   const handleClearPrompts = useCallback(() => {
+    decodeSeqRef.current += 1;
     drawExtentDisposeRef.current?.();
     drawExtentDisposeRef.current = null;
+    promptPointsRef.current = [];
     setPromptPoints([]);
     setPromptBox(null);
     setPreview(null);

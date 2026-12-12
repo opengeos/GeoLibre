@@ -15,6 +15,7 @@ import {
   clampWarehouseRowLimit,
   compileWarehousePreviewSql,
   DEFAULT_WAREHOUSE_ROW_LIMIT,
+  isSecureWarehouseTokenEndpoint,
   isValidWarehouseEndpointUrl,
   runHttpWarehousePushdown,
   setWarehouseSessionToken,
@@ -114,6 +115,9 @@ export function WarehouseSource() {
     }
     if (!connectionConfig.endpointUrl || !isValidWarehouseEndpointUrl(connectionConfig.endpointUrl)) {
       throw new Error(t("addData.warehouse.errorEndpoint"));
+    }
+    if (bearerToken.trim() && !isSecureWarehouseTokenEndpoint(connectionConfig.endpointUrl)) {
+      throw new Error(t("addData.warehouse.errorInsecureTokenEndpoint"));
     }
     const rowLimit = clampWarehouseRowLimit(limit);
     const liveBBox = viewportBoundsToWarehouseBBox(

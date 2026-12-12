@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
+import { StreamingLayerController } from "../packages/map/src/streaming-controller";
 import {
   buildCircleGeofence,
   buildStreamingLayerConfig,
@@ -113,5 +114,24 @@ describe("streaming-runtime", () => {
       buildCircleGeofence({ id: "bad", name: "X", lon: 0, lat: 0, radiusMeters: -5 }),
       null,
     );
+  });
+
+  it("reports exact ingested observation counts via StreamingLayerController.onIngest", () => {
+    const counts: number[] = [];
+    const controller = new StreamingLayerController(
+      { protocol: "websocket", url: "wss://stream.example.com/live" },
+      {
+        onSnapshot: () => {},
+        onIngest: (count) => counts.push(count),
+      },
+      { flushIntervalMs: 100 },
+    );
+    controller.ingestRawPayload([
+      { id: "a", lon: -122.4, lat: 37.8, timestamp: 1000 },
+      { id: "b", lon: -122.3, lat: 37.7, timestamp: 1001 },
+      { id: "c", lon: -122.2, lat: 37.6, timestamp: 1002 },
+    ]);
+    assert.deepEqual(counts, [3]);
+    controller.stop();
   });
 });

@@ -3310,11 +3310,6 @@ function prepareLayerForSave(layer: GeoLibreLayer): GeoLibreLayer {
     const { geometryEdited: _geometryEdited, ...metadata } = layer.metadata;
     layer = { ...layer, metadata };
   }
-  // The live time filter is derived from the Time Slider's current date, so it
-  // is transient: strip it before saving so a reopened project never starts
-  // with a stale time-window filter hiding most of a layer's features. The
-  // binding config in `metadata.timeBinding` persists, and the Time Slider
-  // re-applies the filter the next time it activates.
   if (layer.streaming?.url) {
     const redactedStreamUrl = redactUrlCredentials(layer.streaming.url);
     if (redactedStreamUrl !== layer.streaming.url) {
@@ -3351,6 +3346,11 @@ function prepareLayerForSave(layer: GeoLibreLayer): GeoLibreLayer {
       }
     }
   }
+  // The live time filter is derived from the Time Slider's current date, so it
+  // is transient: strip it before saving so a reopened project never starts
+  // with a stale time-window filter hiding most of a layer's features. The
+  // binding config in `metadata.timeBinding` persists, and the Time Slider
+  // re-applies the filter the next time it activates.
   if (layer.timeFilter !== undefined) {
     const { timeFilter: _timeFilter, ...rest } = layer;
     layer = rest;

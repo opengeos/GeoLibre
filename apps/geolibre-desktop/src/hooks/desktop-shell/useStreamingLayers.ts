@@ -11,7 +11,7 @@ import {
 interface ManagedStreamEntry {
   readonly controller: StreamingLayerController;
   readonly signature: string;
-  eventTimestampsMs: number[];
+  eventCounts: Array<{ ts: number; count: number }>;
   totalEvents: number;
   lastClearSeq: number;
 }
@@ -78,6 +78,14 @@ export function useStreamingLayers(): void {
       if (!entry) {
         const layerId = layer.id;
         const controller = new StreamingLayerController(config, {
+          onIngest: (ingestedCount, nowMs) => {
+            const liveEntry = controllersRef.current.get(layerId);
+            if (!liveEntry) return;
+            liveEntry.totalEvents += ingestedCount;
+            liveEntry.eventCounts.push({ ts: nowMs, count: ingestedCount });
+            const cutoff = nowMs - 5000;
+            liveEntry.eventCounts = liveEntry.eventCounts.filter((sample) => sample.ts >= cutoff);
+          },
           onSnapshot: (fc) => {
             const state = useAppStore.getState();
             const current = state.layers.find((item) => item.id === layerId);
@@ -85,11 +93,13 @@ export function useStreamingLayers(): void {
             const nowMs = Date.now();
             const liveEntry = controllersRef.current.get(layerId);
             if (liveEntry) {
-              liveEntry.totalEvents += 1;
-              liveEntry.eventTimestampsMs.push(nowMs);
               const cutoff = nowMs - 5000;
-              liveEntry.eventTimestampsMs = liveEntry.eventTimestampsMs.filter((ts) => ts >= cutoff);
-              const eps = Number((liveEntry.eventTimestampsMs.length / 5).toFixed(1));
+              liveEntry.eventCounts = liveEntry.eventCounts.filter((sample) => sample.ts >= cutoff);
+              const windowTotal = liveEntry.eventCounts.reduce(
+                (sum, sample) => sum + sample.count,
+                0,
+              );
+              const eps = Number((windowTotal / 5).toFixed(1));
               const entityCount = fc.features.filter((f) => f.geometry.type === "Point").length;
               useStreamingRuntimeStore.getState().recordLayerSnapshot(layerId, {
                 entityCount,
@@ -131,7 +141,7 @@ export function useStreamingLayers(): void {
         entry = {
           controller,
           signature: sig,
-          eventTimestampsMs: [],
+          eventCounts: [],
           totalEvents: 0,
           lastClearSeq: clearTrailSeq[layerId] ?? 0,
         };

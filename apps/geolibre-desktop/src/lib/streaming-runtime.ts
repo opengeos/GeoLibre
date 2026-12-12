@@ -153,33 +153,36 @@ export const useStreamingRuntimeStore = create<StreamingRuntimeStoreState>((set)
   reset: () => set({ layers: {}, alerts: [], clearTrailSeq: {} }),
 }));
 
+export type StreamingValidationErrorCode =
+  | "emptyUrl"
+  | "invalidUrl"
+  | "wsSchemeRequired"
+  | "httpSchemeRequired"
+  | "unsupportedProtocol"
+  | "mqttTopicRequired"
+  | "sensorThingsRelativeTopic";
+
 /** Validate that a streaming endpoint URL uses a protocol scheme matching `protocol`. */
 export function validateStreamingUrl(
   protocol: StreamingProtocol,
   rawUrl: string,
-): { ok: true; url: string } | { ok: false; reason: string } {
+): { ok: true; url: string } | { ok: false; code: StreamingValidationErrorCode } {
   const trimmed = rawUrl.trim();
   if (!trimmed) {
-    return { ok: false, reason: "Enter a streaming endpoint URL." };
+    return { ok: false, code: "emptyUrl" };
   }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { ok: false, reason: "Enter a valid endpoint URL." };
+    return { ok: false, code: "invalidUrl" };
   }
   if (protocol === "websocket" || protocol === "mqtt") {
     if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
-      return {
-        ok: false,
-        reason: "WebSocket and MQTT streams require a ws:// or wss:// URL.",
-      };
+      return { ok: false, code: "wsSchemeRequired" };
     }
   } else if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return {
-      ok: false,
-      reason: "SSE and SensorThings streams require an http:// or https:// URL.",
-    };
+    return { ok: false, code: "httpSchemeRequired" };
   }
   return { ok: true, url: trimmed };
 }
@@ -209,27 +212,24 @@ function parsePositiveInt(raw: string | number | undefined): number | undefined 
  */
 export function buildStreamingLayerConfig(
   draft: StreamingConfigDraft,
-): { ok: true; config: StreamingLayerConfig } | { ok: false; error: string } {
+): { ok: true; config: StreamingLayerConfig } | { ok: false; code: StreamingValidationErrorCode } {
   if (!STREAMING_PROTOCOLS.includes(draft.protocol)) {
-    return { ok: false, error: `Unsupported streaming protocol "${String(draft.protocol)}".` };
+    return { ok: false, code: "unsupportedProtocol" };
   }
   const urlCheck = validateStreamingUrl(draft.protocol, draft.url);
   if (!urlCheck.ok) {
-    return { ok: false, error: urlCheck.reason };
+    return { ok: false, code: urlCheck.code };
   }
   const topic = draft.topic?.trim();
   if (draft.protocol === "mqtt" && !topic) {
-    return { ok: false, error: "MQTT streams require a topic filter (for example, fleet/#)." };
+    return { ok: false, code: "mqttTopicRequired" };
   }
   if (
     draft.protocol === "sensorthings" &&
     topic &&
     (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(topic) || topic.startsWith("//"))
   ) {
-    return {
-      ok: false,
-      error: "SensorThings path/query filter must be relative, not an absolute URL.",
-    };
+    return { ok: false, code: "sensorThingsRelativeTopic" };
   }
 
   const trailMaxPoints = parsePositiveInt(draft.trailMaxPoints);

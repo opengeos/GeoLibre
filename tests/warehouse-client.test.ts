@@ -8,10 +8,12 @@ import {
   createHttpWarehouseTransport,
   DEFAULT_WAREHOUSE_ROW_LIMIT,
   getWarehouseSessionToken,
+  isSecureWarehouseTokenEndpoint,
   isValidWarehouseEndpointUrl,
   MAX_WAREHOUSE_ROW_LIMIT,
   parseWarehouseMetadata,
   parseWarehouseResponseRows,
+  pruneWarehouseSessionTokens,
   runHttpWarehousePushdown,
   setWarehouseSessionToken,
   viewportBoundsToWarehouseBBox,
@@ -31,6 +33,43 @@ describe("warehouse-client", () => {
     setWarehouseSessionToken("layer-2", "tok-2");
     clearWarehouseSessionToken("layer-2");
     assert.equal(getWarehouseSessionToken("layer-2"), undefined);
+
+    setWarehouseSessionToken("keep", "t1");
+    setWarehouseSessionToken("drop", "t2");
+    pruneWarehouseSessionTokens(new Set(["keep"]));
+    assert.equal(getWarehouseSessionToken("keep"), "t1");
+    assert.equal(getWarehouseSessionToken("drop"), undefined);
+  });
+
+  it("refuses sending bearer tokens over cleartext non-loopback HTTP", async () => {
+    assert.equal(isSecureWarehouseTokenEndpoint("https://sql.example.com/query"), true);
+    assert.equal(isSecureWarehouseTokenEndpoint("http://localhost:8080/query"), true);
+    assert.equal(isSecureWarehouseTokenEndpoint("http://127.0.0.1:8080/query"), true);
+    assert.equal(isSecureWarehouseTokenEndpoint("http://sql.example.com/query"), false);
+
+    const transport = createHttpWarehouseTransport({
+      bearerToken: "secret-jwt",
+      fetchImpl: (async () => new Response("[]", { status: 200 })) as unknown as typeof fetch,
+    });
+    await assert.rejects(
+      () =>
+        transport(
+          {
+            dialect: "bigquery",
+            sql: "SELECT 1",
+            mode: "features",
+            bbox: { west: 0, south: 0, east: 1, north: 1 },
+            limit: 10,
+          },
+          {
+            dialect: "bigquery",
+            table: "p.d.t",
+            geometryColumn: "geom",
+            endpointUrl: "http://sql.example.com/query",
+          },
+        ),
+      /cleartext HTTP/i,
+    );
   });
 
   it("validates endpoint URLs and clamps row limits", () => {
