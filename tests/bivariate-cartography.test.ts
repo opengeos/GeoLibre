@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  buildOdFlowArcs,
+  classifyBivariateFeatures,
+  compileSymbolStack,
+  computeValueByAlpha,
+  renderBivariateLegendSvg,
+} from "@geolibre/core";
+
+describe("bivariate-cartography", () => {
+  it("classifies features into a 3x3 bivariate matrix and emits a valid MapLibre case expression", () => {
+    const features = [
+      { type: "Feature" as const, geometry: null, properties: { income: 10, edu: 10 } },
+      { type: "Feature" as const, geometry: null, properties: { income: 50, edu: 50 } },
+      { type: "Feature" as const, geometry: null, properties: { income: 90, edu: 90 } },
+      { type: "Feature" as const, geometry: null, properties: { income: null, edu: 90 } },
+    ];
+
+    const res = classifyBivariateFeatures(features, {
+      xField: "income",
+      yField: "edu",
+      gridSize: 3,
+      method: "equal-interval",
+      palette: "stevens-pink-blue",
+    });
+
+    assert.equal(res.gridSize, 3);
+    assert.equal(res.xBreaks.length, 2);
+    assert.equal(res.features[0].row, 0);
+    assert.equal(res.features[0].col, 0);
+    assert.equal(res.features[2].row, 2);
+    assert.equal(res.features[2].col, 2);
+    assert.equal(res.features[3].valid, false);
+    assert.equal(res.colorExpression[0], "case");
+
+    const svg = renderBivariateLegendSvg(res.matrix, { xLabel: "Income <$>", yLabel: "Edu &%" });
+    assert.match(svg, /<svg/);
+    assert.match(svg, /Income &lt;\$&gt;/);
+    assert.match(svg, /Edu &amp;%/);
+  });
+
+  it("computes value-by-alpha opacities while rejecting null/empty alpha weights", () => {
+    const features = [
+      { type: "Feature" as const, geometry: null, properties: { rate: 0.2, pop: 100 } },
+      { type: "Feature" as const, geometry: null, properties: { rate: 0.8, pop: 1000 } },
+      { type: "Feature" as const, geometry: null, properties: { rate: 0.5, pop: "" } },
+    ];
+    const entries = computeValueByAlpha(features, "rate", "pop", {
+      minOpacity: 0.2,
+      maxOpacity: 1.0,
+      missingOpacity: 0.05,
+    });
+    assert.ok(Math.abs(entries[0].opacity - 0.2) < 1e-6);
+    assert.ok(Math.abs(entries[1].opacity - 1.0) < 1e-6);
+    assert.ok(Math.abs(entries[2].opacity - 0.05) < 1e-6);
+  });
+
+  it("compiles multi-layer symbol stacks and builds curved OD flow arcs", () => {
+    const layers = compileSymbolStack("roads", "roads-src", [
+      { kind: "glow", color: "#38bdf8", width: 10, blur: 6 },
+      { kind: "casing", color: "#0f172a", width: 5 },
+      { kind: "stroke", color: "#f8fafc", width: 2, dasharray: [2, 2] },
+    ]);
+    assert.equal(layers.length, 3);
+    assert.equal(layers[0].paint["line-blur"], 6);
+    assert.deepEqual(layers[2].paint["line-dasharray"], [2, 2]);
+
+    const arcs = buildOdFlowArcs(
+      [
+        { id: "nyc-lon", origin: [-74, 40.7], destination: [-0.1, 51.5], weight: 100 },
+        { id: "sfo-tok", origin: [-122.4, 37.7], destination: [139.7, 35.6], weight: 500 },
+      ],
+      { segments: 12, curvature: 0.2 },
+    );
+    assert.equal(arcs.features.length, 2);
+    assert.equal(arcs.features[0].geometry.coordinates.length, 13);
+    assert.ok(Number(arcs.features[1].properties?.strokeWidth) > Number(arcs.features[0].properties?.strokeWidth));
+  });
+});
