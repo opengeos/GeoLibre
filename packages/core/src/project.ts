@@ -3315,6 +3315,42 @@ function prepareLayerForSave(layer: GeoLibreLayer): GeoLibreLayer {
   // with a stale time-window filter hiding most of a layer's features. The
   // binding config in `metadata.timeBinding` persists, and the Time Slider
   // re-applies the filter the next time it activates.
+  if (layer.streaming?.url) {
+    const redactedStreamUrl = redactUrlCredentials(layer.streaming.url);
+    if (redactedStreamUrl !== layer.streaming.url) {
+      layer = {
+        ...layer,
+        streaming: { ...layer.streaming, url: redactedStreamUrl },
+      };
+    }
+  }
+  const rawWarehouseMeta = layer.metadata.warehousePushdown;
+  if (
+    rawWarehouseMeta &&
+    typeof rawWarehouseMeta === "object" &&
+    !Array.isArray(rawWarehouseMeta)
+  ) {
+    const metaObj = rawWarehouseMeta as Record<string, unknown>;
+    const cfg = metaObj.config;
+    if (cfg && typeof cfg === "object" && !Array.isArray(cfg)) {
+      const cfgObj = cfg as Record<string, unknown>;
+      if (typeof cfgObj.endpointUrl === "string") {
+        const redactedEndpoint = redactUrlCredentials(cfgObj.endpointUrl);
+        if (redactedEndpoint !== cfgObj.endpointUrl) {
+          layer = {
+            ...layer,
+            metadata: {
+              ...layer.metadata,
+              warehousePushdown: {
+                ...metaObj,
+                config: { ...cfgObj, endpointUrl: redactedEndpoint },
+              },
+            },
+          };
+        }
+      }
+    }
+  }
   if (layer.timeFilter !== undefined) {
     const { timeFilter: _timeFilter, ...rest } = layer;
     layer = rest;

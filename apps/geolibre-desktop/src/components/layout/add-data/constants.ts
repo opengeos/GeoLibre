@@ -38,6 +38,8 @@ export type KindI18nKey =
   | "postgres"
   | "mssql"
   | "iceberg"
+  | "warehouse"
+  | "streaming"
   | "deckglViz"
   | "video"
   | "cesiumIon"
@@ -79,6 +81,8 @@ export const KIND_I18N_KEY: Record<
   postgres: "postgres",
   mssql: "mssql",
   iceberg: "iceberg",
+  warehouse: "warehouse",
+  streaming: "streaming",
   "deckgl-viz": "deckglViz",
   video: "video",
   "cesium-ion": "cesiumIon",

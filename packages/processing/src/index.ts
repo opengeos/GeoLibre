@@ -627,7 +627,7 @@ export {
   type SegmentMask,
   type SegmentEverythingOptions,
 } from "./segment-everything";
-export { isOrtAvailable } from "./ort";
+export { isOrtAvailable, loadOrt } from "./ort";
 export {
   extractCogSubset,
   extractWmsSubset,

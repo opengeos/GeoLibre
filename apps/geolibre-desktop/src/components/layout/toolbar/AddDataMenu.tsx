@@ -148,6 +148,8 @@ export function AddDataMenu({
     postgres: { onSelect: () => onSetAddDataKind("postgres") },
     mssql: { onSelect: () => onSetAddDataKind("mssql") },
     iceberg: { onSelect: () => onSetAddDataKind("iceberg") },
+    warehouse: { onSelect: () => onSetAddDataKind("warehouse") },
+    streaming: { onSelect: () => onSetAddDataKind("streaming") },
   };
 
   // Each rendered section is the catalog entries it owns, filtered by the UI
