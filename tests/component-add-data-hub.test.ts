@@ -33,7 +33,11 @@ function renderHub(): string[] {
   return opened;
 }
 
-/** Switch to the ArcGIS engine in a flat view, which has the deck overlay. */
+/**
+ * Switch to the ArcGIS engine in a flat view, which has the deck overlay. The
+ * `helpers/dom` import resets the store after every test, so the switch lasts
+ * for the current test only.
+ */
 function switchToArcgisFlatView(): void {
   const { preferences } = useAppStore.getState();
   useAppStore.setState({

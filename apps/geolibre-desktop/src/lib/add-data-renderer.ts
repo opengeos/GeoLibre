@@ -31,13 +31,22 @@ const ARCGIS_DECK_SOURCES = new Set(["deckgl-viz", "gltf-model", "lidar", "duckd
 // draw natively via `cesium-deck-viz`.
 const CESIUM_UNSUPPORTED_SOURCES = new Set(["lidar", "splatting", "duckdb"]);
 
-// The ArcGIS view's deck bridge draws a 3D Tiles tileset.json but has no Google
-// Photorealistic or I3S tiles, so the 3D Tiles panel refuses both there. Keyed
-// by the Add Data hub's reason for a detected URL.
-const ARCGIS_UNSUPPORTED_DETECTED_URLS = new Set<SniffedUrlMatch["reasonKey"]>([
-  "googlePhotorealistic",
-  "i3s",
-]);
+/** The tooltip for a detected URL the engine refuses although it opens the source. */
+type DetectedUrlTitleKey = "plugin.3d-tiles.arcgisSourceUnsupported";
+
+// Detected URLs an engine refuses although it can open their source, keyed by
+// engine and then by the Add Data hub's reason for the match. The ArcGIS view's
+// deck bridge draws a 3D Tiles tileset.json but has no Google Photorealistic or
+// I3S tiles, so the 3D Tiles panel refuses both there (the same check as in
+// `maplibre-3d-tiles.ts`).
+const UNSUPPORTED_DETECTED_URLS: Partial<
+  Record<MapRendererKind, Partial<Record<SniffedUrlMatch["reasonKey"], DetectedUrlTitleKey>>>
+> = {
+  arcgis: {
+    googlePhotorealistic: "plugin.3d-tiles.arcgisSourceUnsupported",
+    i3s: "plugin.3d-tiles.arcgisSourceUnsupported",
+  },
+};
 
 export function requiresArcgisDeckOverlay(id: string): boolean {
   return ARCGIS_DECK_SOURCES.has(id);
@@ -76,7 +85,8 @@ export function unsupportedAddDataTitleKey(renderer: MapRendererKind, id: string
 /**
  * Why the active engine can't load a URL the Add Data hub detected, as the i18n
  * key for its tooltip. Beyond {@link supportsAddDataRenderer} for the source it
- * opens, the ArcGIS view's 3D Tiles panel refuses Google and I3S tiles.
+ * opens, an engine can refuse some URLs that source takes: the ArcGIS view's 3D
+ * Tiles panel refuses Google and I3S tiles.
  *
  * @param match - What the hub detected: the source it opens and why.
  * @param renderer - The active map engine.
@@ -91,12 +101,5 @@ export function unsupportedDetectedUrlTitleKey(
   if (!supportsAddDataRenderer(match.kind, renderer, deckOverlay)) {
     return unsupportedAddDataTitleKey(renderer, match.kind);
   }
-  if (
-    // eslint-disable-next-line local/no-renderer-kind-checks -- the ArcGIS deck bridge has no Google or I3S tiles
-    renderer === "arcgis" &&
-    ARCGIS_UNSUPPORTED_DETECTED_URLS.has(match.reasonKey)
-  ) {
-    return "plugin.3d-tiles.arcgisSourceUnsupported" as const;
-  }
-  return null;
+  return UNSUPPORTED_DETECTED_URLS[renderer]?.[match.reasonKey] ?? null;
 }

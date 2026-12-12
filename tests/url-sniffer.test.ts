@@ -3,6 +3,10 @@ import { describe, it } from "node:test";
 import en from "../apps/geolibre-desktop/src/i18n/locales/en.json";
 import { unsupportedDetectedUrlTitleKey } from "../apps/geolibre-desktop/src/lib/add-data-renderer";
 import { isSniffableDataUrl, sniffDataUrl } from "../apps/geolibre-desktop/src/lib/url-sniffer";
+import {
+  hasXyzTilePlaceholders,
+  normalizeTileUrlTemplate,
+} from "../apps/geolibre-desktop/src/lib/xyz-url";
 
 describe("url-sniffer", () => {
   it("rejects non-URLs and disallowed schemes", () => {
@@ -93,6 +97,23 @@ describe("url-sniffer", () => {
     assert.equal(sniffDataUrl("https://example.com/tiles/{z}/{x}/{-y}.png")?.kind, "xyz");
   });
 
+  it("sends the XYZ form only templates it draws, Bing-style {quadkey} included", () => {
+    for (const url of [
+      "https://tiles.example.com/{z}/{x}/{y}.png",
+      "https://tiles.example.com/{Z}/{X}/{Y}.png",
+      "https://tiles.example.com/%7Bz%7D/%7Bx%7D/%7By%7D.png",
+      "https://tiles.example.com/{z}/{x}/{-y}.png",
+      "https://ecn.t0.tiles.example.com/tiles/a{quadkey}.jpeg?g=1",
+      "https://ecn.t0.tiles.example.com/tiles/a%7Bquadkey%7D.jpeg?g=1",
+      "https://ecn.t0.tiles.example.com/tiles/a{QuadKey}.jpeg",
+    ]) {
+      const match = sniffDataUrl(url);
+      assert.equal(match?.kind, "xyz", url);
+      // The form's own check, after the same normalization it applies.
+      assert.ok(hasXyzTilePlaceholders(normalizeTileUrlTemplate(match?.normalizedUrl ?? "")), url);
+    }
+  });
+
   it("detects ArcGIS REST services whatever the server instance is called", () => {
     for (const url of [
       "https://gis.example.gov/server/rest/services",
@@ -105,7 +126,7 @@ describe("url-sniffer", () => {
     assert.notEqual(sniffDataUrl("https://example.com/rest/servicesdesk")?.kind, "arcgis");
   });
 
-  it("hands the ArcGIS form a service or layer root, not an operation on it", () => {
+  it("hands the ArcGIS form a bare service or layer root", () => {
     const base = "https://gis.example.gov/server/rest/services";
     for (const [url, root] of [
       [`${base}/Roads/FeatureServer/0/query?where=1%3D1`, `${base}/Roads/FeatureServer/0`],
@@ -114,15 +135,21 @@ describe("url-sniffer", () => {
       [`${base}/Parcels/MapServer/2/query?f=json`, `${base}/Parcels/MapServer/2`],
       [`${base}/Parcels/MapServer/tile/3/2/1`, `${base}/Parcels/MapServer`],
       [`${base}/Elevation/ImageServer/exportImage?f=image`, `${base}/Elevation/ImageServer`],
+      // The form rejects a FeatureServer URL with a query, and drops a map or
+      // image service's itself. A token goes in the form's own field.
+      [`${base}/Roads/FeatureServer/0/?f=pjson`, `${base}/Roads/FeatureServer/0`],
+      [`${base}/Roads/FeatureServer/0?token=abc`, `${base}/Roads/FeatureServer/0`],
+      [`${base}/Parcels/MapServer/export?bbox=0,0,1,1&token=abc`, `${base}/Parcels/MapServer`],
+      [`${base}/Parcels/MapServer#legend`, `${base}/Parcels/MapServer`],
     ]) {
       assert.equal(sniffDataUrl(url)?.normalizedUrl, root, url);
     }
-    // A root URL stays as pasted, query string and trailing slash included.
+    // A bare root stays as pasted, trailing slash included.
     for (const url of [
       base,
       `${base}/Hydro`,
       `${base}/Roads/FeatureServer/0`,
-      `${base}/Roads/FeatureServer/0/?f=pjson`,
+      `${base}/Roads/FeatureServer/0/`,
       `${base}/Parcels/MapServer`,
     ]) {
       assert.equal(sniffDataUrl(url)?.normalizedUrl, url, url);

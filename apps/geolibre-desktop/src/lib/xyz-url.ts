@@ -49,6 +49,8 @@ export function normalizeTileUrlTemplate(url: string): string {
   return url
     .replace(/%7B-y%7D/gi, "{-y}")
     .replace(/\{-y\}/gi, "{-y}")
+    .replace(/%7Bquadkey%7D/gi, "{quadkey}")
+    .replace(/\{quadkey\}/gi, "{quadkey}")
     .replace(/%7B([xyz])%7D/gi, (_, placeholder: string) => {
       return `{${placeholder.toLowerCase()}}`;
     })
@@ -57,16 +59,27 @@ export function normalizeTileUrlTemplate(url: string): string {
     });
 }
 
+/**
+ * Whether a URL is a tile template the XYZ form can draw: `{z}`, `{x}` and
+ * `{y}` (or `{-y}` for a TMS row), or a Bing-style `{quadkey}`, which MapLibre,
+ * Mapbox, the Cesium globe and the ArcGIS view all fill in.
+ *
+ * @param url - A URL already passed through {@link normalizeTileUrlTemplate}.
+ * @returns Whether the URL is a tile template rather than a link to resolve.
+ */
 export function hasXyzTilePlaceholders(url: string): boolean {
   return (
-    url.includes("{z}") && url.includes("{x}") && (url.includes("{y}") || url.includes("{-y}"))
+    url.includes("{quadkey}") ||
+    (url.includes("{z}") && url.includes("{x}") && (url.includes("{y}") || url.includes("{-y}")))
   );
 }
 
 export function createXyzTileUrlTemplate(url: string): ResolvedXyzTileUrl {
   const originalUrl = normalizeTileUrlTemplate(url.trim());
   if (!hasXyzTilePlaceholders(originalUrl)) {
-    throw new Error("Enter an XYZ tile URL template with {z}, {x}, and {y} or {-y} placeholders.");
+    throw new Error(
+      "Enter an XYZ tile URL template with {z}, {x}, and {y} or {-y} placeholders, or {quadkey}.",
+    );
   }
   // {-y} is a row flip, validated here and applied when the layer is drawn.
   resolveTileAddress([originalUrl]);
@@ -448,7 +461,9 @@ export function parseXyzTileJson(value: unknown): XyzTileJsonSource {
     if (typeof tile !== "string") throw new Error("Invalid TileJSON tile URL.");
     const url = normalizeTileUrlTemplate(tile.trim());
     if (!isHttpUrl(url) || !hasXyzTilePlaceholders(url)) {
-      throw new Error("TileJSON tile URLs must use HTTP(S) and contain {z}, {x}, and {y} or {-y}.");
+      throw new Error(
+        "TileJSON tile URLs must use HTTP(S) and contain {z}, {x}, and {y} or {-y}, or {quadkey}.",
+      );
     }
     // Check syntax as well as the protocol prefix.
     try {

@@ -50,7 +50,6 @@ const OPENS_EMPTY: ReadonlySet<string> = new Set([
   "cityjson",
   "lidar",
   "splatting",
-  "gaussian-splats",
   "3d-tiles",
   "netcdf",
   "gltf-model",
@@ -158,7 +157,7 @@ export function AddDataHubDialog({
         addLayer.lidar();
         return;
       }
-      if (target === "splatting" || target === "gaussian-splats") {
+      if (target === "splatting") {
         addLayer.splatting();
         return;
       }

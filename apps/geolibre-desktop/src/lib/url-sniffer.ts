@@ -101,13 +101,16 @@ export function isSniffableDataUrl(raw: string): boolean {
 const ARCGIS_SERVICE_TYPE = /^(MapServer|FeatureServer|ImageServer|VectorTileServer)$/i;
 
 /**
- * The service or layer root of an ArcGIS REST URL that points past it at an
- * operation (`…/FeatureServer/0/query?where=…`, `…/MapServer/export?bbox=…`,
- * `…/ImageServer/exportImage`). The ArcGIS form loads only the root, so the
- * operation and its parameters are dropped.
+ * The bare service or layer root of an ArcGIS REST URL, the only form of URL
+ * the ArcGIS form loads. A pasted URL can point past the root at an operation
+ * (`…/FeatureServer/0/query?where=…`, `…/MapServer/export?bbox=…`,
+ * `…/ImageServer/exportImage`) or carry a query (`?f=pjson`, `?token=…`), and
+ * both are dropped. The form's loader drops a map or image service URL's query
+ * itself, and rejects a feature layer URL that has one. A token goes in the
+ * form's own field, which keeps it out of the saved project.
  *
  * @param parsed - The pasted URL.
- * @returns The root URL, or null when nothing follows the root, so a root URL
+ * @returns The root URL, or null when the URL is already a bare root, so it
  *   stays as pasted.
  */
 function arcgisServiceRootUrl(parsed: URL): string | null {
@@ -115,7 +118,8 @@ function arcgisServiceRootUrl(parsed: URL): string | null {
   const service = segments.findIndex((segment) => ARCGIS_SERVICE_TYPE.test(segment));
   if (service === -1) return null;
   const root = /^\d+$/.test(segments[service + 1] ?? "") ? service + 1 : service;
-  if (!segments.slice(root + 1).some(Boolean)) return null;
+  const pastRoot = segments.slice(root + 1).some(Boolean);
+  if (!pastRoot && !/[?#]/.test(parsed.href)) return null;
   return `${parsed.origin}${segments.slice(0, root + 1).join("/")}`;
 }
 
@@ -167,9 +171,9 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
     };
   }
 
-  // 2. XYZ / Slippy tile templates containing {z}/{x}/{y}, or {-y} for a TMS
-  // row flip (the same placeholders `hasXyzTilePlaceholders` in xyz-url.ts
-  // accepts)
+  // 2. XYZ / Slippy tile templates containing {z}/{x}/{y}, {-y} for a TMS row
+  // flip, or a Bing-style {quadkey} (the same placeholders
+  // `hasXyzTilePlaceholders` in xyz-url.ts accepts)
   let decodedUrl = fullLower;
   try {
     decodedUrl = decodeURIComponent(fullLower);
@@ -434,7 +438,8 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
       alternatives: [],
     };
   }
-  // A GeoPackage can hold only raster tiles, which the vector panel can't read.
+  // Some GeoPackages hold only raster tiles, which the vector panel can't read,
+  // so this match is medium confidence.
   if (hasExtension(pathname, [".gpkg"])) {
     return {
       kind: "vector",
