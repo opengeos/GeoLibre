@@ -149,6 +149,9 @@ describe("metadata field validation", () => {
       "2020-01-01T10:00",
       "2020-01-01T10:00:30Z",
       "2020-01-01T10:00:30.5+02:00",
+      "2020-01-01T10:00:30+23:59",
+      "2020-01-01T10:00:30-12:00",
+      "2020-01-01T10:00:30+0530",
     ]) {
       assert.equal(isValidMetadataDate(value), true, value);
     }
@@ -158,6 +161,10 @@ describe("metadata field validation", () => {
       "2020-1-1",
       "01/02/2020",
       "2020-01-01T25:00",
+      "2020-01-01T10:00:30+24:00",
+      "2020-01-01T10:00:30+23:60",
+      "2020-01-01T10:00:30+99:99",
+      "2020-01-01T10:00:30+2400",
     ]) {
       assert.equal(isValidMetadataDate(value), false, value);
     }
@@ -206,6 +213,12 @@ describe("metadata field validation", () => {
         temporalExtent: { start: "2021-01-01", end: "2020-01-01" },
       }),
       [{ field: "temporalExtent.end", code: "dateOrder" }],
+    );
+    assert.deepEqual(
+      validateLayerDescriptiveMetadata({
+        temporalExtent: { start: "2020-01-01T10:00:30+99:99" },
+      }),
+      [{ field: "temporalExtent.start", code: "date" }],
     );
     // The same day as both bounds is a valid (one-day) interval.
     assert.deepEqual(

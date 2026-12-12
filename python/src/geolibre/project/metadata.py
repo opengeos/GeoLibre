@@ -26,7 +26,7 @@ _METADATA_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 
 _METADATA_DATETIME_RE = re.compile(
     r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?"
-    r"(Z|[+-]\d{2}:?\d{2})?$",
+    r"(?:Z|[+-](\d{2}):?(\d{2}))?$",
     re.IGNORECASE,
 )
 
@@ -71,7 +71,15 @@ def is_valid_metadata_date(value: str) -> bool:
     if match.re is _METADATA_DATETIME_RE:
         hours, minutes = int(match.group(4)), int(match.group(5))
         seconds = int(match.group(6)) if match.group(6) else 0
-        return hours < 24 and minutes < 60 and seconds < 60
+        offset_hours = int(match.group(7)) if match.group(7) else 0
+        offset_minutes = int(match.group(8)) if match.group(8) else 0
+        return (
+            hours < 24
+            and minutes < 60
+            and seconds < 60
+            and offset_hours < 24
+            and offset_minutes < 60
+        )
     return True
 
 

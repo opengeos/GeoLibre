@@ -25,7 +25,7 @@ const ALLOWED_LINK_PROTOCOLS = new Set(["http:", "https:", "ftp:", "s3:", "gs:",
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DATE_TIME_PATTERN =
-  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/i;
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-](\d{2}):?(\d{2}))?$/i;
 /** The STAC 1.0 `license` pattern (an SPDX identifier, `various` or `proprietary`). */
 const STAC_LICENSE_PATTERN = /^[\w\-.+]+$/;
 
@@ -202,7 +202,9 @@ export function isValidMetadataDate(value: string): boolean {
   const hours = Number(dateTime[4]);
   const minutes = Number(dateTime[5]);
   const seconds = dateTime[6] === undefined ? 0 : Number(dateTime[6]);
-  return hours < 24 && minutes < 60 && seconds < 60;
+  const offsetHours = dateTime[7] === undefined ? 0 : Number(dateTime[7]);
+  const offsetMinutes = dateTime[8] === undefined ? 0 : Number(dateTime[8]);
+  return hours < 24 && minutes < 60 && seconds < 60 && offsetHours < 24 && offsetMinutes < 60;
 }
 
 /**
