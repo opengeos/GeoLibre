@@ -26,7 +26,8 @@ describe("raster-shader-pipeline", () => {
       /out of range/i,
     );
     assert.throws(
-      () => compileRasterGlslShader({ mode: "rgb", bands: [1, 2, 20], min: [0, 0, 0], max: [1, 1, 1] }),
+      () =>
+        compileRasterGlslShader({ mode: "rgb", bands: [1, 2, 20], min: [0, 0, 0], max: [1, 1, 1] }),
       /out of range/i,
     );
     assert.throws(() => parseBandMathExpression("b1 + ; drop"), /Unexpected character/i);
