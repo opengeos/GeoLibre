@@ -125,7 +125,9 @@ export function mergeEditedAiProfile(
     // Selecting the complete local credential tuple (paired with the forced
     // keychain rewrite): derive both secret values and configuredSecretKeys
     // strictly from `nextProfile` so absent secrets (e.g. a cleared remote
-    // Bedrock session token) are not advertised after being deleted.
+    // Bedrock session token) are not advertised after being deleted. For custom
+    // endpoints, also retain the displayed endpoint URL so a local credential
+    // is never paired with a deferred remote endpoint.
     for (const key of aiProfileSecretKeysForProvider(nextProfile.provider)) {
       const nextVal = nextProfile.fieldValues[key];
       if (nextVal && nextVal.trim()) {
@@ -133,6 +135,14 @@ export function mergeEditedAiProfile(
         secretKeys.add(key);
       } else {
         delete mergedFieldValues[key];
+      }
+    }
+    if (nextProfile.provider === "custom") {
+      const localBaseUrl = nextProfile.fieldValues.OPENAI_COMPATIBLE_BASE_URL;
+      if (localBaseUrl !== undefined) {
+        mergedFieldValues.OPENAI_COMPATIBLE_BASE_URL = localBaseUrl;
+      } else {
+        delete mergedFieldValues.OPENAI_COMPATIBLE_BASE_URL;
       }
     }
   }
@@ -197,15 +207,17 @@ export function mergeEditedS3Connection(
     }
   }
 
-  // Only overwrite the baseline `accessKeyId` when this window actually changed
-  // credential identity/secrets or switched the connection onto `"keys"`.
-  const localCredentialsChanged =
-    nextConn.accessKeyId !== prevConn.accessKeyId ||
-    nextConn.secretAccessKey !== prevConn.secretAccessKey ||
-    nextConn.sessionToken !== prevConn.sessionToken ||
-    (nextConn.source === "keys" && prevConn.source !== "keys");
+  // Only overwrite the baseline `accessKeyId` (and credential-bound endpoint)
+  // when this window actually changed credential identity/secrets, changed the
+  // endpoint of a key-based connection, or switched the connection onto `"keys"`.
+  const localCredentialsChanged = didLocalS3CredentialsChange(prevConn, nextConn);
   if (localCredentialsChanged) {
     merged.accessKeyId = nextConn.accessKeyId;
+    merged.endpoint = nextConn.endpoint;
+    merged.region = nextConn.region;
+    merged.pathStyle = nextConn.pathStyle;
+    merged.roleArn = nextConn.roleArn;
+    merged.externalId = nextConn.externalId;
   }
 
   return merged;
@@ -245,6 +257,13 @@ function didLocalAiProfileCredentialsChange(
   nextProfile: AssistantProfile,
 ): boolean {
   if (nextProfile.provider !== prevProfile.provider) return true;
+  if (
+    nextProfile.provider === "custom" &&
+    (prevProfile.fieldValues.OPENAI_COMPATIBLE_BASE_URL ?? "") !==
+      (nextProfile.fieldValues.OPENAI_COMPATIBLE_BASE_URL ?? "")
+  ) {
+    return true;
+  }
   const allKeys = new Set([
     ...Object.keys(prevProfile.fieldValues),
     ...Object.keys(nextProfile.fieldValues),
@@ -263,7 +282,8 @@ function didLocalS3CredentialsChange(prevConn: S3Connection, nextConn: S3Connect
     nextConn.accessKeyId !== prevConn.accessKeyId ||
     nextConn.secretAccessKey !== prevConn.secretAccessKey ||
     nextConn.sessionToken !== prevConn.sessionToken ||
-    (nextConn.source === "keys" && prevConn.source !== "keys")
+    (nextConn.source === "keys" && prevConn.source !== "keys") ||
+    (nextConn.source === "keys" && prevConn.endpoint !== nextConn.endpoint)
   );
 }
 
@@ -478,11 +498,12 @@ export function reconcileIncomingDesktopSettingsSync(options: {
     const visibleS3Connections: DesktopSettings["s3Connections"] = [];
     for (const conn of withSecrets.s3Connections) {
       const previousLocal = currentS3ById.get(conn.id);
-      const accessKeyChanged =
+      const accessKeyOrEndpointChanged =
         conn.source === "keys" &&
         previousLocal?.source === "keys" &&
-        previousLocal.accessKeyId !== conn.accessKeyId;
-      if (conn.source === "keys" && (!conn.secretAccessKey || accessKeyChanged)) {
+        (previousLocal.accessKeyId !== conn.accessKeyId ||
+          previousLocal.endpoint !== conn.endpoint);
+      if (conn.source === "keys" && (!conn.secretAccessKey || accessKeyOrEndpointChanged)) {
         if (!previousLocal || previousLocal.source !== "keys" || previousLocal.secretAccessKey) {
           deferredS3Ids.add(conn.id);
           if (previousLocal) visibleS3Connections.push(previousLocal);

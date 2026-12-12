@@ -479,6 +479,80 @@ describe("multiple open projects helpers (#3983)", () => {
       "AWS_ACCESS_KEY_ID",
       "AWS_SECRET_ACCESS_KEY",
     ]);
+
+    // If Window A changes a custom profile from U1/K1 to U2/K2 (deferred in B)
+    // and B then edits only the key to KB, persisting keeps U1 paired with KB
+    // rather than pairing KB with deferred remote endpoint U2. A public-only
+    // rename in B still preserves U2.
+    const u1k1 = {
+      id: "prof-custom-ep",
+      name: "Corp LLM",
+      provider: "custom" as const,
+      modelId: "m1",
+      fieldValues: {
+        OPENAI_COMPATIBLE_BASE_URL: "https://u1.example/v1",
+        OPENAI_COMPATIBLE_MODEL: "m1",
+        OPENAI_COMPATIBLE_API_KEY: "sk-k1",
+      },
+    };
+    const u2k2 = {
+      ...u1k1,
+      fieldValues: {
+        OPENAI_COMPATIBLE_BASE_URL: "https://u2.example/v1",
+        OPENAI_COMPATIBLE_MODEL: "m1",
+        OPENAI_COMPATIBLE_API_KEY: "sk-k2",
+      },
+    };
+    const persistedU2 = splitDesktopSettingsSecrets(
+      normalizeDesktopSettings({ aiProfiles: [u2k2] }),
+    ).publicSettings;
+    const syncedCustomEp = reconcileIncomingDesktopSettingsSync({
+      current: normalizeDesktopSettings({ aiProfiles: [u1k1] }),
+      incoming: normalizeDesktopSettings(JSON.parse(JSON.stringify(persistedU2))),
+      storageLocation: "keychain",
+      persistedUiProfileBaseline: null,
+    });
+    assert.equal(
+      syncedCustomEp.merged.aiProfiles[0].fieldValues.OPENAI_COMPATIBLE_BASE_URL,
+      "https://u1.example/v1",
+    );
+    const renamedCustomEp = {
+      ...syncedCustomEp.merged,
+      aiProfiles: [{ ...syncedCustomEp.merged.aiProfiles[0], name: "Corp LLM Renamed" }],
+    };
+    const afterPublicRename = reconcileOutgoingDesktopSettingsPersist(
+      syncedCustomEp.merged,
+      renamedCustomEp,
+      syncedCustomEp.baselines,
+    );
+    assert.equal(
+      afterPublicRename.toPersist.aiProfiles[0].fieldValues.OPENAI_COMPATIBLE_BASE_URL,
+      "https://u2.example/v1",
+    );
+    const keyEditedCustomEp = {
+      ...renamedCustomEp,
+      aiProfiles: [
+        {
+          ...renamedCustomEp.aiProfiles[0],
+          fieldValues: {
+            ...renamedCustomEp.aiProfiles[0].fieldValues,
+            OPENAI_COMPATIBLE_API_KEY: "sk-kb",
+          },
+        },
+      ],
+    };
+    const afterKeyEdit = reconcileOutgoingDesktopSettingsPersist(
+      renamedCustomEp,
+      keyEditedCustomEp,
+      afterPublicRename.baselines,
+    );
+    assert.equal(
+      afterKeyEdit.toPersist.aiProfiles[0].fieldValues.OPENAI_COMPATIBLE_BASE_URL,
+      "https://u1.example/v1",
+    );
+    assert.deepEqual(afterKeyEdit.toPersist.aiProfiles[0].configuredSecretKeys, [
+      "OPENAI_COMPATIBLE_API_KEY",
+    ]);
   });
 
   it("keeps group-policy UI profile overrides intact during storage sync", () => {
