@@ -66,9 +66,9 @@ See the full [parameter table](../user-guide/embedding.md#url-parameters).
 
 ### Check what the recipient sees
 
-Open the page with the iframe in a private window or a
-[separate browser profile](https://cloudbrowser.tv/browser-in-browser#browser-profiles).
-This lets you check the page without your GeoLibre session or locally saved map state.
+Open the page with the iframe in a private window or a separate browser profile.
+This lets you check the page without your GeoLibre session or locally saved map
+state.
 With `layout=viewer`, check that the expected layer appears in **Layers** and
 toggle it to confirm that its features draw. A visible basemap can still
 appear when a project data URL fails.
@@ -76,8 +76,10 @@ appear when a project data URL fails.
 For a small test, open the [public places layer in viewer mode](https://web.geolibre.app/?data=https%3A%2F%2Fassets.geolibre.app%2Fdata%2Fplaces.geojson&layout=viewer&loading=true).
 The **Layers** panel should show `places`. If you use `maponly` for the final
 embed, confirm the same features are visible on the published page. Automated
-checks can add `loading=true` to the iframe URL and read
-`data-geolibre-load-state` inside the iframe with a browser test runner. See
+checks can add `loading=true` to the iframe URL and wait for
+`data-geolibre-load-state` inside the iframe. Check the expected layers or
+features as well. When the URL includes several `data` parameters, the iframe
+can be `ready` even if one source failed to load. See
 [Waiting for a screenshot](../user-guide/embedding.md#waiting-for-a-screenshot)
 for the ready and error states.
 
