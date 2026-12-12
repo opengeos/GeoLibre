@@ -148,6 +148,23 @@ function arcgisServiceRootUrl(parsed: URL): string | null {
   return rootUrl.href;
 }
 
+/**
+ * The pasted URL without its `token` parameter, in any case, and with every
+ * other part as pasted.
+ *
+ * @param parsed - The pasted URL.
+ * @returns The URL without the token.
+ */
+function withoutTokenParam(parsed: URL): string {
+  const url = new URL(parsed.href);
+  const kept = url.search
+    .slice(1)
+    .split("&")
+    .filter((pair) => pair && pair.split("=")[0].toLowerCase() !== "token");
+  url.search = kept.length ? `?${kept.join("&")}` : "";
+  return url.href;
+}
+
 function getParamCaseInsensitive(params: URLSearchParams, name: string): string {
   const lower = name.toLowerCase();
   for (const [key, value] of params.entries()) {
@@ -493,17 +510,23 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
     /\/(mapserver|featureserver|imageserver|vectortileserver)(\/\d+)?\/?$/i.test(pathname) ||
     /\/rest\/services(\/|$)/.test(pathname)
   ) {
+    // Any API can have a `/rest/services` path, so without a service type or
+    // the default instance name the match is only a suggestion.
+    const sure =
+      arcgisServiceTypeIndex(pathname.split("/")) !== -1 ||
+      /\/arcgis\/rest\/services(\/|$)/.test(pathname);
+    // The form reads a token only from its Authentication field, so the hub
+    // drops one from the URL, whether or not it cuts the URL back to a root,
+    // and says where the token goes.
+    const token = Boolean(getParamCaseInsensitive(parsed.searchParams, "token"));
     const root = arcgisServiceRootUrl(parsed);
     return {
       kind: "arcgis",
-      confidence: "high",
-      normalizedUrl: root ?? trimmed,
+      confidence: sure ? "high" : "medium",
+      normalizedUrl: root ?? (token ? withoutTokenParam(parsed) : trimmed),
       reasonKey: "arcgis",
       alternatives: ["wms", "wfs"],
-      // The root drops the query, token included, so say where the token goes.
-      ...(root && getParamCaseInsensitive(parsed.searchParams, "token")
-        ? { noticeKey: "arcgisToken" as const }
-        : {}),
+      ...(token ? { noticeKey: "arcgisToken" as const } : {}),
     };
   }
 

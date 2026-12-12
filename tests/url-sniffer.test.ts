@@ -126,6 +126,24 @@ describe("url-sniffer", () => {
     assert.notEqual(sniffDataUrl("https://example.com/rest/servicesdesk")?.kind, "arcgis");
   });
 
+  it("is sure of an ArcGIS match only with a service type or the default instance", () => {
+    // Any API can have a `/rest/services` path.
+    for (const [url, confidence] of [
+      ["https://gis.example.gov/arcgis/rest/services", "high"],
+      ["https://gis.example.gov/arcgis/rest/services/Hydro", "high"],
+      ["https://gis.example.gov/server/rest/services/Parcels/MapServer", "high"],
+      ["https://gis.example.gov/gis/rest/services/Roads/FeatureServer/0/query?where=1%3D1", "high"],
+      ["https://proxy.example.com/Parcels/MapServer", "high"],
+      ["https://gis.example.gov/server/rest/services", "medium"],
+      ["https://gis.example.gov/server/rest/services/Hydro", "medium"],
+      ["https://api.example.com/rest/services/orders", "medium"],
+    ]) {
+      const match = sniffDataUrl(url);
+      assert.equal(match?.kind, "arcgis", url);
+      assert.equal(match?.confidence, confidence, url);
+    }
+  });
+
   it("hands the ArcGIS form a bare service or layer root", () => {
     const base = "https://gis.example.gov/server/rest/services";
     for (const [url, root] of [
@@ -182,12 +200,21 @@ describe("url-sniffer", () => {
     ]) {
       assert.equal(sniffDataUrl(url)?.noticeKey, "arcgisToken", url);
     }
+    // With no service root to cut back to, only the token is dropped.
+    for (const [url, normalizedUrl] of [
+      [`${base}?token=abc`, base],
+      [`${base}/Hydro?f=pjson&Token=abc#top`, `${base}/Hydro?f=pjson#top`],
+      [`${base}/Geocode/GeocodeServer?token=abc&f=json`, `${base}/Geocode/GeocodeServer?f=json`],
+    ]) {
+      const match = sniffDataUrl(url);
+      assert.equal(match?.normalizedUrl, normalizedUrl, url);
+      assert.equal(match?.noticeKey, "arcgisToken", url);
+    }
     for (const url of [
       `${base}/Roads/FeatureServer/0`,
       `${base}/Roads/FeatureServer/0?f=pjson`,
       `${base}/Roads/FeatureServer/0?token=`,
-      // With no service root to cut back to, the URL stays as pasted, token included.
-      `${base}?token=abc`,
+      `${base}/Hydro?token=`,
     ]) {
       assert.equal(sniffDataUrl(url)?.noticeKey, undefined, url);
     }
