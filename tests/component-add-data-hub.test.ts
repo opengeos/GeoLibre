@@ -87,6 +87,16 @@ describe("AddDataHubDialog", () => {
     assert.equal(openButton().disabled, false);
   });
 
+  it("says where to put a token it leaves out of an ArcGIS URL", () => {
+    renderHub();
+    const layer = "https://gis.example.gov/server/rest/services/Roads/FeatureServer/0";
+    openHub(`${layer}?token=abc`);
+    assert.ok(screen.getByText(layer));
+    assert.ok(screen.getByText(en.addDataHub.notice.arcgisToken));
+    openHub(`${layer}?f=pjson`);
+    assert.equal(screen.queryByText(en.addDataHub.notice.arcgisToken), null);
+  });
+
   it("copies the URL for a panel that opens empty, and hands it to a form that takes one", () => {
     const copied: string[] = [];
     Object.defineProperty(navigator, "clipboard", {

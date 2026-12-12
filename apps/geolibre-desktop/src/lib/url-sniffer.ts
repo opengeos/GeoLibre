@@ -73,6 +73,11 @@ export interface SniffedUrlMatch {
   readonly streamingProtocol?: "websocket" | "sse" | "mqtt" | "sensorthings";
   /** Alternative candidate kinds when a URL could reasonably match multiple sources. */
   readonly alternatives: readonly SniffedTargetKind[];
+  /**
+   * Something the hub left out of the pasted URL that the user still needs, as
+   * a note shown under the URL (`addDataHub.notice.<key>`).
+   */
+  readonly noticeKey?: "arcgisToken";
 }
 
 const ALLOWED_PROTOCOLS = new Set(["http:", "https:", "ws:", "wss:"]);
@@ -470,12 +475,17 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
     /\/(mapserver|featureserver|imageserver|vectortileserver)(\/\d+)?\/?$/i.test(pathname) ||
     /\/rest\/services(\/|$)/.test(pathname)
   ) {
+    const root = arcgisServiceRootUrl(parsed);
     return {
       kind: "arcgis",
       confidence: "high",
-      normalizedUrl: arcgisServiceRootUrl(parsed) ?? trimmed,
+      normalizedUrl: root ?? trimmed,
       reasonKey: "arcgis",
       alternatives: ["wms", "wfs"],
+      // The root drops the query, token included, so say where the token goes.
+      ...(root && getParamCaseInsensitive(parsed.searchParams, "token")
+        ? { noticeKey: "arcgisToken" as const }
+        : {}),
     };
   }
 

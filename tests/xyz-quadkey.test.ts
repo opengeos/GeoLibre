@@ -9,6 +9,7 @@ import {
 import { compileArcgisLayer } from "../packages/map/src/arcgis-layers";
 import { compileMapboxLayer } from "../packages/map/src/gl-style-compiler";
 import { syncLayer } from "../packages/map/src/layer-sync";
+import { CanonicalTileID } from "../node_modules/maplibre-gl/src/tile/tile_id.ts";
 import { geojsonLayer } from "./helpers/layer-fixtures";
 
 // A Bing-style template: one {quadkey} placeholder in place of {z}/{x}/{y}.
@@ -60,6 +61,16 @@ describe("{quadkey} tile templates", () => {
     const arcgis = compileArcgisLayer(layer);
     assert.equal(arcgis.kind, "template-tile");
     if (arcgis.kind === "template-tile") assert.deepEqual(arcgis.templates, [BING]);
+  });
+
+  it("are filled in by the pinned MapLibre", () => {
+    // MapLibre's raster source asks each tile's `CanonicalTileID.url` for its URL
+    // (`loadTile` in `src/source/raster_tile_source.ts`). Bing's quadkey for
+    // (x 5, y 2) at zoom 3 is 1 (x bit), 2 (y bit), 1 (x bit).
+    assert.equal(
+      new CanonicalTileID(3, 5, 2).url([BING], 1),
+      "https://ecn.t0.tiles.example.com/tiles/a121.jpeg?g=1",
+    );
   });
 });
 

@@ -164,6 +164,27 @@ describe("url-sniffer", () => {
     }
   });
 
+  it("notes a token the ArcGIS form doesn't get from the URL", () => {
+    const base = "https://gis.example.gov/server/rest/services";
+    for (const url of [
+      `${base}/Roads/FeatureServer/0?token=abc`,
+      `${base}/Roads/FeatureServer/0/query?where=1%3D1&TOKEN=abc`,
+      `${base}/Parcels/MapServer/export?bbox=0,0,1,1&token=abc`,
+    ]) {
+      assert.equal(sniffDataUrl(url)?.noticeKey, "arcgisToken", url);
+    }
+    for (const url of [
+      `${base}/Roads/FeatureServer/0`,
+      `${base}/Roads/FeatureServer/0?f=pjson`,
+      `${base}/Roads/FeatureServer/0?token=`,
+      // With no service root to cut back to, the URL stays as pasted, token included.
+      `${base}?token=abc`,
+    ]) {
+      assert.equal(sniffDataUrl(url)?.noticeKey, undefined, url);
+    }
+    assert.ok(en.addDataHub.notice.arcgisToken);
+  });
+
   it("sends formats that have a panel of their own to that panel", () => {
     const cases: readonly (readonly [url: string, kind: string, reasonKey: string])[] = [
       ["https://data.example.com/autzen.copc.laz", "lidar", "pointCloud"],

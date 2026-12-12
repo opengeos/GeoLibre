@@ -298,6 +298,12 @@ export function AddDataHubDialog({
                   <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" />
                 </Button>
               </div>
+              {sniffed.noticeKey && (
+                // Lined up with the text beside the icon (h-4 plus gap-2).
+                <p className="mt-1 ps-6 text-[11px] text-muted-foreground">
+                  {t(`addDataHub.notice.${sniffed.noticeKey}`)}
+                </p>
+              )}
               {sniffed.alternatives.length > 0 && (
                 <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
                   <span className="text-[11px] text-muted-foreground">
