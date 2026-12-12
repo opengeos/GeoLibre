@@ -56,18 +56,10 @@ export function buildLayerChartData(layer: GeoLibreLayer | null): LayerChartData
         bbox: computeGeometryBBox(rawFeatures[index]?.geometry),
       }))
     : coerced.map((row, index) => {
-        const duckRow = duckRows?.[index] as
-          | {
-              id?: string | number;
-              bbox?: readonly [number, number, number, number] | null;
-              geometry?: import("geojson").Geometry | null;
-            }
-          | undefined;
+        const duckRow = duckRows?.[index];
         return {
           properties: row.properties,
-          featureId:
-            duckRow?.id !== undefined && duckRow?.id !== null ? String(duckRow.id) : String(index),
-          bbox: duckRow?.bbox ?? computeGeometryBBox(duckRow?.geometry),
+          featureId: duckRow?.featureId ?? String(index),
         };
       });
 

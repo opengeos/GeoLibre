@@ -532,7 +532,7 @@ fn safeDiv(a: f32, b: f32) -> f32 {
 }
 
 fn isNoData(v: f32) -> bool {
-  let nonFinite = !(v == v) || abs(v) > 3.4e38;
+  let nonFinite = (bitcast<u32>(v) & 0x7f800000u) == 0x7f800000u;
   return nonFinite || (u.hasNodata > 0.5 && abs(v - u.nodata) < ${NODATA_EPSILON});
 }
 
@@ -668,12 +668,12 @@ bool isNoData(float v) {
 }
 
 vec4 sampleBandSlice(int sliceIdx, vec2 uv) {
-  return texture(u_rasterTex, vec3(uv, float(sliceIdx)));
+  return textureLod(u_rasterTex, vec3(uv, float(sliceIdx)), 0.0);
 }
 
 vec4 sampleLut(float t) {
   float uCoord = (clamp(t, 0.0, 1.0) * 255.0 + 0.5) / 256.0;
-  return texture(u_lutTex, vec2(uCoord, 0.5));
+  return textureLod(u_lutTex, vec2(uCoord, 0.5), 0.0);
 }
 
 float applyStretch(float v, float lo, float hi) {
