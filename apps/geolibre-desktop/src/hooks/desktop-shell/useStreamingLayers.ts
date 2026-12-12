@@ -180,9 +180,7 @@ export function useStreamingLayers(): void {
             },
           },
         );
-        const initiallyPaused =
-          !layer.visible ||
-          (runtimeLayers[layerId]?.paused ?? !autoApproved);
+        const initiallyPaused = !layer.visible || (runtimeLayers[layerId]?.paused ?? !autoApproved);
         entry = {
           controller,
           signature: sig,
@@ -203,7 +201,10 @@ export function useStreamingLayers(): void {
 
         // Only act on explicit desiredActive transitions so an unexpected server
         // close does not trigger an unbounded tight reconnect loop.
-        if (!desiredActive && (status === "connected" || status === "connecting" || status === "error")) {
+        if (
+          !desiredActive &&
+          (status === "connected" || status === "connecting" || status === "error")
+        ) {
           entry.controller.stop();
           entry.rateTracker.resetWindow();
           useStreamingRuntimeStore.getState().recordLayerSnapshot(layer.id, {
