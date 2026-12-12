@@ -251,8 +251,22 @@ export function VectorSymbologySection({
       }
       const appliedMode = styleValue(layer.style, "vectorStyleMode");
       if (appliedMode !== "graduated" && appliedMode !== "categorized") return;
-      const baseStops =
-        rampPreviewRestoreRef.current?.stops ?? styleValue(layer.style, "vectorStyleStops") ?? [];
+      const liveRamp =
+        styleValue(layer.style, "vectorStyleColorRamp") ?? DEFAULT_LAYER_STYLE.vectorStyleColorRamp;
+      const liveStops = styleValue(layer.style, "vectorStyleStops") ?? [];
+      const liveStopsJson = JSON.stringify(liveStops);
+      // If Undo or another edit altered the layer between consecutive row hovers,
+      // discard the stale snapshot and rebase from the current live layer style.
+      const existing = rampPreviewRestoreRef.current;
+      if (
+        existing &&
+        (existing.layerId !== layer.id ||
+          existing.lastPreviewRamp !== liveRamp ||
+          existing.lastPreviewStopsJson !== liveStopsJson)
+      ) {
+        rampPreviewRestoreRef.current = null;
+      }
+      const baseStops = rampPreviewRestoreRef.current?.stops ?? liveStops;
       if (baseStops.length === 0) return;
       // Preview colors only on the currently applied stops so uncommitted draft
       // breaks never leak onto the live map.
@@ -262,9 +276,7 @@ export function VectorSymbologySection({
         rampPreviewRestoreRef.current = {
           layerId: layer.id,
           stops: baseStops,
-          colorRamp:
-            styleValue(layer.style, "vectorStyleColorRamp") ??
-            DEFAULT_LAYER_STYLE.vectorStyleColorRamp,
+          colorRamp: liveRamp,
           lastPreviewRamp: rampId,
           lastPreviewStopsJson: previewStopsJson,
           wasDirty: useAppStore.getState().isDirty,

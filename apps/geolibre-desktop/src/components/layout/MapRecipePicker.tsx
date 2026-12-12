@@ -22,6 +22,8 @@ interface MapRecipePickerProps {
   mapControllerRef: RefObject<MapEngine | null>;
   themeMode: ThemeMode;
   onSetThemeMode: (mode: ThemeMode) => void;
+  /** Disable recipe selection while a deferred map engine has not published yet. */
+  disabled?: boolean;
   /** Render a compact icon-only button for the floating dock vs a labelled pill. */
   variant?: "dock" | "pill";
 }
@@ -34,6 +36,7 @@ export function MapRecipePicker({
   mapControllerRef,
   themeMode,
   onSetThemeMode,
+  disabled = false,
   variant = "dock",
 }: MapRecipePickerProps) {
   const { t } = useTranslation();
@@ -92,6 +95,7 @@ export function MapRecipePicker({
             type="button"
             variant="ghost"
             size="icon"
+            disabled={disabled}
             className="h-8 w-8 rounded-full"
             title={t("mapRecipes.title")}
             aria-label={t("mapRecipes.title")}
@@ -103,6 +107,7 @@ export function MapRecipePicker({
             type="button"
             variant="outline"
             size="sm"
+            disabled={disabled}
             className="h-7 gap-1.5 rounded-full text-xs"
           >
             <Sparkles className="h-3.5 w-3.5" />

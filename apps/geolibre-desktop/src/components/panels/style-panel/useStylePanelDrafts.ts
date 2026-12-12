@@ -181,6 +181,9 @@ export function useStylePanelDrafts(
       JSON.stringify(styleValue(layer.style, "vectorStyleStops")) ===
         expectedStylePreviewSignature.stopsJson
     ) {
+      // Consume once so any subsequent committed change (e.g. Undo on extrusion
+      // scale) still re-seeds drafts cleanly.
+      expectedStylePreviewSignature = null;
       return;
     }
     if (expectedStylePreviewSignature?.layerId === layer.id) {

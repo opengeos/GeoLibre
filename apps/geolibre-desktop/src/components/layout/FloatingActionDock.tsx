@@ -94,6 +94,7 @@ export function FloatingActionDock({
         mapControllerRef={mapControllerRef}
         themeMode={themeMode}
         onSetThemeMode={onSetThemeMode}
+        disabled={!addDataReady}
         variant="dock"
       />
 

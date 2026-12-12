@@ -238,7 +238,8 @@ export function AddDataHubDialog({
                   event.key === "Enter" &&
                   !event.nativeEvent.isComposing &&
                   event.keyCode !== 229 &&
-                  sniffed
+                  sniffed &&
+                  supportsAddDataRenderer(sniffed.kind, renderer, capabilities.deckOverlay)
                 ) {
                   event.preventDefault();
                   dispatchTarget(sniffed.kind, sniffed.normalizedUrl);
@@ -271,6 +272,12 @@ export function AddDataHubDialog({
                   type="button"
                   size="sm"
                   className="gap-1.5"
+                  disabled={!supportsAddDataRenderer(sniffed.kind, renderer, capabilities.deckOverlay)}
+                  title={
+                    supportsAddDataRenderer(sniffed.kind, renderer, capabilities.deckOverlay)
+                      ? undefined
+                      : t(unsupportedAddDataTitleKey(renderer, sniffed.kind))
+                  }
                   onClick={() => dispatchTarget(sniffed.kind, sniffed.normalizedUrl)}
                 >
                   <span>{t("addDataHub.openDetected")}</span>

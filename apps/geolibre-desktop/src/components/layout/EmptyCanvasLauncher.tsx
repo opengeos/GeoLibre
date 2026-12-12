@@ -33,6 +33,8 @@ export function EmptyCanvasLauncher({
 }: EmptyCanvasLauncherProps) {
   const { t } = useTranslation();
   const layerCount = useAppStore((s) => s.layers.length);
+  const projectLoaded = useAppStore((s) => s.projectLoaded);
+  const projectPath = useAppStore((s) => s.projectPath);
   const canAddData = useAppStore((s) => s.deploymentCapabilities.has("data:add"));
   const canEditProject = useAppStore((s) => s.deploymentCapabilities.has("project:edit"));
   const assistantCap = useAppCapability("assistant:use");
@@ -46,7 +48,16 @@ export function EmptyCanvasLauncher({
 
   const sniffed = useMemo(() => sniffDataUrl(quickUrl), [quickUrl]);
 
-  if (hidden || !launcherVisible || dismissed || layerCount > 0) return null;
+  if (
+    hidden ||
+    !launcherVisible ||
+    dismissed ||
+    layerCount > 0 ||
+    projectLoaded ||
+    projectPath !== null
+  ) {
+    return null;
+  }
 
   const handleHidePermanently = () => {
     const current = useDesktopSettingsStore.getState().desktopSettings;
@@ -160,6 +171,7 @@ export function EmptyCanvasLauncher({
           mapControllerRef={mapControllerRef}
           themeMode={themeMode}
           onSetThemeMode={onSetThemeMode}
+          disabled={!addDataReady}
           variant="pill"
         />
         {assistantCap.granted && (

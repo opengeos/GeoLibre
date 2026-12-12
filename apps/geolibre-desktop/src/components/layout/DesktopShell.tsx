@@ -110,6 +110,9 @@ import { DiagnosticsDialog } from "./DiagnosticsDialog";
 import { EmptyCanvasLauncher } from "./EmptyCanvasLauncher";
 import { FloatingActionDock } from "./FloatingActionDock";
 import { FileDropOverlay } from "./FileDropOverlay";
+import { serviceUrlParameter } from "../../lib/data-url";
+import { chromeToggle } from "../../lib/layout-params";
+import { projectUrlFromLocation } from "../../lib/project-url";
 import { CreationTemplateDialog } from "./CreationTemplateDialog";
 import { FileNamePromptDialog } from "./FileNamePromptDialog";
 import { ProjectPluginTrustDialog } from "./ProjectPluginTrustDialog";
@@ -882,7 +885,14 @@ export function DesktopShell({
                         layoutOptions.viewer ||
                         layoutOptions.panelsHidden ||
                         !layoutOptions.toolbarVisible ||
-                        storymapPresenting
+                        storymapPresenting ||
+                        startupProjectSettled === false ||
+                        (projectUrlLoadState !== undefined &&
+                          projectUrlLoadState.status !== "idle") ||
+                        (dataUrlLoadState !== undefined && dataUrlLoadState.status !== "idle") ||
+                        (typeof window !== "undefined" &&
+                          (Boolean(projectUrlFromLocation()) ||
+                            Boolean(serviceUrlParameter(window.location.search))))
                       }
                     />
                   </SilentErrorBoundary>
@@ -897,7 +907,8 @@ export function DesktopShell({
                       stylePanelFixedByUrl={
                         layoutOptions.panelsHidden ||
                         (typeof window !== "undefined" &&
-                          new URLSearchParams(window.location.search).has("stylePanel"))
+                          chromeToggle(new URLSearchParams(window.location.search), "stylePanel") !==
+                            undefined)
                       }
                       stylePanelEffectiveVisible={layoutOptions.stylePanelVisible}
                       onSetThemeMode={(mode) => {
