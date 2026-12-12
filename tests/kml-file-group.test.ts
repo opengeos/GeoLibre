@@ -160,6 +160,23 @@ describe("groupKmlLayersBySourceFile", () => {
     );
   });
 
+  it("keeps draw order when loose layers sit before a folder ([L, F])", () => {
+    const path = "/data/loose-first.kmz";
+    const loose = addLayer("Loose", path);
+    const folderLayer = addLayer("Folder Layer", path);
+    const folder = useAppStore.getState().addLayerGroup("Folder", [folderLayer]);
+    const orderBefore = useAppStore.getState().layers.map((l) => l.id);
+
+    const created = groupKmlLayersBySourceFile(new Map([[path, [loose, folderLayer]]]));
+
+    assert.equal(created.size, 1);
+    assert.deepEqual(
+      useAppStore.getState().layers.map((l) => l.id),
+      orderBefore,
+    );
+    assert.equal(group(folder)?.parentId, created.get(path));
+  });
+
   it("counts every stretch of a Folder subtree when checking the loose run", () => {
     const path = "/data/nested.kmz";
     const outerLayer = addLayer("Outer layer", path);

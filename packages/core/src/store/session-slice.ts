@@ -127,6 +127,8 @@ export interface SessionSlice {
   comparePin: ComparePin | null;
   setComparePin: (pin: ComparePin | null) => void;
   selectedLayerId: string | null;
+  /** Monotonic counter incremented on every explicit `selectLayer` call. */
+  layerSelectionVersion: number;
   selectedFeatureId: string | null;
   /**
    * Full set of selected feature ids. The attribute table extends the single
@@ -198,6 +200,7 @@ export const createSessionSlice: SliceCreator<SessionSlice> = (set) => ({
   comparePin: null,
   setComparePin: (pin) => set({ comparePin: pin }),
   selectedLayerId: null,
+  layerSelectionVersion: 0,
   selectedFeatureId: null,
   selectedFeatureIds: [],
   identifyLayerId: null,
@@ -217,11 +220,12 @@ export const createSessionSlice: SliceCreator<SessionSlice> = (set) => ({
   setGpsStatus: (fix) => set({ gpsStatus: fix }),
 
   selectLayer: (id) =>
-    set({
+    set((state) => ({
       selectedLayerId: id,
+      layerSelectionVersion: state.layerSelectionVersion + 1,
       selectedFeatureId: null,
       selectedFeatureIds: [],
-    }),
+    })),
   // `""` is a valid feature id; only `null` clears the selection.
   selectFeature: (id) =>
     set({ selectedFeatureId: id, selectedFeatureIds: id === null ? [] : [id] }),

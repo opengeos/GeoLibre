@@ -35,16 +35,29 @@ import type { ADD_DATA_DIALOG_SOURCES } from "./layer-panel-utils";
 import { LayerOpacitySlider } from "./LayerOpacitySlider";
 import { useCompactLayerList } from "./useCompactLayerList";
 import type { LayerRename } from "./useLayerRename";
+import type { SelectionModifierEvent } from "./useLayerSelection";
 
 interface LayerGroupHeaderProps {
   group: LayerGroup;
   /** Nesting depth of the group, in rem of inline-start indent. */
   depth: number;
+  /** Whether this group header is part of the current group selection. */
+  selected?: boolean;
+  /** Group IDs moved when invoking "Move to group" or "Remove from group" from this header. */
+  moveGroupIds?: string[];
+  /** Whether any of `moveGroupIds` currently sits inside a parent group. */
+  anyMovedGroupHasParent?: boolean;
+  /** Whether every group in `moveGroupIds` already has `targetId` as its parent. */
+  allMovedGroupsHaveParent?: (targetId: string) => boolean;
+  /** Click or keyboard handler for single / Ctrl-Cmd / Shift group selection. */
+  onSelect?: (event: SelectionModifierEvent, groupId: string) => void;
+  /** Called after moving selected groups so the panel can clear batch selection if desired. */
+  onGroupsMoved?: () => void;
   /** Whether a dragged layer is hovering this header. */
   isDropTarget: boolean;
   moveability: { up: boolean; down: boolean } | undefined;
   sortability: { asc: boolean; desc: boolean } | undefined;
-  /** Groups this one can be moved into (not itself or a descendant). */
+  /** Groups the moving group(s) can be moved into (none of them or their descendants). */
   moveTargets: LayerGroup[];
   /** The Add Data sources offered by "Add data to group". */
   addDataGroupSources: typeof ADD_DATA_DIALOG_SOURCES;
@@ -63,6 +76,12 @@ interface LayerGroupHeaderProps {
 export function LayerGroupHeader({
   group,
   depth,
+  selected = false,
+  moveGroupIds,
+  anyMovedGroupHasParent,
+  allMovedGroupsHaveParent,
+  onSelect,
+  onGroupsMoved,
   isDropTarget,
   moveability,
   sortability,
@@ -76,8 +95,14 @@ export function LayerGroupHeader({
   const setLayerGroupOpacity = useAppStore((s) => s.setLayerGroupOpacity);
   const toggleLayerGroupCollapsed = useAppStore((s) => s.toggleLayerGroupCollapsed);
   const moveLayerGroupToGroup = useAppStore((s) => s.moveLayerGroupToGroup);
+  const moveLayerGroupsToGroup = useAppStore((s) => s.moveLayerGroupsToGroup);
   const reorderLayerGroup = useAppStore((s) => s.reorderLayerGroup);
   const sortLayerGroup = useAppStore((s) => s.sortLayerGroup);
+  const movingIds = moveGroupIds && moveGroupIds.length > 0 ? moveGroupIds : [group.id];
+  const isMultiMove = movingIds.length > 1;
+  const canRemoveFromParent = anyMovedGroupHasParent ?? Boolean(group.parentId);
+  const isTargetDisabled = (targetId: string) =>
+    allMovedGroupsHaveParent ? allMovedGroupsHaveParent(targetId) : group.parentId === targetId;
   const {
     editingGroupId,
     editingGroupName,
@@ -94,10 +119,13 @@ export function LayerGroupHeader({
       data-testid="layer-group-header"
       data-group-name={group.name}
       data-group-id={group.id}
+      data-selected={selected ? "true" : undefined}
       // Its level in the layer list's hierarchy; the expanded state is on
-      // the collapse toggle, which is where a listitem may carry it.
+      // the collapse toggle, and the selected state is exposed via
+      // `aria-pressed` on the focusable group title button.
       role="listitem"
       aria-level={depth + 1}
+      onClick={(e) => onSelect?.(e, group.id)}
       onContextMenu={(e) => {
         if (e.defaultPrevented) return;
         if (!shouldSuppressNativeContextMenu(e.target, window.getSelection())) return;
@@ -110,7 +138,9 @@ export function LayerGroupHeader({
       } ${
         isDropTarget
           ? "border-primary bg-primary/10"
-          : "border-border bg-muted/30 hover:border-muted-foreground/40"
+          : selected
+            ? "border-primary bg-primary/10 ring-1 ring-primary/30"
+            : "border-border bg-muted/30 hover:border-muted-foreground/40"
       }`}
       style={{
         marginInlineStart: `${depth}rem`,
@@ -179,16 +209,22 @@ export function LayerGroupHeader({
             }}
           />
         ) : (
-          <span
-            className="min-w-0 flex-1 truncate text-sm font-semibold"
+          <button
+            type="button"
+            aria-pressed={selected}
+            className="min-w-0 flex-1 truncate text-start text-sm font-semibold focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded-sm"
             title={`${group.name}\n${t("layers.doubleClickToRename")}`}
-            onDoubleClick={(e: ReactMouseEvent) => {
+            onClick={(e: ReactMouseEvent<HTMLButtonElement>) => {
+              e.stopPropagation();
+              onSelect?.(e, group.id);
+            }}
+            onDoubleClick={(e: ReactMouseEvent<HTMLButtonElement>) => {
               e.stopPropagation();
               beginGroupRename(group);
             }}
           >
             {group.name}
-          </span>
+          </button>
         )}
         <DropdownMenu open={actionsMenuOpen} onOpenChange={setActionsMenuOpen}>
           <DropdownMenuTrigger asChild>
@@ -219,7 +255,7 @@ export function LayerGroupHeader({
                   <FolderPlus className="h-3.5 w-3.5" />
                   {t("layers.addDataToGroup")}
                 </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent>
+                <DropdownMenuSubContent onClick={(e: ReactMouseEvent) => e.stopPropagation()}>
                   {addDataGroupSources.map((entry) => (
                     <DropdownMenuItem
                       key={entry.id}
@@ -235,14 +271,23 @@ export function LayerGroupHeader({
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger>
                   <Folder className="h-3.5 w-3.5" />
-                  {t("layers.moveToGroup")}
+                  {isMultiMove
+                    ? t("layers.moveSelectedGroupsToGroup", { count: movingIds.length })
+                    : t("layers.moveToGroup")}
                 </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent>
+                <DropdownMenuSubContent onClick={(e: ReactMouseEvent) => e.stopPropagation()}>
                   {moveTargets.map((target) => (
                     <DropdownMenuItem
                       key={target.id}
-                      disabled={group.parentId === target.id}
-                      onSelect={() => moveLayerGroupToGroup(group.id, target.id)}
+                      disabled={isTargetDisabled(target.id)}
+                      onSelect={() => {
+                        if (isMultiMove) {
+                          moveLayerGroupsToGroup(movingIds, target.id);
+                          onGroupsMoved?.();
+                        } else {
+                          moveLayerGroupToGroup(group.id, target.id);
+                        }
+                      }}
                     >
                       {target.name}
                     </DropdownMenuItem>
@@ -250,10 +295,21 @@ export function LayerGroupHeader({
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
             )}
-            {group.parentId && (
-              <DropdownMenuItem onSelect={() => moveLayerGroupToGroup(group.id, null)}>
+            {canRemoveFromParent && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  if (isMultiMove) {
+                    moveLayerGroupsToGroup(movingIds, null);
+                    onGroupsMoved?.();
+                  } else {
+                    moveLayerGroupToGroup(group.id, null);
+                  }
+                }}
+              >
                 <FolderMinus className="me-2 h-3.5 w-3.5" />
-                {t("layers.removeFromGroup")}
+                {isMultiMove
+                  ? t("layers.removeSelectedGroupsFromGroup", { count: movingIds.length })
+                  : t("layers.removeFromGroup")}
               </DropdownMenuItem>
             )}
             {/* Action items below omit preventDefault so Radix dismisses the

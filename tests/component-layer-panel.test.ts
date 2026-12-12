@@ -589,6 +589,192 @@ describe("LayerPanel", () => {
     assert.equal(screen.queryAllByRole("dialog").length, 0);
   });
 
+  it("selects multiple layer groups with Ctrl/Shift click and moves them to a parent in one operation (#3981)", () => {
+    useAppStore.setState({
+      layers: [
+        geojsonLayer({ id: "l-b", name: "B Layer", groupId: "g-b" }),
+        geojsonLayer({ id: "l-a", name: "A Layer", groupId: "g-a" }),
+        geojsonLayer({ id: "l-t", name: "Target Layer", groupId: "g-target" }),
+      ],
+      layerGroups: [
+        { id: "g-target", name: "Target Group", collapsed: false, visible: true, opacity: 1 },
+        { id: "g-a", name: "Group A", collapsed: false, visible: true, opacity: 1 },
+        { id: "g-b", name: "Group B", collapsed: false, visible: true, opacity: 1 },
+      ],
+    });
+    renderLayerPanel();
+
+    const header = (name: string) => {
+      const el = document.querySelector<HTMLElement>(
+        `[data-testid="layer-group-header"][data-group-name="${name}"]`,
+      );
+      assert.ok(el, `expected group header "${name}"`);
+      return el;
+    };
+
+    fireEvent.click(header("Group A"));
+    fireEvent.click(header("Group B"), { ctrlKey: true });
+
+    assert.equal(header("Group A").getAttribute("data-selected"), "true");
+    assert.equal(header("Group B").getAttribute("data-selected"), "true");
+    assert.equal(header("Target Group").getAttribute("data-selected"), null);
+
+    const bar = screen.getByTestId("multi-group-selection-bar");
+    assert.ok(within(bar).getByText("2 groups selected"));
+
+    // Clear selection dismisses the multi-group bar.
+    fireEvent.click(within(bar).getByRole("button", { name: "Clear selection" }));
+    assert.equal(screen.queryByTestId("multi-group-selection-bar"), null);
+
+    // Shift-click selects a contiguous range of group headers.
+    fireEvent.click(header("Group A"));
+    fireEvent.click(header("Group B"), { shiftKey: true });
+    assert.ok(screen.getByTestId("multi-group-selection-bar"));
+
+    // Listitem must not carry invalid `aria-selected`; selection state lives on
+    // the focusable group title button via `aria-pressed` (keyboard accessible).
+    assert.equal(header("Group A").getAttribute("aria-selected"), null);
+    const groupAButton = within(header("Group A")).getByRole("button", { name: "Group A" });
+    assert.equal(groupAButton.getAttribute("aria-pressed"), "true");
+    assert.equal(
+      within(header("Target Group"))
+        .getByRole("button", { name: "Target Group" })
+        .getAttribute("aria-pressed"),
+      "false",
+    );
+
+    // Activate the destination action in the multi-group bar and verify both
+    // groups move under Target Group in order and selection clears.
+    const multiBar = screen.getByTestId("multi-group-selection-bar");
+    const moveTrigger = within(multiBar).getByRole("button", { name: "Move to group" });
+    fireEvent.pointerDown(moveTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(moveTrigger);
+    const targetItem = screen.getByRole("menuitem", { name: "Target Group" });
+    fireEvent.click(targetItem);
+
+    const movedGroups = useAppStore.getState().layerGroups;
+    const byId = new Map(movedGroups.map((g) => [g.id, g]));
+    assert.equal(byId.get("g-a")?.parentId, "g-target");
+    assert.equal(byId.get("g-b")?.parentId, "g-target");
+    assert.deepEqual(
+      movedGroups.map((g) => g.id),
+      ["g-target", "g-a", "g-b"],
+    );
+    assert.equal(screen.queryByTestId("multi-group-selection-bar"), null);
+  });
+
+  it("prunes hidden child groups from selection when their parent collapses (#3981)", () => {
+    useAppStore.setState({
+      layers: [
+        geojsonLayer({ id: "l-c", name: "Child Layer", groupId: "g-child" }),
+        geojsonLayer({ id: "l-b", name: "B Layer", groupId: "g-b" }),
+      ],
+      layerGroups: [
+        { id: "g-parent", name: "Parent", collapsed: false, visible: true, opacity: 1 },
+        {
+          id: "g-child",
+          name: "Child",
+          parentId: "g-parent",
+          collapsed: false,
+          visible: true,
+          opacity: 1,
+        },
+        { id: "g-b", name: "Group B", collapsed: false, visible: true, opacity: 1 },
+      ],
+    });
+    renderLayerPanel();
+
+    const header = (name: string) =>
+      document.querySelector<HTMLElement>(
+        `[data-testid="layer-group-header"][data-group-name="${name}"]`,
+      )!;
+
+    fireEvent.click(within(header("Child")).getByRole("button", { name: "Child" }));
+    fireEvent.click(within(header("Group B")).getByRole("button", { name: "Group B" }), {
+      ctrlKey: true,
+    });
+    assert.ok(screen.getByTestId("multi-group-selection-bar"));
+
+    // Collapsing Parent hides Child and drops it from the selection set.
+    fireEvent.click(within(header("Parent")).getByRole("button", { name: "Collapse group" }));
+    assert.equal(screen.queryByTestId("multi-group-selection-bar"), null);
+
+    // Expanding Parent again does not revive the stale Child selection.
+    fireEvent.click(within(header("Parent")).getByRole("button", { name: "Expand group" }));
+    assert.equal(screen.queryByTestId("multi-group-selection-bar"), null);
+    assert.equal(header("Child").getAttribute("data-selected"), null);
+  });
+
+  it("clears group selection when an external surface explicitly reselects the already-active layer (#3981)", () => {
+    useAppStore.setState({
+      layers: [geojsonLayer({ id: "l-a", name: "Alpha", groupId: "g-a" })],
+      layerGroups: [{ id: "g-a", name: "Group A", collapsed: false, visible: true, opacity: 1 }],
+      selectedLayerId: "l-a",
+    });
+    renderLayerPanel();
+
+    const header = screen.getByTestId("layer-group-header");
+    fireEvent.click(header);
+    assert.equal(header.getAttribute("data-selected"), "true");
+    assert.equal(
+      within(row("Alpha")).getByRole("button", { name: "Alpha" }).getAttribute("aria-pressed"),
+      "false",
+    );
+
+    // Command palette or search calls selectLayer("l-a") while "l-a" is already active.
+    act(() => {
+      useAppStore.getState().selectLayer("l-a");
+    });
+
+    assert.equal(header.getAttribute("data-selected"), null);
+    assert.equal(
+      within(row("Alpha")).getByRole("button", { name: "Alpha" }).getAttribute("aria-pressed"),
+      "true",
+    );
+
+    fireEvent.keyDown(within(row("Alpha")).getByRole("button", { name: "Alpha" }), {
+      key: "Delete",
+    });
+    assert.ok(screen.getByRole("dialog", { name: "Remove layer?" }));
+  });
+
+  it("restores the active layer highlight and Delete target after clearing group selection (#3981)", () => {
+    useAppStore.setState({
+      layers: [
+        geojsonLayer({ id: "l-a", name: "Alpha", groupId: "g-a" }),
+        geojsonLayer({ id: "l-b", name: "Beta", groupId: "g-b" }),
+      ],
+      layerGroups: [
+        { id: "g-a", name: "Group A", collapsed: false, visible: true, opacity: 1 },
+        { id: "g-b", name: "Group B", collapsed: false, visible: true, opacity: 1 },
+      ],
+      selectedLayerId: "l-a",
+    });
+    renderLayerPanel();
+
+    const headers = screen.getAllByTestId("layer-group-header");
+    fireEvent.click(headers[0]);
+    fireEvent.click(headers[1], { ctrlKey: true });
+    assert.equal(
+      within(row("Alpha")).getByRole("button", { name: "Alpha" }).getAttribute("aria-pressed"),
+      "false",
+    );
+
+    const bar = screen.getByTestId("multi-group-selection-bar");
+    fireEvent.click(within(bar).getByRole("button", { name: "Clear selection" }));
+
+    assert.equal(screen.queryByTestId("multi-group-selection-bar"), null);
+    assert.equal(
+      within(row("Alpha")).getByRole("button", { name: "Alpha" }).getAttribute("aria-pressed"),
+      "true",
+    );
+
+    fireEvent.keyDown(within(row("Alpha")).getByRole("button", { name: "Alpha" }), {
+      key: "Delete",
+    });
+    assert.ok(screen.getByRole("dialog", { name: "Remove layer?" }));
+  });
+
   // Issue #3985: right-clicking in the Layers panel must suppress the browser
   // context menu (which carries a page-level "Refresh" that wipes the project)
   // and open the layer/group actions menu instead.

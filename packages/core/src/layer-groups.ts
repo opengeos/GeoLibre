@@ -259,6 +259,239 @@ export function layerPanelGroupHeaders(
 }
 
 /**
+ * Return every visible group header in exact top-to-bottom panel display order
+ * (excluding groups that have a collapsed ancestor). Used for Shift-click
+ * range selection over group headers (GeoLibre#3981).
+ */
+export function visibleLayerGroupOrder(
+  layers: GeoLibreLayer[],
+  groups: LayerGroup[],
+): LayerGroup[] {
+  const groupById = new Map(groups.map((g) => [g.id, g]));
+  const headers = layerPanelGroupHeaders(layers, groups);
+  const visible: LayerGroup[] = [];
+  const hasCollapsedAncestor = (group: LayerGroup): boolean => {
+    let parentId = group.parentId;
+    const visited = new Set([group.id]);
+    while (parentId && !visited.has(parentId)) {
+      visited.add(parentId);
+      const parent = groupById.get(parentId);
+      if (!parent) return false;
+      if (parent.collapsed) return true;
+      parentId = parent.parentId;
+    }
+    return false;
+  };
+  for (let i = layers.length - 1; i >= 0; i--) {
+    const above = headers.aboveLayer.get(layers[i].id);
+    if (!above) continue;
+    for (const header of above) {
+      if (!hasCollapsedAncestor(header)) visible.push(header);
+    }
+  }
+  for (const header of headers.bottom) {
+    if (!hasCollapsedAncestor(header)) visible.push(header);
+  }
+  return visible;
+}
+
+/**
+ * Return true if reparenting any group in `movedIds` under `parentId` would
+ * create a cycle (i.e. `parentId` is itself in `movedIds` or descends from one).
+ */
+export function wouldCreateLayerGroupCycle(
+  movedIds: ReadonlySet<string>,
+  parentId: string | null,
+  groupById: ReadonlyMap<string, LayerGroup>,
+): boolean {
+  if (parentId === null) return false;
+  let ancestorId: string | null = parentId;
+  const visited = new Set<string>();
+  while (ancestorId && !visited.has(ancestorId)) {
+    if (movedIds.has(ancestorId)) return true;
+    visited.add(ancestorId);
+    const ancestor = groupById.get(ancestorId);
+    ancestorId = ancestor ? effectiveParentId(ancestor, groupById) : null;
+  }
+  return false;
+}
+
+/**
+ * Return the top-most group IDs from `ids`: any group whose ancestor is also
+ * present in `ids` is excluded so nested subtrees move intact beneath their
+ * selected ancestor. Preserves deduplicated input order.
+ */
+export function topMostSelectedGroupIds(
+  ids: readonly string[],
+  groups: readonly LayerGroup[],
+): string[] {
+  const groupById = new Map(groups.map((g) => [g.id, g]));
+  const requested = new Set<string>();
+  for (const id of ids) {
+    if (groupById.has(id)) requested.add(id);
+  }
+  const roots: string[] = [];
+  for (const id of requested) {
+    let ancestorId = effectiveParentId(groupById.get(id)!, groupById);
+    const visited = new Set([id]);
+    let hasSelectedAncestor = false;
+    while (ancestorId && !visited.has(ancestorId)) {
+      if (requested.has(ancestorId)) {
+        hasSelectedAncestor = true;
+        break;
+      }
+      visited.add(ancestorId);
+      const ancestor = groupById.get(ancestorId);
+      ancestorId = ancestor ? effectiveParentId(ancestor, groupById) : null;
+    }
+    if (!hasSelectedAncestor) roots.push(id);
+  }
+  return roots;
+}
+
+/**
+ * Move one or more layer groups under `parentId` (or to the top level when
+ * `parentId` is `null`) in one atomic operation.
+ *
+ * - If both an ancestor group and one of its descendants are listed in `ids`,
+ *   only the top-most selected ancestor is reparented so the internal hierarchy
+ *   is preserved rather than flattened.
+ * - Rejects moves that would create a cycle (`parentId` is a moved group or a
+ *   descendant of any moved group).
+ * - Returns `null` when nothing valid would change.
+ */
+export function moveLayerGroupsInPanel(
+  layers: GeoLibreLayer[],
+  groups: LayerGroup[],
+  ids: readonly string[],
+  parentId: string | null,
+): { layers: GeoLibreLayer[]; groups: LayerGroup[] } | null {
+  if (ids.length === 0) return null;
+  const groupById = new Map(groups.map((g) => [g.id, g]));
+  if (parentId !== null && !groupById.has(parentId)) return null;
+
+  const movedRoots = new Set(topMostSelectedGroupIds(ids, groups));
+  if (movedRoots.size === 0) return null;
+
+  // Prevent cycles: walking up from the proposed parent must never hit any moved root.
+  if (wouldCreateLayerGroupCycle(movedRoots, parentId, groupById)) return null;
+
+  const nextParentId = parentId ?? undefined;
+  let anyChanged = false;
+  for (const id of movedRoots) {
+    if (groupById.get(id)?.parentId !== nextParentId) {
+      anyChanged = true;
+      break;
+    }
+  }
+  if (!anyChanged) return null;
+
+  // Map each panel unit to whichever moved root owns its subtree (if any).
+  const units = buildLayerPanelUnits(layers, groups);
+  const owningMovedRoot = (groupId: string | null): string | null => {
+    let current = groupId;
+    const visited = new Set<string>();
+    while (current && !visited.has(current)) {
+      if (movedRoots.has(current)) return current;
+      visited.add(current);
+      const g = groupById.get(current);
+      current = g ? effectiveParentId(g, groupById) : null;
+    }
+    return null;
+  };
+
+  // Preserve the moved roots' relative top-to-bottom panel display order.
+  const firstUnitByRoot = new Map<string, number>();
+  const unitOwner: Array<string | null> = units.map((unit, index) => {
+    const owner = owningMovedRoot(unit.groupId);
+    if (owner && !firstUnitByRoot.has(owner)) firstUnitByRoot.set(owner, index);
+    return owner;
+  });
+  const groupIndexById = new Map(groups.map((g, i) => [g.id, i]));
+  const orderedRoots = [...movedRoots].sort((a, b) => {
+    const posA = firstUnitByRoot.get(a);
+    const posB = firstUnitByRoot.get(b);
+    if (posA !== undefined && posB !== undefined) return posA - posB;
+    if (posA !== undefined) return -1;
+    if (posB !== undefined) return 1;
+    return (groupIndexById.get(a) ?? 0) - (groupIndexById.get(b) ?? 0);
+  });
+
+  const movedUnits: LayerPanelUnit[] = [];
+  for (const rootId of orderedRoots) {
+    for (let i = 0; i < units.length; i++) {
+      if (unitOwner[i] === rootId) movedUnits.push(units[i]);
+    }
+  }
+  const remaining = units.filter((_, index) => unitOwner[index] === null);
+
+  const updatedGroups = groups.map((g) =>
+    movedRoots.has(g.id) ? { ...g, parentId: nextParentId } : g,
+  );
+  const updatedById = new Map(updatedGroups.map((g) => [g.id, g]));
+
+  const preRanges = groupUnitRanges(units, groupById);
+  const preTargetRange = parentId !== null ? preRanges.get(parentId) : undefined;
+  let insertAt = remaining.length;
+  if (parentId !== null) {
+    const remainingRanges = groupUnitRanges(remaining, updatedById);
+    const targetRange = remainingRanges.get(parentId);
+    if (targetRange) {
+      insertAt = targetRange[1] + 1;
+    } else if (preTargetRange) {
+      // Removing moved units can eliminate the destination's remaining range
+      // when its only populated child was among the moved groups. Anchor the
+      // insertion at the destination's pre-removal position among surviving
+      // units so the destination itself does not jump below later siblings.
+      let survivedBefore = 0;
+      for (let i = 0; i < preTargetRange[0]; i++) {
+        if (unitOwner[i] === null) survivedBefore++;
+      }
+      insertAt = survivedBefore;
+    }
+  }
+
+  const reordered = [...remaining];
+  reordered.splice(insertAt, 0, ...movedUnits);
+
+  const nextLayers = reordered.flatMap((unit) => unit.layers).reverse();
+  const ranges = groupUnitRanges(reordered, updatedById);
+  const sortPosition = (id: string): number => {
+    const liveRange = ranges.get(id);
+    if (liveRange) return liveRange[0];
+    // An organizer whose descendant layers all moved away has no post-move unit
+    // range; anchor it strictly before the surviving unit it originally preceded
+    // (`survivedBefore - 0.5`) so it never ties with that live unit and loses
+    // order due to array index.
+    const preRange = preRanges.get(id);
+    if (preRange) {
+      let survivedBefore = 0;
+      for (let i = 0; i < preRange[0]; i++) {
+        if (unitOwner[i] === null) survivedBefore++;
+      }
+      if (survivedBefore < insertAt) return survivedBefore - 0.5;
+      if (survivedBefore === insertAt && preTargetRange && preRange[0] < preTargetRange[0]) {
+        return insertAt - 0.5;
+      }
+      return survivedBefore + movedUnits.length - 0.5;
+    }
+    return groupIndexById.get(id) ?? 0;
+  };
+  const nextGroups = [...updatedGroups].sort((a, b) => {
+    const byPosition = sortPosition(a.id) - sortPosition(b.id);
+    if (byPosition !== 0) return byPosition;
+    const byDepth = layerGroupDepth(a, updatedById) - layerGroupDepth(b, updatedById);
+    if (byDepth !== 0) return byDepth;
+    const preA = preRanges.get(a.id)?.[0];
+    const preB = preRanges.get(b.id)?.[0];
+    if (preA !== undefined && preB !== undefined && preA !== preB) return preA - preB;
+    return (groupIndexById.get(a.id) ?? 0) - (groupIndexById.get(b.id) ?? 0);
+  });
+
+  return { layers: nextLayers, groups: nextGroups };
+}
+
+/**
  * Derive the layer-panel tree from the flat `layers` array and the group
  * definitions.
  *

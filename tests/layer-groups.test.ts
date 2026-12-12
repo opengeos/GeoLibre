@@ -1135,3 +1135,215 @@ describe("layer group serialization", () => {
     );
   });
 });
+
+describe("moveLayerGroupsToGroup (#3981)", () => {
+  it("moves multiple populated and empty groups to a new parent preserving contents and relative order in one undo step", () => {
+    useAppStore.getState().newProject();
+    useAppStore.setState({
+      layers: [
+        layer("b1", { name: "b1", groupId: "b" }),
+        layer("a1", { name: "a1", groupId: "a" }),
+        layer("t1", { name: "t1", groupId: "target" }),
+      ],
+      layerGroups: [
+        group("target", { name: "Target" }),
+        group("a", { name: "Group A" }),
+        group("b", { name: "Group B" }),
+        group("bChild", { name: "Group B Child", parentId: "b" }),
+        group("c", { name: "Group C" }),
+      ],
+    });
+
+    useAppStore.getState().moveLayerGroupsToGroup(["a", "b", "c"], "target");
+
+    const after = useAppStore.getState();
+    const byId = new Map(after.layerGroups.map((g) => [g.id, g]));
+    assert.equal(byId.get("a")?.parentId, "target");
+    assert.equal(byId.get("b")?.parentId, "target");
+    assert.equal(byId.get("bChild")?.parentId, "b");
+    assert.equal(byId.get("c")?.parentId, "target");
+    assert.equal(after.layers.find((l) => l.id === "a1")?.groupId, "a");
+    assert.equal(after.layers.find((l) => l.id === "b1")?.groupId, "b");
+    assert.deepEqual(panelOrder(after.layers, after.layerGroups), [
+      "group:target",
+      "group:a",
+      "group:b",
+      "group:bChild",
+      "group:c",
+    ]);
+    assert.deepEqual(
+      buildLayerPanelUnits(after.layers, after.layerGroups).map((unit) => [
+        unit.groupId,
+        unit.layers.map((l) => l.id),
+      ]),
+      [
+        ["target", ["t1"]],
+        ["a", ["a1"]],
+        ["b", ["b1"]],
+        ["bChild", []],
+        ["c", []],
+      ],
+    );
+
+    // A single undo restores all moved groups at once.
+    undo();
+    const undone = useAppStore.getState();
+    const undoneById = new Map(undone.layerGroups.map((g) => [g.id, g]));
+    assert.equal(undoneById.get("a")?.parentId, undefined);
+    assert.equal(undoneById.get("b")?.parentId, undefined);
+    assert.equal(undoneById.get("c")?.parentId, undefined);
+  });
+
+  it("preserves nested hierarchy when both an ancestor and descendant group are selected", () => {
+    useAppStore.getState().newProject();
+    useAppStore.setState({
+      layers: [layer("c1", { name: "c1", groupId: "child" })],
+      layerGroups: [
+        group("target", { name: "Target" }),
+        group("parent", { name: "Parent" }),
+        group("child", { name: "Child", parentId: "parent" }),
+      ],
+    });
+
+    useAppStore.getState().moveLayerGroupsToGroup(["parent", "child"], "target");
+
+    const byId = new Map(useAppStore.getState().layerGroups.map((g) => [g.id, g]));
+    assert.equal(byId.get("parent")?.parentId, "target");
+    // Child stays nested inside Parent instead of being flattened under Target.
+    assert.equal(byId.get("child")?.parentId, "parent");
+  });
+
+  it("rejects cyclic moves into a selected group or any descendant of a selected group", () => {
+    useAppStore.getState().newProject();
+    useAppStore.setState({
+      layers: [],
+      layerGroups: [
+        group("a", { name: "A" }),
+        group("a1", { name: "A1", parentId: "a" }),
+        group("b", { name: "B" }),
+      ],
+    });
+
+    // Cannot move [a, b] into a or into a1 (a descendant of a).
+    useAppStore.getState().moveLayerGroupsToGroup(["a", "b"], "a");
+    useAppStore.getState().moveLayerGroupsToGroup(["a", "b"], "a1");
+    const byId = new Map(useAppStore.getState().layerGroups.map((g) => [g.id, g]));
+    assert.equal(byId.get("a")?.parentId, undefined);
+    assert.equal(byId.get("b")?.parentId, undefined);
+  });
+
+  it("moves multiple nested groups back to top level in one operation", () => {
+    useAppStore.getState().newProject();
+    useAppStore.setState({
+      layers: [
+        layer("b1", { name: "b1", groupId: "b" }),
+        layer("a1", { name: "a1", groupId: "a" }),
+      ],
+      layerGroups: [
+        group("parent", { name: "Parent" }),
+        group("a", { name: "A", parentId: "parent" }),
+        group("b", { name: "B", parentId: "parent" }),
+      ],
+    });
+
+    useAppStore.getState().moveLayerGroupsToGroup(["a", "b"], null);
+    const byId = new Map(useAppStore.getState().layerGroups.map((g) => [g.id, g]));
+    assert.equal(byId.get("a")?.parentId, undefined);
+    assert.equal(byId.get("b")?.parentId, undefined);
+  });
+
+  it("retains destination position when moving its only populated child alongside a sibling", () => {
+    // Panel order (top to bottom): X (containing Y), Z, W.
+    // Moving [Y, Z] into X removes Y (X's only populated child) from `remaining`,
+    // so X must stay anchored before W rather than jumping below W.
+    useAppStore.getState().newProject();
+    useAppStore.setState({
+      layers: [
+        layer("w1", { name: "w1", groupId: "w" }),
+        layer("z1", { name: "z1", groupId: "z" }),
+        layer("y1", { name: "y1", groupId: "y" }),
+      ],
+      layerGroups: [
+        group("x", { name: "X" }),
+        group("y", { name: "Y", parentId: "x" }),
+        group("z", { name: "Z" }),
+        group("w", { name: "W" }),
+      ],
+    });
+
+    useAppStore.getState().moveLayerGroupsToGroup(["y", "z"], "x");
+
+    const state = useAppStore.getState();
+    const byId = new Map(state.layerGroups.map((g) => [g.id, g]));
+    assert.equal(byId.get("y")?.parentId, "x");
+    assert.equal(byId.get("z")?.parentId, "x");
+    const panelGroups = buildLayerPanelUnits(state.layers, state.layerGroups).map((u) => u.groupId);
+    assert.deepEqual(panelGroups, ["y", "z", "w"]);
+    assert.deepEqual(
+      state.layerGroups.map((g) => g.id),
+      ["x", "y", "z", "w"],
+    );
+  });
+
+  it("preserves emptied source organizer position before destination when surviving positions tie", () => {
+    // Panel order (top to bottom): P (containing C), T (containing Y), W.
+    // Moving [C, Y] into T empties P while T's surviving position also drops to 0.
+    // Unselected P must remain before T rather than moving below T.
+    useAppStore.getState().newProject();
+    useAppStore.setState({
+      layers: [
+        layer("w1", { name: "w1", groupId: "w" }),
+        layer("y1", { name: "y1", groupId: "y" }),
+        layer("c1", { name: "c1", groupId: "c" }),
+      ],
+      layerGroups: [
+        group("p", { name: "P" }),
+        group("c", { name: "C", parentId: "p" }),
+        group("t", { name: "T" }),
+        group("y", { name: "Y", parentId: "t" }),
+        group("w", { name: "W" }),
+      ],
+    });
+
+    useAppStore.getState().moveLayerGroupsToGroup(["c", "y"], "t");
+
+    const state = useAppStore.getState();
+    const byId = new Map(state.layerGroups.map((g) => [g.id, g]));
+    assert.equal(byId.get("c")?.parentId, "t");
+    assert.equal(byId.get("y")?.parentId, "t");
+    assert.deepEqual(
+      state.layerGroups.map((g) => g.id),
+      ["p", "t", "c", "y", "w"],
+    );
+  });
+
+  it("preserves vanished organizer before a surviving destination regardless of initial group array order", () => {
+    // Group array order is [T, P, C, B, W], while panel order is P(C, B), T, W.
+    // Moving [C, B] into T leaves P empty with survivedBefore = 0 and insertAt = 1.
+    // P must remain before T instead of tying with T and losing on array index.
+    useAppStore.getState().newProject();
+    useAppStore.setState({
+      layers: [
+        layer("w1", { name: "w1", groupId: "w" }),
+        layer("t1", { name: "t1", groupId: "t" }),
+        layer("b1", { name: "b1", groupId: "b" }),
+        layer("c1", { name: "c1", groupId: "c" }),
+      ],
+      layerGroups: [
+        group("t", { name: "T" }),
+        group("p", { name: "P" }),
+        group("c", { name: "C", parentId: "p" }),
+        group("b", { name: "B", parentId: "p" }),
+        group("w", { name: "W" }),
+      ],
+    });
+
+    useAppStore.getState().moveLayerGroupsToGroup(["c", "b"], "t");
+
+    const state = useAppStore.getState();
+    assert.deepEqual(
+      state.layerGroups.map((g) => g.id),
+      ["p", "t", "c", "b", "w"],
+    );
+  });
+});
