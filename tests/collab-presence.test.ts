@@ -83,5 +83,17 @@ describe("collab-presence", () => {
         ["l2", "removed", []],
       ],
     );
+
+    // Reordering layers and changing bearing/basemapOpacity are detected cleanly
+    const reordered = {
+      ...base,
+      basemapOpacity: 0.4,
+      mapView: { ...base.mapView, bearing: 45 },
+      layers: [base.layers[1], base.layers[0]],
+    } as unknown as GeoLibreProject;
+    const reorderDiff = computeProjectPeerDiff(base, reordered);
+    assert.equal(reorderDiff.layerOrderChanged, true);
+    assert.equal(reorderDiff.basemapChanged, true);
+    assert.equal(reorderDiff.viewChanged, true);
   });
 });

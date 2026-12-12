@@ -68,16 +68,19 @@ describe("spatial-briefing", () => {
     const draft = extractWorkflowDraftFromAssistantTools(
       [
         { toolName: "buffer", args: { layerId: "roads", distance: 250 } },
+        { toolName: "buffer", args: { layerId: "rivers", distance: 0.15 } },
         { toolName: "clip", args: { inputLayer: "step_1", maskLayer: "parks" } },
       ],
       { name: "Road Proximity" },
     );
 
     assert.equal(draft.model.name, "Road Proximity");
-    assert.equal(draft.model.steps.length, 2);
-    assert.equal(draft.parameters.length, 1);
+    assert.equal(draft.model.steps.length, 3);
+    assert.equal(draft.parameters.length, 2);
     assert.equal(draft.parameters[0].id, "buffer_distance");
-    assert.equal(draft.parameters[0].type, "number");
-    assert.equal(draft.parameters[0].value, 250);
+    assert.equal(draft.parameters[1].id, "buffer_distance_2");
+    assert.equal(draft.parameters[1].type === "number" && draft.parameters[1].step, 0.01);
+    assert.equal(draft.parameterBindings.length, 2);
+    assert.equal(draft.model.steps[0].parameters.distance, "{{buffer_distance}}");
   });
 });

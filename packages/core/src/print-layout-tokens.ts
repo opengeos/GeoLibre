@@ -22,7 +22,10 @@ export interface PrintLayoutTokenContext {
 
 function formatScaleDenominator(denom: number | undefined): string {
   if (typeof denom !== "number" || !Number.isFinite(denom) || denom <= 0) {
-    return "1:1";
+    return "";
+  }
+  if (denom < 1) {
+    return `1:${Number(denom.toPrecision(4))}`;
   }
   return `1:${Math.round(denom).toLocaleString("en-US")}`;
 }

@@ -71,8 +71,29 @@ describe("app-publisher", () => {
     const html = buildStandaloneAppHtml(spec);
     assert.match(html, /<!doctype html>/i);
     assert.match(html, /data-theme="dark"/);
+    assert.match(html, /prefers-color-scheme: dark/);
     assert.doesNotMatch(html, /javascript:alert/);
     assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
     assert.match(html, /\\u003c\/script\\u003e/);
+  });
+
+  it("renders story chapters and preserves parameters in split/story-dashboard layouts", () => {
+    const spec = buildPublishedAppSpec(
+      stubProject({
+        appParameters: [
+          { id: "p1", label: "Buffer", type: "number", value: 100, defaultValue: 100, min: 0, max: 500 },
+        ],
+        widgets: [{ id: "w1", type: "indicator", layerId: "l1", title: "KPI" }],
+        storymap: {
+          title: "Story",
+          chapters: [{ id: "c1", title: "Chapter One", description: "Intro narrative" }],
+        } as unknown as GeoLibreProject["storymap"],
+      }),
+    );
+    assert.equal(spec.layout, "story-dashboard");
+    const html = buildStandaloneAppHtml(spec);
+    assert.match(html, /Chapter One/);
+    assert.match(html, /Intro narrative/);
+    assert.match(html, /Buffer/);
   });
 });

@@ -32,8 +32,14 @@ export interface SpectralChangeStats {
 
 const NODATA_TOL = 1e-4;
 
-function isMasked(v: number, hasNodata: boolean, nodata: number): boolean {
-  return !Number.isFinite(v) || (hasNodata && Math.abs(v - nodata) < NODATA_TOL);
+function isMasked(v: number, hasNodata: boolean, nodata: number, isFloat32: boolean): boolean {
+  if (!Number.isFinite(v)) return true;
+  if (!hasNodata) return false;
+  if (isFloat32) {
+    return Math.fround(v) === Math.fround(nodata);
+  }
+  const tol = Math.max(NODATA_TOL, Math.abs(nodata) * 1e-6);
+  return Math.abs(v - nodata) <= tol;
 }
 
 /**
@@ -64,10 +70,15 @@ export function computeSpectralChangeStats(
   let minDelta = Infinity;
   let maxDelta = -Infinity;
 
+  const isFloat32Before = before instanceof Float32Array;
+  const isFloat32After = after instanceof Float32Array;
   for (let i = 0; i < n; i++) {
     const b = before[i];
     const a = after[i];
-    if (isMasked(b, hasNodata, nodata) || isMasked(a, hasNodata, nodata)) {
+    if (
+      isMasked(b, hasNodata, nodata, isFloat32Before) ||
+      isMasked(a, hasNodata, nodata, isFloat32After)
+    ) {
       delta[i] = NaN;
       mask[i] = 0;
       continue;

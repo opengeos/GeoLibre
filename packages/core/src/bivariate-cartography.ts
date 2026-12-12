@@ -176,18 +176,21 @@ export function classifyBivariateFeatures(
     return { index, row, col, color: matrix[row][col], valid: true };
   });
 
-  // Build MapLibre GL `case` expression guarding missing/non-numeric properties
-  const xExpr = ["to-number", ["get", spec.xField]];
-  const yExpr = ["to-number", ["get", spec.yField]];
-  const hasBothExpr = ["all", ["has", spec.xField], ["has", spec.yField]];
+  // Build MapLibre GL `case` expression requiring genuine numeric values
+  // (matching JS classifier: null, "", and booleans fall through to missingColor).
+  const rawX = ["get", spec.xField];
+  const rawY = ["get", spec.yField];
+  const xIsNum = ["==", ["typeof", rawX], "number"];
+  const yIsNum = ["==", ["typeof", rawY], "number"];
+  const hasBothExpr = ["all", ["has", spec.xField], ["has", spec.yField], xIsNum, yIsNum];
   const cases: unknown[] = ["case"];
   for (let r = 0; r < gridSize; r++) {
     for (let c = 0; c < gridSize; c++) {
       const conds: unknown[] = [hasBothExpr];
-      if (c > 0) conds.push([">", xExpr, xBreaks[c - 1]]);
-      if (c < gridSize - 1) conds.push(["<=", xExpr, xBreaks[c]]);
-      if (r > 0) conds.push([">", yExpr, yBreaks[r - 1]]);
-      if (r < gridSize - 1) conds.push(["<=", yExpr, yBreaks[r]]);
+      if (c > 0) conds.push([">", rawX, xBreaks[c - 1]]);
+      if (c < gridSize - 1) conds.push(["<=", rawX, xBreaks[c]]);
+      if (r > 0) conds.push([">", rawY, yBreaks[r - 1]]);
+      if (r < gridSize - 1) conds.push(["<=", rawY, yBreaks[r]]);
       cases.push(["all", ...conds], matrix[r][c]);
     }
   }
@@ -273,13 +276,19 @@ export function computeValueByAlpha(
   const maxOp = Math.max(minOp, Math.min(1, options?.maxOpacity ?? 0.95));
   const missingOp = Math.max(0, Math.min(1, options?.missingOpacity ?? 0.08));
 
-  const weights: number[] = [];
+  let minW = Infinity;
+  let maxW = -Infinity;
   for (const f of features) {
     const w = toStrictFinite(f.properties?.[alphaField]);
-    if (w !== null) weights.push(w);
+    if (w !== null) {
+      if (w < minW) minW = w;
+      if (w > maxW) maxW = w;
+    }
   }
-  const minW = weights.length > 0 ? Math.min(...weights) : 0;
-  const maxW = weights.length > 0 ? Math.max(...weights) : 1;
+  if (!Number.isFinite(minW) || !Number.isFinite(maxW)) {
+    minW = 0;
+    maxW = 1;
+  }
   const span = maxW - minW;
 
   return features.map((f, index) => {
@@ -431,9 +440,18 @@ export function buildOdFlowArcs(
   const minW = options?.minWidth ?? 1;
   const maxW = Math.max(minW, options?.maxWidth ?? 8);
 
-  const validWeights = flows.map((f) => f.weight).filter((w) => Number.isFinite(w));
-  const minWeight = validWeights.length > 0 ? Math.min(...validWeights) : 0;
-  const maxWeight = validWeights.length > 0 ? Math.max(...validWeights) : 1;
+  let minWeight = Infinity;
+  let maxWeight = -Infinity;
+  for (const flow of flows) {
+    if (Number.isFinite(flow.weight)) {
+      if (flow.weight < minWeight) minWeight = flow.weight;
+      if (flow.weight > maxWeight) maxWeight = flow.weight;
+    }
+  }
+  if (!Number.isFinite(minWeight) || !Number.isFinite(maxWeight)) {
+    minWeight = 0;
+    maxWeight = 1;
+  }
   const weightSpan = maxWeight - minWeight;
 
   const features: Feature<LineString>[] = [];
@@ -453,16 +471,24 @@ export function buildOdFlowArcs(
     const dy = y1 - y0;
     const midX = (x0 + x1) / 2;
     const midY = (y0 + y1) / 2;
-    // Perpendicular offset for smooth curved arc
+    // Perpendicular offset for smooth curved arc; preserve exact supplied endpoints.
     const ctrlX = midX - dy * curvature;
-    const ctrlY = Math.max(-85, Math.min(85, midY + dx * curvature));
+    const ctrlY = Math.max(-90, Math.min(90, midY + dx * curvature));
 
     const coords: Position[] = [];
     for (let s = 0; s <= segments; s++) {
+      if (s === 0) {
+        coords.push([x0, y0]);
+        continue;
+      }
+      if (s === segments) {
+        coords.push([x1, y1]);
+        continue;
+      }
       const t = s / segments;
       const omt = 1 - t;
       const lng = omt * omt * x0 + 2 * omt * t * ctrlX + t * t * x1;
-      const lat = Math.max(-85, Math.min(85, omt * omt * y0 + 2 * omt * t * ctrlY + t * t * y1));
+      const lat = Math.max(-90, Math.min(90, omt * omt * y0 + 2 * omt * t * ctrlY + t * t * y1));
       coords.push([lng, lat]);
     }
 

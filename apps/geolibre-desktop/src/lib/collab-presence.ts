@@ -102,6 +102,7 @@ export interface PeerLayerDiffEntry {
 /** Structured project diff between a local baseline and an incoming peer snapshot. */
 export interface ProjectPeerDiff {
   readonly layers: readonly PeerLayerDiffEntry[];
+  readonly layerOrderChanged: boolean;
   readonly basemapChanged: boolean;
   readonly viewChanged: boolean;
   readonly hasChanges: boolean;
@@ -113,10 +114,23 @@ const LAYER_COMPARE_KEYS = [
   "opacity",
   "style",
   "rasterStyle",
-  "filter",
+  "filterExpression",
   "blendMode",
   "order",
 ] as const;
+
+/** Key-order-independent deterministic JSON serialization for diff comparison. */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => canonicalJson(v)).join(",")}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(",")}}`;
+}
 
 /**
  * Compute a concise human-readable diff between two {@link GeoLibreProject}
@@ -145,11 +159,11 @@ export function computeProjectPeerDiff(
     for (const key of LAYER_COMPARE_KEYS) {
       const a = (prevLayer as unknown as Record<string, unknown>)[key];
       const b = (nextLayer as unknown as Record<string, unknown>)[key];
-      if (JSON.stringify(a) !== JSON.stringify(b)) {
+      if (canonicalJson(a) !== canonicalJson(b)) {
         changedFields.push(key);
       }
     }
-    if ((prevLayer.geojson?.features.length ?? 0) !== (nextLayer.geojson?.features.length ?? 0)) {
+    if (canonicalJson(prevLayer.geojson) !== canonicalJson(nextLayer.geojson)) {
       changedFields.push("features");
     }
     if (changedFields.length > 0) {
@@ -173,18 +187,30 @@ export function computeProjectPeerDiff(
     }
   }
 
+  // Detect layer stacking reorder even when individual layer properties did not change
+  const baseSharedIds = base.layers.filter((l) => nextById.has(l.id)).map((l) => l.id);
+  const nextSharedIds = incoming.layers.filter((l) => baseById.has(l.id)).map((l) => l.id);
+  const layerOrderChanged =
+    baseSharedIds.length === nextSharedIds.length &&
+    baseSharedIds.some((id, idx) => nextSharedIds[idx] !== id);
+
   const basemapChanged =
     base.basemapStyleUrl !== incoming.basemapStyleUrl ||
-    base.basemapVisible !== incoming.basemapVisible;
+    base.basemapVisible !== incoming.basemapVisible ||
+    (base.basemapOpacity ?? 1) !== (incoming.basemapOpacity ?? 1);
+
   const viewChanged =
     Math.abs((base.mapView.center[0] ?? 0) - (incoming.mapView.center[0] ?? 0)) > 1e-4 ||
     Math.abs((base.mapView.center[1] ?? 0) - (incoming.mapView.center[1] ?? 0)) > 1e-4 ||
-    Math.abs((base.mapView.zoom ?? 0) - (incoming.mapView.zoom ?? 0)) > 1e-2;
+    Math.abs((base.mapView.zoom ?? 0) - (incoming.mapView.zoom ?? 0)) > 1e-2 ||
+    Math.abs((base.mapView.bearing ?? 0) - (incoming.mapView.bearing ?? 0)) > 1e-2 ||
+    Math.abs((base.mapView.pitch ?? 0) - (incoming.mapView.pitch ?? 0)) > 1e-2;
 
   return {
     layers: diffs,
+    layerOrderChanged,
     basemapChanged,
     viewChanged,
-    hasChanges: diffs.length > 0 || basemapChanged || viewChanged,
+    hasChanges: diffs.length > 0 || layerOrderChanged || basemapChanged || viewChanged,
   };
 }

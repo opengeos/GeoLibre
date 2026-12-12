@@ -68,9 +68,10 @@ export function cosineSimilarity(a: EmbeddingVector, b: EmbeddingVector): number
     normA += va * va;
     normB += vb * vb;
   }
-  const denom = Math.sqrt(normA) * Math.sqrt(normB);
-  if (denom <= 1e-12) return 0;
-  return Math.max(-1, Math.min(1, dot / denom));
+  const magA = Math.sqrt(normA);
+  const magB = Math.sqrt(normB);
+  if (magA <= 1e-12 || magB <= 1e-12) return 0;
+  return Math.max(-1, Math.min(1, dot / (magA * magB)));
 }
 
 /**
@@ -142,17 +143,18 @@ export function trainFewShotBinaryClassifier(
     samples.push({ x: normalizeEmbedding(v), y: 0 });
   }
 
-  // Zero-negative case: pure normalized positive prototype
+  // Zero-negative case: calibrated positive prototype (cos=1 -> ~0.95, cos=0 -> ~0.05)
   if (negatives.length === 0) {
     const weights = new Float32Array(dim);
     for (const s of samples) {
       for (let d = 0; d < dim; d++) weights[d] += s.x[d];
     }
     const unit = normalizeEmbedding(weights);
+    for (let d = 0; d < dim; d++) unit[d] *= 6;
     return {
       dimensions: dim,
       weights: unit,
-      bias: -0.5,
+      bias: -3,
       positiveCount: positives.length,
       negativeCount: 0,
     };
@@ -260,7 +262,7 @@ export function predictMultiClassPrototype(
   const sumExp = exps.reduce((a, b) => a + b, 0);
 
   let bestIdx = 0;
-  const scores: Record<string, number> = {};
+  const scores = Object.create(null) as Record<string, number>;
   for (let i = 0; i < model.classes.length; i++) {
     const prob = sumExp > 0 ? exps[i] / sumExp : 1 / model.classes.length;
     scores[model.classes[i].label] = prob;

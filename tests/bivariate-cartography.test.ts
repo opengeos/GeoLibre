@@ -33,11 +33,22 @@ describe("bivariate-cartography", () => {
     assert.equal(res.features[2].col, 2);
     assert.equal(res.features[3].valid, false);
     assert.equal(res.colorExpression[0], "case");
+    // MapLibre case expression must guard numeric typeof so null/"" fall through to missingColor
+    assert.match(JSON.stringify(res.colorExpression), /"typeof"/);
 
     const svg = renderBivariateLegendSvg(res.matrix, { xLabel: "Income <$>", yLabel: "Edu &%" });
     assert.match(svg, /<svg/);
     assert.match(svg, /Income &lt;\$&gt;/);
     assert.match(svg, /Edu &amp;%/);
+  });
+
+  it("preserves exact high-latitude OD endpoints", () => {
+    const arcs = buildOdFlowArcs([{ origin: [0, 89], destination: [10, 89], weight: 10 }], {
+      segments: 8,
+    });
+    const coords = arcs.features[0].geometry.coordinates;
+    assert.deepEqual(coords[0], [0, 89]);
+    assert.deepEqual(coords[coords.length - 1], [10, 89]);
   });
 
   it("computes value-by-alpha opacities while rejecting null/empty alpha weights", () => {

@@ -12,6 +12,7 @@ import {
 describe("embedding-analytics", () => {
   it("ranks candidates by cosine similarity and excludes self/below-threshold matches", () => {
     assert.ok(Math.abs(cosineSimilarity([1, 0, 0], [1, 0, 0]) - 1) < 1e-6);
+    assert.ok(Math.abs(cosineSimilarity([1e-7], [1e-7]) - 1) < 1e-6);
     assert.ok(Math.abs(cosineSimilarity([1, 0], [0, 1])) < 1e-6);
     assert.throws(() => cosineSimilarity([1, 0], [1, 0, 0]), /dimension mismatch/i);
 

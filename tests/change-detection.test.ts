@@ -8,13 +8,13 @@ import {
 
 describe("change-detection", () => {
   it("computes spectral delta stats, ignores NoData, and vectorizes connected change clusters", () => {
-    // 4x2 grid: 2x2 gain block on the left, 1 isolated noise pixel, 1 NoData pixel
-    const before = new Float32Array([0.1, 0.1, 0.5, 0.5, 0.1, 0.1, 0.5, -9999]);
+    // 4x2 grid: 2x2 gain block on the left, 1 isolated noise pixel, 1 Float32 NoData (-9999.9) pixel
+    const before = new Float32Array([0.1, 0.1, 0.5, 0.5, 0.1, 0.1, 0.5, -9999.9]);
     const after = new Float32Array([0.6, 0.6, 0.5, 0.1, 0.6, 0.6, 0.5, 0.8]);
 
     const stats = computeSpectralChangeStats(before, after, {
       threshold: 0.2,
-      nodata: -9999,
+      nodata: -9999.9,
       cellAreaSqm: 100,
     });
 
