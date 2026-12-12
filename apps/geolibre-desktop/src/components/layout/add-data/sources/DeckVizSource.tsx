@@ -109,12 +109,10 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
   // The deck.gl overlay only aligns in a Mercator viewport, so switch away from
   // globe when the Deck.gl Layer dialog opens. `getMap` is MapLibre-only; the
   // Mapbox engine exposes its map through `getMapboxMap` instead. When a custom
-  // MapLibre CRS (e.g. EPSG:2056) is active, preserve it and explain why Deck.gl
-  // layers require switching back to default Mercator; reactively clear the error
-  // and re-enable submit if the user switches back while the dialog stays open.
+  // MapLibre CRS (e.g. EPSG:2056) is active, preserve it and disable Add until
+  // the user returns to default Mercator.
   useEffect(() => {
-    const customCrsMessage = t("addData.deckViz.customCrsUnsupported");
-    let pendingStyleLoadMap: ReturnType<
+    let styleLoadMap: ReturnType<
       NonNullable<typeof source.shell.mapControllerRef.current>["getMap"]
     > = null;
 
@@ -122,11 +120,7 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
       const engine = source.shell.mapControllerRef.current;
       const mapLibreMap = engine?.getMap();
       setCustomMapCrsActive(isCustom);
-      if (isCustom) {
-        source.setError(customCrsMessage);
-        return;
-      }
-      source.setError(null);
+      if (isCustom) return;
       ensureMercatorProjection(
         mapLibreMap ??
           // eslint-disable-next-line local/no-renderer-kind-checks -- reaches the Mapbox engine's own map handle
@@ -141,34 +135,41 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
       );
     };
 
-    const clearPendingStyleLoad = () => {
-      pendingStyleLoadMap?.off("style.load", syncFromLiveProjection);
-      pendingStyleLoadMap = null;
+    const bindStyleLoadListener = () => {
+      const mapLibreMap = source.shell.mapControllerRef.current?.getMap() ?? null;
+      if (styleLoadMap === mapLibreMap) return;
+      styleLoadMap?.off("style.load", syncFromLiveProjection);
+      styleLoadMap = mapLibreMap;
+      styleLoadMap?.on("style.load", syncFromLiveProjection);
     };
 
     const handleMapCrsChange = () => {
-      clearPendingStyleLoad();
+      bindStyleLoadListener();
       const mapLibreMap = source.shell.mapControllerRef.current?.getMap();
       // `MAP_CRS_CHANGE_EVENT` fires before the replacement style finishes
-      // loading, so read the committed CRS immediately and re-sync once the
-      // replacement style is ready.
+      // loading, so read the committed CRS immediately; the `style.load`
+      // listener re-syncs once the replacement style is ready.
       applyCrsState(Boolean(getActiveMapCrsInfo(mapLibreMap)));
-      if (mapLibreMap) {
-        pendingStyleLoadMap = mapLibreMap;
-        mapLibreMap.once("style.load", syncFromLiveProjection);
-      }
     };
 
+    // Subscribe to `style.load` on mount as well so opening the dialog while a
+    // previous CRS-to-default style swap is still loading re-enables Add once
+    // Mercator finishes loading.
+    bindStyleLoadListener();
     syncFromLiveProjection();
-    if (typeof window === "undefined") return;
-    window.addEventListener(MAP_CRS_CHANGE_EVENT, handleMapCrsChange);
+    if (typeof window !== "undefined") {
+      window.addEventListener(MAP_CRS_CHANGE_EVENT, handleMapCrsChange);
+    }
     return () => {
-      window.removeEventListener(MAP_CRS_CHANGE_EVENT, handleMapCrsChange);
-      clearPendingStyleLoad();
+      if (typeof window !== "undefined") {
+        window.removeEventListener(MAP_CRS_CHANGE_EVENT, handleMapCrsChange);
+      }
+      styleLoadMap?.off("style.load", syncFromLiveProjection);
+      styleLoadMap = null;
     };
-    // `mapControllerRef` and `source.setError` are stable; only re-bind if locale changes.
+    // `mapControllerRef` is a stable ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [t]);
+  }, []);
 
   const deckVizDef = getDeckVizLayerDef(deckVizKind);
   const isScenegraphKind = deckVizKind === "scenegraph";
@@ -505,7 +506,8 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
   };
 
   const handleSubmit = source.runSubmit(() => {
-    if (isCustomMapLibreProjection(source.shell.mapControllerRef.current?.getMap())) {
+    const mapLibreMap = source.shell.mapControllerRef.current?.getMap();
+    if (Boolean(getActiveMapCrsInfo(mapLibreMap)) || isCustomMapLibreProjection(mapLibreMap)) {
       throw new Error(t("addData.deckViz.customCrsUnsupported"));
     }
     const isScenegraph = deckVizKind === "scenegraph";
@@ -573,7 +575,7 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
       beforeLayerId={source.beforeLayerId}
       onBeforeLayerIdChange={source.setBeforeLayerId}
       onSubmit={handleSubmit}
-      error={source.error}
+      error={customMapCrsActive ? t("addData.deckViz.customCrsUnsupported") : source.error}
       submitDisabled={submitDisabled}
     >
       <div className="space-y-3">
