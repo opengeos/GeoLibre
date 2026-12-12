@@ -94,9 +94,11 @@ def _inspect_geometry(geom: Any, stats: dict[str, Any]) -> None:
         return
     if gtype == "GeometryCollection":
         children = geom.get("geometries")
-        if isinstance(children, list):
-            for child in children:
-                _inspect_geometry(child, stats)
+        if not isinstance(children, list):
+            stats["invalid_geoms"] += 1
+            return
+        for child in children:
+            _inspect_geometry(child, stats)
         return
     coords = geom.get("coordinates")
     if not isinstance(coords, list) or len(coords) == 0:

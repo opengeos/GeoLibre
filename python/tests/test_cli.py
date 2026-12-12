@@ -226,6 +226,48 @@ class TestCliValidate:
         assert any(w.code == "null_geometry" for w in report.warnings)
         assert main(["validate", str(broken_path)]) == 1
 
+    @pytest.mark.parametrize(
+        "geometry",
+        [
+            {"type": "GeometryCollection"},
+            {"type": "GeometryCollection", "geometries": 5},
+        ],
+        ids=["missing-geometries", "scalar-geometries"],
+    )
+    def test_validate_rejects_geometry_collection_without_geometries_array(
+        self, tmp_path: Path, geometry: dict
+    ) -> None:
+        data = _sample_project()
+        data["layers"] = [data["layers"][0]]
+        data["layers"][0]["geojson"]["features"] = [
+            {"type": "Feature", "geometry": geometry, "properties": {}}
+        ]
+        proj = tmp_path / "invalid-geometry-collection.geolibre.json"
+        proj.write_text(json.dumps(data), encoding="utf-8")
+
+        report = validate_project(proj)
+
+        assert report.passed is False
+        assert any(issue.code == "invalid_geometry" for issue in report.errors)
+
+    def test_validate_accepts_empty_geometry_collection(self, tmp_path: Path) -> None:
+        data = _sample_project()
+        data["layers"] = [data["layers"][0]]
+        data["layers"][0]["geojson"]["features"] = [
+            {
+                "type": "Feature",
+                "geometry": {"type": "GeometryCollection", "geometries": []},
+                "properties": {},
+            }
+        ]
+        proj = tmp_path / "empty-geometry-collection.geolibre.json"
+        proj.write_text(json.dumps(data), encoding="utf-8")
+
+        report = validate_project(proj)
+
+        assert report.passed is True
+        assert report.errors == []
+
 
 class TestCliRun:
     def test_run_project_pipeline_and_param_overrides(
