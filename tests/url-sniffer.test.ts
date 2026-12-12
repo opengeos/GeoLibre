@@ -147,6 +147,15 @@ describe("url-sniffer", () => {
         `${base}/FeatureServer/Roads/FeatureServer/0/query?where=1%3D1`,
         `${base}/FeatureServer/Roads/FeatureServer/0`,
       ],
+      // So are a `user:password@` part and a port.
+      [
+        "https://user:p%40ss@gis.example.gov/server/rest/services/Roads/FeatureServer/0/query?f=json",
+        "https://user:p%40ss@gis.example.gov/server/rest/services/Roads/FeatureServer/0",
+      ],
+      [
+        "https://gis.example.gov:6443/arcgis/rest/services/Parcels/MapServer?f=pjson",
+        "https://gis.example.gov:6443/arcgis/rest/services/Parcels/MapServer",
+      ],
     ]) {
       assert.equal(sniffDataUrl(url)?.normalizedUrl, root, url);
     }

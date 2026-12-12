@@ -110,9 +110,11 @@ const ARCGIS_SERVICE_TYPE = /^(MapServer|FeatureServer|ImageServer|VectorTileSer
  * the ArcGIS form loads. A pasted URL can point past the root at an operation
  * (`…/FeatureServer/0/query?where=…`, `…/MapServer/export?bbox=…`,
  * `…/ImageServer/exportImage`) or carry a query (`?f=pjson`, `?token=…`), and
- * both are dropped. The form's loader drops a map or image service URL's query
- * itself, and rejects a feature layer URL that has one. A token goes in the
- * form's own field, which keeps it out of the saved project.
+ * both are dropped. A `user:password@` part is kept. The form never reads a
+ * pasted query: its loader drops a map or image service URL's query, token
+ * included, and rejects a feature layer or vector tile URL that has one. The
+ * form takes a token in its Authentication field instead, so the hub doesn't
+ * carry one over, and the match says so (`noticeKey`).
  *
  * @param parsed - The pasted URL.
  * @returns The root URL, or null when the URL is already a bare root, so it
@@ -128,7 +130,12 @@ function arcgisServiceRootUrl(parsed: URL): string | null {
   const root = /^\d+$/.test(segments[service + 1] ?? "") ? service + 1 : service;
   const pastRoot = segments.slice(root + 1).some(Boolean);
   if (!pastRoot && !/[?#]/.test(parsed.href)) return null;
-  return `${parsed.origin}${segments.slice(0, root + 1).join("/")}`;
+  // A copy, not `origin` plus the path, so a `user:password@` part survives.
+  const rootUrl = new URL(parsed.href);
+  rootUrl.pathname = segments.slice(0, root + 1).join("/");
+  rootUrl.search = "";
+  rootUrl.hash = "";
+  return rootUrl.href;
 }
 
 function getParamCaseInsensitive(params: URLSearchParams, name: string): string {
