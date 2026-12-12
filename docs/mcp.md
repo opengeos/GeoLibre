@@ -616,7 +616,8 @@ register, and `python/tests/test_mcp_server.py` checks that every registered
 tool sends all four hints, that the two lists above match the server, and that
 `open_world` hints match statically discovered paths to the declared network
 primitives and relay commands (those declarations and exemptions are maintained
-by hand, and a separate check guards against new direct network imports).
+by hand, and a separate denylist test flags direct imports of common network
+client libraries outside the declared transport modules).
 
 ## Notes and limits
 

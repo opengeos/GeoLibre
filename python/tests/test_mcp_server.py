@@ -311,7 +311,8 @@ def test_tool_names_agree_with_their_hints(server):
         ("create_project", False, True, False, False),
         # clear=True wipes a plugin's saved state, such as point cloud labels.
         ("set_plugin_state", False, True, False, False),
-        # Whitebox catalog fallback and remote raster inputs reach the network.
+        # Whitebox catalog fallback, DuckDB extensions, and remote raster inputs reach the network.
+        ("live_run_algorithm", False, False, False, True),
         ("live_list_whitebox_tools", True, False, True, True),
         ("live_run_whitebox_tool", False, False, False, True),
         ("live_run_model_builder", False, False, False, True),
@@ -370,11 +371,13 @@ NETWORK_TRANSPORT_FILES = {
 }
 NETWORK_TRANSPORT_TOP_LEVELS = {
     "aiohttp",
+    "ftplib",
     "httpcore",
     "httpx",
     "requests",
     "socket",
     "urllib3",
+    "websockets",
 }
 
 # Tools with a path to the network that no call can take.
@@ -497,7 +500,9 @@ def test_network_imports_stay_in_declared_transport_modules():
                 for alias in node.names:
                     top = alias.name.split(".")[0]
                     if top in NETWORK_TRANSPORT_TOP_LEVELS or alias.name in {
+                        "urllib",
                         "urllib.request",
+                        "http",
                         "http.client",
                     }:
                         unexpected.append(f"{rel}: import {alias.name}")
@@ -508,6 +513,7 @@ def test_network_imports_stay_in_declared_transport_modules():
                     top in NETWORK_TRANSPORT_TOP_LEVELS
                     or node.module == "urllib.request"
                     or (node.module == "urllib" and "request" in names)
+                    or (node.module == "http" and "client" in names)
                     or (node.module == "http.client" and names - {"HTTPException"})
                 ):
                     unexpected.append(
