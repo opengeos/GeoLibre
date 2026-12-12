@@ -250,6 +250,11 @@ export function ViewportStretchControls({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const abortRef = useRef<AbortController | null>(null);
+  // The parent rebuilds its onChange on every render and applying a range
+  // updates the layer, which re-renders the parent. Reading the callback from a
+  // ref keeps `apply` stable, so the auto-update effect isn't torn down and
+  // re-fired by its own write (a loop that would keep reading the raster
+  // without the camera ever moving).
   const onChangeRef = useRef(onChange);
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -278,6 +283,9 @@ export function ViewportStretchControls({
       try {
         const values = await readViewportValues(layerId, band, bounds, controller.signal);
         if (controller.signal.aborted) return;
+        // Drop stale reads when the camera has moved while the async raster
+        // sample was in flight, so an outdated extent never overwrites the
+        // current view's stretch.
         if (!sameExtent(mapControllerRef?.current?.getViewBounds?.(), bounds)) {
           if (!silent) setMessage(t("rasterSymbology.viewportStretchMoved"));
           return;
@@ -298,6 +306,8 @@ export function ViewportStretchControls({
           setMessage(error instanceof Error ? error.message : String(error));
         }
       } finally {
+        // Only the latest in-flight request owns the abort slot and busy state;
+        // a superseded request finishing late must not clear its successor.
         if (abortRef.current === controller) {
           abortRef.current = null;
           setBusy(false);

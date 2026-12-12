@@ -20,6 +20,8 @@ export function CodeApprovalOverlay({
   const { t } = useTranslation();
   const [alwaysAllow, setAlwaysAllow] = useState(false);
   const language = tool === "run_python" ? "Python" : "JavaScript";
+  // Move focus to the safe default (Decline) when the prompt opens so keyboard
+  // users land inside the dialog, and let Escape dismiss it as a decline.
   const dialogRef = useRef<HTMLDivElement>(null);
   const declineRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -39,6 +41,8 @@ export function CodeApprovalOverlay({
             onDecide(false, false);
             return;
           }
+          // Trap Tab within this security-critical dialog so a keyboard user
+          // cannot move focus to background controls while the prompt is open.
           if (event.key === "Tab") {
             const focusables = dialogRef.current?.querySelectorAll<HTMLElement>(
               'button, input, [href], [tabindex]:not([tabindex="-1"])',

@@ -8,7 +8,6 @@ import {
 } from "@geolibre/plugins/raster-symbology";
 import {
   type RasterBandStats,
-  type RasterClassificationMethod,
   type RasterSymbology,
   type PaletteLegendEntry,
 } from "@geolibre/plugins";
@@ -18,10 +17,8 @@ import { getRasterBandStats } from "@geolibre/plugins/raster-symbology-texture";
 import type { MapEngine } from "@geolibre/map";
 import {
   Button,
-  ColorField,
   type ColorRampOption,
   ColorRampSelect,
-  Input,
   Label,
   Select,
   Separator,
@@ -29,16 +26,14 @@ import {
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { useColormapRamps } from "../../hooks/useColormapRamps";
-import { formatLegendNumber, setLegendCustomEntry } from "../../lib/auto-legend";
+import { setLegendCustomEntry } from "../../lib/auto-legend";
 import { savedRasterAttributeTable } from "../../lib/raster-attribute-table";
 import {
   COLORMAP_OPTIONS,
-  CUSTOM_NORMALIZED_DIFFERENCE,
   guessBandForRole,
   indexById,
   NORMALIZED_DIFFERENCE_INDICES,
 } from "../../lib/raster-picker-mirror";
-import type { ViewportStretchMethod } from "../../lib/viewport-stretch";
 import { effectiveChannelRange, setChannelRange } from "../../lib/raster-histogram";
 import { RasterHistogram, useRasterHistogramStats } from "./RasterHistogram";
 import {

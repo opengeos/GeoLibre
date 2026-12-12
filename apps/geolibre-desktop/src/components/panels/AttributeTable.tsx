@@ -17,7 +17,6 @@ import { useTranslation } from "react-i18next";
 import {
   editorTrackingFieldNames,
   ensureEditorTrackingFields,
-  getGeoArrowFeature,
   getGeoArrowFeatureProperties,
   hasLayerVectorData,
   isDuckDBQueryLayer,
@@ -26,7 +25,6 @@ import {
   resolveLayerCapabilities,
   type AttributeTableDrafts as AttributeDrafts,
   type AttributeTableDraftTarget,
-  type GeoArrowBatch,
   type GeoLibreLayer,
   useLayer,
 } from "@geolibre/core";

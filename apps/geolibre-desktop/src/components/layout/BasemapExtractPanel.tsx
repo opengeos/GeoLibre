@@ -66,7 +66,6 @@ import {
   saveNativeOfflinePackage,
   setSavedOfflineBasemapFlavor,
   verifyNativeOfflinePackage,
-  type NativeOfflinePackage,
 } from "../../lib/native-offline-packages";
 import { nativeLocalPmtilesProtocolUrl, nativeMbtilesProtocolUrl } from "../../lib/local-media-url";
 import { inspectNativeMbtilesSource } from "../../lib/native-mbtiles-extraction";
