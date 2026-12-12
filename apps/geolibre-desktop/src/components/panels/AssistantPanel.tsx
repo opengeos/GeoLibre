@@ -8,7 +8,6 @@ import {
   Mic,
   Send,
   Settings,
-  ShieldAlert,
   Sparkles,
   Square,
   Volume2,
@@ -67,9 +66,16 @@ import {
   listAssistantActivatablePlugins,
 } from "../../hooks/usePlugins";
 import { shouldIgnoreVoiceButtonClick, useVoiceCommands } from "../../hooks/useVoiceCommands";
-import type { VoiceMode, VoiceStatus } from "../../lib/assistant/voice-session";
 // Paired with MapCanvas so it suspends pointer interaction while dragging.
 import { PANEL_RESIZE_END_EVENT, PANEL_RESIZE_START_EVENT } from "../../lib/panel-resize";
+import {
+  describeTool,
+  loadStored,
+  saveStored,
+  voiceStatusKey,
+  type Turn,
+} from "./assistant-panel/assistant-helpers";
+import { CodeApprovalOverlay } from "./assistant-panel/CodeApprovalOverlay";
 
 const DEFAULT_PANEL_HEIGHT = 360;
 const MIN_PANEL_HEIGHT = 160;
@@ -105,72 +111,8 @@ const SETUP_PROVIDERS: ReadonlyArray<{
   { id: "custom", envs: ["OPENAI_COMPATIBLE_BASE_URL", "OPENAI_COMPATIBLE_MODEL"] },
 ];
 
-/** Read a persisted string setting, ignoring storage failures. */
-function loadStored(key: string): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-/** Persist a string setting; ignore quota/privacy-mode failures. */
-function saveStored(key: string, value: string): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(key, value);
-  } catch {
-    // Best-effort persistence only.
-  }
-}
-
-/** One rendered line in the conversation transcript. */
-interface Turn {
-  /** Stable, monotonic id — used as the React key and to target updates. */
-  id: number;
-  role: "user" | "assistant" | "tool" | "error";
-  text: string;
-  /** Tool name for `role === "tool"`. */
-  tool?: string;
-  /** Whether the fast path routed this call instead of the model. */
-  routed?: boolean;
-  /** Whether a tool call errored. */
-  failed?: boolean;
-}
-
 interface AssistantPanelProps {
   mapControllerRef: RefObject<MapEngine | null>;
-}
-
-/** Short human-readable summary of a finished tool call. */
-function describeTool(name: string, input: unknown): string {
-  if (name === "run_sql" && input && typeof input === "object") {
-    const sql = (input as { sql?: string }).sql;
-    if (sql) return sql;
-  }
-  if (input && typeof input === "object" && Object.keys(input).length > 0) {
-    try {
-      return JSON.stringify(input);
-    } catch {
-      return "";
-    }
-  }
-  return "";
-}
-
-/**
- * The catalog key describing what voice mode is doing right now.
- *
- * The strip reports the *turn*, not just that the microphone is on: push-to-talk
- * says how to send, an open mic says it is listening, and a run in flight keeps
- * saying so, because those are the moments a user wonders whether it heard them.
- */
-function voiceStatusKey(status: VoiceStatus, mode: VoiceMode | null) {
-  if (status === "executing") return "assistant.voice.working" as const;
-  if (status === "speaking") return "assistant.voice.speaking" as const;
-  if (mode === "push-to-talk") return "assistant.voice.releaseToSend" as const;
-  return "assistant.voice.listening" as const;
 }
 
 /**
@@ -1289,103 +1231,5 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
         />
       ) : null}
     </section>
-  );
-}
-
-/**
- * Modal shown before the assistant runs a `run_python` / `run_maplibre_js`
- * snippet. Displays the code and requires an explicit decision, with an opt-in
- * to skip the prompt for the rest of the session.
- */
-function CodeApprovalOverlay({
-  tool,
-  code,
-  onDecide,
-}: {
-  tool: "run_python" | "run_maplibre_js";
-  code: string;
-  onDecide: (approved: boolean, alwaysAllow: boolean) => void;
-}) {
-  const { t } = useTranslation();
-  const [alwaysAllow, setAlwaysAllow] = useState(false);
-  const language = tool === "run_python" ? "Python" : "JavaScript";
-  // Move focus to the safe default (Decline) when the prompt opens so keyboard
-  // users land inside the dialog, and let Escape dismiss it as a decline.
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const declineRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    declineRef.current?.focus();
-  }, []);
-  return (
-    <div className="absolute inset-0 z-30 flex items-center justify-center bg-background/80 p-4">
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t("assistant.codeApprovalTitle")}
-        // Scrolls when the panel is too short for it (a short window shrinks
-        // the panel), so the checkbox and buttons stay reachable. The code
-        // shrinks first, but only to a few lines (`min-h-16`) rather than
-        // away: it is what the user is approving.
-        className="flex max-h-full w-full max-w-md flex-col gap-3 overflow-y-auto rounded-lg border bg-card p-4 shadow-lg"
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.stopPropagation();
-            onDecide(false, false);
-            return;
-          }
-          // Trap Tab within this security-critical dialog so a keyboard user
-          // can't move focus to background controls while the prompt is open.
-          if (event.key === "Tab") {
-            const focusables = dialogRef.current?.querySelectorAll<HTMLElement>(
-              'button, input, [href], [tabindex]:not([tabindex="-1"])',
-            );
-            if (!focusables || focusables.length === 0) return;
-            const first = focusables[0];
-            const last = focusables[focusables.length - 1];
-            const active = document.activeElement;
-            if (event.shiftKey && active === first) {
-              event.preventDefault();
-              last.focus();
-            } else if (!event.shiftKey && active === last) {
-              event.preventDefault();
-              first.focus();
-            }
-          }
-        }}
-      >
-        <div className="flex items-center gap-2">
-          <ShieldAlert className="h-4 w-4 text-amber-500" />
-          <span className="text-sm font-semibold">{t("assistant.codeApprovalTitle")}</span>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          {t("assistant.codeApprovalBody", { language })}
-        </p>
-        <pre className="max-h-48 min-h-16 overflow-auto whitespace-pre-wrap rounded border bg-muted p-2 text-xs [overflow-wrap:anywhere]">
-          <code>{code}</code>
-        </pre>
-        <label className="flex items-center gap-2 text-xs text-muted-foreground">
-          <input
-            type="checkbox"
-            checked={alwaysAllow}
-            onChange={(event) => setAlwaysAllow(event.target.checked)}
-          />
-          {t("assistant.codeApprovalAlways")}
-        </label>
-        <div className="flex justify-end gap-2">
-          <Button
-            ref={declineRef}
-            size="sm"
-            variant="outline"
-            onClick={() => onDecide(false, false)}
-          >
-            {t("assistant.codeApprovalDecline")}
-          </Button>
-          <Button size="sm" onClick={() => onDecide(true, alwaysAllow)}>
-            {t("assistant.codeApprovalRun")}
-          </Button>
-        </div>
-      </div>
-    </div>
   );
 }

@@ -66,19 +66,20 @@ import {
   saveNativeOfflinePackage,
   setSavedOfflineBasemapFlavor,
   verifyNativeOfflinePackage,
-  type NativeOfflinePackage,
 } from "../../lib/native-offline-packages";
 import { nativeLocalPmtilesProtocolUrl, nativeMbtilesProtocolUrl } from "../../lib/local-media-url";
 import { inspectNativeMbtilesSource } from "../../lib/native-mbtiles-extraction";
 import { frameNativeOfflinePackage } from "../../lib/native-offline-package-view";
-import {
-  nativeMbtilesTileUrl,
-  registerNativeMbtilesProtocol,
-} from "../../lib/native-mbtiles-protocol";
 import { referencesNativeOfflinePackage } from "../../lib/offline-package-references";
 import { OfflineBasemapRequests } from "../../lib/offline-basemap-requests";
 import { formatBytes } from "../../lib/offline-regions";
-import { createBaseLayer, layerNameFromPath } from "./add-data/helpers";
+import { layerNameFromPath } from "./add-data/helpers";
+import {
+  managedMbtilesLayer,
+  MAX_OVERLAY_SPAN_DEG,
+  PANEL_LIMITS,
+  type Phase,
+} from "./basemap-extract/basemap-extract-helpers";
 import {
   isTauri,
   openLocalDataFileWithFallback,
@@ -87,56 +88,11 @@ import {
 } from "../../lib/tauri-io";
 import { sanitizeExportFileName } from "../../lib/vector-export";
 
-/** Floating panel geometry (px); the user can drag and resize it in the map area. */
-const PANEL_LIMITS = { defaultWidth: 320, margin: 12, minWidth: 260, minHeight: 240 };
-
-type Phase = "idle" | "running" | "done";
-
-/**
- * A near-global box (e.g. "Use view" at a world/globe zoom) has corners that
- * project to the same pole or wrap around, so the four-corner SVG polygon
- * degenerates into a stray diagonal line. Past this span the panel takes the
- * engine's native rectangle instead.
- */
-const MAX_OVERLAY_SPAN_DEG = 170;
-
 interface BasemapExtractPanelProps {
   open: boolean;
   onClose: () => void;
   mapControllerRef: RefObject<MapEngine | null>;
   mapReadyGeneration: number;
-}
-
-/** Build a project-owned overlay whose source stays in managed native storage. */
-function managedMbtilesLayer(entry: NativeOfflinePackage, sourceLayers: string[], format: string) {
-  registerNativeMbtilesProtocol();
-  return {
-    ...createBaseLayer(
-      entry.name,
-      "mbtiles",
-      {
-        type: entry.tileType,
-        tiles: [nativeMbtilesTileUrl(entry.savedPath)],
-        sourceLayers,
-        tileSize: 256,
-        bounds: entry.bbox,
-        minzoom: entry.minZoom,
-        maxzoom: entry.maxZoom,
-      },
-      {
-        nativeOfflinePackageId: entry.id,
-        sourceKind: "mbtiles-file",
-        sourceLayers,
-        tileType: entry.tileType,
-        format,
-        scheme: "tms",
-        bounds: entry.bbox,
-        minzoom: entry.minZoom,
-        maxzoom: entry.maxZoom,
-      },
-    ),
-    sourcePath: entry.savedPath,
-  };
 }
 
 /** Bundled Protomaps glyphs/sprites live under the app's public dir. Resolve
