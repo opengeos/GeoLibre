@@ -60,6 +60,7 @@ describe("geoarrow-deck-layer", () => {
     });
 
     assert.equal(descriptor.layerType, "ScatterplotLayer");
+    assert.equal(descriptor.opacity, 1);
     assert.equal(descriptor.data.kind, "points");
     // Zero-copy guarantee: same Float64Array reference as batch.coordinates!
     assert.equal(descriptor.data.attributes.getPosition.value, batch.coordinates);
@@ -76,7 +77,25 @@ describe("geoarrow-deck-layer", () => {
     assert.deepEqual([...descriptor.data.attributes.getFilterValue!.value], [0, 1, 1]);
   });
 
-  it("builds PathLayer binary startIndices for LineString and MultiLineString batches", () => {
+  it("rejects null, empty-string, and boolean values in numeric range predicates", () => {
+    const batch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [
+          { type: "Feature", geometry: { type: "Point", coordinates: [0, 0] }, properties: { x: "0" } },
+          { type: "Feature", geometry: { type: "Point", coordinates: [1, 1] }, properties: { x: null } },
+          { type: "Feature", geometry: { type: "Point", coordinates: [2, 2] }, properties: { x: "" } },
+          { type: "Feature", geometry: { type: "Point", coordinates: [3, 3] }, properties: { x: false } },
+        ],
+      },
+      { columnar: true },
+    );
+    assert.ok(batch);
+    const mask = evaluateGeoArrowBrushMask(batch, [{ kind: "range", field: "x", min: 0, max: 1 }]);
+    assert.deepEqual([...mask], [1, 0, 0, 0]);
+  });
+
+  it("applies strokeOpacity and strokeWidthUnit to classified PathLayer descriptors", () => {
     const batch = featureCollectionToGeoArrow(
       {
         type: "FeatureCollection",
@@ -86,9 +105,8 @@ describe("geoarrow-deck-layer", () => {
             geometry: {
               type: "LineString",
               coordinates: [
-                [0, 0],
-                [1, 1],
-                [2, 0],
+                [-5, 0],
+                [5, 0],
               ],
             },
             properties: { kind: "highway" },
@@ -110,25 +128,31 @@ describe("geoarrow-deck-layer", () => {
     );
     assert.ok(batch);
 
-    const data = buildGeoArrowBinaryData(batch, {
+    // Line crossing [-1, -1, 1, 1] with both vertices outside it must pass bbox overlap!
+    const mask = evaluateGeoArrowBrushMask(batch, [{ kind: "bbox", bounds: [-1, -1, 1, 1] }]);
+    assert.deepEqual([...mask], [1, 0]);
+
+    const descriptor = buildGeoArrowDeckLayerDescriptor("roads", batch, {
       categorized: {
         field: "kind",
         colors: { highway: "#ff0000", trail: "#00ff00" },
       },
-      style: { fillOpacity: 1, strokeWidth: 3 },
+      style: { fillOpacity: 0, strokeOpacity: 0.5, strokeWidth: 25, strokeWidthUnit: "meters" },
     });
 
-    assert.equal(data.kind, "paths");
-    assert.equal(data.length, 2);
-    assert.deepEqual([...data.startIndices], [0, 3, 5]);
-    assert.equal(data.attributes.getPath.value, batch.coordinates);
-    // First 3 vertices belong to highway (red), next 2 to trail (green)
-    assert.equal(data.attributes.getColor.value[0], 255);
-    assert.equal(data.attributes.getColor.value[12], 0);
-    assert.equal(data.attributes.getColor.value[13], 255);
+    assert.equal(descriptor.layerType, "PathLayer");
+    assert.equal(descriptor.widthUnits, "meters");
+    assert.equal(descriptor.opacity, 1);
+    assert.equal(descriptor.data.kind, "paths");
+    assert.equal(descriptor.data.length, 2);
+    assert.deepEqual([...descriptor.data.startIndices], [0, 2, 4]);
+    assert.equal(descriptor.data.attributes.getPath.value, batch.coordinates);
+    // Uses strokeOpacity (0.5 -> alpha 128), NOT fillOpacity (0)!
+    assert.equal(descriptor.data.attributes.getColor.value[0], 255);
+    assert.equal(descriptor.data.attributes.getColor.value[3], 128);
   });
 
-  it("builds SolidPolygonLayer indices preserving polygon holes and evaluates antimeridian bbox masks", () => {
+  it("builds PolygonLayer binary holeIndices and evaluates antimeridian bbox masks", () => {
     const batch = featureCollectionToGeoArrow(
       {
         type: "FeatureCollection",
@@ -182,12 +206,14 @@ describe("geoarrow-deck-layer", () => {
     assert.deepEqual([...mask], [1, 0]);
 
     const descriptor = buildGeoArrowDeckLayerDescriptor("polys", batch, { filterMask: mask });
-    assert.equal(descriptor.layerType, "SolidPolygonLayer");
+    assert.equal(descriptor.layerType, "PolygonLayer");
     assert.equal(descriptor.data.kind, "polygons");
     assert.equal(descriptor.data.length, 2);
-    // First polygon has 2 rings (5 + 5 = 10 vertices); second has 1 ring (5 vertices)
-    assert.deepEqual([...descriptor.data.polygonIndices], [0, 10, 15]);
+    // First polygon has 2 rings (5 + 5 = 10 vertices) with hole starting at vertex 5; second has 1 ring
+    assert.deepEqual([...descriptor.data.startIndices], [0, 10, 15]);
+    assert.deepEqual([...descriptor.data.attributes.getPolygon.holeIndices], [5]);
     assert.deepEqual([...descriptor.data.ringIndices], [0, 5, 10, 15]);
     assert.equal(descriptor.data.attributes.getPolygon.value, batch.coordinates);
+    assert.equal(buildGeoArrowBinaryData(batch).kind, "polygons");
   });
 });

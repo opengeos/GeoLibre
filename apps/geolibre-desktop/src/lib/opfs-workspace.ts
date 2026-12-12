@@ -78,27 +78,58 @@ export interface OpfsWorkspaceSummary {
 
 const WORKSPACE_DIR = "geolibre-workspace-cache";
 const MANIFEST_FILE = ".manifest.json";
+const RESERVED_KEYS = new Set([".", "..", MANIFEST_FILE, "__proto__", "constructor", "prototype"]);
+
+interface BucketManifestEntry {
+  sizeBytes: number;
+  updatedAt: number;
+  lastAccessedAt: number;
+  mimeType?: string;
+}
 
 interface BucketManifest {
-  entries: Record<
-    string,
-    {
-      sizeBytes: number;
-      updatedAt: number;
-      lastAccessedAt: number;
-      mimeType?: string;
+  entries: Record<string, BucketManifestEntry>;
+}
+
+// Per-bucket async mutex so concurrent manifest updates (e.g. parallel tile writes)
+// never overwrite each other's metadata entries.
+const bucketLocks = new Map<string, Promise<unknown>>();
+
+function withBucketLock<T>(lockKey: string, task: () => Promise<T>): Promise<T> {
+  const prev = bucketLocks.get(lockKey) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(task);
+  const tracked = next.finally(() => {
+    if (bucketLocks.get(lockKey) === tracked) {
+      bucketLocks.delete(lockKey);
     }
-  >;
+  });
+  bucketLocks.set(lockKey, tracked);
+  return next;
 }
 
 /** True when the current runtime exposes the Origin Private File System API. */
 export function isOpfsSupported(): boolean {
-  return typeof navigator !== "undefined" && typeof navigator.storage?.getDirectory === "function";
+  return (
+    typeof navigator !== "undefined" && typeof navigator.storage?.getDirectory === "function"
+  );
+}
+
+/** Stable 64-bit FNV-1a hex digest for collision-free long/special cache keys. */
+function hashKeyHex(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
 }
 
 /**
  * Validate and normalize a cache key so it can never escape its bucket
- * directory or collide with the internal manifest file.
+ * directory, collide with reserved prototype/manifest names, or silently alias
+ * distinct keys containing spaces/special characters or long suffixes.
  */
 export function sanitizeOpfsKey(rawKey: string): string {
   const trimmed = rawKey.trim();
@@ -113,11 +144,17 @@ export function sanitizeOpfsKey(rawKey: string): string {
   ) {
     throw new Error(`Invalid OPFS cache key "${rawKey}"`);
   }
-  const safe = trimmed.replace(/[^a-zA-Z0-9._-]/g, "_");
-  if (!safe || safe === "." || safe === ".." || safe === MANIFEST_FILE) {
+  if (RESERVED_KEYS.has(trimmed)) {
     throw new Error(`Reserved OPFS cache key "${rawKey}"`);
   }
-  return safe.slice(0, 180);
+  const isCleanAscii = /^[a-zA-Z0-9._-]+$/.test(trimmed);
+  if (isCleanAscii && trimmed.length <= 160) {
+    return trimmed;
+  }
+  // Preserve distinct identities for keys with spaces/special chars or >160 chars
+  // by appending a deterministic 64-bit hash of the exact key.
+  const prefix = trimmed.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120) || "entry";
+  return `${prefix}__${hashKeyHex(trimmed)}`;
 }
 
 async function resolveWorkspaceRoot(
@@ -127,29 +164,42 @@ async function resolveWorkspaceRoot(
     return injectedRoot.getDirectoryHandle(WORKSPACE_DIR, { create: true });
   }
   if (!isOpfsSupported()) return null;
-  const root = (await navigator.storage.getDirectory()) as unknown as OpfsDirectoryLike;
-  return root.getDirectoryHandle(WORKSPACE_DIR, { create: true });
+  try {
+    const root = (await navigator.storage.getDirectory()) as unknown as OpfsDirectoryLike;
+    return await root.getDirectoryHandle(WORKSPACE_DIR, { create: true });
+  } catch {
+    return null;
+  }
+}
+
+function createEmptyManifest(): BucketManifest {
+  return { entries: Object.create(null) as Record<string, BucketManifestEntry> };
 }
 
 async function readManifest(dir: OpfsDirectoryLike): Promise<BucketManifest> {
+  const result = createEmptyManifest();
   try {
     const handle = await dir.getFileHandle(MANIFEST_FILE, { create: false });
     const file = await handle.getFile();
-    const parsed = JSON.parse(await file.text()) as Partial<BucketManifest>;
+    const parsed = JSON.parse(await file.text()) as { entries?: unknown };
     if (parsed && typeof parsed.entries === "object" && parsed.entries !== null) {
-      return { entries: { ...parsed.entries } };
+      for (const [k, v] of Object.entries(parsed.entries as Record<string, BucketManifestEntry>)) {
+        if (!RESERVED_KEYS.has(k) && v && typeof v.sizeBytes === "number") {
+          result.entries[k] = v;
+        }
+      }
     }
   } catch {
-    // No manifest yet or unreadable: rebuild from directory entries on demand.
+    // No manifest yet or unreadable: start from clean prototype-free map.
   }
-  return { entries: {} };
+  return result;
 }
 
 async function writeManifest(dir: OpfsDirectoryLike, manifest: BucketManifest): Promise<void> {
   const handle = await dir.getFileHandle(MANIFEST_FILE, { create: true });
   const writable = await handle.createWritable();
   try {
-    await writable.write(JSON.stringify(manifest));
+    await writable.write(JSON.stringify({ entries: manifest.entries }));
   } finally {
     await writable.close();
   }
@@ -178,14 +228,17 @@ export async function putOpfsCacheEntry(
   }
 
   const now = options?.now ?? Date.now();
-  const manifest = await readManifest(bucketDir);
-  manifest.entries[key] = {
-    sizeBytes: bytes.byteLength,
-    updatedAt: now,
-    lastAccessedAt: now,
-    ...(options?.mimeType ? { mimeType: options.mimeType } : {}),
-  };
-  await writeManifest(bucketDir, manifest);
+  await withBucketLock(`${bucketDir.name}:${bucket}`, async () => {
+    const manifest = await readManifest(bucketDir);
+    manifest.entries[key] = {
+      sizeBytes: bytes.byteLength,
+      updatedAt: now,
+      lastAccessedAt: now,
+      ...(options?.mimeType ? { mimeType: options.mimeType } : {}),
+    };
+    await writeManifest(bucketDir, manifest);
+  });
+
   return {
     bucket,
     key,
@@ -197,7 +250,9 @@ export async function putOpfsCacheEntry(
 }
 
 /**
- * Read a cached binary payload from OPFS and bump its `lastAccessedAt` timestamp.
+ * Read a cached binary payload from OPFS and best-effort bump its
+ * `lastAccessedAt` timestamp without ever turning a read into a cache miss if
+ * the manifest write fails.
  */
 export async function getOpfsCacheEntry(
   bucket: OpfsCacheBucket,
@@ -207,24 +262,42 @@ export async function getOpfsCacheEntry(
   const root = await resolveWorkspaceRoot(options?.root);
   if (!root) return null;
   const key = sanitizeOpfsKey(rawKey);
+
+  let bucketDir: OpfsDirectoryLike;
+  let bytes: Uint8Array;
+  let lastModified: number;
   try {
-    const bucketDir = await root.getDirectoryHandle(bucket, { create: false });
+    bucketDir = await root.getDirectoryHandle(bucket, { create: false });
     const fileHandle = await bucketDir.getFileHandle(key, { create: false });
     const file = await fileHandle.getFile();
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const manifest = await readManifest(bucketDir);
-    const now = options?.now ?? Date.now();
-    manifest.entries[key] = {
-      sizeBytes: bytes.byteLength,
-      updatedAt: manifest.entries[key]?.updatedAt ?? file.lastModified,
-      lastAccessedAt: now,
-      ...(manifest.entries[key]?.mimeType ? { mimeType: manifest.entries[key].mimeType } : {}),
-    };
-    await writeManifest(bucketDir, manifest);
-    return bytes;
+    bytes = new Uint8Array(await file.arrayBuffer());
+    lastModified = file.lastModified;
   } catch {
     return null;
   }
+
+  // Best-effort LRU touch outside the data-read catch so a transient manifest
+  // write error never drops a valid payload.
+  try {
+    await withBucketLock(`${bucketDir.name}:${bucket}`, async () => {
+      const manifest = await readManifest(bucketDir);
+      const existing = Object.prototype.hasOwnProperty.call(manifest.entries, key)
+        ? manifest.entries[key]
+        : undefined;
+      const now = options?.now ?? Date.now();
+      manifest.entries[key] = {
+        sizeBytes: bytes.byteLength,
+        updatedAt: existing?.updatedAt ?? lastModified,
+        lastAccessedAt: now,
+        ...(existing?.mimeType ? { mimeType: existing.mimeType } : {}),
+      };
+      await writeManifest(bucketDir, manifest);
+    });
+  } catch {
+    // Non-fatal: payload already read cleanly.
+  }
+
+  return bytes;
 }
 
 /** Remove one entry from an OPFS bucket. Returns `true` if the entry existed. */
@@ -236,16 +309,24 @@ export async function deleteOpfsCacheEntry(
   const root = await resolveWorkspaceRoot(options?.root);
   if (!root) return false;
   const key = sanitizeOpfsKey(rawKey);
+  let bucketDir: OpfsDirectoryLike;
   try {
-    const bucketDir = await root.getDirectoryHandle(bucket, { create: false });
+    bucketDir = await root.getDirectoryHandle(bucket, { create: false });
     await bucketDir.removeEntry(key);
-    const manifest = await readManifest(bucketDir);
-    delete manifest.entries[key];
-    await writeManifest(bucketDir, manifest);
-    return true;
   } catch {
     return false;
   }
+  // File deletion already succeeded; manifest cleanup failure must not report absent.
+  try {
+    await withBucketLock(`${bucketDir.name}:${bucket}`, async () => {
+      const manifest = await readManifest(bucketDir);
+      delete manifest.entries[key];
+      await writeManifest(bucketDir, manifest);
+    });
+  } catch {
+    // Non-fatal: file already removed from OPFS.
+  }
+  return true;
 }
 
 /** List all entries in one bucket or across all buckets. */
@@ -268,7 +349,9 @@ export async function listOpfsCacheEntries(options?: {
     const manifest = await readManifest(bucketDir);
     for await (const [name, handle] of bucketDir.entries()) {
       if (handle.kind !== "file" || name === MANIFEST_FILE) continue;
-      const meta = manifest.entries[name];
+      const meta = Object.prototype.hasOwnProperty.call(manifest.entries, name)
+        ? manifest.entries[name]
+        : undefined;
       if (meta) {
         results.push({
           bucket,
@@ -293,43 +376,92 @@ export async function listOpfsCacheEntries(options?: {
   return results;
 }
 
+async function removeBucketKeysBatch(
+  root: OpfsDirectoryLike,
+  bucket: OpfsCacheBucket,
+  keys: readonly string[],
+): Promise<number> {
+  if (keys.length === 0) return 0;
+  let bucketDir: OpfsDirectoryLike;
+  try {
+    bucketDir = await root.getDirectoryHandle(bucket, { create: false });
+  } catch {
+    return 0;
+  }
+  const removedKeys: string[] = [];
+  for (const key of keys) {
+    try {
+      await bucketDir.removeEntry(key);
+      removedKeys.push(key);
+    } catch {
+      // Entry already gone
+    }
+  }
+  if (removedKeys.length > 0) {
+    try {
+      await withBucketLock(`${bucketDir.name}:${bucket}`, async () => {
+        const manifest = await readManifest(bucketDir);
+        for (const key of removedKeys) {
+          delete manifest.entries[key];
+        }
+        await writeManifest(bucketDir, manifest);
+      });
+    } catch {
+      // Non-fatal: files are already deleted.
+    }
+  }
+  return removedKeys.length;
+}
+
 /**
  * Evict least-recently-accessed entries across all buckets until total cached
- * bytes are at or below `maxBytes`. Returns the number of evicted entries.
+ * bytes are at or below `maxBytes`. Batches manifest rewrites per bucket (`O(n)`).
  */
 export async function pruneOpfsCacheToBudget(
   maxBytes: number,
   options?: { bucket?: OpfsCacheBucket; root?: OpfsDirectoryLike },
 ): Promise<number> {
+  const root = await resolveWorkspaceRoot(options?.root);
+  if (!root) return 0;
   const limit = Math.max(0, maxBytes);
   const entries = await listOpfsCacheEntries(options);
   let total = entries.reduce((sum, entry) => sum + entry.sizeBytes, 0);
   if (total <= limit) return 0;
 
   entries.sort((a, b) => a.lastAccessedAt - b.lastAccessedAt);
-  let evicted = 0;
+  const byBucket = new Map<OpfsCacheBucket, string[]>();
   for (const entry of entries) {
     if (total <= limit) break;
-    const removed = await deleteOpfsCacheEntry(entry.bucket, entry.key, { root: options?.root });
-    if (removed) {
-      total -= entry.sizeBytes;
-      evicted += 1;
-    }
+    const list = byBucket.get(entry.bucket) ?? [];
+    list.push(entry.key);
+    byBucket.set(entry.bucket, list);
+    total -= entry.sizeBytes;
+  }
+
+  let evicted = 0;
+  for (const [bucket, keys] of byBucket.entries()) {
+    evicted += await removeBucketKeysBatch(root, bucket, keys);
   }
   return evicted;
 }
 
-/** Clear one OPFS bucket or every workspace cache bucket. */
+/** Clear one OPFS bucket or every workspace cache bucket with batched O(n) manifest writes. */
 export async function clearOpfsCache(options?: {
   bucket?: OpfsCacheBucket;
   root?: OpfsDirectoryLike;
 }): Promise<number> {
+  const root = await resolveWorkspaceRoot(options?.root);
+  if (!root) return 0;
   const entries = await listOpfsCacheEntries(options);
-  let removed = 0;
+  const byBucket = new Map<OpfsCacheBucket, string[]>();
   for (const entry of entries) {
-    if (await deleteOpfsCacheEntry(entry.bucket, entry.key, { root: options?.root })) {
-      removed += 1;
-    }
+    const list = byBucket.get(entry.bucket) ?? [];
+    list.push(entry.key);
+    byBucket.set(entry.bucket, list);
+  }
+  let removed = 0;
+  for (const [bucket, keys] of byBucket.entries()) {
+    removed += await removeBucketKeysBatch(root, bucket, keys);
   }
   return removed;
 }
@@ -338,8 +470,8 @@ export async function clearOpfsCache(options?: {
 export async function summarizeOpfsWorkspace(options?: {
   root?: OpfsDirectoryLike;
 }): Promise<OpfsWorkspaceSummary> {
-  const supported = Boolean(options?.root) || isOpfsSupported();
-  if (!supported) {
+  const root = await resolveWorkspaceRoot(options?.root);
+  if (!root) {
     return {
       supported: false,
       totalEntries: 0,

@@ -4,7 +4,7 @@
  * Translates a contiguous {@link GeoArrowBatch} (`Float64Array` coordinates,
  * `Int32Array` ring/part offsets, and columnar typed attributes) directly into
  * deck.gl binary attribute payloads (`ScatterplotLayer`, `PathLayer`, and
- * `SolidPolygonLayer`) without materializing intermediate GeoJSON feature
+ * `PolygonLayer`) without materializing intermediate GeoJSON feature
  * objects or re-tiling on filter/style updates.
  */
 
@@ -26,6 +26,8 @@ export type GeoArrowBrushPredicate =
       readonly field: string;
       readonly min: number;
       readonly max: number;
+      /** Whether `max` is inclusive (default `true`; set `false` for interior `[a, b)` bins). */
+      readonly inclusiveMax?: boolean;
     }
   | {
       readonly kind: "category";
@@ -67,7 +69,7 @@ export interface GeoArrowBinaryPaths {
   readonly kind: "paths";
   /** Number of rendered path parts. */
   readonly length: number;
-  /** Starting vertex index for each path part (`length + 1` or `length` entries). */
+  /** Starting vertex index for each path part (`length + 1` entries). */
   readonly startIndices: Uint32Array;
   /** Feature index for each rendered vertex. */
   readonly featureIndices: Uint32Array;
@@ -79,21 +81,28 @@ export interface GeoArrowBinaryPaths {
   };
 }
 
-/** Binary payload compatible with deck.gl `SolidPolygonLayer` (`data` prop). */
+/**
+ * Binary payload compatible with deck.gl `PolygonLayer` (`data` prop),
+ * following deck.gl's binary polygon contract (`startIndices` for polygons and
+ * `getPolygon.holeIndices` / `primitivePolygonIndices` for interior hole rings).
+ */
 export interface GeoArrowBinaryPolygons {
   readonly kind: "polygons";
   /** Number of rendered polygon primitives (expanded for MultiPolygon). */
   readonly length: number;
-  /** Starting vertex index for each outer/hole ring (deck.gl `startIndices` for simple polygons). */
+  /** Starting vertex index for each polygon (`length + 1` entries). */
   readonly startIndices: Uint32Array;
-  /** Starting vertex index for each polygon (matches `polygonIndices` for holed polygons). */
-  readonly polygonIndices: Uint32Array;
-  /** Starting vertex index for each ring across all polygons (outer + interior rings). */
+  /** Starting vertex index for each ring (outer + interior rings) across all polygons. */
   readonly ringIndices: Uint32Array;
   /** Feature index for each vertex. */
   readonly featureIndices: Uint32Array;
   readonly attributes: {
-    readonly getPolygon: DeckBinaryAttribute<Float64Array>;
+    readonly getPolygon: {
+      readonly value: Float64Array;
+      readonly size: number;
+      /** Per-polygon starting ring indices (vertex offsets of holes) for deck.gl tessellation. */
+      readonly holeIndices: Uint32Array;
+    };
     readonly getFillColor: DeckBinaryAttribute<Uint8Array>;
     readonly getLineColor: DeckBinaryAttribute<Uint8Array>;
     readonly getFilterValue?: DeckBinaryAttribute<Uint8Array>;
@@ -115,7 +124,7 @@ export interface GeoArrowDeckOptions {
    * carries the raw mask for deck.gl `DataFilterExtension`.
    */
   filterMask?: Uint8Array;
-  /** Optional numeric field mapped to graduated fill color stops. */
+  /** Optional numeric field mapped to graduated fill/line color stops. */
   graduated?: {
     readonly field: string;
     readonly stops: ReadonlyArray<{ readonly value: number; readonly color: string }>;
@@ -130,7 +139,7 @@ export interface GeoArrowDeckOptions {
 
 /** Deck.gl layer descriptor ready to instantiate with `@deck.gl/layers`. */
 export interface GeoArrowDeckLayerDescriptor {
-  readonly layerType: "ScatterplotLayer" | "PathLayer" | "SolidPolygonLayer";
+  readonly layerType: "ScatterplotLayer" | "PathLayer" | "PolygonLayer";
   readonly id: string;
   readonly data: GeoArrowBinaryData;
   readonly pickable: boolean;
@@ -139,12 +148,12 @@ export interface GeoArrowDeckLayerDescriptor {
   readonly extruded: boolean;
   readonly opacity: number;
   readonly radiusUnits?: "pixels";
-  readonly widthUnits?: "pixels";
+  readonly widthUnits?: "pixels" | "meters";
+  readonly lineWidthUnits?: "pixels" | "meters";
   readonly _normalize?: boolean;
 }
 
 const DEFAULT_FILL: RgbaTuple = [59, 130, 246, 204];
-const DEFAULT_STROKE: RgbaTuple = [30, 64, 175, 255];
 
 /** Parse a `#rgb`, `#rrggbb`, `#rrggbbaa`, or `rgb()/rgba()` CSS color into RGBA bytes. */
 export function parseCssColorRgba(color: unknown, opacityOverride?: number): RgbaTuple {
@@ -204,6 +213,17 @@ function findColumn(batch: GeoArrowBatch, field: string): GeoArrowColumn | null 
   return idx >= 0 ? batch.columns.columns[idx] : null;
 }
 
+function toStrictFiniteNumber(raw: unknown): number | null {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  if (raw === null || raw === undefined || typeof raw === "boolean") return null;
+  if (typeof raw === "string") {
+    if (raw.trim() === "") return null;
+    const num = Number(raw);
+    return Number.isFinite(num) ? num : null;
+  }
+  return null;
+}
+
 function readNumericFeatureValue(
   batch: GeoArrowBatch,
   field: string,
@@ -216,14 +236,9 @@ function readNumericFeatureValue(
       const v = col.values[featureIdx];
       return Number.isFinite(v) ? v : null;
     }
-    const raw = getGeoArrowColumnValue(col, featureIdx);
-    const num = typeof raw === "number" ? raw : Number(raw);
-    return Number.isFinite(num) ? num : null;
+    return toStrictFiniteNumber(getGeoArrowColumnValue(col, featureIdx));
   }
-  const raw = batch.properties?.[featureIdx]?.[field];
-  if (raw === null || raw === undefined || raw === "") return null;
-  const num = typeof raw === "number" ? raw : Number(raw);
-  return Number.isFinite(num) ? num : null;
+  return toStrictFiniteNumber(batch.properties?.[featureIdx]?.[field]);
 }
 
 function readStringFeatureValue(
@@ -270,15 +285,32 @@ function featureVertexRange(batch: GeoArrowBatch, featureIdx: number): readonly 
   }
 }
 
-function lonInBounds(lon: number, west: number, east: number): boolean {
-  if (east > 180) {
-    const wrappedEast = east - 360;
-    return lon >= west || lon <= wrappedEast;
+function normalizeLon(lon: number): number {
+  let wrapped = ((((lon + 180) % 360) + 360) % 360) - 180;
+  if (wrapped === -180 && lon > 0) wrapped = 180;
+  return wrapped;
+}
+
+function bboxOverlapsExtent(
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+  west: number,
+  south: number,
+  east: number,
+  north: number,
+): boolean {
+  if (maxY < south || minY > north) return false;
+  if (east - west >= 360) return true;
+
+  const w = normalizeLon(west);
+  const e = normalizeLon(east);
+  if (w > e) {
+    // Viewport wraps across the antimeridian: [w, 180] U [-180, e]
+    return maxX >= w || minX <= e;
   }
-  if (west > east) {
-    return lon >= west || lon <= east;
-  }
-  return lon >= west && lon <= east;
+  return maxX >= w && minX <= e;
 }
 
 /**
@@ -301,7 +333,7 @@ export function evaluateGeoArrowBrushMask(
 
   for (const predicate of predicates) {
     if (predicate.kind === "range") {
-      const { field, min, max } = predicate;
+      const { field, min, max, inclusiveMax = true } = predicate;
       const col = findColumn(batch, field);
       if (col && (col.kind === "int32" || col.kind === "float64")) {
         const vals = col.values;
@@ -313,13 +345,17 @@ export function evaluateGeoArrowBrushMask(
             continue;
           }
           const v = vals[i];
-          if (!Number.isFinite(v) || v < min || v > max) mask[i] = 0;
+          if (!Number.isFinite(v) || v < min || (inclusiveMax ? v > max : v >= max)) {
+            mask[i] = 0;
+          }
         }
       } else {
         for (let i = 0; i < count; i++) {
           if (mask[i] === 0) continue;
           const v = readNumericFeatureValue(batch, field, i);
-          if (v === null || v < min || v > max) mask[i] = 0;
+          if (v === null || v < min || (inclusiveMax ? v > max : v >= max)) {
+            mask[i] = 0;
+          }
         }
       }
     } else if (predicate.kind === "category") {
@@ -327,7 +363,6 @@ export function evaluateGeoArrowBrushMask(
       const allowed = new Set(predicate.values);
       const col = findColumn(batch, predicate.field);
       if (col && col.kind === "dict-string") {
-        // Fast path: match against the small dictionary once instead of per feature!
         const allowedCodes = new Uint8Array(col.dictionary.length);
         for (let d = 0; d < col.dictionary.length; d++) {
           if (allowed.has(col.dictionary[d])) allowedCodes[d] = 1;
@@ -352,22 +387,26 @@ export function evaluateGeoArrowBrushMask(
       for (let i = 0; i < count; i++) {
         if (mask[i] === 0) continue;
         const [vStart, vEnd] = featureVertexRange(batch, i);
-        let intersects = false;
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
         for (let v = vStart; v < vEnd; v++) {
           const x = coords[v * dim];
           const y = coords[v * dim + 1];
-          if (
-            Number.isFinite(x) &&
-            Number.isFinite(y) &&
-            y >= south &&
-            y <= north &&
-            lonInBounds(x, west, east)
-          ) {
-            intersects = true;
-            break;
+          if (Number.isFinite(x) && Number.isFinite(y)) {
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
           }
         }
-        if (!intersects) mask[i] = 0;
+        if (
+          !(minX <= maxX && minY <= maxY) ||
+          !bboxOverlapsExtent(minX, minY, maxX, maxY, west, south, east, north)
+        ) {
+          mask[i] = 0;
+        }
       }
     }
   }
@@ -509,7 +548,10 @@ export function buildGeoArrowBinaryData(
   const dim = batch.coordDimensions;
   const vertexCount = Math.floor(batch.coordinates.length / dim);
   const featureIndices = buildVertexFeatureIndices(batch);
-  const featureFillColors = resolveFeatureColors(batch, fillRgba, options);
+  const isPath = batch.geometryType === "LineString" || batch.geometryType === "MultiLineString";
+  // Paths carry stroke opacity even when classified via graduated/categorized ramps.
+  const classifiedBaseRgba = isPath ? strokeRgba : fillRgba;
+  const featureFillColors = resolveFeatureColors(batch, classifiedBaseRgba, options);
   const { colors: vertexFillColors, vertexFilter } = expandFeatureColorsToVertices(
     featureFillColors,
     featureIndices,
@@ -544,8 +586,9 @@ export function buildGeoArrowBinaryData(
     };
   }
 
-  if (batch.geometryType === "LineString" || batch.geometryType === "MultiLineString") {
-    const rawOffsets = batch.geometryType === "LineString" ? batch.geomOffsets : batch.ringOffsets;
+  if (isPath) {
+    const rawOffsets =
+      batch.geometryType === "LineString" ? batch.geomOffsets : batch.ringOffsets;
     const partCount = rawOffsets ? Math.max(0, rawOffsets.length - 1) : 0;
     const startIndices = new Uint32Array(partCount + 1);
     if (rawOffsets) {
@@ -570,28 +613,38 @@ export function buildGeoArrowBinaryData(
     };
   }
 
-  // Polygon / MultiPolygon
+  // Polygon / MultiPolygon: collect deck.gl polygon startIndices and holeIndices (vertex offsets)
   const ringOffsets = batch.ringOffsets ?? new Int32Array([0]);
   const ringIndices = new Uint32Array(ringOffsets.length);
   for (let i = 0; i < ringOffsets.length; i++) ringIndices[i] = ringOffsets[i];
 
   const geomOffsets = batch.geomOffsets ?? new Int32Array([0]);
   const polygonCount = Math.max(0, geomOffsets.length - 1);
-  const polygonIndices = new Uint32Array(polygonCount + 1);
-  for (let p = 0; p <= polygonCount; p++) {
-    const ringIdx = geomOffsets[p];
-    polygonIndices[p] = ringIdx < ringIndices.length ? ringIndices[ringIdx] : vertexCount;
+  const startIndices = new Uint32Array(polygonCount + 1);
+  const holeList: number[] = [];
+  for (let p = 0; p < polygonCount; p++) {
+    const ringStart = geomOffsets[p];
+    const ringEnd = geomOffsets[p + 1];
+    startIndices[p] = ringStart < ringIndices.length ? ringIndices[ringStart] : vertexCount;
+    for (let r = ringStart + 1; r < ringEnd && r < ringIndices.length; r++) {
+      holeList.push(ringIndices[r]);
+    }
   }
+  const lastRing = geomOffsets[polygonCount] ?? 0;
+  startIndices[polygonCount] = lastRing < ringIndices.length ? ringIndices[lastRing] : vertexCount;
 
   return {
     kind: "polygons",
     length: polygonCount,
-    startIndices: polygonIndices,
-    polygonIndices,
+    startIndices,
     ringIndices,
     featureIndices,
     attributes: {
-      getPolygon: { value: batch.coordinates, size: dim },
+      getPolygon: {
+        value: batch.coordinates,
+        size: dim,
+        holeIndices: new Uint32Array(holeList),
+      },
       getFillColor: { value: vertexFillColors, size: 4, normalized: true },
       getLineColor: { value: vertexStrokeColors, size: 4, normalized: true },
       ...(vertexFilter ? { getFilterValue: { value: vertexFilter, size: 1 } } : {}),
@@ -601,8 +654,9 @@ export function buildGeoArrowBinaryData(
 
 /**
  * Produce a complete deck.gl layer descriptor for a {@link GeoArrowBatch},
- * selecting `ScatterplotLayer`, `PathLayer`, or `SolidPolygonLayer` from the
- * batch geometry type.
+ * selecting `ScatterplotLayer`, `PathLayer`, or `PolygonLayer` from the
+ * batch geometry type. Per-vertex colors already encode `fillOpacity` and
+ * `strokeOpacity`, so global `opacity` stays `1` to avoid double attenuation.
  */
 export function buildGeoArrowDeckLayerDescriptor(
   id: string,
@@ -615,8 +669,8 @@ export function buildGeoArrowDeckLayerDescriptor(
       ? "ScatterplotLayer"
       : data.kind === "paths"
         ? "PathLayer"
-        : "SolidPolygonLayer";
-  const opacity = typeof options.style?.fillOpacity === "number" ? options.style.fillOpacity : 1;
+        : "PolygonLayer";
+  const widthUnits = options.style?.strokeWidthUnit === "meters" ? "meters" : "pixels";
   return {
     layerType,
     id,
@@ -625,9 +679,10 @@ export function buildGeoArrowDeckLayerDescriptor(
     stroked: data.kind !== "paths",
     filled: data.kind !== "paths",
     extruded: false,
-    opacity,
+    opacity: 1,
     ...(data.kind === "points" ? { radiusUnits: "pixels" as const } : {}),
-    ...(data.kind === "paths" ? { widthUnits: "pixels" as const } : {}),
+    ...(data.kind === "paths" ? { widthUnits } : {}),
+    ...(data.kind === "polygons" ? { lineWidthUnits: widthUnits } : {}),
     _normalize: false,
   };
 }

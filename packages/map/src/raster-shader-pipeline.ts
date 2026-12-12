@@ -3,12 +3,17 @@
  *
  * Compiles raster rendering specs (spectral indices, safe band-math expressions,
  * DEM hillshade/slope/aspect, and multi-band contrast stretches) into:
- *   1. Valid WGSL fragment shaders (`compileRasterWgslShader`) for WebGPU
+ *   1. Valid WGSL fragment shaders (`compileRasterWgslShader`) for WebGPU using
+ *      a 2D texture array (`texture_2d_array<f32>`, 4 bands per slice, up to 16 bands)
+ *      and explicit-LOD `textureSampleLevel` calls so all control flow is WGSL-valid.
  *   2. Valid GLSL ES 3.00 fragment shaders (`compileRasterGlslShader`) for WebGL2
- *   3. Tightly packed uniform buffers (`packRasterShaderUniforms`) and 256-entry
- *      RGBA color-ramp lookup textures (`buildColorRampLut`)
- *   4. A deterministic CPU reference evaluator (`evaluateRasterShaderCpu`) for
- *      fallback rendering and exact unit verification.
+ *      using `sampler2DArray` with uniform vec4 bindings matching the exact layout of
+ *      {@link packRasterShaderUniforms}.
+ *   3. Tightly packed 16-float uniform buffers (`packRasterShaderUniforms`) and
+ *      256-entry RGBA color-ramp lookup textures (`buildColorRampLut`).
+ *   4. A deterministic CPU reference evaluator (`evaluateRasterShaderCpu`) matching
+ *      the GPU shaders (including source-band NoData masking, neighbor NoData fallback,
+ *      clamped `sqrt` domain, and LUT texel alignment).
  */
 
 import { parseCssColorRgba } from "./geoarrow-deck-layer";
@@ -118,6 +123,7 @@ export type BandMathNode =
 
 const MAX_EXPRESSION_LENGTH = 256;
 const MAX_BAND_INDEX = 16;
+const NODATA_EPSILON = 1e-4;
 
 type Token =
   | { kind: "num"; value: number }
@@ -295,7 +301,7 @@ export function parseBandMathExpression(expression: string): BandMathNode {
       consume();
       return inner;
     }
-    throw new Error(`Unexpected token in band math expression`);
+    throw new Error("Unexpected token in band math expression");
   }
 
   const ast = parseAdditive();
@@ -327,16 +333,48 @@ export function spectralIndexFormula(
   }
 }
 
+function collectReferencedBands(node: BandMathNode, out = new Set<number>()): Set<number> {
+  switch (node.type) {
+    case "band":
+      out.add(node.index);
+      break;
+    case "unary":
+      collectReferencedBands(node.arg, out);
+      break;
+    case "binary":
+      collectReferencedBands(node.left, out);
+      collectReferencedBands(node.right, out);
+      break;
+    case "call":
+      for (const arg of node.args) collectReferencedBands(arg, out);
+      break;
+    case "number":
+      break;
+  }
+  return out;
+}
+
+function formatFloatLiteral(value: number, target: "wgsl" | "glsl"): string {
+  const raw = String(value);
+  const literal = /[eE.]/.test(raw) ? raw : `${raw}.0`;
+  return target === "wgsl" ? `f32(${literal})` : literal;
+}
+
+function emitBandRead(bandOneBased: number, target: "wgsl" | "glsl"): string {
+  const zeroIdx = Math.max(0, Math.min(MAX_BAND_INDEX - 1, bandOneBased - 1));
+  const slice = Math.floor(zeroIdx / 4);
+  const ch = ["r", "g", "b", "a"][zeroIdx % 4];
+  return target === "wgsl"
+    ? `sampleBandSlice(${slice}i, px).${ch}`
+    : `sampleBandSlice(${slice}, px).${ch}`;
+}
+
 function emitBandMath(node: BandMathNode, target: "wgsl" | "glsl"): string {
   switch (node.type) {
-    case "number": {
-      const s = Number.isInteger(node.value) ? `${node.value}.0` : String(node.value);
-      return target === "wgsl" ? `f32(${s})` : s;
-    }
-    case "band": {
-      const ch = ["r", "g", "b", "a"][(node.index - 1) % 4];
-      return `sampleBand(${node.index - 1}u, px).${ch}`;
-    }
+    case "number":
+      return formatFloatLiteral(node.value, target);
+    case "band":
+      return emitBandRead(node.index, target);
     case "unary":
       return `(-(${emitBandMath(node.arg, target)}))`;
     case "binary": {
@@ -348,13 +386,23 @@ function emitBandMath(node: BandMathNode, target: "wgsl" | "glsl"): string {
       return `(${l} ${node.op} ${r})`;
     }
     case "call": {
+      if (node.fn === "sqrt") {
+        const arg = emitBandMath(node.args[0], target);
+        return `sqrt(max(0.0, ${arg}))`;
+      }
       const args = node.args.map((a) => emitBandMath(a, target)).join(", ");
       return `${node.fn}(${args})`;
     }
   }
 }
 
-/** Build a 256-entry RGBA color ramp LUT (`Uint8Array(1024)`) from hex/CSS color stops. */
+/**
+ * Build a 256-entry RGBA color ramp LUT (`Uint8Array(1024)`).
+ *
+ * Accepts hex (`#rgb`, `#rrggbb`, `#rrggbbaa`) and `rgb()`/`rgba()` CSS color
+ * stop strings (named CSS colors are not parsed). Falls back to a 3-stop
+ * slate-sky-white ramp when fewer than two stops are given.
+ */
 export function buildColorRampLut(colors?: readonly string[]): Uint8Array {
   const palette =
     colors && colors.length >= 2
@@ -384,9 +432,14 @@ export function buildColorRampLut(colors?: readonly string[]): Uint8Array {
 }
 
 /**
- * Pack shader uniforms into a 16-float (`64`-byte, WebGPU 16-byte aligned) `Float32Array`:
- * `[min0, max0, gamma, opacity, nodata, hasNodata, azimuthRad, altitudeRad,
- *   zFactor, cellSize, min1, max1, min2, max2, stretchCode, modeCode]`.
+ * Pack shader uniforms into four 16-byte-aligned `vec4<f32>` groups (`Float32Array(16)`):
+ *   - `[0..3]`   `u_range0`:   `[min0, max0, gamma, opacity]`
+ *   - `[4..7]`   `u_nodata`:   `[nodata, hasNodata, azimuthRad, altitudeRad]`
+ *   - `[8..11]`  `u_terrain`:  `[zFactor, cellSize, stretchCode, modeCode]`
+ *   - `[12..15]` `u_rgbRange`: `[min1, max1, min2, max2]`
+ *
+ * Both WGSL (`RasterUniforms`) and GLSL ES 3.00 (`u_range0`..`u_rgbRange`) read
+ * these exact 16 float slots in order.
  */
 export function packRasterShaderUniforms(spec: RasterShaderSpec): Float32Array {
   const out = new Float32Array(16);
@@ -402,11 +455,11 @@ export function packRasterShaderUniforms(spec: RasterShaderSpec): Float32Array {
     out[0] = spec.min[0];
     out[1] = spec.max[0];
     out[2] = spec.gamma ?? 1;
-    out[10] = spec.min[1];
-    out[11] = spec.max[1];
-    out[12] = spec.min[2];
-    out[13] = spec.max[2];
-    out[15] = 1;
+    out[11] = 1; // modeCode = rgb
+    out[12] = spec.min[1];
+    out[13] = spec.max[1];
+    out[14] = spec.min[2];
+    out[15] = spec.max[2];
     return out;
   }
 
@@ -420,7 +473,8 @@ export function packRasterShaderUniforms(spec: RasterShaderSpec): Float32Array {
     out[7] = alt;
     out[8] = spec.zFactor ?? 1;
     out[9] = Math.max(0.01, spec.cellSizeMeters ?? 30);
-    out[15] = spec.mode === "hillshade" ? 3 : spec.mode === "slope" ? 4 : 5;
+    out[10] = 0; // linear stretch
+    out[11] = spec.mode === "hillshade" ? 3 : spec.mode === "slope" ? 4 : 5;
     return out;
   }
 
@@ -428,35 +482,38 @@ export function packRasterShaderUniforms(spec: RasterShaderSpec): Float32Array {
   out[0] = spec.min ?? (spec.mode === "spectral-index" ? -1 : 0);
   out[1] = spec.max ?? (spec.mode === "spectral-index" ? 1 : 255);
   out[2] = spec.gamma ?? 1;
-  out[14] = stretchCode;
-  out[15] = spec.mode === "singleband" ? 0 : 2;
+  out[10] = stretchCode;
+  out[11] = spec.mode === "singleband" ? 0 : 2;
   return out;
 }
 
 /** Compile a {@link RasterShaderSpec} to a WGSL fragment shader for WebGPU. */
 export function compileRasterWgslShader(spec: RasterShaderSpec): string {
-  let valueExpr = "sampleBand(0u, px).r";
+  let valueExpr = emitBandRead(1, "wgsl");
+  let referencedBands: number[] = [1];
+
   if (spec.mode === "singleband") {
-    const idx = Math.max(0, spec.band - 1);
-    const ch = ["r", "g", "b", "a"][idx % 4];
-    valueExpr = `sampleBand(${idx}u, px).${ch}`;
+    valueExpr = emitBandRead(spec.band, "wgsl");
+    referencedBands = [spec.band];
   } else if (spec.mode === "spectral-index") {
     const ast = parseBandMathExpression(spectralIndexFormula(spec.preset, spec.bands));
     valueExpr = emitBandMath(ast, "wgsl");
+    referencedBands = [...collectReferencedBands(ast)];
   } else if (spec.mode === "band-math") {
     const ast = parseBandMathExpression(spec.expression);
     valueExpr = emitBandMath(ast, "wgsl");
+    referencedBands = [...collectReferencedBands(ast)];
   }
 
   const header = `
 struct RasterUniforms {
   min0: f32, max0: f32, gamma: f32, opacity: f32,
   nodata: f32, hasNodata: f32, azimuthRad: f32, altitudeRad: f32,
-  zFactor: f32, cellSize: f32, min1: f32, max1: f32,
-  min2: f32, max2: f32, stretchCode: f32, modeCode: f32,
+  zFactor: f32, cellSize: f32, stretchCode: f32, modeCode: f32,
+  min1: f32, max1: f32, min2: f32, max2: f32,
 };
 @group(0) @binding(0) var<uniform> u: RasterUniforms;
-@group(0) @binding(1) var rasterTex: texture_2d<f32>;
+@group(0) @binding(1) var rasterTex: texture_2d_array<f32>;
 @group(0) @binding(2) var lutTex: texture_2d<f32>;
 @group(0) @binding(3) var texSampler: sampler;
 
@@ -465,8 +522,17 @@ fn safeDiv(a: f32, b: f32) -> f32 {
   return a / b;
 }
 
-fn sampleBand(_idx: u32, uv: vec2<f32>) -> vec4<f32> {
-  return textureSample(rasterTex, texSampler, uv);
+fn isNoData(v: f32) -> bool {
+  return u.hasNodata > 0.5 && abs(v - u.nodata) < ${NODATA_EPSILON};
+}
+
+fn sampleBandSlice(sliceIdx: i32, uv: vec2<f32>) -> vec4<f32> {
+  return textureSampleLevel(rasterTex, texSampler, uv, sliceIdx, 0.0);
+}
+
+fn sampleLut(t: f32) -> vec4<f32> {
+  let uCoord = (clamp(t, 0.0, 1.0) * 255.0 + 0.5) / 256.0;
+  return textureSampleLevel(lutTex, texSampler, vec2<f32>(uCoord, 0.5), 0.0);
 }
 
 fn applyStretch(v: f32, lo: f32, hi: f32) -> f32 {
@@ -481,13 +547,22 @@ fn applyStretch(v: f32, lo: f32, hi: f32) -> f32 {
 }`;
 
   if (spec.mode === "rgb") {
+    const rRead = emitBandRead(spec.bands[0], "wgsl");
+    const gRead = emitBandRead(spec.bands[1], "wgsl");
+    const bRead = emitBandRead(spec.bands[2], "wgsl");
     return `${header}
 @fragment
 fn fs_main(@location(0) px: vec2<f32>) -> @location(0) vec4<f32> {
-  let s = textureSample(rasterTex, texSampler, px);
-  let r = pow(clamp((s.r - u.min0) / max(1e-6, u.max0 - u.min0), 0.0, 1.0), 1.0 / max(0.05, u.gamma));
-  let g = pow(clamp((s.g - u.min1) / max(1e-6, u.max1 - u.min1), 0.0, 1.0), 1.0 / max(0.05, u.gamma));
-  let b = pow(clamp((s.b - u.min2) / max(1e-6, u.max2 - u.min2), 0.0, 1.0), 1.0 / max(0.05, u.gamma));
+  let sr = ${rRead};
+  let sg = ${gRead};
+  let sb = ${bRead};
+  if (isNoData(sr) || isNoData(sg) || isNoData(sb)) {
+    return vec4<f32>(0.0);
+  }
+  let invG = 1.0 / max(0.05, u.gamma);
+  let r = pow(clamp((sr - u.min0) / max(1e-6, u.max0 - u.min0), 0.0, 1.0), invG);
+  let g = pow(clamp((sg - u.min1) / max(1e-6, u.max1 - u.min1), 0.0, 1.0), invG);
+  let b = pow(clamp((sb - u.min2) / max(1e-6, u.max2 - u.min2), 0.0, 1.0), invG);
   return vec4<f32>(r, g, b, u.opacity);
 }
 `.trim();
@@ -499,10 +574,18 @@ fn fs_main(@location(0) px: vec2<f32>) -> @location(0) vec4<f32> {
 fn fs_main(@location(0) px: vec2<f32>) -> @location(0) vec4<f32> {
   let dims = vec2<f32>(textureDimensions(rasterTex));
   let d = 1.0 / max(dims, vec2<f32>(1.0));
-  let eL = textureSample(rasterTex, texSampler, px - vec2<f32>(d.x, 0.0)).r;
-  let eR = textureSample(rasterTex, texSampler, px + vec2<f32>(d.x, 0.0)).r;
-  let eU = textureSample(rasterTex, texSampler, px - vec2<f32>(0.0, d.y)).r;
-  let eD = textureSample(rasterTex, texSampler, px + vec2<f32>(0.0, d.y)).r;
+  let eC = sampleBandSlice(0i, px).r;
+  let rawL = sampleBandSlice(0i, px - vec2<f32>(d.x, 0.0)).r;
+  let rawR = sampleBandSlice(0i, px + vec2<f32>(d.x, 0.0)).r;
+  let rawU = sampleBandSlice(0i, px - vec2<f32>(0.0, d.y)).r;
+  let rawD = sampleBandSlice(0i, px + vec2<f32>(0.0, d.y)).r;
+  if (isNoData(eC)) {
+    return vec4<f32>(0.0);
+  }
+  let eL = select(rawL, eC, isNoData(rawL));
+  let eR = select(rawR, eC, isNoData(rawR));
+  let eU = select(rawU, eC, isNoData(rawU));
+  let eD = select(rawD, eC, isNoData(rawD));
   let dzdx = ((eR - eL) * u.zFactor) / (2.0 * u.cellSize);
   let dzdy = ((eD - eU) * u.zFactor) / (2.0 * u.cellSize);
   let slopeRad = atan(sqrt(dzdx * dzdx + dzdy * dzdy));
@@ -513,58 +596,74 @@ fn fs_main(@location(0) px: vec2<f32>) -> @location(0) vec4<f32> {
   }
   let deg = select(degrees(slopeRad), (degrees(aspectRad) + 360.0) % 360.0, u.modeCode >= 4.5);
   let t = applyStretch(deg, u.min0, u.max0);
-  let c = textureSample(lutTex, texSampler, vec2<f32>(t, 0.5));
+  let c = sampleLut(t);
   return vec4<f32>(c.rgb, c.a * u.opacity);
 }
 `.trim();
   }
 
+  const sourceNoDataChecks =
+    referencedBands.length > 0
+      ? referencedBands.map((b) => `isNoData(${emitBandRead(b, "wgsl")})`).join(" || ")
+      : "false";
+
   return `${header}
 @fragment
 fn fs_main(@location(0) px: vec2<f32>) -> @location(0) vec4<f32> {
   let raw = ${valueExpr};
-  if (u.hasNodata > 0.5 && abs(raw - u.nodata) < 1e-4) {
-    return vec4<f32>(0.0);
-  }
+  let masked = (${sourceNoDataChecks}) || isNoData(raw);
   let t = applyStretch(raw, u.min0, u.max0);
-  let c = textureSample(lutTex, texSampler, vec2<f32>(t, 0.5));
-  return vec4<f32>(c.rgb, c.a * u.opacity);
+  let c = sampleLut(t);
+  return select(vec4<f32>(c.rgb, c.a * u.opacity), vec4<f32>(0.0), masked);
 }
 `.trim();
 }
 
 /** Compile a {@link RasterShaderSpec} to a GLSL ES 3.00 fragment shader for WebGL2. */
 export function compileRasterGlslShader(spec: RasterShaderSpec): string {
-  let valueExpr = "sampleBand(0u, px).r";
+  let valueExpr = emitBandRead(1, "glsl");
+  let referencedBands: number[] = [1];
+
   if (spec.mode === "singleband") {
-    const idx = Math.max(0, spec.band - 1);
-    const ch = ["r", "g", "b", "a"][idx % 4];
-    valueExpr = `sampleBand(${idx}u, px).${ch}`;
+    valueExpr = emitBandRead(spec.band, "glsl");
+    referencedBands = [spec.band];
   } else if (spec.mode === "spectral-index") {
     const ast = parseBandMathExpression(spectralIndexFormula(spec.preset, spec.bands));
     valueExpr = emitBandMath(ast, "glsl");
+    referencedBands = [...collectReferencedBands(ast)];
   } else if (spec.mode === "band-math") {
     const ast = parseBandMathExpression(spec.expression);
     valueExpr = emitBandMath(ast, "glsl");
+    referencedBands = [...collectReferencedBands(ast)];
   }
 
   const header = `#version 300 es
 precision highp float;
+precision highp sampler2DArray;
 in vec2 px;
 out vec4 fragColor;
-uniform sampler2D u_rasterTex;
+uniform sampler2DArray u_rasterTex;
 uniform sampler2D u_lutTex;
-uniform vec4 u_range0; // min0, max0, gamma, opacity
-uniform vec4 u_nodata; // nodata, hasNodata, azimuthRad, altitudeRad
-uniform vec4 u_terrain; // zFactor, cellSize, stretchCode, modeCode
-uniform vec4 u_rgbRange; // min1, max1, min2, max2
+uniform vec4 u_range0; // [0..3]: min0, max0, gamma, opacity
+uniform vec4 u_nodata; // [4..7]: nodata, hasNodata, azimuthRad, altitudeRad
+uniform vec4 u_terrain; // [8..11]: zFactor, cellSize, stretchCode, modeCode
+uniform vec4 u_rgbRange; // [12..15]: min1, max1, min2, max2
 
 float safeDiv(float a, float b) {
   return abs(b) < 1e-6 ? 0.0 : a / b;
 }
 
-vec4 sampleBand(uint _idx, vec2 uv) {
-  return texture(u_rasterTex, uv);
+bool isNoData(float v) {
+  return u_nodata.y > 0.5 && abs(v - u_nodata.x) < ${NODATA_EPSILON};
+}
+
+vec4 sampleBandSlice(int sliceIdx, vec2 uv) {
+  return texture(u_rasterTex, vec3(uv, float(sliceIdx)));
+}
+
+vec4 sampleLut(float t) {
+  float uCoord = (clamp(t, 0.0, 1.0) * 255.0 + 0.5) / 256.0;
+  return texture(u_lutTex, vec2(uCoord, 0.5));
 }
 
 float applyStretch(float v, float lo, float hi) {
@@ -578,13 +677,22 @@ float applyStretch(float v, float lo, float hi) {
 }`;
 
   if (spec.mode === "rgb") {
+    const rRead = emitBandRead(spec.bands[0], "glsl");
+    const gRead = emitBandRead(spec.bands[1], "glsl");
+    const bRead = emitBandRead(spec.bands[2], "glsl");
     return `${header}
 void main() {
-  vec4 s = texture(u_rasterTex, px);
+  float sr = ${rRead};
+  float sg = ${gRead};
+  float sb = ${bRead};
+  if (isNoData(sr) || isNoData(sg) || isNoData(sb)) {
+    fragColor = vec4(0.0);
+    return;
+  }
   float invG = 1.0 / max(0.05, u_range0.z);
-  float r = pow(clamp((s.r - u_range0.x) / max(1e-6, u_range0.y - u_range0.x), 0.0, 1.0), invG);
-  float g = pow(clamp((s.g - u_rgbRange.x) / max(1e-6, u_rgbRange.y - u_rgbRange.x), 0.0, 1.0), invG);
-  float b = pow(clamp((s.b - u_rgbRange.z) / max(1e-6, u_rgbRange.w - u_rgbRange.z), 0.0, 1.0), invG);
+  float r = pow(clamp((sr - u_range0.x) / max(1e-6, u_range0.y - u_range0.x), 0.0, 1.0), invG);
+  float g = pow(clamp((sg - u_rgbRange.x) / max(1e-6, u_rgbRange.y - u_rgbRange.x), 0.0, 1.0), invG);
+  float b = pow(clamp((sb - u_rgbRange.z) / max(1e-6, u_rgbRange.w - u_rgbRange.z), 0.0, 1.0), invG);
   fragColor = vec4(r, g, b, u_range0.w);
 }
 `.trim();
@@ -593,11 +701,20 @@ void main() {
   if (spec.mode === "hillshade" || spec.mode === "slope" || spec.mode === "aspect") {
     return `${header}
 void main() {
-  vec2 d = 1.0 / max(vec2(textureSize(u_rasterTex, 0)), vec2(1.0));
-  float eL = texture(u_rasterTex, px - vec2(d.x, 0.0)).r;
-  float eR = texture(u_rasterTex, px + vec2(d.x, 0.0)).r;
-  float eU = texture(u_rasterTex, px - vec2(0.0, d.y)).r;
-  float eD = texture(u_rasterTex, px + vec2(0.0, d.y)).r;
+  vec2 d = 1.0 / max(vec2(textureSize(u_rasterTex, 0).xy), vec2(1.0));
+  float eC = sampleBandSlice(0, px).r;
+  if (isNoData(eC)) {
+    fragColor = vec4(0.0);
+    return;
+  }
+  float rawL = sampleBandSlice(0, px - vec2(d.x, 0.0)).r;
+  float rawR = sampleBandSlice(0, px + vec2(d.x, 0.0)).r;
+  float rawU = sampleBandSlice(0, px - vec2(0.0, d.y)).r;
+  float rawD = sampleBandSlice(0, px + vec2(0.0, d.y)).r;
+  float eL = isNoData(rawL) ? eC : rawL;
+  float eR = isNoData(rawR) ? eC : rawR;
+  float eU = isNoData(rawU) ? eC : rawU;
+  float eD = isNoData(rawD) ? eC : rawD;
   float dzdx = ((eR - eL) * u_terrain.x) / (2.0 * u_terrain.y);
   float dzdy = ((eD - eU) * u_terrain.x) / (2.0 * u_terrain.y);
   float slopeRad = atan(sqrt(dzdx * dzdx + dzdy * dzdy));
@@ -609,24 +726,33 @@ void main() {
   }
   float deg = u_terrain.w >= 4.5 ? mod(degrees(aspectRad) + 360.0, 360.0) : degrees(slopeRad);
   float t = applyStretch(deg, u_range0.x, u_range0.y);
-  vec4 c = texture(u_lutTex, vec2(t, 0.5));
+  vec4 c = sampleLut(t);
   fragColor = vec4(c.rgb, c.a * u_range0.w);
 }
 `.trim();
   }
 
+  const sourceNoDataChecks =
+    referencedBands.length > 0
+      ? referencedBands.map((b) => `isNoData(${emitBandRead(b, "glsl")})`).join(" || ")
+      : "false";
+
   return `${header}
 void main() {
   float raw = ${valueExpr};
-  if (u_nodata.y > 0.5 && abs(raw - u_nodata.x) < 1e-4) {
+  if (${sourceNoDataChecks} || isNoData(raw)) {
     fragColor = vec4(0.0);
     return;
   }
   float t = applyStretch(raw, u_range0.x, u_range0.y);
-  vec4 c = texture(u_lutTex, vec2(t, 0.5));
+  vec4 c = sampleLut(t);
   fragColor = vec4(c.rgb, c.a * u_range0.w);
 }
 `.trim();
+}
+
+function isCpuNoData(value: number, hasNodata: boolean, nodata: number): boolean {
+  return !Number.isFinite(value) || (hasNodata && Math.abs(value - nodata) < NODATA_EPSILON);
 }
 
 function evalAstCpu(node: BandMathNode, bands: readonly Float32Array[], pixelIdx: number): number {
@@ -713,7 +839,13 @@ export function evaluateRasterShaderCpu(
       const rVal = bR ? bR[i] : 0;
       const gVal = bG ? bG[i] : 0;
       const bVal = bB ? bB[i] : 0;
-      if (hasNodata && (rVal === nodata || gVal === nodata || bVal === nodata)) continue;
+      if (
+        isCpuNoData(rVal, hasNodata, nodata) ||
+        isCpuNoData(gVal, hasNodata, nodata) ||
+        isCpuNoData(bVal, hasNodata, nodata)
+      ) {
+        continue;
+      }
       const r = Math.pow(
         Math.max(0, Math.min(1, (rVal - spec.min[0]) / Math.max(1e-6, spec.max[0] - spec.min[0]))),
         invG,
@@ -746,17 +878,24 @@ export function evaluateRasterShaderCpu(
     const lo = spec.mode === "hillshade" ? 0 : (spec.min ?? 0);
     const hi = spec.mode === "hillshade" ? 1 : (spec.max ?? (spec.mode === "aspect" ? 360 : 60));
 
+    const safeNeighbor = (val: number, fallback: number): number =>
+      isCpuNoData(val, hasNodata, nodata) ? fallback : val;
+
     for (let y = 0; y < height; y++) {
       const yU = Math.max(0, y - 1);
       const yD = Math.min(height - 1, y + 1);
       for (let x = 0; x < width; x++) {
         const idx = y * width + x;
         const center = dem[idx];
-        if (!Number.isFinite(center) || (hasNodata && Math.abs(center - nodata) < 1e-4)) continue;
+        if (isCpuNoData(center, hasNodata, nodata)) continue;
         const xL = Math.max(0, x - 1);
         const xR = Math.min(width - 1, x + 1);
-        const dzdx = ((dem[y * width + xR] - dem[y * width + xL]) * zFactor) / (2 * cellSize);
-        const dzdy = ((dem[yD * width + x] - dem[yU * width + x]) * zFactor) / (2 * cellSize);
+        const eL = safeNeighbor(dem[y * width + xL], center);
+        const eR = safeNeighbor(dem[y * width + xR], center);
+        const eU = safeNeighbor(dem[yU * width + x], center);
+        const eD = safeNeighbor(dem[yD * width + x], center);
+        const dzdx = ((eR - eL) * zFactor) / (2 * cellSize);
+        const dzdy = ((eD - eU) * zFactor) / (2 * cellSize);
         const slopeRad = Math.atan(Math.sqrt(dzdx * dzdx + dzdy * dzdy));
         const aspectRad = Math.atan2(dzdy, -dzdx);
         const o = idx * 4;
@@ -798,14 +937,28 @@ export function evaluateRasterShaderCpu(
       : spec.mode === "spectral-index"
         ? parseBandMathExpression(spectralIndexFormula(spec.preset, spec.bands))
         : null;
+  const sourceBands =
+    spec.mode === "singleband" ? [spec.band] : [...collectReferencedBands(ast!)];
   const lo = spec.min ?? (spec.mode === "spectral-index" ? -1 : 0);
   const hi = spec.max ?? (spec.mode === "spectral-index" ? 1 : 255);
   const gamma = spec.gamma ?? 1;
 
   for (let i = 0; i < pixelCount; i++) {
+    let sourceMasked = false;
+    for (const bandOneBased of sourceBands) {
+      const sample = bands[bandOneBased - 1]?.[i] ?? 0;
+      if (isCpuNoData(sample, hasNodata, nodata)) {
+        sourceMasked = true;
+        break;
+      }
+    }
+    if (sourceMasked) continue;
+
     const raw =
-      spec.mode === "singleband" ? (bands[spec.band - 1]?.[i] ?? 0) : evalAstCpu(ast!, bands, i);
-    if (!Number.isFinite(raw) || (hasNodata && Math.abs(raw - nodata) < 1e-4)) continue;
+      spec.mode === "singleband"
+        ? (bands[spec.band - 1]?.[i] ?? 0)
+        : evalAstCpu(ast!, bands, i);
+    if (isCpuNoData(raw, hasNodata, nodata)) continue;
     const t = stretchScalar(raw, lo, hi, spec.stretch, gamma);
     const lutIdx = Math.min(255, Math.round(t * 255)) * 4;
     const o = i * 4;
@@ -817,7 +970,22 @@ export function evaluateRasterShaderCpu(
   return rgba;
 }
 
-/** Detect the best available raster shader execution backend in the current runtime. */
+function hasWebGl2Context(): boolean {
+  if (typeof document === "undefined") return false;
+  try {
+    const canvas = document.createElement("canvas");
+    return Boolean(canvas.getContext("webgl2"));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Synchronously detect the best exposed raster shader API (`webgpu` if
+ * `navigator.gpu` is exposed, else `webgl2`, else `cpu`). Use
+ * {@link detectRasterGpuBackendAsync} when you need to confirm a usable WebGPU
+ * adapter via `navigator.gpu.requestAdapter()`.
+ */
 export function detectRasterGpuBackend(): RasterGpuBackend {
   if (
     typeof navigator !== "undefined" &&
@@ -826,13 +994,26 @@ export function detectRasterGpuBackend(): RasterGpuBackend {
   ) {
     return "webgpu";
   }
-  if (typeof document !== "undefined") {
-    try {
-      const canvas = document.createElement("canvas");
-      if (canvas.getContext("webgl2")) return "webgl2";
-    } catch {
-      // Headless or restricted canvas context
+  if (hasWebGl2Context()) return "webgl2";
+  return "cpu";
+}
+
+/**
+ * Asynchronously probe for a usable raster shader backend, falling back from
+ * WebGPU to WebGL2 or CPU when `requestAdapter()` resolves to `null` or throws.
+ */
+export async function detectRasterGpuBackendAsync(): Promise<RasterGpuBackend> {
+  if (typeof navigator !== "undefined" && "gpu" in navigator) {
+    const gpu = (navigator as { gpu?: { requestAdapter?: () => Promise<unknown> } }).gpu;
+    if (typeof gpu?.requestAdapter === "function") {
+      try {
+        const adapter = await gpu.requestAdapter();
+        if (adapter) return "webgpu";
+      } catch {
+        // Fall through to WebGL2 / CPU when WebGPU adapter acquisition fails.
+      }
     }
   }
+  if (hasWebGl2Context()) return "webgl2";
   return "cpu";
 }

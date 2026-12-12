@@ -100,23 +100,40 @@ class MemoryDirectory implements OpfsDirectoryLike {
 }
 
 describe("opfs-workspace", () => {
-  it("sanitizes keys and blocks path traversal or reserved manifest names", () => {
+  it("sanitizes keys, preserves distinct special/long key identities, and blocks traversal or prototype keys", () => {
     assert.equal(sanitizeOpfsKey("roads_2026.parquet"), "roads_2026.parquet");
+    assert.notEqual(sanitizeOpfsKey("a b.pbf"), sanitizeOpfsKey("a_b.pbf"));
+    const longPrefix = "x".repeat(170);
+    assert.notEqual(sanitizeOpfsKey(`${longPrefix}1`), sanitizeOpfsKey(`${longPrefix}2`));
+
     assert.throws(() => sanitizeOpfsKey(""), /empty/i);
     assert.throws(() => sanitizeOpfsKey("../secret"), /Invalid OPFS/i);
     assert.throws(() => sanitizeOpfsKey("a/b"), /Invalid OPFS/i);
     assert.throws(() => sanitizeOpfsKey(".manifest.json"), /Reserved/i);
+    assert.throws(() => sanitizeOpfsKey("__proto__"), /Reserved/i);
   });
 
-  it("stores, retrieves, summarizes, prunes by LRU, and clears entries", async () => {
+  it("stores, retrieves, handles concurrent puts, summarizes, prunes by LRU, and clears entries", async () => {
     const root = new MemoryDirectory("root");
     const a = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]); // 10 B
     const b = new Uint8Array(20).fill(7); // 20 B
     const c = new Uint8Array(15).fill(9); // 15 B
 
-    await putOpfsCacheEntry("datasets", "cities.fgb", a, { now: 1000, root });
-    await putOpfsCacheEntry("tiles", "z8_x12_y34.pbf", b, { now: 2000, root });
-    await putOpfsCacheEntry("duckdb", "session.db", c, { now: 3000, root });
+    await Promise.all([
+      putOpfsCacheEntry("datasets", "cities.fgb", a, { now: 1000, root }),
+      putOpfsCacheEntry("tiles", "z8_x12_y34.pbf", b, { now: 2000, root }),
+      putOpfsCacheEntry("duckdb", "session.db", c, { now: 3000, root }),
+    ]);
+
+    // Distinct keys with spaces vs underscores do not collide!
+    await putOpfsCacheEntry("tiles", "a b.pbf", new Uint8Array([11]), { now: 3100, root });
+    await putOpfsCacheEntry("tiles", "a_b.pbf", new Uint8Array([22]), { now: 3200, root });
+    assert.deepEqual(await getOpfsCacheEntry("tiles", "a b.pbf", { now: 3300, root }), new Uint8Array([11]));
+    assert.deepEqual(await getOpfsCacheEntry("tiles", "a_b.pbf", { now: 3400, root }), new Uint8Array([22]));
+
+    // Remove the 2 tiny collision-test items so the LRU math below is exact
+    await deleteOpfsCacheEntry("tiles", "a b.pbf", { root });
+    await deleteOpfsCacheEntry("tiles", "a_b.pbf", { root });
 
     // Access cities.fgb at t=4000 so tiles/z8_x12_y34.pbf becomes the LRU item!
     const roundTrip = await getOpfsCacheEntry("datasets", "cities.fgb", { now: 4000, root });
@@ -131,7 +148,10 @@ describe("opfs-workspace", () => {
     const evicted = await pruneOpfsCacheToBudget(26, { root });
     assert.equal(evicted, 1);
     const remaining = await listOpfsCacheEntries({ root });
-    assert.deepEqual(remaining.map((e) => e.key).sort(), ["cities.fgb", "session.db"]);
+    assert.deepEqual(
+      remaining.map((e) => e.key).sort(),
+      ["cities.fgb", "session.db"],
+    );
 
     assert.equal(await deleteOpfsCacheEntry("datasets", "cities.fgb", { root }), true);
     assert.equal(await deleteOpfsCacheEntry("datasets", "missing.fgb", { root }), false);

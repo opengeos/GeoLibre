@@ -11,11 +11,16 @@ import type { GeoArrowBrushPredicate, MapExtent } from "@geolibre/map";
 import type { Feature, Geometry } from "geojson";
 import type { CategorySelection, ChartRow } from "./attribute-charts";
 
+/** Label `computeBar` uses for null/undefined/empty values. */
+export const BLANK_CATEGORY_LABEL = "(blank)";
+
 /** Numeric range brush produced by dragging across histogram bins or a timeline. */
 export interface RangeBrush {
   readonly field: string;
   readonly min: number;
   readonly max: number;
+  /** Whether `max` is inclusive (default `true`; interior histogram bins use `false` for `[x0, x1)`). */
+  readonly inclusiveMax?: boolean;
 }
 
 /** Per-widget active brush state inside the dashboard. */
@@ -26,6 +31,7 @@ export type DashboardWidgetBrush =
       readonly field: string;
       readonly min: number;
       readonly max: number;
+      readonly inclusiveMax?: boolean;
     }
   | {
       readonly kind: "category";
@@ -96,10 +102,17 @@ export function computeGeometryBBox(
   return minX <= maxX && minY <= maxY ? [minX, minY, maxX, maxY] : null;
 }
 
+function normalizeLon(lon: number): number {
+  let wrapped = ((((lon + 180) % 360) + 360) % 360) - 180;
+  if (wrapped === -180 && lon > 0) wrapped = 180;
+  return wrapped;
+}
+
 /**
  * True when a feature's `[minX, minY, maxX, maxY]` bbox intersects a map
  * viewport {@link MapExtent} (`[west, south, east, north]`), handling
- * antimeridian-wrapping extents where `east > 180` or `west > east`.
+ * antimeridian-wrapping extents in both directions (`west < -180`, `east > 180`,
+ * or `west > east`).
  */
 export function bboxIntersectsExtent(
   bbox: readonly [number, number, number, number],
@@ -109,35 +122,40 @@ export function bboxIntersectsExtent(
   const [west, south, east, north] = extent;
 
   if (maxY < south || minY > north) return false;
-
-  // Full-world horizontal span always intersects longitudinally.
   if (east - west >= 360) return true;
 
-  if (east > 180) {
-    const wrappedEast = east - 360;
-    return maxX >= west || minX <= wrappedEast;
+  const w = normalizeLon(west);
+  const e = normalizeLon(east);
+  if (w > e) {
+    // Antimeridian wrap covers [w, 180] U [-180, e]
+    return maxX >= w || minX <= e;
   }
-  if (west > east) {
-    return maxX >= west || minX <= east;
-  }
-  return maxX >= west && minX <= east;
+  return maxX >= w && minX <= e;
 }
 
 /**
  * Derive a stable feature identifier matching GeoLibre's highlight/identify
- * contract (`feature.id ?? String(index)`).
+ * contract (`String(feature.id ?? index)`), preserving explicit `""` IDs.
  */
 export function resolveFeatureHighlightId(feature: Feature, index: number): string {
-  if (feature.id !== undefined && feature.id !== null && String(feature.id).length > 0) {
-    return String(feature.id);
+  return String(feature.id ?? index);
+}
+
+function toStrictNumeric(raw: unknown): number | null {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  if (raw === null || raw === undefined || typeof raw === "boolean") return null;
+  if (typeof raw === "string") {
+    if (raw.trim() === "") return null;
+    const num = Number(raw);
+    return Number.isFinite(num) ? num : null;
   }
-  return String(index);
+  return null;
 }
 
 /**
  * Filter spatial chart rows by an optional map viewport extent, category
- * selections (from selector widgets and clicked bar charts), and numeric range
- * brushes (from dragged histogram ranges).
+ * selections (from selector widgets and clicked bar charts, including
+ * `"(blank)"`), and numeric range brushes (from dragged histogram ranges).
  */
 export function filterSpatialRows<T extends SpatialChartRow>(
   rows: readonly T[],
@@ -163,12 +181,15 @@ export function filterSpatialRows<T extends SpatialChartRow>(
     for (const cat of activeCategories) {
       const raw = row.properties[cat.field];
       const text = raw === null || raw === undefined ? "" : String(raw);
-      if (!cat.set.has(text)) return false;
+      const isBlank = text.trim() === "";
+      if (!cat.set.has(text) && !(isBlank && cat.set.has(BLANK_CATEGORY_LABEL))) {
+        return false;
+      }
     }
     for (const range of rangeBrushes) {
-      const raw = row.properties[range.field];
-      const num = typeof raw === "number" ? raw : Number(raw);
-      if (!Number.isFinite(num) || num < range.min || num > range.max) {
+      const num = toStrictNumeric(row.properties[range.field]);
+      const inclusiveMax = range.inclusiveMax ?? true;
+      if (num === null || num < range.min || (inclusiveMax ? num > range.max : num >= range.max)) {
         return false;
       }
     }
@@ -197,6 +218,7 @@ export function toGeoArrowBrushPredicates(
         field: brush.field,
         min: Math.min(brush.min, brush.max),
         max: Math.max(brush.min, brush.max),
+        ...(brush.inclusiveMax !== undefined ? { inclusiveMax: brush.inclusiveMax } : {}),
       });
     } else if (brush.values.length > 0) {
       predicates.push({

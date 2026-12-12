@@ -304,6 +304,7 @@ export {
   compileRasterGlslShader,
   compileRasterWgslShader,
   detectRasterGpuBackend,
+  detectRasterGpuBackendAsync,
   evaluateRasterShaderCpu,
   packRasterShaderUniforms,
   parseBandMathExpression,

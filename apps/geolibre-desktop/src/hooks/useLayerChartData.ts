@@ -35,15 +35,16 @@ export function isChartableLayer(layer: GeoLibreLayer | null | undefined): boole
   return Boolean(layer && (isDuckDBQueryLayer(layer) || layer.geojson));
 }
 
-function buildLayerChartData(layer: GeoLibreLayer | null): LayerChartData {
+export function buildLayerChartData(layer: GeoLibreLayer | null): LayerChartData {
   if (!layer) return EMPTY;
   // Mirror the attribute table's two row sources: DuckDB query layers fetch
   // their rows from the plugin's cache, every other vector layer reads its
   // features straight off `layer.geojson`.
   const duckDb = isDuckDBQueryLayer(layer);
+  const duckRows = duckDb ? getDuckDBLayerRows(layer.id) : null;
   const rawFeatures = duckDb ? null : (layer.geojson?.features ?? []);
-  const sourceRows: ChartRow[] = duckDb
-    ? getDuckDBLayerRows(layer.id).map((row) => ({ properties: row.properties }))
+  const sourceRows: ChartRow[] = duckRows
+    ? duckRows.map((row) => ({ properties: row.properties }))
     : rawFeatures!.map((feature) => ({
         properties: (feature.properties ?? {}) as Record<string, unknown>,
       }));
@@ -54,7 +55,19 @@ function buildLayerChartData(layer: GeoLibreLayer | null): LayerChartData {
         featureId: resolveFeatureHighlightId(rawFeatures[index], index),
         bbox: computeGeometryBBox(rawFeatures[index]?.geometry),
       }))
-    : coerced;
+    : coerced.map((row, index) => {
+        const duckRow = duckRows?.[index] as
+          | { id?: string | number; bbox?: readonly [number, number, number, number] | null; geometry?: import("geojson").Geometry | null }
+          | undefined;
+        return {
+          properties: row.properties,
+          featureId:
+            duckRow?.id !== undefined && duckRow?.id !== null
+              ? String(duckRow.id)
+              : String(index),
+          bbox: duckRow?.bbox ?? computeGeometryBBox(duckRow?.geometry),
+        };
+      });
 
   const keys = new Set<string>();
   for (const row of rows) {

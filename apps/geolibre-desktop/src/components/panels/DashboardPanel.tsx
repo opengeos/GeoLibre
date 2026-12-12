@@ -42,13 +42,20 @@ import {
 } from "../../lib/attribute-charts";
 import {
   collectBrushedFeatureIds,
-  computeGeometryBBox,
   filterSpatialRows,
-  resolveFeatureHighlightId,
   type RangeBrush,
 } from "../../lib/dashboard-brush";
-import { isChartableLayer, useLayerChartData } from "../../hooks/useLayerChartData";
-import { ChartView, computeChart, type ChartSpec } from "./charts/chart-view";
+import {
+  buildLayerChartData,
+  isChartableLayer,
+  useLayerChartData,
+} from "../../hooks/useLayerChartData";
+import {
+  ChartView,
+  computeChart,
+  type ChartSpec,
+  type HistogramBrushRange,
+} from "./charts/chart-view";
 import { WidgetEditorDialog } from "./WidgetEditorDialog";
 import { PANEL_RESIZE_END_EVENT, PANEL_RESIZE_START_EVENT } from "../../lib/panel-resize";
 
@@ -115,6 +122,7 @@ export function DashboardPanel({
   const { t } = useTranslation();
   const widgets = useAppStore((s) => s.widgets);
   const layers = useAppStore((s) => s.layers);
+  const primaryRenderer = useAppStore((s) => s.primaryRenderer);
   const columns = useAppStore((s) => s.dashboardColumns);
   const setDashboardOpen = useAppStore((s) => s.setDashboardOpen);
   const setDashboardColumns = useAppStore((s) => s.setDashboardColumns);
@@ -144,11 +152,14 @@ export function DashboardPanel({
   // Each selector/bar widget's picked category values, by widget id.
   const [selections, setSelections] = useState<Record<string, string[]>>({});
   // Each histogram widget's active numeric range brush, by widget id.
-  const [rangeBrushes, setRangeBrushes] = useState<Record<string, readonly [number, number]>>({});
+  const [rangeBrushes, setRangeBrushes] = useState<Record<string, HistogramBrushRange>>({});
   // Viewport-reactive extent filter and linked map highlighting (Pillar 3).
   const [filterByExtent, setFilterByExtent] = useState(false);
   const [syncToMap, setSyncToMap] = useState(true);
   const [mapExtent, setMapExtent] = useState<MapExtent | null>(null);
+  // Track whether the dashboard currently owns the map feature highlight so
+  // opening an unbrushed dashboard never clears an Attribute Table selection.
+  const ownsMapHighlightRef = useRef(false);
 
   const setSelection = (widgetId: string, values: string[]) => {
     setSelections((prev) => {
@@ -167,7 +178,7 @@ export function DashboardPanel({
       return rest;
     });
   };
-  const setRangeBrush = (widgetId: string, range: readonly [number, number] | null) => {
+  const setRangeBrush = (widgetId: string, range: HistogramBrushRange | null) => {
     setRangeBrushes((prev) => {
       if (!range) {
         if (!(widgetId in prev)) return prev;
@@ -180,7 +191,10 @@ export function DashboardPanel({
   const clearAllBrushes = () => {
     setSelections({});
     setRangeBrushes({});
-    mapControllerRef?.current?.clearFeatureHighlight();
+    if (ownsMapHighlightRef.current) {
+      ownsMapHighlightRef.current = false;
+      mapControllerRef?.current?.clearFeatureHighlight();
+    }
   };
 
   const hasActiveBrushes =
@@ -188,6 +202,7 @@ export function DashboardPanel({
     Object.keys(rangeBrushes).length > 0;
 
   // Subscribe to camera movement when "Filter by map extent" is enabled.
+  // Re-subscribes when `primaryRenderer` swaps the underlying MapEngine.
   useEffect(() => {
     if (!filterByExtent) {
       setMapExtent(null);
@@ -215,36 +230,45 @@ export function DashboardPanel({
       offIdle();
       if (raf !== null) window.cancelAnimationFrame(raf);
     };
-  }, [filterByExtent, mapControllerRef]);
+  }, [filterByExtent, mapControllerRef, primaryRenderer]);
+
+  // Identify the primary brushed layer and memoize its coerced spatial rows so
+  // pan/zoom frames never rebuild per-feature bboxes or coerce strings repeatedly.
+  const primaryBrushedLayerId = useMemo(() => {
+    if (!hasActiveBrushes) return null;
+    for (const widget of widgets) {
+      if ((selections[widget.id]?.length ?? 0) > 0 || Boolean(rangeBrushes[widget.id])) {
+        return widget.layerId;
+      }
+    }
+    return null;
+  }, [hasActiveBrushes, rangeBrushes, selections, widgets]);
+
+  const primaryBrushedLayer = useMemo(
+    () => (primaryBrushedLayerId ? (layers.find((l) => l.id === primaryBrushedLayerId) ?? null) : null),
+    [layers, primaryBrushedLayerId],
+  );
+
+  const primaryBrushedLayerData = useMemo(
+    () => buildLayerChartData(primaryBrushedLayer),
+    [primaryBrushedLayer],
+  );
 
   // Cross-highlight brushed features on the active map engine (never mutating project layers).
   useEffect(() => {
     const engine = mapControllerRef?.current;
     if (!engine) return;
-    if (!syncToMap || !hasActiveBrushes) {
-      engine.clearFeatureHighlight();
-      return;
-    }
-    const activeLayerIds = new Set<string>();
-    for (const widget of widgets) {
-      if ((selections[widget.id]?.length ?? 0) > 0 || Boolean(rangeBrushes[widget.id])) {
-        activeLayerIds.add(widget.layerId);
+    if (!syncToMap || !hasActiveBrushes || !primaryBrushedLayer || !primaryBrushedLayerData.hasData) {
+      if (ownsMapHighlightRef.current) {
+        ownsMapHighlightRef.current = false;
+        engine.clearFeatureHighlight();
       }
-    }
-    const primaryLayerId = activeLayerIds.values().next().value;
-    if (!primaryLayerId) {
-      engine.clearFeatureHighlight();
-      return;
-    }
-    const layer = layers.find((l) => l.id === primaryLayerId);
-    if (!layer?.geojson) {
-      engine.clearFeatureHighlight();
       return;
     }
     const layerSelections: CategorySelection[] = widgets
       .filter(
         (w) =>
-          w.layerId === primaryLayerId &&
+          w.layerId === primaryBrushedLayer.id &&
           (w.type === "selector" || w.type === "bar") &&
           Boolean(w.category) &&
           (selections[w.id]?.length ?? 0) > 0,
@@ -253,43 +277,45 @@ export function DashboardPanel({
     const layerRanges: RangeBrush[] = widgets
       .filter(
         (w) =>
-          w.layerId === primaryLayerId &&
+          w.layerId === primaryBrushedLayer.id &&
           w.type === "histogram" &&
           Boolean(w.field) &&
           Boolean(rangeBrushes[w.id]),
       )
       .map((w) => ({
         field: w.field!,
-        min: rangeBrushes[w.id][0],
-        max: rangeBrushes[w.id][1],
+        min: rangeBrushes[w.id].min,
+        max: rangeBrushes[w.id].max,
+        inclusiveMax: rangeBrushes[w.id].inclusiveMax,
       }));
-    const spatialRows = layer.geojson.features.map((feature, index) => ({
-      properties: (feature.properties ?? {}) as Record<string, unknown>,
-      featureId: resolveFeatureHighlightId(feature, index),
-      bbox: computeGeometryBBox(feature.geometry),
-    }));
-    const ids = collectBrushedFeatureIds(spatialRows, {
+    const ids = collectBrushedFeatureIds(primaryBrushedLayerData.rows, {
       extent: filterByExtent ? mapExtent : null,
       selections: layerSelections,
       rangeBrushes: layerRanges,
     });
-    engine.highlightFeature(layer, ids.length > 0 ? ids : null);
+    ownsMapHighlightRef.current = true;
+    engine.highlightFeature(primaryBrushedLayer, ids.length > 0 ? ids : null);
   }, [
     filterByExtent,
     hasActiveBrushes,
-    layers,
     mapControllerRef,
     mapExtent,
+    primaryBrushedLayer,
+    primaryBrushedLayerData,
+    primaryRenderer,
     rangeBrushes,
     selections,
     syncToMap,
     widgets,
   ]);
 
-  // Clear transient map highlights when the dashboard closes/unmounts.
+  // Clear transient map highlights owned by the dashboard when it closes/unmounts.
   useEffect(
     () => () => {
-      mapControllerRef?.current?.clearFeatureHighlight();
+      if (ownsMapHighlightRef.current) {
+        ownsMapHighlightRef.current = false;
+        mapControllerRef?.current?.clearFeatureHighlight();
+      }
     },
     [mapControllerRef],
   );
@@ -324,8 +350,9 @@ export function DashboardPanel({
         .filter((other) => other.id !== widget.id && other.layerId === widget.layerId)
         .map((other) => ({
           field: other.field,
-          min: rangeBrushes[other.id][0],
-          max: rangeBrushes[other.id][1],
+          min: rangeBrushes[other.id].min,
+          max: rangeBrushes[other.id].max,
+          inclusiveMax: rangeBrushes[other.id].inclusiveMax,
         }));
     }
     return byWidget;
@@ -651,8 +678,8 @@ function WidgetCard({
   selected: string[];
   onSelect: (values: string[]) => void;
   selections: CategorySelection[];
-  brushedRange: readonly [number, number] | null;
-  onBrushRange: (range: readonly [number, number] | null) => void;
+  brushedRange: HistogramBrushRange | null;
+  onBrushRange: (range: HistogramBrushRange | null) => void;
   rangeBrushes: RangeBrush[];
   mapExtent: MapExtent | null;
   onEdit: () => void;

@@ -25,6 +25,20 @@ export function WorkspaceCacheCard() {
     setLoading(true);
     try {
       setSummary(await summarizeOpfsWorkspace());
+    } catch {
+      setSummary({
+        supported: false,
+        totalEntries: 0,
+        totalBytes: 0,
+        buckets: [
+          { bucket: "datasets", count: 0, sizeBytes: 0 },
+          { bucket: "tiles", count: 0, sizeBytes: 0 },
+          { bucket: "duckdb", count: 0, sizeBytes: 0 },
+          { bucket: "processing", count: 0, sizeBytes: 0 },
+        ],
+        quotaBytes: null,
+        usageBytes: null,
+      });
     } finally {
       setLoading(false);
     }
@@ -41,6 +55,10 @@ export function WorkspaceCacheCard() {
         const removed = await clearOpfsCache(bucket ? { bucket } : undefined);
         setSummary(await summarizeOpfsWorkspace());
         notify.success(t("settings.opfsCache.clearedToast", { count: removed }));
+      } catch (err) {
+        notify.error(
+          err instanceof Error ? err.message : t("settings.opfsCache.unsupported"),
+        );
       } finally {
         setLoading(false);
       }
