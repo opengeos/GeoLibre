@@ -946,8 +946,9 @@ def register_live_tools(
             ]
         return value
 
-    # Algorithms only add result layers; none edits or removes one.
-    @tool(kind="add")
+    # Algorithms only add result layers; none edits or removes one. DuckDB-backed
+    # algorithms can download spatial or community extensions on first use.
+    @tool(kind="add", open_world=True)
     def live_run_algorithm(
         algorithm_id: str,
         parameters: dict[str, Any] | None = None,
