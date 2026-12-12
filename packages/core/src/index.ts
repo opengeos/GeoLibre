@@ -354,3 +354,7 @@ export * from "./vector-diff";
 export * from "./reactive-dataflow";
 export * from "./warehouse-pushdown";
 export * from "./streaming-layer";
+export * from "./bivariate-cartography";
+export * from "./print-layout-tokens";
+export * from "./embedding-analytics";
+export * from "./change-detection";
