@@ -94,6 +94,8 @@ const FULL_REGISTRY_IDS = [
   "add.postgres",
   "add.mssql",
   "add.iceberg",
+  "add.warehouse",
+  "add.streaming",
   "add.stac",
   "add.geoparquet",
   "add.flatgeobuf",

@@ -1,16 +1,11 @@
 import { shouldZoomToNewLayers, useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
-import {
-  isOrtAvailable,
-  readRasterData,
-  segmentEverything,
-  type RasterData,
-  type SegmentMask,
-} from "@geolibre/processing";
+import { isOrtAvailable, readRasterData, segmentEverything } from "@geolibre/processing";
 import { Button, Input, Label } from "@geolibre/ui";
 import {
   AlertCircle,
   CheckCircle2,
+  Cpu,
   FolderOpen,
   GripVertical,
   Info,
@@ -19,7 +14,6 @@ import {
   Shapes,
   X,
 } from "lucide-react";
-import type { Feature, FeatureCollection } from "geojson";
 import {
   useCallback,
   useEffect,
@@ -38,6 +32,9 @@ import {
   SLIMSAM_DECODER_URL,
   SLIMSAM_ENCODER_URL,
 } from "../../lib/segment-models";
+import { masksToFeatureCollection } from "../../lib/viewport-sam-controller";
+import { WebGpuSamSession } from "../../lib/webgpu-sam";
+import { InteractiveViewportSamSection } from "./InteractiveViewportSamSection";
 
 interface SegmentEverythingPanelProps {
   mapControllerRef: React.RefObject<MapEngine | null>;
@@ -47,64 +44,16 @@ const IMAGE_FILTERS = [{ name: "Imagery", extensions: ["tif", "tiff"] }];
 const IMAGE_ACCEPT = ".tif,.tiff";
 const PANEL_MARGIN = 12;
 
+type SegmentPanelMode = "interactive" | "geotiff";
+
 interface PanelPos {
   x: number;
   y: number;
 }
 
-/** Read the source EPSG code from a raster's GeoTIFF GeoKeys (see
- * ObjectDetectionDialog); null for user-defined/missing codes. */
-function epsgFromGeoKeys(geoKeys: Record<string, unknown>): number | null {
-  const proj = geoKeys?.ProjectedCSTypeGeoKey;
-  const geog = geoKeys?.GeographicTypeGeoKey;
-  return typeof proj === "number" && proj > 0 && proj !== 32767
-    ? proj
-    : typeof geog === "number" && geog > 0 && geog !== 32767
-      ? geog
-      : null;
-}
-
-/** Turn source-pixel mask polygons into a georeferenced FeatureCollection. */
-function masksToFeatureCollection(masks: SegmentMask[], raster: RasterData): FeatureCollection {
-  const { originX, originY, resX, resY, flipX, flipY } = raster;
-  // Honour the raster's resolution sign (flipX = east-to-west, flipY = south-up)
-  // so mirrored/flipped GeoTIFFs are georeferenced correctly, not mislocated.
-  const worldX = (px: number) => (flipX ? originX - px * resX : originX + px * resX);
-  const worldY = (py: number) => (flipY ? originY + py * resY : originY - py * resY);
-  const features: Feature[] = masks.map((mask, index) => {
-    const ring = mask.polygon.map(([px, py]) => [worldX(px), worldY(py)]);
-    return {
-      type: "Feature",
-      properties: {
-        id: index,
-        score: Number(mask.score.toFixed(4)),
-        area: Math.round(mask.area),
-      },
-      geometry: { type: "Polygon", coordinates: [ring] },
-    } satisfies Feature;
-  });
-  const epsg = epsgFromGeoKeys(raster.geoKeys);
-  const fc: FeatureCollection & { crs?: unknown } = {
-    type: "FeatureCollection",
-    features,
-  };
-  if (epsg && epsg !== 4326) {
-    fc.crs = { type: "name", properties: { name: `EPSG:${epsg}` } };
-  } else if (!epsg && (raster.originX !== 0 || raster.originY !== 0)) {
-    console.warn(
-      "segmentEverything: no recognised EPSG code in the raster GeoKeys — polygons will not be reprojected and may appear at the wrong location.",
-    );
-  }
-  return fc;
-}
-
 /**
- * "Segment Everything" panel (issue #902). A floating, draggable panel that runs
- * SlimSAM automatically over a chosen GeoTIFF entirely in the browser
- * (onnxruntime-web): the encoder runs once, a grid of points is fed through the
- * mask decoder, and every surviving mask becomes a georeferenced polygon added
- * as a single GeoJSON layer. Classless (no labels), fully client-side, so it
- * works in both the web and desktop builds with no Python sidecar.
+ * In-browser SAM segmentation panel supporting interactive viewport
+ * click/box prompting (WebGPU / WASM) and automatic GeoTIFF grid segmentation.
  */
 export function SegmentEverythingPanel({
   mapControllerRef,
@@ -114,30 +63,37 @@ export function SegmentEverythingPanel({
   const setOpen = useAppStore((s) => s.setSegmentEverythingOpen);
   const addGeoJsonLayer = useAppStore((s) => s.addGeoJsonLayer);
 
-  // Segmentation always goes through onnxruntime-web, which cannot load in a
-  // no-external-CDN build.
   const ortAvailable = isOrtAvailable();
+
+  const [mode, setMode] = useState<SegmentPanelMode>("interactive");
+  const [detectedProvider, setDetectedProvider] = useState<"webgpu" | "wasm">("wasm");
 
   const [imageBytes, setImageBytes] = useState<ArrayBuffer | null>(null);
   const [imageName, setImageName] = useState("");
   const [pointsPerSide, setPointsPerSide] = useState(16);
   const [quality, setQuality] = useState(0.85);
-  const [minSize, setMinSize] = useState(0.08); // percent of image area
+  const [minSize, setMinSize] = useState(0.08);
   const [running, setRunning] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [resultMessage, setResultMessage] = useState<string | null>(null);
 
-  // Real "is inference in flight" guard: survives the panel being closed and
-  // re-opened so a run started, dismissed, then restarted cannot spawn a second
-  // concurrent session that would add duplicate layers.
   const inferringRef = useRef(false);
-  // Cancels an in-flight run (between decoder batches) when the panel closes.
   const abortRef = useRef<AbortController | null>(null);
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  // Floating-panel drag state (mirrors RasterSubsetPanel / ObjectDetectionDialog).
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    void WebGpuSamSession.preferredExecutionProvider().then((provider) => {
+      if (active) setDetectedProvider(provider);
+    });
+    return () => {
+      active = false;
+    };
+  }, [open]);
+
   const panelRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<PanelPos | null>(null);
 
@@ -252,12 +208,8 @@ export function SegmentEverythingPanel({
       }
       const tagged = masksToFeatureCollection(masks, raster);
       const { reprojectFeatureCollectionToWgs84 } = await import("../../lib/duckdb-vector-loader");
-      // Skip the reprojection (it may open a DuckDB connection) if the panel
-      // closed while the loader chunk was fetched.
       if (controller.signal.aborted) return;
       const fc = await reprojectFeatureCollectionToWgs84(tagged);
-      // The panel may have been closed while the loader chunk or the
-      // reprojection was pending.
       if (controller.signal.aborted) return;
       const layerId = addGeoJsonLayer(
         uniqueLayerName(t("segmentEverything.layerName"), useAppStore.getState().layers),
@@ -285,9 +237,9 @@ export function SegmentEverythingPanel({
       ref={panelRef}
       className={
         pos
-          ? "pointer-events-auto absolute z-20 flex max-h-[calc(100%-2rem)] w-[min(22rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-lg border bg-background shadow-xl"
+          ? "pointer-events-auto absolute z-20 flex max-h-[calc(100%-2rem)] w-[min(23rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-lg border bg-background shadow-xl"
           : // eslint-disable-next-line local/no-physical-tailwind -- default spot of a draggable panel whose drag handler writes physical left/top.
-            "pointer-events-auto absolute right-3 top-16 z-20 flex max-h-[calc(100%-6rem)] w-[min(22rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-lg border bg-background shadow-xl"
+            "pointer-events-auto absolute right-3 top-16 z-20 flex max-h-[calc(100%-6rem)] w-[min(23rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-lg border bg-background shadow-xl"
       }
       style={pos ? { left: pos.x, top: pos.y } : undefined}
       role="region"
@@ -303,166 +255,212 @@ export function SegmentEverythingPanel({
           <Shapes className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
           <span className="truncate">{t("segmentEverything.title")}</span>
         </div>
+        <div className="flex items-center gap-1.5">
+          <span
+            className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 font-mono text-[10px] font-medium text-muted-foreground"
+            title={t("segmentEverything.interactive.providerHint")}
+          >
+            <Cpu className="h-3 w-3" />
+            {detectedProvider === "webgpu" ? "WebGPU" : "WASM"}
+          </span>
+          <button
+            type="button"
+            className="rounded-sm opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring"
+            onClick={handleClose}
+            aria-label={t("common.close")}
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex border-b bg-muted/30 p-1">
         <button
           type="button"
-          className="rounded-sm opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring"
-          onClick={handleClose}
-          aria-label={t("common.close")}
+          className={`flex-1 rounded px-2 py-1 text-xs font-medium transition-colors ${
+            mode === "interactive"
+              ? "bg-background text-foreground shadow-xs"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+          onClick={() => setMode("interactive")}
         >
-          <X className="h-4 w-4" />
+          {t("segmentEverything.mode.interactive")}
+        </button>
+        <button
+          type="button"
+          className={`flex-1 rounded px-2 py-1 text-xs font-medium transition-colors ${
+            mode === "geotiff"
+              ? "bg-background text-foreground shadow-xs"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+          onClick={() => setMode("geotiff")}
+        >
+          {t("segmentEverything.mode.geotiff")}
         </button>
       </div>
 
       <div className="flex flex-col overflow-auto p-3">
-        <p className="mb-2 text-xs text-muted-foreground">{t("segmentEverything.description")}</p>
-        <div className="flex flex-col gap-3">
-          <p className="flex items-start gap-2 rounded-md border border-border bg-muted/40 p-3 text-sm text-muted-foreground">
-            <Info className="mt-0.5 h-4 w-4 shrink-0" />
-            {t("segmentEverything.hint")}
+        {!ortAvailable && (
+          <p className="mb-3 flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            {t("segmentEverything.unavailableNoExternalCdn")}
           </p>
+        )}
 
-          {/* SlimSAM runs through the same ONNX Runtime WASM backend as object
-              detection, which a no-external-CDN build cannot load. */}
-          {!ortAvailable && (
-            <p className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              {t("segmentEverything.unavailableNoExternalCdn")}
+        {mode === "interactive" ? (
+          <InteractiveViewportSamSection
+            active={open && mode === "interactive"}
+            ortAvailable={ortAvailable}
+            mapControllerRef={mapControllerRef}
+            onProviderChange={setDetectedProvider}
+            onError={setError}
+            onResultMessage={setResultMessage}
+          />
+        ) : (
+          <>
+            <p className="mb-2 text-xs text-muted-foreground">
+              {t("segmentEverything.description")}
             </p>
-          )}
+            <div className="flex flex-col gap-3">
+              <p className="flex items-start gap-2 rounded-md border border-border bg-muted/40 p-3 text-sm text-muted-foreground">
+                <Info className="mt-0.5 h-4 w-4 shrink-0" />
+                {t("segmentEverything.hint")}
+              </p>
 
-          {/* Image source */}
-          <div className="grid gap-1.5">
-            <Label htmlFor="seg-image" className="text-xs">
-              {t("segmentEverything.imageLabel")}
-              <span className="text-destructive"> *</span>
-            </Label>
-            <div className="grid grid-cols-[minmax(0,1fr)_2.25rem] gap-2">
-              <Input
-                id="seg-image"
-                readOnly
-                value={imageName}
-                placeholder={t("segmentEverything.imagePlaceholder")}
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                title={t("segmentEverything.chooseImage")}
-                onClick={() => void pickImage()}
-              >
-                <FolderOpen className="h-4 w-4" />
-              </Button>
-            </div>
-          </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="seg-image" className="text-xs">
+                  {t("segmentEverything.imageLabel")}
+                  <span className="text-destructive"> *</span>
+                </Label>
+                <div className="grid grid-cols-[minmax(0,1fr)_2.25rem] gap-2">
+                  <Input
+                    id="seg-image"
+                    readOnly
+                    value={imageName}
+                    placeholder={t("segmentEverything.imagePlaceholder")}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    title={t("segmentEverything.chooseImage")}
+                    onClick={() => void pickImage()}
+                  >
+                    <FolderOpen className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
 
-          <div className="grid grid-cols-3 gap-2">
-            <div className="grid gap-1.5">
-              <Label htmlFor="seg-grid" className="text-xs">
-                {t("segmentEverything.gridLabel")}
-              </Label>
-              <Input
-                id="seg-grid"
-                type="number"
-                min={4}
-                max={48}
-                step={4}
-                value={String(pointsPerSide)}
-                onChange={(e) => {
-                  const parsed = Number(e.target.value);
-                  if (!Number.isFinite(parsed) || parsed < 4) return;
-                  setPointsPerSide(Math.min(48, Math.round(parsed / 4) * 4));
-                }}
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="seg-quality" className="text-xs">
-                {t("segmentEverything.qualityLabel")}
-              </Label>
-              <Input
-                id="seg-quality"
-                type="number"
-                min={0}
-                max={1}
-                step={0.05}
-                value={String(quality)}
-                onChange={(e) => {
-                  if (e.target.value === "") {
-                    setQuality(0.85);
-                    return;
-                  }
-                  const parsed = Number(e.target.value);
-                  if (!Number.isFinite(parsed)) return;
-                  setQuality(Math.min(1, Math.max(0, parsed)));
-                }}
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="seg-minsize" className="text-xs">
-                {t("segmentEverything.minSizeLabel")}
-              </Label>
-              <Input
-                id="seg-minsize"
-                type="number"
-                min={0}
-                max={100}
-                step={0.05}
-                value={String(minSize)}
-                onChange={(e) => {
-                  if (e.target.value === "") {
-                    setMinSize(0.08);
-                    return;
-                  }
-                  const parsed = Number(e.target.value);
-                  if (!Number.isFinite(parsed)) return;
-                  setMinSize(Math.min(100, Math.max(0, parsed)));
-                }}
-              />
-            </div>
-          </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="grid gap-1.5">
+                  <Label htmlFor="seg-grid" className="text-xs">
+                    {t("segmentEverything.gridLabel")}
+                  </Label>
+                  <Input
+                    id="seg-grid"
+                    type="number"
+                    min={4}
+                    max={48}
+                    step={4}
+                    value={String(pointsPerSide)}
+                    onChange={(e) => {
+                      const parsed = Number(e.target.value);
+                      if (!Number.isFinite(parsed) || parsed < 4) return;
+                      setPointsPerSide(Math.min(48, Math.round(parsed / 4) * 4));
+                    }}
+                  />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="seg-quality" className="text-xs">
+                    {t("segmentEverything.qualityLabel")}
+                  </Label>
+                  <Input
+                    id="seg-quality"
+                    type="number"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={String(quality)}
+                    onChange={(e) => {
+                      if (e.target.value === "") {
+                        setQuality(0.85);
+                        return;
+                      }
+                      const parsed = Number(e.target.value);
+                      if (!Number.isFinite(parsed)) return;
+                      setQuality(Math.min(1, Math.max(0, parsed)));
+                    }}
+                  />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="seg-minsize" className="text-xs">
+                    {t("segmentEverything.minSizeLabel")}
+                  </Label>
+                  <Input
+                    id="seg-minsize"
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={0.05}
+                    value={String(minSize)}
+                    onChange={(e) => {
+                      if (e.target.value === "") {
+                        setMinSize(0.08);
+                        return;
+                      }
+                      const parsed = Number(e.target.value);
+                      if (!Number.isFinite(parsed)) return;
+                      setMinSize(Math.min(100, Math.max(0, parsed)));
+                    }}
+                  />
+                </div>
+              </div>
 
-          <div className="flex items-center gap-3">
-            <Button
-              onClick={() => void handleRun()}
-              disabled={!ortAvailable || running || !imageBytes}
-              className="gap-2"
-            >
-              {running ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Play className="h-4 w-4" />
-              )}
-              {t("segmentEverything.run")}
-            </Button>
-            {downloading && (
-              <span className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                {t("segmentEverything.downloadingModel")}
-              </span>
-            )}
-            {running && !downloading && progress && (
-              <span className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                {t("segmentEverything.progress", {
-                  done: progress.done,
-                  total: progress.total,
-                })}
-              </span>
-            )}
-          </div>
+              <div className="flex items-center gap-3">
+                <Button
+                  onClick={() => void handleRun()}
+                  disabled={!ortAvailable || running || !imageBytes}
+                  className="gap-2"
+                >
+                  {running ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Play className="h-4 w-4" />
+                  )}
+                  {t("segmentEverything.run")}
+                </Button>
+                {downloading && (
+                  <span className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    {t("segmentEverything.downloadingModel")}
+                  </span>
+                )}
+                {running && !downloading && progress && (
+                  <span className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    {t("segmentEverything.progress", {
+                      done: progress.done,
+                      total: progress.total,
+                    })}
+                  </span>
+                )}
+              </div>
+            </div>
+          </>
+        )}
 
-          {error && (
-            <p className="flex items-center gap-2 text-sm text-destructive">
-              <AlertCircle className="h-4 w-4" />
-              {error}
-            </p>
-          )}
-          {resultMessage && !error && (
-            <p className="flex items-center gap-2 text-sm text-emerald-700">
-              <CheckCircle2 className="h-4 w-4" />
-              {resultMessage}
-            </p>
-          )}
-        </div>
+        {error && (
+          <p className="mt-3 flex items-center gap-2 text-xs text-destructive">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            {error}
+          </p>
+        )}
+        {resultMessage && !error && (
+          <p className="mt-3 flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-400">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            {resultMessage}
+          </p>
+        )}
       </div>
     </div>
   );

@@ -144,6 +144,8 @@ export const ADD_DATA_KIND_COMMANDS: Array<{
   { kind: "postgres", titleKey: "toolbar.layerType.postgres" },
   { kind: "mssql", titleKey: "toolbar.layerType.mssql" },
   { kind: "iceberg", titleKey: "toolbar.layerType.iceberg" },
+  { kind: "warehouse", titleKey: "toolbar.layerType.warehouse" },
+  { kind: "streaming", titleKey: "toolbar.layerType.streaming" },
 ];
 
 export const CONVERSION_COMMANDS: Array<{

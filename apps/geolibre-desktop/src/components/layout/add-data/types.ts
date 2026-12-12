@@ -32,6 +32,8 @@ export type AddDataKind =
   | "postgres"
   | "mssql"
   | "iceberg"
+  | "warehouse"
+  | "streaming"
   | "deckgl-viz"
   | "video"
   | "cesium-ion"

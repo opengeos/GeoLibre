@@ -757,6 +757,10 @@
     "add": "Add",
     "ok": "OK",
     "done": "Done",
+    "copy": "Copy",
+    "copied": "Copied",
+    "clear": "Clear",
+    "optional": "Optional",
     "openWebApp": "Open the GeoLibre web app"
   },
   "addData": {
@@ -875,6 +879,14 @@
       "iceberg": {
         "label": "Add Apache Iceberg layer",
         "description": "Read an Iceberg table (v3 or above) and add a subset of its features."
+      },
+      "warehouse": {
+        "label": "Add cloud warehouse layer",
+        "description": "Push viewport spatial queries and H3 or A5 binning down to BigQuery, Snowflake, Databricks, MotherDuck, or ClickHouse."
+      },
+      "streaming": {
+        "label": "Add live streaming layer",
+        "description": "Subscribe to a real-time WebSocket, SSE, MQTT, or OGC SensorThings feed with moving trails and geofence alerts."
       },
       "deckglViz": {
         "label": "Add Deck.gl layer",
@@ -1686,6 +1698,79 @@
       "errorConnect": "Could not read the Iceberg source.",
       "errorInspect": "Could not inspect the Iceberg table.",
       "errorConnectFirst": "Connect and select an Iceberg table first."
+    },
+    "warehouse": {
+      "defaultName": "Cloud warehouse layer",
+      "dialect": "Warehouse dialect",
+      "mode": "Query mode",
+      "modeOption": {
+        "features": "Viewport features",
+        "h3": "H3 hexagonal bins",
+        "a5": "A5 pentagonal bins"
+      },
+      "endpointUrl": "SQL gateway endpoint URL",
+      "endpointHint": "HTTP(S) endpoint accepting POST JSON { sql, dialect, bbox, limit } and returning JSON rows or GeoJSON.",
+      "table": "Table or view",
+      "geometryColumn": "Geometry column",
+      "longitudeColumn": "Longitude column",
+      "latitudeColumn": "Latitude column",
+      "aggregation": "Aggregation",
+      "metricColumn": "Metric column",
+      "metricColumnPlaceholder": "Optional for COUNT",
+      "database": "Database",
+      "schema": "Schema",
+      "warehouseName": "Compute warehouse",
+      "rowLimit": "Row limit",
+      "authToken": "Bearer token (session only)",
+      "authTokenPlaceholder": "Kept in memory, never saved to project",
+      "autoViewportRefresh": "Re-query automatically when the map viewport changes",
+      "sqlPreview": "Compiled {{dialect}} SQL preview",
+      "sqlPreviewPlaceholder": "Enter a table and geometry column to preview the compiled spatial pushdown SQL.",
+      "submit": "Query and add layer",
+      "submitting": "Running warehouse query…",
+      "errorTable": "Enter a warehouse table or view name.",
+      "errorGeometryColumn": "Enter the geometry or longitude column name.",
+      "errorEndpoint": "Enter a valid http:// or https:// SQL gateway endpoint URL.",
+      "errorInsecureTokenEndpoint": "Bearer tokens require an https:// endpoint URL (or localhost/127.0.0.1 for local development)."
+    },
+    "streaming": {
+      "defaultName": "Live stream",
+      "protocol": "Protocol",
+      "protocolOption": {
+        "websocket": "WebSocket",
+        "sse": "Server-Sent Events (SSE)",
+        "mqtt": "MQTT over WebSocket",
+        "sensorthings": "OGC SensorThings API"
+      },
+      "endpointUrl": "Stream endpoint URL",
+      "mqttTopic": "MQTT topic filter",
+      "sensorThingsFilter": "Datastream path or query (optional)",
+      "entityIdField": "Entity ID field",
+      "timestampField": "Timestamp field",
+      "trailMaxPoints": "Trail length",
+      "maxEntities": "Max entities",
+      "temporalWindowSeconds": "Time window (s)",
+      "pollIntervalSeconds": "Poll interval (s)",
+      "geofencesHeading": "Geofence alerts (optional)",
+      "useMapCenter": "Use map center",
+      "fenceName": "Zone name",
+      "fenceLon": "Longitude",
+      "fenceLat": "Latitude",
+      "fenceRadius": "Radius (m)",
+      "addFence": "Add geofence",
+      "defaultFenceName": "Zone {{index}}",
+      "invalidGeofence": "Enter a valid longitude, latitude, and positive radius in meters for the geofence.",
+      "submit": "Connect stream",
+      "submitting": "Connecting…",
+      "error": {
+        "emptyUrl": "Enter a streaming endpoint URL.",
+        "invalidUrl": "Enter a valid endpoint URL.",
+        "wsSchemeRequired": "WebSocket and MQTT streams require a ws:// or wss:// URL.",
+        "httpSchemeRequired": "SSE and SensorThings streams require an http:// or https:// URL.",
+        "unsupportedProtocol": "Unsupported streaming protocol.",
+        "mqttTopicRequired": "MQTT streams require a topic filter (for example, fleet/#).",
+        "sensorThingsRelativeTopic": "SensorThings path or query filter must be relative, not an absolute URL."
+      }
     },
     "video": {
       "defaultName": "Video layer",
@@ -4701,6 +4786,8 @@
       "postgres": "PostgreSQL layer",
       "mssql": "SQL Server layer",
       "iceberg": "Apache Iceberg layer",
+      "warehouse": "Cloud warehouse layer",
+      "streaming": "Live streaming layer",
       "wcs": "WCS layer",
       "ogcCoverages": "OGC API - Coverages"
     },
@@ -10201,6 +10288,53 @@
       "chooseImage": "Choose an image (GeoTIFF) to segment.",
       "downloadModel": "Could not download the model. Check your connection and try again.",
       "failed": "Segmentation failed."
+    },
+    "mode": {
+      "interactive": "Interactive map (SAM)",
+      "geotiff": "Auto-segment GeoTIFF"
+    },
+    "interactive": {
+      "providerHint": "Preferred browser inference backend (WebGPU when available, else WASM)",
+      "description": "Capture the current map view once, then click foreground or background points (or drag a box) to extract vector polygons in real time with no server.",
+      "captureViewport": "Capture map view for SAM",
+      "recaptureViewport": "Re-capture current map view",
+      "encodedReady": "Map view encoded. Click on the map or draw a box to segment features.",
+      "promptMode": "Prompt tool",
+      "foreground": "+ Include",
+      "background": "- Exclude",
+      "box": "Draw box",
+      "promptSummary": "{{points}} point(s), {{box}} box",
+      "previewSummary": "{{count}} polygon(s) extracted ({{score}}% confidence)",
+      "addMaskLayer": "Add mask as vector layer",
+      "layerName": "SAM mask",
+      "noMap": "No active map view is ready to capture.",
+      "noBounds": "Could not read the current map bounds.",
+      "outsideViewport": "Click inside the captured map area or re-capture the current view."
+    }
+  },
+  "streaming": {
+    "status": {
+      "idle": "Idle",
+      "connecting": "Connecting…",
+      "connected": "Live",
+      "paused": "Paused",
+      "error": "Connection error",
+      "closed": "Closed"
+    },
+    "overlay": {
+      "ariaLabel": "Live streaming layers status",
+      "summary": "{{count}} live stream(s) · {{rate}}/s",
+      "pause": "Pause stream",
+      "resume": "Resume stream",
+      "clearTrails": "Clear trails",
+      "metrics": "{{entities}} entities · {{rate}}/s",
+      "alertsHeading": "Geofence alerts",
+      "enteredShort": "entered {{fence}}",
+      "exitedShort": "exited {{fence}}"
+    },
+    "alert": {
+      "entered": "{{entity}} entered geofence {{fence}}",
+      "exited": "{{entity}} exited geofence {{fence}}"
     }
   },
   "obia": {

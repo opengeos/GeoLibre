@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+import {
+  clampWarehouseRowLimit,
+  clearAllWarehouseSessionTokens,
+  clearWarehouseSessionToken,
+  compileWarehousePreviewSql,
+  createHttpWarehouseTransport,
+  DEFAULT_WAREHOUSE_ROW_LIMIT,
+  getWarehouseSessionToken,
+  isSecureWarehouseTokenEndpoint,
+  isValidWarehouseEndpointUrl,
+  MAX_WAREHOUSE_ROW_LIMIT,
+  parseWarehouseMetadata,
+  parseWarehouseResponseRows,
+  pruneWarehouseSessionTokens,
+  runHttpWarehousePushdown,
+  setWarehouseSessionToken,
+  viewportBoundsToWarehouseBBox,
+} from "../apps/geolibre-desktop/src/lib/warehouse-client";
+
+afterEach(() => {
+  clearAllWarehouseSessionTokens();
+});
+
+describe("warehouse-client", () => {
+  it("manages in-memory session tokens without persisting secrets", () => {
+    setWarehouseSessionToken("layer-1", "  secret-token  ");
+    assert.equal(getWarehouseSessionToken("layer-1"), "secret-token");
+    setWarehouseSessionToken("layer-1", "   ");
+    assert.equal(getWarehouseSessionToken("layer-1"), undefined);
+
+    setWarehouseSessionToken("layer-2", "tok-2");
+    clearWarehouseSessionToken("layer-2");
+    assert.equal(getWarehouseSessionToken("layer-2"), undefined);
+
+    setWarehouseSessionToken("keep", "t1");
+    setWarehouseSessionToken("drop", "t2");
+    pruneWarehouseSessionTokens(new Set(["keep"]));
+    assert.equal(getWarehouseSessionToken("keep"), "t1");
+    assert.equal(getWarehouseSessionToken("drop"), undefined);
+  });
+
+  it("refuses sending bearer tokens over cleartext non-loopback HTTP", async () => {
+    assert.equal(isSecureWarehouseTokenEndpoint("https://sql.example.com/query"), true);
+    assert.equal(isSecureWarehouseTokenEndpoint("http://localhost:8080/query"), true);
+    assert.equal(isSecureWarehouseTokenEndpoint("http://127.0.0.1:8080/query"), true);
+    assert.equal(isSecureWarehouseTokenEndpoint("http://sql.example.com/query"), false);
+
+    const transport = createHttpWarehouseTransport({
+      bearerToken: "secret-jwt",
+      fetchImpl: (async () => new Response("[]", { status: 200 })) as unknown as typeof fetch,
+    });
+    await assert.rejects(
+      () =>
+        transport(
+          {
+            dialect: "bigquery",
+            sql: "SELECT 1",
+            mode: "features",
+            bbox: { west: 0, south: 0, east: 1, north: 1 },
+            limit: 10,
+          },
+          {
+            dialect: "bigquery",
+            table: "p.d.t",
+            geometryColumn: "geom",
+            endpointUrl: "http://sql.example.com/query",
+          },
+        ),
+      /cleartext HTTP/i,
+    );
+  });
+
+  it("validates endpoint URLs and clamps row limits", () => {
+    assert.equal(isValidWarehouseEndpointUrl("https://sql.example.com/query"), true);
+    assert.equal(isValidWarehouseEndpointUrl("http://127.0.0.1:8080/sql"), true);
+    assert.equal(isValidWarehouseEndpointUrl("javascript:alert(1)"), false);
+    assert.equal(isValidWarehouseEndpointUrl("not-a-url"), false);
+
+    assert.equal(clampWarehouseRowLimit(undefined), DEFAULT_WAREHOUSE_ROW_LIMIT);
+    assert.equal(clampWarehouseRowLimit("0"), 1);
+    assert.equal(clampWarehouseRowLimit(9999999), MAX_WAREHOUSE_ROW_LIMIT);
+    assert.equal(clampWarehouseRowLimit("2500"), 2500);
+  });
+
+  it("converts map bounds to safe WGS84 bboxes including antimeridian wrap", () => {
+    assert.deepEqual(viewportBoundsToWarehouseBBox(null), {
+      west: -180,
+      south: -85,
+      east: 180,
+      north: 85,
+    });
+    assert.deepEqual(viewportBoundsToWarehouseBBox([-122.5, 37.7, -122.3, 37.85]), {
+      west: -122.5,
+      south: 37.7,
+      east: -122.3,
+      north: 37.85,
+    });
+    // Crossing antimeridian (west > east) safely widens to full longitude span
+    const wrapped = viewportBoundsToWarehouseBBox([170, -20, -170, 20]);
+    assert.equal(wrapped.west, -180);
+    assert.equal(wrapped.east, 180);
+  });
+
+  it("normalizes array, envelope, and GeoJSON FeatureCollection payloads", () => {
+    assert.equal(parseWarehouseResponseRows([{ lon: 1, lat: 2 }]).length, 1);
+    assert.equal(parseWarehouseResponseRows({ rows: [{ lon: 1, lat: 2 }] }).length, 1);
+    assert.equal(parseWarehouseResponseRows({ data: [{ lon: 1, lat: 2 }] }).length, 1);
+    assert.equal(parseWarehouseResponseRows({ results: [{ lon: 1, lat: 2 }] }).length, 1);
+
+    const fcRows = parseWarehouseResponseRows({
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          id: "f1",
+          properties: { score: 42 },
+          geometry: { type: "Point", coordinates: [-73.98, 40.75] },
+        },
+      ],
+    });
+    assert.equal(fcRows.length, 1);
+    assert.equal(fcRows[0].score, 42);
+    assert.deepEqual(fcRows[0].geometry, { type: "Point", coordinates: [-73.98, 40.75] });
+  });
+
+  it("compiles SQL preview and executes HTTP pushdown queries", async () => {
+    const config = {
+      dialect: "bigquery" as const,
+      table: "my_proj.geo.buildings",
+      geometryColumn: "geom",
+      endpointUrl: "https://gateway.example.com/query",
+    };
+    const preview = compileWarehousePreviewSql(config, {
+      bbox: { west: -74.1, south: 40.6, east: -73.9, north: 40.8 },
+      zoom: 12,
+      mode: "h3",
+      aggregation: "count",
+      limit: 500,
+    });
+    assert.equal(preview.error, undefined);
+    assert.match(preview.sql ?? "", /SELECT/);
+
+    let capturedAuth: string | undefined;
+    const mockFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      capturedAuth = (init?.headers as Record<string, string>)?.Authorization;
+      return new Response(
+        JSON.stringify({
+          rows: [
+            {
+              cell_id: "892a100d2c7ffff",
+              metric_value: 17,
+              geometry: JSON.stringify({ type: "Point", coordinates: [-73.99, 40.74] }),
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const result = await runHttpWarehousePushdown(
+      config,
+      {
+        bbox: { west: -74.1, south: 40.6, east: -73.9, north: 40.8 },
+        zoom: 12,
+        mode: "h3",
+        aggregation: "count",
+        limit: 500,
+      },
+      { bearerToken: "my-jwt", fetchImpl: mockFetch },
+    );
+
+    assert.equal(capturedAuth, "Bearer my-jwt");
+    assert.equal(result.rowCount, 1);
+    assert.equal(result.geojson.features.length, 1);
+    assert.equal(result.geojson.features[0].id, "892a100d2c7ffff");
+  });
+
+  it("rejects HTTP errors from the SQL gateway", async () => {
+    const transport = createHttpWarehouseTransport({
+      fetchImpl: (async () =>
+        new Response("Unauthorized", { status: 401 })) as unknown as typeof fetch,
+    });
+    await assert.rejects(
+      () =>
+        transport(
+          {
+            dialect: "snowflake",
+            sql: "SELECT 1",
+            mode: "features",
+            bbox: { west: 0, south: 0, east: 1, north: 1 },
+            limit: 10,
+          },
+          {
+            dialect: "snowflake",
+            table: "db.sch.tbl",
+            geometryColumn: "geom",
+            endpointUrl: "https://gateway.example.com/query",
+          },
+        ),
+      /HTTP 401/,
+    );
+  });
+
+  it("safely parses persisted warehouse layer metadata", () => {
+    assert.equal(parseWarehouseMetadata(undefined), null);
+    assert.equal(
+      parseWarehouseMetadata({ warehousePushdown: { config: { dialect: "unknown" } } }),
+      null,
+    );
+
+    const parsed = parseWarehouseMetadata({
+      warehousePushdown: {
+        config: {
+          dialect: "motherduck",
+          table: "nyc_taxi",
+          geometryColumn: "geom",
+          endpointUrl: "https://md.example.com/sql",
+        },
+        mode: "h3",
+        aggregation: "avg",
+        metricColumn: "fare",
+        limit: 1200,
+        autoViewportRefresh: true,
+      },
+    });
+    assert.ok(parsed);
+    assert.equal(parsed.config.dialect, "motherduck");
+    assert.equal(parsed.mode, "h3");
+    assert.equal(parsed.aggregation, "avg");
+    assert.equal(parsed.limit, 1200);
+    assert.equal(parsed.autoViewportRefresh, true);
+  });
+});

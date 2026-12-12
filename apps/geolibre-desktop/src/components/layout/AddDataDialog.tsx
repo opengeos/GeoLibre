@@ -21,6 +21,8 @@ import { GeoBoundariesSource } from "./add-data/sources/GeoBoundariesSource";
 import { GeoRssSource } from "./add-data/sources/GeoRssSource";
 import { GpxSource } from "./add-data/sources/GpxSource";
 import { IcebergSource } from "./add-data/sources/IcebergSource";
+import { StreamingSource } from "./add-data/sources/StreamingSource";
+import { WarehouseSource } from "./add-data/sources/WarehouseSource";
 import { RasterSource } from "./add-data/sources/RasterSource";
 import { ZarrSource } from "./add-data/sources/ZarrSource";
 import { PmtilesSource } from "./add-data/sources/PmtilesSource";
@@ -167,6 +169,10 @@ function renderSource(
       return <MssqlSource initialMssql={initialMssql} />;
     case "iceberg":
       return <IcebergSource />;
+    case "warehouse":
+      return <WarehouseSource />;
+    case "streaming":
+      return <StreamingSource />;
     case "video":
       return <VideoSource />;
     case "deckgl-viz":

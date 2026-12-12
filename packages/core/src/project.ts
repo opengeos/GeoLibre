@@ -3310,6 +3310,42 @@ function prepareLayerForSave(layer: GeoLibreLayer): GeoLibreLayer {
     const { geometryEdited: _geometryEdited, ...metadata } = layer.metadata;
     layer = { ...layer, metadata };
   }
+  if (layer.streaming?.url) {
+    const redactedStreamUrl = redactUrlCredentials(layer.streaming.url);
+    if (redactedStreamUrl !== layer.streaming.url) {
+      layer = {
+        ...layer,
+        streaming: { ...layer.streaming, url: redactedStreamUrl },
+      };
+    }
+  }
+  const rawWarehouseMeta = layer.metadata.warehousePushdown;
+  if (
+    rawWarehouseMeta &&
+    typeof rawWarehouseMeta === "object" &&
+    !Array.isArray(rawWarehouseMeta)
+  ) {
+    const metaObj = rawWarehouseMeta as Record<string, unknown>;
+    const cfg = metaObj.config;
+    if (cfg && typeof cfg === "object" && !Array.isArray(cfg)) {
+      const cfgObj = cfg as Record<string, unknown>;
+      if (typeof cfgObj.endpointUrl === "string") {
+        const redactedEndpoint = redactUrlCredentials(cfgObj.endpointUrl);
+        if (redactedEndpoint !== cfgObj.endpointUrl) {
+          layer = {
+            ...layer,
+            metadata: {
+              ...layer.metadata,
+              warehousePushdown: {
+                ...metaObj,
+                config: { ...cfgObj, endpointUrl: redactedEndpoint },
+              },
+            },
+          };
+        }
+      }
+    }
+  }
   // The live time filter is derived from the Time Slider's current date, so it
   // is transient: strip it before saving so a reopened project never starts
   // with a stale time-window filter hiding most of a layer's features. The

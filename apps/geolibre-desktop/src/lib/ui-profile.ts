@@ -162,6 +162,12 @@ export const DATA_SOURCE_CATALOG: readonly DataSourceCatalogEntry[] = [
     labelKey: "toolbar.layerType.deckglViz",
     tier: "advanced",
   },
+  {
+    id: "streaming",
+    section: "webServices",
+    labelKey: "toolbar.layerType.streaming",
+    tier: "advanced",
+  },
   // Cloud formats
   { id: "geoparquet", section: "cloud", labelKey: "toolbar.item.geoparquetLayer", tier: "basic" },
   {
@@ -230,6 +236,12 @@ export const DATA_SOURCE_CATALOG: readonly DataSourceCatalogEntry[] = [
     id: "iceberg",
     section: "databases",
     labelKey: "toolbar.layerType.iceberg",
+    tier: "advanced",
+  },
+  {
+    id: "warehouse",
+    section: "databases",
+    labelKey: "toolbar.layerType.warehouse",
     tier: "advanced",
   },
 ];

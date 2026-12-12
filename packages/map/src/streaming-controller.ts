@@ -88,6 +88,8 @@ export interface StreamingLayerControllerCallbacks {
   onSnapshot: (geojson: FeatureCollection) => void;
   onGeofenceAlert?: (alert: GeofenceAlertEvent) => void;
   onStatusChange?: (status: StreamingConnectionStatus, error?: string) => void;
+  /** Called immediately on ingestion with the exact number of accepted observations. */
+  onIngest?: (count: number, nowMs: number) => void;
 }
 
 /**
@@ -179,6 +181,7 @@ export class StreamingLayerController {
       if (runId !== undefined && runId !== this.sessionId) break;
     }
     if (ingested > 0 && (runId === undefined || runId === this.sessionId)) {
+      this.callbacks.onIngest?.(ingested, nowMs);
       this.scheduleFlush(nowMs);
     }
     return ingested;
