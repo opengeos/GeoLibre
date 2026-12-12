@@ -494,7 +494,10 @@ export function patchCogSourceForCustomCrs<T extends ReprojectableCogSource>(
     emptyPngPromise ??= module.rgbaToPng
       ? Promise.resolve(
           module.rgbaToPng(new Uint8ClampedArray(TILE_SIZE * TILE_SIZE * 4), TILE_SIZE, TILE_SIZE),
-        )
+        ).catch((error: unknown) => {
+          emptyPngPromise = null;
+          throw error;
+        })
       : Promise.resolve(new Uint8Array(0));
     return emptyPngPromise;
   };

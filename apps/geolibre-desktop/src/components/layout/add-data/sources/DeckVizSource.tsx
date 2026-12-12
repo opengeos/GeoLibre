@@ -1,4 +1,4 @@
-import { MAP_CRS_CHANGE_EVENT, shouldZoomToNewLayers } from "@geolibre/core";
+import { getActiveMapCrsInfo, MAP_CRS_CHANGE_EVENT, shouldZoomToNewLayers } from "@geolibre/core";
 import { createDeckVizStoreLayer } from "@geolibre/plugins/deckgl-viz/store-layer";
 import {
   DECK_VIZ_CATEGORY_LABELS,
@@ -101,9 +101,10 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
   const [deckVizModelLng, setDeckVizModelLng] = useState(String(startLng));
   const [deckVizModelLat, setDeckVizModelLat] = useState(String(startLat));
 
-  const [customMapCrsActive, setCustomMapCrsActive] = useState(() =>
-    isCustomMapLibreProjection(source.shell.mapControllerRef.current?.getMap()),
-  );
+  const [customMapCrsActive, setCustomMapCrsActive] = useState(() => {
+    const mapLibreMap = source.shell.mapControllerRef.current?.getMap();
+    return Boolean(getActiveMapCrsInfo(mapLibreMap)) || isCustomMapLibreProjection(mapLibreMap);
+  });
 
   // The deck.gl overlay only aligns in a Mercator viewport, so switch away from
   // globe when the Deck.gl Layer dialog opens. `getMap` is MapLibre-only; the
@@ -113,10 +114,13 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
   // and re-enable submit if the user switches back while the dialog stays open.
   useEffect(() => {
     const customCrsMessage = t("addData.deckViz.customCrsUnsupported");
-    const syncProjection = () => {
+    let pendingStyleLoadMap: ReturnType<
+      NonNullable<typeof source.shell.mapControllerRef.current>["getMap"]
+    > = null;
+
+    const applyCrsState = (isCustom: boolean) => {
       const engine = source.shell.mapControllerRef.current;
       const mapLibreMap = engine?.getMap();
-      const isCustom = isCustomMapLibreProjection(mapLibreMap);
       setCustomMapCrsActive(isCustom);
       if (isCustom) {
         source.setError(customCrsMessage);
@@ -129,11 +133,38 @@ export function DeckVizSource({ initialDeckVizKind }: DeckVizSourceProps) {
           (engine?.kind === "mapbox" ? (engine as MapboxEngine).getMapboxMap() : null),
       );
     };
-    syncProjection();
+
+    const syncFromLiveProjection = () => {
+      const mapLibreMap = source.shell.mapControllerRef.current?.getMap();
+      applyCrsState(
+        Boolean(getActiveMapCrsInfo(mapLibreMap)) || isCustomMapLibreProjection(mapLibreMap),
+      );
+    };
+
+    const clearPendingStyleLoad = () => {
+      pendingStyleLoadMap?.off("style.load", syncFromLiveProjection);
+      pendingStyleLoadMap = null;
+    };
+
+    const handleMapCrsChange = () => {
+      clearPendingStyleLoad();
+      const mapLibreMap = source.shell.mapControllerRef.current?.getMap();
+      // `MAP_CRS_CHANGE_EVENT` fires before the replacement style finishes
+      // loading, so read the committed CRS immediately and re-sync once the
+      // replacement style is ready.
+      applyCrsState(Boolean(getActiveMapCrsInfo(mapLibreMap)));
+      if (mapLibreMap) {
+        pendingStyleLoadMap = mapLibreMap;
+        mapLibreMap.once("style.load", syncFromLiveProjection);
+      }
+    };
+
+    syncFromLiveProjection();
     if (typeof window === "undefined") return;
-    window.addEventListener(MAP_CRS_CHANGE_EVENT, syncProjection);
+    window.addEventListener(MAP_CRS_CHANGE_EVENT, handleMapCrsChange);
     return () => {
-      window.removeEventListener(MAP_CRS_CHANGE_EVENT, syncProjection);
+      window.removeEventListener(MAP_CRS_CHANGE_EVENT, handleMapCrsChange);
+      clearPendingStyleLoad();
     };
     // `mapControllerRef` and `source.setError` are stable; only re-bind if locale changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps

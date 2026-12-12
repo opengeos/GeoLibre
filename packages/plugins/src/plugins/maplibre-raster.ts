@@ -1423,12 +1423,15 @@ function guardCustomProjectionEngineSwitch(control: RasterControl): void {
     );
   }
   // If the user switches from Web Mercator to a custom CRS while the GPU engine
-  // is active, drop back to `cog-tiler-wasm` so deck.gl does not throw.
+  // is active, drop back to `cog-tiler-wasm` so deck.gl does not throw. Store a
+  // disposer on the control so `patchRasterControlOnRemove` unregisters it on
+  // teardown without retaining removed controls.
   if (typeof window !== "undefined") {
-    const crsGuardTarget = control as unknown as { _geolibreCustomCrsListenerAttached?: boolean };
-    if (!crsGuardTarget._geolibreCustomCrsListenerAttached) {
-      crsGuardTarget._geolibreCustomCrsListenerAttached = true;
-      window.addEventListener(MAP_CRS_CHANGE_EVENT, () => {
+    const crsGuardTarget = control as unknown as {
+      _geolibreCustomCrsListenerDispose?: () => void;
+    };
+    if (!crsGuardTarget._geolibreCustomCrsListenerDispose) {
+      const onMapCrsChange = () => {
         const map = control.getMap();
         if (
           control.getEngine() === "maplibre-gl-raster" &&
@@ -1436,7 +1439,12 @@ function guardCustomProjectionEngineSwitch(control: RasterControl): void {
         ) {
           control.setEngine("cog-tiler-wasm");
         }
-      });
+      };
+      window.addEventListener(MAP_CRS_CHANGE_EVENT, onMapCrsChange);
+      crsGuardTarget._geolibreCustomCrsListenerDispose = () => {
+        window.removeEventListener(MAP_CRS_CHANGE_EVENT, onMapCrsChange);
+        crsGuardTarget._geolibreCustomCrsListenerDispose = undefined;
+      };
     }
   }
 }
@@ -1900,6 +1908,10 @@ function patchRasterControlOnRemove(
   const originalOnRemove = control.onRemove.bind(control);
   control.onRemove = () => {
     originalOnRemove();
+    const crsGuardTarget = control as unknown as {
+      _geolibreCustomCrsListenerDispose?: () => void;
+    };
+    crsGuardTarget._geolibreCustomCrsListenerDispose?.();
     if (rasterControl !== control) return;
     // Symmetric with unwireRasterStoreSync below: a removed control must
     // not keep syncing panel state if a stale reference toggles it.
