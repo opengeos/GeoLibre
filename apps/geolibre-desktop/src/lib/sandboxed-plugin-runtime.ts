@@ -1345,6 +1345,7 @@ export class SandboxedPluginHost {
         this.stop();
       }, timeoutMs);
       if (
+        this.activationWaiters.length === 0 &&
         typeof this.activationTimer === "object" &&
         this.activationTimer !== null &&
         "unref" in this.activationTimer &&
@@ -1434,6 +1435,10 @@ export class SandboxedPluginHost {
         if (msg.kind === "lifecycle:activate-result") {
           // Guest-originated activation failures never trigger iframe fallback;
           // only host-detected worker spawn/timeout failures can fall back.
+          if (this.activationTimer !== null) {
+            clearTimeout(this.activationTimer);
+            this.activationTimer = null;
+          }
           const wasActive = this.activationOutcome?.ok === true;
           const activeApp = this.appApi;
           this.activationOutcome = {
@@ -1468,6 +1473,14 @@ export class SandboxedPluginHost {
   waitForActivation(): Promise<boolean> {
     if (this.activationOutcome !== null) {
       return Promise.resolve(this.activationOutcome.ok);
+    }
+    if (
+      typeof this.activationTimer === "object" &&
+      this.activationTimer !== null &&
+      "ref" in this.activationTimer &&
+      typeof this.activationTimer.ref === "function"
+    ) {
+      this.activationTimer.ref();
     }
     return new Promise((resolve) => {
       this.activationWaiters.push(resolve);

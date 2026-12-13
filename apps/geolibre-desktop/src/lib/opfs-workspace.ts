@@ -110,12 +110,15 @@ interface BucketManifest {
 
 interface CachedBucketManifest {
   readonly rootId: number;
+  readonly root: OpfsDirectoryLike;
   readonly bucket: OpfsCacheBucket;
   dir: OpfsDirectoryLike;
   manifest: BucketManifest;
   dirty: boolean;
   timer: ReturnType<typeof setTimeout> | null;
   inFlight: Promise<void> | null;
+  /** Consecutive flush failures since the last successful write. */
+  failedFlushes: number;
   /** Keys deleted in this tab since the last flush, preserved during disk merge. */
   deletedKeys: Set<string>;
   /** Keys whose payload bytes were locally replaced since the last flush. */
@@ -340,12 +343,14 @@ async function getOrLoadCachedManifest(
   const manifest = await readManifestFromDisk(bucketDir);
   const record: CachedBucketManifest = {
     rootId: getRootId(root),
+    root,
     bucket,
     dir: bucketDir,
     manifest,
     dirty: false,
     timer: null,
     inFlight: null,
+    failedFlushes: 0,
     deletedKeys: new Set(),
     replacedKeys: new Set(),
   };
@@ -395,10 +400,16 @@ async function flushSingleManifestLocked(record: CachedBucketManifest): Promise<
   record.inFlight = writePromise;
   try {
     await writePromise;
+    record.failedFlushes = 0;
   } catch (error) {
     record.dirty = true;
     for (const k of deletedSnapshot) record.deletedKeys.add(k);
     for (const k of replacedSnapshot) record.replacedKeys.add(k);
+    record.failedFlushes += 1;
+    if (record.failedFlushes <= 3 && record.timer === null) {
+      const retryDelay = Math.max(globalManifestDebounceMs, DEFAULT_MANIFEST_DEBOUNCE_MS);
+      scheduleManifestFlush(record.root, record, retryDelay * record.failedFlushes);
+    }
     throw error;
   } finally {
     if (record.inFlight === writePromise) {

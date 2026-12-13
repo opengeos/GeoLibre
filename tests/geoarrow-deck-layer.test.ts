@@ -681,6 +681,77 @@ describe("geoarrow-deck-layer", () => {
     assert.equal(pickPart2?.featureIndex, 1);
     assert.equal(pickPart2?.feature.properties?.name, "River B");
     assert.equal(resolveGeoArrowPickedFeature(multiLineBatch, 3), null);
+
+    // MultiPolygon picking: deck.gl GeoJsonLayer binary mode uses globalFeatureIds
+    // as its picking index, so every part of a MultiPolygon maps back to its source feature.
+    const multiPolyBatch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            id: "islands-a",
+            geometry: {
+              type: "MultiPolygon",
+              coordinates: [
+                [
+                  [
+                    [0, 0],
+                    [1, 0],
+                    [1, 1],
+                    [0, 1],
+                    [0, 0],
+                  ],
+                ],
+                [
+                  [
+                    [2, 0],
+                    [3, 0],
+                    [3, 1],
+                    [2, 1],
+                    [2, 0],
+                  ],
+                ],
+              ],
+            },
+            properties: { name: "Archipelago A" },
+          },
+          {
+            type: "Feature",
+            id: "island-b",
+            geometry: {
+              type: "MultiPolygon",
+              coordinates: [
+                [
+                  [
+                    [10, 0],
+                    [11, 0],
+                    [11, 1],
+                    [10, 1],
+                    [10, 0],
+                  ],
+                ],
+              ],
+            },
+            properties: { name: "Island B" },
+          },
+        ],
+      },
+      { columnar: true },
+    );
+    assert.ok(multiPolyBatch);
+    const multiPolyDesc = buildGeoArrowDeckLayerDescriptor("mp-pick", multiPolyBatch);
+    assert.equal(multiPolyDesc.data.kind, "polygons");
+    // Feature 0 has two 5-vertex polygons (vertices 0..9 -> featureId 0); feature 1 has vertices 10..14 -> featureId 1
+    assert.equal(multiPolyDesc.data.polygons.globalFeatureIds.value[0], 0);
+    assert.equal(multiPolyDesc.data.polygons.globalFeatureIds.value[5], 0);
+    assert.equal(multiPolyDesc.data.polygons.globalFeatureIds.value[10], 1);
+    const mpPick0 = resolveGeoArrowPickedFeature(multiPolyBatch, 0);
+    const mpPick1 = resolveGeoArrowPickedFeature(multiPolyBatch, 1);
+    assert.equal(mpPick0?.featureIndex, 0);
+    assert.equal(mpPick0?.feature.properties?.name, "Archipelago A");
+    assert.equal(mpPick1?.featureIndex, 1);
+    assert.equal(mpPick1?.feature.properties?.name, "Island B");
   });
 
   it("wires binary GeoArrow layers through MapController without GeoJSON materialization", async () => {
