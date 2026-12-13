@@ -41,7 +41,7 @@ from geolibre_server_api.auth import (
     require_scope,
 )
 from geolibre_server_api.broker_models import BrokerCredential
-from geolibre_server_api.egress import GuardedTransport, _internal
+from geolibre_server_api.egress import GuardedTransport, _internal, outbound_deadline
 from geolibre_server_api.limits import client_rate_limit_key
 from geolibre_server_api.proxy_identity import client_ip
 
@@ -688,6 +688,8 @@ def _read_bounded_upstream_body(
             if len(buf) + len(chunk) > max_bytes:
                 return None
             buf.extend(chunk)
+        if deadline is not None and time.monotonic() > deadline:
+            raise httpx.TimeoutException("upstream response deadline exceeded")
         return bytes(buf)
     if encoding in ("gzip", "x-gzip", "deflate"):
         decompressor = zlib.decompressobj(zlib.MAX_WBITS | 32)
@@ -710,6 +712,8 @@ def _read_bounded_upstream_body(
                 ):
                     return None
                 buf.extend(out)
+            if deadline is not None and time.monotonic() > deadline:
+                raise httpx.TimeoutException("upstream response deadline exceeded")
             tail = decompressor.flush()
             if len(buf) + len(tail) > max_bytes:
                 return None
@@ -1274,107 +1278,112 @@ def build_broker_router(base_url: str) -> APIRouter:
         deadline = time.monotonic() + UPSTREAM_TOTAL_DEADLINE_SECONDS
         token = _in_broker_outbound.set(True)
         try:
-            for _hop in range(MAX_REDIRECT_HOPS + 1):
-                remaining_timeout = deadline - time.monotonic()
-                if remaining_timeout <= 0:
-                    raise httpx.TimeoutException("upstream request deadline exceeded")
-                hop_timeout = min(UPSTREAM_TIMEOUT_SECONDS, max(0.1, remaining_timeout))
-                with http_client.stream(
-                    current_method,
-                    current_url,
-                    headers=upstream_headers,
-                    content=current_body,
-                    follow_redirects=False,
-                    timeout=hop_timeout,
-                ) as upstream_response:
-                    if upstream_response.status_code not in REDIRECT_STATUSES:
-                        body_out: bytes | None = None
-                        if current_method != "HEAD":
-                            body_out = _read_bounded_upstream_body(
-                                upstream_response,
-                                MAX_PROXY_RESPONSE_BODY_BYTES,
-                                deadline=deadline,
-                            )
-                            if body_out is None:
-                                return _broker_error(
-                                    502,
-                                    "upstream response too large",
-                                    "upstream-error",
-                                    origin=cors_origin,
+            with outbound_deadline(deadline):
+                for _hop in range(MAX_REDIRECT_HOPS + 1):
+                    remaining_timeout = deadline - time.monotonic()
+                    if remaining_timeout <= 0:
+                        raise httpx.TimeoutException("upstream request deadline exceeded")
+                    hop_timeout = min(UPSTREAM_TIMEOUT_SECONDS, max(0.1, remaining_timeout))
+                    with http_client.stream(
+                        current_method,
+                        current_url,
+                        headers=upstream_headers,
+                        content=current_body,
+                        follow_redirects=False,
+                        timeout=hop_timeout,
+                    ) as upstream_response:
+                        if time.monotonic() > deadline:
+                            raise httpx.TimeoutException("upstream response deadline exceeded")
+                        if upstream_response.status_code not in REDIRECT_STATUSES:
+                            body_out: bytes | None = None
+                            if current_method != "HEAD":
+                                body_out = _read_bounded_upstream_body(
+                                    upstream_response,
+                                    MAX_PROXY_RESPONSE_BODY_BYTES,
+                                    deadline=deadline,
                                 )
-                        resp_hop_by_hop = _connection_nominated_headers(
-                            upstream_response.headers.get_list("connection")
-                        )
-                        response_headers = _cors_headers_for(cors_origin)
-                        for key, value in upstream_response.headers.items():
-                            lower_key = key.lower()
-                            if (
-                                lower_key in STRIPPED_UPSTREAM_RESPONSE_HEADERS
-                                or lower_key in resp_hop_by_hop
-                            ):
-                                continue
-                            response_headers[key] = value
-                        response_headers["Cache-Control"] = "private, no-store"
-                        response_headers["X-Content-Type-Options"] = "nosniff"
-                        response_headers["Content-Security-Policy"] = "sandbox"
-                        response_headers[BROKER_REMAINING_HEADER] = str(remaining)
-                        resp = Response(
-                            content=body_out,
-                            status_code=upstream_response.status_code,
-                            headers=response_headers,
-                        )
-                        if current_method == "HEAD" and "content-length" in resp.headers:
-                            del resp.headers["content-length"]
-                        return resp
+                                if body_out is None:
+                                    return _broker_error(
+                                        502,
+                                        "upstream response too large",
+                                        "upstream-error",
+                                        origin=cors_origin,
+                                    )
+                            resp_hop_by_hop = _connection_nominated_headers(
+                                upstream_response.headers.get_list("connection")
+                            )
+                            response_headers = _cors_headers_for(cors_origin)
+                            for key, value in upstream_response.headers.items():
+                                lower_key = key.lower()
+                                if (
+                                    lower_key in STRIPPED_UPSTREAM_RESPONSE_HEADERS
+                                    or lower_key in resp_hop_by_hop
+                                ):
+                                    continue
+                                response_headers[key] = value
+                            response_headers["Cache-Control"] = "private, no-store"
+                            response_headers["X-Content-Type-Options"] = "nosniff"
+                            response_headers["Content-Security-Policy"] = "sandbox"
+                            response_headers[BROKER_REMAINING_HEADER] = str(remaining)
+                            resp = Response(
+                                content=body_out,
+                                status_code=upstream_response.status_code,
+                                headers=response_headers,
+                            )
+                            if current_method == "HEAD" and "content-length" in resp.headers:
+                                del resp.headers["content-length"]
+                            return resp
 
-                    location = upstream_response.headers.get("location")
-                    status_code = upstream_response.status_code
+                        location = upstream_response.headers.get("location")
+                        status_code = upstream_response.status_code
 
-                if not location:
-                    return _broker_error(
-                        502,
-                        "upstream redirect missing location",
-                        "redirect-blocked",
-                        origin=cors_origin,
-                    )
-                next_url = urljoin(current_url, location)
-                if not is_allowed_upstream_url(next_url, expected_host, expected_prefix):
-                    return _broker_error(
-                        502,
-                        "upstream redirect outside allowlisted host or prefix",
-                        "redirect-blocked",
-                        origin=cors_origin,
-                    )
-                if auth_type == "query":
-                    parsed_next = urlsplit(next_url)
-                    host_netloc = f"[{expected_host}]" if ":" in expected_host else expected_host
-                    next_url = urlunsplit(
-                        (
-                            parsed_next.scheme,
-                            host_netloc,
-                            parsed_next.path,
-                            _merge_query_params(
-                                parsed_next.query, auth_name, f"{auth_prefix}{secret}"
-                            ),
-                            "",
-                        )
-                    )
-                if status_code in (301, 302, 303) and current_method == "POST":
-                    if "GET" not in allowed_methods:
+                    if not location:
                         return _broker_error(
-                            405,
-                            "redirected GET method not allowed by broker policy",
-                            "method-denied",
+                            502,
+                            "upstream redirect missing location",
+                            "redirect-blocked",
                             origin=cors_origin,
-                            extra_headers={"Allow": ", ".join(allowed_methods)},
                         )
-                    current_method = "GET"
-                    current_body = None
-                    upstream_headers.pop("content-type", None)
-                current_url = next_url
-            return _broker_error(
-                502, "too many upstream redirects", "redirect-blocked", origin=cors_origin
-            )
+                    next_url = urljoin(current_url, location)
+                    if not is_allowed_upstream_url(next_url, expected_host, expected_prefix):
+                        return _broker_error(
+                            502,
+                            "upstream redirect outside allowlisted host or prefix",
+                            "redirect-blocked",
+                            origin=cors_origin,
+                        )
+                    if auth_type == "query":
+                        parsed_next = urlsplit(next_url)
+                        host_netloc = (
+                            f"[{expected_host}]" if ":" in expected_host else expected_host
+                        )
+                        next_url = urlunsplit(
+                            (
+                                parsed_next.scheme,
+                                host_netloc,
+                                parsed_next.path,
+                                _merge_query_params(
+                                    parsed_next.query, auth_name, f"{auth_prefix}{secret}"
+                                ),
+                                "",
+                            )
+                        )
+                    if status_code in (301, 302, 303) and current_method == "POST":
+                        if "GET" not in allowed_methods:
+                            return _broker_error(
+                                405,
+                                "redirected GET method not allowed by broker policy",
+                                "method-denied",
+                                origin=cors_origin,
+                                extra_headers={"Allow": ", ".join(allowed_methods)},
+                            )
+                        current_method = "GET"
+                        current_body = None
+                        upstream_headers.pop("content-type", None)
+                    current_url = next_url
+                return _broker_error(
+                    502, "too many upstream redirects", "redirect-blocked", origin=cors_origin
+                )
         except httpx.TimeoutException:
             return _broker_error(
                 504, "upstream service timed out", "upstream-timeout", origin=cors_origin

@@ -94,12 +94,19 @@ Deployment protections remain the operator's responsibility:
   Suppress authorization request query strings, callback `Location` headers,
   and callback request query strings at the web ingress in proxy, WAF, and
   load-balancer logs.
-- **A request-size limit.** The server rejects a body over
-  `GEOLIBRE_MAX_REQUEST_BYTES` (default six times the project limit plus
-  1 KiB): an oversized declared `Content-Length` before reading the body, and a
-  chunked or HTTP/2 body as soon as the streamed bytes cross the ceiling.
-  Capping request size at the proxy as well keeps oversized uploads off the
-  application workers entirely.
+- **A request-size limit.** When `GEOLIBRE_MAX_REQUEST_BYTES` is unset,
+  non-upload routes (including JSON API, auth, and SCIM provisioning endpoints)
+  default to 2 MiB, project uploads (`POST /api/projects`,
+  `PUT /api/projects/{id}/content`) allow six times
+  `GEOLIBRE_MAX_PROJECT_BYTES` plus 1 KiB, thumbnail uploads
+  (`PUT /api/projects/{id}/thumbnail`, `PUT /api/groups/{id}/thumbnail`) allow
+  `GEOLIBRE_MAX_THUMBNAIL_BYTES` plus 1 KiB, and broker proxy `POST` routes
+  allow at least the broker request body limit. Setting
+  `GEOLIBRE_MAX_REQUEST_BYTES` overrides all routes globally. An oversized
+  declared `Content-Length` is refused before reading the body, and a chunked
+  or HTTP/2 body is cut off with `413` as soon as the streamed bytes cross the
+  ceiling. Capping request size at the proxy as well keeps oversized uploads
+  off the application workers entirely.
 - **The secret encryption key.** Set `GEOLIBRE_SECRET_KEYS` (comma-separated
   Fernet keys; see `backend/geolibre_server_api/README.md`) before configuring
   organization single sign-on or upgrading a server that has account TOTP MFA

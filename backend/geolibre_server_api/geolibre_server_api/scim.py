@@ -661,20 +661,24 @@ def _require_provisioned(session: Session, organization_id: str, account_ids: li
         raise ScimError(400, "member is not provisioned in this organization", "invalidValue")
 
 
+_MEMBER_LOOKUP_BATCH_SIZE = 500
+
+
 def _add_members(session: Session, group_id: str, account_ids: list[str]) -> None:
     """Add plain members; owner and manager rows are never modified."""
     unique_ids = list(dict.fromkeys(account_ids))
     if not unique_ids:
         return
-    existing = {
-        row.account_id: row
+    existing: dict[str, GroupMember] = {}
+    for start in range(0, len(unique_ids), _MEMBER_LOOKUP_BATCH_SIZE):
+        chunk = unique_ids[start : start + _MEMBER_LOOKUP_BATCH_SIZE]
         for row in session.scalars(
             select(GroupMember).where(
                 GroupMember.group_id == group_id,
-                GroupMember.account_id.in_(unique_ids),
+                GroupMember.account_id.in_(chunk),
             )
-        )
-    }
+        ):
+            existing[row.account_id] = row
     created_at = auth.now()
     for account_id in unique_ids:
         row = existing.get(account_id)

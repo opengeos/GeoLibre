@@ -108,15 +108,18 @@ Configuration:
   provider URLs). An invalid entry fails startup.
 - `GEOLIBRE_MAX_PROJECT_BYTES`, `GEOLIBRE_MAX_THUMBNAIL_BYTES`: upload limits.
 - `GEOLIBRE_MAX_REQUEST_BYTES`: optional global ceiling on any request body.
-  When unset, standard JSON and auth endpoints default to 2 MiB, project upload
-  routes (`POST /api/projects`, `PUT /api/projects/{id}/content`) allow six
-  times `GEOLIBRE_MAX_PROJECT_BYTES` plus 1 KiB (the worst-case JSON encoding
-  of a full project), thumbnail uploads (`PUT /api/projects/{id}/thumbnail`,
+  When unset, all non-upload endpoints (including JSON API, auth, and SCIM
+  provisioning routes) default to 2 MiB, project upload routes
+  (`POST /api/projects`, `PUT /api/projects/{id}/content`) allow six times
+  `GEOLIBRE_MAX_PROJECT_BYTES` plus 1 KiB (the worst-case JSON encoding of a
+  full project), thumbnail uploads (`PUT /api/projects/{id}/thumbnail`,
   `PUT /api/groups/{id}/thumbnail`) allow `GEOLIBRE_MAX_THUMBNAIL_BYTES` plus
   1 KiB, and broker proxy `POST` routes allow at least the broker request body
-  limit. A declared `Content-Length` above the ceiling is refused before the
-  body is read; a chunked or HTTP/2 body is counted as it streams and cut off
-  with `413` once it crosses the ceiling.
+  limit. Deployments that send bulk SCIM payloads larger than 2 MiB can raise
+  the ceiling with `GEOLIBRE_MAX_REQUEST_BYTES`. A declared `Content-Length`
+  above the ceiling is refused before the body is read; a chunked or HTTP/2
+  body is counted as it streams and cut off with `413` once it crosses the
+  ceiling.
 - `GEOLIBRE_RATE_LIMIT_AUTH` (default `30/60`) and `GEOLIBRE_RATE_LIMIT_API`
   (default `600/60`): client budgets as `<requests>/<seconds>`, or
   `off`. The first covers the credential routes (`/oauth/authorize`,

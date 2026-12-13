@@ -471,6 +471,45 @@ def test_scim_add_members_batches_group_member_lookups(client) -> None:
     assert len(selects_eight) == len(selects_one)
 
 
+def test_scim_add_members_chunks_large_lookups(client, monkeypatch) -> None:
+    from geolibre_server_api import scim
+
+    monkeypatch.setattr(scim, "_MEMBER_LOOKUP_BATCH_SIZE", 3)
+    ada = account(client, "ada")
+    org_id = create_org(client, ada, slug="scim-chunk", name="SCIM Chunk")
+    assert configure_idp(client, ada, org_id).status_code == 200
+    minted = client.post(
+        f"/api/organizations/{org_id}/scim-tokens",
+        json={"label": "Okta"},
+        headers=auth(ada),
+    )
+    assert minted.status_code == 201, minted.text
+    headers = {
+        "Authorization": f"Bearer {minted.json()['token']}",
+        "Content-Type": "application/scim+json",
+    }
+    user_ids = [
+        client.post(
+            f"/scim/v2/{org_id}/Users",
+            headers=headers,
+            content=json.dumps({"userName": f"c{i}@scim.example"}),
+        ).json()["id"]
+        for i in range(7)
+    ]
+    res = client.post(
+        f"/scim/v2/{org_id}/Groups",
+        headers=headers,
+        content=json.dumps(
+            {
+                "displayName": "Chunked Team",
+                "members": [{"value": uid} for uid in user_ids],
+            }
+        ),
+    )
+    assert res.status_code == 201, res.text
+    assert len(res.json()["members"]) == 7
+
+
 def test_visible_group_share_check_avoids_n_plus_one(client) -> None:
     ada = account(client, "ada")
     bob = account(client, "bob")

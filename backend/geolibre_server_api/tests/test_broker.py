@@ -644,12 +644,17 @@ def test_minute_rate_limiter_isolates_per_credential_scopes():
 
 
 def test_broker_proxy_enforces_total_wall_clock_deadline(tmp_path, monkeypatch):
+    import types
     import zlib
 
     from geolibre_server_api import broker as broker_mod
 
     monotonic_now = [1000.0]
-    monkeypatch.setattr(broker_mod.time, "monotonic", lambda: monotonic_now[0])
+    monkeypatch.setattr(
+        broker_mod,
+        "time",
+        types.SimpleNamespace(monotonic=lambda: monotonic_now[0]),
+    )
     monkeypatch.setattr(broker_mod, "UPSTREAM_TOTAL_DEADLINE_SECONDS", 10.0)
     monkeypatch.setattr(broker_mod, "UPSTREAM_TIMEOUT_SECONDS", 10.0)
 
@@ -666,6 +671,13 @@ def test_broker_proxy_enforces_total_wall_clock_deadline(tmp_path, monkeypatch):
                 monotonic_now[0] += 4.0
                 yield b"chunk"
 
+    class _SlowEofStream(httpx.SyncByteStream):
+        def __iter__(self):
+            monotonic_now[0] += 5.0
+            yield b"final-chunk"
+            # Simulates a delayed EOF arriving after the total deadline passed.
+            monotonic_now[0] += 8.0
+
     class _SlowGzipStream(httpx.SyncByteStream):
         def __init__(self) -> None:
             comp = zlib.compressobj(wbits=16 + zlib.MAX_WBITS)
@@ -681,6 +693,11 @@ def test_broker_proxy_enforces_total_wall_clock_deadline(tmp_path, monkeypatch):
 
     def handler(req: httpx.Request) -> httpx.Response:
         nonlocal redirect_hops
+        if req.url.path.endswith("/delayed-headers"):
+            monotonic_now[0] += 12.0
+            return httpx.Response(200, text="too-late")
+        if req.url.path.endswith("/slow-eof"):
+            return httpx.Response(200, stream=_SlowEofStream())
         if req.url.path.endswith("/slow-stream"):
             return httpx.Response(200, stream=_SlowStream())
         if req.url.path.endswith("/slow-gzip"):
@@ -725,25 +742,38 @@ def test_broker_proxy_enforces_total_wall_clock_deadline(tmp_path, monkeypatch):
         ).json()
         cid = cred["id"]
 
-        # 1) Slow streaming response aborts once total deadline is exceeded.
+        # 1) Delayed headers past the deadline return 504 for both GET and HEAD.
+        late_get = client.get(f"/broker/{cid}/delayed-headers", headers=origin)
+        assert late_get.status_code == 504
+        assert late_get.headers["x-geolibre-broker-status"] == "upstream-timeout"
+        late_head = client.head(f"/broker/{cid}/delayed-headers", headers=origin)
+        assert late_head.status_code == 504
+        assert late_head.headers["x-geolibre-broker-status"] == "upstream-timeout"
+
+        # 2) Delayed end-of-stream past the deadline returns 504 instead of 200.
+        late_eof = client.get(f"/broker/{cid}/slow-eof", headers=origin)
+        assert late_eof.status_code == 504
+        assert late_eof.headers["x-geolibre-broker-status"] == "upstream-timeout"
+
+        # 3) Slow streaming response aborts once total deadline is exceeded.
         slow = client.get(f"/broker/{cid}/slow-stream", headers=origin)
         assert slow.status_code == 504
         assert slow.headers["x-geolibre-broker-status"] == "upstream-timeout"
         assert slow.headers["access-control-allow-origin"] == "https://web.geolibre.app"
         assert slow_chunks_read < 10
 
-        # 2) Slow gzip streaming response also aborts once total deadline is exceeded.
+        # 4) Slow gzip streaming response also aborts once total deadline is exceeded.
         slow_gz = client.get(f"/broker/{cid}/slow-gzip", headers=origin)
         assert slow_gz.status_code == 504
         assert slow_gz.headers["x-geolibre-broker-status"] == "upstream-timeout"
         assert gzip_chunks_read <= 3
 
-        # 3) httpx.TimeoutException maps to 504 upstream-timeout.
+        # 5) httpx.TimeoutException maps to 504 upstream-timeout.
         timed = client.get(f"/broker/{cid}/timeout-exc", headers=origin)
         assert timed.status_code == 504
         assert timed.headers["x-geolibre-broker-status"] == "upstream-timeout"
 
-        # 4) Redirect chain clamps per-hop timeout and stops once total deadline expires.
+        # 6) Redirect chain clamps per-hop timeout and stops once total deadline expires.
         redir = client.get(f"/broker/{cid}/redir-1", headers=origin)
         assert redir.status_code == 504
         assert redir.headers["x-geolibre-broker-status"] == "upstream-timeout"
