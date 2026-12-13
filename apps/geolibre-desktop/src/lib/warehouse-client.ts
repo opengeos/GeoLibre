@@ -718,17 +718,17 @@ function authorizationValueFor(token: string): string {
 }
 
 /**
- * Every form of the credential a request sent that an error body may echo,
- * as regular expression sources, longest first. A gateway can echo it
- * anywhere, under any JSON key or with no header name or scheme in front of
- * it, so the patterns in sanitizeWarehouseErrorMessage cannot be relied on to
- * find it. A token typed with a space in it is sent as typed. After a known
- * scheme ("Token …", "ApiKey …") only the rest is secret; any other first word
- * may be part of the secret, so the whole token is a form as well. Each secret
- * is also written the way JSON writes it, with quotes, backslashes and control
- * characters escaped (JSON bodies are re-serialized before they are searched),
- * and percent-encoded, as a redirect URL or a form body carries it, with the
- * hex digits of each escape in either case.
+ * Every form of the credential a request sent that an error body may echo. A
+ * gateway can echo it anywhere, under any JSON key or with no header name or
+ * scheme in front of it, so the patterns in sanitizeWarehouseErrorMessage
+ * cannot be relied on to find it. A token typed with a space in it is sent as
+ * typed. After a known scheme ("Token …", "ApiKey …") only the rest is secret;
+ * any other first word may be part of the secret, so the whole token is a
+ * secret as well. Each secret is searched for as written, the way JSON writes
+ * it (quotes, backslashes and control characters escaped; JSON bodies are
+ * re-serialized before they are searched), and percent-encoded in any way: a
+ * character may appear as itself or as `%HH` escapes of its UTF-8 bytes, hex
+ * digits in either case, and a space also as `+`.
  *
  * Out of scope: an echo the gateway re-cases, HTML-escapes, or writes with
  * `\uXXXX` escapes in a body that is not JSON. Those are not the credential as
@@ -737,120 +737,153 @@ function authorizationValueFor(token: string): string {
  * There is no minimum length: a one-character test token is replaced wherever
  * that character appears, which garbles the message but cannot leak the token.
  */
-function sentCredentialPatterns(token: string | undefined): CredentialPatterns {
+function sentCredentialForms(token: string | undefined): CredentialForms {
   const sent = token?.trim();
-  if (!sent) return NO_CREDENTIAL_PATTERNS;
+  if (!sent) return NO_CREDENTIAL_FORMS;
   // Only a token sent as typed can carry its own scheme as the first word.
   const typed = authorizationValueFor(sent) === sent;
   const credential = typed ? sent.replace(/^\S+\s+(?=\S)/, "") : sent;
   const firstWord = typed ? sent.slice(0, sent.length - credential.length).trim() : "";
   const secrets =
     firstWord && !KNOWN_AUTH_SCHEME_RE.test(firstWord) ? [sent, credential] : [credential];
-  const forms: { length: number; source: string }[] = [];
+  const literals = new Set<string>();
   for (const secret of secrets) {
-    forms.push({ length: secret.length, source: percentTolerantPattern(secret) });
-    const jsonEscaped = JSON.stringify(secret).slice(1, -1);
-    if (jsonEscaped !== secret) {
-      forms.push({ length: jsonEscaped.length, source: escapeRegExp(jsonEscaped) });
-    }
+    literals.add(secret);
+    literals.add(JSON.stringify(secret).slice(1, -1));
   }
-  forms.sort((a, b) => b.length - a.length);
+  const encoder = new TextEncoder();
   return {
-    sources: forms.map((form) => form.source),
-    totalLength: forms.reduce((sum, form) => sum + form.length, 0),
+    literals: [...literals].map((form) => Array.from(form, (_, i) => form.charCodeAt(i))),
+    secretBytes: secrets.map((secret) => [...encoder.encode(secret)]),
   };
 }
 
 /**
- * Credential patterns as regular expression sources, and the forms' total
- * length (the regex may try every form at each position).
+ * The credential forms to search for: literal forms as UTF-16 code units, and
+ * each secret's UTF-8 bytes, matched against the body with percent escapes
+ * decoded.
  */
-interface CredentialPatterns {
-  readonly sources: readonly string[];
-  readonly totalLength: number;
+interface CredentialForms {
+  readonly literals: readonly (readonly number[])[];
+  readonly secretBytes: readonly (readonly number[])[];
 }
 
-const NO_CREDENTIAL_PATTERNS: CredentialPatterns = { sources: [], totalLength: 0 };
+const NO_CREDENTIAL_FORMS: CredentialForms = { literals: [], secretBytes: [] };
 
 /**
- * A pattern for a secret in which each character may appear as itself or
- * percent-encoded (its UTF-8 bytes, hex digits in either case), and a space
- * also as `+`. That covers encodeURIComponent, URLSearchParams and form
- * bodies, and an encoder that escapes more than those do (`*` as `%2A`).
+ * Call `onMatch` with the start and end (exclusive) of every occurrence of
+ * `needle` in the sequence `at(0) … at(length - 1)`, overlapping ones
+ * included. Knuth-Morris-Pratt, so the work is linear in both lengths
+ * whatever the input; a backtracking search could take seconds on a long
+ * token against a body of near-copies.
  */
-function percentTolerantPattern(secret: string): string {
-  const encoder = new TextEncoder();
-  let source = "";
-  for (const char of secret) {
-    const escaped = [...encoder.encode(char)]
-      .map((byte) => {
-        const hex = byte.toString(16).toUpperCase().padStart(2, "0");
-        return `%${hexDigitClass(hex[0])}${hexDigitClass(hex[1])}`;
-      })
-      .join("");
-    source += `(?:${escapeRegExp(char)}|${escaped}${char === " " ? "|\\+" : ""})`;
+function findAllOccurrences(
+  length: number,
+  at: (i: number) => number,
+  needle: readonly number[],
+  onMatch: (start: number, end: number) => void,
+): void {
+  if (!needle.length) return;
+  const failure = new Int32Array(needle.length);
+  for (let i = 1, k = 0; i < needle.length; i += 1) {
+    while (k > 0 && needle[i] !== needle[k]) k = failure[k - 1];
+    if (needle[i] === needle[k]) k += 1;
+    failure[i] = k;
   }
-  return source;
+  for (let i = 0, k = 0; i < length; i += 1) {
+    const unit = at(i);
+    while (k > 0 && unit !== needle[k]) k = failure[k - 1];
+    if (unit === needle[k]) k += 1;
+    if (k === needle.length) {
+      onMatch(i + 1 - needle.length, i + 1);
+      k = failure[k - 1];
+    }
+  }
 }
 
-/** Escape a string for use as a literal in a regular expression. */
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
-}
-
-/** A character class matching a hex digit in either case. */
-function hexDigitClass(digit: string): string {
-  const lower = digit.toLowerCase();
-  return lower === digit ? digit : `[${digit}${lower}]`;
+/** The value of a hex digit's character code, or -1. */
+function hexValue(code: number): number {
+  if (code >= 48 && code <= 57) return code - 48;
+  const lower = code | 0x20;
+  return lower >= 97 && lower <= 102 ? lower - 87 : -1;
 }
 
 /**
- * How many characters of matched credential credentialMask may examine before
- * it gives up. Overlapping matches ("a" repeated, echoed in a long run of "a")
- * cost the match length at every start, so a long token in a long body could
- * otherwise block for seconds before the 240-character cut applies.
+ * The body as bytes with percent escapes decoded, each byte with the range
+ * of the body it came from: a `%HH` escape is one byte from three characters,
+ * any other character its UTF-8 bytes. With `plusIsSpace`, `+` decodes to a
+ * space, as in a form body.
  */
-const CREDENTIAL_MASK_BUDGET = 2_000_000;
-
-/**
- * The most character comparisons a scan may need (body length times the
- * total length of the forms, since each may be tried at every position). A start that matches most of a long token and then fails is
- * not charged to the match budget, so the scan as a whole is bounded too: a
- * 1 MB body against a 4 KB token of near-matches would take seconds. Ordinary
- * tokens leave plenty of room (a 4.8 MB body with a 20-character token is
- * under half of it).
- */
-const CREDENTIAL_SCAN_BUDGET = 200_000_000;
+function percentDecodedBytes(
+  text: string,
+  plusIsSpace: boolean,
+): { bytes: number[]; starts: number[]; ends: number[] } {
+  const encoder = new TextEncoder();
+  const bytes: number[] = [];
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const code = text.charCodeAt(i);
+    if (code === 37 && i + 2 < text.length) {
+      const high = hexValue(text.charCodeAt(i + 1));
+      const low = hexValue(text.charCodeAt(i + 2));
+      if (high >= 0 && low >= 0) {
+        bytes.push(high * 16 + low);
+        starts.push(i);
+        ends.push(i + 3);
+        i += 3;
+        continue;
+      }
+    }
+    if (code < 0x80) {
+      bytes.push(plusIsSpace && code === 43 ? 32 : code);
+      starts.push(i);
+      ends.push(i + 1);
+      i += 1;
+      continue;
+    }
+    const pair = code >= 0xd800 && code <= 0xdbff && i + 1 < text.length ? 2 : 1;
+    for (const byte of encoder.encode(text.slice(i, i + pair))) {
+      bytes.push(byte);
+      starts.push(i);
+      ends.push(i + pair);
+    }
+    i += pair;
+  }
+  return { bytes, starts, ends };
+}
 
 /**
  * Mark every character of `text` that belongs to an occurrence of one of the
- * credential patterns. Occurrences may overlap ("aa" in "aaa"), so the search
- * resumes one character after the start of each match. Returns null when the
- * work budget runs out; the caller then omits the detail, since a partial
- * mask could leave a copy of the credential in view.
+ * credential forms, and count the occurrences. Every search is linear, and
+ * the marking covers each character once, so the cost is bounded by the
+ * lengths whatever the body holds.
  */
 function credentialMask(
   text: string,
-  patterns: CredentialPatterns,
-): { mask: boolean[]; matches: number } | null {
-  if (!patterns.sources.length) return { mask: [], matches: 0 };
-  if (text.length * patterns.totalLength > CREDENTIAL_SCAN_BUDGET) return null;
-  const mask = new Array<boolean>(text.length).fill(false);
-  const re = new RegExp(patterns.sources.join("|"), "g");
-  let budget = CREDENTIAL_MASK_BUDGET;
-  let covered = 0;
+  forms: CredentialForms,
+): { mask: Uint8Array; matches: number } {
+  const mask = new Uint8Array(forms.literals.length ? text.length : 0);
   let matches = 0;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(text)) !== null) {
+  const mark = (start: number, end: number) => {
     matches += 1;
-    const end = match.index + match[0].length;
-    budget -= match[0].length;
-    if (budget < 0) return null;
-    if (end > covered) {
-      mask.fill(true, Math.max(match.index, covered), end);
-      covered = end;
+    mask.fill(1, start, end);
+  };
+  const charAt = (i: number) => text.charCodeAt(i);
+  for (const literal of forms.literals) findAllOccurrences(text.length, charAt, literal, mark);
+  // A body with no `%` or `+` decodes to its own bytes, which the literal
+  // search has already covered.
+  if (forms.secretBytes.length && /[%+]/.test(text)) {
+    for (const plusIsSpace of [false, true]) {
+      const decoded = percentDecodedBytes(text, plusIsSpace);
+      const byteAt = (i: number) => decoded.bytes[i];
+      for (const secret of forms.secretBytes) {
+        findAllOccurrences(decoded.bytes.length, byteAt, secret, (start, end) =>
+          mark(decoded.starts[start], decoded.ends[end - 1]),
+        );
+      }
     }
-    re.lastIndex = match.index + 1;
   }
   return { mask, matches };
 }
@@ -953,9 +986,8 @@ function replaceTracked(
  * A piece of the credential next to a marker is dropped; a copy with no marker
  * next to it becomes one.
  */
-function redactErrorBody(text: string, patterns: CredentialPatterns): string {
-  const found = credentialMask(text, patterns);
-  if (!found) return "";
+function redactErrorBody(text: string, forms: CredentialForms): string {
+  const found = credentialMask(text, forms);
   // No copy of the credential (or no token at all): the rules alone, untracked.
   if (!found.matches) return sanitizeWarehouseErrorMessage(text);
   const { mask } = found;
@@ -967,8 +999,10 @@ function redactErrorBody(text: string, patterns: CredentialPatterns): string {
     text,
     origin: Array.from({ length: text.length }, (_, i) => i),
   });
-  const { text: sanitized, origin } = tracked;
-  const isCredential = (i: number) => origin[i] >= 0 && mask[origin[i]];
+  const sanitized = tracked.text;
+  // Tracked input gives tracked output; the fallback only satisfies the type.
+  const origin = tracked.origin ?? [];
+  const isCredential = (i: number) => origin[i] >= 0 && mask[origin[i]] === 1;
   let out = "";
   let afterMarker = false;
   let droppedSinceMarker = false;
@@ -1024,7 +1058,7 @@ function formatSanitizedHttpErrorDetail(
 ): string {
   const trimmed = rawBody.trim();
   if (!trimmed) return "";
-  const patterns = sentCredentialPatterns(sentToken);
+  const forms = sentCredentialForms(sentToken);
   const looksJson =
     Boolean(contentType?.toLowerCase().includes("json")) ||
     trimmed.startsWith("{") ||
@@ -1036,18 +1070,18 @@ function formatSanitizedHttpErrorDetail(
       // credential is matched after it rather than in the raw body. Parsing
       // can also lose a copy (a long all-digit token echoed as a number is
       // rounded, a duplicate key is dropped); then the detail is omitted.
-      if (patterns.sources.length) {
-        const raw = credentialMask(trimmed, patterns);
-        const reparsed = credentialMask(JSON.stringify(parsed), patterns);
-        if (!raw || !reparsed || reparsed.matches < raw.matches) return "";
+      if (forms.literals.length) {
+        const raw = credentialMask(trimmed, forms);
+        const reparsed = credentialMask(JSON.stringify(parsed), forms);
+        if (reparsed.matches < raw.matches) return "";
       }
       const redactedJson = JSON.stringify(redactSensitiveJsonValue(parsed));
-      return redactErrorBody(redactedJson, patterns).slice(0, 240).trim();
+      return redactErrorBody(redactedJson, forms).slice(0, 240).trim();
     } catch {
       return "";
     }
   }
-  return redactErrorBody(trimmed, patterns).slice(0, 240).trim();
+  return redactErrorBody(trimmed, forms).slice(0, 240).trim();
 }
 
 /**

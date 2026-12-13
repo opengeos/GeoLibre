@@ -386,12 +386,17 @@ describe("warehouse-client", () => {
     // A large error page keeps its detail.
     const large = await failedRequestError(secret, () => `${secret} ${"x".repeat(300_000)}`);
     assert.match(large, /HTTP 401\): \[redacted\] x/);
-    // A long token echoed in a long run of itself would cost seconds to mask
-    // at every overlapping start; past a work budget the detail is omitted.
-    // Without the budget the detail would be "[redacted]", not omitted.
+    // A long token echoed in a long run of itself, overlapping at every
+    // start, is redacted whole, and a body of near-copies that fail at the
+    // last character is searched in linear time (a backtracking search would
+    // take seconds on each).
     assert.equal(
-      await failedRequestError("a".repeat(4096), () => "a".repeat(10_000)),
-      "Warehouse query failed (HTTP 401).",
+      await failedRequestError("a".repeat(4096), () => "a".repeat(250_000)),
+      "Warehouse query failed (HTTP 401): [redacted]",
+    );
+    assert.equal(
+      await failedRequestError(`${"a".repeat(4095)}b`, () => `${"a".repeat(1_000_000)}%61`),
+      `Warehouse query failed (HTTP 401): ${"a".repeat(240)}`,
     );
     // An encoder may escape more than encodeURIComponent does (`*` as %2A).
     assert.equal(
@@ -406,12 +411,6 @@ describe("warehouse-client", () => {
         () => '{"detail":12345678901234567}',
         "application/json",
       ),
-      "Warehouse query failed (HTTP 401).",
-    );
-    // Near-matches that fail at the last character cost as much to scan, so
-    // the scan as a whole is bounded as well.
-    assert.equal(
-      await failedRequestError(`${"a".repeat(4095)}b`, () => "a".repeat(1_000_000)),
       "Warehouse query failed (HTTP 401).",
     );
     // Percent escapes with lowercase or mixed-case hex digits.
