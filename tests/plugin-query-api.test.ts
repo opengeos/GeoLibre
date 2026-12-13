@@ -326,6 +326,61 @@ describe("external plugin layer-group API", () => {
     );
   });
 
+  it("keeps bottom placement when beforeLayerId belongs to the moving layers", () => {
+    const store = useAppStore.getState();
+    const collection = { type: "FeatureCollection" as const, features: [] };
+    const roads = store.addGeoJsonLayer("Roads", collection);
+    const stops = store.addGeoJsonLayer("Stops", collection);
+    const census = store.addGeoJsonLayer("Census", collection);
+    const crashes = store.addGeoJsonLayer("Crashes", collection);
+    const app = { ...createPluginLayerGroupActions(), ...createPluginLayerQueries() };
+    const groupId = app.addLayerGroup("Reference", [census, crashes]);
+
+    app.moveLayersToGroup([census, crashes], groupId, roads);
+    assert.deepEqual(
+      useAppStore.getState().layers.map((layer) => layer.id),
+      [census, crashes, roads, stops],
+    );
+
+    // Repeating the getLayers()[0] workflow once the folder is already at the
+    // bottom passes `census` as the anchor; it must stay at the bottom.
+    const bottomId = app.listLayers()[0]?.id;
+    assert.equal(bottomId, census);
+    app.moveLayersToGroup([census, crashes], groupId, bottomId);
+    assert.deepEqual(
+      useAppStore.getState().layers.map((layer) => layer.id),
+      [census, crashes, roads, stops],
+    );
+  });
+
+  it("treats empty or unknown beforeLayerId as omitted", () => {
+    const store = useAppStore.getState();
+    const collection = { type: "FeatureCollection" as const, features: [] };
+    const roads = store.addGeoJsonLayer("Roads", collection);
+    const stops = store.addGeoJsonLayer("Stops", collection);
+    const census = store.addGeoJsonLayer("Census", collection);
+    const crashes = store.addGeoJsonLayer("Crashes", collection);
+    const app = { ...createPluginLayerGroupActions(), ...createPluginLayerQueries() };
+    const groupId = app.addLayerGroup("Reference", [census]);
+
+    app.moveLayersToGroup([census], groupId, roads);
+    // An unknown/stale anchor joins the group end rather than jumping to the top.
+    app.moveLayersToGroup([crashes], groupId, "deleted-layer");
+    assert.deepEqual(
+      useAppStore.getState().layers.map((layer) => layer.id),
+      [census, crashes, roads, stops],
+    );
+
+    // Empty-string or unknown anchor on a layer already in the group is a no-op
+    // and does not reorder the group.
+    app.moveLayersToGroup([census], groupId, "");
+    app.moveLayersToGroup([census], groupId, "deleted-layer");
+    assert.deepEqual(
+      useAppStore.getState().layers.map((layer) => layer.id),
+      [census, crashes, roads, stops],
+    );
+  });
+
   it("reuses the restored folder when a plugin rebuilds it on reopen (#3473)", () => {
     const store = useAppStore.getState();
     const collection = { type: "FeatureCollection" as const, features: [] };

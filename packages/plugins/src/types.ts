@@ -1399,8 +1399,12 @@ export interface GeoLibreAppAPI {
    * With `beforeLayerId`, the layers are placed directly beneath that layer, as
    * dragging them there in the Layers panel does; the layer list (see
    * {@link getLayers}) runs from the bottom of the map up, so naming its first
-   * id puts them below every other layer. Without it, they join the end of the
-   * group, or the top of the map with a null group id.
+   * id puts them below every other layer. Because every group stays a single
+   * contiguous block, placement beneath an anchor inside another group is only
+   * preserved when `beforeLayerId` is that group's bottom-most member; naming a
+   * higher member in another group lets group contiguity pull the moved layers
+   * above it. An omitted, empty, or unknown `beforeLayerId` places the layers
+   * at the end of the group (or the top of the map with a null group id).
    */
   moveLayersToGroup?: (layerIds: string[], groupId: string | null, beforeLayerId?: string) => void;
   /**

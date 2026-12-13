@@ -255,7 +255,11 @@ export interface GeoLibreAppAPI {
   // Layers-panel groups (folders). See "Layer groups" below.
   addLayerGroup?: (name?: string, layerIds?: string[]) => string;
   listLayerGroups?: () => GeoLibreLayerGroupSummary[];
-  moveLayersToGroup?: (layerIds: string[], groupId: string | null) => void;
+  moveLayersToGroup?: (
+    layerIds: string[],
+    groupId: string | null,
+    beforeLayerId?: string
+  ) => void;
   moveLayerGroupToGroup?: (id: string, parentId: string | null) => void;
   removeLayerGroup?: (id: string) => void;
   // Time Slider adapters (see "Driving a layer's own time dimension" below).
@@ -955,6 +959,9 @@ const basins = app.addLayerGroup?.("Basins", [catchmentLayerId]) ?? null;
 
 // Append to a folder you created earlier rather than creating a second one
 // with the same name. A null group id lifts the layers back to the root.
+// Pass `beforeLayerId` (an id from `getLayers()`, bottom-first) to place the
+// moved layers beneath that layer; when anchoring to another group, pass its
+// bottom-most member so group contiguity preserves the placement.
 app.moveLayersToGroup?.([outletLayerId], basins);
 
 // Nest a folder inside another one. A null parent lifts it back to the root.

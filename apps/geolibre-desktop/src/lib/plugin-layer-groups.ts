@@ -33,8 +33,16 @@ export function createPluginLayerGroupActions() {
       }
       return useAppStore.getState().addLayerGroup(name, layerIds);
     },
-    moveLayersToGroup: (layerIds: string[], groupId: string | null, beforeLayerId?: string) =>
-      useAppStore.getState().moveLayersToGroup(layerIds, groupId, beforeLayerId ?? null),
+    moveLayersToGroup: (layerIds: string[], groupId: string | null, beforeLayerId?: string) => {
+      const state = useAppStore.getState();
+      const resolvedBefore = resolvePluginBeforeLayerId(
+        state.layers,
+        layerIds,
+        groupId,
+        beforeLayerId,
+      );
+      state.moveLayersToGroup(layerIds, groupId, resolvedBefore);
+    },
     // The group-of-groups counterpart of moveLayersToGroup (#2553). The store
     // action already refuses an unknown id and any move that would make a group
     // its own ancestor, so a plugin cannot cycle the tree through this.
@@ -76,4 +84,30 @@ export function reusablePluginLayerGroup(name?: string, layerIds?: string[]): st
   // an empty namesake.
   const holding = candidates.find((group) => layers.some((layer) => layer.groupId === group.id));
   return (holding ?? candidates[0])?.id ?? null;
+}
+
+/**
+ * Normalize a plugin-supplied `beforeLayerId` before handing it to the store:
+ * - empty or unknown ids behave as if omitted (`null`) instead of falling
+ *   through to the store's top-of-map fallback;
+ * - an anchor that belongs to `layerIds` itself (e.g. `getLayers()[0].id` when
+ *   the plugin's layers are already at the bottom) advances to the first
+ *   non-moving layer above it so the existing placement is preserved instead of
+ *   jumping to the end of the stack.
+ */
+function resolvePluginBeforeLayerId(
+  layers: readonly { id: string }[],
+  layerIds: string[],
+  groupId: string | null,
+  beforeLayerId?: string,
+): string | null {
+  if (!beforeLayerId) return null;
+  const anchorIndex = layers.findIndex((layer) => layer.id === beforeLayerId);
+  if (anchorIndex < 0) return null;
+  const movingIds = new Set(layerIds);
+  if (!movingIds.has(beforeLayerId)) return beforeLayerId;
+  for (let i = anchorIndex + 1; i < layers.length; i++) {
+    if (!movingIds.has(layers[i].id)) return layers[i].id;
+  }
+  return groupId === null ? beforeLayerId : null;
 }
