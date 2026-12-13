@@ -259,6 +259,27 @@ def _feature_count(layer: dict[str, Any]) -> int:
     return 0
 
 
+def _index_layers(project: object) -> dict[str, dict[str, Any]]:
+    """Validate a project structure and index its layers by ID."""
+    if not isinstance(project, dict):
+        raise ValueError("Project root must be a JSON object.")
+    layers = project.get("layers")
+    if not isinstance(layers, list):
+        raise ValueError("Project must contain a layers array.")
+
+    indexed: dict[str, dict[str, Any]] = {}
+    for index, layer in enumerate(layers):
+        if not isinstance(layer, dict):
+            raise ValueError(f"Layer at index {index} is not an object.")
+        layer_id = layer.get("id")
+        if not isinstance(layer_id, str) or not layer_id.strip():
+            raise ValueError(f"Layer at index {index} lacks a valid id.")
+        if layer_id in indexed:
+            raise ValueError(f"Duplicate layer id: {layer_id}")
+        indexed[layer_id] = layer
+    return indexed
+
+
 def diff_projects(
     before_path: Path,
     after_path: Path,
@@ -279,16 +300,8 @@ def diff_projects(
     before = json.loads(before_path.read_text(encoding="utf-8"))
     after = json.loads(after_path.read_text(encoding="utf-8"))
 
-    before_layers = {
-        str(layer["id"]): layer
-        for layer in (before.get("layers") or ())
-        if isinstance(layer, dict) and "id" in layer
-    }
-    after_layers = {
-        str(layer["id"]): layer
-        for layer in (after.get("layers") or ())
-        if isinstance(layer, dict) and "id" in layer
-    }
+    before_layers = _index_layers(before)
+    after_layers = _index_layers(after)
 
     added = sorted(set(after_layers) - set(before_layers))
     removed = sorted(set(before_layers) - set(after_layers))
