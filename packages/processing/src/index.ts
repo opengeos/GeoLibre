@@ -62,6 +62,7 @@ export {
   disposeVectorToolWorker,
   VECTOR_TOOL_WORKER_IDLE_MS,
   WORKER_VECTOR_TOOL_IDS,
+  type RunAlgorithmOptions,
 } from "./vector-tool-runner";
 export {
   NETWORK_TOOLS,

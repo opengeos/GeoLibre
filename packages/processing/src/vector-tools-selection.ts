@@ -8,6 +8,7 @@ import { StaticRTree } from "./spatial-index";
 import type { ProcessingAlgorithm } from "./types";
 import {
   MAX_CLIENT_PAIRS,
+  createFeatureProgressReporter,
   getLayer,
   requireFeatures,
   numberParam,
@@ -154,7 +155,14 @@ export const selectByValueTool: ProcessingAlgorithm = {
     // A field absent from every feature is treated as all-empty (schemaless
     // GeoJSON), so is-empty matches everything and the rest match nothing —
     // rather than erroring. matchesValue handles the missing value per feature.
-    const selected = fc.features.filter((f) => matchesValue(f.properties?.[field], operator, raw));
+    const selected: Feature[] = [];
+    const progress = createFeatureProgressReporter(ctx, fc.features.length, "Select by value");
+    for (let idx = 0; idx < fc.features.length; idx += 1) {
+      const f = fc.features[idx];
+      if (matchesValue(f.properties?.[field], operator, raw)) selected.push(f);
+      progress.report(idx + 1);
+    }
+    progress.finish();
     ctx.log(`Select by value: ${selected.length} of ${fc.features.length} feature(s) matched`);
     ctx.addResultLayer?.("Select by value", featureCollection(selected));
   },

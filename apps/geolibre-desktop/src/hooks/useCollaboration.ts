@@ -37,6 +37,7 @@ import {
   sessionWsUrl,
 } from "../lib/collab-client";
 import {
+  CRDT_BINARY_FEATURE,
   CRDT_FEATURE,
   type CommentMutationAction,
   type ServerMessage,
@@ -123,6 +124,7 @@ export function useCollaboration(
   const crdtRef = useRef<CrdtModule | null>(null);
   const docSyncRef = useRef<CollabDocSync | null>(null);
   const crdtActiveRef = useRef(false);
+  const crdtBinaryActiveRef = useRef(false);
   const delegateInstalledRef = useRef(false);
   // A local edit not yet written to the document: one scheduled behind the
   // debounce, or a snapshot still being built. Remote applies wait for it, or
@@ -284,6 +286,8 @@ export function useCollaboration(
   const createDocSync = (crdt: CrdtModule): CollabDocSync => {
     const docSync = new CollabDocSync(crdt, {
       send: (message) => connRef.current?.send(message) ?? false,
+      sendBinary: (data) => connRef.current?.sendBinary(data) ?? false,
+      useBinary: () => crdtBinaryActiveRef.current,
       applyProject: (project, initial) => {
         if (docSyncRef.current !== docSync) return;
         try {
@@ -424,6 +428,8 @@ export function useCollaboration(
         }
         const docSync = docSyncRef.current;
         crdtActiveRef.current = !!docSync && (message.features ?? []).includes(CRDT_FEATURE);
+        crdtBinaryActiveRef.current =
+          crdtActiveRef.current && (message.features ?? []).includes(CRDT_BINARY_FEATURE);
         if (crdtActiveRef.current && docSync) {
           // Per-user undo: the store's snapshot history would revert peers'
           // edits too, so undo/redo go to this participant's CRDT history.
@@ -612,7 +618,7 @@ export function useCollaboration(
         hostToken,
         inviteToken,
         ...(identity ? { identityToken: identity } : {}),
-        ...(docSyncRef.current ? { features: [CRDT_FEATURE] } : {}),
+        ...(docSyncRef.current ? { features: [CRDT_FEATURE, CRDT_BINARY_FEATURE] } : {}),
       });
       joinSentRef.current = true;
     };
@@ -783,6 +789,10 @@ export function useCollaboration(
             failSession(error);
           }
         },
+        onBinaryMessage: (data) => {
+          if (connRef.current !== conn) return;
+          if (crdtActiveRef.current) docSyncRef.current?.handleBinary(data);
+        },
         onClose: (reconnecting) => {
           if (connRef.current && connRef.current !== conn) return;
           teardownRef.current?.();
@@ -811,6 +821,7 @@ export function useCollaboration(
       docSyncRef.current = null;
     }
     crdtActiveRef.current = false;
+    crdtBinaryActiveRef.current = false;
     releaseHistoryDelegate();
     presenceTeardownRef.current?.();
     presenceTeardownRef.current = null;

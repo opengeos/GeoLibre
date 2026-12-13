@@ -10,6 +10,8 @@
 
 /** Capability string a client and relay exchange to opt into op-level sync. */
 export const CRDT_FEATURE = "crdt-v1";
+/** Capability string a client and relay exchange to opt into binary Yjs WebSocket frames. */
+export const CRDT_BINARY_FEATURE = "crdt-bin-v1";
 
 export type CollaborationRole = "host" | "guest";
 export type CollaborationMode = "view-only" | "co-edit";
