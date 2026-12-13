@@ -198,7 +198,8 @@ def test_decode_polyline_malformed_chars():
 
 
 def test_polyline_to_geojson_unescape_default():
-    # Each literal backslash in the valid ``\\\\??`` polyline is doubled.
+    # The escaped input is four backslashes plus "??"; unescape=True collapses the
+    # doubled backslashes.
     raw_with_double_backslash = "\\\\\\\\??"
     fc_default = polyline_to_geojson(raw_with_double_backslash, precision=5)
     # Default unescape=False treats all four backslashes as polyline characters.
