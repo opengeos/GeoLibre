@@ -278,6 +278,8 @@ export {
 export {
   GOOGLE_MAPS_API_KEY_HEADER,
   googleMapsApiKeyHeaderValue,
+  isArcgisI3sSceneLayerUrl,
+  isArcgisViewUnsupportedTilesetUrl,
   isGooglePhotorealisticTilesetUrl,
   nonEmptyRecord,
   persistedThreeDTilesRequestHeaders,

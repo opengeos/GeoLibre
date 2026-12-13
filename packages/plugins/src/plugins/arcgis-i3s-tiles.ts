@@ -11,7 +11,6 @@
 import {
   DEFAULT_LAYER_STYLE,
   i3sGroundOffset,
-  isGooglePhotorealisticTilesetUrl,
   mergeI3sBuildingSelection,
   type GeoLibreLayer,
   urlTokenParam,
@@ -27,6 +26,7 @@ import {
   visibleI3sBuildingSublayers,
   type I3sBuildingState,
 } from "./i3s-building";
+import { loadI3sLoader } from "./i3s-loader";
 import { createI3sMeshLayerClass, type I3sMeshLayerLuma } from "./i3s-mesh-layer";
 import { applyTilesetAltitudeOffset, type PositionedTileset } from "./tiles-altitude-offset";
 import type { Layer } from "@deck.gl/core";
@@ -185,6 +185,12 @@ export function i3sDocumentRequestUrl(url: string): string {
  * requests (a `+` read as a space, a `%` as an escape, and an `&` or `#`
  * cutting it short), and those are sent encoded here.
  *
+ * The token is looked for at the URL's end, where the loader puts it, not
+ * anywhere in the URL: Tileset3D's encoded token can start with the raw one
+ * (it sends `a%25` as `a%2525`), which a match anywhere would encode again.
+ * The drift tests in `tests/arcgis-i3s-tiles.test.ts` fail if a loaders.gl
+ * version puts the token anywhere else (see `docs/maintenance.md`).
+ *
  * @param token - The token the loader has in `i3s.token`, if any.
  * @returns The `fetch` for the loader's `core.fetch`.
  */
@@ -238,11 +244,6 @@ function withoutTokenInUrl(response: Response): Response {
 // ~1s at 60fps, matching GOOGLE_TILES_MAX_MOUNT_RETRIES so a slow project
 // restore has the same budget to wait for the map before giving up.
 const I3S_MAX_MOUNT_RETRIES = 60;
-
-// A Scene Layer service endpoint: ".../SceneServer" optionally followed by
-// "/layers/<n>". Covers ArcGIS Online (*.arcgis.com), ArcGIS Enterprise
-// portals, and hosted feature/scene services.
-const I3S_SCENE_SERVER_RE = /\/SceneServer(\/|$|\?|#)/i;
 
 let i3sOverlay: MapboxOverlay | null = null;
 let i3sOverlayMounted = false;
@@ -302,33 +303,8 @@ let i3sMountRetries = 0;
 let i3sMountGaveUp = false;
 /** Ref-counted mercator lock key for this overlay (see map-projection-utils). */
 const I3S_PROJECTION_LOCK_KEY = ARCGIS_I3S_SOURCE_KIND;
-// I3SLoader is loaded lazily (it pulls in a fair amount of parsing code) the
-// first time an I3S layer is rendered, and cached here.
-let i3sLoaderPromise: Promise<unknown> | null = null;
+// The I3SLoader, once `loadI3sLoader` (i3s-loader.ts) has loaded it.
 let i3sLoader: unknown = null;
-
-/**
- * Whether a URL points at an ArcGIS I3S Scene Layer service.
- *
- * @param url The URL entered in the 3D Tiles panel.
- * @returns True for a `.../SceneServer[/layers/N]` endpoint.
- */
-export function isArcgisI3sSceneLayerUrl(url: string): boolean {
-  return I3S_SCENE_SERVER_RE.test(url.trim());
-}
-
-/**
- * Whether the 3D Tiles panel refuses a URL in the ArcGIS view, whose deck
- * bridge draws a 3D Tiles `tileset.json` but has no Google Photorealistic or
- * I3S tiles. The Add Data hub greys out the URLs this refuses, so it can't
- * drift from what the panel refuses.
- *
- * @param url - The URL entered in the 3D Tiles panel, or the one the hub detected.
- * @returns True for a Google Photorealistic or I3S URL.
- */
-export function isArcgisViewUnsupportedTilesetUrl(url: string): boolean {
-  return isGooglePhotorealisticTilesetUrl(url) || isArcgisI3sSceneLayerUrl(url);
-}
 
 /**
  * A friendly default layer name for an I3S URL: the service name (the path
@@ -524,29 +500,6 @@ async function runEnsureArcgisI3sTilesOverlay(app: GeoLibreAppAPI): Promise<void
     }
   });
   renderArcgisI3sTilesLayers();
-}
-
-/** Lazily import the I3SLoader from @loaders.gl/i3s. */
-function loadI3sLoader(): Promise<unknown> {
-  // Clear the cache on failure so a transient chunk-load error (flaky network,
-  // stale CDN after a deploy, ad blocker) doesn't permanently break the feature
-  // — the next add/restore can retry instead of awaiting a rejected promise.
-  i3sLoaderPromise ??= import("@loaders.gl/i3s")
-    .then((m) => m.I3SLoader)
-    .catch((error) => {
-      i3sLoaderPromise = null;
-      throw error;
-    });
-  return i3sLoaderPromise;
-}
-
-/**
- * Test-only: the overlay's own I3SLoader, so the tests load scenes with it.
- * `@loaders.gl/i3s` is installed under this package, not at the repo root the
- * tests resolve from. Not part of the public plugin API.
- */
-export function __loadI3sLoaderForTests(): Promise<unknown> {
-  return loadI3sLoader();
 }
 
 /**

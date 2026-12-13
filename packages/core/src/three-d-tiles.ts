@@ -6,7 +6,9 @@ import { getGoogleMapsApiKey } from "./runtime-env";
 // projects never carry it in plain text) and re-injected at render time from
 // runtime env. Both the MapLibre/deck.gl render path (packages/plugins) and the
 // Cesium globe path (packages/map) must resolve headers the same way, so the
-// logic lives here in core rather than being duplicated per renderer.
+// logic lives here in core rather than being duplicated per renderer. The URL
+// checks that the 3D Tiles panel (packages/plugins) and the Add Data hub (the
+// app) share live here too, for the hub to grey out what the panel refuses.
 
 /** Google Photorealistic 3D Tiles root host + path. */
 const GOOGLE_PHOTOREALISTIC_TILES_HOST = "tile.googleapis.com";
@@ -25,6 +27,34 @@ export function isGooglePhotorealisticTilesetUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+// A Scene Layer service endpoint: ".../SceneServer" optionally followed by
+// "/layers/<n>". Covers ArcGIS Online (*.arcgis.com), ArcGIS Enterprise
+// portals, and hosted feature/scene services.
+const I3S_SCENE_SERVER_RE = /\/SceneServer(\/|$|\?|#)/i;
+
+/**
+ * Whether a URL points at an ArcGIS I3S Scene Layer service.
+ *
+ * @param url - The URL entered in the 3D Tiles panel.
+ * @returns True for a `.../SceneServer[/layers/N]` endpoint.
+ */
+export function isArcgisI3sSceneLayerUrl(url: string): boolean {
+  return I3S_SCENE_SERVER_RE.test(url.trim());
+}
+
+/**
+ * Whether the 3D Tiles panel refuses a URL in the ArcGIS view, whose deck
+ * bridge draws a 3D Tiles `tileset.json` but has no Google Photorealistic or
+ * I3S tiles. The Add Data hub greys out the URLs this refuses, so it can't
+ * drift from what the panel refuses.
+ *
+ * @param url - The URL entered in the 3D Tiles panel, or the one the hub detected.
+ * @returns True for a Google Photorealistic or I3S URL.
+ */
+export function isArcgisViewUnsupportedTilesetUrl(url: string): boolean {
+  return isGooglePhotorealisticTilesetUrl(url) || isArcgisI3sSceneLayerUrl(url);
 }
 
 /** A masked placeholder (all asterisks) is a UI stand-in, not a real key. */

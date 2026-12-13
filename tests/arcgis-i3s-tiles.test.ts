@@ -14,17 +14,19 @@ import {
   i3sDocumentRequestUrl,
   i3sTilesetLngLat,
   i3sVerticalOffset,
-  isArcgisI3sSceneLayerUrl,
-  isArcgisViewUnsupportedTilesetUrl,
   isArcgisI3sTilesLayer,
-  __loadI3sLoaderForTests,
   persistI3sTilesetCenter,
   probeI3sLayerKind,
   ARCGIS_I3S_SOURCE_KIND,
   THREE_D_TILES_DECK_LOAD_OPTIONS,
 } from "../packages/plugins/src/plugins/arcgis-i3s-tiles";
+import { loadI3sLoader } from "../packages/plugins/src/plugins/i3s-loader";
 import type { GeoLibreDeckGL } from "../packages/plugins/src/types";
 import { useAppStore } from "../packages/core/src/store";
+import {
+  isArcgisI3sSceneLayerUrl,
+  isArcgisViewUnsupportedTilesetUrl,
+} from "../packages/core/src/three-d-tiles";
 import type { GeoLibreLayer } from "../packages/core/src/types";
 
 describe("isArcgisI3sSceneLayerUrl", () => {
@@ -166,8 +168,8 @@ describe("THREE_D_TILES_DECK_LOAD_OPTIONS", () => {
 describe("loaders.gl copies", () => {
   // The overlay draws through deck.gl's Tile3DLayer, which loads a scene with
   // the `load` and Tileset3D its own @deck.gl/geo-layers resolves, and the
-  // loader from `loadI3sLoader`, this package's own, which the tests get from
-  // `__loadI3sLoaderForTests`. The drift guards in this file import `load` and
+  // loader from `loadI3sLoader` (i3s-loader.ts), this package's own, which the
+  // tests load scenes with too. The drift guards in this file import `load` and
   // Tileset3D from the repo root, so this checks that those are still deck.gl's
   // copies, not the ones this package nests.
   it("loads scenes with the loaders.gl copies deck.gl's Tile3DLayer uses", () => {
@@ -479,6 +481,33 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
     for (const url of seen) assert.equal(new URL(url).searchParams.get("token"), token, url);
   });
 
+  it("leaves Tileset3D's encoded token alone when it starts with the raw one", async () => {
+    // Tileset3D sends `a%25` as `a%2525`, which starts with the `?token=a%25`
+    // the loader appends, so only a match at the URL's end is the loader's.
+    const token = "a%25";
+    const layer = "https://example.com/B/SceneServer/layers/0";
+    const props = build({ url: `${layer}?${new URLSearchParams({ token })}` });
+    const fetchImpl = (props?.loadOptions as { core: { fetch: typeof fetch } }).core.fetch;
+    const seen: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      seen.push(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      return new Response("{}");
+    }) as typeof fetch;
+    const texture = `${layer}/nodes/1/textures/0_0`;
+    const geometry = `${layer}/nodes/1/geometries/0`;
+    try {
+      // The loader builds a texture's URL with the raw token, and Tileset3D a
+      // tile's geometry URL with the token encoded.
+      await fetchImpl(`${texture}?token=${token}`);
+      await fetchImpl(`${geometry}?${new URLSearchParams({ token })}`);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    assert.deepEqual(seen, [`${texture}?token=a%2525`, `${geometry}?token=a%2525`]);
+    for (const url of seen) assert.equal(new URL(url).searchParams.get("token"), token, url);
+  });
+
   it("hands the loader a status-0 response as it came, since a copy can't take that status", async () => {
     const fetchImpl = (build()?.loadOptions as { core: { fetch: typeof fetch } }).core.fetch;
     const realFetch = globalThis.fetch;
@@ -519,11 +548,13 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
   /**
    * Load the scene at `sceneLayer`, with `token` (`abc` unless given) in its URL,
    * as the overlay does, recording each request. With `draw`, then draw it from
-   * right above, as the layer would, so the root's child loads too.
+   * right above, as the layer would, so the root's child loads too. With
+   * `content`, then load the root's content as well. That load fails once the
+   * root's texture is requested: Node can't decode the texture.
    */
   async function loadScene(
     documents: Record<string, unknown>,
-    { draw = false, token = "abc" } = {},
+    { draw = false, token = "abc", content = false } = {},
   ) {
     const props = build({ url: `${sceneLayer}?${new URLSearchParams({ token })}` });
     const seen: string[] = [];
@@ -539,17 +570,19 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
       return Object.defineProperty(response, "url", { value: url });
     }) as typeof fetch;
     try {
-      const loader = (await __loadI3sLoaderForTests()) as Parameters<typeof load>[1];
+      const loader = (await loadI3sLoader()) as Parameters<typeof load>[1];
       const loadOptions = props?.loadOptions as Parameters<typeof load>[2];
       const tileset = (await load(props?.data as string, loader, loadOptions)) as {
         root: SceneTile;
       };
       const tileset3d = new Tileset3D(tileset as ConstructorParameters<typeof Tileset3D>[0], {
         loadOptions,
-        // Issue no tile content requests, since none is stubbed.
-        maxRequests: 0,
+        // Issue no tile content requests unless the test asks for the root's.
+        maxRequests: content ? 1 : 0,
       });
       await tileset3d.tilesetInitializationPromise;
+      // Its failure comes after the requests the test checks.
+      if (content) await tileset3d.root?.loadContent().catch(() => false);
       if (draw) {
         await tileset3d.selectTiles([
           new WebMercatorViewport({
@@ -669,6 +702,33 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
         }
       }
     }
+  });
+
+  it("sends the texture token the loader appends to a tile's content as it came", async () => {
+    // The loader appends the raw token to a tile's texture URL as it parses
+    // the tile's content, which the scene tests above never load. Loading the
+    // root's content requests its texture before the geometry is read, so a
+    // loader that put the token anywhere but the URL's end fails here.
+    const token = "a+b c&d=e#f%g";
+    const node = `${sceneLayer}/nodes/root`;
+    const { seen } = await loadScene(
+      {
+        [sceneLayer]: layerDocument,
+        [node]: {
+          id: "root",
+          mbs: [-122.4, 37.8, 10, 100],
+          lodSelection: [{ metricType: "maxScreenThreshold", maxError: 1000 }],
+          geometryData: [{ href: "./geometries/0" }],
+          textureData: [{ href: "./textures/0_0" }],
+        },
+        // Any body of 4 bytes or more gets the loader as far as the texture.
+        [`${node}/./geometries/0`]: { geometry: "not a buffer" },
+      },
+      { token, content: true },
+    );
+    const texture = seen.find((url) => url.includes("/textures/"));
+    assert.equal(texture, `${node}/./textures/0_0?token=${encodeURIComponent(token)}`);
+    assert.equal(new URL(texture).searchParams.get("token"), token);
   });
 
   it("builds a legacy layer's content URLs from its node's URL, not inside the token", async () => {

@@ -289,6 +289,21 @@ down once that cache fills. After bumping deck.gl or loaders.gl, run
 is renamed or no longer starts at 32 MB. If upstream starts honouring the
 option, the helper can go.
 
+### `@loaders.gl/i3s` — token sent unencoded
+
+The I3S loader appends `?token=` and the token as they are to the requests it
+builds (node pages, a legacy layer's root node, textures), while `Tileset3D`
+encodes the token it adds to the rest, so a token with a `+`, `&`, `#` or `%`
+reached the server changed. `i3sResourceFetch`
+(`packages/plugins/src/plugins/arcgis-i3s-tiles.ts`) encodes it where the loader
+appends it, at the URL's end only, since `Tileset3D`'s encoded token can start
+with the raw one. After bumping deck.gl or loaders.gl, run
+`tests/arcgis-i3s-tiles.test.ts`: its scene drift guards have the real loader
+request node pages, a legacy layer's root node and a tile's texture, and fail
+if it puts the token anywhere else on those requests or stops appending it. If
+upstream starts encoding the token, the rewrite has nothing left to change and
+can go.
+
 ### `@deck.gl/geo-layers` — I3S mesh layer replaced
 
 deck.gl's `Tile3DLayer` draws ArcGIS I3S nodes with its own `MeshLayer`, which

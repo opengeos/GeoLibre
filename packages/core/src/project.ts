@@ -2895,9 +2895,10 @@ const ARCGIS_I3S_SOURCE_KIND = "arcgis-i3s";
 /**
  * The path of an ArcGIS scene service or one of its layers:
  * `.../SceneServer`, `.../SceneServer/layers/<n>`, or a Building Scene Layer's
- * `.../layers/<n>/sublayers/<m>`. Narrower than the 3D Tiles
- * panel's `isArcgisI3sSceneLayerUrl` on purpose: a `tileset.json` stored under
- * a `SceneServer` folder, or a query that mentions one, stays a tileset.
+ * `.../layers/<n>/sublayers/<m>`. Narrower on purpose than the 3D Tiles
+ * panel's check, `isArcgisI3sSceneLayerUrl` in `three-d-tiles.ts`: a
+ * `tileset.json` stored under a `SceneServer` folder, or a query that mentions
+ * one, stays a tileset.
  */
 const I3S_SCENE_SERVER_PATH_RE = /\/SceneServer(\/layers\/\d+(\/sublayers\/\d+)?)?\/?$/i;
 
