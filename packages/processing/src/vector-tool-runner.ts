@@ -331,13 +331,20 @@ async function runOnWorker(
     }
     if (toolError) settle({ error: toolError, reusable: true });
     else {
-      onProgress?.({
-        phase: "complete",
-        processed: 1,
-        total: 1,
-        percent: 100,
-        message: toolName,
-      });
+      try {
+        if (!ctx.signal?.aborted) {
+          onProgress?.({
+            phase: "complete",
+            processed: 1,
+            total: 1,
+            percent: 100,
+            message: toolName,
+          });
+        }
+      } catch (callbackError) {
+        settle({ error: callbackError, reusable: true });
+        return;
+      }
       settle({ value: "done", reusable: true });
     }
   };
@@ -413,38 +420,50 @@ async function runOnWorker(
   ctx.signal?.addEventListener("abort", onAbort, { once: true });
 
   if (!(await ready)) return outcome;
-  try {
-    const totalInputFeatures = onProgress
-      ? layers.reduce((sum, layer) => sum + (layer.geojson?.features.length ?? 0), 0)
-      : 0;
-    let sentInputFeatures = 0;
-    for (const layer of layers) {
-      for (const message of layerMessages(layer)) {
-        if (settled) return outcome;
+  const totalInputFeatures = onProgress
+    ? layers.reduce((sum, layer) => sum + (layer.geojson?.features.length ?? 0), 0)
+    : 0;
+  let sentInputFeatures = 0;
+  for (const layer of layers) {
+    for (const message of layerMessages(layer)) {
+      if (settled) return outcome;
+      try {
         activeWorker.postMessage(message);
-        if (onProgress && message.type === "layer-features" && totalInputFeatures > 0) {
-          sentInputFeatures += message.features.length;
-          onProgress({
-            phase: "transfer-in",
-            processed: sentInputFeatures,
-            total: totalInputFeatures,
-            percent: Math.round((sentInputFeatures / totalInputFeatures) * 100),
-            message: toolName,
-          });
-        }
-        // Each post serializes its chunk on this thread; yield so the copy is
-        // many short tasks rather than one long one.
-        await yieldToEventLoop();
+      } catch {
+        // DataCloneError: the tool has not run (`run` was never posted), so the
+        // caller runs it inline instead. The worker may hold some of this run's
+        // layers, so it is terminated rather than parked.
+        settle({ value: "post-failed" });
+        return outcome;
       }
+      if (onProgress && message.type === "layer-features" && totalInputFeatures > 0) {
+        sentInputFeatures += message.features.length;
+        try {
+          if (!ctx.signal?.aborted) {
+            onProgress({
+              phase: "transfer-in",
+              processed: sentInputFeatures,
+              total: totalInputFeatures,
+              percent: Math.round((sentInputFeatures / totalInputFeatures) * 100),
+              message: toolName,
+            });
+          }
+        } catch (callbackError) {
+          settle({ error: callbackError });
+          return outcome;
+        }
+      }
+      // Each post serializes its chunk on this thread; yield so the copy is
+      // many short tasks rather than one long one.
+      await yieldToEventLoop();
     }
-    if (!settled) {
+  }
+  if (!settled) {
+    try {
       activeWorker.postMessage({ type: "run", ...run } satisfies VectorToolWorkerRequest);
+    } catch {
+      settle({ value: "post-failed" });
     }
-  } catch {
-    // DataCloneError: the tool has not run (`run` was never posted), so the
-    // caller runs it inline instead. The worker may hold some of this run's
-    // layers, so it is terminated rather than parked.
-    settle({ value: "post-failed" });
   }
   return outcome;
 }
@@ -470,11 +489,18 @@ export async function runAlgorithmInBackground(
   options?: RunAlgorithmOptions,
 ): Promise<void> {
   const onProgress = combineProgressCallbacks(ctx.onProgress, options?.onProgress);
+  const guardedInlineProgress = onProgress
+    ? (progress: VectorToolProgress) => {
+        if (!ctx.signal?.aborted) onProgress(progress);
+      }
+    : undefined;
   const runInline = async (): Promise<void> => {
     const prepared = prepareInlineContext(tool, ctx);
-    const inlineCtx = onProgress ? { ...prepared, onProgress } : prepared;
+    const inlineCtx = guardedInlineProgress
+      ? { ...prepared, onProgress: guardedInlineProgress }
+      : prepared;
     await tool.run(inlineCtx);
-    onProgress?.({
+    guardedInlineProgress?.({
       phase: "complete",
       processed: 1,
       total: 1,

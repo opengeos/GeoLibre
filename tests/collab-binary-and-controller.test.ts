@@ -231,8 +231,9 @@ describe("crdt-bin-v1 binary WebSocket codec", () => {
     const clientFrame = encodeClientBinaryDocUpdate(payload);
     assert.equal(isBinaryCrdtFrame(clientFrame), true);
     const decodedClient = decodeBinaryClientFrame(clientFrame);
-    assert.equal(decodedClient.ok, true);
-    if (!decodedClient.ok || decodedClient.frame.type !== "doc-update") return;
+    if (!decodedClient.ok || decodedClient.frame.type !== "doc-update") {
+      assert.fail(`Expected client doc-update frame, got ${JSON.stringify(decodedClient)}`);
+    }
     assert.deepEqual(decodedClient.frame.update, payload);
     assert.equal(decodedClient.frame.chunk, undefined);
 
@@ -246,8 +247,9 @@ describe("crdt-bin-v1 binary WebSocket codec", () => {
     padded.set(chunkedClient, 5);
     const viewSlice = padded.subarray(5, 5 + chunkedClient.byteLength);
     const decodedChunked = decodeBinaryClientFrame(viewSlice);
-    assert.equal(decodedChunked.ok, true);
-    if (!decodedChunked.ok || decodedChunked.frame.type !== "doc-update") return;
+    if (!decodedChunked.ok || decodedChunked.frame.type !== "doc-update") {
+      assert.fail(`Expected chunked client doc-update frame, got ${JSON.stringify(decodedChunked)}`);
+    }
     assert.deepEqual(decodedChunked.frame.chunk, { id: "chunk-42", index: 1, count: 3 });
     assert.deepEqual(decodedChunked.frame.update, payload);
 
@@ -258,8 +260,9 @@ describe("crdt-bin-v1 binary WebSocket codec", () => {
       count: 2,
     });
     const decodedServer = decodeBinaryServerFrame(serverFrame);
-    assert.equal(decodedServer.ok, true);
-    if (!decodedServer.ok || decodedServer.frame.type !== "doc-update") return;
+    if (!decodedServer.ok || decodedServer.frame.type !== "doc-update") {
+      assert.fail(`Expected server doc-update frame, got ${JSON.stringify(decodedServer)}`);
+    }
     assert.equal(decodedServer.frame.origin, "peer-abc");
     assert.equal(decodedServer.frame.rev, 17);
     assert.deepEqual(decodedServer.frame.chunk, { id: "srv-1", index: 0, count: 2 });
@@ -267,24 +270,24 @@ describe("crdt-bin-v1 binary WebSocket codec", () => {
 
     // Client doc-sync with empty and non-empty state vectors
     const emptySync = decodeBinaryClientFrame(encodeClientBinaryDocSync(new Uint8Array(0)));
-    assert.equal(emptySync.ok, true);
-    if (emptySync.ok && emptySync.frame.type === "doc-sync") {
-      assert.equal(emptySync.frame.stateVector.byteLength, 0);
+    if (!emptySync.ok || emptySync.frame.type !== "doc-sync") {
+      assert.fail(`Expected empty doc-sync frame, got ${JSON.stringify(emptySync)}`);
     }
+    assert.equal(emptySync.frame.stateVector.byteLength, 0);
     const sv = new Uint8Array([9, 8, 7]);
     const nonEmptySync = decodeBinaryClientFrame(encodeClientBinaryDocSync(sv));
-    assert.equal(nonEmptySync.ok, true);
-    if (nonEmptySync.ok && nonEmptySync.frame.type === "doc-sync") {
-      assert.deepEqual(nonEmptySync.frame.stateVector, sv);
+    if (!nonEmptySync.ok || nonEmptySync.frame.type !== "doc-sync") {
+      assert.fail(`Expected non-empty doc-sync frame, got ${JSON.stringify(nonEmptySync)}`);
     }
+    assert.deepEqual(nonEmptySync.frame.stateVector, sv);
 
     // Server doc-synced
     const synced = decodeBinaryServerFrame(encodeServerBinaryDocSynced(sv, 99));
-    assert.equal(synced.ok, true);
-    if (synced.ok && synced.frame.type === "doc-synced") {
-      assert.equal(synced.frame.rev, 99);
-      assert.deepEqual(synced.frame.stateVector, sv);
+    if (!synced.ok || synced.frame.type !== "doc-synced") {
+      assert.fail(`Expected server doc-synced frame, got ${JSON.stringify(synced)}`);
     }
+    assert.equal(synced.frame.rev, 99);
+    assert.deepEqual(synced.frame.stateVector, sv);
   });
 
   it("saves ~25% bandwidth over base64 JSON doc-update frames and reassembles multi-chunk binary updates", () => {

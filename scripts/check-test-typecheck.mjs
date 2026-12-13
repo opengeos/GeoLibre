@@ -140,8 +140,12 @@ export function judge(count, max) {
  */
 function runTsc(project) {
   const tsc = require.resolve("typescript/bin/tsc");
+  const hasHeapLimit = (process.env.NODE_OPTIONS ?? "").includes("--max-old-space-size");
+  const nodeArgs = hasHeapLimit
+    ? [tsc, "--noEmit", "--pretty", "false", "-p", project]
+    : ["--max-old-space-size=6144", tsc, "--noEmit", "--pretty", "false", "-p", project];
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [tsc, "--noEmit", "--pretty", "false", "-p", project], {
+    const child = spawn(process.execPath, nodeArgs, {
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";

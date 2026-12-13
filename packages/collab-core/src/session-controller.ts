@@ -186,6 +186,7 @@ export class CollabSessionController<TPeer> {
   private readonly presence = new Map<string, PresenceEntry>();
   private readonly joiningPeers = new Set<TPeer>();
   private readonly lastLogged = new Map<string, number>();
+  private cachedMeta: CollabSessionMetadata | null = null;
   private relayDoc: RelayDoc | null = null;
   private rev = 0;
   private commentWrite = false;
@@ -214,12 +215,26 @@ export class CollabSessionController<TPeer> {
     if (destroyDoc) {
       this.relayDoc?.project.destroy();
     }
+    this.cachedMeta = null;
     this.relayDoc = null;
     this.rev = 0;
     this.presence.clear();
     this.lastLogged.clear();
     this.joiningPeers.clear();
     this.commentWrite = false;
+  }
+
+  /**
+   * Read session metadata from the in-memory cache when populated, loading once
+   * from storage on first access after session wake. Mutations update the cache
+   * in place so hot CRDT frames do not re-read storage keys per message.
+   */
+  private async getMetadata(): Promise<CollabSessionMetadata | null> {
+    if (this.cachedMeta) return this.cachedMeta;
+    const loaded = await this.storage.loadMetadata();
+    if (!loaded) return null;
+    this.cachedMeta = { ...loaded, lockedLayerIds: [...loaded.lockedLayerIds] };
+    return this.cachedMeta;
   }
 
   /**
@@ -284,7 +299,7 @@ export class CollabSessionController<TPeer> {
       return;
     }
 
-    const meta = await this.storage.loadMetadata();
+    const meta = await this.getMetadata();
     if (!meta) {
       this.peers.close(peer, 1008, "Unknown session");
       return;
@@ -333,7 +348,7 @@ export class CollabSessionController<TPeer> {
         await this.handleSetLayerLocks(peer, attachment, message);
         break;
       case "doc-sync":
-        await this.replyDocSync(peer, attachment, meta, message.stateVector, !!attachment.crdtBinary);
+        await this.replyDocSync(peer, attachment, meta, message.stateVector, false);
         break;
       case "doc-update":
         await this.applyDocUpdate(peer, attachment, meta, message);
@@ -384,7 +399,7 @@ export class CollabSessionController<TPeer> {
       return;
     }
 
-    const meta = await this.storage.loadMetadata();
+    const meta = await this.getMetadata();
     if (!meta) {
       this.peers.close(peer, 1008, "Unknown session");
       return;
@@ -420,10 +435,24 @@ export class CollabSessionController<TPeer> {
 
   // -- Host-authenticated HTTP handlers ---------------------------------------
 
-  async handleGetLog(authorizationHeader: string | null | undefined): Promise<CollabHttpResponse> {
+  /**
+   * Authorize host-only session log endpoints (`GET`/`DELETE /log`).
+   *
+   * The host token is a bearer credential sent in the Authorization header
+   * rather than the query string (which lands in server logs, browser history,
+   * and referrers). Both the stored and presented token MUST be non-empty:
+   * `/init` persists `""` for a session created without a token, and
+   * `"" === ""` must not grant access. An unknown session also answers 403 so
+   * the endpoint does not reveal which session codes exist.
+   */
+  private async isAuthorizedHostLog(authorizationHeader: string | null | undefined): Promise<boolean> {
     const hostToken = await this.storage.getHostToken();
     const clientToken = extractBearerToken(authorizationHeader);
-    if (!hostToken || !clientToken || !timingSafeEqual(hostToken, clientToken)) {
+    return !!hostToken && !!clientToken && timingSafeEqual(hostToken, clientToken);
+  }
+
+  async handleGetLog(authorizationHeader: string | null | undefined): Promise<CollabHttpResponse> {
+    if (!(await this.isAuthorizedHostLog(authorizationHeader))) {
       return { status: 403, json: { error: "Forbidden" } };
     }
     const log = await this.storage.loadSessionLog();
@@ -437,9 +466,7 @@ export class CollabSessionController<TPeer> {
   async handleDeleteLog(
     authorizationHeader: string | null | undefined,
   ): Promise<CollabHttpResponse> {
-    const hostToken = await this.storage.getHostToken();
-    const clientToken = extractBearerToken(authorizationHeader);
-    if (!hostToken || !clientToken || !timingSafeEqual(hostToken, clientToken)) {
+    if (!(await this.isAuthorizedHostLog(authorizationHeader))) {
       return { status: 403, json: { error: "Forbidden" } };
     }
     await this.storage.clearSessionLog();
@@ -547,6 +574,7 @@ export class CollabSessionController<TPeer> {
     const effectiveCreatedAt = meta.createdAt ?? meta.updatedAt ?? now;
     if (meta.createdAt === undefined && this.storage.saveCreatedAt) {
       await this.storage.saveCreatedAt(effectiveCreatedAt);
+      if (this.cachedMeta) this.cachedMeta.createdAt = effectiveCreatedAt;
     }
     const effectiveUpdatedAt = meta.updatedAt ?? effectiveCreatedAt;
     const activeParticipants = this.attachedPeers().map((entry) => entry.participant);
@@ -597,7 +625,15 @@ export class CollabSessionController<TPeer> {
     this.rev += 1;
     const rev = this.rev;
     const now = this.now();
-    void Promise.resolve(this.storage.saveRev(rev, now)).catch(() => {});
+    if (this.cachedMeta) {
+      this.cachedMeta.rev = rev;
+      this.cachedMeta.updatedAt = now;
+    }
+    try {
+      void Promise.resolve(this.storage.saveRev(rev, now)).catch(() => {});
+    } catch {
+      // The revision counter is advisory; keep fanning out the already-persisted update.
+    }
     if (shouldLogDocUpdate(this.lastLogged, origin, now)) {
       void this.safeAppendLog({ type: "snapshot", ts: now, rev, origin });
     }
@@ -658,15 +694,11 @@ export class CollabSessionController<TPeer> {
     }
     this.joiningPeers.add(peer);
     try {
-      const meta = await this.storage.loadMetadata();
+      const meta = await this.getMetadata();
       if (!meta) {
         this.peers.close(peer, 1008, "Unknown session");
         return;
       }
-      const [chat, relayDoc] = await Promise.all([
-        this.storage.loadChat(),
-        this.relayDocument(meta.rev),
-      ]);
 
       const joined = await resolveJoin({
         message,
@@ -691,9 +723,18 @@ export class CollabSessionController<TPeer> {
       }
 
       const { participant, identity, role } = joined;
+      // Attach the peer before reading welcome state so concurrent host policy
+      // updates or chat messages cannot slip between verification and welcome
+      // without reaching the peer via either live broadcast or welcome payload.
       this.peers.setParticipant(peer, participant);
       this.joiningPeers.delete(peer);
       await this.peers.onPeerJoined?.(peer);
+
+      const currentMeta = (await this.getMetadata()) ?? meta;
+      const [chat, relayDoc] = await Promise.all([
+        this.storage.loadChat(),
+        this.relayDocument(currentMeta.rev),
+      ]);
 
       await this.safeAppendLog({
         type: "join",
@@ -721,15 +762,15 @@ export class CollabSessionController<TPeer> {
         type: "welcome",
         clientId: participant.clientId,
         role,
-        mode: meta.mode,
+        mode: currentMeta.mode,
         participants: this.wireParticipants(),
         snapshot,
         presence: Object.fromEntries(this.presence),
         chat,
         rev: this.rev,
-        requireIdentity: meta.requireIdentity,
+        requireIdentity: currentMeta.requireIdentity,
         identitySupported: this.identitySupported,
-        lockedLayerIds: meta.lockedLayerIds,
+        lockedLayerIds: currentMeta.lockedLayerIds,
         ...(welcomeInvites ? { invites: welcomeInvites } : {}),
         features: negotiatedFeatures,
       });
@@ -907,6 +948,10 @@ export class CollabSessionController<TPeer> {
     const next = normalizeMode(mode);
     const now = this.now();
     await this.storage.saveMode(next, now);
+    if (this.cachedMeta) {
+      this.cachedMeta.mode = next;
+      this.cachedMeta.updatedAt = now;
+    }
     await this.safeAppendLog({ type: "set-mode", ts: now, mode: next });
 
     const attached = this.attachedPeers();
@@ -971,11 +1016,9 @@ export class CollabSessionController<TPeer> {
     const { chatMessage } = prepared;
     const log = await this.storage.loadChat();
     const { history, serialized } = appendBoundedChatHistory(log, chatMessage);
-    try {
-      await this.storage.saveChat(history, serialized, this.now());
-    } catch {
-      // Best-effort persistence: still broadcast live chat if storage rejects a write.
-    }
+    const savedAt = this.now();
+    await this.storage.saveChat(history, serialized, savedAt);
+    if (this.cachedMeta) this.cachedMeta.updatedAt = savedAt;
     this.broadcast({ type: "chat", message: chatMessage });
   }
 
@@ -1078,7 +1121,12 @@ export class CollabSessionController<TPeer> {
         });
         return;
       }
-      await this.storage.saveSessionConfig(req, this.now());
+      const savedAt = this.now();
+      await this.storage.saveSessionConfig(req, savedAt);
+      if (this.cachedMeta) {
+        this.cachedMeta.requireIdentity = req;
+        this.cachedMeta.updatedAt = savedAt;
+      }
       this.broadcast({ type: "session-config", requireIdentity: req });
     }
   }
@@ -1094,7 +1142,12 @@ export class CollabSessionController<TPeer> {
       return;
     }
     const lockedLayerIds = normalizeLockedLayerIds(message.lockedLayerIds);
-    await this.storage.saveLayerLocks(lockedLayerIds, this.now());
+    const savedAt = this.now();
+    await this.storage.saveLayerLocks(lockedLayerIds, savedAt);
+    if (this.cachedMeta) {
+      this.cachedMeta.lockedLayerIds = [...lockedLayerIds];
+      this.cachedMeta.updatedAt = savedAt;
+    }
     this.broadcast({ type: "layer-locks", lockedLayerIds });
   }
 

@@ -1289,6 +1289,55 @@ describe("runAlgorithmInBackground streaming worker progress", () => {
     assert.ok(runReq && runReq.type === "run");
     assert.equal("reportProgress" in runReq, false);
   });
+
+  it("propagates throwing onProgress callbacks and suppresses inline progress after abort", async () => {
+    installFakeWorker();
+    // Throwing on `complete` rejects cleanly rather than hanging.
+    await assert.rejects(
+      () =>
+        runAlgorithmInBackground(getVectorTool("centroids")!, recordingContext({ layer: "polys" }).ctx, {
+          onProgress: (p) => {
+            if (p.phase === "complete") throw new Error("complete callback boom");
+          },
+        }),
+      /complete callback boom/,
+    );
+
+    // Throwing on `transfer-in` rejects instead of falling back inline.
+    await assert.rejects(
+      () =>
+        runAlgorithmInBackground(getVectorTool("centroids")!, recordingContext({ layer: "polys" }).ctx, {
+          onProgress: (p) => {
+            if (p.phase === "transfer-in") throw new Error("transfer-in boom");
+          },
+        }),
+      /transfer-in boom/,
+    );
+
+    // Inline async tool resolving after abort does not emit stale running or complete events.
+    delete (globalThis as { Worker?: typeof Worker }).Worker;
+    const abortCtrl = new AbortController();
+    const seen: VectorToolProgress[] = [];
+    const customAsyncTool: ProcessingAlgorithm = {
+      id: "custom-async-progress",
+      name: "Custom Async",
+      description: "Test async inline progress suppression",
+      parameters: [],
+      run: async (runCtx) => {
+        runCtx.onProgress?.({ phase: "running", processed: 1, total: 2, percent: 50 });
+        abortCtrl.abort();
+        await Promise.resolve();
+        runCtx.onProgress?.({ phase: "running", processed: 2, total: 2, percent: 100 });
+      },
+    };
+    const { ctx } = recordingContext({});
+    ctx.signal = abortCtrl.signal;
+    await runAlgorithmInBackground(customAsyncTool, ctx, {
+      onProgress: (p) => seen.push(p),
+    });
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].percent, 50);
+  });
 });
 
 /** canRunVectorToolOnWorker with a Worker constructor present. */

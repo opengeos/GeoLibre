@@ -351,6 +351,7 @@ export function createRelay(options: RelayOptions = {}): {
       appendSessionLog: (entry) => store.appendSessionLog(id, entry),
       clearSessionLog: () => store.clearSessionLog(id),
       docStorage: () => store.docStorage(id),
+      hasStoredDoc: () => store.hasDoc(id),
       loadLegacySnapshot: () => store.getLegacySnapshot(id),
       onLegacySnapshotMigrated: () => store.clearSnapshot(id),
       readDocStorageStats: () => store.getDocStorageStats(id),
@@ -469,6 +470,9 @@ export function createRelay(options: RelayOptions = {}): {
       const rawXff = trustProxy
         ? (request.headers["x-forwarded-for"] as string | undefined)
         : undefined;
+      // Read the entry `trustProxyHops` from the right: the one appended by the
+      // nearest trusted proxy. When fewer entries are present, fall back to the
+      // socket address rather than trusting a leftmost, client-spoofable value.
       const xffParts = rawXff
         ?.split(",")
         .map((part) => part.trim())
@@ -483,6 +487,10 @@ export function createRelay(options: RelayOptions = {}): {
         return json(response, 429, { error: "Too many session creation requests" });
       }
 
+      // Refuse on the declared length before any handler is registered, so an
+      // oversized upload cannot hold the connection open while it trickles in.
+      // The byte counter below still runs, for clients that omit or understate
+      // the header.
       const declaredLength = Number(request.headers["content-length"]);
       if (Number.isFinite(declaredLength) && declaredLength > MAX_SESSION_BODY_BYTES) {
         request.pause();
@@ -493,17 +501,28 @@ export function createRelay(options: RelayOptions = {}): {
       let rawBytes = 0;
       let aborted = false;
       request.setEncoding("utf8");
+      // An unhandled "error" on the request stream (a client aborting mid-upload)
+      // throws and would terminate the process.
       request.on("error", () => {
         aborted = true;
       });
       request.on("data", (chunk) => {
         if (aborted) return;
+        // Counted in UTF-8 bytes *including* this chunk, and checked before the
+        // append: testing the running length first would accept one final chunk
+        // of any size once the total was still under the cap.
         rawBytes += Buffer.byteLength(chunk);
         if (rawBytes <= MAX_SESSION_BODY_BYTES) {
           raw += chunk;
           return;
         }
+        // Stopping at the cap but continuing to read let a client stream
+        // unbounded data at us; destroy the request instead.
         aborted = true;
+        // Pause rather than destroy immediately: destroying the request tears
+        // down the socket before the 413 can flush, and the client sees a
+        // connection reset instead of the status. Stop reading, answer, then
+        // drop the connection once the response is on the wire.
         request.pause();
         response.on("finish", () => request.destroy());
         json(response, 413, { error: "Request body too large." });
@@ -519,6 +538,9 @@ export function createRelay(options: RelayOptions = {}): {
         const reqObj = requested as { mode?: CollaborationMode; requireIdentity?: boolean } | null;
         const mode = normalizeMode(reqObj?.mode);
         const requireIdentity = reqObj?.requireIdentity === true;
+        // Fail the create rather than silently downgrading: a host who asked
+        // for a sign-in gate should hear that this relay has no issuer, not
+        // discover it by watching anonymous guests walk in.
         if (requireIdentity && !identitySupported) {
           return json(response, 400, {
             error: "This relay has no sign-in provider configured.",
@@ -615,6 +637,10 @@ export function createRelay(options: RelayOptions = {}): {
   });
 
   server.on("upgrade", (request: IncomingMessage, socket, head) => {
+    // A raw net.Socket with no "error" listener throws on the next TCP error,
+    // which is an uncaught exception that stops the relay. This is the pre-auth
+    // path, so it takes whatever port scanners and stray health checks send,
+    // and the reject branch below writes to the socket and destroys it.
     socket.on("error", () => socket.destroy());
     const url = parseRequestUrl(request.url);
     if (!url) {
@@ -759,6 +785,10 @@ if (isMain) {
   relay.server.listen(port, process.env.HOST ?? "0.0.0.0", () => {
     console.log(`GeoLibre collaboration relay listening on port ${port}`);
   });
+  // Without these, `docker stop` (and a Kubernetes pod eviction) terminates the
+  // process on the default SIGTERM action, so relay.close() never runs: peers
+  // get a raw socket drop instead of a 1001 close, and the SQLite handle is not
+  // closed cleanly.
   let closing = false;
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
     process.on(signal, () => {

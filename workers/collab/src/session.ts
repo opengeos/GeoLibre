@@ -236,7 +236,13 @@ export class CollabSession extends DurableObject<Env> {
       },
       loadChat: async () => parseStoredChat(await this.ctx.storage.get<string>("chat")),
       saveChat: async (_history, serialized, updatedAt) => {
-        await this.ctx.storage.put({ chat: serialized, updatedAt });
+        try {
+          await this.ctx.storage.put({ chat: serialized, updatedAt });
+        } catch {
+          // Persisting failed (e.g. a single message still exceeds the DO KV value cap).
+          // Don't let it propagate and close the socket; the live chat message is still
+          // fanned out, it just won't join the late-joiner history.
+        }
       },
       saveCreatedAt: async (createdAt) => {
         await this.ctx.storage.put("createdAt", createdAt);
