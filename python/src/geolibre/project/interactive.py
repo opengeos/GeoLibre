@@ -116,7 +116,13 @@ def quick_filter(
                 if isinstance(item, bool):
                     cleaned_values.append(item)
                 elif isinstance(item, (int, float)):
-                    if not math.isfinite(float(item)):
+                    try:
+                        num = float(item)
+                    except OverflowError as exc:
+                        raise ValueError(
+                            "categorical values must not contain non-finite numbers"
+                        ) from exc
+                    if not math.isfinite(num):
                         raise ValueError("categorical values must not contain non-finite numbers")
                     cleaned_values.append(item)
                 elif isinstance(item, str):
@@ -365,11 +371,14 @@ def _to_strict_finite(raw: Any) -> float | None:
     if isinstance(raw, bool) or raw is None:
         return None
     if isinstance(raw, (int, float)):
-        num = float(raw)
+        try:
+            num = float(raw)
+        except OverflowError:
+            return None
         return num if math.isfinite(num) else None
     if isinstance(raw, str):
         trimmed = raw.strip()
-        if not trimmed or "_" in trimmed:
+        if not trimmed or "_" in trimmed or not trimmed.isascii():
             return None
         lowered = trimmed.lower()
         if lowered.startswith(("0x", "0b", "0o")):
@@ -390,6 +399,14 @@ def _to_strict_finite(raw: Any) -> float | None:
     return None
 
 
+def _lerp_finite(a: float, b: float, frac: float) -> float:
+    """Linearly interpolate between ``a`` and ``b`` without intermediate overflow."""
+    diff = b - a
+    if math.isfinite(diff):
+        return a + diff * frac
+    return a * (1.0 - frac) + b * frac
+
+
 def _compute_bivariate_breaks(values: list[float], bins: int, method: str) -> list[float]:
     """Mirror ``computeAxisBreaks`` in ``packages/core/src/bivariate-cartography.ts``."""
     if not values:
@@ -400,15 +417,14 @@ def _compute_bivariate_breaks(values: list[float], bins: int, method: str) -> li
     if lo_val == hi_val:
         return [lo_val for _ in range(bins - 1)]
     if method == "equal-interval":
-        step = (hi_val - lo_val) / bins
-        return [lo_val + step * i for i in range(1, bins)]
+        return [_lerp_finite(lo_val, hi_val, i / bins) for i in range(1, bins)]
     breaks: list[float] = []
     for i in range(1, bins):
         pos = (i / bins) * (len(ordered) - 1)
         lo = math.floor(pos)
         hi = min(len(ordered) - 1, math.ceil(pos))
         frac = pos - lo
-        breaks.append(ordered[lo] + (ordered[hi] - ordered[lo]) * frac)
+        breaks.append(_lerp_finite(ordered[lo], ordered[hi], frac))
     return breaks
 
 
@@ -435,7 +451,11 @@ def build_bivariate_style(
         raise ValueError("x_field must be a non-empty string")
     if not isinstance(y_field, str) or not y_field.strip():
         raise ValueError("y_field must be a non-empty string")
-    if isinstance(grid_size, bool) or grid_size not in BIVARIATE_GRID_SIZES:
+    if (
+        isinstance(grid_size, bool)
+        or not isinstance(grid_size, int)
+        or grid_size not in BIVARIATE_GRID_SIZES
+    ):
         raise ValueError(f"grid_size must be 3 or 4, got {grid_size!r}")
     if not isinstance(method, str) or method not in BIVARIATE_METHODS:
         raise ValueError(f"method must be one of {sorted(BIVARIATE_METHODS)}, got {method!r}")

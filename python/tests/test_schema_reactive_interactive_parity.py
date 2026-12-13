@@ -287,11 +287,24 @@ def test_run_workflow_executes_reactive_dag_in_topological_order(tmp_path: Path)
     assert len(model_feats) == 1
     assert model_feats[0]["geometry"]["type"] == "Polygon"
 
+    # Verify the bound `buf_km=5.0` override actually expanded the buffer vs `buf_km=1.0`.
+    out_small = tmp_path / "dag-out-small.geolibre.json"
+    run_workflow(proj_path, output_path=out_small, params={"min_pop": 200000, "buf_km": 1.0})
+    small_saved = json.loads(out_small.read_text(encoding="utf-8"))
+    small_by_id = {layer["id"]: layer for layer in small_saved["layers"]}
+    small_ring = small_by_id["model-out"]["geojson"]["features"][0]["geometry"]["coordinates"][0]
+    big_ring = model_feats[0]["geometry"]["coordinates"][0]
+    small_span = max(pt[0] for pt in small_ring) - min(pt[0] for pt in small_ring)
+    big_span = max(pt[0] for pt in big_ring) - min(pt[0] for pt in big_ring)
+    assert big_span > small_span * 3.0
+
     # Output project remains valid under validate_project.
     assert validate_project(out_path).passed is True
 
 
 def test_reactive_sql_query_duckdb_and_sqlite_fallback_parity() -> None:
+    import warnings
+
     cities = proj.geojson_layer("Cities", CITIES_FC)
     cities["id"] = "cities"
     derived = proj.geojson_layer("Filtered", {"type": "FeatureCollection", "features": []})
@@ -312,14 +325,7 @@ def test_reactive_sql_query_duckdb_and_sqlite_fallback_parity() -> None:
         "st": {"id": "st", "type": "select", "value": "TN"},
     }
 
-    in_duck, out_duck = _execute_sql_query_derivation(
-        "derived",
-        derivation,
-        all_layers=[cities, derived],
-        effective_params=params,
-        app_params_by_id=app_params,
-        prefer_duckdb=True,
-    )
+    # SQLite assertions always run unconditionally.
     in_sqlite, out_sqlite = _execute_sql_query_derivation(
         "derived",
         derivation,
@@ -328,10 +334,25 @@ def test_reactive_sql_query_duckdb_and_sqlite_fallback_parity() -> None:
         app_params_by_id=app_params,
         prefer_duckdb=False,
     )
+    assert in_sqlite == 4
+    assert [f["properties"]["name"] for f in out_sqlite] == ["Nashville", "Knoxville"]
+    assert out_sqlite[0]["geometry"]["type"] == "Point"
+
+    # Cross-engine parity check requires DuckDB to actually be installed (no silent fallback).
+    pytest.importorskip("duckdb")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        in_duck, out_duck = _execute_sql_query_derivation(
+            "derived",
+            derivation,
+            all_layers=[cities, derived],
+            effective_params=params,
+            app_params_by_id=app_params,
+            prefer_duckdb=True,
+        )
+    assert not any("sqlite3 fallback" in str(w.message) for w in caught)
     assert in_duck == in_sqlite == 4
     assert out_duck == out_sqlite
-    assert [f["properties"]["name"] for f in out_duck] == ["Nashville", "Knoxville"]
-    assert out_duck[0]["geometry"]["type"] == "Point"
 
 
 def test_reactive_sql_interpolation_edge_cases_and_safety(tmp_path: Path) -> None:
@@ -2413,3 +2434,40 @@ def test_cycle4_edge_cases_schema_clip_intersection_simplify_and_keys(
     assert len(by_id_c6["inter-p"]["geojson"]["features"]) == 1
     assert by_id_c6["sql-empty-2"]["geojson"]["features"] == []
     assert len(by_id_c6["claimed-g"]["geojson"]["features"]) == 1
+
+    # 15. Final edge-case regressions (overflowing categorical/bivariate ints, fullwidth digits,
+    #     large-span bivariate breaks, float grid_size, unset declared appParameter in model-graph)
+    with pytest.raises(ValueError, match="non-finite"):
+        proj.quick_filter("x", "categorical", values=[10**309])
+    assert proj._to_strict_finite(10**309) is None
+    assert proj._to_strict_finite("１２") is None
+    with pytest.raises(ValueError, match="grid_size must be 3 or 4"):
+        proj.build_bivariate_style([], "x", "y", grid_size=3.0)  # type: ignore[arg-type]
+    big_biv = proj.build_bivariate_style(
+        [
+            {"type": "Feature", "geometry": None, "properties": {"x": -1e308, "y": 1}},
+            {"type": "Feature", "geometry": None, "properties": {"x": 1e308, "y": 2}},
+            {"type": "Feature", "geometry": None, "properties": {"x": 10**309, "y": 3}},
+        ],
+        "x",
+        "y",
+        method="equal-interval",
+    )
+    assert all(
+        isinstance(v, float) and v == v and abs(v) < float("inf")
+        for v in big_biv["bivariate"]["xBreaks"]
+    )
+    json.dumps(big_biv, allow_nan=False)
+
+    from geolibre.cli._reactive import _apply_model_graph_bindings
+
+    g_unbound = {"nodes": [{"id": "n1", "kind": "tool", "parameters": {}}], "edges": []}
+    gp = _apply_model_graph_bindings(
+        g_unbound,
+        {"n1.overlay": "unset_aoi"},
+        {},
+        "d1",
+        app_params_by_id={"unset_aoi": {"id": "unset_aoi", "type": "aoi"}},
+    )
+    assert g_unbound["nodes"][0]["parameters"]["overlay"] is None
+    assert isinstance(gp, dict)

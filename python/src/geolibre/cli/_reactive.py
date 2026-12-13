@@ -1086,14 +1086,11 @@ def _resolve_sql_geometry_column_index(
     def _column_looks_like_geometry(col_i: int) -> bool:
         if rows is None:
             return True
-        has_non_null = False
         for row in rows:
             val = row[col_i]
-            if val is not None:
-                has_non_null = True
-                if not _is_geojson_geometry_cell(val):
-                    return False
-        return has_non_null or True
+            if val is not None and not _is_geojson_geometry_cell(val):
+                return False
+        return True
 
     for idx in range(len(columns) - 1, -1, -1):
         col_lower = columns[idx].lower()
@@ -2001,6 +1998,7 @@ def _apply_model_graph_bindings(
     bindings: dict[str, Any],
     effective_params: dict[str, Any],
     layer_id: str,
+    app_params_by_id: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Inject ``parameterBindings`` (``nodeId.paramKey -> appParamId``) into a graph copy."""
     graph_params = dict(effective_params)
@@ -2018,15 +2016,19 @@ def _apply_model_graph_bindings(
 
     _index_nodes(graph.get("nodes"))
 
+    known_app_params = app_params_by_id or {}
     for binding_key, app_param_id in bindings.items():
         if not isinstance(app_param_id, str) or not app_param_id.strip():
             continue
-        if app_param_id not in effective_params:
+        if app_param_id not in effective_params and app_param_id not in known_app_params:
             raise ValueError(
                 f"Derived layer '{layer_id}' binds '{binding_key}' to unknown parameter "
                 f"'{app_param_id}'."
             )
-        bound_val = copy.deepcopy(effective_params[app_param_id])
+        param_def = known_app_params.get(app_param_id)
+        bound_val = copy.deepcopy(
+            effective_params.get(app_param_id, param_def.get("value") if param_def else None)
+        )
         if "." in binding_key:
             node_id, param_key = binding_key.split(".", 1)
             target_node = nodes_by_id.get(node_id)
@@ -2170,7 +2172,13 @@ def execute_reactive_derivations(
             graph_copy = copy.deepcopy(raw_graph)
             bindings = derivation.get("parameterBindings")
             graph_params = (
-                _apply_model_graph_bindings(graph_copy, bindings, base_model_params, lid)
+                _apply_model_graph_bindings(
+                    graph_copy,
+                    bindings,
+                    base_model_params,
+                    lid,
+                    app_params_by_id=app_params_by_id,
+                )
                 if isinstance(bindings, dict)
                 else dict(base_model_params)
             )

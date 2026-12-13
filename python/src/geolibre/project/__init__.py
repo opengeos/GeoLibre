@@ -86,6 +86,7 @@ from .interactive import (
     VECTOR_TOOL_LAYER_PARAM_KEYS,
     _compute_bivariate_breaks,
     _finite_bound,
+    _lerp_finite,
     _normalize_string_list,
     _normalize_string_mapping,
     _to_strict_finite,
