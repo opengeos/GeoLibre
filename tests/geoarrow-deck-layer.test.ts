@@ -5,6 +5,7 @@ import {
   clearVectorDatasets,
   featureCollectionToGeoArrow,
   registerVectorDataset,
+  type GeoArrowBatch,
   type GeoLibreLayer,
 } from "@geolibre/core";
 import { GeoJsonLayer, PathLayer, ScatterplotLayer } from "@deck.gl/layers";
@@ -17,6 +18,7 @@ import {
   parseCssColorRgba,
   resolveGeoArrowPickedFeature,
   setGeoArrowDeckOverlayHost,
+  triangulatePolygonRingsInto,
   type GeoArrowDeckLayerDescriptor,
   type GeoArrowDeckOverlayHost,
 } from "../packages/map/src/geoarrow-deck-layer";
@@ -72,7 +74,23 @@ function ringArea(ring: Ring): number {
   return Math.abs(twice) / 2;
 }
 
-/** Asserts that a polygon's triangles cover its outer ring minus its holes. */
+/** The steps the ear clipper charges to recovery for a batch's first polygon. */
+function recoveryStepsOf(batch: GeoArrowBatch): number {
+  assert.ok(batch.geomOffsets && batch.ringOffsets);
+  return triangulatePolygonRingsInto(
+    batch.coordinates,
+    batch.coordDimensions,
+    batch.ringOffsets,
+    batch.geomOffsets[0],
+    batch.geomOffsets[1],
+    [],
+  );
+}
+
+/**
+ * Asserts that a polygon's triangles cover its outer ring minus its holes,
+ * without the recovery laps meant for tangled rings.
+ */
 function assertFillsExactArea(label: string, rings: Ring[]): void {
   const batch = featureCollectionToGeoArrow(
     {
@@ -96,6 +114,9 @@ function assertFillsExactArea(label: string, rings: Ring[]): void {
     Math.abs(area - expected) / expected < 1e-9,
     `${label}: expected area ${expected}, got ${area}`,
   );
+  // Recovery steps come out of the budget that drops the rest of a tangled
+  // ring, so a valid ring that spends any is on its way to losing fill.
+  assert.equal(recoveryStepsOf(batch), 0, `${label}: ear clipping fell back to recovery laps`);
 }
 
 function createFakeMapForController() {
@@ -630,10 +651,11 @@ describe("geoarrow-deck-layer", () => {
 
   it("fills rings with over a hundred holes to their exact area", () => {
     // A lap that finds no ear is charged to the budget of 16 steps per vertex
-    // that drops the rest of a tangled ring. No valid ring measured runs one,
-    // but a bridged ring is only weakly simple, so that isn't proven. If one
-    // did, enough holes would use the budget up and leave part of the shape
-    // unfilled. A grid lines the holes' bridges up; random lakes don't.
+    // that drops the rest of a tangled ring. A bridged ring is only weakly
+    // simple, so it isn't proven that no valid one takes such a lap, and with
+    // enough holes, laps like that would use the budget up and leave part of
+    // the shape unfilled. assertFillsExactArea fails on the first step one
+    // spends. A grid lines the holes' bridges up; random lakes don't.
     const grid: Ring[] = [circle(400, 1000, 0, 0, false)];
     for (let i = 0; i < 12; i++) {
       for (let j = 0; j < 12; j++) grid.push(circle(16, 30, (i - 5.5) * 90, (j - 5.5) * 90, true));
@@ -684,6 +706,10 @@ describe("geoarrow-deck-layer", () => {
       descriptor.data.triangles.length / 3 < 50,
       `expected an early stop, got ${descriptor.data.triangles.length / 3} triangles`,
     );
+    // The stop comes from the recovery budget, which also shows that the
+    // count the valid shapes are held to zero on is a real one.
+    const recovery = recoveryStepsOf(batch);
+    assert.ok(recovery > 16 * 3000, `expected the recovery budget to run out, spent ${recovery}`);
   });
 
   it("carries point outline width, preserves __proto__ category, and rejects filtered or zoom-restricted layers", () => {
