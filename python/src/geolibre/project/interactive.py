@@ -164,9 +164,15 @@ def quick_filter(
 
 
 def coerce_quick_filter(spec: dict[str, Any]) -> dict[str, Any]:
-    """Validate and normalize a ``LayerQuickFilter`` dict (camelCase or snake_case)."""
+    """Validate and normalize a ``LayerQuickFilter`` dict (camelCase or snake_case).
+
+    Ignores inactive fields left over from other filter kinds (for example,
+    ``values: []`` or ``text: ""`` written by the desktop UI when switching a
+    filter's kind) while still validating all active fields for the chosen kind.
+    """
     if not isinstance(spec, dict):
         raise ValueError("each quick filter entry must be an object")
+    kind = spec.get("kind", "")
     filter_id = spec.get("id") if "id" in spec else spec.get("filter_id")
     include_blank = (
         spec.get("includeBlank") if "includeBlank" in spec else spec.get("include_blank")
@@ -176,18 +182,18 @@ def coerce_quick_filter(spec: dict[str, Any]) -> dict[str, Any]:
     date_kind = spec.get("dateKind") if "dateKind" in spec else spec.get("date_kind")
     return quick_filter(
         spec.get("field", ""),
-        spec.get("kind", ""),
+        kind,
         filter_id=filter_id,
         enabled=spec.get("enabled"),
-        values=spec.get("values"),
-        include_blank=include_blank,
-        min_value=min_value,
-        max_value=max_value,
-        start=spec.get("start"),
-        end=spec.get("end"),
-        date_kind=date_kind,
-        operator=spec.get("operator"),
-        text=spec.get("text"),
+        values=spec.get("values") if kind == "categorical" else None,
+        include_blank=include_blank if kind == "categorical" else None,
+        min_value=min_value if kind == "range" else None,
+        max_value=max_value if kind == "range" else None,
+        start=spec.get("start") if kind == "date" else None,
+        end=spec.get("end") if kind == "date" else None,
+        date_kind=date_kind if kind == "date" else None,
+        operator=spec.get("operator") if kind == "text" else None,
+        text=spec.get("text") if kind == "text" else None,
     )
 
 
@@ -367,7 +373,7 @@ def _to_strict_finite(raw: Any) -> float | None:
             base = {"0x": 16, "0b": 2, "0o": 8}[lowered[:2]]
             try:
                 num = float(int(lowered[2:], base))
-            except ValueError:
+            except (ValueError, OverflowError):
                 return None
             return num if math.isfinite(num) else None
         try:

@@ -951,7 +951,16 @@ def test_reactive_sql_property_name_collisions_comma_joins_and_clip_polygon_fall
     l_unused = proj.geojson_layer("UnusedLayer", CITIES_FC)
     l_unused["id"] = "l-unused"
 
-    for prefer_duckdb in (True, False):
+    # SQLite path runs unconditionally; DuckDB path is tested separately when installed.
+    engines_to_test = [False]
+    try:
+        import duckdb  # type: ignore[import-untyped]  # noqa: F401
+
+        engines_to_test.append(True)
+    except ImportError:
+        pass
+
+    for prefer_duckdb in engines_to_test:
         in1, out1 = _execute_sql_query_derivation(
             "out1",
             {"kind": "sql-query", "engine": "duckdb", "sql": "SELECT * FROM withgeometryprop"},
@@ -1148,18 +1157,446 @@ def test_reactive_review_regressions_simplify_defaults_node_id_and_ordering(
     # Output node id "b" (1 filtered feature) won over node "a" named "b" (2 features)
     assert len(by_id["mg-layer"]["geojson"]["features"]) == 1
     # Ordinary model read the refreshed 1-feature filtered layer, not stale 2 features
+    s_ord_summaries = [s for s in rep.steps_executed if s.step_id == "s-ord"]
+    assert len(s_ord_summaries) == 1
+    assert s_ord_summaries[0].input_count == 1
+    assert s_ord_summaries[0].output_count == 1
     assert rep.output_feature_count == 1
 
-    # 3. Bivariate _to_strict_finite parity with JS Number(): accepts 0x10, rejects 1_000
+    # 3. Bivariate _to_strict_finite parity with JS Number(): accepts 0x10, rejects 1_000 & overflow
     assert proj._to_strict_finite("0x10") == 16.0
     assert proj._to_strict_finite("1_000") is None
+    assert proj._to_strict_finite("0x" + "f" * 256) is None
     biv = proj.build_bivariate_style(
         [
             {"type": "Feature", "geometry": None, "properties": {"x": "0x10", "y": 1}},
             {"type": "Feature", "geometry": None, "properties": {"x": "abc", "y": 2}},
+            {"type": "Feature", "geometry": None, "properties": {"x": "0x" + "f" * 256, "y": 3}},
         ],
         "x",
         "y",
     )
     # Non-numeric string guard uses safe fallback to-number comparison
     assert '["to-number", ["get", "x"], 0]' in json.dumps(biv["colorExpression"])
+
+
+def test_sql_security_parsing_and_geometry_projection_regressions(
+    tmp_path: Path,
+) -> None:
+    from geolibre.cli._reactive import (
+        _execute_sql_query_derivation,
+        _extract_sql_relation_names,
+        _validate_readonly_sql,
+    )
+
+    # 1. Dollar-quoted multi-statement SQL injection is rejected
+    with pytest.raises(ValueError, match="single SELECT statement"):
+        _validate_readonly_sql(
+            "SELECT $$'$$; SET enable_external_access = true; SELECT * FROM read_csv('/etc/passwd')"
+        )
+    with pytest.raises(ValueError, match="Unterminated dollar-quoted"):
+        _validate_readonly_sql("SELECT $tag$unterminated")
+
+    # 2. Parenthesized JOINs, comma-after-JOIN, and CTE shadowing
+    assert _extract_sql_relation_names("SELECT a.id FROM (a JOIN b ON a.id = b.id)") == {"a", "b"}
+    assert _extract_sql_relation_names("SELECT c.id FROM a JOIN b ON a.id = b.id, c") == {
+        "a",
+        "b",
+        "c",
+    }
+    assert _extract_sql_relation_names("WITH b AS (SELECT 2 AS id) SELECT * FROM b") == set()
+
+    # 3. Case-insensitive property lookup + collision-free generated geom col + projections
+    fc_mixed_case = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {"Name": "First", "geom": "note", "__geolibre_geom": "also-user"},
+                "geometry": {"type": "Point", "coordinates": [1.0, 2.0]},
+            },
+            {
+                "type": "Feature",
+                "properties": {"name": "Second", "geom": "note2", "__geolibre_geom": "also-user2"},
+                "geometry": {"type": "Point", "coordinates": [3.0, 4.0]},
+            },
+        ],
+    }
+    fc_b = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {"tag": "B"},
+                "geometry": {"type": "Point", "coordinates": [9.0, 10.0]},
+            }
+        ],
+    }
+    la = proj.geojson_layer("a", fc_mixed_case)
+    la["id"] = "a"
+    lb = proj.geojson_layer("b", fc_b)
+    lb["id"] = "b"
+
+    # Case-insensitive property lookup preserves both rows without dropping "Second" to NULL
+    _, rows_all = _execute_sql_query_derivation(
+        "q1",
+        {"kind": "sql-query", "engine": "duckdb", "sql": "SELECT * FROM a"},
+        all_layers=[la],
+        effective_params={},
+        app_params_by_id={},
+        prefer_duckdb=False,
+    )
+    assert [r["properties"]["Name"] for r in rows_all] == ["First", "Second"]
+    assert rows_all[0]["properties"]["geom"] == "note"
+    assert rows_all[0]["properties"]["__geolibre_geom"] == "also-user"
+    assert rows_all[0]["geometry"] == {"type": "Point", "coordinates": [1.0, 2.0]}
+
+    # SELECT geom AS geometry FROM b decodes Point geometry
+    _, rows_alias = _execute_sql_query_derivation(
+        "q2",
+        {"kind": "sql-query", "engine": "duckdb", "sql": "SELECT geom AS geometry FROM b"},
+        all_layers=[lb],
+        effective_params={},
+        app_params_by_id={},
+        prefer_duckdb=False,
+    )
+    assert rows_alias[0]["geometry"] == {"type": "Point", "coordinates": [9.0, 10.0]}
+    assert "geometry" not in rows_alias[0]["properties"]
+
+    # SELECT a.geom FROM a CROSS JOIN b preserves user attribute a.geom ("note")
+    _, rows_cross = _execute_sql_query_derivation(
+        "q3",
+        {"kind": "sql-query", "engine": "duckdb", "sql": "SELECT a.geom FROM a CROSS JOIN b"},
+        all_layers=[la, lb],
+        effective_params={},
+        app_params_by_id={},
+        prefer_duckdb=False,
+    )
+    assert rows_cross[0]["properties"]["geom"] == "note"
+    assert rows_cross[0]["geometry"] is None
+
+    # 4. CTE shadowing another derived layer does not trigger a false dependency cycle
+    p = proj.build_empty_project("CTE No False Cycle")
+    da = proj.geojson_layer("a", {"type": "FeatureCollection", "features": []})
+    da["id"] = "a"
+    da["derivation"] = {
+        "kind": "sql-query",
+        "engine": "duckdb",
+        "sql": "WITH b AS (SELECT 2 AS id) SELECT * FROM b",
+    }
+    db = proj.geojson_layer("b", {"type": "FeatureCollection", "features": []})
+    db["id"] = "b"
+    db["derivation"] = {
+        "kind": "sql-query",
+        "engine": "duckdb",
+        "sql": "SELECT id FROM a",
+    }
+    p["layers"] = [db, da]
+    p_path = tmp_path / "cte-dag.geolibre.json"
+    p_out = tmp_path / "cte-dag-out.geolibre.json"
+    p_path.write_text(json.dumps(p), encoding="utf-8")
+    rep = run_workflow(p_path, output_path=p_out)
+    assert [r["layer_id"] for r in rep.derived_layers_executed] == ["a", "b"]
+    saved = json.loads(p_out.read_text(encoding="utf-8"))
+    by_id = {layer["id"]: layer for layer in saved["layers"]}
+    assert by_id["b"]["geojson"]["features"][0]["properties"]["id"] == 2
+
+
+def test_clip_boundary_simplify_iterative_and_topology_regressions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from geolibre.cli._reactive import _clip_features
+    from geolibre.cli.run import _execute_step
+
+    # Force no-Shapely fallback paths
+    monkeypatch.setitem(sys.modules, "shapely", None)
+    monkeypatch.setitem(sys.modules, "shapely.geometry", None)
+    monkeypatch.setitem(sys.modules, "shapely.ops", None)
+    monkeypatch.setitem(sys.modules, "shapely.errors", None)
+
+    # 1. No-Shapely clip keeps exterior and hole boundary points, excludes strict hole interior
+    poly_with_hole = {
+        "type": "Polygon",
+        "coordinates": [
+            [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]],
+            [[3.0, 3.0], [7.0, 3.0], [7.0, 7.0], [3.0, 7.0], [3.0, 3.0]],
+        ],
+    }
+    pts = [
+        {
+            "type": "Feature",
+            "properties": {"id": "left"},
+            "geometry": {"type": "Point", "coordinates": [0.0, 5.0]},
+        },
+        {
+            "type": "Feature",
+            "properties": {"id": "right"},
+            "geometry": {"type": "Point", "coordinates": [10.0, 5.0]},
+        },
+        {
+            "type": "Feature",
+            "properties": {"id": "hole_edge"},
+            "geometry": {"type": "Point", "coordinates": [3.0, 5.0]},
+        },
+        {
+            "type": "Feature",
+            "properties": {"id": "hole_in"},
+            "geometry": {"type": "Point", "coordinates": [5.0, 5.0]},
+        },
+        {
+            "type": "Feature",
+            "properties": {"id": "outside"},
+            "geometry": {"type": "Point", "coordinates": [12.0, 5.0]},
+        },
+    ]
+    clipped = _clip_features(
+        pts, [{"type": "Feature", "geometry": poly_with_hole, "properties": {}}]
+    )
+    assert [f["properties"]["id"] for f in clipped] == ["left", "right", "hole_edge"]
+
+    # 2. Simplify default tolerance matches 0.01 (drops 0.005 midpoint offset), retains explicit 0
+    mid_line = [
+        {
+            "type": "Feature",
+            "properties": {},
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [[0.0, 0.0], [0.5, 0.005], [1.0, 0.0]],
+            },
+        }
+    ]
+    assert len(_execute_step("simplify", mid_line, {})[0]["geometry"]["coordinates"]) == 2
+    assert (
+        len(_execute_step("simplify", mid_line, {"tolerance": 0})[0]["geometry"]["coordinates"])
+        == 3
+    )
+
+    # 3. Iterative DP handles 1,500-vertex zigzag without hitting Python recursion limit
+    long_line = [
+        {
+            "type": "Feature",
+            "properties": {},
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [[i / 1024.0, (i % 2) / 1024.0] for i in range(1500)],
+            },
+        }
+    ]
+    simplified_long = _execute_step("simplify", long_line, {"tolerance": 0.0002})
+    assert len(simplified_long[0]["geometry"]["coordinates"]) == 1500
+
+    # 4. Polygon simplify without shapely requires shapely when preserveTopology=True
+    poly_feat = [{"type": "Feature", "properties": {}, "geometry": poly_with_hole}]
+    with pytest.raises(RuntimeError, match="geolibre\\[vector\\]"):
+        _execute_step("simplify", poly_feat, {"tolerance": 1.0})
+    # Explicit preserveTopology=False succeeds with fallback
+    out_poly = _execute_step("simplify", poly_feat, {"tolerance": 0.1, "preserveTopology": False})
+    assert out_poly[0]["geometry"]["type"] == "Polygon"
+
+
+def test_unified_scheduling_edge_precedence_node_override_and_quick_filter_coercion(
+    tmp_path: Path,
+) -> None:
+    # 1. Ordinary model producing "Intermediate" runs BEFORE derived layer consuming it,
+    #    and tool node incoming edge overrides stale saved `parameters.layer` self-ref.
+    p = proj.build_empty_project("Unified Schedule")
+    roads = proj.geojson_layer("Roads", CITIES_FC)
+    roads["id"] = "roads"
+    derived = proj.geojson_layer("DerivedConsumer", {"type": "FeatureCollection", "features": []})
+    derived["id"] = "derived-consumer"
+    derived["derivation"] = {"kind": "model-graph", "modelId": "m-consumer"}
+    p["layers"] = [derived, roads]
+    p["models"] = [
+        {
+            "id": "m-producer",
+            "name": "Producer",
+            "graph": {
+                "nodes": [
+                    {"id": "in1", "kind": "input", "layerId": "roads"},
+                    {
+                        "id": "f1",
+                        "kind": "tool",
+                        "toolId": "filter",
+                        "parameters": {"field": "pop", "operator": ">=", "value": 200000},
+                    },
+                    {"id": "out1", "kind": "output", "name": "Intermediate"},
+                ],
+                "edges": [
+                    {"id": "e1", "from": "in1", "fromPort": "out", "to": "f1", "toPort": "input"},
+                    {"id": "e2", "from": "f1", "fromPort": "out", "to": "out1", "toPort": "in"},
+                ],
+            },
+        },
+        {
+            "id": "m-consumer",
+            "name": "Consumer",
+            "graph": {
+                "nodes": [
+                    {"id": "in2", "kind": "input", "layerId": "Intermediate"},
+                    {
+                        "id": "f2",
+                        "kind": "tool",
+                        "toolId": "filter",
+                        # Stale self-ref layer parameter is ignored because edge e3 supplies input
+                        "parameters": {
+                            "layer": "derived-consumer",
+                            "field": "pop",
+                            "operator": ">=",
+                            "value": 500000,
+                        },
+                    },
+                    {"id": "out2", "kind": "output", "name": "FinalOut"},
+                ],
+                "edges": [
+                    {"id": "e3", "from": "in2", "fromPort": "out", "to": "f2", "toPort": "input"},
+                    {"id": "e4", "from": "f2", "fromPort": "out", "to": "out2", "toPort": "in"},
+                ],
+            },
+        },
+    ]
+    p_path = tmp_path / "unified.geolibre.json"
+    p_out = tmp_path / "unified-out.geolibre.json"
+    p_path.write_text(json.dumps(p), encoding="utf-8")
+    rep = run_workflow(p_path, output_path=p_out)
+    assert [s.step_id for s in rep.steps_executed] == ["f1", "derivation:derived-consumer"]
+    saved = json.loads(p_out.read_text(encoding="utf-8"))
+    by_id = {layer["id"]: layer for layer in saved["layers"]}
+    assert [f["properties"]["name"] for f in by_id["derived-consumer"]["geojson"]["features"]] == [
+        "Nashville"
+    ]
+
+    # 2. Implicit default input refreshed when first populated layer is derived,
+    #    and --param <inputNodeId>=<layer> override works on a claimed model-graph.
+    p2 = proj.build_empty_project("Implicit Refresh")
+    first_derived = proj.geojson_layer("FirstDerived", CITIES_FC)
+    first_derived["id"] = "first-derived"
+    first_derived["derivation"] = {
+        "kind": "vector-tool",
+        "toolId": "filter",
+        "parameters": {"layer": "src-cities", "field": "pop", "operator": ">=", "value": 500000},
+    }
+    src = proj.geojson_layer("SrcCities", CITIES_FC)
+    src["id"] = "src-cities"
+    claimed = proj.geojson_layer("ClaimedOut", {"type": "FeatureCollection", "features": []})
+    claimed["id"] = "claimed-out"
+    claimed["derivation"] = {"kind": "model-graph", "modelId": "m-override"}
+    p2["layers"] = [first_derived, src, claimed]
+    p2["models"] = [
+        {
+            "id": "m-override",
+            "name": "OverrideGraph",
+            "graph": {
+                "nodes": [
+                    {"id": "in_node", "kind": "input"},
+                    {"id": "t_id", "kind": "tool", "toolId": "centroids"},
+                    {"id": "o_id", "kind": "output", "name": "Out"},
+                ],
+                "edges": [
+                    {
+                        "id": "e1",
+                        "from": "in_node",
+                        "fromPort": "out",
+                        "to": "t_id",
+                        "toPort": "input",
+                    },
+                    {"id": "e2", "from": "t_id", "fromPort": "out", "to": "o_id", "toPort": "in"},
+                ],
+            },
+        },
+        {
+            "id": "m-linear",
+            "name": "ImplicitLinear",
+            "steps": [{"id": "s-implicit", "toolId": "centroids"}],
+        },
+    ]
+    p2_path = tmp_path / "implicit.geolibre.json"
+    p2_path.write_text(json.dumps(p2), encoding="utf-8")
+    rep2 = run_workflow(p2_path, params={"in_node": "src-cities"})
+    s_imp = [s for s in rep2.steps_executed if s.step_id == "s-implicit"]
+    assert len(s_imp) == 1
+    # Refreshed first-derived has 1 feature (Nashville), not stale 4 features
+    assert s_imp[0].input_count == 1
+
+    # 3. Ambiguous named outputs across two claimed models remain ambiguous for downstream models
+    p3 = proj.build_empty_project("Ambiguous Claimed Outputs")
+    src3 = proj.geojson_layer("Src", CITIES_FC)
+    src3["id"] = "src"
+    d1 = proj.geojson_layer("D1", {"type": "FeatureCollection", "features": []})
+    d1["id"] = "d1"
+    d1["derivation"] = {"kind": "model-graph", "modelId": "m1"}
+    d2 = proj.geojson_layer("D2", {"type": "FeatureCollection", "features": []})
+    d2["id"] = "d2"
+    d2["derivation"] = {"kind": "model-graph", "modelId": "m2"}
+    p3["layers"] = [src3, d1, d2]
+    p3["models"] = [
+        {
+            "id": "m1",
+            "graph": {
+                "nodes": [
+                    {"id": "i1", "kind": "input", "layerId": "src"},
+                    {"id": "o1", "kind": "output", "name": "SharedName"},
+                ],
+                "edges": [
+                    {"id": "e1", "from": "i1", "fromPort": "out", "to": "o1", "toPort": "in"}
+                ],
+            },
+        },
+        {
+            "id": "m2",
+            "graph": {
+                "nodes": [
+                    {"id": "i2", "kind": "input", "layerId": "src"},
+                    {"id": "o2", "kind": "output", "name": "SharedName"},
+                ],
+                "edges": [
+                    {"id": "e2", "from": "i2", "fromPort": "out", "to": "o2", "toPort": "in"}
+                ],
+            },
+        },
+        {
+            "id": "m3",
+            "steps": [{"id": "s3", "toolId": "centroids", "parameters": {"layer": "SharedName"}}],
+        },
+    ]
+    p3_path = tmp_path / "ambig-claimed.geolibre.json"
+    p3_path.write_text(json.dumps(p3), encoding="utf-8")
+    with pytest.raises(ValueError, match="ambiguous layer name 'SharedName'"):
+        run_workflow(p3_path)
+
+    # 4. coerce_quick_filter accepts app-produced range records with inactive values/text fields
+    app_range = {
+        "id": "qf-app",
+        "field": "pop",
+        "kind": "range",
+        "values": [],
+        "text": "",
+        "min": 10,
+        "max": 500,
+    }
+    normalized = proj.coerce_quick_filter(app_range)
+    assert normalized == {
+        "id": "qf-app",
+        "field": "pop",
+        "kind": "range",
+        "min": 10.0,
+        "max": 500.0,
+    }
+
+
+def test_sql_query_derivation_duckdb_engine() -> None:
+    pytest.importorskip("duckdb")
+    from geolibre.cli._reactive import _execute_sql_with_duckdb
+
+    feats = [
+        {
+            "type": "Feature",
+            "properties": {"name": "A", "geometry": "custom-label"},
+            "geometry": {"type": "Point", "coordinates": [-83.9, 35.9]},
+        }
+    ]
+    out = _execute_sql_with_duckdb("SELECT * FROM pts", [("pts", feats)])
+    assert out[0]["properties"]["geometry"] == "custom-label"
+    assert out[0]["geometry"] == {"type": "Point", "coordinates": [-83.9, 35.9]}
+    out_alias = _execute_sql_with_duckdb("SELECT geom AS geometry FROM pts", [("pts", feats)])
+    assert out_alias[0]["geometry"] == {"type": "Point", "coordinates": [-83.9, 35.9]}
+    assert "geometry" not in out_alias[0]["properties"]

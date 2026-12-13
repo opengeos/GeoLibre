@@ -508,7 +508,8 @@ def _execute_step(
         return out
 
     if normalized == "simplify":
-        tolerance = float(params.get("tolerance", 0.001))
+        raw_tol = params.get("tolerance")
+        tolerance = 0.01 if raw_tol is None else float(raw_tol)
         if not math.isfinite(tolerance) or tolerance < 0:
             raise ValueError(
                 f"simplify requires a non-negative finite tolerance, got {tolerance!r}."
@@ -525,28 +526,37 @@ def _execute_step(
             shapely_helpers = None
 
         def _dp_simplify(pts: list[Any], tol: float) -> list[Any]:
-            if len(pts) <= 2 or tol <= 0:
+            n = len(pts)
+            if n <= 2 or tol <= 0:
                 return pts
-            x1, y1 = float(pts[0][0]), float(pts[0][1])
-            x2, y2 = float(pts[-1][0]), float(pts[-1][1])
-            dx, dy = x2 - x1, y2 - y1
-            denom = math.hypot(dx, dy)
-            max_dist = -1.0
-            max_idx = 0
-            for idx in range(1, len(pts) - 1):
-                px, py = float(pts[idx][0]), float(pts[idx][1])
-                if denom == 0.0:
-                    dist = math.hypot(px - x1, py - y1)
-                else:
-                    dist = abs(dy * px - dx * py + x2 * y1 - y2 * x1) / denom
-                if dist > max_dist:
-                    max_dist = dist
-                    max_idx = idx
-            if max_dist > tol:
-                left = _dp_simplify(pts[: max_idx + 1], tol)
-                right = _dp_simplify(pts[max_idx:], tol)
-                return left[:-1] + right
-            return [pts[0], pts[-1]]
+            keep = [False] * n
+            keep[0] = True
+            keep[n - 1] = True
+            stack: list[tuple[int, int]] = [(0, n - 1)]
+            while stack:
+                start, end = stack.pop()
+                if end - start <= 1:
+                    continue
+                x1, y1 = float(pts[start][0]), float(pts[start][1])
+                x2, y2 = float(pts[end][0]), float(pts[end][1])
+                dx, dy = x2 - x1, y2 - y1
+                denom = math.hypot(dx, dy)
+                max_dist = -1.0
+                max_idx = start
+                for idx in range(start + 1, end):
+                    px, py = float(pts[idx][0]), float(pts[idx][1])
+                    if denom == 0.0:
+                        dist = math.hypot(px - x1, py - y1)
+                    else:
+                        dist = abs(dy * px - dx * py + x2 * y1 - y2 * x1) / denom
+                    if dist > max_dist:
+                        max_dist = dist
+                        max_idx = idx
+                if max_dist > tol:
+                    keep[max_idx] = True
+                    stack.append((start, max_idx))
+                    stack.append((max_idx, end))
+            return [pts[i] for i in range(n) if keep[i]]
 
         def _simplify_geom_fallback(geom: dict[str, Any], tol: float) -> dict[str, Any]:
             gtype = geom.get("type")
@@ -558,15 +568,20 @@ def _execute_step(
                     "type": "MultiLineString",
                     "coordinates": [_dp_simplify(line, tol) for line in coords],
                 }
-            if gtype == "Polygon" and isinstance(coords, list):
-                rings = []
-                for ring in coords:
-                    simplified = _dp_simplify(ring, tol)
-                    if len(simplified) < 4:
-                        simplified = ring
-                    rings.append(simplified)
-                return {"type": "Polygon", "coordinates": rings}
-            if gtype == "MultiPolygon" and isinstance(coords, list):
+            if gtype in ("Polygon", "MultiPolygon") and isinstance(coords, list):
+                if preserve_topology and tol > 0:
+                    raise RuntimeError(
+                        f"Simplifying '{gtype}' geometries with preserve_topology=True requires "
+                        "shapely: pip install 'geolibre[vector]' (or pass preserveTopology=false)."
+                    )
+                if gtype == "Polygon":
+                    rings = []
+                    for ring in coords:
+                        simplified = _dp_simplify(ring, tol)
+                        if len(simplified) < 4:
+                            simplified = ring
+                        rings.append(simplified)
+                    return {"type": "Polygon", "coordinates": rings}
                 polys = []
                 for poly in coords:
                     rings = []
@@ -1178,48 +1193,32 @@ def run_workflow(
                     param_def["value"] = effective_params[pid]
                 app_params_by_id[pid] = param_def
 
+        default_input_layer_id: str | None = None
         for layer in payload["layers"]:
             if isinstance(layer, dict) and isinstance(layer.get("id"), str):
                 layers_by_id[layer["id"]] = layer
                 lname = layer.get("name")
                 if isinstance(lname, str) and lname:
                     layers_by_name.setdefault(lname, []).append(layer)
-                if not current_features and isinstance(layer.get("geojson"), dict):
+                if default_input_layer_id is None and isinstance(layer.get("geojson"), dict):
                     feats = layer["geojson"].get("features")
-                    if isinstance(feats, list):
+                    if isinstance(feats, list) and feats:
+                        default_input_layer_id = layer["id"]
                         current_features = copy.deepcopy(feats)
-        initial_features = copy.deepcopy(current_features)
 
-        # Execute reactive layer derivations (vector-tool, sql-query, model-graph)
-        # in topological order first so ordinary models reading derived layers or
-        # named outputs from claimed models see refreshed features.
-        d_summaries, d_records, d_last_features = execute_reactive_derivations(
-            payload,
-            layers_by_id=layers_by_id,
-            layers_by_name=layers_by_name,
-            effective_params=effective_params,
-            project_defaults=project_defaults,
-            app_params_by_id=app_params_by_id,
-            cli_overrides=overrides,
-            node_inputs=node_inputs,
-            consumed_inputs=consumed_inputs,
-            declared_param_names=base_declared_params,
-            base_dir=base_dir,
-            resolve_layer_ref=_resolve_layer_ref,
-            resolve_param_refs=_resolve_param_refs,
-            resolve_param_value=_resolve_param_value,
-            collect_param_defaults=_collect_param_defaults,
-            execute_step=_execute_step,
-            execute_model_graph=_execute_model_graph,
-            step_summary_cls=StepRunSummary,
-        )
-        summaries.extend(d_summaries)
-        derived_layers_executed.extend(d_records)
+        def _get_default_input_features() -> list[dict[str, Any]]:
+            if default_input_layer_id is not None:
+                layer_obj = layers_by_id.get(default_input_layer_id)
+                if isinstance(layer_obj, dict) and isinstance(layer_obj.get("geojson"), dict):
+                    feats = layer_obj["geojson"].get("features")
+                    if isinstance(feats, list):
+                        return copy.deepcopy(feats)
+            return []
 
         derived_model_ids = collect_derived_model_ids(payload["layers"])
         models = payload.get("processingModels") or payload.get("models") or []
-        ran_any_model = False
-        linear_step_counter = 0
+        ordinary_models: list[dict[str, Any]] = []
+        used_model_keys: set[str] = set()
         for model_idx, model in enumerate(models):
             if not isinstance(model, dict):
                 continue
@@ -1233,15 +1232,45 @@ def run_workflow(
             base_model_key = str(model.get("id") or model.get("name") or f"model-{model_idx + 1}")
             model_key = base_model_key
             key_suffix = 2
-            while model_key in per_model_parameters:
+            while model_key in used_model_keys:
                 model_key = f"{base_model_key}-{key_suffix}"
                 key_suffix += 1
+            used_model_keys.add(model_key)
             graph = model.get("graph")
             raw_steps = model.get("steps")
             model_steps = (
                 [s for s in raw_steps if isinstance(s, dict)] if isinstance(raw_steps, list) else []
             )
-            if _should_run_graph(graph, model_steps):
+            is_graph = _should_run_graph(graph, model_steps)
+            if not is_graph and not model_steps:
+                continue
+            ordinary_models.append(
+                {
+                    "index": model_idx,
+                    "model": model,
+                    "model_key": model_key,
+                    "model_params": model_params,
+                    "declared_params": model_declared_params,
+                    "is_graph": is_graph,
+                    "graph": graph,
+                    "steps": model_steps,
+                }
+            )
+
+        ran_any_model = False
+        linear_step_counter = 0
+
+        def _run_ordinary_model(item: dict[str, Any]) -> list[StepRunSummary]:
+            nonlocal current_features, ran_linear, ran_any_model, linear_step_counter
+            model = item["model"]
+            model_key = item["model_key"]
+            model_params = item["model_params"]
+            model_declared_params = item["declared_params"]
+            graph = item["graph"]
+            model_steps = item["steps"]
+            local_summaries: list[StepRunSummary] = []
+
+            if item["is_graph"]:
                 if isinstance(graph, dict) and graph.get("nodes") and model_steps:
                     warnings.warn(
                         f"Model '{model.get('name') or model.get('id') or 'unnamed'}' defines "
@@ -1259,11 +1288,11 @@ def run_workflow(
                     consumed_inputs=consumed_inputs,
                     declared_param_names=model_declared_params,
                     is_project=True,
-                    default_features=initial_features,
+                    default_features=_get_default_input_features(),
                     base_dir=base_dir,
                 )
                 per_model_parameters[model_key] = dict(model_params)
-                summaries.extend(g_summaries)
+                local_summaries.extend(g_summaries)
                 graph_named_outputs.extend(g_outputs)
                 if g_outputs:
                     current_features = [feat for _name, feats in g_outputs for feat in feats]
@@ -1293,7 +1322,7 @@ def run_workflow(
                         model_params,
                     )
                     # Each model's first step selects its own named input layer (or falls back
-                    # to the project's default features); subsequent steps within a model chain.
+                    # to the project's refreshed default layer); subsequent steps chain.
                     if local_idx == 0:
                         if isinstance(step_params.get("layer"), str):
                             layer_ref = step_params["layer"]
@@ -1311,11 +1340,11 @@ def run_workflow(
                                 )
                             else:
                                 current_features = []
-                        elif ran_any_model:
-                            current_features = copy.deepcopy(initial_features)
+                        else:
+                            current_features = _get_default_input_features()
                     in_count = len(current_features)
                     current_features = _execute_step(tool_id, current_features, step_params)
-                    summaries.append(
+                    local_summaries.append(
                         StepRunSummary(
                             step_id=step_id,
                             tool_id=tool_id,
@@ -1325,6 +1354,35 @@ def run_workflow(
                     )
                 ran_linear = True
                 ran_any_model = True
+            return local_summaries
+
+        # Schedule reactive layer derivations and unclaimed ordinary models
+        # together in dependency order.
+        d_summaries, d_records, d_last_features = execute_reactive_derivations(
+            payload,
+            layers_by_id=layers_by_id,
+            layers_by_name=layers_by_name,
+            effective_params=effective_params,
+            project_defaults=project_defaults,
+            app_params_by_id=app_params_by_id,
+            cli_overrides=overrides,
+            node_inputs=node_inputs,
+            consumed_inputs=consumed_inputs,
+            declared_param_names=base_declared_params,
+            base_dir=base_dir,
+            resolve_layer_ref=_resolve_layer_ref,
+            resolve_param_refs=_resolve_param_refs,
+            resolve_param_value=_resolve_param_value,
+            collect_param_defaults=_collect_param_defaults,
+            execute_step=_execute_step,
+            execute_model_graph=_execute_model_graph,
+            step_summary_cls=StepRunSummary,
+            ordinary_models=ordinary_models,
+            default_input_layer_id=default_input_layer_id,
+            run_ordinary_model=_run_ordinary_model,
+        )
+        summaries.extend(d_summaries)
+        derived_layers_executed.extend(d_records)
 
         if d_last_features is not None and not ran_any_model:
             current_features = copy.deepcopy(d_last_features)
