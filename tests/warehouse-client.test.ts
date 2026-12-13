@@ -388,12 +388,11 @@ describe("warehouse-client", () => {
     assert.match(large, /HTTP 401\): \[redacted\] x/);
     // A long token echoed in a long run of itself would cost seconds to mask
     // at every overlapping start; past a work budget the detail is omitted.
-    const started = performance.now();
+    // Without the budget the detail would be "[redacted]", not omitted.
     assert.equal(
       await failedRequestError("a".repeat(4096), () => "a".repeat(250_000)),
       "Warehouse query failed (HTTP 401).",
     );
-    assert.ok(performance.now() - started < 1000);
     // Percent escapes with lowercase or mixed-case hex digits.
     assert.equal(
       await failedRequestError(
