@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { describe, it } from "node:test";
+// The repo root's copies, which deck.gl's Tile3DLayer uses too (checked below).
 import { load } from "@loaders.gl/core";
 import { Tileset3D } from "@loaders.gl/tiles";
 import { WebMercatorViewport } from "@deck.gl/core";
@@ -140,6 +142,24 @@ describe("THREE_D_TILES_DECK_LOAD_OPTIONS", () => {
   // over the memory cap, so zooming in could drop to a coarser level of detail.
   it("keeps the screen-space error fixed rather than memory-adjusted", () => {
     assert.equal(THREE_D_TILES_DECK_LOAD_OPTIONS.tileset.memoryAdjustedScreenSpaceError, false);
+  });
+});
+
+describe("loaders.gl copies", () => {
+  // The overlay draws through deck.gl's Tile3DLayer, which loads a scene with
+  // the `load` and Tileset3D its own @deck.gl/geo-layers resolves, and the
+  // loader from `loadI3sLoader`, this package's own. The drift guards in this
+  // file import `load` and Tileset3D from the repo root, so this checks that
+  // those are still deck.gl's copies, not the ones this package nests.
+  it("loads scenes with the loaders.gl copies deck.gl's Tile3DLayer uses", () => {
+    const fromApp = createRequire(
+      new URL("../apps/geolibre-desktop/src/lib/app-api.ts", import.meta.url),
+    );
+    const fromDeck = createRequire(fromApp.resolve("@deck.gl/geo-layers"));
+    const fromTest = createRequire(import.meta.url);
+    for (const name of ["@loaders.gl/core", "@loaders.gl/tiles"]) {
+      assert.equal(fromTest.resolve(name), fromDeck.resolve(name), name);
+    }
   });
 });
 
