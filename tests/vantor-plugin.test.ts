@@ -157,6 +157,7 @@ describe("Vantor Open Data built-in plugin", () => {
       // A COG already on the map is what makes Visualize ask the host to switch.
       await control.getCogLayer()!.addCogLayer(item("on-map"));
       const panel = (control as unknown as { panel: PanelUI }).panel;
+      panel.getRenderEngine = () => "cog-tiler-wasm";
       panel.setItems([item("next-scene")]);
       const checkbox = container.querySelector<HTMLInputElement>(
         'input[data-item-id="next-scene"]',
@@ -176,7 +177,68 @@ describe("Vantor Open Data built-in plugin", () => {
         "Failed to switch the rendering engine: The raster control could not be initialized.",
       );
       assert.ok(status?.className.includes("vantor-panel__status--error"));
+      assert.equal(
+        control.getCogLayer()!.getRenderEngine(),
+        "maplibre-gl-raster",
+        "CogLayer kept the refused engine after the host rejected it",
+      );
       assert.deepEqual(added, ["on-map"], "Visualize went on to add layers after the refusal");
+      assert.deepEqual(rejections, []);
+    } finally {
+      control.onRemove();
+      globalThis.fetch = originalFetch;
+      process.off("unhandledRejection", onRejection);
+    }
+  });
+
+  it("normalizes non-Error renderer rejections and resets download state on unexpected errors", async () => {
+    installDom();
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on("unhandledRejection", onRejection);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (() => new Promise(() => {})) as typeof fetch;
+    const control = new VantorControl({
+      cogAdder: async (name) => name,
+      cogRenderEngineSetter: async () => Promise.reject(null),
+    });
+    try {
+      const container = control.onAdd({ isStyleLoaded: () => false, once() {}, off() {} } as never);
+      await control.getCogLayer()!.addCogLayer(item("on-map"));
+      const panel = (control as unknown as { panel: PanelUI }).panel;
+      panel.setItems([item("next-scene")]);
+      const checkbox = container.querySelector<HTMLInputElement>(
+        'input[data-item-id="next-scene"]',
+      );
+      assert.ok(checkbox);
+      checkbox.checked = true;
+
+      const visualize = [...container.querySelectorAll("button")].find(
+        (button) => button.textContent === "Visualize",
+      );
+      assert.ok(visualize);
+      visualize.click();
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const status = container.querySelector(".vantor-panel__status");
+      assert.equal(status?.textContent, "Failed to switch the rendering engine: null");
+      assert.ok(status?.className.includes("vantor-panel__status--error"));
+
+      // Force an unexpected throw during download and ensure downloading state resets.
+      const stacClient = (control as unknown as { stacClient: StacClient }).stacClient;
+      stacClient.getCogUrl = () => {
+        throw new Error("boom");
+      };
+      const download = [...container.querySelectorAll("button")].find(
+        (button) => button.textContent === "Download",
+      );
+      assert.ok(download);
+      download.click();
+      await new Promise((resolve) => setImmediate(resolve));
+
+      assert.equal(download.disabled, false);
+      assert.equal(status?.textContent, "Download cancelled or failed.");
+      assert.ok(status?.className.includes("vantor-panel__status--error"));
       assert.deepEqual(rejections, []);
     } finally {
       control.onRemove();

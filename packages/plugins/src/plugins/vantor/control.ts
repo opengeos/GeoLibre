@@ -392,12 +392,11 @@ export class VantorControl implements IControl {
       await cogLayer.setRenderEngine(panel.getRenderEngine());
     } catch (err) {
       if (this.panel !== panel || this.disposed) return;
+      const message = err instanceof Error ? err.message : String(err);
       panel.setStatus(
-        this.t(
-          "vantor.status.engineFailed",
-          `Failed to switch the rendering engine: ${(err as Error).message}`,
-          { message: (err as Error).message },
-        ),
+        this.t("vantor.status.engineFailed", `Failed to switch the rendering engine: ${message}`, {
+          message,
+        }),
         "error",
       );
       return;
@@ -459,18 +458,31 @@ export class VantorControl implements IControl {
       "info",
     );
 
-    const result = await this.downloader.downloadItems(
-      checked,
-      (item) => this.stacClient.getCogUrl(item),
-      (current, total, message) => {
-        if (this.panel !== panel || this.disposed) return;
-        panel.setProgress((current / total) * 100);
-        panel.setStatus(message, "info");
-      },
-    );
+    let result: { started: number; failed: number };
+    try {
+      result = await this.downloader.downloadItems(
+        checked,
+        (item) => this.stacClient.getCogUrl(item),
+        (current, total, message) => {
+          if (this.panel !== panel || this.disposed) return;
+          panel.setProgress((current / total) * 100);
+          panel.setStatus(message, "info");
+        },
+      );
+    } catch {
+      if (this.panel !== panel || this.disposed) return;
+      panel.setStatus(
+        this.t("vantor.status.downloadCancelled", "Download cancelled or failed."),
+        "error",
+      );
+      return;
+    } finally {
+      if (this.panel === panel && !this.disposed) {
+        panel.setDownloading(false);
+      }
+    }
 
     if (this.panel !== panel || this.disposed) return;
-    panel.setDownloading(false);
 
     if (result.started > 0) {
       panel.setStatus(

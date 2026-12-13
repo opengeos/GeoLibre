@@ -117,11 +117,11 @@ export class CogLayer {
   }
 
   async setRenderEngine(engine: CogRenderEngine): Promise<void> {
-    this.renderEngine = engine;
-    this.manager?.setEngine(engine);
     if (this.cogAdder && this.activeLayers.length > 0) {
       await this.cogRenderEngineSetter?.(engine);
     }
+    this.renderEngine = engine;
+    this.manager?.setEngine(engine);
   }
 
   getRenderEngine(): CogRenderEngine {
