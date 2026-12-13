@@ -496,18 +496,36 @@ def test_scim_add_members_chunks_large_lookups(client, monkeypatch) -> None:
         ).json()["id"]
         for i in range(7)
     ]
-    res = client.post(
-        f"/scim/v2/{org_id}/Groups",
-        headers=headers,
-        content=json.dumps(
-            {
-                "displayName": "Chunked Team",
-                "members": [{"value": uid} for uid in user_ids],
-            }
-        ),
-    )
+    lookup_batch_sizes: list[int] = []
+
+    def _capture_member_lookups(_conn, _cursor, statement, params, _context, _executemany):
+        sql = statement.lower()
+        if (
+            sql.lstrip().startswith("select")
+            and "from group_members" in sql
+            and "group_members.account_id in (" in sql
+        ):
+            # Parameters include group_id followed by the account_id batch.
+            lookup_batch_sizes.append(len(params) - 1)
+
+    engine = client.app.state.engine
+    event.listen(engine, "before_cursor_execute", _capture_member_lookups)
+    try:
+        res = client.post(
+            f"/scim/v2/{org_id}/Groups",
+            headers=headers,
+            content=json.dumps(
+                {
+                    "displayName": "Chunked Team",
+                    "members": [{"value": uid} for uid in user_ids],
+                }
+            ),
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", _capture_member_lookups)
     assert res.status_code == 201, res.text
     assert len(res.json()["members"]) == 7
+    assert lookup_batch_sizes == [3, 3, 1]
 
 
 def test_visible_group_share_check_avoids_n_plus_one(client) -> None:

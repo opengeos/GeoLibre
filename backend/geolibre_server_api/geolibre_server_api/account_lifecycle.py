@@ -1175,7 +1175,7 @@ def build_lifecycle_router() -> APIRouter:
             )
             if updated.rowcount != 1:
                 session.rollback()
-                raise HTTPException(409, "TOTP MFA is already enabled; disable it first to rotate")
+                raise HTTPException(409, "TOTP MFA changed during enrollment; retry")
             session.expire(existing)
             record_audit_event(
                 session,

@@ -942,6 +942,7 @@ def test_mfa_totp_enroll_guards_concurrent_confirm_and_duplicate_insert(tmp_path
 
             assert confirmed_mid_enroll is True
             assert raced.status_code == 409
+            assert "changed during enrollment" in raced.json()["error"]
             with app.state.session_factory() as db:
                 row = db.get(AccountMfaTotp, alice_id)
                 assert row is not None

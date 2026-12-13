@@ -708,6 +708,8 @@ def test_broker_proxy_enforces_total_wall_clock_deadline(tmp_path, monkeypatch):
             )
         if req.url.path.endswith("/timeout-exc"):
             raise httpx.ReadTimeout("upstream timed out", request=req)
+        if req.url.path.endswith("/pool-timeout-exc"):
+            raise httpx.PoolTimeout("pool saturated", request=req)
         if req.url.path.endswith("/redir-1"):
             redirect_hops += 1
             timeout_ext = req.extensions.get("timeout", {})
@@ -768,10 +770,13 @@ def test_broker_proxy_enforces_total_wall_clock_deadline(tmp_path, monkeypatch):
         assert slow_gz.headers["x-geolibre-broker-status"] == "upstream-timeout"
         assert gzip_chunks_read <= 3
 
-        # 5) httpx.TimeoutException maps to 504 upstream-timeout.
+        # 5) Upstream timeouts map to 504, while local PoolTimeout stays 502.
         timed = client.get(f"/broker/{cid}/timeout-exc", headers=origin)
         assert timed.status_code == 504
         assert timed.headers["x-geolibre-broker-status"] == "upstream-timeout"
+        pool_timed = client.get(f"/broker/{cid}/pool-timeout-exc", headers=origin)
+        assert pool_timed.status_code == 502
+        assert pool_timed.headers["x-geolibre-broker-status"] == "upstream-error"
 
         # 6) Redirect chain clamps per-hop timeout and stops once total deadline expires.
         redir = client.get(f"/broker/{cid}/redir-1", headers=origin)

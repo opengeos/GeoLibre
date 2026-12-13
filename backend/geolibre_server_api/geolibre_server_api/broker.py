@@ -1384,6 +1384,10 @@ def build_broker_router(base_url: str) -> APIRouter:
                 return _broker_error(
                     502, "too many upstream redirects", "redirect-blocked", origin=cors_origin
                 )
+        except httpx.PoolTimeout:
+            return _broker_error(
+                502, "upstream service unreachable", "upstream-error", origin=cors_origin
+            )
         except httpx.TimeoutException:
             return _broker_error(
                 504, "upstream service timed out", "upstream-timeout", origin=cors_origin
