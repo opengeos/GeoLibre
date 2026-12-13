@@ -507,6 +507,100 @@ def _execute_step(
             )
         return out
 
+    if normalized == "simplify":
+        tolerance = float(params.get("tolerance", 0.001))
+        if not math.isfinite(tolerance) or tolerance < 0:
+            raise ValueError(
+                f"simplify requires a non-negative finite tolerance, got {tolerance!r}."
+            )
+        preserve_topology = bool(
+            params.get("preserve_topology", params.get("preserveTopology", True))
+        )
+        shapely_helpers = None
+        try:
+            from shapely.geometry import mapping, shape  # type: ignore[import-untyped]
+
+            shapely_helpers = (shape, mapping)
+        except ImportError:
+            shapely_helpers = None
+
+        def _dp_simplify(pts: list[Any], tol: float) -> list[Any]:
+            if len(pts) <= 2 or tol <= 0:
+                return pts
+            x1, y1 = float(pts[0][0]), float(pts[0][1])
+            x2, y2 = float(pts[-1][0]), float(pts[-1][1])
+            dx, dy = x2 - x1, y2 - y1
+            denom = math.hypot(dx, dy)
+            max_dist = -1.0
+            max_idx = 0
+            for idx in range(1, len(pts) - 1):
+                px, py = float(pts[idx][0]), float(pts[idx][1])
+                if denom == 0.0:
+                    dist = math.hypot(px - x1, py - y1)
+                else:
+                    dist = abs(dy * px - dx * py + x2 * y1 - y2 * x1) / denom
+                if dist > max_dist:
+                    max_dist = dist
+                    max_idx = idx
+            if max_dist > tol:
+                left = _dp_simplify(pts[: max_idx + 1], tol)
+                right = _dp_simplify(pts[max_idx:], tol)
+                return left[:-1] + right
+            return [pts[0], pts[-1]]
+
+        def _simplify_geom_fallback(geom: dict[str, Any], tol: float) -> dict[str, Any]:
+            gtype = geom.get("type")
+            coords = geom.get("coordinates")
+            if gtype == "LineString" and isinstance(coords, list):
+                return {"type": "LineString", "coordinates": _dp_simplify(coords, tol)}
+            if gtype == "MultiLineString" and isinstance(coords, list):
+                return {
+                    "type": "MultiLineString",
+                    "coordinates": [_dp_simplify(line, tol) for line in coords],
+                }
+            if gtype == "Polygon" and isinstance(coords, list):
+                rings = []
+                for ring in coords:
+                    simplified = _dp_simplify(ring, tol)
+                    if len(simplified) < 4:
+                        simplified = ring
+                    rings.append(simplified)
+                return {"type": "Polygon", "coordinates": rings}
+            if gtype == "MultiPolygon" and isinstance(coords, list):
+                polys = []
+                for poly in coords:
+                    rings = []
+                    for ring in poly:
+                        simplified = _dp_simplify(ring, tol)
+                        if len(simplified) < 4:
+                            simplified = ring
+                        rings.append(simplified)
+                    polys.append(rings)
+                return {"type": "MultiPolygon", "coordinates": polys}
+            return copy.deepcopy(geom)
+
+        out = []
+        for feat in features:
+            geom = feat.get("geometry")
+            if not isinstance(geom, dict):
+                out.append(copy.deepcopy(feat))
+                continue
+            if shapely_helpers is not None:
+                shape_fn, mapping_fn = shapely_helpers
+                simplified = shape_fn(geom).simplify(tolerance, preserve_topology=preserve_topology)
+                out_geom = mapping_fn(simplified)
+            else:
+                out_geom = _simplify_geom_fallback(geom, tolerance)
+            out.append(
+                {
+                    "type": "Feature",
+                    "id": feat.get("id"),
+                    "geometry": out_geom,
+                    "properties": copy.deepcopy(feat.get("properties") or {}),
+                }
+            )
+        return out
+
     if allow_merge and normalized in ("merge", "concat", "combine"):
         return [copy.deepcopy(feat) for feat in features]
 
@@ -861,6 +955,7 @@ def _execute_model_graph(
     is_project: bool,
     default_features: list[dict[str, Any]],
     base_dir: Path,
+    outputs_by_node_id: dict[str, list[dict[str, Any]]] | None = None,
 ) -> tuple[list[StepRunSummary], list[tuple[str, list[dict[str, Any]]]]]:
     """Execute a ``ProcessingModelGraph`` DAG headlessly in topological order."""
     ordered, incoming, outgoing = _topological_sort_graph(graph)
@@ -1005,6 +1100,8 @@ def _execute_model_graph(
             resolved_name = str(_resolve_param_value(raw_name, effective_params))
             node_outputs[node_id] = {"in": out_features, "out": out_features}
             named_outputs.append((resolved_name, out_features))
+            if outputs_by_node_id is not None:
+                outputs_by_node_id[node_id] = out_features
             continue
 
         raise ValueError(f"Unsupported headless DAG node kind: '{kind}' on node '{node_id}'.")
@@ -1012,7 +1109,10 @@ def _execute_model_graph(
     if not named_outputs and tool_node_ids:
         sink_tools = [nid for nid in tool_node_ids if not outgoing[nid]]
         for nid in sink_tools or [tool_node_ids[-1]]:
-            named_outputs.append((nid, node_outputs[nid]["out"]))
+            sink_feats = node_outputs[nid]["out"]
+            named_outputs.append((nid, sink_feats))
+            if outputs_by_node_id is not None:
+                outputs_by_node_id[nid] = sink_feats
 
     return summaries, named_outputs
 
@@ -1089,6 +1189,32 @@ def run_workflow(
                     if isinstance(feats, list):
                         current_features = copy.deepcopy(feats)
         initial_features = copy.deepcopy(current_features)
+
+        # Execute reactive layer derivations (vector-tool, sql-query, model-graph)
+        # in topological order first so ordinary models reading derived layers or
+        # named outputs from claimed models see refreshed features.
+        d_summaries, d_records, d_last_features = execute_reactive_derivations(
+            payload,
+            layers_by_id=layers_by_id,
+            layers_by_name=layers_by_name,
+            effective_params=effective_params,
+            project_defaults=project_defaults,
+            app_params_by_id=app_params_by_id,
+            cli_overrides=overrides,
+            node_inputs=node_inputs,
+            consumed_inputs=consumed_inputs,
+            declared_param_names=base_declared_params,
+            base_dir=base_dir,
+            resolve_layer_ref=_resolve_layer_ref,
+            resolve_param_refs=_resolve_param_refs,
+            resolve_param_value=_resolve_param_value,
+            collect_param_defaults=_collect_param_defaults,
+            execute_step=_execute_step,
+            execute_model_graph=_execute_model_graph,
+            step_summary_cls=StepRunSummary,
+        )
+        summaries.extend(d_summaries)
+        derived_layers_executed.extend(d_records)
 
         derived_model_ids = collect_derived_model_ids(payload["layers"])
         models = payload.get("processingModels") or payload.get("models") or []
@@ -1200,27 +1326,6 @@ def run_workflow(
                 ran_linear = True
                 ran_any_model = True
 
-        # Execute reactive layer derivations (vector-tool, sql-query, model-graph)
-        # in topological order with updated appParameters and upstream outputs.
-        d_summaries, d_records, d_last_features = execute_reactive_derivations(
-            payload,
-            layers_by_id=layers_by_id,
-            layers_by_name=layers_by_name,
-            effective_params=effective_params,
-            app_params_by_id=app_params_by_id,
-            cli_overrides=overrides,
-            node_inputs=node_inputs,
-            consumed_inputs=consumed_inputs,
-            declared_param_names=base_declared_params,
-            base_dir=base_dir,
-            resolve_layer_ref=_resolve_layer_ref,
-            resolve_param_refs=_resolve_param_refs,
-            execute_step=_execute_step,
-            execute_model_graph=_execute_model_graph,
-            step_summary_cls=StepRunSummary,
-        )
-        summaries.extend(d_summaries)
-        derived_layers_executed.extend(d_records)
         if d_last_features is not None and not ran_any_model:
             current_features = copy.deepcopy(d_last_features)
     else:

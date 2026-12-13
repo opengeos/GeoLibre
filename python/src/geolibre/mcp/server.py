@@ -3486,7 +3486,8 @@ def build_server(workspace: Workspace) -> MCPServer:
             remaining = authoring.remove_quick_filter(project, layer, filter_ref)
         return _summarize(file, project, quickFilters=remaining)
 
-    @tool(kind="update")
+    # Replaces or clears the saved layer derivation wholesale.
+    @tool(kind="destructive")
     def set_layer_derivation(
         path: str,
         layer: str,

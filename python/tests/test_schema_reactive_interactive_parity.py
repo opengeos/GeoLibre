@@ -916,3 +916,250 @@ def test_reactive_edge_cases_and_interactive_validation_coverage(tmp_path: Path)
         proj.build_bivariate_style(CITIES_FC["features"], "income", "edu", palette="unknown")
     with pytest.raises(ValueError, match="missing_color must be a hex color"):
         proj.build_bivariate_style(CITIES_FC["features"], "income", "edu", missing_color="blue")
+    with pytest.raises(ValueError, match="only applies to 'range'"):
+        proj.quick_filter("state", "categorical", min_value=5)
+
+
+def test_reactive_sql_property_name_collisions_comma_joins_and_clip_polygon_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. User properties named "geometry" or "geom" stay intact alongside feature geometry
+    fc_geom_prop = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {"name": "A", "geometry": "custom-label", "pop": 10},
+                "geometry": {"type": "Point", "coordinates": [-83.9, 35.9]},
+            }
+        ],
+    }
+    fc_geom_col = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {"name": "B", "geom": 42, "pop": 20},
+                "geometry": {"type": "Point", "coordinates": [-84.0, 36.0]},
+            }
+        ],
+    }
+    l_prop = proj.geojson_layer("WithGeometryProp", fc_geom_prop)
+    l_prop["id"] = "l-prop"
+    l_col = proj.geojson_layer("WithGeomProp", fc_geom_col)
+    l_col["id"] = "l-col"
+    l_unused = proj.geojson_layer("UnusedLayer", CITIES_FC)
+    l_unused["id"] = "l-unused"
+
+    for prefer_duckdb in (True, False):
+        in1, out1 = _execute_sql_query_derivation(
+            "out1",
+            {"kind": "sql-query", "engine": "duckdb", "sql": "SELECT * FROM withgeometryprop"},
+            all_layers=[l_prop, l_unused],
+            effective_params={},
+            app_params_by_id={},
+            prefer_duckdb=prefer_duckdb,
+        )
+        # Only referenced table features should be counted/loaded (1, not 1 + 4 unused)
+        assert in1 == 1
+        assert out1[0]["properties"]["geometry"] == "custom-label"
+        assert out1[0]["geometry"] == {"type": "Point", "coordinates": [-83.9, 35.9]}
+
+        in2, out2 = _execute_sql_query_derivation(
+            "out2",
+            {"kind": "sql-query", "engine": "duckdb", "sql": "SELECT * FROM withgeomprop"},
+            all_layers=[l_col, l_unused],
+            effective_params={},
+            app_params_by_id={},
+            prefer_duckdb=prefer_duckdb,
+        )
+        assert in2 == 1
+        assert out2[0]["properties"]["geom"] == 42
+        assert out2[0]["geometry"] == {"type": "Point", "coordinates": [-84.0, 36.0]}
+
+    # 2. Comma-separated FROM join with alias where the second table is itself derived
+    p = proj.build_empty_project("Comma Join DAG")
+    base = proj.geojson_layer("Cities", CITIES_FC)
+    base["id"] = "cities"
+    derived_rhs = proj.geojson_layer("HighPop", {"type": "FeatureCollection", "features": []})
+    derived_rhs["id"] = "high-pop"
+    derived_rhs["derivation"] = {
+        "kind": "vector-tool",
+        "toolId": "filter",
+        "parameters": {"layer": "cities", "field": "pop", "operator": ">=", "value": 500000},
+    }
+    joined = proj.geojson_layer("CommaJoined", {"type": "FeatureCollection", "features": []})
+    joined["id"] = "comma-joined"
+    joined["derivation"] = {
+        "kind": "sql-query",
+        "engine": "duckdb",
+        "sql": (
+            "SELECT c.name, c.pop, c.geom FROM cities AS c, highpop AS h WHERE c.name = h.name"
+        ),
+    }
+    # Place comma-joined before its derived second table to prove dependency ordering
+    p["layers"] = [joined, derived_rhs, base]
+    proj_path = tmp_path / "comma-join.geolibre.json"
+    out_path = tmp_path / "comma-join-out.geolibre.json"
+    proj_path.write_text(json.dumps(p), encoding="utf-8")
+
+    rep = run_workflow(proj_path, output_path=out_path)
+    assert [r["layer_id"] for r in rep.derived_layers_executed] == ["high-pop", "comma-joined"]
+    saved = json.loads(out_path.read_text(encoding="utf-8"))
+    by_id = {layer["id"]: layer for layer in saved["layers"]}
+    assert [f["properties"]["name"] for f in by_id["comma-joined"]["geojson"]["features"]] == [
+        "Nashville"
+    ]
+
+    # 3. Clipping a non-point (Polygon) feature without shapely raises a clear RuntimeError
+    monkeypatch.setitem(sys.modules, "shapely", None)
+    monkeypatch.setitem(sys.modules, "shapely.geometry", None)
+    monkeypatch.setitem(sys.modules, "shapely.ops", None)
+    with pytest.raises(RuntimeError, match="geolibre\\[vector\\]"):
+        _clip_features(
+            [{"type": "Feature", "geometry": AOI_EAST_TN, "properties": {}}],
+            [{"type": "Feature", "geometry": AOI_EAST_TN, "properties": {}}],
+        )
+
+
+def test_reactive_review_regressions_simplify_defaults_node_id_and_ordering(
+    tmp_path: Path,
+) -> None:
+    # 1. Comment token boundary in SQL validation (`SELECT/*c*/1 AS n`)
+    _, rows = _execute_sql_query_derivation(
+        "d-comment",
+        {"kind": "sql-query", "engine": "duckdb", "sql": "SELECT/*comment*/1 AS n"},
+        all_layers=[],
+        effective_params={},
+        app_params_by_id={},
+    )
+    assert rows[0]["properties"]["n"] == 1
+
+    # 2. Simplify derivation + derived input refreshed before ordinary model + model defaults
+    #    + exact outputNodeId precedence over output name
+    line_fc = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {"id": 1, "score": 100},
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": [[0.0, 0.0], [0.5, 0.0001], [1.0, 0.0]],
+                },
+            },
+            {
+                "type": "Feature",
+                "properties": {"id": 2, "score": 10},
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": [[2.0, 0.0], [2.5, 0.0001], [3.0, 0.0]],
+                },
+            },
+        ],
+    }
+    p = proj.build_empty_project("Regressions")
+    src = proj.geojson_layer("Roads", line_fc)
+    src["id"] = "roads"
+    filtered = proj.geojson_layer("FilteredRoads", line_fc)
+    filtered["id"] = "filtered-roads"
+    filtered["derivation"] = {
+        "kind": "vector-tool",
+        "toolId": "filter",
+        "parameters": {
+            "layer": "$param:src_layer",
+            "field": "score",
+            "operator": ">=",
+            "value": 50,
+        },
+    }
+    simplified = proj.geojson_layer(
+        "SimplifiedRoads", {"type": "FeatureCollection", "features": []}
+    )
+    simplified["id"] = "simplified-roads"
+    simplified["derivation"] = {
+        "kind": "vector-tool",
+        "toolId": "simplify",
+        "parameters": {"layer": "filtered-roads", "tolerance": 0.01},
+    }
+    # Model-graph with model-level parameter defaults and ambiguous output name/id
+    mg_layer = proj.geojson_layer("ModelOut", {"type": "FeatureCollection", "features": []})
+    mg_layer["id"] = "mg-layer"
+    mg_layer["derivation"] = {
+        "kind": "model-graph",
+        "modelId": "m-ambig",
+        "outputNodeId": "b",
+    }
+    p["layers"] = [simplified, mg_layer, filtered, src]
+    p["parameters"] = {"src_layer": "roads"}
+    p["models"] = [
+        {
+            "id": "m-ambig",
+            "name": "Ambiguous Outputs",
+            "parameters": {"min_score": 50},
+            "graph": {
+                "nodes": [
+                    {"id": "in1", "kind": "input", "layerId": "roads"},
+                    {
+                        "id": "f1",
+                        "kind": "tool",
+                        "toolId": "filter",
+                        "parameters": {
+                            "field": "score",
+                            "operator": ">=",
+                            "value": "$param:min_score",
+                        },
+                    },
+                    {"id": "a", "kind": "output", "name": "b"},
+                    {"id": "b", "kind": "output", "name": "FilteredOut"},
+                ],
+                "edges": [
+                    {"id": "e1", "from": "in1", "fromPort": "out", "to": "a", "toPort": "in"},
+                    {"id": "e2", "from": "in1", "fromPort": "out", "to": "f1", "toPort": "input"},
+                    {"id": "e3", "from": "f1", "fromPort": "out", "to": "b", "toPort": "in"},
+                ],
+            },
+        },
+        {
+            "id": "m-ordinary",
+            "name": "Ordinary Consumer",
+            "steps": [
+                {
+                    "id": "s-ord",
+                    "toolId": "centroids",
+                    "parameters": {"layer": "filtered-roads"},
+                }
+            ],
+        },
+    ]
+
+    proj_path = tmp_path / "regressions.geolibre.json"
+    out_path = tmp_path / "regressions-out.geolibre.json"
+    proj_path.write_text(json.dumps(p), encoding="utf-8")
+
+    rep = run_workflow(proj_path, output_path=out_path)
+    saved = json.loads(out_path.read_text(encoding="utf-8"))
+    by_id = {layer["id"]: layer for layer in saved["layers"]}
+
+    # Filtered ran before simplified and before ordinary model
+    assert len(by_id["filtered-roads"]["geojson"]["features"]) == 1
+    assert len(by_id["simplified-roads"]["geojson"]["features"]) == 1
+    assert len(by_id["simplified-roads"]["geojson"]["features"][0]["geometry"]["coordinates"]) == 2
+    # Output node id "b" (1 filtered feature) won over node "a" named "b" (2 features)
+    assert len(by_id["mg-layer"]["geojson"]["features"]) == 1
+    # Ordinary model read the refreshed 1-feature filtered layer, not stale 2 features
+    assert rep.output_feature_count == 1
+
+    # 3. Bivariate _to_strict_finite parity with JS Number(): accepts 0x10, rejects 1_000
+    assert proj._to_strict_finite("0x10") == 16.0
+    assert proj._to_strict_finite("1_000") is None
+    biv = proj.build_bivariate_style(
+        [
+            {"type": "Feature", "geometry": None, "properties": {"x": "0x10", "y": 1}},
+            {"type": "Feature", "geometry": None, "properties": {"x": "abc", "y": 2}},
+        ],
+        "x",
+        "y",
+    )
+    # Non-numeric string guard uses safe fallback to-number comparison
+    assert '["to-number", ["get", "x"], 0]' in json.dumps(biv["colorExpression"])

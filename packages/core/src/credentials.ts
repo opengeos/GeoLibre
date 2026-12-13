@@ -444,6 +444,54 @@ function redactGeoJsonPayload(
   return result;
 }
 
+function isCoordinateTree(value: unknown, depth = 0): boolean {
+  if (depth > 8) return false;
+  if (typeof value === "number") return true;
+  return Array.isArray(value) && value.every((item) => isCoordinateTree(item, depth + 1));
+}
+
+function redactLayerConfigField(
+  field: "source" | "metadata",
+  value: unknown,
+  path: string,
+  accumulator: RedactionAccumulator,
+): unknown {
+  if (!isPlainObject(value)) {
+    return redactConfigurationValue(value, path, accumulator, 0);
+  }
+  if (field === "source" && isGeoJsonPayload(value)) {
+    return redactGeoJsonPayload(value, path, accumulator, 0);
+  }
+  if (field === "source" && isPlainObject(value.data) && isGeoJsonPayload(value.data)) {
+    const rest: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (k !== "data") rest[k] = v;
+    }
+    const swept = redactConfigurationValue(rest, path, accumulator, 0) as Record<string, unknown>;
+    swept.data = redactGeoJsonPayload(value.data, `${path}.data`, accumulator, 1);
+    return swept;
+  }
+  if (
+    field === "metadata" &&
+    isPlainObject(value.embeddedGeoJSON) &&
+    isGeoJsonPayload(value.embeddedGeoJSON)
+  ) {
+    const rest: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (k !== "embeddedGeoJSON") rest[k] = v;
+    }
+    const swept = redactConfigurationValue(rest, path, accumulator, 0) as Record<string, unknown>;
+    swept.embeddedGeoJSON = redactGeoJsonPayload(
+      value.embeddedGeoJSON,
+      `${path}.embeddedGeoJSON`,
+      accumulator,
+      1,
+    );
+    return swept;
+  }
+  return redactConfigurationValue(value, path, accumulator, 0);
+}
+
 function redactConfigurationValue(
   value: unknown,
   path: string,
@@ -470,12 +518,13 @@ function redactConfigurationValue(
     );
   }
   if (!isPlainObject(value)) return value;
-  if (isGeoJsonPayload(value)) {
-    return redactGeoJsonPayload(value, path, accumulator, depth);
-  }
 
   const result: Record<string, unknown> = {};
   for (const [key, nested] of Object.entries(value)) {
+    if (key === "coordinates" && Array.isArray(nested) && isCoordinateTree(nested)) {
+      result[key] = structuredClone(nested);
+      continue;
+    }
     const nestedPath = path ? `${path}.${key}` : key;
     const normalizedKey = normalizeCredentialName(key);
     if (
@@ -685,7 +734,8 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
     // opened. Stripping those would ship a layer that cannot render at all;
     // whether that is the right trade is tracked in the docs' caveat.
     const isNoExport = layer.capabilities?.export === false;
-    const cleanMetadata = redactConfigurationValue(
+    const cleanMetadata = redactLayerConfigField(
+      "metadata",
       layer.metadata,
       `layers[${index}].metadata`,
       accumulator,
@@ -696,7 +746,8 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
     return {
       ...layer,
       ...(isNoExport ? { geojson: undefined } : {}),
-      source: redactConfigurationValue(
+      source: redactLayerConfigField(
+        "source",
         layer.source,
         `layers[${index}].source`,
         accumulator,

@@ -9,26 +9,13 @@ import json
 import math
 import re
 import sqlite3
+import warnings
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-_VECTOR_TOOL_LAYER_PARAM_KEYS = frozenset(
-    {
-        "layer",
-        "layers",
-        "overlay",
-        "routes",
-        "network",
-        "turnTable",
-        "stops",
-        "incidents",
-        "facilities",
-        "origins",
-        "destinations",
-    }
-)
+from ..project import VECTOR_TOOL_LAYER_PARAM_KEYS as _VECTOR_TOOL_LAYER_PARAM_KEYS
 
 # Mirrors RESERVED_SQL_TABLE_NAMES in packages/core/src/reactive-dataflow.ts.
 _RESERVED_SQL_TABLE_NAMES = frozenset(
@@ -149,7 +136,11 @@ def assign_sql_table_names(
     *,
     exclude_layer_id: str | None = None,
 ) -> list[tuple[dict[str, Any], str]]:
-    """Assign unique SQL table names to vector layers matching ``assignSqlTableNames``."""
+    """Assign unique SQL table names to vector layers matching ``assignSqlTableNames``.
+
+    Includes active derived layers even before they have inline ``geojson`` so
+    SQL table aliases remain stable between dependency planning and execution.
+    """
     assigned: list[tuple[dict[str, Any], str]] = []
     used: set[str] = set()
     for layer in layers:
@@ -159,7 +150,12 @@ def assign_sql_table_names(
         if exclude_layer_id is not None and lid == exclude_layer_id:
             continue
         geojson = layer.get("geojson")
-        if not (isinstance(geojson, dict) and isinstance(geojson.get("features"), list)):
+        has_features = isinstance(geojson, dict) and isinstance(geojson.get("features"), list)
+        derivation = layer.get("derivation")
+        is_active_derived = (
+            isinstance(derivation, dict) and derivation.get("autoUpdate") is not False
+        )
+        if not (has_features or is_active_derived):
             continue
         base = _sanitize_sql_table_name(str(layer.get("name") or ""), str(lid or ""))
         table_name = base
@@ -291,8 +287,78 @@ def interpolate_sql_parameters(
     return "".join(out)
 
 
+_SQL_FROM_TERMINATORS = frozenset(
+    {
+        "where",
+        "group",
+        "order",
+        "having",
+        "limit",
+        "offset",
+        "fetch",
+        "union",
+        "except",
+        "intersect",
+        "window",
+        "qualify",
+        "select",
+        "set",
+        "values",
+        "returning",
+        "on",
+        "using",
+        "join",
+        "inner",
+        "left",
+        "right",
+        "full",
+        "cross",
+        "natural",
+        "semi",
+        "anti",
+        "positional",
+        "asof",
+    }
+)
+
+_SQL_SUBQUERY_LEADERS = frozenset(
+    {
+        "from",
+        "join",
+        "in",
+        "exists",
+        "any",
+        "all",
+        "some",
+        "union",
+        "except",
+        "intersect",
+        "as",
+        "on",
+        "where",
+        "and",
+        "or",
+        "not",
+        "select",
+        "case",
+        "when",
+        "then",
+        "else",
+        "having",
+        "values",
+        "lateral",
+    }
+)
+
+
 def _extract_sql_relation_names(sql: str) -> set[str]:
-    """Extract lowercased table names appearing in FROM / JOIN clauses."""
+    """Extract lowercased table names appearing in FROM, JOIN, and comma-FROM lists.
+
+    Mirrors ``extractSqlRelationIdentifiers`` in
+    ``packages/core/src/reactive-dataflow.ts``, handling comma-separated FROM
+    lists (e.g. ``FROM a AS x, b``), schema qualification, subqueries, and
+    ignoring ``FROM`` inside function calls such as ``EXTRACT(YEAR FROM col)``.
+    """
     tokens: list[tuple[str, str]] = []
     for kind, text in _lex_sql_spans(sql):
         if kind == "double":
@@ -310,37 +376,89 @@ def _extract_sql_relation_names(sql: str) -> set[str]:
                 tokens.append(("word", raw.lower()))
 
     relations: set[str] = set()
-    expecting = False
+    scopes: list[dict[str, bool]] = [
+        {"in_from_list": False, "expecting": False, "is_func_args": False}
+    ]
     i = 0
     while i < len(tokens):
         tkind, val = tokens[i]
-        if tkind == "word" and val in ("from", "join"):
-            expecting = True
+        scope = scopes[-1]
+        if tkind == "punct":
+            if val == "(":
+                prev = tokens[i - 1] if i > 0 else None
+                is_func_args = bool(
+                    prev is not None and prev[0] == "word" and prev[1] not in _SQL_SUBQUERY_LEADERS
+                )
+                scope["expecting"] = False
+                scopes.append(
+                    {"in_from_list": False, "expecting": False, "is_func_args": is_func_args}
+                )
+            elif val == ")":
+                if len(scopes) > 1:
+                    scopes.pop()
+                else:
+                    scope["in_from_list"] = False
+                    scope["expecting"] = False
+                    scope["is_func_args"] = False
+            elif val == ",":
+                if scope["in_from_list"]:
+                    scope["expecting"] = True
+            elif val == ";":
+                scope["in_from_list"] = False
+                scope["expecting"] = False
             i += 1
             continue
-        if expecting:
-            if tkind == "word" and val in ("lateral", "only"):
+
+        prev_punct = tokens[i - 1][1] if i > 0 and tokens[i - 1][0] == "punct" else None
+        if tkind == "word" and prev_punct != ".":
+            if val == "select":
+                scope["is_func_args"] = False
+            if val == "from":
+                if scope["is_func_args"]:
+                    i += 1
+                    continue
+                scope["expecting"] = True
+                scope["in_from_list"] = True
                 i += 1
                 continue
-            if tkind == "punct":
-                expecting = False
+            if val == "join":
+                scope["expecting"] = True
+                scope["in_from_list"] = False
                 i += 1
                 continue
+            if scope["expecting"] and val in ("lateral", "only"):
+                i += 1
+                continue
+            if scope["in_from_list"] and val in _SQL_FROM_TERMINATORS:
+                scope["in_from_list"] = False
+                scope["expecting"] = False
+                i += 1
+                continue
+
+        if scope["expecting"]:
             rel = val
-            if i + 2 < len(tokens) and tokens[i + 1] == ("punct", "."):
+            if (
+                i + 2 < len(tokens)
+                and tokens[i + 1] == ("punct", ".")
+                and tokens[i + 2][0] != "punct"
+            ):
                 rel = tokens[i + 2][1]
                 i += 2
             nxt = tokens[i + 1] if i + 1 < len(tokens) else None
             if nxt != ("punct", "("):
                 relations.add(rel)
-            expecting = False
+            scope["expecting"] = False
         i += 1
     return relations
 
 
 def _validate_readonly_sql(sql: str) -> str:
     """Ensure SQL is a single read-only SELECT / WITH statement."""
-    code_only = "".join(text for kind, text in _lex_sql_spans(sql) if kind == "code").strip()
+    # Replace comments/literals with whitespace so token boundaries like
+    # `SELECT/*comment*/1` are preserved during validation.
+    code_only = "".join(
+        text if kind == "code" else " " for kind, text in _lex_sql_spans(sql)
+    ).strip()
     if not code_only:
         raise ValueError("SQL derivation query must not be empty.")
     stripped = code_only.rstrip(";").strip()
@@ -355,8 +473,8 @@ def _validate_readonly_sql(sql: str) -> str:
 
 def _prepare_layer_table(
     features: list[dict[str, Any]],
-) -> tuple[list[str], list[tuple[Any, ...]]]:
-    """Convert GeoJSON features into tabular columns and row tuples."""
+) -> tuple[list[str], list[tuple[Any, ...]], str]:
+    """Convert GeoJSON features into tabular columns, row tuples, and geometry column name."""
     prop_cols: list[str] = []
     seen_lower: set[str] = set()
     for feat in features:
@@ -383,7 +501,7 @@ def _prepare_layer_table(
             row_vals.append(val)
         row_vals.append(geom_json)
         rows.append(tuple(row_vals))
-    return cols, rows
+    return cols, rows, geom_col
 
 
 def _sqlite_col_type(values: list[Any]) -> str:
@@ -422,13 +540,36 @@ def _normalize_sql_scalar(value: Any) -> Any:
     return value
 
 
-def _rows_to_features(columns: list[str], rows: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
-    """Reconstruct GeoJSON features from SQL query result rows."""
+def _rows_to_features(
+    columns: list[str],
+    rows: list[tuple[Any, ...]],
+    *,
+    geom_cols: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Reconstruct GeoJSON features from SQL query result rows.
+
+    When ``geom_cols`` is provided (the exact geometry column names registered
+    on the queried tables), matches only those names (preferring
+    ``__geolibre_geom`` when present) so user attribute properties named
+    ``geometry`` or ``geom`` are preserved intact.
+    """
+    candidates = (
+        {c.lower() for c in geom_cols}
+        if geom_cols is not None
+        else {"__geolibre_geom", "geom", "geometry"}
+    )
     geom_idx: int | None = None
-    for idx, col in enumerate(columns):
-        if col.lower() in ("geom", "geometry", "__geolibre_geom"):
-            geom_idx = idx
-            break
+    if "__geolibre_geom" in candidates:
+        for idx, col in enumerate(columns):
+            if col.lower() == "__geolibre_geom":
+                geom_idx = idx
+                break
+    if geom_idx is None:
+        # Match right-to-left so a registered geometry column emitted after properties wins.
+        for idx in range(len(columns) - 1, -1, -1):
+            if columns[idx].lower() in candidates:
+                geom_idx = idx
+                break
     features: list[dict[str, Any]] = []
     for row in rows:
         geom: dict[str, Any] | None = None
@@ -459,8 +600,10 @@ def _execute_sql_with_duckdb(
     conn = duckdb.connect(":memory:")
     try:
         conn.execute("SET enable_external_access = false")
+        geom_cols: set[str] = set()
         for table_name, features in tables:
-            cols, rows = _prepare_layer_table(features)
+            cols, rows, geom_col = _prepare_layer_table(features)
+            geom_cols.add(geom_col)
             col_defs = []
             for idx, col in enumerate(cols):
                 col_type = _duckdb_col_type([r[idx] for r in rows])
@@ -475,7 +618,7 @@ def _execute_sql_with_duckdb(
         cursor = conn.execute(sql)
         columns = [desc[0] for desc in (cursor.description or ())]
         result_rows = cursor.fetchall()
-        return _rows_to_features(columns, result_rows)
+        return _rows_to_features(columns, result_rows, geom_cols=geom_cols)
     finally:
         conn.close()
 
@@ -485,8 +628,10 @@ def _execute_sql_with_sqlite(
 ) -> list[dict[str, Any]]:
     conn = sqlite3.connect(":memory:")
     try:
+        geom_cols: set[str] = set()
         for table_name, features in tables:
-            cols, rows = _prepare_layer_table(features)
+            cols, rows, geom_col = _prepare_layer_table(features)
+            geom_cols.add(geom_col)
             col_defs = []
             for idx, col in enumerate(cols):
                 col_type = _sqlite_col_type([r[idx] for r in rows])
@@ -501,7 +646,7 @@ def _execute_sql_with_sqlite(
         cursor = conn.execute(sql)
         columns = [desc[0] for desc in (cursor.description or ())]
         result_rows = cursor.fetchall()
-        return _rows_to_features(columns, result_rows)
+        return _rows_to_features(columns, result_rows, geom_cols=geom_cols)
     finally:
         conn.close()
 
@@ -514,6 +659,7 @@ def _execute_sql_query_derivation(
     effective_params: dict[str, Any],
     app_params_by_id: dict[str, dict[str, Any]],
     prefer_duckdb: bool = True,
+    planned_tables: list[tuple[dict[str, Any], str]] | None = None,
 ) -> tuple[int, list[dict[str, Any]]]:
     raw_sql = derivation.get("sql")
     if not isinstance(raw_sql, str) or not raw_sql.strip():
@@ -526,24 +672,44 @@ def _execute_sql_query_derivation(
         )
     interpolated = interpolate_sql_parameters(raw_sql, effective_params, app_params_by_id)
     validated_sql = _validate_readonly_sql(interpolated)
-    assigned = assign_sql_table_names(all_layers, exclude_layer_id=layer_id)
+    referenced_rels = _extract_sql_relation_names(validated_sql)
+    assigned = (
+        planned_tables
+        if planned_tables is not None
+        else assign_sql_table_names(all_layers, exclude_layer_id=layer_id)
+    )
     tables: list[tuple[str, list[dict[str, Any]]]] = []
     input_count = 0
     for src_layer, table_name in assigned:
+        if table_name.lower() not in referenced_rels:
+            continue
         feats = (src_layer.get("geojson") or {}).get("features") or []
         tables.append((table_name, feats))
         input_count += len(feats)
 
-    if prefer_duckdb:
+    use_duckdb = prefer_duckdb
+    if use_duckdb:
         try:
             import duckdb  # type: ignore[import-untyped]  # noqa: F401
         except ImportError:
-            prefer_duckdb = False
+            use_duckdb = False
+            warnings.warn(
+                f"duckdb is not installed; executing sql-query derivation on layer '{layer_id}' "
+                "using sqlite3 fallback (install duckdb for full DuckDB SQL compatibility).",
+                UserWarning,
+                stacklevel=2,
+            )
 
-    if prefer_duckdb:
+    if use_duckdb:
         out_features = _execute_sql_with_duckdb(validated_sql, tables)
     else:
-        out_features = _execute_sql_with_sqlite(validated_sql, tables)
+        try:
+            out_features = _execute_sql_with_sqlite(validated_sql, tables)
+        except sqlite3.Error as exc:
+            raise ValueError(
+                f"SQL derivation on layer '{layer_id}' failed under sqlite3 fallback: {exc}. "
+                "Install duckdb (`pip install duckdb`) for full DuckDB SQL syntax."
+            ) from exc
     return input_count, out_features
 
 
@@ -616,7 +782,10 @@ def _clip_features(
         out = []
         for feat in features:
             geom = feat.get("geometry")
-            if isinstance(geom, dict) and geom.get("type") == "Point":
+            if not isinstance(geom, dict):
+                continue
+            gtype = geom.get("type")
+            if gtype == "Point":
                 coords = geom.get("coordinates")
                 if (
                     isinstance(coords, list)
@@ -627,11 +796,96 @@ def _clip_features(
                     )
                 ):
                     out.append(copy.deepcopy(feat))
+            else:
+                raise RuntimeError(
+                    f"Clipping '{gtype}' geometries requires shapely: "
+                    "pip install 'geolibre[vector]'"
+                )
         return out
 
 
-def _collect_graph_input_refs(graph: dict[str, Any]) -> list[str]:
-    refs: list[str] = []
+def _resolve_vector_tool_params(
+    lid: str,
+    derivation: dict[str, Any],
+    *,
+    effective_params: dict[str, Any],
+    app_params_by_id: dict[str, dict[str, Any]],
+    resolve_param_refs: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]]]:
+    """Resolve ``$param:`` refs and ``parameterBindings`` once for planning and execution."""
+    raw_params = (
+        derivation.get("parameters") if isinstance(derivation.get("parameters"), dict) else {}
+    )
+    resolved_params = resolve_param_refs(raw_params, effective_params)
+    synthetic_overlay_features: dict[str, list[dict[str, Any]]] = {}
+    bindings = derivation.get("parameterBindings")
+    if isinstance(bindings, dict):
+        for param_key, app_param_id in bindings.items():
+            if not isinstance(app_param_id, str) or not app_param_id.strip():
+                continue
+            param_def = app_params_by_id.get(app_param_id)
+            if app_param_id not in effective_params and param_def is None:
+                raise ValueError(
+                    f"Derived layer '{lid}' binds '{param_key}' to unknown parameter "
+                    f"'{app_param_id}'."
+                )
+            bound_val = effective_params.get(
+                app_param_id, param_def.get("value") if param_def else None
+            )
+            if isinstance(param_def, dict) and param_def.get("type") == "aoi":
+                if isinstance(bound_val, dict):
+                    syn_id = f"__geolibre_param_aoi_{app_param_id}"
+                    synthetic_overlay_features[syn_id] = [
+                        {
+                            "type": "Feature",
+                            "properties": {"parameterId": app_param_id},
+                            "geometry": copy.deepcopy(bound_val),
+                        }
+                    ]
+                    resolved_params[param_key] = syn_id
+                else:
+                    resolved_params.pop(param_key, None)
+            else:
+                resolved_params[param_key] = copy.deepcopy(bound_val)
+    return resolved_params, synthetic_overlay_features
+
+
+def _collect_graph_input_refs(
+    graph: dict[str, Any],
+    *,
+    effective_params: dict[str, Any],
+    cli_overrides: dict[str, Any],
+    node_inputs: dict[str, Any],
+    layers_by_id: dict[str, dict[str, Any]],
+    layers_by_name: dict[str, list[dict[str, Any]]],
+    resolve_layer_ref: Callable[
+        [str, dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], str],
+        dict[str, Any] | None,
+    ],
+    resolve_param_value: Callable[[Any, dict[str, Any]], Any],
+    layer_id: str,
+) -> list[str]:
+    """Collect effective upstream layer IDs referenced by a model graph.
+
+    Accounts for ``--input`` overrides, legacy ``--param <nodeId>=...`` layer
+    overrides, and ``$param:`` bindings, ignoring inline GeoJSON dicts and file
+    paths.
+    """
+    layer_ids: list[str] = []
+
+    def _maybe_record_ref(ref: Any, *, must_exist: bool) -> None:
+        if not isinstance(ref, str) or not ref.strip():
+            return
+        cleaned = ref.strip()
+        target = resolve_layer_ref(
+            cleaned, layers_by_id, layers_by_name, f"Derived layer '{layer_id}'"
+        )
+        if target is not None:
+            layer_ids.append(str(target["id"]))
+        elif must_exist:
+            raise ValueError(
+                f"Derived layer '{layer_id}' depends on unknown upstream layer '{cleaned}'."
+            )
 
     def _walk(nodes: Any, depth: int = 0) -> None:
         if depth > 32 or not isinstance(nodes, list):
@@ -639,37 +893,56 @@ def _collect_graph_input_refs(graph: dict[str, Any]) -> list[str]:
         for node in nodes:
             if not isinstance(node, dict):
                 continue
+            nid = str(node.get("id") or "")
             kind = str(node.get("kind") or "").strip().lower()
             if kind == "input":
-                raw_params = (
-                    node.get("parameters") if isinstance(node.get("parameters"), dict) else {}
-                )
-                ref = node.get("layerId") or node.get("layer_id") or raw_params.get("layer")
-                if isinstance(ref, str) and ref.strip() and not ref.startswith("$param:"):
-                    refs.append(ref.strip())
+                if nid and nid in node_inputs:
+                    override_val = node_inputs[nid]
+                    if isinstance(override_val, str):
+                        _maybe_record_ref(override_val, must_exist=False)
+                elif nid and nid in cli_overrides:
+                    override_val = cli_overrides[nid]
+                    if isinstance(override_val, str):
+                        _maybe_record_ref(override_val, must_exist=False)
+                else:
+                    raw_params = (
+                        node.get("parameters") if isinstance(node.get("parameters"), dict) else {}
+                    )
+                    if "layerId" in node:
+                        raw_ref = node.get("layerId")
+                    elif "layer_id" in node:
+                        raw_ref = node.get("layer_id")
+                    else:
+                        raw_ref = raw_params.get("layer")
+                    if raw_ref is not None:
+                        resolved = resolve_param_value(raw_ref, effective_params)
+                        if isinstance(resolved, str):
+                            _maybe_record_ref(resolved, must_exist=True)
             elif kind == "tool":
                 raw_params = (
                     node.get("parameters") if isinstance(node.get("parameters"), dict) else {}
                 )
-                ref = raw_params.get("layer")
-                if isinstance(ref, str) and ref.strip() and not ref.startswith("$param:"):
-                    refs.append(ref.strip())
+                raw_ref = raw_params.get("layer")
+                if raw_ref is not None:
+                    resolved = resolve_param_value(raw_ref, effective_params)
+                    if isinstance(resolved, str):
+                        _maybe_record_ref(resolved, must_exist=True)
             body = node.get("body")
             if isinstance(body, dict):
                 _walk(body.get("nodes"), depth + 1)
 
     _walk(graph.get("nodes"))
-    return list(dict.fromkeys(refs))
+    return list(dict.fromkeys(layer_ids))
 
 
 def _resolve_derivation_model(
     layer_id: str,
     derivation: dict[str, Any],
     models_by_id: dict[str, dict[str, Any]],
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     inline_graph = derivation.get("graph")
     if isinstance(inline_graph, dict) and inline_graph.get("nodes"):
-        return inline_graph
+        return None, inline_graph
     model_id = derivation.get("modelId")
     if not isinstance(model_id, str) or not model_id.strip():
         raise ValueError(
@@ -681,7 +954,7 @@ def _resolve_derivation_model(
     graph = model.get("graph")
     if not isinstance(graph, dict) or not graph.get("nodes"):
         raise ValueError(f"Model '{model_id}' referenced by layer '{layer_id}' has no valid graph.")
-    return graph
+    return model, graph
 
 
 def _apply_model_graph_bindings(
@@ -757,6 +1030,7 @@ def execute_reactive_derivations(
     layers_by_id: dict[str, dict[str, Any]],
     layers_by_name: dict[str, list[dict[str, Any]]],
     effective_params: dict[str, Any],
+    project_defaults: dict[str, Any],
     app_params_by_id: dict[str, dict[str, Any]],
     cli_overrides: dict[str, Any],
     node_inputs: dict[str, Any],
@@ -768,6 +1042,8 @@ def execute_reactive_derivations(
         dict[str, Any] | None,
     ],
     resolve_param_refs: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]],
+    resolve_param_value: Callable[[Any, dict[str, Any]], Any],
+    collect_param_defaults: Callable[[Any, dict[str, Any]], None],
     execute_step: Callable[..., list[dict[str, Any]]],
     execute_model_graph: Callable[..., tuple[list[Any], list[tuple[str, list[dict[str, Any]]]]]],
     step_summary_cls: type[Any],
@@ -802,8 +1078,15 @@ def execute_reactive_derivations(
                 if isinstance(model, dict) and isinstance(model.get("id"), str):
                     models_by_id[model["id"]] = model
 
-    # 1. Extract upstream layer dependencies for every active derived layer.
+    # 1. Extract upstream layer dependencies (using resolved parameters and
+    # stable SQL table aliases) for every active derived layer.
     upstream_by_layer: dict[str, list[str]] = {}
+    planned_vector_params: dict[str, tuple[dict[str, Any], dict[str, list[dict[str, Any]]]]] = {}
+    planned_sql_tables: dict[str, list[tuple[dict[str, Any], str]]] = {}
+    planned_model_graphs: dict[
+        str, tuple[dict[str, Any] | None, dict[str, Any], dict[str, Any]]
+    ] = {}
+
     for layer in derived_layers:
         lid = str(layer["id"])
         derivation = layer["derivation"]
@@ -811,22 +1094,22 @@ def execute_reactive_derivations(
         upstream_ids: list[str] = []
 
         if kind == "vector-tool":
-            raw_params = derivation.get("parameters")
-            params_dict = raw_params if isinstance(raw_params, dict) else {}
-            bindings = derivation.get("parameterBindings")
-            bindings_dict = bindings if isinstance(bindings, dict) else {}
-            for param_key, val in params_dict.items():
+            resolved_params, synthetic_overlays = _resolve_vector_tool_params(
+                lid,
+                derivation,
+                effective_params=effective_params,
+                app_params_by_id=app_params_by_id,
+                resolve_param_refs=resolve_param_refs,
+            )
+            planned_vector_params[lid] = (resolved_params, synthetic_overlays)
+            for param_key, val in resolved_params.items():
                 if param_key not in _VECTOR_TOOL_LAYER_PARAM_KEYS:
-                    continue
-                bound_id = bindings_dict.get(param_key)
-                if (
-                    isinstance(bound_id, str)
-                    and app_params_by_id.get(bound_id, {}).get("type") == "aoi"
-                ):
                     continue
                 refs = val if isinstance(val, list) else [val]
                 for ref in refs:
-                    if not isinstance(ref, str) or not ref.strip() or ref.startswith("$param:"):
+                    if not isinstance(ref, str) or not ref.strip():
+                        continue
+                    if ref in synthetic_overlays:
                         continue
                     target = resolve_layer_ref(
                         ref.strip(), layers_by_id, layers_by_name, f"Derived layer '{lid}'"
@@ -858,24 +1141,43 @@ def execute_reactive_derivations(
                             f"Derived layer '{lid}' depends on unknown upstream layer '{uid}'."
                         )
                     upstream_ids.append(str(target["id"]))
+            assigned_for_query = assign_sql_table_names(layers, exclude_layer_id=lid)
+            planned_sql_tables[lid] = assigned_for_query
             raw_sql = derivation.get("sql")
             if isinstance(raw_sql, str) and raw_sql.strip():
                 referenced_rels = _extract_sql_relation_names(raw_sql)
-                for src_layer, table_name in assign_sql_table_names(layers, exclude_layer_id=lid):
+                for src_layer, table_name in assigned_for_query:
                     if table_name.lower() in referenced_rels:
                         upstream_ids.append(str(src_layer["id"]))
 
         elif kind == "model-graph":
-            graph = _resolve_derivation_model(lid, derivation, models_by_id)
-            for ref in _collect_graph_input_refs(graph):
-                target = resolve_layer_ref(
-                    ref, layers_by_id, layers_by_name, f"Derived layer '{lid}'"
+            model_rec, raw_graph = _resolve_derivation_model(lid, derivation, models_by_id)
+            model_defaults: dict[str, Any] = {}
+            if isinstance(model_rec, dict):
+                collect_param_defaults(model_rec.get("parameters"), model_defaults)
+            # Precedence: project defaults < model defaults < CLI overrides
+            base_model_params = {**project_defaults, **model_defaults, **cli_overrides}
+            graph_copy = copy.deepcopy(raw_graph)
+            bindings = derivation.get("parameterBindings")
+            graph_params = (
+                _apply_model_graph_bindings(graph_copy, bindings, base_model_params, lid)
+                if isinstance(bindings, dict)
+                else dict(base_model_params)
+            )
+            planned_model_graphs[lid] = (model_rec, graph_copy, graph_params)
+            upstream_ids.extend(
+                _collect_graph_input_refs(
+                    graph_copy,
+                    effective_params=graph_params,
+                    cli_overrides=cli_overrides,
+                    node_inputs=node_inputs,
+                    layers_by_id=layers_by_id,
+                    layers_by_name=layers_by_name,
+                    resolve_layer_ref=resolve_layer_ref,
+                    resolve_param_value=resolve_param_value,
+                    layer_id=lid,
                 )
-                if target is None:
-                    raise ValueError(
-                        f"Derived layer '{lid}' depends on unknown upstream layer '{ref}'."
-                    )
-                upstream_ids.append(str(target["id"]))
+            )
         else:
             raise ValueError(f"Derived layer '{lid}' has unsupported derivation kind: '{kind}'.")
 
@@ -926,42 +1228,7 @@ def execute_reactive_derivations(
             tool_id = str(derivation.get("toolId") or "").strip()
             if not tool_id:
                 raise ValueError(f"Vector-tool derivation on layer '{lid}' is missing 'toolId'.")
-            raw_params = (
-                derivation.get("parameters")
-                if isinstance(derivation.get("parameters"), dict)
-                else {}
-            )
-            resolved_params = resolve_param_refs(raw_params, effective_params)
-            synthetic_overlay_features: dict[str, list[dict[str, Any]]] = {}
-            bindings = derivation.get("parameterBindings")
-            if isinstance(bindings, dict):
-                for param_key, app_param_id in bindings.items():
-                    if not isinstance(app_param_id, str) or not app_param_id.strip():
-                        continue
-                    param_def = app_params_by_id.get(app_param_id)
-                    if app_param_id not in effective_params and param_def is None:
-                        raise ValueError(
-                            f"Derived layer '{lid}' binds '{param_key}' to unknown parameter "
-                            f"'{app_param_id}'."
-                        )
-                    bound_val = effective_params.get(
-                        app_param_id, param_def.get("value") if param_def else None
-                    )
-                    if isinstance(param_def, dict) and param_def.get("type") == "aoi":
-                        if isinstance(bound_val, dict):
-                            syn_id = f"__geolibre_param_aoi_{app_param_id}"
-                            synthetic_overlay_features[syn_id] = [
-                                {
-                                    "type": "Feature",
-                                    "properties": {"parameterId": app_param_id},
-                                    "geometry": copy.deepcopy(bound_val),
-                                }
-                            ]
-                            resolved_params[param_key] = syn_id
-                        else:
-                            resolved_params.pop(param_key, None)
-                    else:
-                        resolved_params[param_key] = copy.deepcopy(bound_val)
+            resolved_params, synthetic_overlay_features = planned_vector_params[lid]
 
             in_features: list[dict[str, Any]] = []
             if isinstance(resolved_params.get("layer"), str):
@@ -1029,17 +1296,13 @@ def execute_reactive_derivations(
                 effective_params=effective_params,
                 app_params_by_id=app_params_by_id,
                 prefer_duckdb=prefer_duckdb,
+                planned_tables=planned_sql_tables[lid],
             )
             summary_tool = "derivation:sql-query"
 
         else:  # model-graph
-            graph = copy.deepcopy(_resolve_derivation_model(lid, derivation, models_by_id))
-            bindings = derivation.get("parameterBindings")
-            graph_params = (
-                _apply_model_graph_bindings(graph, bindings, effective_params, lid)
-                if isinstance(bindings, dict)
-                else dict(effective_params)
-            )
+            _model_rec, graph, graph_params = planned_model_graphs[lid]
+            outputs_by_node_id: dict[str, list[dict[str, Any]]] = {}
             g_summaries, g_outputs = execute_model_graph(
                 graph,
                 layers_by_id=layers_by_id,
@@ -1052,21 +1315,35 @@ def execute_reactive_derivations(
                 is_project=True,
                 default_features=[],
                 base_dir=base_dir,
+                outputs_by_node_id=outputs_by_node_id,
             )
+            # Register named graph outputs in memory so downstream ordinary models
+            # referencing a claimed model's output name continue to resolve it.
+            for out_idx, (out_name, out_feats) in enumerate(g_outputs):
+                if out_name not in layers_by_name:
+                    layers_by_name.setdefault(out_name, []).append(
+                        {
+                            "id": f"derivation-graph-output:{lid}:{out_idx}:{out_name}",
+                            "name": out_name,
+                            "type": "geojson",
+                            "geojson": {
+                                "type": "FeatureCollection",
+                                "features": copy.deepcopy(out_feats),
+                            },
+                        }
+                    )
             output_node_id = derivation.get("outputNodeId")
             selected_features: list[dict[str, Any]] | None = None
             if isinstance(output_node_id, str) and output_node_id.strip():
                 wanted = output_node_id.strip()
-                # Match either by output node id (looked up from graph nodes) or output name.
-                out_node_names: dict[str, str] = {}
-                for node in graph.get("nodes") or ():
-                    if isinstance(node, dict) and node.get("kind") == "output":
-                        nid = str(node.get("id") or "")
-                        out_node_names[nid] = str(node.get("name") or nid)
-                for out_name, out_feats in g_outputs:
-                    if out_name == wanted or out_name == out_node_names.get(wanted):
-                        selected_features = out_feats
-                        break
+                # Select by exact output node ID first, falling back to output name.
+                if wanted in outputs_by_node_id:
+                    selected_features = outputs_by_node_id[wanted]
+                else:
+                    for out_name, out_feats in g_outputs:
+                        if out_name == wanted:
+                            selected_features = out_feats
+                            break
                 if selected_features is None:
                     raise ValueError(
                         f"Model-graph derivation on layer '{lid}' could not find output '{wanted}'."

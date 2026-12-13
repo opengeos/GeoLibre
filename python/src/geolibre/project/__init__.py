@@ -83,6 +83,7 @@ from .interactive import (
     QUICK_FILTER_DATE_KINDS,
     QUICK_FILTER_KINDS,
     QUICK_FILTER_TEXT_OPERATORS,
+    VECTOR_TOOL_LAYER_PARAM_KEYS,
     _compute_bivariate_breaks,
     _finite_bound,
     _normalize_string_list,

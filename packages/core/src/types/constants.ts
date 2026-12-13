@@ -59,7 +59,8 @@ export const PLUGIN_STATE_IDS: readonly string[] = projectConstants.PLUGIN_STATE
 
 /**
  * Every layer type supported by GeoLibre projects.
- * Kept in lockstep with `LAYER_TYPES` in `packages/core/src/project-constants.json`.
+ * Kept in lockstep with `LAYER_TYPES` in `packages/core/src/project-constants.json`
+ * via {@link LAYER_TYPE_KEYS} (compile-time) and the module-load check below.
  */
 export type LayerType =
   | "geojson"
@@ -84,17 +85,60 @@ export type LayerType =
   | "image"
   | "streaming";
 
+const LAYER_TYPE_KEYS: Record<LayerType, true> = {
+  geojson: true,
+  raster: true,
+  wms: true,
+  wmts: true,
+  xyz: true,
+  "vector-tiles": true,
+  arcgis: true,
+  pmtiles: true,
+  mbtiles: true,
+  zarr: true,
+  lidar: true,
+  "gaussian-splat": true,
+  "3d-tiles": true,
+  cog: true,
+  flatgeobuf: true,
+  geoparquet: true,
+  "duckdb-query": true,
+  "deckgl-viz": true,
+  video: true,
+  image: true,
+  streaming: true,
+};
+
 /**
  * Every layer type, as a runtime list loaded from `project-constants.json`
  * (shared with Python) so untrusted input can be validated against one
- * canonical source.
+ * canonical source. Verified against {@link LAYER_TYPE_KEYS} at module load
+ * and in `tests/section4a-perf-and-constants.test.ts`.
  */
-export const LAYER_TYPES: readonly LayerType[] =
-  projectConstants.LAYER_TYPES as readonly LayerType[];
+export const LAYER_TYPES: readonly LayerType[] = (() => {
+  const fromJson = projectConstants.LAYER_TYPES;
+  const expectedKeys = Object.keys(LAYER_TYPE_KEYS);
+  if (
+    fromJson.length !== expectedKeys.length ||
+    !fromJson.every((t) => Object.hasOwn(LAYER_TYPE_KEYS, t))
+  ) {
+    throw new Error(
+      "project-constants.json LAYER_TYPES is out of sync with packages/core/src/types/constants.ts LayerType",
+    );
+  }
+  return fromJson as readonly LayerType[];
+})();
 
 /**
  * Layer types that support vector style editing in MCP preview surfaces.
  * Loaded from `project-constants.json` so TS and Python cannot drift.
  */
-export const PREVIEW_VECTOR_STYLE_TYPES: readonly LayerType[] =
-  projectConstants.PREVIEW_VECTOR_STYLE_TYPES as readonly LayerType[];
+export const PREVIEW_VECTOR_STYLE_TYPES: readonly LayerType[] = (() => {
+  const fromJson = projectConstants.PREVIEW_VECTOR_STYLE_TYPES;
+  if (!fromJson.every((t) => Object.hasOwn(LAYER_TYPE_KEYS, t))) {
+    throw new Error(
+      "project-constants.json PREVIEW_VECTOR_STYLE_TYPES contains an unknown LayerType",
+    );
+  }
+  return fromJson as readonly LayerType[];
+})();

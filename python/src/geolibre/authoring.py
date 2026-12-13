@@ -3440,21 +3440,7 @@ def remove_app_parameter(project: dict[str, Any], param_id: str) -> list[dict[st
 
 # -- quickFilters & layer.derivation ------------------------------------------
 
-_VECTOR_TOOL_LAYER_PARAM_KEYS = frozenset(
-    {
-        "layer",
-        "layers",
-        "overlay",
-        "routes",
-        "network",
-        "turnTable",
-        "stops",
-        "incidents",
-        "facilities",
-        "origins",
-        "destinations",
-    }
-)
+_VECTOR_TOOL_LAYER_PARAM_KEYS = _project.VECTOR_TOOL_LAYER_PARAM_KEYS
 
 
 def _resolve_optional_layer_id(project: dict[str, Any], ref: str) -> str:

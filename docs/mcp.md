@@ -576,11 +576,11 @@ whichever chapter is there next, and given a layer name while renaming,
   `live_remove_layer`.
 - **They can replace or clear stored content:** `set_plugin_state` (a
   plugin's saved state, such as the point cloud annotator's labels),
-  `set_app_parameters`, `set_quick_filters`, `set_point_cloud_classes`,
-  `set_layer_metadata` (`merge=false` replaces the whole block),
-  `prelabel_point_cloud` (`only_unclassified=false` relabels points a user
-  classified), and `add_model`, `add_app_parameter`, and `add_quick_filter`
-  (`overwrite=true` replaces the entry with that id).
+  `set_app_parameters`, `set_quick_filters`, `set_layer_derivation`,
+  `set_point_cloud_classes`, `set_layer_metadata` (`merge=false` replaces the
+  whole block), `prelabel_point_cloud` (`only_unclassified=false` relabels
+  points a user classified), and `add_model`, `add_app_parameter`, and
+  `add_quick_filter` (`overwrite=true` replaces the entry with that id).
 - **They can overwrite a file:** `create_project`, `convert_dataset`,
   `export_html`, `render_project_image`, `write_labeled_point_cloud`, and
   `live_to_image`. Each replaces an existing file only when called with

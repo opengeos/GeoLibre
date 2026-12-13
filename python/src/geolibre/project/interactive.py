@@ -87,6 +87,23 @@ def quick_filter(
     if enabled is not None:
         record["enabled"] = enabled
 
+    kind_args: dict[str, tuple[str, Any]] = {
+        "values": ("categorical", values),
+        "include_blank": ("categorical", include_blank),
+        "min_value": ("range", min_value),
+        "max_value": ("range", max_value),
+        "start": ("date", start),
+        "end": ("date", end),
+        "date_kind": ("date", date_kind),
+        "operator": ("text", operator),
+        "text": ("text", text),
+    }
+    for arg_name, (expected_kind, arg_val) in kind_args.items():
+        if arg_val is not None and expected_kind != kind:
+            raise ValueError(
+                f"{arg_name} only applies to {expected_kind!r} quick filters, got kind={kind!r}"
+            )
+
     if kind == "categorical":
         if values is not None:
             if not isinstance(values, (list, tuple)):
@@ -177,6 +194,21 @@ def coerce_quick_filter(spec: dict[str, Any]) -> dict[str, Any]:
 # -- Layer derivation (packages/core/src/reactive-dataflow.ts) ----------------
 
 LAYER_DERIVATION_KINDS: frozenset[str] = frozenset({"vector-tool", "sql-query", "model-graph"})
+VECTOR_TOOL_LAYER_PARAM_KEYS: frozenset[str] = frozenset(
+    {
+        "layer",
+        "layers",
+        "overlay",
+        "routes",
+        "network",
+        "turnTable",
+        "stops",
+        "incidents",
+        "facilities",
+        "origins",
+        "destinations",
+    }
+)
 
 
 def _normalize_string_mapping(raw: Any, name: str) -> dict[str, str] | None:
@@ -327,10 +359,19 @@ def _to_strict_finite(raw: Any) -> float | None:
         num = float(raw)
         return num if math.isfinite(num) else None
     if isinstance(raw, str):
-        if not raw.strip():
+        trimmed = raw.strip()
+        if not trimmed or "_" in trimmed:
             return None
+        lowered = trimmed.lower()
+        if lowered.startswith(("0x", "0b", "0o")):
+            base = {"0x": 16, "0b": 2, "0o": 8}[lowered[:2]]
+            try:
+                num = float(int(lowered[2:], base))
+            except ValueError:
+                return None
+            return num if math.isfinite(num) else None
         try:
-            num = float(raw)
+            num = float(trimmed)
         except ValueError:
             return None
         return num if math.isfinite(num) else None
@@ -425,15 +466,25 @@ def build_bivariate_style(
     x_valid: list[Any] = [
         "any",
         ["==", ["typeof", raw_x], "number"],
-        ["all", ["==", ["typeof", raw_x], "string"], ["!=", raw_x, ""]],
+        [
+            "all",
+            ["==", ["typeof", raw_x], "string"],
+            ["!=", raw_x, ""],
+            ["==", ["to-number", raw_x, 0], ["to-number", raw_x, 1]],
+        ],
     ]
     y_valid: list[Any] = [
         "any",
         ["==", ["typeof", raw_y], "number"],
-        ["all", ["==", ["typeof", raw_y], "string"], ["!=", raw_y, ""]],
+        [
+            "all",
+            ["==", ["typeof", raw_y], "string"],
+            ["!=", raw_y, ""],
+            ["==", ["to-number", raw_y, 0], ["to-number", raw_y, 1]],
+        ],
     ]
-    x_expr: list[Any] = ["to-number", raw_x]
-    y_expr: list[Any] = ["to-number", raw_y]
+    x_expr: list[Any] = ["to-number", raw_x, 0]
+    y_expr: list[Any] = ["to-number", raw_y, 0]
     has_both: list[Any] = ["all", ["has", xf], ["has", yf], x_valid, y_valid]
 
     cases: list[Any] = ["case"]

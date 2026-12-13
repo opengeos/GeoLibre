@@ -111,7 +111,27 @@ describe("bivariate-cartography", () => {
     });
 
     const project = createEmptyProject("Interactive Parity");
+    const bivariateMetadata = {
+      xField: "income",
+      yField: "edu",
+      gridSize: 3,
+      method: "equal-interval",
+      palette: "stevens-pink-blue",
+      xBreaks: biv.xBreaks,
+      yBreaks: biv.yBreaks,
+      matrix: biv.matrix,
+    };
     project.layers = [
+      {
+        id: "counties-src",
+        name: "Counties Source",
+        type: "geojson",
+        source: { type: "geojson" },
+        visible: true,
+        opacity: 1,
+        style: { ...DEFAULT_LAYER_STYLE },
+        metadata: {},
+      },
       {
         id: "counties",
         name: "Counties",
@@ -125,23 +145,14 @@ describe("bivariate-cartography", () => {
           vectorStyleExpression: JSON.stringify(biv.colorExpression),
         },
         metadata: {
-          bivariateStyle: {
-            xField: "income",
-            yField: "edu",
-            gridSize: 3,
-            method: "equal-interval",
-            palette: "stevens-pink-blue",
-            xBreaks: biv.xBreaks,
-            yBreaks: biv.yBreaks,
-            matrix: biv.matrix,
-          },
+          bivariateStyle: bivariateMetadata,
         },
         quickFilters: [{ id: "qf-income", field: "income", kind: "range", min: 20, max: 100 }],
         derivation: {
           kind: "sql-query",
           engine: "duckdb",
-          sql: "SELECT * FROM counties WHERE income >= {{min_income}}",
-          upstreamLayerIds: ["counties"],
+          sql: "SELECT * FROM counties_source WHERE income >= {{min_income}}",
+          upstreamLayerIds: ["counties-src"],
           parameterIds: ["min_income"],
           autoUpdate: true,
         },
@@ -149,9 +160,10 @@ describe("bivariate-cartography", () => {
     ];
 
     const parsed = parseProject(serializeProject(project));
-    const layer = parsed.layers[0];
-    assert.deepEqual(layer.quickFilters, project.layers[0].quickFilters);
-    assert.deepEqual(layer.derivation, project.layers[0].derivation);
+    const layer = parsed.layers[1];
+    assert.deepEqual(layer.quickFilters, project.layers[1].quickFilters);
+    assert.deepEqual(layer.derivation, project.layers[1].derivation);
+    assert.deepEqual(layer.metadata.bivariateStyle, bivariateMetadata);
     assert.deepEqual(vectorColorExpression(layer.style, "#000000"), biv.colorExpression);
   });
 });

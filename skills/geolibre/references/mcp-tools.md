@@ -280,6 +280,11 @@ writes: `[">=", ["get", "pop"], 100000]`, or several combined with `all` /
 is not true/false (`["get", "pop"]`) is refused, because the app would drop it
 on load.
 
+`add_quick_filter` replaces an existing filter only when `overwrite=True` and
+the existing `filter_id` is supplied; omitting `filter_id` generates a new id
+and appends another control even for the same field. If an add reply is lost,
+call `list_quick_filters` before retrying without an id.
+
 `set_floor_picker` links an indoor layer (rooms with a `level` or `ordinal`
 field) to the app's on-map floor picker. `level` picks the floor shown (`"0"`,
 `-1`; omit it to keep the floor in view, `mode="all"` for every floor) and `mode="below"` keeps the floors under it, for
@@ -645,8 +650,8 @@ the user's approval before a destructive one. Each tool is one of four kinds:
 - **Destructive** tools can delete something, replace stored content,
   overwrite a file, or run plugin code: the `remove_*` tools,
   `live_remove_layer`, `set_plugin_state`, `set_app_parameters`,
-  `set_quick_filters`, every tool that takes `overwrite=True`,
-  `live_set_plugin_active`, and `live_call_plugin_tool`.
+  `set_quick_filters`, `set_layer_derivation`, every tool that takes
+  `overwrite=True`, `live_set_plugin_active`, and `live_call_plugin_tool`.
 
 When an add call times out or its reply is lost, check the current state
 before running it again: `live_list_layers()` for the live map,
